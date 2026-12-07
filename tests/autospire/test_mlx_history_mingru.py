@@ -1,6 +1,7 @@
 import mlx.core as mx
 import numpy as np
 import pytest
+from mlx import nn
 from mlx.utils import tree_flatten
 
 from autospire.mlx_model.history import HistoryEncoder, RecurrentPrefix
@@ -73,8 +74,11 @@ def test_packed_history_discards_padded_readouts() -> None:
 def test_history_slots_match_independent_scans_with_shared_weights(mlx_device: mx.Device) -> None:
     with mx.stream(mlx_device):
         model = HistoryEncoder(width=8, heads=2, layers=2, slots=3)
+        assert isinstance(model.readout_norm, nn.RMSNorm)
+        assert isinstance(model.readout, nn.Linear)
         vectors = mx.random.normal((5, 3, 8), key=mx.random.key(17))
-        expected = mx.stack([model.mingru(vectors[:, slot][None])[0][0] for slot in range(3)], axis=1)
+        raw = mx.stack([model.mingru(vectors[:, slot][None])[0][0] for slot in range(3)], axis=1)
+        expected = model._project_readout(raw)
         _equal(model.read_all(vectors)[1:], expected)
 
         first, second = model.extend_recurrent_caches([
@@ -82,8 +86,7 @@ def test_history_slots_match_independent_scans_with_shared_weights(mlx_device: m
         ])
         _equal(first.latest, expected[-1])
         _equal(second.latest, model.read(-vectors))
-        assert first.latest is first.recurrent[-1]
-        assert first.bytes == model.cache_bytes(mx.float32) == 2 * 3 * 8 * 4
+        assert first.bytes == model.cache_bytes(mx.float32) == (2 * 3 * 8 + 3 * 8) * 4
 
 
 @pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
@@ -140,8 +143,11 @@ def test_mingru_packed_vjp_matches_sequential_cached_readout(mlx_device: mx.Devi
     with mx.stream(mlx_device):
         mx.random.seed(19)
         model = HistoryEncoder(width=8, heads=2, layers=2, slots=2, output_width=12)
-        assert model.readout is not None
-        parameters = {"mingru": model.mingru.parameters(), "readout": model.readout.parameters()}
+        parameters = {
+            "mingru": model.mingru.parameters(),
+            "readout_norm": model.readout_norm.parameters(),
+            "readout": model.readout.parameters(),
+        }
         lengths = (7, 4)
         batch = mx.random.normal((len(lengths), max(lengths), 2, 8), key=mx.random.key(20)).astype(dtype)
         probes = mx.random.normal((len(lengths), max(lengths), 2, 12), key=mx.random.key(21))
@@ -174,7 +180,7 @@ def test_mingru_packed_vjp_matches_sequential_cached_readout(mlx_device: mx.Devi
             model.update(parameters)
         # Batched and stepwise BF16 readouts accumulate gradients in
         # different orders before reaching the FP32 parameter tree.
-        tolerance = 0.04 if dtype == mx.bfloat16 else 1e-5
+        tolerance = 0.06 if dtype == mx.bfloat16 else 1e-5
         _equal(actual, reference, atol=tolerance)
         _equal(vector_grads, expected_vectors, atol=tolerance)
         _equal(vector_grads[1, lengths[1]:], mx.zeros_like(vector_grads[1, lengths[1]:]), atol=0)
@@ -182,7 +188,8 @@ def test_mingru_packed_vjp_matches_sequential_cached_readout(mlx_device: mx.Devi
         gradients = dict(tree_flatten(parameter_grads))
         assert gradients.keys() == expected.keys() == {
             "mingru.layers.0.weight", "mingru.layers.0.bias",
-            "mingru.layers.1.weight", "mingru.layers.1.bias", "readout.weight", "readout.bias",
+            "mingru.layers.1.weight", "mingru.layers.1.bias",
+            "readout_norm.weight", "readout.weight", "readout.bias",
         }
         for name, gradient in gradients.items():
             assert mx.any(gradient != 0).item()

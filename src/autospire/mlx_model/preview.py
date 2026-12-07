@@ -9,7 +9,7 @@ from autospire.config import ModelConfig, scene_feed_forward_width
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 
 from .preview_parameters import parameter_breakdown
-from .scene_layout import PILE_QUERIES, PILE_SECTIONS
+from .scene_layout import LEAF_FOLD_KINDS
 
 
 def preview_vocabulary_sizes(checkpoint: Path, *, include_critic: bool) -> tuple[int, int]:
@@ -60,8 +60,6 @@ def render_model_preview(
     width = config.width
     history_width = config.history_width or width
     scene_hidden = scene_feed_forward_width(width, config.feed_forward_width)
-    compression_width, compression_heads = config.compression.dimensions(width, config.heads)
-    compression_hidden = scene_hidden if compression_width == width else scene_feed_forward_width(compression_width, None)
     vocabulary_size, critic_move_count = vocabulary_sizes or (0, 0)
     counts = parameter_breakdown(config, training=training, vocabulary_size=vocabulary_size,
                                  critic_move_count=critic_move_count)
@@ -93,11 +91,11 @@ def render_model_preview(
     outputs = ["action_scores", "choice_scores"]
     choice_source = "committed_action" if training else "action_scores"
     policy_attributes: JSONObject = {
-        "readout": "Dot products with legal operation and typed operand keys",
-        "operand_slots": "Source roles use the source slot. Other operand roles use the target slot.",
-        "travel": "Score each legal native route using its floor, left-to-right rank on that floor and public branch key",
+        "readout": "2-layer SwiGLU MLP over post-backbone contextual entity representations H and scene summary",
+        "operand_fusion": "Operation + role-typed contextual H[operand] + combat target_preview",
+        "travel": "Score each legal native route using its floor, left-to-right rank on that floor and contextual map node",
     }
-    encoded_outputs = ("scene_tokens", "entity_keys", "scene_row_mapping") if training else ("scene_tokens", "entity_keys")
+    encoded_outputs = ("scene_tokens", "preview_keys", "scene_row_mapping") if training else ("scene_tokens", "preview_keys")
     nodes: list[JSONValue] = [
         _node("Public entities", "Entity Embedding", ("public_entity_recipes",), "entity_tokens",
               embedding_width=config.embedding_width or width, output_width=width,
@@ -105,16 +103,11 @@ def render_model_preview(
               normalization=config.embedding_normalization, **sizes["embedding"]),
         _node("Public scene encoding", "Scene Encoder",
               ("entity_tokens", "public_entity_recipes", "legal_action_routes"), encoded_outputs,
-              relations="Relation-enhanced entity keys",
-              combat_details="Typed projections fold details into their owning rows",
-              compression="Grouped Transformer with a sparse final readout",
-              compression_width=compression_width, compression_heads=compression_heads,
-              compression_layers=config.compression.layers, compression_sharing=config.compression.sharing,
-              compression_feed_forward_width=compression_hidden,
-              compression_projection="Identity" if compression_width == width else "Linear adapters",
-              permanent_deck="The same public deck queries apply across scenes.",
-              combat_piles=list(PILE_SECTIONS[1:]), pile_tokens_per_section=PILE_QUERIES,
-              map_summary="Context and travel keys query reachable public map nodes, weighted by graph distance.",
+              visibility="Scene-scoped visibility (combat hides map & deck; travel keeps reachable map; noncombat depth-limited map)",
+              noncombat_map_depth=config.noncombat_map_depth,
+              leaf_folds=list(LEAF_FOLD_KINDS),
+              relations="Degree-normalized bidirectional relations with local owner tags and output RMSNorm",
+              map_propagation="Multi-hop degree-normalized bidirectional propagation on visible map_child edges",
               **sizes["scene_encoding"]),
         _node("Settled decision history", "MinGRU", ("settled_history",), "history_tokens",
               layers=config.history_layers, width=history_width,
@@ -122,35 +115,35 @@ def render_model_preview(
               pooling_heads=config.history_heads or config.heads,
               recurrence="Independent state per slot, shared MinGRU weights",
               output_slots=config.history_slots, output_width=width,
-              output_projection="Shared linear projection per slot" if history_width != width else "Identity",
+              output_projection="RMSNorm + shared linear projection per slot",
               **sizes["history"]),
-        _node("Action slots", "Learned Tokens", (), "action_slots", slots=["operation", "source", "target"],
+        _node("Scene summary slot", "Learned Token", (), "scene_summary", slots=["summary"],
               **sizes["action_slots"]),
-        _node("Public scene", "Scene Transformer", ("scene_tokens", "history_tokens", "action_slots"),
+        _node("Public scene", "Scene Transformer", ("scene_tokens", "history_tokens", "scene_summary"),
               "actor_residual", schedule=config.actor_scene_layers, layers=config.scene_layers,
               distinct_blocks=len(set(config.actor_scene_layers)), **scene_attributes, **sizes["actor_scene"]),
-        _node("Action route scoring", "Dot Product", ("actor_residual", "entity_keys", "legal_action_routes"),
+        _node("Action route scoring", "SwiGLU MLP", ("actor_residual", "preview_keys", "legal_action_routes"),
               "action_scores", **policy_attributes, **sizes["action_scoring"]),
         _node("Choice prefix", "Choice Controls", (choice_source, "legal_action_routes"), "choice_prefix",
               source="Replay the recorded action" if training else "Previously sampled choices",
-              context="Operation, choice bounds and picked candidate history"),
-        _node("Next choice scoring", "Dot Product", ("actor_residual", "entity_keys", "choice_prefix"), "choice_scores",
-              readout="Condition the slots on the prefix and score legal next choices"),
+              context="Contextual summary, parent action, dedicated choice bounds and picked contextual entities"),
+        _node("Next choice scoring", "SwiGLU MLP", ("actor_residual", "choice_prefix"), "choice_scores",
+              readout="Score legal next choices using post-backbone contextual entity representations H"),
     ]
     if training:
         inputs.append("committed_action")
         outputs.append("predicted_entity_rows")
         nodes.extend((
-            _node("Append committed action", "Action Tokens", ("actor_residual", "entity_keys", "committed_action"),
-                  "augmented_scene", tokens="Operation, typed operands, choice completion and selected entities"),
-            _node("Action-conditioned scene", "Scene Transformer", ("augmented_scene",), "conditioned_scene",
+            _node("Append committed action", "Action Tokens", ("actor_residual", "committed_action"),
+                  "augmented_scene", tokens="Operation, typed contextual operands, choice completion and selected entities"),
+            _node("Action-conditioned successor", "Thin Successor Transformer", ("augmented_scene",), "conditioned_scene",
                   schedule=config.successor_scene_layers, layers=len(config.successor_scene_layers),
                   blocks_reused_from_actor="".join(dict.fromkeys(letter for letter in config.successor_scene_layers
                                                                  if letter in config.actor_scene_layers)),
+                  gradient_balancing="Asymmetric PCGrad + relative gradient norm cap at trunk boundary H",
                   **scene_attributes, **sizes["successor_scene"]),
             _node("Successor entity prediction", "Entity Rows", ("conditioned_scene", "scene_row_mapping"),
-                  "predicted_entity_rows", readout="Read retained entity rows at mapped scene positions",
-                  combat_pile_readout="Predict changed pile summaries against EMA-encoded successor piles",
+                  "predicted_entity_rows", readout="Independent RMSNorm + Linear head against unit-RMS EMA visible targets",
                   output_width=width),
         ))
         if (critic := config.critic) is not None:
@@ -171,7 +164,7 @@ def render_model_preview(
                 )
             nodes.append(_node(
                 "Privileged value estimation", "Critic Transformer" if critic.layers else "Critic Masked Pooling",
-                ("entity_tokens", "history_tokens", "privileged_columns"), critic_outputs, **critic_attributes,
+                ("scene_tokens", "history_tokens", "privileged_columns"), critic_outputs, **critic_attributes,
             ))
 
     # Netron detects native messages by the signature at the start of the file.

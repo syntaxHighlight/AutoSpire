@@ -44,7 +44,7 @@ def recipe_policy(table_size: int, config: ModelConfig, *, critic_move_count: in
         critic=config.critic, critic_move_count=critic_move_count,
         embedding_width=config.embedding_width, embedding_precision=config.embedding_precision,
         embedding_normalization=config.embedding_normalization, history_width=config.history_width,
-        history_heads=config.history_heads, compression=config.compression,
+        history_heads=config.history_heads, noncombat_map_depth=config.noncombat_map_depth,
     )
     model.configuration = config
     return model
@@ -89,6 +89,7 @@ class RecipeActor:
     ) -> None:
         self._model_source = model
         self.model: RecipePolicy
+        self._restore_uncached = False
         self._width = width
         self._producers = width
         self._wait_seconds = wait_seconds
@@ -105,7 +106,16 @@ class RecipeActor:
     async def __aenter__(self) -> Self:
         try:
             source = self._model_source
-            self.model = source if isinstance(source, RecipePolicy) else await self.run(source)
+            if isinstance(source, RecipePolicy):
+                self.model = source
+                self._restore_uncached = not source._cache_frozen
+                await self.run(self.model.enable_frozen_cache)
+            else:
+                def build() -> RecipePolicy:
+                    model = source()
+                    model.enable_frozen_cache()
+                    return model
+                self.model = await self.run(build)
         except BaseException:
             self._executor.shutdown()
             raise
@@ -119,6 +129,8 @@ class RecipeActor:
         self._ready.put_nowait(None)
         try:
             await self._task
+            if self._restore_uncached:
+                await self.run(self.model.disable_frozen_cache)
         finally:
             self._executor.shutdown()
 
@@ -131,7 +143,8 @@ class RecipeActor:
     ) -> Choice:
         position, history = self._histories.get(run_id, (0, None))
         started = perf_counter()
-        prepared = self.model.prepare_decision(decision)
+        cached_layout = steps[-1].after_scene if steps and steps[-1].after is decision else None
+        prepared = self.model.prepare_decision(decision, layout=cached_layout)
         work = prepared.entities.row_count + prepared.entities.indices.size
         root_work = work + self.model.scene_encoder.rollout_work(prepared.encoding)
         self._preparation_total += perf_counter() - started
@@ -143,7 +156,7 @@ class RecipeActor:
             key = root.next_key
             prefix = await publish_prefix(ordinal, (), None)
             while True:
-                draw = await self._draw(_PrefixInputs(state, ordinal, prefix), key, work)
+                draw = await self._draw(_PrefixInputs(state, ordinal, prefix), key, 1)
                 probability += draw.logp
                 key = draw.next_key
                 if draw.token == "submit":
@@ -203,19 +216,24 @@ class RecipeActor:
                 tuple(item.history for _, item, _, _ in roots), tuple(item.unsettled for _, item, _, _ in roots),
             )
             decisions = self.model.decisions(tuple(item.prepared for _, item, _, _ in roots), histories)
-            root_samples = self.model.sample_roots(decisions, tuple(draw for _, _, _, draw in roots))
-            if len(roots) > 1:
-                # Materialize the per-run carries before publishing them, so a pending
-                # gather cannot keep the other runs' batch storage alive.
-                carries = [history.recurrent for (_, item, _, _), history in zip(roots, histories, strict=True)
-                           if item.unsettled and history is not None]
-                mx.eval([sample.logp for sample in root_samples], carries)
-            for (index, _, next_key, _), sample, state in zip(roots, root_samples, decisions, strict=True):
-                results[index] = _Draw(sample.command_ordinal, sample.logp.item(), next_key, state)
+            ordinals_arr, root_logps = self.model.sample_roots_arrays(
+                decisions, tuple(draw for _, _, _, draw in roots),
+            )
+            # Single Metal sync barrier for sampled ordinals, log-probabilities, and recurrent carries.
+            carries = [history.recurrent for (_, item, _, _), history in zip(roots, histories, strict=True)
+                       if item.unsettled and history is not None] if len(roots) > 1 else []
+            mx.eval(ordinals_arr, root_logps, carries)
+            ordinal_values = ordinals_arr.tolist()
+            logp_values = root_logps.tolist()
+            for (index, _, next_key, _), ordinal_val, logp_val, state in zip(
+                roots, ordinal_values, logp_values, decisions, strict=True,
+            ):
+                results[index] = _Draw(int(ordinal_val), float(logp_val), next_key, state)
         if prefixes:
             prefix_samples = self.model.sample_prefixes(tuple(request for _, _, request in prefixes))
-            for (index, next_key, request), (token, logp) in zip(prefixes, prefix_samples, strict=True):
-                results[index] = _Draw(token, logp.item(), next_key, request[0])
+            prefix_logps = mx.stack([logp for _, logp in prefix_samples]).tolist()
+            for (index, next_key, request), (token, _), logp_val in zip(prefixes, prefix_samples, prefix_logps, strict=True):
+                results[index] = _Draw(token, float(logp_val), next_key, request[0])
         return [results[index] for index in range(len(batch))]
 
     async def _dispatch(self) -> None:

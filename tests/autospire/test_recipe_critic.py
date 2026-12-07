@@ -232,3 +232,49 @@ def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
     definitions = nn.Embedding(4, 16)
     assert mx.array_equal(default(sections, history, sections, sections, inputs, definitions),
                           explicit(sections, history, sections, sections, inputs, definitions)).item()
+
+
+@pytest.mark.parametrize("layers", [0, 2])
+@pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
+def test_critic_forward_packed_matches_per_frame_call_and_gradients(layers: int, dtype: mx.Dtype) -> None:
+    mx.random.seed(91)
+    model = CriticHead(32, 8, heads=2, layers=layers, feed_forward_width=48, definition_width=16, compute_dtype=dtype)
+    definitions = nn.Embedding(4104, 16)
+    e0 = mx.random.normal((7, 32)).astype(dtype)  # visible scene rows (7)
+    e1 = mx.random.normal((5, 32)).astype(dtype)  # visible scene rows (5)
+    e2 = mx.random.normal((6, 32)).astype(dtype)  # visible scene rows (6)
+    h0 = mx.random.normal((2, 32)).astype(mx.float32)
+    h1 = mx.random.normal((2, 32)).astype(mx.float32)
+    h2 = mx.random.normal((2, 32)).astype(mx.float32)
+    inputs = (
+        CriticInputs("d0", _draw((4097, 4098), (0, 1)), _encounters(4100), None,
+                     _moves((1, 0), (2, 3)), _rooms((2, 0), (1, 5))),
+        CriticInputs("d1", None, None, _encounters(4101, 4102), _moves((0,), (1,)), None),
+        CriticInputs("d2", _draw((4099,), (2,)), None, None, None, _rooms((3, 1), (2, 4))),
+    )
+
+    def ref_fn(all_ent: mx.array, all_hist: mx.array) -> mx.array:
+        ent_list = [all_ent[:7], all_ent[7:12], all_ent[12:]]
+        hist_list = [all_hist[:2], all_hist[2:4], all_hist[4:]]
+        enemies = [all_ent[:2], all_ent[8:10], all_ent[:0]]
+        rooms = [all_ent[2:5], all_ent[:0], all_ent[12:16]]
+        return model(ent_list, hist_list, enemies, rooms, inputs, definitions)
+
+    def packed_fn(all_ent: mx.array, all_hist: mx.array) -> mx.array:
+        # Gather enemy anchors matching inputs: d0 -> rows (1, 0) of e0[:2]; d1 -> row (0,) of e1[1:3] (all_ent[8]).
+        packed_enemies = mx.stack((all_ent[1], all_ent[0], all_ent[8]))
+        # Gather room anchors matching inputs: d0 -> rows (2, 0) of e0[2:5] (4, 2); d2 -> rows (3, 1) of e2[:4] (15, 13).
+        packed_rooms = mx.stack((all_ent[4], all_ent[2], all_ent[15], all_ent[13]))
+        return model.forward_packed(all_ent, (0, 7, 12, 18), packed_enemies, packed_rooms, all_hist, 2, inputs, definitions)
+
+    packed_ent = mx.concatenate((e0, e1, e2))
+    packed_hist = mx.concatenate((h0, h1, h2))
+    expected = ref_fn(packed_ent, packed_hist)
+    actual = packed_fn(packed_ent, packed_hist)
+    tol = 1e-5 if dtype == mx.float32 else 1e-3
+    np.testing.assert_allclose(np.asarray(actual), np.asarray(expected), atol=tol, rtol=tol)
+
+    g_ref = mx.grad(lambda e, h: mx.sum(ref_fn(e, h)), argnums=(0, 1))(packed_ent, packed_hist)
+    g_act = mx.grad(lambda e, h: mx.sum(packed_fn(e, h)), argnums=(0, 1))(packed_ent, packed_hist)
+    for left, right in zip(g_act, g_ref, strict=True):
+        np.testing.assert_allclose(np.asarray(left.astype(mx.float32)), np.asarray(right.astype(mx.float32)), atol=tol, rtol=tol)

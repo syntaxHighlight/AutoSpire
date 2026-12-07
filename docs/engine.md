@@ -117,33 +117,25 @@ C# 发布嵌入索引、系数、行偏移、行关系、合法动作路由和�
 
 Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前应用 RMSNorm，末层残差后再应用一次 RMSNorm。BF16 模式下，全场景矩阵乘法使用 BF16，按需读出的末层使用 FP32。残差流、归一化统计、场景最终输出和注意力的跨 tile QKV 梯度归并也使用 FP32。手写 Metal 内核融合嵌入查表、加权和分段聚合。 [模型实现](../src/autospire/mlx_model/recipe_policy.py)
 
-每次设备调用把多个场景的有效 token 连续打包，由 `int32` 偏移标记各场景边界并隔离注意力。容量分桶只在整包末尾预留填充，场景段之间直接相接。QKV 投影、RMSNorm 和 SwiGLU 都在打包缓冲区执行。全场景路径使用分块 SIMD Metal 注意力，支持 8 到 64 的 8 的倍数头宽。按需读出只投影请求行的 Q，同一场景的全部 token 仍提供 K/V。 [注意力实现](../src/kernels/mlx_scene_attention.py) · [读出分派](adr/0008-recipe-action-and-successor-passes.md#现行实现)
+每次设备调用把多个场景的有效 token 连续打包，由 `int32` 偏移标记各场景边界并隔离注意力。容量分桶只在整包末尾预留填充，场景段之间直接相接。QKV 投影、RMSNorm 和 SwiGLU 都在打包缓冲区执行。全场景路径使用分块 SIMD Metal 注意力，支持 8 到 64 的 8 的倍数头宽。按需读出只投影请求行的 Q，同一场景的全部 token 仍提供 K/V。 [注意力实现](../src/kernels/mlx_scene_attention.py) · [现行架构决定](adr/0011-visible-scene-interactive-policy.md)
 
-场景编码器将附属行通过 `Linear + SiLU + 残差加法` 合入其主体。公开地图和各类牌堆分别进入场景压缩 Transformer，前段让组内实体交互，末层只读出少量摘要查询。战斗内外都用两个可学习查询汇总公开永久牌组，牌组操作按原生行号获取候选键。战斗另外汇总抽牌、弃牌和消耗堆。地图上下文以公开当前位置为起点，将可达节点的读出写入已有上下文。合法去向在评分时使用楼层、同层从左到右的合法名次及各自可达节点的读出，采样后提交原生动作序号。场景首段用操作、来源、目标查询给合法候选打分，逐目标预览行供动作匹配。根和每个选择前缀各自归一化。
+场景按当前决策类型划分可见域，不再使用压缩 Transformer：战斗场景隐藏 `map_nodes` 与永久 `deck`，完整保留活牌堆（`hand`/`draw`/`discard`/`exhaust`）、敌人、能力、药水、遗物、充能球与宠物；地图旅行场景保留全部可达 `map_nodes`；其余非战斗场景保留永久 `deck` 以及由 `noncombatMapDepth`（默认 `2`，`0` 表示隐藏）控制的前方可达地图节点。所有场景统一以度归一化（`1 / sqrt(deg)`）和有界位置调制将 `intent`、`parameter`、`upgrade_preview` 等 10 类纯叶子属性折叠进宿主实体；`power`/`orb`/`relic`/`potion`/`pet` 保持独立 token 并以局部正弦 `owner_tag` + 双向度归一化关系绑定归属；可见 `map_child` 子图执行多跳双向图传播，编码器出口应用 `output_norm`（`RMSNorm`）。
 
-模型 YAML 的 `compression` 控制压缩 Transformer。以下是默认训练预设中的设置。
+场景首部使用单个 `scene_summary` 槽与经 `RMSNorm + Linear` 投影的 MinGRU 历史槽。动作根与选择前缀均直接读取主干最终归一化输出 `H` 上的实体表征与 `h_summary`（战斗逐目标预览行读取 `preview_keys`），经 2 层 SwiGLU 交互头在合法域内评分；选择前缀另以专用线性层编码 `(min, max, picked)` 边界。
 
-```yaml
-compression:
-  width: 128
-  heads: 4
-  layers: 2
-  sharing: shared
-```
-
-省略 `width` 和 `heads` 时沿用场景配置。`heads` 须整除 `width`，BF16 沿用场景注意力的每头宽度约束。压缩器复用主干的 RMSNorm 和 SwiGLU Transformer block。宽度相同时，输入和输出恒等直通，前馈宽度沿用主干设置。宽度不同时，通过线性层转换，并按压缩宽度计算默认前馈宽度。`layers` 包含末层读出，设为 1 时由摘要查询直接读取原始组。`shared` 让五类输入共用 Transformer 权重。`perGroup` 为地图、永久牌组、抽牌、弃牌和消耗堆各建独立 Transformer。两种方式都按组隔离注意力，保留相同的摘要行数。
-
-后继段复用首段的残差流，只追加实际操作和选择，读出有连续性证据的实体和同场战斗的抽牌、弃牌、消耗堆摘要。标签由真实后态的场景编码器 EMA 生成，停止目标侧梯度，已证移除单独编码。Critic 使用独立权重读取公开地图摘要、其他公开实体、历史和同修订特权摘要。后继和 Critic 末层保留全场 K/V，只生成请求的读出行。启用信用修正时，同一次 Critic 前向提供固定信用和价值回归。价值回归与策略、后继共享历史批，各自规划设备批。 [动作和后继前向](adr/0008-recipe-action-and-successor-passes.md)
+后继段使用独立薄块（默认 `sceneLayers: "[A-L] | M"`）及独立 `successor_norm` / `successor_out`，从主干输出 `base` 续算动作条件化后继，仅监督前后态均可见的实体与已证移除。目标由真实后态的场景编码器 EMA 生成并做无参逐行单位 RMS 归一化。在主干出口 `H` 处通过单次反传内的非对称 PCGrad + 相对梯度范数截断（`differenceGradCap`，默认 `0.2`）平衡辅助梯度；`differenceGradCap: 0` 跳过后继前向与 EMA 推进。Critic 复用经 `stop_gradient` 截断的可见关系编码视图、MinGRU 历史和同修订特权列（隐藏的问号房地图节点按需查表补齐锚点）。 [架构决定](adr/0011-visible-scene-interactive-policy.md)
 
 `autospire_recipe_prefix` 接收场景修订、原动作路由、已选前缀及可选的待添加目标，返回新前缀、选中行和合法后继。训练和回放使用当时发布的合法后继。添加只更新选择前缀，确认或取消通过 `action` 执行一次完整动作；该动作的 logP 是根和各选择步的 logP 之和。原生结算后推进一次 MinGRU 历史。 [前缀接口](../src/autospire/engine/session.py)
 
 | 配置 | 作用 |
 | --- | --- |
-| `sceneLayers` | 场景层执行顺序，如 `ABCABC DE \| DE`。左侧给动作评分，右侧续算后继。同一字母共用权重，空格仅用于阅读。`[A-D]` 按字母顺序展开为 `ABCD`，在 YAML 中用引号包住整个值。 |
+| `sceneLayers` | 场景层执行顺序，如 `"[A-L] \| M"`。左侧为主干，右侧为薄后继块。同一字母共用权重，空格仅用于阅读。`[A-L]` 按字母顺序展开，在 YAML 中用引号包住整个值。 |
+| `noncombatMapDepth` | 非战斗场景（商店、篝火、奖励、事件等）保留的前方可达地图跳数，默认 `2`，`0` 表示隐藏。 |
 | `groupsPerRound`、`groupSize`、`rolloutConcurrency` | 每轮开局数、每个开局的计划槽数、同时运行的引擎数。 |
 | `maxPolicyLag` | 已提交优化器更新数的滞后上限，默认 0，采集与更新串行。设为 1 启用下一轮预取。当前只有一轮预取，实际最大滞后为 1。可在续训时修改。 |
+| `differenceWeight`、`differenceGradCap` | 后继预测损失权重（默认 `1.0`）与主干出口 `H` 处非对称 PCGrad 的相对梯度范数截断上限（默认 `0.2`）。任一设为 `0` 均跳过后继前向与 EMA 推进。 |
 | `sceneEncoderEmaDecay` | 后继目标编码器的 EMA 衰减率，默认 0.98。每次成功更新后推进，检查点保存其权重。 |
-| `rolloutBatchSize`、`rolloutBatchWorkLimit`、`rolloutBatchWaitMilliseconds` | 就绪决策的目标批宽、工作量上限和凑批等待。工作量包含根决策的组内压缩，选择前缀复用根状态。 |
+| `rolloutBatchSize`、`rolloutBatchWorkLimit`、`rolloutBatchWaitMilliseconds` | 就绪决策的目标批宽、工作量上限和凑批等待。工作量包含根决策的场景关系编码，选择前缀复用根状态。 |
 | `trainingMemoryBudgetMiB` | RLOO 更新的 MLX 活跃内存峰值估算上限，默认 12288 MiB。约 16 GiB 的总内存目标另外预留 4 GiB 给缓存、主机数据和引擎。 |
 | `mlxCacheLimitMiB` | MLX 空闲缓冲的缓存上限。 |
 | `adaptiveRollout` | 可选的引擎并发搜索。使用固定配置时设为 `null`。 |
@@ -154,7 +146,7 @@ compression:
 
 `train --debug-validation` 会在同版轮次按训练批次重算完整动作的 logP，并与在线采样记录比较。BF16 样例的误差阈值为 `0.005`。滞后轮次校验记录的行为 logP，并用它计算策略损失的权重。正常训练在更新前验证归约目标、累积梯度和候选优化器状态的有限性。
 
-`metrics.json` 记录采集和资格墙钟、更新墙钟、实际批宽、训练内存估算峰值 `estimatedPeakActiveBytes`、CPU 准备及设备服务时间。`rloo_round_committed` 给出有效策略决策数、提交间隔、重叠时长、实际滞后和 MLX 活跃峰值。实验与检查点身份绑定现行架构 `recipe-swiglu-rmsnorm-mingru-scene-encoder-v7` 及模型配置。此次架构使用新实验目录。归档行为分数随采样时的策略身份一起保存。
+`metrics.json` 记录采集和资格墙钟、更新墙钟、实际批宽、训练内存估算峰值 `estimatedPeakActiveBytes`、CPU 准备及设备服务时间，以及非对称 PCGrad 遥测（`differenceGradCos`、`differenceGradConflictFraction`、`differenceGradRawRatio`、`differenceGradEffectiveRatio`）。`rloo_round_committed` 给出有效策略决策数、提交间隔、重叠时长、实际滞后和 MLX 活跃峰值。实验与检查点身份绑定现行架构 `recipe-swiglu-rmsnorm-mingru-visible-scene-v8` 及模型配置。此次架构使用新实验目录。归档行为分数随采样时的策略身份一起保存。
 
 每组记录计划与有效局数、胜局数、第一幕 Boss 击败数、平均进度和组内分数标准差。每轮另记录同分组数、留一优势的平均绝对值和非零比例，以及实际进入策略损失的决策比例。本节示例的训练和评估都用 `standard_unlocked` 按种子选择第一幕，每 32 轮在同一组 64 个留出开局上评估。
 
@@ -196,16 +188,17 @@ uv run --project . --locked autospire train rloo-all-characters-adaptive \
 
 模型配置中加入 `critic` 即可启用特权价值头。每轮的计划局数由训练配置中的 `groupsPerRound × groupSize` 决定。 [模型 YAML](../configs/models/scene-20m-mingru-critic.yaml) · [训练 YAML](../configs/training/rloo-critic.yaml)
 
-独立的价值 Transformer 读取公开地图摘要、其他公开实体、MinGRU 历史和特权摘要。真实抽牌序列、普通和精英遭遇前缀、敌招和合法问号房预览各最多使用一个 token。价值与策略共用公开实体嵌入及历史编码。特权卡牌和遭遇的定义嵌入在等宽时直接进入价值编码，异宽时做线性投影。主读出在所有决策预测整局剩余进度，辅助读出在战斗决策预测本战存活（存活 `10/191`，失败 0）。对战斗决策先将两个平方误差相加，再按 Critic 的阶段设置汇总。战斗存活 MSE 按战斗决策平均，单独记录。
+独立的价值 Transformer 复用经 `stop_gradient` 截断的可见关系编码场景视图、MinGRU 历史和特权摘要。真实抽牌序列、普通和精英遭遇前缀、敌招和合法问号房预览各最多使用一个 token（战斗中隐藏的问号房地图节点按需查表生成锚点）。价值与策略共用公开实体嵌入及历史编码。特权卡牌和遭遇的定义嵌入在等宽时直接进入价值编码，异宽时做线性投影。主读出在所有决策预测整局剩余进度，辅助读出在战斗决策预测本战存活（存活 `10/191`，失败 0）。对战斗决策先将两个平方误差相加，再按 Critic 的阶段设置汇总。战斗存活 MSE 按战斗决策平均，单独记录。
 
 更新前用冻结权重计算信用。战斗 GAE 递推到本战最后一步，用下一个真实决策点的整局剩余价值作引导。终局以真实终局分结算奖励，末值为 0。局部 GAE 减去本战首个决策的整局剩余残差，再按权重修正整局 RLOO 优势。局外 GAE 在真实局外决策间递推，以首次局外决策的整局剩余残差为基准。新的价值目标和辅助输出需要使用新实验目录。 [信用公式与输入](../specs/privileged-critic-input-20261201.md)
 
 | 配置位置 | 字段 | 默认值与含义 |
 | --- | --- | --- |
-| 模型 | `embeddingWidth`、`embeddingPrecision`、`embeddingNormalization` | 词表的宽度与加权聚合精度默认跟随场景，归一化默认 `none`，也可设 `rmsnorm`。聚合后按需投影到场景宽度。 |
+| 模型 | `embeddingWidth`、`embeddingPrecision`、`embeddingNormalization` | 词表的宽度与加权聚合精度默认跟随场景，归一化默认 `rmsnorm`，也可设 `none`。聚合后按需投影到场景宽度。 |
+| 模型 | `noncombatMapDepth` | 非战斗场景保留的前方可达地图跳数，默认 `2`，`0` 表示隐藏。 |
 | 模型 | `feedForwardWidth` | 场景 SwiGLU 前馈宽度，默认按场景宽度自动计算。 |
-| 模型 | `historySlots`、`historyLayers` | 每个历史槽独立递推，所有槽共用同一套 MinGRU 权重。 |
-| 模型 | `historyWidth`、`historyHeads` | MinGRU 宽度和池化头数默认跟随场景。宽度不同时，各槽用同一个线性层投影到场景宽度。 |
+| 模型 | `historySlots`、`historyLayers` | 每个历史槽独立递推，所有槽共用同一套 MinGRU 权重，出口统一经 `RMSNorm + Linear` 投影到场景宽度。 |
+| 模型 | `historyWidth`、`historyHeads` | MinGRU 宽度和池化头数默认跟随场景。 |
 | 模型 `critic` | `layers` | 默认 1 层，设为 0 使用池化。每层继承主干的宽度、头数、SwiGLU 宽度和计算精度。 |
 | 模型 `critic` | `readoutHiddenWidth`、`readoutLayers` | 价值读出默认使用主干 SwiGLU 宽度和一层隐藏层。将 `readoutLayers` 设为 0 使用线性读出。 |
 | 训练 | `learningRateSchedule`、`warmupUpdates`、`decayUpdates`、`minLearningRateRatio` | 默认恒定且无预热。线性或余弦调度需要指定衰减长度。按实际优化器更新计数，续训从检查点步数恢复。 |

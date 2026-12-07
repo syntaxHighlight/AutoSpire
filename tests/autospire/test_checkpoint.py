@@ -206,7 +206,7 @@ def test_checkpoint_binds_recipe_model_architecture(tmp_path: Path, architecture
     manifest_path = saved.directory / "checkpoint.json"
     manifest = json.loads(manifest_path.read_bytes())
     policy = manifest["policy"]
-    assert policy.pop("model_architecture") == "recipe-swiglu-rmsnorm-mingru-scene-encoder-v7"
+    assert policy.pop("model_architecture") == "recipe-swiglu-rmsnorm-mingru-visible-scene-v8"
     assert policy["input_schema"] == "recipe-scene-input-v1"
     assert policy["configuration"] == MODEL
     if architecture is not None:

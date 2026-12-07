@@ -1,15 +1,17 @@
 ---
 id: ADR-0008
 date: 2026-11-29
-status: accepted
+status: superseded
 deciders: [项目维护者]
 supersedes: []
-superseded_by: null
+superseded_by: ADR-0011
 ---
 
 # Python 配方模型的动作与后继前向
 
-## 现行实现
+> **已被取代**：本文记录的 v7 场景压缩、三查询预主干点积动作头、共享后继末层与原始无边 Critic 视图已由 [ADR-0011](0011-visible-scene-interactive-policy.md)（`recipe-swiglu-rmsnorm-mingru-visible-scene-v8`）取代。以下保留 v7 历史记录。
+
+## v7 历史实现
 
 - `sceneLayers` 用 `ABCABC DE | DE` 描述执行顺序。相同字母指向同一组权重。竖线左侧读取操作、来源、目标查询、MinGRU 历史和场景编码器输出。输出查询与操作、带角色的标量或类别值以及由原生行号定位的实体键做点积。当前战斗的逐目标预览行放在候选评分分支。根和各选择前缀各自在合法域内做 Softmax。
 - 场景编码器按关系以 `Linear + SiLU + 残差加法` 把附属信息合入主体，再打包公开地图、永久牌组、抽牌、弃牌和消耗堆，各组独立计算注意力。场景压缩 Transformer 有自己的宽度、头数和层数。前段在组内交互，末层只输出摘要查询。默认五类共用 Transformer 权重，`perGroup` 给每类独立的 Transformer，输入和输出投影仍共享。

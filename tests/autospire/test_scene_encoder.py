@@ -1,197 +1,147 @@
 import mlx.core as mx
+import numpy as np
 import pytest
 from mlx import nn
 
-from autospire.config import SceneCompressionConfig, scene_feed_forward_width
 from autospire.mlx_model.scene_encoder import SceneEncoder
-from autospire.mlx_model.scene_layout import MapReadout, SceneEncoding, SceneLayout
+from autospire.mlx_model.scene_layout import SceneEncoding, SceneLayout
+from autospire.recipes import RecipeRelation
 
 pytestmark = pytest.mark.metal
 
 
-def test_default_compression_uses_the_same_stack_for_map_and_deck() -> None:
+def test_degree_normalized_fold_and_bidirectional_relations_keep_rms_bounded() -> None:
     mx.random.seed(518)
-    encoder = SceneEncoder(16, 2, {"map_child": 0})
-    layout = SceneEncoding(5, None, (0,), (range(3, 5),), (), (), (MapReadout(0, ((1, 0), (2, 1))),))
-    rows = mx.random.normal((5, 16))
+    encoder = SceneEncoder(32, {"power": 0, "parameter": 1})
+    # Compare degree 1 vs degree 20 on the same owner: degree normalization 1/sqrt(deg)
+    # plus output_norm keeps row magnitudes tightly bounded regardless of fan-in.
+    low_edges = (RecipeRelation(0, 1, "power", 0),)
+    high_edges = tuple(RecipeRelation(0, i + 1, "power", i) for i in range(20))
+    low_layout = SceneEncoding(2, None, None, (), low_edges)
+    high_layout = SceneEncoding(21, None, None, (), high_edges)
 
-    def objective(module: SceneEncoder, first: int, stop: int) -> mx.array:
-        tokens, = module((layout,), rows).tokens
-        return mx.sum(mx.square(tokens[first:stop]))
+    base = mx.random.normal((21, 32))
+    low_tok, high_tok = encoder((low_layout, high_layout), mx.concatenate((base[:2], base))).tokens
+    low_rms = mx.sqrt(mx.mean(mx.square(low_tok[0]))).item()
+    high_rms = mx.sqrt(mx.mean(mx.square(high_tok[0]))).item()
+    assert 0.5 < low_rms < 1.5
+    assert 0.5 < high_rms < 1.5
+    # Verify position modulation stays bounded even at large position indices.
+    far_edges = (RecipeRelation(0, 1, "power", 10_000),)
+    far_layout = SceneEncoding(2, None, None, (), far_edges)
+    far_tok, = encoder((far_layout,), base[:2]).tokens
+    assert mx.all(mx.isfinite(far_tok)).item()
+    far_rms = mx.sqrt(mx.mean(mx.square(far_tok[0]))).item()
+    assert 0.5 < far_rms < 1.5
 
-    value_and_grad = nn.value_and_grad(encoder, objective)
-    for first, stop in ((0, 1), (1, 3)):
-        _, grads = value_and_grad(encoder, first, stop)
-        stacks = grads["compression_stacks"]
-        assert tuple(stacks) == ("shared",)
-        for block in stacks["shared"]["blocks"]:
-            assert mx.any(block["self_attention"]["query_proj"]["weight"] != 0).item()
 
+def test_owner_tag_and_bidirectional_relations_distinguish_swapped_power_ownership() -> None:
+    mx.random.seed(519)
+    encoder = SceneEncoder(16, {"power": 0})
+    # Two identical enemies (rows 0, 1) and two distinct powers (rows 2, 3).
+    enemy = mx.random.normal((1, 16))
+    powers = mx.random.normal((2, 16))
+    rows = mx.concatenate((enemy, enemy, powers))
 
-def test_equal_width_compression_inherits_feed_forward_and_needs_no_adapters() -> None:
-    inherited = SceneEncoder(16, 2, {"map_child": 0}, feed_forward=24)
-    assert isinstance(inherited.compression_in, nn.Identity)
-    assert isinstance(inherited.compression_out, nn.Identity)
-    assert inherited.compression_stacks["shared"].blocks[0].feed_forward_out.weight.shape == (16, 24)
-
-    narrower = SceneEncoder(16, 2, {"map_child": 0}, SceneCompressionConfig(width=8, heads=1), feed_forward=24)
-    assert isinstance(narrower.compression_in, nn.Linear)
-    assert isinstance(narrower.compression_out, nn.Linear)
-    assert narrower.compression_in.weight.shape == (8, 16)
-    assert narrower.compression_out.weight.shape == (16, 8)
-    assert narrower.compression_stacks["shared"].blocks[0].feed_forward_out.weight.shape == (
-        8, scene_feed_forward_width(8, None),
+    # Binding A: enemy 0 owns power 2, enemy 1 owns power 3.
+    bind_a = SceneEncoding(
+        4, None, None, (),
+        (RecipeRelation(0, 2, "power", 0), RecipeRelation(1, 3, "power", 0)),
+        owner_tags=((0, 0), (1, 1), (2, 0), (3, 1)),
     )
-
-
-def test_rollout_work_accounts_for_group_shapes_and_compressor_depth() -> None:
-    encoder = SceneEncoder(16, 2, {})
-    sparse = SceneEncoder(16, 2, {}, SceneCompressionConfig(layers=1))
-    balanced = SceneEncoding(61, None, (), (range(30), range(30, 60)), (), ())
-    ragged = SceneEncoding(61, None, (), (range(59), range(59, 60)), (), ())
-    empty = SceneEncoding(61, None, (), (), (), ())
-    assert encoder.rollout_work(empty) == 0
-    assert encoder.rollout_work(ragged) > encoder.rollout_work(balanced)
-    assert encoder.rollout_work(ragged) > sparse.rollout_work(ragged)
+    # Binding B: enemy 0 owns power 3, enemy 1 owns power 2.
+    bind_b = SceneEncoding(
+        4, None, None, (),
+        (RecipeRelation(0, 3, "power", 0), RecipeRelation(1, 2, "power", 0)),
+        owner_tags=((0, 0), (1, 1), (2, 1), (3, 0)),
+    )
+    tok_a, tok_b = encoder((bind_a, bind_b), mx.concatenate((rows, rows))).tokens
+    # Swapping ownership changes both enemy representations and power representations.
+    assert not mx.allclose(tok_a[0], tok_b[0], atol=1e-4).item()
+    assert not mx.allclose(tok_a[1], tok_b[1], atol=1e-4).item()
+    assert not mx.allclose(tok_a[2], tok_b[2], atol=1e-4).item()
+    assert not mx.allclose(tok_a[3], tok_b[3], atol=1e-4).item()
+    # Furthermore, even if the two powers have IDENTICAL embeddings, their owner_tags
+    # distinguish which enemy they belong to.
+    same_powers = mx.concatenate((enemy, enemy, powers[:1], powers[:1]))
+    same_tok, = encoder((bind_a,), same_powers).tokens
+    assert not mx.allclose(same_tok[2], same_tok[3], atol=1e-4).item()
 
 
 @pytest.mark.parametrize("device", [mx.gpu, mx.cpu])
 @pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
-def test_map_readout_learns_owner_conditioned_weights_without_adding_tokens(
-    device: mx.DeviceType, dtype: mx.Dtype,
-) -> None:
+def test_multihop_map_propagation_and_target_encoding_parity(device: mx.DeviceType, dtype: mx.Dtype) -> None:
     with mx.stream(device):
-        mx.random.seed(517)
-        encoder = SceneEncoder(16, 2, {"map_child": 0})
-        layout = SceneEncoding(3, None, (0,), (), (), (), (MapReadout(0, ((1, 0), (2, 1))),))
-        short = SceneEncoding(2, None, (0,), (), (), (), (MapReadout(0, ((1, 1),)),))
-        no_map = SceneEncoding(1, None, None, (), (), ())
-        first = mx.random.normal((3, 16)).astype(dtype)
-        second = mx.concatenate((mx.random.normal((1, 16)).astype(dtype), first[1:]))
-        inputs = (first, second, first[:2], first[:1])
-        layouts = (layout, layout, short, no_map)
-        packed = mx.concatenate(inputs)
-        result = encoder(layouts, packed)
+        mx.random.seed(520)
+        encoder = SceneEncoder(16, {"power": 0, "intent": 1, "parameter": 2})
+        # Chain of 4 map nodes: 1 -> 2 -> 3 -> 4, node 0 (player), plus unrelated row 7.
+        edges = ((1, 2), (2, 3), (3, 4))
+        layout = SceneLayout(
+            row_count=8,
+            retained=(0, 1, 2, 3, 4, 7),
+            positions=(0, 1, 2, 3, 4, -1, -1, 5),
+            combat_row=None,
+            folds=((RecipeRelation(0, 5, "intent", 0), RecipeRelation(0, 6, "parameter", 0)),),
+            relations=(RecipeRelation(0, 1, "power", 0),),
+            owner_tags=((0, 0), (1, 0)),
+            map_edges=edges,
+            map_hops=3,
+        )
+        actor = layout.actor_encoding()
+        target_node = layout.target_encoding((1,))
+        target_player = layout.target_encoding((0,))
+        rows = mx.random.normal((8, 16)).astype(dtype)
+        # Change only leaf node 4 at hop 3: with map_hops=3, root node 1 must feel it.
+        altered = rows.at[4].add(mx.ones((16,), dtype=dtype) * 2.0)
 
-        for scene, rows, tokens in zip(layouts, inputs, result.tokens, strict=True):
-            separate, = encoder((scene,), rows).tokens
-            assert tokens.shape == (1, 16)
-            assert tokens.dtype == dtype
-            assert mx.allclose(tokens, separate, atol=1e-6 if dtype == mx.float32 else 0.008).item()
-        assert mx.array_equal(result.tokens[-1], inputs[-1]).item()
+        tok_base, = encoder((actor,), rows).tokens
+        tok_alt, = encoder((actor,), altered).tokens
+        assert not mx.allclose(tok_base[1], tok_alt[1], atol=1e-3).item()
 
-        # Both contexts see the same nodes. Only their queries can change the map residual.
-        left = result.tokens[0].astype(mx.float32) - first[:1].astype(mx.float32)
-        right = result.tokens[1].astype(mx.float32) - second[:1].astype(mx.float32)
-        assert not mx.allclose(left, right, atol=0.015).item()
+        # Packed target encodings must match the corresponding rows of full actor encoding.
+        assert target_node.input_rows is not None and target_player.input_rows is not None
+        node_rows = rows[mx.array(target_node.input_rows)]
+        player_rows = rows[mx.array(target_player.input_rows)]
+        packed = encoder((actor, target_node, target_player), mx.concatenate((rows, node_rows, player_rows)))
+        full_tok, sparse_node, sparse_player = packed.tokens
+        atol = 1e-5 if dtype == mx.float32 else 0.015
+        assert mx.allclose(full_tok[1:2], sparse_node, atol=atol).item()
+        assert mx.allclose(full_tok[0:1], sparse_player, atol=atol).item()
 
+        # Gradients must flow into map_up, map_down, owner_tag_weight, leaf_folds, and output_norm.
         def objective(module: SceneEncoder) -> mx.array:
-            tokens = mx.concatenate(module(layouts, packed).tokens).astype(mx.float32)
-            return mx.sum(mx.square(tokens))
+            return mx.sum(mx.square(module((actor,), rows).tokens[0].astype(mx.float32)))
 
         loss, grads = nn.value_and_grad(encoder, objective)(encoder)
         assert mx.isfinite(loss).item()
-        final_attention = grads["compression_stacks"]["shared"]["blocks"][-1]["self_attention"]
-        for name in ("query_proj", "key_proj"):
-            gradient = final_attention[name]["weight"]
-            assert mx.all(mx.isfinite(gradient)).item()
-            assert mx.any(gradient != 0).item()
-
-        def first_summary(rows: mx.array) -> mx.array:
-            return mx.sum(encoder(layouts, rows).tokens[0].astype(mx.float32))
-
-        row_gradients = mx.grad(first_summary)(packed)
-        assert mx.all(mx.any(row_gradients[1:3] != 0, axis=-1)).item()
-        assert mx.all(row_gradients[3:] == 0).item()
+        for key in ("map_up", "map_down", "relation_source", "relation_target", "output_norm"):
+            assert mx.any(grads[key]["weight"] != 0).item(), key
+        assert mx.any(grads["owner_tag_weight"] != 0).item()
+        assert mx.any(grads["reverse_relation_bias"] != 0).item()
+        assert mx.any(grads["fold_projection"]["intent"]["weight"] != 0).item()
 
 
-@pytest.mark.parametrize("device", [mx.gpu, mx.cpu])
-@pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
-@pytest.mark.parametrize("compression", [
-    SceneCompressionConfig(width=8, heads=1, layers=1),
-    SceneCompressionConfig(width=8, heads=1, layers=2, sharing="perGroup"),
-])
-def test_mixed_groups_agree_with_separate_and_sparse_scene_encoding(
-    device: mx.DeviceType, dtype: mx.Dtype, compression: SceneCompressionConfig,
-) -> None:
-    with mx.stream(device):
-        mx.random.seed(519)
-        encoder = SceneEncoder(16, 2, {"map_child": 0}, compression)
-        map_reads = (MapReadout(0, ((1, 0), (2, 1), (3, 1))), MapReadout(1, ((2, 1),)))
-        piles = (range(4, 6), range(6, 8), range(8, 10), range(10, 12))
-        layout = SceneLayout(13, (0, 12), (0, *([-1] * 11), 1), None, piles, (), (), frozenset({1}), map_reads)
-        actor = layout.actor_encoding()
-        target = layout.target_encoding((0,), (1, 3))
-        assert target.input_rows is not None
-        rows = mx.random.normal((13, 16)).astype(dtype)
-        target_rows = rows[mx.array(target.input_rows)]
-        packed = encoder((actor, target), mx.concatenate((rows, target_rows)))
-        real, sparse = packed.tokens
-        assert real.shape == (10, 16)
-        assert sparse.shape == (9, 16)
-        assert real.dtype == sparse.dtype == mx.float32
-        assert mx.array_equal(packed.row_keys[0][2:], rows[2:]).item()
-        assert mx.any(packed.row_keys[0][1] != rows[1]).item()
-        atol = 1e-6 if dtype == mx.float32 else 0.008
-        for encoding, values, tokens in ((actor, rows, real), (target, target_rows, sparse)):
-            separate, = encoder((encoding,), values).tokens
-            assert mx.allclose(tokens, separate, atol=atol).item()
-        actor_positions = (0, *layout.pile_positions((1, 3)))
-        target_positions = (0, *target.pile_positions((1, 3)))
-        assert mx.allclose(real[mx.array(actor_positions)], sparse[mx.array(target_positions)], atol=atol).item()
-
-
-def test_per_group_stack_gradients_do_not_cross_group_types() -> None:
-    mx.random.seed(520)
-    compression = SceneCompressionConfig(width=8, heads=1, sharing="perGroup")
-    encoder = SceneEncoder(16, 2, {"map_child": 0}, compression)
-    layout = SceneEncoding(
-        11, None, (0,), (range(3, 5), range(5, 7), range(7, 9), range(9, 11)), (), (),
-        (MapReadout(0, ((1, 0), (2, 1))),),
-    )
-    rows = mx.random.normal((layout.row_count, 16))
-
-    def objective(module: SceneEncoder, first: int, stop: int) -> mx.array:
-        tokens, = module((layout,), rows).tokens
-        return mx.sum(mx.square(tokens[first:stop]))
-
-    kinds = ("map", "deck", "draw", "discard", "exhaust")
-    value_and_grad = nn.value_and_grad(encoder, objective)
-    for active, (first, stop) in zip(kinds, ((0, 1), (1, 3), (3, 5), (5, 7), (7, 9)), strict=True):
-        loss, grads = value_and_grad(encoder, first, stop)
-        assert mx.isfinite(loss).item()
-        for name in ("compression_in", "compression_out"):
-            gradient = grads[name]["weight"]
-            assert mx.all(mx.isfinite(gradient)).item()
-            assert mx.any(gradient != 0).item()
-        stacks = grads["compression_stacks"]
-        assert set(stacks) == set(kinds)
-        for kind in kinds:
-            for block in stacks[kind]["blocks"]:
-                gradient = block["self_attention"]["query_proj"]["weight"]
-                assert mx.all(mx.isfinite(gradient)).item()
-                assert mx.any(gradient != 0).item() == (kind == active)
-
-
-def test_known_empty_and_unavailable_piles_read_distinct_learned_statuses() -> None:
+def test_batched_scene_encoder_matches_separate_calls() -> None:
     mx.random.seed(521)
-    encoder = SceneEncoder(16, 2, {"map_child": 0})
-    empty = SceneEncoding(1, None, (0,), (range(1, 1),), (), ())
-    unavailable = SceneEncoding(1, None, (0,), (None,), (), ())
-    rows = mx.random.normal((2, 16))
-    layouts = (empty, unavailable)
-    known, hidden = encoder(layouts, rows).tokens
-    assert known.shape == hidden.shape == (3, 16)
-    assert mx.array_equal(known[:1], rows[:1]).item()
-    assert mx.array_equal(hidden[:1], rows[1:]).item()
-    assert not mx.allclose(known[1:], hidden[1:]).item()
-
-    def objective(module: SceneEncoder) -> mx.array:
-        tokens = module(layouts, rows).tokens
-        return mx.sum(mx.square(mx.concatenate([scene[1:] for scene in tokens])))
-
-    _, grads = nn.value_and_grad(encoder, objective)(encoder)
-    assert mx.all(mx.any(grads["pile_status"][0] != 0, axis=-1)).item()
-    assert mx.all(grads["pile_status"][1:] == 0).item()
-    for block in grads["compression_stacks"]["shared"]["blocks"]:
-        assert mx.all(block["self_attention"]["query_proj"]["weight"] == 0).item()
+    encoder = SceneEncoder(16, {"power": 0, "candidate": 1})
+    first = SceneEncoding(
+        3, None, (0, 1),
+        folds=((RecipeRelation(0, 2, "intent", 0),),),
+        relations=(RecipeRelation(0, 1, "power", 0),),
+        owner_tags=((0, 0), (1, 0)),
+    )
+    second = SceneEncoding(
+        4, None, None,
+        folds=(),
+        relations=(RecipeRelation(0, 1, "candidate", 0),),
+        map_edges=((1, 2), (2, 3)),
+        map_hops=2,
+    )
+    third = SceneEncoding(2, None, None, (), ())
+    r1 = mx.random.normal((3, 16))
+    r2 = mx.random.normal((4, 16))
+    r3 = mx.random.normal((2, 16))
+    batched = encoder((first, second, third), mx.concatenate((r1, r2, r3)))
+    for layout, rows, got in zip((first, second, third), (r1, r2, r3), batched.tokens, strict=True):
+        expected, = encoder((layout,), rows).tokens
+        np.testing.assert_allclose(np.asarray(got), np.asarray(expected), atol=1e-6)

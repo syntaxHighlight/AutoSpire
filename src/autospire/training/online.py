@@ -1,7 +1,7 @@
 """Run online whole-run RLOO training and held-out evaluation."""
 
 import asyncio
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
@@ -40,7 +40,7 @@ from autospire.mlx_model.recipe_steps import RecipeStep
 from autospire.recipes import RecipeVocabulary
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts.qualification import GrpoGroupPlan
-from autospire.rollouts.recipe_collection import RecipeGroupResult
+from autospire.rollouts.recipe_collection import RecipeEvaluation, RecipeGroupResult
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 from autospire.training._support import (
     _MIB,
@@ -379,8 +379,7 @@ async def train_configured_online(
                 await publish(snapshot, "initial")
                 await sync_checkpoint()
 
-            target_width = min(integer(fields, "rolloutBatchSize", concurrency),
-                               integer(fields, "onlineMaximumInFlight", concurrency))
+            target_width = _target_batch_width(fields, concurrency)
             async with RecipeActor(
                 make_model, width=min(target_width, tuner.active),
                 wait_seconds=integer(fields, "rolloutBatchWaitMilliseconds", 2, minimum=0) / 1000,
@@ -421,13 +420,18 @@ async def train_configured_online(
                     if not _evaluation_due(configuration, completed) or completed == evaluated_round:
                         return
                     await install(current)
+                    eval_concurrency = tuner.active
                     if not scheduled_openings:
-                        await _evaluate_recipes(experiment, current.version, actor, vocabulary, configuration, emit)
+                        await _evaluate_recipes(
+                            experiment, current.version, actor, vocabulary, configuration, emit,
+                            collector=collector, concurrency=eval_concurrency,
+                        )
                         return
 
                     targets = curriculum.evaluation_targets()
                     reports = await _evaluate_recipes(
-                        experiment, current.version, actor, vocabulary, configuration, emit, targets=targets,
+                        experiment, current.version, actor, vocabulary, configuration, emit,
+                        targets=targets, collector=collector, concurrency=eval_concurrency,
                     )
                     if not curriculum_enabled:
                         return
@@ -522,8 +526,8 @@ async def train_configured_online(
                     groups, auxiliary, sources, summary = batch.groups, batch.auxiliary, batch.sources, batch.summary
 
                     round_options = options.for_round(round_index)
-                    if not groups and (not round_options.difference_weight or not any(
-                        step.targets for steps in auxiliary for step in steps
+                    if not groups and (not round_options.difference_enabled or not any(
+                        step.has_visible_targets for steps in auxiliary for step in steps
                     )):
                         raise ValueError("No eligible RLOO group or usable successor targets")
 
@@ -573,6 +577,10 @@ async def train_configured_online(
                             if metrics.policy_decision_count else None
                         ),
                         "policy_loss": metrics.policy_loss, "difference_loss": metrics.difference_loss,
+                        "difference_grad_cos": metrics.difference_grad_cos,
+                        "difference_grad_conflict_fraction": metrics.difference_grad_conflict_fraction,
+                        "difference_grad_raw_ratio": metrics.difference_grad_raw_ratio,
+                        "difference_grad_effective_ratio": metrics.difference_grad_effective_ratio,
                         "gradient_norm": metrics.gradient_norm, "clip_scale": metrics.gradient_clip_scale,
                     })
                     summary.update(rates)
@@ -830,36 +838,141 @@ def _resume_curriculum(
     return CurriculumState.from_json(configuration, {**state, "progress": progress}), completed
 
 
+def _target_batch_width(fields: JSONObject, concurrency: int) -> int:
+    return min(integer(fields, "rolloutBatchSize", concurrency), integer(fields, "onlineMaximumInFlight", concurrency))
+
+
+def _evaluation_panel_target(completed: int, target: RunTarget | None) -> tuple[str, JSONObject]:
+    name = f"round-{completed}" if target is None else f"round-{completed}-{target.character}"
+    target_fields: JSONObject = {} if target is None else {
+        "character": target.character, "target_ascension": target.ascension,
+    }
+    return name, target_fields
+
+
+def _find_completed_evaluation(
+    parent: Path, version: _PolicyVersion, name: str, target_fields: JSONObject,
+) -> JSONObject | None:
+    completed = version.completed_rounds
+    for path in (*parent.glob(f"{name}/metrics.json"), *parent.glob(f"{name}-capture-*/metrics.json")):
+        saved = json_object(load_json(path.read_bytes()), str(path))
+        if (saved.get("policy_id") != version.policy_id
+                or any(saved.get(key) != value for key, value in target_fields.items())):
+            continue
+        if (saved.get("round") != completed or saved.get("rng_mode") != EXACT_RNG_MODE
+                or saved.get("rng_implementation") != NATIVE_RNG_IMPLEMENTATION):
+            raise ValueError(f"Evaluation report disagrees with the policy: {path}")
+        if saved.get("status") == "completed":
+            return saved
+    return None
+
+
+def _verify_evaluation_seeds(evaluation: RecipeEvaluation, seeds: Sequence[str]) -> None:
+    manifest_seeds = evaluation.manifest.get("seeds")
+    if manifest_seeds is not None and manifest_seeds != list(seeds):
+        raise ValueError("Evaluation used different seeds from the configured held-out seeds")
+    lanes = evaluation.manifest.get("lanes")
+    if not isinstance(lanes, list) or not lanes:
+        raise ValueError("Evaluation used different seeds from the configured held-out seeds")
+    observed: list[str] = []
+    for lane in lanes:
+        episodes = json_object(lane, "evaluation lane").get("episodes")
+        if not isinstance(episodes, list) or not episodes:
+            raise ValueError("Evaluation used different seeds from the configured held-out seeds")
+        for row in episodes:
+            observed.append(string(json_object(row, "evaluation episode"), "seed"))
+    if Counter(observed) != Counter(seeds) or len(evaluation.episodes) != len(seeds):
+        raise ValueError("Evaluation used different seeds from the configured held-out seeds")
+
+
 async def _evaluate_recipes(
     experiment: Path, version: _PolicyVersion, actor: RecipeActor, vocabulary: RecipeVocabulary,
     configuration: TrainingConfig, emit: Emit, *, targets: Sequence[RunTarget | None] = (None,),
+    collector: RecipeCollector | None = None, concurrency: int | None = None,
 ) -> list[JSONObject]:
     from autospire.rollouts.recipe_collection import RecipeCollector
 
-    reports = []
+    settings = configuration.evaluation
+    assert settings is not None
+    completed = version.completed_rounds
+    parent = experiment / "evaluation"
+    durable = configuration.curriculum is not None
+    if not parent.exists():
+        parent.mkdir()
+        if durable:
+            _sync_directory(experiment)
+
+    reports: list[JSONObject | None] = [None] * len(targets)
+    pending: list[tuple[int, RunTarget | None]] = []
+    for index, target in enumerate(targets):
+        name, target_fields = _evaluation_panel_target(completed, target)
+        saved = _find_completed_evaluation(parent, version, name, target_fields)
+        if saved is not None:
+            emit({**saved, "type": "rloo_evaluation_restored"})
+            reports[index] = saved
+        else:
+            pending.append((index, target))
+    if not pending:
+        return [report for report in reports if report is not None]
+
+    rollout_concurrency = integer(configuration.fields, "rolloutConcurrency")
+    eval_concurrency = rollout_concurrency if concurrency is None else concurrency
+    reuse_collector = collector is not None and collector.options.rng_mode == EXACT_RNG_MODE
+    if reuse_collector:
+        assert collector is not None
+        eval_concurrency = min(eval_concurrency, collector.concurrency)
+    seeds = [normalize_seed(seed) for seed in cast(list[str], settings["seeds"])]
+    remaining = len(pending) * len(seeds)
+    producers = min(eval_concurrency, remaining)
+    actor.set_width(min(_target_batch_width(configuration.fields, rollout_concurrency), eval_concurrency))
+    actor.set_producers(producers)
+    credits = asyncio.Semaphore(eval_concurrency)
+
+    def on_run_completed() -> None:
+        nonlocal remaining, producers
+        remaining -= 1
+        if remaining < producers:
+            producers = remaining
+            actor.set_producers(producers)
+
     async with AsyncExitStack() as stack:
-        collector: RecipeCollector | None = None
+        active_collector: RecipeCollector | None = collector if reuse_collector else None
+        collector_lock = asyncio.Lock()
+        catalog_checked = False
 
         async def open_collector() -> RecipeCollector:
-            nonlocal collector
-            if collector is None:
-                engine = replace(EngineOptions.from_config(configuration.engine), rng_mode=EXACT_RNG_MODE)
-                collector = await stack.enter_async_context(RecipeCollector(engine, concurrency=1))
-                if (await collector.load_catalog()).id != version.catalog_id:
-                    raise ValueError("Evaluation catalog disagrees with the checkpoint")
-            return collector
+            nonlocal active_collector, catalog_checked
+            async with collector_lock:
+                if active_collector is None:
+                    engine = replace(EngineOptions.from_config(configuration.engine), rng_mode=EXACT_RNG_MODE)
+                    active_collector = await stack.enter_async_context(
+                        RecipeCollector(engine, concurrency=eval_concurrency),
+                    )
+                if not catalog_checked:
+                    if (await active_collector.load_catalog()).id != version.catalog_id:
+                        raise ValueError("Evaluation catalog disagrees with the checkpoint")
+                    catalog_checked = True
+                return active_collector
 
-        for target in targets:
-            reports.append(await _evaluate_panel(
-                experiment, version, actor, vocabulary, configuration, emit, target, open_collector,
-            ))
-    return reports
+        async with asyncio.TaskGroup() as tasks:
+            running = [
+                (index, tasks.create_task(_evaluate_panel(
+                    experiment, version, actor, vocabulary, configuration, emit, target, open_collector,
+                    rollout_concurrency=eval_concurrency, credits=credits, on_run_completed=on_run_completed,
+                )))
+                for index, target in pending
+            ]
+        for index, task in running:
+            reports[index] = task.result()
+    return [report for report in reports if report is not None]
 
 
 async def _evaluate_panel(
     experiment: Path, version: _PolicyVersion, actor: RecipeActor, vocabulary: RecipeVocabulary,
     configuration: TrainingConfig, emit: Emit, target: RunTarget | None,
-    open_collector: Callable[[], Awaitable[RecipeCollector]],
+    open_collector: Callable[[], Awaitable[RecipeCollector]], *,
+    rollout_concurrency: int | None = None, credits: asyncio.Semaphore | None = None,
+    on_run_completed: Callable[[], None] | None = None,
 ) -> JSONObject:
     settings = configuration.evaluation
     completed = version.completed_rounds
@@ -870,41 +983,47 @@ async def _evaluate_panel(
         parent.mkdir()
         if durable:
             _sync_directory(experiment)
-    name = f"round-{completed}" if target is None else f"round-{completed}-{target.character}"
-    target_fields: JSONObject = {} if target is None else {
-        "character": target.character, "target_ascension": target.ascension,
-    }
-    for path in (*parent.glob(f"{name}/metrics.json"), *parent.glob(f"{name}-capture-*/metrics.json")):
-        saved = json_object(load_json(path.read_bytes()), str(path))
-        if (saved.get("policy_id") != version.policy_id
-                or any(saved.get(key) != value for key, value in target_fields.items())):
-            continue
-        if (saved.get("round") != completed or saved.get("rng_mode") != EXACT_RNG_MODE
-                or saved.get("rng_implementation") != NATIVE_RNG_IMPLEMENTATION):
-            raise ValueError(f"Evaluation report disagrees with the policy: {path}")
-        if saved.get("status") == "completed":
-            emit({**saved, "type": "rloo_evaluation_restored"})
-            return saved
+    name, target_fields = _evaluation_panel_target(completed, target)
+    saved = _find_completed_evaluation(parent, version, name, target_fields)
+    if saved is not None:
+        emit({**saved, "type": "rloo_evaluation_restored"})
+        return saved
     directory = _new_directory(parent, name)
     seeds = [normalize_seed(seed) for seed in cast(list[str], settings["seeds"])]
     attempts = len(seeds)
     emit({"type": "rloo_evaluation_started", "round": completed, "attempts": attempts, **target_fields})
 
+    if on_run_completed is None:
+        panel_concurrency = (
+            integer(configuration.fields, "rolloutConcurrency")
+            if rollout_concurrency is None else rollout_concurrency
+        )
+        remaining = attempts
+        producers = min(panel_concurrency, remaining)
+        actor.set_producers(producers)
+
+        def advance_producers() -> None:
+            nonlocal remaining, producers
+            remaining -= 1
+            if remaining < producers:
+                producers = remaining
+                actor.set_producers(producers)
+    else:
+        advance_producers = on_run_completed
+
     def report_progress(count: int) -> None:
         emit({"type": "rloo_evaluation_progress", "round": completed, "completed_runs": count,
               "attempts": attempts, **target_fields})
+        advance_producers()
 
-    actor.set_producers(1)
     collector = await open_collector()
     evaluation = await collector.collect_recipes(
         directory, seeds, vocabulary=vocabulary, decision_budget=integer(configuration.engine, "decisionBudget"),
         policy_id=version.policy_id, choose=actor, finish=actor.finish,
         policy_seed=integer(configuration.fields, "trainingSeed", minimum=0), on_run_finished=report_progress,
-        target=target,
+        target=target, rollout_concurrency=rollout_concurrency, credits=credits,
     )
-    lane, = cast(list[JSONObject], evaluation.manifest["lanes"])
-    if [row["seed"] for row in cast(list[JSONObject], lane["episodes"])] != seeds:
-        raise ValueError("Evaluation used different seeds from the configured held-out seeds")
+    _verify_evaluation_seeds(evaluation, seeds)
     completed_runs = [episode for episode in evaluation.episodes if episode is not None]
     floors = _FloorStats()
     scores: list[float] = []

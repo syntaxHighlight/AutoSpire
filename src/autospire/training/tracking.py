@@ -198,7 +198,10 @@ def _round_metrics(event: dict[str, object]) -> tuple[_Metrics, _Metrics]:
     summary = event["summary"]
     assert isinstance(summary, dict)
     metrics = (
-        _scalars(summary, "train", "policy_loss", "difference_loss", "mean_within_group_score_sd",
+        _scalars(summary, "train", "policy_loss", "difference_loss",
+                 "difference_grad_cos", "difference_grad_conflict_fraction",
+                 "difference_grad_raw_ratio", "difference_grad_effective_ratio",
+                 "mean_within_group_score_sd",
                  "mean_abs_advantage", "nonzero_advantage_fraction", "policy_active_decision_fraction",
                  "gradient_norm", "clip_scale", "learning_rate", "adamw_learning_rate",
                  "critic_value_loss", "critic_explained_variance", "critic_decisions",

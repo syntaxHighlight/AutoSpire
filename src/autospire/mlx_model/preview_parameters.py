@@ -3,7 +3,7 @@
 from autospire.config import ModelConfig, scene_feed_forward_width
 
 from .recipe_symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
-from .scene_layout import COMBAT_FOLD_KINDS, PILE_QUERIES, PILE_SECTIONS
+from .scene_layout import LEAF_FOLD_KINDS
 
 
 def _affine(inputs: int, outputs: int) -> int:
@@ -23,34 +23,29 @@ def parameter_breakdown(
     successor_only_blocks = set(config.successor_scene_layers) - actor_blocks
 
     block = 4 * width**2 + 2 * width + _affine(width, 2 * scene_hidden) + _affine(scene_hidden, width)
-    relation_encoding = (len(RELATIONS) + 1) * width + 2 * width**2
-    typed_folds = len(COMBAT_FOLD_KINDS) * width**2
-    compression_width, _ = config.compression.dimensions(width, config.heads)
-    compression_hidden = scene_feed_forward_width(compression_width, config.feed_forward_width
-                                                  if compression_width == width else None)
-    groups = len(PILE_SECTIONS) + 1
-    compression_stacks = 1 if config.compression.sharing == "shared" else groups
-    compression_block = (
-        4 * compression_width**2 + 2 * compression_width
-        + _affine(compression_width, 2 * compression_hidden) + _affine(compression_hidden, compression_width)
-    )
-    compression_encoder = (
-        (2 * width * compression_width if compression_width != width else 0)  # Input and output adapters.
-        + (groups + (PILE_QUERIES + 2) * len(PILE_SECTIONS)) * compression_width
-        + compression_stacks * (config.compression.layers * compression_block + compression_width)
+    scene_encoding = (
+        (len(RELATIONS) + 4) * width  # relation_embeddings + reverse/position/owner_tag/output_norm
+        + (4 + len(LEAF_FOLD_KINDS)) * width**2  # relation_source/target + map_up/down + leaf folds
     )
     pooling_attention = 2 * history_width * (history_width + width)
-    history_projection = _affine(history_width, width) if history_width != width else 0
+    history_readout = history_width + _affine(history_width, width)  # readout_norm + readout Linear
     history = (
         2 * width**2 + width  # Before/after projections and the removed-row embedding.
         + slots * history_width + pooling_attention
         + config.history_layers * _affine(history_width, 2 * history_width)
-        + history_projection
+        + history_readout
+    )
+    action_scoring = (
+        (len(OPERATIONS) + len(ROLES) + len(CATEGORIES) + 4 + 2) * width
+        + 3 * width  # choice_bounds
+        + 2 * (_affine(2 * width, 2 * width) + _affine(width, 1))  # action_scorer + choice_scorer
+    )
+    successor_scene = (
+        len(successor_only_blocks) * block + width + _affine(width, width)  # blocks + successor_norm + successor_out
+        if training else 0
     )
     critic_count = 0
     if training and (critic := config.critic) is not None:
-        # Query, upgrade and anchor projections, availability and count projection,
-        # then kind, draw-position, encounter-position, room and move embeddings.
         critic_tokens = 3 + (2 * 5 + 1) + (5 + 8 + 3 + 5) + critic_move_count
         definition_adapter = embedding_width * width if embedding_width != width else 0
         critic_count = width * (2 * width + critic_tokens) + definition_adapter
@@ -67,11 +62,11 @@ def parameter_breakdown(
     return {
         "embedding": embedding_width * (vocabulary_size + (width if embedding_width != width else 0))
         + (width if config.embedding_normalization == "rmsnorm" else 0),
-        "scene_encoding": relation_encoding + typed_folds + compression_encoder,
+        "scene_encoding": scene_encoding,
         "history": history,
-        "action_slots": 3 * width,
+        "action_slots": width,
         "actor_scene": len(actor_blocks) * block + width,
-        "action_scoring": (len(OPERATIONS) + len(ROLES) + len(CATEGORIES) + 4 + 2) * width,
-        "successor_scene": len(successor_only_blocks) * block if training else 0,
+        "action_scoring": action_scoring,
+        "successor_scene": successor_scene,
         "critic": critic_count,
     }

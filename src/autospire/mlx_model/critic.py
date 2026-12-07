@@ -104,19 +104,168 @@ class CriticHead(nn.Module):
             readout.weight = 0.01 * readout.weight
             readout.bias = mx.zeros_like(readout.bias)
 
-    def _anchors(self, vectors: Sequence[mx.array], rows: Sequence[mx.array]) -> mx.array:
+    def _anchors_packed(self, vectors: mx.array, rows: mx.array) -> mx.array:
         # Row identity distinguishes otherwise identical public entities.
-        positions = mx.log1p(mx.concatenate(rows).astype(mx.float32))[:, None]
-        return self.entity_projection(mx.concatenate(vectors).astype(mx.float32)) + self.anchor_position(positions)
+        positions = mx.log1p(rows.astype(mx.float32))[:, None]
+        return self.entity_projection(vectors.astype(mx.float32)) + self.anchor_position(positions)
+
+    def _anchors(self, vectors: Sequence[mx.array], rows: Sequence[mx.array]) -> mx.array:
+        return self._anchors_packed(mx.concatenate(vectors), mx.concatenate(rows))
 
     def _pool_private(self, records: Sequence[mx.array], tokens: Sequence[_PrivateToken]) -> mx.array:
         counts = np.fromiter((token.count for token in tokens), dtype=np.int32, count=len(tokens))
         owners = mx.array(np.repeat(np.arange(len(tokens), dtype=np.int32), counts))
-        kinds = mx.array([token.kind for token in tokens])
+        kinds = mx.array(np.fromiter((token.kind for token in tokens), dtype=np.int32, count=len(tokens)))
         # Nonlinearity binds attributes to their position or public anchor before reducing the records.
         values = nn.gelu(mx.concatenate(records))
         pooled = mx.zeros((len(tokens), values.shape[1]), dtype=mx.float32).at[owners].add(values)
         return pooled / mx.array(counts, dtype=mx.float32)[:, None] + self.token_kind(kinds)
+
+    def _finalize_packed(
+        self, values: list[mx.array], slots: NDArray[np.int32], lengths: NDArray[np.int32],
+        starts: NDArray[np.int32], queries: mx.array,
+    ) -> mx.array:
+        packed = mx.concatenate(values)
+        gather = np.empty(slots.size, dtype=np.int32)
+        gather[slots] = np.arange(slots.size, dtype=np.int32)
+        tokens = packed[mx.array(gather)]
+        if self.transformer is not None:
+            bounds = tuple(starts.tolist())
+            blocks = self.transformer.blocks
+            head_width = tokens.shape[-1] // blocks[0].self_attention.num_heads
+            attention = PackedSceneAttention.for_layout(
+                bounds, head_width=head_width, dtype=self._compute_dtype,
+            ).bind(mx.array(starts))
+            readout = PackedReadout(mx.array(starts[:-1]), packed_scene_readout_attention(
+                bounds, tuple(range(len(lengths) + 1)),
+            ))
+            context = self.transformer.packed(
+                tokens, attention, [block.fused_projection(mx.float32) for block in blocks],
+                compute_dtype=self._compute_dtype, readout=readout,
+            )
+        else:
+            nonquery = np.ones(slots.size, dtype=np.bool_)
+            nonquery[starts[:-1]] = False
+            rows = mx.array(np.flatnonzero(nonquery).astype(np.int32))
+            owners = mx.array(np.repeat(np.arange(len(lengths), dtype=np.int32), lengths - 1))
+            pooled = mx.zeros_like(queries).at[owners].add(nn.gelu(tokens[rows]))
+            context = queries + pooled / mx.array(lengths - 1, dtype=mx.float32)[:, None]
+        if self.readout_hidden is not None:
+            context = nn.gelu(self.readout_hidden(context))
+        return mx.concatenate((self.readout(context), self.survival_readout(context)), axis=-1).astype(mx.float32)
+
+    def forward_packed(
+        self, packed_visible: mx.array, visible_starts: Sequence[int],
+        packed_enemy_anchors: mx.array | None, packed_room_anchors: mx.array | None,
+        packed_histories: mx.array, history_count_per_decision: int,
+        inputs: Sequence[CriticInputs], definition_embedding: nn.Embedding,
+    ) -> mx.array:
+        """Vectorized batch forward over visible relation-encoded scene tokens and private inputs."""
+        count_decisions = len(inputs)
+        private_counts = [_private_record_counts(entry) for entry in inputs]
+        public_lengths = np.fromiter(
+            (visible_starts[row + 1] - visible_starts[row] for row in range(count_decisions)),
+            dtype=np.int32, count=count_decisions,
+        )
+        lengths = np.fromiter(
+            (_private_token_count(counts) + int(pub_len) + history_count_per_decision
+             for counts, pub_len in zip(private_counts, public_lengths, strict=True)),
+            dtype=np.int32, count=count_decisions,
+        )
+        starts = np.empty(count_decisions + 1, dtype=np.int32)
+        starts[0] = 0
+        np.cumsum(lengths, out=starts[1:])
+
+        availability: list[tuple[int, ...]] = []
+        public_slot_ranges: list[NDArray[np.int32]] = []
+        history_slot_ranges: list[NDArray[np.int32]] = []
+        draw_tokens: list[_PrivateToken] = []
+        draw_cards: list[NDArray[np.uint32]] = []
+        draw_levels: list[NDArray[np.uint32]] = []
+        draw_positions: list[NDArray[np.int32]] = []
+        encounter_tokens: list[_PrivateToken] = []
+        encounter_ids: list[NDArray[np.uint32]] = []
+        encounter_positions: list[NDArray[np.int32]] = []
+        enemy_tokens: list[_PrivateToken] = []
+        enemy_local_rows: list[NDArray[np.uint32]] = []
+        enemy_moves: list[NDArray[np.uint32]] = []
+        room_tokens: list[_PrivateToken] = []
+        room_local_rows: list[NDArray[np.uint32]] = []
+        room_kinds: list[NDArray[np.uint8]] = []
+
+        for row, (entry, counts, pub_len) in enumerate(zip(inputs, private_counts, public_lengths, strict=True)):
+            draw, moves, rooms = entry.draw_order, entry.enemy_moves, entry.unknown_rooms
+            normal, elite = entry.normal_definition_indices, entry.elite_definition_indices
+            availability.append((draw is not None, normal is not None, elite is not None,
+                                 moves is not None, rooms is not None, *counts))
+            slot = int(starts[row]) + 2
+            if pub_len:
+                public_slot_ranges.append(np.arange(slot, slot + int(pub_len), dtype=np.int32))
+                slot += int(pub_len)
+            if history_count_per_decision:
+                history_slot_ranges.append(np.arange(slot, slot + history_count_per_decision, dtype=np.int32))
+                slot += history_count_per_decision
+
+            if draw is not None and (count := draw.card_definition_index.size):
+                draw_tokens.append(_PrivateToken(slot, count, _TokenKind.DRAW))
+                draw_cards.append(draw.card_definition_index)
+                draw_levels.append(draw.upgrade_level)
+                draw_positions.append(np.arange(count, dtype=np.int32))
+                slot += 1
+            for kind, definitions in ((_TokenKind.NORMAL_ENCOUNTER, normal), (_TokenKind.ELITE_ENCOUNTER, elite)):
+                if definitions is not None and (count := definitions.size):
+                    encounter_tokens.append(_PrivateToken(slot, count, kind))
+                    encounter_ids.append(definitions)
+                    encounter_positions.append(np.arange(count, dtype=np.int32))
+                    slot += 1
+            if moves is not None and (count := moves.enemy_row.size):
+                enemy_tokens.append(_PrivateToken(slot, count, _TokenKind.ENEMY_MOVE))
+                enemy_local_rows.append(moves.enemy_row)
+                enemy_moves.append(moves.move_index)
+                slot += 1
+            if rooms is not None and (count := rooms.map_node_row.size):
+                room_tokens.append(_PrivateToken(slot, count, _TokenKind.UNKNOWN_ROOM))
+                room_local_rows.append(rooms.map_node_row)
+                room_kinds.append(rooms.room_kind)
+
+        queries = mx.broadcast_to(self.query, (count_decisions, self.query.shape[1]))
+        status = self.availability(mx.array(np.asarray(availability, dtype=np.float32)))
+        values: list[mx.array] = [queries, status]
+        slot_parts: list[NDArray[np.int32]] = [starts[:-1], starts[:-1] + 1]
+
+        if public_slot_ranges:
+            values.append(self.entity_projection(packed_visible.astype(mx.float32)))
+            slot_parts.append(np.concatenate(public_slot_ranges))
+
+        if history_slot_ranges:
+            values.append(self.history_projection(packed_histories.astype(mx.float32)))
+            slot_parts.append(np.concatenate(history_slot_ranges))
+
+        records: list[mx.array] = []
+        if draw_tokens:
+            cards = definition_embedding(mx.array(np.concatenate(draw_cards))).astype(mx.float32)
+            levels = mx.array(np.concatenate(draw_levels), dtype=mx.float32)[:, None]
+            records.append(self.definition_projection(cards) + self.upgrade_projection(levels)
+                           + self.draw_position(mx.array(np.concatenate(draw_positions))))
+        if encounter_tokens:
+            encounters = definition_embedding(mx.array(np.concatenate(encounter_ids))).astype(mx.float32)
+            records.append(self.definition_projection(encounters)
+                           + self.encounter_position(mx.array(np.concatenate(encounter_positions))))
+        if enemy_tokens:
+            assert packed_enemy_anchors is not None
+            records.append(self._anchors_packed(packed_enemy_anchors, mx.array(np.concatenate(enemy_local_rows)))
+                           + self.enemy_move(mx.array(np.concatenate(enemy_moves))))
+        if room_tokens:
+            assert packed_room_anchors is not None
+            kinds = mx.array(np.concatenate(room_kinds), dtype=mx.int32) - 1
+            records.append(self._anchors_packed(packed_room_anchors, mx.array(np.concatenate(room_local_rows)))
+                           + self.room_kind(kinds))
+        private = (*draw_tokens, *encounter_tokens, *enemy_tokens, *room_tokens)
+        if private:
+            values.append(self._pool_private(records, private))
+            slot_parts.append(np.fromiter((token.slot for token in private), dtype=np.int32, count=len(private)))
+
+        return self._finalize_packed(values, np.concatenate(slot_parts), lengths, starts, queries)
 
     def __call__(
         self, public_entities: Sequence[mx.array], history_rows: Sequence[mx.array], enemy_sections: Sequence[mx.array],
@@ -211,34 +360,9 @@ class CriticHead(nn.Module):
         if private:
             values.append(self._pool_private(records, private))
 
-        # Gather by decision into the shared Transformer block's packed layout.
-        packed = mx.concatenate(values)
-        slots = [*starts[:-1].tolist(), *(starts[:-1] + 1).tolist(),
-                 *entity_slots, *history_slots, *(token.slot for token in private)]
-        gather = np.empty(len(slots), dtype=np.int32)
-        gather[slots] = np.arange(len(slots), dtype=np.int32)
-        tokens = packed[mx.array(gather)]
-        if self.transformer is not None:
-            bounds = tuple(starts.tolist())
-            blocks = self.transformer.blocks
-            head_width = tokens.shape[-1] // blocks[0].self_attention.num_heads
-            attention = PackedSceneAttention.for_layout(
-                bounds, head_width=head_width, dtype=self._compute_dtype,
-            ).bind(mx.array(starts))
-            readout = PackedReadout(mx.array(starts[:-1]), packed_scene_readout_attention(
-                bounds, tuple(range(len(inputs) + 1)),
-            ))
-            context = self.transformer.packed(
-                tokens, attention, [block.fused_projection(mx.float32) for block in blocks],
-                compute_dtype=self._compute_dtype, readout=readout,
-            )
-        else:
-            nonquery = np.ones(len(slots), dtype=np.bool_)
-            nonquery[starts[:-1]] = False
-            rows = mx.array(np.flatnonzero(nonquery), dtype=mx.int32)
-            owners = mx.array(np.repeat(np.arange(len(inputs), dtype=np.int32), lengths - 1))
-            pooled = mx.zeros_like(queries).at[owners].add(nn.gelu(tokens[rows]))
-            context = queries + pooled / mx.array(lengths - 1, dtype=mx.float32)[:, None]
-        if self.readout_hidden is not None:
-            context = nn.gelu(self.readout_hidden(context))
-        return mx.concatenate((self.readout(context), self.survival_readout(context)), axis=-1).astype(mx.float32)
+        slots = np.asarray(
+            [*starts[:-1].tolist(), *(starts[:-1] + 1).tolist(),
+             *entity_slots, *history_slots, *(token.slot for token in private)],
+            dtype=np.int32,
+        )
+        return self._finalize_packed(values, slots, lengths, starts, queries)

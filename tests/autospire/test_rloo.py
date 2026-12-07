@@ -90,18 +90,17 @@ class _Model(nn.Module):
         self, requests: Sequence[TrainingLossRequest[_Step]], *, readout_rows: Sequence[mx.array],
     ) -> list[_ModelLosses]:
         self._batch_calls.append(tuple(positions for _, positions, _, _ in requests))
-        rows = iter(readout_rows)
         results: list[_ModelLosses] = []
-        for steps, positions, choices, include_difference in requests:
+        for (steps, positions, choices, include_difference), block_readouts in zip(requests, readout_rows, strict=True):
+            assert len(block_readouts) == len(positions)
             policy: list[mx.array | None] = []
             difference: list[mx.array | None] = []
-            for position, choice in zip(positions, choices, strict=True):
+            for position, choice, prefix in zip(positions, choices, block_readouts, strict=True):
                 step = steps[position]
-                prediction = self._prediction(step, next(rows).reshape(()))
+                prediction = self._prediction(step, prefix.reshape(()))
                 policy.append(prediction - 2 if choice else None)
                 difference.append((prediction - step.targets[0]) ** 2 if include_difference and step.targets else None)
             results.append((policy, difference))
-        assert next(rows, None) is None
         return results
 
     def training_memory_work(
@@ -185,7 +184,7 @@ class _CriticWithSharedHistory(_CriticModel):
     ) -> mx.array:
         base = super()._value_predictions(requests, readout_rows)
         shared = self.weight * mx.array([steps[i].value for steps, rows, _, _ in requests for i in rows])
-        return base + (shared + mx.stack(readout_rows).reshape(-1))[:, None]
+        return base + (shared + mx.concatenate(readout_rows).reshape(-1))[:, None]
 
 
 @pytest.mark.parametrize("balanced", [False, True])
@@ -459,7 +458,7 @@ def test_rloo_sums_episode_log_probabilities_and_uses_original_group_slots() -> 
     expected_gradient = -5 / 6
     assert split.policy_loss == pytest.approx(expected_policy)
     assert split.difference_loss == pytest.approx(7.5)
-    assert split.loss == pytest.approx(expected_policy + 0.5 * 7.5)
+    assert split.loss == pytest.approx(expected_policy + 7.5)
     assert split.max_behavior_log_probability_error is None
     assert split.to_json()["maxBehaviorLogProbabilityError"] is None
     assert split.group_count == 4 and split.tied_group_count == 1
@@ -472,7 +471,7 @@ def test_rloo_sums_episode_log_probabilities_and_uses_original_group_slots() -> 
     assert split.loss == pytest.approx(full.loss)
     assert split_model.weight.item() == pytest.approx(full_model.weight.item())
     assert split_optimizer.step.item() == full_optimizer.step.item() == 1
-    assert split_optimizer.state["weight"]["m"].item() == pytest.approx(0.1 * (expected_gradient - 0.5 * 13))
+    assert split_optimizer.state["weight"]["m"].item() == pytest.approx(0.1 * (expected_gradient - 13))
     assert split_optimizer.state["weight"]["m"].item() == pytest.approx(full_optimizer.state["weight"]["m"].item())
 
 
@@ -661,7 +660,7 @@ def test_rloo_widens_history_cohorts_for_short_actor_scenes(
     scene_lengths: tuple[int, ...], cohort_count: int,
 ) -> None:
     model = _Model()
-    episode_lengths = (32, 38, 32)[:len(scene_lengths)]
+    episode_lengths = (32, 80, 32)[:len(scene_lengths)]
     groups = (tuple(Rollout(tuple(_Step(_Space(True), 1, scene_rows=scene_rows) for _ in range(length)),
                             float(length), (-2,) * length)
                     for length, scene_rows in zip(episode_lengths, scene_lengths, strict=True)),)
@@ -721,7 +720,7 @@ def test_rloo_reuses_bounded_histories_with_exact_gradients() -> None:
         first_log_sum = 2 * weight + (2 + 6) * history_weight - 4
         second_log_sum = 7 * weight + (0 + 5) * history_weight - 4
         successor = 2 * weight + 2 * history_weight
-        return (second_log_sum - first_log_sum) / 2 + 0.5 * (successor - 3) ** 2
+        return (second_log_sum - first_log_sum) / 2 + (successor - 3) ** 2
 
     params = {"weight": model.weight, "history_weight": model.history_weight}
     expected_loss, (scene_gradient, history_gradient) = mx.value_and_grad(direct_objective, argnums=(0, 1))(

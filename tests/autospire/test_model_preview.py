@@ -18,7 +18,7 @@ def test_preview_resolves_the_network_without_importing_training(
     model.write_text(
         "width: 64\nheads: 4\nhistorySlots: 3\nhistoryLayers: 2\nsceneLayers: ABA | BA\n"
         "historyWidth: 24\nhistoryHeads: 3\nembeddingWidth: 32\nprecision: bfloat16\n"
-        "compression: {width: 32, heads: 2, layers: 3, sharing: perGroup}\n"
+        "noncombatMapDepth: 3\n"
         "critic: {readoutLayers: 0}\n"
     )
     monkeypatch.chdir(tmp_path)
@@ -49,50 +49,47 @@ def test_preview_resolves_the_network_without_importing_training(
     assert history["recurrence"] == "Independent state per slot, shared MinGRU weights"
     assert history["output_slots"] == 3
     assert history["output_width"] == 64
-    assert history["output_projection"] == "Shared linear projection per slot"
-    assert history["parameter_count"] == "16,552"
+    assert history["output_projection"] == "RMSNorm + shared linear projection per slot"
+    assert history["parameter_count"] == "16,576"
     encoder = attributes["Public scene encoding"]
-    assert encoder["pile_tokens_per_section"] == 2
-    assert encoder["combat_piles"] == ["draw", "discard", "exhaust"]
-    assert "public deck" in encoder["permanent_deck"]
-    assert (encoder["compression_width"], encoder["compression_heads"], encoder["compression_layers"],
-            encoder["compression_sharing"]) == (32, 2, 3, "perGroup")
+    assert encoder["noncombat_map_depth"] == 3
+    assert "intent" in encoder["leaf_folds"]
     assert [port["name"] for port in nodes["Public scene encoding"]["outputs"]] == [
-        "scene_tokens", "entity_keys", "scene_row_mapping",
+        "scene_tokens", "preview_keys", "scene_row_mapping",
     ]
     assert "scene_tokens" in {port["name"] for port in nodes["Public scene"]["inputs"]}
     assert "scene_row_mapping" in {port["name"] for port in nodes["Successor entity prediction"]["inputs"]}
-    assert attributes["Public scene"]["weight_set"] == attributes["Action-conditioned scene"]["weight_set"] == "scene"
+    assert attributes["Public scene"]["weight_set"] == attributes["Action-conditioned successor"]["weight_set"] == "scene"
     assert attributes["Public scene"]["schedule"] == "ABA"
-    assert attributes["Action-conditioned scene"]["schedule"] == "BA"
+    assert attributes["Action-conditioned successor"]["schedule"] == "BA"
     assert attributes["Public scene"]["distinct_blocks"] == 2
-    assert attributes["Action-conditioned scene"]["parameter_count"] == "0"
-    assert attributes["Action-conditioned scene"]["blocks_reused_from_actor"] == "BA"
-    assert attributes["Action slots"]["slots"] == ["operation", "source", "target"]
+    assert attributes["Action-conditioned successor"]["parameter_count"] == "4,224"
+    assert attributes["Action-conditioned successor"]["blocks_reused_from_actor"] == "BA"
+    assert attributes["Scene summary slot"]["slots"] == ["summary"]
     assert attributes["Public scene"]["feed_forward_width"] == 160
     assert attributes["Public scene"]["activation"] == "SwiGLU"
     assert attributes["Public scene"]["normalization"] == "Pre-RMSNorm"
-    assert {port["value"][0] for port in nodes["Action-conditioned scene"]["inputs"]} == {
+    assert {port["value"][0] for port in nodes["Action-conditioned successor"]["inputs"]} == {
         "augmented_scene",
     }
     assert {port["value"][0] for port in nodes["Append committed action"]["inputs"]} == {
-        "actor_residual", "entity_keys", "committed_action",
+        "actor_residual", "committed_action",
     }
     assert {port["value"][0] for port in nodes["Action route scoring"]["inputs"]} == {
-        "actor_residual", "entity_keys", "legal_action_routes",
+        "actor_residual", "preview_keys", "legal_action_routes",
     }
     assert {port["value"][0] for port in nodes["Next choice scoring"]["inputs"]} == {
-        "actor_residual", "entity_keys", "choice_prefix",
+        "actor_residual", "choice_prefix",
     }
     assert "selection_prefix" not in {port["name"] for port in module["inputs"]}
-    assert nodes["Action route scoring"]["type"]["name"] == "Dot Product"
+    assert nodes["Action route scoring"]["type"]["name"] == "SwiGLU MLP"
     assert nodes["Successor entity prediction"]["type"]["name"] == "Entity Rows"
     assert attributes["Privileged value estimation"]["weight_set"] == "critic"
     assert attributes["Privileged value estimation"]["readout"] == "Linear"
     for key in ("width", "heads", "feed_forward_width", "compute_precision"):
         assert attributes["Privileged value estimation"][key] == attributes["Public scene"][key]
     assert {port["value"][0] for port in nodes["Privileged value estimation"]["inputs"]} == {
-        "entity_tokens", "history_tokens", "privileged_columns",
+        "scene_tokens", "history_tokens", "privileged_columns",
     }
     critic_outputs = ["remaining_progress", "combat_survival"]
     assert [port["name"] for port in nodes["Privileged value estimation"]["outputs"]] == critic_outputs
@@ -120,12 +117,12 @@ def test_preview_can_bind_vocabulary_sizes_from_safetensors_header(tmp_path: Pat
     assert metadata["Enemy move vocabulary rows"] == str(move_count)
     layers = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]}
               for node in graph["modules"][0]["nodes"]}
-    assert layers["Public entities"]["parameter_count"] == "2,048"
-    assert layers["Settled decision history"]["output_projection"] == "Identity"
+    assert layers["Public entities"]["parameter_count"] == "2,064"
+    assert layers["Settled decision history"]["output_projection"] == "RMSNorm + shared linear projection per slot"
     total = sum(int(node["parameter_count"].replace(",", "")) for node in layers.values() if "parameter_count" in node)
     assert metadata["Trainable parameters"] == f"{total:,}"
-    assert layers["Public entities"]["parameter_share"] == f"{2048 / total:.2%}"
-    assert int(layers["Action-conditioned scene"]["parameter_count"].replace(",", "")) > 0
+    assert layers["Public entities"]["parameter_share"] == f"{2064 / total:.2%}"
+    assert int(layers["Action-conditioned successor"]["parameter_count"].replace(",", "")) > 0
 
 
 @pytest.mark.parametrize(("view", "critic", "expected"), [

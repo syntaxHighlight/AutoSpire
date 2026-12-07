@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
 from math import isfinite, log
@@ -680,12 +681,14 @@ class RecipeCollector:
         policy_id: str, choose: RecipeChooser, finish: Callable[[str], None] | None = None,
         policy_seed: int = 0, native_archive: bool = False, debug_validation: bool = False,
         on_run_finished: Callable[[int], None] | None = None, target: RunTarget | None = None,
+        rollout_concurrency: int | None = None, credits: asyncio.Semaphore | None = None,
     ) -> RecipeEvaluation:
         """Collect in seed order and report the cumulative number of finished attempts across lanes."""
         if (not seeds or any(not seed.strip() for seed in seeds) or type(decision_budget) is not int or decision_budget <= 0
-                or not policy_id.strip() or type(policy_seed) is not int or not 0 <= policy_seed < 2**64):
+                or not policy_id.strip() or type(policy_seed) is not int or not 0 <= policy_seed < 2**64
+                or rollout_concurrency is not None and (type(rollout_concurrency) is not int or rollout_concurrency <= 0)):
             raise CollectionError("Recipe collection needs seeds, a policy identity, a UInt64 stream and a positive budget")
-        lanes = min(len(seeds), self.concurrency)
+        lanes = min(len(seeds), rollout_concurrency or self.concurrency, self.concurrency)
         schedule = [
             [_ScheduledSeed(seeds[index], index, 1, index) for index in range(lane, len(seeds), lanes)]
             for lane in range(lanes)
@@ -693,7 +696,7 @@ class RecipeCollector:
         return await self._collect_recipe_lanes(
             output, seeds, schedule, vocabulary=vocabulary, decision_budget=decision_budget, policy_id=policy_id,
             choose=choose, finish=finish, policy_seed=policy_seed, native_archive=native_archive,
-            debug_validation=debug_validation, on_run_finished=on_run_finished, target=target,
+            debug_validation=debug_validation, on_run_finished=on_run_finished, target=target, credits=credits,
         )
 
     async def _collect_recipe_lanes(
@@ -701,6 +704,7 @@ class RecipeCollector:
         vocabulary: RecipeVocabulary, decision_budget: int, policy_id: str, choose: RecipeChooser,
         finish: Callable[[str], None] | None, policy_seed: int, native_archive: bool, debug_validation: bool,
         on_run_finished: Callable[[int], None] | None = None, diagnostic: bool = False, target: RunTarget | None = None,
+        credits: asyncio.Semaphore | None = None,
     ) -> RecipeEvaluation:
         catalog = await self.load_catalog()
         _collection_output(output, catalog, native_archive=native_archive)
@@ -712,13 +716,14 @@ class RecipeCollector:
             attempts = []
             for number, job in enumerate(work):
                 filename = f"lane-{lane}-run-{number + 1}.public.pb"
-                result = await self._capture_recipe(
-                    vocabulary=vocabulary, seed=job.seed, run_id=_identifier(), policy_id=policy_id, catalog_id=catalog.id,
-                    choose=choose, finish=finish,
-                    seed_for=partial(online_policy_seed, policy_seed, job.policy_lane, job.policy_episode, job.seed),
-                    budget=decision_budget, plan=None, archive=output / filename if native_archive else None,
-                    debug_validation=debug_validation, diagnostic=diagnostic, target=target,
-                )
+                async with credits if credits is not None else nullcontext():
+                    result = await self._capture_recipe(
+                        vocabulary=vocabulary, seed=job.seed, run_id=_identifier(), policy_id=policy_id, catalog_id=catalog.id,
+                        choose=choose, finish=finish,
+                        seed_for=partial(online_policy_seed, policy_seed, job.policy_lane, job.policy_episode, job.seed),
+                        budget=decision_budget, plan=None, archive=output / filename if native_archive else None,
+                        debug_validation=debug_validation, diagnostic=diagnostic, target=target,
+                    )
                 result.row.update(lane=lane, episode=number + 1)
                 attempts.append(result)
                 if on_run_finished is not None:

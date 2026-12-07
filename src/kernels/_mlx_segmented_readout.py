@@ -165,6 +165,7 @@ def _entity_backward_kernel() -> _MetalKernel:
         name='scene_segmented_attention_dkv', input_names=_BACKWARD_INPUTS, output_names=['dk', 'dv'], source=r'''
     uint lane = thread_position_in_grid.x;
     uint item = thread_position_in_grid.y, entity = item / H, head = item % H;
+    const uint B = uint(offsets_shape[0] - 1);
     // Find the first scene whose end offset is greater than this entity.
     uint scene = 0, upper = B;
     while (scene < upper) {
@@ -241,7 +242,7 @@ def _segmented_vjp(primals: _Primals, cotangents: _Outputs, outputs: _Outputs) -
     dq, = _query_backward_kernel()(inputs=inputs, template=template,
         grid=(32, batch * heads, 1), threadgroup=(32, 1, 1),
         output_shapes=[q.shape], output_dtypes=[mx.float32])
-    dk, dv = _entity_backward_kernel()(inputs=inputs, template=[*template, ('B', batch)],
+    dk, dv = _entity_backward_kernel()(inputs=inputs, template=template,
         grid=(32, k.shape[0] * heads, 1), threadgroup=(32, 1, 1),
         output_shapes=[k.shape, v.shape], output_dtypes=[mx.float32, mx.float32])
     return (dq.astype(q.dtype), dk.astype(k.dtype), dv.astype(v.dtype),

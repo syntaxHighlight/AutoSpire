@@ -18,7 +18,7 @@ from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng
 type Precision = Literal["float32", "bfloat16"]
 type EmbeddingNormalization = Literal["none", "rmsnorm"]
 
-RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-scene-encoder-v7"
+RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-visible-scene-v8"
 MOONLIGHT_MUON_KIND = "moonlight-muon"
 DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
 MIN_ADAM_EPSILON = float.fromhex("0x1p-126")
@@ -142,49 +142,12 @@ class CriticConfig:
         return result
 
 
-@dataclass(frozen=True, slots=True)
-class SceneCompressionConfig:
-    width: int | None = None
-    heads: int | None = None
-    layers: int = 2
-    sharing: Literal["shared", "perGroup"] = "shared"
-
-    def dimensions(self, scene_width: int, scene_heads: int) -> tuple[int, int]:
-        return (
-            scene_width if self.width is None else self.width,
-            scene_heads if self.heads is None else self.heads,
-        )
-
-    @classmethod
-    def from_json(cls, fields: JSONObject, scene_width: int, scene_heads: int, precision: Precision) -> SceneCompressionConfig:
-        unknown = fields.keys() - {"width", "heads", "layers", "sharing"}
-        if unknown:
-            raise ValueError(f"Unknown compression fields: {', '.join(sorted(unknown))}")
-        defaults = cls()
-        sharing = string(fields, "sharing", defaults.sharing)
-        if sharing not in ("shared", "perGroup"):
-            raise ValueError("compression sharing must be shared or perGroup")
-        result = cls(
-            width=_optional_integer(fields, "width"),
-            heads=_optional_integer(fields, "heads"),
-            layers=integer(fields, "layers", defaults.layers),
-            sharing=sharing,
-        )
-        width, heads = result.dimensions(scene_width, scene_heads)
-        if max(width, heads, result.layers) > 2**31 - 1:
-            raise ValueError("compression width, heads and layers must fit int32")
-        if width % heads:
-            raise ValueError("compression heads must divide compression width")
-        if precision == "bfloat16" and width // heads not in range(8, 65, 8):
-            raise ValueError("BF16 compression attention requires a head width in 8, 16, …, 64")
-        return result
-
-    def to_json(self, scene_width: int, scene_heads: int) -> JSONObject:
-        width, heads = self.dimensions(scene_width, scene_heads)
-        return {"width": width, "heads": heads, "layers": self.layers, "sharing": self.sharing}
-
-
-DEFAULT_SCENE_COMPRESSION = SceneCompressionConfig()
+DEFAULT_NONCOMBAT_MAP_DEPTH = 2
+_MODEL_CONFIG_FIELDS = frozenset({
+    "width", "heads", "historySlots", "historyLayers", "sceneLayers", "precision",
+    "feedForwardWidth", "critic", "embeddingWidth", "embeddingPrecision",
+    "embeddingNormalization", "historyWidth", "historyHeads", "noncombatMapDepth",
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,14 +162,16 @@ class ModelConfig:
     critic: CriticConfig | None = None
     embedding_width: int | None = None
     embedding_precision: Precision | None = None
-    embedding_normalization: EmbeddingNormalization = "none"
+    embedding_normalization: EmbeddingNormalization = "rmsnorm"
     history_width: int | None = None
     history_heads: int | None = None
-    compression: SceneCompressionConfig = DEFAULT_SCENE_COMPRESSION
+    noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH
 
     def __post_init__(self) -> None:
         actor, successor = parse_scene_schedule(self.scene_schedule)
         object.__setattr__(self, "scene_schedule", f"{actor} | {successor}")
+        if type(self.noncombat_map_depth) is not int or self.noncombat_map_depth < 0:
+            raise ValueError("noncombatMapDepth must be a nonnegative integer")
 
     @property
     def scene_layers(self) -> int:
@@ -222,6 +187,9 @@ class ModelConfig:
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> ModelConfig:
+        unknown = sorted(set(fields) - _MODEL_CONFIG_FIELDS)
+        if unknown:
+            raise ValueError(f"Unknown model fields: {', '.join(unknown)}")
         width, heads = integer(fields, "width"), integer(fields, "heads")
         history_slots = integer(fields, "historySlots")
         precision = string(fields, "precision", "float32")
@@ -237,13 +205,15 @@ class ModelConfig:
                 or (history_width or width) * max(6, history_slots) > 2**31 - 1):
             raise ValueError("historyHeads must divide historyWidth and the history dimensions must fit int32")
         embedding_precision = fields.get("embeddingPrecision")
-        embedding_normalization = string(fields, "embeddingNormalization", "none")
+        embedding_normalization = string(fields, "embeddingNormalization", "rmsnorm")
         if embedding_precision is not None and embedding_precision not in ("float32", "bfloat16"):
             raise ValueError("embeddingPrecision must be float32 or bfloat16")
         if embedding_normalization not in ("none", "rmsnorm"):
             raise ValueError("embeddingNormalization must be none or rmsnorm")
         critic = fields.get("critic")
-        compression = fields.get("compression")
+        noncombat_map_depth = integer(fields, "noncombatMapDepth", DEFAULT_NONCOMBAT_MAP_DEPTH, minimum=0)
+        if noncombat_map_depth > 2**31 - 1:
+            raise ValueError("noncombatMapDepth must fit int32")
         return cls(
             width, heads, history_slots, integer(fields, "historyLayers"), string(fields, "sceneLayers"),
             precision,
@@ -252,9 +222,7 @@ class ModelConfig:
             embedding_width=_optional_integer(fields, "embeddingWidth"),
             embedding_precision=embedding_precision, embedding_normalization=embedding_normalization,
             history_width=history_width, history_heads=history_heads,
-            compression=SceneCompressionConfig.from_json(
-                {} if compression is None else json_object(compression, "compression"), width, heads, precision,
-            ),
+            noncombat_map_depth=noncombat_map_depth,
         )
 
     def to_json(self) -> JSONObject:
@@ -262,7 +230,8 @@ class ModelConfig:
             "width": self.width, "heads": self.heads, "historySlots": self.history_slots,
             "historyLayers": self.history_layers, "sceneLayers": self.scene_schedule,
             "precision": self.precision,
-            "compression": self.compression.to_json(self.width, self.heads),
+            "embeddingNormalization": self.embedding_normalization,
+            "noncombatMapDepth": self.noncombat_map_depth,
         }
         optional = {
             "feedForwardWidth": self.feed_forward_width,
@@ -270,8 +239,6 @@ class ModelConfig:
             "historyWidth": self.history_width, "historyHeads": self.history_heads,
         }
         result.update({key: value for key, value in optional.items() if value is not None})
-        if self.embedding_normalization != "none":
-            result["embeddingNormalization"] = self.embedding_normalization
         if self.critic is not None:
             result["critic"] = self.critic.to_json()
         return result
@@ -289,6 +256,7 @@ _TRAINING_IDENTITY_DEFAULTS: JSONObject = {
     "muonMomentum": 0.95, "muonNesterov": True, "muonNsSteps": 5,
     "learningRateSchedule": "constant", "warmupUpdates": 0, "minLearningRateRatio": 0,
     "criticValueReduction": "perDecision", "criticWarmupRounds": 0, "sceneEncoderEmaDecay": 0.98,
+    "differenceWeight": 1.0, "differenceGradCap": 0.2,
 }
 
 
@@ -456,7 +424,8 @@ class TrainingConfig:
             if fields.get(key) is not None:
                 integer(fields, key, minimum=0)
         flag(fields, "profileDeviceMemory")
-        real(fields, "differenceWeight")
+        real(fields, "differenceWeight", 1.0)
+        real(fields, "differenceGradCap", 0.2)
         if not real(fields, "behaviorLogProbabilityTolerance"):
             raise ValueError("behaviorLogProbabilityTolerance must be positive")
         _optimizer_configuration(fields)

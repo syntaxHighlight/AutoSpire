@@ -287,3 +287,35 @@ def test_training_console_shows_stop_control_and_interruption(monkeypatch: pytes
     final_frame = Text.from_ansi(stderr.getvalue().rsplit("\x1b[2K", 1)[-1]).plain
     assert "已中断" in final_frame
     assert "训练进度 1/3" in final_frame
+
+
+def test_training_console_tracks_concurrent_character_evaluations_independently(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stderr = _Terminal()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setenv("COLUMNS", "100")
+    monkeypatch.setenv("LINES", "24")
+
+    with TrainingConsole() as console:
+        console.handle(_START)
+        console.handle({"type": "rloo_evaluation_started", "round": 2, "character": "Ironclad", "target_ascension": 0, "attempts": 4})
+        console.handle({"type": "rloo_evaluation_started", "round": 2, "character": "Silent", "target_ascension": 0, "attempts": 4})
+        console.handle({"type": "rloo_evaluation_progress", "round": 2, "character": "Ironclad", "completed_runs": 2, "attempts": 4})
+        console.handle({"type": "rloo_evaluation_progress", "round": 2, "character": "Silent", "completed_runs": 1, "attempts": 4})
+        console.handle({
+            "type": "rloo_evaluation", "round": 2, "character": "Ironclad", "target_ascension": 0,
+            "verified_terminal_runs": 4, "attempts": 4, "wins": 1, "act1_boss_wins": 2,
+            "mean_floors_reached": 12.0, "max_floors_reached": 18,
+        })
+        # Remaining character continues receiving progress updates without KeyError.
+        console.handle({"type": "rloo_evaluation_progress", "round": 2, "character": "Silent", "completed_runs": 3, "attempts": 4})
+        assert console._games is not None
+        remaining, = console._games.tasks
+        assert remaining.completed == 3
+        console.handle({
+            "type": "rloo_evaluation", "round": 2, "character": "Silent", "target_ascension": 0,
+            "verified_terminal_runs": 4, "attempts": 4, "wins": 2, "act1_boss_wins": 3,
+            "mean_floors_reached": 15.0, "max_floors_reached": 20,
+        })
+        assert not console._games.tasks

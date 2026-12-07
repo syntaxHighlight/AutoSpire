@@ -103,6 +103,60 @@ def test_collect_recipes_reports_finished_attempts_across_lanes(tmp_path: Path, 
     asyncio.run(collect())
 
 
+def test_collect_recipes_respects_rollout_concurrency_and_shared_credits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog = DefinitionCatalog("catalog", {}, {})
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+
+    async def load_catalog(self: RecipeCollector) -> DefinitionCatalog:
+        return catalog
+
+    async def run() -> None:
+        active = 0
+        peak = 0
+
+        async def capture(self: RecipeCollector, *, seed: str, **kwargs: object) -> _Attempt:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                await asyncio.sleep(0.01)
+            finally:
+                active -= 1
+            outcome = ArchiveOutcome("defeat", "run_ended_defeat")
+            return _Attempt({"seed": seed}, RecipeEpisode(seed, (), (), outcome, None, 0, "policy", catalog.id))
+
+        monkeypatch.setattr(RecipeCollector, "load_catalog", load_catalog)
+        monkeypatch.setattr(RecipeCollector, "_capture_recipe", capture)
+        collector = RecipeCollector(EngineOptions(tmp_path, tmp_path / "dotnet"), concurrency=6)
+        with pytest.raises(CollectionError):
+            await collector.collect_recipes(
+                tmp_path / "invalid", ["S1"], vocabulary=vocabulary, decision_budget=1,
+                policy_id="policy", choose=_uniform_recipe, rollout_concurrency=0,
+            )
+        credits = asyncio.Semaphore(3)
+        first, second = await asyncio.gather(
+            collector.collect_recipes(
+                tmp_path / "panel-a", ["A1", "A2", "A3", "A4"], vocabulary=vocabulary, decision_budget=1,
+                policy_id="policy", choose=_uniform_recipe, rollout_concurrency=3, credits=credits,
+            ),
+            collector.collect_recipes(
+                tmp_path / "panel-b", ["B1", "B2", "B3", "B4"], vocabulary=vocabulary, decision_budget=1,
+                policy_id="policy", choose=_uniform_recipe, rollout_concurrency=3, credits=credits,
+            ),
+        )
+        assert peak == 3
+        lanes_a = first.manifest["lanes"]
+        lanes_b = second.manifest["lanes"]
+        assert isinstance(lanes_a, list) and len(lanes_a) == 3
+        assert isinstance(lanes_b, list) and len(lanes_b) == 3
+        assert tuple(ep.run_id for ep in first.episodes if ep is not None) == ("A1", "A2", "A3", "A4")
+        assert tuple(ep.run_id for ep in second.episodes if ep is not None) == ("B1", "B2", "B3", "B4")
+
+    asyncio.run(run())
+
+
 def _frame(
     revision: str, *, commands: int, source: str | None = None, completed: bool | None = None,
     combat: bool = False, victory: bool = False,

@@ -35,7 +35,8 @@ weightDecay: 0.01
 # maxGradNorm: 1.0                # 默认关闭，启用后裁剪整轮已经累积的全局梯度
 
 # 后继监督、价值回归和固定的战斗内外信用分配。
-differenceWeight: 0.5
+differenceWeight: 1.0
+differenceGradCap: 0.2
 sceneEncoderEmaDecay: 0.98
 # criticValueWeight: 0.5
 # criticValueReduction: perDecision   # perDecision 或 balancedByPhase

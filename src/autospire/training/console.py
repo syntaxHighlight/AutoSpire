@@ -209,7 +209,7 @@ class TrainingConsole:
             self._live = Live(console=console, refresh_per_second=4,
                               redirect_stdout=False, redirect_stderr=True)
         self._overall: TaskID | None = None
-        self._phases: dict[tuple[str, int], tuple[Progress, TaskID]] = {}
+        self._phases: dict[tuple[str, int, str | None], tuple[Progress, TaskID]] = {}
         self._rounds = 0
         self._model: tuple[Text, ...] = ()
         self._plan = Text()
@@ -237,12 +237,12 @@ class TrainingConsole:
                 self._live.update(self._dashboard())
             self._live.stop()
 
-    def _start_phase(self, key: tuple[str, int], description: str, *, total: int | None = None) -> None:
+    def _start_phase(self, key: tuple[str, int, str | None], description: str, *, total: int | None = None) -> None:
         assert self._games is not None and self._activity is not None
         phase = self._activity if total is None else self._games
         self._phases[key] = phase, phase.add_task(description, total=total)
 
-    def _end_phase(self, key: tuple[str, int]) -> None:
+    def _end_phase(self, key: tuple[str, int, str | None]) -> None:
         finished = self._phases.pop(key, None)
         if finished is not None:
             progress, task = finished
@@ -316,9 +316,9 @@ class TrainingConsole:
         if progress is None or live is None or not isinstance(event, dict):
             return
         round_index = cast(int, event.get("round"))
-        rollout = "rollout", round_index
-        update = "update", round_index
-        evaluation = "evaluation", round_index
+        rollout = "rollout", round_index, None
+        update = "update", round_index, None
+        evaluation = "evaluation", round_index, cast(str | None, event.get("character"))
         match event.get("type"):
             case "rloo_started":
                 self._rounds = cast(int, event["rounds"])

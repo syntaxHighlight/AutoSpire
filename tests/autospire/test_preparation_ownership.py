@@ -25,7 +25,6 @@ from autospire.mlx_model.recipe_batching import RecipeTrainingMemory
 from autospire.mlx_model.recipe_policy import (
     RecipePolicy,
     RecipePolicyDecision,
-    RecipePolicySample,
     RecipePrefixRequest,
 )
 from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
@@ -286,7 +285,7 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
 
     if pipelined:
         training_memory = RecipePolicy.training_memory
-        sample_roots = RecipePolicy.sample_roots
+        sample_roots_arrays = RecipePolicy.sample_roots_arrays
 
         def observe_training(model: RecipePolicy, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
             learner_owners.add((id(model), get_ident(), id(compiled_activations.silu), id(compiled_activations.log_softmax)))
@@ -295,12 +294,12 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
 
         def observe_sampling(
             model: RecipePolicy, decisions: Sequence[RecipePolicyDecision], keys: Sequence[mx.array],
-        ) -> tuple[RecipePolicySample, ...]:
+        ) -> tuple[mx.array, mx.array]:
             actor_owners.add((id(model), get_ident(), id(compiled_activations.silu), id(compiled_activations.log_softmax)))
-            return sample_roots(model, decisions, keys)
+            return sample_roots_arrays(model, decisions, keys)
 
         monkeypatch.setattr(RecipePolicy, "training_memory", observe_training)
-        monkeypatch.setattr(RecipePolicy, "sample_roots", observe_sampling)
+        monkeypatch.setattr(RecipePolicy, "sample_roots_arrays", observe_sampling)
 
     class FrozenCollector(RecipeCollector):
         async def load_catalog(self) -> DefinitionCatalog:
@@ -414,10 +413,14 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
         def nonfinite_score(
             model: RecipePolicy, requests: Sequence[TrainingLossRequest[RecipeStep]], *,
             readout_rows: Sequence[mx.array] | None = None,
+            pcgrad_cap: float | None = None,
+            pcgrad_stats: mx.array | None = None,
         ) -> list[tuple[list[mx.array | None], list[mx.array | None]]]:
             return [
                 ([mx.array(-inf, dtype=mx.float32) if score is not None else None for score in policy], difference)
-                for policy, difference in training_losses(model, requests, readout_rows=readout_rows)
+                for policy, difference in training_losses(
+                    model, requests, readout_rows=readout_rows, pcgrad_cap=pcgrad_cap, pcgrad_stats=pcgrad_stats,
+                )
             ]
 
         monkeypatch.setattr(RecipePolicy, "training_batch_losses", nonfinite_score)

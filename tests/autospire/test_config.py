@@ -18,44 +18,61 @@ _MODEL_FIELDS: JSONObject = {
     "width": 32, "heads": 4, "historySlots": 4, "historyLayers": 1,
     "sceneLayers": "AB | B", "precision": "bfloat16",
 }
-_DEFAULT_COMPRESSION: JSONObject = {"width": 32, "heads": 4, "layers": 2, "sharing": "shared"}
+_DEFAULT_V8_FIELDS: JSONObject = {"embeddingNormalization": "rmsnorm", "noncombatMapDepth": 2}
 
 
-def test_omitted_compression_matches_explicit_defaults_in_json_and_experiment_identity() -> None:
+def test_omitted_v8_defaults_match_explicit_values_in_json_and_experiment_identity() -> None:
     training = TrainingConfig.from_json(read_config(_ADAM_TRAINING))
     implicit = ModelConfig.from_json(_MODEL_FIELDS)
-    explicit = ModelConfig.from_json({**_MODEL_FIELDS, "compression": _DEFAULT_COMPRESSION})
-    assert implicit.to_json() == explicit.to_json() == {**_MODEL_FIELDS, "compression": _DEFAULT_COMPRESSION}
+    explicit = ModelConfig.from_json({**_MODEL_FIELDS, **_DEFAULT_V8_FIELDS})
+    assert implicit.to_json() == explicit.to_json() == {**_MODEL_FIELDS, **_DEFAULT_V8_FIELDS}
+    assert implicit.embedding_normalization == "rmsnorm"
+    assert implicit.noncombat_map_depth == 2
     assert training.experiment_id(implicit) == training.experiment_id(explicit)
 
 
-@pytest.mark.parametrize("settings", [{"width": 64}, {"heads": 2}, {"layers": 1}, {"sharing": "perGroup"}])
-def test_each_compression_setting_affects_experiment_identity(settings: JSONObject) -> None:
+@pytest.mark.parametrize("settings", [
+    {"noncombatMapDepth": 0},
+    {"noncombatMapDepth": 3},
+    {"embeddingNormalization": "none"},
+])
+def test_v8_model_settings_round_trip_and_affect_experiment_identity(settings: JSONObject) -> None:
     training = TrainingConfig.from_json(read_config(_ADAM_TRAINING))
     default = ModelConfig.from_json(_MODEL_FIELDS)
-    model = ModelConfig.from_json({**_MODEL_FIELDS, "compression": settings})
+    model = ModelConfig.from_json({**_MODEL_FIELDS, **settings})
     serialized = model.to_json()
-    assert serialized["compression"] == {**_DEFAULT_COMPRESSION, **settings}
+    assert serialized == {**_MODEL_FIELDS, **_DEFAULT_V8_FIELDS, **settings}
     assert ModelConfig.from_json(serialized).to_json() == serialized
     assert training.experiment_id(model) != training.experiment_id(default)
 
 
-@pytest.mark.parametrize(("compression", "error"), [
-    (True, "compression must be an object"),
-    ({"width": 0}, "width"),
-    ({"heads": 0}, "heads"),
-    ({"layers": 0}, "layers"),
-    ({"heads": 3}, "heads must divide"),
-    ({"width": 48}, "BF16 compression attention"),
-    ({"width": 2**31}, "int32"),
-    ({"heads": 2**31}, "int32"),
-    ({"layers": 2**31}, "int32"),
-    ({"sharing": "perPile"}, "shared or perGroup"),
-    ({"sharng": "perGroup"}, "Unknown compression fields: sharng"),
+@pytest.mark.parametrize(("override", "error"), [
+    ({"noncombatMapDepth": -1}, "noncombatMapDepth"),
+    ({"noncombatMapDepth": True}, "noncombatMapDepth"),
+    ({"noncombatMapDepth": 1.5}, "noncombatMapDepth"),
+    ({"noncombatMapDepth": 2**31}, "int32"),
+    ({"embeddingNormalization": "layernorm"}, "embeddingNormalization"),
+    ({"compression": {"width": 32}}, "Unknown model fields: compression"),
 ])
-def test_model_rejects_invalid_compression_settings(compression: JSONValue, error: str) -> None:
+def test_model_rejects_invalid_v8_or_removed_settings(override: JSONObject, error: str) -> None:
     with pytest.raises(ValueError, match=error):
-        ModelConfig.from_json({**_MODEL_FIELDS, "compression": compression})
+        ModelConfig.from_json({**_MODEL_FIELDS, **override})
+
+
+def test_difference_grad_cap_normalizes_defaults_and_affects_experiment_identity() -> None:
+    model = ModelConfig.from_json(_MODEL_FIELDS)
+    fields = read_config(_ADAM_TRAINING)
+    default = TrainingConfig.from_json(fields)
+    explicit = TrainingConfig.from_json({**fields, "differenceGradCap": 0.2})
+    disabled = TrainingConfig.from_json({**fields, "differenceGradCap": 0.0})
+    higher = TrainingConfig.from_json({**fields, "differenceGradCap": 0.5})
+    assert default.experiment_id(model) == explicit.experiment_id(model)
+    assert disabled.experiment_id(model) != default.experiment_id(model)
+    assert higher.experiment_id(model) != default.experiment_id(model)
+    with pytest.raises(ValueError, match="differenceGradCap"):
+        TrainingConfig.from_json({**fields, "differenceGradCap": -0.1})
+    with pytest.raises(ValueError, match="differenceGradCap"):
+        TrainingConfig.from_json({**fields, "differenceGradCap": True})
 
 
 def test_yaml_and_json_configurations_load_the_same_values(tmp_path: Path) -> None:
@@ -267,13 +284,13 @@ def test_model_config_round_trips_shared_layer_width_and_critic_readout(tmp_path
     raw = read_config(path)
     model = ModelConfig.from_json(raw)
     training = TrainingConfig.from_json(read_config(_ADAM_TRAINING))
-    assert model.to_json() == {**raw, "compression": _DEFAULT_COMPRESSION}
+    assert model.to_json() == {**raw, **_DEFAULT_V8_FIELDS}
     assert training.experiment_id(model) != training.experiment_id(ModelConfig.from_json(_MODEL_FIELDS))
 
 
 def test_critic_config_uses_defaults_for_omitted_fields() -> None:
     model = ModelConfig.from_json({**_MODEL_FIELDS, "critic": {}})
-    assert model.to_json() == {**_MODEL_FIELDS, "critic": {"layers": 1}, "compression": _DEFAULT_COMPRESSION}
+    assert model.to_json() == {**_MODEL_FIELDS, **_DEFAULT_V8_FIELDS, "critic": {"layers": 1}}
 
 
 def test_model_round_trips_independent_embedding_history_and_critic_settings() -> None:
@@ -281,10 +298,10 @@ def test_model_round_trips_independent_embedding_history_and_critic_settings() -
         **_MODEL_FIELDS,
         "embeddingWidth": 48,
         "embeddingPrecision": "bfloat16",
-        "embeddingNormalization": "rmsnorm",
+        "embeddingNormalization": "none",
+        "noncombatMapDepth": 3,
         "historyWidth": 128,
         "historyHeads": 4,
-        "compression": _DEFAULT_COMPRESSION,
         "critic": {"layers": 1, "readoutHiddenWidth": 48, "readoutLayers": 2},
     }
     assert ModelConfig.from_json(model).to_json() == model

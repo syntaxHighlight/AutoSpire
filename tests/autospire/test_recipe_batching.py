@@ -1,11 +1,16 @@
+from collections.abc import Sequence
 from dataclasses import replace
 from random import Random
 
 import pytest
 
-from autospire.mlx_model.recipe_batching import RecipeDecisionWork, RecipeTrainingMemory
-from autospire.mlx_model.scene_layout import CompressionWork
-from autospire.training.batch_planning import plan_batches
+from autospire.mlx_model.recipe_batching import (
+    _ACTOR_DISPATCH_COST,
+    _SCENE_DISPATCH_COST,
+    RecipeDecisionWork,
+    RecipeTrainingMemory,
+)
+from autospire.training.batch_planning import BatchCandidate, plan_batches
 
 
 def test_mingru_history_estimate_scales_with_packed_rows_and_fallback_padding() -> None:
@@ -128,84 +133,6 @@ def test_successor_readout_budget_reserves_space_to_restore_bucket_order() -> No
     assert [batch.stop for batch in batches] == [1, 2]
 
 
-@pytest.mark.parametrize("teacher", [False, True], ids=["actor", "ema"])
-def test_compression_budget_uses_packed_groups_and_fallback_padding(teacher: bool) -> None:
-    memory = RecipeTrainingMemory(active_bytes=0, gradient_bytes=0, width=256, heads=8, scene_layers=1,
-                                  scene_hidden=64, scene_compute_bytes=2, history_slots=1, history_layers=1,
-                                  history_pool_pads_keys=True, compression_width=256, compression_heads=8,
-                                  compression_layers=2)
-    shape = RecipeDecisionWork(0, 0, 8, 64, 0)
-    fallback = replace(memory, compression_readout_pads_keys=True)
-
-    def decision(groups: tuple[tuple[int, int], ...]) -> RecipeDecisionWork:
-        work = CompressionWork.from_groups(groups)
-        if teacher:
-            return replace(shape, teacher_compression=work)
-        return replace(shape, scene_compression=work)
-
-    short = decision(((3, 1), (2, 2)))
-    ragged = decision(((249, 1), (9, 1)))
-    same_tiles = decision(((254, 1), (4, 1)))
-    dense = decision(((249, 1), (129, 1)))
-    packed_plan = memory.plan_scenes((short, ragged), resident_bytes=0, budget_bytes=1 << 30)
-    dense_plan = memory.plan_scenes((short, dense), resident_bytes=0, budget_bytes=1 << 30)
-    padded_plan = fallback.plan_scenes((short, ragged), resident_bytes=0, budget_bytes=1 << 30)
-    assert packed_plan is not None and dense_plan is not None and padded_plan is not None
-    packed, = packed_plan
-    denser, = dense_plan
-    padded, = padded_plan
-    # The group lengths differ, but the total rows, tile counts and sparse query work agree.
-    assert packed_plan == memory.plan_scenes((short, same_tiles), resident_bytes=0, budget_bytes=packed.peak_bytes)
-    assert denser.peak_bytes > packed.peak_bytes
-    assert denser.cost > packed.cost
-    # The fallback materializes K and V at the longest key span for all four groups.
-    assert padded.peak_bytes - packed.peak_bytes >= 2 * 4 * 4 * 250 * memory.compression_width
-    assert padded.cost > packed.cost
-
-    singleton_plan = fallback.plan_scenes((ragged,), resident_bytes=0, budget_bytes=1 << 30)
-    assert singleton_plan is not None
-    singleton, = singleton_plan
-    assert memory.plan_scenes((short, ragged), resident_bytes=0, budget_bytes=singleton.peak_bytes) == packed_plan
-    split = fallback.plan_scenes((short, ragged), resident_bytes=0, budget_bytes=singleton.peak_bytes)
-    assert split is not None
-    assert [batch.stop for batch in split] == [1, 2]
-
-
-def test_compression_budget_charges_full_layers_tiles_and_actor_adjoints() -> None:
-    memory = RecipeTrainingMemory(active_bytes=0, gradient_bytes=0, width=256, heads=8, scene_layers=1,
-                                  scene_hidden=64, scene_compute_bytes=2, history_slots=1, history_layers=1,
-                                  history_pool_pads_keys=False, compression_width=128, compression_heads=4,
-                                  compression_layers=2)
-    balanced = CompressionWork.from_groups(((31, 1), (31, 1)))
-    ragged = CompressionWork.from_groups(((61, 1), (1, 1)))
-
-    def actor(estimate: RecipeTrainingMemory, work: CompressionWork = ragged) -> tuple[int, int]:
-        candidate = estimate.scene(1, 0, 0, 0, 0, scene_compression=work)
-        return candidate.peak_bytes, candidate.cost
-
-    sparse = replace(memory, compression_layers=1)
-    assert actor(sparse, balanced) == actor(sparse, ragged)
-    actor_bytes, actor_cost = actor(memory)
-    sparse_bytes, sparse_cost = actor(sparse)
-    balanced_bytes, balanced_cost = actor(memory, balanced)
-    assert actor_bytes == balanced_bytes > sparse_bytes
-    assert actor_cost > balanced_cost > sparse_cost
-    teacher = memory.scene(1, 0, 0, 0, 0, teacher_compression=ragged)
-    assert sparse.scene(1, 0, 0, 0, 0, teacher_compression=ragged).peak_bytes < teacher.peak_bytes < actor_bytes
-
-    wider = replace(memory, compression_width=256)
-    assert actor(wider)[0] > actor_bytes
-    assert actor(wider)[1] > actor_cost
-    assert actor(replace(memory, scene_hidden=512)) == actor(memory)
-    wider_hidden_bytes, wider_hidden_cost = actor(replace(wider, scene_hidden=512))
-    assert wider_hidden_bytes > actor(wider)[0]
-    assert wider_hidden_cost > actor(wider)[1]
-    assert actor(replace(memory, scene_compute_bytes=4))[0] > actor_bytes
-    assert actor(replace(sparse, scene_compute_bytes=4)) == actor(sparse)
-    cpu = replace(memory, compression_readout_pads_keys=True)
-    assert actor(replace(cpu, scene_compute_bytes=4)) == actor(cpu)
-
-
 @pytest.mark.parametrize(("budget_mib", "feasible"), [(140, False), (420, True), (2048, True)])
 def test_scene_planning_prunes_only_cuts_that_cannot_be_optimal(budget_mib: int, feasible: bool) -> None:
     random = Random(20261130)
@@ -263,3 +190,209 @@ def test_critic_pooling_records_use_memory_before_attention_in_both_plans() -> N
         actual = plan((sparse, dense), resident_bytes=0, budget_bytes=batch.peak_bytes)
         assert actual is not None
         assert [batch.stop for batch in actual] == [1, 2]
+
+
+def _exhaustive_plan_scenes(
+    memory: RecipeTrainingMemory,
+    shapes: Sequence[RecipeDecisionWork],
+    *,
+    resident_bytes: int,
+    budget_bytes: int,
+    separate_critic: bool = False,
+) -> tuple[BatchCandidate, ...] | None:
+    dispatch = _ACTOR_DISPATCH_COST if separate_critic else _SCENE_DISPATCH_COST
+    exhaustive: list[list[BatchCandidate]] = []
+    for start in range(len(shapes)):
+        edges: list[BatchCandidate] = []
+        rows = pairs = auxiliary = successor_rows = successor_pairs = 0
+        successor_count = max_successor_keys = max_successor_queries = 0
+        critic_count = critic_tokens = critic_pool_records = 0
+        teacher_rows = teacher_auxiliary = root_score_bytes = 0
+        recipe_terms = teacher_recipe_terms = 0
+        for index in range(start, len(shapes)):
+            shape = shapes[index]
+            rows += shape.scene_rows
+            pairs += shape.scene_pairs
+            auxiliary += shape.scene_auxiliary_rows
+            root_score_bytes += shape.root_score_bytes
+            successor_rows += shape.successor_rows
+            successor_pairs += shape.successor_pairs
+            teacher_rows += shape.teacher_rows
+            teacher_auxiliary += shape.teacher_auxiliary_rows
+            recipe_terms += shape.scene_recipe_terms
+            teacher_recipe_terms += shape.teacher_recipe_terms
+            if shape.successor_readout_rows:
+                successor_count += 1
+                max_successor_keys = max(max_successor_keys, shape.successor_rows)
+                max_successor_queries = max(max_successor_queries, shape.successor_readout_rows)
+            if not separate_critic and shape.critic_tokens:
+                critic_count += 1
+                critic_tokens = max(critic_tokens, shape.critic_tokens)
+                critic_pool_records += shape.critic_pool_records
+            candidate = memory.scene(
+                index + 1, rows, pairs, auxiliary, resident_bytes,
+                critic_count=critic_count, critic_tokens=critic_tokens,
+                successor_rows=successor_rows, successor_pairs=successor_pairs,
+                successor_readout=(successor_count, max_successor_keys, max_successor_queries),
+                dispatch_cost=dispatch, teacher_rows=teacher_rows, teacher_auxiliary=teacher_auxiliary,
+                root_score_bytes=root_score_bytes, critic_pool_records=critic_pool_records,
+                recipe_terms=recipe_terms, teacher_recipe_terms=teacher_recipe_terms,
+            )
+            if candidate.peak_bytes > budget_bytes:
+                break
+            edges.append(candidate)
+        exhaustive.append(edges)
+    return plan_batches(exhaustive, budget_bytes)
+
+
+def _exhaustive_plan_critic(
+    memory: RecipeTrainingMemory,
+    shapes: Sequence[RecipeDecisionWork],
+    *,
+    resident_bytes: int,
+    budget_bytes: int,
+) -> tuple[BatchCandidate, ...] | None:
+    exhaustive: list[list[BatchCandidate]] = []
+    for start in range(len(shapes)):
+        edges: list[BatchCandidate] = []
+        rows = longest = pool_records = recipe_terms = 0
+        for index in range(start, len(shapes)):
+            shape = shapes[index]
+            rows += shape.critic_tokens
+            longest = max(longest, shape.critic_tokens)
+            pool_records += shape.critic_pool_records
+            recipe_terms += shape.public_recipe_terms
+            candidate = memory.critic(
+                index + 1, index - start + 1, longest, rows, resident_bytes,
+                pool_records=pool_records, recipe_terms=recipe_terms,
+            )
+            if candidate.peak_bytes > budget_bytes:
+                break
+            edges.append(candidate)
+        exhaustive.append(edges)
+    return plan_batches(exhaustive, budget_bytes)
+
+
+def test_scene_planning_fast_path_respects_capacity_and_quadratic_boundaries() -> None:
+    memory = RecipeTrainingMemory(
+        active_bytes=0, gradient_bytes=0, width=256, heads=8, scene_layers=2,
+        scene_hidden=256, scene_compute_bytes=2, history_slots=2, history_layers=1,
+        history_pool_pads_keys=False, successor_layers=1,
+    )
+    unlimited = 1 << 40
+
+    # Boundary around empty, singleton, exact peak, and quadratic/capacity crossover.
+    assert memory.plan_scenes((), resident_bytes=0, budget_bytes=unlimited) == ()
+    singleton = (RecipeDecisionWork(0, 0, 64, 64 * 64, 8, successor_rows=64, successor_pairs=64 * 64,
+                                    successor_readout_rows=4),)
+    single_plan = memory.plan_scenes(singleton, resident_bytes=0, budget_bytes=unlimited)
+    assert single_plan == _exhaustive_plan_scenes(memory, singleton, resident_bytes=0, budget_bytes=unlimited)
+    assert single_plan is not None
+    assert memory.plan_scenes(singleton, resident_bytes=0, budget_bytes=single_plan[0].peak_bytes) == single_plan
+    assert memory.plan_scenes(singleton, resident_bytes=0, budget_bytes=single_plan[0].peak_bytes - 1) is None
+
+    for row_pair in ((512, 1), (2896, 2896), (2896, 2897), (2950, 2950), (4096, 1)):
+        pair = tuple(RecipeDecisionWork(0, 0, rows, rows * rows, 0) for rows in row_pair)
+        assert memory.plan_scenes(pair, resident_bytes=0, budget_bytes=unlimited) == _exhaustive_plan_scenes(
+            memory, pair, resident_bytes=0, budget_bytes=unlimited,
+        )
+
+
+def test_critic_planning_fast_path_boundaries() -> None:
+    memory = RecipeTrainingMemory(
+        active_bytes=0, gradient_bytes=0, width=64, heads=4, scene_layers=1,
+        scene_hidden=128, scene_compute_bytes=2, history_slots=2, history_layers=1,
+        history_pool_pads_keys=False, critic_width=64, critic_heads=4, critic_layers=2,
+        critic_feed_forward=128, critic_readout=64,
+    )
+    unlimited = 1 << 45
+    assert memory.plan_critic((), resident_bytes=0, budget_bytes=unlimited) == ()
+    # Exact crossover at 2 * a * b == _CRITIC_DISPATCH_COST * _SCENE_COST_SCALE (67,108,864),
+    # plus skewed pairs where (a + b)^2 > 2 * D yet 2 * a * b <= D.
+    for token_seq in ((128,), (5792, 5792), (5792, 5793), (5793, 5793), (11585, 1), (4000, 4000, 4000)):
+        shapes = tuple(RecipeDecisionWork(0, 0, 0, 0, 0, critic_tokens=tokens, critic_pool_records=10)
+                       for tokens in token_seq)
+        expected = _exhaustive_plan_critic(memory, shapes, resident_bytes=0, budget_bytes=unlimited)
+        actual = memory.plan_critic(shapes, resident_bytes=0, budget_bytes=unlimited)
+        assert actual == expected
+        assert actual is not None
+        peak = max(batch.peak_bytes for batch in actual)
+        assert memory.plan_critic(shapes, resident_bytes=0, budget_bytes=peak) == _exhaustive_plan_critic(
+            memory, shapes, resident_bytes=0, budget_bytes=peak,
+        )
+        assert memory.plan_critic(shapes, resident_bytes=0, budget_bytes=peak - 1) == _exhaustive_plan_critic(
+            memory, shapes, resident_bytes=0, budget_bytes=peak - 1,
+        )
+
+
+@pytest.mark.parametrize("padded", [False, True], ids=["packed", "padded"])
+@pytest.mark.parametrize("separate_critic", [False, True], ids=["shared-critic", "separate-critic"])
+def test_scene_and_critic_plans_match_exhaustive_dp_on_random_sequences(
+    padded: bool, separate_critic: bool,
+) -> None:
+    rng = Random(20261206 + (1 if padded else 0) + (2 if separate_critic else 0))
+    for trial in range(24):
+        memory = RecipeTrainingMemory(
+            active_bytes=rng.choice((0, 8 << 20)),
+            gradient_bytes=rng.choice((0, 4 << 20)),
+            width=rng.choice((64, 128)),
+            heads=4,
+            scene_layers=rng.choice((1, 2)),
+            scene_hidden=128,
+            scene_compute_bytes=rng.choice((2, 4)),
+            history_slots=2,
+            history_layers=1,
+            history_pool_pads_keys=padded,
+            successor_layers=rng.choice((0, 1, 2)),
+            critic_width=64,
+            critic_heads=4,
+            critic_layers=rng.choice((0, 1, 2)),
+            critic_feed_forward=128,
+            critic_readout=64,
+            embedding_width=rng.choice((None, 64, 192)),
+            cuda_attention=bool(trial & 1),
+            cuda_recipe_embedding=bool(trial & 2),
+        )
+        has_successor = bool(trial % 3)
+        length = rng.randint(0, 26)
+        shapes = []
+        for _ in range(length):
+            rows = rng.choice((0, 1, rng.randint(2, 700)))
+            srows = rng.choice((0, rng.randint(1, 350))) if has_successor else 0
+            shapes.append(RecipeDecisionWork(
+                history_rows=0, history_pool_rows=0,
+                scene_rows=rows, scene_pairs=rows * rows, scene_auxiliary_rows=rng.randint(0, 32),
+                critic_tokens=rng.choice((0, rng.randint(1, 500))),
+                successor_rows=srows, successor_pairs=srows * srows,
+                successor_readout_rows=(rng.randint(0, 4) if srows else rng.choice((0, 1))) if has_successor else 0,
+                teacher_rows=rng.randint(0, 32), teacher_auxiliary_rows=rng.randint(0, 16),
+                root_score_bytes=rng.randint(0, 4096),
+                critic_pool_records=rng.randint(0, 40),
+                scene_recipe_terms=rng.randint(0, 400), teacher_recipe_terms=rng.randint(0, 400),
+                public_recipe_terms=rng.randint(0, 400),
+            ))
+        seq = tuple(shapes)
+        resident = rng.choice((0, 4 << 20))
+        unlimited = 1 << 45
+        expected_whole = _exhaustive_plan_scenes(
+            memory, seq, resident_bytes=resident, budget_bytes=unlimited, separate_critic=separate_critic,
+        )
+        assert memory.plan_scenes(
+            seq, resident_bytes=resident, budget_bytes=unlimited, separate_critic=separate_critic,
+        ) == expected_whole
+        if expected_whole:
+            peak = max(batch.peak_bytes for batch in expected_whole)
+            for budget in (peak, peak - 1, peak // 2):
+                assert memory.plan_scenes(
+                    seq, resident_bytes=resident, budget_bytes=budget, separate_critic=separate_critic,
+                ) == _exhaustive_plan_scenes(
+                    memory, seq, resident_bytes=resident, budget_bytes=budget, separate_critic=separate_critic,
+                )
+        expected_critic = _exhaustive_plan_critic(memory, seq, resident_bytes=resident, budget_bytes=unlimited)
+        assert memory.plan_critic(seq, resident_bytes=resident, budget_bytes=unlimited) == expected_critic
+        if expected_critic:
+            peak = max(batch.peak_bytes for batch in expected_critic)
+            for budget in (peak, peak - 1, peak // 2):
+                assert memory.plan_critic(seq, resident_bytes=resident, budget_bytes=budget) == _exhaustive_plan_critic(
+                    memory, seq, resident_bytes=resident, budget_bytes=budget,
+                )

@@ -75,6 +75,8 @@ inline void pullback(BackwardStep step, bool reset, thread float& adjoint,
 
 
 _FORWARD_SOURCE = r'''
+    const uint B = uint(gate_shape[0]);
+    const uint T = uint(gate_shape[1]);
     const uint lane = thread_position_in_grid.x;
     if (lane >= B * D) return;
     const uint batch = lane / D, feature = lane % D;
@@ -105,6 +107,8 @@ _FORWARD_SOURCE = r'''
 '''
 
 _BACKWARD_SOURCE = r'''
+    const uint B = uint(gate_shape[0]);
+    const uint T = uint(gate_shape[1]);
     const uint lane = thread_position_in_grid.x;
     if (lane >= B * D) return;
     const uint batch = lane / D, feature = lane % D;
@@ -165,7 +169,7 @@ def _kernels() -> tuple[_Kernel, _Kernel]:
 
 
 def _parameters(gate: mx.array) -> list[tuple[str, int]]:
-    return [('B', gate.shape[0]), ('T', gate.shape[1]), ('D', gate.shape[2])]
+    return [('D', gate.shape[2])]
 
 
 def _forward(gate: mx.array, candidate: mx.array, state: mx.array,

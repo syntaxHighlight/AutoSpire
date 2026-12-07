@@ -196,12 +196,16 @@ def test_tracking_reports_effective_rates_and_phase_critic_metrics() -> None:
         "critic_combat_value_loss": 0.5, "critic_combat_survival_loss": 0.25, "critic_combat_explained_variance": None, "critic_combat_decisions": 15,
         "critic_between_combat_value_loss": 0.75, "critic_between_combat_explained_variance": -0.1,
         "critic_between_combat_decisions": 3,
+        "difference_grad_cos": -0.15, "difference_grad_conflict_fraction": 0.6,
+        "difference_grad_raw_ratio": 1.4, "difference_grad_effective_ratio": 0.2,
     }})
     assert metrics == {
         "train/gradient_norm": 2.0, "train/clip_scale": 0.5, "train/learning_rate": 0.0,
         "train/adamw_learning_rate": 0.001, "train/critic_combat_value_loss": 0.5, "train/critic_combat_survival_loss": 0.25, "train/critic_combat_decisions": 15,
         "train/critic_between_combat_value_loss": 0.75, "train/critic_between_combat_explained_variance": -0.1,
         "train/critic_between_combat_decisions": 3,
+        "train/difference_grad_cos": -0.15, "train/difference_grad_conflict_fraction": 0.6,
+        "train/difference_grad_raw_ratio": 1.4, "train/difference_grad_effective_ratio": 0.2,
     }
     assert system == {
         "system/policy_lag": 1, "system/behavior_optimizer_updates": 7, "system/optimizer_updates": 9,

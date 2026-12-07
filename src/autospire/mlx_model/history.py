@@ -14,7 +14,7 @@ from mlx import nn
 from kernels.mlx_affine_scan import affine_scan
 from kernels.mlx_scene_attention import packed_scene_readout_attention
 
-from .layers import PolicyAttention, pad_tokens, policy_linear
+from .layers import PolicyAttention, pad_tokens, policy_linear, policy_norm
 from .recipe_embedding import split_packed_rows
 
 
@@ -103,7 +103,8 @@ class HistoryEncoder(nn.Module):
         key_width = width if input_width is None else input_width
         self.pooling_attention = PolicyAttention(width, heads, key_input_dims=key_width)
         self.mingru = HistoryMinGRU(width, layers)
-        self.readout = None if width == self.output_width else nn.Linear(width, self.output_width)
+        self.readout_norm = nn.RMSNorm(width)
+        self.readout = nn.Linear(width, self.output_width)
 
     def encode_steps(self, actions: mx.array, changes: mx.array, change_starts: Sequence[int]) -> mx.array:
         """Pool each action and its span of changes to [step, slot, width]."""
@@ -133,7 +134,7 @@ class HistoryEncoder(nn.Module):
         return batch.transpose(0, 2, 1, 3).reshape(episodes * slots, steps, width)
 
     def _project_readout(self, states: mx.array) -> mx.array:
-        return states if self.readout is None else policy_linear(self.readout, states)
+        return policy_linear(self.readout, policy_norm(self.readout_norm, states))
 
     def empty_history(self, dtype: mx.Dtype) -> mx.array:
         return mx.zeros((self.slots, self.output_width), dtype=dtype)
@@ -167,17 +168,14 @@ class HistoryEncoder(nn.Module):
         states = self._scan_prefix_batch(batch)
         timelines = split_packed_rows(states, range(len(episodes) + 1))
         readouts = [timeline[0, :length] for timeline, length in zip(timelines, lengths, strict=True)]
-        if self.readout is not None:
-            bounds = tuple(accumulate(lengths, initial=0))
-            readouts = split_packed_rows(self._project_readout(mx.concatenate(readouts)), bounds)
+        bounds = tuple(accumulate(lengths, initial=0))
+        readouts = split_packed_rows(self._project_readout(mx.concatenate(readouts)), bounds)
         start = self.empty_history(states.dtype)[None]
         return [mx.concatenate([start, readout], axis=0) if length else start
                 for readout, length in zip(readouts, lengths, strict=True)]
 
     def cache_bytes(self, dtype: mx.Dtype) -> int:
         carry_bytes = len(self.mingru.layers) * self.slots * self.width * mx.float32.size
-        if self.readout is None and dtype == mx.float32:
-            return carry_bytes
         return carry_bytes + self.slots * self.output_width * dtype.size
 
     def extend_cache(self, cache: CausalCache | None, steps: Sequence[mx.array]) -> CausalCache:
@@ -207,22 +205,19 @@ class HistoryEncoder(nn.Module):
                 for layer in range(len(self.mingru.layers))
             ]
         states = self.mingru.advance(self._slot_sequences(inputs), initial)
-        readouts = None
-        if self.readout is not None or inputs.dtype != mx.float32:
-            readouts = self._project_readout(states[-1].astype(inputs.dtype))
+        readouts = self._project_readout(states[-1].astype(inputs.dtype))
         if len(prefixes) == 1:
             only = prefixes[0]
             count = (0 if only.cache is None else only.cache.count) + len(only.steps)
-            return [CausalCache(count, states[-1] if readouts is None else readouts, recurrent=states)]
+            return [CausalCache(count, readouts, recurrent=states)]
         states_by_episode = tuple(state.reshape(len(prefixes), self.slots, self.width) for state in states)
-        if readouts is not None:
-            readouts = readouts.reshape(len(prefixes), self.slots, self.output_width)
+        readouts = readouts.reshape(len(prefixes), self.slots, self.output_width)
         outputs: list[CausalCache] = []
         for index, prefix in enumerate(prefixes):
             count = (0 if prefix.cache is None else prefix.cache.count) + len(prefix.steps)
             row = mx.array([index], dtype=mx.int32)
             # Take a row rather than retaining the other runs' state allocation.
             recurrent = tuple(state[row].reshape(self.slots, self.width) for state in states_by_episode)
-            latest = recurrent[-1] if readouts is None else readouts[row].reshape(self.slots, self.output_width)
+            latest = readouts[row].reshape(self.slots, self.output_width)
             outputs.append(CausalCache(count, latest, recurrent=recurrent))
         return outputs

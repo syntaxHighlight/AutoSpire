@@ -68,13 +68,12 @@ def print_model_info(path: Path, vocabulary_from: Path | None) -> None:
     workdir = Path.cwd()
     display_path = path.relative_to(workdir) if path.is_relative_to(workdir) else path
     source = Text(f"Configuration {display_path}", style="dim")
-    compression_width, compression_heads = config.compression.dimensions(config.width, config.heads)
-    compression = Text(f"Compression · width {compression_width} · {compression_heads} heads"
-                       f" · depth {config.compression.layers} · {config.compression.sharing}")
+    visibility = Text(f"Visibility · scene-scoped · noncombatMapDepth {config.noncombat_map_depth}"
+                      f" · norm {config.embedding_normalization}")
     if vocabulary_bound:
         moves = f" · {critic_move_count:,} enemy moves" if config.critic is not None else ""
         vocabulary = Text(f"Vocabulary · {vocabulary_size:,} entity rows{moves}", style="dim")
     else:
         vocabulary = Text("Add --vocabulary-from CHECKPOINT to include vocabulary-dependent parameters.", style="dim")
-    Console().print(model_panel(config.to_json(), total, source, compression, table, vocabulary,
+    Console().print(model_panel(config.to_json(), total, source, visibility, table, vocabulary,
                                 vocabulary_bound=vocabulary_bound))

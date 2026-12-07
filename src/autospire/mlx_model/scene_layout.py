@@ -1,74 +1,29 @@
-"""Plan compact public scenes while preserving native decision row addresses."""
+"""Plan scene-scoped visible tokens while preserving native decision row addresses."""
 
 from bisect import bisect_left
-from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections import defaultdict, deque
+from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import chain
 
+from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
 from autospire.recipes import DecisionRecipes, RecipeRelation
 
-PILE_SECTIONS = ("deck", "draw", "discard", "exhaust")
-PILE_QUERIES = 2
-MAP_QUERIES = 1
-_ATTENTION_TILE_ROWS = 32
-COMBAT_FOLD_KINDS = (
-    "affliction", "boss", "enchantment", "enchantment_preview", "held_card", "hover_card", "intent", "orb",
-    "parameter", "potion", "power", "relic", "transform_preview", "unupgraded_preview", "upgrade_preview",
+LEAF_FOLD_KINDS = (
+    "affliction",
+    "enchantment",
+    "enchantment_preview",
+    "held_card",
+    "hover_card",
+    "intent",
+    "parameter",
+    "transform_preview",
+    "unupgraded_preview",
+    "upgrade_preview",
 )
-_INVENTORY_AND_ACTOR_DETAILS = frozenset(("boss", "intent", "orb", "potion", "power", "relic"))
+OWNER_BIND_KINDS = frozenset(("orb", "pet", "potion", "power", "relic"))
+_LEAF_FOLD_SET = frozenset(LEAF_FOLD_KINDS)
 _PREVIEW_EDGES = frozenset(("preview_target", "target_damage", "target_highlight"))
-_FOLD_KINDS = frozenset(COMBAT_FOLD_KINDS)
-
-
-@dataclass(frozen=True, slots=True)
-class MapReadout:
-    owner: int
-    nodes: tuple[tuple[int, int], ...]
-
-
-@dataclass(frozen=True, slots=True)
-class CompressionWork:
-    """Packed Transformer shapes, with each group counted independently."""
-
-    groups: int = 0
-    rows: int = 0
-    pairs: int = 0
-    queries: int = 0
-    readout_pairs: int = 0
-    longest: int = 0
-    max_queries: int = 0
-    tiled_pairs: int = 0
-
-    @classmethod
-    def from_groups(cls, groups: Iterable[tuple[int, int]]) -> CompressionWork:
-        count = rows = pairs = queries = readout_pairs = longest = max_queries = tiled_pairs = 0
-        for raw_rows, readouts in groups:
-            if not raw_rows:
-                continue
-            length = raw_rows + readouts
-            count += 1
-            rows += length
-            pairs += length**2
-            queries += readouts
-            readout_pairs += length * readouts
-            longest = max(longest, length)
-            max_queries = max(max_queries, readouts)
-            tiled_length = (length + _ATTENTION_TILE_ROWS - 1) // _ATTENTION_TILE_ROWS * _ATTENTION_TILE_ROWS
-            tiled_pairs += tiled_length**2
-        return cls(count, rows, pairs, queries, readout_pairs, longest, max_queries, tiled_pairs)
-
-    def __add__(self, other: CompressionWork) -> CompressionWork:
-        if not other.groups:
-            return self
-        if not self.groups:
-            return other
-        return CompressionWork(
-            self.groups + other.groups, self.rows + other.rows, self.pairs + other.pairs,
-            self.queries + other.queries, self.readout_pairs + other.readout_pairs,
-            max(self.longest, other.longest), max(self.max_queries, other.max_queries),
-            self.tiled_pairs + other.tiled_pairs,
-        )
+_MAP_TRAVEL_HOPS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,32 +31,22 @@ class SceneEncoding:
     row_count: int
     input_rows: tuple[int, ...] | None
     output_rows: tuple[int, ...] | None
-    piles: tuple[range | None, ...]
     folds: tuple[tuple[RecipeRelation, ...], ...]
     relations: tuple[RecipeRelation, ...]
-    map_reads: tuple[MapReadout, ...] = ()
+    owner_tags: tuple[tuple[int, int], ...] = ()
+    map_edges: tuple[tuple[int, int], ...] = ()
+    map_hops: int = 0
 
     def input_position(self, row: int) -> int:
         return row if self.input_rows is None else bisect_left(self.input_rows, row)
 
-    def pile_positions(self, piles: tuple[int, ...]) -> tuple[int, ...]:
-        assert self.output_rows is not None
-        return _pile_positions(len(self.output_rows), piles)
-
     @property
     def message_count(self) -> int:
-        return len(self.relations) + sum(map(len, self.folds))
-
-    @property
-    def compression_work(self) -> CompressionWork:
-        return CompressionWork.from_groups(chain(
-            ((len(read.nodes), MAP_QUERIES) for read in self.map_reads),
-            ((len(rows), PILE_QUERIES) for rows in self.piles if rows is not None),
-        ))
-
-
-def _pile_positions(first: int, piles: tuple[int, ...]) -> tuple[int, ...]:
-    return tuple(first + PILE_QUERIES * pile + query for pile in piles for query in range(PILE_QUERIES))
+        return (
+            len(self.relations) * 2
+            + sum(map(len, self.folds))
+            + len(self.map_edges) * 2 * self.map_hops
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,112 +55,206 @@ class SceneLayout:
     retained: tuple[int, ...] | None
     positions: tuple[int, ...]
     combat_row: int | None
-    piles: tuple[range | None, ...]
     folds: tuple[tuple[RecipeRelation, ...], ...]
     relations: tuple[RecipeRelation, ...]
+    owner_tags: tuple[tuple[int, int], ...] = ()
+    map_edges: tuple[tuple[int, int], ...] = ()
+    map_hops: int = 0
     action_rows: frozenset[int] = frozenset()
-    map_reads: tuple[MapReadout, ...] = ()
+    noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH
 
     @property
     def token_count(self) -> int:
-        return self.row_count if self.retained is None else len(self.retained) + PILE_QUERIES * len(self.piles)
+        return self.row_count if self.retained is None else len(self.retained)
 
     def row_position(self, row: int) -> int:
         return row if self.retained is None else self.positions[row]
 
-    def pile_positions(self, piles: tuple[int, ...]) -> tuple[int, ...]:
-        assert self.retained is not None
-        return _pile_positions(len(self.retained), piles)
-
     def actor_encoding(self) -> SceneEncoding:
         if self.retained is None:
-            return SceneEncoding(self.row_count, None, None, (), (), self.relations)
-        return self._encoding(self.retained, range(len(self.piles)), self.action_rows)
+            return SceneEncoding(
+                self.row_count, None, None, self.folds, self.relations,
+                self.owner_tags, self.map_edges, self.map_hops,
+            )
+        return self._encoding(self.retained, self.action_rows)
 
-    def target_encoding(self, rows: tuple[int, ...], piles: tuple[int, ...]) -> SceneEncoding:
+    def target_encoding(self, rows: tuple[int, ...]) -> SceneEncoding:
         assert all(self.row_position(row) >= 0 for row in rows)
-        return self._encoding(rows, piles)
+        return self._encoding(rows)
 
     def _encoding(
-        self, output_rows: tuple[int, ...], active_piles: Sequence[int], action_rows: frozenset[int] = frozenset(),
+        self, output_rows: tuple[int, ...], action_rows: frozenset[int] = frozenset(),
     ) -> SceneEncoding:
-        piles = tuple(rows if pile in active_piles else None for pile, rows in enumerate(self.piles))
         readouts = set(output_rows) | action_rows
-        map_reads = tuple(read for read in self.map_reads if read.owner in readouts)
-        readouts.update(row for read in map_reads for row, _ in read.nodes)
-        for rows in piles:
-            if rows:
-                readouts.update(rows)
-        # Relations read the pre-message rows, so only one relation hop is
-        # needed. A folded child can itself depend on deeper folded children.
-        relations = tuple(edge for edge in self.relations if edge.source in readouts)
-        inputs = readouts | {edge.target for edge in relations}
+        # Bidirectional relations read pre-message rows, so a 1-hop neighborhood
+        # of `readouts` suffices to make every output row match full actor encoding.
+        relations = tuple(
+            edge for edge in self.relations if edge.source in readouts or edge.target in readouts
+        )
+        inputs = set(readouts)
+        for edge in relations:
+            inputs.add(edge.source)
+            inputs.add(edge.target)
+
+        # Map propagation runs multi-hop message passing before relations.
+        # Include the full visible map subgraph whenever any needed input touches it.
+        map_nodes_in_edges = {row for edge in self.map_edges for row in edge}
+        if self.map_edges and (inputs & map_nodes_in_edges):
+            active_map_edges = self.map_edges
+            active_map_hops = self.map_hops
+            inputs.update(map_nodes_in_edges)
+        else:
+            active_map_edges = ()
+            active_map_hops = 0
+
         folds = []
         for level in reversed(self.folds):
             needed = tuple(edge for edge in level if edge.source in inputs)
             inputs.update(edge.target for edge in needed)
             if needed:
                 folds.append(needed)
+        ordered_folds = tuple(reversed(folds))
 
+        active_tags = tuple((row, tag) for row, tag in self.owner_tags if row in inputs)
         input_rows = tuple(sorted(inputs)) if len(inputs) < self.row_count else None
         if input_rows is None:
-            return SceneEncoding(self.row_count, None, output_rows, piles, tuple(reversed(folds)), relations, map_reads)
+            return SceneEncoding(
+                self.row_count, None, output_rows, ordered_folds, relations,
+                active_tags, active_map_edges, active_map_hops,
+            )
         positions = {row: index for index, row in enumerate(input_rows)}
 
         def remap(edge: RecipeRelation) -> RecipeRelation:
             return RecipeRelation(positions[edge.source], positions[edge.target], edge.kind, edge.position)
 
-        mapped_piles = tuple(range(positions[rows.start], positions[rows.start] + len(rows)) if rows else rows
-                             for rows in piles)
         return SceneEncoding(
-            len(input_rows), input_rows, tuple(map(positions.__getitem__, output_rows)), mapped_piles,
-            tuple(tuple(map(remap, edges)) for edges in reversed(folds)), tuple(map(remap, relations)),
-            tuple(MapReadout(positions[read.owner], tuple((positions[row], depth) for row, depth in read.nodes))
-                  for read in map_reads),
+            len(input_rows),
+            input_rows,
+            tuple(map(positions.__getitem__, output_rows)),
+            tuple(tuple(map(remap, edges)) for edges in ordered_folds),
+            tuple(map(remap, relations)),
+            tuple((positions[row], tag) for row, tag in active_tags),
+            tuple((positions[src], positions[dst]) for src, dst in active_map_edges),
+            active_map_hops,
         )
 
 
-def _map_reads(
-    context: int, nodes: range, origin: int | None, operands: set[int], edges: Sequence[RecipeRelation],
-) -> tuple[MapReadout, ...]:
+def _visible_map_nodes(
+    nodes: range, origin: int | None, operands: set[int], edges: Sequence[RecipeRelation],
+    *, max_depth: int | None,
+) -> set[int]:
+    if not nodes:
+        return set()
+    node_set = set(nodes)
+    mandatory = operands & node_set
+    if max_depth == 0:
+        return set(mandatory)
+
     children: defaultdict[int, list[int]] = defaultdict(list)
+    has_parent: set[int] = set()
     for edge in edges:
-        children[edge.source].append(edge.target)
+        if edge.source in node_set and edge.target in node_set:
+            children[edge.source].append(edge.target)
+            has_parent.add(edge.target)
 
-    def reachable_from(source: int) -> list[tuple[int, int]]:
-        reachable = [(source, 0)]
-        seen = {source}
-        # Breadth-first order records the shortest distance through published edges.
-        for row, depth in reachable:
-            for child in children.get(row, ()):
-                if child not in seen:
-                    seen.add(child)
-                    reachable.append((child, depth + 1))
-        return reachable
+    if origin is not None and origin in node_set:
+        starts = [origin]
+        depth_limit = max_depth
+    else:
+        roots = [row for row in nodes if row not in has_parent]
+        starts = roots if roots else list(nodes)
+        # Before entering Floor 1 (`origin is None`), depth 0 is Floor 1 itself,
+        # so `max_depth` floors ahead corresponds to depths `0 .. max_depth - 1`.
+        depth_limit = None if max_depth is None else max_depth - 1
 
-    context_nodes = tuple((row, 0) for row in nodes) if origin is None else tuple(reachable_from(origin))
-    reads = [MapReadout(context, context_nodes)]
-    # Score each legal destination from its own forward graph, including jumps.
-    for source in sorted(operands.intersection(nodes)):
-        reachable = reachable_from(source)
-        if len(reachable) > 1:
-            reads.append(MapReadout(source, tuple(reachable[1:])))
-    return tuple(reads)
+    visible: set[int] = set(mandatory)
+    seen: set[int] = set(starts)
+    queue: deque[tuple[int, int]] = deque((row, 0) for row in starts)
+    while queue:
+        row, depth = queue.popleft()
+        visible.add(row)
+        if depth_limit is not None and depth >= depth_limit:
+            continue
+        for child in children.get(row, ()):
+            if child not in seen:
+                seen.add(child)
+                queue.append((child, depth + 1))
+    return visible
 
 
-def scene_layout(decision: DecisionRecipes) -> SceneLayout:
+def _leaf_folds(
+    relations: Sequence[RecipeRelation], hidden: set[int], operands: set[int],
+    *, active_hidden: frozenset[int] = frozenset(),
+) -> tuple[tuple[RecipeRelation, ...], ...]:
+    incoming: defaultdict[int, list[RecipeRelation]] = defaultdict(list)
+    for edge in relations:
+        incoming[edge.target].append(edge)
+
+    dead_owners = hidden - active_hidden
+    folded = tuple(
+        edges[0] for target, edges in incoming.items()
+        if len(edges) == 1
+        and target not in hidden
+        and target not in operands
+        and edges[0].source not in dead_owners
+        and edges[0].kind in _LEAF_FOLD_SET
+    )
+    if not folded:
+        return ()
+
+    details: defaultdict[int, list[RecipeRelation]] = defaultdict(list)
+    for edge in folded:
+        details[edge.source].append(edge)
+
+    bottom_up: defaultdict[int, list[RecipeRelation]] = defaultdict(list)
+    levels: dict[int, int] = {}
+
+    def level(target: int) -> int:
+        if target in levels:
+            return levels[target]
+        children = (edge.target for edge in details.get(target, ()))
+        levels[target] = depth = 1 + max(map(level, children), default=-1)
+        return depth
+
+    for edge in folded:
+        bottom_up[level(edge.target)].append(edge)
+    return tuple(tuple(bottom_up[index]) for index in range(len(bottom_up)))
+
+
+def _owner_tags(relations: Sequence[RecipeRelation]) -> tuple[tuple[int, int], ...]:
+    children_by_owner: defaultdict[int, list[int]] = defaultdict(list)
+    for edge in relations:
+        if edge.kind in OWNER_BIND_KINDS:
+            children_by_owner[edge.source].append(edge.target)
+    if not children_by_owner:
+        return ()
+    # Allow an entity that is both a child and an owner (e.g. player -> pet -> power)
+    # to carry both its child tag and its owner tag without orphaning either group.
+    tags: set[tuple[int, int]] = set()
+    for tag_id, owner in enumerate(sorted(children_by_owner)):
+        tags.add((owner, tag_id))
+        for child in sorted(children_by_owner[owner]):
+            tags.add((child, tag_id))
+    return tuple(sorted(tags))
+
+
+def scene_layout(
+    decision: DecisionRecipes, *, noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
+) -> SceneLayout:
     row_count = decision.entities.row_count
     start = 0
     sections: dict[str, range] = {}
     for name, count in decision.sections:
         sections[name] = range(start, start + count)
         start += count
+
     combat = sections.get("combat")
     deck = sections.get("deck")
     map_nodes = sections.get("map_nodes", range(0))
+
     other_relations: list[RecipeRelation] = []
     map_edges: list[RecipeRelation] = []
-    origin = None
+    origin: int | None = None
     for edge in decision.relations:
         if edge.kind == "map_origin":
             origin = edge.target
@@ -223,9 +262,6 @@ def scene_layout(decision: DecisionRecipes) -> SceneLayout:
             map_edges.append(edge)
         else:
             other_relations.append(edge)
-    if not combat and not map_nodes and deck is None:
-        ordered = tuple(sorted(chain(other_relations, map_edges), key=lambda edge: edge.source))
-        return SceneLayout(row_count, None, (), None, (), (), ordered)
 
     routes = decision.routes
     operands: set[int] = set()
@@ -238,82 +274,83 @@ def scene_layout(decision: DecisionRecipes) -> SceneLayout:
             choices.append(action.choice)
         operands.update(row for choice in choices if choice is not None for row in choice.rows)
 
-    piles = tuple(sections.get(name) for name in PILE_SECTIONS) if combat else (deck,) if deck is not None else ()
-    compressed = set(map_nodes)
-    compressed.update(row for rows in piles if rows is not None for row in rows)
+    hidden: set[int] = set()
     relations: Sequence[RecipeRelation] = other_relations
-    folds = ()
-    if combat:
-        relations, folds = _combat_details(relations, compressed, operands, preview_operands)
-    elif deck:
-        folds = _detail_folds(relations, compressed, operands, owners=deck)
-        folded = {edge.target for level in folds for edge in level}
-        compressed.update(folded)
-        relations = tuple(edge for edge in relations if edge.target not in folded)
-    map_reads = ()
-    if map_nodes:
-        map_reads = _map_reads(sections["context"].start, map_nodes, origin, operands, map_edges)
-    ordered = tuple(sorted(chain(relations, map_edges), key=lambda edge: edge.source))
-    retained = tuple(row for row in range(row_count) if row not in compressed)
+
+    if combat is not None:
+        # Combat keeps live piles (hand/draw/discard/exhaust) and hides map_nodes and permanent deck.
+        hidden.update(row for row in map_nodes if row not in operands)
+        if deck is not None:
+            hidden.update(row for row in deck if row not in operands)
+        previews = frozenset(
+            preview_operands
+            | {edge.source for edge in relations if edge.kind == "preview_target"}
+            | {edge.target for edge in relations if edge.kind == "target_damage"}
+        )
+        hidden.update(previews)
+        relations = tuple(edge for edge in relations if edge.kind not in _PREVIEW_EDGES)
+        visible_map_edges: tuple[tuple[int, int], ...] = ()
+        map_hops = 0
+    elif map_nodes:
+        is_map_travel = bool(operands.intersection(map_nodes))
+        visible_nodes = _visible_map_nodes(
+            map_nodes, origin, operands, map_edges,
+            max_depth=None if is_map_travel else noncombat_map_depth,
+        )
+        hidden.update(row for row in map_nodes if row not in visible_nodes)
+        visible_map_edges = tuple(
+            (edge.source, edge.target) for edge in map_edges
+            if edge.source in visible_nodes and edge.target in visible_nodes
+        )
+        if visible_map_edges:
+            map_hops = _MAP_TRAVEL_HOPS if is_map_travel else min(2, max(1, noncombat_map_depth))
+        else:
+            map_hops = 0
+    else:
+        visible_map_edges = ()
+        map_hops = 0
+
+    # Drop non-operand rows whose incoming relations all originate from dead hidden owners
+    # (for instance, card details belonging exclusively to a deck card hidden in combat).
+    if hidden:
+        incoming_sources: defaultdict[int, set[int]] = defaultdict(set)
+        for edge in relations:
+            incoming_sources[edge.target].add(edge.source)
+        changed = True
+        while changed:
+            changed = False
+            dead_owners = hidden - preview_operands
+            for target, sources in incoming_sources.items():
+                if target not in hidden and target not in operands and sources <= dead_owners:
+                    hidden.add(target)
+                    changed = True
+
+    # Fold pure leaf attributes across ALL scenes uniformly.
+    folds = _leaf_folds(relations, hidden, operands, active_hidden=frozenset(preview_operands))
+    folded_targets = {edge.target for level in folds for edge in level}
+    hidden.update(folded_targets)
+
+    retained_relations = tuple(
+        sorted(
+            (edge for edge in relations if edge.source not in hidden and edge.target not in hidden),
+            key=lambda edge: (edge.source, edge.target),
+        )
+    )
+    owner_tags = _owner_tags(retained_relations)
+
+    if not hidden and not folds and not visible_map_edges:
+        return SceneLayout(
+            row_count, None, tuple(range(row_count)), combat.start if combat else None,
+            (), retained_relations, owner_tags, (), 0, frozenset(operands | preview_operands),
+            noncombat_map_depth,
+        )
+
+    retained = tuple(row for row in range(row_count) if row not in hidden)
     positions = [-1] * row_count
     for position, row in enumerate(retained):
         positions[row] = position
-    return SceneLayout(row_count, retained, tuple(positions), combat.start if combat else None, piles, folds,
-                       ordered, frozenset(operands | preview_operands), map_reads)
-
-
-def _combat_details(
-    relations: Sequence[RecipeRelation], compressed: set[int], operands: set[int], preview_operands: set[int],
-) -> tuple[tuple[RecipeRelation, ...], tuple[tuple[RecipeRelation, ...], ...]]:
-    previews = frozenset(preview_operands
-                         | {edge.source for edge in relations if edge.kind == "preview_target"}
-                         | {edge.target for edge in relations if edge.kind == "target_damage"})
-    compressed.update(previews)
-    relations = tuple(edge for edge in relations if edge.kind not in _PREVIEW_EDGES
-                      and edge.source not in previews and edge.target not in previews)
-    folds = _detail_folds(relations, compressed, operands)
-    compressed.update(edge.target for level in folds for edge in level)
-    # Aliases are self-contained. Their link to a pooled group must never spread
-    # that group's chosen candidate details back through unrelated actor keys.
-    return tuple(edge for edge in relations if edge.source not in compressed and edge.target not in compressed), folds
-
-
-def _detail_folds(
-    relations: Sequence[RecipeRelation], compressed: set[int], operands: set[int], *, owners: range | None = None,
-) -> tuple[tuple[RecipeRelation, ...], ...]:
-    incoming: defaultdict[int, list[RecipeRelation]] = defaultdict(list)
-    for edge in relations:
-        incoming[edge.target].append(edge)
-
-    folded = tuple(
-        edges[0] for target, edges in incoming.items()
-        if len(edges) == 1 and target not in compressed and edges[0].kind in _FOLD_KINDS
-        and (target not in operands or edges[0].kind in _INVENTORY_AND_ACTOR_DETAILS)
+    return SceneLayout(
+        row_count, retained, tuple(positions), combat.start if combat else None,
+        folds, retained_relations, owner_tags, visible_map_edges, map_hops,
+        frozenset(operands | preview_operands), noncombat_map_depth,
     )
-    details: defaultdict[int, list[RecipeRelation]] = defaultdict(list)
-    for edge in folded:
-        details[edge.source].append(edge)
-    if owners is not None:
-        # Outside combat, fold only details belonging to the pooled deck groups.
-        parents = list(owners)
-        deck_details = []
-        for row in parents:
-            for edge in details.get(row, ()):
-                parents.append(edge.target)
-                deck_details.append(edge)
-        folded = tuple(deck_details)
-
-    bottom_up: defaultdict[int, list[RecipeRelation]] = defaultdict(list)
-    levels: dict[int, int] = {}
-
-    def level(target: int) -> int:
-        if target in levels:
-            return levels[target]
-        # Publication uses owner-to-detail edges in an acyclic containment graph.
-        children = (edge.target for edge in details.get(target, ()))
-        levels[target] = depth = 1 + max(map(level, children), default=-1)
-        return depth
-
-    for edge in folded:
-        bottom_up[level(edge.target)].append(edge)
-    return tuple(tuple(bottom_up[index]) for index in range(len(bottom_up)))

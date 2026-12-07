@@ -130,6 +130,7 @@ class ActionRoutes:
     scalar: OperandRoutes
     category: OperandRoutes
     position: OperandRoutes
+    preview: OperandRoutes = OperandRoutes((), (), ())
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -268,9 +269,12 @@ class RecipeStep:
     history_picks: int = field(init=False, repr=False)
     scene: SceneLayout = field(init=False, repr=False)
     encoding: SceneEncoding = field(init=False, repr=False)
+    after_scene: SceneLayout | None = field(init=False, repr=False)
     target_encoding: SceneEncoding | None = field(init=False, repr=False)
     target_recipes: RecipeRowGroup | None = field(init=False, repr=False)
-    target_piles: tuple[int, ...] = field(init=False, repr=False)
+    visible_before_rows: tuple[int, ...] = field(init=False, repr=False)
+    visible_target_rows: tuple[int, ...] = field(init=False, repr=False)
+    visible_removed_rows: tuple[int, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         routes = self.decision.routes
@@ -282,23 +286,35 @@ class RecipeStep:
         picks = tuple(choice.rows[pick] for pick in self.selection) if self.selection and choice is not None else ()
         scene = self.prepared.scene if self.prepared is not None else scene_layout(self.decision)
         encoding = self.prepared.encoding if self.prepared is not None else scene.actor_encoding()
+        after_scene = (
+            scene_layout(self.after, noncombat_map_depth=scene.noncombat_map_depth)
+            if self.after is not None else None
+        )
+        visible_pairs = tuple(
+            (before_row, target_row)
+            for before_row, target_row in zip(self.targets.before_rows, self.targets.target_rows, strict=True)
+            if scene.row_position(before_row) >= 0
+            and (after_scene is None or after_scene.row_position(target_row) >= 0)
+        )
+        visible_before_rows = tuple(before_row for before_row, _ in visible_pairs)
+        visible_target_rows = tuple(target_row for _, target_row in visible_pairs)
+        visible_removed_rows = tuple(row for row in self.targets.removed_rows if scene.row_position(row) >= 0)
         target_encoding = None
         target_recipes = None
-        target_piles = ()
-        if self.after is not None and self.targets.target_rows:
-            after_scene = scene_layout(self.after)
-            if scene.combat_row is not None and after_scene.combat_row is not None:
-                # The combat row pair exists only with native same-fight continuity.
-                joined = zip(self.targets.before_rows, self.targets.target_rows, strict=True)
-                if (scene.combat_row, after_scene.combat_row) in joined:
-                    target_piles = tuple(pile for pile, rows in enumerate(after_scene.piles) if pile and rows is not None)
-            target_encoding = after_scene.target_encoding(self.targets.target_rows, target_piles)
+        if after_scene is not None and visible_target_rows:
+            assert self.after is not None
+            target_encoding = after_scene.target_encoding(visible_target_rows)
             target_recipes = scene_recipe_rows(self.after.entities, target_encoding)
+        elif visible_target_rows:
+            target_recipes = selected_rows(self.targets.after, visible_target_rows)
         object.__setattr__(self, "scene", scene)
         object.__setattr__(self, "encoding", encoding)
+        object.__setattr__(self, "after_scene", after_scene)
         object.__setattr__(self, "target_encoding", target_encoding)
         object.__setattr__(self, "target_recipes", target_recipes)
-        object.__setattr__(self, "target_piles", target_piles)
+        object.__setattr__(self, "visible_before_rows", visible_before_rows)
+        object.__setattr__(self, "visible_target_rows", visible_target_rows)
+        object.__setattr__(self, "visible_removed_rows", visible_removed_rows)
         observed = _observed_sections(self.decision, self.after) if self.after is not None else None
         if observed is None:
             before = (*operands, *picks, *self.targets.before_rows, *self.targets.removed_rows)
@@ -314,6 +330,10 @@ class RecipeStep:
         object.__setattr__(self, "history_before", selected_rows(self.decision.entities, before))
         object.__setattr__(self, "history_operand_rows", len(operands))
         object.__setattr__(self, "history_picks", len(picks))
+
+    @property
+    def has_visible_targets(self) -> bool:
+        return bool(self.visible_before_rows or self.visible_removed_rows)
 
     @property
     def space(self) -> RecipeStep:

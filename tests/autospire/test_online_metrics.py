@@ -145,3 +145,91 @@ def test_evaluation_floor_metrics_use_known_verified_runs_and_persist_receipt(
     assert asyncio.run(_evaluate_panel(*args)) == report
     assert events[num_events:] == [{**report, "type": "rloo_evaluation_restored"}]
     collector.collect_recipes.assert_awaited_once()
+
+
+@pytest.mark.metal
+def test_evaluate_panel_validates_multi_lane_seed_multiset_and_rejects_mismatch(tmp_path: Path) -> None:
+    from autospire.mlx_model.recipe_runtime import RecipeActor
+    from autospire.training.online import _evaluate_panel, _PolicyVersion
+
+    seeds = ["EVAL01", "EVAL02", "EVAL03", "EVAL04"]
+    configuration = TrainingConfig.from_json({
+        **read_config(Path(__file__).with_name("fixtures") / "rloo.json"),
+        "evaluation": {"everyRounds": 2, "seeds": seeds},
+    })
+    version = _PolicyVersion(2, 2, "policy", "catalog")
+    progress = NativeMilestones((10, 0, 0), (1, 0, 0))
+    episodes = tuple(
+        RecipeEpisode(f"run-{index}", (), (), ArchiveOutcome("victory" if index == 0 else "defeat", "native"),
+                      progress, 0, "policy", "catalog")
+        for index in range(len(seeds))
+    )
+    multi_lane = RecipeEvaluation(
+        {
+            "seeds": seeds,
+            "lanes": [
+                {"lane": 1, "episodes": [{"seed": "EVAL01"}, {"seed": "EVAL04"}]},
+                {"lane": 2, "episodes": [{"seed": "EVAL02"}]},
+                {"lane": 3, "episodes": [{"seed": "EVAL03"}]},
+            ],
+        },
+        episodes,
+    )
+    collector = Mock(spec=RecipeCollector)
+
+    async def collect_ok(directory: Path, _seeds: list[str], **_options: object) -> RecipeEvaluation:
+        directory.mkdir()
+        return multi_lane
+
+    collector.collect_recipes.side_effect = collect_ok
+
+    async def open_collector() -> RecipeCollector:
+        return collector
+
+    events: list[JSONValue] = []
+    report = asyncio.run(_evaluate_panel(
+        tmp_path, version, Mock(spec=RecipeActor), Mock(spec=RecipeVocabulary),
+        configuration, events.append, None, open_collector,
+    ))
+    assert report["verified_terminal_runs"] == 4
+    assert report["wins"] == 1
+
+    bad_evaluations = (
+        RecipeEvaluation(
+            {"seeds": seeds, "lanes": [
+                {"lane": 1, "episodes": [{"seed": "EVAL01"}, {"seed": "EVAL01"}]},
+                {"lane": 2, "episodes": [{"seed": "EVAL03"}, {"seed": "EVAL04"}]},
+            ]},
+            episodes,
+        ),
+        RecipeEvaluation(
+            {"seeds": ["EVAL04", "EVAL03", "EVAL02", "EVAL01"], "lanes": [
+                {"lane": 1, "episodes": [{"seed": "EVAL01"}, {"seed": "EVAL02"}]},
+                {"lane": 2, "episodes": [{"seed": "EVAL03"}, {"seed": "EVAL04"}]},
+            ]},
+            episodes,
+        ),
+        RecipeEvaluation(
+            {"seeds": seeds, "lanes": [
+                {"lane": 1, "episodes": [{"seed": "EVAL01"}, {"seed": "EVAL02"}]},
+                {"lane": 2, "episodes": [{"seed": "EVAL03"}, {"seed": "EVAL04"}]},
+            ]},
+            episodes[:-1],
+        ),
+    )
+    for index, bad in enumerate(bad_evaluations):
+        bad_dir = tmp_path / f"bad-{index}"
+        bad_dir.mkdir()
+
+        async def collect_bad(
+            directory: Path, _seeds: list[str], *, _bad: RecipeEvaluation = bad, **_options: object,
+        ) -> RecipeEvaluation:
+            directory.mkdir()
+            return _bad
+
+        collector.collect_recipes.side_effect = collect_bad
+        with pytest.raises(ValueError, match="different seeds from the configured held-out seeds"):
+            asyncio.run(_evaluate_panel(
+                bad_dir, version, Mock(spec=RecipeActor), Mock(spec=RecipeVocabulary),
+                configuration, events.append, None, open_collector,
+            ))

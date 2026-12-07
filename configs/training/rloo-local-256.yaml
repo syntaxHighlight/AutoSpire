@@ -10,7 +10,8 @@ adaptiveRollout: null
 mlxCacheLimitMiB: 1024
 trainingSeed: 2026112351
 learningRate: 0.0003
-differenceWeight: 0.5
+differenceWeight: 1.0
+differenceGradCap: 0.2
 behaviorLogProbabilityTolerance: 0.005
 engine:
   fork: vendor/sts2-cli
