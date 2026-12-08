@@ -19,7 +19,7 @@
 
 ## Python MLX 训练
 
-在仓库根目录运行。在线训练需要先构建 C# 引擎并准备本地 .NET 运行时。首次同步依赖需要 Rust 工具链来构建 `orjson`，uv 使用用户级默认缓存。下面的命令从 `configs/autospire.yaml` 读取各自需要的默认配置。 [引擎准备](docs/engine.md#构建与执行) · [CLI 配置](docs/engine.md#命令配置)
+在仓库根目录运行。在线训练需要先构建 C# 引擎并准备本地 .NET 运行时，uv 使用用户级默认缓存。下面的命令从 `configs/autospire.yaml` 读取各自需要的默认配置。 [引擎准备](docs/engine.md#构建与执行) · [CLI 配置](docs/engine.md#命令配置)
 
 ```sh
 uv sync --locked
@@ -30,7 +30,7 @@ uv run --project . --locked autospire train py-rloo-critic-slot-mingru
 
 项目锁定 CPython 3.14.10t，训练使用 Apple Silicon 与 Metal。逐槽 MinGRU 示例写入 `.local/runs/train/py-rloo-critic-slot-mingru`。首次运行 RLOO 时使用独立实验目录，从新的优化器状态开始。用相同配置重跑同一 RLOO 实验可恢复最近完整检查点。 [运行目录](docs/engine.md#运行目录)
 
-[256 局配置](configs/training/rloo-local-256.yaml)每轮采集 16 个开局，使用最多 24 个 C# 引擎。Rich 终端显示轮次和进度，实验目录下的 `events.jsonl` 可供脚本读取，Trackio 0.28.0 在训练进程内默认写入 `.local/trackio` 下的 SQLite 数据库。 [训练配置和本地面板](docs/engine.md#整局-rloo-训练)
+[256 局配置](configs/training/rloo-local-256.yaml)每轮采集 16 个开局，使用最多 24 个 C# 引擎。Rich 终端显示轮次和进度，实验目录下的 `events.jsonl` 是权威事件日志，本地轻量 Web 面板通过 `autospire dashboard` 增量直读。 [训练配置和本地面板](docs/engine.md#整局-rloo-训练)
 
 引擎向 Python 策略发布嵌入配方、合法动作路由和已确认回执。在线采样与训练共享轨迹持有的数值输入。显式采集由 C# 将精确公开观察、实际动作见证和策略配方写入归档。 [配方契约](specs/typed-decision-embedding-20261129.md)
 

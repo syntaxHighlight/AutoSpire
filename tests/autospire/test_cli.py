@@ -63,13 +63,11 @@ def test_train_sends_progress_only_to_console(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     from autospire.training.console import TrainingConsole
-    from autospire.training.tracking import TrainingTracking
 
     rollout: JSONObject = {"type": "rloo_rollout_progress", "round": 1, "completed_runs": 2, "planned_runs": 3}
     evaluation: JSONObject = {"type": "rloo_evaluation_progress", "round": 1, "completed_runs": 1, "attempts": 2}
     result: JSONObject = {"type": "rloo_evaluation", "round": 1, "verified_terminal_runs": 1}
     displayed: list[JSONValue] = []
-    tracked: list[JSONValue] = []
 
     async def train_online(
         model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
@@ -82,10 +80,8 @@ def test_train_sends_progress_only_to_console(
     monkeypatch.setattr(online, "train_online", train_online, raising=False)
     monkeypatch.setitem(sys.modules, online.__name__, online)
     monkeypatch.setattr(TrainingConsole, "handle", lambda self, event: displayed.append(event))
-    monkeypatch.setattr(TrainingTracking, "handle", lambda self, event: tracked.append(event))
     assert main(["train", str(tmp_path / "experiment"), "--model", "model.yaml", "--training", "training.yaml"]) == 0
     assert displayed == [rollout, evaluation, result]
-    assert tracked == [result]
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [result]
 
 

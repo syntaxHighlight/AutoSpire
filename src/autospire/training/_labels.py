@@ -1,4 +1,4 @@
-"""Chinese labels shared by the training console and Trackio charts."""
+"""Chinese labels shared by the training console and local web dashboard."""
 
 _CHARACTERS = {
     "IRONCLAD": "铁甲战士",

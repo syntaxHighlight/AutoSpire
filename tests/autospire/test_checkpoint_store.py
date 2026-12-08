@@ -249,7 +249,6 @@ def test_train_cli_routes_explicit_checkpoint_store(tmp_path: Path, monkeypatch:
     online = ModuleType("autospire.training.online")
     monkeypatch.setattr(online, "train_online", train_online, raising=False)
     monkeypatch.setitem(sys.modules, online.__name__, online)
-    monkeypatch.setenv("TRACKIO_DIR", str(tmp_path / "tracking"))
     assert main(["train", str(local), "--model", "model.yaml", "--training", "training.yaml",
                  "--checkpoint-store", str(durable)]) == 0
     assert restore_checkpoint(durable, tmp_path / "recovered").completed_rounds == 0

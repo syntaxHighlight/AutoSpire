@@ -117,6 +117,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
     preview.add_argument("--view", choices=("training", "sampling"), default="training", help="network path to export")
     preview.add_argument("--output", type=Path, help=".netron destination (default: .local/previews/<model>-<view>.netron)")
     preview.add_argument("--open", action="store_true", dest="open_browser", help="launch the local Netron viewer")
+    dashboard = commands.add_parser("dashboard", help="serve the local web dashboard reading events.jsonl")
+    dashboard.add_argument("--dir", type=Path, help="runs root or experiment directory (default: .local/runs/train)")
+    dashboard.add_argument("--host", default="127.0.0.1", help="bind address (default: 127.0.0.1)")
+    dashboard.add_argument("--port", type=int, default=7860, help="TCP port (default: 7860)")
+    dashboard.add_argument("--open", action="store_true", dest="open_browser", help="open the dashboard in a browser")
     train = commands.add_parser("train", help="train online with whole-run RLOO")
     train.add_argument("experiment", type=partial(_run_directory, "train"),
                        help="experiment path or name under .local/runs/train")
@@ -189,6 +194,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
             if args.open_browser:
                 open_model_preview(document)
             return 0
+        if args.command == "dashboard":
+            from autospire.training.dashboard import serve_dashboard
+
+            serve_dashboard(args.dir, host=args.host, port=args.port, open_browser=args.open_browser)
+            return 0
         require_free_threaded_runtime()
         if args.command == "inspect-frame":
             emit(inspect_frame(args.frame))
@@ -210,17 +220,14 @@ def main(arguments: Sequence[str] | None = None) -> int:
             from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
             from autospire.training.console import TrainingConsole
             from autospire.training.online import train_online
-            from autospire.training.tracking import TrainingTracking
 
             paths = _preset_paths(args.config, model=args.model, training=args.training)
             json_stdout = not (sys.stdout.isatty() and sys.stderr.isatty())
-            with TrainingConsole() as console, TrainingTracking() as tracking:
+            with TrainingConsole() as console:
                 def report(event: JSONValue) -> None:
                     console.handle(event)
-                    if isinstance(event, dict) and event.get("type") not in TRANSIENT_TRAINING_EVENT_TYPES:
-                        if json_stdout:
-                            emit(event)
-                        tracking.handle(event)
+                    if json_stdout and isinstance(event, dict) and event.get("type") not in TRANSIENT_TRAINING_EVENT_TYPES:
+                        emit(event)
 
                 asyncio.run(train_online(
                     paths["model"], paths["training"], args.experiment, emit=report,

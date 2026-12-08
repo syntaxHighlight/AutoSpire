@@ -14,7 +14,6 @@ dependencies = [
   "rfc8785==0.1.4",
   "rich==15.0.0",
   "ruamel.yaml==0.19.1",
-  "trackio==0.28.0",
 ]
 
 [project.optional-dependencies]
@@ -35,10 +34,6 @@ profiling = ["viztracer==1.1.1"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/autospire", "src/kernels"]
-
-[tool.uv]
-constraint-dependencies = ["huggingface-hub==1.31.0", "orjson==3.13.0"]
-extra-build-variables = { orjson = { ORJSON_BUILD_FREETHREADED = "1" } }
 
 [tool.pytest.ini_options]
 markers = [

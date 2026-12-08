@@ -1,0 +1,1050 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoSpire 训练面板</title>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"></script>
+<style>
+:root {
+  --bg: #0b0f17;
+  --bg-elev: #111827;
+  --bg-card: #141c2b;
+  --bg-hover: #1b2538;
+  --border: #233047;
+  --text: #e6edf7;
+  --muted: #8b9bb4;
+  --accent: #38bdf8;
+  --green: #22c55e;
+  --grid: rgba(148, 163, 184, 0.14);
+  --axis: #8293ac;
+  --tooltip-bg: rgba(15, 23, 42, 0.96);
+  --sidebar-w: 296px;
+  --chart-h: 250px;
+}
+[data-theme="light"] {
+  --bg: #f4f6fa;
+  --bg-elev: #ffffff;
+  --bg-card: #ffffff;
+  --bg-hover: #eef2f8;
+  --border: #dce3ee;
+  --text: #0f172a;
+  --muted: #64748b;
+  --accent: #0284c7;
+  --green: #16a34a;
+  --grid: rgba(15, 23, 42, 0.08);
+  --axis: #64748b;
+  --tooltip-bg: rgba(255, 255, 255, 0.98);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+.app {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+}
+.sidebar {
+  width: var(--sidebar-w);
+  min-width: 220px;
+  max-width: 560px;
+  flex-shrink: 0;
+  background: var(--bg-elev);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.app.collapsed .sidebar,
+.app.collapsed .resizer { display: none; }
+.resizer {
+  width: 5px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 0.12s;
+  margin-left: -2px;
+  z-index: 10;
+}
+.resizer:hover,
+.resizer.dragging { background: var(--accent); opacity: 0.65; }
+
+.brand {
+  padding: 13px 14px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.brand h1 {
+  font-size: 15px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.brand .dot-logo {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent);
+  flex-shrink: 0;
+}
+.root-hint {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 0 14px 10px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.search-box { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.search-box input {
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 9px;
+  font-size: 12px;
+  outline: none;
+}
+.search-box input:focus { border-color: var(--accent); }
+
+.run-list {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.run-item {
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  border-radius: 8px;
+  padding: 9px 10px;
+  cursor: pointer;
+  min-width: 0;
+  overflow: hidden;
+  transition: border-color 0.12s, background 0.12s;
+}
+.run-item:hover { background: var(--bg-hover); }
+.run-item.selected { border-color: var(--accent); }
+.run-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.run-head input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+.run-swatch { width: 9px; height: 9px; border-radius: 3px; flex-shrink: 0; }
+.run-name {
+  font-weight: 600;
+  font-size: 12px;
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.badge { font-size: 10px; padding: 1px 6px; border-radius: 99px; font-weight: 600; flex-shrink: 0; }
+.badge.live { background: rgba(34, 197, 94, 0.16); color: var(--green); }
+.badge.idle { background: rgba(148, 163, 184, 0.15); color: var(--muted); }
+.run-meta {
+  margin-top: 6px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.run-meta span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prog-bar { margin-top: 5px; height: 3px; background: var(--border); border-radius: 99px; overflow: hidden; }
+.prog-fill { height: 100%; background: var(--accent); border-radius: 99px; }
+
+.cfg-panel {
+  border-top: 1px solid var(--border);
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--bg-elev);
+}
+.cfg-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  letter-spacing: 0.4px;
+  margin-bottom: 6px;
+}
+.cfg-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; font-size: 11px; }
+.cfg-k { color: var(--muted); white-space: nowrap; }
+.cfg-v { color: var(--text); text-align: right; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.topbar {
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+  padding: 9px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.top-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.tab {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tab:hover { color: var(--text); background: var(--bg-hover); }
+.tab.active {
+  color: var(--accent);
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.ctrl { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.ctrl input[type="range"] { width: 78px; accent-color: var(--accent); }
+.ctrl select, .btn {
+  background: var(--bg-card);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.btn:hover { background: var(--bg-hover); }
+.btn.warn { border-color: var(--accent); color: var(--accent); }
+.val-num { font-variant-numeric: tabular-nums; min-width: 30px; color: var(--text); font-weight: 600; }
+
+.content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.kpi-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.kpi {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+.kpi-label { font-size: 11px; color: var(--muted); }
+.kpi-value { margin-top: 4px; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.3px; }
+.kpi-sub { margin-top: 2px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.section-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  overflow-x: auto;
+}
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.section-title { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eval-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.eval-table th, .eval-table td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.eval-table th:first-child, .eval-table td:first-child { text-align: left; }
+.eval-table th { color: var(--muted); font-weight: 600; font-size: 11px; }
+.eval-table tr:last-child td { border-bottom: none; }
+.char-pill { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.char-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+
+.charts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 12px; }
+.charts-grid.cols-1 { grid-template-columns: 1fr; }
+.charts-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.charts-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.chart-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.chart-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-latest { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--accent); flex-shrink: 0; }
+.echart-box { width: 100%; height: var(--chart-h); }
+.empty { text-align: center; padding: 48px 20px; color: var(--muted); }
+.cdn-warn {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+}
+@media (max-width: 900px) {
+  .app { flex-direction: column; }
+  .sidebar { width: 100% !important; max-width: none; max-height: 240px; border-right: none; border-bottom: 1px solid var(--border); }
+  .resizer { display: none; }
+  .charts-grid, .charts-grid.cols-2, .charts-grid.cols-3 { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="app" id="appRoot">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <h1><span class="dot-logo"></span>AutoSpire 面板</h1>
+      <button class="btn" id="themeBtn" title="切换明暗主题">亮/暗</button>
+    </div>
+    <div class="root-hint" id="rootHint" title="">加载目录中...</div>
+    <div class="search-box"><input id="runSearch" type="text" placeholder="筛选实验名称..."></div>
+    <div class="run-list" id="runList"></div>
+    <div class="cfg-panel" id="cfgPanel" style="display:none">
+      <div class="cfg-title">当前实验配置</div>
+      <div class="cfg-grid" id="cfgGrid"></div>
+    </div>
+  </aside>
+  <div class="resizer" id="resizer" title="拖动调整侧栏宽度"></div>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="top-left">
+        <button class="btn" id="toggleSidebarBtn" title="收起或展开侧栏">侧栏</button>
+        <nav class="tabs" id="tabs"></nav>
+      </div>
+      <div class="controls">
+        <label class="ctrl">平滑 <input id="smoothSlider" type="range" min="0" max="0.95" step="0.05" value="0.60"><span class="val-num" id="smoothVal">0.60</span></label>
+        <label class="ctrl">布局
+          <select id="colsSelect" title="每行图表列数">
+            <option value="auto" selected>自动</option>
+            <option value="1">1列</option>
+            <option value="2">2列</option>
+            <option value="3">3列</option>
+          </select>
+        </label>
+        <label class="ctrl">高度
+          <select id="heightSelect" title="单图高度">
+            <option value="210">紧凑</option>
+            <option value="250" selected>标准</option>
+            <option value="330">宽大</option>
+          </select>
+        </label>
+        <label class="ctrl">刷新
+          <select id="pollSelect">
+            <option value="5000" selected>5s</option>
+            <option value="15000">15s</option>
+            <option value="0">暂停</option>
+          </select>
+        </label>
+        <button class="btn" id="refreshBtn">刷新</button>
+        <button class="btn warn" id="resetZoomBtn" style="display:none">重置缩放</button>
+        <span id="statusText" style="font-size:11px"></span>
+      </div>
+    </header>
+    <div class="content" id="content">
+      <div class="kpi-strip" id="kpiStrip"></div>
+      <div id="evalTableWrap"></div>
+      <div class="charts-grid" id="chartsGrid"></div>
+    </div>
+  </main>
+</div>
+
+<script>
+const RUN_COLORS = ['#38bdf8', '#f59e0b', '#22c55e', '#f43f5e', '#a855f7', '#14b8a6', '#fb7185', '#eab308'];
+const CHAR_COLORS = {
+  '铁甲战士': '#ef4444',
+  '静默猎手': '#22c55e',
+  '故障机器人': '#38bdf8',
+  '储君': '#f59e0b',
+  '亡灵契约师': '#a855f7',
+};
+const CHAR_ORDER = ['铁甲战士', '静默猎手', '故障机器人', '储君', '亡灵契约师'];
+
+const TABS = [
+  { id: 'overview', label: '总览' },
+  { id: 'core', label: '核心进展' },
+  { id: 'eval', label: '留出评估' },
+  { id: 'chars', label: '分角色训练' },
+  { id: 'opt', label: '优化与损失' },
+  { id: 'critic', label: 'Critic' },
+  { id: 'signal', label: '信号质量' },
+  { id: 'sys', label: '系统监控' },
+];
+
+const CHARTS = [
+  { id: 'core_floors', tab: 'core', overview: true, title: '训练平均层数', kind: 'round', key: 'core/mean_floors', fmt: 'num1' },
+  { id: 'core_boss', tab: 'core', overview: true, title: '训练首幕首领胜率', kind: 'round', key: 'core/act1_boss_win_rate', fmt: 'pct' },
+  { id: 'core_win', tab: 'core', overview: true, title: '训练通关率', kind: 'round', key: 'core/win_rate', fmt: 'pct' },
+  { id: 'core_max', tab: 'core', title: '训练最高层数', kind: 'round', key: 'core/max_floors', fmt: 'int' },
+  { id: 'core_prog', tab: 'core', title: '平均剩余进度', kind: 'round', key: 'core/mean_progress', fmt: 'num3' },
+
+  { id: 'eval_floors', tab: 'eval', overview: true, title: '留出评估平均层数', kind: 'eval', key: 'eval/mean_floors', fmt: 'num1', smoothable: false },
+  { id: 'eval_char_floors', tab: 'eval', overview: true, title: '留出评估分角色均层', kind: 'eval_char', field: 'floors', fmt: 'num1', smoothable: false },
+  { id: 'eval_boss', tab: 'eval', title: '留出评估首幕首领胜率', kind: 'eval', key: 'eval/act1_boss_win_rate', fmt: 'pct', smoothable: false },
+  { id: 'eval_win', tab: 'eval', title: '留出评估通关率', kind: 'eval', key: 'eval/win_rate', fmt: 'pct', smoothable: false },
+  { id: 'eval_char_boss', tab: 'eval', title: '留出评估分角色首领胜率', kind: 'eval_char', field: 'boss_rate', fmt: 'pct', smoothable: false },
+  { id: 'eval_char_win', tab: 'eval', title: '留出评估分角色通关率', kind: 'eval_char', field: 'win_rate', fmt: 'pct', smoothable: false },
+  { id: 'eval_char_asc', tab: 'eval', title: '留出评估分角色当前进阶', kind: 'eval_char', field: 'ascension', fmt: 'int', smoothable: false },
+  { id: 'eval_prog', tab: 'eval', title: '留出评估平均剩余进度', kind: 'eval', key: 'eval/mean_progress', fmt: 'num3', smoothable: false },
+
+  { id: 'tr_char_floors', tab: 'chars', title: '分角色训练均层', kind: 'train_char', field: 'floors', fmt: 'num1' },
+  { id: 'tr_char_boss', tab: 'chars', title: '分角色训练首领胜率', kind: 'train_char', field: 'boss_rate', fmt: 'pct' },
+  { id: 'tr_char_win', tab: 'chars', title: '分角色训练通关率', kind: 'train_char', field: 'win_rate', fmt: 'pct' },
+
+  { id: 'opt_diff', tab: 'opt', overview: true, title: '后继预测损失', kind: 'round', key: 'opt/difference_loss', fmt: 'num4' },
+  { id: 'opt_policy', tab: 'opt', title: '策略损失', kind: 'round', key: 'opt/policy_loss', fmt: 'num4' },
+  { id: 'opt_gnorm', tab: 'opt', title: '梯度范数', kind: 'round', key: 'opt/gradient_norm', fmt: 'num3' },
+  { id: 'opt_cos', tab: 'opt', title: '后继梯度余弦', kind: 'round', key: 'opt/difference_grad_cos', fmt: 'num3' },
+  { id: 'opt_conf', tab: 'opt', title: '后继梯度冲突率', kind: 'round', key: 'opt/difference_grad_conflict', fmt: 'pct' },
+  { id: 'opt_raw', tab: 'opt', title: '后继原始梯度比', kind: 'round', key: 'opt/difference_grad_raw_ratio', fmt: 'num3' },
+  { id: 'opt_eff', tab: 'opt', title: '后继有效梯度比', kind: 'round', key: 'opt/difference_grad_effective_ratio', fmt: 'num3' },
+  { id: 'opt_lr', tab: 'opt', title: '学习率', kind: 'round', key: 'opt/learning_rate', fmt: 'sci', smoothable: false },
+
+  { id: 'cr_ev', tab: 'critic', overview: true, title: 'Critic 总体解释方差', kind: 'round', key: 'critic/explained_variance', fmt: 'num3' },
+  { id: 'cr_loss', tab: 'critic', title: 'Critic 总体价值损失', kind: 'round', key: 'critic/value_loss', fmt: 'num4' },
+  { id: 'cr_surv', tab: 'critic', title: '战斗存活损失', kind: 'round', key: 'critic/combat_survival_loss', fmt: 'num4' },
+  { id: 'cr_cev', tab: 'critic', title: '战斗解释方差', kind: 'round', key: 'critic/combat_explained_variance', fmt: 'num3' },
+  { id: 'cr_bev', tab: 'critic', title: '非战斗解释方差', kind: 'round', key: 'critic/between_combat_explained_variance', fmt: 'num3' },
+
+  { id: 'sig_sd', tab: 'signal', title: '组内得分标准差', kind: 'round', key: 'signal/within_group_sd', fmt: 'num4' },
+  { id: 'sig_adv', tab: 'signal', title: '优势均值 (|A|)', kind: 'round', key: 'signal/mean_abs_advantage', fmt: 'num4' },
+  { id: 'sig_nz', tab: 'signal', title: '非零优势占比', kind: 'round', key: 'signal/nonzero_advantage', fmt: 'pct' },
+  { id: 'sig_tie', tab: 'signal', title: '平局组占比', kind: 'round', key: 'signal/tied_groups', fmt: 'pct' },
+
+  { id: 'sys_dps', tab: 'sys', overview: true, title: '采集吞吐 (dec/s)', kind: 'round', key: 'sys/throughput_dec_s', fmt: 'num1' },
+  { id: 'sys_peak', tab: 'sys', overview: true, title: 'GPU 峰值显存 (GiB)', kind: 'round', key: 'sys/gpu_peak_gib', fmt: 'gib' },
+  { id: 'sys_act', tab: 'sys', title: 'GPU 活跃显存 (GiB)', kind: 'round', key: 'sys/gpu_active_gib', fmt: 'gib' },
+  { id: 'sys_int', tab: 'sys', title: '轮次间隔 (s)', kind: 'round', key: 'sys/round_interval_s', fmt: 'sec' },
+  { id: 'sys_cap', tab: 'sys', title: '采集耗时 (s)', kind: 'round', key: 'sys/capture_s', fmt: 'sec' },
+  { id: 'sys_upd', tab: 'sys', title: '更新耗时 (s)', kind: 'round', key: 'sys/update_s', fmt: 'sec' },
+];
+
+const state = {
+  runs: [],
+  selected: [],
+  seriesByRun: {},
+  tab: 'overview',
+  smoothing: 0.60,
+  search: '',
+  cols: localStorage.getItem('autospire.cols') || 'auto',
+  chartHeight: parseInt(localStorage.getItem('autospire.chartHeight') || '250', 10),
+  pollMs: 5000,
+  pollTimer: null,
+  chartInstances: [],
+  zoomRange: null, // { start, end } in percent (0-100)
+};
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function fmtVal(v, kind) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  switch (kind) {
+    case 'pct': return (v * 100).toFixed(1) + '%';
+    case 'int': return String(Math.round(v));
+    case 'num1': return v.toFixed(1);
+    case 'num3': return v.toFixed(3);
+    case 'num4': return v.toFixed(4);
+    case 'gib': return v.toFixed(2) + ' GiB';
+    case 'sec': return v.toFixed(2) + 's';
+    case 'sci': return v.toExponential(2);
+    default: return v.toFixed(2);
+  }
+}
+
+function fmtDuration(sec) {
+  if (!Number.isFinite(sec) || sec <= 0) return '—';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+function ema(values, alpha) {
+  if (!alpha || alpha <= 0) return values.slice();
+  const out = new Array(values.length);
+  let last = null;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (v === null || v === undefined || !Number.isFinite(v)) {
+      out[i] = null;
+      continue;
+    }
+    last = last === null ? v : alpha * last + (1 - alpha) * v;
+    out[i] = last;
+  }
+  return out;
+}
+
+function runColor(runId) {
+  const idx = state.runs.findIndex(r => r.id === runId);
+  return RUN_COLORS[(idx >= 0 ? idx : 0) % RUN_COLORS.length];
+}
+
+function buildChartSeries(spec) {
+  const series = [];
+  const multiRun = state.selected.length > 1;
+  for (const runId of state.selected) {
+    const data = state.seriesByRun[runId];
+    if (!data) continue;
+    const baseColor = runColor(runId);
+    if (spec.kind === 'round') {
+      const ys = data.round_metrics[spec.key];
+      if (!ys || !ys.some(v => v !== null)) continue;
+      series.push({ label: multiRun ? runId : spec.title, xs: data.round_steps, ys, color: baseColor });
+    } else if (spec.kind === 'eval') {
+      const ys = data.eval_metrics[spec.key];
+      if (!ys || !ys.some(v => v !== null)) continue;
+      series.push({ label: multiRun ? runId : spec.title, xs: data.eval_steps, ys, color: baseColor, points: true });
+    } else if (spec.kind === 'train_char') {
+      const bag = data.train_chars[spec.field] || {};
+      const chars = CHAR_ORDER.filter(c => bag[c]).concat(Object.keys(bag).filter(c => !CHAR_ORDER.includes(c)));
+      for (const ch of chars) {
+        const ys = bag[ch];
+        if (!ys || !ys.some(v => v !== null)) continue;
+        series.push({
+          label: multiRun ? `${ch} · ${runId}` : ch,
+          xs: data.round_steps,
+          ys,
+          color: multiRun ? baseColor : (CHAR_COLORS[ch] || baseColor),
+        });
+      }
+    } else if (spec.kind === 'eval_char') {
+      const bag = data.eval_chars || {};
+      const chars = CHAR_ORDER.filter(c => bag[c]).concat(Object.keys(bag).filter(c => !CHAR_ORDER.includes(c)));
+      for (const ch of chars) {
+        const cs = bag[ch];
+        const ys = cs && cs[spec.field];
+        if (!ys || !ys.some(v => v !== null)) continue;
+        series.push({
+          label: multiRun ? `${ch} · ${runId}` : ch,
+          xs: cs.steps,
+          ys,
+          color: multiRun ? baseColor : (CHAR_COLORS[ch] || baseColor),
+          points: true,
+        });
+      }
+    }
+  }
+  return series;
+}
+
+function renderTabs() {
+  const el = document.getElementById('tabs');
+  el.innerHTML = '';
+  for (const t of TABS) {
+    const btn = document.createElement('button');
+    btn.className = 'tab' + (state.tab === t.id ? ' active' : '');
+    btn.textContent = t.label;
+    btn.onclick = () => { state.tab = t.id; renderTabs(); renderMain(); };
+    el.appendChild(btn);
+  }
+}
+
+function renderSidebar() {
+  const list = document.getElementById('runList');
+  const q = state.search.trim().toLowerCase();
+  const filtered = state.runs.filter(r => !q || r.name.toLowerCase().includes(q));
+  list.innerHTML = '';
+  if (!filtered.length) {
+    list.innerHTML = '<div class="empty" style="padding:20px">未发现 events.jsonl</div>';
+  }
+  for (const r of filtered) {
+    const checked = state.selected.includes(r.id);
+    const card = document.createElement('div');
+    card.className = 'run-item' + (checked ? ' selected' : '');
+    const pct = r.target_rounds ? Math.min(100, (r.latest_round / r.target_rounds) * 100) : 0;
+    const fl = fmtVal(r.kpi && r.kpi.mean_floors, 'num1');
+    const boss = fmtVal(r.kpi && r.kpi.act1_boss_win_rate, 'pct');
+    card.innerHTML = `
+      <div class="run-head">
+        <input type="checkbox" ${checked ? 'checked' : ''}>
+        <span class="run-swatch" style="background:${runColor(r.id)}"></span>
+        <span class="run-name" title="${esc(r.name)}">${esc(r.name)}</span>
+        <span class="badge ${r.active ? 'live' : 'idle'}">${r.active ? '运行中' : '已停止'}</span>
+      </div>
+      <div class="run-meta">
+        <span>R${r.latest_round}${r.target_rounds ? ' / ' + r.target_rounds : ''}</span>
+        <span>层 ${fl} · 首领 ${boss}</span>
+      </div>
+      ${r.target_rounds ? `<div class="prog-bar"><div class="prog-fill" style="width:${pct.toFixed(1)}%"></div></div>` : ''}
+    `;
+    card.onclick = (e) => {
+      const idx = state.selected.indexOf(r.id);
+      if (e.target.tagName === 'INPUT' || e.metaKey || e.ctrlKey) {
+        if (idx >= 0) state.selected.splice(idx, 1);
+        else state.selected.push(r.id);
+      } else {
+        if (idx >= 0 && state.selected.length > 1) state.selected.splice(idx, 1);
+        else if (idx < 0) state.selected.push(r.id);
+      }
+      if (!state.selected.length && state.runs.length) state.selected = [r.id];
+      renderSidebar();
+      fetchSeriesAndRender();
+    };
+    list.appendChild(card);
+  }
+  renderConfigPanel();
+}
+
+function renderConfigPanel() {
+  const panel = document.getElementById('cfgPanel');
+  const grid = document.getElementById('cfgGrid');
+  const primary = state.runs.find(r => r.id === state.selected[0]);
+  if (!primary || !primary.config || !Object.keys(primary.config).length) {
+    panel.style.display = 'none';
+    return;
+  }
+  panel.style.display = 'block';
+  const c = primary.config;
+  const rows = [
+    ['优化器', c.optimizer],
+    ['学习率', c.learning_rate],
+    ['并发 / Lag', `${c.rollout_concurrency ?? '—'} / ${c.max_policy_lag ?? '—'}`],
+    ['组数 × 大小', `${c.groups_per_round ?? '—'} × ${c.group_size ?? '—'}`],
+    ['历史架构', c.history_architecture],
+    ['Critic 权重', c.critic_value_weight],
+    ['后继权重/上限', `${c.difference_weight ?? '—'} / ${c.difference_grad_cap ?? '—'}`],
+    ['角色数', Array.isArray(c.rollout_characters) ? c.rollout_characters.length : 1],
+  ].filter(([, v]) => v !== undefined && v !== null);
+  grid.innerHTML = rows.map(([k, v]) => `<div class="cfg-k">${esc(k)}</div><div class="cfg-v" title="${esc(v)}">${esc(v)}</div>`).join('');
+}
+
+function renderKpiStrip() {
+  const el = document.getElementById('kpiStrip');
+  const primary = state.runs.find(r => r.id === state.selected[0]);
+  if (!primary) { el.innerHTML = ''; return; }
+  const k = primary.kpi || {};
+  const evalChars = Object.values(primary.latest_eval_by_char || {});
+  let evalFloors = null, evalRound = null;
+  if (evalChars.length) {
+    let fSum = 0, wSum = 0;
+    for (const ec of evalChars) {
+      if (ec.mean_floors != null && ec.valid_runs > 0) {
+        fSum += ec.mean_floors * ec.valid_runs;
+        wSum += ec.valid_runs;
+        evalRound = Math.max(evalRound || 0, ec.round || 0);
+      }
+    }
+    if (wSum > 0) evalFloors = fSum / wSum;
+  }
+  const cards = [
+    { label: '当前轮次', val: `R${k.round ?? 0}`, sub: primary.target_rounds ? `目标 ${primary.target_rounds} · 用时 ${fmtDuration(k.elapsed_seconds)}` : `用时 ${fmtDuration(k.elapsed_seconds)}` },
+    { label: '训练均层', val: fmtVal(k.mean_floors, 'num1'), sub: `本轮最高 ${fmtVal(k.max_floors, 'int')} 层` },
+    { label: '首幕首领胜率', val: fmtVal(k.act1_boss_win_rate, 'pct'), sub: `通关率 ${fmtVal(k.win_rate, 'pct')}` },
+    { label: '留出评估均层', val: fmtVal(evalFloors, 'num1'), sub: evalRound ? `最近评估 R${evalRound}` : '暂无评估' },
+    { label: '采样吞吐', val: fmtVal(k.throughput_dec_s, 'num1'), sub: 'dec/s' },
+    { label: 'GPU 峰值显存', val: fmtVal(k.gpu_peak_gib, 'gib'), sub: `Critic EV ${fmtVal(k.critic_ev, 'num3')}` },
+  ];
+  el.innerHTML = cards.map(c => `
+    <div class="kpi">
+      <div class="kpi-label">${c.label}</div>
+      <div class="kpi-value">${c.val}</div>
+      <div class="kpi-sub">${c.sub}</div>
+    </div>
+  `).join('');
+}
+
+function renderEvalTable() {
+  const wrap = document.getElementById('evalTableWrap');
+  if (state.tab !== 'overview' && state.tab !== 'eval') { wrap.innerHTML = ''; return; }
+  const primary = state.runs.find(r => r.id === state.selected[0]);
+  const map = primary && primary.latest_eval_by_char;
+  if (!map || !Object.keys(map).length) { wrap.innerHTML = ''; return; }
+  const chars = CHAR_ORDER.filter(c => map[c]).concat(Object.keys(map).filter(c => !CHAR_ORDER.includes(c)));
+  const rowsHtml = chars.map(ch => {
+    const e = map[ch];
+    const col = CHAR_COLORS[ch] || 'var(--accent)';
+    return `<tr>
+      <td><span class="char-pill"><span class="char-dot" style="background:${col}"></span>${ch}</span></td>
+      <td>R${e.round}</td>
+      <td>A${e.ascension}</td>
+      <td>${fmtVal(e.mean_floors, 'num1')}</td>
+      <td>${fmtVal(e.max_floors, 'int')}</td>
+      <td>${fmtVal(e.boss_rate, 'pct')}</td>
+      <td>${fmtVal(e.win_rate, 'pct')} (${e.wins}/${e.valid_runs})</td>
+    </tr>`;
+  }).join('');
+  wrap.innerHTML = `
+    <div class="section-card">
+      <div class="section-head">
+        <div class="section-title" title="${esc(primary.name)}">最新留出评估 · ${esc(primary.name)}</div>
+        <span style="font-size:11px;color:var(--muted);flex-shrink:0">按角色独立评估</span>
+      </div>
+      <table class="eval-table">
+        <thead><tr><th>角色</th><th>评估轮次</th><th>进阶</th><th>平均层数</th><th>最高层数</th><th>首幕首领胜率</th><th>通关率</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+function disposeCharts() {
+  for (const inst of state.chartInstances) {
+    try { inst.dispose(); } catch (_) {}
+  }
+  state.chartInstances = [];
+}
+
+function makeEChartOption(spec, series) {
+  const cs = getComputedStyle(document.documentElement);
+  const textCol = cs.getPropertyValue('--text').trim();
+  const mutedCol = cs.getPropertyValue('--muted').trim();
+  const gridCol = cs.getPropertyValue('--grid').trim();
+  const borderCol = cs.getPropertyValue('--border').trim();
+  const tipBg = cs.getPropertyValue('--tooltip-bg').trim();
+  const alpha = spec.smoothable === false ? 0 : state.smoothing;
+
+  const ecSeries = [];
+  const legendNames = [];
+  for (const s of series) {
+    const sm = ema(s.ys, alpha);
+    const smoothPairs = [];
+    const rawPairs = [];
+    for (let i = 0; i < s.xs.length; i++) {
+      const x = s.xs[i];
+      const y = s.ys[i];
+      const sy = sm[i];
+      if (y !== null && Number.isFinite(y)) rawPairs.push([x, y]);
+      if (sy !== null && Number.isFinite(sy)) smoothPairs.push([x, sy]);
+    }
+    if (alpha > 0) {
+      ecSeries.push({
+        name: s.label + ' (原始)',
+        type: 'line',
+        data: rawPairs,
+        showSymbol: false,
+        silent: true,
+        animation: false,
+        lineStyle: { width: 1, color: s.color, opacity: 0.22 },
+        itemStyle: { color: s.color },
+        tooltip: { show: false },
+      });
+    }
+    legendNames.push(s.label);
+    ecSeries.push({
+      name: s.label,
+      type: 'line',
+      data: alpha > 0 ? smoothPairs : rawPairs,
+      showSymbol: Boolean(s.points),
+      symbolSize: s.points ? 5 : 4,
+      animation: false,
+      lineStyle: { width: 2, color: s.color },
+      itemStyle: { color: s.color },
+      emphasis: { focus: 'series' },
+    });
+  }
+
+  return {
+    backgroundColor: 'transparent',
+    animation: false,
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: tipBg,
+      borderColor: borderCol,
+      borderWidth: 1,
+      textStyle: { color: textCol, fontSize: 11 },
+      axisPointer: { type: 'cross', lineStyle: { color: mutedCol, type: 'dashed' }, crossStyle: { color: mutedCol } },
+      formatter: (params) => {
+        if (!Array.isArray(params) || !params.length) return '';
+        const step = params[0].axisValue;
+        const lines = [`<div style="font-weight:700;margin-bottom:4px">R${step}</div>`];
+        for (const p of params) {
+          if (String(p.seriesName).endsWith(' (原始)')) continue;
+          const v = Array.isArray(p.value) ? p.value[1] : p.value;
+          lines.push(
+            `<div style="display:flex;justify-content:space-between;gap:14px">` +
+            `<span>${p.marker}${esc(p.seriesName)}</span>` +
+            `<strong style="font-variant-numeric:tabular-nums">${fmtVal(v, spec.fmt)}</strong></div>`
+          );
+        }
+        return lines.join('');
+      },
+    },
+    legend: legendNames.length > 1 ? {
+      type: 'scroll',
+      top: 0,
+      left: 0,
+      right: 52,
+      itemWidth: 12,
+      itemHeight: 6,
+      textStyle: { color: mutedCol, fontSize: 11 },
+      pageTextStyle: { color: mutedCol },
+      data: legendNames,
+    } : { show: false },
+    toolbox: {
+      right: 2,
+      top: -4,
+      itemSize: 13,
+      iconStyle: { borderColor: mutedCol },
+      feature: {
+        dataZoom: { yAxisIndex: 'none', title: { zoom: '框选缩放', back: '还原缩放' } },
+        saveAsImage: { title: '保存图片', pixelRatio: 2 },
+      },
+    },
+    grid: {
+      left: 56,
+      right: 16,
+      top: legendNames.length > 1 ? 30 : 20,
+      bottom: 24,
+    },
+    xAxis: {
+      type: 'value',
+      min: 'dataMin',
+      max: 'dataMax',
+      axisLine: { lineStyle: { color: borderCol } },
+      axisLabel: { color: mutedCol, fontSize: 10, formatter: v => 'R' + Math.round(v) },
+      splitLine: { lineStyle: { color: gridCol } },
+    },
+    yAxis: {
+      type: 'value',
+      scale: true,
+      min: spec.fmt === 'pct' ? 0 : undefined,
+      max: spec.fmt === 'pct' ? (v => Math.min(1, Math.max(v.max * 1.1, 0.05))) : undefined,
+      axisLine: { show: false },
+      axisLabel: { color: mutedCol, fontSize: 10, formatter: v => fmtVal(v, spec.fmt) },
+      splitLine: { lineStyle: { color: gridCol } },
+    },
+    dataZoom: [
+      {
+        type: 'inside',
+        xAxisIndex: 0,
+        filterMode: 'none',
+        start: state.zoomRange ? state.zoomRange.start : 0,
+        end: state.zoomRange ? state.zoomRange.end : 100,
+      },
+    ],
+    series: ecSeries,
+  };
+}
+
+function applyGridLayout() {
+  const grid = document.getElementById('chartsGrid');
+  grid.classList.remove('cols-1', 'cols-2', 'cols-3');
+  if (state.cols !== 'auto') grid.classList.add('cols-' + state.cols);
+  document.documentElement.style.setProperty('--chart-h', state.chartHeight + 'px');
+  for (const inst of state.chartInstances) inst.resize();
+}
+
+function renderCharts() {
+  disposeCharts();
+  const grid = document.getElementById('chartsGrid');
+  grid.innerHTML = '';
+  if (!state.selected.length) {
+    grid.innerHTML = '<div class="empty">请在左侧选择一个或多个实验</div>';
+    return;
+  }
+  if (typeof window.echarts === 'undefined') {
+    grid.innerHTML = '<div class="cdn-warn">未能加载 ECharts CDN（https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js），请检查网络连接。</div>';
+    return;
+  }
+  applyGridLayout();
+  const specs = state.tab === 'overview'
+    ? CHARTS.filter(c => c.overview)
+    : CHARTS.filter(c => c.tab === state.tab);
+
+  for (const spec of specs) {
+    const series = buildChartSeries(spec);
+    const card = document.createElement('div');
+    card.className = 'chart-card';
+    let latestText = '';
+    if (series.length === 1) {
+      const ys = series[0].ys;
+      for (let i = ys.length - 1; i >= 0; i--) {
+        if (ys[i] !== null) { latestText = fmtVal(ys[i], spec.fmt); break; }
+      }
+    }
+    card.innerHTML = `
+      <div class="chart-head">
+        <div class="chart-title">${esc(spec.title)}</div>
+        <div class="chart-latest">${latestText}</div>
+      </div>
+      <div class="echart-box"></div>
+    `;
+    grid.appendChild(card);
+    const box = card.querySelector('.echart-box');
+    const chart = echarts.init(box, null, { renderer: 'canvas' });
+    chart.group = 'autospire';
+    chart.setOption(makeEChartOption(spec, series));
+    chart.on('datazoom', (ev) => {
+      const batch = ev.batch && ev.batch[0] ? ev.batch[0] : ev;
+      if (typeof batch.start === 'number' && typeof batch.end === 'number') {
+        const zoomed = batch.start > 0.5 || batch.end < 99.5;
+        state.zoomRange = zoomed ? { start: batch.start, end: batch.end } : null;
+        document.getElementById('resetZoomBtn').style.display = zoomed ? 'inline-block' : 'none';
+      }
+    });
+    state.chartInstances.push(chart);
+  }
+  echarts.connect('autospire');
+}
+
+function renderMain() {
+  renderKpiStrip();
+  renderEvalTable();
+  renderCharts();
+}
+
+async function fetchSeriesAndRender() {
+  if (!state.selected.length) { renderMain(); return; }
+  const q = encodeURIComponent(state.selected.join(','));
+  const res = await fetch(`/api/series?runs=${q}&max_points=1500`, { cache: 'no-store' });
+  const data = await res.json();
+  state.seriesByRun = data.series || {};
+  renderMain();
+}
+
+async function refreshAll() {
+  try {
+    const res = await fetch('/api/runs', { cache: 'no-store' });
+    const data = await res.json();
+    const hint = document.getElementById('rootHint');
+    hint.textContent = data.root || '';
+    hint.title = data.root || '';
+    state.runs = data.runs || [];
+    const validIds = new Set(state.runs.map(r => r.id));
+    state.selected = state.selected.filter(id => validIds.has(id));
+    if (!state.selected.length && state.runs.length) {
+      state.selected = [state.runs[0].id];
+    }
+    renderSidebar();
+    await fetchSeriesAndRender();
+    const now = new Date();
+    document.getElementById('statusText').textContent = `更新于 ${now.toTimeString().slice(0, 8)}`;
+  } catch (err) {
+    document.getElementById('statusText').textContent = '刷新失败';
+  }
+}
+
+function resetPoll() {
+  if (state.pollTimer) clearInterval(state.pollTimer);
+  state.pollTimer = state.pollMs > 0 ? setInterval(refreshAll, state.pollMs) : null;
+}
+
+// Sidebar drag-to-resize with localStorage persistence
+(function initSidebarResize() {
+  const savedW = parseInt(localStorage.getItem('autospire.sidebarW') || '296', 10);
+  if (savedW >= 220 && savedW <= 560) {
+    document.documentElement.style.setProperty('--sidebar-w', savedW + 'px');
+  }
+  const resizer = document.getElementById('resizer');
+  let dragging = false;
+  resizer.addEventListener('mousedown', (e) => {
+    dragging = true;
+    resizer.classList.add('dragging');
+    document.body.style.cursor = 'col-resize';
+    e.preventDefault();
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    const w = Math.max(220, Math.min(560, e.clientX));
+    document.documentElement.style.setProperty('--sidebar-w', w + 'px');
+    for (const inst of state.chartInstances) inst.resize();
+  });
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.classList.remove('dragging');
+    document.body.style.cursor = '';
+    const w = document.getElementById('sidebar').getBoundingClientRect().width;
+    localStorage.setItem('autospire.sidebarW', String(Math.round(w)));
+    for (const inst of state.chartInstances) inst.resize();
+  });
+})();
+
+const gridResizeObserver = new ResizeObserver(() => {
+  for (const inst of state.chartInstances) inst.resize();
+});
+gridResizeObserver.observe(document.getElementById('content'));
+
+document.getElementById('toggleSidebarBtn').addEventListener('click', () => {
+  document.getElementById('appRoot').classList.toggle('collapsed');
+  requestAnimationFrame(() => {
+    for (const inst of state.chartInstances) inst.resize();
+  });
+});
+document.getElementById('runSearch').addEventListener('input', (e) => {
+  state.search = e.target.value;
+  renderSidebar();
+});
+document.getElementById('smoothSlider').addEventListener('input', (e) => {
+  state.smoothing = parseFloat(e.target.value);
+  document.getElementById('smoothVal').textContent = state.smoothing.toFixed(2);
+  renderCharts();
+});
+const colsSelect = document.getElementById('colsSelect');
+colsSelect.value = state.cols;
+colsSelect.addEventListener('change', (e) => {
+  state.cols = e.target.value;
+  localStorage.setItem('autospire.cols', state.cols);
+  applyGridLayout();
+});
+const heightSelect = document.getElementById('heightSelect');
+heightSelect.value = String(state.chartHeight);
+heightSelect.addEventListener('change', (e) => {
+  state.chartHeight = parseInt(e.target.value, 10);
+  localStorage.setItem('autospire.chartHeight', String(state.chartHeight));
+  applyGridLayout();
+});
+document.getElementById('pollSelect').addEventListener('change', (e) => {
+  state.pollMs = parseInt(e.target.value, 10);
+  resetPoll();
+});
+document.getElementById('refreshBtn').addEventListener('click', refreshAll);
+document.getElementById('resetZoomBtn').addEventListener('click', () => {
+  state.zoomRange = null;
+  document.getElementById('resetZoomBtn').style.display = 'none';
+  for (const inst of state.chartInstances) {
+    inst.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
+  }
+});
+document.getElementById('themeBtn').addEventListener('click', () => {
+  const cur = document.documentElement.getAttribute('data-theme');
+  const next = cur === 'light' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem('autospire.theme', next);
+  renderCharts();
+});
+const savedTheme = localStorage.getItem('autospire.theme');
+if (savedTheme === 'light') document.documentElement.setAttribute('data-theme', 'light');
+
+renderTabs();
+refreshAll();
+resetPoll();
+</script>
+</body>
+</html>

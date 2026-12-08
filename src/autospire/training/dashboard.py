@@ -1,0 +1,584 @@
+"""Lightweight zero-dependency local web dashboard backed directly by events.jsonl."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import webbrowser
+from dataclasses import dataclass, field
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from math import isfinite
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from autospire.training._labels import character_label
+
+_GIB = float(1024**3)
+_DEFAULT_ROOT = Path(".local/runs/train")
+_ACTIVE_WINDOW_SECONDS = 120.0
+_UI_HTML_PATH = Path(__file__).with_name("dashboard_ui.html")
+
+_CONFIG_FIELDS = (
+    "experiment_id", "rounds", "groups_per_round", "group_size", "rollout_concurrency",
+    "history_architecture", "optimizer", "training_seed", "learning_rate", "character",
+    "ascension", "max_policy_lag", "rollout_characters", "critic_move_count",
+    "critic_value_weight", "critic_credit_weight", "difference_weight", "difference_grad_cap",
+)
+
+# Byte markers checked before json.loads so ~83% of lines (rloo_group) are skipped cheaply.
+_INTERESTING_EVENT_MARKERS = (
+    b'"rloo_started"',
+    b'"rloo_round_committed"',
+    b'"rloo_evaluation"',
+)
+
+_OPTIMIZATION_FIELDS = (
+    ("policy_loss", "opt/policy_loss"),
+    ("difference_loss", "opt/difference_loss"),
+    ("gradient_norm", "opt/gradient_norm"),
+    ("difference_grad_cos", "opt/difference_grad_cos"),
+    ("difference_grad_conflict_fraction", "opt/difference_grad_conflict"),
+    ("difference_grad_raw_ratio", "opt/difference_grad_raw_ratio"),
+    ("difference_grad_effective_ratio", "opt/difference_grad_effective_ratio"),
+    ("learning_rate", "opt/learning_rate"),
+)
+_CRITIC_FIELDS = (
+    ("critic_value_loss", "critic/value_loss"),
+    ("critic_explained_variance", "critic/explained_variance"),
+    ("critic_combat_survival_loss", "critic/combat_survival_loss"),
+    ("critic_combat_explained_variance", "critic/combat_explained_variance"),
+    ("critic_between_combat_explained_variance", "critic/between_combat_explained_variance"),
+)
+_SIGNAL_FIELDS = (
+    ("mean_within_group_score_sd", "signal/within_group_sd"),
+    ("mean_abs_advantage", "signal/mean_abs_advantage"),
+    ("nonzero_advantage_fraction", "signal/nonzero_advantage"),
+)
+
+
+def _finite(value: object) -> float | None:
+    if type(value) is int:
+        return float(value)
+    if isinstance(value, float) and isfinite(value):
+        return value
+    return None
+
+
+def _downsample_indices(length: int, max_points: int | None) -> list[int]:
+    if max_points is None or max_points < 2 or length <= max_points:
+        return list(range(length))
+    step = (length - 1) / (max_points - 1)
+    indices = [round(i * step) for i in range(max_points - 1)]
+    indices.append(length - 1)
+    # Deduplicate while preserving order
+    deduped: list[int] = []
+    last = -1
+    for idx in indices:
+        if idx != last:
+            deduped.append(idx)
+            last = idx
+    return deduped
+
+
+@dataclass
+class _CharEvalBucket:
+    valid: float = 0.0
+    wins: float = 0.0
+    boss_wins: float = 0.0
+    boss_denom: float = 0.0
+    floor_sum: float = 0.0
+    floor_weight: float = 0.0
+    progress_sum: float = 0.0
+    progress_weight: float = 0.0
+
+
+@dataclass
+class _RunCache:
+    run_id: str
+    path: Path
+    dev: int = 0
+    ino: int = 0
+    offset: int = 0
+    mtime: float = 0.0
+    size: int = 0
+    config: dict[str, Any] = field(default_factory=dict)
+    round_steps: list[int] = field(default_factory=list)
+    round_metrics: dict[str, list[float | None]] = field(default_factory=dict)
+    train_char_floors: dict[str, list[float | None]] = field(default_factory=dict)
+    train_char_wins: dict[str, list[float | None]] = field(default_factory=dict)
+    train_char_boss: dict[str, list[float | None]] = field(default_factory=dict)
+    eval_steps: list[int] = field(default_factory=list)
+    eval_step_index: dict[int, int] = field(default_factory=dict)
+    eval_metrics: dict[str, list[float | None]] = field(default_factory=dict)
+    eval_char_buckets: dict[int, _CharEvalBucket] = field(default_factory=dict)
+    eval_char_series: dict[str, dict[str, Any]] = field(default_factory=dict)
+    latest_eval_by_char: dict[str, dict[str, Any]] = field(default_factory=dict)
+    latest_kpi: dict[str, Any] = field(default_factory=dict)
+
+    def reset(self, dev: int, ino: int) -> None:
+        self.dev = dev
+        self.ino = ino
+        self.offset = 0
+        self.config.clear()
+        self.round_steps.clear()
+        self.round_metrics.clear()
+        self.train_char_floors.clear()
+        self.train_char_wins.clear()
+        self.train_char_boss.clear()
+        self.eval_steps.clear()
+        self.eval_step_index.clear()
+        self.eval_metrics.clear()
+        self.eval_char_buckets.clear()
+        self.eval_char_series.clear()
+        self.latest_eval_by_char.clear()
+        self.latest_kpi.clear()
+
+    def refresh(self) -> bool:
+        try:
+            info = self.path.stat()
+        except OSError:
+            return False
+        self.mtime = info.st_mtime
+        self.size = info.st_size
+        if info.st_dev != self.dev or info.st_ino != self.ino or info.st_size < self.offset:
+            self.reset(info.st_dev, info.st_ino)
+        if info.st_size == self.offset:
+            return True
+        with self.path.open("rb") as stream:
+            stream.seek(self.offset)
+            while True:
+                line = stream.readline()
+                if not line or not line.endswith(b"\n"):
+                    break
+                self.offset += len(line)
+                if not any(marker in line for marker in _INTERESTING_EVENT_MARKERS):
+                    continue
+                try:
+                    event = json.loads(line)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                if isinstance(event, dict):
+                    self._ingest(event)
+        return True
+
+    def _ingest(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind == "rloo_started":
+            self._ingest_started(event)
+        elif kind == "rloo_round_committed":
+            self._ingest_round(event)
+        elif kind == "rloo_evaluation":
+            self._ingest_evaluation(event)
+
+    def _ingest_started(self, event: dict[str, Any]) -> None:
+        for key in _CONFIG_FIELDS:
+            if key in event:
+                self.config[key] = event[key]
+
+    def _append_round_metric(self, key: str, value: float | None, index: int) -> None:
+        series = self.round_metrics.get(key)
+        if series is None:
+            series = [None] * index
+            self.round_metrics[key] = series
+        elif len(series) < index:
+            series.extend([None] * (index - len(series)))
+        series.append(value)
+
+    def _append_char_train(
+        self, store: dict[str, list[float | None]], char_name: str, value: float | None, index: int,
+    ) -> None:
+        series = store.get(char_name)
+        if series is None:
+            series = [None] * index
+            store[char_name] = series
+        elif len(series) < index:
+            series.extend([None] * (index - len(series)))
+        series.append(value)
+
+    def _ingest_round(self, event: dict[str, Any]) -> None:
+        step = event.get("round")
+        summary = event.get("summary")
+        if type(step) is not int or not isinstance(summary, dict):
+            return
+        idx = len(self.round_steps)
+        self.round_steps.append(step)
+
+        values: dict[str, float | None] = {}
+        values["core/mean_floors"] = _finite(summary.get("mean_floors_reached"))
+        values["core/max_floors"] = _finite(summary.get("max_floors_reached"))
+        values["core/mean_progress"] = _finite(summary.get("mean_progress"))
+
+        valid = _finite(summary.get("valid_runs"))
+        if valid is not None and valid > 0:
+            wins = _finite(summary.get("wins"))
+            boss = _finite(summary.get("act1_boss_wins"))
+            values["core/win_rate"] = wins / valid if wins is not None else None
+            values["core/act1_boss_win_rate"] = boss / valid if boss is not None else None
+
+        for src, dst in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS):
+            values[dst] = _finite(summary.get(src))
+
+        eligible = _finite(summary.get("eligible_groups"))
+        tied = _finite(summary.get("tied_groups"))
+        if eligible is not None and eligible > 0 and tied is not None:
+            values["signal/tied_groups"] = tied / eligible
+
+        values["sys/throughput_dec_s"] = _finite(event.get("committed_policy_decisions_per_second"))
+        values["sys/round_interval_s"] = _finite(event.get("commit_interval_seconds"))
+        values["sys/capture_s"] = _finite(summary.get("capture_seconds"))
+        values["sys/update_s"] = _finite(summary.get("update_seconds"))
+        peak_b = _finite(event.get("round_peak_mlx_active_bytes"))
+        active_b = _finite(event.get("mlx_active_bytes"))
+        values["sys/gpu_peak_gib"] = peak_b / _GIB if peak_b is not None else None
+        values["sys/gpu_active_gib"] = active_b / _GIB if active_b is not None else None
+
+        # Append all seen keys so all round series stay aligned with round_steps
+        for key in set(self.round_metrics) | set(values):
+            self._append_round_metric(key, values.get(key), idx)
+
+        # Per-character rollout aggregation (fixed cardinality across A0-A10)
+        openings = summary.get("by_opening")
+        char_floors: dict[str, float | None] = {}
+        char_wins: dict[str, float | None] = {}
+        char_boss: dict[str, float | None] = {}
+        if isinstance(openings, list):
+            by_char: dict[str, list[float]] = {}
+            for opening in openings:
+                if not isinstance(opening, dict):
+                    continue
+                char_raw = opening.get("character")
+                ov = _finite(opening.get("valid_runs"))
+                if not isinstance(char_raw, str) or ov is None or ov <= 0:
+                    continue
+                label = character_label(char_raw)
+                # [valid, wins, boss_wins, floor_weight, floor_sum]
+                b = by_char.setdefault(label, [0.0, 0.0, 0.0, 0.0, 0.0])
+                b[0] += ov
+                if (ow := _finite(opening.get("wins"))) is not None:
+                    b[1] += ow
+                if (ob := _finite(opening.get("act1_boss_wins"))) is not None:
+                    b[2] += ob
+                if (of := _finite(opening.get("mean_floors_reached"))) is not None:
+                    b[3] += ov
+                    b[4] += of * ov
+            for label, (cv, cw, cb, fw, fs) in by_char.items():
+                char_floors[label] = fs / fw if fw > 0 else None
+                char_wins[label] = cw / cv
+                char_boss[label] = cb / cv
+
+        for store, vals in (
+            (self.train_char_floors, char_floors),
+            (self.train_char_wins, char_wins),
+            (self.train_char_boss, char_boss),
+        ):
+            for label in set(store) | set(vals):
+                self._append_char_train(store, label, vals.get(label), idx)
+
+        self.latest_kpi = {
+            "round": step,
+            "mean_floors": values.get("core/mean_floors"),
+            "max_floors": values.get("core/max_floors"),
+            "win_rate": values.get("core/win_rate"),
+            "act1_boss_win_rate": values.get("core/act1_boss_win_rate"),
+            "throughput_dec_s": values.get("sys/throughput_dec_s"),
+            "gpu_peak_gib": values.get("sys/gpu_peak_gib"),
+            "critic_ev": values.get("critic/explained_variance"),
+            "difference_loss": values.get("opt/difference_loss"),
+            "elapsed_seconds": _finite(event.get("elapsed_seconds")),
+        }
+
+    def _ensure_eval_slot(self, step: int) -> int:
+        slot = self.eval_step_index.get(step)
+        if slot is not None:
+            return slot
+        slot = len(self.eval_steps)
+        self.eval_steps.append(step)
+        self.eval_step_index[step] = slot
+        for series in self.eval_metrics.values():
+            series.append(None)
+        return slot
+
+    def _set_eval_metric(self, key: str, slot: int, value: float | None) -> None:
+        series = self.eval_metrics.get(key)
+        if series is None:
+            series = [None] * len(self.eval_steps)
+            self.eval_metrics[key] = series
+        elif len(series) < len(self.eval_steps):
+            series.extend([None] * (len(self.eval_steps) - len(series)))
+        series[slot] = value
+
+    def _ingest_evaluation(self, event: dict[str, Any]) -> None:
+        step = event.get("round")
+        if type(step) is not int:
+            return
+        slot = self._ensure_eval_slot(step)
+        valid = _finite(event.get("verified_terminal_runs"))
+        wins = _finite(event.get("wins"))
+        boss = _finite(event.get("act1_boss_wins"))
+        known = _finite(event.get("known_scores"))
+        boss_denom = known if known is not None else valid
+        mean_floors = _finite(event.get("mean_floors_reached"))
+        max_floors = _finite(event.get("max_floors_reached"))
+        progress = _finite(event.get("mean_remaining_progress"))
+        character = event.get("character")
+
+        if isinstance(character, str):
+            label = character_label(character)
+            ascension = _finite(event.get("ascension"))
+            if ascension is None:
+                ascension = _finite(event.get("target_ascension"))
+            win_rate = wins / valid if (valid is not None and valid > 0 and wins is not None) else None
+            boss_rate = boss / boss_denom if (boss_denom is not None and boss_denom > 0 and boss is not None) else None
+
+            cs = self.eval_char_series.setdefault(
+                label, {"steps": [], "floors": [], "win_rate": [], "boss_rate": [], "ascension": []},
+            )
+            cs["steps"].append(step)
+            cs["floors"].append(mean_floors)
+            cs["win_rate"].append(win_rate)
+            cs["boss_rate"].append(boss_rate)
+            cs["ascension"].append(ascension)
+
+            self.latest_eval_by_char[label] = {
+                "round": step,
+                "mean_floors": mean_floors,
+                "max_floors": max_floors,
+                "win_rate": win_rate,
+                "boss_rate": boss_rate,
+                "ascension": int(ascension) if ascension is not None else 0,
+                "wins": int(wins) if wins is not None else 0,
+                "valid_runs": int(valid) if valid is not None else 0,
+            }
+
+            # Accumulate weighted aggregate across characters for this evaluation round
+            bucket = self.eval_char_buckets.setdefault(step, _CharEvalBucket())
+            if valid is not None and valid > 0:
+                bucket.valid += valid
+                if wins is not None:
+                    bucket.wins += wins
+                if mean_floors is not None:
+                    bucket.floor_weight += valid
+                    bucket.floor_sum += mean_floors * valid
+                if progress is not None:
+                    bucket.progress_weight += valid
+                    bucket.progress_sum += progress * valid
+            if boss_denom is not None and boss_denom > 0 and boss is not None:
+                bucket.boss_denom += boss_denom
+                bucket.boss_wins += boss
+
+            if bucket.valid > 0:
+                self._set_eval_metric("eval/win_rate", slot, bucket.wins / bucket.valid)
+            if bucket.floor_weight > 0:
+                self._set_eval_metric("eval/mean_floors", slot, bucket.floor_sum / bucket.floor_weight)
+            if bucket.boss_denom > 0:
+                self._set_eval_metric("eval/act1_boss_win_rate", slot, bucket.boss_wins / bucket.boss_denom)
+            if bucket.progress_weight > 0:
+                self._set_eval_metric("eval/mean_progress", slot, bucket.progress_sum / bucket.progress_weight)
+            return
+
+        # Direct aggregate evaluation event (single-character runs)
+        if valid is not None and valid > 0 and wins is not None:
+            self._set_eval_metric("eval/win_rate", slot, wins / valid)
+        if mean_floors is not None:
+            self._set_eval_metric("eval/mean_floors", slot, mean_floors)
+        if boss_denom is not None and boss_denom > 0 and boss is not None:
+            self._set_eval_metric("eval/act1_boss_win_rate", slot, boss / boss_denom)
+        if progress is not None:
+            self._set_eval_metric("eval/mean_progress", slot, progress)
+
+    def summary_payload(self, now: float) -> dict[str, Any]:
+        return {
+            "id": self.run_id,
+            "name": self.run_id,
+            "path": str(self.path.parent),
+            "latest_round": self.round_steps[-1] if self.round_steps else 0,
+            "round_count": len(self.round_steps),
+            "eval_count": len(self.eval_steps),
+            "target_rounds": self.config.get("rounds"),
+            "active": (now - self.mtime) <= _ACTIVE_WINDOW_SECONDS,
+            "updated_at": self.mtime,
+            "file_bytes": self.size,
+            "config": self.config,
+            "kpi": self.latest_kpi,
+            "latest_eval_by_char": self.latest_eval_by_char,
+        }
+
+    def series_payload(self, *, max_points: int | None = 1500) -> dict[str, Any]:
+        r_idx = _downsample_indices(len(self.round_steps), max_points)
+        r_steps = [self.round_steps[i] for i in r_idx]
+        r_metrics = {
+            key: [vals[i] for i in r_idx]
+            for key, vals in self.round_metrics.items()
+        }
+        train_chars = {
+            "floors": {c: [vals[i] for i in r_idx] for c, vals in self.train_char_floors.items()},
+            "win_rate": {c: [vals[i] for i in r_idx] for c, vals in self.train_char_wins.items()},
+            "boss_rate": {c: [vals[i] for i in r_idx] for c, vals in self.train_char_boss.items()},
+        }
+        e_idx = _downsample_indices(len(self.eval_steps), max_points)
+        e_steps = [self.eval_steps[i] for i in e_idx]
+        e_metrics = {
+            key: [vals[i] for i in e_idx]
+            for key, vals in self.eval_metrics.items()
+        }
+        eval_chars: dict[str, dict[str, Any]] = {}
+        for char_name, cs in self.eval_char_series.items():
+            ci = _downsample_indices(len(cs["steps"]), max_points)
+            eval_chars[char_name] = {
+                "steps": [cs["steps"][i] for i in ci],
+                "floors": [cs["floors"][i] for i in ci],
+                "win_rate": [cs["win_rate"][i] for i in ci],
+                "boss_rate": [cs["boss_rate"][i] for i in ci],
+                "ascension": [cs["ascension"][i] for i in ci],
+            }
+        return {
+            "id": self.run_id,
+            "round_steps": r_steps,
+            "round_metrics": r_metrics,
+            "train_chars": train_chars,
+            "eval_steps": e_steps,
+            "eval_metrics": e_metrics,
+            "eval_chars": eval_chars,
+            "latest_eval_by_char": self.latest_eval_by_char,
+            "kpi": self.latest_kpi,
+            "config": self.config,
+        }
+
+
+class RunStore:
+    """Thread-safe incremental reader for all experiment events.jsonl files under a root."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root.resolve()
+        self._lock = threading.Lock()
+        self._runs: dict[str, _RunCache] = {}
+
+    def _discover(self) -> dict[str, Path]:
+        discovered: dict[str, Path] = {}
+        direct = self.root / "events.jsonl"
+        if direct.is_file():
+            discovered[self.root.name] = direct
+            return discovered
+        if not self.root.is_dir():
+            return discovered
+        try:
+            entries = sorted(self.root.iterdir())
+        except OSError:
+            return discovered
+        for entry in entries:
+            if not entry.is_dir():
+                continue
+            events = entry / "events.jsonl"
+            if events.is_file():
+                discovered[entry.name] = events
+        return discovered
+
+    def list_runs(self) -> list[dict[str, Any]]:
+        now = time.time()
+        with self._lock:
+            discovered = self._discover()
+            for stale in set(self._runs) - set(discovered):
+                del self._runs[stale]
+            for run_id, path in discovered.items():
+                cache = self._runs.get(run_id)
+                if cache is None or cache.path != path:
+                    cache = _RunCache(run_id=run_id, path=path)
+                    self._runs[run_id] = cache
+                cache.refresh()
+            rows = [cache.summary_payload(now) for cache in self._runs.values()]
+        rows.sort(key=lambda r: (r["updated_at"], r["id"]), reverse=True)
+        return rows
+
+    def get_series(self, run_ids: list[str], *, max_points: int | None = 1500) -> dict[str, Any]:
+        with self._lock:
+            discovered = self._discover()
+            result: dict[str, Any] = {}
+            for run_id in run_ids:
+                path = discovered.get(run_id)
+                if path is None:
+                    continue
+                cache = self._runs.get(run_id)
+                if cache is None or cache.path != path:
+                    cache = _RunCache(run_id=run_id, path=path)
+                    self._runs[run_id] = cache
+                if cache.refresh():
+                    result[run_id] = cache.series_payload(max_points=max_points)
+            return result
+
+
+class _DashboardServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, server_address: tuple[str, int], store: RunStore) -> None:
+        self.store = store
+        super().__init__(server_address, _DashboardHandler)
+
+
+def dispatch_get(store: RunStore, raw_path: str) -> tuple[HTTPStatus, str, bytes]:
+    parsed = urlparse(raw_path)
+    if parsed.path in ("/", "/index.html"):
+        return HTTPStatus.OK, "text/html; charset=utf-8", _UI_HTML_PATH.read_bytes()
+    if parsed.path == "/api/runs":
+        payload = {"root": str(store.root), "server_time": time.time(), "runs": store.list_runs()}
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return HTTPStatus.OK, "application/json; charset=utf-8", body
+    if parsed.path == "/api/series":
+        qs = parse_qs(parsed.query)
+        raw_runs = qs.get("runs", [""])[0]
+        run_ids = [item.strip() for item in raw_runs.split(",") if item.strip()]
+        max_points: int | None = 1500
+        if "max_points" in qs:
+            try:
+                mp = int(qs["max_points"][0])
+                max_points = max(100, min(mp, 10_000)) if mp > 0 else None
+            except ValueError:
+                max_points = 1500
+        payload = {"series": store.get_series(run_ids, max_points=max_points)}
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return HTTPStatus.OK, "application/json; charset=utf-8", body
+    body = json.dumps({"error": "Not found"}, separators=(",", ":")).encode("utf-8")
+    return HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", body
+
+
+class _DashboardHandler(BaseHTTPRequestHandler):
+    server: _DashboardServer
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+    def do_GET(self) -> None:
+        status, content_type, payload = dispatch_get(self.server.store, self.path)
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def create_dashboard_server(
+    root: Path | None = None, *, host: str = "127.0.0.1", port: int = 7860,
+) -> _DashboardServer:
+    resolved = (root or Path(os.environ.get("AUTOSPIRE_RUNS_DIR") or _DEFAULT_ROOT)).resolve()
+    return _DashboardServer((host, port), RunStore(resolved))
+
+
+def serve_dashboard(
+    root: Path | None = None, *, host: str = "127.0.0.1", port: int = 7860, open_browser: bool = False,
+) -> None:
+    server = create_dashboard_server(root, host=host, port=port)
+    actual_host, actual_port = server.server_address[:2]
+    display_host = "127.0.0.1" if actual_host == "0.0.0.0" else actual_host
+    url = f"http://{display_host}:{actual_port}/"
+    print(f"AutoSpire Dashboard: {url} (dir={server.store.root})", flush=True)
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()

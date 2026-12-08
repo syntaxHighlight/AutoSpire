@@ -217,17 +217,13 @@ Moonlight Muon 更新隐藏线性矩阵，包括策略与 Critic 的注意力和
 
 交互终端在 stderr 显示中文训练面板。面板更新训练、采集和评估进度，显示最近一轮的平均层数、最高层数、通关率和首幕 Boss 胜场，按角色与进阶给出采样明细，并保留最近一次分角色评估。损失和吞吐列在训练指标中。终端空间不足时优先显示进度和结果摘要。
 
-层数取已确认进入的各幕地图节点之和。训练取合格局，评估取已确认终局且进度已知的局。历次训练和评估事件写入 `events.jsonl`，管道中的 stdout 输出 JSONL。Trackio 0.28.0 在训练进程内把已提交轮次和评估指标写入本地 `autospire` 项目的 SQLite 数据库，默认目录是 `.local/trackio`。同一实验目录重启后沿用原有 run。在临时数据库副本中已验证 0.28.0 可接续 0.45.1 创建的 run，并保留原指标。
-
-Trackio 从 0.28.1 起引入 Brotli 依赖，因此项目锁定 0.28.0。首次运行 `uv sync --locked` 需要 Rust 工具链，uv 按项目的 `extra-build-variables` 设置从源码构建 `orjson`。从仓库根目录打开面板。
+层数取已确认进入的各幕地图节点之和。训练取合格局，评估取已确认终局且进度已知的局。历次训练和评估事件写入各实验目录下的 `events.jsonl`，管道中的 stdout 输出 JSONL。从仓库根目录运行内置的零依赖本地 Web 面板（按文件偏移量增量直读 `.local/runs/train/*/events.jsonl`，不引入额外数据库或第三方追踪依赖）：
 
 ```sh
-TRACKIO_DIR="$PWD/.local/trackio" \
-TRACKIO_PLOT_ORDER='训练进度/平均层数,训练进度/最高层数,训练进度/通关率,分角色训练/*,留出评估/*,train/*' \
-  uv run --project . --locked trackio show --project autospire --host 127.0.0.1
+uv run --project . --locked autospire dashboard --host 127.0.0.1 --port 7860
 ```
 
-可用 `TRACKIO_DIR` 指定另一个本地记录目录，训练和面板应使用同一路径。`训练进度` 显示总体层数、通关率和首幕首领胜场，`分角色训练` 与 `留出评估` 按角色与进阶显示同一组指标。已提交轮次的耗时、策略决策数与吞吐、MLX 内存写入 **System Metrics** 页，横轴从首条系统记录起算。故障期间的记录可在 `events.jsonl` 和 `metrics.json` 中查看。
+可用 `--dir`（或环境变量 `AUTOSPIRE_RUNS_DIR`）指定其他实验根目录或单个实验目录。面板支持多实验叠加对比、EMA 平滑滑块、拖拽同步缩放、最新 5 角色留出评估对照表，并分为 `总览`、`核心进展`、`留出评估`、`分角色训练`、`优化与损失`、`Critic`、`信号质量`、`系统监控` 标签页。完整原始细项仍全部保存在 `events.jsonl` 和 `metrics.json` 中。
 
 短测在线训练吞吐使用 `autospire profile`。该命令支持 Critic，默认先跑预热轮，再汇总测量轮。 [在线 RLOO 吞吐](profiling.md#在线-rloo-吞吐)
 
