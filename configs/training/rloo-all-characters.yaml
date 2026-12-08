@@ -17,12 +17,12 @@ curriculum:
 
 rolloutConcurrency: 28
 rolloutBatchSize: 16
-rolloutBatchWaitMilliseconds: 4
+rolloutBatchWaitMilliseconds: 2
 rolloutBatchWorkLimit: 65536
 onlineMaximumInFlight: 28
 maxPolicyLag: 1
 mlxCacheLimitMiB: 2048
-trainingMemoryBudgetMiB: 16384
+trainingMemoryBudgetMiB: 8192
 behaviorLogProbabilityTolerance: 0.005
 
 optimizer: muon

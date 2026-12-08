@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from autospire.mlx_model.recipe_steps import RecipeChoiceToken
 
 _HEADLESS_ASSEMBLY = Path("src/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll")
+DEFAULT_MAX_REUSES = 128
 
 
 @dataclass(frozen=True, slots=True)
@@ -412,6 +413,7 @@ class EngineSession:
         self._identity: RuntimeIdentity | None = None
         self._confirmed_run = False
         self._started_once = False
+        self._reuse_count = 0
         self._public_archive_active = False
         self._startup_traces: list[CommandTrace] = []
         self._recipe_binding: tuple[str, bool] | None = None
@@ -463,6 +465,10 @@ class EngineSession:
     @property
     def is_primed(self) -> bool:
         return not self._started_once and self.is_running
+
+    @property
+    def reuse_count(self) -> int:
+        return self._reuse_count
 
     @property
     def startup_traces(self) -> tuple[CommandTrace, ...]:
@@ -684,6 +690,8 @@ class EngineSession:
                 await self.retire()
                 raise
             self._confirmed_run = True
+            if reuse:
+                self._reuse_count += 1
             return StartedRun(
                 start.seed, start.character, start.ascension, start.act_pool, publication, reply.trace, reuse,
                 rng_mode=start.rng_mode, rng_implementation=start.rng_implementation,
@@ -713,6 +721,8 @@ class EngineSession:
                 await self.retire()
                 raise
             self._confirmed_run = True
+            if reuse:
+                self._reuse_count += 1
             return StartedRecipeRun(reply.body, reply.payload, reply.trace, effective, reuse)
 
     async def _start_reply(
@@ -747,12 +757,16 @@ class EnginePool:
     """Bound the lifetime of engines, including startup and retirement."""
 
     def __init__(
-        self, options: EngineOptions, capacity: int, *, runtime: EngineRuntime | None = None
+        self, options: EngineOptions, capacity: int, *, runtime: EngineRuntime | None = None,
+        max_reuses: int | None = DEFAULT_MAX_REUSES,
     ) -> None:
         if type(capacity) is not int or capacity <= 0:
             raise ValueError("engine pool capacity must be a positive integer")
+        if max_reuses is not None and (type(max_reuses) is not int or max_reuses < 0):
+            raise ValueError("engine pool max_reuses must be a nonnegative integer or None")
         self.options = options
         self._runtime = runtime
+        self._max_reuses = max_reuses
         self._configure = asyncio.Lock()
         self._slots = asyncio.BoundedSemaphore(capacity)
         self._idle: list[EngineSession] = []
@@ -813,7 +827,10 @@ class EnginePool:
         self._leased.remove(lease)
         try:
             session = lease._session
-            if not self._closed and reuse and (session.can_reuse or session.is_primed):
+            within_reuse_limit = self._max_reuses is None or session.reuse_count < self._max_reuses
+            if not self._closed and reuse and (
+                (session.can_reuse and within_reuse_limit) or session.is_primed
+            ):
                 self._idle.append(session)
             else:
                 await session.close()

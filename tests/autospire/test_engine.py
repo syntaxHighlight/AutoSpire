@@ -45,6 +45,7 @@ class _FakeSession:
     def __init__(self, *, warm_failure: StartFailure | None = None) -> None:
         self.is_running = True
         self.started = False
+        self.reuse_count = 0
         self.close_count = 0
         self.starts: list[tuple[str, bool]] = []
         self.warm_failure = warm_failure
@@ -64,6 +65,8 @@ class _FakeSession:
         if reuse and self.warm_failure is not None:
             await self.retire()
             raise self.warm_failure
+        if reuse:
+            self.reuse_count += 1
         return StartedRun(
             seed, "CHARACTER.IRONCLAD", 0, "standard_unlocked", {}, _TRACE, reuse,
             rng_mode="exact", rng_implementation="native_v1",
@@ -237,6 +240,56 @@ def test_cancel_during_startup_returns_capacity(monkeypatch: pytest.MonkeyPatch)
             await lease.release()
 
     asyncio.run(run())
+
+
+def test_pool_recycles_worker_after_max_reuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def run() -> None:
+        workers: list[_FakeSession] = []
+
+        async def launch() -> _FakeSession:
+            worker = _FakeSession()
+            workers.append(worker)
+            return worker
+
+        async with EnginePool(_OPTIONS, 1, max_reuses=2) as pool:
+            monkeypatch.setattr(pool, "_launch", launch)
+            for idx, expected_worker, expected_reused in (
+                (0, 0, False), (1, 0, True), (2, 0, True), (3, 1, False),
+            ):
+                lease = await pool.acquire()
+                assert lease.session is workers[expected_worker]
+                started = await lease.start_run(f"SEED{idx}")
+                assert started.reused is expected_reused
+                await lease.release(reuse=True)
+            assert workers[0].close_count == 1
+            assert workers[1].is_running
+        assert workers[1].close_count == 1
+
+        primed_workers: list[_FakeSession] = []
+
+        async def launch_primed() -> _FakeSession:
+            worker = _FakeSession()
+            primed_workers.append(worker)
+            return worker
+
+        async with EnginePool(_OPTIONS, 1, max_reuses=0) as pool:
+            monkeypatch.setattr(pool, "_launch", launch_primed)
+            # Primed (not yet started) session is still returned to idle even with max_reuses=0.
+            primed = await pool.acquire()
+            await primed.release(reuse=True)
+            first = await pool.acquire()
+            assert first.session is primed_workers[0]
+            await first.start_run("COLD1")
+            await first.release(reuse=True)
+            assert primed_workers[0].close_count == 1
+            second = await pool.acquire()
+            assert second.session is primed_workers[1]
+            await second.release()
+
+    asyncio.run(run())
+
+    with pytest.raises(ValueError, match="max_reuses"):
+        EnginePool(_OPTIONS, 1, max_reuses=-1)
 
 
 @pytest.mark.native_engine
