@@ -8,6 +8,7 @@ from itertools import accumulate
 import mlx.core as mx
 import numpy as np
 from mlx import nn
+from numpy.typing import NDArray
 
 from .layers import (
     compiled_activations,
@@ -28,15 +29,15 @@ class EncodedScenes:
 
 
 def _scatter_sqrt_norm(
-    total_rows: int, targets: list[int], messages: mx.array, width: int,
+    total_rows: int, targets: list[int] | NDArray[np.int32], messages: mx.array, width: int,
+    *, indices_mx: mx.array | None = None,
 ) -> mx.array:
     """Sum `messages` into `targets` and divide each touched row by sqrt(degree)."""
-    indices_np = np.asarray(targets, dtype=np.int32)
+    indices_np = targets if isinstance(targets, np.ndarray) else np.asarray(targets, dtype=np.int32)
     counts_np = np.bincount(indices_np, minlength=total_rows).astype(np.float32)
     inv_sqrt = np.where(counts_np > 0.0, 1.0 / np.sqrt(np.maximum(counts_np, 1.0)), 0.0).astype(np.float32)
-    summed = mx.zeros((total_rows, width), dtype=mx.float32).at[mx.array(indices_np)].add(
-        messages.astype(mx.float32),
-    )
+    idx = indices_mx if indices_mx is not None else mx.array(indices_np)
+    summed = mx.zeros((total_rows, width), dtype=mx.float32).at[idx].add(messages.astype(mx.float32))
     return summed * mx.array(inv_sqrt)[:, None]
 
 
@@ -122,12 +123,14 @@ class SceneEncoder(nn.Module):
                         children.append(start + dst)
             if not parents:
                 continue
-            p_idx = mx.array(np.asarray(parents, dtype=np.int32))
-            c_idx = mx.array(np.asarray(children, dtype=np.int32))
+            p_np = np.asarray(parents, dtype=np.int32)
+            c_np = np.asarray(children, dtype=np.int32)
+            p_idx = mx.array(p_np)
+            c_idx = mx.array(c_np)
             up_msg = compiled_activations.silu(policy_linear(self.map_up, entities[c_idx]))
             down_msg = compiled_activations.silu(policy_linear(self.map_down, entities[p_idx]))
-            up_update = _scatter_sqrt_norm(total_rows, parents, up_msg, width)
-            down_update = _scatter_sqrt_norm(total_rows, children, down_msg, width)
+            up_update = _scatter_sqrt_norm(total_rows, p_np, up_msg, width, indices_mx=p_idx)
+            down_update = _scatter_sqrt_norm(total_rows, c_np, down_msg, width, indices_mx=c_idx)
             entities = entities + 0.5 * (up_update + down_update)
         return entities
 
@@ -148,29 +151,33 @@ class SceneEncoder(nn.Module):
         if not sources:
             return entities
         total_rows, width = entities.shape
-        src_idx = mx.array(np.asarray(sources, dtype=np.int32))
-        tgt_idx = mx.array(np.asarray(targets, dtype=np.int32))
+        src_np = np.asarray(sources, dtype=np.int32)
+        tgt_np = np.asarray(targets, dtype=np.int32)
+        src_idx = mx.array(src_np)
+        tgt_idx = mx.array(tgt_np)
         pos = mx.array(np.asarray(positions, dtype=np.float32))[:, None]
         bias = (
             self.relation_embeddings(mx.array(np.asarray(kinds, dtype=np.int32))).astype(mx.float32)
             + (pos / (1.0 + pos)) * self.relation_position.astype(mx.float32)
         )
-        src_vecs = entities[src_idx]
-        tgt_vecs = entities[tgt_idx]
         # Bidirectional degree-normalized message passing: child->owner and owner->child.
-        msg_fwd = mx.tanh(
-            policy_linear(self.relation_source, src_vecs)
-            + policy_linear(self.relation_target, tgt_vecs)
-            + bias
-        )
-        msg_bwd = mx.tanh(
-            policy_linear(self.relation_source, tgt_vecs)
-            + policy_linear(self.relation_target, src_vecs)
-            + bias
-            + self.reverse_relation_bias.astype(mx.float32)
-        )
-        upd_fwd = _scatter_sqrt_norm(total_rows, sources, msg_fwd, width)
-        upd_bwd = _scatter_sqrt_norm(total_rows, targets, msg_bwd, width)
+        # Project once per row (or per concatenated endpoint) to run 2 matmuls instead of 4.
+        edge_count = len(sources)
+        if total_rows <= 2 * edge_count:
+            all_src = policy_linear(self.relation_source, entities)
+            all_tgt = policy_linear(self.relation_target, entities)
+            fwd_sum = all_src[src_idx] + all_tgt[tgt_idx]
+            bwd_sum = all_src[tgt_idx] + all_tgt[src_idx]
+        else:
+            both = mx.concatenate((entities[src_idx], entities[tgt_idx]), axis=0)
+            proj_s = policy_linear(self.relation_source, both)
+            proj_t = policy_linear(self.relation_target, both)
+            fwd_sum = proj_s[:edge_count] + proj_t[edge_count:]
+            bwd_sum = proj_s[edge_count:] + proj_t[:edge_count]
+        msg_fwd = mx.tanh(fwd_sum + bias)
+        msg_bwd = mx.tanh(bwd_sum + bias + self.reverse_relation_bias.astype(mx.float32))
+        upd_fwd = _scatter_sqrt_norm(total_rows, src_np, msg_fwd, width, indices_mx=src_idx)
+        upd_bwd = _scatter_sqrt_norm(total_rows, tgt_np, msg_bwd, width, indices_mx=tgt_idx)
         return entities + 0.5 * (upd_fwd + upd_bwd)
 
     def encode_raw(

@@ -86,9 +86,10 @@ class RecipeRows:
         coefficients = self.coefficients
         if positions is not None:
             assert coefficients is not None
-            explicit = slice(positions.searchsorted(first), positions.searchsorted(limit))
-            positions = positions[explicit]
-            coefficients = coefficients[explicit]
+            if positions.size:
+                explicit = slice(positions.searchsorted(first), positions.searchsorted(limit))
+                positions = positions[explicit]
+                coefficients = coefficients[explicit]
         elif coefficients is not None:
             coefficients = coefficients[terms]
         return RecipeRows(end - start, offsets, self.indices[terms], coefficients, positions)
@@ -303,7 +304,7 @@ class DecisionRecipes:
                 raise RecipeError("Recipe relation endpoint is outside the entity rows")
             if not edge.kind:
                 raise RecipeError("Recipe relation kind is missing")
-            position = edge.position if edge.has_field("position") else None
+            position = edge.position if edge.position or edge.has_field("position") else None
             relations.append(RecipeRelation(edge.source, edge.target, edge.kind, position))
         if topology is not None:
             assert previous is not None

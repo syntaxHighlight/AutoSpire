@@ -33,7 +33,7 @@ from autospire.typed_publication import (
 MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
 _DIAGNOSTIC_LINE_BYTES = 64 * 1024
 _TIMING_PREFIX = b"[AUTOSPIRE_TIMING] "
-_DECODE_WORKERS = min(2, process_cpu_count() or 1)
+_DECODE_WORKERS = min(4, max(2, (process_cpu_count() or 1) // 3))
 _decode_limits: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.BoundedSemaphore] = WeakValueDictionary()
 _decode_limits_lock = Lock()
 

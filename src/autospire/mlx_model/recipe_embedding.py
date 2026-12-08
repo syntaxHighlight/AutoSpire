@@ -170,7 +170,13 @@ def _combine_offsets(parts: Sequence[RecipeRows], row_count: int) -> RecipeUnsig
     offsets[0] = 0
     row = term = 0
     for part in parts:
-        end = row + part.row_count
+        count = part.row_count
+        end = row + count
+        if count == 1:
+            term += part.indices.size
+            offsets[end] = term
+            row = end
+            continue
         dest = offsets[row + 1:end + 1]
         delta = term - int(part.offsets[0])
         if delta < 0:
@@ -188,19 +194,18 @@ def _combine_coefficients(groups: Sequence[RecipeRows], item_count: int) -> NDAr
         return groups[0].coefficients
     if not any(group.coefficients is not None and group.coefficients.size for group in groups):
         return None
-    coefficients = np.empty(item_count, dtype=np.float32)
+    coefficients = np.ones(item_count, dtype=np.float32)
     start = 0
     for group in groups:
         end = start + group.indices.size
-        segment = coefficients[start:end]
-        positions = group.coefficient_positions
-        if positions is None:
-            segment[:] = 1.0 if group.coefficients is None else group.coefficients
-        else:
-            assert group.coefficients is not None
-            segment.fill(1.0)
-            origin = int(group.offsets[0])
-            segment[positions - origin if origin else positions] = group.coefficients
+        values = group.coefficients
+        if values is not None and values.size:
+            positions = group.coefficient_positions
+            if positions is None:
+                coefficients[start:end] = values
+            else:
+                origin = int(group.offsets[0])
+                coefficients[start + (positions - origin if origin else positions)] = values
         start = end
     coefficients.setflags(write=False)
     return coefficients

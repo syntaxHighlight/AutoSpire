@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
+from os import process_cpu_count
 from time import perf_counter
 from types import TracebackType
 from typing import TYPE_CHECKING, Self
@@ -33,6 +34,8 @@ from .recipe_symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
 if TYPE_CHECKING:
     from autospire.engine.session import RecipeChoicePrefix
     from autospire.rollouts.recipe_collection import RecipePrefixPublisher
+
+    from .scene_layout import SceneLayout
 
 type Choice = tuple[int, RecipeSelection, float, PreparedRecipeDecision]
 
@@ -82,7 +85,7 @@ class _Draw:
 
 
 class RecipeActor:
-    """The event loop prepares numeric batches while the device thread executes MLX."""
+    """Worker threads prepare numeric batches while a single device thread executes MLX."""
 
     def __init__(
         self, model: RecipePolicy | Callable[[], RecipePolicy], *, width: int, wait_seconds: float, work_limit: int,
@@ -95,6 +98,8 @@ class RecipeActor:
         self._wait_seconds = wait_seconds
         self._work_limit = work_limit
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="autospire-mlx")
+        prepare_workers = min(4, max(2, (process_cpu_count() or 1) // 3))
+        self._prepare_executor = ThreadPoolExecutor(max_workers=prepare_workers, thread_name_prefix="autospire-prepare")
         self._ready: asyncio.Queue[_Request | None] = asyncio.Queue()
         self._histories: dict[str, tuple[int, CausalCache | None]] = {}
         self._batches: Counter[int] = Counter()
@@ -117,7 +122,10 @@ class RecipeActor:
                     return model
                 self.model = await self.run(build)
         except BaseException:
-            self._executor.shutdown()
+            try:
+                self._executor.shutdown()
+            finally:
+                self._prepare_executor.shutdown()
             raise
         self._task = asyncio.create_task(self._dispatch())
         return self
@@ -132,22 +140,33 @@ class RecipeActor:
             if self._restore_uncached:
                 await self.run(self.model.disable_frozen_cache)
         finally:
-            self._executor.shutdown()
+            try:
+                self._executor.shutdown()
+            finally:
+                self._prepare_executor.shutdown()
 
     async def run[Result](self, work: Callable[[], Result]) -> Result:
         return await asyncio.get_running_loop().run_in_executor(self._executor, work)
+
+    def _prepare_root(
+        self, decision: DecisionRecipes, cached_layout: SceneLayout | None,
+    ) -> tuple[PreparedRecipeDecision, int, float]:
+        started = perf_counter()
+        prepared = self.model.prepare_decision(decision, layout=cached_layout)
+        work = prepared.entities.row_count + prepared.entities.indices.size
+        root_work = work + self.model.scene_encoder.rollout_work(prepared.encoding)
+        return prepared, root_work, perf_counter() - started
 
     async def __call__(
         self, run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
         publish_prefix: RecipePrefixPublisher,
     ) -> Choice:
         position, history = self._histories.get(run_id, (0, None))
-        started = perf_counter()
         cached_layout = steps[-1].after_scene if steps and steps[-1].after is decision else None
-        prepared = self.model.prepare_decision(decision, layout=cached_layout)
-        work = prepared.entities.row_count + prepared.entities.indices.size
-        root_work = work + self.model.scene_encoder.rollout_work(prepared.encoding)
-        self._preparation_total += perf_counter() - started
+        prepared, root_work, prep_seconds = await asyncio.get_running_loop().run_in_executor(
+            self._prepare_executor, self._prepare_root, decision, cached_layout,
+        )
+        self._preparation_total += prep_seconds
         root = await self._draw(_RootInputs(prepared, history, tuple(steps[position:])), seed, root_work)
         ordinal, probability, state = root.token, root.logp, root.state
         assert isinstance(ordinal, int)

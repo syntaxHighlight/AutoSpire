@@ -179,6 +179,28 @@ def _coefficient_values(part: RecipeRows) -> NDArray[np.float32]:
     return values
 
 
+def _same_coefficients(left: RecipeRows, right: RecipeRows) -> bool:
+    if left.coefficients is None and right.coefficients is None:
+        return True
+    if left.coefficient_positions is not None and right.coefficient_positions is not None:
+        assert left.coefficients is not None and right.coefficients is not None
+        if left.coefficients.size != right.coefficients.size:
+            return False
+        if not left.coefficients.size:
+            return True
+        if not np.array_equal(left.coefficients, right.coefficients):
+            return False
+        left_origin = int(left.offsets[0])
+        right_origin = int(right.offsets[0])
+        left_pos = left.coefficient_positions - left_origin if left_origin else left.coefficient_positions
+        right_pos = right.coefficient_positions - right_origin if right_origin else right.coefficient_positions
+        return bool(np.array_equal(left_pos, right_pos))
+    if (left.coefficient_positions is None and right.coefficient_positions is None
+            and left.coefficients is not None and right.coefficients is not None):
+        return bool(np.array_equal(left.coefficients, right.coefficients))
+    return False
+
+
 def _different_positions(left: RecipeRows, right: RecipeRows) -> Sequence[int]:
     if left is right or (_same_window(left.offsets, right.offsets)
                          and _same_window(left.indices, right.indices)
@@ -188,13 +210,13 @@ def _different_positions(left: RecipeRows, right: RecipeRows) -> Sequence[int]:
     if left.row_count == 1:
         if not np.array_equal(left.indices, right.indices):
             return (0,)
-        if left.coefficients is None and right.coefficients is None:
+        if _same_coefficients(left, right):
             return ()
         return () if np.array_equal(_coefficient_values(left), _coefficient_values(right)) else (0,)
     # A different term count changes the row layout. Compare the remaining equal-length
     # spans in their respective CSR coordinate systems, without inventing an instance join.
-    sizes = np.diff(left.offsets)
-    lengths_changed = np.flatnonzero(sizes != np.diff(right.offsets))
+    sizes = left.offsets[1:] - left.offsets[:-1]
+    lengths_changed = np.flatnonzero(sizes != (right.offsets[1:] - right.offsets[:-1]))
     if lengths_changed.size:
         rows = []
         start = 0
@@ -208,7 +230,7 @@ def _different_positions(left: RecipeRows, right: RecipeRows) -> Sequence[int]:
                                                                   right._slice(start, right.row_count)))
         return rows
     different = left.indices != right.indices
-    if left.coefficients is not None or right.coefficients is not None:
+    if not _same_coefficients(left, right):
         different |= _coefficient_values(left) != _coefficient_values(right)
     terms = np.flatnonzero(different)
     if not terms.size:

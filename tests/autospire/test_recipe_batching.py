@@ -307,15 +307,19 @@ def test_critic_planning_fast_path_boundaries() -> None:
     )
     unlimited = 1 << 45
     assert memory.plan_critic((), resident_bytes=0, budget_bytes=unlimited) == ()
-    # Exact crossover at 2 * a * b == _CRITIC_DISPATCH_COST * _SCENE_COST_SCALE (67,108,864),
+    # Exact crossover at 2 * a * b == _CRITIC_DISPATCH_COST * _SCENE_COST_SCALE (536,870,912),
     # plus skewed pairs where (a + b)^2 > 2 * D yet 2 * a * b <= D.
-    for token_seq in ((128,), (5792, 5792), (5792, 5793), (5793, 5793), (11585, 1), (4000, 4000, 4000)):
+    for token_seq in ((128,), (16384, 16384), (16384, 16385), (16385, 16385), (32768, 1), (12000, 12000, 12000)):
         shapes = tuple(RecipeDecisionWork(0, 0, 0, 0, 0, critic_tokens=tokens, critic_pool_records=10)
                        for tokens in token_seq)
         expected = _exhaustive_plan_critic(memory, shapes, resident_bytes=0, budget_bytes=unlimited)
         actual = memory.plan_critic(shapes, resident_bytes=0, budget_bytes=unlimited)
         assert actual == expected
         assert actual is not None
+        if token_seq == (16384, 16384):
+            assert len(actual) == 1
+        elif token_seq == (16385, 16385):
+            assert len(actual) == 2
         peak = max(batch.peak_bytes for batch in actual)
         assert memory.plan_critic(shapes, resident_bytes=0, budget_bytes=peak) == _exhaustive_plan_critic(
             memory, shapes, resident_bytes=0, budget_bytes=peak,

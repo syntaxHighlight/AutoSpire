@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
-from itertools import product
+from itertools import pairwise, product
 from math import exp, log1p, prod
 from struct import pack
 
@@ -219,7 +219,6 @@ def test_training_root_readouts_match_per_decision_log_probs_and_vjp(key_dtype: 
     out_lengths = tuple(model._entity_offset + item.scene.token_count for item in prepared)
     out_starts = (0, out_lengths[0], out_lengths[0] + out_lengths[1], sum(out_lengths))
     bounds = (0, 3, 7, 9, 10)
-    starts = (0, 7, 9)
     outputs = mx.random.normal((out_starts[-1], 8))
     keys = mx.random.normal((bounds[-1], 8))
     params = model.trainable_parameters()
@@ -231,19 +230,20 @@ def test_training_root_readouts_match_per_decision_log_probs_and_vjp(key_dtype: 
         packed_keys = keys.astype(key_dtype)
         left, _, middle, right = split_packed_rows(packed_keys, bounds)
         out_slices = split_packed_rows(packed_out, out_starts)
-        cases = tuple(zip(prepared, out_slices, (left, middle, right), strict=True))
+        key_spans = ((0, 3), (7, 9), (9, 10))
+        out_spans = tuple(pairwise(out_starts))
         if batched:
             states = model._read_training_decisions(
-                cases, packed_keys=packed_keys, key_starts=starts,
-                packed_output=packed_out, output_starts=out_starts[:-1],
+                prepared, packed_keys=packed_keys, key_spans=key_spans,
+                packed_output=packed_out, output_spans=out_spans,
             )
         else:
             states = tuple(
                 model._read_training_decisions(
-                    (case,), packed_keys=case[2], key_starts=(0,),
-                    packed_output=case[1], output_starts=(0,),
+                    (item,), packed_keys=key_slice, key_spans=((0, len(key_slice)),),
+                    packed_output=out_slice, output_spans=((0, len(out_slice)),),
                 )[0]
-                for case in cases
+                for item, out_slice, key_slice in zip(prepared, out_slices, (left, middle, right), strict=True)
             )
         complete = [model.action_logp(state, ordinal, selection, choice_prefixes=trace)
                     for state, (ordinal, selection), trace in zip(states, selections, traces, strict=True)]
@@ -1948,3 +1948,64 @@ def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemet
     ema_after = model.scene_ema_parameters()
     for key in ema_before:
         assert mx.array_equal(ema_before[key], ema_after[key]).item(), key
+
+
+def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.MonkeyPatch) -> None:
+    import autospire.mlx_model.recipe_policy as rp
+
+    mx.random.seed(909)
+    model = RecipePolicy(8, 16, operations=("wait", "move", "use"), roles=(), heads=2, schedule="A | B")
+    frames = [
+        _decode(_rows(0, 1), wire.RecipeRouteDomain(actions=[
+            wire.RecipeActionRoute(operation="wait"),
+            wire.RecipeActionRoute(operation="move", command_ordinal=1),
+        ])),
+        _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
+            wire.RecipeActionRoute(operation="wait"),
+            wire.RecipeActionRoute(operation="move", command_ordinal=1),
+            wire.RecipeActionRoute(operation="use", command_ordinal=2),
+        ])),
+        _decode(_rows(0), wire.RecipeRouteDomain(actions=[
+            wire.RecipeActionRoute(operation="wait"),
+        ])),
+    ]
+    prepared = [model.prepare_decision(frame) for frame in frames]
+    keys = [mx.random.key(100 + i) for i in range(len(prepared))]
+    batched_states = model.decisions(prepared, [None] * len(prepared))
+    batched_idx, batched_lp = model.sample_roots_arrays(batched_states, keys)
+    mx.eval(batched_idx, batched_lp)
+    singles: list[RecipePolicyDecision] = []
+    for i, (item, key) in enumerate(zip(prepared, keys, strict=True)):
+        single_state = model.decisions((item,), (None,))
+        singles.append(single_state[0])
+        single_idx, single_lp = model.sample_roots_arrays(single_state, (key,))
+        mx.eval(single_idx, single_lp)
+        assert int(batched_idx[i].item()) == int(single_idx[0].item())
+        assert float(batched_lp[i].item()) == pytest.approx(float(single_lp[0].item()), abs=1e-5)
+
+    # Non-shared `_packed_log_probs` path across separately produced decisions must agree too.
+    mixed_idx, mixed_lp = model.sample_roots_arrays(singles, keys)
+    mx.eval(mixed_idx, mixed_lp)
+    assert mixed_idx.tolist() == batched_idx.tolist()
+    np.testing.assert_allclose(mixed_lp.tolist(), batched_lp.tolist(), atol=1e-5)
+
+    # Mismatched key counts must fail fast (including empty, single-action, and broadcast shapes).
+    with pytest.raises(ValueError, match="RNG key"):
+        model.sample_roots_arrays((), (keys[0],))
+    with pytest.raises(ValueError, match="RNG key"):
+        model.sample_roots_arrays((singles[2],), ())
+    with pytest.raises(ValueError, match="RNG key"):
+        model.sample_roots_arrays(batched_states, (keys[0],))
+
+    # Strict `cdf > u` must never pick a zero-probability / -inf leading action when u == 0.0.
+    zero_lead = replace(
+        batched_states[0],
+        _packed_log_probs=mx.array([-float("inf"), 0.0], dtype=mx.float32),
+        _root_start=0,
+        _root_stop=2,
+    )
+    monkeypatch.setattr(rp, "_vmap_uniform", lambda ks: mx.zeros((len(ks),), dtype=mx.float32))
+    idx_zero, lp_zero = model.sample_roots_arrays((zero_lead,), (keys[0],))
+    mx.eval(idx_zero, lp_zero)
+    assert int(idx_zero[0].item()) == 1
+    assert float(lp_zero[0].item()) == pytest.approx(0.0)

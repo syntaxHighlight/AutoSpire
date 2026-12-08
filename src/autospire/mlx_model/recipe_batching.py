@@ -9,7 +9,7 @@ from autospire.training.batch_planning import BatchCandidate
 _SCENE_COST_SCALE = 8192
 _SCENE_DISPATCH_COST = 2048
 _ACTOR_DISPATCH_COST = 32768
-_CRITIC_DISPATCH_COST = 8192
+_CRITIC_DISPATCH_COST = 65536
 
 
 def scene_capacity(rows: int) -> int:
@@ -327,6 +327,7 @@ class RecipeTrainingMemory:
 
         has_succ = total_succ_rows > 0 or total_succ_count > 0
         has_critic = total_critic_count > 0
+        half_dispatch_cost = dispatch_cost // 2
         split_base_no_succ = (dispatch + 62) * _SCENE_COST_SCALE
         split_base_succ = (dispatch + 124) * _SCENE_COST_SCALE
         split_row_scale = _SCENE_COST_SCALE // 8
@@ -420,7 +421,7 @@ class RecipeTrainingMemory:
                         best_batch_cost[start] = t_nonadd
                         continue
 
-            rows = split_rows = succ_rows = base_ws = 0
+            rows = split_rows = succ_rows = split_succ = base_ws = 0
             r_lim = s_lim = 512
             r_mask = s_mask = 31
             cur_cost = cur_dispatches = cur_peak = cur_batch_cost = 0
@@ -446,7 +447,9 @@ class RecipeTrainingMemory:
                                 + max_succ_q * (succ_query_ws + succ_pair_ws * max_succ_k)
                             )
                             succ_multi_ws = succ_single_ws + max_succ_q * succ_multi_query_ws
-                    if split_rows and 2 * split_rows * (rows - split_rows) > (
+                    if (split_rows or split_succ) and 2 * (
+                        split_rows * (rows - split_rows) + split_succ * (succ_rows - split_succ)
+                    ) > (
                         (split_base_succ if succ_rows else split_base_no_succ)
                         + (rows + succ_rows) * split_row_scale
                     ):
@@ -482,8 +485,9 @@ class RecipeTrainingMemory:
                             cur_stop = stop
                             cur_peak = base_peak + workspace
                             cur_batch_cost = cost
-                    if not split_rows and rows >= 2048:
+                    if not (split_rows or split_succ) and rows * rows + succ_rows * succ_rows >= half_dispatch_cost:
                         split_rows = rows
+                        split_succ = succ_rows
             elif compact_plain_items is not None:
                 stop = start
                 for r, iws in islice(compact_plain_items, start, None):
@@ -514,7 +518,7 @@ class RecipeTrainingMemory:
                             cur_stop = stop
                             cur_peak = base_peak + workspace
                             cur_batch_cost = cost
-                    if not split_rows and rows >= 2048:
+                    if not split_rows and rows * rows >= half_dispatch_cost:
                         split_rows = rows
             else:
                 succ_count = max_succ_k = max_succ_q = succ_single_ws = succ_multi_ws = 0
@@ -548,12 +552,12 @@ class RecipeTrainingMemory:
                                 max_critic_t = ct
                                 critic_entry = ct * (critic_per_token + critic_per_token_sq * ct) + critic_per_item
 
-                    if split_rows:
+                    if split_rows or split_succ:
                         split_overhead = (
                             (split_base_succ if succ_rows else split_base_no_succ)
                             + (rows + succ_rows) * split_row_scale
                         )
-                        if 2 * split_rows * (rows - split_rows) > split_overhead:
+                        if 2 * (split_rows * (rows - split_rows) + split_succ * (succ_rows - split_succ)) > split_overhead:
                             break
 
                     while rows >= r_lim:
@@ -596,8 +600,9 @@ class RecipeTrainingMemory:
                             cur_peak = base_peak + workspace
                             cur_batch_cost = cost
 
-                    if not split_rows and rows >= 2048:
+                    if not (split_rows or split_succ) and rows * rows + succ_rows * succ_rows >= half_dispatch_cost:
                         split_rows = rows
+                        split_succ = succ_rows
 
             if cur_stop >= 0:
                 best_cost[start] = cur_cost

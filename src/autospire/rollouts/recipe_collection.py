@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
 from math import isfinite, log
+from os import process_cpu_count
 from pathlib import Path
 from random import Random
 from time import perf_counter
@@ -300,9 +302,26 @@ class _Ledger:
                 raise RecipeError("Recorded recipe behavior disagrees with settled history")
 
 
+def _settle_reply(
+    body: RecipeWireReply, vocabulary: RecipeVocabulary, ledger: _Ledger, sample: RecipeSample | None,
+    sequence: int, choice_prefixes: tuple[ScoredChoicePrefix, ...], move_count: int,
+) -> float:
+    started = perf_counter()
+    bound = body.bind_with_continuity(vocabulary, ledger.current)
+    critic_inputs = body.bind_critic_inputs(
+        vocabulary, bound[-1][0], requested=ledger.critic_inputs is not None, move_count=move_count,
+    )
+    for index, ((after, proof), successor) in enumerate(zip(bound, body.successors, strict=True)):
+        ledger.commit(after, successor, proof, None if index else sample, sequence,
+                      index - 1 if index else None, choice_prefixes=() if index else choice_prefixes)
+    ledger.current_critic_inputs = critic_inputs
+    return _milliseconds(started)
+
+
 async def _play(
     session: EngineSession, ledger: _Ledger, vocabulary: RecipeVocabulary, run_id: str,
     budget: int, choose: RecipeChooser, seed_for: Callable[[int], int],
+    *, host_executor: ThreadPoolExecutor | None = None,
 ) -> tuple[str, str | None]:
     published_prefixes: list[tuple[int, RecipeChoicePrefix]] = []
 
@@ -362,16 +381,22 @@ async def _play(
             raise RecipeError("Expected native action recipe receipt")
         if len(body.successors) - 1 > continuation or body.kind == wire.RecipeReply.Kind.ACTION_ADVANCE and not continuation:
             raise RecipeError("Native recipe continuation exceeds the requested budget")
-        started = perf_counter()
-        bound = body.bind_with_continuity(vocabulary, ledger.current)
-        critic_inputs = body.bind_critic_inputs(
-            vocabulary, bound[-1][0], requested=ledger.critic_inputs is not None, move_count=session.critic_move_count,
-        )
-        for index, ((after, proof), successor) in enumerate(zip(bound, body.successors, strict=True)):
-            ledger.commit(after, successor, proof, None if index else sample, reply.trace.sequence,
-                          index - 1 if index else None, choice_prefixes=() if index else choice_prefixes)
-        ledger.current_critic_inputs = critic_inputs
-        ledger.timings["recipe_binding_and_settlement_ms"] += _milliseconds(started)
+        if host_executor is None:
+            elapsed = _settle_reply(
+                body, vocabulary, ledger, sample, reply.trace.sequence, choice_prefixes, session.critic_move_count,
+            )
+        else:
+            work = asyncio.get_running_loop().run_in_executor(
+                host_executor, _settle_reply, body, vocabulary, ledger, sample,
+                reply.trace.sequence, choice_prefixes, session.critic_move_count,
+            )
+            try:
+                elapsed = await asyncio.shield(work)
+            except asyncio.CancelledError:
+                # Finish in-flight settlement before unwinding so cleanup cannot read `_Ledger` concurrently.
+                await asyncio.gather(work, return_exceptions=True)
+                raise
+        ledger.timings["recipe_binding_and_settlement_ms"] += elapsed
         if (cursor := ledger.archive_cursor) is not None:
             cursor.frames += 1
             cursor.revision = ledger.current.revision
@@ -488,6 +513,8 @@ class RecipeCollector:
         self._catalog_lock = asyncio.Lock()
         self._collect_critic_inputs = critic_inputs
         self._critic_move_vocabulary: tuple[str, int] | None = None
+        workers = min(4, max(2, (process_cpu_count() or 1) // 3))
+        self._host_executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="autospire-rollout")
 
     async def __aenter__(self) -> Self:
         return self
@@ -495,7 +522,10 @@ class RecipeCollector:
     async def __aexit__(
         self, exc_type: type[BaseException] | None, error: BaseException | None, traceback: TracebackType | None,
     ) -> None:
-        await self._pool.close()
+        try:
+            await self._pool.close()
+        finally:
+            self._host_executor.shutdown()
 
     async def load_catalog(self) -> DefinitionCatalog:
         async with self._catalog_lock:
@@ -632,7 +662,10 @@ class RecipeCollector:
                     if initial.collection_issues:
                         stop, detail = "policy_failure", ", ".join(initial.collection_issues)
                     else:
-                        stop, detail = await _play(session, ledger, vocabulary, run_id, budget, choose, seed_for)
+                        stop, detail = await _play(
+                            session, ledger, vocabulary, run_id, budget, choose, seed_for,
+                            host_executor=self._host_executor,
+                        )
                     session.runtime.check_files()
                     if debug_validation:
                         ledger.audit_behavior()

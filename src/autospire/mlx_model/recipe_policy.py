@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
-from itertools import accumulate, groupby, repeat
+from itertools import accumulate, groupby, pairwise, repeat
 from math import log1p
 from typing import cast
 
@@ -103,9 +103,10 @@ type _Losses = tuple[list[mx.array | None], list[mx.array | None]]
 type _SceneFunction = Callable[[mx.array, mx.array, PackedStackParameters], mx.array]
 
 type _StepMetadata = tuple[RecipeStep, bool, bool, CriticInputs | None]
-type _DecisionReadout = tuple[PreparedRecipeDecision, mx.array, mx.array]
 type _ChoiceContext = tuple[RecipeChoice, SceneLayout, mx.array, mx.array, mx.array]
 type RecipePrefixRequest = tuple[RecipePolicyDecision, int, tuple[int, ...], tuple[RecipeChoiceToken, ...], mx.array]
+
+_vmap_uniform = mx.vmap(lambda key: mx.random.uniform(key=key))
 
 
 def _recipe_term_count(rows: RecipeRowGroup) -> int:
@@ -260,14 +261,36 @@ class _PreparedHistoryBatch:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class RecipePolicyDecision:
-    root_log_probs: mx.array
+    _packed_log_probs: mx.array
+    _root_start: int
+    _root_stop: int
     choices: tuple[RecipeChoice | None, ...]
     prepared: PreparedRecipeDecision
     history: CausalCache | None
-    residuals: mx.array
-    context_tokens: mx.array
-    entity_keys: mx.array
+    _packed_residuals: mx.array
+    _packed_context: mx.array
+    _out_start: int
+    _out_stop: int
+    _packed_keys: mx.array
+    _key_start: int
+    _key_stop: int
     choice_contexts: dict[int, _ChoiceContext] = field(default_factory=dict, repr=False)
+
+    @property
+    def root_log_probs(self) -> mx.array:
+        return self._packed_log_probs[self._root_start:self._root_stop]
+
+    @property
+    def residuals(self) -> mx.array:
+        return self._packed_residuals[self._out_start:self._out_stop]
+
+    @property
+    def context_tokens(self) -> mx.array:
+        return self._packed_context[self._out_start:self._out_stop]
+
+    @property
+    def entity_keys(self) -> mx.array:
+        return self._packed_keys[self._key_start:self._key_stop]
 
     @property
     def command_ordinals(self) -> range:
@@ -831,11 +854,11 @@ class RecipePolicy(nn.Module):
         return split_packed_rows(projected, starts)
 
     def _read_training_decisions(
-        self, cases: Sequence[_DecisionReadout], *, packed_keys: mx.array, key_starts: Sequence[int],
-        packed_output: mx.array, output_starts: Sequence[int],
-        histories: Sequence[CausalCache | None] | None = None,
+        self, items: Sequence[PreparedRecipeDecision], *, packed_keys: mx.array,
+        key_spans: Sequence[tuple[int, int]], packed_output: mx.array,
+        output_spans: Sequence[tuple[int, int]], histories: Sequence[CausalCache | None] | None = None,
     ) -> tuple[RecipePolicyDecision, ...]:
-        if not cases:
+        if not items:
             return ()
         context_packed = self.scene.final_norm(packed_output).astype(mx.float32)
         entity_offset = self._entity_offset
@@ -843,7 +866,8 @@ class RecipePolicy(nn.Module):
         root_owners: list[int] = []
         operation_ids: list[int] = []
         row, preview, scalar, category, position = (_TrainingOperands() for _ in range(5))
-        for i, ((item, _, _), key_start, out_start) in enumerate(zip(cases, key_starts, output_starts, strict=True)):
+        output_starts = [span[0] for span in output_spans]
+        for i, (item, (key_start, _), out_start) in enumerate(zip(items, key_spans, output_starts, strict=True)):
             actions = item.actions
             root_start = root_starts[-1]
             root_starts.append(root_start + len(actions.operations))
@@ -871,21 +895,24 @@ class RecipePolicy(nn.Module):
 
         pair = mx.concatenate((action_vecs, summaries[owners]), axis=-1)
         scores = _swiglu_pair_score(self.action_scorer_in, self.action_scorer_out, pair)
-        packed_log_probs = _root_segment_log_softmax(scores, owners, len(cases))
-        log_probs = split_packed_rows(packed_log_probs, root_starts)
-        case_contexts = [
-            context_packed[out_start:out_start + len(output)]
-            for (_, output, _), out_start in zip(cases, output_starts, strict=True)
-        ]
+        packed_log_probs = _root_segment_log_softmax(scores, owners, len(items))
         if histories is None:
             return tuple(
-                RecipePolicyDecision(probs, item.choices, item, None, output, ctx, entity_keys)
-                for (item, output, entity_keys), probs, ctx in zip(cases, log_probs, case_contexts, strict=True)
+                RecipePolicyDecision(
+                    packed_log_probs, root_starts[i], root_starts[i + 1], item.choices, item, None,
+                    packed_output, context_packed, out_start, out_stop, packed_keys, key_start, key_stop,
+                )
+                for i, (item, (out_start, out_stop), (key_start, key_stop)) in enumerate(
+                    zip(items, output_spans, key_spans, strict=True),
+                )
             )
         return tuple(
-            RecipePolicyDecision(probs, item.choices, item, history, output, ctx, entity_keys)
-            for (item, output, entity_keys), probs, ctx, history in zip(
-                cases, log_probs, case_contexts, histories, strict=True,
+            RecipePolicyDecision(
+                packed_log_probs, root_starts[i], root_starts[i + 1], item.choices, item, history,
+                packed_output, context_packed, out_start, out_stop, packed_keys, key_start, key_stop,
+            )
+            for i, (item, (out_start, out_stop), (key_start, key_stop), history) in enumerate(
+                zip(items, output_spans, key_spans, histories, strict=True),
             )
         )
 
@@ -900,12 +927,11 @@ class RecipePolicy(nn.Module):
             prepared, self._encoded_entities(prepared), packed_readouts,
         )
         packed_output = self._scene_forward_packed(self._scene_weights(), pack, count=len(prepared), online=True)
-        outputs = split_packed_rows(packed_output, pack.starts)
-        row_keys = split_packed_rows(encoded_entities, key_starts)
-        cases = tuple(zip(prepared, outputs, row_keys, strict=True))
+        output_spans = tuple(pairwise(pack.starts))
+        key_spans = tuple(pairwise(key_starts))
         return self._read_training_decisions(
-            cases, packed_keys=encoded_entities, key_starts=key_starts[:-1],
-            packed_output=packed_output, output_starts=pack.starts[:-1], histories=histories,
+            prepared, packed_keys=encoded_entities, key_spans=key_spans,
+            packed_output=packed_output, output_spans=output_spans, histories=histories,
         )
 
     def __call__(
@@ -1013,7 +1039,7 @@ class RecipePolicy(nn.Module):
     ) -> mx.array:
         if command_ordinal not in state.command_ordinals:
             raise RecipeError("Recipe command is outside the decision routes")
-        probability = state.root_log_probs[command_ordinal]
+        probability = state._packed_log_probs[state._root_start + command_ordinal]
         if state.choices[command_ordinal] is None:
             if selection is not None or choice_prefixes:
                 raise RecipeError("Finite recipe route does not accept a selection")
@@ -1035,20 +1061,38 @@ class RecipePolicy(nn.Module):
     def sample_roots_arrays(
         self, states: Sequence[RecipePolicyDecision], keys: Sequence[mx.array],
     ) -> tuple[mx.array, mx.array]:
-        """Sample root ordinals and gather their log-probabilities without host synchronization."""
-        if not states:
+        """Vectorized batch-width-invariant root sampling without host synchronization."""
+        n_items = len(states)
+        if len(keys) != n_items:
+            raise ValueError("Expected one RNG key per decision state")
+        if not n_items:
             return mx.zeros((0,), dtype=mx.int32), mx.zeros((0,), dtype=mx.float32)
-        indices = []
-        logps = []
-        for state, key in zip(states, keys, strict=True):
-            if len(state.choices) > 1:
-                idx = mx.random.categorical(state.root_log_probs, key=key).astype(mx.int32)
-                indices.append(idx)
-                logps.append(state.root_log_probs[idx])
-            else:
-                indices.append(mx.array(0, dtype=mx.int32))
-                logps.append(state.root_log_probs[0])
-        return mx.stack(indices), mx.stack(logps)
+        counts = [len(state.choices) for state in states]
+        max_len = max(counts)
+        shared = states[0]._packed_log_probs
+        if all(state._packed_log_probs is shared for state in states):
+            packed = shared
+            starts = [state._root_start for state in states]
+        else:
+            packed = mx.concatenate([state.root_log_probs for state in states])
+            starts = list(accumulate(counts[:-1], initial=0))
+        if max_len == 1:
+            idx_mx = mx.array(np.asarray(starts, dtype=np.int32))
+            return mx.zeros((n_items,), dtype=mx.int32), packed[idx_mx]
+        sentinel = len(packed)
+        gather = np.full((n_items, max_len), sentinel, dtype=np.int32)
+        for i, (start, count) in enumerate(zip(starts, counts, strict=True)):
+            gather[i, :count] = np.arange(start, start + count, dtype=np.int32)
+        buf = mx.concatenate((packed, mx.array([-float("inf")], dtype=mx.float32)))
+        padded = buf[mx.array(gather)]
+        cdf = mx.cumsum(mx.exp(padded), axis=-1)
+        u = _vmap_uniform(mx.stack(keys))[:, None]
+        hits = cdf > u
+        raw_idx = mx.argmax(hits, axis=-1).astype(mx.int32)
+        last_valid = mx.array(np.asarray(counts, dtype=np.int32) - 1)
+        indices = mx.where(mx.any(hits, axis=-1), mx.minimum(raw_idx, last_valid), last_valid)
+        logps = padded[mx.arange(n_items, dtype=mx.int32), indices]
+        return indices, logps
 
     def sample_roots(
         self, states: Sequence[RecipePolicyDecision], keys: Sequence[mx.array],
@@ -1638,21 +1682,17 @@ class RecipePolicy(nn.Module):
             else:
                 policy_packed_output = successor_packed_output = packed_output
 
-            policy_outputs = split_packed_rows(policy_packed_output, pack.starts)
-            row_keys = split_packed_rows(encoded_entities, enc_key_starts)
-            cases: list[_DecisionReadout] = []
-            key_starts: list[int] = []
-            output_starts: list[int] = []
-            for i, output, rk, k_start, o_start in zip(
-                actor, policy_outputs, row_keys, enc_key_starts[:-1], pack.starts[:-1], strict=True,
-            ):
+            policy_items: list[PreparedRecipeDecision] = []
+            key_spans: list[tuple[int, int]] = []
+            output_spans: list[tuple[int, int]] = []
+            for pos, i in enumerate(actor):
                 if metadata[i][1]:
-                    cases.append((prepared[i], output, rk))
-                    key_starts.append(k_start)
-                    output_starts.append(o_start)
+                    policy_items.append(prepared[i])
+                    key_spans.append((enc_key_starts[pos], enc_key_starts[pos + 1]))
+                    output_spans.append((pack.starts[pos], pack.starts[pos + 1]))
             policy_states = self._read_training_decisions(
-                cases, packed_keys=encoded_entities, key_starts=key_starts,
-                packed_output=policy_packed_output, output_starts=output_starts,
+                policy_items, packed_keys=encoded_entities, key_spans=key_spans,
+                packed_output=policy_packed_output, output_spans=output_spans,
             )
 
             if successor:

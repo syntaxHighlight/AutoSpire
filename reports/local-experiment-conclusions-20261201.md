@@ -113,6 +113,23 @@ GPU 上查询数不齐且最大值超过 2 时，在实际出现的键长和查�
 - 复用带 `critic_inputs=True` 的训练温引擎池执行评估时，因 C# 引擎限制每会话仅可安装一次配方词表，温池评估保持 `critic_inputs=True`（冷建评估池使用 `False`）；策略采样与 RNG 不受影响，每面板结束后释放。
 - 向量化构图与批规划优化后，更新阶段 GPU 有效计算占比已达 86.0% 且在线采集与更新在 28 并发 / 16 批宽下基本完全重叠（2 轮仅 0.41 s 非重叠），因此保留同步 `mx.eval` 路径，未引入额外的 `mx.async_eval` 双缓冲内存占用。
 
+## 12 月 7 日 v8 可见场景管线采集去阻塞、宽批推理与 Learner 瘦身
+
+在 Apple M4 Pro（14 核 10P+4E / 24 GiB）、CPython 3.14.10t（`gil_enabled=False`）、MLX 0.32.4 上，基于 v8 架构提交 `2223a121`（25.56M 参数、`ABCDEFGHIJKL | M`、28 路引擎、16×4=64 局/轮、五角色）完成四项等价优化与执行配置对照，保持模型架构、损失定义与 `experiment_id`（`94ed066a…`）不变。 [v8 吞吐优化规格](../specs/local-v8-throughput-optimization-20261207.md)
+
+| 项目 / 对照臂 | 改动前（`2223a121`） | 改动后 | 关键观测与口径（1 预热 + 3 测量轮 = 192 局） |
+| --- | --- | --- | --- |
+| `lag=1` 默认配置（`16 / 4 ms / 2048 MiB`，Arm A） | **401.34 dec/s**（`cap=9.72 s`, `upd=6.74 s`, `wall=8.98 s`, `mean_w=7.9`, 峰值 `3.87 GiB`） | **512.39 dec/s**（**+27.7%**；`cap=8.45 s`, `upd=6.25 s`, `wall=7.67 s`, `mean_w=10.4`, 峰值 `4.11 GiB`） | 纯代码收益：自由线程卸载回执绑定/结算与决策准备 + 批宽无关向量化逆 CDF 采样 + 延迟切片 + `SceneEncoder._relate` 2-matmul + Critic 批合并 |
+| `lag=1` 调优配置（`16 / 2 ms / 2048 MiB`，Arm E，**采用**） | **401.34 dec/s** | **572.82 dec/s**（**+42.7%**，单轮最高 **597.77 dec/s**；`cap=7.16 s`, `upd=5.77 s`, `wall=6.86 s`, `mean_w=10.4`, 峰值 `4.09 GiB`） | 降低 `rolloutBatchWaitMilliseconds` 至 `2 ms` 减少尾批空等且不引入 `segments=32` 额外编译 trace；3 轮合计 11,786 决策 |
+| `lag=1` 反例对照（Arm B `24/4ms/4096MiB`、Arm D `20/2ms/2048MiB`） | — | Arm B **474.27 dec/s**；Arm D **491.61 dec/s**（R3–R4 稳态 `542.2/567.6 dec/s`） | `mlxCacheLimitMiB=4096` 抬升 24 GiB 主机缓存压力拖慢更新；`batch>16` 新增 `segments=32` 编译 trace（`41–43` vs `36`）而稳态批宽未涨 |
+| `lag=0` 配对（`16 / 2 ms / 2048 MiB`） | **341.47 dec/s**（`cap=5.12 s`, `upd=5.46 s`, `mean_w=6.2`, 峰值 `4.15 GiB`） | **426.63 dec/s**（**+24.9%**；`cap=3.74 s`, `upd=5.33 s`, `mean_w=10.2`, 峰值 `3.72 GiB`） | 采集批数由 `619 → 407`/轮、采集单决策降 `32.0%`；Critic 批数由 `14–16 → 6–8`/轮；`lag=0→1` 加速比由 `+17.5%` 升至 `+34.3%` |
+| `lag=0 --device-memory` 同步拆解（1+1 轮） | **275.03 dec/s**（`cap=6.53 s`, `upd=7.03 s`, Critic 14 批, 峰值 `4.15 GiB`） | **330.21 dec/s**（**+20.1%**；`cap=5.55 s`, `upd=6.48 s`, Critic 7 批, 峰值 `3.72 GiB`） | 决策数增 6.8% 下 `critic_gradient_batch_graph` 单位决策降 39.3%、`history_forward_graph` 降 24.1%、`gradient_batch_graph` 降 20.9% |
+| 行为审计与全量回归 | — | 5 角色 2 轮 `--debug-validation` 最大 logP 误差 **`0.000107 / 0.000139`**（< `0.005`）；835 passed, 30 skipped；`ruff` 全过 | 新增 `test_sample_roots_arrays_is_batch_width_invariant` 验证批宽无关采样；`experiment_id` 保持不变 |
+
+说明：
+- **训练侧 `mx.compile` 结论**：对 400 决策（10,240 行）的 12 层 `packed_stack` 做 `value_and_grad` 配对实测，eager 为 `222.0 ms/batch`、compiled 为 `223.8 ms/batch`（梯度误差 `0.00e+00`，峰值均为 `2.52 GiB`）。因训练主干已由定制 Metal RMSNorm / SwiGLU / 分块注意力内核主导，启用编译无净收益，保留 eager 路径。
+- **`maxPolicyLag=2–4` 结论**：单 GPU 下 `lag=1` 已实现 `overlap ≈ update`（100% 重叠），提高滞后不会增加 GPU 算力，反而引入截断重要性采样损失与额外内存占用，故保持 `maxPolicyLag=1`。
+
 ## 历史实验结论
 
 ### Swift GRPO 历史对照
