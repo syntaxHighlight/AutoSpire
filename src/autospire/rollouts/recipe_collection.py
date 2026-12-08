@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from functools import partial
 from math import isfinite, log
 from os import process_cpu_count
@@ -243,12 +243,6 @@ class _Ledger:
                     assert progress is not None
                     self._score_before = native_progress_score(progress)
                 in_combat = ("combat", 1) in after.sections
-                if (self._in_combat and (not in_combat or receipt.victory is not None)
-                        and receipt.completed is not False and (pending := self.pending) is not None
-                        and (credit := pending.critic_credit) is not None and credit.in_combat
-                        and credit.battle == self._battle):
-                    # Forced settlement can enter another fight before the sample is finalized.
-                    pending.critic_credit = replace(credit, battle_survived=receipt.victory is not False)
                 if in_combat and not self._in_combat:
                     self._battle += 1
                 self._in_combat = in_combat

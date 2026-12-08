@@ -5,12 +5,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
+from functools import lru_cache
+from math import sqrt
 
 import mlx.core as mx
 import numpy as np
 from mlx import nn
 from numpy.typing import NDArray
 
+from autospire.config import DEFAULT_CRITIC_BINS
 from autospire.critic_inputs import CriticInputs
 from kernels.mlx_scene_attention import (
     PackedSceneAttention,
@@ -18,6 +21,49 @@ from kernels.mlx_scene_attention import (
 )
 
 from .layers import PackedReadout, TransformerStack
+
+DEFAULT_HL_GAUSS_SIGMA_RATIO = 0.75
+
+
+@lru_cache(maxsize=16)
+def _hl_gauss_geometry(bins: int) -> tuple[mx.array, mx.array]:
+    edges = mx.linspace(0.0, 1.0, bins + 1, dtype=mx.float32)
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    return edges, centers
+
+
+def hl_gauss_bin_centers(bins: int) -> mx.array:
+    """Return uniform bin centers over [0, 1] in FP32."""
+    return _hl_gauss_geometry(bins)[1]
+
+
+def hl_gauss_targets(
+    values: mx.array, bins: int, *, sigma_ratio: float = DEFAULT_HL_GAUSS_SIGMA_RATIO,
+) -> mx.array:
+    """Project scalar targets in [0, 1] into truncated HL-Gauss categorical probabilities."""
+    edges, _ = _hl_gauss_geometry(bins)
+    sigma = sigma_ratio / bins
+    inv_sigma_sqrt2 = 1.0 / (sigma * sqrt(2.0))
+    clamped = mx.clip(values.astype(mx.float32), 0.0, 1.0)[..., None]
+    cdf = 0.5 * (1.0 + mx.erf((edges - clamped) * inv_sigma_sqrt2))
+    probs = cdf[..., 1:] - cdf[..., :-1]
+    return probs / mx.maximum(mx.sum(probs, axis=-1, keepdims=True), 1e-12)
+
+
+def hl_gauss_expected_value(logits: mx.array) -> mx.array:
+    """Compute expected remaining progress in [0, 1] from HL-Gauss logits."""
+    probs = mx.softmax(logits.astype(mx.float32), axis=-1)
+    return mx.sum(probs * hl_gauss_bin_centers(logits.shape[-1]), axis=-1)
+
+
+def hl_gauss_cross_entropy(
+    logits: mx.array, targets: mx.array, *, sigma_ratio: float = DEFAULT_HL_GAUSS_SIGMA_RATIO,
+) -> mx.array:
+    """Compute per-element HL-Gauss cross-entropy loss in FP32."""
+    logits_f32 = logits.astype(mx.float32)
+    log_probs = logits_f32 - mx.logsumexp(logits_f32, axis=-1, keepdims=True)
+    target_probs = hl_gauss_targets(targets, logits.shape[-1], sigma_ratio=sigma_ratio)
+    return -mx.sum(target_probs * log_probs, axis=-1)
 
 
 class _TokenKind(IntEnum):
@@ -68,11 +114,15 @@ class CriticHead(nn.Module):
         self, width: int, move_count: int, *, heads: int, layers: int, feed_forward_width: int,
         definition_width: int | None = None, compute_dtype: mx.Dtype = mx.float32,
         readout_hidden_width: int | None = None, readout_layers: int = 1,
+        bins: int = DEFAULT_CRITIC_BINS,
     ) -> None:
         super().__init__()
+        if type(bins) is not int or bins < 2:
+            raise ValueError("Critic bins must be an integer of at least 2")
         definition_width = width if definition_width is None else definition_width
         readout_width = feed_forward_width if readout_hidden_width is None else readout_hidden_width
         self._compute_dtype = compute_dtype
+        self.bins = bins
         self.query = mx.random.normal((1, width), scale=width**-0.5)
         self.history_projection = nn.Linear(width, width, bias=False)
         self.definition_projection = (nn.Identity() if definition_width == width
@@ -97,12 +147,10 @@ class CriticHead(nn.Module):
                          for module in (nn.gelu, nn.Linear(readout_width, readout_width))),
             )
         output_width = readout_width if readout_layers else width
-        self.readout = nn.Linear(output_width, 1)
-        self.survival_readout = nn.Linear(output_width, 1)
-        # Keep a new critic's untrained predictions close to zero.
-        for readout in (self.readout, self.survival_readout):
-            readout.weight = 0.01 * readout.weight
-            readout.bias = mx.zeros_like(readout.bias)
+        self.readout = nn.Linear(output_width, bins)
+        # Keep a new critic's untrained logits near zero (uniform distribution, E[V] = 0.5).
+        self.readout.weight = 0.01 * self.readout.weight
+        self.readout.bias = mx.zeros_like(self.readout.bias)
 
     def _anchors_packed(self, vectors: mx.array, rows: mx.array) -> mx.array:
         # Row identity distinguishes otherwise identical public entities.
@@ -152,7 +200,7 @@ class CriticHead(nn.Module):
             context = queries + pooled / mx.array(lengths - 1, dtype=mx.float32)[:, None]
         if self.readout_hidden is not None:
             context = nn.gelu(self.readout_hidden(context))
-        return mx.concatenate((self.readout(context), self.survival_readout(context)), axis=-1).astype(mx.float32)
+        return self.readout(context).astype(mx.float32)
 
     def forward_packed(
         self, packed_visible: mx.array, visible_starts: Sequence[int],
@@ -271,7 +319,7 @@ class CriticHead(nn.Module):
         self, public_entities: Sequence[mx.array], history_rows: Sequence[mx.array], enemy_sections: Sequence[mx.array],
         map_sections: Sequence[mx.array], inputs: Sequence[CriticInputs], definition_embedding: nn.Embedding,
     ) -> mx.array:
-        """Return remaining progress and combat survival in columns 0 and 1."""
+        """Return [N, bins] FP32 HL-Gauss logits for remaining progress."""
         private_counts = [_private_record_counts(entry) for entry in inputs]
         lengths = np.fromiter(
             (_private_token_count(counts) + len(entities) + len(history)

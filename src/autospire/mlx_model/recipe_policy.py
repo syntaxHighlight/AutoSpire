@@ -99,7 +99,7 @@ _CANCEL, _SUBMIT, _ADD_TARGET = 1, 2, 3
 _COMPLETION_CONTROLS = {"cancel": _CANCEL, "submit": _SUBMIT}
 _RMS_EPS = 1e-6
 
-type _Losses = tuple[list[mx.array | None], list[mx.array | None]]
+type _Losses = tuple[list[mx.array | None], list[mx.array | None], list[mx.array | None]]
 type _SceneFunction = Callable[[mx.array, mx.array, PackedStackParameters], mx.array]
 
 type _StepMetadata = tuple[RecipeStep, bool, bool, CriticInputs | None]
@@ -274,6 +274,8 @@ class RecipePolicyDecision:
     _packed_keys: mx.array
     _key_start: int
     _key_stop: int
+    _packed_root_entropies: mx.array | None = None
+    _decision_index: int = 0
     choice_contexts: dict[int, _ChoiceContext] = field(default_factory=dict, repr=False)
 
     @property
@@ -320,6 +322,15 @@ class _TrainingOperands:
         self.values.extend(value_start + value for value in route.values)
 
 
+def _apply_logit_softcap(scores: mx.array, cap: float | None) -> mx.array:
+    return scores if cap is None else cap * mx.tanh(scores / cap)
+
+
+def _entropy_from_log_probs(log_probs: mx.array) -> mx.array:
+    probs = mx.exp(log_probs)
+    return -mx.sum(mx.where(probs > 0, probs * log_probs, mx.array(0.0, dtype=log_probs.dtype)))
+
+
 def _root_segment_log_softmax(scores: mx.array, owners: mx.array, count: int) -> mx.array:
     maximum = mx.full((count,), -float("inf"), dtype=scores.dtype)
     maximum = maximum.at[owners].maximum(mx.stop_gradient(scores))
@@ -349,6 +360,7 @@ class RecipePolicy(nn.Module):
         embedding_normalization: EmbeddingNormalization = "rmsnorm",
         history_width: int | None = None, history_heads: int | None = None,
         noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
+        logit_softcap: float | None = None,
     ) -> None:
         super().__init__()
         self.entities = EntityRecipeEncoder(
@@ -359,6 +371,7 @@ class RecipePolicy(nn.Module):
         self._role_ids = _symbols(roles)
         self._category_ids = _symbols(categories)
         self.noncombat_map_depth = noncombat_map_depth
+        self.logit_softcap = logit_softcap
         self.scene_encoder = SceneEncoder(width, _symbols(relation_kinds))
         self._scene_teacher: _SceneTeacher | None = None
         self.operation_embeddings = nn.Embedding(len(operations), width)
@@ -424,6 +437,7 @@ class RecipePolicy(nn.Module):
             width, critic_move_count, heads=heads, layers=critic.layers, feed_forward_width=scene_hidden,
             definition_width=self.entities.embedding_width, compute_dtype=self.entities.compute_dtype,
             readout_hidden_width=critic.readout_hidden_width, readout_layers=critic.readout_layers,
+            bins=critic.bins,
         )
         self._critic_configuration = critic
         self._cache_frozen = False
@@ -857,6 +871,7 @@ class RecipePolicy(nn.Module):
         self, items: Sequence[PreparedRecipeDecision], *, packed_keys: mx.array,
         key_spans: Sequence[tuple[int, int]], packed_output: mx.array,
         output_spans: Sequence[tuple[int, int]], histories: Sequence[CausalCache | None] | None = None,
+        compute_entropy: bool = False,
     ) -> tuple[RecipePolicyDecision, ...]:
         if not items:
             return ()
@@ -894,13 +909,21 @@ class RecipePolicy(nn.Module):
                 action_vecs = action_vecs.at[mx.array(np.asarray(route.owners, dtype=np.int32))].add(tokens)
 
         pair = mx.concatenate((action_vecs, summaries[owners]), axis=-1)
-        scores = _swiglu_pair_score(self.action_scorer_in, self.action_scorer_out, pair)
+        scores = _apply_logit_softcap(
+            _swiglu_pair_score(self.action_scorer_in, self.action_scorer_out, pair), self.logit_softcap,
+        )
         packed_log_probs = _root_segment_log_softmax(scores, owners, len(items))
+        packed_entropies: mx.array | None = None
+        if compute_entropy:
+            root_probs = mx.exp(packed_log_probs)
+            neg_p_lp = -mx.where(root_probs > 0, root_probs * packed_log_probs, mx.array(0.0, dtype=mx.float32))
+            packed_entropies = mx.zeros((len(items),), dtype=mx.float32).at[owners].add(neg_p_lp)
         if histories is None:
             return tuple(
                 RecipePolicyDecision(
                     packed_log_probs, root_starts[i], root_starts[i + 1], item.choices, item, None,
                     packed_output, context_packed, out_start, out_stop, packed_keys, key_start, key_stop,
+                    packed_entropies, i,
                 )
                 for i, (item, (out_start, out_stop), (key_start, key_stop)) in enumerate(
                     zip(items, output_spans, key_spans, strict=True),
@@ -910,6 +933,7 @@ class RecipePolicy(nn.Module):
             RecipePolicyDecision(
                 packed_log_probs, root_starts[i], root_starts[i + 1], item.choices, item, history,
                 packed_output, context_packed, out_start, out_stop, packed_keys, key_start, key_stop,
+                packed_entropies, i,
             )
             for i, (item, (out_start, out_stop), (key_start, key_stop), history) in enumerate(
                 zip(items, output_spans, key_spans, histories, strict=True),
@@ -1016,8 +1040,11 @@ class RecipePolicy(nn.Module):
             )
             candidates = candidates.at[mx.array(add_positions, dtype=mx.int32)].add(ctx[cand_indices])
         prefix_broadcast = mx.broadcast_to(prefix[None], candidates.shape)
-        scores = _swiglu_pair_score(
-            self.choice_scorer_in, self.choice_scorer_out, mx.concatenate((candidates, prefix_broadcast), axis=-1),
+        scores = _apply_logit_softcap(
+            _swiglu_pair_score(
+                self.choice_scorer_in, self.choice_scorer_out, mx.concatenate((candidates, prefix_broadcast), axis=-1),
+            ),
+            self.logit_softcap,
         )
         return compiled_activations.log_softmax(scores)
 
@@ -1033,17 +1060,22 @@ class RecipePolicy(nn.Module):
             return legal, mx.zeros((1,))
         return legal, self._prefix_log_probs(self._choice_context(state, command_ordinal), picks, legal)
 
-    def action_logp(
+    def action_logp_and_entropy(
         self, state: RecipePolicyDecision, command_ordinal: int, selection: RecipeSelection = None,
         *, choice_prefixes: Sequence[ScoredChoicePrefix] = (),
-    ) -> mx.array:
+    ) -> tuple[mx.array, mx.array]:
         if command_ordinal not in state.command_ordinals:
             raise RecipeError("Recipe command is outside the decision routes")
         probability = state._packed_log_probs[state._root_start + command_ordinal]
+        entropy = (
+            state._packed_root_entropies[state._decision_index]
+            if state._packed_root_entropies is not None
+            else _entropy_from_log_probs(state.root_log_probs)
+        )
         if state.choices[command_ordinal] is None:
             if selection is not None or choice_prefixes:
                 raise RecipeError("Finite recipe route does not accept a selection")
-            return probability
+            return probability, entropy
         selected = () if selection is None else selection
         actions: tuple[RecipeChoiceToken, ...] = ("cancel",) if selection is None else (*selected, "submit")
         if len(choice_prefixes) != len(actions):
@@ -1055,8 +1087,18 @@ class RecipePolicy(nn.Module):
             if len(legal) > 1:
                 if context is None:
                     context = self._choice_context(state, command_ordinal)
-                probability = probability + self._prefix_log_probs(context, picks, legal)[legal.index(token)]
-        return probability
+                prefix_lp = self._prefix_log_probs(context, picks, legal)
+                probability = probability + prefix_lp[legal.index(token)]
+                entropy = entropy + _entropy_from_log_probs(prefix_lp)
+        return probability, entropy
+
+    def action_logp(
+        self, state: RecipePolicyDecision, command_ordinal: int, selection: RecipeSelection = None,
+        *, choice_prefixes: Sequence[ScoredChoicePrefix] = (),
+    ) -> mx.array:
+        return self.action_logp_and_entropy(
+            state, command_ordinal, selection, choice_prefixes=choice_prefixes,
+        )[0]
 
     def sample_roots_arrays(
         self, states: Sequence[RecipePolicyDecision], keys: Sequence[mx.array],
@@ -1693,6 +1735,7 @@ class RecipePolicy(nn.Module):
             policy_states = self._read_training_decisions(
                 policy_items, packed_keys=encoded_entities, key_spans=key_spans,
                 packed_output=policy_packed_output, output_spans=output_spans,
+                compute_entropy=True,
             )
 
             if successor:
@@ -1728,24 +1771,29 @@ class RecipePolicy(nn.Module):
             for pos, i in enumerate(successor):
                 diff_losses_by_index[i] = per_dec_mse[pos]
 
-        terms: list[tuple[mx.array | None, mx.array | None]] = []
+        terms: list[tuple[mx.array | None, mx.array | None, mx.array | None]] = []
         states = iter(policy_states)
         for i, (step, policy, difference, _) in enumerate(metadata):
             probability = None
+            entropy = None
             loss = None
             if policy:
-                probability = self.action_logp(
+                probability, entropy = self.action_logp_and_entropy(
                     next(states), step.command_ordinal, step.selection, choice_prefixes=step.choice_prefixes,
                 )
             if difference:
                 loss = diff_losses_by_index[i]
-            terms.append((probability, loss))
+            terms.append((probability, loss, entropy))
 
         result: list[_Losses] = []
         offset = 0
         for _, positions, _, _ in requests:
             block = terms[offset:offset + len(positions)]
-            result.append(([probability for probability, _ in block], [loss for _, loss in block]))
+            result.append((
+                [probability for probability, _, _ in block],
+                [loss for _, loss, _ in block],
+                [entropy for _, _, entropy in block],
+            ))
             offset += len(positions)
         if not private_indices:
             return result, []
@@ -1769,7 +1817,7 @@ class RecipePolicy(nn.Module):
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[mx.array],
         critic_inputs: Sequence[CriticInputs],
     ) -> mx.array:
-        """Return an [N, 2] matrix of remaining progress and combat survival estimates."""
+        """Return an [N, bins] matrix of FP32 HL-Gauss remaining-progress logits."""
         assert self.critic is not None
         steps = [steps[position] for steps, positions, _, _ in requests for position in positions]
         packed_histories = self._packed_training_readouts(requests, readout_rows)

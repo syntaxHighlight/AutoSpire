@@ -94,6 +94,7 @@ def render_model_preview(
         "readout": "2-layer SwiGLU MLP over post-backbone contextual entity representations H and scene summary",
         "operand_fusion": "Operation + role-typed contextual H[operand] + combat target_preview",
         "travel": "Score each legal native route using its floor, left-to-right rank on that floor and contextual map node",
+        **({"logit_softcap": config.logit_softcap} if config.logit_softcap is not None else {}),
     }
     encoded_outputs = ("scene_tokens", "preview_keys", "scene_row_mapping") if training else ("scene_tokens", "preview_keys")
     nodes: list[JSONValue] = [
@@ -148,11 +149,13 @@ def render_model_preview(
         ))
         if (critic := config.critic) is not None:
             inputs.append("privileged_columns")
-            critic_outputs = ("remaining_progress", "combat_survival")
+            critic_outputs = ("remaining_progress",)
             outputs.extend(critic_outputs)
             critic_attributes: JSONObject = {
                 "weight_set": "critic", "width": width,
                 "query": "Learned value token",
+                "distribution": f"HL-Gauss ({critic.bins} bins over [0, 1])",
+                "bins": critic.bins,
                 "readout": _readout((critic.readout_hidden_width or scene_hidden,) * critic.readout_layers),
                 **sizes["critic"],
             }

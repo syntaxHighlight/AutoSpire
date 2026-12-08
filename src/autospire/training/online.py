@@ -276,6 +276,7 @@ async def train_configured_online(
                 checkpoint_vocabulary.update({"criticMoveVocabularyID": move_id, "criticMoveCount": critic_move_count})
                 critic_settings = {
                     "critic_move_vocabulary_id": move_id, "critic_move_count": critic_move_count,
+                    "critic_bins": model_config.critic.bins,
                     "critic_value_weight": options.critic_value_weight, "critic_credit_weight": options.critic_credit_weight,
                     "combat_lambda": options.combat_lambda, "between_combat_lambda": options.between_combat_lambda,
                     "critic_warmup_rounds": options.critic_warmup_rounds,
@@ -403,6 +404,14 @@ async def train_configured_online(
                     "max_policy_lag": max_policy_lag, "optimizer_updates": version.optimizer_updates,
                     "parameter_count": sum(value.size for _, value in snapshot.weights),
                     "elapsed_seconds": perf_counter() - started,
+                    "policy_reduction": options.policy_reduction,
+                    "update_epochs": options.update_epochs,
+                    "combat_entropy_weight": options.combat_entropy_weight,
+                    "between_combat_entropy_weight": options.between_combat_entropy_weight,
+                    **({"ppo_clip_epsilon": options.ppo_clip_epsilon} if options.ppo_clip_epsilon is not None else {}),
+                    **({"advantage_norm_floor": options.advantage_norm_floor}
+                       if options.advantage_norm_floor is not None else {}),
+                    **({"logit_softcap": model_config.logit_softcap} if model_config.logit_softcap is not None else {}),
                     **optimizer_settings,
                     **critic_settings,
                 })
@@ -581,6 +590,12 @@ async def train_configured_online(
                         "difference_grad_conflict_fraction": metrics.difference_grad_conflict_fraction,
                         "difference_grad_raw_ratio": metrics.difference_grad_raw_ratio,
                         "difference_grad_effective_ratio": metrics.difference_grad_effective_ratio,
+                        "combat_entropy": metrics.combat_entropy,
+                        "between_combat_entropy": metrics.between_combat_entropy,
+                        "combat_mean_prob": metrics.combat_mean_prob,
+                        "between_combat_mean_prob": metrics.between_combat_mean_prob,
+                        "ppo_clip_fraction": metrics.ppo_clip_fraction,
+                        "approx_kl": metrics.approx_kl,
                         "gradient_norm": metrics.gradient_norm, "clip_scale": metrics.gradient_clip_scale,
                     })
                     summary.update(rates)
@@ -590,7 +605,6 @@ async def train_configured_online(
                             "critic_explained_variance": metrics.critic_explained_variance,
                             "critic_decisions": metrics.critic_decisions,
                             "critic_combat_value_loss": metrics.critic_combat_value_loss,
-                            "critic_combat_survival_loss": metrics.critic_combat_survival_loss,
                             "critic_combat_explained_variance": metrics.critic_combat_explained_variance,
                             "critic_combat_decisions": metrics.critic_combat_decisions,
                             "critic_between_combat_value_loss": metrics.critic_between_combat_value_loss,

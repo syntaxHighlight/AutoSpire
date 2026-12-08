@@ -313,7 +313,7 @@ def test_private_critic_round_trip_matches_settled_steps_and_rebuilds_credit(tmp
         assert episode.critic_move_vocabulary_id == _MOVE_ID and episode.critic_move_count == 2
         assert episode.critic_credit == (
             CriticCreditStep(0.0, True, 1),
-            CriticCreditStep(1 / 191, True, 1, battle_survived=False),
+            CriticCreditStep(1 / 191, True, 1),
         )
         assert episode.critic_inputs is not None
         first, second = episode.critic_inputs

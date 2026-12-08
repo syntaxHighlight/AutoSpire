@@ -188,30 +188,35 @@ uv run --project . --locked autospire train rloo-all-characters-adaptive \
 
 模型配置中加入 `critic` 即可启用特权价值头。每轮的计划局数由训练配置中的 `groupsPerRound × groupSize` 决定。 [模型 YAML](../configs/models/scene-20m-mingru-critic.yaml) · [训练 YAML](../configs/training/rloo-critic.yaml)
 
-独立的价值 Transformer 复用经 `stop_gradient` 截断的可见关系编码场景视图、MinGRU 历史和特权摘要。真实抽牌序列、普通和精英遭遇前缀、敌招和合法问号房预览各最多使用一个 token（战斗中隐藏的问号房地图节点按需查表生成锚点）。价值与策略共用公开实体嵌入及历史编码。特权卡牌和遭遇的定义嵌入在等宽时直接进入价值编码，异宽时做线性投影。主读出在所有决策预测整局剩余进度，辅助读出在战斗决策预测本战存活（存活 `10/191`，失败 0）。对战斗决策先将两个平方误差相加，再按 Critic 的阶段设置汇总。战斗存活 MSE 按战斗决策平均，单独记录。
+独立的价值 Transformer 复用经 `stop_gradient` 截断的可见关系编码场景视图、MinGRU 历史和特权摘要。真实抽牌序列、普通和精英遭遇前缀、敌招和合法问号房预览各最多使用一个 token（战斗中隐藏的问号房地图节点按需查表生成锚点）。价值与策略共用公开实体嵌入及历史编码。特权卡牌和遭遇的定义嵌入在等宽时直接进入价值编码，异宽时做线性投影。读出层为 `[0, 1]` 区间上的 HL-Gauss 分类分布头（默认 `bins=51`，$\sigma=0.75\Delta$），以交叉熵拟合双时间尺度 $\text{TD}(\lambda)$ 剩余进度目标；解释方差仍以期望值对照真实剩余进度 MC 目标汇报。
 
-更新前用冻结权重计算信用。战斗 GAE 递推到本战最后一步，用下一个真实决策点的整局剩余价值作引导。终局以真实终局分结算奖励，末值为 0。局部 GAE 减去本战首个决策的整局剩余残差，再按权重修正整局 RLOO 优势。局外 GAE 在真实局外决策间递推，以首次局外决策的整局剩余残差为基准。新的价值目标和辅助输出需要使用新实验目录。 [信用公式与输入](../specs/privileged-critic-input-20261201.md)
+更新前用冻结权重做一次无梯度前向计算期望价值，据此同时构造 $\text{TD}(\lambda)$ 价值目标与两时间尺度逐决策优势：战斗区间内以 `combatLambda` 逐决策递推并在战斗出口引导至下一状态价值；非战斗区间内以 `betweenCombatLambda` 逐决策递推，跨越中间战斗按 1 步宏观跃迁衔接下一非战斗入口；最终优势以无偏凸混合 `(1 - w) * A_RLOO + w * A_GAE` 组合，可选配按阶段保底 RMS 归一化（`advantageNormFloor`）、分域策略规约（`policyReduction`）、分域熵正则、模型前向 `logitSoftcap` 以及双向 PPO 比率裁剪（`ppoClipEpsilon`）与多 Epoch 复用（`updateEpochs`）。 [RL 算法 v2 规格](../specs/rl-algorithm-v2-20261208.md)
 
 | 配置位置 | 字段 | 默认值与含义 |
 | --- | --- | --- |
 | 模型 | `embeddingWidth`、`embeddingPrecision`、`embeddingNormalization` | 词表的宽度与加权聚合精度默认跟随场景，归一化默认 `rmsnorm`，也可设 `none`。聚合后按需投影到场景宽度。 |
 | 模型 | `noncombatMapDepth` | 非战斗场景保留的前方可达地图跳数，默认 `2`，`0` 表示隐藏。 |
+| 模型 | `logitSoftcap` | 默认关闭。设为正数 $C$ 后在动作与多选前缀打分 `log_softmax` 前施加 $C\tanh(z/C)$，采样与训练对称生效。 |
 | 模型 | `feedForwardWidth` | 场景 SwiGLU 前馈宽度，默认按场景宽度自动计算。 |
 | 模型 | `historySlots`、`historyLayers` | 每个历史槽独立递推，所有槽共用同一套 MinGRU 权重，出口统一经 `RMSNorm + Linear` 投影到场景宽度。 |
 | 模型 | `historyWidth`、`historyHeads` | MinGRU 宽度和池化头数默认跟随场景。 |
 | 模型 `critic` | `layers` | 默认 1 层，设为 0 使用池化。每层继承主干的宽度、头数、SwiGLU 宽度和计算精度。 |
+| 模型 `critic` | `bins` | 默认 `51`（$\ge 2$）。`[0, 1]` 剩余进度 HL-Gauss 分布的桶数。 |
 | 模型 `critic` | `readoutHiddenWidth`、`readoutLayers` | 价值读出默认使用主干 SwiGLU 宽度和一层隐藏层。将 `readoutLayers` 设为 0 使用线性读出。 |
 | 训练 | `learningRateSchedule`、`warmupUpdates`、`decayUpdates`、`minLearningRateRatio` | 默认恒定且无预热。线性或余弦调度需要指定衰减长度。按实际优化器更新计数，续训从检查点步数恢复。 |
 | 训练 | `maxGradNorm` | 默认关闭。设为正值后，对整轮累积的梯度做一次全局裁剪。 |
 | 训练 | `optimizer`、`learningRate`、`weightDecay` | `optimizer: muon` 使用 Moonlight Muon 和 AdamW，二者共用基础学习率、解耦权重衰减（默认 0.01）及调度。 |
 | 训练 | `adamBetas`、`adamEpsilon`、`adamBiasCorrection` | 用于 Adam 和 Muon 模式下的 AdamW。Muon 可单独配置动量、Nesterov 和 Newton–Schulz 步数。 |
-| 训练 | `criticValueWeight` | 0.5。价值回归的损失权重，启用时须为正。 |
+| 训练 | `ppoClipEpsilon`、`updateEpochs` | 双向 PPO 比率裁剪 $\epsilon$ 与同轮更新 Epoch 数（默认 `1`；`updateEpochs > 1` 须启用 `ppoClipEpsilon`）。 |
+| 训练 | `policyReduction`、`advantageNormFloor` | 策略损失规约（`episodeSum \| perDecision \| balancedByPhase`）及可选按阶段保底 RMS 优势缩放下限。 |
+| 训练 | `combatEntropyWeight`、`betweenCombatEntropyWeight` | 战斗与非战斗策略精确熵奖励权重，默认 `0.0`。 |
+| 训练 | `criticValueWeight` | 0.5。HL-Gauss 价值交叉熵的损失权重，启用时须为正。 |
 | 训练 | `criticValueReduction` | 默认 `perDecision`，按决策平均误差。`balancedByPhase` 先计算战斗内和局外各自的平均误差，再对有样本的阶段取平均。 |
-| 训练 | `criticCreditWeight`、`combatCreditWeight`、`betweenCombatCreditWeight` | 共享默认值为 0.5，两个阶段可各自覆盖，范围 `[0, 1]`。两者均为 0 时省去信用预计算。 |
-| 训练 | `combatLambda`、`betweenCombatLambda` | 0.95、0.9。分别控制战斗内步级和战斗间组级的 GAE，范围 `[0, 1]`。 |
-| 训练 | `criticWarmupRounds` | 默认 0。前 N 轮训练价值回归，策略沿用原始留一优势。 |
+| 训练 | `criticCreditWeight`、`combatCreditWeight`、`betweenCombatCreditWeight` | 共享默认值为 0.5，两个阶段可各自覆盖，范围 `[0, 1]`，按 `(1 - w) * A_RLOO + w * A_GAE` 无偏凸混合。 |
+| 训练 | `combatLambda`、`betweenCombatLambda` | 0.95、0.9。分别控制战斗内逐决策与非战斗逐决策（跨战斗宏观 1 步）的 GAE 与 $\text{TD}(\lambda)$ 目标。 |
+| 训练 | `criticWarmupRounds` | 默认 0。前 N 轮训练 Critic 分布拟合，策略沿用原始留一优势。 |
 
-Moonlight Muon 更新隐藏线性矩阵，包括策略与 Critic 的注意力和前馈层。嵌入表、学习查询、归一化权重、偏置和标量投影由 AdamW 更新。各参数在整轮梯度累积后由对应优化器更新一次。
+Moonlight Muon 更新隐藏线性矩阵，包括策略与 Critic 的注意力和前馈层。嵌入表、学习查询、归一化权重、偏置、标量投影和 Critic 分类读出头由 AdamW 更新。各参数在整轮梯度累积后由对应优化器更新一次。
 
 检查点保存招式词表 ID 和大小，续训时与原生引擎核对。轮次指标记录整体及战斗内外的价值损失、解释方差与样本数。解释方差用更新前的预测计算，目标恒定时留空。离线测试通过专用录制保留 Critic 输入。 [录制与回放](#录制与回放)
 

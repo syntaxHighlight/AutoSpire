@@ -431,4 +431,16 @@ def test_critic_target_is_part_of_only_critic_experiment_identity(monkeypatch: p
     training.experiment_id(ModelConfig.from_json(_MODEL_FIELDS))
     training.experiment_id(ModelConfig.from_json({**_MODEL_FIELDS, "critic": {}}))
     assert "critic_target" not in identities[0]
-    assert identities[1]["critic_target"] == "combat-bootstrap-survival-v1"
+    assert identities[1]["critic_target"] == "hl-gauss-td-lambda-v2"
+
+
+def test_model_config_validates_logit_softcap_and_critic_bins() -> None:
+    cfg = ModelConfig.from_json({**_MODEL_FIELDS, "logitSoftcap": 15.0, "critic": {"bins": 31}})
+    assert cfg.logit_softcap == 15.0
+    assert cfg.critic is not None and cfg.critic.bins == 31
+    assert cfg.to_json()["logitSoftcap"] == 15.0
+    assert cfg.to_json()["critic"] == {"layers": 1, "bins": 31}
+    with pytest.raises(ValueError, match="logitSoftcap"):
+        ModelConfig.from_json({**_MODEL_FIELDS, "logitSoftcap": 0})
+    with pytest.raises(ValueError, match="bins"):
+        ModelConfig.from_json({**_MODEL_FIELDS, "critic": {"bins": 1}})

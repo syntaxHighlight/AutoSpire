@@ -25,8 +25,10 @@ _UI_HTML_PATH = Path(__file__).with_name("dashboard_ui.html")
 _CONFIG_FIELDS = (
     "experiment_id", "rounds", "groups_per_round", "group_size", "rollout_concurrency",
     "history_architecture", "optimizer", "training_seed", "learning_rate", "character",
-    "ascension", "max_policy_lag", "rollout_characters", "critic_move_count",
+    "ascension", "max_policy_lag", "rollout_characters", "critic_move_count", "critic_bins",
     "critic_value_weight", "critic_credit_weight", "difference_weight", "difference_grad_cap",
+    "ppo_clip_epsilon", "update_epochs", "policy_reduction", "advantage_norm_floor",
+    "combat_entropy_weight", "between_combat_entropy_weight", "logit_softcap",
 )
 
 # Byte markers checked before json.loads so ~83% of lines (rloo_group) are skipped cheaply.
@@ -40,6 +42,8 @@ _OPTIMIZATION_FIELDS = (
     ("policy_loss", "opt/policy_loss"),
     ("difference_loss", "opt/difference_loss"),
     ("gradient_norm", "opt/gradient_norm"),
+    ("ppo_clip_fraction", "opt/ppo_clip_fraction"),
+    ("approx_kl", "opt/approx_kl"),
     ("difference_grad_cos", "opt/difference_grad_cos"),
     ("difference_grad_conflict_fraction", "opt/difference_grad_conflict"),
     ("difference_grad_raw_ratio", "opt/difference_grad_raw_ratio"),
@@ -48,12 +52,17 @@ _OPTIMIZATION_FIELDS = (
 )
 _CRITIC_FIELDS = (
     ("critic_value_loss", "critic/value_loss"),
+    ("critic_combat_value_loss", "critic/combat_value_loss"),
+    ("critic_between_combat_value_loss", "critic/between_combat_value_loss"),
     ("critic_explained_variance", "critic/explained_variance"),
-    ("critic_combat_survival_loss", "critic/combat_survival_loss"),
     ("critic_combat_explained_variance", "critic/combat_explained_variance"),
     ("critic_between_combat_explained_variance", "critic/between_combat_explained_variance"),
 )
 _SIGNAL_FIELDS = (
+    ("combat_entropy", "signal/combat_entropy"),
+    ("between_combat_entropy", "signal/between_combat_entropy"),
+    ("combat_mean_prob", "signal/combat_mean_prob"),
+    ("between_combat_mean_prob", "signal/between_combat_mean_prob"),
     ("mean_within_group_score_sd", "signal/within_group_sd"),
     ("mean_abs_advantage", "signal/mean_abs_advantage"),
     ("nonzero_advantage_fraction", "signal/nonzero_advantage"),

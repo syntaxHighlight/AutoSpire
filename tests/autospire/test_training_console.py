@@ -22,7 +22,8 @@ _SUMMARY: JSONObject = {
     "mean_floors_reached": 14.5, "max_floors_reached": 32,
     "mean_within_group_score_sd": 0.2, "mean_abs_advantage": 0.19,
     "nonzero_advantage_fraction": 0.75, "policy_loss": -0.01, "difference_loss": 0.015,
-    "capture_seconds": 20.1, "update_seconds": 6.2, "critic_value_loss": 0.023, "critic_combat_survival_loss": 0.034,
+    "capture_seconds": 20.1, "update_seconds": 6.2, "critic_value_loss": 0.023,
+    "combat_entropy": 0.654, "between_combat_entropy": 0.432, "ppo_clip_fraction": 0.05,
     "learning_rate": 0.005, "adamw_learning_rate": 0,
 }
 
@@ -111,7 +112,9 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
     assert "学习率 0.005" in " ".join(output.split())
     assert "AdamW 0" in output
     assert "Critic 0.023" in output
-    assert "战斗生存 0.034" in output
+    assert "战斗 0.654" in output
+    assert "非战斗 0.432" in output
+    assert "裁剪 5.0%" in output
     assert "196.5 决策/秒" in output
     assert stdout.getvalue() == '{"type":"rloo_round_started"}\n'
 

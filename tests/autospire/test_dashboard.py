@@ -37,7 +37,15 @@ def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, wins: int =
             "difference_loss": 0.03,
             "gradient_norm": 1.2,
             "critic_value_loss": 0.02,
+            "critic_combat_value_loss": 0.018,
+            "critic_between_combat_value_loss": 0.022,
             "critic_explained_variance": 0.35,
+            "combat_entropy": 0.72,
+            "between_combat_entropy": 0.58,
+            "combat_mean_prob": 0.61,
+            "between_combat_mean_prob": 0.68,
+            "ppo_clip_fraction": 0.04,
+            "approx_kl": 0.003,
             "mean_within_group_score_sd": 0.01,
             "mean_abs_advantage": 0.015,
             "nonzero_advantage_fraction": 0.95,
@@ -108,6 +116,10 @@ def test_run_store_reads_incrementally_and_aggregates_per_character(tmp_path: Pa
     assert series["round_steps"] == [1, 2]
     assert series["round_metrics"]["core/mean_floors"] == [10.0, 18.0]
     assert series["round_metrics"]["sys/gpu_peak_gib"] == [4.0, 4.0]
+    assert series["round_metrics"]["signal/combat_entropy"] == [0.72, 0.72]
+    assert series["round_metrics"]["signal/between_combat_entropy"] == [0.58, 0.58]
+    assert series["round_metrics"]["opt/ppo_clip_fraction"] == [0.04, 0.04]
+    assert series["round_metrics"]["opt/approx_kl"] == [0.003, 0.003]
     # Weighted Ironclad rollout across A0 (8 runs @ 12.0) and A1 (4 runs @ 6.0) -> 10.0
     assert series["train_chars"]["floors"]["铁甲战士"][0] == pytest.approx(10.0)
     assert series["train_chars"]["floors"]["故障机器人"][0] == pytest.approx(14.0)

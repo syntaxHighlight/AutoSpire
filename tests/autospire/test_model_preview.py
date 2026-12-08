@@ -91,9 +91,10 @@ def test_preview_resolves_the_network_without_importing_training(
     assert {port["value"][0] for port in nodes["Privileged value estimation"]["inputs"]} == {
         "scene_tokens", "history_tokens", "privileged_columns",
     }
-    critic_outputs = ["remaining_progress", "combat_survival"]
+    critic_outputs = ["remaining_progress"]
     assert [port["name"] for port in nodes["Privileged value estimation"]["outputs"]] == critic_outputs
-    assert [port["name"] for port in module["outputs"]][-2:] == critic_outputs
+    assert [port["name"] for port in module["outputs"]][-1:] == critic_outputs
+    assert attributes["Privileged value estimation"]["bins"] == 51
 
 
 @pytest.mark.parametrize("move_count", [17, 0])

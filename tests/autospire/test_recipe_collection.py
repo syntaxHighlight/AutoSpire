@@ -357,15 +357,13 @@ def test_critic_credit_uses_progress_before_each_sample_and_counts_forced_bounda
     assert [step.decision.revision for step in ledger.steps] == ["r0", "r1", "r3"]
     assert ledger.critic_credit == [
         CriticCreditStep(1 / 191, True, 1),
-        CriticCreditStep(1 / 191, True, 1, battle_survived=True),
-        CriticCreditStep(13 / 191, True, 2, battle_survived=victory),
+        CriticCreditStep(1 / 191, True, 1),
+        CriticCreditStep(13 / 191, True, 2),
     ]
 
 
-@pytest.mark.parametrize(("starts_in_combat", "survived"), [(False, None), (True, True)])
-def test_critic_credit_keeps_battle_outcome_through_unsampled_fights(
-    starts_in_combat: bool, survived: bool | None,
-) -> None:
+@pytest.mark.parametrize("starts_in_combat", [False, True])
+def test_critic_credit_keeps_battle_ordinal_through_unsampled_fights(starts_in_combat: bool) -> None:
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
     opening, = RecipeWireReply.read(wire.RecipeReply(
         successors=[_frame("r0", commands=2, combat=starts_in_combat)],
@@ -389,7 +387,7 @@ def test_critic_credit_keeps_battle_outcome_through_unsampled_fights(
 
     assert ledger.outcome == ArchiveOutcome("defeat", "run_ended_defeat")
     assert ledger.critic_credit == [
-        CriticCreditStep(0.0, starts_in_combat, int(starts_in_combat), battle_survived=survived),
+        CriticCreditStep(0.0, starts_in_combat, int(starts_in_combat)),
     ]
 
 

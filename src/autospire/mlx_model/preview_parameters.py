@@ -57,7 +57,7 @@ def parameter_breakdown(
             critic_count += (critic.readout_layers - 1) * _affine(readout_width, readout_width)
         else:
             readout_width = width
-        critic_count += 2 * _affine(readout_width, 1)
+        critic_count += _affine(readout_width, critic.bins)
 
     return {
         "embedding": embedding_width * (vocabulary_size + (width if embedding_width != width else 0))

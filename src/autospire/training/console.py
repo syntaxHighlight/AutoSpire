@@ -292,9 +292,16 @@ class TrainingConsole:
             "损失", f"策略 {_metric(summary['policy_loss'])}", f"后继 {_metric(summary['difference_loss'])}",
             f"Critic {_metric(critic)}" if critic is not None else "",
         )
-        survival = summary.get("critic_combat_survival_loss")
-        if survival is not None:
-            details.add_row("", f"战斗生存 {_metric(survival)}", "", "")
+        c_ent = summary.get("combat_entropy")
+        b_ent = summary.get("between_combat_entropy")
+        clip_frac = summary.get("ppo_clip_fraction")
+        if c_ent is not None or b_ent is not None or clip_frac is not None:
+            details.add_row(
+                "熵",
+                f"战斗 {_metric(c_ent)}" if c_ent is not None else "",
+                f"非战斗 {_metric(b_ent)}" if b_ent is not None else "",
+                f"裁剪 {_metric(clip_frac, '.1%')}" if clip_frac is not None else "",
+            )
         speed = event.get("committed_policy_decisions_per_second")
         details.add_row(
             "性能", f"采集 {_metric(summary['capture_seconds'], '.1f')} 秒",

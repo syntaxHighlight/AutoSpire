@@ -44,12 +44,18 @@ class MoonlightMuon(Muon):
         return (1 - rate * self.weight_decay) * parameter - (rate * scale) * orthogonal
 
 
+_ADAMW_ONLY_LINEAR_WEIGHTS = frozenset({"critic.readout.weight"})
+
+
 def muon_parameter_names(model: nn.Module) -> frozenset[str]:
-    """Select linear weights with two non-singleton dimensions."""
+    """Select hidden linear weights with two non-singleton dimensions, keeping output classifier heads on AdamW."""
     return frozenset(
-        f"{path}.weight" if path else "weight"
+        name
         for path, module in model.named_modules()
-        if isinstance(module, nn.Linear) and module.weight.ndim == 2 and min(module.weight.shape) > 1
+        if isinstance(module, nn.Linear)
+        and module.weight.ndim == 2
+        and min(module.weight.shape) > 1
+        and (name := f"{path}.weight" if path else "weight") not in _ADAMW_ONLY_LINEAR_WEIGHTS
     )
 
 

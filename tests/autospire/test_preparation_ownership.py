@@ -390,7 +390,7 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
                         critic_inputs=(CriticInputs(before.revision, None, None, None, None, None),) if critic else None,
                         critic_move_vocabulary_id=critic_move_id if critic else None,
                         critic_move_count=2 if critic else 0,
-                        critic_credit=(CriticCreditStep(0.0, True, 1, battle_survived=False),) if critic else None,
+                        critic_credit=(CriticCreditStep(0.0, True, 1),) if critic else None,
                     )
                     episodes.append(episode)
                     reports.append(GrpoSlotReport(
@@ -415,10 +415,10 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
             readout_rows: Sequence[mx.array] | None = None,
             pcgrad_cap: float | None = None,
             pcgrad_stats: mx.array | None = None,
-        ) -> list[tuple[list[mx.array | None], list[mx.array | None]]]:
+        ) -> list[tuple[list[mx.array | None], list[mx.array | None], list[mx.array | None]]]:
             return [
-                ([mx.array(-inf, dtype=mx.float32) if score is not None else None for score in policy], difference)
-                for policy, difference in training_losses(
+                ([mx.array(-inf, dtype=mx.float32) if score is not None else None for score in policy], difference, entropy)
+                for policy, difference, entropy in training_losses(
                     model, requests, readout_rows=readout_rows, pcgrad_cap=pcgrad_cap, pcgrad_stats=pcgrad_stats,
                 )
             ]
@@ -563,7 +563,6 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
             value_loss = summary["critic_value_loss"]
             assert isinstance(value_loss, float) and value_loss > 0
             assert summary["critic_combat_value_loss"] == value_loss
-            assert isinstance(summary["critic_combat_survival_loss"], float)
             assert summary["critic_combat_decisions"] == 2
             assert summary["critic_between_combat_value_loss"] is None
             assert summary["critic_between_combat_decisions"] == 0

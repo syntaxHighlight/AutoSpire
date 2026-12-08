@@ -348,8 +348,9 @@ def test_combat_policy_and_successor_share_compact_rows_and_keep_action_addresse
     assert {0, 1} == set(model.prefix_distribution(state, 1, legal=(0, 1))[0])
     work, = model.training_memory_work((step,), include_policy=(True,), include_difference=(True,))
     assert (work.scene_rows, work.successor_rows, work.public_rows) == (11, 13, 9)
-    probability, difference = model.training_batch_losses([((step,), (0,), (True,), True)])[0]
+    probability, difference, entropy = model.training_batch_losses([((step,), (0,), (True,), True)])[0]
     assert probability[0].item() == pytest.approx(model.action_logp(state, 0).item())
+    assert entropy[0] is not None and entropy[0].item() >= 0.0
     forecast = model.predict_next_rows(state, 0, None, (13,))
     expected_target = _unit_rms_norm(model.entities(target.sparse_after).astype(mx.float32))
     assert difference[0].item() == pytest.approx(mx.square(forecast - expected_target).mean().item(), abs=1e-5)
@@ -427,7 +428,7 @@ def test_ordered_choice_prefixes_reuse_first_pass_and_score_published_domain(mon
     trace = (((), (0, 2), 0), ((0,), (1,), 1), ((0, 1), ("submit",), "submit"))
     expected_logp = model.prefix_distribution(state, 0, legal=trace[0][1])[1][0]
     step = RecipeStep(frame, 0, (0, 1), RecipeTargets((), frame.entities, ()), choice_prefixes=trace)
-    policy, _ = model.training_losses((step,), positions=(0,), include_policy=(True,), include_difference=False)
+    policy, _, _ = model.training_losses((step,), positions=(0,), include_policy=(True,), include_difference=False)
     assert policy[0].item() == pytest.approx(expected_logp.item())
     complete_domain = _synthetic_trace(state.choices[0], step.selection)
     assert model.action_logp(state, 0, step.selection, choice_prefixes=complete_domain).item() != pytest.approx(
@@ -626,7 +627,7 @@ def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_row
     step = RecipeStep(frame, 0, None, RecipeTargets((1,), after, (0,)))
 
     def loss(policy: RecipePolicy) -> mx.array:
-        (_, [difference]), = policy.training_batch_losses([((step,), (0,), (False,), True)])
+        (_, [difference], _), = policy.training_batch_losses([((step,), (0,), (False,), True)])
         assert difference is not None
         return difference
 
@@ -710,8 +711,8 @@ def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_param
     with monkeypatch.context() as scoped:
         scoped.setattr(model, "_scene_forward_packed", counted)
         scoped.setattr(model, "_successor_readout_packed", counted_successor)
-        scores, differences = model.training_losses(steps, positions=(0, 1), include_policy=(True, True),
-                                                    include_difference=True)
+        scores, differences, _ = model.training_losses(steps, positions=(0, 1), include_policy=(True, True),
+                                                       include_difference=True)
     assert calls == [("actor", [6, 6]), ("successor", [11, 11])]
     assert [value.item() for value in scores if value is not None] == pytest.approx(observed, abs=1e-4)
     from autospire.mlx_model.recipe_policy import _unit_rms_norm
@@ -814,8 +815,8 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     assert extended is not None
     np.testing.assert_allclose(readouts[2].tolist(), extended.latest.tolist(), atol=3e-6)
 
-    scores, successor = model.training_losses(steps, positions=(0, 1), include_policy=(True, True),
-                                              include_difference=True)
+    scores, successor, _ = model.training_losses(steps, positions=(0, 1), include_policy=(True, True),
+                                                 include_difference=True)
     assert [value.item() for value in scores if value is not None] == pytest.approx(
         [first.logp.item(), second.logp.item()], abs=1e-4,
     )
@@ -834,7 +835,7 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
             ((steps, (0, 1), (True, True), True),),
             readout_rows=policy.training_history_readouts(((steps, 1),))[0], critic_inputs=(private, private),
         )
-        probabilities, successors = records[0]
+        probabilities, successors, _ = records[0]
         return sum((value.sum() for value in (*probabilities, *successors, *values) if value is not None), mx.array(0.0))
 
     value, gradients = nn.value_and_grad(model, loss)(model)
@@ -842,7 +843,7 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     flattened = dict(tree_flatten(gradients))
     for name in ("entities.projection.weight", "history.pooling_attention.key_proj.weight",
                  "history.readout.weight", "scene_summary", "scene.blocks.1.feed_forward_in.weight",
-                 "critic.definition_projection.weight", "critic.readout.weight", "critic.survival_readout.weight"):
+                 "critic.definition_projection.weight", "critic.readout.weight"):
         assert mx.any(flattened[name] != 0).item(), name
 
     memory = model.training_memory(0, 0)
@@ -925,13 +926,13 @@ def test_map_travel_scores_use_native_ordinals_and_branch_keys(precision: str) -
     requests = [((RecipeStep(original, i, None, RecipeTargets((), original.entities, ())),), (0,), (True,), False)
                 for i in range(len(destinations))]
     scores = []
-    for [score], _ in model.training_batch_losses(requests):
+    for [score], _, _ in model.training_batch_losses(requests):
         assert score is not None
         scores.append(score.item())
     np.testing.assert_allclose(scores, state.root_log_probs.tolist(), atol=1e-6)
 
     def objective(policy: RecipePolicy) -> mx.array:
-        [([score], _)] = policy.training_batch_losses(requests[:1])
+        [([score], _, _)] = policy.training_batch_losses(requests[:1])
         assert score is not None
         return -score
 
@@ -1091,7 +1092,7 @@ def test_successor_ema_filters_visible_rows_unit_normalizes_and_detaches_target_
     assert mx.allclose(original, expected_targets, atol=1e-6).item()
 
     def objective(policy: RecipePolicy) -> mx.array:
-        _, losses = policy.training_batch_losses([((step,), (0,), (False,), True)])[0]
+        _, losses, _ = policy.training_batch_losses([((step,), (0,), (False,), True)])[0]
         assert losses[0] is not None
         return losses[0]
 
@@ -1293,7 +1294,6 @@ def test_critic_reuses_visible_relation_encoded_scene_with_stop_gradient_and_hid
     assert model.critic is not None
     # Amplify readout weights so small relation-encoded differences are clearly resolved.
     model.critic.readout.weight = 50.0 * model.critic.readout.weight
-    model.critic.survival_readout.weight = 50.0 * model.critic.survival_readout.weight
 
     # Combat hides map_nodes(4,5) from scene tokens while unknown_rooms still references them.
     frame = _decode(_rows(0, 1, 2, 3, 4, 5), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
@@ -1340,18 +1340,18 @@ def test_critic_reuses_visible_relation_encoded_scene_with_stop_gradient_and_hid
             requests * 2, readout_rows=(readout, readout), critic_inputs=(None, private),
         )
     assert seen_visible_rows == [True]
-    assert terms == [([None], [None])] * 2
+    assert terms == [([None], [None], [None])] * 2
     expected = model.training_critic_values(requests, readout_rows=(readout,), critic_inputs=(private,))
-    assert expected.shape == (1, 2)
+    assert expected.shape == (1, model.critic.bins)
     missing, prediction = values
     assert missing is None
-    assert prediction is not None and prediction.shape == (2,)
+    assert prediction is not None and prediction.shape == (model.critic.bins,)
     assert prediction.tolist() == pytest.approx(expected[0].tolist())
     mixed = (((step,), (0,), (True,), False),)
-    [([probability], _)], [joint] = model.training_batch_critic_losses(
+    [([probability], _, _)], [joint] = model.training_batch_critic_losses(
         mixed, readout_rows=(readout,), critic_inputs=(private,),
     )
-    [([actor], _)] = model.training_batch_losses(mixed, readout_rows=(readout,))
+    [([actor], _, _)] = model.training_batch_losses(mixed, readout_rows=(readout,))
     assert probability is not None and actor is not None and mx.allclose(probability, actor).item()
     assert joint is not None and mx.allclose(joint, expected[0]).item()
     work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(False,), include_critic=(True,))
@@ -1373,7 +1373,6 @@ def test_critic_reuses_visible_relation_encoded_scene_with_stop_gradient_and_hid
                               critic=CriticConfig(layers=1))
     assert swap_model.critic is not None
     swap_model.critic.readout.weight = 100.0 * swap_model.critic.readout.weight
-    swap_model.critic.survival_readout.weight = 100.0 * swap_model.critic.survival_readout.weight
     # Player(0), Enemy A(1)=id2, Enemy B(2)=id2, Power X(3)=id5, Power Y(4)=id6
     f1 = _decode(_rows(0, 2, 2, 5, 6), base_routes,
                  wire.RecipeRelation(source=0, target=3, kind="power"),
@@ -1393,7 +1392,7 @@ def test_critic_reuses_visible_relation_encoded_scene_with_stop_gradient_and_hid
 
 @pytest.mark.parametrize(("choice", "credit", "audit_tie", "branches"), [
     (False, 0.0, False, [{"critic"}, {"history"}]),
-    (True, 0.0, False, [{"scene", "critic"}, {"history"}]),
+    (True, 0.0, False, [{"critic"}, {"scene"}, {"history"}]),
     (True, 0.6, False, [{"critic"}, {"scene"}, {"history"}]),
     (True, 0.0, True, [{"critic"}, {"history"}]),
 ])
@@ -1429,8 +1428,8 @@ def test_recipe_branch_vjps_match_all_parameter_update(
     private = CriticInputs(frame.revision, None, None, None, None, None)
     behavior = (-1.0,) * len(steps)
     if audit_tie:
-        scores, _ = model.training_losses(steps, positions=tuple(range(len(steps))),
-                                          include_policy=(True,) * len(steps), include_difference=False)
+        scores, _, _ = model.training_losses(steps, positions=tuple(range(len(steps))),
+                                             include_policy=(True,) * len(steps), include_difference=False)
         behavior = tuple(score.item() for score in scores if score is not None)
     episodes = tuple(Rollout(
         steps, reward, behavior, critic_inputs=(private,) * len(steps),
@@ -1619,8 +1618,8 @@ def test_actual_block_changes_enter_only_settled_history_without_instance_superv
     assert draw.history_after.row_count == 1
     assert quiet.history_after.row_count == quiet.history_before.row_count == 0
     assert not draw.targets and not quiet.targets
-    current, auxiliary = model.training_losses((draw,), positions=(0,), include_policy=(True,), include_difference=True)
-    quiet_scores, _ = model.training_losses((quiet,), positions=(0,), include_policy=(True,), include_difference=True)
+    current, auxiliary, _ = model.training_losses((draw,), positions=(0,), include_policy=(True,), include_difference=True)
+    quiet_scores, _, _ = model.training_losses((quiet,), positions=(0,), include_policy=(True,), include_difference=True)
     assert auxiliary == [None] and current[0] is not None and quiet_scores[0] is not None
     assert current[0].item() == quiet_scores[0].item()
     actual, unchanged = model.advance_histories((None, None), ((draw,), (quiet,)))
@@ -1694,13 +1693,13 @@ def test_joint_recipe_gradients_match_single_steps_with_settled_history(precisio
 
     def terms(rows: mx.array, *, batched: bool) -> list[tuple[mx.array | None, mx.array | None]]:
         if batched:
-            [(policy, difference)] = model.training_batch_losses(
+            [(policy, difference, _)] = model.training_batch_losses(
                 ((steps, positions, (True,) * len(steps), True),), readout_rows=list(rows),
             )
             return list(zip(policy, difference, strict=True))
         result = []
         for position in positions:
-            [(policy, difference)] = model.training_batch_losses(
+            [(policy, difference, _)] = model.training_batch_losses(
                 ((steps, (position,), (True,), True),), readout_rows=[rows[position]],
             )
             result.append((policy[0], difference[0]))
@@ -1851,7 +1850,7 @@ def test_independent_successor_block_isolates_final_norm_from_difference_loss() 
     step = RecipeStep(frame, 1, None, RecipeTargets((1,), after, (1,)))
 
     def diff_only(policy: RecipePolicy) -> mx.array:
-        (_, [difference]), = policy.training_batch_losses([((step,), (0,), (False,), True)])
+        (_, [difference], _), = policy.training_batch_losses([((step,), (0,), (False,), True)])
         assert difference is not None
         return difference
 
@@ -2009,3 +2008,64 @@ def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.Monkey
     mx.eval(idx_zero, lp_zero)
     assert int(idx_zero[0].item()) == 1
     assert float(lp_zero[0].item()) == pytest.approx(0.0)
+
+
+def test_logit_softcap_and_exact_policy_entropy_match_across_sampling_and_training() -> None:
+    mx.random.seed(2026)
+    uncapped = RecipePolicy(8, 8, operations=("wait", "move"), roles=())
+    mx.random.seed(2026)
+    capped = RecipePolicy(8, 8, operations=("wait", "move"), roles=(), logit_softcap=1.5)
+    # Inflate action scorer output weights to produce large raw logits that test softcap saturation.
+    for model in (uncapped, capped):
+        model.action_scorer_out.weight = 40.0 * model.action_scorer_out.weight
+        model.choice_scorer_out.weight = 40.0 * model.choice_scorer_out.weight
+
+    frame = _decode(
+        _rows(0, 1, 2),
+        wire.RecipeRouteDomain(
+            actions=[
+                wire.RecipeActionRoute(operation="wait"),
+                wire.RecipeActionRoute(operation="move", command_ordinal=1),
+            ],
+            choice=wire.RecipeChoiceRoute(
+                rows=[0, 1, 2], minimum=1, maximum=2, ordered=False, cancelable=True, command_ordinal=2,
+            ),
+        ),
+    )
+    uncapped_state = uncapped(frame)
+    capped_state = capped(frame)
+    # Softcap limits maximum logit spread to 2 * cap = 3.0, so min log-prob >= -3.0 - log(3) > -4.2.
+    assert float(mx.min(capped_state.root_log_probs).item()) > -4.2
+    assert float(mx.min(capped_state.root_log_probs).item()) > float(mx.min(uncapped_state.root_log_probs).item()) - 1e-6
+
+    # Sampling and training must agree identically under logit_softcap, and entropy matches -sum(p * log p).
+    key = mx.random.key(7)
+    ordinal_arr, sampled_lp = capped.sample_roots_arrays((capped_state,), (key,))
+    mx.eval(ordinal_arr, sampled_lp)
+    ordinal = int(ordinal_arr[0].item())
+    if capped_state.choices[ordinal] is not None:
+        legal_0: tuple[int | str, ...] = (0, 1, 2, "cancel")
+        _, prefix_lp = capped.prefix_distribution(capped_state, ordinal, (), legal=legal_0)
+        token_0 = 0
+        legal_1: tuple[int | str, ...] = (1, 2, "submit")
+        _, prefix_lp_1 = capped.prefix_distribution(capped_state, ordinal, (0,), legal=legal_1)
+        selection = (0,)
+        prefixes = (((), legal_0, token_0), ((0,), legal_1, "submit"))
+        expected_lp = float(sampled_lp[0].item() + prefix_lp[0].item() + prefix_lp_1[2].item())
+        prefix_ent = (
+            float(-mx.sum(mx.exp(prefix_lp) * prefix_lp).item())
+            + float(-mx.sum(mx.exp(prefix_lp_1) * prefix_lp_1).item())
+        )
+    else:
+        selection = None
+        prefixes = ()
+        expected_lp = float(sampled_lp[0].item())
+        prefix_ent = 0.0
+
+    step = RecipeStep(frame, ordinal, selection, RecipeTargets((), frame.entities, ()), choice_prefixes=prefixes)
+    ([train_lp], _, [train_ent]), = capped.training_batch_losses([((step,), (0,), (True,), False)])
+    assert train_lp is not None and train_ent is not None
+    assert float(train_lp.item()) == pytest.approx(expected_lp, abs=1e-5)
+    root_lp = capped_state.root_log_probs
+    expected_ent = float(-mx.sum(mx.exp(root_lp) * root_lp).item()) + prefix_ent
+    assert float(train_ent.item()) == pytest.approx(expected_ent, abs=1e-5)

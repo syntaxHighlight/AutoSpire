@@ -3,92 +3,140 @@ from __future__ import annotations
 import pytest
 
 from autospire.training.critic_credit import (
-    COMBAT_SURVIVAL_SCORE,
     CriticCreditStep,
-    combat_survival_targets,
     critic_advantages,
+    critic_credit_and_targets,
 )
 
 
-def test_survival_targets_use_the_local_battle_labels() -> None:
-    steps = (
-        CriticCreditStep(0.0, False),
-        CriticCreditStep(0.1, True, 1), CriticCreditStep(0.2, True, 1, battle_survived=True),
-        CriticCreditStep(0.3, True, 2), CriticCreditStep(0.4, True, 2, battle_survived=False),
-        CriticCreditStep(0.5, False, 2),
-    )
-
-    assert combat_survival_targets(steps) == (0, COMBAT_SURVIVAL_SCORE, COMBAT_SURVIVAL_SCORE, 0, 0, 0)
-
-
-@pytest.mark.parametrize(("boundary_value", "expected"), [
-    (0.2, (-0.25, -0.15, 0.05)), (0.5, (-0.10, 0.15, 0.05)),
+@pytest.mark.parametrize(("boundary_value", "expected_adv", "expected_td"), [
+    (0.2, (-0.10, 0.0, 0.05), (0.30, 0.30, 0.50)),
+    (0.5, (0.05, 0.30, 0.05), (0.45, 0.60, 0.50)),
 ])
-def test_combat_credit_uses_frozen_postfight_value_at_equal_run_score(
-    boundary_value: float, expected: tuple[float, ...],
+def test_combat_credit_bootstraps_from_postfight_value_without_mc_baseline_noise(
+    boundary_value: float, expected_adv: tuple[float, ...], expected_td: tuple[float, ...],
 ) -> None:
     steps = (
-        CriticCreditStep(0.1, True, 1), CriticCreditStep(0.1, True, 1, battle_survived=True),
+        CriticCreditStep(0.1, True, 1), CriticCreditStep(0.1, True, 1),
         CriticCreditStep(0.2, False, 1),
     )
 
-    assert critic_advantages(
+    result = critic_credit_and_targets(
         steps, (0.4, 0.3, boundary_value), score=0.7, group_advantage=0.05, combat_lambda=0.5,
-        between_combat_lambda=0.75, credit_weight=1, between_combat_credit_weight=0,
-    ) == pytest.approx(expected)
+        between_combat_lambda=0.75, credit_weight=1.0, between_combat_credit_weight=0.0,
+    )
+    assert result.advantages == pytest.approx(expected_adv)
+    assert result.value_targets == pytest.approx(expected_td)
 
 
-def test_back_to_back_battle_bootstrap_replaces_the_future_term_at_full_credit() -> None:
-    steps = (CriticCreditStep(0.1, True, 1, battle_survived=True),
-             CriticCreditStep(0.3, True, 2, battle_survived=False))
+def test_back_to_back_battle_bootstrap_and_convex_blend() -> None:
+    steps = (CriticCreditStep(0.1, True, 1), CriticCreditStep(0.3, True, 2))
     values = (0.4, 0.35)
 
     for terminal_score in (0.5, 0.8):
         group_advantage = terminal_score - 0.4
+        # Combat 1 GAE: (0.3 - 0.1) + 0.35 - 0.4 = 0.15 (independent of terminal_score).
+        # Combat 2 GAE: (terminal_score - 0.3) + 0 - 0.35 = terminal_score - 0.65.
+        gae2 = terminal_score - 0.65
         assert critic_advantages(
-            steps, values, score=terminal_score, group_advantage=group_advantage, combat_lambda=1,
-            between_combat_lambda=0.75, credit_weight=1,
-        ) == pytest.approx((0.25, group_advantage))
+            steps, values, score=terminal_score, group_advantage=group_advantage, combat_lambda=1.0,
+            between_combat_lambda=0.75, credit_weight=1.0,
+        ) == pytest.approx((0.15, gae2))
 
         assert critic_advantages(
-            steps, values, score=terminal_score, group_advantage=group_advantage, combat_lambda=1,
+            steps, values, score=terminal_score, group_advantage=group_advantage, combat_lambda=1.0,
             between_combat_lambda=0.75, credit_weight=0.5,
-        ) == pytest.approx(((0.25 + group_advantage) / 2, group_advantage))
+        ) == pytest.approx((0.5 * group_advantage + 0.5 * 0.15, 0.5 * group_advantage + 0.5 * gae2))
 
 
-def test_outside_credit_uses_the_first_outside_baseline_and_skips_combat_values() -> None:
+def test_between_combat_uses_per_decision_gae_and_one_macro_step_across_combats() -> None:
+    # Span layout: Combat1(0) | NC(1) | Combat2(2) | Combat3(3) | NC(4, 5)
     steps = (
-        CriticCreditStep(0, True, 1, battle_survived=True), CriticCreditStep(1, False, 1),
-        CriticCreditStep(2, True, 2, battle_survived=True), CriticCreditStep(3, True, 3, battle_survived=True),
-        CriticCreditStep(4, False, 3), CriticCreditStep(5, False, 3),
+        CriticCreditStep(0.0, True, 1),
+        CriticCreditStep(0.1, False, 1),
+        CriticCreditStep(0.2, True, 2),
+        CriticCreditStep(0.3, True, 3),
+        CriticCreditStep(0.4, False, 3),
+        CriticCreditStep(0.5, False, 3),
     )
+    values = (0.9, 0.2, 0.99, 0.01, 0.3, 0.5)
+    score = 0.8
 
-    assert critic_advantages(
-        steps, (0, 2, 100, -100, 3, 5), score=8, group_advantage=1, combat_lambda=0.5,
-        between_combat_lambda=0.5, credit_weight=1, combat_credit_weight=0,
-    ) == pytest.approx((1, 0.5, 1, 1, -3, -3))
+    # NC(5): (0.8 - 0.5) + 0 - 0.5 = -0.20
+    # NC(4): (0.5 - 0.4) + 0.5 - 0.3 + 0.5 * (-0.20) = 0.30 - 0.10 = 0.20 (distinct from NC(5)!)
+    # NC(1) bridges Combat2 & Combat3 in 1 macro step to NC(4):
+    #   (0.4 - 0.1) + 0.3 - 0.2 + 0.5 * 0.20 = 0.40 + 0.10 = 0.50 (completely ignores combat values 0.99, 0.01)
+    result = critic_credit_and_targets(
+        steps, values, score=score, group_advantage=0.1, combat_lambda=0.5,
+        between_combat_lambda=0.5, credit_weight=1.0, combat_credit_weight=0.0,
+    )
+    assert result.advantages == pytest.approx((0.1, 0.5, 0.1, 0.1, 0.2, -0.2))
+    # Value targets are clipped to [0, 1]: NC(5)=0.3, NC(4)=0.5, NC(1)=0.7
+    assert result.value_targets[1] == pytest.approx(0.7)
+    assert result.value_targets[4] == pytest.approx(0.5)
+    assert result.value_targets[5] == pytest.approx(0.3)
 
 
-def test_forced_battle_separates_noncombat_groups_without_sampled_combat() -> None:
-    steps = (CriticCreditStep(0, False), CriticCreditStep(1, False, 1), CriticCreditStep(2, False, 1))
+def test_between_combat_gae_telescopes_exactly_to_mc_at_lambda_one() -> None:
+    steps = (
+        CriticCreditStep(0.0, False, 0),
+        CriticCreditStep(0.05, False, 0),
+        CriticCreditStep(0.1, True, 1),
+        CriticCreditStep(0.2, False, 1),
+        CriticCreditStep(0.25, False, 1),
+    )
+    values = (0.4, 0.55, 0.8, 0.3, 0.2)
+    score = 0.7
 
-    assert critic_advantages(
-        steps, (0, 0, 2), score=3, group_advantage=1, combat_lambda=0.5,
-        between_combat_lambda=0, credit_weight=1,
-    ) == (-1, 0, 0)
+    result = critic_credit_and_targets(
+        steps, values, score=score, group_advantage=0.0, combat_lambda=0.5,
+        between_combat_lambda=1.0, credit_weight=1.0, combat_credit_weight=0.0,
+    )
+    for idx in (0, 1, 3, 4):
+        expected_mc_adv = (score - steps[idx].score_before) - values[idx]
+        assert result.advantages[idx] == pytest.approx(expected_mc_adv)
+        assert result.value_targets[idx] == pytest.approx(score - steps[idx].score_before)
+
+
+def test_tied_group_receives_pure_gae_without_mc_residual_subtraction() -> None:
+    steps = (CriticCreditStep(0.0, False, 0), CriticCreditStep(0.1, False, 0))
+    values = (0.3, 0.6)
+    result = critic_credit_and_targets(
+        steps, values, score=0.5, group_advantage=0.0, combat_lambda=0.0,
+        between_combat_lambda=0.0, credit_weight=0.5,
+    )
+    # Step 1: (0.5 - 0.1) - 0.6 = -0.2 -> blended 0.5 * (-0.2) = -0.1
+    # Step 0: (0.1 - 0.0) + 0.6 - 0.3 = +0.4 -> blended 0.5 * 0.4 = +0.2
+    assert result.advantages == pytest.approx((0.2, -0.1))
+    assert result.value_targets == pytest.approx((0.7, 0.4))
+
+
+def test_td_targets_clip_to_unit_interval() -> None:
+    steps = (CriticCreditStep(0.0, False, 0), CriticCreditStep(0.0, False, 0))
+    result = critic_credit_and_targets(
+        steps, (0.2, 0.9), score=1.5, group_advantage=0.0, combat_lambda=0.0,
+        between_combat_lambda=0.0, credit_weight=0.0,
+    )
+    assert result.value_targets == pytest.approx((0.9, 1.0))
+    assert result.advantages == (0.0, 0.0)
 
 
 @pytest.mark.parametrize(
     ("combat_weight", "between_weight", "expected"),
-    [(0.0, None, (1.5, 2, 0.5)), (None, 0.0, (2, 1.5, 2)),
-     (1.0, 0.0, (2, 1, 2)), (0.0, 0.0, (2, 2, 2))],
+    [
+        (0.0, None, (0.5 * 2.0 + 0.5 * 3.0, 2.0, 0.5 * 2.0 + 0.5 * 1.0)),
+        (None, 0.0, (2.0, 0.5 * 2.0 + 0.5 * 2.0, 2.0)),
+        (1.0, 0.0, (2.0, 2.0, 2.0)),
+        (0.0, 0.0, (2.0, 2.0, 2.0)),
+    ],
 )
 def test_phase_credit_weight_overrides_global_weight_including_zero(
     combat_weight: float | None, between_weight: float | None, expected: tuple[float, ...],
 ) -> None:
-    steps = (CriticCreditStep(0, False), CriticCreditStep(1, True, 1, battle_survived=True),
-             CriticCreditStep(3, False, 1))
+    steps = (CriticCreditStep(0.0, False), CriticCreditStep(1.0, True, 1), CriticCreditStep(3.0, False, 1))
+    # With values=(0, 0, 0), score=4, lambdas=0:
+    # NC(2): 4 - 3 = 1; Combat(1): 3 - 1 = 2; NC(0) bridges Combat(1) to NC(2): 3 - 0 = 3.
     assert critic_advantages(
-        steps, (0, 0, 0), score=4, group_advantage=2, combat_lambda=0, between_combat_lambda=0,
+        steps, (0.0, 0.0, 0.0), score=4.0, group_advantage=2.0, combat_lambda=0.0, between_combat_lambda=0.0,
         credit_weight=0.5, combat_credit_weight=combat_weight, between_combat_credit_weight=between_weight,
     ) == pytest.approx(expected)

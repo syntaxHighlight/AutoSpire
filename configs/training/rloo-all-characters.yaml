@@ -28,6 +28,25 @@ behaviorLogProbabilityTolerance: 0.005
 optimizer: muon
 learningRate: 0.0003
 weightDecay: 0.01
+maxGradNorm: 3.0
+learningRateSchedule: constant
+warmupUpdates: 16
+
+ppoClipEpsilon: 0.2
+updateEpochs: 1
+policyReduction: balancedByPhase
+advantageNormFloor: 0.02
+combatEntropyWeight: 0.005
+betweenCombatEntropyWeight: 0.02
+
+criticValueWeight: 0.5
+criticValueReduction: balancedByPhase
+criticWarmupRounds: 32
+combatCreditWeight: 0.5
+betweenCombatCreditWeight: 0.5
+combatLambda: 0.95
+betweenCombatLambda: 0.9
+
 differenceWeight: 1.0
 differenceGradCap: 0.2
 sceneEncoderEmaDecay: 0.98

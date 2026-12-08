@@ -48,6 +48,7 @@ def recipe_policy(table_size: int, config: ModelConfig, *, critic_move_count: in
         embedding_width=config.embedding_width, embedding_precision=config.embedding_precision,
         embedding_normalization=config.embedding_normalization, history_width=config.history_width,
         history_heads=config.history_heads, noncombat_map_depth=config.noncombat_map_depth,
+        logit_softcap=config.logit_softcap,
     )
     model.configuration = config
     return model

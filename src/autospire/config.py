@@ -118,11 +118,15 @@ def read_config(path: Path) -> JSONObject:
     return json_object(value, str(path))
 
 
+DEFAULT_CRITIC_BINS = 51
+
+
 @dataclass(frozen=True, slots=True)
 class CriticConfig:
     layers: int = 1
     readout_hidden_width: int | None = None
     readout_layers: int = 1
+    bins: int = DEFAULT_CRITIC_BINS
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> CriticConfig:
@@ -131,6 +135,7 @@ class CriticConfig:
             layers=integer(fields, "layers", defaults.layers, minimum=0),
             readout_hidden_width=_optional_integer(fields, "readoutHiddenWidth"),
             readout_layers=integer(fields, "readoutLayers", defaults.readout_layers, minimum=0),
+            bins=integer(fields, "bins", defaults.bins, minimum=2),
         )
 
     def to_json(self) -> JSONObject:
@@ -139,6 +144,8 @@ class CriticConfig:
             result["readoutHiddenWidth"] = self.readout_hidden_width
         if self.readout_layers != 1:
             result["readoutLayers"] = self.readout_layers
+        if self.bins != DEFAULT_CRITIC_BINS:
+            result["bins"] = self.bins
         return result
 
 
@@ -147,6 +154,7 @@ _MODEL_CONFIG_FIELDS = frozenset({
     "width", "heads", "historySlots", "historyLayers", "sceneLayers", "precision",
     "feedForwardWidth", "critic", "embeddingWidth", "embeddingPrecision",
     "embeddingNormalization", "historyWidth", "historyHeads", "noncombatMapDepth",
+    "logitSoftcap",
 })
 
 
@@ -166,12 +174,17 @@ class ModelConfig:
     history_width: int | None = None
     history_heads: int | None = None
     noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH
+    logit_softcap: float | None = None
 
     def __post_init__(self) -> None:
         actor, successor = parse_scene_schedule(self.scene_schedule)
         object.__setattr__(self, "scene_schedule", f"{actor} | {successor}")
         if type(self.noncombat_map_depth) is not int or self.noncombat_map_depth < 0:
             raise ValueError("noncombatMapDepth must be a nonnegative integer")
+        if self.logit_softcap is not None and (
+            isinstance(self.logit_softcap, bool) or not isfinite(self.logit_softcap) or self.logit_softcap <= 0
+        ):
+            raise ValueError("logitSoftcap must be a positive finite number")
 
     @property
     def scene_layers(self) -> int:
@@ -214,6 +227,9 @@ class ModelConfig:
         noncombat_map_depth = integer(fields, "noncombatMapDepth", DEFAULT_NONCOMBAT_MAP_DEPTH, minimum=0)
         if noncombat_map_depth > 2**31 - 1:
             raise ValueError("noncombatMapDepth must fit int32")
+        logit_softcap = real(fields, "logitSoftcap") if fields.get("logitSoftcap") is not None else None
+        if logit_softcap is not None and logit_softcap <= 0:
+            raise ValueError("logitSoftcap must be a positive finite number")
         return cls(
             width, heads, history_slots, integer(fields, "historyLayers"), string(fields, "sceneLayers"),
             precision,
@@ -223,6 +239,7 @@ class ModelConfig:
             embedding_precision=embedding_precision, embedding_normalization=embedding_normalization,
             history_width=history_width, history_heads=history_heads,
             noncombat_map_depth=noncombat_map_depth,
+            logit_softcap=logit_softcap,
         )
 
     def to_json(self) -> JSONObject:
@@ -237,6 +254,7 @@ class ModelConfig:
             "feedForwardWidth": self.feed_forward_width,
             "embeddingWidth": self.embedding_width, "embeddingPrecision": self.embedding_precision,
             "historyWidth": self.history_width, "historyHeads": self.history_heads,
+            "logitSoftcap": self.logit_softcap,
         }
         result.update({key: value for key, value in optional.items() if value is not None})
         if self.critic is not None:
@@ -257,6 +275,8 @@ _TRAINING_IDENTITY_DEFAULTS: JSONObject = {
     "learningRateSchedule": "constant", "warmupUpdates": 0, "minLearningRateRatio": 0,
     "criticValueReduction": "perDecision", "criticWarmupRounds": 0, "sceneEncoderEmaDecay": 0.98,
     "differenceWeight": 1.0, "differenceGradCap": 0.2,
+    "updateEpochs": 1, "policyReduction": "episodeSum",
+    "combatEntropyWeight": 0.0, "betweenCombatEntropyWeight": 0.0,
 }
 
 
@@ -504,7 +524,7 @@ class TrainingConfig:
             "score_target": "remaining-progress-v1",
         }
         if model.critic is not None:
-            identity["critic_target"] = "combat-bootstrap-survival-v1"
+            identity["critic_target"] = "hl-gauss-td-lambda-v2"
         return content_id("rloo-experiment-v1", identity)
 
     def optimizer_configuration(self) -> JSONObject:

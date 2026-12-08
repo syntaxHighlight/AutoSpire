@@ -9,6 +9,7 @@ from mlx import nn
 from mlx.utils import tree_flatten
 from numpy.typing import NDArray
 
+from autospire.config import DEFAULT_CRITIC_BINS
 from autospire.critic_inputs import (
     CriticDrawOrder,
     CriticEnemyMoves,
@@ -19,6 +20,10 @@ from autospire.mlx_model.critic import (
     CriticHead,
     critic_private_record_count,
     critic_token_count,
+    hl_gauss_bin_centers,
+    hl_gauss_cross_entropy,
+    hl_gauss_expected_value,
+    hl_gauss_targets,
 )
 
 pytestmark = pytest.mark.metal
@@ -58,7 +63,6 @@ def test_critic_pools_each_type_per_decision_and_retains_private_signals(layers:
     model = CriticHead(32, 8, heads=2, layers=layers, feed_forward_width=24, definition_width=12)
     # Use an unscaled readout to resolve individual token effects in this test.
     model.readout.weight = 100 * model.readout.weight
-    model.survival_readout.weight = 100 * model.survival_readout.weight
     definitions = nn.Embedding(4104, 12)
     history = mx.random.normal((2, 32)).astype(mx.bfloat16)
     # Even when public embeddings match, changing the referenced row should matter.
@@ -101,7 +105,7 @@ def test_critic_pools_each_type_per_decision_and_retains_private_signals(layers:
     enemy_sections = (enemies,) * len(inputs)
     map_sections = (nodes,) * len(inputs)
     batch = model(public_rows, histories, enemy_sections, map_sections, inputs, definitions)
-    assert batch.shape == (len(inputs), 2)
+    assert batch.shape == (len(inputs), DEFAULT_CRITIC_BINS)
     assert batch.dtype == mx.float32
     values = batch.tolist()
     missing_value, empty_draw, empty_enemies, empty_rooms, present_value, *variants = values
@@ -132,15 +136,14 @@ def test_critic_gradients_reach_public_rows_history_and_pooled_private_records()
                                      definition_width=8, compute_dtype=mx.bfloat16)
 
         def __call__(self, public: mx.array, history: mx.array, enemies: mx.array, nodes: mx.array) -> mx.array:
-            value = self.critic((public,), (history,), (enemies,), (nodes,), (inputs,), self.definitions)[0]
-            return mx.square(value - mx.array([2.0, 1.0])).sum()
+            logits = self.critic((public,), (history,), (enemies,), (nodes,), (inputs,), self.definitions)
+            return hl_gauss_cross_entropy(logits, mx.array([0.75], dtype=mx.float32)).sum()
 
     model = Model()
     loss, gradients = nn.value_and_grad(model, model.__call__)(public, history, enemies, nodes)
     assert mx.isfinite(loss).item()
     assert mx.any(gradients["critic"]["query"] != 0).item()
     assert mx.any(gradients["critic"]["readout"]["weight"] != 0).item()
-    assert mx.any(gradients["critic"]["survival_readout"]["weight"] != 0).item()
     definition_rows = mx.any(gradients["definitions"]["weight"] != 0, axis=1)
     assert np.flatnonzero(np.asarray(definition_rows)).tolist() == [4097, 4098, 4101, 4102, 4103]
     public_grad, history_grad, enemy_grad, node_grad = mx.grad(model, argnums=(0, 1, 2, 3))(
@@ -154,24 +157,22 @@ def test_critic_gradients_reach_public_rows_history_and_pooled_private_records()
 
 def test_zero_layer_critic_width_one_preserves_the_public_entity_signal() -> None:
     mx.random.seed(13)
-    model = CriticHead(1, 2, heads=1, layers=0, feed_forward_width=4, readout_layers=0)
+    model = CriticHead(1, 2, heads=1, layers=0, feed_forward_width=4, readout_layers=0, bins=5)
     model.query = mx.zeros((1, 1))
     model.entity_projection.weight = mx.ones((1, 1))
     model.availability.bias = mx.zeros((1,))
-    model.readout.weight = mx.ones((1, 1))
-    model.survival_readout.weight = -model.readout.weight
-    model.survival_readout.bias = mx.ones((1,))
+    model.readout.weight = mx.arange(5, dtype=mx.float32)[:, None]
+    model.readout.bias = mx.zeros((5,))
     sections = (mx.zeros((0, 1)),) * 2
     inputs = (CriticInputs("d0", None, None, None, None, None),) * 2
     definitions = nn.Embedding(2, 1)
 
-    baseline, positive = model(
+    baseline, positive = hl_gauss_expected_value(model(
         (mx.array([[0.0]]), mx.array([[1.0]])), sections, sections, sections, inputs, definitions,
-    ).tolist()
+    )).tolist()
 
-    assert baseline == [0.0, 1.0]
-    assert positive[0] > 0.0
-    assert positive[1] == pytest.approx(1.0 - positive[0])
+    assert baseline == pytest.approx(0.5)
+    assert positive > baseline
 
 
 @pytest.mark.parametrize("readout_layers", [0, 1, 3])
@@ -193,16 +194,16 @@ def test_critic_has_independent_definition_transformer_and_readout_widths(readou
     assert model.definition_projection.weight.shape == (16, 6)
     assert model.query.shape == (1, 16)
     assert model.history_projection.weight.shape == model.entity_projection.weight.shape == (16, 16)
-    for readout in (model.readout, model.survival_readout):
-        assert readout.weight.shape == (1, 12 if readout_layers else 16)
-        assert readout.bias.item() == 0.0
-        assert mx.abs(readout.weight).max().item() <= 0.01 * readout.weight.shape[1] ** -0.5
+    assert model.readout.weight.shape == (DEFAULT_CRITIC_BINS, 12 if readout_layers else 16)
+    assert mx.all(model.readout.bias == 0.0).item()
+    assert mx.abs(model.readout.weight).max().item() <= 0.01 * model.readout.weight.shape[1] ** -0.5
 
     def loss(head: CriticHead) -> mx.array:
-        return head((public,), (history,), (enemies,), (nodes,), (inputs,), definitions)[0].sum()
+        logits = head((public,), (history,), (enemies,), (nodes,), (inputs,), definitions)
+        return hl_gauss_cross_entropy(logits, mx.array([0.8], dtype=mx.float32)).sum()
 
     value, gradients = nn.value_and_grad(model, loss)(model)
-    assert value.dtype == mx.float32 and abs(value.item()) < 0.05
+    assert value.dtype == mx.float32 and mx.isfinite(value).item() and value.item() > 0.0
     hidden_gradients = [array for path, array in tree_flatten(gradients) if path.startswith("readout_hidden")]
     assert len(hidden_gradients) == 2 * readout_layers
     assert all(mx.any(gradient != 0).item() for gradient in hidden_gradients)
@@ -219,8 +220,8 @@ def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
     assert isinstance(default.definition_projection, nn.Identity)
     assert "definition_projection.weight" not in shapes
     assert shapes["readout_hidden.weight"].shape == (24, 16)
-    assert shapes["readout.weight"].shape == (1, 24)
-    assert shapes["survival_readout.weight"].shape == (1, 24)
+    assert shapes["readout.weight"].shape == (DEFAULT_CRITIC_BINS, 24)
+    assert "survival_readout.weight" not in shapes
     assert shapes["transformer.blocks.0.feed_forward_in.weight"].shape == (2 * 24, 16)
     for (name, left), (other_name, right) in zip(shapes.items(), tree_flatten(explicit.parameters()), strict=True):
         assert name == other_name
@@ -278,3 +279,28 @@ def test_critic_forward_packed_matches_per_frame_call_and_gradients(layers: int,
     g_act = mx.grad(lambda e, h: mx.sum(packed_fn(e, h)), argnums=(0, 1))(packed_ent, packed_hist)
     for left, right in zip(g_act, g_ref, strict=True):
         np.testing.assert_allclose(np.asarray(left.astype(mx.float32)), np.asarray(right.astype(mx.float32)), atol=tol, rtol=tol)
+
+
+def test_hl_gauss_targets_expected_value_and_cross_entropy_properties() -> None:
+    targets = mx.array([-0.2, 0.0, 0.25, 0.5, 0.75, 1.0, 1.3], dtype=mx.float32)
+    probs = hl_gauss_targets(targets, bins=51)
+    assert probs.shape == (7, 51)
+    np.testing.assert_allclose(np.asarray(mx.sum(probs, axis=-1)), np.ones(7, dtype=np.float32), atol=1e-6)
+    assert mx.all(probs >= 0.0).item()
+    # Out-of-range targets clamp cleanly to [0, 1].
+    np.testing.assert_allclose(np.asarray(probs[0]), np.asarray(probs[1]), atol=1e-6)
+    np.testing.assert_allclose(np.asarray(probs[5]), np.asarray(probs[6]), atol=1e-6)
+    # Interior targets have expected value matching target closely.
+    centers = hl_gauss_bin_centers(51)
+    means = mx.sum(probs * centers, axis=-1).tolist()
+    assert means[2] == pytest.approx(0.25, abs=1e-4)
+    assert means[3] == pytest.approx(0.50, abs=1e-4)
+    assert means[4] == pytest.approx(0.75, abs=1e-4)
+    # Zero logits yield uniform expected value 0.5; exact log-target logits minimize cross-entropy.
+    zero_logits = mx.zeros((3, 51), dtype=mx.float32)
+    np.testing.assert_allclose(np.asarray(hl_gauss_expected_value(zero_logits)), np.full(3, 0.5), atol=1e-6)
+    interior = mx.array([0.25, 0.5, 0.75], dtype=mx.float32)
+    optimal_logits = mx.log(mx.maximum(hl_gauss_targets(interior, 51), 1e-12))
+    ce_opt = hl_gauss_cross_entropy(optimal_logits, interior)
+    ce_unif = hl_gauss_cross_entropy(zero_logits, interior)
+    assert mx.all(ce_opt < ce_unif).item()

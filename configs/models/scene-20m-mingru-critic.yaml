@@ -5,6 +5,7 @@ sceneLayers: "[A-L] | M" # 竖线左侧 12 层为主干，右侧独立 1 层薄�
 precision: bfloat16     # 场景计算精度，也用于未单独指定精度的实体嵌入
 # feedForwardWidth: 960    # 省略时按场景宽度自动计算
 noncombatMapDepth: 2    # 非战斗场景（商店/篝火/奖励/事件）保留的前方可达地图跳数，0 表示隐藏
+logitSoftcap: 15.0      # 动作与多选前缀打分软截断 C*tanh(z/C)，防止策略过度尖锐坍缩
 
 # 实体配方嵌入。缩小词表宽度时，聚合后投影到公共场景宽度。
 # embeddingWidth: 192         # 默认跟随 width
@@ -21,7 +22,9 @@ historyLayers: 2              # MinGRU 层数
 # 后继预测在主干出口 H 处经非对称 PCGrad + 相对梯度范数截断平衡，预测逐行归一化 EMA 目标。
 
 # 特权价值头继承主干的单层配置，复用可见场景关系编码（在 scene_encoder 出口截断梯度）与特权列。
+# 采用 HL-Gauss 分类分布头预测 [0, 1] 剩余进度，以交叉熵拟合双时间尺度 TD(λ) 目标。
 critic:
   layers: 2                           # 设为 0 使用带掩码池化
-  # readoutHiddenWidth: 512           # 标量读出 MLP 的宽度，默认沿用主干前馈宽度
+  # bins: 51                          # HL-Gauss 分布桶数，默认 51（[0, 1] 均匀划分，σ = 0.75 Δ）
+  # readoutHiddenWidth: 512           # 读出 MLP 宽度，默认沿用主干前馈宽度
   # readoutLayers: 1                  # 隐藏层数，设为 0 使用线性读出
