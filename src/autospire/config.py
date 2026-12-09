@@ -1,4 +1,4 @@
-"""Validation and identity for the current scene-model and RLOO configuration."""
+"""Validation for the current scene-model and RLOO configuration."""
 
 from dataclasses import dataclass
 from fractions import Fraction
@@ -10,8 +10,7 @@ from typing import Literal, TypeGuard, cast
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from autospire.engine import ACT_POOLS, STANDARD_ACT_POOL
-from autospire.identity import content_id
+from autospire.engine import STANDARD_ACT_POOL
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng_mode
 
@@ -22,33 +21,40 @@ RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-visible-scene-v8"
 MOONLIGHT_MUON_KIND = "moonlight-muon"
 DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
 MIN_ADAM_EPSILON = float.fromhex("0x1p-126")
-_PLAYABLE_CHARACTERS = frozenset({"Ironclad", "Silent", "Defect", "Regent", "Necrobinder"})
+DEFAULT_CHARACTER_EXPERT_CHARACTERS = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder")
+_PLAYABLE_CHARACTERS = frozenset(DEFAULT_CHARACTER_EXPERT_CHARACTERS)
 
 
-def default_feed_forward_width(width: int) -> int:
-    return 4 * width
+def normalize_character_name(value: str) -> str:
+    return value.strip().upper().removeprefix("CHARACTER.")
+
+
+def _expand_layer_letters(expression: str, *, field_name: str) -> str:
+    def expand(match: Match[str]) -> str:
+        first, last = map(ord, match.groups())
+        if first > last:
+            raise ValueError(f"{field_name} ranges must be ascending, as in [A-D]")
+        return "".join(map(chr, range(first, last + 1)))
+
+    return sub(r"\[([A-Z])-([A-Z])\]", expand, "".join(expression.split()))
 
 
 def scene_feed_forward_width(width: int, requested: int | None) -> int:
     if requested is not None:
         return requested
     tile = 32 if width % 32 == 0 else 1
-    return tile * round(2 * default_feed_forward_width(width) / (3 * tile))
+    return tile * round(8 * width / (3 * tile))
 
 
 def parse_scene_schedule(schedule: str) -> tuple[str, str]:
-    def expand(match: Match[str]) -> str:
-        first, last = map(ord, match.groups())
-        if first > last:
-            raise ValueError("sceneLayers ranges must be ascending, as in [A-D]")
-        return "".join(map(chr, range(first, last + 1)))
-
-    expanded = sub(r"\[([A-Z])-([A-Z])\]", expand, "".join(schedule.split()))
+    expanded = _expand_layer_letters(schedule, field_name="sceneLayers")
     actor, _, successor = expanded.partition("|")
     if not fullmatch(r"[A-Z]+", actor) or not fullmatch(r"[A-Z]+", successor):
         raise ValueError(
             "sceneLayers must contain uppercase layer letters or ranges such as [A-D] on both sides of one '|'"
         )
+    if set(actor) & set(successor):
+        raise ValueError("sceneLayers successor layers after '|' must be disjoint from actor layers")
     return actor, successor
 
 
@@ -128,11 +134,17 @@ class CriticConfig:
     readout_layers: int = 1
     bins: int = DEFAULT_CRITIC_BINS
 
+    def __post_init__(self) -> None:
+        if type(self.layers) is not int or self.layers < 1:
+            raise ValueError("critic.layers must be an integer of at least 1")
+        if type(self.bins) is not int or self.bins < 2:
+            raise ValueError("critic.bins must be an integer of at least 2")
+
     @classmethod
     def from_json(cls, fields: JSONObject) -> CriticConfig:
         defaults = cls()
         return cls(
-            layers=integer(fields, "layers", defaults.layers, minimum=0),
+            layers=integer(fields, "layers", defaults.layers, minimum=1),
             readout_hidden_width=_optional_integer(fields, "readoutHiddenWidth"),
             readout_layers=integer(fields, "readoutLayers", defaults.readout_layers, minimum=0),
             bins=integer(fields, "bins", defaults.bins, minimum=2),
@@ -150,12 +162,76 @@ class CriticConfig:
 
 
 DEFAULT_NONCOMBAT_MAP_DEPTH = 2
+_CHARACTER_EXPERTS_FIELDS = frozenset({"layers", "sharedWidth", "expertWidth", "characters"})
 _MODEL_CONFIG_FIELDS = frozenset({
     "width", "heads", "historySlots", "historyLayers", "sceneLayers", "precision",
-    "feedForwardWidth", "critic", "embeddingWidth", "embeddingPrecision",
+    "feedForwardWidth", "critic", "characterExperts", "embeddingWidth", "embeddingPrecision",
     "embeddingNormalization", "historyWidth", "historyHeads", "noncombatMapDepth",
     "logitSoftcap",
 })
+
+
+@dataclass(frozen=True, slots=True)
+class CharacterExpertsConfig:
+    layers: str
+    shared_width: int
+    expert_width: int
+    characters: tuple[str, ...] = DEFAULT_CHARACTER_EXPERT_CHARACTERS
+
+    def __post_init__(self) -> None:
+        expanded = _expand_layer_letters(self.layers, field_name="characterExperts.layers")
+        if not fullmatch(r"[A-Z]+", expanded) or len(set(expanded)) != len(expanded):
+            raise ValueError(
+                "characterExperts.layers must contain distinct uppercase layer letters or ranges such as [G-L]"
+            )
+        object.__setattr__(self, "layers", expanded)
+        if type(self.shared_width) is not int or self.shared_width < 1:
+            raise ValueError("characterExperts.sharedWidth must be an integer of at least 1")
+        if type(self.expert_width) is not int or self.expert_width < 1:
+            raise ValueError("characterExperts.expertWidth must be an integer of at least 1")
+        if not self.characters:
+            raise ValueError("characterExperts.characters must be a nonempty list of character names")
+        normalized_seen: set[str] = set()
+        canonical: list[str] = []
+        for character in self.characters:
+            if not isinstance(character, str) or not character.strip():
+                raise ValueError("characterExperts.characters must contain nonempty character names")
+            trimmed = character.strip()
+            if not trimmed.isidentifier():
+                raise ValueError("characterExperts.characters must use plain identifier names without dots or spaces")
+            normalized = normalize_character_name(trimmed)
+            if not normalized or normalized in normalized_seen:
+                raise ValueError("characterExperts.characters must contain distinct character names")
+            normalized_seen.add(normalized)
+            canonical.append(trimmed)
+        object.__setattr__(self, "characters", tuple(canonical))
+
+    @classmethod
+    def from_json(cls, fields: JSONObject) -> CharacterExpertsConfig:
+        unknown = sorted(set(fields) - _CHARACTER_EXPERTS_FIELDS)
+        if unknown:
+            raise ValueError(f"Unknown characterExperts fields: {', '.join(unknown)}")
+        raw_characters = fields.get("characters")
+        if raw_characters is None:
+            characters = DEFAULT_CHARACTER_EXPERT_CHARACTERS
+        elif not isinstance(raw_characters, list) or not all(isinstance(item, str) for item in raw_characters):
+            raise ValueError("characterExperts.characters must be a list of character names")
+        else:
+            characters = tuple(raw_characters)
+        return cls(
+            layers=string(fields, "layers"),
+            shared_width=integer(fields, "sharedWidth", minimum=1),
+            expert_width=integer(fields, "expertWidth", minimum=1),
+            characters=characters,
+        )
+
+    def to_json(self) -> JSONObject:
+        return {
+            "layers": self.layers,
+            "sharedWidth": self.shared_width,
+            "expertWidth": self.expert_width,
+            "characters": list(self.characters),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,7 +243,8 @@ class ModelConfig:
     scene_schedule: str
     precision: Precision = "float32"
     feed_forward_width: int | None = None
-    critic: CriticConfig | None = None
+    critic: CriticConfig = CriticConfig()
+    character_experts: CharacterExpertsConfig | None = None
     embedding_width: int | None = None
     embedding_precision: Precision | None = None
     embedding_normalization: EmbeddingNormalization = "rmsnorm"
@@ -179,6 +256,8 @@ class ModelConfig:
     def __post_init__(self) -> None:
         actor, successor = parse_scene_schedule(self.scene_schedule)
         object.__setattr__(self, "scene_schedule", f"{actor} | {successor}")
+        if self.character_experts is not None and not set(self.character_experts.layers) <= set(actor):
+            raise ValueError("characterExperts.layers must be a subset of actor sceneLayers before '|'")
         if type(self.noncombat_map_depth) is not int or self.noncombat_map_depth < 0:
             raise ValueError("noncombatMapDepth must be a nonnegative integer")
         if self.logit_softcap is not None and (
@@ -223,7 +302,11 @@ class ModelConfig:
             raise ValueError("embeddingPrecision must be float32 or bfloat16")
         if embedding_normalization not in ("none", "rmsnorm"):
             raise ValueError("embeddingNormalization must be none or rmsnorm")
-        critic = fields.get("critic")
+        critic = CriticConfig.from_json(json_object(fields.get("critic"), "critic"))
+        character_experts = (
+            CharacterExpertsConfig.from_json(json_object(raw_experts, "characterExperts"))
+            if (raw_experts := fields.get("characterExperts")) is not None else None
+        )
         noncombat_map_depth = integer(fields, "noncombatMapDepth", DEFAULT_NONCOMBAT_MAP_DEPTH, minimum=0)
         if noncombat_map_depth > 2**31 - 1:
             raise ValueError("noncombatMapDepth must fit int32")
@@ -234,7 +317,8 @@ class ModelConfig:
             width, heads, history_slots, integer(fields, "historyLayers"), string(fields, "sceneLayers"),
             precision,
             feed_forward_width=_optional_integer(fields, "feedForwardWidth"),
-            critic=CriticConfig.from_json(json_object(critic, "critic")) if critic is not None else None,
+            critic=critic,
+            character_experts=character_experts,
             embedding_width=_optional_integer(fields, "embeddingWidth"),
             embedding_precision=embedding_precision, embedding_normalization=embedding_normalization,
             history_width=history_width, history_heads=history_heads,
@@ -249,7 +333,10 @@ class ModelConfig:
             "precision": self.precision,
             "embeddingNormalization": self.embedding_normalization,
             "noncombatMapDepth": self.noncombat_map_depth,
+            "critic": self.critic.to_json(),
         }
+        if self.character_experts is not None:
+            result["characterExperts"] = self.character_experts.to_json()
         optional = {
             "feedForwardWidth": self.feed_forward_width,
             "embeddingWidth": self.embedding_width, "embeddingPrecision": self.embedding_precision,
@@ -257,27 +344,7 @@ class ModelConfig:
             "logitSoftcap": self.logit_softcap,
         }
         result.update({key: value for key, value in optional.items() if value is not None})
-        if self.critic is not None:
-            result["critic"] = self.critic.to_json()
         return result
-
-
-_EXECUTION_OPTIONS = frozenset({
-    "rounds", "rolloutConcurrency", "rolloutBatchWaitMilliseconds",
-    "rolloutBatchSize", "rolloutBatchWorkLimit", "onlineMaximumInFlight",
-    "adaptiveRollout", "profileDeviceMemory", "mlxCacheLimitMiB",
-    "trainingMemoryBudgetMiB", "behaviorLogProbabilityTolerance", "maxPolicyLag",
-})
-
-_TRAINING_IDENTITY_DEFAULTS: JSONObject = {
-    "adamBetas": [0.9, 0.999], "adamEpsilon": 1e-8, "adamBiasCorrection": False,
-    "muonMomentum": 0.95, "muonNesterov": True, "muonNsSteps": 5,
-    "learningRateSchedule": "constant", "warmupUpdates": 0, "minLearningRateRatio": 0,
-    "criticValueReduction": "perDecision", "criticWarmupRounds": 0, "sceneEncoderEmaDecay": 0.98,
-    "differenceWeight": 1.0, "differenceGradCap": 0.2,
-    "updateEpochs": 1, "policyReduction": "episodeSum",
-    "combatEntropyWeight": 0.0, "betweenCombatEntropyWeight": 0.0,
-}
 
 
 def normalize_seed(value: str) -> str:
@@ -285,7 +352,9 @@ def normalize_seed(value: str) -> str:
 
 
 def _optimizer_configuration(fields: JSONObject) -> JSONObject:
-    name = string(fields, "optimizer", "adam")
+    name = string(fields, "optimizer", "muon")
+    if name != "muon":
+        raise ValueError("optimizer must be muon")
     rate = real(fields, "learningRate")
     betas = fields.get("adamBetas")
     if betas is None:
@@ -298,26 +367,16 @@ def _optimizer_configuration(fields: JSONObject) -> JSONObject:
         raise ValueError("learningRate must be positive")
     if epsilon < MIN_ADAM_EPSILON:
         raise ValueError("adamEpsilon must be at least the smallest positive normal FP32 value")
+    momentum = real(fields, "muonMomentum", 0.95)
+    if momentum >= 1:
+        raise ValueError("muonMomentum must be in [0, 1)")
     result: JSONObject = {
-        "kind": name, "learningRate": rate, "beta1": betas[0], "beta2": betas[1],
+        "kind": MOONLIGHT_MUON_KIND, "learningRate": rate, "beta1": betas[0], "beta2": betas[1],
         "epsilon": epsilon, "biasCorrection": flag(fields, "adamBiasCorrection"),
+        "weightDecay": real(fields, "weightDecay", 0.01),
+        "momentum": momentum, "nesterov": flag(fields, "muonNesterov", True),
+        "nsSteps": integer(fields, "muonNsSteps", 5),
     }
-    if name == "muon":
-        momentum = real(fields, "muonMomentum", 0.95)
-        if momentum >= 1:
-            raise ValueError("muonMomentum must be in [0, 1)")
-        result.update({
-            "kind": MOONLIGHT_MUON_KIND,
-            "weightDecay": real(fields, "weightDecay", 0.01),
-            "momentum": momentum, "nesterov": flag(fields, "muonNesterov", True),
-            "nsSteps": integer(fields, "muonNsSteps", 5),
-        })
-    elif name != "adam":
-        raise ValueError("optimizer must be adam or muon")
-    elif any(fields.get(key) is not None for key in (
-        "muonMomentum", "muonNesterov", "muonNsSteps", "weightDecay",
-    )):
-        raise ValueError("Muon and companion AdamW settings require optimizer: muon")
 
     schedule = string(fields, "learningRateSchedule", "constant")
     warmup = integer(fields, "warmupUpdates", 0, minimum=0)
@@ -424,13 +483,23 @@ class TrainingConfig:
         if engine.get("rngImplementation", NATIVE_RNG_IMPLEMENTATION) != NATIVE_RNG_IMPLEMENTATION:
             raise ValueError("Unsupported RNG implementation")
         act_pool = string(engine, "actPool", STANDARD_ACT_POOL)
-        if act_pool not in ACT_POOLS:
-            raise ValueError("Invalid engine actPool")
-        engine = {**engine, "actPool": act_pool, "rngMode": mode, "rngImplementation": NATIVE_RNG_IMPLEMENTATION}
+        if act_pool != STANDARD_ACT_POOL:
+            raise ValueError(f"engine.actPool must be {STANDARD_ACT_POOL}")
+        dotnet = string(engine, "dotnet", "dotnet")
+        engine = {
+            **engine, "dotnet": dotnet, "actPool": act_pool, "rngMode": mode,
+            "rngImplementation": NATIVE_RNG_IMPLEMENTATION,
+        }
         evaluation = fields.get("evaluation")
         for key in ("rounds", "groupsPerRound", "rolloutConcurrency"):
             integer(fields, key)
-        integer(fields, "maxPolicyLag", 0, minimum=0)
+        max_policy_lag = integer(fields, "maxPolicyLag", 0, minimum=0)
+        update_epochs = integer(fields, "updateEpochs", 1, minimum=1)
+        ppo_clip_epsilon = real(fields, "ppoClipEpsilon") if fields.get("ppoClipEpsilon") is not None else None
+        if ppo_clip_epsilon is not None and ppo_clip_epsilon <= 0:
+            raise ValueError("ppoClipEpsilon must be positive")
+        if (max_policy_lag > 0 or update_epochs > 1) and ppo_clip_epsilon is None:
+            raise ValueError("maxPolicyLag > 0 or updateEpochs > 1 requires a positive ppoClipEpsilon")
         if real(fields, "sceneEncoderEmaDecay", 0.98) >= 1:
             raise ValueError("sceneEncoderEmaDecay must be in [0, 1)")
         memory_budget_mib = integer(fields, "trainingMemoryBudgetMiB", DEFAULT_TRAINING_MEMORY_BUDGET_MIB)
@@ -443,18 +512,12 @@ class TrainingConfig:
         for key in ("rolloutBatchWaitMilliseconds", "mlxCacheLimitMiB"):
             if fields.get(key) is not None:
                 integer(fields, key, minimum=0)
-        flag(fields, "profileDeviceMemory")
         real(fields, "differenceWeight", 1.0)
         real(fields, "differenceGradCap", 0.2)
         if not real(fields, "behaviorLogProbabilityTolerance"):
             raise ValueError("behaviorLogProbabilityTolerance must be positive")
         _optimizer_configuration(fields)
-        if (adaptive := fields.get("adaptiveRollout")) is not None:
-            settings = json_object(adaptive, "adaptiveRollout")
-            integer(settings, "peakMLXBudgetMiB")
-            if real(settings, "queueWaitBudgetMilliseconds") <= 0:
-                raise ValueError("queueWaitBudgetMilliseconds must be positive")
-        for key in ("fork", "dotnet", "character", "locale"):
+        for key in ("fork", "character", "locale"):
             string(engine, key)
         ascension = _optional_integer(engine, "ascension", minimum=0)
         if ascension is not None and ascension > 10:
@@ -480,8 +543,8 @@ class TrainingConfig:
         characters = _rollout_characters(fields.get("rolloutCharacters"), string(engine, "character"))
         curriculum = None
         if (curriculum_fields := fields.get("curriculum")) is not None:
-            if act_pool != STANDARD_ACT_POOL or evaluation_object is None:
-                raise ValueError("curriculum requires standard_unlocked and a configured evaluation")
+            if evaluation_object is None:
+                raise ValueError("curriculum requires a configured evaluation")
             curriculum = CurriculumConfig.from_json(json_object(curriculum_fields, "curriculum"), ascension or 0)
         return cls(fields, engine, evaluation_object, memory_budget_mib, characters, curriculum)
 
@@ -492,40 +555,6 @@ class TrainingConfig:
     @property
     def max_policy_lag(self) -> int:
         return integer(self.fields, "maxPolicyLag", 0, minimum=0)
-
-    def experiment_id(self, model: ModelConfig) -> str:
-        contract: JSONObject = {key: value for key, value in self.fields.items() if key not in _EXECUTION_OPTIONS and value is not None}
-        for key, default in _TRAINING_IDENTITY_DEFAULTS.items():
-            if contract.get(key) == default:
-                del contract[key]
-        if model.critic is not None:
-            shared = real(contract, "criticCreditWeight", 0.5)
-            for key in ("combatCreditWeight", "betweenCombatCreditWeight"):
-                if contract.get(key) == shared:
-                    del contract[key]
-        contract["engine"] = self.engine
-        if self.rollout_characters == (self.engine["character"],):
-            contract.pop("rolloutCharacters", None)
-        else:
-            contract["rolloutCharacters"] = list(self.rollout_characters)
-        if self.curriculum is not None:
-            contract["curriculum"] = self.curriculum.to_json()
-        if self.evaluation is not None:
-            contract["evaluation"] = self.evaluation
-        if string(contract, "optimizer", "adam") == "adam":
-            contract.pop("optimizer", None)
-        else:
-            contract["optimizer"] = MOONLIGHT_MUON_KIND
-            contract["weightDecay"] = real(contract, "weightDecay", 0.01)
-        contract["trainingSeed"] = str(integer(contract, "trainingSeed", minimum=0))
-        identity: JSONObject = {
-            "model": model.to_json(), "model_input": "recipe-scene-input-v1",
-            "model_architecture": RECIPE_MODEL_ARCHITECTURE, "training": contract,
-            "score_target": "remaining-progress-v1",
-        }
-        if model.critic is not None:
-            identity["critic_target"] = "hl-gauss-td-lambda-v2"
-        return content_id("rloo-experiment-v1", identity)
 
     def optimizer_configuration(self) -> JSONObject:
         return _optimizer_configuration(self.fields)

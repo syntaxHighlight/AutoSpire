@@ -45,6 +45,7 @@ def recipe_policy(table_size: int, config: ModelConfig, *, critic_move_count: in
         relation_kinds=RELATIONS, compute_dtype=config.precision, heads=config.heads, schedule=config.scene_schedule,
         history_slots=config.history_slots, history_layers=config.history_layers, feed_forward=config.feed_forward_width,
         critic=config.critic, critic_move_count=critic_move_count,
+        character_experts=config.character_experts,
         embedding_width=config.embedding_width, embedding_precision=config.embedding_precision,
         embedding_normalization=config.embedding_normalization, history_width=config.history_width,
         history_heads=config.history_heads, noncombat_map_depth=config.noncombat_map_depth,
@@ -150,22 +151,22 @@ class RecipeActor:
         return await asyncio.get_running_loop().run_in_executor(self._executor, work)
 
     def _prepare_root(
-        self, decision: DecisionRecipes, cached_layout: SceneLayout | None,
+        self, decision: DecisionRecipes, cached_layout: SceneLayout | None, character: str | None = None,
     ) -> tuple[PreparedRecipeDecision, int, float]:
         started = perf_counter()
-        prepared = self.model.prepare_decision(decision, layout=cached_layout)
+        prepared = self.model.prepare_decision(decision, layout=cached_layout, character=character)
         work = prepared.entities.row_count + prepared.entities.indices.size
         root_work = work + self.model.scene_encoder.rollout_work(prepared.encoding)
         return prepared, root_work, perf_counter() - started
 
     async def __call__(
         self, run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
-        publish_prefix: RecipePrefixPublisher,
+        publish_prefix: RecipePrefixPublisher, *, character: str | None = None,
     ) -> Choice:
         position, history = self._histories.get(run_id, (0, None))
         cached_layout = steps[-1].after_scene if steps and steps[-1].after is decision else None
         prepared, root_work, prep_seconds = await asyncio.get_running_loop().run_in_executor(
-            self._prepare_executor, self._prepare_root, decision, cached_layout,
+            self._prepare_executor, self._prepare_root, decision, cached_layout, character,
         )
         self._preparation_total += prep_seconds
         root = await self._draw(_RootInputs(prepared, history, tuple(steps[position:])), seed, root_work)

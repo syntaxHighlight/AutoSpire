@@ -23,3 +23,11 @@ def json_object(value: JSONValue, name: str) -> JSONObject:
     if not isinstance(value, dict):
         raise ValueError(f"{name} must be an object")  # noqa: TRY004
     return value
+
+
+def wire_integer(value: JSONValue) -> int | None:
+    if type(value) is int:
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None

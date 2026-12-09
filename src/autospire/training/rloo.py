@@ -2,11 +2,10 @@
 
 from collections.abc import Iterator, Mapping, Sequence, Sized
 from contextlib import nullcontext
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from functools import partial
 from itertools import groupby
-from math import fsum, isfinite, log, sqrt
-from time import perf_counter
+from math import fsum, isfinite, sqrt
 from typing import Literal, Protocol, cast, runtime_checkable
 
 import mlx.core as mx
@@ -14,7 +13,7 @@ from mlx import nn
 from mlx.optimizers import MultiOptimizer, Optimizer
 from mlx.utils import tree_flatten, tree_map
 
-from autospire.config import integer, real, string
+from autospire.config import integer, normalize_character_name, real, string
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
 from autospire.mlx_model.critic import (
@@ -32,7 +31,6 @@ from autospire.training.critic_credit import (
 )
 
 _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
-_MAX_LOG_IMPORTANCE = log(2.0)
 _MAX_PPO_LOG_RATIO = 20.0
 _HISTORY_DISPATCH_COST = 4096
 # Co-pack short visible-scene trajectories into ~400-600 decision cohorts (peak GPU throughput sweet spot).
@@ -90,7 +88,6 @@ class TrainingParameterGroups:
 
     actor: _ParameterTree
     critic: _ParameterTree
-    joint: _ParameterTree
     history: _ParameterTree
 
 
@@ -105,7 +102,6 @@ class RLOOModel[Step: RLOOStep](Protocol):
 
     def training_memory_work(
         self, steps: Sequence[Step], *, include_policy: Sequence[bool], include_difference: Sequence[bool],
-        include_critic: Sequence[bool] | None = None,
     ) -> tuple[RecipeDecisionWork, ...]: ...
 
     def training_memory(self, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory: ...
@@ -129,14 +125,14 @@ class RLOOOptions:
     between_combat_lambda: float = 0.9
     combat_credit_weight: float | None = None
     between_combat_credit_weight: float | None = None
-    critic_value_reduction: _CriticValueReduction = "perDecision"
+    critic_value_reduction: _CriticValueReduction = "balancedByPhase"
     critic_warmup_rounds: int = 0
     max_grad_norm: float | None = None
     scene_encoder_ema_decay: float = 0.98
     difference_grad_cap: float | None = 0.2
     ppo_clip_epsilon: float | None = None
     update_epochs: int = 1
-    policy_reduction: _PolicyReduction = "episodeSum"
+    policy_reduction: _PolicyReduction = "balancedByPhase"
     advantage_norm_floor: float | None = None
     combat_entropy_weight: float = 0.0
     between_combat_entropy_weight: float = 0.0
@@ -200,27 +196,25 @@ class RLOOOptions:
         return self
 
     @classmethod
-    def from_config(cls, fields: JSONObject, *, critic_enabled: bool = False) -> RLOOOptions:
-        critic_keys = (
-            "criticValueWeight", "criticCreditWeight", "combatLambda", "betweenCombatLambda",
-            "combatCreditWeight", "betweenCombatCreditWeight", "criticValueReduction", "criticWarmupRounds",
-        )
-        if not critic_enabled and any(fields.get(key) is not None for key in critic_keys):
-            raise RLOOError("Critic training settings require a critic in the model configuration")
-        value_weight = real(fields, "criticValueWeight", 0.5) if critic_enabled else 0.0
-        if critic_enabled and not value_weight:
-            raise RLOOError("criticValueWeight must be positive when the model has a critic")
-        reduction = string(fields, "criticValueReduction", "perDecision")
+    def from_config(cls, fields: JSONObject) -> RLOOOptions:
+        value_weight = real(fields, "criticValueWeight", 0.5)
+        if not value_weight:
+            raise RLOOError("criticValueWeight must be positive")
+        reduction = string(fields, "criticValueReduction", "balancedByPhase")
         if reduction != "perDecision" and reduction != "balancedByPhase":
             raise RLOOError("criticValueReduction must be perDecision or balancedByPhase")
-        policy_reduction = string(fields, "policyReduction", "episodeSum")
+        policy_reduction = string(fields, "policyReduction", "balancedByPhase")
         if policy_reduction not in ("episodeSum", "perDecision", "balancedByPhase"):
             raise RLOOError("policyReduction must be episodeSum, perDecision, or balancedByPhase")
+        ppo_clip_epsilon = real(fields, "ppoClipEpsilon") if fields.get("ppoClipEpsilon") is not None else None
+        update_epochs = integer(fields, "updateEpochs", 1, minimum=1)
+        if integer(fields, "maxPolicyLag", 0, minimum=0) > 0 and ppo_clip_epsilon is None:
+            raise RLOOError("maxPolicyLag > 0 requires a positive ppoClipEpsilon")
         return cls(
             difference_weight=real(fields, "differenceWeight", 1.0),
             behavior_log_probability_tolerance=real(fields, "behaviorLogProbabilityTolerance"),
             critic_value_weight=value_weight,
-            critic_credit_weight=real(fields, "criticCreditWeight", 0.5) if critic_enabled else 0.0,
+            critic_credit_weight=real(fields, "criticCreditWeight", 0.5),
             combat_lambda=real(fields, "combatLambda", 0.95),
             between_combat_lambda=real(fields, "betweenCombatLambda", 0.9),
             combat_credit_weight=real(fields, "combatCreditWeight") if fields.get("combatCreditWeight") is not None else None,
@@ -231,8 +225,8 @@ class RLOOOptions:
             max_grad_norm=real(fields, "maxGradNorm") if fields.get("maxGradNorm") is not None else None,
             scene_encoder_ema_decay=real(fields, "sceneEncoderEmaDecay", 0.98),
             difference_grad_cap=real(fields, "differenceGradCap", 0.2),
-            ppo_clip_epsilon=real(fields, "ppoClipEpsilon") if fields.get("ppoClipEpsilon") is not None else None,
-            update_epochs=integer(fields, "updateEpochs", 1, minimum=1),
+            ppo_clip_epsilon=ppo_clip_epsilon,
+            update_epochs=update_epochs,
             policy_reduction=cast(_PolicyReduction, policy_reduction),
             advantage_norm_floor=(real(fields, "advantageNormFloor")
                                   if fields.get("advantageNormFloor") is not None else None),
@@ -248,44 +242,6 @@ class Rollout[Step: RLOOStep]:
     behavior_log_probabilities: Sequence[float]
     critic_inputs: Sequence[CriticInputs | None] | None = None
     critic_credit: Sequence[CriticCreditStep] | None = None
-
-
-@dataclass(slots=True)
-class RLOODeviceProfile:
-    """Synchronized stage timing and active MLX bytes for one RLOO update."""
-
-    phases: dict[str, float] = field(default_factory=dict)
-    intervals: list[JSONObject] = field(default_factory=list)
-    peak_active_bytes: int = 0
-    shared_peak_window: bool = False
-
-    def start(self) -> tuple[float, int]:
-        active = mx.get_active_memory()
-        # The device also serves inference between training packets.
-        self.peak_active_bytes = max(self.peak_active_bytes, mx.get_peak_memory())
-        if not self.shared_peak_window:
-            mx.reset_peak_memory()
-        return perf_counter(), active
-
-    def record(
-        self, phase: str, start: tuple[float, int], evaluation: float, *, episodes: int = 0, decisions: int = 0,
-    ) -> None:
-        finished = perf_counter()
-        graph_seconds, evaluation_seconds = evaluation - start[0], finished - evaluation
-        active = mx.get_active_memory()
-        peak = max(start[1], active, mx.get_peak_memory())
-        self.peak_active_bytes = max(self.peak_active_bytes, peak)
-        for name, elapsed in ((f"{phase}_graph", graph_seconds), (f"{phase}_evaluation", evaluation_seconds)):
-            self.phases[name] = self.phases.get(name, 0.0) + elapsed
-        self.intervals.append({
-            "phase": phase, "episodes": episodes, "decisions": decisions,
-            "started_monotonic_seconds": start[0], "finished_monotonic_seconds": finished,
-            "graph_seconds": graph_seconds, "evaluation_seconds": evaluation_seconds,
-            "initial_active_bytes": start[1], "peak_active_bytes": peak, "evaluated_active_bytes": active,
-        })
-
-    def to_json(self) -> JSONObject:
-        return {"phase_seconds": self.phases, "intervals": list(self.intervals), "peak_active_bytes": self.peak_active_bytes}
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,7 +261,6 @@ class RLOOMetrics:
     multi_episode_batch_count: int = 0
     max_episode_batch_width: int = 0
     history_adjoint_cohort_count: int = 0
-    device_profile: RLOODeviceProfile | None = None
     estimated_peak_active_bytes: int | None = None
     mean_abs_advantage: float | None = None
     nonzero_advantage_fraction: float | None = None
@@ -522,7 +477,6 @@ class _RecipeEpisodeWork[Step: RLOOStep]:
     block: _Block[Step]
     positions: tuple[tuple[int, RecipeDecisionWork], ...]
     history_rows: int
-    history_recipe_terms: int
     history_pool_rows: int
     history_pool_length: int
     largest_scene: int
@@ -558,31 +512,33 @@ def _pack_batches[Step: RLOOStep](
     return tuple(batches)
 
 
-def _singleton_peak(memory: RecipeTrainingMemory, shape: RecipeDecisionWork, *, separate_critic: bool) -> int:
+def _singleton_peak(memory: RecipeTrainingMemory, shape: RecipeDecisionWork) -> int:
     critic_tokens = shape.critic_tokens
     actor_peak = memory.scene(
         0, shape.scene_rows, shape.scene_pairs, shape.scene_auxiliary_rows, 0,
-        critic_count=int(critic_tokens > 0 and not separate_critic), critic_tokens=critic_tokens,
-        critic_pool_records=shape.critic_pool_records,
         successor_rows=shape.successor_rows, successor_pairs=shape.successor_pairs,
         successor_readout=(int(shape.successor_readout_rows > 0), shape.successor_rows, shape.successor_readout_rows),
         teacher_rows=shape.teacher_rows, teacher_auxiliary=shape.teacher_auxiliary_rows,
         root_score_bytes=shape.root_score_bytes,
-        recipe_terms=shape.scene_recipe_terms, teacher_recipe_terms=shape.teacher_recipe_terms,
     ).peak_bytes
-    if separate_critic and critic_tokens:
+    if critic_tokens:
         return max(actor_peak, memory.critic(
             0, 1, critic_tokens, critic_tokens, 0, pool_records=shape.critic_pool_records,
-            recipe_terms=shape.public_recipe_terms,
         ).peak_bytes)
     return actor_peak
 
 
+def _step_character_key(step: object) -> str | None:
+    value = getattr(step, "character", None)
+    return normalize_character_name(value) if isinstance(value, str) and value else None
+
+
 def _plan_recipe_update[Step: RLOOStep](
     model: RLOOModel[Step], episodes: Sequence[_Episode[Step]], *, memory: RecipeTrainingMemory,
-    budget_bytes: int, optimizer_peak_bytes: int, separate_critic: bool,
+    budget_bytes: int, optimizer_peak_bytes: int,
 ) -> _RecipeMemoryPlan[Step]:
     """Plan consecutive history cohorts, then device sweeps within each cohort."""
+    use_character_groups = bool(getattr(model, "has_character_experts", False))
     work: list[_RecipeEpisodeWork[Step]] = []
     for episode in episodes:
         positions = tuple(i for i, (choice, covered) in enumerate(zip(episode.choices, episode.covered, strict=True))
@@ -594,7 +550,6 @@ def _plan_recipe_update[Step: RLOOStep](
             continue
         estimates = model.training_memory_work(
             episode.steps, include_policy=episode.choices, include_difference=episode.covered,
-            include_critic=(True,) * len(episode.steps) if has_critic and not separate_critic else None,
         )
         if episode.critic is not None:
             estimates = tuple(
@@ -606,21 +561,26 @@ def _plan_recipe_update[Step: RLOOStep](
                 for shape, inputs in zip(estimates, episode.critic.inputs, strict=True)
             )
         scenes = tuple((position, estimates[position]) for position in positions)
-        largest_scene = max(_singleton_peak(memory, shape, separate_critic=separate_critic) for _, shape in scenes)
+        largest_scene = max(_singleton_peak(memory, shape) for _, shape in scenes)
         history = estimates[:positions[-1]]
         rows = sum(estimate.history_rows for estimate in history)
-        recipe_terms = sum(estimate.history_recipe_terms for estimate in history)
         pool_rows = sum(estimate.history_pool_rows for estimate in history)
         pool_length = max((estimate.history_pool_rows for estimate in history), default=0)
         block = _Block(episode, positions)
         # Visible combat scenes and their successors fit in two attention tiles.
-        # Use their packing preference only when the actor has its own batches.
         actor_scenes = sum(shape.scene_rows > 0 for _, shape in scenes)
         short_actor_scenes = sum(0 < shape.scene_rows <= _SHORT_ACTOR_SCENE_ROWS
                                  and shape.successor_rows <= _SHORT_ACTOR_SCENE_ROWS for _, shape in scenes)
-        mostly_short_actor_scenes = (not has_critic or separate_critic) and 4 * short_actor_scenes > 3 * actor_scenes
-        work.append(_RecipeEpisodeWork(block, scenes, rows, recipe_terms, pool_rows, pool_length, largest_scene,
+        mostly_short_actor_scenes = 4 * short_actor_scenes > 3 * actor_scenes
+        work.append(_RecipeEpisodeWork(block, scenes, rows, pool_rows, pool_length, largest_scene,
                                        mostly_short_actor_scenes, block.has_signal))
+
+    if use_character_groups and len(work) > 1:
+        grouped: dict[str | None, list[_RecipeEpisodeWork[Step]]] = {}
+        for item in work:
+            key = _step_character_key(item.block.episode.steps[item.block.positions[0]])
+            grouped.setdefault(key, []).append(item)
+        work = [item for group in grouped.values() for item in group]
 
     peak = memory.active_bytes
     if any(row.has_signal for row in work):
@@ -629,7 +589,7 @@ def _plan_recipe_update[Step: RLOOStep](
             raise RLOOError(f"Training memory budget {budget_bytes} bytes cannot fit the estimated optimizer peak of {peak} bytes")
 
     def history_candidates(start: int) -> Iterator[BatchCandidate]:
-        rows = steps = longest = largest_scene = pool_rows = pool_length = recipe_terms = 0
+        rows = steps = longest = largest_scene = pool_rows = pool_length = 0
         dispatch = _HISTORY_DISPATCH_COST
         previous_mostly_short = False
         for index in range(start, len(work)):
@@ -637,7 +597,6 @@ def _plan_recipe_update[Step: RLOOStep](
             length = item.block.positions[-1]
             width = index - start + 1
             rows += item.history_rows
-            recipe_terms += item.history_recipe_terms
             steps += length
             longest = max(longest, length)
             largest_scene = max(largest_scene, item.largest_scene)
@@ -649,7 +608,7 @@ def _plan_recipe_update[Step: RLOOStep](
             previous_mostly_short = item.mostly_short_actor_scenes
             resident = memory.history_resident_bytes(width, longest)
             history_peak, padded_work = memory.history_peak(
-                width, longest, rows, steps, pool_length, pool_rows=pool_rows, recipe_terms=recipe_terms,
+                width, longest, rows, steps, pool_length, pool_rows=pool_rows,
             )
             required = max(history_peak, largest_scene + resident)
             if required > budget_bytes:
@@ -671,23 +630,40 @@ def _plan_recipe_update[Step: RLOOStep](
         resident = memory.history_resident_bytes(len(cohort), max(row.block.positions[-1] for row in cohort))
         positions = tuple((row.block.episode, position, shape) for row in cohort for position, shape in row.positions)
 
-        actor_positions = positions
-        critic_positions: tuple[_RecipePosition[Step], ...] = ()
-        if separate_critic:
-            actor_positions = tuple(row for row in positions if row[0].choices[row[1]] or row[0].covered[row[1]])
-            critic_positions = tuple(row for row in positions if row[2].critic_tokens)
-        actor_plan = memory.plan_scenes(
-            tuple(shape for _, _, shape in actor_positions), resident_bytes=resident, budget_bytes=budget_bytes,
-            separate_critic=separate_critic,
-        ) if actor_positions else ()
+        actor_positions = tuple(row for row in positions if row[0].choices[row[1]] or row[0].covered[row[1]])
+        critic_positions = tuple(row for row in positions if row[2].critic_tokens)
+        actor_batches: list[tuple[_Block[Step], ...]] = []
+        if actor_positions:
+            if use_character_groups:
+                by_character: dict[str | None, list[_RecipePosition[Step]]] = {}
+                for entry in actor_positions:
+                    key = _step_character_key(entry[0].steps[entry[1]])
+                    by_character.setdefault(key, []).append(entry)
+                for group_positions in by_character.values():
+                    group_plan = memory.plan_scenes(
+                        tuple(shape for _, _, shape in group_positions),
+                        resident_bytes=resident, budget_bytes=budget_bytes,
+                    )
+                    assert group_plan is not None  # Cohort admission checked both singleton bounds.
+                    for batch in group_plan:
+                        peak = max(peak, batch.peak_bytes)
+                    actor_batches.extend(_pack_batches(group_positions, group_plan))
+            else:
+                actor_plan = memory.plan_scenes(
+                    tuple(shape for _, _, shape in actor_positions), resident_bytes=resident, budget_bytes=budget_bytes,
+                )
+                assert actor_plan is not None  # Cohort admission checked both singleton bounds.
+                for batch in actor_plan:
+                    peak = max(peak, batch.peak_bytes)
+                actor_batches.extend(_pack_batches(actor_positions, actor_plan))
         critic_plan = memory.plan_critic(
             tuple(shape for _, _, shape in critic_positions), resident_bytes=resident, budget_bytes=budget_bytes,
         ) if critic_positions else ()
-        assert actor_plan is not None and critic_plan is not None  # Cohort admission checked both singleton bounds.
-        for batch in (*actor_plan, *critic_plan):
+        assert critic_plan is not None  # Cohort admission checked both singleton bounds.
+        for batch in critic_plan:
             peak = max(peak, batch.peak_bytes)
         peak = max(peak, history_batch.peak_bytes)
-        cohorts.append(_RecipeCohort(tuple(row.block for row in cohort), _pack_batches(actor_positions, actor_plan),
+        cohorts.append(_RecipeCohort(tuple(row.block for row in cohort), tuple(actor_batches),
                                      _pack_batches(critic_positions, critic_plan)))
     return _RecipeMemoryPlan(tuple(cohorts), peak)
 
@@ -723,7 +699,7 @@ def _critic_value_report(
 
 def _block_loss[Step: RLOOStep](
     block: _Block[Step], losses: _ModelLosses, difference_scale: float, options: RLOOOptions,
-    *, debug_validation: bool, audit_behavior: bool, stale_behavior: bool,
+    *, debug_validation: bool, audit_behavior: bool,
     advantages: tuple[float, ...] | None, policy_scales: _PolicyScales,
 ) -> tuple[_LossReport, mx.array | None]:
     episode = block.episode
@@ -796,13 +772,6 @@ def _block_loss[Step: RLOOStep](
                 clipped = mx.stop_gradient((mx.abs(ratio - 1.0) > eps).astype(mx.float32))
                 clip_sum = mx.sum(clipped * active_adv)
                 clip_denom = mx.sum(active_adv)
-            elif stale_behavior:
-                behavior = mx.array([episode.behavior_logs[pos] for pos in score_positions], dtype=mx.float32)
-                log_ratio = mx.clip(current - behavior, -_MAX_PPO_LOG_RATIO, _MAX_PPO_LOG_RATIO)
-                ratio_detached = mx.stop_gradient(mx.exp(mx.minimum(current - behavior, _MAX_LOG_IMPORTANCE)))
-                per_step_policy = -(current * ratio_detached) * adv
-                kl_sum = mx.sum(mx.stop_gradient((mx.exp(log_ratio) - 1.0) - log_ratio))
-                kl_count = mx.array(float(len(score_positions)), dtype=mx.float32)
             else:
                 per_step_policy = -current * adv
 
@@ -832,14 +801,14 @@ def _block_loss[Step: RLOOStep](
 
 def _stack_reports[Step: RLOOStep](
     blocks: tuple[_Block[Step], ...], losses: Sequence[_ModelLosses], difference_scale: float, options: RLOOOptions,
-    *, debug_validation: bool, audit_behavior: bool, stale_behavior: bool,
+    *, debug_validation: bool, audit_behavior: bool,
     advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales,
 ) -> tuple[mx.array, mx.array | None]:
     reports, worst = [], []
     for block, loss in zip(blocks, losses, strict=True):
         report, position = _block_loss(
             block, loss, difference_scale, options, debug_validation=debug_validation, audit_behavior=audit_behavior,
-            stale_behavior=stale_behavior, advantages=advantages_by_episode.get(block.episode.index),
+            advantages=advantages_by_episode.get(block.episode.index),
             policy_scales=policy_scales,
         )
         reports.append(report)
@@ -858,13 +827,24 @@ def _add_gradient(total: mx.array, gradient: mx.array) -> mx.array:
     return total + gradient.astype(mx.float32)
 
 
+def _merge_gradients(total: _ParameterNode, gradient: _ParameterNode) -> _ParameterNode:
+    if isinstance(total, dict) and isinstance(gradient, dict):
+        merged = dict(total)
+        for key, value in gradient.items():
+            merged[key] = _merge_gradients(total[key], value) if key in total else tree_map(_float32, value)
+        return merged
+    if isinstance(total, list) and isinstance(gradient, list):
+        return [_merge_gradients(left, right) for left, right in zip(total, gradient, strict=True)]
+    if isinstance(total, tuple) and isinstance(gradient, tuple):
+        return tuple(_merge_gradients(left, right) for left, right in zip(total, gradient, strict=True))
+    assert isinstance(total, mx.array) and isinstance(gradient, mx.array)
+    return _add_gradient(total, gradient)
+
+
 def _accumulate(total: _ParameterTree | None, gradients: _ParameterTree) -> _ParameterTree:
     if total is None:
         return tree_map(_float32, gradients)
-    return total | {
-        name: tree_map(_add_gradient, total[name], gradient) if name in total else tree_map(_float32, gradient)
-        for name, gradient in gradients.items()
-    }
+    return cast(_ParameterTree, _merge_gradients(total, gradients))
 
 
 @dataclass(slots=True)
@@ -878,10 +858,8 @@ class _CohortAdjoint[Step: RLOOStep]:
 
     @classmethod
     def prepare(
-        cls, model: RLOOModel[Step], episodes: Sequence[_Block[Step]], profile: RLOODeviceProfile | None,
-        *, debug_validation: bool,
+        cls, model: RLOOModel[Step], episodes: Sequence[_Block[Step]], *, debug_validation: bool,
     ) -> _CohortAdjoint[Step]:
-        started = profile.start() if profile is not None else None
         queries = tuple((block.episode.steps, block.positions[-1]) for block in episodes)
         prepare_batch = getattr(model, "prepare_history_batch", None)
         encode_prepared = getattr(model, "encode_prepared_history", None)
@@ -897,10 +875,7 @@ class _CohortAdjoint[Step: RLOOStep]:
             for readout, (_, position) in zip(readouts, queries, strict=True)
         )):
             raise RLOOError("RLOO history readouts must cover every position in its requested causal prefix")
-        evaluating = perf_counter() if started is not None else 0.0
         mx.eval(readouts)
-        if profile is not None and started is not None:
-            profile.record("history_forward", started, evaluating, episodes=len(episodes))
         indices = {block.episode.index: index for index, block in enumerate(episodes)}
         return cls(model, queries, indices, readouts, [None] * len(episodes), prepared_history)
 
@@ -948,7 +923,7 @@ class _CohortAdjoint[Step: RLOOStep]:
 
 def _collect_critic_credit_and_targets[Step: RLOOStep](
     model: _CriticRLOOModel[Step], memory_plan: _RecipeMemoryPlan[Step], options: RLOOOptions,
-    profile: RLOODeviceProfile | None, *, debug_validation: bool,
+    *, debug_validation: bool,
 ) -> tuple[dict[int, tuple[float, ...]], dict[int, tuple[float, ...]], _CohortAdjoint[Step] | None]:
     """Compute frozen Critic values once per round to derive two-timescale GAE and TD(lambda) targets."""
     values: dict[int, list[float]] = {}
@@ -957,14 +932,13 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
     for cohort in memory_plan.cohorts:
         if not cohort.critic_batches:
             continue
-        adjoint = _CohortAdjoint.prepare(model, cohort.episodes, profile, debug_validation=debug_validation)
+        adjoint = _CohortAdjoint.prepare(model, cohort.episodes, debug_validation=debug_validation)
         for block in cohort.episodes:
             if block.episode.critic is not None:
                 values[block.episode.index] = []
         for blocks in cohort.critic_batches:
             entries = tuple((block, data) for block in blocks if (data := block.episode.critic) is not None)
             assert len(entries) == len(blocks)
-            started = profile.start() if profile is not None else None
             positions = tuple(mx.array(block.positions, dtype=mx.int32) for block in blocks)
             selected = adjoint.select(blocks, positions)
             requests = tuple(block.request for block in blocks)
@@ -973,10 +947,7 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
             if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] < 2:
                 raise RLOOError("Invalid frozen critic predictions")
             expected = hl_gauss_expected_value(logits)
-            evaluating = perf_counter() if started is not None else 0.0
             mx.eval(expected)
-            if profile is not None and started is not None:
-                profile.record("critic_value_forward", started, evaluating, episodes=len(blocks), decisions=len(private))
             ordered = cast(list[float], expected.tolist())
             if not all(map(isfinite, ordered)):
                 raise RLOOError("Invalid frozen critic predictions")
@@ -1086,7 +1057,7 @@ def _cohort_critic_backward[Step: RLOOStep](
     module: nn.Module, model: _CriticRLOOModel[Step], params: _ParameterTree,
     cohort: _RecipeCohort[Step], adjoint: _CohortAdjoint[Step], gradients: _ParameterTree | None,
     options: RLOOOptions, critic_scales: tuple[float, float], td_targets: Mapping[int, tuple[float, ...]],
-    profile: RLOODeviceProfile | None, *, debug_validation: bool,
+    *, debug_validation: bool,
 ) -> tuple[list[mx.array], _ParameterTree | None]:
     """Train HL-Gauss Critic cross-entropy against TD(lambda) targets in bounded device batches."""
     def objective(
@@ -1115,7 +1086,6 @@ def _cohort_critic_backward[Step: RLOOStep](
     for blocks in cohort.critic_batches:
         entries = tuple((block, data) for block in blocks if (data := block.episode.critic) is not None)
         assert len(entries) == len(blocks)
-        started = profile.start() if profile is not None else None
         positions = tuple(mx.array(block.positions, dtype=mx.int32) for block in blocks)
         selected = adjoint.select(blocks, positions)
         requests = tuple(block.request for block in blocks)
@@ -1133,10 +1103,7 @@ def _cohort_critic_backward[Step: RLOOStep](
             mx.stack((mx.isfinite(total) & mx.all(mx.isfinite(stats)), _finite({"historyCotangents": cotangents})))
             if debug_validation else None
         )
-        evaluating = perf_counter() if started is not None else 0.0
         mx.eval(gradients, cotangents, stats, flags)
-        if profile is not None and started is not None:
-            profile.record("critic_gradient_batch", started, evaluating, episodes=len(blocks), decisions=len(private))
         if flags is not None:
             total_finite, cotangents_finite = flags.tolist()
             if not total_finite:
@@ -1150,10 +1117,9 @@ def _cohort_critic_backward[Step: RLOOStep](
 def _differentiate_device_batch[Step: RLOOStep](
     module: nn.Module, parameters: TrainingParameterGroups, blocks: tuple[_Block[Step], ...], difference_scale: float,
     options: RLOOOptions, adjoint: _CohortAdjoint[Step], gradients: _ParameterTree | None,
-    profile: RLOODeviceProfile | None, *, debug_validation: bool, audit_behavior: bool, stale_behavior: bool,
+    *, debug_validation: bool, audit_behavior: bool,
     advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales,
 ) -> tuple[mx.array, _ParameterTree | None, float | None, mx.array | None]:
-    started = profile.start() if profile is not None else None
     positions = tuple(mx.array(block.positions, dtype=mx.int32) for block in blocks)
     selected = adjoint.select(blocks, positions)
     requests = tuple(block.request for block in blocks)
@@ -1175,7 +1141,7 @@ def _differentiate_device_batch[Step: RLOOStep](
         return _stack_reports(
             blocks, losses, difference_scale, options,
             debug_validation=debug_validation, audit_behavior=audit_behavior,
-            stale_behavior=stale_behavior, advantages_by_episode=advantages_by_episode,
+            advantages_by_episode=advantages_by_episode,
             policy_scales=policy_scales,
         )
 
@@ -1187,11 +1153,19 @@ def _differentiate_device_batch[Step: RLOOStep](
     with target_scope:
         if not actor_signal:
             values, worst_positions = report(selected)
-            phase = "audit_batch" if audit_behavior else "metrics_batch"
-            evaluating = perf_counter() if started is not None else 0.0
             mx.eval(values, worst_positions)
         else:
             params = parameters.actor
+            filter_actor = getattr(adjoint.model, "actor_parameters_for_characters", None)
+            if filter_actor is not None:
+                batch_characters = tuple(
+                    getattr(block.episode.steps[position], "character", None)
+                    for block in blocks
+                    for position in block.positions
+                    if block.episode.covered[position]
+                    or (block.episode.policy_signal and block.episode.choices[position])
+                )
+                params = filter_actor(params, batch_characters)
             if use_pcgrad:
                 stats_probe = mx.zeros((5,), dtype=mx.float32)
 
@@ -1228,13 +1202,7 @@ def _differentiate_device_batch[Step: RLOOStep](
             gradients = _accumulate(gradients, block_gradients)
             if debug_validation:
                 flags = mx.stack((mx.isfinite(total), _finite({"historyCotangents": cotangents})))
-            phase = "gradient_batch"
-            evaluating = perf_counter() if started is not None else 0.0
             mx.eval(gradients, cotangents, values, worst_positions, flags, pcgrad_stats)
-
-    if profile is not None and started is not None:
-        profile.record(phase, started, evaluating, episodes=len(blocks),
-                       decisions=sum(len(block.positions) for block in blocks))
 
     max_error = None
     if worst_positions is not None:
@@ -1284,23 +1252,47 @@ def _gradient_norm_parts(tree: _ParameterTree) -> tuple[mx.array, mx.array]:
     return normalizer, squared
 
 
+def _ensure_optimizer_initialized(optimizer: Optimizer, params: _ParameterTree) -> None:
+    sub_optimizers = getattr(optimizer, "optimizers", (optimizer,))
+    if any(not getattr(sub, "_initialized", True) for sub in sub_optimizers):
+        optimizer.init(params)
+
+
+def _zero_fill_missing(params: _ParameterTree, gradients: _ParameterTree) -> _ParameterTree:
+    def zero_without_character_experts(node: _ParameterNode) -> _ParameterNode:
+        if isinstance(node, dict):
+            return {
+                key: zero_without_character_experts(value)
+                for key, value in node.items()
+                if key != "character_experts"
+            }
+        if isinstance(node, list):
+            return [zero_without_character_experts(item) for item in node]
+        if isinstance(node, tuple):
+            return tuple(zero_without_character_experts(item) for item in node)
+        return mx.zeros(node.shape, dtype=mx.float32)
+
+    return {
+        name: cast(_ParameterNode, zero_without_character_experts(value))
+        for name, value in params.items()
+        if name not in gradients
+    }
+
+
 def _publish_update(
-    model: nn.Module, optimizer: Optimizer, params: _ParameterTree, grads: _ParameterTree, profile: RLOODeviceProfile | None,
+    model: nn.Module, optimizer: Optimizer, params: _ParameterTree, grads: _ParameterTree,
 ) -> None:
-    started = profile.start() if profile is not None else None
     # Optimizers replace slots while building their lazy update. Preserve the
     # prior tree until that update materializes and the model can take ownership.
     original_state = tree_map(lambda array: array, optimizer.state)
     try:
+        _ensure_optimizer_initialized(optimizer, params)
         next_params = optimizer.apply_gradients(grads, params)
         finite = _finite({"parameters": next_params, "optimizer": optimizer.state})
-        evaluating = perf_counter() if started is not None else 0.0
         mx.eval(next_params, optimizer.state, finite)
         if not finite.item():
             raise RLOOError("Nonfinite RLOO optimizer update")
         model.update(next_params)
-        if profile is not None and started is not None:
-            profile.record("optimizer", started, evaluating)
     except BaseException:
         model.update(params)
         optimizer.state = original_state
@@ -1326,7 +1318,7 @@ def _critic_explained_variance(
 
 def _compute_update[Step: RLOOStep](
     model: RLOOModel[Step], episodes: Sequence[_Episode[Step]], *, group_count: int, tied_groups: int,
-    policy_decisions: int, options: RLOOOptions, debug_validation: bool, profile: RLOODeviceProfile | None,
+    policy_decisions: int, options: RLOOOptions, debug_validation: bool,
     memory_plan: _RecipeMemoryPlan[Step], critic_model: _CriticRLOOModel[Step] | None, stale_behavior: bool,
     parameters: TrainingParameterGroups,
     advantages_by_episode: Mapping[int, tuple[float, ...]],
@@ -1366,11 +1358,11 @@ def _compute_update[Step: RLOOStep](
         if cohort_index == 0 and reused_adjoint is not None:
             adjoint = reused_adjoint
         else:
-            adjoint = _CohortAdjoint.prepare(model, cohort.episodes, profile, debug_validation=debug_validation)
+            adjoint = _CohortAdjoint.prepare(model, cohort.episodes, debug_validation=debug_validation)
         if critic_model is not None and cohort.critic_batches:
             value_reports, gradients = _cohort_critic_backward(
                 model, critic_model, parameters.critic, cohort, adjoint, gradients, options, critic_scales,
-                td_targets, profile, debug_validation=debug_validation,
+                td_targets, debug_validation=debug_validation,
             )
             critic_batches.extend(value_reports)
             critic_device_batches += len(cohort.critic_batches)
@@ -1391,9 +1383,9 @@ def _compute_update[Step: RLOOStep](
             multi_episode_batches += len(blocks) > 1
             max_width = max(max_width, len(blocks))
             values, gradients, batch_error, batch_pcgrad = _differentiate_device_batch(
-                model, parameters, blocks, difference_scale, options, adjoint, gradients, profile,
+                model, parameters, blocks, difference_scale, options, adjoint, gradients,
                 debug_validation=debug_validation, audit_behavior=audit_behavior,
-                stale_behavior=stale_behavior, advantages_by_episode=advantages_by_episode,
+                advantages_by_episode=advantages_by_episode,
                 policy_scales=policy_scales,
             )
             metrics_batches.append(values)
@@ -1402,18 +1394,14 @@ def _compute_update[Step: RLOOStep](
             if batch_error is not None:
                 max_error = batch_error if max_error is None else max(max_error, batch_error)
 
-        started = profile.start() if profile is not None else None
         history_gradient = adjoint.gradient(model, parameters.history) if train_history else None
         if history_gradient is not None:
             contraction, contribution = history_gradient
             gradients = _accumulate(gradients, contribution)
-            evaluating = perf_counter() if started is not None else 0.0
             mx.eval(gradients)
             if debug_validation and not isfinite(contraction.item()):
                 raise RLOOError("Nonfinite RLOO history gradient")
             adjoint_cohorts += 1
-            if profile is not None and started is not None:
-                profile.record("history_backward", started, evaluating, episodes=len(adjoint.queries))
             del history_gradient, contraction, contribution
         del adjoint
 
@@ -1464,7 +1452,7 @@ def _compute_update[Step: RLOOStep](
     return _ComputedUpdate(RLOOMetrics(
         objective_value, policy_loss, difference_loss, max_error, group_count, tied_groups, policy_decisions,
         policy_objective_decisions, difference_decisions, difference_decisions - policy_and_difference,
-        gradients is not None, device_batches, multi_episode_batches, max_width, adjoint_cohorts, profile,
+        gradients is not None, device_batches, multi_episode_batches, max_width, adjoint_cohorts,
         estimated_peak_active_bytes=memory_plan.peak_bytes,
         critic_value_loss=value_loss if critic_decisions else None,
         critic_explained_variance=explained_variance,
@@ -1503,18 +1491,15 @@ def _checked_objective(options: RLOOOptions, policy_loss: float, difference_loss
 
 def _validate_and_publish(
     model: nn.Module, optimizer: Optimizer, params: _ParameterTree, gradients: _ParameterTree | None,
-    profile: RLOODeviceProfile | None,
     *, max_grad_norm: float | None, debug_validation: bool,
 ) -> tuple[float | None, float | None]:
     norm = clip_scale = None
     if gradients is not None:
         # Each contribution only adds to the FP32 buffer. An infinity or NaN
         # therefore remains nonfinite until the final pre-optimizer audit.
-        started = profile.start() if profile is not None else None
         finite = _finite(gradients)
-        report_norm = max_grad_norm is not None or debug_validation or profile is not None
+        report_norm = max_grad_norm is not None or debug_validation
         norm_parts = _gradient_norm_parts(gradients) if report_norm else None
-        evaluating = perf_counter() if started is not None else 0.0
         if norm_parts is not None:
             mx.eval(finite, *norm_parts)
         if not finite.item():
@@ -1523,8 +1508,6 @@ def _validate_and_publish(
             normalizer, squared = norm_parts
             norm = float(normalizer.item()) * sqrt(float(squared.item()))
             clip_scale = max_grad_norm / norm if max_grad_norm is not None and norm > max_grad_norm else 1.0
-        if profile is not None and started is not None:
-            profile.record("gradient_validation", started, evaluating)
         if clip_scale is not None and clip_scale < 1.0:
             if 0.0 < clip_scale < 2**-126:
                 # Preserve a representable clipped result when the scale itself is subnormal.
@@ -1532,25 +1515,25 @@ def _validate_and_publish(
                 gradients = tree_map(lambda gradient: (gradient * root) * root, gradients)
             else:
                 gradients = tree_map(lambda gradient: gradient * clip_scale, gradients)
-        # Unused branches have zero derivatives. Preserve their optimizer momentum and decay.
-        missing = {name: tree_map(lambda parameter: mx.zeros(parameter.shape, dtype=mx.float32), value)
-                   for name, value in params.items() if name not in gradients}
-        gradients |= missing
-        _publish_update(model, optimizer, params, gradients, profile)
+        # Unused shared branches have zero derivatives. Keep absent character experts omitted
+        # so the optimizer skips weight decay and momentum decay for unseen characters.
+        gradients |= _zero_fill_missing(params, gradients)
+        _publish_update(model, optimizer, params, gradients)
     return norm, clip_scale
 
 
 def train_rloo[Step: RLOOStep](
     model: RLOOModel[Step], optimizer: Optimizer, groups: Sequence[Sequence[Rollout[Step]]], *,
     options: RLOOOptions, training_memory_budget_bytes: int, auxiliary: Sequence[Sequence[Step]] = (),
-    debug_validation: bool = False, profile_device_memory: bool = False, stale_behavior: bool = False,
-    shared_peak_window: bool = False,
+    debug_validation: bool = False, stale_behavior: bool = False,
 ) -> RLOOMetrics:
     """Apply whole-run RLOO/PPO + two-timescale HL-Gauss Critic updates over one or more epochs."""
     if not isinstance(model, nn.Module):
         raise TypeError("RLOO model must be an MLX module")
     if type(training_memory_budget_bytes) is not int or training_memory_budget_bytes <= 0:
         raise RLOOError("Training memory planning requires a positive byte budget")
+    if stale_behavior and options.ppo_clip_epsilon is None:
+        raise RLOOError("Stale behavior rollouts require ppoClipEpsilon")
     critic_model = None
     if options.critic_value_weight:
         if not isinstance(model, _CriticRLOOModel):
@@ -1559,8 +1542,6 @@ def train_rloo[Step: RLOOStep](
     episodes, tied_groups, policy_decisions = _prepare(
         groups, auxiliary, options, debug_validation=debug_validation, stale_behavior=stale_behavior,
     )
-    profile = RLOODeviceProfile(shared_peak_window=shared_peak_window) if profile_device_memory else None
-    planning = perf_counter() if profile is not None else 0.0
     mx.eval(model.parameters(), optimizer.state)
     encoder_ema = model if isinstance(model, SceneEncoderEMA) else None
     if encoder_ema is not None and options.difference_enabled:
@@ -1571,17 +1552,14 @@ def train_rloo[Step: RLOOStep](
     memory_plan = _plan_recipe_update(
         model, episodes, memory=memory, budget_bytes=training_memory_budget_bytes,
         optimizer_peak_bytes=memory.optimizer_peak(muon=isinstance(optimizer, MultiOptimizer)),
-        separate_critic=critic_model is not None,
     )
-    if profile is not None:
-        profile.phases["batch_planning"] = perf_counter() - planning
 
     reused_adjoint: _CohortAdjoint[Step] | None = None
     raw_advantages: dict[int, tuple[float, ...]] = {}
     td_targets: dict[int, tuple[float, ...]] = {}
     if critic_model is not None:
         raw_advantages, td_targets, reused_adjoint = _collect_critic_credit_and_targets(
-            critic_model, memory_plan, options, profile, debug_validation=debug_validation,
+            critic_model, memory_plan, options, debug_validation=debug_validation,
         )
     advantages_by_episode = _build_policy_advantages(episodes, raw_advantages, options)
     policy_scales = _compute_policy_scales(episodes, options)
@@ -1598,7 +1576,7 @@ def train_rloo[Step: RLOOStep](
         computed = _compute_update(
             model, episodes, group_count=len(groups), tied_groups=tied_groups,
             policy_decisions=policy_decisions, options=options,
-            debug_validation=debug_validation, profile=profile, memory_plan=memory_plan,
+            debug_validation=debug_validation, memory_plan=memory_plan,
             critic_model=critic_model, stale_behavior=epoch_stale,
             parameters=model.training_parameter_groups(epoch_params),
             advantages_by_episode=advantages_by_episode,
@@ -1610,7 +1588,7 @@ def train_rloo[Step: RLOOStep](
             reused_adjoint = None
             first_max_error = computed.metrics.max_behavior_log_probability_error
         gradient_norm, gradient_clip_scale = _validate_and_publish(
-            model, optimizer, epoch_params, computed.gradients, profile,
+            model, optimizer, epoch_params, computed.gradients,
             max_grad_norm=options.max_grad_norm, debug_validation=debug_validation,
         )
         if computed.metrics.did_update:

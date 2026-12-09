@@ -38,14 +38,22 @@ def _line(label: str, style: str = "") -> Text:
 def _model_lines(event: JSONObject) -> tuple[Text, ...]:
     model = json_object(event["model_configuration"], "Model configuration")
     parameters = cast(int, event["parameter_count"])
-    critic = model.get("critic")
-    layers = None if critic is None else json_object(critic, "Critic configuration")["layers"]
-    critic_label = "关闭" if layers is None else f"{layers} 层" if layers else "池化"
+    active = cast(int | None, event.get("active_parameter_count"))
+    layers = json_object(model["critic"], "Critic configuration")["layers"]
+    param_summary = f"{parameters:,} 参数" if active is None else f"{parameters:,} 参数（激活 {active:,}）"
+    scene_line = f"场景编码 · 宽度 {model['width']} · {model['heads']} 个头 · {model['sceneLayers']}"
+    if (raw_experts := model.get("characterExperts")) is not None:
+        experts = json_object(raw_experts, "Character experts configuration")
+        chars = experts["characters"]
+        char_count = len(chars) if isinstance(chars, list) else 0
+        scene_line += (
+            f" · 角色专家 {experts['layers']} ({experts['sharedWidth']}+{experts['expertWidth']}×{char_count})"
+        )
     return (
-        _line(f"模型 · {parameters:,} 参数 · {model['precision']} · {event['optimizer']}", "bold"),
-        _line(f"场景编码 · 宽度 {model['width']} · {model['heads']} 个头 · {model['sceneLayers']}"),
+        _line(f"模型 · {param_summary} · {model['precision']} · {event['optimizer']}", "bold"),
+        _line(scene_line),
         _line(f"MinGRU · {model['historySlots']} 个槽 · {model['historyLayers']} 层"
-              f" · 宽度 {model.get('historyWidth', model['width'])}  |  Critic · {critic_label}"),
+              f" · 宽度 {model.get('historyWidth', model['width'])}  |  Critic · {layers} 层"),
         _line(f"实验目录 {event['experiment_dir']}", "dim"),
     )
 

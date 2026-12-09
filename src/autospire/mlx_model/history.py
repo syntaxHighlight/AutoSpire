@@ -14,7 +14,7 @@ from mlx import nn
 from kernels.mlx_affine_scan import affine_scan
 from kernels.mlx_scene_attention import packed_scene_readout_attention
 
-from .layers import PolicyAttention, pad_tokens, policy_linear, policy_norm
+from .layers import pad_tokens, policy_linear, policy_norm
 from .recipe_embedding import split_packed_rows
 
 
@@ -33,19 +33,15 @@ class HistoryMinGRU(nn.Module):
     def __call__(
         self, sequence: mx.array, initial_states: Sequence[mx.array] | None = None,
     ) -> tuple[mx.array, tuple[mx.array, ...]]:
-        episodes, steps, width = sequence.shape
+        episodes, _, width = sequence.shape
         dtype = sequence.dtype
-        # Packed rows have no resets. Causal outputs from right padding are
-        # discarded by the caller, so padding cannot affect a retained prefix.
-        reset = mx.zeros((episodes, steps), dtype=mx.bool_)
-        valid = mx.ones((episodes, steps), dtype=mx.bool_)
         states: list[mx.array] = []
         for index, layer in enumerate(self.layers):
             gate, candidate = self._project(layer, sequence)
             initial = (
                 mx.zeros((episodes, width), dtype=mx.float32) if initial_states is None else initial_states[index]
             )
-            hidden = affine_scan(gate, candidate, initial, reset, valid)
+            hidden = affine_scan(gate, candidate, initial)
             states.append(hidden[:, -1])
             sequence = hidden
         return sequence.astype(dtype), tuple(states)
@@ -72,14 +68,8 @@ class HistoryMinGRU(nn.Module):
 
 @dataclass(frozen=True, slots=True)
 class CausalCache:
-    count: int
     latest: mx.array
     recurrent: tuple[mx.array, ...]
-
-    @property
-    def bytes(self) -> int:
-        readout_bytes = 0 if self.latest is self.recurrent[-1] else self.latest.nbytes
-        return readout_bytes + sum(layer.nbytes for layer in self.recurrent)
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +91,7 @@ class HistoryEncoder(nn.Module):
         self.slots = slots
         self.pooling_queries = mx.random.normal((slots, width), scale=1 / math.sqrt(width))
         key_width = width if input_width is None else input_width
-        self.pooling_attention = PolicyAttention(width, heads, key_input_dims=key_width)
+        self.pooling_attention = nn.MultiHeadAttention(width, heads, key_input_dims=key_width)
         self.mingru = HistoryMinGRU(width, layers)
         self.readout_norm = nn.RMSNorm(width)
         self.readout = nn.Linear(width, self.output_width)
@@ -139,18 +129,6 @@ class HistoryEncoder(nn.Module):
     def empty_history(self, dtype: mx.Dtype) -> mx.array:
         return mx.zeros((self.slots, self.output_width), dtype=dtype)
 
-    def read(self, step_vectors: mx.array) -> mx.array:
-        if not step_vectors.shape[0]:
-            return self.empty_history(step_vectors.dtype)
-        return self.read_prefix_batch(step_vectors[None])[0, -1]
-
-    def read_all(self, step_vectors: mx.array) -> mx.array:
-        return self.read_packed((step_vectors,))[0]
-
-    def read_prefix_batch(self, batch: mx.array) -> mx.array:
-        """Read the causal prefix ending at each position of a nonempty packed batch."""
-        return self._project_readout(self._scan_prefix_batch(batch))
-
     def _scan_prefix_batch(self, batch: mx.array) -> mx.array:
         episodes, steps, slots, width = batch.shape
         sequence, _ = self.mingru(self._slot_sequences(batch))
@@ -178,11 +156,6 @@ class HistoryEncoder(nn.Module):
         carry_bytes = len(self.mingru.layers) * self.slots * self.width * mx.float32.size
         return carry_bytes + self.slots * self.output_width * dtype.size
 
-    def extend_cache(self, cache: CausalCache | None, steps: Sequence[mx.array]) -> CausalCache:
-        if not steps:
-            raise ValueError("extending a history cache requires settled steps")
-        return self._advance_recurrent((RecurrentPrefix(cache, steps),))[0]
-
     def extend_recurrent_caches(self, prefixes: Sequence[RecurrentPrefix]) -> list[CausalCache]:
         by_length: defaultdict[int, list[int]] = defaultdict(list)
         for i, prefix in enumerate(prefixes):
@@ -207,17 +180,14 @@ class HistoryEncoder(nn.Module):
         states = self.mingru.advance(self._slot_sequences(inputs), initial)
         readouts = self._project_readout(states[-1].astype(inputs.dtype))
         if len(prefixes) == 1:
-            only = prefixes[0]
-            count = (0 if only.cache is None else only.cache.count) + len(only.steps)
-            return [CausalCache(count, readouts, recurrent=states)]
+            return [CausalCache(readouts, recurrent=states)]
         states_by_episode = tuple(state.reshape(len(prefixes), self.slots, self.width) for state in states)
         readouts = readouts.reshape(len(prefixes), self.slots, self.output_width)
         outputs: list[CausalCache] = []
-        for index, prefix in enumerate(prefixes):
-            count = (0 if prefix.cache is None else prefix.cache.count) + len(prefix.steps)
+        for index in range(len(prefixes)):
             row = mx.array([index], dtype=mx.int32)
             # Take a row rather than retaining the other runs' state allocation.
             recurrent = tuple(state[row].reshape(self.slots, self.width) for state in states_by_episode)
             latest = readouts[row].reshape(self.slots, self.output_width)
-            outputs.append(CausalCache(count, latest, recurrent=recurrent))
+            outputs.append(CausalCache(latest, recurrent=recurrent))
         return outputs

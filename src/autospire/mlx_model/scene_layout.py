@@ -54,7 +54,6 @@ class SceneLayout:
     row_count: int
     retained: tuple[int, ...] | None
     positions: tuple[int, ...]
-    combat_row: int | None
     folds: tuple[tuple[RecipeRelation, ...], ...]
     relations: tuple[RecipeRelation, ...]
     owner_tags: tuple[tuple[int, int], ...] = ()
@@ -340,7 +339,7 @@ def scene_layout(
 
     if not hidden and not folds and not visible_map_edges:
         return SceneLayout(
-            row_count, None, tuple(range(row_count)), combat.start if combat else None,
+            row_count, None, tuple(range(row_count)),
             (), retained_relations, owner_tags, (), 0, frozenset(operands | preview_operands),
             noncombat_map_depth,
         )
@@ -350,7 +349,7 @@ def scene_layout(
     for position, row in enumerate(retained):
         positions[row] = position
     return SceneLayout(
-        row_count, retained, tuple(positions), combat.start if combat else None,
+        row_count, retained, tuple(positions),
         folds, retained_relations, owner_tags, visible_map_edges, map_hops,
         frozenset(operands | preview_operands), noncombat_map_depth,
     )

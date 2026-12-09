@@ -5,7 +5,7 @@ from math import sqrt
 
 from mlx import core as mx
 from mlx import nn
-from mlx.optimizers import Adam, AdamW, MultiOptimizer, Muon, Optimizer, cosine_decay
+from mlx.optimizers import AdamW, MultiOptimizer, Muon, Optimizer, cosine_decay
 
 from autospire.config import (
     MIN_ADAM_EPSILON,
@@ -18,12 +18,10 @@ from autospire.config import (
 from autospire.json_types import JSONObject
 
 _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
-_MUON_CONFIG_FIELDS = ("weightDecay", "momentum", "nesterov", "nsSteps")
 LEARNING_RATE_SCHEDULE_FIELDS = (
     ("learningRateSchedule", "learning_rate_schedule"), ("warmupUpdates", "warmup_updates"),
     ("decayUpdates", "decay_updates"), ("minLearningRateRatio", "min_learning_rate_ratio"),
 )
-_SHARED_CONFIG_FIELDS = ("beta1", "beta2", "epsilon", "biasCorrection", *(key for key, _ in LEARNING_RATE_SCHEDULE_FIELDS))
 type _Schedule = Callable[[mx.array], mx.array]
 
 
@@ -99,8 +97,10 @@ def _scheduled_rate(base: float, ratio: _Schedule | None) -> float | _Schedule:
 
 
 def make_optimizer(model: nn.Module, config: JSONObject) -> Optimizer:
-    """Build an MLX optimizer from the canonical training/checkpoint settings."""
+    """Build the Moonlight Muon + companion AdamW optimizer from training settings."""
     name = string(config, "kind")
+    if name != MOONLIGHT_MUON_KIND:
+        raise OptimizerConfigError(f"Unsupported RLOO optimizer {name!r}; expected {MOONLIGHT_MUON_KIND!r}")
     learning_rate = real(config, "learningRate")
     beta1, beta2 = real(config, "beta1"), real(config, "beta2")
     epsilon = real(config, "epsilon")
@@ -111,12 +111,6 @@ def make_optimizer(model: nn.Module, config: JSONObject) -> Optimizer:
     betas = [beta1, beta2]
     ratio = _schedule_ratio(config)
     rate = _scheduled_rate(learning_rate, ratio)
-    if name == "adam":
-        if any(key in config for key in _MUON_CONFIG_FIELDS):
-            raise OptimizerConfigError("Adam does not take Muon or AdamW options")
-        return Adam(rate, betas=betas, eps=epsilon, bias_correction=bias_correction)
-    if name != MOONLIGHT_MUON_KIND:
-        raise OptimizerConfigError(f"Unknown RLOO optimizer {name!r}")
     weight_decay = real(config, "weightDecay")
     momentum = real(config, "momentum")
     if weight_decay > _FLOAT32_MAX or momentum >= 1:
@@ -130,12 +124,6 @@ def make_optimizer(model: nn.Module, config: JSONObject) -> Optimizer:
         ],
         [lambda path, _gradient: path in names],
     )
-
-
-def adam_comparison_configuration(config: JSONObject) -> JSONObject:
-    """Use the companion's rate and settings shared with the Adam baseline."""
-    return {"kind": "adam", "learningRate": config["learningRate"],
-            **{key: config[key] for key in _SHARED_CONFIG_FIELDS if key in config}}
 
 
 def optimizer_learning_rates(optimizer: Optimizer) -> JSONObject:

@@ -23,8 +23,8 @@ _ACTIVE_WINDOW_SECONDS = 120.0
 _UI_HTML_PATH = Path(__file__).with_name("dashboard_ui.html")
 
 _CONFIG_FIELDS = (
-    "experiment_id", "rounds", "groups_per_round", "group_size", "rollout_concurrency",
-    "history_architecture", "optimizer", "training_seed", "learning_rate", "character",
+    "rounds", "groups_per_round", "group_size", "rollout_concurrency",
+    "optimizer", "training_seed", "learning_rate", "character",
     "ascension", "max_policy_lag", "rollout_characters", "critic_move_count", "critic_bins",
     "critic_value_weight", "critic_credit_weight", "difference_weight", "difference_grad_cap",
     "ppo_clip_epsilon", "update_epochs", "policy_reduction", "advantage_norm_floor",

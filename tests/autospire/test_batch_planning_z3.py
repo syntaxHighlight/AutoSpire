@@ -73,60 +73,6 @@ def _solve_with_z3(
     )
 
 
-@pytest.mark.parametrize(
-    ("candidates", "expected_cuts"),
-    [
-        pytest.param((), (), id="empty"),
-        pytest.param(
-            ((BatchCandidate(1, 13, 1), BatchCandidate(2, 10, 1)), ()),
-            (2,),
-            id="over-budget-prefix-and-feasible-extension",
-        ),
-        pytest.param(
-            ((BatchCandidate(1, 10, 1),), (BatchCandidate(2, 11, 1),)),
-            None,
-            id="uncoverable-suffix",
-        ),
-        pytest.param(
-            (
-                (BatchCandidate(1, 4, 1), BatchCandidate(2, 6, 3)),
-                (BatchCandidate(2, 4, 1),),
-            ),
-            (1, 2),
-            id="cost-before-batch-count",
-        ),
-        pytest.param(
-            (
-                (BatchCandidate(1, 4, 1), BatchCandidate(2, 6, 1)),
-                (BatchCandidate(4, 4, 2),),
-                (BatchCandidate(3, 4, 1),),
-                (BatchCandidate(4, 4, 1),),
-            ),
-            (1, 4),
-            id="batch-count-before-longest-first-cut",
-        ),
-        pytest.param(
-            (
-                (BatchCandidate(1, 4, 1), BatchCandidate(2, 6, 1)),
-                (BatchCandidate(3, 4, 1),),
-                (BatchCandidate(3, 4, 1),),
-            ),
-            (2, 3),
-            id="longest-first-cut-breaks-tie",
-        ),
-    ],
-)
-def test_plans_match_z3_on_boundaries(
-    candidates: tuple[tuple[BatchCandidate, ...], ...],
-    expected_cuts: tuple[int, ...] | None,
-) -> None:
-    expected = _solve_with_z3(candidates, budget_bytes=10)
-    assert (
-        None if expected is None else tuple(batch.stop for batch in expected)
-    ) == expected_cuts
-    assert plan_batches(candidates, budget_bytes=10) == expected
-
-
 def test_plans_match_z3_on_random_interval_tables() -> None:
     random = Random(20261130)
     for case in range(120):

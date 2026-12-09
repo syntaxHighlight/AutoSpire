@@ -1,5 +1,6 @@
-"""Shared setup for training, checkpoint collection, and fixed replay."""
+"""Shared setup for online RLOO training."""
 
+import json
 import os
 import tempfile
 from collections.abc import Callable
@@ -11,14 +12,9 @@ from mlx import nn
 from mlx.optimizers import Optimizer
 from mlx.utils import tree_flatten, tree_unflatten
 
-from autospire.config import ModelConfig, TrainingConfig, integer, string
-from autospire.identity import canonical_json, is_content_id
-from autospire.json_types import JSONValue
-from autospire.training.checkpoint import (
-    CheckpointMetadata,
-    _sync_directory,
-    read_checkpoint_metadata,
-)
+from autospire.config import TrainingConfig, integer, real
+from autospire.json_types import JSONObject, JSONValue
+from autospire.training.checkpoint import _sync_directory
 from autospire.training.optimizing import make_optimizer
 
 _MIB = 1024 * 1024
@@ -36,7 +32,7 @@ class SceneEncoderEMA(Protocol):
 
 
 def _write_json(path: Path, value: JSONValue, *, durable: bool = False) -> None:
-    data = canonical_json(value) + b"\n"
+    data = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.") as stream:
         stream.write(data)
         stream.flush()
@@ -62,10 +58,18 @@ def _restore_scene_ema(model: nn.Module, state: dict[str, mx.array]) -> None:
         })
 
 
-def _optimizer(model: nn.Module, metadata: CheckpointMetadata, state: dict[str, mx.array]) -> Optimizer:
+def _optimizer(model: nn.Module, optimizer_configuration: JSONObject, state: dict[str, mx.array]) -> Optimizer:
     _restore_scene_ema(model, state)
-    optimizer = make_optimizer(model, metadata.optimizer_configuration)
+    optimizer = make_optimizer(model, optimizer_configuration)
     optimizer.state = tree_unflatten([(key, value) for key, value in state.items() if not key.startswith(_EMA_PREFIX)])
+    base_lr = real(optimizer_configuration, "learningRate")
+    sub_optimizers = getattr(optimizer, "optimizers", (optimizer,))
+    for sub in sub_optimizers:
+        schedulers = getattr(sub, "_schedulers", {})
+        if "learning_rate" in schedulers:
+            sub.learning_rate = schedulers["learning_rate"](sub.step)
+        else:
+            sub.learning_rate = base_lr
     return optimizer
 
 
@@ -73,19 +77,3 @@ def _configure_memory(configuration: TrainingConfig) -> None:
     fields = configuration.fields
     if fields.get("mlxCacheLimitMiB") is not None:
         mx.set_cache_limit(integer(fields, "mlxCacheLimitMiB", minimum=0) * _MIB)
-
-
-def _critic_move_vocabulary(metadata: CheckpointMetadata, model: ModelConfig) -> tuple[str, int] | None:
-    if model.critic is None:
-        return None
-    move_id = string(metadata.vocabulary, "criticMoveVocabularyID")
-    if not is_content_id(move_id):
-        raise ValueError("Critic checkpoint requires a valid critic move vocabulary ID")
-    return move_id, integer(metadata.vocabulary, "criticMoveCount")
-
-
-def _read_recipe_checkpoint_metadata(path: Path) -> CheckpointMetadata:
-    prefix, separator, suffix = path.name.partition("-")
-    if prefix != "round" or not separator or not suffix.isascii() or not suffix.isdigit() or str(int(suffix)) != suffix:
-        raise ValueError("Expected a Python checkpoint directory named round-N")
-    return read_checkpoint_metadata(path.parent, int(suffix))

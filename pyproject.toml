@@ -11,7 +11,6 @@ dependencies = [
   "mlx==0.32.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
   "numpy==2.5.5",
   "protobuf-py==0.7.0",
-  "rfc8785==0.1.4",
   "rich==15.0.0",
   "ruamel.yaml==0.19.1",
 ]

@@ -2,19 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import os
+from base64 import b64encode
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from autospire.engine import RunTarget
+from autospire import public_decision_pb as wire
+from autospire.engine import GAME_BUILD, RunTarget
+from autospire.engine.catalog import CatalogSources, build_definition_catalog
 from autospire.engine.session import (
+    EffectiveStart,
     EngineOptions,
     EnginePool,
     EngineRuntime,
     EngineSession,
-    StartedRun,
+    StartedRecipeRun,
     StartFailure,
     _effective_start,
 )
@@ -25,10 +29,14 @@ from autospire.engine.transport import (
     EngineTransport,
 )
 from autospire.json_types import JSONObject
+from autospire.mlx_model.inputs import EntityVocabulary
+from autospire.recipe_wire import RecipeWireReply
+from autospire.recipes import RecipeVocabulary
 
-_OPTIONS = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
+_OPTIONS = EngineOptions(Path("vendor/sts2-cli"))
 _TRACE = CommandTrace("start_run", 2, "error", 1, 1.0, 1.0, 1.0, None)
 _EXACT = {"rng_mode": "exact", "rng_implementation": "native_v1"}
+_VOCABULARY = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="TEST-VOCAB"), 1)
 
 
 def _start_failure(attempted: bool | None, *, warm: bool) -> StartFailure:
@@ -58,8 +66,15 @@ class _FakeSession:
     def can_reuse(self) -> bool:
         return self.started and self.is_running
 
-    async def start_run(self, seed: str, *, reuse: bool = False, native_archive: Path | None = None) -> StartedRun:
-        assert native_archive is None
+    async def install_recipe_vocabulary(
+        self, vocabulary: wire.RecipeVocabulary, *, critic_inputs: bool = False,
+    ) -> None:
+        assert vocabulary.vocabulary_id == _VOCABULARY.message.vocabulary_id and not critic_inputs
+
+    async def start_recipe_run(
+        self, seed: str, *, reuse: bool = False, target: RunTarget | None = None,
+    ) -> StartedRecipeRun:
+        assert target is None
         self.starts.append((seed, reuse))
         self.started = True
         if reuse and self.warm_failure is not None:
@@ -67,10 +82,11 @@ class _FakeSession:
             raise self.warm_failure
         if reuse:
             self.reuse_count += 1
-        return StartedRun(
-            seed, "CHARACTER.IRONCLAD", 0, "standard_unlocked", {}, _TRACE, reuse,
+        effective = EffectiveStart(
+            seed, "CHARACTER.IRONCLAD", 0, "standard_unlocked",
             rng_mode="exact", rng_implementation="native_v1",
         )
+        return StartedRecipeRun({}, b"", _TRACE, effective, reuse)
 
     async def close(self) -> JSONObject:
         if self.is_running:
@@ -91,20 +107,168 @@ def test_rng_mode_is_validated_and_explicit_in_native_commands() -> None:
         replace(_OPTIONS, rng_mode="distribution_equivalent")
 
 
-def test_act_pool_defaults_to_standard_and_native_profile_uses_reported_start() -> None:
+def test_act_pool_is_fixed_to_standard_unlocked() -> None:
     assert _OPTIONS.start_command("SAMPLE")["act_pool"] == "standard_unlocked"
     assert _OPTIONS.start_command("SAMPLE", preflight=True)["act_pool"] == "standard_unlocked"
-    profile = replace(_OPTIONS, act_pool="native_profile")
-    command = profile.start_command("SAMPLE")
-    assert command["act_pool"] == "native_profile" and "ascension" not in command
+    with pytest.raises(ValueError, match="act pool"):
+        replace(_OPTIONS, act_pool="native_profile")
     receipt: JSONObject = {
-        "seed": "NATIVESEED", "character": "CHARACTER.IRONCLAD", "ascension": 6,
+        "seed": "SAMPLE", "character": "CHARACTER.IRONCLAD", "ascension": 0,
         "act_pool": "native_profile", **_EXACT,
     }
-    effective = _effective_start(profile, "SAMPLE", receipt)
-    assert (effective.seed, effective.ascension, effective.act_pool) == ("NATIVESEED", 6, "native_profile")
     with pytest.raises(EngineError, match="effective start"):
         _effective_start(_OPTIONS, "SAMPLE", receipt)
+
+
+def test_runtime_resolve_accepts_custom_path_prefers_local_dotnet_and_falls_back_to_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fork = tmp_path / "fork"
+    assembly = fork / "src/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll"
+    assembly.parent.mkdir(parents=True)
+    assembly.write_bytes(b"headless")
+    game = fork / "lib/sts2.dll"
+    game.parent.mkdir(parents=True)
+    game.write_bytes(b"game")
+    custom_dotnet = tmp_path / "custom-dir/my-dotnet"
+    custom_dotnet.parent.mkdir(parents=True)
+    custom_dotnet.write_bytes(b"#!/bin/sh\n")
+    custom_dotnet.chmod(0o755)
+
+    runtime = EngineRuntime.resolve(EngineOptions(Path("fork"), custom_dotnet, repository=tmp_path))
+    assert runtime.host == custom_dotnet.resolve()
+    assert runtime.assembly == assembly.resolve()
+    assert runtime.game == game.resolve()
+    assert runtime.environment["STS2_LIB"] == str((fork / "lib").resolve())
+
+    # Without .local/runtime/dotnet/dotnet, default Path("dotnet") falls back to PATH.
+    monkeypatch.setattr("autospire.engine.session.shutil.which", lambda name: str(custom_dotnet) if name == "dotnet" else None)
+    via_path = EngineRuntime.resolve(EngineOptions(Path("fork"), Path("dotnet"), repository=tmp_path))
+    assert via_path.host == custom_dotnet.resolve()
+
+    # When .local/runtime/dotnet/dotnet exists and is executable, default Path("dotnet") prefers it over PATH.
+    local_dotnet = tmp_path / ".local/runtime/dotnet/dotnet"
+    local_dotnet.parent.mkdir(parents=True)
+    local_dotnet.write_bytes(b"#!/bin/sh\n")
+    local_dotnet.chmod(0o755)
+    via_local = EngineRuntime.resolve(EngineOptions(Path("fork"), Path("dotnet"), repository=tmp_path))
+    assert via_local.host == local_dotnet.resolve()
+
+    custom_dotnet.chmod(0o644)
+    with pytest.raises(EngineError, match="not executable"):
+        EngineRuntime.resolve(EngineOptions(Path("fork"), custom_dotnet, repository=tmp_path))
+
+
+def test_runtime_resolve_falls_back_to_sts2_game_dir_when_fork_lib_lacks_game_dll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fork = tmp_path / "fork"
+    assembly = fork / "src/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll"
+    assembly.parent.mkdir(parents=True)
+    assembly.write_bytes(b"headless")
+    custom_dotnet = tmp_path / "dotnet"
+    custom_dotnet.write_bytes(b"#!/bin/sh\n")
+    custom_dotnet.chmod(0o755)
+    options = EngineOptions(Path("fork"), custom_dotnet, repository=tmp_path)
+
+    monkeypatch.delenv("STS2_GAME_DIR", raising=False)
+    with pytest.raises(EngineError, match="native game assembly"):
+        EngineRuntime.resolve(options)
+
+    empty_dir = tmp_path / "empty-game-dir"
+    empty_dir.mkdir()
+    monkeypatch.setenv("STS2_GAME_DIR", str(empty_dir))
+    with pytest.raises(EngineError, match="native game assembly"):
+        EngineRuntime.resolve(options)
+
+    installed_dir = tmp_path / "installed-game"
+    installed_dir.mkdir()
+    installed_game = installed_dir / "sts2.dll"
+    installed_game.write_bytes(b"installed-game")
+    monkeypatch.setenv("STS2_GAME_DIR", str(installed_dir))
+    fallback = EngineRuntime.resolve(options)
+    assert fallback.game == installed_game.resolve()
+    assert fallback.environment["STS2_LIB"] == str((fork / "lib").resolve())
+
+    local_game = fork / "lib/sts2.dll"
+    local_game.parent.mkdir(parents=True)
+    local_game.write_bytes(b"local-game")
+    preferred = EngineRuntime.resolve(options)
+    assert preferred.game == local_game.resolve()
+
+
+def test_install_recipe_vocabulary_caches_binding_and_validates_handshake() -> None:
+    async def run() -> None:
+        vocabulary = wire.RecipeVocabulary(vocabulary_id="VOCAB-1", definitions=["CARD.STRIKE"])
+        other = wire.RecipeVocabulary(vocabulary_id="VOCAB-2", definitions=["CARD.DEFEND"])
+        expected_payload = b64encode(vocabulary.to_binary()).decode("ascii")
+        trace = CommandTrace("autospire_install_recipe_vocabulary", 1, "recipe_vocabulary_installed", 16, 1.0, 1.0, 1.0, None)
+        sent: list[JSONObject] = []
+
+        async def send_reply(command: JSONObject) -> EngineReply:
+            sent.append(dict(command))
+            vocab_id = "VOCAB-2" if len(sent) == 3 else "VOCAB-1"
+            frame: JSONObject = {"type": "recipe_vocabulary_installed", "vocabulary_id": vocab_id}
+            if command.get("critic_inputs"):
+                frame["critic_move_count"] = 12.0
+                frame["critic_move_vocabulary_id"] = "MOVES-V1"
+            return EngineReply(frame, b"", trace)
+
+        transport = AsyncMock(spec=EngineTransport)
+        transport.send_reply.side_effect = send_reply
+        session = EngineSession(_OPTIONS, Mock(spec=EngineRuntime, options=_OPTIONS), transport)
+
+        await session.install_recipe_vocabulary(vocabulary)
+        await session.install_recipe_vocabulary(vocabulary)
+        assert sent == [{"cmd": "autospire_install_recipe_vocabulary", "vocabulary": expected_payload}]
+        assert session.critic_move_count == 0 and session.critic_move_vocabulary_id is None
+
+        await session.install_recipe_vocabulary(vocabulary, critic_inputs=True)
+        await session.install_recipe_vocabulary(vocabulary, critic_inputs=True)
+        assert len(sent) == 2
+        assert sent[1] == {
+            "cmd": "autospire_install_recipe_vocabulary", "vocabulary": expected_payload, "critic_inputs": True,
+        }
+        assert session.critic_move_count == 12 and session.critic_move_vocabulary_id == "MOVES-V1"
+
+        await session.install_recipe_vocabulary(other)
+        assert len(sent) == 3
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("critic_inputs", "reply_frame", "error"), [
+    (False, {"type": "recipe_vocabulary_installed", "vocabulary_id": "WRONG"}, "did not install the model recipe vocabulary"),
+    (False, {"type": "other", "vocabulary_id": "TEST-VOCAB"}, "did not install the model recipe vocabulary"),
+    (True, {"type": "recipe_vocabulary_installed", "vocabulary_id": "TEST-VOCAB", "critic_move_vocabulary_id": "M"},
+     "critic move vocabulary size"),
+    (True, {"type": "recipe_vocabulary_installed", "vocabulary_id": "TEST-VOCAB",
+            "critic_move_count": -1, "critic_move_vocabulary_id": "M"}, "critic move vocabulary size"),
+    (True, {"type": "recipe_vocabulary_installed", "vocabulary_id": "TEST-VOCAB",
+            "critic_move_count": True, "critic_move_vocabulary_id": "M"}, "critic move vocabulary size"),
+    (True, {"type": "recipe_vocabulary_installed", "vocabulary_id": "TEST-VOCAB",
+            "critic_move_count": 2**32 + 1, "critic_move_vocabulary_id": "M"}, "critic move vocabulary size"),
+    (True, {"type": "recipe_vocabulary_installed", "vocabulary_id": "TEST-VOCAB",
+            "critic_move_count": 4, "critic_move_vocabulary_id": ""}, "critic move vocabulary"),
+    (True, {"type": "recipe_vocabulary_installed", "vocabulary_id": "TEST-VOCAB",
+            "critic_move_count": 4}, "critic move vocabulary"),
+])
+def test_install_recipe_vocabulary_rejects_invalid_handshake_replies(
+    critic_inputs: bool, reply_frame: JSONObject, error: str,
+) -> None:
+    async def run() -> None:
+        trace = CommandTrace("autospire_install_recipe_vocabulary", 1, "recipe_vocabulary_installed", 16, 1.0, 1.0, 1.0, None)
+        transport = AsyncMock(spec=EngineTransport)
+        transport.send_reply.return_value = EngineReply(reply_frame, b"", trace)
+        session = EngineSession(_OPTIONS, Mock(spec=EngineRuntime, options=_OPTIONS), transport)
+        with pytest.raises(EngineError, match=error):
+            await session.install_recipe_vocabulary(_VOCABULARY.message, critic_inputs=critic_inputs)
+        # Failed handshake must not cache the binding.
+        with pytest.raises(EngineError, match=error):
+            await session.install_recipe_vocabulary(_VOCABULARY.message, critic_inputs=critic_inputs)
+        assert transport.send_reply.await_count == 2
+
+    asyncio.run(run())
 
 
 def test_explicit_target_sets_native_command_and_expected_receipt() -> None:
@@ -169,23 +333,23 @@ def test_warm_fallback_requires_same_command_proof(
         async with EnginePool(_OPTIONS, 1) as pool:
             monkeypatch.setattr(pool, "_launch", launch)
             first = await pool.acquire()
-            await first.start_run("FIRST")
+            await first.start_recipe_run("FIRST", _VOCABULARY)
             await first.release(reuse=True)
             second = await pool.acquire()
             if attempted is False:
-                start = await second.start_run("SECOND")
-                assert start.seed == "SECOND" and not start.reused
-                assert (start.rng_mode, start.rng_implementation) == ("exact", "native_v1")
+                start = await second.start_recipe_run("SECOND", _VOCABULARY)
+                assert start.effective.seed == "SECOND" and not start.reused
+                assert (start.effective.rng_mode, start.effective.rng_implementation) == ("exact", "native_v1")
                 assert second.warm_start_failure is failure
                 assert second.session is workers[1]
             else:
                 with pytest.raises(StartFailure) as raised:
-                    await second.start_run("SECOND")
+                    await second.start_recipe_run("SECOND", _VOCABULARY)
                 assert raised.value.outcome_unknown
             assert len(workers) == expected_launches
             assert workers[0].starts == [("FIRST", False), ("SECOND", True)]
             with pytest.raises(EngineError, match="already attempted"):
-                await second.start_run("THIRD")
+                await second.start_recipe_run("THIRD", _VOCABULARY)
             await second.release()
 
     asyncio.run(run())
@@ -201,14 +365,14 @@ def test_released_lease_cannot_return_a_new_owner_worker(monkeypatch: pytest.Mon
         async with EnginePool(_OPTIONS, 1) as pool:
             monkeypatch.setattr(pool, "_launch", launch)
             first = await pool.acquire()
-            await first.start_run("FIRST")
+            await first.start_recipe_run("FIRST", _VOCABULARY)
             await first.release(reuse=True)
             second = await pool.acquire()
             await first.release()
             with pytest.raises(EngineError, match="released"):
-                await first.start_run("LATE")
+                await first.start_recipe_run("LATE", _VOCABULARY)
             assert worker.is_running
-            start = await second.start_run("SECOND")
+            start = await second.start_recipe_run("SECOND", _VOCABULARY)
             assert start.reused
         assert worker.close_count == 1
 
@@ -258,7 +422,7 @@ def test_pool_recycles_worker_after_max_reuses(monkeypatch: pytest.MonkeyPatch) 
             ):
                 lease = await pool.acquire()
                 assert lease.session is workers[expected_worker]
-                started = await lease.start_run(f"SEED{idx}")
+                started = await lease.start_recipe_run(f"SEED{idx}", _VOCABULARY)
                 assert started.reused is expected_reused
                 await lease.release(reuse=True)
             assert workers[0].close_count == 1
@@ -279,7 +443,7 @@ def test_pool_recycles_worker_after_max_reuses(monkeypatch: pytest.MonkeyPatch) 
             await primed.release(reuse=True)
             first = await pool.acquire()
             assert first.session is primed_workers[0]
-            await first.start_run("COLD1")
+            await first.start_recipe_run("COLD1", _VOCABULARY)
             await first.release(reuse=True)
             assert primed_workers[0].close_count == 1
             second = await pool.acquire()
@@ -301,40 +465,35 @@ def test_real_engine_reuses_process_with_isolated_profile() -> None:
             session = first.session
             ready = session.ready
             assert ready["run_progress_scope"] == "per_run_v1"
-            _, identity = await session.load_catalog()
-            assert await session.load_identity() == identity
-            assert identity.progress_profile["source"] in ("isolated_default", "native_progress_copy")
+            profiles = await session.load_catalog()
+            catalog = build_definition_catalog(profiles, CatalogSources.read(_OPTIONS.repository))
+            vocabulary = RecipeVocabulary.from_entities(
+                EntityVocabulary.from_catalog(catalog.record, GAME_BUILD), catalog.canonical_card_parameters,
+            )
             preflight = await session.probe_start("PY314TPROTO")
-            cold = await first.start_run(preflight.seed)
-            assert cold.seed == preflight.seed and not cold.reused
+            cold = await first.start_recipe_run(preflight.seed, vocabulary)
+            assert cold.effective.seed == preflight.seed and not cold.reused
             assert (preflight.rng_mode, preflight.rng_implementation) == ("exact", "native_v1")
-            assert (cold.rng_mode, cold.rng_implementation) == ("exact", "native_v1")
-            assert isinstance(cold.frame["run_start"], dict) and _EXACT.items() <= cold.frame["run_start"].items()
-            assert [trace.command for trace in session.startup_traces] == [
-                "autospire_static_catalog", "autospire_grpo_start"
-            ]
-            assert cold.trace.sequence == 3
-            frame = cold.frame
+            assert (cold.effective.rng_mode, cold.effective.rng_implementation) == ("exact", "native_v1")
+            assert isinstance(cold.body, RecipeWireReply)
+            scene, = cold.body.bind(vocabulary)
             for _ in range(6):
-                if frame.get("decision") == "map_select":
+                assert scene.routes is not None
+                if any(action.operation == "travel" for action in scene.routes.actions):
                     break
-                publication = frame["autospire"]
-                assert isinstance(publication, dict)
-                legal = publication["legal_actions"]
-                assert isinstance(legal, list)
-                action = legal[0]
-                assert isinstance(action, dict)
-                command = action["command"]
-                assert isinstance(command, dict)
-                frame = await session.send(command)
-            assert frame.get("decision") == "map_select"
+                action = next(route for route in scene.routes.actions if route.choice is None)
+                moved = await session.send_recipe_action(scene.revision, action.command_ordinal)
+                assert isinstance(moved.body, RecipeWireReply)
+                scene, = moved.body.bind(vocabulary, scene)
+            assert scene.routes is not None and any(action.operation == "travel" for action in scene.routes.actions)
             await first.release(reuse=True)
             second = await pool.acquire()
             assert second.session is session
-            hot = await second.start_run("PY314TWARM")
+            hot = await second.start_recipe_run("PY314TWARM", vocabulary)
             assert hot.reused and second.warm_start_failure is None
-            assert isinstance(hot.frame["run_start"], dict) and _EXACT.items() <= hot.frame["run_start"].items()
-            assert hot.seed == "PY314TWARM" and hot.frame["decision"] == cold.frame["decision"]
+            assert hot.effective.seed == "PY314TWARM"
+            assert (hot.effective.rng_mode, hot.effective.rng_implementation) == ("exact", "native_v1")
+            assert isinstance(hot.body, RecipeWireReply)
             assert await session.close() == {"code": 0, "signal": None}
             await second.release()
 

@@ -7,7 +7,6 @@ from itertools import islice
 from autospire.training.batch_planning import BatchCandidate
 
 _SCENE_COST_SCALE = 8192
-_SCENE_DISPATCH_COST = 2048
 _ACTOR_DISPATCH_COST = 32768
 _CRITIC_DISPATCH_COST = 65536
 
@@ -39,10 +38,6 @@ class RecipeDecisionWork:
     teacher_auxiliary_rows: int = 0
     root_score_bytes: int = 0
     critic_pool_records: int = 0
-    history_recipe_terms: int = 0
-    scene_recipe_terms: int = 0
-    teacher_recipe_terms: int = 0
-    public_recipe_terms: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,24 +61,18 @@ class RecipeTrainingMemory:
     history_width: int | None = None
     history_heads: int | None = None
     embedding_width: int | None = None
-    cuda_attention: bool = False
-    cuda_recipe_embedding: bool = False
+    cuda: bool = False
 
-    def _recipe_workspace_coeff(self, *, backward: bool) -> int:
-        if not self.cuda_recipe_embedding:
-            return 0
-        width = max(self.width, self.embedding_width or self.width)
-        return (32 if backward else 16) * width + 16
-
-    def _recipe_workspace(self, terms: int, *, backward: bool) -> int:
-        return terms * self._recipe_workspace_coeff(backward=backward)
+    def _cuda_workspace(self, workspace: int) -> int:
+        """Reserve centralized CUDA workspace margin for unfused embeddings and bucketed SDPA."""
+        return workspace + (workspace >> 1) if self.cuda else workspace
 
     def history_resident_bytes(self, episodes: int, longest: int) -> int:
         return 8 * episodes * (longest + 1) * self.history_slots * self.width
 
     def history_peak(
         self, episodes: int, longest: int, rows: int, steps: int, pool_length: int, *,
-        pool_rows: int, recipe_terms: int = 0,
+        pool_rows: int,
     ) -> tuple[int, int]:
         scan_batches = episodes * self.history_slots if longest else 0
         scan_cells = scan_batches * longest
@@ -97,31 +86,29 @@ class RecipeTrainingMemory:
                    + pool_rows * (16 * self.width + 16 * history_width + 4)
                    + padded_pool * (16 * history_width + 16 * history_heads * self.history_slots + 5)
                    + pool_queries * (32 * history_width + 4 * history_heads))
-        scratch += self._recipe_workspace(recipe_terms, backward=True)
         scratch += self.history_layers * (scan_cells * (64 * history_width + 4)
                                           + scan_batches * 8 * history_width)
         scratch += 8 * scan_cells * history_width
         scratch += 8 * (steps + episodes) * self.history_slots * self.width
         # Always budget the RMSNorm + Linear readout projection from history width to scene width.
         scratch += 8 * steps * self.history_slots * (history_width + self.width)
-        peak = self.active_bytes + 4 * self.gradient_bytes + resident + scratch
+        peak = self.active_bytes + 4 * self.gradient_bytes + resident + self._cuda_workspace(scratch)
         attention_keys = padded_pool if self.history_pool_pads_keys else pool_rows
         work = 2 * self.history_layers * scan_cells + attention_keys * self.history_slots // 32
         return peak, work
 
     def scene(
         self, stop: int, rows: int, pairs: int, auxiliary_rows: int, resident_bytes: int, *,
-        critic_count: int = 0, critic_tokens: int = 0, successor_rows: int = 0, successor_pairs: int = 0,
-        successor_readout: tuple[int, int, int] = (0, 0, 0), dispatch_cost: int = _SCENE_DISPATCH_COST,
-        teacher_rows: int = 0, teacher_auxiliary: int = 0, root_score_bytes: int = 0, critic_pool_records: int = 0,
-        recipe_terms: int = 0, teacher_recipe_terms: int = 0,
+        successor_rows: int = 0, successor_pairs: int = 0,
+        successor_readout: tuple[int, int, int] = (0, 0, 0), dispatch_cost: int = _ACTOR_DISPATCH_COST,
+        teacher_rows: int = 0, teacher_auxiliary: int = 0, root_score_bytes: int = 0,
     ) -> BatchCandidate:
         capacity = scene_capacity(rows)
         successor_capacity = scene_capacity(successor_rows)
         row_bytes = 44 * self.width + self.scene_compute_bytes * (14 * self.width + 10 * self.scene_hidden)
         workspace = (capacity * self.scene_layers + successor_capacity * self.successor_layers) * row_bytes
         workspace += (pairs + successor_pairs) * 8 * self.heads + auxiliary_rows * 32 * self.width
-        if self.cuda_attention:
+        if self.cuda:
             workspace += self.scene_layers * _cuda_attention_workspace(
                 rows, pairs, self.width, self.heads, backward=True,
             )
@@ -141,17 +128,13 @@ class RecipeTrainingMemory:
         workspace += 16 * (rows + auxiliary_rows) * excess_embedding
         workspace += (teacher_rows * (16 * self.width + 4 * excess_embedding)
                       + teacher_auxiliary * 24 * self.width)
-        workspace += self._recipe_workspace(recipe_terms, backward=True)
-        workspace += self._recipe_workspace(teacher_recipe_terms, backward=False)
-        if critic_count:
-            workspace += self._critic_workspace(critic_count, critic_tokens, critic_pool_records)
         cost = (_SCENE_COST_SCALE * (dispatch_cost + capacity + successor_capacity)
                 + rows * rows + successor_rows * successor_rows + (pairs + successor_pairs) * 8
-                + _SCENE_COST_SCALE * (teacher_rows + critic_pool_records))
+                + _SCENE_COST_SCALE * teacher_rows)
         return BatchCandidate(stop, self._device_peak(workspace, resident_bytes), cost)
 
     def _device_peak(self, workspace: int, resident_bytes: int) -> int:
-        return self.active_bytes + 6 * self.gradient_bytes + (64 << 20) + workspace + resident_bytes
+        return self.active_bytes + 6 * self.gradient_bytes + (64 << 20) + self._cuda_workspace(workspace) + resident_bytes
 
     def _critic_coefficients(self) -> tuple[int, int, int, int]:
         excess_embedding = max(0, (self.embedding_width or self.width) - self.width)
@@ -168,22 +151,20 @@ class RecipeTrainingMemory:
 
     def critic(
         self, stop: int, count: int, longest: int, rows: int, resident_bytes: int, *,
-        pool_records: int = 0, recipe_terms: int = 0,
+        pool_records: int = 0,
     ) -> BatchCandidate:
         cost = _SCENE_COST_SCALE * (_CRITIC_DISPATCH_COST + rows + pool_records) + rows * rows
         workspace = self._critic_workspace(count, longest, pool_records)
-        workspace += self._recipe_workspace(recipe_terms, backward=True)
         return BatchCandidate(stop, self._device_peak(workspace, resident_bytes), cost)
 
     def plan_scenes(
         self, shapes: Sequence[RecipeDecisionWork], *, resident_bytes: int, budget_bytes: int,
-        separate_critic: bool = False,
     ) -> tuple[BatchCandidate, ...] | None:
         size = len(shapes)
         if not size:
             return ()
 
-        dispatch = _ACTOR_DISPATCH_COST if separate_critic else _SCENE_DISPATCH_COST
+        dispatch = _ACTOR_DISPATCH_COST
         dispatch_cost = _SCENE_COST_SCALE * dispatch
         two_dispatch_cost = 2 * dispatch_cost
         base_peak = self._device_peak(0, resident_bytes)
@@ -201,8 +182,8 @@ class RecipeTrainingMemory:
         aux_extra_ws_coeff = 32 * width + row_extra_ws_coeff
         teacher_row_ws_coeff = 16 * width + 4 * excess_embedding
         teacher_aux_ws_coeff = 24 * width
-        cuda_attention = self.cuda_attention
-        if cuda_attention:
+        cuda = self.cuda
+        if cuda:
             cuda_scene_row_ws = self.scene_layers * 64 * width
             cuda_scene_pair_ws = self.scene_layers * 64 * heads
             cuda_succ_layers = max(0, self.successor_layers - 1)
@@ -210,31 +191,22 @@ class RecipeTrainingMemory:
             cuda_succ_pair_ws = cuda_succ_layers * 64 * heads
         else:
             cuda_scene_row_ws = cuda_scene_pair_ws = cuda_succ_row_ws = cuda_succ_pair_ws = 0
-        recipe_bw_coeff = self._recipe_workspace_coeff(backward=True)
-        recipe_fw_coeff = self._recipe_workspace_coeff(backward=False)
 
         succ_key_ws = 32 * width
         succ_query_ws = 32 * width + fp32_delta * 10 * self.scene_hidden
         succ_multi_query_ws = 16 * width + 4
         succ_pair_ws = 16 * heads
 
-        if not separate_critic:
-            critic_per_token, critic_per_token_sq, critic_per_item, critic_per_record = self._critic_coefficients()
-        else:
-            critic_per_token = critic_per_token_sq = critic_per_item = critic_per_record = 0
-
         rows_list = [0] * size
         succ_rows_list = [0] * size
         succ_readout_list = [0] * size
         base_ws_list = [0] * size
         prefix_base_cost = [0] * (size + 1)
-        critic_tokens_list = [0] * size if not separate_critic else None
 
         total_rows = total_rows_sq = 0
         total_succ_rows = total_succ_rows_sq = 0
         total_base_ws = total_base_cost = 0
         total_succ_count = max_succ_keys = max_succ_queries = 0
-        total_critic_count = max_critic_tokens = 0
 
         for idx, shape in enumerate(shapes):
             r = shape.scene_rows
@@ -253,23 +225,10 @@ class RecipeTrainingMemory:
                 + tr * teacher_row_ws_coeff
                 + taux * teacher_aux_ws_coeff
             )
-            if cuda_attention:
+            if cuda:
                 item_ws += (r * cuda_scene_row_ws + p * cuda_scene_pair_ws
                             + sr * cuda_succ_row_ws + sp * cuda_succ_pair_ws)
-            if recipe_bw_coeff:
-                item_ws += shape.scene_recipe_terms * recipe_bw_coeff + shape.teacher_recipe_terms * recipe_fw_coeff
             item_cost = (p + sp) * 8 + _SCENE_COST_SCALE * tr
-
-            if not separate_critic and shape.critic_tokens:
-                ct = shape.critic_tokens
-                cpr = shape.critic_pool_records
-                assert critic_tokens_list is not None
-                critic_tokens_list[idx] = ct
-                total_critic_count += 1
-                if ct > max_critic_tokens:
-                    max_critic_tokens = ct
-                item_ws += cpr * critic_per_record
-                item_cost += _SCENE_COST_SCALE * cpr
 
             s_ro = shape.successor_readout_rows
             if s_ro:
@@ -303,10 +262,7 @@ class RecipeTrainingMemory:
                     + succ_pair_ws * max_succ_keys
                 )
             )
-        if total_critic_count:
-            total_ws += total_critic_count * (
-                max_critic_tokens * (critic_per_token + critic_per_token_sq * max_critic_tokens) + critic_per_item
-            )
+        total_ws_peak = self._cuda_workspace(total_ws)
 
         total_quad = total_rows * total_rows + total_succ_rows * total_succ_rows
         total_cost = (
@@ -317,16 +273,15 @@ class RecipeTrainingMemory:
         )
 
         if size == 1:
-            return (BatchCandidate(1, base_peak + total_ws, total_cost),) if total_ws <= budget_workspace else None
+            return (BatchCandidate(1, base_peak + total_ws_peak, total_cost),) if total_ws_peak <= budget_workspace else None
 
-        if total_ws <= budget_workspace:
+        if total_ws_peak <= budget_workspace:
             delta = _SCENE_COST_SCALE * ((total_cap - total_rows) + (total_succ_cap - total_succ_rows))
             if (2 * delta + total_quad <= two_dispatch_cost
                     or delta + total_quad - total_rows_sq - total_succ_rows_sq <= dispatch_cost):
-                return (BatchCandidate(size, base_peak + total_ws, total_cost),)
+                return (BatchCandidate(size, base_peak + total_ws_peak, total_cost),)
 
         has_succ = total_succ_rows > 0 or total_succ_count > 0
-        has_critic = total_critic_count > 0
         half_dispatch_cost = dispatch_cost // 2
         split_base_no_succ = (dispatch + 62) * _SCENE_COST_SCALE
         split_base_succ = (dispatch + 124) * _SCENE_COST_SCALE
@@ -343,19 +298,12 @@ class RecipeTrainingMemory:
         t_r_lim = t_s_lim = 512
         t_r_mask = t_s_mask = 31
         t_succ_count = t_max_succ_k = t_max_succ_q = t_succ_single_ws = t_succ_multi_ws = 0
-        t_critic_count = t_max_critic_t = t_critic_entry = 0
 
-        compact = not has_critic
-        compact_succ_items = (
+        succ_items = (
             list(zip(rows_list, base_ws_list, succ_rows_list, succ_readout_list, strict=True))
-            if compact and has_succ
-            else None
+            if has_succ else None
         )
-        compact_plain_items = (
-            list(zip(rows_list, base_ws_list, strict=True))
-            if compact and not has_succ
-            else None
-        )
+        plain_items = None if has_succ else list(zip(rows_list, base_ws_list, strict=True))
 
         for start in range(size - 1, -1, -1):
             if tail_active:
@@ -394,18 +342,9 @@ class RecipeTrainingMemory:
                         t_ws += t_succ_single_ws if t_succ_count == 1 else t_succ_count * t_succ_multi_ws
                 else:
                     t_succ_cap = 0
-                if has_critic:
-                    assert critic_tokens_list is not None
-                    ct = critic_tokens_list[start]
-                    if ct:
-                        t_critic_count += 1
-                        if ct > t_max_critic_t:
-                            t_max_critic_t = ct
-                            t_critic_entry = ct * (critic_per_token + critic_per_token_sq * ct) + critic_per_item
-                    if t_critic_count:
-                        t_ws += t_critic_count * t_critic_entry
 
-                if t_ws > budget_workspace:
+                t_ws_peak = t_ws + (t_ws >> 1) if cuda else t_ws
+                if t_ws_peak > budget_workspace:
                     tail_active = False
                 else:
                     t_quad = t_rows * t_rows + t_succ_rows * t_succ_rows
@@ -417,7 +356,7 @@ class RecipeTrainingMemory:
                         best_cost[start] = t_nonadd
                         best_dispatches[start] = 1
                         best_stop[start] = size
-                        best_peak[start] = base_peak + t_ws
+                        best_peak[start] = base_peak + t_ws_peak
                         best_batch_cost[start] = t_nonadd
                         continue
 
@@ -427,10 +366,10 @@ class RecipeTrainingMemory:
             cur_cost = cur_dispatches = cur_peak = cur_batch_cost = 0
             cur_stop = -1
 
-            if compact_succ_items is not None:
+            if succ_items is not None:
                 succ_count = max_succ_k = max_succ_q = succ_single_ws = succ_multi_ws = 0
                 stop = start
-                for r, iws, sr, s_ro in islice(compact_succ_items, start, None):
+                for r, iws, sr, s_ro in islice(succ_items, start, None):
                     stop += 1
                     rows += r
                     succ_rows += sr
@@ -465,7 +404,8 @@ class RecipeTrainingMemory:
                     workspace = base_ws + capacity * scene_cap_bytes + succ_capacity * succ_cap_bytes
                     if succ_count:
                         workspace += succ_single_ws if succ_count == 1 else succ_count * succ_multi_ws
-                    if workspace > budget_workspace:
+                    ws_peak = workspace + (workspace >> 1) if cuda else workspace
+                    if ws_peak > budget_workspace:
                         break
                     suffix_cost = best_cost[stop]
                     if suffix_cost >= 0:
@@ -483,14 +423,15 @@ class RecipeTrainingMemory:
                             cur_cost = cand_cost
                             cur_dispatches = cand_dispatches
                             cur_stop = stop
-                            cur_peak = base_peak + workspace
+                            cur_peak = base_peak + ws_peak
                             cur_batch_cost = cost
                     if not (split_rows or split_succ) and rows * rows + succ_rows * succ_rows >= half_dispatch_cost:
                         split_rows = rows
                         split_succ = succ_rows
-            elif compact_plain_items is not None:
+            else:
+                assert plain_items is not None
                 stop = start
-                for r, iws in islice(compact_plain_items, start, None):
+                for r, iws in islice(plain_items, start, None):
                     stop += 1
                     rows += r
                     base_ws += iws
@@ -503,7 +444,8 @@ class RecipeTrainingMemory:
                         r_mask = (r_mask << 1) | 1
                     capacity = (rows + r_mask) & ~r_mask
                     workspace = base_ws + capacity * scene_cap_bytes
-                    if workspace > budget_workspace:
+                    ws_peak = workspace + (workspace >> 1) if cuda else workspace
+                    if ws_peak > budget_workspace:
                         break
                     suffix_cost = best_cost[stop]
                     if suffix_cost >= 0:
@@ -516,93 +458,10 @@ class RecipeTrainingMemory:
                             cur_cost = cand_cost
                             cur_dispatches = cand_dispatches
                             cur_stop = stop
-                            cur_peak = base_peak + workspace
+                            cur_peak = base_peak + ws_peak
                             cur_batch_cost = cost
                     if not split_rows and rows * rows >= half_dispatch_cost:
                         split_rows = rows
-            else:
-                succ_count = max_succ_k = max_succ_q = succ_single_ws = succ_multi_ws = 0
-                critic_count = max_critic_t = critic_entry = 0
-
-                for index in range(start, size):
-                    rows += rows_list[index]
-                    base_ws += base_ws_list[index]
-                    if has_succ:
-                        sr = succ_rows_list[index]
-                        succ_rows += sr
-                        s_ro = succ_readout_list[index]
-                        if s_ro:
-                            succ_count += 1
-                            if sr > max_succ_k or s_ro > max_succ_q:
-                                if sr > max_succ_k:
-                                    max_succ_k = sr
-                                if s_ro > max_succ_q:
-                                    max_succ_q = s_ro
-                                succ_single_ws = (
-                                    succ_key_ws * max_succ_k
-                                    + max_succ_q * (succ_query_ws + succ_pair_ws * max_succ_k)
-                                )
-                                succ_multi_ws = succ_single_ws + max_succ_q * succ_multi_query_ws
-                    if has_critic:
-                        assert critic_tokens_list is not None
-                        ct = critic_tokens_list[index]
-                        if ct:
-                            critic_count += 1
-                            if ct > max_critic_t:
-                                max_critic_t = ct
-                                critic_entry = ct * (critic_per_token + critic_per_token_sq * ct) + critic_per_item
-
-                    if split_rows or split_succ:
-                        split_overhead = (
-                            (split_base_succ if succ_rows else split_base_no_succ)
-                            + (rows + succ_rows) * split_row_scale
-                        )
-                        if 2 * (split_rows * (rows - split_rows) + split_succ * (succ_rows - split_succ)) > split_overhead:
-                            break
-
-                    while rows >= r_lim:
-                        r_lim <<= 1
-                        r_mask = (r_mask << 1) | 1
-                    capacity = (rows + r_mask) & ~r_mask
-                    workspace = base_ws + capacity * scene_cap_bytes
-                    if has_succ:
-                        while succ_rows >= s_lim:
-                            s_lim <<= 1
-                            s_mask = (s_mask << 1) | 1
-                        succ_capacity = (succ_rows + s_mask) & ~s_mask
-                        workspace += succ_capacity * succ_cap_bytes
-                        if succ_count:
-                            workspace += succ_single_ws if succ_count == 1 else succ_count * succ_multi_ws
-                    else:
-                        succ_capacity = 0
-                    if has_critic and critic_count:
-                        workspace += critic_count * critic_entry
-                    if workspace > budget_workspace:
-                        break
-
-                    stop = index + 1
-                    suffix_cost = best_cost[stop]
-                    if suffix_cost >= 0:
-                        cost = (
-                            dispatch_cost
-                            + _SCENE_COST_SCALE * (capacity + succ_capacity)
-                            + rows * rows
-                            + succ_rows * succ_rows
-                        )
-                        cand_cost = cost + suffix_cost
-                        cand_dispatches = 1 + best_dispatches[stop]
-                        if (cur_stop < 0
-                                or cand_cost < cur_cost
-                                or (cand_cost == cur_cost and cand_dispatches <= cur_dispatches)):
-                            cur_cost = cand_cost
-                            cur_dispatches = cand_dispatches
-                            cur_stop = stop
-                            cur_peak = base_peak + workspace
-                            cur_batch_cost = cost
-
-                    if not (split_rows or split_succ) and rows * rows + succ_rows * succ_rows >= half_dispatch_cost:
-                        split_rows = rows
-                        split_succ = succ_rows
 
             if cur_stop >= 0:
                 best_cost[start] = cur_cost
@@ -636,7 +495,7 @@ class RecipeTrainingMemory:
         base_peak = self._device_peak(0, resident_bytes)
         budget_workspace = budget_bytes - base_peak
         per_token, per_token_sq, per_item, per_record = self._critic_coefficients()
-        recipe_bw_coeff = self._recipe_workspace_coeff(backward=True)
+        cuda = self.cuda
 
         tokens_list = [0] * size
         base_ws_list = [0] * size
@@ -645,7 +504,7 @@ class RecipeTrainingMemory:
         for idx, shape in enumerate(shapes):
             tok = shape.critic_tokens
             pool = shape.critic_pool_records
-            item_ws = pool * per_record + shape.public_recipe_terms * recipe_bw_coeff
+            item_ws = pool * per_record
             tokens_list[idx] = tok
             base_ws_list[idx] = item_ws
             total_rows += tok
@@ -657,14 +516,15 @@ class RecipeTrainingMemory:
             prefix_base_cost[idx + 1] = total_base_cost
 
         total_ws = size * (total_longest * (per_token + per_token_sq * total_longest) + per_item) + total_base_ws
+        total_ws_peak = self._cuda_workspace(total_ws)
         total_quad = total_rows * total_rows
         total_cost = dispatch_cost + total_base_cost + total_quad
         if size == 1:
-            return (BatchCandidate(1, base_peak + total_ws, total_cost),) if total_ws <= budget_workspace else None
-        if total_ws <= budget_workspace and (
+            return (BatchCandidate(1, base_peak + total_ws_peak, total_cost),) if total_ws_peak <= budget_workspace else None
+        if total_ws_peak <= budget_workspace and (
             total_quad <= two_dispatch_cost or total_quad - total_rows_sq <= dispatch_cost
         ):
-            return (BatchCandidate(size, base_peak + total_ws, total_cost),)
+            return (BatchCandidate(size, base_peak + total_ws_peak, total_cost),)
 
         best_cost = [-1] * size + [0]
         best_dispatches = [0] * (size + 1)
@@ -687,7 +547,8 @@ class RecipeTrainingMemory:
                     t_longest_bytes = tok * (per_token + per_token_sq * tok) + per_item
                 t_base_ws += base_ws_list[start]
                 t_ws = (size - start) * t_longest_bytes + t_base_ws
-                if t_ws > budget_workspace:
+                t_ws_peak = t_ws + (t_ws >> 1) if cuda else t_ws
+                if t_ws_peak > budget_workspace:
                     tail_active = False
                 else:
                     t_quad = t_rows * t_rows
@@ -698,7 +559,7 @@ class RecipeTrainingMemory:
                         best_cost[start] = t_nonadd
                         best_dispatches[start] = 1
                         best_stop[start] = size
-                        best_peak[start] = base_peak + t_ws
+                        best_peak[start] = base_peak + t_ws_peak
                         best_batch_cost[start] = t_nonadd
                         continue
 
@@ -720,7 +581,8 @@ class RecipeTrainingMemory:
                 if split_rows and 2 * split_rows * (rows - split_rows) > dispatch_cost:
                     break
                 workspace = count * longest_bytes + base_ws
-                if workspace > budget_workspace:
+                ws_peak = workspace + (workspace >> 1) if cuda else workspace
+                if ws_peak > budget_workspace:
                     break
                 suffix_cost = best_cost[stop]
                 if suffix_cost >= 0:
@@ -733,7 +595,7 @@ class RecipeTrainingMemory:
                         cur_cost = cand_cost
                         cur_dispatches = cand_dispatches
                         cur_stop = stop
-                        cur_peak = base_peak + workspace
+                        cur_peak = base_peak + ws_peak
                         cur_batch_cost = cost
                 if not split_rows and rows * rows >= half_dispatch_cost:
                     split_rows = rows

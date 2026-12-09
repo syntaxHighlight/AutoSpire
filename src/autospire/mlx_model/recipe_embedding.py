@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cache
-from itertools import accumulate
 from typing import Literal, Protocol, cast
 
 import mlx.core as mx
@@ -272,13 +271,3 @@ class EntityRecipeEncoder(nn.Module):
         rows = tuple(RecipeRows(batch.row_count, batch.offsets, batch.indices, batch.coefficients)
                      for batch in batches)
         return self.encode_prepared(self.prepare_batch(rows))
-
-    def encode_batches(self, batches: Sequence[PreparedRecipeBatch]) -> list[mx.array]:
-        """Concatenate retained columns for one lookup and split by input batch."""
-        if len(batches) < 2:
-            return [self.encode_prepared(batch) for batch in batches]
-        bounds = tuple(accumulate((batch.row_count for batch in batches), initial=0))
-        return split_packed_rows(self.encode_packed_batches(batches), bounds)
-
-    def __call__(self, rows: RecipeRowGroup) -> mx.array:
-        return self.encode_prepared(self.prepare_batch((rows,)))

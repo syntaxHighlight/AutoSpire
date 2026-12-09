@@ -69,17 +69,3 @@ def critic_credit_and_targets(
                 next_score, next_value = before, value
             outer_score, outer_value, outer_gae = steps[start].score_before, values[start], span_gae
     return CriticCreditResult(tuple(advantages), tuple(value_targets))
-
-
-def critic_advantages(
-    steps: Sequence[CriticCreditStep], values: Sequence[float], *, score: float, group_advantage: float,
-    combat_lambda: float, between_combat_lambda: float, credit_weight: float,
-    combat_credit_weight: float | None = None, between_combat_credit_weight: float | None = None,
-) -> tuple[float, ...]:
-    """Return convex-blended RLOO + two-timescale per-decision GAE advantages."""
-    return critic_credit_and_targets(
-        steps, values, score=score, group_advantage=group_advantage,
-        combat_lambda=combat_lambda, between_combat_lambda=between_combat_lambda,
-        credit_weight=credit_weight, combat_credit_weight=combat_credit_weight,
-        between_combat_credit_weight=between_combat_credit_weight,
-    ).advantages

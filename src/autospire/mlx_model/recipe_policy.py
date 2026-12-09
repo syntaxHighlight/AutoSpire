@@ -20,9 +20,11 @@ from numpy.typing import NDArray
 
 from autospire.config import (
     DEFAULT_NONCOMBAT_MAP_DEPTH,
+    CharacterExpertsConfig,
     CriticConfig,
     EmbeddingNormalization,
     Precision,
+    normalize_character_name,
     parse_scene_schedule,
     scene_feed_forward_width,
 )
@@ -33,7 +35,6 @@ from autospire.recipes import (
     RecipeAction,
     RecipeChoice,
     RecipeError,
-    RecipeRowGroup,
 )
 from autospire.training.rloo import (
     TrainingLossRequest,
@@ -53,6 +54,7 @@ from .layers import (
     PackedReadout,
     PackedStackParameters,
     PackedStackStructure,
+    RoutedFFNSlice,
     TransformerLayer,
     TransformerStack,
     compiled_activations,
@@ -83,7 +85,7 @@ from .recipe_steps import (
     scene_recipe_rows,
     selected_rows,
 )
-from .scene_encoder import EncodedScenes, SceneEncoder
+from .scene_encoder import SceneEncoder
 from .scene_layout import (
     SceneEncoding,
     SceneLayout,
@@ -91,7 +93,7 @@ from .scene_layout import (
 )
 
 __all__ = [
-    "PreparedRecipeDecision", "RecipePolicy", "RecipePolicyDecision", "RecipePolicySample", "RecipePrefixRequest",
+    "PreparedRecipeDecision", "RecipePolicy", "RecipePolicyDecision", "RecipePrefixRequest",
     "RecipeSelection", "RecipeStep", "RecipeTargets", "forced_recipe_action",
 ]
 
@@ -102,15 +104,11 @@ _RMS_EPS = 1e-6
 type _Losses = tuple[list[mx.array | None], list[mx.array | None], list[mx.array | None]]
 type _SceneFunction = Callable[[mx.array, mx.array, PackedStackParameters], mx.array]
 
-type _StepMetadata = tuple[RecipeStep, bool, bool, CriticInputs | None]
+type _StepMetadata = tuple[RecipeStep, bool, bool]
 type _ChoiceContext = tuple[RecipeChoice, SceneLayout, mx.array, mx.array, mx.array]
 type RecipePrefixRequest = tuple[RecipePolicyDecision, int, tuple[int, ...], tuple[RecipeChoiceToken, ...], mx.array]
 
 _vmap_uniform = mx.vmap(lambda key: mx.random.uniform(key=key))
-
-
-def _recipe_term_count(rows: RecipeRowGroup) -> int:
-    return sum(part.indices.size for part in rows.parts)
 
 
 def _unit_rms_norm(rows: mx.array) -> mx.array:
@@ -185,6 +183,8 @@ class _ScenePack:
     tokens: mx.array
     starts: tuple[int, ...]
     offsets: mx.array
+    output_spans: tuple[tuple[int, int], ...] = ()
+    character_slices: tuple[tuple[str, int, int], ...] = ()
 
 
 class _ScenePrograms:
@@ -205,15 +205,19 @@ class _ScenePrograms:
     def run(
         self, tokens: mx.array, offsets: mx.array, weights: PackedStackParameters, attention: PackedSceneAttention,
         *, readout: PackedReadout | None = None,
+        routed_ffns: Sequence[tuple[RoutedFFNSlice, ...] | None] | None = None,
     ) -> mx.array:
         if not len(tokens):
             return tokens.astype(mx.float32)
         return packed_stack(
             tokens, attention.bind(offsets), weights, self.structure, normalize=False,
             layer_order=self.order, compute_dtype=self.compute_dtype, readout=readout,
+            routed_ffns=routed_ffns,
         )
 
-    def _make(self, capacity: int, segments: int, attention: PackedSceneAttention) -> _SceneFunction:
+    def _make(self, capacity: int, segments: int) -> _SceneFunction:
+        attention = PackedSceneAttention(None)
+
         def forward(tokens: mx.array, offsets: mx.array, weights: PackedStackParameters) -> mx.array:
             self.traces[f"rows={capacity},segments={segments},dtype={tokens.dtype}"] += 1
             return self.run(tokens, offsets, weights, attention)
@@ -267,7 +271,6 @@ class RecipePolicyDecision:
     choices: tuple[RecipeChoice | None, ...]
     prepared: PreparedRecipeDecision
     history: CausalCache | None
-    _packed_residuals: mx.array
     _packed_context: mx.array
     _out_start: int
     _out_stop: int
@@ -283,10 +286,6 @@ class RecipePolicyDecision:
         return self._packed_log_probs[self._root_start:self._root_stop]
 
     @property
-    def residuals(self) -> mx.array:
-        return self._packed_residuals[self._out_start:self._out_stop]
-
-    @property
     def context_tokens(self) -> mx.array:
         return self._packed_context[self._out_start:self._out_stop]
 
@@ -297,13 +296,6 @@ class RecipePolicyDecision:
     @property
     def command_ordinals(self) -> range:
         return range(len(self.choices))
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class RecipePolicySample:
-    command_ordinal: int
-    selection: RecipeSelection
-    logp: mx.array
 
 
 def _pick_positions(length: int, values: mx.array) -> mx.array:
@@ -355,7 +347,8 @@ class RecipePolicy(nn.Module):
         compute_dtype: mx.Dtype | str = mx.float32, heads: int = 1, schedule: str = "A | B",
         feed_forward: int | None = None,
         history_slots: int = 1, history_layers: int = 1,
-        critic: CriticConfig | None = None, critic_move_count: int = 0,
+        critic: CriticConfig = CriticConfig(), critic_move_count: int = 0,
+        character_experts: CharacterExpertsConfig | None = None,
         embedding_width: int | None = None, embedding_precision: Precision | None = None,
         embedding_normalization: EmbeddingNormalization = "rmsnorm",
         history_width: int | None = None, history_heads: int | None = None,
@@ -395,13 +388,32 @@ class RecipePolicy(nn.Module):
 
         actor, successor = parse_scene_schedule(schedule)
         actor_symbols = _symbols(tuple(dict.fromkeys(actor)))
-        successor_only = tuple(dict.fromkeys(letter for letter in successor if letter not in actor_symbols))
-        all_symbols = {**actor_symbols, **{letter: len(actor_symbols) + i for i, letter in enumerate(successor_only)}}
+        successor_symbols = _symbols(tuple(dict.fromkeys(successor)))
         scene_hidden = scene_feed_forward_width(width, feed_forward)
+        self._scene_feed_forward_width = scene_hidden
+        self._character_experts = character_experts
+        if character_experts is not None:
+            if not set(character_experts.layers) <= set(actor_symbols):
+                raise RecipeError("characterExperts.layers must be a subset of actor scene layers")
+            self._character_names = character_experts.characters
+            self._character_by_normalized = {
+                normalize_character_name(name): name for name in self._character_names
+            }
+            self._expert_block_indices = frozenset(actor_symbols[symbol] for symbol in character_experts.layers)
+        else:
+            self._character_names = ()
+            self._character_by_normalized = {}
+            self._expert_block_indices = frozenset()
 
-        self.scene = TransformerStack(width, heads, len(actor_symbols), scene_hidden)
+        self.scene = TransformerStack(
+            width, heads, len(actor_symbols), scene_hidden,
+            expert_layers=tuple(sorted(self._expert_block_indices)),
+            shared_hidden=character_experts.shared_width if character_experts is not None else None,
+            expert_hidden=character_experts.expert_width if character_experts is not None else None,
+            characters=self._character_names,
+        )
         self.successor_blocks: list[TransformerLayer] = [
-            TransformerLayer(width, heads, scene_hidden) for _ in range(len(successor_only))
+            TransformerLayer(width, heads, scene_hidden) for _ in range(len(successor_symbols))
         ]
         self.successor_norm = nn.RMSNorm(width)
         self.successor_out = nn.Linear(width, width)
@@ -411,17 +423,13 @@ class RecipePolicy(nn.Module):
             actor_structure, width // heads, tuple(actor_symbols[symbol] for symbol in actor),
             self.entities.compute_dtype,
         )
-        succ_block_indices = tuple(all_symbols[symbol] for symbol in successor)
-        self._successor_uses_actor_blocks = any(index < len(actor_symbols) for index in succ_block_indices)
-        succ_only_eps = tuple((b.self_norm.eps, b.feed_forward_norm.eps) for b in self.successor_blocks)
-        if self._successor_uses_actor_blocks:
-            succ_structure = PackedStackStructure(heads, actor_structure.layer_epsilons + succ_only_eps, self.successor_norm.eps)
-            succ_order = succ_block_indices
-        else:
-            succ_structure = PackedStackStructure(heads, succ_only_eps, self.successor_norm.eps)
-            succ_order = tuple(index - len(actor_symbols) for index in succ_block_indices)
+        succ_structure = PackedStackStructure(
+            heads, tuple((b.self_norm.eps, b.feed_forward_norm.eps) for b in self.successor_blocks),
+            self.successor_norm.eps,
+        )
         self._successor_programs = _ScenePrograms(
-            succ_structure, width // heads, succ_order, self.entities.compute_dtype,
+            succ_structure, width // heads, tuple(successor_symbols[symbol] for symbol in successor),
+            self.entities.compute_dtype,
         )
 
         self.scene_summary = mx.random.normal((1, width), scale=width**-0.5)
@@ -433,7 +441,7 @@ class RecipePolicy(nn.Module):
             heads=heads if history_heads is None else history_heads, layers=history_layers, slots=history_slots,
             input_width=width, output_width=width,
         )
-        self.critic = None if critic is None else CriticHead(
+        self.critic = CriticHead(
             width, critic_move_count, heads=heads, layers=critic.layers, feed_forward_width=scene_hidden,
             definition_width=self.entities.embedding_width, compute_dtype=self.entities.compute_dtype,
             readout_hidden_width=critic.readout_hidden_width, readout_layers=critic.readout_layers,
@@ -442,8 +450,49 @@ class RecipePolicy(nn.Module):
         self._critic_configuration = critic
         self._cache_frozen = False
         self._frozen_scene_weights: PackedStackParameters | None = None
+        self._frozen_scene_weights_by_character: dict[str, PackedStackParameters] | None = None
         self._frozen_operation_table: mx.array | None = None
         self._precomputed_targets: tuple[mx.array, tuple[int, ...]] | None = None
+
+    @property
+    def has_character_experts(self) -> bool:
+        return self._character_experts is not None
+
+    def resolve_character(self, character: str | None) -> str:
+        if character is None:
+            raise RecipeError("Character expert policy requires a character identity")
+        canonical = self._character_by_normalized.get(normalize_character_name(character))
+        if canonical is None:
+            raise RecipeError(f"Unknown character for character experts: {character}")
+        return canonical
+
+    def active_parameter_count(self) -> int:
+        leaves = tree_flatten(self.parameters())
+        if not self.has_character_experts:
+            return sum(value.size for _, value in leaves)
+        active_marker = f".character_experts.{self._character_names[0]}."
+        return sum(
+            value.size for name, value in leaves
+            if ".character_experts." not in name or active_marker in name
+        )
+
+    def actor_parameters_for_characters(
+        self, actor_params: _ParameterTree, characters: Sequence[str | None],
+    ) -> _ParameterTree:
+        if not self.has_character_experts:
+            return actor_params
+        scene_params = actor_params.get("scene")
+        if not isinstance(scene_params, dict) or not isinstance(blocks := scene_params.get("blocks"), list):
+            return actor_params
+        active = {self.resolve_character(character) for character in characters}
+        filtered_blocks = []
+        for block in blocks:
+            if isinstance(block, dict) and isinstance(experts := block.get("character_experts"), dict):
+                filtered = {name: value for name, value in experts.items() if name in active}
+                filtered_blocks.append({**block, "character_experts": filtered})
+            else:
+                filtered_blocks.append(block)
+        return {**actor_params, "scene": {**scene_params, "blocks": filtered_blocks}}
 
     def enable_frozen_cache(self) -> None:
         self._cache_frozen = True
@@ -455,14 +504,24 @@ class RecipePolicy(nn.Module):
 
     def _clear_frozen_cache(self) -> None:
         self._frozen_scene_weights = None
+        self._frozen_scene_weights_by_character = None
         self._frozen_operation_table = None
 
     def _refresh_frozen_cache(self) -> None:
         self._clear_frozen_cache()
-        scene_weights = self.scene.packed_parameters([layer.fused_projection(mx.float32) for layer in self.scene.blocks])
+        projections = [layer.fused_projection(mx.float32) for layer in self.scene.blocks]
         op_table = mx.concatenate((self.operation_embeddings.weight, self.controls.weight[:1]))
-        mx.eval(scene_weights, op_table)
-        self._frozen_scene_weights = scene_weights
+        if self.has_character_experts:
+            by_character = {
+                name: self.scene.packed_parameters(projections, character=name)
+                for name in self._character_names
+            }
+            mx.eval(by_character, op_table)
+            self._frozen_scene_weights_by_character = by_character
+        else:
+            scene_weights = self.scene.packed_parameters(projections)
+            mx.eval(scene_weights, op_table)
+            self._frozen_scene_weights = scene_weights
         self._frozen_operation_table = op_table
 
     def update(self, parameters: dict[str, object], strict: bool = True) -> RecipePolicy:
@@ -530,10 +589,12 @@ class RecipePolicy(nn.Module):
 
     def prepare_decision(
         self, decision: DecisionRecipes, *, layout: SceneLayout | None = None, encoding: SceneEncoding | None = None,
+        character: str | None = None,
     ) -> PreparedRecipeDecision:
         routes = decision.routes
         if routes is None or not (routes.actions or routes.choice is not None):
             raise RecipeError("Decision recipes do not contain legal action routes")
+        resolved_character = self.resolve_character(character) if self.has_character_experts else character
         choices = tuple(action.choice for action in routes.actions)
         if routes.choice is not None:
             choices = (*choices, routes.choice)
@@ -544,7 +605,7 @@ class RecipePolicy(nn.Module):
             scene=scene, encoding=encoding,
         )
         entities = self.entities.prepare_batch((scene_recipe_rows(decision.entities, encoding),))
-        return PreparedRecipeDecision(decision, entities, actions, choices, scene, encoding)
+        return PreparedRecipeDecision(decision, entities, actions, choices, scene, encoding, resolved_character)
 
     def _live_teacher(self) -> _SceneTeacher:
         return _SceneTeacher(self.entities, self.scene_encoder)
@@ -608,33 +669,49 @@ class RecipePolicy(nn.Module):
     def _encoded_entities(self, prepared: Sequence[PreparedRecipeDecision]) -> mx.array:
         return self.entities.encode_packed_batches([item.entities for item in prepared])
 
-    def _scene_inputs(
-        self, prepared: Sequence[PreparedRecipeDecision], entities: mx.array, readouts: Sequence[mx.array],
-    ) -> tuple[list[mx.array], EncodedScenes]:
-        scenes = self.scene_encoder([item.encoding for item in prepared], entities)
-        tokens = [mx.concatenate((self.scene_summary, readout, rows))
-                  for readout, rows in zip(readouts, scenes.tokens, strict=True)]
-        return tokens, scenes
-
-    def _scene_weights(self) -> PackedStackParameters:
+    def _scene_weights(self, *, character: str | None = None) -> PackedStackParameters:
+        if character is not None:
+            if self._frozen_scene_weights_by_character is not None:
+                return self._frozen_scene_weights_by_character[character]
+            return self.scene.packed_parameters(
+                [layer.fused_projection(mx.float32) for layer in self.scene.blocks], character=character,
+            )
         if self._frozen_scene_weights is not None:
             return self._frozen_scene_weights
         return self.scene.packed_parameters([layer.fused_projection(mx.float32) for layer in self.scene.blocks])
 
+    def _scene_routed_weights(
+        self, character_slices: tuple[tuple[str, int, int], ...],
+    ) -> tuple[PackedStackParameters, tuple[tuple[RoutedFFNSlice, ...] | None, ...]]:
+        if self._frozen_scene_weights_by_character is not None:
+            by_char = self._frozen_scene_weights_by_character
+            base_weights = by_char[character_slices[0][0]]
+            routed_ffns = tuple(
+                tuple(
+                    (start, stop, by_char[char][0][index][4], by_char[char][0][index][5])
+                    for char, start, stop in character_slices
+                )
+                if index in self._expert_block_indices else None
+                for index in range(len(self.scene.blocks))
+            )
+            return base_weights, routed_ffns
+        projections = [layer.fused_projection(mx.float32) for layer in self.scene.blocks]
+        base_weights = self.scene.packed_parameters(projections, character=character_slices[0][0])
+        routed_ffns = tuple(
+            tuple(
+                (start, stop, *self.scene.blocks[index].fused_ffn_parameters(char))
+                for char, start, stop in character_slices
+            )
+            if index in self._expert_block_indices else None
+            for index in range(len(self.scene.blocks))
+        )
+        return base_weights, routed_ffns
+
     def _successor_weights(self) -> PackedStackParameters:
-        blocks = [*self.scene.blocks, *self.successor_blocks] if self._successor_uses_actor_blocks else self.successor_blocks
         return (
-            tuple(block.packed_parameters(block.fused_projection(mx.float32)) for block in blocks),
+            tuple(block.packed_parameters(block.fused_projection(mx.float32)) for block in self.successor_blocks),
             (self.successor_norm.weight,),
         )
-
-    def _scene_pack(self, tokens: Sequence[mx.array]) -> _ScenePack:
-        starts = tuple(accumulate(map(len, tokens), initial=0))
-        rows = starts[-1]
-        capacity = _scene_capacity(rows)
-        segments = 1 << (len(tokens) - 1).bit_length()
-        offsets = mx.array(np.asarray((*starts, *((rows,) * (segments - len(tokens)))), dtype=np.int32))
-        return _ScenePack(pad_tokens(mx.concatenate(tokens), capacity), starts, offsets)
 
     def _scene_pack_encoded(
         self, prepared: Sequence[PreparedRecipeDecision], entities: mx.array, packed_readouts: mx.array,
@@ -648,20 +725,40 @@ class RecipePolicy(nn.Module):
         summary_index = np.array([0], dtype=np.int32)
         gather_parts: list[NDArray[np.int32]] = []
         starts = [0]
-        for i, layout in enumerate(layouts):
-            gather_parts.append(summary_index)
-            r_start = readout_offset + i * slot_count
-            gather_parts.append(np.arange(r_start, r_start + slot_count, dtype=np.int32))
-            e_start = entity_offset + key_starts[i]
-            if layout.output_rows is None:
-                e_len = key_starts[i + 1] - key_starts[i]
-                gather_parts.append(np.arange(e_start, e_start + e_len, dtype=np.int32))
-                scene_len = 1 + slot_count + e_len
-            else:
-                out_rows = np.asarray(layout.output_rows, dtype=np.int32)
-                gather_parts.append(out_rows + e_start)
-                scene_len = 1 + slot_count + out_rows.size
-            starts.append(starts[-1] + scene_len)
+        output_spans: list[tuple[int, int]] = [(0, 0)] * len(prepared)
+        character_slices: list[tuple[str, int, int]] = []
+
+        if self.has_character_experts:
+            resolved_chars = [self.resolve_character(item.character) for item in prepared]
+            by_char: dict[str, list[int]] = {}
+            for index, char_name in enumerate(resolved_chars):
+                by_char.setdefault(char_name, []).append(index)
+            groups: Sequence[tuple[str | None, Sequence[int]]] = tuple(by_char.items())
+        else:
+            groups = ((None, range(len(layouts))),)
+
+        for char_name, indices in groups:
+            slice_start = starts[-1]
+            for i in indices:
+                layout = layouts[i]
+                gather_parts.append(summary_index)
+                r_start = readout_offset + i * slot_count
+                gather_parts.append(np.arange(r_start, r_start + slot_count, dtype=np.int32))
+                e_start = entity_offset + key_starts[i]
+                if layout.output_rows is None:
+                    e_len = key_starts[i + 1] - key_starts[i]
+                    gather_parts.append(np.arange(e_start, e_start + e_len, dtype=np.int32))
+                    scene_len = 1 + slot_count + e_len
+                else:
+                    out_rows = np.asarray(layout.output_rows, dtype=np.int32)
+                    gather_parts.append(out_rows + e_start)
+                    scene_len = 1 + slot_count + out_rows.size
+                scene_start = starts[-1]
+                scene_stop = scene_start + scene_len
+                starts.append(scene_stop)
+                output_spans[i] = (scene_start, scene_stop)
+            if char_name is not None:
+                character_slices.append((char_name, slice_start, starts[-1]))
 
         packed = mx.concatenate((
             self.scene_summary.astype(mx.float32),
@@ -672,18 +769,35 @@ class RecipePolicy(nn.Module):
         capacity = _scene_capacity(rows)
         segments = 1 << (len(prepared) - 1).bit_length()
         offsets = mx.array(np.asarray((*starts, *((rows,) * (segments - len(prepared)))), dtype=np.int32))
-        return _ScenePack(pad_tokens(packed, capacity), tuple(starts), offsets), encoded_entities, key_starts
+        return (
+            _ScenePack(pad_tokens(packed, capacity), tuple(starts), offsets, tuple(output_spans), tuple(character_slices)),
+            encoded_entities,
+            key_starts,
+        )
 
     def _scene_forward_packed(
-        self, weights: PackedStackParameters, pack: _ScenePack, *, count: int, online: bool,
+        self, pack: _ScenePack, *, count: int, online: bool,
     ) -> mx.array:
         program = self._scene_programs
         attention = program.attention_for(pack.starts)
+        if self.has_character_experts and len(pack.character_slices) > 1:
+            if online:
+                program.online_buckets[f"rows={len(pack.tokens)},segments={count}"] += 1
+            base_weights, routed_ffns = self._scene_routed_weights(pack.character_slices)
+            output = program.run(pack.tokens, pack.offsets, base_weights, attention, routed_ffns=routed_ffns)
+            return output[:pack.starts[-1]]
+        weights = (
+            self._scene_weights(character=pack.character_slices[0][0])
+            if self.has_character_experts else self._scene_weights()
+        )
         if online:
             capacity = len(pack.tokens)
             program.online_buckets[f"rows={capacity},segments={count}"] += 1
-            forward = program.lookup(capacity, pack.offsets.size - 1, attention)
-            output = forward(pack.tokens, pack.offsets, weights)
+            if attention._static_starts is None:
+                forward = program.lookup(capacity, pack.offsets.size - 1)
+                output = forward(pack.tokens, pack.offsets, weights)
+            else:
+                output = program.run(pack.tokens, pack.offsets, weights, attention)
         else:
             output = program.run(pack.tokens, pack.offsets, weights, attention)
         return output[:pack.starts[-1]]
@@ -691,7 +805,7 @@ class RecipePolicy(nn.Module):
     def _successor_pack_packed(
         self,
         base: mx.array,
-        actor_starts: tuple[int, ...],
+        actor_output_spans: Sequence[tuple[int, int]],
         actor_indices: Sequence[int],
         successor_indices: Sequence[int],
         prepared: dict[int, PreparedRecipeDecision],
@@ -722,7 +836,7 @@ class RecipePolicy(nn.Module):
 
         for idx in successor_indices:
             pos = actor_pos[idx]
-            lo, hi = actor_starts[pos], actor_starts[pos + 1]
+            lo, hi = actor_output_spans[pos]
             item = prepared[idx]
             step = metadata[idx][0]
             ordinal = step.command_ordinal
@@ -861,12 +975,6 @@ class RecipePolicy(nn.Module):
         projected = policy_linear(self.successor_out, policy_norm(self.successor_norm, output))
         return projected, starts
 
-    def _successor_readout(
-        self, weights: PackedStackParameters, tokens: Sequence[mx.array], rows: Sequence[tuple[int, ...]],
-    ) -> list[mx.array]:
-        projected, starts = self._successor_readout_packed(weights, self._scene_pack(tokens), rows)
-        return split_packed_rows(projected, starts)
-
     def _read_training_decisions(
         self, items: Sequence[PreparedRecipeDecision], *, packed_keys: mx.array,
         key_spans: Sequence[tuple[int, int]], packed_output: mx.array,
@@ -922,7 +1030,7 @@ class RecipePolicy(nn.Module):
             return tuple(
                 RecipePolicyDecision(
                     packed_log_probs, root_starts[i], root_starts[i + 1], item.choices, item, None,
-                    packed_output, context_packed, out_start, out_stop, packed_keys, key_start, key_stop,
+                    context_packed, out_start, out_stop, packed_keys, key_start, key_stop,
                     packed_entropies, i,
                 )
                 for i, (item, (out_start, out_stop), (key_start, key_stop)) in enumerate(
@@ -932,7 +1040,7 @@ class RecipePolicy(nn.Module):
         return tuple(
             RecipePolicyDecision(
                 packed_log_probs, root_starts[i], root_starts[i + 1], item.choices, item, history,
-                packed_output, context_packed, out_start, out_stop, packed_keys, key_start, key_stop,
+                context_packed, out_start, out_stop, packed_keys, key_start, key_stop,
                 packed_entropies, i,
             )
             for i, (item, (out_start, out_stop), (key_start, key_stop), history) in enumerate(
@@ -950,23 +1058,16 @@ class RecipePolicy(nn.Module):
         pack, encoded_entities, key_starts = self._scene_pack_encoded(
             prepared, self._encoded_entities(prepared), packed_readouts,
         )
-        packed_output = self._scene_forward_packed(self._scene_weights(), pack, count=len(prepared), online=True)
-        output_spans = tuple(pairwise(pack.starts))
+        packed_output = self._scene_forward_packed(pack, count=len(prepared), online=True)
         key_spans = tuple(pairwise(key_starts))
         return self._read_training_decisions(
             prepared, packed_keys=encoded_entities, key_spans=key_spans,
-            packed_output=packed_output, output_spans=output_spans, histories=histories,
+            packed_output=packed_output, output_spans=pack.output_spans, histories=histories,
         )
 
-    def __call__(
-        self, decision: DecisionRecipes | PreparedRecipeDecision, history: CausalCache | None = None,
-    ) -> RecipePolicyDecision:
-        item = self.prepare_decision(decision) if isinstance(decision, DecisionRecipes) else decision
-        return self.decisions((item,), (history,))[0]
-
     def _bound_action_tokens(
-        self, item: PreparedRecipeDecision, ordinal: int, context_or_base: mx.array, *,
-        preview_keys: mx.array | None = None, scoring: bool = True,
+        self, item: PreparedRecipeDecision, ordinal: int, context: mx.array, *,
+        preview_keys: mx.array,
     ) -> list[mx.array]:
         routes = item.decision.routes
         assert routes is not None
@@ -977,15 +1078,12 @@ class RecipePolicy(nn.Module):
         ]
         entity_offset = self._entity_offset
         for operand in action.operands if action is not None else ():
-            if not scoring and operand.role == "target_preview":
-                continue
             if operand.kind == "row":
                 native = int(operand.value)
                 scene_pos = item.scene.row_position(native)
                 if scene_pos >= 0:
-                    value = context_or_base[entity_offset + scene_pos].astype(mx.float32)
+                    value = context[entity_offset + scene_pos].astype(mx.float32)
                 else:
-                    assert preview_keys is not None
                     value = preview_keys[item.encoding.input_position(native)].astype(mx.float32)
             elif operand.kind == "scalar":
                 value = float(int(operand.value)) * self.scalar_weight.astype(mx.float32)
@@ -1004,7 +1102,7 @@ class RecipePolicy(nn.Module):
         summary = ctx[0]
         parent = mx.sum(
             mx.stack(self._bound_action_tokens(
-                state.prepared, ordinal, ctx, preview_keys=state.entity_keys, scoring=True,
+                state.prepared, ordinal, ctx, preview_keys=state.entity_keys,
             )),
             axis=0,
         )
@@ -1048,18 +1146,6 @@ class RecipePolicy(nn.Module):
         )
         return compiled_activations.log_softmax(scores)
 
-    def prefix_distribution(
-        self, state: RecipePolicyDecision, command_ordinal: int, picks: tuple[int, ...] = (),
-        *, legal: tuple[RecipeChoiceToken, ...],
-    ) -> tuple[tuple[RecipeChoiceToken, ...], mx.array]:
-        if command_ordinal not in state.command_ordinals or state.choices[command_ordinal] is None:
-            raise RecipeError("Recipe route has no choice prefix")
-        if not legal:
-            raise RecipeError("Published choice domain must contain a legal token")
-        if len(legal) == 1:
-            return legal, mx.zeros((1,))
-        return legal, self._prefix_log_probs(self._choice_context(state, command_ordinal), picks, legal)
-
     def action_logp_and_entropy(
         self, state: RecipePolicyDecision, command_ordinal: int, selection: RecipeSelection = None,
         *, choice_prefixes: Sequence[ScoredChoicePrefix] = (),
@@ -1091,14 +1177,6 @@ class RecipePolicy(nn.Module):
                 probability = probability + prefix_lp[legal.index(token)]
                 entropy = entropy + _entropy_from_log_probs(prefix_lp)
         return probability, entropy
-
-    def action_logp(
-        self, state: RecipePolicyDecision, command_ordinal: int, selection: RecipeSelection = None,
-        *, choice_prefixes: Sequence[ScoredChoicePrefix] = (),
-    ) -> mx.array:
-        return self.action_logp_and_entropy(
-            state, command_ordinal, selection, choice_prefixes=choice_prefixes,
-        )[0]
 
     def sample_roots_arrays(
         self, states: Sequence[RecipePolicyDecision], keys: Sequence[mx.array],
@@ -1136,16 +1214,6 @@ class RecipePolicy(nn.Module):
         logps = padded[mx.arange(n_items, dtype=mx.int32), indices]
         return indices, logps
 
-    def sample_roots(
-        self, states: Sequence[RecipePolicyDecision], keys: Sequence[mx.array],
-    ) -> tuple[RecipePolicySample, ...]:
-        if not states:
-            return ()
-        ordinals_arr, logps_arr = self.sample_roots_arrays(states, keys)
-        mx.eval(ordinals_arr, logps_arr)
-        ordinals = cast(list[int], ordinals_arr.tolist())
-        return tuple(RecipePolicySample(ordinal, None, logps_arr[i]) for i, ordinal in enumerate(ordinals))
-
     def sample_prefixes(self, requests: Sequence[RecipePrefixRequest]) -> tuple[tuple[RecipeChoiceToken, mx.array], ...]:
         ranked: list[tuple[tuple[RecipeChoiceToken, ...], mx.array]] = []
         draws = []
@@ -1160,50 +1228,6 @@ class RecipePolicy(nn.Module):
         indices = cast(list[int], mx.stack(draws).tolist()) if draws else []
         sampled = iter((legal[index], logp[index]) for (legal, logp), index in zip(ranked, indices, strict=True))
         return tuple((forced[i], mx.array(0.0)) if i in forced else next(sampled) for i in range(len(requests)))
-
-    def _successor_tokens(
-        self, item: PreparedRecipeDecision, ordinal: int, selection: RecipeSelection, base: mx.array,
-    ) -> mx.array:
-        # Read all action operands strictly from `base` (A-L residual output) so 100% of
-        # successor-to-trunk gradients pass through the `_pcgrad_split` boundary.
-        extra = self._bound_action_tokens(item, ordinal, base, scoring=False)
-        choice = item.choices[ordinal]
-        if choice is not None:
-            extra.append(self.controls.weight[_CANCEL if selection is None else _SUBMIT].astype(mx.float32))
-            if selection:
-                entity_offset = self._entity_offset
-                positions = [entity_offset + item.scene.row_position(choice.rows[pick]) for pick in selection]
-                picks = base[mx.array(positions, dtype=mx.int32)].astype(mx.float32) + self.controls.weight[_ADD_TARGET].astype(mx.float32)
-                if choice.ordered:
-                    picks = picks + sinusoidal_positions(len(selection), self.entities.width, mx.float32) * self.position_weight.astype(mx.float32)
-                extra.extend(picks)
-        return mx.concatenate((base.astype(mx.float32), mx.stack(extra)))
-
-    def predict_next_rows(
-        self, state: RecipePolicyDecision, command_ordinal: int, selection: RecipeSelection, before_rows: tuple[int, ...],
-    ) -> mx.array:
-        """Predict the normalized successor of a selection already accepted by the engine."""
-        if any(not 0 <= row < state.prepared.decision.entities.row_count for row in before_rows):
-            raise RecipeError("Successor prediction row is outside the prior decision")
-        if command_ordinal not in state.command_ordinals:
-            raise RecipeError("Recipe command is outside the decision routes")
-        choice = state.choices[command_ordinal]
-        if choice is None:
-            if selection is not None:
-                raise RecipeError("Finite recipe route does not accept a selection")
-        elif selection is None:
-            if not choice.cancelable:
-                raise RecipeError("Recipe choice cannot be canceled")
-        elif any(not 0 <= pick < len(choice.rows) for pick in selection):
-            raise RecipeError("Selected target is outside the recipe choice")
-        if not before_rows:
-            return state.residuals[:0]
-        inputs = self._successor_tokens(state.prepared, command_ordinal, selection, state.residuals)
-        positions = tuple(state.prepared.scene.row_position(row) for row in before_rows)
-        if min(positions) < 0:
-            raise RecipeError("Successor prediction row is not a retained scene entity")
-        output, = self._successor_readout(self._successor_weights(), (inputs,), (positions,))
-        return output
 
     def _prepare_settled_vectors(self, steps: Sequence[RecipeStep]) -> _PreparedSettledVectors:
         groups = [group for step in steps for group in (step.history_before, step.history_after)]
@@ -1250,21 +1274,16 @@ class RecipePolicy(nn.Module):
             slot = boundaries[-1]
             source_rows.extend(range(source, middle))
             after_rows.extend(range(middle, end))
-            if (observed := step.observed) is not None:
-                old_end = slot + len(observed.before)
-                new_end = old_end + len(observed.after)
-                stop = new_end + len(step.targets.removed_rows)
-                source_slots.extend(range(slot, old_end))
-                source_slots.extend(range(new_end, stop))
-                after_slots.extend(range(old_end, new_end))
-                removed_slots.extend(range(new_end, stop))
-                positions.extend((*observed.before_positions, *observed.after_positions))
-                position_slots.extend(range(slot, new_end))
-            else:
-                stop = slot + len(step.targets)
-                source_slots.extend(range(slot, stop))
-                after_slots.extend(range(slot, slot + len(step.targets.before_rows)))
-                removed_slots.extend(range(slot + len(step.targets.before_rows), stop))
+            observed = step.observed
+            old_end = slot + len(observed.before)
+            new_end = old_end + len(observed.after)
+            stop = new_end + len(step.targets.removed_rows)
+            source_slots.extend(range(slot, old_end))
+            source_slots.extend(range(new_end, stop))
+            after_slots.extend(range(old_end, new_end))
+            removed_slots.extend(range(new_end, stop))
+            positions.extend((*observed.before_positions, *observed.after_positions))
+            position_slots.extend(range(slot, new_end))
             boundaries.append(stop)
 
         return _PreparedSettledVectors(
@@ -1324,9 +1343,6 @@ class RecipePolicy(nn.Module):
     def _settled_vectors(self, steps: Sequence[RecipeStep]) -> mx.array:
         return self._encode_settled_vectors(self._prepare_settled_vectors(steps))
 
-    def advance_history(self, history: CausalCache | None, step: RecipeStep) -> CausalCache:
-        return self.history.extend_cache(history, (self._settled_vectors((step,))[0],))
-
     def advance_histories(
         self, histories: Sequence[CausalCache | None], steps: Sequence[Sequence[RecipeStep]],
     ) -> list[CausalCache | None]:
@@ -1346,13 +1362,6 @@ class RecipePolicy(nn.Module):
             caches[i] = cache
         return caches
 
-    def commit_history(
-        self, state: RecipePolicyDecision, command_ordinal: int, selection: RecipeSelection, targets: RecipeTargets,
-        after: DecisionRecipes | None = None,
-    ) -> CausalCache:
-        return self.advance_history(state.history, RecipeStep(state.prepared.decision, command_ordinal, selection,
-                                                             targets, state.prepared, after))
-
     def training_parameter_groups(self, params: _ParameterTree) -> TrainingParameterGroups:
         action = {
             "entities", "operation_embeddings", "role_embeddings", "category_embeddings", "controls",
@@ -1371,7 +1380,7 @@ class RecipePolicy(nn.Module):
             return {name: value for name, value in params.items() if name in names}
 
         return TrainingParameterGroups(
-            actor=select(actor), critic=select(critic), joint=select(actor | critic), history=select(history),
+            actor=select(actor), critic=select(critic), history=select(history),
         )
 
     def prepare_history_batch(self, episodes: Sequence[tuple[Sequence[RecipeStep], int]]) -> _PreparedHistoryBatch:
@@ -1388,12 +1397,6 @@ class RecipePolicy(nn.Module):
 
     def training_history_readouts(self, episodes: Sequence[tuple[Sequence[RecipeStep], int]]) -> list[mx.array]:
         return self.encode_prepared_history(self.prepare_history_batch(episodes))
-
-    def training_losses(
-        self, steps: Sequence[RecipeStep], *, positions: Sequence[int],
-        include_policy: Sequence[bool], include_difference: bool,
-    ) -> _Losses:
-        return self.training_batch_losses(((steps, tuple(positions), tuple(include_policy), include_difference),))[0]
 
     def _packed_training_readouts(
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], supplied: Sequence[mx.array] | mx.array | None,
@@ -1415,17 +1418,12 @@ class RecipePolicy(nn.Module):
             return mx.zeros((0, width), dtype=mx.float32)
         return (selected[0] if len(selected) == 1 else mx.concatenate(selected)).reshape(-1, width)
 
-    def _training_plan(
-        self, requests: Sequence[TrainingLossRequest[RecipeStep]],
-        critic_inputs: Sequence[CriticInputs | None] | None,
-    ) -> list[_StepMetadata]:
-        requested = (
+    def _training_plan(self, requests: Sequence[TrainingLossRequest[RecipeStep]]) -> list[_StepMetadata]:
+        return [
             (steps[pos], policy, difference and steps[pos].has_visible_targets)
-            for steps, positions, flags, difference in requests for pos, policy in zip(positions, flags, strict=True)
-        )
-        if critic_inputs is None:
-            return [(*row, None) for row in requested]
-        return [(*row, private) for row, private in zip(requested, critic_inputs, strict=True)]
+            for steps, positions, flags, difference in requests
+            for pos, policy in zip(positions, flags, strict=True)
+        ]
 
     @contextmanager
     def detached_successor_targets(self, requests: Sequence[TrainingLossRequest[RecipeStep]]) -> Iterator[None]:
@@ -1442,33 +1440,11 @@ class RecipePolicy(nn.Module):
         finally:
             self._precomputed_targets = previous
 
-    def training_batch_losses(
-        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[mx.array] | None = None,
-        pcgrad_cap: mx.array | None = None, pcgrad_stats: mx.array | None = None,
-    ) -> list[_Losses]:
-        return self._training_batch(
-            requests, readout_rows=readout_rows, critic_inputs=None,
-            pcgrad_cap=pcgrad_cap, pcgrad_stats=pcgrad_stats,
-        )[0]
-
-    def training_batch_critic_losses(
-        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[mx.array],
-        critic_inputs: Sequence[CriticInputs | None],
-        pcgrad_cap: mx.array | None = None, pcgrad_stats: mx.array | None = None,
-    ) -> tuple[list[_Losses], list[mx.array | None]]:
-        """Return policy/successor losses and two-value Critic rows for decisions with private input."""
-        return self._training_batch(
-            requests, readout_rows=readout_rows, critic_inputs=critic_inputs,
-            pcgrad_cap=pcgrad_cap, pcgrad_stats=pcgrad_stats,
-        )
-
     def _successor_targets_packed(self, steps: Sequence[RecipeStep]) -> tuple[mx.array, tuple[int, ...]]:
         teacher = self._scene_teacher or self._live_teacher()
         width = self.entities.width
         real = [(i, step.target_recipes, step.target_encoding) for i, step in enumerate(steps)
                 if step.target_recipes is not None and step.target_encoding is not None]
-        synthetic = [(i, step.target_recipes) for i, step in enumerate(steps)
-                     if step.after is None and step.target_recipes is not None and step.visible_target_rows]
 
         source_parts: list[mx.array] = [self.removed.astype(mx.float32)[None]]
         real_entity_offset = 1
@@ -1481,19 +1457,6 @@ class RecipePolicy(nn.Module):
             source_parts.append(entities.astype(mx.float32))
             for idx, (i, _, layout) in enumerate(real):
                 real_info[i] = (starts[idx], layout)
-            synthetic_offset = real_entity_offset + len(entities)
-        else:
-            synthetic_offset = 1
-
-        synthetic_starts: dict[int, int] = {}
-        if synthetic:
-            batch = teacher.entities.prepare_batch([after for _, after in synthetic])
-            encoded = teacher.entities.encode_prepared(batch).astype(mx.float32)
-            source_parts.append(encoded)
-            cursor = synthetic_offset
-            for (i, _), row_count in zip(synthetic, batch.row_counts, strict=True):
-                synthetic_starts[i] = cursor
-                cursor += row_count
 
         gather_parts: list[NDArray[np.int32]] = []
         bounds = [0]
@@ -1508,15 +1471,8 @@ class RecipePolicy(nn.Module):
                     gather_parts.append(np.asarray(layout.output_rows[:native], dtype=np.int32) + base)
                 if removed:
                     gather_parts.append(np.zeros(removed, dtype=np.int32))
-            elif i in synthetic_starts:
-                s_base = synthetic_starts[i]
-                if native:
-                    gather_parts.append(np.arange(s_base, s_base + native, dtype=np.int32))
-                if removed:
-                    gather_parts.append(np.zeros(removed, dtype=np.int32))
-            else:
-                if removed:
-                    gather_parts.append(np.zeros(removed, dtype=np.int32))
+            elif removed:
+                gather_parts.append(np.zeros(removed, dtype=np.int32))
             bounds.append(bounds[-1] + native + removed)
 
         if not gather_parts:
@@ -1525,80 +1481,25 @@ class RecipePolicy(nn.Module):
         packed = mx.stop_gradient(_unit_rms_norm(gathered))
         return packed, tuple(bounds)
 
-    def _successor_targets(self, steps: Sequence[RecipeStep]) -> list[mx.array]:
-        packed, bounds = self._successor_targets_packed(steps)
-        return split_packed_rows(packed, bounds)
-
     def _critic_forward(
         self, steps: Sequence[RecipeStep], critic_inputs: Sequence[CriticInputs], packed_readouts: mx.array,
-        *, reused_prepared: dict[int, PreparedRecipeDecision] | None = None,
-        reused_encoded: mx.array | None = None, reused_starts: Sequence[int] | None = None,
-        reused_order: Sequence[int] | None = None, step_indices: Sequence[int] | None = None,
     ) -> mx.array:
         """Feed Critic the visible relation-encoded scene tokens (stop_gradient on scene_encoder) + privileged anchors."""
-        assert self.critic is not None
-        reused_map: dict[int, int] = {}
-        if reused_order is not None and reused_encoded is not None and reused_starts is not None:
-            reused_map = {step_idx: pos for pos, step_idx in enumerate(reused_order)}
-
-        scenes: list[SceneLayout] = []
-        encodings: list[SceneEncoding] = []
-        missing_indices: list[int] = []
-        missing_batches: list[PreparedRecipeBatch] = []
-        for local_i, step in enumerate(steps):
-            global_i = step_indices[local_i] if step_indices is not None else local_i
-            if reused_prepared is not None and global_i in reused_prepared:
-                item = reused_prepared[global_i]
-                scenes.append(item.scene)
-                encodings.append(item.encoding)
-            else:
-                sc = step.scene
-                enc = step.encoding
-                scenes.append(sc)
-                encodings.append(enc)
-            if global_i not in reused_map:
-                missing_indices.append(local_i)
-                if reused_prepared is not None and global_i in reused_prepared:
-                    missing_batches.append(reused_prepared[global_i].entities)
-                else:
-                    missing_batches.append(
-                        step.prepared.entities if step.prepared is not None
-                        else self.entities.prepare_batch((scene_recipe_rows(step.decision.entities, encodings[-1]),))
-                    )
-
-        missing_encoded: mx.array | None = None
-        missing_starts: tuple[int, ...] = (0,)
-        missing_pos: dict[int, int] = {}
-        if missing_indices:
-            raw_missing = self.entities.encode_packed_batches(missing_batches)
-            missing_layouts = [encodings[i] for i in missing_indices]
-            missing_encoded, missing_starts = self.scene_encoder.encode_raw(missing_layouts, raw_missing)
-            missing_pos = {local_i: pos for pos, local_i in enumerate(missing_indices)}
-
-        # Assemble visible scene tokens across all critic decisions via a single gather + stop_gradient.
-        pool_parts: list[mx.array] = []
-        reused_pool_offset = 0
-        missing_pool_offset = 0
-        if reused_encoded is not None and len(reused_encoded):
-            pool_parts.append(reused_encoded)
-            missing_pool_offset = len(reused_encoded)
-        if missing_encoded is not None and len(missing_encoded):
-            pool_parts.append(missing_encoded)
+        scenes = [step.scene for step in steps]
+        encodings = [step.encoding for step in steps]
+        batches = [
+            step.prepared.entities if step.prepared is not None
+            else self.entities.prepare_batch((scene_recipe_rows(step.decision.entities, enc),))
+            for step, enc in zip(steps, encodings, strict=True)
+        ]
+        raw_entities = self.entities.encode_packed_batches(batches)
+        encoded, encoded_starts = self.scene_encoder.encode_raw(encodings, raw_entities)
 
         gather_parts: list[NDArray[np.int32]] = []
         visible_starts = [0]
-        for local_i in range(len(steps)):
-            global_i = step_indices[local_i] if step_indices is not None else local_i
-            enc = encodings[local_i]
-            if global_i in reused_map:
-                assert reused_starts is not None
-                pos = reused_map[global_i]
-                base = reused_pool_offset + reused_starts[pos]
-                count = reused_starts[pos + 1] - reused_starts[pos]
-            else:
-                pos = missing_pos[local_i]
-                base = missing_pool_offset + missing_starts[pos]
-                count = missing_starts[pos + 1] - missing_starts[pos]
+        for local_i, enc in enumerate(encodings):
+            base = encoded_starts[local_i]
+            count = encoded_starts[local_i + 1] - base
             if enc.output_rows is None:
                 gather_parts.append(np.arange(base, base + count, dtype=np.int32))
                 visible_starts.append(visible_starts[-1] + count)
@@ -1606,9 +1507,8 @@ class RecipePolicy(nn.Module):
                 gather_parts.append(np.asarray(enc.output_rows, dtype=np.int32) + base)
                 visible_starts.append(visible_starts[-1] + len(enc.output_rows))
 
-        if gather_parts and pool_parts:
-            pool = pool_parts[0] if len(pool_parts) == 1 else mx.concatenate(pool_parts)
-            packed_visible = mx.stop_gradient(pool[mx.array(np.concatenate(gather_parts))])
+        if gather_parts and len(encoded):
+            packed_visible = mx.stop_gradient(encoded[mx.array(np.concatenate(gather_parts))])
         else:
             packed_visible = mx.zeros((0, self.entities.width), dtype=mx.float32)
 
@@ -1684,30 +1584,27 @@ class RecipePolicy(nn.Module):
             packed_readouts, self.history.slots, critic_inputs, self.entities.embedding,
         )
 
-    def _training_batch(
-        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[mx.array] | None,
-        critic_inputs: Sequence[CriticInputs | None] | None,
+    def training_batch_losses(
+        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[mx.array] | None = None,
         pcgrad_cap: mx.array | None = None, pcgrad_stats: mx.array | None = None,
-    ) -> tuple[list[_Losses], list[mx.array | None]]:
-        metadata = self._training_plan(requests, critic_inputs)
+    ) -> list[_Losses]:
+        metadata = self._training_plan(requests)
         packed_readouts = self._packed_training_readouts(requests, readout_rows)
         slot_count = self.history.slots
-        actor = [i for i, (_, policy, difference, _) in enumerate(metadata) if policy or difference]
-        private_indices = [i for i, (_, _, _, private) in enumerate(metadata) if private is not None]
+        actor = [i for i, (_, policy, difference) in enumerate(metadata) if policy or difference]
         prepared: dict[int, PreparedRecipeDecision] = {}
         for i in actor:
             step = metadata[i][0]
-            prepared[i] = step.prepared or self.prepare_decision(step.decision, layout=step.scene, encoding=step.encoding)
+            prepared[i] = step.prepared or self.prepare_decision(
+                step.decision, layout=step.scene, encoding=step.encoding, character=step.character,
+            )
         actor_items = tuple(prepared.values())
         successor = [i for i in actor if metadata[i][2]]
         policy_states: tuple[RecipePolicyDecision, ...] = ()
         succ_projected: mx.array | None = None
         succ_row_starts: tuple[int, ...] = (0,)
-        encoded_entities: mx.array | None = None
-        enc_key_starts: tuple[int, ...] = (0,)
 
         if actor:
-            weights = self._scene_weights()
             actor_entities = self._encoded_entities(actor_items)
             if len(actor) == len(metadata):
                 actor_readouts = packed_readouts
@@ -1716,7 +1613,7 @@ class RecipePolicy(nn.Module):
                                + np.arange(slot_count, dtype=np.int32)[None, :]).reshape(-1)
                 actor_readouts = packed_readouts[mx.array(actor_r_idx)]
             pack, encoded_entities, enc_key_starts = self._scene_pack_encoded(actor_items, actor_entities, actor_readouts)
-            packed_output = self._scene_forward_packed(weights, pack, count=len(actor), online=False)
+            packed_output = self._scene_forward_packed(pack, count=len(actor), online=False)
 
             if successor and pcgrad_cap is not None and pcgrad_stats is not None:
                 split = _pcgrad_split(packed_output, pcgrad_cap, pcgrad_stats)
@@ -1731,7 +1628,7 @@ class RecipePolicy(nn.Module):
                 if metadata[i][1]:
                     policy_items.append(prepared[i])
                     key_spans.append((enc_key_starts[pos], enc_key_starts[pos + 1]))
-                    output_spans.append((pack.starts[pos], pack.starts[pos + 1]))
+                    output_spans.append(pack.output_spans[pos])
             policy_states = self._read_training_decisions(
                 policy_items, packed_keys=encoded_entities, key_spans=key_spans,
                 packed_output=policy_packed_output, output_spans=output_spans,
@@ -1747,7 +1644,7 @@ class RecipePolicy(nn.Module):
                     assert all(row >= 0 for row in native)
                     supervised_rows.append(native)
                 succ_pack = self._successor_pack_packed(
-                    successor_packed_output, pack.starts, actor, successor, prepared, metadata,
+                    successor_packed_output, pack.output_spans, actor, successor, prepared, metadata,
                 )
                 succ_projected, succ_row_starts = self._successor_readout_packed(
                     self._successor_weights(), succ_pack, supervised_rows,
@@ -1773,7 +1670,7 @@ class RecipePolicy(nn.Module):
 
         terms: list[tuple[mx.array | None, mx.array | None, mx.array | None]] = []
         states = iter(policy_states)
-        for i, (step, policy, difference, _) in enumerate(metadata):
+        for i, (step, policy, difference) in enumerate(metadata):
             probability = None
             entropy = None
             loss = None
@@ -1795,30 +1692,13 @@ class RecipePolicy(nn.Module):
                 [entropy for _, _, entropy in block],
             ))
             offset += len(positions)
-        if not private_indices:
-            return result, []
-        assert self.critic is not None
-        if len(private_indices) == len(metadata):
-            private_readouts = packed_readouts
-        else:
-            priv_r_idx = (np.asarray(private_indices, dtype=np.int32)[:, None] * slot_count
-                          + np.arange(slot_count, dtype=np.int32)[None, :]).reshape(-1)
-            private_readouts = packed_readouts[mx.array(priv_r_idx)]
-        private_steps = [metadata[i][0] for i in private_indices]
-        private_inputs = [cast(CriticInputs, metadata[i][3]) for i in private_indices]
-        values = iter(self._critic_forward(
-            private_steps, private_inputs, private_readouts,
-            reused_prepared=prepared, reused_encoded=encoded_entities,
-            reused_starts=enc_key_starts, reused_order=actor, step_indices=private_indices,
-        ))
-        return result, [next(values) if private is not None else None for _, _, _, private in metadata]
+        return result
 
     def training_critic_values(
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[mx.array],
         critic_inputs: Sequence[CriticInputs],
     ) -> mx.array:
         """Return an [N, bins] matrix of FP32 HL-Gauss remaining-progress logits."""
-        assert self.critic is not None
         steps = [steps[position] for steps, positions, _, _ in requests for position in positions]
         packed_histories = self._packed_training_readouts(requests, readout_rows)
         return self._critic_forward(steps, critic_inputs, packed_histories)
@@ -1827,9 +1707,9 @@ class RecipePolicy(nn.Module):
         history = self.history
         layer = self.scene.blocks[0]
         heads = layer.self_attention.num_heads
-        scene_hidden = layer.feed_forward_out.weight.shape[1]
+        base_hidden = self._scene_feed_forward_width
+        scene_hidden = max(base_hidden, *(block.active_feed_forward_width for block in self.scene.blocks))
         critic = self._critic_configuration
-        cuda = cuda_active()
         return RecipeTrainingMemory(
             active_bytes=active_bytes, gradient_bytes=gradient_bytes, width=self.entities.width,
             heads=heads, scene_layers=len(self._scene_programs.order),
@@ -1837,29 +1717,24 @@ class RecipePolicy(nn.Module):
             scene_hidden=scene_hidden, scene_compute_bytes=self.entities.compute_dtype.size,
             history_slots=history.slots, history_layers=len(history.mingru.layers),
             history_pool_pads_keys=packed_scene_readout_uses_padding(history.slots),
-            critic_width=self.entities.width if critic is not None else 0,
-            critic_heads=heads if critic is not None else 0,
-            critic_layers=critic.layers if critic is not None else 0,
-            critic_feed_forward=scene_hidden if critic is not None else 0,
-            critic_readout=((critic.readout_hidden_width or scene_hidden) * critic.readout_layers
-                            if critic is not None else 0),
+            critic_width=self.entities.width,
+            critic_heads=heads,
+            critic_layers=critic.layers,
+            critic_feed_forward=base_hidden,
+            critic_readout=(critic.readout_hidden_width or base_hidden) * critic.readout_layers,
             history_width=history.width, history_heads=history.pooling_attention.num_heads,
             embedding_width=self.entities.embedding_width,
-            cuda_attention=cuda, cuda_recipe_embedding=cuda,
+            cuda=cuda_active(),
         )
 
     def training_memory_work(
         self, steps: Sequence[RecipeStep], *, include_policy: Sequence[bool], include_difference: Sequence[bool],
-        include_critic: Sequence[bool] | None = None,
     ) -> tuple[RecipeDecisionWork, ...]:
         work = []
-        critic = repeat(False, len(steps)) if include_critic is None else include_critic
-        cuda = cuda_active()
-        for step, policy, difference, joint_critic in zip(steps, include_policy, include_difference, critic, strict=True):
+        for step, policy, difference in zip(steps, include_policy, include_difference, strict=True):
             history_rows = step.history_before.row_count + step.history_after.row_count + 1
             observed = step.observed
-            pool_rows = (1 + len(step.targets) if observed is None else
-                         1 + len(observed.before) + len(observed.after) + len(step.targets.removed_rows))
+            pool_rows = 1 + len(observed.before) + len(observed.after) + len(step.targets.removed_rows)
             difference = difference and step.has_visible_targets
             base = successor = auxiliary = root_score_bytes = 0
             scene = step.scene
@@ -1887,17 +1762,6 @@ class RecipePolicy(nn.Module):
                 successor = base + 1 + operands + int(choice is not None) + len(step.selection or ())
                 auxiliary += 2 * (len(step.visible_before_rows) + len(step.visible_removed_rows))
             teacher = step.target_encoding if difference else None
-            history_recipe_terms = scene_recipe_terms = teacher_recipe_terms = public_recipe_terms = 0
-            if cuda:
-                history_recipe_terms = _recipe_term_count(step.history_before) + _recipe_term_count(step.history_after)
-                public_recipe_terms = _recipe_term_count(step.decision.entities)
-                if active_scene or joint_critic:
-                    scene_recipe_terms = (
-                        step.prepared.entities.indices.size if step.prepared is not None else public_recipe_terms
-                    ) + encoding.message_count
-                if difference:
-                    targets = step.target_recipes if step.target_recipes is not None else step.targets.sparse_after
-                    teacher_recipe_terms = _recipe_term_count(targets) + (teacher.message_count if teacher else 0)
             work.append(RecipeDecisionWork(
                 history_rows, pool_rows, base, ((base + 31) // 32 * 32) ** 2, auxiliary,
                 successor_rows=successor, successor_pairs=((successor + 31) // 32 * 32) ** 2,
@@ -1906,7 +1770,5 @@ class RecipePolicy(nn.Module):
                 teacher_rows=teacher.row_count if teacher is not None else 0,
                 teacher_auxiliary_rows=teacher.message_count if teacher is not None else 0,
                 root_score_bytes=root_score_bytes,
-                history_recipe_terms=history_recipe_terms, scene_recipe_terms=scene_recipe_terms,
-                teacher_recipe_terms=teacher_recipe_terms, public_recipe_terms=public_recipe_terms,
             ))
         return tuple(work)

@@ -4,7 +4,6 @@ import pytest
 
 from autospire.training.critic_credit import (
     CriticCreditStep,
-    critic_advantages,
     critic_credit_and_targets,
 )
 
@@ -38,15 +37,15 @@ def test_back_to_back_battle_bootstrap_and_convex_blend() -> None:
         # Combat 1 GAE: (0.3 - 0.1) + 0.35 - 0.4 = 0.15 (independent of terminal_score).
         # Combat 2 GAE: (terminal_score - 0.3) + 0 - 0.35 = terminal_score - 0.65.
         gae2 = terminal_score - 0.65
-        assert critic_advantages(
+        assert critic_credit_and_targets(
             steps, values, score=terminal_score, group_advantage=group_advantage, combat_lambda=1.0,
             between_combat_lambda=0.75, credit_weight=1.0,
-        ) == pytest.approx((0.15, gae2))
+        ).advantages == pytest.approx((0.15, gae2))
 
-        assert critic_advantages(
+        assert critic_credit_and_targets(
             steps, values, score=terminal_score, group_advantage=group_advantage, combat_lambda=1.0,
             between_combat_lambda=0.75, credit_weight=0.5,
-        ) == pytest.approx((0.5 * group_advantage + 0.5 * 0.15, 0.5 * group_advantage + 0.5 * gae2))
+        ).advantages == pytest.approx((0.5 * group_advantage + 0.5 * 0.15, 0.5 * group_advantage + 0.5 * gae2))
 
 
 def test_between_combat_uses_per_decision_gae_and_one_macro_step_across_combats() -> None:
@@ -136,7 +135,7 @@ def test_phase_credit_weight_overrides_global_weight_including_zero(
     steps = (CriticCreditStep(0.0, False), CriticCreditStep(1.0, True, 1), CriticCreditStep(3.0, False, 1))
     # With values=(0, 0, 0), score=4, lambdas=0:
     # NC(2): 4 - 3 = 1; Combat(1): 3 - 1 = 2; NC(0) bridges Combat(1) to NC(2): 3 - 0 = 3.
-    assert critic_advantages(
+    assert critic_credit_and_targets(
         steps, (0.0, 0.0, 0.0), score=4.0, group_advantage=2.0, combat_lambda=0.0, between_combat_lambda=0.0,
         credit_weight=0.5, combat_credit_weight=combat_weight, between_combat_credit_weight=between_weight,
-    ) == pytest.approx(expected)
+    ).advantages == pytest.approx(expected)

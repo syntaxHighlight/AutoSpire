@@ -2,7 +2,6 @@
 
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
 from itertools import accumulate
 
 import mlx.core as mx
@@ -16,16 +15,7 @@ from .layers import (
     policy_norm,
     sinusoidal_positions,
 )
-from .recipe_embedding import split_packed_rows
 from .scene_layout import LEAF_FOLD_KINDS, SceneEncoding
-
-
-@dataclass(frozen=True, slots=True)
-class EncodedScenes:
-    packed_keys: mx.array
-    key_starts: tuple[int, ...]
-    row_keys: list[mx.array]
-    tokens: list[mx.array]
 
 
 def _scatter_sqrt_norm(
@@ -198,16 +188,3 @@ class SceneEncoder(nn.Module):
         cur = self._relate(layouts, starts[:-1], cur)
         cur = policy_norm(self.output_norm, cur)
         return cur.astype(dtype), starts
-
-    def __call__(self, layouts: Sequence[SceneEncoding], entities: mx.array) -> EncodedScenes:
-        if not layouts:
-            return EncodedScenes(entities, (0,), [], [])
-        entities, starts = self.encode_raw(layouts, entities)
-        keys = split_packed_rows(entities, starts)
-        tokens: list[mx.array] = []
-        for layout, rows in zip(layouts, keys, strict=True):
-            if layout.output_rows is None:
-                tokens.append(rows)
-            else:
-                tokens.append(rows[mx.array(np.asarray(layout.output_rows, dtype=np.int32))])
-        return EncodedScenes(entities, starts, keys, tokens)

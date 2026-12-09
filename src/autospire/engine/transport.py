@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from math import isfinite
@@ -20,15 +19,12 @@ from weakref import WeakValueDictionary
 from protobuf import Oneof
 from protobuf.wkt import ListValue, NullValue, Struct, Value
 
+from autospire import public_decision_pb as wire
 from autospire.json_types import JSONObject, JSONValue
-from autospire.typed_publication import (
-    PublicAssets,
-    ReplyBody,
-    TypedPublicationError,
-    decode_public_reply,
-    diagnostic_reply,
-    reply_type,
-)
+from autospire.recipe_wire import RecipeWireReply
+from autospire.recipes import RecipeError
+
+type ReplyBody = JSONObject | RecipeWireReply
 
 MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
 _DIAGNOSTIC_LINE_BYTES = 64 * 1024
@@ -120,13 +116,42 @@ def encode_frame(fields: Mapping[str, JSONValue]) -> bytes:
     return bytes(prefix) + payload
 
 
-def decode_payload(payload: bytes) -> JSONObject:
-    """Decode a Struct payload without a frame prefix."""
+def decode_public_reply(payload: bytes) -> ReplyBody:
+    """Decode one live PublicReply payload (control Struct or recipe)."""
     try:
-        message = Struct.from_binary(payload)
+        reply = wire.PublicReply.from_binary(payload)
     except ValueError as error:
         raise _WireError(f"invalid engine Protobuf payload: {error}") from error
-    return _read_struct(message)
+    body = reply.body
+    if body is None:
+        raise _WireError("engine publication lacks a reply branch")
+    if reply.archive_recipe is not None or reply.archive_actions:
+        raise _WireError("archive recipe attachments are not valid on the live channel")
+    if reply.critic_inputs is not None and body.field != "recipe":
+        raise _WireError("critic inputs require an online recipe reply")
+    if body.field == "control":
+        result = _read_struct(body.value)
+        if result.get("type") in ("decision", "advance_result", "action_advance_result"):
+            raise _WireError("decision data requires a recipe reply branch")
+        return result
+    if body.field == "recipe":
+        if (reply.public_column_epoch or reply.layouts or reply.crystal_layouts or reply.crystal_cells
+                or reply.enemy_columns or reply.card_definitions or reply.card_columns or reply.scene_entity_columns):
+            raise _WireError("recipe reply must not carry public field assets")
+        try:
+            return RecipeWireReply.read(body.value, critic_inputs=reply.critic_inputs)
+        except RecipeError as error:
+            raise _WireError(str(error)) from error
+    raise _WireError(f"unsupported engine reply branch: {body.field}")
+
+
+def _reply_type(body: ReplyBody) -> str:
+    if isinstance(body, RecipeWireReply):
+        return body.response_type
+    value = body.get("type")
+    if isinstance(value, str) and value:
+        return value
+    raise _WireError("engine reply lacks a nonempty type")
 
 
 async def _read_frame(reader: asyncio.StreamReader, first: int) -> tuple[bytes, int]:
@@ -165,21 +190,6 @@ class CommandTrace:
     native: JSONObject | None
     response_decode_queue_ms: float = 0.0
 
-    def to_json(self) -> JSONObject:
-        fields: JSONObject = {
-            "command": self.command,
-            "sequence": self.sequence,
-            "response_type": self.response_type,
-            "response_bytes": self.response_bytes,
-            "round_trip_ms": self.round_trip_ms,
-            "response_decode_ms": self.response_decode_ms,
-            "response_decode_queue_ms": self.response_decode_queue_ms,
-            "request_encode_ms": self.request_encode_ms,
-        }
-        if self.native is not None:
-            fields["native"] = self.native
-        return fields
-
 
 @dataclass(frozen=True, slots=True)
 class EngineReply:
@@ -189,7 +199,9 @@ class EngineReply:
 
     @property
     def frame(self) -> JSONObject:
-        return diagnostic_reply(self.body)
+        if not isinstance(self.body, dict):
+            raise EngineError(f"expected a control reply, got {self.trace.response_type}")
+        return self.body
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,8 +231,6 @@ class EngineTransport:
         process: asyncio.subprocess.Process,
         *,
         timeout: float,
-        launched_at: float,
-        public_decisions: bool,
     ) -> None:
         assert process.stdin is not None and process.stdout is not None and process.stderr is not None
         self._process = process
@@ -228,22 +238,17 @@ class EngineTransport:
         self._output = process.stdout
         self._diagnostics = process.stderr
         self._timeout = timeout
-        self._public_decisions = public_decisions
-        self._public_assets = PublicAssets()
         self._decode_slots = _decode_limit()
         self._lock = asyncio.Lock()
         self._sequence = 0
         self._last_timing_sequence = 0
         self._timings: dict[int, JSONObject] = {}
-        self._tail: deque[str] = deque(maxlen=12)
         self._pending: _PendingReply | None = self._make_pending("ready", 0)
         self._failure: EngineTransportError | None = None
         self._closing = False
         self._stop_task: asyncio.Task[None] | None = None
         self._close_task: asyncio.Task[JSONObject] | None = None
-        self._launched_at = launched_at
         self._ready: JSONObject = {}
-        self.ready_ms: float | None = None
         self._reader = asyncio.create_task(self._consume_stdout())
         self._logger = asyncio.create_task(self._consume_stderr())
 
@@ -256,11 +261,9 @@ class EngineTransport:
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         timeout: float = 30,
-        public_decisions: bool = False,
     ) -> Self:
         if not isfinite(timeout) or timeout <= 0:
             raise ValueError("engine timeout must be positive and finite")
-        launched_at = monotonic()
         startup = asyncio.create_task(asyncio.create_subprocess_exec(
             str(executable), *arguments, cwd=cwd, env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -274,12 +277,12 @@ class EngineTransport:
             except OSError:
                 pass
             else:
-                transport = cls(process, timeout=timeout, launched_at=launched_at, public_decisions=public_decisions)
+                transport = cls(process, timeout=timeout)
                 assert transport._pending is not None
                 transport._pending.response.cancel()
                 await transport.retire()
             raise
-        transport = cls(process, timeout=timeout, launched_at=launched_at, public_decisions=public_decisions)
+        transport = cls(process, timeout=timeout)
         try:
             await transport._receive_ready()
         except (EngineTransportError, asyncio.CancelledError):
@@ -292,25 +295,12 @@ class EngineTransport:
         return dict(self._ready)
 
     @property
-    def sequence(self) -> int:
-        return self._sequence
-
-    @property
     def is_running(self) -> bool:
         return (
             not self._closing
             and self._failure is None
             and self._process.returncode is None
         )
-
-    @property
-    def diagnostic_tail(self) -> tuple[str, ...]:
-        return tuple(self._tail)
-
-    def take_native_timings(self) -> dict[int, JSONObject]:
-        timings = self._timings
-        self._timings = {}
-        return timings
 
     async def __aenter__(self) -> Self:
         return self
@@ -346,10 +336,6 @@ class EngineTransport:
             raise failure from error
         self._pending = None
         self._ready = reply.body
-        self.ready_ms = (reply.received - self._launched_at) * 1000
-
-    async def send(self, command: Mapping[str, JSONValue]) -> JSONObject:
-        return (await self.send_reply(command)).frame
 
     async def send_reply(self, command: Mapping[str, JSONValue]) -> EngineReply:
         name = command.get("cmd")
@@ -410,12 +396,8 @@ class EngineTransport:
 
     def _decode_reply(self, payload: bytes, wire_size: int, received: float) -> _DecodedReply:
         started = monotonic()
-        try:
-            body = (decode_public_reply(payload, _read_struct, self._public_assets)
-                    if self._public_decisions else decode_payload(payload))
-            response_type = reply_type(body)
-        except TypedPublicationError as error:
-            raise _WireError(str(error)) from error
+        body = decode_public_reply(payload)
+        response_type = _reply_type(body)
         return _DecodedReply(
             body, payload, response_type, wire_size, received,
             (monotonic() - started) * 1000, (started - received) * 1000,
@@ -497,26 +479,20 @@ class EngineTransport:
                         self._record_diagnostic(bytes(buffer), truncated)
                         buffer.clear()
                         truncated = False
-        except OSError as error:
-            self._tail.append(f"engine stderr unavailable: {error}")
+        except OSError:
+            return
         if buffer:
             self._record_diagnostic(bytes(buffer), truncated)
 
     def _record_diagnostic(self, line: bytes, truncated: bool) -> None:
-        if truncated:
-            self._tail.append(line.decode("utf-8", "replace") + "…")
-            return
-        if not line.startswith(_TIMING_PREFIX):
-            self._tail.append(line.decode("utf-8", "replace"))
+        if truncated or not line.startswith(_TIMING_PREFIX):
             return
         try:
             value: object = json.loads(line[len(_TIMING_PREFIX):])
         except (ValueError, RecursionError):
-            self._tail.append("invalid native timing record")
             return
         sequence = value.get("sequence") if isinstance(value, dict) else None
         if type(sequence) is not int or not self._last_timing_sequence < sequence <= self._sequence:
-            self._tail.append("invalid native timing sequence")
             return
         self._last_timing_sequence = sequence
         self._timings[sequence] = cast(JSONObject, value)
@@ -583,7 +559,7 @@ class EngineTransport:
             if self._failure is None and self._process.returncode is None and self._ready and not self._reader.done():
                 try:
                     reply = await self._exchange("quit", encode_frame({"cmd": "quit"}), 0.0)
-                    if reply.frame["type"] == "quit_result":
+                    if isinstance(reply.body, dict) and reply.body.get("type") == "quit_result":
                         self._input.close()
                         await asyncio.wait_for(self._process.wait(), self._timeout)
                 except (EngineTransportError, TimeoutError):

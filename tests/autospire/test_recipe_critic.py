@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
+from itertools import accumulate
+from struct import pack
+from typing import NoReturn
 
 import mlx.core as mx
 import numpy as np
 import pytest
 from mlx import nn
+from mlx.optimizers import AdamW
 from mlx.utils import tree_flatten
 from numpy.typing import NDArray
 
-from autospire.config import DEFAULT_CRITIC_BINS
+from autospire import public_decision_pb as wire
+from autospire.config import DEFAULT_CRITIC_BINS, CriticConfig
 from autospire.critic_inputs import (
     CriticDrawOrder,
     CriticEnemyMoves,
@@ -25,6 +31,11 @@ from autospire.mlx_model.critic import (
     hl_gauss_expected_value,
     hl_gauss_targets,
 )
+from autospire.mlx_model.recipe_policy import RecipePolicy, RecipeStep, RecipeTargets
+from autospire.mlx_model.scene_layout import SceneEncoding
+from autospire.recipes import DecisionRecipes
+from autospire.training.critic_credit import CriticCreditStep
+from autospire.training.rloo import RLOOOptions, Rollout, train_rloo
 
 pytestmark = pytest.mark.metal
 
@@ -45,6 +56,38 @@ def _rooms(rows: tuple[int, ...], kinds: tuple[int, ...]) -> CriticUnknownRooms:
     return CriticUnknownRooms(np.array(rows, dtype=np.uint32), np.array(kinds, dtype=np.uint8))
 
 
+def _forward_critic(
+    model: CriticHead,
+    public_entities: Sequence[mx.array],
+    history_rows: Sequence[mx.array],
+    enemy_sections: Sequence[mx.array],
+    map_sections: Sequence[mx.array],
+    inputs: Sequence[CriticInputs],
+    definition_embedding: nn.Embedding,
+) -> mx.array:
+    starts = tuple(accumulate((len(rows) for rows in public_entities), initial=0))
+    packed_visible = mx.concatenate(public_entities)
+    packed_histories = mx.concatenate(history_rows)
+    history_count = len(history_rows[0])
+    assert all(len(rows) == history_count for rows in history_rows)
+    enemy_anchors = [
+        enemies[mx.array(entry.enemy_moves.enemy_row)]
+        for entry, enemies in zip(inputs, enemy_sections, strict=True)
+        if entry.enemy_moves is not None and entry.enemy_moves.enemy_row.size
+    ]
+    room_anchors = [
+        nodes[mx.array(entry.unknown_rooms.map_node_row)]
+        for entry, nodes in zip(inputs, map_sections, strict=True)
+        if entry.unknown_rooms is not None and entry.unknown_rooms.map_node_row.size
+    ]
+    return model.forward_packed(
+        packed_visible, starts,
+        mx.concatenate(enemy_anchors) if enemy_anchors else None,
+        mx.concatenate(room_anchors) if room_anchors else None,
+        packed_histories, history_count, inputs, definition_embedding,
+    )
+
+
 def test_critic_token_count_counts_populated_types_instead_of_records() -> None:
     missing = CriticInputs("d0", None, None, None, None, None)
     assert critic_token_count(missing) == 2
@@ -57,10 +100,9 @@ def test_critic_token_count_counts_populated_types_instead_of_records() -> None:
     assert critic_private_record_count(present) == 19
 
 
-@pytest.mark.parametrize("layers", [0, 1])
-def test_critic_pools_each_type_per_decision_and_retains_private_signals(layers: int) -> None:
+def test_critic_pools_each_type_per_decision_and_retains_private_signals() -> None:
     mx.random.seed(42)
-    model = CriticHead(32, 8, heads=2, layers=layers, feed_forward_width=24, definition_width=12)
+    model = CriticHead(32, 8, heads=2, layers=1, feed_forward_width=24, definition_width=12)
     # Use an unscaled readout to resolve individual token effects in this test.
     model.readout.weight = 100 * model.readout.weight
     definitions = nn.Embedding(4104, 12)
@@ -100,11 +142,11 @@ def test_critic_pools_each_type_per_decision_and_retains_private_signals(layers:
         present,
         present,
     )
-    histories = (history,) * (len(inputs) - 1) + (-history[:1],)
+    histories = (history,) * (len(inputs) - 1) + (-history,)
     public_rows = (public,) * (len(inputs) - 2) + (public[:7], public)
     enemy_sections = (enemies,) * len(inputs)
     map_sections = (nodes,) * len(inputs)
-    batch = model(public_rows, histories, enemy_sections, map_sections, inputs, definitions)
+    batch = _forward_critic(model, public_rows, histories, enemy_sections, map_sections, inputs, definitions)
     assert batch.shape == (len(inputs), DEFAULT_CRITIC_BINS)
     assert batch.dtype == mx.float32
     values = batch.tolist()
@@ -116,7 +158,7 @@ def test_critic_pools_each_type_per_decision_and_retains_private_signals(layers:
         assert value != pytest.approx(present_value, abs=1e-6), name
     assert reordered == pytest.approx(present_value, abs=1e-6)
     for rows, history_rows, item, value in zip(public_rows, histories, inputs, values, strict=True):
-        alone = model((rows,), (history_rows,), (enemies,), (nodes,), (item,), definitions)
+        alone = _forward_critic(model, (rows,), (history_rows,), (enemies,), (nodes,), (item,), definitions)
         assert alone[0].tolist() == pytest.approx(value, abs=1e-6)
 
 
@@ -136,7 +178,7 @@ def test_critic_gradients_reach_public_rows_history_and_pooled_private_records()
                                      definition_width=8, compute_dtype=mx.bfloat16)
 
         def __call__(self, public: mx.array, history: mx.array, enemies: mx.array, nodes: mx.array) -> mx.array:
-            logits = self.critic((public,), (history,), (enemies,), (nodes,), (inputs,), self.definitions)
+            logits = _forward_critic(self.critic, (public,), (history,), (enemies,), (nodes,), (inputs,), self.definitions)
             return hl_gauss_cross_entropy(logits, mx.array([0.75], dtype=mx.float32)).sum()
 
     model = Model()
@@ -155,26 +197,6 @@ def test_critic_gradients_reach_public_rows_history_and_pooled_private_records()
     assert mx.any(node_grad != 0, axis=1).tolist() == [False, False, True, True]
 
 
-def test_zero_layer_critic_width_one_preserves_the_public_entity_signal() -> None:
-    mx.random.seed(13)
-    model = CriticHead(1, 2, heads=1, layers=0, feed_forward_width=4, readout_layers=0, bins=5)
-    model.query = mx.zeros((1, 1))
-    model.entity_projection.weight = mx.ones((1, 1))
-    model.availability.bias = mx.zeros((1,))
-    model.readout.weight = mx.arange(5, dtype=mx.float32)[:, None]
-    model.readout.bias = mx.zeros((5,))
-    sections = (mx.zeros((0, 1)),) * 2
-    inputs = (CriticInputs("d0", None, None, None, None, None),) * 2
-    definitions = nn.Embedding(2, 1)
-
-    baseline, positive = hl_gauss_expected_value(model(
-        (mx.array([[0.0]]), mx.array([[1.0]])), sections, sections, sections, inputs, definitions,
-    )).tolist()
-
-    assert baseline == pytest.approx(0.5)
-    assert positive > baseline
-
-
 @pytest.mark.parametrize("readout_layers", [0, 1, 3])
 def test_critic_has_independent_definition_transformer_and_readout_widths(readout_layers: int) -> None:
     mx.random.seed(5)
@@ -187,7 +209,6 @@ def test_critic_has_independent_definition_transformer_and_readout_widths(readou
     inputs = CriticInputs("d0", _draw((0, 1), (0, 1)), _encounters(2), _encounters(3),
                           _moves((1,), (0,)), _rooms((1,), (1,)))
 
-    assert model.transformer is not None
     block = model.transformer.blocks[0]
     assert block.feed_forward_in.weight.shape == (2 * 28, 16)
     assert block.feed_forward_out.weight.shape == (16, 28)
@@ -199,7 +220,7 @@ def test_critic_has_independent_definition_transformer_and_readout_widths(readou
     assert mx.abs(model.readout.weight).max().item() <= 0.01 * model.readout.weight.shape[1] ** -0.5
 
     def loss(head: CriticHead) -> mx.array:
-        logits = head((public,), (history,), (enemies,), (nodes,), (inputs,), definitions)
+        logits = _forward_critic(head, (public,), (history,), (enemies,), (nodes,), (inputs,), definitions)
         return hl_gauss_cross_entropy(logits, mx.array([0.8], dtype=mx.float32)).sum()
 
     value, gradients = nn.value_and_grad(model, loss)(model)
@@ -221,7 +242,6 @@ def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
     assert "definition_projection.weight" not in shapes
     assert shapes["readout_hidden.weight"].shape == (24, 16)
     assert shapes["readout.weight"].shape == (DEFAULT_CRITIC_BINS, 24)
-    assert "survival_readout.weight" not in shapes
     assert shapes["transformer.blocks.0.feed_forward_in.weight"].shape == (2 * 24, 16)
     for (name, left), (other_name, right) in zip(shapes.items(), tree_flatten(explicit.parameters()), strict=True):
         assert name == other_name
@@ -231,11 +251,13 @@ def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
     sections = (mx.zeros((0, 16)),)
     inputs = (CriticInputs("d0", _draw((1,), (1,)), _encounters(0), None, None, None),)
     definitions = nn.Embedding(4, 16)
-    assert mx.array_equal(default(sections, history, sections, sections, inputs, definitions),
-                          explicit(sections, history, sections, sections, inputs, definitions)).item()
+    assert mx.array_equal(
+        _forward_critic(default, sections, history, sections, sections, inputs, definitions),
+        _forward_critic(explicit, sections, history, sections, sections, inputs, definitions),
+    ).item()
 
 
-@pytest.mark.parametrize("layers", [0, 2])
+@pytest.mark.parametrize("layers", [1, 2])
 @pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
 def test_critic_forward_packed_matches_per_frame_call_and_gradients(layers: int, dtype: mx.Dtype) -> None:
     mx.random.seed(91)
@@ -255,16 +277,16 @@ def test_critic_forward_packed_matches_per_frame_call_and_gradients(layers: int,
     )
 
     def ref_fn(all_ent: mx.array, all_hist: mx.array) -> mx.array:
-        ent_list = [all_ent[:7], all_ent[7:12], all_ent[12:]]
-        hist_list = [all_hist[:2], all_hist[2:4], all_hist[4:]]
-        enemies = [all_ent[:2], all_ent[8:10], all_ent[:0]]
-        rooms = [all_ent[2:5], all_ent[:0], all_ent[12:16]]
-        return model(ent_list, hist_list, enemies, rooms, inputs, definitions)
+        return mx.concatenate([
+            model.forward_packed(all_ent[:7], (0, 7), mx.stack((all_ent[1], all_ent[0])),
+                                 mx.stack((all_ent[4], all_ent[2])), all_hist[:2], 2, inputs[:1], definitions),
+            model.forward_packed(all_ent[7:12], (0, 5), all_ent[8:9], None, all_hist[2:4], 2, inputs[1:2], definitions),
+            model.forward_packed(all_ent[12:], (0, 6), None, mx.stack((all_ent[15], all_ent[13])),
+                                 all_hist[4:], 2, inputs[2:], definitions),
+        ])
 
     def packed_fn(all_ent: mx.array, all_hist: mx.array) -> mx.array:
-        # Gather enemy anchors matching inputs: d0 -> rows (1, 0) of e0[:2]; d1 -> row (0,) of e1[1:3] (all_ent[8]).
         packed_enemies = mx.stack((all_ent[1], all_ent[0], all_ent[8]))
-        # Gather room anchors matching inputs: d0 -> rows (2, 0) of e0[2:5] (4, 2); d2 -> rows (3, 1) of e2[:4] (15, 13).
         packed_rooms = mx.stack((all_ent[4], all_ent[2], all_ent[15], all_ent[13]))
         return model.forward_packed(all_ent, (0, 7, 12, 18), packed_enemies, packed_rooms, all_hist, 2, inputs, definitions)
 
@@ -304,3 +326,151 @@ def test_hl_gauss_targets_expected_value_and_cross_entropy_properties() -> None:
     ce_opt = hl_gauss_cross_entropy(optimal_logits, interior)
     ce_unif = hl_gauss_cross_entropy(zero_logits, interior)
     assert mx.all(ce_opt < ce_unif).item()
+
+
+def _rows(*ids: int) -> wire.RecipeRows:
+    return wire.RecipeRows(
+        row_count=len(ids),
+        offsets_u32=pack(f"<{len(ids) + 1}I", *range(len(ids) + 1)),
+        indices_u32=pack(f"<{len(ids)}I", *ids),
+    )
+
+
+def _decode(
+    entities: wire.RecipeRows, routes: wire.RecipeRouteDomain, *relations: wire.RecipeRelation,
+    sections: Sequence[tuple[str, int]] = (),
+) -> DecisionRecipes:
+    frame = wire.DecisionRecipes(revision="decision", vocabulary_id="test", entities=entities,
+                                 relations=list(relations), routes=routes,
+                                 sections=[wire.RecipeSection(collection=name, count=count) for name, count in sections])
+    return DecisionRecipes.from_wire(wire.DecisionRecipes.from_binary(frame.to_binary()),
+                                     revision="decision", table_size=8)
+
+
+def _encode_scene_tokens(
+    model: RecipePolicy, layouts: Sequence[SceneEncoding], entities: mx.array,
+) -> list[mx.array]:
+    raw, starts = model.scene_encoder.encode_raw(layouts, entities)
+    tokens: list[mx.array] = []
+    for i, layout in enumerate(layouts):
+        segment = raw[starts[i]:starts[i + 1]]
+        tokens.append(segment if layout.output_rows is None else segment[mx.array(layout.output_rows, dtype=mx.int32)])
+    return tokens
+
+
+def test_critic_reuses_visible_relation_encoded_scene_with_stop_gradient_and_hidden_room_anchors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mx.random.seed(901)
+    model = RecipePolicy(8, 8, operations=(), roles=(), relation_kinds=("power",), critic=CriticConfig(layers=1))
+    assert model.critic is not None
+    # Amplify readout weights so small relation-encoded differences are clearly resolved.
+    model.critic.readout.weight = 50.0 * model.critic.readout.weight
+
+    # Combat hides map_nodes(4,5) from scene tokens while unknown_rooms still references them.
+    frame = _decode(_rows(0, 1, 2, 3, 4, 5), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
+        rows=[0, 1, 2, 3], minimum=1, maximum=3, ordered=True, cancelable=True,
+    )), sections=(("context", 1), ("combat", 1), ("hand", 2), ("map_nodes", 2)))
+    step = RecipeStep(
+        frame, 0, (0, 1), RecipeTargets((2,), frame.entities, (2,)), after=frame,
+        choice_prefixes=(((), ("cancel", 0, 1, 2, 3), 0), ((0,), ("submit", 1, 2, 3), 1), ((0, 1), ("submit", 2, 3), "submit")),
+    )
+    private = CriticInputs(
+        frame.revision, None, None, None, None,
+        CriticUnknownRooms(np.array([0, 1], dtype=np.uint32), np.array([1, 2], dtype=np.uint8)),
+    )
+    readout = model.history.empty_history(mx.float32)
+    requests = (((step,), (0,), (False,), False),)
+    assert step.scene.token_count == 4
+    expected_visible, = _encode_scene_tokens(
+        model, (step.encoding,), model._encoded_entities((model.prepare_decision(frame),)),
+    )
+    evaluate_packed = CriticHead.forward_packed
+    seen_visible_rows: list[bool] = []
+
+    def inspect_packed_inputs(
+        head: CriticHead, packed_visible: mx.array, visible_starts: Sequence[int],
+        enemy_anchors: mx.array | None, room_anchors: mx.array | None,
+        packed_histories: mx.array, history_count_per_decision: int,
+        inputs: Sequence[CriticInputs], definitions: nn.Embedding,
+    ) -> mx.array:
+        for lo, hi in zip(visible_starts[:-1], visible_starts[1:], strict=True):  # noqa: RUF007
+            assert hi - lo == 4
+            assert mx.allclose(packed_visible[lo:hi], expected_visible, atol=1e-6).item()
+            seen_visible_rows.append(True)
+        # Hidden map_nodes(4, 5) were still embedded on demand as Critic room anchors.
+        assert room_anchors is not None and room_anchors.shape == (2, 8)
+        return evaluate_packed(
+            head, packed_visible, visible_starts, enemy_anchors, room_anchors,
+            packed_histories, history_count_per_decision, inputs, definitions,
+        )
+
+    def unexpected(*args: object, **kwargs: object) -> NoReturn:
+        pytest.fail("a critic-only request must bypass the policy backbone")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(CriticHead, "forward_packed", inspect_packed_inputs)
+        scoped.setattr(model, "_scene_forward_packed", unexpected)
+        prediction = model.training_critic_values(requests, readout_rows=(readout,), critic_inputs=(private,))
+    assert seen_visible_rows == [True]
+    assert prediction.shape == (1, model.critic.bins)
+    work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(False,))
+    assert (work.scene_rows, work.scene_pairs, work.scene_auxiliary_rows, work.public_rows) == (0, 0, 0, 4)
+
+    # Critic gradients must be stopped at scene_encoder output (zero grad into scene_encoder).
+    def critic_only_loss(policy: RecipePolicy) -> mx.array:
+        return mx.sum(policy.training_critic_values(requests, readout_rows=(readout,), critic_inputs=(private,)))
+
+    _, critic_grads = nn.value_and_grad(model, critic_only_loss)(model)
+    for name, grad in tree_flatten(critic_grads["scene_encoder"]):
+        assert mx.all(grad == 0).item(), name
+    assert mx.any(critic_grads["critic"]["readout"]["weight"] != 0).item()
+
+    # Swapping a power relation between two identical enemies must change the Critic value!
+    base_routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end_turn")])
+    swap_model = RecipePolicy(8, 8, operations=("end_turn",), roles=(), relation_kinds=("power",),
+                              critic=CriticConfig(layers=1))
+    assert swap_model.critic is not None
+    swap_model.critic.readout.weight = 100.0 * swap_model.critic.readout.weight
+    # Player(0), Enemy A(1)=id2, Enemy B(2)=id2, Power X(3)=id5, Power Y(4)=id6
+    f1 = _decode(_rows(0, 2, 2, 5, 6), base_routes,
+                 wire.RecipeRelation(source=0, target=3, kind="power"),
+                 wire.RecipeRelation(source=1, target=4, kind="power"),
+                 sections=(("combat", 1), ("enemies", 2), ("powers", 2)))
+    f2 = _decode(_rows(0, 2, 2, 5, 6), base_routes,
+                 wire.RecipeRelation(source=0, target=4, kind="power"),
+                 wire.RecipeRelation(source=1, target=3, kind="power"),
+                 sections=(("combat", 1), ("enemies", 2), ("powers", 2)))
+    s1 = RecipeStep(f1, 0, None, RecipeTargets((), f1.entities, ()), after=f1)
+    s2 = RecipeStep(f2, 0, None, RecipeTargets((), f2.entities, ()), after=f2)
+    c_in = CriticInputs("r", None, None, None, None, None)
+    v1 = swap_model.training_critic_values((((s1,), (0,), (False,), False),), readout_rows=(readout,), critic_inputs=(c_in,))
+    v2 = swap_model.training_critic_values((((s2,), (0,), (False,), False),), readout_rows=(readout,), critic_inputs=(c_in,))
+    assert not mx.allclose(v1, v2, atol=1e-5).item()
+
+
+def test_recipe_critic_update_with_frozen_history() -> None:
+    model = RecipePolicy(8, 8, operations=("end",), roles=(), critic=CriticConfig(layers=1))
+    assert model.critic is not None
+    model.freeze()
+    model.critic.unfreeze()
+    frozen = dict(tree_flatten(model.parameters()))
+    frame = _decode(_rows(1, 2), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]))
+    step = RecipeStep(frame, 0, None, RecipeTargets((), frame.entities, ()), after=frame)
+    private = CriticInputs(frame.revision, None, None, None, None, None)
+    group = tuple(Rollout(
+        (step, step), reward, (0.0, 0.0), critic_inputs=(private, private),
+        critic_credit=(CriticCreditStep(0.0, False, 0),) * 2,
+    ) for reward in (0.7, 0.3))
+
+    metrics = train_rloo(
+        model, AdamW(0.01), (group,), options=RLOOOptions(difference_weight=0, critic_value_weight=0.5),
+        training_memory_budget_bytes=mx.get_active_memory() + (128 << 20),
+    )
+    assert metrics.did_update and metrics.critic_decisions == 4
+    assert metrics.history_adjoint_cohort_count == 0
+    updated = dict(tree_flatten(model.parameters()))
+    assert not mx.array_equal(updated["critic.readout.bias"], frozen["critic.readout.bias"]).item()
+    for name, value in frozen.items():
+        if not name.startswith("critic."):
+            assert mx.array_equal(updated[name], value).item(), name

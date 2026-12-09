@@ -1,7 +1,7 @@
-# 五角色共用一个策略。每轮抽取 16 个开局，每个开局 4 局。
-rounds: 2048
+# 五角色共用一个策略。每轮抽取 16 个开局，每个开局 2 局。
+rounds: 1024
 groupsPerRound: 16
-groupSize: 4
+groupSize: 2
 trainingSeed: 20261205
 
 rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder]
@@ -53,7 +53,6 @@ sceneEncoderEmaDecay: 0.98
 
 engine:
   fork: vendor/sts2-cli
-  dotnet: .local/runtime/dotnet/dotnet
   character: Ironclad
   ascension: 0
   actPool: standard_unlocked

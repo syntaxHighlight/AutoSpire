@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 from . import public_decision_pb as wire
 from .critic_inputs import CriticInputs
-from .json_types import JSONObject
 from .mlx_model.recipe_steps import forced_recipe_action
-from .publication import AdvanceStop
 from .recipes import DecisionRecipes, RecipeError, RecipeVocabulary
 
 _Kind = wire.RecipeReply.Kind
@@ -17,6 +16,16 @@ _RESPONSE_TYPES = {
     _Kind.ADVANCE: "advance_result",
     _Kind.ACTION_ADVANCE: "action_advance_result",
 }
+
+
+class AdvanceStop(StrEnum):
+    PENDING = "pending"
+    TERMINAL = "terminal"
+    NO_PROGRESS = "no_progress"
+    EMPTY = "empty"
+    EXTERNAL = "external"
+    BUDGET = "budget"
+    INTERRUPTED = "interrupted"
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +90,7 @@ class RecipeWireSuccessor:
     @classmethod
     def _read(cls, message: wire.RecipeSuccessor) -> RecipeWireSuccessor:
         recipes = message.recipes
-        if recipes is None or not recipes.revision or not recipes.vocabulary_id:
+        if recipes is None or not recipes.revision:
             raise RecipeError("Recipe successor lacks identified decision recipes")
         if recipes.entities is None or recipes.routes is None:
             raise RecipeError("Recipe successor lacks entity rows or action routes")
@@ -112,24 +121,11 @@ class RecipeWireSuccessor:
         self, vocabulary: RecipeVocabulary, previous: DecisionRecipes | None,
     ) -> tuple[DecisionRecipes, RecipeContinuity | None]:
         decision = DecisionRecipes.from_wire(
-            self._recipes, revision=self.revision,
-            vocabulary_id=vocabulary.message.vocabulary_id, table_size=vocabulary.table_size,
+            self._recipes, revision=self.revision, table_size=vocabulary.table_size,
             previous=None if self.run_start is not None else previous,
         )
         continuity = self.entity_continuity
         return decision, RecipeContinuity._bind(continuity, previous, decision) if continuity is not None else None
-
-    def diagnostic(self) -> JSONObject:
-        from .typed_publication import _decoded
-
-        row: JSONObject = {"revision": self.revision}
-        for name in ("completed", "run_start", "execution_progress", "entity_continuity", "outcome_source", "victory",
-                     "recovered_from"):
-            if (value := getattr(self, name)) is not None:
-                row[name] = _decoded(value)
-        if self.collection_issues:
-            row["collection_issues"] = list(self.collection_issues)
-        return row
 
 
 def _validate_failure(failure: wire.EngineFailure) -> None:
@@ -265,8 +261,8 @@ class RecipeWireReply:
             raise RecipeError("Critic inputs presence disagrees with the requested substantive decision")
         if message is None:
             return None
-        if decision.revision != message.revision or decision.vocabulary_id != vocabulary.message.vocabulary_id:
-            raise RecipeError("Critic inputs disagree with the bound decision revision or vocabulary")
+        if decision.revision != message.revision:
+            raise RecipeError("Critic inputs disagree with the bound decision revision")
         return CriticInputs._bind(message, decision, vocabulary, move_count)
 
     def bind(
@@ -288,17 +284,3 @@ class RecipeWireReply:
             previous, continuity = successor._bind(vocabulary, previous)
             bound.append((previous, continuity))
         return tuple(bound)
-
-    def diagnostic(self) -> JSONObject:
-        from .typed_publication import _row
-
-        if self.kind == _Kind.DECISION:
-            return {"type": self.response_type, **self.successors[0].diagnostic()}
-        row: JSONObject = {"type": self.response_type, "successors": [value.diagnostic() for value in self.successors]}
-        if self.start_revision is not None:
-            row["start_revision"] = self.start_revision
-        if self.stop is not None:
-            row["stop"] = self.stop.value
-        if self.failure is not None:
-            row["failure"] = _row(self.failure)
-        return row

@@ -1,4 +1,4 @@
-"""Exercise the model-only native wire and the separate exact archive."""
+"""Exercise the model-only native recipe wire."""
 
 import asyncio
 import os
@@ -10,6 +10,7 @@ from struct import iter_unpack, pack
 import pytest
 
 from autospire import public_decision_pb as wire
+from autospire.engine import GAME_BUILD
 from autospire.engine.catalog import CatalogSources, build_definition_catalog
 from autospire.engine.session import EngineOptions, EngineSession, RecipeChoicePrefix
 from autospire.engine.transport import CommandTrace, EngineError, EngineReply
@@ -17,20 +18,15 @@ from autospire.json_types import JSONObject, JSONValue
 from autospire.mlx_model.inputs import EntityVocabulary
 from autospire.recipe_wire import RecipeWireReply
 from autospire.recipes import DecisionRecipes, RecipeVocabulary
-from autospire.rollouts.native_archive import (
-    NativeArchiveAction,
-    iter_native_archive_packets,
-)
-from autospire.typed_publication import TypedDecision
 
 
 @asynccontextmanager
 async def _recipe_engine(*, critic_inputs: bool = False) -> AsyncIterator[tuple[EngineSession, RecipeVocabulary]]:
-    options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
+    options = EngineOptions(Path("vendor/sts2-cli"))
     async with await EngineSession.launch(options) as engine:
-        profiles, _ = await engine.load_catalog()
+        profiles = await engine.load_catalog()
         catalog = build_definition_catalog(profiles, CatalogSources.read(options.repository))
-        vocabulary = RecipeVocabulary.from_entities(EntityVocabulary.from_catalog(catalog.record, catalog.id),
+        vocabulary = RecipeVocabulary.from_entities(EntityVocabulary.from_catalog(catalog.record, GAME_BUILD),
                                                      catalog.canonical_card_parameters)
         await engine.install_recipe_vocabulary(vocabulary.message, critic_inputs=critic_inputs)
         yield engine, vocabulary
@@ -57,7 +53,7 @@ def test_recipe_prefix_checks_authoritative_reply(
         entities=wire.RecipeRows(row_count=2, offsets_u32=pack("<III", 0, 1, 2), indices_u32=pack("<II", 1, 2)),
         routes=wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(rows=[1, 0], maximum=2, ordered=True)),
     )
-    decision = DecisionRecipes.from_wire(message, revision="current", vocabulary_id="test", table_size=3)
+    decision = DecisionRecipes.from_wire(message, revision="current", table_size=3)
     trace = CommandTrace("autospire_recipe_prefix", 2, "recipe_prefix", 1, 1.0, 1.0, 1.0, None)
     frame: JSONObject = {
         "type": "recipe_prefix", "revision": "current", "recipe_route": 0.0, "selection": [1.0],
@@ -149,7 +145,7 @@ def test_native_recipe_prefix_publications_leave_the_complete_action_unsettled()
                 return published
 
             mx.random.seed(3)
-            model = recipe_policy(vocabulary.table_size, ModelConfig(32, 4, 2, 1, "A | A", precision="bfloat16"))
+            model = recipe_policy(vocabulary.table_size, ModelConfig(32, 4, 2, 1, "A | B", precision="bfloat16"))
             mx.eval(model.parameters())
             async with RecipeActor(model, width=1, wait_seconds=0, work_limit=4096) as actor:
                 ordinal, selected, behavior_logp, prepared = await actor("picker", picker, (), 4, publish_prefix)
@@ -165,7 +161,7 @@ def test_native_recipe_prefix_publications_leave_the_complete_action_unsettled()
 
             target = RecipeTargets((), after.entities, ())
             evidence = bind_choice_prefixes(selected, [prefix.legal for prefix in prefixes])
-            step = RecipeStep(picker, ordinal, selected, target, prepared=prepared, choice_prefixes=evidence)
+            step = RecipeStep(picker, ordinal, selected, target, prepared=prepared, after=after, choice_prefixes=evidence)
             (probabilities, _, _), = model.training_batch_losses((((step,), (0,), (True,), False),))
             (replayed_logp,) = probabilities
             assert replayed_logp is not None and replayed_logp.item() == pytest.approx(behavior_logp, abs=1e-5)
@@ -173,8 +169,8 @@ def test_native_recipe_prefix_publications_leave_the_complete_action_unsettled()
     asyncio.run(run())
 
 
-async def _assert_opening_archive(
-    engine: EngineSession, vocabulary: RecipeVocabulary, path: Path, revision: str, critic: wire.CriticInputs | None,
+async def _assert_opening_critic(
+    engine: EngineSession, revision: str, critic: wire.CriticInputs | None,
 ) -> None:
     if critic is not None:
         assert critic.revision == revision
@@ -187,27 +183,16 @@ async def _assert_opening_archive(
         assert engine.critic_move_count > 0 and engine.critic_move_vocabulary_id is not None
     queried = await engine.send_reply({"cmd": "get_state"})
     assert wire.PublicReply.from_binary(queried.payload).critic_inputs == critic
-    sealed = await engine.seal_public_archive()
     noop = await engine.send_reply({"cmd": "advance", "revision": revision, "max_steps": 1})
     assert wire.PublicReply.from_binary(noop.payload).critic_inputs is None
-
-    byte_count, frame_count, digest = (sealed[name] for name in ("byte_count", "frame_count", "prefix_sha256"))
-    assert isinstance(byte_count, int) and isinstance(frame_count, int) and isinstance(digest, str)
-    (exact, archived_recipe, _), = iter_native_archive_packets(
-        path, byte_count=byte_count, frame_count=frame_count, prefix_sha256=digest,
-    )
-    assert exact.revision == revision
-    assert archived_recipe is not None
-    assert archived_recipe.bind(vocabulary)[0].revision == revision
 
 
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
-def test_opt_in_critic_previews_stay_out_of_archive_and_preserve_public_combat_prefix(tmp_path: Path) -> None:
+def test_opt_in_critic_previews_preserve_public_combat_prefix() -> None:
     async def play(enabled: bool) -> list[wire.RecipeReply]:
         async with _recipe_engine(critic_inputs=enabled) as (engine, vocabulary):
-            archive = tmp_path / ("critic-on.public.pb" if enabled else "critic-off.public.pb")
-            reply: EngineReply = await engine.start_recipe_run("RECIPE-ONLY-WIRE", native_archive=archive)
+            reply: EngineReply = await engine.start_recipe_run("RECIPE-ONLY-WIRE")
             frames: list[wire.RecipeReply] = []
             revisions: dict[str, str] = {}
 
@@ -241,7 +226,7 @@ def test_opt_in_critic_previews_stay_out_of_archive_and_preserve_public_combat_p
                 )
                 if previous is None:
                     assert (critic is not None) == enabled
-                    await _assert_opening_archive(engine, vocabulary, archive, decision.revision, message.critic_inputs)
+                    await _assert_opening_critic(engine, decision.revision, message.critic_inputs)
                 saw_draw |= critic is not None and critic.draw_order is not None
                 if turns == 2:
                     break
@@ -264,18 +249,17 @@ def test_opt_in_critic_previews_stay_out_of_archive_and_preserve_public_combat_p
 
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
-def test_recipe_only_route_and_exact_native_archive(tmp_path: Path) -> None:
+def test_recipe_only_route_wire_contract() -> None:
     async def run() -> None:
-        path = tmp_path / "exact.public.pb"
         async with _recipe_engine() as (engine, vocabulary):
-            initial = await engine.start_recipe_run("RECIPE-ONLY-WIRE", native_archive=path)
+            initial = await engine.start_recipe_run("RECIPE-ONLY-WIRE")
             assert isinstance(initial.body, RecipeWireReply)
             decision, = initial.body.bind(vocabulary)
             assert decision.entities.row_count > 0 and decision.routes is not None
             root = next(route for route in decision.routes.actions if route.choice is None)
             last = await engine.send_recipe_action(decision.revision, root.command_ordinal)
             assert isinstance(last.body, RecipeWireReply)
-            (after, live_continuity), = last.body.bind_with_continuity(vocabulary, previous=decision)
+            (after, _live_continuity), = last.body.bind_with_continuity(vocabulary, previous=decision)
             assert after.revision != decision.revision
             rejected = await engine.send_recipe_action(decision.revision, root.command_ordinal)
             assert rejected.frame["error_kind"] == "rejection"
@@ -284,30 +268,12 @@ def test_recipe_only_route_and_exact_native_archive(tmp_path: Path) -> None:
             queried = await engine.send_reply({"cmd": "get_state"})
             assert isinstance(queried.body, RecipeWireReply)
             assert queried.body.bind_with_continuity(vocabulary, previous=after)[0][1] is None
-            sealed = await engine.seal_public_archive()
 
         for packet in (initial, last, queried):
             envelope = wire.PublicReply.from_binary(packet.payload)
             assert envelope.body is not None and envelope.body.field == "recipe"
             assert not envelope.public_column_epoch and not envelope.card_columns and not envelope.scene_entity_columns
             assert envelope.archive_recipe is None and not envelope.archive_actions
-        byte_count, frame_count, digest = (sealed[name] for name in ("byte_count", "frame_count", "prefix_sha256"))
-        assert isinstance(byte_count, int) and isinstance(frame_count, int) and isinstance(digest, str)
-        assert frame_count == 2
-        (exact_before, recipe_before, opening_actions), (exact_after, recipe_after, action_witnesses) = iter_native_archive_packets(
-            path, byte_count=byte_count, frame_count=frame_count, prefix_sha256=digest,
-        )
-        assert isinstance(exact_before, TypedDecision) and isinstance(exact_after, TypedDecision)
-        assert (exact_before.revision, exact_after.revision) == (decision.revision, after.revision)
-        assert exact_before.diagnostic()["run_start"]["seed"] == "RECIPE-ONLY-WIRE"
-        assert "player" in exact_before.diagnostic()
-        assert recipe_before is not None and recipe_after is not None
-        assert recipe_before == initial.body and recipe_after == last.body
-        assert opening_actions == ()
-        assert action_witnesses == (NativeArchiveAction(decision.revision, root.command_ordinal, None),)
-        cold_before, = recipe_before.bind(vocabulary)
-        (cold_after, cold_continuity), = recipe_after.bind_with_continuity(vocabulary, cold_before)
-        assert cold_after.revision == after.revision and cold_continuity == live_continuity
 
     asyncio.run(run())
 
@@ -352,19 +318,20 @@ def test_recipe_policy_updates_from_an_actual_native_action() -> None:
                                    if operand.kind == "category"}),
                 relation_kinds=RELATIONS, compute_dtype=mx.bfloat16,
             )
-            decision = model(before)
-            public_only = model(without_critic)
+            decision, = model.decisions((model.prepare_decision(before),), (None,))
+            public_only, = model.decisions((model.prepare_decision(without_critic),), (None,))
             assert mx.array_equal(decision.root_log_probs, public_only.root_log_probs).item()
-            sampled, = model.sample_roots((decision,), (mx.random.key(7),))
+            ordinals, _ = model.sample_roots_arrays((decision,), (mx.random.key(7),))
+            command_ordinal = int(ordinals[0].item())
             assert (
-                model.action_logp(decision, sampled.command_ordinal, sampled.selection).item()
-                == model.action_logp(public_only, sampled.command_ordinal, sampled.selection).item()
+                model.action_logp_and_entropy(decision, command_ordinal)[0].item()
+                == model.action_logp_and_entropy(public_only, command_ordinal)[0].item()
             )
-            reply = await engine.send_recipe_action(before.revision, sampled.command_ordinal, sampled.selection)
+            reply = await engine.send_recipe_action(before.revision, command_ordinal, None)
             assert isinstance(reply.body, RecipeWireReply)
             after, = reply.body.bind(vocabulary, previous=before)
             step = RecipeStep(
-                before, sampled.command_ordinal, sampled.selection,
+                before, command_ordinal, None,
                 RecipeTargets((player_row(before),), after.entities, (player_row(after),)), after=after,
             )
             model.scene_ema_parameters()

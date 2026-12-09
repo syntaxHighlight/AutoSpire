@@ -31,46 +31,6 @@ _ACTION_ROLES = (
 )
 
 
-_FIELD_NAMES = frozenset("""
-act act_definition affliction after after_selected alive allow_repeated alternatives amount ancient_icon_id
-ascension attack_summary battle before big_gold binding_kind block boss bundles can_play cancelable
-candidate_display_order candidates canonical_parameters card card_argument card_refs card_type cards cells
-certainty character children col combat complete confirmation content control cost count counter current
-damage deck definition description description_key description_parameters discard display_order display_position
-display_text divinations_remaining draw emphasis enabled enchantment encounter enemies enemy energy entries
-entry event event_id event_page evoke exhaust exhaust_on_next_play face floor from_event gold grid_height
-grid_width group groups hand held_card_faces hits hp hp_display icon icon_variant id index inspections instance
-instance_base instruction intends_attack intents item key keywords kind label language layout lethal_cues
-lethal_warning loc_key loc_table map max_energy max_hp max_potion_count maximum melted minimum native_name
-native_type nodes notes numeric_labels on_sale option_identity option_kind options orb_slots orbs order ordinal
-original_ref owner page page_key parameters passive per_hit pets phase pile_counts pile_inspection play player
-player_turn position positions potions power_type powers previews price producer quest_markers rarity relics
-resource result retain_this_turn retained_enemy_bodies room_type round row scene scope selection sequence
-sequence_position shop_entry shop_relic slot slots sly_gold_candidates sly_this_turn source speaker stack_count
-stack_type stage star_cost stars state status status_card_count stocked subject subjects submission
-submission_order_normalization target target_highlights target_type text tips title top_bar_bosses total_damage
-total_floor transform_previews transform_source type ui upgrade usage used value value_kind variant views
-visibility visible_queue visited wax x y zone
-
-destination legal operation option reward rules selected tool
-
-accepted_tag_vocabulary accepted_tags action actions argument_base assets audit_text automatic behavior
-binding_rule boolean bosses_by_act boundary_cases calculated_base canonical_source card_ref_scope case
-catalog_id categories code continuity coverage_kind decision definitions detail disclosures emitter_paths end
-energy_cost evidence field floors_by_act game_build generic_dynamic_types group_slot history initial
-inventory_values_source key_rule length locale log_probability name_sources native native_dynamic_types
-native_kind native_source native_tags next
-number observation observed outcome_source parameter_sources_id path pending plan_id policy_id pool_ids
-power_values_source producer_id producers progress publication_id reason receipt references request_id resolution revision rule
-run_id run_ids schema scopes score sha256 sources start_id substantive symbols transitions type_inventory
-type_rule unprovided_fields unresolved value_rules values
-
-add at battle_round battle_state change combat_state counts edit from insert remove update
-
-card_reference collection display_positions entity_kind entity_type fields location power_count role
-selection_ordinal sequence_kind sequence_positions shelf shelf_position symbol
-""".split())
-
 _RECORD_KINDS = frozenset("""
 scene player combat battle map map_node selection
 card card_group deck.order draw.order discard.order exhaust.order
@@ -103,7 +63,7 @@ card_group map_node top_bar_boss intent resource control hp block energy stars p
 active combat shop event rest treasure rewards card_reward card_select bundle_select map crystal terminal
 player enemy victory defeat exit rest_option removal_service special_card card_removal
 standard uncommon rare unopened revealed locked undiscovered visible
-big small room submit cancel ordered unordered open_selection native unverified grid enchanted_card
+big small room submit cancel ordered unordered set open_selection native unverified grid enchanted_card
 selected_cards native_deck_enchant_v1 definition_ordinal_v1 RELIC.ASTROLABE
 detail help notice confirmation availability tooltip shop_relic_preview intent_hover orb_hover
 event_option_focus potion_holder_hover potion_reward_hover potion_shop_hover current base upgrade
@@ -119,26 +79,12 @@ source target reward shop_entry choice_item selected_card argument_card before a
 fallen pets orbs scene.entries scene.options scene.relics scene.alternatives scene.bundles scene.cells
 scene.cards scene.inline_cards selection.cards card_refs inspections map.nodes
 player.powers enemies.powers pets.powers inventory.relics inventory.potion_slots inventory.potions
-
-24724944 scene-action-v2 combat_decision_v1 actions observation advanced rejected interrupted
-engine_failure invalid_observation unsupported_decision result_unconfirmed illegal_action stale_decision
-request_id_conflict run_ended_victory run_ended_defeat player_death_completed abandoned cut
-resolved partial unresolved other autospire-native-parameter-sources-v1 dynamic_var_name
-current_visible_locstring_key dynamic_var localization_value producer_type_name
-native_inventory_tooltip_v1 native_power_tooltip_v1 native_power_tooltip_v2 map_layout public_face
-scene-action-live-run-v1 remaining-progress-v1 victory-binary-v1 scene-action-change-v1 set edit
 """.split())
-
-@dataclass(frozen=True, order=True, slots=True)
-class FieldAddress:
-    kind: str
-    path: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class EntityVocabulary:
     definition_catalog_id: str | None
-    fields: dict[FieldAddress, int]
     categories: dict[str, int]
     definitions: dict[str, int]
     mechanism_tag_names: tuple[str, ...]
@@ -169,25 +115,19 @@ class EntityVocabulary:
                 names = _strings(_member(tags, "value"), "a definition tag list")
                 tag_associations[identifier] = tuple(sorted({tag_ids[tag] for tag in names if tag in tag_ids}))
 
-        fields = {FieldAddress("", (name,)) for name in _FIELD_NAMES | {"[]"}}
-        fields.update(FieldAddress(kind, ()) for kind in _RECORD_KINDS)
         categories.update(_CLOSED_VALUES)
         categories.update(_RECORD_KINDS)
         categories.update(("DELETE", "IDLE", "close_combat"))
         words = {"text:" + value for value in categories}
         words.update(_RESERVED_CATEGORIES)
         return cls(
-            catalog_id, {key: index for index, key in enumerate(sorted(fields), 1)},
+            catalog_id,
             {key: index for index, key in enumerate(sorted(words), 1)},
             {key: index for index, key in enumerate(sorted(definitions), 1)}, tag_names, tag_associations,
         )
 
     def to_json(self) -> JSONObject:
         result: JSONObject = {
-            "fields": [
-                {"kind": key.kind, "path": list(key.path)}
-                for key in sorted(self.fields, key=self.fields.__getitem__)
-            ],
             "categories": sorted(self.categories, key=self.categories.__getitem__),
             "definitions": sorted(self.definitions, key=self.definitions.__getitem__),
             "mechanismTagNames": list(self.mechanism_tag_names),

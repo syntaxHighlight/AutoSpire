@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from itertools import accumulate
 from typing import TYPE_CHECKING, Literal
 
@@ -103,14 +103,12 @@ class RecipeTargets:
     after: RecipeRowGroup
     target_rows: tuple[int, ...]
     removed_rows: tuple[int, ...] = ()
-    sparse_after: RecipeRowGroup = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if len(self.before_rows) != len(self.target_rows) or any(
             not 0 <= row < self.after.row_count for row in self.target_rows
         ):
             raise RecipeError("Invalid successor target row alignment")
-        object.__setattr__(self, "sparse_after", selected_rows(self.after, self.target_rows))
 
     def __len__(self) -> int:
         return len(self.before_rows) + len(self.removed_rows)
@@ -141,6 +139,7 @@ class PreparedRecipeDecision:
     choices: tuple[RecipeChoice | None, ...]
     scene: SceneLayout
     encoding: SceneEncoding
+    character: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,17 +280,19 @@ class RecipeStep:
     selection: RecipeSelection
     targets: RecipeTargets
     prepared: PreparedRecipeDecision | None = None
-    after: DecisionRecipes | None = None
+    _: KW_ONLY
+    after: DecisionRecipes
     choice_prefixes: tuple[ScoredChoicePrefix, ...] = ()
+    character: str | None = None
 
-    observed: ObservedSectionRows | None = field(init=False, repr=False)
+    observed: ObservedSectionRows = field(init=False, repr=False)
     history_after: RecipeRowGroup = field(init=False, repr=False)
     history_before: RecipeRowGroup = field(init=False, repr=False)
     history_operand_rows: int = field(init=False, repr=False)
     history_picks: int = field(init=False, repr=False)
     scene: SceneLayout = field(init=False, repr=False)
     encoding: SceneEncoding = field(init=False, repr=False)
-    after_scene: SceneLayout | None = field(init=False, repr=False)
+    after_scene: SceneLayout = field(init=False, repr=False)
     target_encoding: SceneEncoding | None = field(init=False, repr=False)
     target_recipes: RecipeRowGroup | None = field(init=False, repr=False)
     visible_before_rows: tuple[int, ...] = field(init=False, repr=False)
@@ -306,29 +307,24 @@ class RecipeStep:
                     tuple(int(operand.value) for operand in action.operands if operand.kind == "row"))
         choice = routes.choice if action is None else action.choice
         picks = tuple(choice.rows[pick] for pick in self.selection) if self.selection and choice is not None else ()
+        if self.character is None and self.prepared is not None and self.prepared.character is not None:
+            object.__setattr__(self, "character", self.prepared.character)
         scene = self.prepared.scene if self.prepared is not None else scene_layout(self.decision)
         encoding = self.prepared.encoding if self.prepared is not None else scene.actor_encoding()
-        after_scene = (
-            scene_layout(self.after, noncombat_map_depth=scene.noncombat_map_depth)
-            if self.after is not None else None
-        )
+        after_scene = scene_layout(self.after, noncombat_map_depth=scene.noncombat_map_depth)
         visible_pairs = tuple(
             (before_row, target_row)
             for before_row, target_row in zip(self.targets.before_rows, self.targets.target_rows, strict=True)
-            if scene.row_position(before_row) >= 0
-            and (after_scene is None or after_scene.row_position(target_row) >= 0)
+            if scene.row_position(before_row) >= 0 and after_scene.row_position(target_row) >= 0
         )
         visible_before_rows = tuple(before_row for before_row, _ in visible_pairs)
         visible_target_rows = tuple(target_row for _, target_row in visible_pairs)
         visible_removed_rows = tuple(row for row in self.targets.removed_rows if scene.row_position(row) >= 0)
         target_encoding = None
         target_recipes = None
-        if after_scene is not None and visible_target_rows:
-            assert self.after is not None
+        if visible_target_rows:
             target_encoding = after_scene.target_encoding(visible_target_rows)
             target_recipes = scene_recipe_rows(self.after.entities, target_encoding)
-        elif visible_target_rows:
-            target_recipes = selected_rows(self.targets.after, visible_target_rows)
         object.__setattr__(self, "scene", scene)
         object.__setattr__(self, "encoding", encoding)
         object.__setattr__(self, "after_scene", after_scene)
@@ -337,14 +333,9 @@ class RecipeStep:
         object.__setattr__(self, "visible_before_rows", visible_before_rows)
         object.__setattr__(self, "visible_target_rows", visible_target_rows)
         object.__setattr__(self, "visible_removed_rows", visible_removed_rows)
-        observed = _observed_sections(self.decision, self.after) if self.after is not None else None
-        if observed is None:
-            before = (*operands, *picks, *self.targets.before_rows, *self.targets.removed_rows)
-            after_rows = self.targets.sparse_after
-        else:
-            assert self.after is not None
-            before = (*operands, *picks, *observed.before, *self.targets.removed_rows)
-            after_rows = selected_rows(self.after.entities, observed.after)
+        observed = _observed_sections(self.decision, self.after)
+        before = (*operands, *picks, *observed.before, *self.targets.removed_rows)
+        after_rows = selected_rows(self.after.entities, observed.after)
         object.__setattr__(self, "observed", observed)
         object.__setattr__(self, "history_after", after_rows)
         if any(not 0 <= row < self.decision.entities.row_count for row in before):

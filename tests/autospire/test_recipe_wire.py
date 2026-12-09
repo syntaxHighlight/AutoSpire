@@ -5,9 +5,9 @@ import pytest
 from protobuf import Oneof
 
 from autospire import public_decision_pb as wire
-from autospire.recipe_wire import RecipeContinuity, RecipeWireReply
+from autospire.engine.transport import decode_public_reply
+from autospire.recipe_wire import AdvanceStop, RecipeContinuity, RecipeWireReply
 from autospire.recipes import RecipeError, RecipeVocabulary
-from autospire.typed_publication import PublicAssets, TypedPublicationError, decode_public_message, decode_public_reply
 
 _Kind = wire.RecipeReply.Kind
 
@@ -52,13 +52,14 @@ def test_recipe_decision_borrows_rows_and_binds_the_installed_vocabulary() -> No
     assert reply.start_revision is None and reply.stop is None and reply.failure is None
     opening, = reply.successors
     assert opening.completed is None
-    assert reply.diagnostic() == {
-        "type": "decision", "revision": "opening",
-        "run_start": {
-            "seed": "RECIPE-WIRE", "character": "CHARACTER.IRONCLAD", "ascension": 0,
-            "rng_mode": "exact", "rng_implementation": "native_v1", "act_pool": "standard_unlocked",
-        },
-    }
+    assert opening.revision == "opening"
+    assert opening.run_start is not None
+    assert opening.run_start.seed == "RECIPE-WIRE"
+    assert opening.run_start.character == "CHARACTER.IRONCLAD"
+    assert opening.run_start.ascension == 0
+    assert opening.run_start.rng_mode == "exact"
+    assert opening.run_start.rng_implementation == "native_v1"
+    assert opening.run_start.act_pool == "standard_unlocked"
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="catalog"), 3)
     bound, = reply.bind(vocabulary)
     assert bound.revision == "opening" and bound.entities.indices.tolist() == [2]
@@ -67,8 +68,6 @@ def test_recipe_decision_borrows_rows_and_binds_the_installed_vocabulary() -> No
     assert bound.entities.indices.base is recipes.entities.indices_u32
     with pytest.raises(RecipeError, match="outside the embedding table"):
         reply.bind(RecipeVocabulary(vocabulary.message, 2))
-    with pytest.raises(RecipeError, match="vocabulary"):
-        reply.bind(RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="another"), 3))
 
 
 def test_recipe_fused_receipt_preserves_direct_prefix_and_interruption() -> None:
@@ -82,7 +81,9 @@ def test_recipe_fused_receipt_preserves_direct_prefix_and_interruption() -> None
     assert reply.start_revision == "direct" and reply.stop == "interrupted" and reply.failure is failure
     assert [(step.revision, step.completed) for step in reply.successors] == [("direct", None), ("forced", True)]
     assert reply.successors[1].entity_continuity is forced.entity_continuity
-    assert reply.diagnostic()["failure"] == {"type": "error", "error_kind": "unconfirmed", "message": "Native replay stopped"}
+    assert reply.failure.type == "error"
+    assert reply.failure.error_kind == "unconfirmed"
+    assert reply.failure.message == "Native replay stopped"
 
     immediate = RecipeWireReply.read(wire.RecipeReply(kind=_Kind.ACTION_ADVANCE, successors=[first], failure=failure))
     assert immediate.stop is None and immediate.start_revision is None
@@ -92,7 +93,7 @@ def test_recipe_fused_receipt_preserves_direct_prefix_and_interruption() -> None
 def test_recipe_advance_preserves_empty_pending_and_explicit_terminal_defeat() -> None:
     pending = RecipeWireReply.read(wire.RecipeReply(kind=_Kind.ADVANCE, start_revision="opening", stop="pending"))
     assert pending.response_type == "advance_result" and pending.successors == ()
-    assert pending.diagnostic() == {"type": "advance_result", "start_revision": "opening", "stop": "pending", "successors": []}
+    assert pending.start_revision == "opening" and pending.stop is AdvanceStop.PENDING
 
     after = _successor("terminal", completed=True)
     after.victory, after.outcome_source = False, "player_death_completed"
@@ -101,7 +102,6 @@ def test_recipe_advance_preserves_empty_pending_and_explicit_terminal_defeat() -
     ))
     assert terminal.successors[0].victory is False
     assert terminal.successors[0].outcome_source == "player_death_completed"
-    assert terminal.successors[0].diagnostic()["victory"] is False
 
 
 @pytest.mark.parametrize(("message", "error"), [
@@ -260,10 +260,6 @@ def test_recipe_wire_keeps_collection_and_recovery_evidence() -> None:
     successor, = reply.successors
     assert successor.collection_issues == ("example_native_issue",)
     assert successor.recovered_from == "continue_run"
-    assert reply.diagnostic() == {
-        "type": "decision", "revision": "after", "recovered_from": "continue_run",
-        "collection_issues": ["example_native_issue"],
-    }
     after.entity_continuity = wire.RecipeContinuity(from_revision="before", to_revision="after")
     with pytest.raises(RecipeError, match="continuity"):
         RecipeWireReply.read(wire.RecipeReply(successors=[after]))
@@ -288,7 +284,7 @@ def _critic_reply(message: wire.CriticInputs, *, travel: bool = True) -> RecipeW
         body=Oneof(field="recipe", value=wire.RecipeReply(successors=[successor])),
         critic_inputs=message,
     ).to_binary()
-    reply = decode_public_reply(payload, lambda _: {}, PublicAssets())
+    reply = decode_public_reply(payload)
     assert isinstance(reply, RecipeWireReply)
     return reply
 
@@ -318,7 +314,6 @@ def test_critic_inputs_bind_numeric_columns_and_preserve_presence() -> None:
     assert critic.unknown_rooms.room_kind.tolist() == [4]
     assert critic.unknown_rooms.room_kind.dtype == np.uint8
     assert not critic.enemy_moves.enemy_row.flags.writeable
-    assert "critic_inputs" not in reply.diagnostic()
 
 
 @pytest.mark.parametrize(("attachment", "error"), [
@@ -352,7 +347,7 @@ def test_critic_inputs_bind_numeric_columns_and_preserve_presence() -> None:
 ])
 def test_critic_inputs_reject_malformed_online_attachments(attachment: wire.CriticInputs, error: str) -> None:
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="catalog", definitions=["CARD.STRIKE"]), 4100)
-    with pytest.raises((RecipeError, TypedPublicationError), match=error):
+    with pytest.raises(ValueError, match=error):
         reply = _critic_reply(attachment)
         decision, = reply.bind(vocabulary)
         reply.bind_critic_inputs(vocabulary, decision, requested=True, move_count=1)
@@ -377,18 +372,6 @@ def test_critic_inputs_require_an_opted_in_substantive_decision() -> None:
     with pytest.raises(RecipeError, match="presence disagrees"):
         detached = RecipeWireReply.read(wire.RecipeReply(successors=[_successor("opening")]))
         detached.bind_critic_inputs(vocabulary, decision, requested=True, move_count=0)
-
-
-def test_critic_inputs_cannot_enter_the_public_or_archive_path() -> None:
-    critic = wire.CriticInputs(revision="opening")
-    public = wire.PublicReply(body=Oneof(field="decision", value=wire.PublicDecision()), critic_inputs=critic)
-    with pytest.raises(TypedPublicationError, match="require an online recipe reply"):
-        decode_public_reply(public.to_binary(), lambda _: {}, PublicAssets())
-    archive = wire.PublicReply(
-        body=public.body, archive_recipe=wire.RecipeReply(successors=[_successor("opening")]), critic_inputs=critic,
-    )
-    with pytest.raises(TypedPublicationError, match="require an online recipe reply"):
-        decode_public_message(archive, lambda _: {}, PublicAssets())
 
 
 def test_critic_inputs_bind_a_choice_at_the_pending_end_of_a_fused_reply() -> None:

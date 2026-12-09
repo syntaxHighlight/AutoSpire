@@ -8,17 +8,22 @@ from types import ModuleType
 
 import pytest
 
-from autospire.cli import main
+from autospire.cli import _run_directory, main
 from autospire.config import read_config
 from autospire.engine.session import EngineOptions
 from autospire.json_types import JSONObject, JSONValue
 from autospire.rollouts import recipe_collection
+from autospire.training import dashboard
 
 
-@pytest.mark.parametrize("use_native_profile", [False, True])
-def test_collect_uses_the_training_engine_settings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], use_native_profile: bool,
-) -> None:
+@pytest.mark.parametrize("category", ["train", "collect"])
+def test_run_names_use_category_and_preserve_explicit_paths(category: str, tmp_path: Path) -> None:
+    assert _run_directory(category, "sample") == Path(".local/runs") / category / "sample"
+    for value in ("./sample", "runs/sample", "sample/", str(tmp_path / "sample"), ".", ".."):
+        assert _run_directory(category, value) == Path(value)
+
+
+def _write_collect_project(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     fields = read_config(Path(__file__).with_name("fixtures") / "rloo.json")
     fork = tmp_path / "fork"
     dotnet = tmp_path / "dotnet"
@@ -29,13 +34,16 @@ def test_collect_uses_the_training_engine_settings(
     (tmp_path / "training.json").write_text(json.dumps({**fields, "engine": engine}))
     project = tmp_path / "autospire.yaml"
     project.write_text("model: missing-model.yaml\ntraining: training.json\n")
-    archive = tmp_path / "archive"
+    return project, tmp_path / "archive", fork, dotnet
 
-    for key in ("AUTOSPIRE_CHARACTER", "AUTOSPIRE_ASCENSION", "AUTOSPIRE_ACT_POOL"):
+
+def test_collect_uses_the_training_engine_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    project, archive, fork, dotnet = _write_collect_project(tmp_path)
+
+    for key in ("AUTOSPIRE_CHARACTER", "AUTOSPIRE_ASCENSION"):
         monkeypatch.delenv(key, raising=False)
-    if use_native_profile:
-        monkeypatch.setenv("AUTOSPIRE_ACT_POOL", "native_profile")
-        monkeypatch.setenv("AUTOSPIRE_CHARACTER", "Ironclad")
 
     async def collect(
         options: EngineOptions, *, output: Path, seeds: Sequence[str], lanes: int, decision_budget: int,
@@ -43,20 +51,65 @@ def test_collect_uses_the_training_engine_settings(
     ) -> JSONObject:
         assert options.fork == fork
         assert options.dotnet == dotnet
-        assert options.character == ("Ironclad" if use_native_profile else "Silent")
-        assert options.ascension == (None if use_native_profile else 7)
-        assert options.act_pool == ("native_profile" if use_native_profile else "standard_unlocked")
+        assert options.character == "Silent"
+        assert options.ascension == 7
+        assert options.act_pool == "standard_unlocked"
         assert options.locale == "zh"
         assert options.timeout == 45
         assert output == archive
         assert list(seeds) == ["CASE01", "CASE02"]
         assert lanes == 1
         assert decision_budget == 37
+        assert not debug_validation
         return {"failed_episodes": 0, "completed_episodes": 2}
 
     monkeypatch.setattr(recipe_collection, "collect_recipe_diagnostic", collect)
     assert main(["--config", str(project), "collect", str(archive), "CASE01", "CASE02"]) == 0
     assert json.loads(capsys.readouterr().out)["completed_episodes"] == 2
+
+
+def test_collect_applies_env_overrides_and_returns_nonzero_on_failed_episodes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    project, archive, _, _ = _write_collect_project(tmp_path)
+    monkeypatch.setenv("AUTOSPIRE_CHARACTER", "Defect")
+    monkeypatch.setenv("AUTOSPIRE_ASCENSION", "5")
+
+    async def collect(
+        options: EngineOptions, *, output: Path, seeds: Sequence[str], lanes: int, decision_budget: int,
+        debug_validation: bool,
+    ) -> JSONObject:
+        assert options.character == "Defect"
+        assert options.ascension == 5
+        return {"failed_episodes": 2, "completed_episodes": 0}
+
+    monkeypatch.setattr(recipe_collection, "collect_recipe_diagnostic", collect)
+    assert main(["--config", str(project), "collect", str(archive), "CASE01"]) == 1
+    assert json.loads(capsys.readouterr().out)["failed_episodes"] == 2
+
+    monkeypatch.setenv("AUTOSPIRE_ASCENSION", "not-an-int")
+    assert main(["--config", str(project), "collect", str(archive), "CASE01"]) == 1
+    assert "AUTOSPIRE_ASCENSION must be an integer" in capsys.readouterr().err
+
+
+def test_dashboard_dispatches_default_and_explicit_arguments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[Path | None, str, int, bool]] = []
+
+    def serve(
+        root: Path | None = None, *, host: str = "127.0.0.1", port: int = 7860, open_browser: bool = False,
+    ) -> None:
+        calls.append((root, host, port, open_browser))
+
+    monkeypatch.setattr(dashboard, "serve_dashboard", serve)
+    assert main(["dashboard"]) == 0
+    runs_dir = tmp_path / "runs"
+    assert main(["dashboard", "--dir", str(runs_dir), "--host", "0.0.0.0", "--port", "8899", "--open"]) == 0
+    assert calls == [
+        (None, "127.0.0.1", 7860, False),
+        (runs_dir, "0.0.0.0", 8899, True),
+    ]
 
 
 def test_train_sends_progress_only_to_console(

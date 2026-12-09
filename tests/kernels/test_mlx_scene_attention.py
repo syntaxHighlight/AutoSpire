@@ -56,7 +56,7 @@ _METAL_ONLY = (pytest.mark.metal, pytest.mark.skipif(not mx.metal.is_available()
     (mx.cpu, 32, 3),
     pytest.param(mx.gpu, 12, 3, marks=_METAL_ONLY),
 ])
-@pytest.mark.parametrize('dtype', [mx.float32, mx.bfloat16, mx.float16])
+@pytest.mark.parametrize('dtype', [mx.float32, mx.bfloat16])
 def test_packed_scene_self_attention_matches_independent_scenes_and_vjp(
     device: mx.DeviceType, width: int, expected_traces: int, dtype: mx.Dtype,
 ) -> None:
@@ -215,30 +215,3 @@ def test_packed_readout_buckets_only_useful_ragged_gpu_layouts(
         attend = packed_scene_readout_attention(key_starts, query_starts)
         assert mx.array_equal(attend(q, kv, kv), q).item()
     assert tuple(observed) == rectangles
-
-
-@_GPU_MARKS
-def test_single_query_readout_supports_grouped_query_heads() -> None:
-    with mx.stream(mx.gpu):
-        q = _pattern((2, 4, 32), 7).astype(mx.float32)
-        k, v = (_pattern((5, 2, 32), step).astype(mx.float32) for step in (41, 83))
-        cotangent = _pattern(q.shape, 23).astype(mx.float32)
-        starts = (0, 2, 5)
-        attend = packed_scene_readout_attention(starts, (0, 1, 2))
-
-        def reference(queries: mx.array, keys: mx.array, values: mx.array) -> mx.array:
-            grouped_keys = mx.repeat(keys, 2, axis=1)
-            grouped_values = mx.repeat(values, 2, axis=1)
-            outputs = []
-            for i, (start, stop) in enumerate(pairwise(starts)):
-                query = queries[i, :, None, :]
-                key = grouped_keys[start:stop].transpose(1, 0, 2)
-                value = grouped_values[start:stop].transpose(1, 0, 2)
-                scores = (query @ key.transpose(0, 2, 1)) * 32 ** -0.5
-                outputs.append((mx.softmax(scores, axis=-1, precise=True) @ value)[:, 0, :])
-            return mx.stack(outputs)
-
-        outputs, gradients = mx.vjp(attend, [q, k, v], [cotangent])
-        expected, expected_gradients = mx.vjp(reference, [q, k, v], [cotangent])
-        for actual, target in zip((*outputs, *gradients), (*expected, *expected_gradients), strict=True):
-            _assert_close(actual, target, atol=2e-6)

@@ -6,7 +6,6 @@
   "rolloutBatchWaitMilliseconds": 2,
   "rolloutBatchWorkLimit": 65536,
   "onlineMaximumInFlight": 16,
-  "adaptiveRollout": null,
   "mlxCacheLimitMiB": 2048,
   "trainingSeed": 20261121,
   "learningRate": 0.0003,
@@ -14,7 +13,6 @@
   "behaviorLogProbabilityTolerance": 0.005,
   "engine": {
     "fork": "vendor/sts2-cli",
-    "dotnet": ".local/runtime/dotnet/dotnet",
     "character": "Ironclad",
     "ascension": 0,
     "actPool": "standard_unlocked",

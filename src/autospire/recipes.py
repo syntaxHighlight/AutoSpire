@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+import hashlib
 from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import NDArray
 
 from . import public_decision_pb as wire
-from .identity import digest_bytes
 from .json_types import JSONValue
 
 if TYPE_CHECKING:
@@ -55,7 +55,7 @@ class RecipeVocabulary:
                                                        tags=[tag - 1 for tag in keys])
                              for key, keys in sorted(vocabulary.tag_ids_by_definition.items()) if keys],
         )
-        plan.vocabulary_id = digest_bytes(b"autospire-recipe-v1\0" + plan.to_binary())
+        plan.vocabulary_id = hashlib.sha256(b"autospire-recipe-v1\0" + plan.to_binary()).hexdigest()
         return cls(plan, 4096 + 3 + len(definitions) + len(categories) + len(tags))
 
 
@@ -259,7 +259,6 @@ class RecipeRoutes:
 @dataclass(frozen=True, slots=True, eq=False)
 class DecisionRecipes:
     revision: str
-    vocabulary_id: str
     entities: RecipeRowGroup
     sections: tuple[tuple[str, int], ...]
     relations: tuple[RecipeRelation, ...]
@@ -267,13 +266,11 @@ class DecisionRecipes:
 
     @classmethod
     def from_wire(
-        cls, message: WireDecisionRecipes, *, revision: str, vocabulary_id: str, table_size: int,
+        cls, message: WireDecisionRecipes, *, revision: str, table_size: int,
         previous: DecisionRecipes | None = None,
     ) -> DecisionRecipes:
         if message.revision != revision:
             raise RecipeError("Recipe revision differs from the decision revision")
-        if message.vocabulary_id != vocabulary_id:
-            raise RecipeError("Recipe vocabulary differs from the installed vocabulary")
         if message.entities is None:
             raise RecipeError("Decision recipe entities are missing")
         supplied = RecipeRows.from_wire(message.entities, table_size)
@@ -291,7 +288,7 @@ class DecisionRecipes:
         entities: RecipeRowGroup = supplied
         if has_base:
             if (previous is None or not message.base_revision or message.base_revision == revision
-                    or previous.revision != message.base_revision or previous.vocabulary_id != vocabulary_id):
+                    or previous.revision != message.base_revision):
                 raise RecipeError("Recipe reuse does not match the previous decision identity")
             if not sections:
                 raise RecipeError("Recipe reuse requires logical section counts")
@@ -320,4 +317,4 @@ class DecisionRecipes:
                 reused.append(edge if not delta else RecipeRelation(source, target, edge.kind, edge.position))
             relations[topology.after_start:topology.after_start] = reused
         routes = RecipeRoutes.from_wire(message.routes, entities.row_count) if message.routes is not None else None
-        return cls(revision, vocabulary_id, entities, sections, tuple(relations), routes)
+        return cls(revision, entities, sections, tuple(relations), routes)

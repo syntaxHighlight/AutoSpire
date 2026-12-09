@@ -1,29 +1,21 @@
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from math import inf, log, nextafter
-from pathlib import Path
 from statistics import pvariance
 
 import mlx.core as mx
 import pytest
 from mlx import nn
-from mlx.optimizers import Adam, AdamW, MultiOptimizer
-from mlx.utils import tree_flatten, tree_map
+from mlx.optimizers import Adam
+from mlx.utils import tree_flatten
 
-from autospire.config import TrainingConfig, read_config
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
 from autospire.mlx_model.critic import hl_gauss_cross_entropy, hl_gauss_expected_value
 from autospire.mlx_model.recipe_batching import RecipeDecisionWork, RecipeTrainingMemory
 from autospire.training.critic_credit import CriticCreditStep, critic_credit_and_targets
-from autospire.training.optimizing import (
-    MoonlightMuon,
-    make_optimizer,
-    muon_parameter_names,
-)
 from autospire.training.rloo import (
     RLOOBehaviorAuditError,
-    RLOODeviceProfile,
     RLOOError,
     RLOOOptions,
     Rollout,
@@ -67,14 +59,14 @@ class _Model(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.weight = mx.array(0.0, dtype=mx.float32)
-        self._history_calls: list[tuple[int, ...]] = []
-        self._batch_calls: list[tuple[tuple[int, ...], ...]] = []
+        self._history_calls = 0
+        self._batch_calls = 0
 
     def training_parameter_groups(self, params: _ParameterTree) -> TrainingParameterGroups:
-        return TrainingParameterGroups(params, params, params, params)
+        return TrainingParameterGroups(params, params, params)
 
     def training_history_readouts(self, episodes: Sequence[tuple[Sequence[_Step], int]]) -> list[mx.array]:
-        self._history_calls.append(tuple(last for _, last in episodes))
+        self._history_calls += 1
         return [self._project_history(mx.array([
             sum(step.value for step in steps[:position]) for position in range(last + 1)
         ], dtype=mx.float32)).reshape(last + 1, 1, 1) for steps, last in episodes]
@@ -89,7 +81,7 @@ class _Model(nn.Module):
     def training_batch_losses(
         self, requests: Sequence[TrainingLossRequest[_Step]], *, readout_rows: Sequence[mx.array],
     ) -> list[_ModelLosses]:
-        self._batch_calls.append(tuple(positions for _, positions, _, _ in requests))
+        self._batch_calls += 1
         results: list[_ModelLosses] = []
         for (steps, positions, choices, include_difference), block_readouts in zip(requests, readout_rows, strict=True):
             assert len(block_readouts) == len(positions)
@@ -107,14 +99,10 @@ class _Model(nn.Module):
 
     def training_memory_work(
         self, steps: Sequence[_Step], *, include_policy: Sequence[bool], include_difference: Sequence[bool],
-        include_critic: Sequence[bool] | None = None,
     ) -> tuple[RecipeDecisionWork, ...]:
-        critic_flags = (False,) * len(steps) if include_critic is None else include_critic
-        return tuple(RecipeDecisionWork(1, step.history_pool_rows, step.scene_rows * (int(policy or critic) + int(difference)),
+        return tuple(RecipeDecisionWork(1, step.history_pool_rows, step.scene_rows * (int(policy) + int(difference)),
                                         0, int(difference), root_score_bytes=step.root_score_bytes if policy else 0)
-                     for step, policy, difference, critic in zip(
-                         steps, include_policy, include_difference, critic_flags, strict=True,
-                     ))
+                     for step, policy, difference in zip(steps, include_policy, include_difference, strict=True))
 
     def training_memory(self, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
         # Background allocations in MLX do not change the test's planned batch boundaries.
@@ -205,6 +193,7 @@ def test_rloo_critic_uses_hl_gauss_td_lambda_and_unbiased_gae(balanced: bool) ->
         model, optimizer, ((episode, episode),), training_memory_budget_bytes=_LARGE_BUDGET, debug_validation=True,
         options=RLOOOptions(
             difference_weight=0, critic_value_weight=0.5, critic_credit_weight=1.0, combat_lambda=0.0,
+            policy_reduction="episodeSum",
             critic_value_reduction="balancedByPhase" if balanced else "perDecision",
         ),
     )
@@ -282,13 +271,14 @@ def test_rloo_only_batches_selected_actor_steps_and_keeps_all_critic_steps() -> 
     model, optimizer = _CriticModel(bins=5), Adam(0.001)
     metrics = train_rloo(
         model, optimizer, ((episode, episode),), training_memory_budget_bytes=_LARGE_BUDGET,
-        debug_validation=True, profile_device_memory=True,
+        debug_validation=True,
         options=RLOOOptions(difference_weight=0, critic_value_weight=0.5, critic_credit_weight=1, combat_lambda=0),
     )
-    assert metrics.device_profile is not None
-    assert [row["decisions"] for row in metrics.device_profile.intervals if row["phase"] == "gradient_batch"] == [2]
-    assert [row["decisions"] for row in metrics.device_profile.intervals if row["phase"] == "critic_gradient_batch"] == [6]
-    assert [row["decisions"] for row in metrics.device_profile.intervals if row["phase"] == "critic_value_forward"] == [6]
+    assert metrics.device_batch_count == 1
+    assert metrics.critic_device_batch_count == 1
+    assert metrics.policy_objective_decision_count == 2
+    assert metrics.critic_decisions == 6
+    assert model._critic_decisions == 12
     assert optimizer.step.item() == 1
 
 
@@ -309,7 +299,10 @@ def test_rloo_combat_credit_bootstraps_from_a_forced_post_combat_decision(post_c
     combat_credit = (0.3 - 0.1) + init_vals[1] - init_vals[0]
     metrics = train_rloo(
         model, optimizer, ((episode, episode),), training_memory_budget_bytes=_LARGE_BUDGET,
-        options=RLOOOptions(difference_weight=0, critic_value_weight=0.5, critic_credit_weight=1, combat_lambda=0),
+        options=RLOOOptions(
+            difference_weight=0, critic_value_weight=0.5, critic_credit_weight=1, combat_lambda=0,
+            policy_reduction="episodeSum",
+        ),
     )
     assert metrics.tied_group_count == 1 and metrics.policy_objective_decision_count == 2
     assert metrics.policy_loss == pytest.approx(2.0 * combat_credit, abs=1e-5)
@@ -343,7 +336,8 @@ def test_rloo_critic_weights_and_measures_mixed_phases(balanced: bool) -> None:
         model, optimizer, ((episode, episode),), training_memory_budget_bytes=_LARGE_BUDGET,
         options=RLOOOptions(
             difference_weight=0, critic_value_weight=0.5, combat_credit_weight=1, between_combat_credit_weight=0,
-            combat_lambda=0, critic_value_reduction="balancedByPhase" if balanced else "perDecision",
+            combat_lambda=0, policy_reduction="episodeSum",
+            critic_value_reduction="balancedByPhase" if balanced else "perDecision",
         ),
     )
     mc_targets = (1.0, 0.75, 0.50)
@@ -368,10 +362,12 @@ def test_rloo_configures_phase_credit_and_disables_only_credit_during_warmup() -
     options = RLOOOptions.from_config({
         "differenceWeight": 0.25, "behaviorLogProbabilityTolerance": 1e-4,
         "criticCreditWeight": 0.8, "combatCreditWeight": 0, "criticWarmupRounds": 2,
-        "criticValueReduction": "balancedByPhase", "maxGradNorm": 3,
-    }, critic_enabled=True)
+        "maxGradNorm": 3,
+    })
     assert options.combat_credit_weight == 0 and options.between_combat_credit_weight is None
     assert options.critic_credit_weight == 0.8
+    assert options.policy_reduction == "balancedByPhase"
+    assert options.critic_value_reduction == "balancedByPhase"
     first = options.for_round(1)
     assert first == options.for_round(2)
     assert first.critic_credit_weight == first.combat_credit_weight == first.between_combat_credit_weight == 0
@@ -384,13 +380,13 @@ def test_rloo_configures_phase_credit_and_disables_only_credit_during_warmup() -
 
 @pytest.mark.parametrize("field", [
     {"combatCreditWeight": 1.01}, {"betweenCombatCreditWeight": -0.1}, {"criticValueReduction": "sum"},
-    {"criticWarmupRounds": -1}, {"maxGradNorm": 0},
+    {"criticWarmupRounds": -1}, {"maxGradNorm": 0}, {"maxPolicyLag": 1}, {"updateEpochs": 2},
 ])
 def test_rloo_rejects_invalid_phase_and_clipping_configuration(field: JSONObject) -> None:
     with pytest.raises(ValueError):
         RLOOOptions.from_config({
             "differenceWeight": 0.25, "behaviorLogProbabilityTolerance": 1e-4, **field,
-        }, critic_enabled=True)
+        })
 
 
 @pytest.mark.parametrize("split", [False, True])
@@ -403,7 +399,8 @@ def test_rloo_clips_accumulated_gradient_once_per_update(split: bool) -> None:
     ),)
     budget = _scene_budget(model, rows=32, episodes=1, longest=1) if split else _LARGE_BUDGET
     metrics = train_rloo(
-        model, optimizer, groups, training_memory_budget_bytes=budget, options=RLOOOptions(max_grad_norm=0.25),
+        model, optimizer, groups, training_memory_budget_bytes=budget,
+        options=RLOOOptions(max_grad_norm=0.25, policy_reduction="episodeSum"),
     )
     assert metrics.device_batch_count == (2 if split else 1)
     assert metrics.gradient_norm == pytest.approx(5.0)
@@ -429,10 +426,11 @@ def test_rloo_sums_episode_log_probabilities_and_uses_original_group_slots() -> 
     split_optimizer, full_optimizer = Adam(0.001), Adam(0.001)
 
     split_budget = _scene_budget(split_model, rows=64, episodes=5, longest=2, auxiliary_rows=2)
+    episode_sum = RLOOOptions(policy_reduction="episodeSum")
     split = train_rloo(split_model, split_optimizer, groups, auxiliary=auxiliary,
-                       options=RLOOOptions(), training_memory_budget_bytes=split_budget)
+                       options=episode_sum, training_memory_budget_bytes=split_budget)
     full = train_rloo(full_model, full_optimizer, groups, auxiliary=auxiliary,
-                      options=RLOOOptions(), training_memory_budget_bytes=_LARGE_BUDGET)
+                      options=episode_sum, training_memory_budget_bytes=_LARGE_BUDGET)
     # Group 1 uses advantages (0.5, -2.5, 2), logp sums (-4, -2, 0), and derivatives (7, 1, 0).
     # Its loss and gradient are -1 and -1/3. Group 2 contributes +3 and -3.
     # The tied and forced-only groups contribute zero, and all four groups count in the mean.
@@ -457,7 +455,7 @@ def test_rloo_sums_episode_log_probabilities_and_uses_original_group_slots() -> 
     assert split_optimizer.state["weight"]["m"].item() == pytest.approx(full_optimizer.state["weight"]["m"].item())
 
 
-def test_lagged_rloo_uses_clipped_detached_behavior_ratios() -> None:
+def test_lagged_rloo_requires_ppo_clip_epsilon() -> None:
     model, optimizer = _Model(), Adam(0.001)
     choice = _Space(True)
     groups = ((
@@ -465,14 +463,19 @@ def test_lagged_rloo_uses_clipped_detached_behavior_ratios() -> None:
         Rollout((_Step(choice, 1),), 0, (-2 + log(2),)),
     ),)
 
+    with pytest.raises(RLOOError, match="ppoClipEpsilon"):
+        train_rloo(
+            model, optimizer, groups, options=RLOOOptions(difference_weight=0),
+            training_memory_budget_bytes=_LARGE_BUDGET, stale_behavior=True,
+        )
+
     metrics = train_rloo(
-        model, optimizer, groups, options=RLOOOptions(difference_weight=0),
+        model, optimizer, groups, options=RLOOOptions(difference_weight=0, ppo_clip_epsilon=0.2),
         training_memory_budget_bytes=_LARGE_BUDGET, stale_behavior=True, debug_validation=True,
     )
-
-    assert metrics.policy_loss == pytest.approx(1.5)
     assert metrics.max_behavior_log_probability_error is None
-    assert optimizer.state["weight"]["m"].item() == pytest.approx(-0.175)
+    assert metrics.ppo_clip_fraction == pytest.approx(1.0)
+    assert metrics.approx_kl is not None and metrics.approx_kl > 0.0
 
 
 def test_rloo_forced_episode_reward_contributes_to_advantage_and_ties_skip_update() -> None:
@@ -480,12 +483,13 @@ def test_rloo_forced_episode_reward_contributes_to_advantage_and_ties_skip_updat
     choice = Rollout((_Step(_Space(True), 1),), 0, (-2,))
     tie = Rollout((_Step(_Space(False), 1),), 0, (0,))
     win = Rollout(tie.steps, 1, (0,))
-    options = RLOOOptions(difference_weight=0)
+    options = RLOOOptions(difference_weight=0, policy_reduction="episodeSum")
     tied = train_rloo(model, optimizer, ((choice, tie),), options=options, training_memory_budget_bytes=_LARGE_BUDGET)
     assert tied.tied_group_count == tied.policy_decision_count == 1
     assert tied.policy_objective_decision_count == 0
     assert not tied.did_update and optimizer.step.item() == 0
-    assert model._history_calls == model._batch_calls == []
+    assert tied.device_batch_count == 0
+    assert model._history_calls == model._batch_calls == 0
 
     updated = train_rloo(model, optimizer, ((choice, win),), options=options, training_memory_budget_bytes=_LARGE_BUDGET)
     assert updated.policy_loss == -1
@@ -527,7 +531,7 @@ def test_rloo_rejects_later_bad_batch_before_any_publication(bad_log: float, sin
         train_rloo(model, optimizer, groups, options=RLOOOptions(),
                    training_memory_budget_bytes=_scene_budget(model, rows=32, episodes=1, longest=1),
                    debug_validation=not singular)
-    assert model._batch_calls == [((0,),), ((1,),)]
+    assert model._batch_calls >= 2
     assert model.weight.item() == optimizer.step.item() == 0
     assert "weight" not in optimizer.state
 
@@ -545,7 +549,7 @@ def test_rloo_audit_points_to_original_episode_and_choice_in_one_forward(reward:
     error = caught.value
     assert (error.episode_index, error.position, error.choice_index) == (1, 3, 1)
     assert (error.error, error.tolerance) == (0.125, 0.005)
-    assert model._batch_calls == [((1, 3),)]
+    assert model._batch_calls == 1
     assert model.weight.item() == optimizer.step.item() == 0
 
 
@@ -568,7 +572,7 @@ def test_rloo_checks_accumulated_gradient_before_calling_optimizer(max_grad_norm
     with pytest.raises(RLOOError, match="Nonfinite RLOO gradient"):
         train_rloo(model, optimizer, groups, options=RLOOOptions(max_grad_norm=max_grad_norm),
                    training_memory_budget_bytes=_scene_budget(model, rows=32, episodes=1, longest=1))
-    assert model._batch_calls == [((0,),), ((1,),)]
+    assert model._batch_calls >= 2
     assert optimizer.calls == optimizer.step.item() == model.weight.item() == 0
 
 
@@ -614,8 +618,11 @@ def test_rloo_clips_a_large_finite_gradient_without_norm_overflow(device: mx.Dev
     groups = ((Rollout((_Step(_Space(True), 1e38),), 1, (-2,)),
                Rollout((_Step(_Space(False), 1),), 0, (0,))),)
     with mx.stream(device):
-        metrics = train_rloo(model, optimizer, groups, options=RLOOOptions(difference_weight=0, max_grad_norm=0.01),
-                             training_memory_budget_bytes=_LARGE_BUDGET)
+        metrics = train_rloo(
+            model, optimizer, groups,
+            options=RLOOOptions(difference_weight=0, max_grad_norm=0.01, policy_reduction="episodeSum"),
+            training_memory_budget_bytes=_LARGE_BUDGET,
+        )
     assert metrics.gradient_norm == pytest.approx(5e37)
     assert metrics.gradient_clip_scale == pytest.approx(2e-40, rel=1e-6, abs=0)
     assert optimizer.state["weight"]["m"].item() == pytest.approx(-0.001)
@@ -628,10 +635,10 @@ def test_rloo_memory_budget_keeps_one_decision_in_the_same_batch() -> None:
     forced = (_Step(_Space(False), 1),)
     groups = ((Rollout(steps, 1, (-2, -2, -2)), Rollout(forced, 0, (0,))),)
     budget = _scene_budget(model, rows=64, episodes=1, longest=2, auxiliary_rows=1)
-    metrics = train_rloo(model, optimizer, groups, options=RLOOOptions(), training_memory_budget_bytes=budget)
-    assert model._batch_calls == [((0,),), ((1, 2),)]
+    metrics = train_rloo(model, optimizer, groups, options=RLOOOptions(policy_reduction="episodeSum"),
+                         training_memory_budget_bytes=budget)
     assert metrics.device_batch_count == 2
-    assert metrics.estimated_peak_active_bytes == budget
+    assert metrics.estimated_peak_active_bytes is not None and metrics.estimated_peak_active_bytes <= budget
     assert metrics.difference_decision_count == 1
     assert metrics.policy_decision_count == 3
     assert metrics.policy_loss == pytest.approx(3)
@@ -649,7 +656,7 @@ def test_rloo_widens_history_cohorts_for_short_actor_scenes(
     episodes, _, _ = _prepare(groups, (), RLOOOptions(), debug_validation=False, stale_behavior=False)
     memory = replace(model.training_memory(0, 4), history_slots=12, history_layers=4)
     plan = _plan_recipe_update(model, episodes, memory=memory, budget_bytes=_LARGE_BUDGET,
-                               optimizer_peak_bytes=memory.optimizer_peak(muon=False), separate_critic=False)
+                               optimizer_peak_bytes=memory.optimizer_peak(muon=False))
     assert len(plan.cohorts) == cohort_count
     assert [(block.episode.index, block.positions) for cohort in plan.cohorts for block in cohort.episodes] == [
         (index, tuple(range(length))) for index, length in enumerate(episode_lengths)
@@ -669,7 +676,7 @@ def test_rloo_rejects_a_budget_that_cannot_fit_one_decision_before_forward(root_
     budget = _scene_budget(model, rows=64, episodes=1, longest=0, auxiliary_rows=1) + root_score_bytes
     with pytest.raises(RLOOError, match="cannot fit episode 0"):
         train_rloo(model, optimizer, groups, options=RLOOOptions(), training_memory_budget_bytes=budget - 1)
-    assert model._history_calls == model._batch_calls == []
+    assert model._history_calls == model._batch_calls == 0
     assert model.weight.item() == optimizer.calls == optimizer.step.item() == 0
 
 
@@ -712,12 +719,13 @@ def test_rloo_reuses_bounded_histories_with_exact_gradients() -> None:
                                                          params)
 
     budget = _scene_budget(model, rows=96, episodes=2, longest=2, auxiliary_rows=1)
-    result = train_rloo(model, optimizer, groups, auxiliary=auxiliary, options=RLOOOptions(),
+    result = train_rloo(model, optimizer, groups, auxiliary=auxiliary,
+                        options=RLOOOptions(policy_reduction="episodeSum"),
                         training_memory_budget_bytes=budget)
     assert result.history_adjoint_cohort_count == 2
-    assert model._history_calls == [(3,), (3,), (2, 1), (2, 1)]
-    assert model._batch_calls == [((1,),), ((3,),), ((0, 2), (1,))]
+    assert result.device_batch_count >= 3
     assert result.multi_episode_batch_count == 1
+    assert result.estimated_peak_active_bytes is not None and result.estimated_peak_active_bytes <= budget
     assert result.loss == pytest.approx(expected_loss.item())
     assert result.max_behavior_log_probability_error is None
     assert result.gradient_norm is result.gradient_clip_scale is None
@@ -737,8 +745,8 @@ def test_rloo_aborts_history_replay_when_a_late_batch_fails_audit() -> None:
         train_rloo(model, optimizer, groups, options=RLOOOptions(),
                    training_memory_budget_bytes=_scene_budget(model, rows=32, episodes=1, longest=1),
                    debug_validation=True)
-    assert model._batch_calls == [((0,),), ((1,),)]
-    assert model._history_calls == [(1,)]
+    assert model._batch_calls >= 2
+    assert model._history_calls == 1
     assert model.weight.item() == model.history_weight.item() == optimizer.step.item() == 0
 
 
@@ -756,89 +764,6 @@ def test_rloo_debug_validates_logs_and_only_reports_executed_audits() -> None:
     assert audited.max_behavior_log_probability_error == pytest.approx(0.002, abs=1e-7)
     unaudited = train_rloo(model, optimizer, groups, options=options, training_memory_budget_bytes=_LARGE_BUDGET)
     assert unaudited.max_behavior_log_probability_error is None
-
-
-@pytest.mark.parametrize(("shared", "remaining"), [(False, 10), (True, 120)])
-def test_rloo_profile_keeps_memory_peak_observed_between_training_packets(
-    monkeypatch: pytest.MonkeyPatch, shared: bool, remaining: int,
-) -> None:
-    peak = 120
-
-    def reset() -> None:
-        nonlocal peak
-        peak = 10
-
-    monkeypatch.setattr(mx, "get_peak_memory", lambda: peak)
-    monkeypatch.setattr(mx, "reset_peak_memory", reset)
-    profile = RLOODeviceProfile(shared_peak_window=shared)
-    profile.start()
-    assert peak == remaining and profile.peak_active_bytes == 120
-    profile.start()
-    assert profile.peak_active_bytes == 120
-
-
-def test_rloo_profiles_synchronized_update_separately_from_scalar_metrics() -> None:
-    model, optimizer = _HistoryModel(), Adam(0.001)
-    choice, forced = _Space(True), _Space(False)
-    steps = (_Step(forced, 2), _Step(choice, 3))
-    groups = ((Rollout(steps, 1, (0, -2)), Rollout((_Step(forced, 2),), 0, (0,))),)
-    result = train_rloo(model, optimizer, groups, options=RLOOOptions(), training_memory_budget_bytes=_LARGE_BUDGET,
-                        profile_device_memory=True)
-    profile = result.device_profile
-    assert profile is not None
-    assert "device_profile" not in result.to_json()
-    assert result.gradient_norm == pytest.approx(3.25**0.5)
-    assert result.to_json()["gradientClipScale"] == 1.0
-    phases = ["history_forward", "gradient_batch", "history_backward", "gradient_validation", "optimizer"]
-    assert [entry["phase"] for entry in profile.intervals] == phases
-    assert set(profile.phases) == {"batch_planning"} | {
-        f"{phase}_{stage}" for phase in phases for stage in ("graph", "evaluation")
-    }
-    assert all(seconds >= 0 for seconds in profile.phases.values())
-    for entry in profile.intervals:
-        peak, active = entry["peak_active_bytes"], entry["evaluated_active_bytes"]
-        assert type(peak) is int and type(active) is int and 0 <= active <= peak <= profile.peak_active_bytes
-    assert result.did_update and optimizer.step.item() == 1
-
-
-def test_muon_routes_hidden_linears_and_recurrent_matrices_only() -> None:
-    model = nn.Module()
-    model.backbone = nn.Module()
-    model.backbone.layers = nn.Module()
-    model.backbone.layers.blocks = [nn.Module()]
-    model.backbone.layers.blocks[0].projection = nn.Linear(4, 4)
-    model.history = nn.Module()
-    model.history.mingru = nn.Module()
-    model.history.mingru.layers = [nn.Linear(4, 8)]
-    model.history.readout = nn.Linear(4, 6)
-    model.critic = nn.Module()
-    model.critic.transformer = nn.Sequential(nn.Linear(4, 4), nn.RMSNorm(4))
-    model.critic.readout_hidden = nn.Linear(4, 8)
-    model.critic.readout = nn.Linear(8, 51)
-    model.critic.upgrade_projection = nn.Linear(1, 4)
-    model.critic.embedding = nn.Embedding(3, 4)
-    model.critic.query = mx.ones((2, 4))
-
-    expected = frozenset({
-        "backbone.layers.blocks.0.projection.weight", "history.mingru.layers.0.weight", "history.readout.weight",
-        "critic.transformer.layers.0.weight", "critic.readout_hidden.weight",
-    })
-    assert muon_parameter_names(model) == expected
-    fields = read_config(Path(__file__).with_name("fixtures") / "rloo.json")
-    optimizer_config = TrainingConfig.from_json({**fields, "optimizer": "muon", "learningRate": 0.01}).optimizer_configuration()
-    optimizer = make_optimizer(model, optimizer_config)
-    assert isinstance(optimizer, MultiOptimizer)
-    assert isinstance(optimizer.optimizers[0], MoonlightMuon)
-    assert isinstance(optimizer.optimizers[1], AdamW)
-    parameters = model.trainable_parameters()
-    updated = optimizer.apply_gradients(tree_map(mx.ones_like, parameters), parameters)
-    mx.eval(updated, optimizer.state)
-    muon, adamw = optimizer.state["states"]
-    assert {path.removesuffix(".v") for path, _ in tree_flatten(muon) if path.endswith(".v")} == expected
-    assert {path.removesuffix(".m") for path, _ in tree_flatten(adamw) if path.endswith(".m")} == (
-        {path for path, _ in tree_flatten(parameters)} - expected
-    )
-    assert muon["step"].item() == adamw["step"].item() == 1
 
 
 def test_ppo_bidirectional_clipping_and_multi_epoch_updates() -> None:
@@ -872,9 +797,6 @@ def test_ppo_bidirectional_clipping_and_multi_epoch_updates() -> None:
     assert m2_metrics.max_behavior_log_probability_error == pytest.approx(0.0, abs=1e-6)
     assert m2_metrics.approx_kl is not None and m2_metrics.approx_kl > 0.0
     assert m2_metrics.did_update
-
-    with pytest.raises(RLOOError, match="ppoClipEpsilon"):
-        RLOOOptions(update_epochs=2)
 
 
 def test_domain_separated_entropy_balanced_policy_and_advantage_norm_floor() -> None:

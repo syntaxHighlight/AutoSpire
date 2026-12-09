@@ -8,8 +8,8 @@ from autospire.mlx_model.preview_parameters import parameter_breakdown
 
 def test_parameter_counts_can_include_vocabulary_dependent_tables() -> None:
     config = ModelConfig.from_json({
-        "width": 24, "heads": 3, "historySlots": 2, "historyLayers": 1, "sceneLayers": "ABA | BAC",
-        "embeddingWidth": 16, "critic": {"layers": 0},
+        "width": 24, "heads": 3, "historySlots": 2, "historyLayers": 1, "sceneLayers": "ABA | CD",
+        "embeddingWidth": 16, "critic": {"layers": 1},
     })
     fixed = parameter_breakdown(config, training=True)
     # History always includes readout_norm (width) + readout Linear ((width + 1) * width).
@@ -25,27 +25,26 @@ def test_parameter_counts_can_include_vocabulary_dependent_tables() -> None:
 
 @pytest.mark.metal
 @pytest.mark.parametrize(("schedule", "critic_layers", "readout_layers", "embedding_norm"), [
-    ("ABAC | CABA", None, 0, "rmsnorm"),
-    ("ABAB | ADBC", 0, 0, "none"),
+    ("ABAC | D", 1, 0, "rmsnorm"),
+    ("ABAB | EF", 1, 0, "none"),
     ("[A-D] | E", 1, 1, "rmsnorm"),
     ("ABA | CDD", 2, 3, "none"),
 ])
 def test_parameter_breakdown_matches_model_weights(
-    schedule: str, critic_layers: int | None, readout_layers: int, embedding_norm: str,
+    schedule: str, critic_layers: int, readout_layers: int, embedding_norm: str,
 ) -> None:
     pytest.importorskip("mlx.core")
     from mlx.utils import tree_flatten
 
     from autospire.mlx_model.recipe_runtime import recipe_policy
 
-    critic = None if critic_layers is None else {"layers": critic_layers, "readoutHiddenWidth": 20,
-                                                  "readoutLayers": readout_layers}
+    critic = {"layers": critic_layers, "readoutHiddenWidth": 20, "readoutLayers": readout_layers}
     config = ModelConfig.from_json({
         "width": 32, "heads": 4, "historySlots": 3, "historyLayers": 2, "sceneLayers": schedule,
-        "embeddingWidth": 19 if critic_layers in (1, 2) else 32, "embeddingNormalization": embedding_norm,
-        "historyWidth": 24 if critic is not None else None,
-        "historyHeads": 3 if critic is not None else None, "critic": critic,
-        "feedForwardWidth": 40 if critic is not None else None, "precision": "bfloat16",
+        "embeddingWidth": 19 if readout_layers > 0 else 32, "embeddingNormalization": embedding_norm,
+        "historyWidth": 24 if embedding_norm == "rmsnorm" else None,
+        "historyHeads": 3 if embedding_norm == "rmsnorm" else None, "critic": critic,
+        "feedForwardWidth": 40 if critic_layers > 1 else None, "precision": "bfloat16",
     })
     vocabulary_size, move_count = 5111, 21
     model = recipe_policy(vocabulary_size, config, critic_move_count=move_count)
@@ -73,3 +72,31 @@ def test_parameter_breakdown_matches_model_weights(
     sampling = parameter_breakdown(config, training=False, vocabulary_size=vocabulary_size, critic_move_count=move_count)
     assert sum(sampling.values()) == sum(size for name, size in weights.items()
                                          if not name.startswith((*groups["successor_scene"], "critic.")))
+
+
+@pytest.mark.metal
+def test_parameter_breakdown_matches_character_expert_model_weights() -> None:
+    pytest.importorskip("mlx.core")
+    from mlx.utils import tree_flatten
+
+    from autospire.mlx_model.recipe_runtime import recipe_policy
+
+    config = ModelConfig.from_json({
+        "width": 32, "heads": 4, "historySlots": 2, "historyLayers": 1, "sceneLayers": "[A-D] | E",
+        "precision": "bfloat16", "critic": {"layers": 1},
+        "characterExperts": {
+            "layers": "[C-D]", "sharedWidth": 48, "expertWidth": 48,
+            "characters": ["Ironclad", "Silent", "Defect"],
+        },
+    })
+    vocabulary_size, move_count = 128, 9
+    model = recipe_policy(vocabulary_size, config, critic_move_count=move_count)
+    weights = {name: array.size for name, array in tree_flatten(model.trainable_parameters())}
+    expected = parameter_breakdown(config, training=True, vocabulary_size=vocabulary_size, critic_move_count=move_count)
+    active = parameter_breakdown(
+        config, training=True, vocabulary_size=vocabulary_size, critic_move_count=move_count, active_only=True,
+    )
+    assert sum(expected.values()) == sum(weights.values())
+    assert sum(active.values()) == model.active_parameter_count()
+    assert expected["actor_scene"] == sum(size for name, size in weights.items() if name.startswith("scene."))
+    assert sum(expected.values()) > sum(active.values())

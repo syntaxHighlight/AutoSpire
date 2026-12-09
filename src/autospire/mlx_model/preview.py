@@ -66,10 +66,9 @@ def render_model_preview(
     total = sum(counts.values())
     sizes = {key: {"parameter_count": f"{count:,}", "parameter_share": f"{count / total:.2%}"}
              for key, count in counts.items()}
-    include_critic = training and config.critic is not None
     if vocabulary_sizes is None:
         sizes["embedding"]["unbound_parameters"] = f"{config.embedding_width or width} × entity vocabulary rows"
-        if include_critic:
+        if training:
             sizes["critic"]["unbound_parameters"] = f"{width} × enemy move vocabulary rows"
     metadata = [
         {"name": "Trainable parameters" if vocabulary_sizes is not None else "Known trainable parameters",
@@ -77,9 +76,18 @@ def render_model_preview(
         {"name": "Parameter share basis", "value": "Unique parameters in this view" if vocabulary_sizes is not None
          else "Known unique parameters in this view. Bind vocabulary sizes for the full count."},
     ]
+    if config.character_experts is not None:
+        active_total = sum(parameter_breakdown(
+            config, training=training, vocabulary_size=vocabulary_size,
+            critic_move_count=critic_move_count, active_only=True,
+        ).values())
+        metadata.insert(1, {
+            "name": "Active parameters per character" if vocabulary_sizes is not None else "Known active parameters per character",
+            "value": f"{active_total:,}",
+        })
     if vocabulary_sizes is not None:
         metadata.append({"name": "Entity vocabulary rows", "value": f"{vocabulary_size:,}"})
-        if include_critic:
+        if training:
             metadata.append({"name": "Enemy move vocabulary rows", "value": f"{critic_move_count:,}"})
     scene_attributes: JSONObject = {
         "weight_set": "scene", "width": width,
@@ -96,6 +104,15 @@ def render_model_preview(
         "travel": "Score each legal native route using its floor, left-to-right rank on that floor and contextual map node",
         **({"logit_softcap": config.logit_softcap} if config.logit_softcap is not None else {}),
     }
+    actor_scene_attributes: JSONObject = dict(scene_attributes)
+    if (experts := config.character_experts) is not None:
+        actor_scene_attributes.update(
+            character_expert_layers=experts.layers,
+            character_expert_shared_width=experts.shared_width,
+            character_expert_width=experts.expert_width,
+            character_expert_active_width=experts.shared_width + experts.expert_width,
+            character_experts=list(experts.characters),
+        )
     encoded_outputs = ("scene_tokens", "preview_keys", "scene_row_mapping") if training else ("scene_tokens", "preview_keys")
     nodes: list[JSONValue] = [
         _node("Public entities", "Entity Embedding", ("public_entity_recipes",), "entity_tokens",
@@ -122,7 +139,7 @@ def render_model_preview(
               **sizes["action_slots"]),
         _node("Public scene", "Scene Transformer", ("scene_tokens", "history_tokens", "scene_summary"),
               "actor_residual", schedule=config.actor_scene_layers, layers=config.scene_layers,
-              distinct_blocks=len(set(config.actor_scene_layers)), **scene_attributes, **sizes["actor_scene"]),
+              distinct_blocks=len(set(config.actor_scene_layers)), **actor_scene_attributes, **sizes["actor_scene"]),
         _node("Action route scoring", "SwiGLU MLP", ("actor_residual", "preview_keys", "legal_action_routes"),
               "action_scores", **policy_attributes, **sizes["action_scoring"]),
         _node("Choice prefix", "Choice Controls", (choice_source, "legal_action_routes"), "choice_prefix",
@@ -132,43 +149,29 @@ def render_model_preview(
               readout="Score legal next choices using post-backbone contextual entity representations H"),
     ]
     if training:
-        inputs.append("committed_action")
-        outputs.append("predicted_entity_rows")
+        inputs.extend(("committed_action", "privileged_columns"))
+        critic = config.critic
+        critic_outputs = ("remaining_progress",)
+        outputs.extend(("predicted_entity_rows", *critic_outputs))
         nodes.extend((
             _node("Append committed action", "Action Tokens", ("actor_residual", "committed_action"),
                   "augmented_scene", tokens="Operation, typed contextual operands, choice completion and selected entities"),
             _node("Action-conditioned successor", "Thin Successor Transformer", ("augmented_scene",), "conditioned_scene",
                   schedule=config.successor_scene_layers, layers=len(config.successor_scene_layers),
-                  blocks_reused_from_actor="".join(dict.fromkeys(letter for letter in config.successor_scene_layers
-                                                                 if letter in config.actor_scene_layers)),
                   gradient_balancing="Asymmetric PCGrad + relative gradient norm cap at trunk boundary H",
                   **scene_attributes, **sizes["successor_scene"]),
             _node("Successor entity prediction", "Entity Rows", ("conditioned_scene", "scene_row_mapping"),
                   "predicted_entity_rows", readout="Independent RMSNorm + Linear head against unit-RMS EMA visible targets",
                   output_width=width),
+            _node("Privileged value estimation", "Critic Transformer",
+                  ("scene_tokens", "history_tokens", "privileged_columns"), critic_outputs,
+                  weight_set="critic", width=width, query="Learned value token",
+                  distribution=f"HL-Gauss ({critic.bins} bins over [0, 1])", bins=critic.bins,
+                  readout=_readout((critic.readout_hidden_width or scene_hidden,) * critic.readout_layers),
+                  layers=critic.layers, heads=config.heads, feed_forward_width=scene_hidden,
+                  compute_precision=config.precision, readout_layer_precision="float32",
+                  activation="SwiGLU", normalization="Pre-RMSNorm", **sizes["critic"]),
         ))
-        if (critic := config.critic) is not None:
-            inputs.append("privileged_columns")
-            critic_outputs = ("remaining_progress",)
-            outputs.extend(critic_outputs)
-            critic_attributes: JSONObject = {
-                "weight_set": "critic", "width": width,
-                "query": "Learned value token",
-                "distribution": f"HL-Gauss ({critic.bins} bins over [0, 1])",
-                "bins": critic.bins,
-                "readout": _readout((critic.readout_hidden_width or scene_hidden,) * critic.readout_layers),
-                **sizes["critic"],
-            }
-            if critic.layers:
-                critic_attributes.update(
-                    layers=critic.layers, heads=config.heads, feed_forward_width=scene_hidden,
-                    compute_precision=config.precision, readout_layer_precision="float32",
-                    activation="SwiGLU", normalization="Pre-RMSNorm",
-                )
-            nodes.append(_node(
-                "Privileged value estimation", "Critic Transformer" if critic.layers else "Critic Masked Pooling",
-                ("scene_tokens", "history_tokens", "privileged_columns"), critic_outputs, **critic_attributes,
-            ))
 
     # Netron detects native messages by the signature at the start of the file.
     document: JSONObject = {

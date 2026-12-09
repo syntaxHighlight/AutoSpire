@@ -22,7 +22,7 @@ def _decision(
         relations=[wire.RecipeRelation(source=source, target=target, kind=kind) for source, target, kind in relations],
         routes=routes,
     )
-    return DecisionRecipes.from_wire(frame, revision="run", vocabulary_id="test", table_size=count)
+    return DecisionRecipes.from_wire(frame, revision="run", table_size=count)
 
 
 def test_map_travel_retains_reachable_map_nodes_and_native_action_keys() -> None:
@@ -43,7 +43,7 @@ def test_map_travel_retains_reachable_map_nodes_and_native_action_keys() -> None
             ]) for ordinal, (node, floor, col) in enumerate(((4, 3, 1), (3, 1, 3)))
         ]),
     )
-    decision = DecisionRecipes.from_wire(frame, revision="map", vocabulary_id="test", table_size=8)
+    decision = DecisionRecipes.from_wire(frame, revision="map", table_size=8)
     layout = scene_layout(decision)
     actor = layout.actor_encoding()
     # Without map_origin, roots 2 and 4 reach all 6 map nodes; all 8 rows stay visible.
@@ -68,7 +68,7 @@ def test_map_travel_retains_reachable_map_nodes_and_native_action_keys() -> None
 
     # With map_origin=2, only origin 2, its descendants (3, 5), and legal operand 4 stay visible.
     frame.relations.append(wire.RecipeRelation(source=0, target=2, kind="map_origin"))
-    current = DecisionRecipes.from_wire(frame, revision="map", vocabulary_id="test", table_size=8)
+    current = DecisionRecipes.from_wire(frame, revision="map", table_size=8)
     anchored = scene_layout(current)
     assert anchored.retained == (0, 1, 2, 3, 4, 5)
     assert anchored.row_position(6) == -1

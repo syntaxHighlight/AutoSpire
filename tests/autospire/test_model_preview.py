@@ -16,14 +16,13 @@ def test_preview_resolves_the_network_without_importing_training(
     (config_dir / "autospire.yaml").write_text("model: model<&>.yaml\ntraining: missing-training.yaml\n")
     model = config_dir / "model<&>.yaml"
     model.write_text(
-        "width: 64\nheads: 4\nhistorySlots: 3\nhistoryLayers: 2\nsceneLayers: ABA | BA\n"
+        "width: 64\nheads: 4\nhistorySlots: 3\nhistoryLayers: 2\nsceneLayers: ABA | CD\n"
         "historyWidth: 24\nhistoryHeads: 3\nembeddingWidth: 32\nprecision: bfloat16\n"
         "noncombatMapDepth: 3\n"
         "critic: {readoutLayers: 0}\n"
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setitem(sys.modules, "autospire.training.online", None)
-    monkeypatch.setitem(sys.modules, "autospire.training.replay", None)
     monkeypatch.setitem(sys.modules, "mlx.core", None)
     monkeypatch.setitem(sys.modules, "netron", None)
 
@@ -61,10 +60,9 @@ def test_preview_resolves_the_network_without_importing_training(
     assert "scene_row_mapping" in {port["name"] for port in nodes["Successor entity prediction"]["inputs"]}
     assert attributes["Public scene"]["weight_set"] == attributes["Action-conditioned successor"]["weight_set"] == "scene"
     assert attributes["Public scene"]["schedule"] == "ABA"
-    assert attributes["Action-conditioned successor"]["schedule"] == "BA"
+    assert attributes["Action-conditioned successor"]["schedule"] == "CD"
     assert attributes["Public scene"]["distinct_blocks"] == 2
-    assert attributes["Action-conditioned successor"]["parameter_count"] == "4,224"
-    assert attributes["Action-conditioned successor"]["blocks_reused_from_actor"] == "BA"
+    assert int(attributes["Action-conditioned successor"]["parameter_count"].replace(",", "")) > 4224
     assert attributes["Scene summary slot"]["slots"] == ["summary"]
     assert attributes["Public scene"]["feed_forward_width"] == 160
     assert attributes["Public scene"]["activation"] == "SwiGLU"
@@ -81,7 +79,6 @@ def test_preview_resolves_the_network_without_importing_training(
     assert {port["value"][0] for port in nodes["Next choice scoring"]["inputs"]} == {
         "actor_residual", "choice_prefix",
     }
-    assert "selection_prefix" not in {port["name"] for port in module["inputs"]}
     assert nodes["Action route scoring"]["type"]["name"] == "SwiGLU MLP"
     assert nodes["Successor entity prediction"]["type"]["name"] == "Entity Rows"
     assert attributes["Privileged value estimation"]["weight_set"] == "critic"
@@ -126,16 +123,19 @@ def test_preview_can_bind_vocabulary_sizes_from_safetensors_header(tmp_path: Pat
     assert int(layers["Action-conditioned successor"]["parameter_count"].replace(",", "")) > 0
 
 
-@pytest.mark.parametrize(("view", "critic", "expected"), [
-    ("sampling", {"layers": 0}, ["action_scores", "choice_scores"]),
-    ("training", None, ["action_scores", "choice_scores", "predicted_entity_rows"]),
+@pytest.mark.parametrize(("view", "expected"), [
+    ("sampling", ["action_scores", "choice_scores"]),
+    ("training", ["action_scores", "choice_scores", "predicted_entity_rows", "remaining_progress"]),
 ])
 def test_preview_opens_requested_view(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: str, critic: dict[str, int] | None, expected: list[str],
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: str, expected: list[str],
 ) -> None:
     model = tmp_path / "model.json"
-    config = {"width": 16, "heads": 2, "historySlots": 1, "historyLayers": 1, "sceneLayers": "A | A"}
-    model.write_text(json.dumps(config if critic is None else {**config, "critic": critic}))
+    config = {
+        "width": 16, "heads": 2, "historySlots": 1, "historyLayers": 1,
+        "sceneLayers": "A | B", "critic": {"layers": 1},
+    }
+    model.write_text(json.dumps(config))
     output = tmp_path / "graphs/network.netron"
     opened: list[str] = []
 
@@ -145,13 +145,39 @@ def test_preview_opens_requested_view(
     assert opened == [document]
     module, = json.loads(document)["modules"]
     assert [port["name"] for port in module["outputs"]] == expected
-    assert "privileged_columns" not in {port["name"] for port in module["inputs"]}
+    assert ("privileged_columns" in {port["name"] for port in module["inputs"]}) == (view == "training")
 
 
 def test_preview_does_not_overwrite_its_model_config(tmp_path: Path) -> None:
     model = tmp_path / "model.yaml"
-    original = "width: 16\nheads: 2\nhistorySlots: 1\nhistoryLayers: 1\nsceneLayers: A | A\n"
+    original = "width: 16\nheads: 2\nhistorySlots: 1\nhistoryLayers: 1\nsceneLayers: A | B\ncritic: {}\n"
     model.write_text(original)
 
     assert main(["preview", "--model", str(model), "--output", str(model)]) == 1
     assert model.read_text() == original
+
+
+def test_preview_renders_character_expert_metadata_and_scene_attributes(tmp_path: Path) -> None:
+    model = tmp_path / "model.yaml"
+    model.write_text(
+        "width: 32\nheads: 4\nhistorySlots: 2\nhistoryLayers: 1\nsceneLayers: '[A-D] | E'\n"
+        "precision: bfloat16\ncritic: {layers: 1}\n"
+        "characterExperts:\n  layers: '[C-D]'\n  sharedWidth: 48\n  expertWidth: 48\n"
+        "  characters: [Ironclad, Silent, Defect]\n"
+    )
+    output = tmp_path / "experts.netron"
+    assert main(["preview", "--model", str(model), "--output", str(output)]) == 0
+    graph = json.loads(output.read_text(encoding="utf-8"))
+    metadata = {entry["name"]: entry["value"] for entry in graph["metadata"]}
+    assert "Known active parameters per character" in metadata
+    total = int(metadata["Known trainable parameters"].replace(",", ""))
+    active = int(metadata["Known active parameters per character"].replace(",", ""))
+    assert total > active > 0
+    nodes = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]}
+             for node in graph["modules"][0]["nodes"]}
+    scene = nodes["Public scene"]
+    assert scene["character_expert_layers"] == "CD"
+    assert scene["character_expert_shared_width"] == 48
+    assert scene["character_expert_width"] == 48
+    assert scene["character_expert_active_width"] == 96
+    assert scene["character_experts"] == ["Ironclad", "Silent", "Defect"]

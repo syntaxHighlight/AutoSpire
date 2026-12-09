@@ -42,7 +42,7 @@ class PackedSceneAttention:
     def for_layout(cls, starts: tuple[int, ...], *, head_width: int, dtype: mx.Dtype) -> PackedSceneAttention:
         """Prepare for the active device and the shared Q/K/V head layout."""
         if (metal_active() and head_width in range(8, 65, 8)
-                and dtype in (mx.float16, mx.bfloat16, mx.float32)):
+                and dtype in (mx.bfloat16, mx.float32)):
             return cls(None)
         return cls(starts, _bucketed=cuda_active())
 
@@ -259,15 +259,8 @@ def packed_scene_readout_attention(
     offsets = mx.array(key_starts, dtype=mx.int32)
     query_offsets = mx.array(query_starts, dtype=mx.int32)
 
-    @cache
-    def native_readout() -> PackedAttention:
-        return _padded_scene_attention(key_starts, query_starts, longest_query)
-
     def attend(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
-        if (metal_active() and q.shape[1:] == k.shape[1:]
-                and k.shape == v.shape and q.dtype == k.dtype == v.dtype):
-            return segmented_readout(q, k, v, offsets, query_offsets)
-        return native_readout()(q, k, v)
+        return segmented_readout(q, k, v, offsets, query_offsets)
 
     return attend
 

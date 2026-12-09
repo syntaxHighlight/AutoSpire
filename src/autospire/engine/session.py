@@ -1,12 +1,10 @@
-"""Attested native engine launches, starts and reusable process leases."""
+"""Native engine launches, starts and reusable process leases."""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
-import stat
-import sys
+import shutil
 from base64 import b64encode
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -15,38 +13,21 @@ from math import isfinite
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Self
-from uuid import uuid4
 
 from autospire import public_decision_pb as wire
 from autospire.config import integer, real, string
-from autospire.engine import (
-    ACT_POOLS,
-    GAME_BUILD,
-    LINUX_X86_64_GAME_SHA256,
-    NATIVE_PROFILE_ACT_POOL,
-    ORIGINAL_GAME_SHA256,
-    STANDARD_ACT_POOL,
-    RunTarget,
-)
+from autospire.engine import GAME_BUILD, STANDARD_ACT_POOL, RunTarget
 from autospire.engine.transport import (
     CommandTrace,
     EngineError,
     EngineReply,
     EngineTransport,
+    ReplyBody,
 )
-from autospire.identity import is_content_id
-from autospire.json_types import JSONObject, JSONValue
-from autospire.publication import Publication, PublicationError, wire_integer
+from autospire.json_types import JSONObject, JSONValue, wire_integer
 from autospire.recipe_wire import RecipeWireReply
 from autospire.recipes import DecisionRecipes, RecipeVocabulary
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng_mode
-from autospire.typed_publication import (
-    ReplyBody,
-    TypedActionAdvance,
-    TypedAdvance,
-    TypedDecision,
-    TypedPublicationError,
-)
 
 if TYPE_CHECKING:
     from autospire.mlx_model.recipe_steps import RecipeChoiceToken
@@ -58,7 +39,7 @@ DEFAULT_MAX_REUSES = 128
 @dataclass(frozen=True, slots=True)
 class EngineOptions:
     fork: Path
-    dotnet: Path
+    dotnet: Path = Path("dotnet")
     repository: Path = Path(".")
     character: str = "Ironclad"
     ascension: int | None = None
@@ -70,7 +51,7 @@ class EngineOptions:
 
     def __post_init__(self) -> None:
         require_rng_mode(self.rng_mode)
-        if not self.character.strip() or not self.locale.strip() or self.act_pool not in ACT_POOLS:
+        if not self.character.strip() or not self.locale.strip() or self.act_pool != STANDARD_ACT_POOL:
             raise ValueError("engine character, locale and act pool must be valid")
         if self.ascension is not None and (type(self.ascension) is not int or not 0 <= self.ascension <= 10):
             raise ValueError("engine ascension must be an integer from 0 through 10")
@@ -80,7 +61,7 @@ class EngineOptions:
     @classmethod
     def from_config(cls, engine: JSONObject, *, command_timing: bool = False) -> Self:
         return cls(
-            fork=Path(string(engine, "fork")), dotnet=Path(string(engine, "dotnet")),
+            fork=Path(string(engine, "fork")), dotnet=Path(string(engine, "dotnet", "dotnet")),
             character=string(engine, "character"), act_pool=string(engine, "actPool", STANDARD_ACT_POOL),
             locale=string(engine, "locale"),
             ascension=integer(engine, "ascension", minimum=0) if engine.get("ascension") is not None else None,
@@ -111,159 +92,57 @@ class EngineOptions:
 
 
 @dataclass(frozen=True, slots=True)
-class _NativeFile:
-    path: Path
-    signature: tuple[int, int, int, int, int]
-
-    @staticmethod
-    def _signature(info: os.stat_result) -> tuple[int, int, int, int, int]:
-        if not stat.S_ISREG(info.st_mode):
-            raise EngineError("expected a regular native input file")
-        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-    @classmethod
-    def resolve(cls, filename: Path) -> Self:
-        try:
-            path = filename.resolve(strict=True)
-            return cls(path, cls._signature(path.stat()))
-        except OSError as error:
-            raise EngineError(f"cannot read native input {filename}") from error
-
-    def check(self) -> None:
-        try:
-            observed = self._signature(self.path.stat())
-        except OSError as error:
-            raise EngineError(f"native input disappeared: {self.path}") from error
-        if observed != self.signature:
-            raise EngineError(f"native input changed: {self.path}")
-
-    def digest(self) -> str:
-        with self.path.open("rb") as file:
-            if self._signature(os.fstat(file.fileno())) != self.signature:
-                raise EngineError(f"native input changed: {self.path}")
-            digest = hashlib.file_digest(file, "sha256").hexdigest()
-        self.check()
-        return digest
-
-
-@dataclass(frozen=True, slots=True)
-class RuntimeIdentity:
-    engine_sha256: str
-    game_sha256: str
-    progress_profile: JSONObject
-    frame: JSONObject
-
-
-@dataclass(frozen=True, slots=True)
 class EngineRuntime:
-    """The measured assemblies and profile inputs shared by a worker pool."""
+    """Resolved native runtime paths and environment shared by a worker pool."""
 
     options: EngineOptions
     fork: Path
-    host: _NativeFile
-    assembly: _NativeFile
-    release: _NativeFile
-    game: _NativeFile
-    progress: _NativeFile | None
-    crystal: _NativeFile | None
-    engine_sha256: str
-    game_sha256: str
-    progress_sha256: str | None
-    crystal_sha256: str | None
+    host: Path
+    assembly: Path
+    game: Path
     environment: dict[str, str]
 
     @classmethod
     def resolve(cls, options: EngineOptions) -> Self:
         repository = options.repository.resolve(strict=True)
         fork = (repository / options.fork).resolve(strict=True)
-        host = _NativeFile.resolve(repository / options.dotnet)
-        approved_hosts = [
-            repository / ".local/runtime/dotnet/dotnet",
-            Path.home() / ".dotnet/dotnet",
-            *(Path(path) for path in (
-                "/usr/bin/dotnet", "/usr/share/dotnet/dotnet", "/usr/local/share/dotnet/dotnet",
-                "/opt/homebrew/bin/dotnet", "/usr/local/bin/dotnet",
-            )),
-        ]
-        if host.path not in {path.resolve() for path in approved_hosts} or not os.access(host.path, os.X_OK):
-            raise EngineError("dotnet is outside the approved native runtime locations")
-        assembly = _NativeFile.resolve(fork / _HEADLESS_ASSEMBLY)
-        release = _NativeFile.resolve(repository / "vendor/sts2-cli" / _HEADLESS_ASSEMBLY)
-        engine_digest = assembly.digest()
-        if assembly != release and release.digest() != engine_digest:
-            raise EngineError("running engine differs from the local fork Release assembly")
+        if options.dotnet == Path("dotnet"):
+            local_dotnet = repository / ".local/runtime/dotnet/dotnet"
+            if local_dotnet.is_file() and os.access(local_dotnet, os.X_OK):
+                host = local_dotnet.resolve(strict=True)
+            else:
+                found = shutil.which("dotnet")
+                if found is None:
+                    raise EngineError("could not find executable 'dotnet' on PATH")
+                host = Path(found).resolve(strict=True)
+        else:
+            candidate = options.dotnet if options.dotnet.is_absolute() else repository / options.dotnet
+            try:
+                host = candidate.resolve(strict=True)
+            except OSError as error:
+                raise EngineError(f"dotnet runtime not found: {candidate}") from error
+        if not host.is_file() or not os.access(host, os.X_OK):
+            raise EngineError(f"dotnet runtime is not executable: {host}")
+
+        try:
+            assembly = (fork / _HEADLESS_ASSEMBLY).resolve(strict=True)
+        except OSError as error:
+            raise EngineError(f"missing headless engine assembly: {fork / _HEADLESS_ASSEMBLY}") from error
 
         environment = dict(os.environ)
         lib = fork / "lib"
-        installed = environment.get("STS2_GAME_DIR", "").strip()
-        candidates = [lib / "sts2.dll.original"]
-        if installed:
-            candidates.append(Path(installed) / "sts2.dll")
-        candidates.append(lib / "sts2.dll")
-        original = next((path for path in candidates if path.is_file()), None)
-        if original is None:
-            raise EngineError("could not locate the configured native game assembly")
-        game = _NativeFile.resolve(original)
-        game_digest = game.digest()
-        expected_game = LINUX_X86_64_GAME_SHA256 if sys.platform == "linux" else ORIGINAL_GAME_SHA256
-        if game_digest != expected_game:
-            raise EngineError("native game assembly differs from the original game build")
-
-        def capture_input(name: str) -> _NativeFile | None:
-            value = environment.get(name)
-            if not value:
-                return None
-            source = _NativeFile.resolve(Path(value))
-            environment[name] = str(source.path)
-            return source
-
-        progress = capture_input("AUTOSPIRE_PROGRESS_FILE")
-        crystal = capture_input("AUTOSPIRE_CRYSTAL_APPEARANCE")
+        game_candidate = lib / "sts2.dll"
+        if not game_candidate.is_file():
+            installed = environment.get("STS2_GAME_DIR", "").strip()
+            if installed and (Path(installed) / "sts2.dll").is_file():
+                game_candidate = Path(installed) / "sts2.dll"
+            else:
+                raise EngineError(f"could not locate the native game assembly: {lib / 'sts2.dll'}")
+        game = game_candidate.resolve(strict=True)
         environment["STS2_LIB"] = str(lib)
         if options.command_timing:
             environment["AUTOSPIRE_COMMAND_TIMING"] = "1"
-        return cls(
-            options, fork, host, assembly, release, game, progress, crystal, engine_digest, game_digest,
-            progress.digest() if progress else None, crystal.digest() if crystal else None,
-            environment,
-        )
-
-    @property
-    def producer(self) -> JSONObject:
-        return {
-            "producer": "local_fork_release_v1",
-            "game_build": GAME_BUILD,
-            "game_sha256": self.game_sha256,
-            "engine_sha256": self.engine_sha256,
-        }
-
-    def check_files(self) -> None:
-        for source in (self.host, self.assembly, self.game, self.progress, self.crystal):
-            if source is not None:
-                source.check()
-        if self.release != self.assembly:
-            self.release.check()
-
-    def attest(self, data: JSONValue) -> RuntimeIdentity:
-        self.check_files()
-        if not isinstance(data, dict):
-            raise EngineError("engine did not publish runtime identity")
-        for key, native, digest in (
-            ("headless", self.assembly, self.engine_sha256),
-            ("game", self.game, self.game_sha256),
-        ):
-            item = data.get(key)
-            path = item.get("path") if isinstance(item, dict) else None
-            if not isinstance(item, dict) or not isinstance(path, str) or not path or (
-                item.get("sha256") != digest or _NativeFile.resolve(Path(path)) != native
-            ):
-                raise EngineError(f"native channel did not attest the launched {key} assembly")
-        profile: JSONObject = {"source": "isolated_default"}
-        if self.progress_sha256 is not None:
-            profile = {"source": "native_progress_copy", "sha256": self.progress_sha256}
-        if data.get("progress_profile") != profile:
-            raise EngineError("native channel did not attest the requested progress profile")
-        return RuntimeIdentity(self.engine_sha256, self.game_sha256, profile, data)
+        return cls(options, fork, host, assembly, game, environment)
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,28 +153,6 @@ class EffectiveStart:
     act_pool: str
     rng_mode: str = field(kw_only=True)
     rng_implementation: str = field(kw_only=True)
-
-
-@dataclass(frozen=True, slots=True)
-class StartedRun(EffectiveStart):
-    body: JSONObject | Publication
-    trace: CommandTrace
-    reused: bool
-
-    @property
-    def frame(self) -> JSONObject:
-        return self.body.diagnostic() if isinstance(self.body, Publication) else self.body
-
-    @property
-    def publication(self) -> Publication:
-        if isinstance(self.body, Publication):
-            return self.body
-        return Publication.from_frame(self.body)
-
-    @property
-    def run_start(self) -> JSONValue:
-        fields = self.body.frame if isinstance(self.body, Publication) else self.body
-        return fields.get("run_start")
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,19 +204,7 @@ def _prefix_coordinates(value: JSONValue) -> tuple[int, ...]:
 def _invalidated_session(body: ReplyBody) -> bool:
     if isinstance(body, RecipeWireReply):
         return body.failure is not None
-    if isinstance(body, TypedActionAdvance):
-        return isinstance(body.advance, dict) or body.advance.stop == "interrupted"
-    if isinstance(body, TypedAdvance):
-        return body.stop == "interrupted"
-    if isinstance(body, dict):
-        match body.get("type"):
-            case "error":
-                return not _is_rejection(body)
-            case "advance_result":
-                return body.get("stop") == "interrupted"
-            case "action_advance_result" if isinstance(advance := body.get("advance"), dict):
-                return advance.get("type") == "error" or advance.get("stop") == "interrupted"
-    return False
+    return body.get("type") == "error" and not _is_rejection(body)
 
 
 def _effective_start(
@@ -382,24 +227,12 @@ def _effective_start(
     ):
         raise EngineError("native engine did not publish its effective start")
     requested_ascension = options.ascension if target is None else target.ascension
-    if options.act_pool != NATIVE_PROFILE_ACT_POOL and (seed != requested_seed or ascension != (requested_ascension or 0)):
+    if seed != requested_seed or ascension != (requested_ascension or 0):
         raise EngineError("native engine started with a different seed or ascension")
     return EffectiveStart(
         seed, character, int(ascension), options.act_pool,
         rng_mode=options.rng_mode, rng_implementation=NATIVE_RNG_IMPLEMENTATION,
     )
-
-
-def parse_native_archive_seal(reply: JSONObject) -> JSONObject:
-    byte_count, frame_count = (wire_integer(reply.get(key)) for key in ("byte_count", "frame_count"))
-    digest, write_ms, revision = (reply.get(key) for key in ("prefix_sha256", "write_ms", "last_revision"))
-    if (reply.get("type") != "native_public_archive_sealed" or byte_count is None or frame_count is None
-            or not 0 < frame_count <= byte_count <= 2**53 - 1 or not isinstance(digest, str)
-            or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest)
-            or not isinstance(write_ms, (int, float)) or isinstance(write_ms, bool) or not isfinite(write_ms)
-            or write_ms < 0 or not isinstance(revision, str) or not revision):
-        raise EngineError("engine did not seal the native public archive")
-    return {**reply, "byte_count": byte_count, "frame_count": frame_count}
 
 
 class EngineSession:
@@ -409,13 +242,9 @@ class EngineSession:
         self.options = options
         self.runtime = runtime
         self.transport = transport
-        self.worker_id = str(uuid4())
-        self._identity: RuntimeIdentity | None = None
         self._confirmed_run = False
         self._started_once = False
         self._reuse_count = 0
-        self._public_archive_active = False
-        self._startup_traces: list[CommandTrace] = []
         self._recipe_binding: tuple[str, bool] | None = None
         self._critic_move_count = 0
         self._critic_move_vocabulary_id: str | None = None
@@ -424,28 +253,22 @@ class EngineSession:
     @classmethod
     async def launch(
         cls, options: EngineOptions, *, runtime: EngineRuntime | None = None,
-        legacy_diagnostic: tuple[str, ...] | None = None,
     ) -> Self:
         if runtime is None:
             runtime = await asyncio.to_thread(EngineRuntime.resolve, options)
         if runtime.options != options:
             raise ValueError("engine options differ from the resolved runtime")
-        runtime.check_files()
-        typed = legacy_diagnostic is None
-        flags = ("--public-decisions",) if typed else legacy_diagnostic
-        arguments = [str(runtime.assembly.path), "--protobuf", *flags]
+        arguments = [str(runtime.assembly), "--protobuf", "--public-decisions"]
         transport = await EngineTransport.launch(
-            runtime.host.path, arguments, cwd=runtime.fork,
-            env=runtime.environment, timeout=options.timeout, public_decisions=typed,
+            runtime.host, arguments, cwd=runtime.fork,
+            env=runtime.environment, timeout=options.timeout,
         )
         ready = transport.ready
         if (ready.get("automatic_advance_version") != 2 or ready.get("run_reuse_version") != 2
                 or ready.get("run_progress_scope") != "per_run_v1"):
             await transport.retire()
             raise EngineError("engine did not attest automatic advance and per-run isolation for reuse")
-        if typed and any(ready.get(flag) is not True for flag in (
-            "public_decisions", "card_parameter_columns", "combat_action_ir", "native_public_archive",
-        )):
+        if ready.get("public_decisions") is not True:
             await transport.retire()
             raise EngineError("engine did not attest the typed decision publication")
         return cls(options, runtime, transport)
@@ -470,10 +293,6 @@ class EngineSession:
     def reuse_count(self) -> int:
         return self._reuse_count
 
-    @property
-    def startup_traces(self) -> tuple[CommandTrace, ...]:
-        return tuple(self._startup_traces)
-
     async def __aenter__(self) -> Self:
         return self
 
@@ -489,44 +308,14 @@ class EngineSession:
         result = await self.transport.send_reply(command)
         if _invalidated_session(result.body):
             self._confirmed_run = False
-            if not self._public_archive_active or (
-                isinstance(result.body, dict) and "native_archive_prefix" in result.body
-            ):
-                await self.retire()
-        if not self._started_once and (result.trace.command, result.trace.response_type) in {
-            ("autospire_runtime_identity", "runtime_identity"),
-            ("autospire_static_catalog", "static_catalog"),
-            ("autospire_grpo_start", "grpo_start"),
-        }:
-            self._startup_traces.append(result.trace)
+            await self.retire()
         return result
-
-    async def send(self, command: Mapping[str, JSONValue]) -> JSONObject:
-        return (await self.send_reply(command)).frame
 
     async def send_reply(self, command: Mapping[str, JSONValue]) -> EngineReply:
         async with self._lock:
             return await self._send(command)
 
-    async def load_identity(self) -> RuntimeIdentity:
-        async with self._lock:
-            return await self._load_identity()
-
-    async def _load_identity(self) -> RuntimeIdentity:
-        try:
-            if self._identity is not None:
-                self.runtime.check_files()
-                return self._identity
-            reply = await self._send({"cmd": "autospire_runtime_identity"})
-            if reply.frame.get("type") != "runtime_identity":
-                raise EngineError("expected native runtime identity")
-            self._identity = self.runtime.attest(reply.frame.get("runtime_identity"))
-            return self._identity
-        except EngineError:
-            await self.retire()
-            raise
-
-    async def load_catalog(self) -> tuple[list[JSONValue], RuntimeIdentity]:
+    async def load_catalog(self) -> list[JSONValue]:
         async with self._lock:
             try:
                 reply = await self._send({"cmd": "autospire_static_catalog"})
@@ -541,11 +330,7 @@ class EngineSession:
                     or not isinstance(profiles, list)
                 ):
                     raise EngineError("expected a current native static catalog")
-                identity = self.runtime.attest(frame.get("runtime_identity"))
-                if self._identity is not None and self._identity != identity:
-                    raise EngineError("static catalog and engine runtime identities differ")
-                self._identity = identity
-                return profiles, identity
+                return profiles
             except EngineError:
                 await self.retire()
                 raise
@@ -581,7 +366,7 @@ class EngineSession:
                 move_id = reply.get("critic_move_vocabulary_id")
                 if move_count is None or not 0 <= move_count <= 2**32:
                     raise EngineError("engine did not identify the critic move vocabulary size")
-                if not isinstance(move_id, str) or not is_content_id(move_id):
+                if not isinstance(move_id, str) or not move_id:
                     raise EngineError("engine did not identify the critic move vocabulary")
                 self._critic_move_count = move_count
                 self._critic_move_vocabulary_id = move_id
@@ -654,54 +439,11 @@ class EngineSession:
             command["advance"] = {"revision": revision, "max_steps": max_steps}
         return await self.send_reply(command)
 
-    async def seal_public_archive(self) -> JSONObject:
-        async with self._lock:
-            reply = await self._send({"cmd": "autospire_seal_public_archive"})
-            proof = parse_native_archive_seal(reply.frame)
-            self._public_archive_active = False
-            return proof
-
-    async def start_run(
-        self, seed: str, *, reuse: bool = False, native_archive: Path | None = None,
-    ) -> StartedRun:
-        async with self._lock:
-            reply = await self._start_reply(seed, reuse, native_archive)
-            try:
-                body = reply.body
-                if reply.trace.response_type != "decision":
-                    raise StartFailure(reply, warm=reuse)
-                if isinstance(body, TypedDecision):
-                    publication = Publication.from_typed(body)
-                elif isinstance(body, dict):
-                    publication = Publication.from_frame(body)
-                else:
-                    raise StartFailure(reply, warm=reuse)
-                frame = publication.frame
-                if publication.is_terminal or any(key in frame for key in ("recovered_from", "disclosures", "execution_progress")):
-                    raise StartFailure(reply, warm=reuse)
-                try:
-                    start = _effective_start(self.options, seed, frame.get("run_start"))
-                except EngineError as error:
-                    raise StartFailure(reply, warm=reuse, detail=str(error)) from error
-            except (PublicationError, TypedPublicationError) as error:
-                await self.retire()
-                raise StartFailure(reply, warm=reuse, detail=str(error)) from error
-            except EngineError:
-                await self.retire()
-                raise
-            self._confirmed_run = True
-            if reuse:
-                self._reuse_count += 1
-            return StartedRun(
-                start.seed, start.character, start.ascension, start.act_pool, publication, reply.trace, reuse,
-                rng_mode=start.rng_mode, rng_implementation=start.rng_implementation,
-            )
-
     async def start_recipe_run(
-        self, seed: str, *, reuse: bool = False, native_archive: Path | None = None, target: RunTarget | None = None,
+        self, seed: str, *, reuse: bool = False, target: RunTarget | None = None,
     ) -> StartedRecipeRun:
         async with self._lock:
-            reply = await self._start_reply(seed, reuse, native_archive, target=target)
+            reply = await self._start_reply(seed, reuse, target=target)
             try:
                 body = reply.body
                 if not isinstance(body, RecipeWireReply) or body.response_type != "decision":
@@ -726,19 +468,15 @@ class EngineSession:
             return StartedRecipeRun(reply.body, reply.payload, reply.trace, effective, reuse)
 
     async def _start_reply(
-        self, seed: str, reuse: bool, native_archive: Path | None, *, target: RunTarget | None = None,
+        self, seed: str, reuse: bool, *, target: RunTarget | None = None,
     ) -> EngineReply:
         if reuse and not self.can_reuse:
             raise EngineError("reuse requires a confirmed previous run boundary")
         if not reuse and self._started_once:
             raise EngineError("an engine that has run a slot needs an explicit reuse start")
         command = self.options.start_command(seed, reuse=reuse, target=target)
-        if native_archive is not None:
-            command["native_public_archive"] = str(native_archive.absolute())
-        await self._load_identity()
         self._confirmed_run = False
         self._started_once = True
-        self._public_archive_active = native_archive is not None
         try:
             return await self._send(command)
         except EngineError:
@@ -881,18 +619,13 @@ class EngineLease:
             raise EngineError("engine lease was released")
         return self._session
 
-    async def start_run(self, seed: str, *, native_archive: Path | None = None) -> StartedRun:
-        async def start(session: EngineSession) -> StartedRun:
-            return await session.start_run(seed, reuse=session.can_reuse, native_archive=native_archive)
-        return await self._start(start)
-
     async def start_recipe_run(
-        self, seed: str, vocabulary: RecipeVocabulary, *, native_archive: Path | None = None, critic_inputs: bool = False,
+        self, seed: str, vocabulary: RecipeVocabulary, *, critic_inputs: bool = False,
         target: RunTarget | None = None,
     ) -> StartedRecipeRun:
         async def start(session: EngineSession) -> StartedRecipeRun:
             await session.install_recipe_vocabulary(vocabulary.message, critic_inputs=critic_inputs)
-            return await session.start_recipe_run(seed, reuse=session.can_reuse, native_archive=native_archive, target=target)
+            return await session.start_recipe_run(seed, reuse=session.can_reuse, target=target)
         return await self._start(start)
 
     async def _start[T](self, start: Callable[[EngineSession], Awaitable[T]]) -> T:

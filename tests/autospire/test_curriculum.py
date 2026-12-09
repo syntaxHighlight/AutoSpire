@@ -27,13 +27,6 @@ def test_fixed_training_rotates_all_eight_groups_without_changing_the_ascension(
     assert state.targets(3, 8) == (silent, defect, ironclad, silent, defect, ironclad, silent, defect)
 
 
-def test_fixed_native_profile_mixing_preserves_the_per_character_preference() -> None:
-    engine = {**_configuration().engine, "ascension": None, "actPool": "native_profile"}
-    state = CurriculumState.initial(_configuration(engine=engine, rolloutCharacters=["Silent", "Ironclad"]))
-    assert state.targets(1, 8) == (RunTarget("Silent", None), RunTarget("Ironclad", None)) * 4
-    assert state.advance({}) is state
-
-
 def test_curriculum_needs_consecutive_complete_panel_passes_at_each_level_and_is_independent() -> None:
     state = CurriculumState.initial(_configuration(
         rolloutCharacters=["Ironclad", "Silent"], curriculum={"maxAscension": 2, "promotionWinRate": 0.5},

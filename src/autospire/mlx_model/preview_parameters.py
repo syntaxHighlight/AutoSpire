@@ -12,6 +12,7 @@ def _affine(inputs: int, outputs: int) -> int:
 
 def parameter_breakdown(
     config: ModelConfig, *, training: bool, vocabulary_size: int = 0, critic_move_count: int = 0,
+    active_only: bool = False,
 ) -> dict[str, int]:
     """Attribute each visible weight to one node, omitting tables with unknown row counts."""
     width = config.width
@@ -20,9 +21,22 @@ def parameter_breakdown(
     scene_hidden = scene_feed_forward_width(width, config.feed_forward_width)
     history_width = config.history_width or width
     actor_blocks = set(config.actor_scene_layers)
-    successor_only_blocks = set(config.successor_scene_layers) - actor_blocks
+    successor_blocks = set(config.successor_scene_layers)
 
     block = 4 * width**2 + 2 * width + _affine(width, 2 * scene_hidden) + _affine(scene_hidden, width)
+    if (experts := config.character_experts) is not None:
+        expert_block_count = len(actor_blocks & set(experts.layers))
+        shared_block_count = len(actor_blocks) - expert_block_count
+        expert_count = 1 if active_only else len(experts.characters)
+        expert_ffn = _affine(width, 2 * experts.expert_width) + _affine(experts.expert_width, width)
+        expert_block = (
+            4 * width**2 + 2 * width
+            + _affine(width, 2 * experts.shared_width) + _affine(experts.shared_width, width)
+            + expert_count * expert_ffn
+        )
+        actor_scene = shared_block_count * block + expert_block_count * expert_block + width
+    else:
+        actor_scene = len(actor_blocks) * block + width
     scene_encoding = (
         (len(RELATIONS) + 4) * width  # relation_embeddings + reverse/position/owner_tag/output_norm
         + (4 + len(LEAF_FOLD_KINDS)) * width**2  # relation_source/target + map_up/down + leaf folds
@@ -41,16 +55,15 @@ def parameter_breakdown(
         + 2 * (_affine(2 * width, 2 * width) + _affine(width, 1))  # action_scorer + choice_scorer
     )
     successor_scene = (
-        len(successor_only_blocks) * block + width + _affine(width, width)  # blocks + successor_norm + successor_out
+        len(successor_blocks) * block + width + _affine(width, width)  # blocks + successor_norm + successor_out
         if training else 0
     )
     critic_count = 0
-    if training and (critic := config.critic) is not None:
+    if training:
+        critic = config.critic
         critic_tokens = 3 + (2 * 5 + 1) + (5 + 8 + 3 + 5) + critic_move_count
         definition_adapter = embedding_width * width if embedding_width != width else 0
-        critic_count = width * (2 * width + critic_tokens) + definition_adapter
-        if critic.layers:
-            critic_count += critic.layers * block + width
+        critic_count = width * (2 * width + critic_tokens) + definition_adapter + critic.layers * block + width
         if critic.readout_layers:
             readout_width = critic.readout_hidden_width or scene_hidden
             critic_count += _affine(width, readout_width)
@@ -65,7 +78,7 @@ def parameter_breakdown(
         "scene_encoding": scene_encoding,
         "history": history,
         "action_slots": width,
-        "actor_scene": len(actor_blocks) * block + width,
+        "actor_scene": actor_scene,
         "action_scoring": action_scoring,
         "successor_scene": successor_scene,
         "critic": critic_count,

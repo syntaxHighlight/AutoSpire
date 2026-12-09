@@ -16,6 +16,7 @@ from kernels.mlx_scene_ffn import RMS_NORM_BF16_MAX_WIDTH, rms_norm_bf16, swiglu
 
 type AffineParameters = tuple[mx.array, mx.array]
 type NormParameters = tuple[mx.array]
+type RoutedFFNSlice = tuple[int, int, AffineParameters, AffineParameters]
 type PackedLayerParameters = tuple[
     mx.array, NormParameters, mx.array, NormParameters, AffineParameters, AffineParameters,
 ]
@@ -79,6 +80,7 @@ def _swiglu(projected: mx.array) -> mx.array:
 def _packed_layer(
     tokens: mx.array, attention: PackedAttention, parameters: PackedLayerParameters,
     heads: int, epsilons: tuple[float, float], compute_dtype: mx.Dtype, rows: mx.array | None = None,
+    routed_ffn: tuple[RoutedFFNSlice, ...] | None = None,
 ) -> mx.array:
     qkv, self_norm, attention_out, feed_forward_norm, feed_forward_in, feed_forward_out = parameters
     normalized = _packed_norm(self_norm, tokens, epsilons[0])
@@ -99,9 +101,19 @@ def _packed_layer(
         normalized = rms_norm_bf16(tokens.astype(mx.float32), feed_forward_norm[0], epsilons[1])
     else:
         normalized = _packed_norm(feed_forward_norm, tokens, epsilons[1]).astype(compute_dtype)
-    projected = _affine(feed_forward_in, normalized)
-    activated = swiglu_bf16(projected) if use_bf16 else _swiglu(projected)
-    return tokens + _affine(feed_forward_out, activated)
+    if routed_ffn is None:
+        projected = _affine(feed_forward_in, normalized)
+        activated = swiglu_bf16(projected) if use_bf16 else _swiglu(projected)
+        return tokens + _affine(feed_forward_out, activated)
+    parts = []
+    for start, stop, slice_in, slice_out in routed_ffn:
+        projected = _affine(slice_in, normalized[start:stop])
+        activated = swiglu_bf16(projected) if use_bf16 else _swiglu(projected)
+        parts.append(_affine(slice_out, activated))
+    ffn_output = parts[0] if len(parts) == 1 else mx.concatenate(parts, axis=0)
+    if len(ffn_output) < len(tokens):
+        ffn_output = pad_tokens(ffn_output, len(tokens))
+    return tokens + ffn_output
 
 
 def packed_stack(
@@ -109,19 +121,22 @@ def packed_stack(
     structure: PackedStackStructure, *, compute_dtype: mx.Dtype, normalize: bool = True,
     layer_order: Sequence[int] | None = None,
     readout: PackedReadout | None = None,
+    routed_ffns: Sequence[tuple[RoutedFFNSlice, ...] | None] | None = None,
 ) -> mx.array:
     layers, final_norm = parameters
     tokens = tokens.astype(mx.float32)
     order = range(len(layers)) if layer_order is None else layer_order
     for index in order if readout is None else order[:-1]:
+        layer_routed = None if routed_ffns is None else routed_ffns[index]
         tokens = _packed_layer(tokens, attention, layers[index], structure.heads,
-                               structure.layer_epsilons[index], compute_dtype)
+                               structure.layer_epsilons[index], compute_dtype, routed_ffn=layer_routed)
     if readout is not None:
         index = order[-1]
+        layer_routed = None if routed_ffns is None else routed_ffns[index]
         # Thin query and dense K/V projections meet again in the input gradient.
         # Keep that reduction and the small readout GEMMs in FP32 across batch shapes.
         tokens = _packed_layer(tokens, readout.attention, layers[index], structure.heads,
-                               structure.layer_epsilons[index], mx.float32, readout.rows)
+                               structure.layer_epsilons[index], mx.float32, readout.rows, routed_ffn=layer_routed)
     return _packed_norm(final_norm, tokens, structure.final_epsilon).astype(tokens.dtype) if normalize else tokens
 
 
@@ -139,17 +154,6 @@ def policy_norm(layer: nn.RMSNorm, inputs: mx.array) -> mx.array:
     return layer(inputs.astype(mx.float32)).astype(inputs.dtype)
 
 
-def token_count(
-    inputs: mx.array, width: int, name: str, *, allows_empty: bool = False
-) -> int:
-    if inputs.ndim != 2 or inputs.shape[1] != width or (not allows_empty and not inputs.shape[0]):
-        label = "possibly empty" if allows_empty else "nonempty"
-        raise ValueError(f"{name} requires a {label} [T,{width}] token matrix")
-    if not mx.issubdtype(inputs.dtype, mx.floating):
-        raise ValueError(f"{name} must have a floating-point dtype")
-    return inputs.shape[0]
-
-
 def sinusoidal_positions(length: int, width: int, dtype: mx.Dtype) -> mx.array:
     pairs = (width + 1) // 2
     positions = mx.arange(length, dtype=mx.float32)[:, None]
@@ -164,59 +168,63 @@ def pad_tokens(tokens: mx.array, length: int) -> mx.array:
     return tokens if missing == 0 else mx.pad(tokens, [(0, missing), (0, 0)])
 
 
-class PolicyAttention(nn.MultiHeadAttention):
-    def _heads(self, projected: mx.array) -> mx.array:
-        return mx.unflatten(projected, -1, (self.num_heads, -1)).transpose(0, 2, 1, 3)
+class CharacterExpertFFN(nn.Module):
+    """Per-character parallel SwiGLU branch with zero-initialized output projection."""
 
-    def _output(self, attended: mx.array, dtype: mx.Dtype) -> mx.array:
-        merged = attended.transpose(0, 2, 1, 3).flatten(-2, -1)
-        return policy_linear(self.out_proj, merged.astype(dtype))
+    def __init__(self, width: int, hidden: int) -> None:
+        super().__init__()
+        self.feed_forward_in = nn.Linear(width, 2 * hidden)
+        self.feed_forward_out = nn.Linear(hidden, width)
+        self.feed_forward_out.weight = mx.zeros_like(self.feed_forward_out.weight)
+        self.feed_forward_out.bias = mx.zeros_like(self.feed_forward_out.bias)
 
-    @staticmethod
-    def _explicit_attention(
-        queries: mx.array, keys: mx.array, values: mx.array, mask: mx.array | None
-    ) -> mx.array:
-        scores = (queries @ keys.transpose(0, 1, 3, 2)) / math.sqrt(queries.shape[-1])
-        if mask is not None:
-            scores = scores + mask.astype(scores.dtype)
-        return mx.softmax(scores, axis=-1, precise=True) @ values
 
-    def compute(
-        self,
-        queries: mx.array,
-        keys: mx.array,
-        values: mx.array,
-        *,
-        mask: mx.array | None = None,
-    ) -> mx.array:
-        if queries.dtype == mx.float32:
-            return super().__call__(queries, keys, values, mask=mask)
-        return self._compute_projected(
-            policy_linear(self.query_proj, queries),
-            policy_linear(self.key_proj, keys),
-            policy_linear(self.value_proj, values),
-            mask=mask,
-        )
-
-    def _compute_projected(
-        self, queries: mx.array, keys: mx.array, values: mx.array, *, mask: mx.array | None
-    ) -> mx.array:
-        # Small BF16 query batches use FP32 arithmetic and the same
-        # differentiable path for teacher forcing and sampling.
-        q = self._heads(queries).astype(mx.float32)
-        k = self._heads(keys).astype(mx.float32)
-        v = self._heads(values).astype(mx.float32)
-        return self._output(self._explicit_attention(q, k, v, mask), queries.dtype)
+def _fuse_ffn_parameters(
+    shared_in: AffineParameters,
+    shared_out: AffineParameters,
+    expert: CharacterExpertFFN,
+) -> tuple[AffineParameters, AffineParameters]:
+    shared_in_w, shared_in_b = shared_in
+    shared_out_w, shared_out_b = shared_out
+    shared_gate_w, shared_up_w = mx.split(shared_in_w, 2, axis=0)
+    shared_gate_b, shared_up_b = mx.split(shared_in_b, 2, axis=0)
+    expert_gate_w, expert_up_w = mx.split(expert.feed_forward_in.weight, 2, axis=0)
+    expert_gate_b, expert_up_b = mx.split(expert.feed_forward_in.bias, 2, axis=0)
+    fused_in = (
+        mx.concatenate((shared_gate_w, expert_gate_w, shared_up_w, expert_up_w), axis=0),
+        mx.concatenate((shared_gate_b, expert_gate_b, shared_up_b, expert_up_b), axis=0),
+    )
+    fused_out = (
+        mx.concatenate((shared_out_w, expert.feed_forward_out.weight), axis=1),
+        shared_out_b + expert.feed_forward_out.bias,
+    )
+    return fused_in, fused_out
 
 
 class TransformerLayer(nn.Module):
-    def __init__(self, width: int, heads: int, hidden: int) -> None:
+    def __init__(
+        self, width: int, heads: int, hidden: int, *,
+        expert_hidden: int | None = None, characters: Sequence[str] = (),
+    ) -> None:
         super().__init__()
         self.self_norm = nn.RMSNorm(width)
         self.self_attention = nn.MultiHeadAttention(width, heads)
         self.feed_forward_norm = nn.RMSNorm(width)
         self.feed_forward_in = nn.Linear(width, 2 * hidden)
         self.feed_forward_out = nn.Linear(hidden, width)
+        self._expert_hidden = expert_hidden
+        if expert_hidden is not None:
+            self.character_experts: dict[str, CharacterExpertFFN] = {
+                name: CharacterExpertFFN(width, expert_hidden) for name in characters
+            }
+
+    @property
+    def has_character_experts(self) -> bool:
+        return self._expert_hidden is not None
+
+    @property
+    def active_feed_forward_width(self) -> int:
+        return self.feed_forward_out.weight.shape[1] + (self._expert_hidden or 0)
 
     def fused_projection(self, dtype: mx.Dtype) -> mx.array:
         attention = self.self_attention
@@ -224,31 +232,62 @@ class TransformerLayer(nn.Module):
             [layer.weight.astype(dtype) for layer in (attention.query_proj, attention.key_proj, attention.value_proj)]
         ).T
 
-    def packed_parameters(self, qkv_projection: mx.array) -> PackedLayerParameters:
+    def fused_ffn_parameters(self, character: str) -> tuple[AffineParameters, AffineParameters]:
+        return _fuse_ffn_parameters(
+            (self.feed_forward_in.weight, self.feed_forward_in.bias),
+            (self.feed_forward_out.weight, self.feed_forward_out.bias),
+            self.character_experts[character],
+        )
+
+    def packed_parameters(self, qkv_projection: mx.array, *, character: str | None = None) -> PackedLayerParameters:
+        if self._expert_hidden is not None:
+            if character is None:
+                raise ValueError("Character expert layer requires an active character")
+            ffn_in, ffn_out = self.fused_ffn_parameters(character)
+        else:
+            ffn_in = (self.feed_forward_in.weight, self.feed_forward_in.bias)
+            ffn_out = (self.feed_forward_out.weight, self.feed_forward_out.bias)
         return (qkv_projection, (self.self_norm.weight,),
                 self.self_attention.out_proj.weight,
                 (self.feed_forward_norm.weight,),
-                (self.feed_forward_in.weight, self.feed_forward_in.bias),
-                (self.feed_forward_out.weight, self.feed_forward_out.bias))
+                ffn_in, ffn_out)
 
 
 class TransformerStack(nn.Module):
-    def __init__(self, width: int, heads: int, layers: int, hidden: int) -> None:
+    def __init__(
+        self, width: int, heads: int, layers: int, hidden: int, *,
+        expert_layers: Sequence[int] = (), shared_hidden: int | None = None,
+        expert_hidden: int | None = None, characters: Sequence[str] = (),
+    ) -> None:
         super().__init__()
-        self.blocks = [TransformerLayer(width, heads, hidden) for _ in range(layers)]
+        expert_set = set(expert_layers)
+        if expert_set and (shared_hidden is None or expert_hidden is None or not characters):
+            raise ValueError("Character expert stack requires shared_hidden, expert_hidden, and characters")
+        self.blocks = [
+            TransformerLayer(
+                width, heads,
+                shared_hidden if index in expert_set and shared_hidden is not None else hidden,
+                expert_hidden=expert_hidden if index in expert_set else None,
+                characters=characters if index in expert_set else (),
+            )
+            for index in range(layers)
+        ]
         self.final_norm = nn.RMSNorm(width)
 
     def packed(
         self, tokens: mx.array, attention: PackedAttention, projections: Sequence[mx.array], *,
         compute_dtype: mx.Dtype, readout: PackedReadout | None = None,
+        character: str | None = None,
     ) -> mx.array:
         return packed_stack(
-            tokens, attention, self.packed_parameters(projections), self.packed_structure(),
+            tokens, attention, self.packed_parameters(projections, character=character), self.packed_structure(),
             compute_dtype=compute_dtype, readout=readout,
         )
 
-    def packed_parameters(self, projections: Sequence[mx.array]) -> PackedStackParameters:
-        return (tuple(block.packed_parameters(projection)
+    def packed_parameters(
+        self, projections: Sequence[mx.array], *, character: str | None = None,
+    ) -> PackedStackParameters:
+        return (tuple(block.packed_parameters(projection, character=character)
                       for block, projection in zip(self.blocks, projections, strict=True)),
                 (self.final_norm.weight,))
 

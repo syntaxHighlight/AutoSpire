@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -15,28 +16,24 @@ from pathlib import Path
 from random import Random
 from time import perf_counter
 from types import TracebackType
-from typing import Self
+from typing import Protocol, Self
 from uuid import uuid4
 
 from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
-from autospire.engine import RunTarget
+from autospire.engine import GAME_BUILD, RunTarget
 from autospire.engine.catalog import (
     CatalogSources,
     DefinitionCatalog,
     build_definition_catalog,
 )
 from autospire.engine.session import (
-    EffectiveStart,
     EngineOptions,
     EnginePool,
     EngineSession,
     RecipeChoicePrefix,
-    RuntimeIdentity,
-    parse_native_archive_seal,
 )
 from autospire.engine.transport import CommandTrace, EngineError
-from autospire.identity import canonical_json, digest_bytes
 from autospire.json_types import JSONObject, JSONValue
 from autospire.mlx_model.recipe_steps import (
     PreparedRecipeDecision,
@@ -47,11 +44,9 @@ from autospire.mlx_model.recipe_steps import (
     bind_choice_prefixes,
     forced_recipe_action,
 )
-from autospire.publication import AdvanceStop, NativeMilestones
-from autospire.recipe_wire import RecipeContinuity, RecipeWireReply, RecipeWireSuccessor
+from autospire.recipe_wire import AdvanceStop, RecipeContinuity, RecipeWireReply, RecipeWireSuccessor
 from autospire.recipes import DecisionRecipes, RecipeError, RecipeVocabulary
 from autospire.rng import NATIVE_RNG_IMPLEMENTATION
-from autospire.rollouts.native_archive import recover_native_recipe_prefix
 from autospire.rollouts.qualification import (
     GrpoGroupPlan,
     GrpoSlot,
@@ -60,13 +55,10 @@ from autospire.rollouts.qualification import (
     qualified_scores,
 )
 from autospire.rollouts.trajectory import (
-    CATALOG_FILENAME,
-    FRESH_PROCESS,
-    REUSED_PROCESS,
     ArchiveOutcome,
     ArchiveScoreTarget,
     LiveArchiveError,
-    LiveArchiveIdentity,
+    NativeMilestones,
     native_progress_score,
     native_score,
 )
@@ -74,7 +66,13 @@ from autospire.training.critic_credit import CriticCreditStep
 
 type RecipeSample = tuple[int, RecipeSelection, float] | tuple[int, RecipeSelection, float, PreparedRecipeDecision]
 type RecipePrefixPublisher = Callable[[int, tuple[int, ...], int | None], Awaitable[RecipeChoicePrefix]]
-type RecipeChooser = Callable[[str, DecisionRecipes, Sequence[RecipeStep], int, RecipePrefixPublisher], Awaitable[RecipeSample]]
+
+
+class RecipeChooser(Protocol):
+    async def __call__(
+        self, run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
+        publish_prefix: RecipePrefixPublisher, *, character: str | None = None,
+    ) -> RecipeSample: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +84,6 @@ class RecipeEpisode:
     progress: NativeMilestones | None
     ascension: int
     policy_id: str
-    catalog_id: str
     critic_inputs: tuple[CriticInputs | None, ...] | None = None
     critic_move_vocabulary_id: str | None = None
     critic_move_count: int = 0
@@ -153,21 +150,15 @@ class _Progress:
         return NativeMilestones((a, b, c), (x, y, z))
 
 
-@dataclass(slots=True)
-class _ArchiveCursor:
-    revision: str
-    frames: int = 1
-    successors: int = 0
-    substantive: int = 0
-
-
 class _Ledger:
     """Hold a substantive action until its native forced continuation ends."""
 
     def __init__(
-        self, current: DecisionRecipes, *, archive: bool, collect_critic_inputs: bool = False, record_steps: bool = True,
+        self, current: DecisionRecipes, *, audit: bool = False, collect_critic_inputs: bool = False,
+        record_steps: bool = True, character: str | None = None,
     ) -> None:
         self.current = current
+        self.character = character
         self.forced = forced_recipe_action(current)
         self.seen = {current.revision}
         self.steps: list[RecipeStep] = []
@@ -183,11 +174,9 @@ class _Ledger:
         self.substantive = 0
         self.progress = _Progress()
         self.outcome: ArchiveOutcome | None = None
-        self.archive_cursor = _ArchiveCursor(current.revision) if archive else None
-        self.evidence: list[JSONValue] | None = [] if archive else None
+        self.evidence: list[JSONValue] | None = [] if audit else None
         self.initial_revision = current.revision
         self.timings: defaultdict[str, float] = defaultdict(float)
-        self.failure_prefix: JSONObject | None = None
 
     @property
     def count(self) -> int:
@@ -264,7 +253,7 @@ class _Ledger:
             prepared = pending.sample[3] if len(pending.sample) == 4 else None
             self.steps.append(RecipeStep(
                 pending.decision, ordinal, selected, targets, prepared, after=after,
-                choice_prefixes=pending.choice_prefixes,
+                choice_prefixes=pending.choice_prefixes, character=self.character,
             ))
             self.logps.append(probability)
             if self.critic_inputs is not None:
@@ -315,7 +304,7 @@ def _settle_reply(
 async def _play(
     session: EngineSession, ledger: _Ledger, vocabulary: RecipeVocabulary, run_id: str,
     budget: int, choose: RecipeChooser, seed_for: Callable[[int], int],
-    *, host_executor: ThreadPoolExecutor | None = None,
+    *, host_executor: ThreadPoolExecutor | None = None, character: str | None = None,
 ) -> tuple[str, str | None]:
     published_prefixes: list[tuple[int, RecipeChoicePrefix]] = []
 
@@ -332,7 +321,10 @@ async def _play(
             published_prefixes.clear()
             started = perf_counter()
             try:
-                sample = await choose(run_id, ledger.current, ledger.steps, seed_for(ledger.count), publish_prefix)
+                sample = await choose(
+                    run_id, ledger.current, ledger.steps, seed_for(ledger.count), publish_prefix,
+                    character=character,
+                )
                 route, selection, logp = sample[:3]
                 routes = ledger.current.routes
                 assert routes is not None
@@ -364,9 +356,6 @@ async def _play(
             if body == {"type": "abandon_result", "outcome": "abandoned"}:
                 return "abandoned", None
             if body.get("type") == "error":
-                seal = body.get("native_archive_prefix")
-                if isinstance(seal, dict):
-                    ledger.failure_prefix = parse_native_archive_seal(seal)
                 stop = "rejected" if body.get("error_kind") == "rejection" else "interrupted"
                 return stop, str(body.get("message", "native action failed"))
         if not isinstance(body, RecipeWireReply) or body.kind not in (
@@ -391,11 +380,6 @@ async def _play(
                 await asyncio.gather(work, return_exceptions=True)
                 raise
         ledger.timings["recipe_binding_and_settlement_ms"] += elapsed
-        if (cursor := ledger.archive_cursor) is not None:
-            cursor.frames += 1
-            cursor.revision = ledger.current.revision
-            cursor.successors = ledger.count
-            cursor.substantive = ledger.substantive
         if body.failure is not None:
             return "interrupted", body.failure.message
         if body.stop is AdvanceStop.NO_PROGRESS:
@@ -421,51 +405,6 @@ class _ScheduledSeed:
     policy_episode: int
 
 
-async def _archive_prefix(
-    session: EngineSession, path: Path, ledger: _Ledger, row: JSONObject, identity: LiveArchiveIdentity,
-    catalog_id: str, vocabulary: RecipeVocabulary,
-) -> str | None:
-    cursor, actions = ledger.archive_cursor, ledger.evidence
-    assert cursor is not None and actions is not None
-    recovery = None
-    try:
-        if ledger.failure_prefix is not None:
-            seal = ledger.failure_prefix
-        elif session.is_running:
-            seal = await session.seal_public_archive()
-        else:
-            raise EngineError("Native archive writer exited before sealing")
-        if seal["frame_count"] != cursor.frames or seal["last_revision"] != cursor.revision:
-            raise EngineError("Native archive seal disagrees with the acknowledged packet boundary")
-        size, digest = seal["byte_count"], seal["prefix_sha256"]
-        row["native_archive_write_ms"] = seal["write_ms"]
-    except (EngineError, OSError) as error:
-        recovery = str(error)
-        size, digest = await asyncio.to_thread(
-            recover_native_recipe_prefix, path, frame_count=cursor.frames, last_revision=cursor.revision,
-        )
-        row["native_archive_recovery"] = recovery
-    # A reply is an indivisible archive packet. Discard any partial local work on an invalid reply.
-    del actions[cursor.successors:]
-    evidence = path.with_suffix(".actions.json")
-    payload = canonical_json({
-        "type": "recipe_behavior", "run_id": identity.run_id, "policy_id": identity.policy_id,
-        "start_id": identity.start_id, "catalog_id": catalog_id, "publication_id": row["publication_id"],
-        "vocabulary_id": vocabulary.message.vocabulary_id, "initial_revision": ledger.initial_revision,
-        "native_archive_sha256": digest, "actions": actions,
-    }) + b"\n"
-    with evidence.open("xb") as stream:
-        stream.write(payload)
-    row["native_archive"] = {
-        "file": path.name, "actions": evidence.name, "byte_count": size,
-        "frame_count": cursor.frames, "prefix_sha256": digest, "actions_sha256": digest_bytes(payload),
-    }
-    row["start"] = identity.start_fields()
-    row["crystal_cache_sha256"] = identity.crystal_cache_sha256
-    row["progress_scope"] = session.ready.get("run_progress_scope")
-    return recovery
-
-
 class CollectionError(ValueError):
     """Collection inputs or native boundaries cannot satisfy the rollout contract."""
 
@@ -483,27 +422,25 @@ def _milliseconds(since: float) -> float:
 
 
 def _write_json(path: Path, content: JSONObject) -> None:
+    payload = json.dumps(content, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
     with path.open("xb") as output:
-        output.write(canonical_json(content) + b"\n")
+        output.write(payload)
 
 
-def _collection_output(output: Path, catalog: DefinitionCatalog, *, native_archive: bool) -> None:
+def _collection_output(output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise CollectionError(f"collection output must be empty: {output}")
-    if native_archive:
-        _write_json(output / CATALOG_FILENAME, catalog.record)
 
 
 class RecipeCollector:
-    """Own the shared definition catalog and lease attested native recipe sessions."""
+    """Own the shared definition catalog and lease native recipe sessions."""
 
     def __init__(self, options: EngineOptions, concurrency: int, *, critic_inputs: bool = False) -> None:
         self.options = options
         self.concurrency = concurrency
         self._pool = EnginePool(options, concurrency)
         self._catalog: DefinitionCatalog | None = None
-        self._runtime: RuntimeIdentity | None = None
         self._catalog_lock = asyncio.Lock()
         self._collect_critic_inputs = critic_inputs
         self._critic_move_vocabulary: tuple[str, int] | None = None
@@ -529,30 +466,14 @@ class RecipeCollector:
             retained = False
             try:
                 session = lease.session
-                profiles, runtime = await session.load_catalog()
+                profiles = await session.load_catalog()
                 sources = await asyncio.to_thread(CatalogSources.read, self.options.repository)
                 catalog = await asyncio.to_thread(build_definition_catalog, profiles, sources)
-                self._runtime = runtime
                 self._catalog = catalog
                 retained = True
                 return catalog
             finally:
                 await lease.release(reuse=retained)
-
-    def _identity(
-        self, effective: EffectiveStart, session: EngineSession, runtime: RuntimeIdentity, *,
-        run_id: str, startup: str, policy_id: str,
-    ) -> LiveArchiveIdentity:
-        expected = self._runtime
-        if (expected is None or runtime.engine_sha256 != expected.engine_sha256
-                or runtime.game_sha256 != expected.game_sha256 or runtime.progress_profile != expected.progress_profile):
-            raise CollectionError("worker runtime identity differs from the shared definition catalog")
-        return LiveArchiveIdentity(
-            run_id, runtime.engine_sha256, runtime.game_sha256, effective.seed, effective.character,
-            effective.ascension, effective.act_pool, self.options.locale, runtime.progress_profile, startup,
-            session.runtime.crystal_sha256, policy_id,
-            rng_mode=effective.rng_mode, rng_implementation=effective.rng_implementation,
-        )
 
     async def prepare_grpo(
         self, seed: str, group_size: int, *, policy_id: str, policy_seed: int = 0,
@@ -561,18 +482,14 @@ class RecipeCollector:
     ) -> GrpoGroupPlan:
         if type(group_size) is not int or group_size < 2:
             raise CollectionError("GRPO requires at least two original slots")
-        catalog = await self.load_catalog()
+        await self.load_catalog()
         lease = await self._pool.acquire()
         retained = False
         try:
             session = lease.session
             effective = await session.probe_start(seed, target=target)
-            runtime = await session.load_identity()
-            identity = self._identity(
-                effective, session, runtime, run_id=_identifier(), startup=FRESH_PROCESS, policy_id=policy_id,
-            )
             plan = GrpoGroupPlan.create(
-                identity, catalog.id, group_size=group_size, policy_seed=policy_seed, score_target=score_target,
+                effective, policy_id=policy_id, group_size=group_size, policy_seed=policy_seed, score_target=score_target,
             )
             retained = True
             return plan
@@ -605,9 +522,9 @@ class RecipeCollector:
             await lease.release(reuse=retained)
 
     async def _capture_recipe(
-        self, *, vocabulary: RecipeVocabulary, seed: str, run_id: str, policy_id: str, catalog_id: str,
+        self, *, vocabulary: RecipeVocabulary, seed: str, run_id: str, policy_id: str,
         choose: RecipeChooser, finish: Callable[[str], None] | None, seed_for: Callable[[int], int],
-        budget: int, plan: GrpoGroupPlan | None, archive: Path | None, debug_validation: bool = False,
+        budget: int, plan: GrpoGroupPlan | None, debug_validation: bool = False,
         diagnostic: bool = False, target: RunTarget | None = None,
     ) -> _Attempt:
         started = perf_counter()
@@ -620,22 +537,17 @@ class RecipeCollector:
             try:
                 row["cold_process_ready"] = lease.session.is_primed
                 opening = await lease.start_recipe_run(
-                    seed, vocabulary, native_archive=archive, critic_inputs=self._collect_critic_inputs, target=target,
+                    seed, vocabulary, critic_inputs=self._collect_critic_inputs, target=target,
                 )
                 session = lease.session
-                runtime = await session.load_identity()
                 move_id, move_count = self._register_critic_vocabulary(session) if self._collect_critic_inputs else (None, 0)
-                identity = self._identity(
-                    opening.effective, session, runtime, run_id=run_id,
-                    startup=REUSED_PROCESS if opening.reused else FRESH_PROCESS, policy_id=policy_id,
+                effective = opening.effective
+                if plan is not None and effective != plan.start:
+                    raise CollectionError("Native recipe start disagrees with the GRPO plan")
+                row.update(
+                    seed=effective.seed, character=effective.character, ascension=effective.ascension,
+                    reuse_started=opening.reused,
                 )
-                if plan is not None and (
-                    identity.start_id != plan.start_id or identity.publication_id(catalog_id) != plan.publication_id
-                    or identity.crystal_cache_sha256 != plan.start.crystal_cache_sha256
-                ):
-                    raise CollectionError("Native recipe start or publication disagrees with the GRPO plan")
-                row.update(seed=identity.seed, start_id=identity.start_id, publication_id=identity.publication_id(catalog_id),
-                           reuse_started=opening.reused)
                 if lease.warm_start_failure is not None:
                     row["cold_process_ready"] = True
                     row["warm_start_failure"] = str(lease.warm_start_failure)
@@ -645,8 +557,9 @@ class RecipeCollector:
                 if initial.recovered_from is not None:
                     raise RecipeError("Native recipe start has recovered execution")
                 ledger = _Ledger(
-                    current, archive=archive is not None or debug_validation,
+                    current, audit=debug_validation,
                     collect_critic_inputs=self._collect_critic_inputs, record_steps=not diagnostic or debug_validation,
+                    character=effective.character,
                 )
                 ledger.trace(opening.trace)
                 try:
@@ -658,25 +571,19 @@ class RecipeCollector:
                     else:
                         stop, detail = await _play(
                             session, ledger, vocabulary, run_id, budget, choose, seed_for,
-                            host_executor=self._host_executor,
+                            host_executor=self._host_executor, character=effective.character,
                         )
-                    session.runtime.check_files()
                     if debug_validation:
                         ledger.audit_behavior()
                 except (EngineError, OSError, ValueError) as error:
                     stop, detail = "interrupted", str(error)
                 row.update(stop=stop, failure=detail)
-                if archive is not None:
-                    recovery = await _archive_prefix(session, archive, ledger, row, identity, catalog_id, vocabulary)
-                    if recovery is not None and stop != "interrupted":
-                        stop = "interrupted"
-                        row.update(stop=stop, failure=detail or recovery)
                 if stop == "terminal" and not diagnostic:
                     assert ledger.outcome is not None
                     inputs = None if ledger.critic_inputs is None else tuple(ledger.critic_inputs)
                     result.run = RecipeEpisode(
                         run_id, tuple(ledger.steps), tuple(ledger.logps), ledger.outcome,
-                        ledger.progress.total(), identity.ascension, policy_id, catalog_id,
+                        ledger.progress.total(), effective.ascension, policy_id,
                         inputs, move_id, move_count,
                         None if ledger.critic_credit is None else tuple(ledger.critic_credit),
                     )
@@ -695,18 +602,14 @@ class RecipeCollector:
             row["wall_ms"] = _milliseconds(started)
             if ledger is not None:
                 row["timings"] = dict(ledger.timings)
-                cursor = ledger.archive_cursor
-                count = cursor.successors if cursor is not None else ledger.count
-                revision = cursor.revision if cursor is not None else ledger.current.revision
-                row["counts"] = {"substantive": cursor.substantive if cursor is not None else ledger.substantive,
-                                 "trusted_successors": count}
-                row["last_verified_native_step"] = {"revision": count, "native_revision": revision}
+                row["counts"] = {"substantive": ledger.substantive, "trusted_successors": ledger.count}
+                row["last_verified_native_step"] = {"revision": ledger.count, "native_revision": ledger.current.revision}
         return result
 
     async def collect_recipes(
         self, output: Path, seeds: Sequence[str], *, vocabulary: RecipeVocabulary, decision_budget: int,
         policy_id: str, choose: RecipeChooser, finish: Callable[[str], None] | None = None,
-        policy_seed: int = 0, native_archive: bool = False, debug_validation: bool = False,
+        policy_seed: int = 0, debug_validation: bool = False,
         on_run_finished: Callable[[int], None] | None = None, target: RunTarget | None = None,
         rollout_concurrency: int | None = None, credits: asyncio.Semaphore | None = None,
     ) -> RecipeEvaluation:
@@ -722,19 +625,19 @@ class RecipeCollector:
         ]
         return await self._collect_recipe_lanes(
             output, seeds, schedule, vocabulary=vocabulary, decision_budget=decision_budget, policy_id=policy_id,
-            choose=choose, finish=finish, policy_seed=policy_seed, native_archive=native_archive,
+            choose=choose, finish=finish, policy_seed=policy_seed,
             debug_validation=debug_validation, on_run_finished=on_run_finished, target=target, credits=credits,
         )
 
     async def _collect_recipe_lanes(
         self, output: Path, seeds: Sequence[str], schedule: Sequence[Sequence[_ScheduledSeed]], *,
         vocabulary: RecipeVocabulary, decision_budget: int, policy_id: str, choose: RecipeChooser,
-        finish: Callable[[str], None] | None, policy_seed: int, native_archive: bool, debug_validation: bool,
+        finish: Callable[[str], None] | None, policy_seed: int, debug_validation: bool,
         on_run_finished: Callable[[int], None] | None = None, diagnostic: bool = False, target: RunTarget | None = None,
         credits: asyncio.Semaphore | None = None,
     ) -> RecipeEvaluation:
-        catalog = await self.load_catalog()
-        _collection_output(output, catalog, native_archive=native_archive)
+        await self.load_catalog()
+        _collection_output(output)
         started = perf_counter()
         completed_runs = 0
 
@@ -742,13 +645,12 @@ class RecipeCollector:
             nonlocal completed_runs
             attempts = []
             for number, job in enumerate(work):
-                filename = f"lane-{lane}-run-{number + 1}.public.pb"
                 async with credits if credits is not None else nullcontext():
                     result = await self._capture_recipe(
-                        vocabulary=vocabulary, seed=job.seed, run_id=_identifier(), policy_id=policy_id, catalog_id=catalog.id,
+                        vocabulary=vocabulary, seed=job.seed, run_id=_identifier(), policy_id=policy_id,
                         choose=choose, finish=finish,
                         seed_for=partial(online_policy_seed, policy_seed, job.policy_lane, job.policy_episode, job.seed),
-                        budget=decision_budget, plan=None, archive=output / filename if native_archive else None,
+                        budget=decision_budget, plan=None,
                         debug_validation=debug_validation, diagnostic=diagnostic, target=target,
                     )
                 result.row.update(lane=lane, episode=number + 1)
@@ -761,17 +663,10 @@ class RecipeCollector:
         async with asyncio.TaskGroup() as tasks:
             lanes = [tasks.create_task(capture(lane, work)) for lane, work in enumerate(schedule, 1)]
         attempts = [item for lane in lanes for item in lane.result()]
-        manifest = _manifest(attempts, started, catalog.id, policy_id, vocabulary, self.options.rng_mode)
+        manifest = _manifest(attempts, started, policy_id, vocabulary, self.options.rng_mode)
         manifest.update(seeds=list(seeds), lanes=[
             {"lane": number + 1, "episodes": [item.row for item in lane.result()]} for number, lane in enumerate(lanes)
         ])
-        if native_archive:
-            manifest["catalog"] = {"id": catalog.id, "file": CATALOG_FILENAME}
-            filename = "recipe-vocabulary.pb"
-            payload = vocabulary.message.to_binary()
-            with (output / filename).open("xb") as stream:
-                stream.write(payload)
-            manifest["recipe_vocabulary"] = {"file": filename, "sha256": digest_bytes(payload)}
         _write_json(output / "summary.json", manifest)
         if diagnostic:
             return RecipeEvaluation(manifest, ())
@@ -792,17 +687,16 @@ class RecipeCollector:
         if (not outputs_and_plans or type(decision_budget) is not int or decision_budget <= 0
                 or rollout_concurrency is not None and (type(rollout_concurrency) is not int or rollout_concurrency <= 0)):
             raise CollectionError("Recipe round needs frozen plans and a positive collection budget")
-        catalog = await self.load_catalog()
+        await self.load_catalog()
         slots = [slot for _, plan in outputs_and_plans for slot in plan.slots]
         if len({slot.run_id for slot in slots}) != len(slots):
             raise CollectionError("Recipe round requires distinct original run identities")
         concurrency = min(rollout_concurrency or self.concurrency, self.concurrency, len(slots))
         for output, plan in outputs_and_plans:
             if (plan.start.rng_mode != self.options.rng_mode or plan.start.rng_implementation != NATIVE_RNG_IMPLEMENTATION
-                    or plan.policy_id != policy_id or plan.catalog_id != catalog.id):
-                raise CollectionError("Recipe round does not match the frozen plan identities")
-            _collection_output(output, catalog, native_archive=False)
-            _write_json(output / "grpo-plan.json", plan.to_json())
+                    or plan.policy_id != policy_id):
+                raise CollectionError("Recipe round does not match the frozen plan")
+            _collection_output(output)
 
         started = perf_counter()
         credits = asyncio.Semaphore(concurrency)
@@ -821,8 +715,8 @@ class RecipeCollector:
                 for attempt in range(2):
                     result = await self._capture_recipe(
                         vocabulary=vocabulary, seed=plan.start.seed, run_id=slot.run_id, policy_id=policy_id,
-                        catalog_id=catalog.id, choose=choose, finish=finish, seed_for=slot.seed, budget=decision_budget,
-                        plan=plan, archive=None, debug_validation=debug_validation, target=target,
+                        choose=choose, finish=finish, seed_for=slot.seed, budget=decision_budget,
+                        plan=plan, debug_validation=debug_validation, target=target,
                     )
                     report = _report(plan, slot, result)
                     if report.score is not None or attempt:
@@ -849,20 +743,20 @@ class RecipeCollector:
             reports = tuple(report for report, _, _ in results)
             attempts = [attempt for _, attempt, _ in results]
             scores = qualified_scores(plan, reports)
-            manifest = _manifest(attempts, started, catalog.id, policy_id, vocabulary, self.options.rng_mode)
+            manifest = _manifest(attempts, started, policy_id, vocabulary, self.options.rng_mode)
             retry_counts = Counter(reason for _, _, reason in results if reason is not None)
             valid = sum(report.score is not None for report in reports)
             manifest["lanes"] = [attempt.row for attempt in attempts]
             manifest["grpo_pipeline"] = {"capture_wall_ms": manifest["wall_ms"]}
             manifest["grpo"] = {
-                "plan_file": "grpo-plan.json", "plan_id": plan.plan_id, "score_target": plan.score_target.value,
+                "score_target": plan.score_target.value,
                 "planned_slots": len(reports), "valid_slots": valid, "missing_slots": len(reports) - valid,
                 "group_complete": valid == len(reports), "attempted_groups": 1, "complete_groups": int(valid == len(reports)),
                 "retried_slots": retry_counts.total(), "retry_reasons": dict(retry_counts),
                 "failures": dict(Counter(report.failure_code for report in reports if report.failure_code is not None)),
                 "victories": sum(report.outcome is not None and report.outcome.result == "victory" for report in reports),
                 "defeats": sum(report.outcome is not None and report.outcome.result == "defeat" for report in reports),
-                "group": {"plan_id": plan.plan_id, "scores": list(scores),
+                "group": {"scores": list(scores),
                           "run_ids": [r.slot.run_id for r in reports if r.score is not None]} if scores is not None else None,
                 "slots": [r.to_json() for r in reports],
             }
@@ -898,14 +792,13 @@ def _report(plan: GrpoGroupPlan, slot: GrpoSlot, result: _Attempt) -> GrpoSlotRe
     steps = counts["trusted_successors"] if isinstance(counts, dict) else None
     decisions = counts["substantive"] if isinstance(counts, dict) else None
     return GrpoSlotReport(
-        plan.plan_id, slot, stop, steps if isinstance(steps, int) else None, decisions if isinstance(decisions, int) else None,
+        slot, stop, steps if isinstance(steps, int) else None, decisions if isinstance(decisions, int) else None,
         run.outcome if run is not None else None, score, failure_code, detail,
     )
 
 
 def _manifest(
-    attempts: Sequence[_Attempt], began: float, catalog_id: str, policy_id: str, vocabulary: RecipeVocabulary,
-    rng_mode: str,
+    attempts: Sequence[_Attempt], began: float, policy_id: str, vocabulary: RecipeVocabulary, rng_mode: str,
 ) -> JSONObject:
     counts: Counter[str] = Counter()
     timings: defaultdict[str, float] = defaultdict(float)
@@ -925,7 +818,7 @@ def _manifest(
                 if isinstance(value, (int, float)):
                     timings[key] += value
     return {
-        "type": "recipe_collection_summary", "catalog": {"id": catalog_id}, "model": {"policy_id": policy_id},
+        "type": "recipe_collection_summary", "model": {"policy_id": policy_id},
         "vocabulary_id": vocabulary.message.vocabulary_id, "rng_mode": rng_mode,
         "rng_implementation": NATIVE_RNG_IMPLEMENTATION, "wall_ms": _milliseconds(began),
         "verified_training_eligible_runs": eligible_runs, "verified_training_eligible_decisions": eligible_decisions,
@@ -938,7 +831,7 @@ def _manifest(
 
 async def _uniform_recipe(
     _run_id: str, decision: DecisionRecipes, _history: Sequence[RecipeStep], seed: int,
-    publish_prefix: RecipePrefixPublisher,
+    publish_prefix: RecipePrefixPublisher, *, character: str | None = None,
 ) -> RecipeSample:
     rng = Random(seed)
     routes = decision.routes
@@ -974,7 +867,7 @@ async def collect_recipe_diagnostic(
     async with RecipeCollector(options, lanes) as collector:
         catalog = await collector.load_catalog()
         vocabulary = RecipeVocabulary.from_entities(
-            EntityVocabulary.from_catalog(catalog.record, catalog.id), catalog.canonical_card_parameters,
+            EntityVocabulary.from_catalog(catalog.record, GAME_BUILD), catalog.canonical_card_parameters,
         )
         schedule = [
             [_ScheduledSeed(seed, lane * len(seeds) + number, lane + 1, number) for number, seed in enumerate(seeds)]
@@ -982,7 +875,7 @@ async def collect_recipe_diagnostic(
         ]
         result = await collector._collect_recipe_lanes(
             output, seeds, schedule, vocabulary=vocabulary, decision_budget=decision_budget, policy_seed=0,
-            policy_id="recipe-diagnostic-uniform-root-prefix-v1", choose=_uniform_recipe, finish=None, native_archive=True,
+            policy_id="recipe-diagnostic-uniform-root-prefix-v1", choose=_uniform_recipe, finish=None,
             debug_validation=debug_validation, diagnostic=True,
         )
     return result.manifest

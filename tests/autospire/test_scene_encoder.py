@@ -1,13 +1,25 @@
+from collections.abc import Sequence
+
 import mlx.core as mx
 import numpy as np
 import pytest
 from mlx import nn
 
+from autospire.mlx_model.recipe_embedding import split_packed_rows
 from autospire.mlx_model.scene_encoder import SceneEncoder
 from autospire.mlx_model.scene_layout import SceneEncoding, SceneLayout
 from autospire.recipes import RecipeRelation
 
 pytestmark = pytest.mark.metal
+
+
+def _encode_tokens(encoder: SceneEncoder, layouts: Sequence[SceneEncoding], entities: mx.array) -> list[mx.array]:
+    encoded, starts = encoder.encode_raw(layouts, entities)
+    keys = split_packed_rows(encoded, starts)
+    return [
+        rows if layout.output_rows is None else rows[mx.array(np.asarray(layout.output_rows, dtype=np.int32))]
+        for layout, rows in zip(layouts, keys, strict=True)
+    ]
 
 
 def test_degree_normalized_fold_and_bidirectional_relations_keep_rms_bounded() -> None:
@@ -21,7 +33,7 @@ def test_degree_normalized_fold_and_bidirectional_relations_keep_rms_bounded() -
     high_layout = SceneEncoding(21, None, None, (), high_edges)
 
     base = mx.random.normal((21, 32))
-    low_tok, high_tok = encoder((low_layout, high_layout), mx.concatenate((base[:2], base))).tokens
+    low_tok, high_tok = _encode_tokens(encoder, (low_layout, high_layout), mx.concatenate((base[:2], base)))
     low_rms = mx.sqrt(mx.mean(mx.square(low_tok[0]))).item()
     high_rms = mx.sqrt(mx.mean(mx.square(high_tok[0]))).item()
     assert 0.5 < low_rms < 1.5
@@ -29,7 +41,7 @@ def test_degree_normalized_fold_and_bidirectional_relations_keep_rms_bounded() -
     # Verify position modulation stays bounded even at large position indices.
     far_edges = (RecipeRelation(0, 1, "power", 10_000),)
     far_layout = SceneEncoding(2, None, None, (), far_edges)
-    far_tok, = encoder((far_layout,), base[:2]).tokens
+    far_tok, = _encode_tokens(encoder, (far_layout,), base[:2])
     assert mx.all(mx.isfinite(far_tok)).item()
     far_rms = mx.sqrt(mx.mean(mx.square(far_tok[0]))).item()
     assert 0.5 < far_rms < 1.5
@@ -55,7 +67,7 @@ def test_owner_tag_and_bidirectional_relations_distinguish_swapped_power_ownersh
         (RecipeRelation(0, 3, "power", 0), RecipeRelation(1, 2, "power", 0)),
         owner_tags=((0, 0), (1, 1), (2, 1), (3, 0)),
     )
-    tok_a, tok_b = encoder((bind_a, bind_b), mx.concatenate((rows, rows))).tokens
+    tok_a, tok_b = _encode_tokens(encoder, (bind_a, bind_b), mx.concatenate((rows, rows)))
     # Swapping ownership changes both enemy representations and power representations.
     assert not mx.allclose(tok_a[0], tok_b[0], atol=1e-4).item()
     assert not mx.allclose(tok_a[1], tok_b[1], atol=1e-4).item()
@@ -64,7 +76,7 @@ def test_owner_tag_and_bidirectional_relations_distinguish_swapped_power_ownersh
     # Furthermore, even if the two powers have IDENTICAL embeddings, their owner_tags
     # distinguish which enemy they belong to.
     same_powers = mx.concatenate((enemy, enemy, powers[:1], powers[:1]))
-    same_tok, = encoder((bind_a,), same_powers).tokens
+    same_tok, = _encode_tokens(encoder, (bind_a,), same_powers)
     assert not mx.allclose(same_tok[2], same_tok[3], atol=1e-4).item()
 
 
@@ -80,7 +92,6 @@ def test_multihop_map_propagation_and_target_encoding_parity(device: mx.DeviceTy
             row_count=8,
             retained=(0, 1, 2, 3, 4, 7),
             positions=(0, 1, 2, 3, 4, -1, -1, 5),
-            combat_row=None,
             folds=((RecipeRelation(0, 5, "intent", 0), RecipeRelation(0, 6, "parameter", 0)),),
             relations=(RecipeRelation(0, 1, "power", 0),),
             owner_tags=((0, 0), (1, 0)),
@@ -94,23 +105,24 @@ def test_multihop_map_propagation_and_target_encoding_parity(device: mx.DeviceTy
         # Change only leaf node 4 at hop 3: with map_hops=3, root node 1 must feel it.
         altered = rows.at[4].add(mx.ones((16,), dtype=dtype) * 2.0)
 
-        tok_base, = encoder((actor,), rows).tokens
-        tok_alt, = encoder((actor,), altered).tokens
+        tok_base, = _encode_tokens(encoder, (actor,), rows)
+        tok_alt, = _encode_tokens(encoder, (actor,), altered)
         assert not mx.allclose(tok_base[1], tok_alt[1], atol=1e-3).item()
 
         # Packed target encodings must match the corresponding rows of full actor encoding.
         assert target_node.input_rows is not None and target_player.input_rows is not None
         node_rows = rows[mx.array(target_node.input_rows)]
         player_rows = rows[mx.array(target_player.input_rows)]
-        packed = encoder((actor, target_node, target_player), mx.concatenate((rows, node_rows, player_rows)))
-        full_tok, sparse_node, sparse_player = packed.tokens
+        full_tok, sparse_node, sparse_player = _encode_tokens(
+            encoder, (actor, target_node, target_player), mx.concatenate((rows, node_rows, player_rows)),
+        )
         atol = 1e-5 if dtype == mx.float32 else 0.015
         assert mx.allclose(full_tok[1:2], sparse_node, atol=atol).item()
         assert mx.allclose(full_tok[0:1], sparse_player, atol=atol).item()
 
         # Gradients must flow into map_up, map_down, owner_tag_weight, leaf_folds, and output_norm.
         def objective(module: SceneEncoder) -> mx.array:
-            return mx.sum(mx.square(module((actor,), rows).tokens[0].astype(mx.float32)))
+            return mx.sum(mx.square(_encode_tokens(module, (actor,), rows)[0].astype(mx.float32)))
 
         loss, grads = nn.value_and_grad(encoder, objective)(encoder)
         assert mx.isfinite(loss).item()
@@ -141,7 +153,7 @@ def test_batched_scene_encoder_matches_separate_calls() -> None:
     r1 = mx.random.normal((3, 16))
     r2 = mx.random.normal((4, 16))
     r3 = mx.random.normal((2, 16))
-    batched = encoder((first, second, third), mx.concatenate((r1, r2, r3)))
-    for layout, rows, got in zip((first, second, third), (r1, r2, r3), batched.tokens, strict=True):
-        expected, = encoder((layout,), rows).tokens
+    batched = _encode_tokens(encoder, (first, second, third), mx.concatenate((r1, r2, r3)))
+    for layout, rows, got in zip((first, second, third), (r1, r2, r3), batched, strict=True):
+        expected, = _encode_tokens(encoder, (layout,), rows)
         np.testing.assert_allclose(np.asarray(got), np.asarray(expected), atol=1e-6)

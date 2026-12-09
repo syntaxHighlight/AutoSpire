@@ -11,18 +11,28 @@ mode=$1
 game_dir=$(realpath "$2")
 [[ $mode == cpu || $mode == cuda ]] || usage
 [[ -f "$game_dir/sts2.dll" ]] || { printf 'Missing original sts2.dll in %s\n' "$game_dir" >&2; exit 1; }
-if [[ $(uname -m) == x86_64 && $(file -b "$game_dir/sts2.dll") == *Aarch64* ]]; then
-    printf 'This Colab VM is x86-64. Supply the original sts2.dll from the matching Linux x86-64 Steam depot.\n' >&2
-    exit 1
+if [[ $(uname -m) == x86_64 ]]; then
+    if ! python3 - "$game_dir/sts2.dll" <<'PY'
+import sys
+
+with open(sys.argv[1], "rb") as stream:
+    data = stream.read(4096)
+if data[:2] == b"MZ" and len(data) >= 64:
+    pe = int.from_bytes(data[60:64], "little")
+    if data[pe:pe + 4] == b"PE\0\0" and int.from_bytes(data[pe + 4:pe + 6], "little") == 0xAA64:
+        sys.exit(1)
+PY
+    then
+        printf 'This Colab VM is x86-64. Supply the original sts2.dll from the matching Linux x86-64 Steam depot.\n' >&2
+        exit 1
+    fi
 fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 runtime="$PWD/.local/runtime"
 export DOTNET_CLI_HOME="$runtime/dotnet-home"
 export NUGET_PACKAGES="$PWD/.local/cache/nuget"
-export CARGO_HOME="$runtime/cargo"
-export RUSTUP_HOME="$runtime/rustup"
-export PATH="$runtime/dotnet:$CARGO_HOME/bin:$PATH"
+export PATH="$runtime/dotnet:$runtime/uv:$PATH"
 mkdir -p "$runtime" "$NUGET_PACKAGES"
 
 # .NET 9 cannot walk up from Colab's cgroup mount root. Give GC the memory
@@ -35,8 +45,8 @@ for memory_file in /var/colab/cgroup/jupyter-children/memory.max /sys/fs/cgroup/
         memory_bytes=$limit
     fi
 done
-printf 'export DOTNET_GCTotalPhysicalMemory=0x%x\nexport DOTNET_ROLL_FORWARD=LatestPatch\nexport PATH=%q:"$PATH"\n' \
-    "$memory_bytes" "$runtime/uv" > "$runtime/colab-env.sh"
+printf 'export DOTNET_GCTotalPhysicalMemory=0x%x\nexport DOTNET_ROLL_FORWARD=LatestPatch\nexport PATH=%q:%q:"$PATH"\n' \
+    "$memory_bytes" "$runtime/dotnet" "$runtime/uv" > "$runtime/colab-env.sh"
 source "$runtime/colab-env.sh"
 
 extras=()
@@ -49,16 +59,12 @@ if [[ $mode == cuda ]]; then
     export MLX_ENABLE_TF32=0
 fi
 
-if [[ ! -x "$runtime/dotnet/dotnet" ]] || ! dotnet --list-sdks | grep -q '^9\.0\.321 '; then
+if ! command -v dotnet >/dev/null 2>&1 || ! dotnet --list-sdks 2>/dev/null | grep -q '^9\.0\.'; then
     curl --fail --silent --show-error --location https://dot.net/v1/dotnet-install.sh |
-        bash -s -- --version 9.0.321 --install-dir "$runtime/dotnet" --no-path
+        bash -s -- --channel 9.0 --install-dir "$runtime/dotnet" --no-path
 fi
-if [[ ! -x "$CARGO_HOME/bin/cargo" ]]; then
-    curl --fail --silent --show-error --location https://sh.rustup.rs |
-        sh -s -- -y --profile minimal --default-toolchain 1.95.0 --no-modify-path
-fi
-if [[ ! -x "$runtime/uv/uv" ]]; then
-    curl --fail --silent --show-error --location https://astral.sh/uv/0.13.13/install.sh |
+if ! command -v uv >/dev/null 2>&1; then
+    curl --fail --silent --show-error --location https://astral.sh/uv/install.sh |
         UV_INSTALL_DIR="$runtime/uv" UV_UNMANAGED_INSTALL="$runtime/uv" sh
 fi
 

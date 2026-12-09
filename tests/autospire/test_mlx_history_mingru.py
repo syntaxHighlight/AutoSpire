@@ -36,8 +36,10 @@ def test_history_pooling_matches_independent_steps_and_gradients(dtype: mx.Dtype
         queries = model.pooling_queries.astype(dtype)[None]
         records = (mx.concatenate((action_rows[:1], change_rows[:1])), action_rows[1:2],
                    mx.concatenate((action_rows[2:], change_rows[1:])))
+        q32 = queries.astype(mx.float32)
         return mx.concatenate(tuple(
-            queries + model.pooling_attention.compute(queries, rows[None], rows[None]) for rows in records
+            queries + model.pooling_attention(q32, rows[None].astype(mx.float32), rows[None].astype(mx.float32)).astype(dtype)
+            for rows in records
         ))
 
     seed = mx.random.normal((3, slots, 16)).astype(dtype)
@@ -60,14 +62,18 @@ def test_packed_history_discards_padded_readouts() -> None:
     model.readout.bias = mx.array([3e38, 3e38])
     short = mx.array([[[-3.0]]])
     long = mx.array([[[-3.0]], [[-3.0]]])
-    padded_prefix = model.read_prefix_batch(mx.array([[[[-3.0]], [[0.0]]]]))
+    padded_prefix = model._project_readout(model._scan_prefix_batch(mx.array([[[[-3.0]], [[0.0]]]])))
     assert mx.all(mx.isinf(padded_prefix[0, 1])).item()
 
     packed_short, packed_long = model.read_packed((short, long))
     assert packed_short.shape == (2, 1, 2)
     assert packed_long.shape == (3, 1, 2)
     contraction = (packed_short[1:] * 1e-37).sum() + (packed_long[1:] * 1e-37).sum()
-    expected = mx.stack([model.read(short), model.read(short), model.read(long)])
+    expected = mx.stack([
+        model.read_packed((short,))[0][-1],
+        model.read_packed((short,))[0][-1],
+        model.read_packed((long,))[0][-1],
+    ])
     _equal(contraction, (expected * 1e-37).sum())
 
 
@@ -79,14 +85,14 @@ def test_history_slots_match_independent_scans_with_shared_weights(mlx_device: m
         vectors = mx.random.normal((5, 3, 8), key=mx.random.key(17))
         raw = mx.stack([model.mingru(vectors[:, slot][None])[0][0] for slot in range(3)], axis=1)
         expected = model._project_readout(raw)
-        _equal(model.read_all(vectors)[1:], expected)
+        _equal(model.read_packed((vectors,))[0][1:], expected)
 
         first, second = model.extend_recurrent_caches([
             RecurrentPrefix(None, list(vectors)), RecurrentPrefix(None, list(-vectors)),
         ])
         _equal(first.latest, expected[-1])
-        _equal(second.latest, model.read(-vectors))
-        assert first.bytes == model.cache_bytes(mx.float32) == (2 * 3 * 8 + 3 * 8) * 4
+        _equal(second.latest, model.read_packed((-vectors,))[0][-1])
+        assert model.cache_bytes(mx.float32) == (2 * 3 * 8 + 3 * 8) * 4
 
 
 @pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
@@ -102,34 +108,31 @@ def test_mingru_packed_readouts_match_online_ragged_caches(mlx_device: mx.Device
         assert mx.array_equal(full[:1], blank).item()
         tolerance = 0.01 if dtype == mx.bfloat16 else 1e-5
 
-        initial = model.extend_cache(None, [tokens[0]])
+        initial, = model.extend_recurrent_caches([RecurrentPrefix(None, [tokens[0]])])
         second, first, different_length = model.extend_recurrent_caches([
             RecurrentPrefix(initial, list(tokens[1:3])),
             RecurrentPrefix(None, list(shorter[:2])),
             RecurrentPrefix(None, list(shorter)),
         ])
-        assert (second.count, first.count, different_length.count) == (3, 2, 3)
         _equal(second.latest, full[3], atol=tolerance)
         _equal(first.latest, small[2], atol=tolerance)
         _equal(different_length.latest, small[3], atol=tolerance)
         cache = second
         for index in range(3, 11):
-            cache = model.extend_cache(cache, [tokens[index]])
+            cache, = model.extend_recurrent_caches([RecurrentPrefix(cache, [tokens[index]])])
             _equal(cache.latest, full[index + 1], atol=tolerance)
 
-        cache = model.extend_cache(cache, list(tokens[11:35]))
-        assert cache.count == 35
+        cache, = model.extend_recurrent_caches([RecurrentPrefix(cache, list(tokens[11:35]))])
         _equal(cache.latest, full[35], atol=tolerance)
-        cache = model.extend_cache(cache, list(tokens[35:]))
-        assert cache.count == len(tokens)
+        cache, = model.extend_recurrent_caches([RecurrentPrefix(cache, list(tokens[35:]))])
         _equal(cache.latest, full[-1], atol=tolerance)
 
         assert len(cache.recurrent) == 2
         assert all(state.shape == (3, 16) and state.dtype == mx.float32 for state in cache.recurrent)
         assert cache.latest.dtype == dtype
-        assert cache.bytes == initial.bytes == model.cache_bytes(dtype) == 2 * 3 * 16 * 4 + 3 * 12 * dtype.size
-        _equal(model.read(tokens), full[-1], atol=tolerance)
-        _equal(model.read(shorter), small[-1], atol=tolerance)
+        assert model.cache_bytes(dtype) == 2 * 3 * 16 * 4 + 3 * 12 * dtype.size
+        _equal(model.read_packed((tokens,))[0][-1], full[-1], atol=tolerance)
+        _equal(model.read_packed((shorter,))[0][-1], small[-1], atol=tolerance)
 
         _, initial_states = model.mingru(tokens[:3].transpose(1, 0, 2))
         suffix, final_states = model.mingru(tokens[3:].transpose(1, 0, 2), initial_states)
@@ -158,7 +161,7 @@ def test_mingru_packed_vjp_matches_sequential_cached_readout(mlx_device: mx.Devi
             for episode, length in enumerate(lengths):
                 cache = None
                 for index in range(length):
-                    cache = model.extend_cache(cache, [vectors[episode, index]])
+                    cache, = model.extend_recurrent_caches([RecurrentPrefix(cache, [vectors[episode, index]])])
                     result += (cache.latest * probes[episode, index]).sum()
             return result
 

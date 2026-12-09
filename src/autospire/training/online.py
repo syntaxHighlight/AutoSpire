@@ -1,10 +1,10 @@
 """Run online whole-run RLOO training and held-out evaluation."""
 
 import asyncio
+import json
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -22,16 +22,15 @@ from mlx.utils import tree_flatten
 from autospire.config import (
     ModelConfig,
     TrainingConfig,
-    flag,
     integer,
+    normalize_character_name,
     normalize_seed,
     read_config,
     real,
     string,
 )
-from autospire.engine import RunTarget
+from autospire.engine import GAME_BUILD, RunTarget
 from autospire.engine.session import EngineOptions
-from autospire.identity import canonical_json, content_id
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.mlx_model.inputs import EntityVocabulary
 from autospire.mlx_model.recipe_policy import RecipePolicy
@@ -57,6 +56,7 @@ from autospire.training.checkpoint import (
     load_latest_checkpoint,
     prune_checkpoints,
     save_checkpoint,
+    verify_checkpoint_compatibility,
 )
 from autospire.training.checkpoint_store import CheckpointStore
 from autospire.training.curriculum import CurriculumObservation, CurriculumState
@@ -108,7 +108,6 @@ class _PolicyVersion:
     completed_rounds: int
     optimizer_updates: int
     policy_id: str
-    catalog_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,58 +137,6 @@ class _OnlineBatch:
         return self.ready - self.started
 
 
-class _RolloutTuner:
-    def __init__(self, maximum: int, fields: JSONObject) -> None:
-        adaptive = fields.get("adaptiveRollout")
-        self.candidates = [level for level in (2, 4, 8) if level < maximum] + [maximum] if adaptive else [maximum]
-        self.index = 0
-        self.highest = len(self.candidates) - 1
-        self.rates: list[float] = []
-        self.reference: float | None = None
-        settings = json_object(adaptive, "adaptiveRollout") if adaptive else {}
-        self.peak_budget = integer(settings, "peakMLXBudgetMiB") * _MIB if adaptive else 0
-        self.wait_budget = real(settings, "queueWaitBudgetMilliseconds") if adaptive else 0
-
-    @property
-    def active(self) -> int:
-        return self.candidates[self.index]
-
-    def observe(self, manifest: JSONObject, batching: JSONObject, peak: int, *, qualified: bool) -> str | None:
-        if not self.peak_budget:
-            return None
-        wait = real(batching, "mean_queue_wait_ms")
-        over = "mlx_memory_budget" if peak > self.peak_budget else "policy_wait_budget" if wait > self.wait_budget else None
-        if over:
-            return self._reduce(over)
-        if not qualified or manifest.get("cold_processes_ready") != 0:
-            return None
-        decisions = integer(manifest, "verified_training_eligible_decisions", minimum=0)
-        wall = real(manifest, "wall_ms")
-        if not decisions or not wall:
-            return None
-        self.rates.append(decisions * 1_000 / wall)
-        if len(self.rates) < 2:
-            return None
-        rate = sum(self.rates) / len(self.rates)
-        self.rates.clear()
-        if self.reference is not None and rate <= self.reference:
-            return self._reduce("no_sampling_throughput_gain")
-        if self.index < self.highest:
-            self.reference = rate
-            self.index += 1
-            return "try_higher_concurrency"
-        return None
-
-    def _reduce(self, reason: str) -> str | None:
-        if self.index == 0:
-            return None
-        self.index -= 1
-        self.highest = self.index
-        self.rates.clear()
-        self.reference = None
-        return reason
-
-
 async def train_online(
     model_path: Path, training_path: Path, experiment: Path, *, emit: Emit, debug_validation: bool = False,
     checkpoint_store: Path | None = None,
@@ -207,18 +154,17 @@ async def train_configured_online(
     from autospire.rollouts.recipe_collection import RecipeCollector
 
     fields = configuration.fields
-    critic_enabled = model_config.critic is not None
-    options = RLOOOptions.from_config(fields, critic_enabled=critic_enabled)
+    options = RLOOOptions.from_config(fields)
     memory_budget_mib = configuration.training_memory_budget_mib
     max_policy_lag = configuration.max_policy_lag
     optimizer_config = configuration.optimizer_configuration()
+    optimizer_kind = string(optimizer_config, "kind")
     scheduled = "learningRateSchedule" in optimizer_config
     optimizer_settings: JSONObject = {
         event: optimizer_config[key] for key, event in LEARNING_RATE_SCHEDULE_FIELDS if key in optimizer_config
     }
     if options.max_grad_norm is not None:
         optimizer_settings["max_grad_norm"] = options.max_grad_norm
-    experiment_id = configuration.experiment_id(model_config)
     model_configuration = model_config.to_json()
     learner_session = uuid4().hex
     checkpoints = experiment / "checkpoints"
@@ -231,9 +177,18 @@ async def train_configured_online(
     group_size = integer(fields, "groupSize", minimum=2)
     planned_runs = groups_per_round * group_size
     engine_character = string(configuration.engine, "character")
+    if model_config.character_experts is not None:
+        expert_characters = {normalize_character_name(name) for name in model_config.character_experts.characters}
+        missing_characters = [
+            name for name in configuration.rollout_characters
+            if normalize_character_name(name) not in expert_characters
+        ]
+        if missing_characters:
+            raise ValueError(
+                f"model.characterExperts.characters is missing rollout characters: {', '.join(missing_characters)}"
+            )
     curriculum_enabled = configuration.curriculum is not None
     scheduled_openings = curriculum_enabled or configuration.rollout_characters != (engine_character,)
-    tuner = _RolloutTuner(concurrency, fields)
     store = CheckpointStore(checkpoint_store, experiment, fields) if checkpoint_store is not None else None
     _configure_memory(configuration)
 
@@ -246,7 +201,8 @@ async def train_configured_online(
         def emit(event: JSONValue) -> None:
             if isinstance(event, dict) and event.get("type") not in TRANSIENT_TRAINING_EVENT_TYPES:
                 event = {**event, "timestamp": datetime.now(UTC).isoformat(timespec="milliseconds")}
-                events.write(canonical_json(event) + b"\n")
+                line = json.dumps(event, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+                events.write(line + b"\n")
             notify(event)
 
         async def run_learner[Result](work: Callable[[], Result]) -> Result:
@@ -254,40 +210,35 @@ async def train_configured_online(
 
         checkpoint = await run_learner(partial(
             load_latest_checkpoint,
-            checkpoints, experiment_id=experiment_id, model_configuration=model_configuration,
-            optimizer_configuration=optimizer_config,
+            checkpoints, model_configuration=model_configuration, optimizer_kind=optimizer_kind,
         ))
         if checkpoint is None and any(evidence.glob("attempt-*")):
             raise ValueError(f"Rollout attempts exist without a published checkpoint in {experiment}")
-        pending_checkpoint = checkpoint.metadata if checkpoint is not None else None
-        if store is not None:
-            await run_learner(partial(store.check_local, pending_checkpoint, experiment_id))
 
         engine = EngineOptions.from_config(configuration.engine, command_timing=debug_validation)
-        async with RecipeCollector(engine, concurrency=concurrency, critic_inputs=critic_enabled) as collector:
+        async with RecipeCollector(engine, concurrency=concurrency, critic_inputs=True) as collector:
             catalog = await collector.load_catalog()
-            entities = EntityVocabulary.from_catalog(catalog.record, catalog.id)
+            entities = EntityVocabulary.from_catalog(catalog.record, GAME_BUILD)
             vocabulary = RecipeVocabulary.from_entities(entities, catalog.canonical_card_parameters)
-            checkpoint_vocabulary = {**entities.to_json(), "recipeVocabularyID": vocabulary.message.vocabulary_id}
-            critic_move_count = 0
-            critic_settings: JSONObject = {}
-            if critic_enabled:
-                move_id, critic_move_count = await collector.bind_critic_vocabulary(vocabulary)
-                checkpoint_vocabulary.update({"criticMoveVocabularyID": move_id, "criticMoveCount": critic_move_count})
-                critic_settings = {
-                    "critic_move_vocabulary_id": move_id, "critic_move_count": critic_move_count,
-                    "critic_bins": model_config.critic.bins,
-                    "critic_value_weight": options.critic_value_weight, "critic_credit_weight": options.critic_credit_weight,
-                    "combat_lambda": options.combat_lambda, "between_combat_lambda": options.between_combat_lambda,
-                    "critic_warmup_rounds": options.critic_warmup_rounds,
-                    "critic_value_reduction": options.critic_value_reduction,
-                    "combat_credit_weight": options.critic_credit_weights[0],
-                    "between_combat_credit_weight": options.critic_credit_weights[1],
-                }
-            if checkpoint is not None and (
-                checkpoint.metadata.catalog_id != catalog.id or checkpoint.metadata.vocabulary != checkpoint_vocabulary
-            ):
-                raise ValueError("Restored checkpoint disagrees with the bound recipe or critic vocabulary")
+            move_id, critic_move_count = await collector.bind_critic_vocabulary(vocabulary)
+            checkpoint_vocabulary: JSONObject = {
+                "recipeVocabularyID": vocabulary.message.vocabulary_id,
+                "tableSize": vocabulary.table_size,
+                "criticMoveVocabularyID": move_id,
+                "criticMoveCount": critic_move_count,
+            }
+            critic_settings: JSONObject = {
+                "critic_move_vocabulary_id": move_id, "critic_move_count": critic_move_count,
+                "critic_bins": model_config.critic.bins,
+                "critic_value_weight": options.critic_value_weight, "critic_credit_weight": options.critic_credit_weight,
+                "combat_lambda": options.combat_lambda, "between_combat_lambda": options.between_combat_lambda,
+                "critic_warmup_rounds": options.critic_warmup_rounds,
+                "critic_value_reduction": options.critic_value_reduction,
+                "combat_credit_weight": options.critic_credit_weights[0],
+                "between_combat_credit_weight": options.critic_credit_weights[1],
+            }
+            if checkpoint is not None:
+                verify_checkpoint_compatibility(checkpoint.metadata, vocabulary=checkpoint_vocabulary)
 
             def make_model() -> RecipePolicy:
                 # Each owner starts construction with a local key graph. Sampling has per-slot keys.
@@ -299,7 +250,7 @@ async def train_configured_online(
                 return tuple(tree_flatten(model.parameters()))
 
             def policy_id(optimizer_updates: int) -> str:
-                return content_id("online-policy-v1", {"session": learner_session, "optimizer_updates": optimizer_updates})
+                return f"{learner_session}:{optimizer_updates}"
 
             def initialize() -> tuple[_PolicyVersion, tuple[tuple[str, mx.array], ...]]:
                 nonlocal model, optimizer
@@ -307,52 +258,58 @@ async def train_configured_online(
                 if checkpoint is None:
                     optimizer = make_optimizer(model, optimizer_config)
                     mx.eval(model.parameters())
-                    return _PolicyVersion(0, 0, policy_id(0), catalog.id), freeze_weights()
+                    return _PolicyVersion(0, 0, policy_id(0)), freeze_weights()
                 metadata = checkpoint.metadata
                 model.load_weights(list(checkpoint.weights.items()), strict=True)
-                optimizer = _optimizer(model, metadata, checkpoint.optimizer_state)
+                optimizer = _optimizer(model, optimizer_config, checkpoint.optimizer_state)
                 mx.eval(model.parameters(), optimizer.state)
                 return _PolicyVersion(
-                    metadata.completed_rounds, metadata.optimizer_updates, metadata.online_policy_id or metadata.policy_id,
-                    catalog.id,
+                    metadata.completed_rounds, metadata.optimizer_updates,
+                    metadata.online_policy_id or policy_id(metadata.optimizer_updates),
                 ), tuple(checkpoint.weights.items())
 
             model: RecipePolicy
             optimizer: Optimizer
             version, weights = await run_learner(initialize)
-            curriculum, evaluated_round = (
-                (CurriculumState.initial(configuration), 0) if checkpoint is None
-                else _resume_curriculum(experiment, checkpoint.metadata, configuration)
+            curriculum = (
+                CurriculumState.initial(configuration) if checkpoint is None
+                else _resume_curriculum(checkpoint.metadata, configuration)
             )
+            evaluated_round = 0 if checkpoint is None else checkpoint.metadata.evaluated_round
             snapshot = _PolicySnapshot(version, weights, curriculum)
             last_saved_round = -1 if checkpoint is None else version.completed_rounds
+            last_saved_evaluated_round = 0 if checkpoint is None else evaluated_round
             last_saved_at = perf_counter()
             del weights
             if checkpoint is not None:
                 await run_learner(partial(prune_checkpoints, checkpoint.metadata))
             checkpoint = None
 
-            def save(current: _PolicySnapshot) -> CheckpointMetadata:
+            def save(current: _PolicySnapshot, current_evaluated_round: int, overwrite: bool) -> CheckpointMetadata:
                 state = _training_optimizer_state(model, optimizer)
                 saved = save_checkpoint(
                     checkpoints, current.version.completed_rounds,
-                    experiment_id=experiment_id, model_configuration=model_configuration,
-                    vocabulary=checkpoint_vocabulary, catalog_id=catalog.id, optimizer_configuration=optimizer_config,
+                    model_configuration=model_configuration,
+                    vocabulary=checkpoint_vocabulary, optimizer_configuration=optimizer_config,
                     weights=dict(current.weights), optimizer_state=state, optimizer_updates=current.version.optimizer_updates,
                     curriculum_state=current.curriculum.to_json() if curriculum_enabled else None,
                     online_policy_id=current.version.policy_id,
+                    evaluated_round=current_evaluated_round,
+                    overwrite=overwrite,
                 )
                 prune_checkpoints(saved)
                 return saved
 
             async def publish(current: _PolicySnapshot, reason: str) -> tuple[Path | None, float]:
-                nonlocal last_saved_round, last_saved_at, pending_checkpoint
-                if current.version.completed_rounds == last_saved_round:
+                nonlocal last_saved_round, last_saved_evaluated_round, last_saved_at
+                if (current.version.completed_rounds == last_saved_round
+                        and evaluated_round == last_saved_evaluated_round):
                     return None, 0.0
                 saving = perf_counter()
-                saved = await run_learner(partial(save, current))
-                pending_checkpoint = saved
+                overwrite = current.version.completed_rounds == last_saved_round
+                saved = await run_learner(partial(save, current, evaluated_round, overwrite))
                 last_saved_round = saved.completed_rounds
+                last_saved_evaluated_round = saved.evaluated_round
                 last_saved_at = perf_counter()
                 seconds = last_saved_at - saving
                 emit({
@@ -360,49 +317,44 @@ async def train_configured_online(
                     "checkpoint": str(saved.directory), "policy_id": current.version.policy_id,
                     "checkpoint_wall_seconds": seconds,
                 })
+                if store is not None:
+                    syncing = perf_counter()
+                    if await run_learner(partial(store.sync, saved)):
+                        emit({
+                            "type": "rloo_checkpoint_synced", "round": saved.completed_rounds,
+                            "checkpoint_store": str(store.directory),
+                            "checkpoint_store_wall_seconds": perf_counter() - syncing,
+                        })
                 return saved.directory, seconds
-
-            async def sync_checkpoint() -> None:
-                nonlocal pending_checkpoint
-                if store is None or pending_checkpoint is None:
-                    return
-                saved = pending_checkpoint
-                syncing = perf_counter()
-                if await run_learner(partial(store.sync, saved)):
-                    emit({
-                        "type": "rloo_checkpoint_synced", "round": saved.completed_rounds,
-                        "checkpoint_store": str(store.directory),
-                        "checkpoint_store_wall_seconds": perf_counter() - syncing,
-                    })
-                pending_checkpoint = None
 
             if last_saved_round < 0:
                 await publish(snapshot, "initial")
-                await sync_checkpoint()
 
             target_width = _target_batch_width(fields, concurrency)
             async with RecipeActor(
-                make_model, width=min(target_width, tuner.active),
+                make_model, width=min(target_width, concurrency),
                 wait_seconds=integer(fields, "rolloutBatchWaitMilliseconds", 2, minimum=0) / 1000,
                 work_limit=integer(fields, "rolloutBatchWorkLimit", 65_536),
             ) as actor:
                 emit({
-                    "type": "rloo_started", "experiment_id": experiment_id, "policy_id": version.policy_id,
+                    "type": "rloo_started", "policy_id": version.policy_id,
                     "experiment_dir": str(experiment.resolve()), "rounds": rounds,
                     "groups_per_round": groups_per_round, "group_size": group_size, "training_seed": str(training_seed),
                     "learning_rate": real(fields, "learningRate"), "character": engine_character,
                     "ascension": configuration.engine.get("ascension"),
                     "rng_mode": string(configuration.engine, "rngMode"), "rng_implementation": NATIVE_RNG_IMPLEMENTATION,
-                    "catalog_id": catalog.id, "completed_rounds": version.completed_rounds,
-                    "precision": model_config.precision, "history_architecture": "mingru",
+                    "completed_rounds": version.completed_rounds,
+                    "precision": model_config.precision,
                     **({"rollout_characters": list(configuration.rollout_characters)} if scheduled_openings else {}),
                     "model_configuration": model_configuration,
-                    "optimizer": optimizer_config["kind"], "rollout_concurrency": tuner.active,
-                    "scene_execution": "compiled", "training_scene_execution": "joint_autodiff",
-                    "host_preparation_backend": "recipe",
+                    "optimizer": optimizer_kind, "rollout_concurrency": concurrency,
                     "training_memory_budget_mib": memory_budget_mib,
                     "max_policy_lag": max_policy_lag, "optimizer_updates": version.optimizer_updates,
                     "parameter_count": sum(value.size for _, value in snapshot.weights),
+                    **(
+                        {"active_parameter_count": model.active_parameter_count()}
+                        if model_config.character_experts is not None else {}
+                    ),
                     "elapsed_seconds": perf_counter() - started,
                     "policy_reduction": options.policy_reduction,
                     "update_epochs": options.update_epochs,
@@ -423,27 +375,28 @@ async def train_configured_online(
                         await actor.run(partial(actor.model.load_weights, list(behavior.weights), strict=False))
                         actor_policy_id = behavior.version.policy_id
 
-                async def evaluate(current: _PolicySnapshot) -> None:
+                async def evaluate(current: _PolicySnapshot) -> _PolicySnapshot:
                     nonlocal curriculum, evaluated_round
                     completed = current.version.completed_rounds
                     if not _evaluation_due(configuration, completed) or completed == evaluated_round:
-                        return
+                        return current
                     await install(current)
-                    eval_concurrency = tuner.active
                     if not scheduled_openings:
                         await _evaluate_recipes(
                             experiment, current.version, actor, vocabulary, configuration, emit,
-                            collector=collector, concurrency=eval_concurrency,
+                            collector=collector, concurrency=concurrency,
                         )
-                        return
+                        evaluated_round = completed
+                        return current
 
                     targets = curriculum.evaluation_targets()
                     reports = await _evaluate_recipes(
                         experiment, current.version, actor, vocabulary, configuration, emit,
-                        targets=targets, collector=collector, concurrency=eval_concurrency,
+                        targets=targets, collector=collector, concurrency=concurrency,
                     )
                     if not curriculum_enabled:
-                        return
+                        evaluated_round = completed
+                        return current
                     results: dict[str, tuple[int, int, int]] = {}
                     for target, report in zip(targets, reports, strict=True):
                         results[target.character] = (
@@ -452,8 +405,10 @@ async def train_configured_online(
                         )
                     curriculum = curriculum.advance(results)
                     evaluated_round = completed
+                    promoted = False
                     for before, after in zip(targets, curriculum.evaluation_targets(), strict=True):
                         if before.ascension != after.ascension:
+                            promoted = True
                             wins, _, attempts = results[before.character]
                             emit({
                                 "type": "rloo_curriculum_promoted", "round": completed, "character": before.character,
@@ -461,6 +416,11 @@ async def train_configured_online(
                                 "previous_ascension": before.ascension, "ascension": after.ascension,
                                 "wins": wins, "attempts": attempts,
                             })
+                    updated = replace(current, curriculum=curriculum)
+                    if promoted or completed == rounds or perf_counter() - last_saved_at >= _CHECKPOINT_INTERVAL_SECONDS:
+                        reason = "final" if completed == rounds else "curriculum" if promoted else "periodic"
+                        await publish(updated, reason)
+                    return updated
 
                 process_peak = mx.get_peak_memory()
                 capture_peak_before_commit = 0
@@ -471,7 +431,7 @@ async def train_configured_online(
                     capture_start = perf_counter()
                     await install(behavior)
                     actor.reset_metrics()
-                    actor.set_width(min(target_width, tuner.active))
+                    actor.set_width(min(target_width, concurrency))
                     behavior_id = behavior.version.policy_id
                     attempt = _attempt_directory(evidence, round_index, behavior.version)
                     emit({"type": "rloo_round_started", "round": round_index, "planned_runs": planned_runs})
@@ -488,7 +448,7 @@ async def train_configured_online(
                     collections = await collector.collect_recipe_round(
                         round_plans, vocabulary=vocabulary,
                         decision_budget=integer(configuration.engine, "decisionBudget"), policy_id=behavior_id,
-                        choose=actor, finish=actor.finish, rollout_concurrency=tuner.active,
+                        choose=actor, finish=actor.finish, rollout_concurrency=concurrency,
                         on_producer_count=actor.set_producers, debug_validation=debug_validation,
                         on_slot_finished=lambda completed, round_index=round_index: emit({
                             "type": "rloo_rollout_progress", "round": round_index,
@@ -502,19 +462,6 @@ async def train_configured_online(
                         collections, round_plans,
                         round_index=round_index, batching=batch_stats, emit=emit, track_curriculum=curriculum_enabled,
                     )
-
-                    previous = tuner.active
-                    tuning = tuner.observe({
-                        "cold_processes_ready": sum(integer(collection.manifest, "cold_processes_ready", 0, minimum=0)
-                                                    for collection in collections),
-                        "verified_training_eligible_decisions": sum(len(rollout.steps) for group in groups for rollout in group),
-                        "wall_ms": (perf_counter() - capture_start) * 1000,
-                    }, batch_stats, capture_peak, qualified=bool(groups))
-                    if tuning:
-                        emit({
-                            "type": "rloo_rollout_concurrency_changed", "round": round_index,
-                            "previous": previous, "next": tuner.active, "reason": tuning,
-                        })
                     return _OnlineBatch(
                         behavior.version, attempt, capture_start, perf_counter(), capture_peak,
                         groups, auxiliary, sources, summary, batch_stats, capture_compile, observations,
@@ -554,8 +501,7 @@ async def train_configured_online(
                         metrics = train_rloo(
                             model, optimizer, groups, options=round_options, auxiliary=auxiliary,
                             debug_validation=debug_validation, training_memory_budget_bytes=memory_budget_mib * _MIB,
-                            profile_device_memory=flag(fields, "profileDeviceMemory"), stale_behavior=policy_lag > 0,
-                            shared_peak_window=max_policy_lag > 0,
+                            stale_behavior=policy_lag > 0,
                         )
                         update_end = perf_counter()
                         rates = optimizer_learning_rates(optimizer) if scheduled and metrics.did_update else {}
@@ -597,21 +543,17 @@ async def train_configured_online(
                         "ppo_clip_fraction": metrics.ppo_clip_fraction,
                         "approx_kl": metrics.approx_kl,
                         "gradient_norm": metrics.gradient_norm, "clip_scale": metrics.gradient_clip_scale,
+                        "critic_value_loss": metrics.critic_value_loss,
+                        "critic_explained_variance": metrics.critic_explained_variance,
+                        "critic_decisions": metrics.critic_decisions,
+                        "critic_combat_value_loss": metrics.critic_combat_value_loss,
+                        "critic_combat_explained_variance": metrics.critic_combat_explained_variance,
+                        "critic_combat_decisions": metrics.critic_combat_decisions,
+                        "critic_between_combat_value_loss": metrics.critic_between_combat_value_loss,
+                        "critic_between_combat_explained_variance": metrics.critic_between_combat_explained_variance,
+                        "critic_between_combat_decisions": metrics.critic_between_combat_decisions,
                     })
                     summary.update(rates)
-                    if critic_enabled:
-                        summary.update({
-                            "critic_value_loss": metrics.critic_value_loss,
-                            "critic_explained_variance": metrics.critic_explained_variance,
-                            "critic_decisions": metrics.critic_decisions,
-                            "critic_combat_value_loss": metrics.critic_combat_value_loss,
-                            "critic_combat_explained_variance": metrics.critic_combat_explained_variance,
-                            "critic_combat_decisions": metrics.critic_combat_decisions,
-                            "critic_between_combat_value_loss": metrics.critic_between_combat_value_loss,
-                            "critic_between_combat_explained_variance": metrics.critic_between_combat_explained_variance,
-                            "critic_between_combat_decisions": metrics.critic_between_combat_decisions,
-                        })
-                    profile = metrics.device_profile
                     metrics_path = batch.attempt / "metrics.json"
                     _write_json(metrics_path, {
                         "round": round_index, "behaviorPolicyID": batch.behavior.policy_id, "eligibleGroups": len(groups),
@@ -620,30 +562,28 @@ async def train_configured_online(
                         "captureAndQualificationWallSeconds": batch.capture_seconds, "updateWallSeconds": update_seconds,
                         "captureUpdateOverlapSeconds": overlap,
                         "onlineRecipeBatching": batch.batching, "trainingMemoryBudgetMiB": memory_budget_mib,
-                        "sceneCompileAfterCapture": batch.scene_compile, "sceneCompile": batch.scene_compile,
+                        "sceneCompile": batch.scene_compile,
                         "learnerSceneCompile": update_compile,
                         "metrics": [metrics.to_json()],
-                        "deviceProfiles": [profile.to_json()] if profile is not None else [],
                         "summary": summary,
                     })
                     updates = current.optimizer_updates + int(metrics.did_update)
                     updated = _PolicySnapshot(
-                        _PolicyVersion(round_index, updates, policy_id(updates) if metrics.did_update else current.policy_id,
-                                       catalog.id),
+                        _PolicyVersion(round_index, updates, policy_id(updates) if metrics.did_update else current.policy_id),
                         weights, curriculum,
                     )
                     saved, checkpoint_seconds = None, 0.0
-                    if round_index == rounds:
-                        saved, checkpoint_seconds = await publish(updated, "final")
-                    elif perf_counter() - last_saved_at >= _CHECKPOINT_INTERVAL_SECONDS:
-                        saved, checkpoint_seconds = await publish(updated, "periodic")
+                    if not (curriculum_enabled and _evaluation_due(configuration, round_index)):
+                        if round_index == rounds:
+                            saved, checkpoint_seconds = await publish(updated, "final")
+                        elif perf_counter() - last_saved_at >= _CHECKPOINT_INTERVAL_SECONDS:
+                            saved, checkpoint_seconds = await publish(updated, "periodic")
                     decisions = metrics.policy_objective_decision_count if metrics.did_update else 0
                     committed = perf_counter()
                     elapsed = committed - batch.started
                     interval = committed - last_commit
                     last_commit = committed
-                    update_peak = profile.peak_active_bytes if profile is not None else 0
-                    round_peak = max(update_peak, mx.get_peak_memory())
+                    round_peak = mx.get_peak_memory()
                     if max_policy_lag == 0:
                         round_peak = max(batch.peak, round_peak)
                     process_peak = max(process_peak, round_peak)
@@ -664,14 +604,12 @@ async def train_configured_online(
                         "peak_mlx_active_bytes": process_peak,
                         "mlx_active_bytes": mx.get_active_memory(), "mlx_cache_bytes": mx.get_cache_memory(),
                         "metrics": str(metrics_path), "summary": summary,
-                        **({"device_phase_seconds": {**profile.phases}} if profile is not None else {}),
                     })
                     return updated
 
                 committing: asyncio.Task[_PolicySnapshot] | None = None
                 try:
-                    await evaluate(snapshot)
-                    await sync_checkpoint()
+                    snapshot = await evaluate(snapshot)
                     last_commit = perf_counter()
                     previous_update = (last_commit, last_commit)
                     for round_index in range(version.completed_rounds + 1, rounds + 1):
@@ -686,8 +624,7 @@ async def train_configured_online(
                         snapshot = await asyncio.shield(committing)
                         committing = None
                         del batch
-                        await evaluate(snapshot)
-                        await sync_checkpoint()
+                        snapshot = await evaluate(snapshot)
                 except asyncio.CancelledError:
                     emit({"type": "rloo_stopping"})
                     if pending is not None:
@@ -696,7 +633,6 @@ async def train_configured_online(
                         # A learner thread can still mutate the optimizer after cancellation.
                         snapshot = await committing
                     await publish(snapshot, "interrupt")
-                    await sync_checkpoint()
                     raise
                 finally:
                     if pending is not None:
@@ -821,35 +757,13 @@ def _round_objectives(
     return groups, auxiliary, sources, summary, observations
 
 
-def _curriculum_record(experiment: Path, completed_rounds: int) -> Path:
-    return experiment / "evaluation" / f"curriculum-round-{completed_rounds}.json"
-
-
-def _curriculum_checkpoint(metadata: CheckpointMetadata) -> JSONObject:
-    return {
-        "round": metadata.completed_rounds, "experiment_id": metadata.experiment_id,
-        "policy_id": metadata.policy_id, "optimizer_id": metadata.optimizer_id,
-    }
-
-
-def _resume_curriculum(
-    experiment: Path, metadata: CheckpointMetadata, configuration: TrainingConfig,
-) -> tuple[CurriculumState, int]:
+def _resume_curriculum(metadata: CheckpointMetadata, configuration: TrainingConfig) -> CurriculumState:
     if configuration.curriculum is None:
-        return CurriculumState.initial(configuration), 0
+        return CurriculumState.initial(configuration)
     state = metadata.curriculum_state
     if state is None:
         raise ValueError(f"Checkpoint is missing curriculum sampling state: {metadata.directory}")
-    completed = metadata.completed_rounds
-    path = _curriculum_record(experiment, completed)
-    if metadata.online_policy_id is not None or not _evaluation_due(configuration, completed) or not path.exists():
-        return CurriculumState.from_json(configuration, state), 0
-
-    saved = json_object(load_json(path.read_bytes()), str(path))
-    if any(saved.get(key) != value for key, value in _curriculum_checkpoint(metadata).items()):
-        raise ValueError(f"Curriculum record disagrees with the evaluated checkpoint: {path}")
-    progress = json_object(saved.get("progress"), f"{path} progress")
-    return CurriculumState.from_json(configuration, {**state, "progress": progress}), completed
+    return CurriculumState.from_json(configuration, state)
 
 
 def _target_batch_width(fields: JSONObject, concurrency: int) -> int:
@@ -902,10 +816,8 @@ def _verify_evaluation_seeds(evaluation: RecipeEvaluation, seeds: Sequence[str])
 async def _evaluate_recipes(
     experiment: Path, version: _PolicyVersion, actor: RecipeActor, vocabulary: RecipeVocabulary,
     configuration: TrainingConfig, emit: Emit, *, targets: Sequence[RunTarget | None] = (None,),
-    collector: RecipeCollector | None = None, concurrency: int | None = None,
+    collector: RecipeCollector, concurrency: int | None = None,
 ) -> list[JSONObject]:
-    from autospire.rollouts.recipe_collection import RecipeCollector
-
     settings = configuration.evaluation
     assert settings is not None
     completed = version.completed_rounds
@@ -930,11 +842,7 @@ async def _evaluate_recipes(
         return [report for report in reports if report is not None]
 
     rollout_concurrency = integer(configuration.fields, "rolloutConcurrency")
-    eval_concurrency = rollout_concurrency if concurrency is None else concurrency
-    reuse_collector = collector is not None and collector.options.rng_mode == EXACT_RNG_MODE
-    if reuse_collector:
-        assert collector is not None
-        eval_concurrency = min(eval_concurrency, collector.concurrency)
+    eval_concurrency = min(rollout_concurrency if concurrency is None else concurrency, collector.concurrency)
     seeds = [normalize_seed(seed) for seed in cast(list[str], settings["seeds"])]
     remaining = len(pending) * len(seeds)
     producers = min(eval_concurrency, remaining)
@@ -949,42 +857,23 @@ async def _evaluate_recipes(
             producers = remaining
             actor.set_producers(producers)
 
-    async with AsyncExitStack() as stack:
-        active_collector: RecipeCollector | None = collector if reuse_collector else None
-        collector_lock = asyncio.Lock()
-        catalog_checked = False
-
-        async def open_collector() -> RecipeCollector:
-            nonlocal active_collector, catalog_checked
-            async with collector_lock:
-                if active_collector is None:
-                    engine = replace(EngineOptions.from_config(configuration.engine), rng_mode=EXACT_RNG_MODE)
-                    active_collector = await stack.enter_async_context(
-                        RecipeCollector(engine, concurrency=eval_concurrency),
-                    )
-                if not catalog_checked:
-                    if (await active_collector.load_catalog()).id != version.catalog_id:
-                        raise ValueError("Evaluation catalog disagrees with the checkpoint")
-                    catalog_checked = True
-                return active_collector
-
-        async with asyncio.TaskGroup() as tasks:
-            running = [
-                (index, tasks.create_task(_evaluate_panel(
-                    experiment, version, actor, vocabulary, configuration, emit, target, open_collector,
-                    rollout_concurrency=eval_concurrency, credits=credits, on_run_completed=on_run_completed,
-                )))
-                for index, target in pending
-            ]
-        for index, task in running:
-            reports[index] = task.result()
+    async with asyncio.TaskGroup() as tasks:
+        running = [
+            (index, tasks.create_task(_evaluate_panel(
+                experiment, version, actor, vocabulary, configuration, emit, target, collector,
+                rollout_concurrency=eval_concurrency, credits=credits, on_run_completed=on_run_completed,
+            )))
+            for index, target in pending
+        ]
+    for index, task in running:
+        reports[index] = task.result()
     return [report for report in reports if report is not None]
 
 
 async def _evaluate_panel(
     experiment: Path, version: _PolicyVersion, actor: RecipeActor, vocabulary: RecipeVocabulary,
     configuration: TrainingConfig, emit: Emit, target: RunTarget | None,
-    open_collector: Callable[[], Awaitable[RecipeCollector]], *,
+    collector: RecipeCollector, *,
     rollout_concurrency: int | None = None, credits: asyncio.Semaphore | None = None,
     on_run_completed: Callable[[], None] | None = None,
 ) -> JSONObject:
@@ -1030,7 +919,6 @@ async def _evaluate_panel(
               "attempts": attempts, **target_fields})
         advance_producers()
 
-    collector = await open_collector()
     evaluation = await collector.collect_recipes(
         directory, seeds, vocabulary=vocabulary, decision_budget=integer(configuration.engine, "decisionBudget"),
         policy_id=version.policy_id, choose=actor, finish=actor.finish,
