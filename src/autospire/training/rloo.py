@@ -115,6 +115,22 @@ class _CriticRLOOModel[Step: RLOOStep](RLOOModel[Step], Protocol):
     ) -> mx.array: ...
 
 
+@runtime_checkable
+class _CachingCriticRLOOModel[Step: RLOOStep](_CriticRLOOModel[Step], Protocol):
+    def training_critic_values_and_cache(
+        self, requests: Sequence[TrainingLossRequest[Step]], *, readout_rows: Sequence[mx.array],
+        critic_inputs: Sequence[CriticInputs],
+    ) -> tuple[mx.array, object]: ...
+
+    def training_critic_values_cached(
+        self, cached: object, requests: Sequence[TrainingLossRequest[Step]], *,
+        readout_rows: Sequence[mx.array], critic_inputs: Sequence[CriticInputs],
+    ) -> mx.array: ...
+
+    @staticmethod
+    def critic_cache_arrays(cached: object) -> tuple[mx.array, ...]: ...
+
+
 @dataclass(frozen=True, slots=True)
 class RLOOOptions:
     difference_weight: float = 1.0
@@ -924,30 +940,40 @@ class _CohortAdjoint[Step: RLOOStep]:
 def _collect_critic_credit_and_targets[Step: RLOOStep](
     model: _CriticRLOOModel[Step], memory_plan: _RecipeMemoryPlan[Step], options: RLOOOptions,
     *, debug_validation: bool,
-) -> tuple[dict[int, tuple[float, ...]], dict[int, tuple[float, ...]], _CohortAdjoint[Step] | None]:
+) -> tuple[dict[int, tuple[float, ...]], dict[int, tuple[float, ...]], _CohortAdjoint[Step] | None, dict[tuple[int, int], object]]:
     """Compute frozen Critic values once per round to derive two-timescale GAE and TD(lambda) targets."""
     values: dict[int, list[float]] = {}
     reused_adjoint: _CohortAdjoint[Step] | None = None
+    cached_batches: dict[tuple[int, int], object] = {}
+    caching_model = model if isinstance(model, _CachingCriticRLOOModel) else None
     single_cohort = len(memory_plan.cohorts) == 1
-    for cohort in memory_plan.cohorts:
+    for cohort_index, cohort in enumerate(memory_plan.cohorts):
         if not cohort.critic_batches:
             continue
         adjoint = _CohortAdjoint.prepare(model, cohort.episodes, debug_validation=debug_validation)
         for block in cohort.episodes:
             if block.episode.critic is not None:
                 values[block.episode.index] = []
-        for blocks in cohort.critic_batches:
+        for batch_index, blocks in enumerate(cohort.critic_batches):
             entries = tuple((block, data) for block in blocks if (data := block.episode.critic) is not None)
             assert len(entries) == len(blocks)
             positions = tuple(mx.array(block.positions, dtype=mx.int32) for block in blocks)
             selected = adjoint.select(blocks, positions)
             requests = tuple(block.request for block in blocks)
             private = tuple(data.inputs[position] for block, data in entries for position in block.positions)
-            logits = model.training_critic_values(requests, readout_rows=selected, critic_inputs=private)
+            if caching_model is not None:
+                logits, cached = caching_model.training_critic_values_and_cache(
+                    requests, readout_rows=selected, critic_inputs=private,
+                )
+                expected = hl_gauss_expected_value(logits)
+                mx.eval(expected, *caching_model.critic_cache_arrays(cached))
+                cached_batches[(cohort_index, batch_index)] = cached
+            else:
+                logits = model.training_critic_values(requests, readout_rows=selected, critic_inputs=private)
+                expected = hl_gauss_expected_value(logits)
+                mx.eval(expected)
             if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] < 2:
                 raise RLOOError("Invalid frozen critic predictions")
-            expected = hl_gauss_expected_value(logits)
-            mx.eval(expected)
             ordered = cast(list[float], expected.tolist())
             if not all(map(isfinite, ordered)):
                 raise RLOOError("Invalid frozen critic predictions")
@@ -976,7 +1002,7 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
                 )
                 raw_advantages[episode.index] = plan.advantages
                 td_targets[episode.index] = plan.value_targets
-    return raw_advantages, td_targets, reused_adjoint
+    return raw_advantages, td_targets, reused_adjoint, cached_batches
 
 
 def _build_policy_advantages[Step: RLOOStep](
@@ -1057,16 +1083,25 @@ def _cohort_critic_backward[Step: RLOOStep](
     module: nn.Module, model: _CriticRLOOModel[Step], params: _ParameterTree,
     cohort: _RecipeCohort[Step], adjoint: _CohortAdjoint[Step], gradients: _ParameterTree | None,
     options: RLOOOptions, critic_scales: tuple[float, float], td_targets: Mapping[int, tuple[float, ...]],
-    *, debug_validation: bool,
+    *, debug_validation: bool, cohort_index: int = 0,
+    cached_critic_batches: dict[tuple[int, int], object] | None = None,
 ) -> tuple[list[mx.array], _ParameterTree | None]:
     """Train HL-Gauss Critic cross-entropy against TD(lambda) targets in bounded device batches."""
+    caching_model = model if isinstance(model, _CachingCriticRLOOModel) else None
+
     def objective(
         bound_params: _ParameterTree, readouts: Sequence[mx.array], *,
         requests: tuple[TrainingLossRequest[Step], ...], private: tuple[CriticInputs, ...],
         entries: tuple[tuple[_Block[Step], _CriticEpisode], ...],
+        cached: object | None,
     ) -> tuple[mx.array, mx.array]:
         module.update(bound_params)
-        logits = model.training_critic_values(requests, readout_rows=readouts, critic_inputs=private)
+        if cached is not None and caching_model is not None:
+            logits = caching_model.training_critic_values_cached(
+                cached, requests, readout_rows=readouts, critic_inputs=private,
+            )
+        else:
+            logits = model.training_critic_values(requests, readout_rows=readouts, critic_inputs=private)
         if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] < 2:
             raise RLOOError("Invalid critic logits shape")
         terms, stats = [], []
@@ -1083,20 +1118,22 @@ def _cohort_critic_backward[Step: RLOOStep](
         return mx.sum(mx.stack(terms)), mx.stack(stats)
 
     reports: list[mx.array] = []
-    for blocks in cohort.critic_batches:
+    for batch_index, blocks in enumerate(cohort.critic_batches):
         entries = tuple((block, data) for block in blocks if (data := block.episode.critic) is not None)
         assert len(entries) == len(blocks)
         positions = tuple(mx.array(block.positions, dtype=mx.int32) for block in blocks)
         selected = adjoint.select(blocks, positions)
         requests = tuple(block.request for block in blocks)
         private = tuple(data.inputs[position] for block, data in entries for position in block.positions)
+        cached = cached_critic_batches.pop((cohort_index, batch_index), None) if cached_critic_batches is not None else None
 
         try:
             (total, stats), (block_gradients, d_readouts) = mx.value_and_grad(
-                partial(objective, requests=requests, private=private, entries=entries), argnums=(0, 1),
+                partial(objective, requests=requests, private=private, entries=entries, cached=cached), argnums=(0, 1),
             )(params, selected)
             cotangents = adjoint.accumulate(blocks, positions, d_readouts)
         finally:
+            del cached
             module.update(params)
         gradients = _accumulate(gradients, block_gradients)
         flags = (
@@ -1325,6 +1362,7 @@ def _compute_update[Step: RLOOStep](
     td_targets: Mapping[int, tuple[float, ...]],
     policy_scales: _PolicyScales,
     reused_adjoint: _CohortAdjoint[Step] | None = None,
+    cached_critic_batches: dict[tuple[int, int], object] | None = None,
 ) -> _ComputedUpdate:
     """Accumulate all device batches at the frozen learner weights."""
     assert isinstance(model, nn.Module)
@@ -1363,6 +1401,7 @@ def _compute_update[Step: RLOOStep](
             value_reports, gradients = _cohort_critic_backward(
                 model, critic_model, parameters.critic, cohort, adjoint, gradients, options, critic_scales,
                 td_targets, debug_validation=debug_validation,
+                cohort_index=cohort_index, cached_critic_batches=cached_critic_batches,
             )
             critic_batches.extend(value_reports)
             critic_device_batches += len(cohort.critic_batches)
@@ -1555,10 +1594,11 @@ def train_rloo[Step: RLOOStep](
     )
 
     reused_adjoint: _CohortAdjoint[Step] | None = None
+    cached_critic_batches: dict[tuple[int, int], object] = {}
     raw_advantages: dict[int, tuple[float, ...]] = {}
     td_targets: dict[int, tuple[float, ...]] = {}
     if critic_model is not None:
-        raw_advantages, td_targets, reused_adjoint = _collect_critic_credit_and_targets(
+        raw_advantages, td_targets, reused_adjoint, cached_critic_batches = _collect_critic_credit_and_targets(
             critic_model, memory_plan, options, debug_validation=debug_validation,
         )
     advantages_by_episode = _build_policy_advantages(episodes, raw_advantages, options)
@@ -1570,35 +1610,40 @@ def train_rloo[Step: RLOOStep](
     gradient_clip_scale: float | None = None
     any_did_update = False
 
-    for epoch in range(options.update_epochs):
-        epoch_stale = stale_behavior or epoch > 0
-        epoch_params = model.trainable_parameters() if epoch > 0 else params
-        computed = _compute_update(
-            model, episodes, group_count=len(groups), tied_groups=tied_groups,
-            policy_decisions=policy_decisions, options=options,
-            debug_validation=debug_validation, memory_plan=memory_plan,
-            critic_model=critic_model, stale_behavior=epoch_stale,
-            parameters=model.training_parameter_groups(epoch_params),
-            advantages_by_episode=advantages_by_episode,
-            td_targets=td_targets,
-            policy_scales=policy_scales,
-            reused_adjoint=reused_adjoint if epoch == 0 else None,
-        )
-        if epoch == 0:
-            reused_adjoint = None
-            first_max_error = computed.metrics.max_behavior_log_probability_error
-        gradient_norm, gradient_clip_scale = _validate_and_publish(
-            model, optimizer, epoch_params, computed.gradients,
-            max_grad_norm=options.max_grad_norm, debug_validation=debug_validation,
-        )
-        if computed.metrics.did_update:
-            any_did_update = True
-            if encoder_ema is not None and options.difference_enabled:
-                encoder_ema.advance_scene_ema(options.scene_encoder_ema_decay)
-                mx.eval(encoder_ema.scene_ema_parameters())
-        final_metrics = computed.metrics
-        if not computed.metrics.did_update:
-            break
+    try:
+        for epoch in range(options.update_epochs):
+            epoch_stale = stale_behavior or epoch > 0
+            epoch_params = model.trainable_parameters() if epoch > 0 else params
+            computed = _compute_update(
+                model, episodes, group_count=len(groups), tied_groups=tied_groups,
+                policy_decisions=policy_decisions, options=options,
+                debug_validation=debug_validation, memory_plan=memory_plan,
+                critic_model=critic_model, stale_behavior=epoch_stale,
+                parameters=model.training_parameter_groups(epoch_params),
+                advantages_by_episode=advantages_by_episode,
+                td_targets=td_targets,
+                policy_scales=policy_scales,
+                reused_adjoint=reused_adjoint if epoch == 0 else None,
+                cached_critic_batches=cached_critic_batches if epoch == 0 else None,
+            )
+            if epoch == 0:
+                reused_adjoint = None
+                cached_critic_batches.clear()
+                first_max_error = computed.metrics.max_behavior_log_probability_error
+            gradient_norm, gradient_clip_scale = _validate_and_publish(
+                model, optimizer, epoch_params, computed.gradients,
+                max_grad_norm=options.max_grad_norm, debug_validation=debug_validation,
+            )
+            if computed.metrics.did_update:
+                any_did_update = True
+                if encoder_ema is not None and options.difference_enabled:
+                    encoder_ema.advance_scene_ema(options.scene_encoder_ema_decay)
+                    mx.eval(encoder_ema.scene_ema_parameters())
+            final_metrics = computed.metrics
+            if not computed.metrics.did_update:
+                break
+    finally:
+        cached_critic_batches.clear()
 
     assert final_metrics is not None
     qualified = sum(map(len, groups))

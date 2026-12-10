@@ -4,7 +4,6 @@ from collections.abc import Sequence
 from dataclasses import replace
 from itertools import accumulate
 from struct import pack
-from typing import NoReturn
 
 import mlx.core as mx
 import numpy as np
@@ -382,9 +381,16 @@ def test_critic_reuses_visible_relation_encoded_scene_with_stop_gradient_and_hid
     readout = model.history.empty_history(mx.float32)
     requests = (((step,), (0,), (False,), False),)
     assert step.scene.token_count == 4
-    expected_visible, = _encode_scene_tokens(
-        model, (step.encoding,), model._encoded_entities((model.prepare_decision(frame),)),
-    )
+    item = model.prepare_decision(frame)
+    pack, _, _ = model._scene_pack_encoded((item,), model._encoded_entities((item,)), readout)
+    expected_context = model.scene.final_norm(
+        model._scene_forward_packed(pack, count=1, online=False),
+    ).astype(mx.float32)
+    out_start, out_stop = pack.output_spans[0]
+    expected_visible = mx.concatenate((
+        expected_context[out_start:out_start + 1],
+        expected_context[out_start + model._entity_offset:out_stop],
+    ))
     evaluate_packed = CriticHead.forward_packed
     seen_visible_rows: list[bool] = []
 
@@ -395,8 +401,8 @@ def test_critic_reuses_visible_relation_encoded_scene_with_stop_gradient_and_hid
         inputs: Sequence[CriticInputs], definitions: nn.Embedding,
     ) -> mx.array:
         for lo, hi in zip(visible_starts[:-1], visible_starts[1:], strict=True):  # noqa: RUF007
-            assert hi - lo == 4
-            assert mx.allclose(packed_visible[lo:hi], expected_visible, atol=1e-6).item()
+            assert hi - lo == 5
+            assert mx.allclose(packed_visible[lo:hi], expected_visible, atol=1e-5).item()
             seen_visible_rows.append(True)
         # Hidden map_nodes(4, 5) were still embedded on demand as Critic room anchors.
         assert room_anchors is not None and room_anchors.shape == (2, 8)
@@ -405,25 +411,22 @@ def test_critic_reuses_visible_relation_encoded_scene_with_stop_gradient_and_hid
             packed_histories, history_count_per_decision, inputs, definitions,
         )
 
-    def unexpected(*args: object, **kwargs: object) -> NoReturn:
-        pytest.fail("a critic-only request must bypass the policy backbone")
-
     with monkeypatch.context() as scoped:
         scoped.setattr(CriticHead, "forward_packed", inspect_packed_inputs)
-        scoped.setattr(model, "_scene_forward_packed", unexpected)
         prediction = model.training_critic_values(requests, readout_rows=(readout,), critic_inputs=(private,))
     assert seen_visible_rows == [True]
     assert prediction.shape == (1, model.critic.bins)
     work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(False,))
-    assert (work.scene_rows, work.scene_pairs, work.scene_auxiliary_rows, work.public_rows) == (0, 0, 0, 4)
+    assert (work.scene_rows, work.scene_pairs, work.scene_auxiliary_rows, work.public_rows) == (0, 0, 0, 5)
 
-    # Critic gradients must be stopped at scene_encoder output (zero grad into scene_encoder).
+    # Critic gradients must be stopped at Actor trunk exit H (zero grad into scene_encoder, scene_summary, and scene).
     def critic_only_loss(policy: RecipePolicy) -> mx.array:
         return mx.sum(policy.training_critic_values(requests, readout_rows=(readout,), critic_inputs=(private,)))
 
     _, critic_grads = nn.value_and_grad(model, critic_only_loss)(model)
-    for name, grad in tree_flatten(critic_grads["scene_encoder"]):
-        assert mx.all(grad == 0).item(), name
+    for subtree in ("scene_encoder", "scene", "scene_summary"):
+        for name, grad in tree_flatten(critic_grads[subtree]):
+            assert mx.all(grad == 0).item(), f"{subtree}.{name}"
     assert mx.any(critic_grads["critic"]["readout"]["weight"] != 0).item()
 
     # Swapping a power relation between two identical enemies must change the Critic value!
@@ -474,3 +477,50 @@ def test_recipe_critic_update_with_frozen_history() -> None:
     for name, value in frozen.items():
         if not name.startswith("critic."):
             assert mx.array_equal(updated[name], value).item(), name
+
+
+def test_cached_critic_inputs_match_uncached_logits_and_gradients() -> None:
+    mx.random.seed(902)
+    model = RecipePolicy(8, 8, operations=("end",), roles=(), critic=CriticConfig(layers=2, readout_layers=2))
+    assert model.critic is not None
+    frame = _decode(
+        _rows(0, 1, 2, 3, 4), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]),
+        sections=(("context", 1), ("combat", 1), ("enemies", 2), ("map_nodes", 1)),
+    )
+    step = RecipeStep(frame, 0, None, RecipeTargets((), frame.entities, ()), after=frame)
+    private = CriticInputs(
+        frame.revision, None, None, None, None,
+        CriticUnknownRooms(np.array([0], dtype=np.uint32), np.array([1], dtype=np.uint8)),
+    )
+    readout = model.history.empty_history(mx.float32) + 0.1
+    requests = (((step,), (0,), (False,), False),)
+    params = model.trainable_parameters()
+
+    uncached_logits = model.training_critic_values(requests, readout_rows=(readout,), critic_inputs=(private,))
+    cached_logits, cached = model.training_critic_values_and_cache(
+        requests, readout_rows=(readout,), critic_inputs=(private,),
+    )
+    mx.eval(uncached_logits, cached_logits, *model.critic_cache_arrays(cached))
+    assert mx.allclose(uncached_logits, cached_logits, atol=1e-6).item()
+
+    def loss_uncached(p: dict[str, object], r: tuple[mx.array, ...]) -> mx.array:
+        model.update(p)
+        return mx.sum(model.training_critic_values(requests, readout_rows=r, critic_inputs=(private,)) ** 2)
+
+    def loss_cached(p: dict[str, object], r: tuple[mx.array, ...]) -> mx.array:
+        model.update(p)
+        return mx.sum(model.training_critic_values_cached(cached, requests, readout_rows=r, critic_inputs=(private,)) ** 2)
+
+    try:
+        v_u, (g_u, dr_u) = mx.value_and_grad(loss_uncached, argnums=(0, 1))(params, (readout,))
+        v_c, (g_c, dr_c) = mx.value_and_grad(loss_cached, argnums=(0, 1))(params, (readout,))
+        mx.eval(v_u, v_c, g_u, g_c, dr_u, dr_c)
+    finally:
+        model.update(params)
+
+    assert v_u.item() == pytest.approx(v_c.item(), abs=1e-6)
+    assert mx.allclose(dr_u[0], dr_c[0], atol=1e-6).item()
+    flat_u = dict(tree_flatten(g_u))
+    flat_c = dict(tree_flatten(g_c))
+    for key, val_u in flat_u.items():
+        assert mx.allclose(val_u, flat_c[key], atol=1e-6).item(), key

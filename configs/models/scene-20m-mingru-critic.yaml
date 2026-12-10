@@ -1,13 +1,13 @@
 # 场景 Transformer 使用 SwiGLU 和前置 RMSNorm（v8：按场景可见域 + 上下文交互动作头 + 薄独立后继块）。
-width: 320              # 公共场景的特征宽度
-heads: 10               # 场景注意力头数。BF16 的每头宽度须为 8 至 64 的 8 的倍数
-sceneLayers: "[A-L] | M" # 竖线左侧 12 层为主干，右侧独立 1 层薄块 M 用于动作条件化后继预测。
+width: 256              # 公共场景的特征宽度
+heads: 8                # 场景注意力头数。BF16 的每头宽度须为 8 至 64 的 8 的倍数
+sceneLayers: "[A-H] | I" # 竖线左侧 8 层为主干，右侧独立 1 层薄块 I 用于动作条件化后继预测。
 precision: bfloat16     # 场景计算精度，也用于未单独指定精度的实体嵌入
-# feedForwardWidth: 960    # 省略时按场景宽度自动计算（width=320 时默认为 864）
-characterExperts:       # 后 6 层主干 FFN 拆为 50/50 共享 + 按角色确定性激活的并行分支（同 FLOPs）
-  layers: "[G-L]"
-  sharedWidth: 432
-  expertWidth: 432
+# feedForwardWidth: 672    # 省略时按场景宽度自动计算（width=256 时默认为 672）
+characterExperts:       # 后 6 层主干 FFN 拆为 1/3 共享 + 2/3 按角色确定性激活的并行分支（同 FLOPs）
+  layers: "[C-H]"
+  sharedWidth: 224
+  expertWidth: 448
   characters: [Ironclad, Silent, Defect, Regent, Necrobinder]
 noncombatMapDepth: 2    # 非战斗场景（商店/篝火/奖励/事件）保留的前方可达地图跳数，0 表示隐藏
 logitSoftcap: 15.0      # 动作与多选前缀打分软截断 C*tanh(z/C)，防止策略过度尖锐坍缩
@@ -26,10 +26,10 @@ historyLayers: 2              # MinGRU 层数
 # 动作与多选前缀均读取主干输出后的上下文实体表征 H 与全局摘要槽，经 2 层 SwiGLU 交互头评分。
 # 后继预测在主干出口 H 处经非对称 PCGrad + 相对梯度范数截断平衡，预测逐行归一化 EMA 目标。
 
-# 特权价值头继承主干的单层配置，复用可见场景关系编码（在 scene_encoder 出口截断梯度）与特权列。
+# 特权价值头继承主干的单层配置，复用 Actor 主干归一化出口 H（含 h_summary，施加 stop_gradient 截断梯度）与特权列。
 # 采用 HL-Gauss 分类分布头预测 [0, 1] 剩余进度，以交叉熵拟合双时间尺度 TD(λ) 目标。
 critic:
-  layers: 2                           # 至少 1 层，继承主干宽度与头数
+  layers: 3                           # 至少 1 层，继承主干宽度与头数
   # bins: 51                          # HL-Gauss 分布桶数，默认 51（[0, 1] 均匀划分，σ = 0.75 Δ）
   # readoutHiddenWidth: 512           # 读出 MLP 宽度，默认沿用主干前馈宽度
-  # readoutLayers: 1                  # 隐藏层数，设为 0 使用线性读出
+  readoutLayers: 2                    # 隐藏层数，设为 0 使用线性读出

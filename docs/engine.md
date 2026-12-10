@@ -84,7 +84,7 @@ Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前�
 
 ### 特权 Critic 与主要配置
 
-模型必须启用特权 `critic`（`layers >= 1`）。独立的价值 Transformer 复用经 `stop_gradient` 截断的可见关系编码场景视图、MinGRU 历史和特权列（真实抽牌序列、遭遇前缀、敌招与合法问号房预览），读出层为 `[0, 1]` 区间上的 HL-Gauss 分类分布头（默认 `bins=51`，$\sigma=0.75\Delta$），以交叉熵拟合双时间尺度 $\text{TD}(\lambda)$ 剩余进度目标。 [模型配置](../configs/models/scene-20m-mingru-critic.yaml) · [训练配置](../configs/training/rloo-all-characters.yaml)
+模型必须启用特权 `critic`（`layers >= 1`）。独立的价值 Transformer 复用经 `stop_gradient` 截断的 Actor 主干归一化出口 `H`（含 `h_summary` 与可见场景实体表征）、MinGRU 历史和特权列（真实抽牌序列、遭遇前缀、敌招与合法问号房预览），读出层为 `[0, 1]` 区间上的 HL-Gauss 分类分布头（默认 `bins=51`，$\sigma=0.75\Delta$），以交叉熵拟合双时间尺度 $\text{TD}(\lambda)$ 剩余进度目标。 [模型配置](../configs/models/scene-20m-mingru-critic.yaml) · [训练配置](../configs/training/rloo-all-characters.yaml)
 
 | 配置位置 | 字段 | 默认值与含义 |
 | --- | --- | --- |

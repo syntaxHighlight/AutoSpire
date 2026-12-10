@@ -290,7 +290,7 @@ def test_combat_policy_and_successor_share_compact_rows_and_keep_action_addresse
     assert state.context_tokens.shape == (11, 8)
     assert {0, 1} == set(_prefix_distribution(model, state, 1, legal=(0, 1))[0])
     work, = model.training_memory_work((step,), include_policy=(True,), include_difference=(True,))
-    assert (work.scene_rows, work.successor_rows, work.public_rows) == (11, 13, 9)
+    assert (work.scene_rows, work.successor_rows, work.public_rows) == (11, 13, 10)
     probability, difference, entropy = model.training_batch_losses([((step,), (0,), (True,), True)])[0]
     assert probability[0] is not None and probability[0].item() == pytest.approx(_action_logp(model, state, 0).item())
     assert entropy[0] is not None and entropy[0].item() >= 0.0

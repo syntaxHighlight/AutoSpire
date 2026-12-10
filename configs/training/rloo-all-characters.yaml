@@ -1,7 +1,7 @@
-# 五角色共用一个策略。每轮抽取 16 个开局，每个开局 2 局。
-rounds: 1024
+# 五角色共用一个策略。每轮抽取 16 个开局，每个开局 4 局。
+rounds: 2560
 groupsPerRound: 16
-groupSize: 2
+groupSize: 4
 trainingSeed: 20261205
 
 rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder]
@@ -37,9 +37,9 @@ updateEpochs: 1
 policyReduction: balancedByPhase
 advantageNormFloor: 0.02
 combatEntropyWeight: 0.005
-betweenCombatEntropyWeight: 0.02
+betweenCombatEntropyWeight: 0.008
 
-criticValueWeight: 0.5
+criticValueWeight: 1.0
 criticValueReduction: balancedByPhase
 criticWarmupRounds: 32
 combatCreditWeight: 0.5

@@ -236,6 +236,14 @@ def _symbols(values: Sequence[str]) -> dict[str, int]:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class PreparedCriticInputs:
+    packed_visible: mx.array
+    visible_starts: tuple[int, ...]
+    packed_enemy_anchors: mx.array | None
+    packed_room_anchors: mx.array | None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class _PreparedSettledVectors:
     batch: PreparedRecipeBatch
     offsets: tuple[int, ...]
@@ -1481,38 +1489,39 @@ class RecipePolicy(nn.Module):
         packed = mx.stop_gradient(_unit_rms_norm(gathered))
         return packed, tuple(bounds)
 
-    def _critic_forward(
+    def _prepare_critic_inputs(
         self, steps: Sequence[RecipeStep], critic_inputs: Sequence[CriticInputs], packed_readouts: mx.array,
-    ) -> mx.array:
-        """Feed Critic the visible relation-encoded scene tokens (stop_gradient on scene_encoder) + privileged anchors."""
+    ) -> PreparedCriticInputs:
+        """Compute stop-gradient Actor trunk output H (h_summary + visible entities) and privileged anchors."""
         scenes = [step.scene for step in steps]
-        encodings = [step.encoding for step in steps]
-        batches = [
-            step.prepared.entities if step.prepared is not None
-            else self.entities.prepare_batch((scene_recipe_rows(step.decision.entities, enc),))
-            for step, enc in zip(steps, encodings, strict=True)
+        prepared = [
+            step.prepared or self.prepare_decision(
+                step.decision, layout=step.scene, encoding=step.encoding, character=step.character,
+            )
+            for step in steps
         ]
-        raw_entities = self.entities.encode_packed_batches(batches)
-        encoded, encoded_starts = self.scene_encoder.encode_raw(encodings, raw_entities)
+        raw_entities = self._encoded_entities(prepared)
+        pack, _, _ = self._scene_pack_encoded(prepared, raw_entities, mx.stop_gradient(packed_readouts))
+        packed_output = self._scene_forward_packed(pack, count=len(prepared), online=False)
+        context_packed = self.scene.final_norm(packed_output).astype(mx.float32)
 
+        entity_offset = self._entity_offset
         gather_parts: list[NDArray[np.int32]] = []
         visible_starts = [0]
-        for local_i, enc in enumerate(encodings):
-            base = encoded_starts[local_i]
-            count = encoded_starts[local_i + 1] - base
-            if enc.output_rows is None:
-                gather_parts.append(np.arange(base, base + count, dtype=np.int32))
-                visible_starts.append(visible_starts[-1] + count)
-            else:
-                gather_parts.append(np.asarray(enc.output_rows, dtype=np.int32) + base)
-                visible_starts.append(visible_starts[-1] + len(enc.output_rows))
+        for out_start, out_stop in pack.output_spans:
+            gather_parts.append(np.array([out_start], dtype=np.int32))
+            e_start = out_start + entity_offset
+            e_len = out_stop - e_start
+            if e_len:
+                gather_parts.append(np.arange(e_start, out_stop, dtype=np.int32))
+            visible_starts.append(visible_starts[-1] + 1 + e_len)
 
-        if gather_parts and len(encoded):
-            packed_visible = mx.stop_gradient(encoded[mx.array(np.concatenate(gather_parts))])
+        if gather_parts and len(context_packed):
+            packed_visible = mx.stop_gradient(context_packed[mx.array(np.concatenate(gather_parts))])
         else:
             packed_visible = mx.zeros((0, self.entities.width), dtype=mx.float32)
 
-        # Build enemy and unknown-room anchors.
+        # Build enemy and unknown-room anchors (index 0 at vis_base is h_summary; visible entities start at +1).
         enemy_anchor_indices: list[int] = []
         room_vis_slots: list[tuple[int, int]] = []  # (anchor_out_pos, visible_index)
         room_hidden_by_dec: list[tuple[int, tuple[int, ...]]] = []  # (local_decision_i, native_rows)
@@ -1534,14 +1543,14 @@ class RecipePolicy(nn.Module):
                 for local_row in entry.enemy_moves.enemy_row.tolist():
                     pos = sc.row_position(enemy_off + int(local_row))
                     assert pos >= 0
-                    enemy_anchor_indices.append(vis_base + pos)
+                    enemy_anchor_indices.append(vis_base + 1 + pos)
             if entry.unknown_rooms is not None and entry.unknown_rooms.map_node_row.size:
                 dec_hidden_rows: list[int] = []
                 for local_row in entry.unknown_rooms.map_node_row.tolist():
                     native_row = map_off + int(local_row)
                     pos = sc.row_position(native_row)
                     if pos >= 0:
-                        room_vis_slots.append((total_room_records, vis_base + pos))
+                        room_vis_slots.append((total_room_records, vis_base + 1 + pos))
                     else:
                         dec_hidden_rows.append(native_row)
                         room_hidden_out_pos.append(total_room_records)
@@ -1579,10 +1588,32 @@ class RecipePolicy(nn.Module):
                     combined = combined.at[mx.array(hid_out)].add(hidden_vecs)
                     packed_room_anchors = mx.stop_gradient(combined)
 
+        return PreparedCriticInputs(
+            packed_visible=packed_visible,
+            visible_starts=tuple(visible_starts),
+            packed_enemy_anchors=packed_enemy_anchors,
+            packed_room_anchors=packed_room_anchors,
+        )
+
+    def _critic_from_prepared(
+        self, prepared: PreparedCriticInputs, critic_inputs: Sequence[CriticInputs], packed_readouts: mx.array,
+    ) -> mx.array:
+        assert self.critic is not None
         return self.critic.forward_packed(
-            packed_visible, visible_starts, packed_enemy_anchors, packed_room_anchors,
+            prepared.packed_visible, prepared.visible_starts,
+            prepared.packed_enemy_anchors, prepared.packed_room_anchors,
             packed_readouts, self.history.slots, critic_inputs, self.entities.embedding,
         )
+
+    def _critic_forward(
+        self, steps: Sequence[RecipeStep], critic_inputs: Sequence[CriticInputs], packed_readouts: mx.array,
+    ) -> mx.array:
+        """Feed Critic Actor trunk normalized output H (h_summary + visible entities, stop_gradient) + privileged anchors."""
+        assert self.critic is not None
+        if not steps:
+            return mx.zeros((0, self.critic.bins), dtype=mx.float32)
+        prepared = self._prepare_critic_inputs(steps, critic_inputs, packed_readouts)
+        return self._critic_from_prepared(prepared, critic_inputs, packed_readouts)
 
     def training_batch_losses(
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[mx.array] | None = None,
@@ -1703,6 +1734,42 @@ class RecipePolicy(nn.Module):
         packed_histories = self._packed_training_readouts(requests, readout_rows)
         return self._critic_forward(steps, critic_inputs, packed_histories)
 
+    def training_critic_values_and_cache(
+        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[mx.array],
+        critic_inputs: Sequence[CriticInputs],
+    ) -> tuple[mx.array, PreparedCriticInputs]:
+        """Compute frozen Critic logits and return materialized stop-gradient H/anchor inputs for backward reuse."""
+        assert self.critic is not None
+        steps = [steps[position] for steps, positions, _, _ in requests for position in positions]
+        packed_histories = self._packed_training_readouts(requests, readout_rows)
+        if not steps:
+            empty = PreparedCriticInputs(mx.zeros((0, self.entities.width), dtype=mx.float32), (0,), None, None)
+            return mx.zeros((0, self.critic.bins), dtype=mx.float32), empty
+        prepared = self._prepare_critic_inputs(steps, critic_inputs, packed_histories)
+        return self._critic_from_prepared(prepared, critic_inputs, packed_histories), prepared
+
+    def training_critic_values_cached(
+        self, cached: object, requests: Sequence[TrainingLossRequest[RecipeStep]], *,
+        readout_rows: Sequence[mx.array], critic_inputs: Sequence[CriticInputs],
+    ) -> mx.array:
+        """Compute Critic logits reusing frozen Actor trunk output H and anchors from Pass 1."""
+        assert isinstance(cached, PreparedCriticInputs)
+        assert self.critic is not None
+        if not critic_inputs:
+            return mx.zeros((0, self.critic.bins), dtype=mx.float32)
+        packed_histories = self._packed_training_readouts(requests, readout_rows)
+        return self._critic_from_prepared(cached, critic_inputs, packed_histories)
+
+    @staticmethod
+    def critic_cache_arrays(cached: object) -> tuple[mx.array, ...]:
+        assert isinstance(cached, PreparedCriticInputs)
+        arrays: list[mx.array] = [cached.packed_visible]
+        if cached.packed_enemy_anchors is not None:
+            arrays.append(cached.packed_enemy_anchors)
+        if cached.packed_room_anchors is not None:
+            arrays.append(cached.packed_room_anchors)
+        return tuple(arrays)
+
     def training_memory(self, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
         history = self.history
         layer = self.scene.blocks[0]
@@ -1765,7 +1832,7 @@ class RecipePolicy(nn.Module):
             work.append(RecipeDecisionWork(
                 history_rows, pool_rows, base, ((base + 31) // 32 * 32) ** 2, auxiliary,
                 successor_rows=successor, successor_pairs=((successor + 31) // 32 * 32) ** 2,
-                public_rows=scene.token_count,
+                public_rows=scene.token_count + 1,
                 successor_readout_rows=len(step.visible_before_rows) + len(step.visible_removed_rows) if difference else 0,
                 teacher_rows=teacher.row_count if teacher is not None else 0,
                 teacher_auxiliary_rows=teacher.message_count if teacher is not None else 0,
