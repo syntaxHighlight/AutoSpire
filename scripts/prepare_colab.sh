@@ -63,13 +63,17 @@ if ! command -v dotnet >/dev/null 2>&1 || ! dotnet --list-sdks 2>/dev/null | gre
     curl --fail --silent --show-error --location https://dot.net/v1/dotnet-install.sh |
         bash -s -- --channel 9.0 --install-dir "$runtime/dotnet" --no-path
 fi
-if ! command -v uv >/dev/null 2>&1; then
+python_spec=$(cat .python-version)
+if ! command -v uv >/dev/null 2>&1 || (
+    ! uv python find "$python_spec" >/dev/null 2>&1 &&
+    ! uv python list --only-downloads "$python_spec" 2>/dev/null | grep -q 'cpython-'
+); then
     curl --fail --silent --show-error --location https://astral.sh/uv/install.sh |
         UV_INSTALL_DIR="$runtime/uv" UV_UNMANAGED_INSTALL="$runtime/uv" sh
 fi
 
 bash vendor/sts2-cli/setup.sh "$game_dir"
-uv sync --locked --no-dev --python "$(cat .python-version)" "${extras[@]}"
+uv sync --locked --no-dev --python "$python_spec" "${extras[@]}"
 uv run --no-sync autospire model-info
 if [[ $mode == cuda ]]; then
     uv run --no-sync python - <<'PY'
