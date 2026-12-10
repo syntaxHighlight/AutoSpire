@@ -70,7 +70,7 @@ def render_model_preview(
         sizes["embedding"]["unbound_parameters"] = f"{config.embedding_width or width} × entity vocabulary rows"
         if training:
             sizes["critic"]["unbound_parameters"] = f"{width} × enemy move vocabulary rows"
-    metadata = [
+    metadata: list[JSONValue] = [
         {"name": "Trainable parameters" if vocabulary_sizes is not None else "Known trainable parameters",
          "value": f"{total:,}"},
         {"name": "Parameter share basis", "value": "Unique parameters in this view" if vocabulary_sizes is not None
@@ -178,15 +178,15 @@ def render_model_preview(
         "signature": "netron:autospire", "format": "AutoSpire Architecture", "producer": "AutoSpire",
         "description": f"{title} ({'training' if training else 'sampling'})",
         "metadata": metadata,
-        "modules": [{"inputs": [_port(name) for name in inputs],
-                     "outputs": [_port(name) for name in outputs], "nodes": nodes}],
+        "modules": [{"inputs": list[JSONValue](_port(name) for name in inputs),
+                     "outputs": list[JSONValue](_port(name) for name in outputs), "nodes": nodes}],
     }
     return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
 
 
 def open_model_preview(document: str) -> None:
     try:
-        import netron
+        import netron  # ty: ignore[import-not-found]  # Optional 'preview' extra.
     except ModuleNotFoundError as error:
         if error.name != "netron":
             raise

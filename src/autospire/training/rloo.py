@@ -16,6 +16,7 @@ from mlx.utils import tree_flatten, tree_map
 from autospire.config import normalize_character_name
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
+from autospire.mlx_model._mlx_types import bool_list, flatten_arrays, scalar_float
 from autospire.mlx_model.critic import hl_gauss_cross_entropy, hl_gauss_expected_value
 from autospire.representation.packing import (
     critic_private_record_count,
@@ -726,12 +727,12 @@ def _cohort_critic_backward[Step: RLOOStep](
             module.update(params)
         gradients = _accumulate(gradients, block_gradients)
         flags = (
-            mx.stack((mx.isfinite(total) & mx.all(mx.isfinite(stats)), _finite({"historyCotangents": cotangents})))
+            mx.stack([mx.isfinite(total) & mx.all(mx.isfinite(stats)), _finite({"historyCotangents": cotangents})])
             if debug_validation else None
         )
         mx.eval(gradients, cotangents, stats, flags)
         if flags is not None:
-            total_finite, cotangents_finite = flags.tolist()
+            total_finite, cotangents_finite = bool_list(flags)
             if not total_finite:
                 raise RLOOError("Nonfinite RLOO objective or metrics")
             if not cotangents_finite:
@@ -834,7 +835,7 @@ def _differentiate_device_batch[Step: RLOOStep](
 
             gradients = _accumulate(gradients, block_gradients)
             if debug_validation:
-                flags = mx.stack((mx.isfinite(total), _finite({"historyCotangents": cotangents})))
+                flags = mx.stack([mx.isfinite(total), _finite({"historyCotangents": cotangents})])
             mx.eval(gradients, cotangents, values, worst_positions, flags, pcgrad_stats)
 
     max_error = None
@@ -849,7 +850,7 @@ def _differentiate_device_batch[Step: RLOOStep](
                                          errors[row], options.behavior_log_probability_tolerance,
                                          batch_context=_batch_context(blocks))
     if flags is not None:
-        total_finite, cotangents_finite = flags.tolist()
+        total_finite, cotangents_finite = bool_list(flags)
         if not total_finite:
             raise RLOOError("Nonfinite RLOO objective or metrics")
         if not cotangents_finite:
@@ -866,13 +867,13 @@ def _batch_context[Step: RLOOStep](blocks: tuple[_Block[Step], ...]) -> JSONObje
     }
 
 
-def _finite(tree: _ParameterTree) -> mx.array:
-    checks = [mx.all(mx.isfinite(leaf)) for _, leaf in tree_flatten(tree)]
+def _finite(tree: object) -> mx.array:
+    checks = [mx.all(mx.isfinite(leaf)) for _, leaf in flatten_arrays(tree)]
     return mx.all(mx.stack(checks)) if checks else mx.array(True)
 
 
 def _gradient_norm_parts(tree: _ParameterTree) -> tuple[mx.array, mx.array]:
-    leaves = [leaf for _, leaf in tree_flatten(tree) if leaf.size]
+    leaves = [leaf for _, leaf in flatten_arrays(tree) if leaf.size]
     if not leaves:
         zero = mx.array(0.0, dtype=mx.float32)
         return zero, zero
@@ -904,7 +905,7 @@ def _zero_fill_missing(params: _ParameterTree, gradients: _ParameterTree) -> _Pa
         return mx.zeros(node.shape, dtype=mx.float32)
 
     return {
-        name: cast(_ParameterNode, zero_without_character_experts(value))
+        name: zero_without_character_experts(value)
         for name, value in params.items()
         if name not in gradients
     }
@@ -1018,7 +1019,7 @@ def _compute_update[Step: RLOOStep](
             contraction, contribution = history_gradient
             gradients = _accumulate(gradients, contribution)
             mx.eval(gradients)
-            if debug_validation and not isfinite(contraction.item()):
+            if debug_validation and not isfinite(scalar_float(contraction)):
                 raise RLOOError("Nonfinite RLOO history gradient")
             adjoint_cohorts += 1
             del history_gradient, contraction, contribution
@@ -1115,7 +1116,7 @@ def _validate_and_publish(
             raise RLOOError("Nonfinite RLOO gradient")
         if norm_parts is not None:
             normalizer, squared = norm_parts
-            norm = float(normalizer.item()) * sqrt(float(squared.item()))
+            norm = scalar_float(normalizer) * sqrt(scalar_float(squared))
             clip_scale = max_grad_norm / norm if max_grad_norm is not None and norm > max_grad_norm else 1.0
         if clip_scale is not None and clip_scale < 1.0:
             if 0.0 < clip_scale < 2**-126:
@@ -1153,7 +1154,7 @@ def train_rloo[Step: RLOOStep](
     if encoder_ema is not None and options.difference_enabled:
         mx.eval(encoder_ema.scene_ema_parameters())
     params: _ParameterTree = model.trainable_parameters()
-    gradients = 4 * sum(array.size for _, array in tree_flatten(params))
+    gradients = 4 * sum(array.size for _, array in flatten_arrays(params))
     memory = model.training_memory(mx.get_active_memory(), gradients)
     memory_plan = _plan_recipe_update(
         model, episodes, memory=memory, budget_bytes=training_memory_budget_bytes,

@@ -214,10 +214,15 @@ class CharacterExpertsConfig:
         raw_characters = fields.get("characters")
         if raw_characters is None:
             characters = DEFAULT_CHARACTER_EXPERT_CHARACTERS
-        elif not isinstance(raw_characters, list) or not all(isinstance(item, str) for item in raw_characters):
+        elif not isinstance(raw_characters, list):
             raise ValueError("characterExperts.characters must be a list of character names")
         else:
-            characters = tuple(raw_characters)
+            parsed: list[str] = []
+            for item in raw_characters:
+                if not isinstance(item, str):
+                    raise ValueError("characterExperts.characters must be a list of character names")
+                parsed.append(item)
+            characters = tuple(parsed)
         return cls(
             layers=string(fields, "layers"),
             shared_width=integer(fields, "sharedWidth", minimum=1),
@@ -296,10 +301,17 @@ class ModelConfig:
         if ((history_width or width) % (history_heads or heads)
                 or (history_width or width) * max(6, history_slots) > 2**31 - 1):
             raise ValueError("historyHeads must divide historyWidth and the history dimensions must fit int32")
-        embedding_precision = fields.get("embeddingPrecision")
-        embedding_normalization = string(fields, "embeddingNormalization", "rmsnorm")
-        if embedding_precision is not None and embedding_precision not in ("float32", "bfloat16"):
+        raw_embedding_precision = fields.get("embeddingPrecision")
+        embedding_precision: Precision | None
+        if raw_embedding_precision is None:
+            embedding_precision = None
+        elif raw_embedding_precision == "float32":
+            embedding_precision = "float32"
+        elif raw_embedding_precision == "bfloat16":
+            embedding_precision = "bfloat16"
+        else:
             raise ValueError("embeddingPrecision must be float32 or bfloat16")
+        embedding_normalization = string(fields, "embeddingNormalization", "rmsnorm")
         if embedding_normalization not in ("none", "rmsnorm"):
             raise ValueError("embeddingNormalization must be none or rmsnorm")
         critic = CriticConfig.from_json(json_object(fields.get("critic"), "critic"))
@@ -356,12 +368,18 @@ def _optimizer_configuration(fields: JSONObject) -> JSONObject:
     if name != "muon":
         raise ValueError("optimizer must be muon")
     rate = real(fields, "learningRate")
-    betas = fields.get("adamBetas")
-    if betas is None:
+    raw_betas = fields.get("adamBetas")
+    betas: list[int | float]
+    if raw_betas is None:
         betas = [0.9, 0.999]
-    if (not isinstance(betas, list) or len(betas) != 2
-            or any(type(value) not in (int, float) or not 0 <= value < 1 for value in betas)):
+    elif not isinstance(raw_betas, list) or len(raw_betas) != 2:
         raise ValueError("adamBetas must contain two numbers in [0, 1)")
+    else:
+        betas = []
+        for value in raw_betas:
+            if type(value) not in (int, float) or not isinstance(value, (int, float)) or not 0 <= value < 1:
+                raise ValueError("adamBetas must contain two numbers in [0, 1)")
+            betas.append(value)
     epsilon = real(fields, "adamEpsilon", 1e-8)
     if not rate:
         raise ValueError("learningRate must be positive")

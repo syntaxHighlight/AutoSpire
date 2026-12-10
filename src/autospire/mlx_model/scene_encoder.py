@@ -160,7 +160,7 @@ class SceneEncoder(nn.Module):
             fwd_sum = all_src[src_idx] + all_tgt[tgt_idx]
             bwd_sum = all_src[tgt_idx] + all_tgt[src_idx]
         else:
-            both = mx.concatenate((entities[src_idx], entities[tgt_idx]), axis=0)
+            both = mx.concatenate([entities[src_idx], entities[tgt_idx]], axis=0)
             proj_s = policy_linear(self.relation_source, both)
             proj_t = policy_linear(self.relation_target, both)
             fwd_sum = proj_s[:edge_count] + proj_t[edge_count:]

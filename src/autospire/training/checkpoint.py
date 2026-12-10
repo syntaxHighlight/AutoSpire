@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING, BinaryIO
+from typing import TYPE_CHECKING, BinaryIO, Self
 
 from autospire.json_types import JSONObject, JSONValue, load_json
 
@@ -47,7 +47,7 @@ class ExperimentLock:
         self.directory = experiment_directory
         self._descriptor: int | None = None
 
-    def __enter__(self) -> ExperimentLock:
+    def __enter__(self) -> Self:
         if self._descriptor is not None:
             raise RuntimeError("The experiment lock is already held by this context")
         self.directory.mkdir(parents=True, exist_ok=True)

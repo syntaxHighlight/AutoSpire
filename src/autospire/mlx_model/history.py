@@ -103,7 +103,7 @@ class HistoryEncoder(nn.Module):
         if len(changes):
             indices = [index for step, (start, end) in enumerate(pairwise(change_starts))
                        for index in (step, *range(count + start, count + end))]
-            records = mx.concatenate((actions, changes))[mx.array(indices, dtype=mx.int32)]
+            records = mx.concatenate([actions, changes])[mx.array(indices, dtype=mx.int32)]
         key_starts = tuple(step + start for step, start in enumerate(change_starts))
         query_starts = tuple(range(0, (count + 1) * self.slots, self.slots))
         queries = mx.broadcast_to(
@@ -168,7 +168,7 @@ class HistoryEncoder(nn.Module):
         return [ordered[i] for i in range(len(prefixes))]
 
     def _advance_recurrent(self, prefixes: Sequence[RecurrentPrefix]) -> list[CausalCache]:
-        inputs = mx.stack([mx.stack(prefix.steps) for prefix in prefixes])
+        inputs = mx.stack([mx.stack(list(prefix.steps)) for prefix in prefixes])
         existing = [None if prefix.cache is None else prefix.cache.recurrent for prefix in prefixes]
         initial = None
         if any(state is not None for state in existing):

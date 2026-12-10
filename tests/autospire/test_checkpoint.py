@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from autospire.config import MOONLIGHT_MUON_KIND, ModelConfig, TrainingConfig, read_config
+from autospire.config import (
+    MOONLIGHT_MUON_KIND,
+    ModelConfig,
+    TrainingConfig,
+    read_config,
+)
 from autospire.json_types import JSONObject, json_object
 from autospire.training import checkpoint
 from autospire.training.checkpoint import (
@@ -83,12 +88,10 @@ def test_checkpoint_persists_optimizer_updates_and_optional_curriculum_state(tmp
 
 def test_experiment_lock_is_exclusive_and_released_on_exception(tmp_path: Path) -> None:
     experiment = tmp_path / "experiment"
-    with pytest.raises(RuntimeError, match="exercise exception"):
-        with ExperimentLock(experiment):
-            with pytest.raises(ExperimentLockedError):
-                with ExperimentLock(experiment):
-                    pytest.fail("concurrent trainer acquired the same lock")
-            raise RuntimeError("exercise exception")
+    with pytest.raises(RuntimeError, match="exercise exception"), ExperimentLock(experiment):
+        with pytest.raises(ExperimentLockedError), ExperimentLock(experiment):
+            pytest.fail("concurrent trainer acquired the same lock")
+        raise RuntimeError("exercise exception")
     with ExperimentLock(experiment):
         assert (experiment / "train.lock").is_file()
 
@@ -97,9 +100,8 @@ def test_experiment_lock_rejects_a_symlink(tmp_path: Path) -> None:
     target = tmp_path / "other"
     target.write_bytes(b"original")
     (tmp_path / "train.lock").symlink_to(target)
-    with pytest.raises(OSError) as caught:
-        with ExperimentLock(tmp_path):
-            pytest.fail("trainer acquired a symlink lock")
+    with pytest.raises(OSError) as caught, ExperimentLock(tmp_path):
+        pytest.fail("trainer acquired a symlink lock")
     assert caught.value.errno in (errno.ELOOP, errno.EMLINK)
     assert target.read_bytes() == b"original"
 

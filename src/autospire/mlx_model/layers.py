@@ -191,11 +191,11 @@ def _fuse_ffn_parameters(
     expert_gate_w, expert_up_w = mx.split(expert.feed_forward_in.weight, 2, axis=0)
     expert_gate_b, expert_up_b = mx.split(expert.feed_forward_in.bias, 2, axis=0)
     fused_in = (
-        mx.concatenate((shared_gate_w, expert_gate_w, shared_up_w, expert_up_w), axis=0),
-        mx.concatenate((shared_gate_b, expert_gate_b, shared_up_b, expert_up_b), axis=0),
+        mx.concatenate([shared_gate_w, expert_gate_w, shared_up_w, expert_up_w], axis=0),
+        mx.concatenate([shared_gate_b, expert_gate_b, shared_up_b, expert_up_b], axis=0),
     )
     fused_out = (
-        mx.concatenate((shared_out_w, expert.feed_forward_out.weight), axis=1),
+        mx.concatenate([shared_out_w, expert.feed_forward_out.weight], axis=1),
         shared_out_b + expert.feed_forward_out.bias,
     )
     return fused_in, fused_out

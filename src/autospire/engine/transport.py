@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -423,7 +424,7 @@ class EngineTransport:
                 raise
             work.add_done_callback(finished)
             reply = await asyncio.shield(work)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - Forward worker decode failures to the pending response future.
             if not pending.response.done():
                 pending.response.set_exception(error)
         else:
@@ -519,17 +520,13 @@ class EngineTransport:
     async def _stop_process(self) -> None:
         self._input.close()
         if self._process.returncode is None:
-            try:
+            with contextlib.suppress(ProcessLookupError):
                 self._process.terminate()
-            except ProcessLookupError:
-                pass
             try:
                 await asyncio.wait_for(self._process.wait(), 0.2)
             except TimeoutError:
-                try:
+                with contextlib.suppress(ProcessLookupError):
                     self._process.kill()
-                except ProcessLookupError:
-                    pass
         await self._process.wait()
         await asyncio.gather(self._reader, self._logger)
 

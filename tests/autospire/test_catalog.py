@@ -74,10 +74,9 @@ def test_catalog_sources_read_loads_repo_files() -> None:
 def test_live_static_catalog_builds_card_parameters() -> None:
     async def run() -> None:
         options = EngineOptions(Path("vendor/sts2-cli"), repository=_ROOT)
-        async with EnginePool(options, 1) as pool:
-            async with await pool.acquire() as lease:
-                profiles = await lease.session.load_catalog()
-                catalog = build_definition_catalog(profiles, CatalogSources.read(_ROOT))
-                assert len(catalog.canonical_card_parameters) == 603
+        async with EnginePool(options, 1) as pool, await pool.acquire() as lease:
+            profiles = await lease.session.load_catalog()
+            catalog = build_definition_catalog(profiles, CatalogSources.read(_ROOT))
+            assert len(catalog.canonical_card_parameters) == 603
 
     asyncio.run(run())

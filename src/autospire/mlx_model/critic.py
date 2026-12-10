@@ -124,7 +124,7 @@ class CriticHead(nn.Module):
         owners = mx.array(np.repeat(np.arange(len(tokens), dtype=np.int32), counts))
         kinds = mx.array(np.fromiter((token.kind for token in tokens), dtype=np.int32, count=len(tokens)))
         # Nonlinearity binds attributes to their position or public anchor before reducing the records.
-        values = nn.gelu(mx.concatenate(records))
+        values = nn.gelu(mx.concatenate(list(records)))
         pooled = mx.zeros((len(tokens), values.shape[1]), dtype=mx.float32).at[owners].add(values)
         return pooled / mx.array(counts, dtype=mx.float32)[:, None] + self.token_kind(kinds)
 

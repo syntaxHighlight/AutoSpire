@@ -127,11 +127,12 @@ class EntityVocabulary:
         )
 
     def to_json(self) -> JSONObject:
+        tag_ids: JSONObject = {key: list[JSONValue](values) for key, values in self.tag_ids_by_definition.items()}
         result: JSONObject = {
-            "categories": sorted(self.categories, key=self.categories.__getitem__),
-            "definitions": sorted(self.definitions, key=self.definitions.__getitem__),
-            "mechanismTagNames": list(self.mechanism_tag_names),
-            "tagIDsByDefinition": {key: list(values) for key, values in self.tag_ids_by_definition.items()},
+            "categories": list[JSONValue](sorted(self.categories, key=self.categories.__getitem__)),
+            "definitions": list[JSONValue](sorted(self.definitions, key=self.definitions.__getitem__)),
+            "mechanismTagNames": list[JSONValue](self.mechanism_tag_names),
+            "tagIDsByDefinition": tag_ids,
         }
         if self.definition_catalog_id is not None:
             result["definitionCatalogID"] = self.definition_catalog_id

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence, Sized
 from dataclasses import dataclass, replace
 from math import fsum, isfinite, sqrt
-from typing import Literal, Protocol, cast
+from typing import Literal, Protocol
 
 from autospire.config import integer, real, string
 from autospire.critic_inputs import CriticInputs
@@ -171,7 +171,7 @@ class RLOOOptions:
             difference_grad_cap=real(fields, "differenceGradCap", 0.2),
             ppo_clip_epsilon=ppo_clip_epsilon,
             update_epochs=update_epochs,
-            policy_reduction=cast(PolicyReduction, policy_reduction),
+            policy_reduction=policy_reduction,
             advantage_norm_floor=(real(fields, "advantageNormFloor")
                                   if fields.get("advantageNormFloor") is not None else None),
             combat_entropy_weight=real(fields, "combatEntropyWeight", 0.0),

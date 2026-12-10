@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -66,6 +66,7 @@ from kernels.mlx_scene_attention import (
     packed_scene_readout_uses_padding,
 )
 
+from ._mlx_types import flatten_arrays
 from .critic import CriticHead
 from .history import CausalCache, HistoryEncoder, RecurrentPrefix
 from .layers import (
@@ -113,7 +114,7 @@ def _unit_rms_norm(rows: mx.array) -> mx.array:
 @mx.custom_function
 def _pcgrad_split(base: mx.array, cap: mx.array, stats: mx.array) -> mx.array:
     """Duplicate trunk output `base` for policy and successor heads, applying Asymmetric PCGrad + norm cap in VJP."""
-    return mx.stack((base, base), axis=0)
+    return mx.stack([base, base], axis=0)
 
 
 @_pcgrad_split.vjp
@@ -150,7 +151,7 @@ def _pcgrad_split_vjp(
     raw_ratio = mx.where(has_both, diff_norm / (pol_norm + 1e-12), zero)
     eff_ratio = mx.where(has_both, eff_norm / (pol_norm + 1e-12), zero)
     has_both_f = mx.where(has_both, one, zero)
-    stats_grad = mx.stack((cos, conflict_f, raw_ratio, eff_ratio, has_both_f))
+    stats_grad = mx.stack([cos, conflict_f, raw_ratio, eff_ratio, has_both_f])
     return (g_pol + g_eff).astype(base.dtype), mx.zeros_like(cap), stats_grad
 
 
@@ -428,7 +429,7 @@ class RecipePolicy(nn.Module):
         return canonical
 
     def active_parameter_count(self) -> int:
-        leaves = tree_flatten(self.parameters())
+        leaves = flatten_arrays(self.parameters())
         if not self.has_character_experts:
             return sum(value.size for _, value in leaves)
         active_marker = f".character_experts.{self._character_names[0]}."
@@ -471,7 +472,7 @@ class RecipePolicy(nn.Module):
     def _refresh_frozen_cache(self) -> None:
         self._clear_frozen_cache()
         projections = [layer.fused_projection(mx.float32) for layer in self.scene.blocks]
-        op_table = mx.concatenate((self.operation_embeddings.weight, self.controls.weight[:1]))
+        op_table = mx.concatenate([self.operation_embeddings.weight, self.controls.weight[:1]])
         if self.has_character_experts:
             by_character = {
                 name: self.scene.packed_parameters(projections, character=name)
@@ -537,7 +538,7 @@ class RecipePolicy(nn.Module):
     def _operation_table(self) -> mx.array:
         if self._frozen_operation_table is not None:
             return self._frozen_operation_table
-        return mx.concatenate((self.operation_embeddings.weight, self.controls.weight[:1]))
+        return mx.concatenate([self.operation_embeddings.weight, self.controls.weight[:1]])
 
     def _operand_tokens(
         self, kind: str, roles: Sequence[int], operands: Sequence[int], source: mx.array | None = None,
@@ -631,11 +632,11 @@ class RecipePolicy(nn.Module):
         encoded_entities, key_starts = self.scene_encoder.encode_raw(layouts, entities)
         characters = [self.resolve_character(item.character) for item in prepared] if self.has_character_experts else None
         plan = plan_scene_gather(layouts, key_starts, self.history.slots, characters=characters)
-        packed = mx.concatenate((
+        packed = mx.concatenate([
             self.scene_summary.astype(mx.float32),
             packed_readouts.astype(mx.float32),
             encoded_entities.astype(mx.float32),
-        ))[mx.array(plan.gather)]
+        ])[mx.array(plan.gather)]
         return (
             _ScenePack(pad_tokens(packed, plan.capacity), plan.starts, mx.array(plan.offsets),
                        plan.output_spans, plan.character_slices),
@@ -703,10 +704,10 @@ class RecipePolicy(nn.Module):
         if plan.pick_base_indices:
             pick_vecs = base_fp32[mx.array(np.asarray(plan.pick_base_indices, dtype=np.int32))] + controls_w[ADD_TARGET_CONTROL]
             if plan.max_ordered:
-                pos_table = mx.concatenate((
+                pos_table = mx.concatenate([
                     mx.zeros((1, width), dtype=mx.float32),
                     sinusoidal_positions(plan.max_ordered, width, mx.float32) * self.position_weight.astype(mx.float32),
-                ))
+                ])
                 pos_idx = np.asarray([p + 1 for p in plan.pick_ordered_positions], dtype=np.int32)
                 pick_vecs = pick_vecs + pos_table[mx.array(pos_idx)]
             pool_parts.append(pick_vecs)
@@ -741,7 +742,7 @@ class RecipePolicy(nn.Module):
         action_vecs = self._encode_action_routes(
             packed_actions.routes, row_source=context_packed, preview_source=packed_keys,
         )
-        pair = mx.concatenate((action_vecs, summaries[owners]), axis=-1)
+        pair = mx.concatenate([action_vecs, summaries[owners]], axis=-1)
         scores = _apply_logit_softcap(
             _swiglu_pair_score(self.action_scorer_in, self.action_scorer_out, pair), self.logit_softcap,
         )
@@ -831,7 +832,7 @@ class RecipePolicy(nn.Module):
         prefix_broadcast = mx.broadcast_to(prefix[None], candidates.shape)
         scores = _apply_logit_softcap(
             _swiglu_pair_score(
-                self.choice_scorer_in, self.choice_scorer_out, mx.concatenate((candidates, prefix_broadcast), axis=-1),
+                self.choice_scorer_in, self.choice_scorer_out, mx.concatenate([candidates, prefix_broadcast], axis=-1),
             ),
             self.logit_softcap,
         )
@@ -894,10 +895,10 @@ class RecipePolicy(nn.Module):
         gather = np.full((n_items, max_len), sentinel, dtype=np.int32)
         for i, (start, count) in enumerate(zip(starts, counts, strict=True)):
             gather[i, :count] = np.arange(start, start + count, dtype=np.int32)
-        buf = mx.concatenate((packed, mx.array([-float("inf")], dtype=mx.float32)))
+        buf = mx.concatenate([packed, mx.array([-float("inf")], dtype=mx.float32)])
         padded = buf[mx.array(gather)]
         cdf = mx.cumsum(mx.exp(padded), axis=-1)
-        u = _vmap_uniform(mx.stack(keys))[:, None]
+        u = _vmap_uniform(mx.stack(list(keys)))[:, None]
         hits = cdf > u
         raw_idx = mx.argmax(hits, axis=-1).astype(mx.int32)
         last_valid = mx.array(np.asarray(counts, dtype=np.int32) - 1)
@@ -929,7 +930,7 @@ class RecipePolicy(nn.Module):
             if prepared.longest_ordered:
                 assert prepared.ordered_positions is not None
                 identity = mx.ones_like(picked[:1])
-                weights = mx.concatenate((identity, _pick_positions(prepared.longest_ordered, picked)))
+                weights = mx.concatenate([identity, _pick_positions(prepared.longest_ordered, picked)])
                 picked = picked * weights[mx.array(prepared.ordered_positions)]
             selected = mx.zeros_like(contexts).at[mx.array(prepared.pick_owners)].add(picked)
             pick_counts = mx.array(prepared.pick_counts)
@@ -1030,8 +1031,8 @@ class RecipePolicy(nn.Module):
                 return mx.zeros((0, width), dtype=mx.float32)
             first = supplied[0]
             if first.ndim == 3:
-                return (first if len(supplied) == 1 else mx.concatenate(supplied)).reshape(-1, width)
-            return mx.concatenate(supplied)
+                return (first if len(supplied) == 1 else mx.concatenate(list(supplied))).reshape(-1, width)
+            return mx.concatenate(list(supplied))
         histories = self.training_history_readouts([(steps, max(positions)) for steps, positions, _, _ in requests])
         selected = [readout[mx.array(np.asarray(positions, dtype=np.int32))]
                     for readout, (_, positions, _, _) in zip(histories, requests, strict=True)]
@@ -1047,7 +1048,7 @@ class RecipePolicy(nn.Module):
         ]
 
     @contextmanager
-    def detached_successor_targets(self, requests: Sequence[TrainingLossRequest[RecipeStep]]) -> Iterator[None]:
+    def detached_successor_targets(self, requests: Sequence[TrainingLossRequest[RecipeStep]]) -> Generator[None]:
         """Compute detached unit-RMS EMA successor targets once outside the autodiff trace."""
         steps = [
             steps[pos]
@@ -1204,6 +1205,7 @@ class RecipePolicy(nn.Module):
 
             if successor and pcgrad_cap is not None and pcgrad_stats is not None:
                 split = _pcgrad_split(packed_output, pcgrad_cap, pcgrad_stats)
+                assert isinstance(split, mx.array)
                 policy_packed_output, successor_packed_output = split[0], split[1]
             else:
                 policy_packed_output = successor_packed_output = packed_output

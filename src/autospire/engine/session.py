@@ -642,7 +642,7 @@ class EngineLease:
             async with self._replace_lock:
                 _ = self.session
                 if self._pool._closed:
-                    raise EngineError("engine pool closed before the cold fallback")
+                    raise EngineError("engine pool closed before the cold fallback") from failure
                 self._session = await self._pool._launch()
             return await start(self.session)
 

@@ -835,9 +835,10 @@ def _manifest(
 
 
 async def _uniform_recipe(
-    _run_id: str, decision: DecisionRecipes, _history: Sequence[RecipeStep], seed: int,
+    run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
     publish_prefix: RecipePrefixPublisher, *, character: str | None = None,
 ) -> RecipeSample:
+    del run_id, steps, character
     rng = Random(seed)
     routes = decision.routes
     assert routes is not None

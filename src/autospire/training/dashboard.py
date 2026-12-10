@@ -555,12 +555,11 @@ def dispatch_get(store: RunStore, raw_path: str) -> tuple[HTTPStatus, str, bytes
 
 
 class _DashboardHandler(BaseHTTPRequestHandler):
-    server: _DashboardServer
-
     def log_message(self, format: str, *args: object) -> None:
         return
 
     def do_GET(self) -> None:
+        assert isinstance(self.server, _DashboardServer)
         status, content_type, payload = dispatch_get(self.server.store, self.path)
         self.send_response(status)
         self.send_header("Content-Type", content_type)

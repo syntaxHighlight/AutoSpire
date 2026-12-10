@@ -447,8 +447,7 @@ async def train_configured_online(
                     for group_index, target in enumerate(targets, 1):
                         plan = await collector.prepare_grpo(
                             f"GRP-{training_seed:X}-{round_index}-{group_index}", group_size,
-                            policy_id=behavior_id, policy_seed=training_seed,
-                            **({"target": target} if target is not None else {}),
+                            policy_id=behavior_id, policy_seed=training_seed, target=target,
                         )
                         round_plans.append((attempt / f"group-{group_index}", plan))
                     collections = await collector.collect_recipe_round(

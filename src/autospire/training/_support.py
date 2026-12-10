@@ -14,6 +14,7 @@ from mlx.utils import tree_flatten, tree_unflatten
 
 from autospire.config import TrainingConfig, integer, real
 from autospire.json_types import JSONObject, JSONValue
+from autospire.mlx_model._mlx_types import flatten_arrays
 from autospire.training.checkpoint import _sync_directory
 from autospire.training.optimizing import make_optimizer
 
@@ -32,7 +33,7 @@ def materialize(*items: object) -> None:
 
 
 def flatten_parameters(model: nn.Module) -> WeightSnapshot:
-    return tuple(tree_flatten(model.parameters()))
+    return tuple(flatten_arrays(model.parameters()))
 
 
 def memory_peak() -> int:

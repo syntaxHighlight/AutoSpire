@@ -196,18 +196,20 @@ def build_definition_catalog(native_profiles: list[JSONValue], sources: CatalogS
             cards[identity] = _canonical_card_parameters(profile, native_types)
         tags = labels.get(identity)
         accepted_tags: JSONObject = (
-            {"state": "unknown"} if tags is None else {"state": "known", "value": sorted(tags, key=utf16_key)}
+            {"state": "unknown"} if tags is None
+            else {"state": "known", "value": list[JSONValue](sorted(tags, key=utf16_key))}
         )
         definitions.append({"id": identity, "accepted_tags": accepted_tags})
     if not cards:
         raise CatalogError("canonical card catalog is empty")
+    category_rows: list[JSONValue] = [
+        {"field": name, "values": list[JSONValue](sorted(categories[name], key=utf16_key))}
+        for name in sorted(categories, key=utf16_key)
+    ]
     record: JSONObject = {
         "game_build": GAME_BUILD,
         "definitions": definitions,
-        "categories": [
-            {"field": name, "values": sorted(categories[name], key=utf16_key)}
-            for name in sorted(categories, key=utf16_key)
-        ],
-        "accepted_tag_vocabulary": vocabulary,
+        "categories": category_rows,
+        "accepted_tag_vocabulary": list[JSONValue](vocabulary),
     }
     return DefinitionCatalog(record, cards)

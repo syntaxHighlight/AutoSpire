@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from itertools import product
 from math import exp, prod
+from pathlib import Path
 from struct import pack
 
 import mlx.core as mx
@@ -1885,5 +1886,5 @@ def test_fused_character_expert_ffn_matches_unfused_two_branch_reference_forward
     fused_flat = dict(tree_flatten(grad_fused))
     unfused_flat = dict(tree_flatten(grad_unfused))
     assert set(fused_flat) == set(unfused_flat)
-    for key in fused_flat:
-        np.testing.assert_allclose(np.array(fused_flat[key]), np.array(unfused_flat[key]), rtol=1e-5, atol=1e-5)
+    for key, value in fused_flat.items():
+        np.testing.assert_allclose(np.array(value), np.array(unfused_flat[key]), rtol=1e-5, atol=1e-5)

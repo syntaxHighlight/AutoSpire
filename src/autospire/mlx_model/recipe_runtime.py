@@ -26,6 +26,7 @@ from autospire.representation.recipe_steps import (
 )
 from autospire.representation.symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
 
+from ._mlx_types import float_list, int_list
 from .history import CausalCache
 from .recipe_policy import (
     RecipePolicy,
@@ -245,15 +246,15 @@ class RecipeActor:
             carries = [history.recurrent for (_, item, _, _), history in zip(roots, histories, strict=True)
                        if item.unsettled and history is not None] if len(roots) > 1 else []
             mx.eval(ordinals_arr, root_logps, carries)
-            ordinal_values = ordinals_arr.tolist()
-            logp_values = root_logps.tolist()
+            ordinal_values = int_list(ordinals_arr)
+            logp_values = float_list(root_logps)
             for (index, _, next_key, _), ordinal_val, logp_val, state in zip(
                 roots, ordinal_values, logp_values, decisions, strict=True,
             ):
                 results[index] = _Draw(int(ordinal_val), float(logp_val), next_key, state)
         if prefixes:
             prefix_samples = self.model.sample_prefixes(tuple(request for _, _, request in prefixes))
-            prefix_logps = mx.stack([logp for _, logp in prefix_samples]).tolist()
+            prefix_logps = float_list(mx.stack([logp for _, logp in prefix_samples]))
             for (index, next_key, request), (token, _), logp_val in zip(prefixes, prefix_samples, prefix_logps, strict=True):
                 results[index] = _Draw(token, float(logp_val), next_key, request[0])
         return [results[index] for index in range(len(batch))]

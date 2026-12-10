@@ -6,6 +6,8 @@
   },
   "verification": {
     "commands": [
+      "uv run --project . --locked ruff check",
+      "uv run --project . --locked ty check",
       "uv run --project . --locked python -m pytest -q tests/autospire"
     ]
   },

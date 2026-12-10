@@ -24,7 +24,11 @@ def split_packed_rows(values: mx.array, bounds: Sequence[int]) -> list[mx.array]
     """Keep each split small enough for MLX to concatenate its VJP in one pass."""
     count = len(bounds) - 1
     if count <= 8:
-        return mx.split(values, list(bounds[1:-1])) if count else []
+        if not count:
+            return []
+        split = mx.split(values, list(bounds[1:-1]))
+        assert isinstance(split, list)
+        return split
     blocks = (*range(0, count, 8), count)
     packed = split_packed_rows(values, tuple(bounds[i] for i in blocks))
     return [part for value, start, stop in zip(packed, blocks[:-1], blocks[1:], strict=True)

@@ -311,7 +311,7 @@ def _padded_scene_attention(
         query_positions, valid_queries = key_positions, valid_keys
     else:
         query_positions, valid_queries = _padded_attention_rows(query_starts, longest_query, members)
-    mask = mx.array(valid_keys)[:, None, None, :] if valid_keys is not None else None
+    mask = mx.array(valid_keys.view(np.uint8), dtype=mx.bool_)[:, None, None, :] if valid_keys is not None else None
     if mask is None and metal_active():
         # MLX 0.32.4 needs a mask to select a backward-capable Metal kernel for some short queries.
         mask = mx.ones((1, 1, 1, longest_key), dtype=mx.bool_)
