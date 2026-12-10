@@ -35,7 +35,14 @@ from autospire.engine.session import (
 )
 from autospire.engine.transport import CommandTrace, EngineError
 from autospire.json_types import JSONObject, JSONValue
-from autospire.mlx_model.recipe_steps import (
+from autospire.recipe_wire import (
+    AdvanceStop,
+    RecipeContinuity,
+    RecipeWireReply,
+    RecipeWireSuccessor,
+)
+from autospire.recipes import DecisionRecipes, RecipeError, RecipeVocabulary
+from autospire.representation.recipe_steps import (
     PreparedRecipeDecision,
     RecipeSelection,
     RecipeStep,
@@ -44,8 +51,6 @@ from autospire.mlx_model.recipe_steps import (
     bind_choice_prefixes,
     forced_recipe_action,
 )
-from autospire.recipe_wire import AdvanceStop, RecipeContinuity, RecipeWireReply, RecipeWireSuccessor
-from autospire.recipes import DecisionRecipes, RecipeError, RecipeVocabulary
 from autospire.rng import NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts.qualification import (
     GrpoGroupPlan,
@@ -860,7 +865,7 @@ async def collect_recipe_diagnostic(
     options: EngineOptions, *, output: Path, seeds: Sequence[str], lanes: int, decision_budget: int,
     debug_validation: bool = False,
 ) -> JSONObject:
-    from autospire.mlx_model.inputs import EntityVocabulary
+    from autospire.representation.vocabulary import EntityVocabulary
 
     if not seeds or any(not seed.strip() for seed in seeds) or decision_budget <= 0:
         raise CollectionError("Recipe collection needs seeds and a positive decision budget")

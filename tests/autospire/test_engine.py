@@ -29,9 +29,9 @@ from autospire.engine.transport import (
     EngineTransport,
 )
 from autospire.json_types import JSONObject
-from autospire.mlx_model.inputs import EntityVocabulary
 from autospire.recipe_wire import RecipeWireReply
 from autospire.recipes import RecipeVocabulary
+from autospire.representation.vocabulary import EntityVocabulary
 
 _OPTIONS = EngineOptions(Path("vendor/sts2-cli"))
 _TRACE = CommandTrace("start_run", 2, "error", 1, 1.0, 1.0, 1.0, None)

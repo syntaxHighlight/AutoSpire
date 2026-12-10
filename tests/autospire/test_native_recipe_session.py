@@ -15,9 +15,9 @@ from autospire.engine.catalog import CatalogSources, build_definition_catalog
 from autospire.engine.session import EngineOptions, EngineSession, RecipeChoicePrefix
 from autospire.engine.transport import CommandTrace, EngineError, EngineReply
 from autospire.json_types import JSONObject, JSONValue
-from autospire.mlx_model.inputs import EntityVocabulary
 from autospire.recipe_wire import RecipeWireReply
 from autospire.recipes import DecisionRecipes, RecipeVocabulary
+from autospire.representation.vocabulary import EntityVocabulary
 
 
 @asynccontextmanager
@@ -85,7 +85,7 @@ def test_native_recipe_prefix_publications_leave_the_complete_action_unsettled()
 
     from autospire.config import ModelConfig
     from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
-    from autospire.mlx_model.recipe_steps import (
+    from autospire.representation.recipe_steps import (
         RecipeStep,
         RecipeTargets,
         bind_choice_prefixes,
@@ -286,8 +286,8 @@ def test_recipe_policy_updates_from_an_actual_native_action() -> None:
     from mlx import nn, optimizers
 
     from autospire.mlx_model.recipe_policy import RecipePolicy
-    from autospire.mlx_model.recipe_steps import RecipeStep, RecipeTargets
-    from autospire.mlx_model.recipe_symbols import RELATIONS
+    from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
+    from autospire.representation.symbols import RELATIONS
 
     def player_row(frame: DecisionRecipes) -> int:
         offset = 0

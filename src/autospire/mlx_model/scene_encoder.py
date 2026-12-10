@@ -9,13 +9,14 @@ import numpy as np
 from mlx import nn
 from numpy.typing import NDArray
 
+from autospire.representation.scene_layout import LEAF_FOLD_KINDS, SceneEncoding
+
 from .layers import (
     compiled_activations,
     policy_linear,
     policy_norm,
     sinusoidal_positions,
 )
-from .scene_layout import LEAF_FOLD_KINDS, SceneEncoding
 
 
 def _scatter_sqrt_norm(

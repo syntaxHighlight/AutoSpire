@@ -25,10 +25,10 @@ from autospire.engine.session import (
 )
 from autospire.engine.transport import CommandTrace, EngineReply
 from autospire.json_types import json_object
-from autospire.mlx_model.inputs import EntityVocabulary
-from autospire.mlx_model.recipe_steps import RecipeStep
 from autospire.recipe_wire import RecipeWireReply
 from autospire.recipes import DecisionRecipes, RecipeError, RecipeVocabulary
+from autospire.representation.recipe_steps import RecipeStep
+from autospire.representation.vocabulary import EntityVocabulary
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts import recipe_collection
 from autospire.rollouts.qualification import GrpoGroupPlan, qualified_scores
@@ -45,7 +45,11 @@ from autospire.rollouts.recipe_collection import (
     _report,
     _uniform_recipe,
 )
-from autospire.rollouts.trajectory import ArchiveOutcome, LiveArchiveError, NativeMilestones
+from autospire.rollouts.trajectory import (
+    ArchiveOutcome,
+    LiveArchiveError,
+    NativeMilestones,
+)
 from autospire.training.critic_credit import CriticCreditStep
 
 

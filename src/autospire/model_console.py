@@ -45,8 +45,8 @@ def model_panel(
 
 
 def print_model_info(path: Path, vocabulary_from: Path | None) -> None:
-    from autospire.mlx_model.preview import preview_vocabulary_sizes
-    from autospire.mlx_model.preview_parameters import parameter_breakdown
+    from autospire.representation.preview import preview_vocabulary_sizes
+    from autospire.representation.preview_parameters import parameter_breakdown
 
     config = ModelConfig.from_json(read_config(path))
     vocabulary_bound = vocabulary_from is not None

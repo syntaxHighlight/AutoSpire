@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 
 from autospire.config import ModelConfig
-from autospire.mlx_model.preview_parameters import parameter_breakdown
+from autospire.representation.preview_parameters import parameter_breakdown
 
 
 def test_parameter_counts_can_include_vocabulary_dependent_tables() -> None:

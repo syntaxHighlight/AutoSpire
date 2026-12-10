@@ -12,8 +12,8 @@ from autospire.engine.catalog import (
     build_definition_catalog,
 )
 from autospire.engine.session import EngineOptions, EnginePool
-from autospire.mlx_model.inputs import EntityVocabulary
 from autospire.recipes import RecipeVocabulary
+from autospire.representation.vocabulary import EntityVocabulary
 
 _ROOT = Path(__file__).resolve().parents[2]
 

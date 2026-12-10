@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from autospire.cli import main
-from autospire.mlx_model import preview as model_preview
+from autospire.representation import preview as model_preview
 
 
 def test_preview_resolves_the_network_without_importing_training(

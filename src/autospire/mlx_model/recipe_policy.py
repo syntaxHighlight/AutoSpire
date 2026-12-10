@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
-from itertools import accumulate, groupby, pairwise, repeat
+from itertools import accumulate, pairwise
 from math import log1p
 from typing import cast
 
@@ -30,17 +30,35 @@ from autospire.config import (
 )
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
-from autospire.recipes import (
-    DecisionRecipes,
-    RecipeAction,
-    RecipeChoice,
-    RecipeError,
+from autospire.recipes import DecisionRecipes, RecipeChoice, RecipeError
+from autospire.representation.packing import (
+    PackedSettledBatch,
+    build_action_routes,
+    pack_decision_actions,
+    pack_settled_steps,
+    plan_critic_anchors,
+    plan_scene_gather,
+    plan_successor_pack,
+    prepare_decision,
 )
-from autospire.training.rloo import (
-    TrainingLossRequest,
-    TrainingParameterGroups,
-    _ParameterTree,
+from autospire.representation.recipe_steps import (
+    ActionRoutes,
+    PreparedRecipeDecision,
+    RecipeChoiceToken,
+    RecipeSelection,
+    RecipeStep,
+    RecipeTargets,
+    ScoredChoicePrefix,
+    forced_recipe_action,
 )
+from autospire.representation.scene_layout import SceneEncoding, SceneLayout
+from autospire.representation.symbols import (
+    ADD_TARGET_CONTROL,
+    COMPLETION_CONTROLS,
+    validate_symbols,
+)
+from autospire.training.batching import RecipeDecisionWork, RecipeTrainingMemory
+from autospire.training.rloo_math import TrainingLossRequest, TrainingParameterGroups
 from kernels.mlx_device import cuda_active
 from kernels.mlx_scene_attention import (
     PackedSceneAttention,
@@ -65,45 +83,20 @@ from .layers import (
     policy_norm,
     sinusoidal_positions,
 )
-from .recipe_batching import RecipeDecisionWork, RecipeTrainingMemory
-from .recipe_batching import scene_capacity as _scene_capacity
-from .recipe_embedding import (
-    EntityRecipeEncoder,
-    PreparedRecipeBatch,
-    split_packed_rows,
-)
-from .recipe_steps import (
-    ActionRoutes,
-    OperandRoutes,
-    PreparedRecipeDecision,
-    RecipeChoiceToken,
-    RecipeSelection,
-    RecipeStep,
-    RecipeTargets,
-    ScoredChoicePrefix,
-    forced_recipe_action,
-    scene_recipe_rows,
-    selected_rows,
-)
+from .recipe_embedding import EntityRecipeEncoder, split_packed_rows
 from .scene_encoder import SceneEncoder
-from .scene_layout import (
-    SceneEncoding,
-    SceneLayout,
-    scene_layout,
-)
 
 __all__ = [
-    "PreparedRecipeDecision", "RecipePolicy", "RecipePolicyDecision", "RecipePrefixRequest",
-    "RecipeSelection", "RecipeStep", "RecipeTargets", "forced_recipe_action",
+    "PreparedCriticInputs", "PreparedRecipeDecision", "RecipePolicy", "RecipePolicyDecision",
+    "RecipePrefixRequest", "RecipeSelection", "RecipeStep", "RecipeTargets", "forced_recipe_action",
 ]
 
-_CANCEL, _SUBMIT, _ADD_TARGET = 1, 2, 3
-_COMPLETION_CONTROLS = {"cancel": _CANCEL, "submit": _SUBMIT}
 _RMS_EPS = 1e-6
 
+type _ParameterTree = dict[str, _ParameterNode]
+type _ParameterNode = mx.array | _ParameterTree | list[_ParameterNode] | tuple[_ParameterNode, ...]
 type _Losses = tuple[list[mx.array | None], list[mx.array | None], list[mx.array | None]]
 type _SceneFunction = Callable[[mx.array, mx.array, PackedStackParameters], mx.array]
-
 type _StepMetadata = tuple[RecipeStep, bool, bool]
 type _ChoiceContext = tuple[RecipeChoice, SceneLayout, mx.array, mx.array, mx.array]
 type RecipePrefixRequest = tuple[RecipePolicyDecision, int, tuple[int, ...], tuple[RecipeChoiceToken, ...], mx.array]
@@ -228,13 +221,6 @@ class _ScenePrograms:
                 "cache_entries": self.lookup.cache_info().currsize, "online_input_buckets": dict(self.online_buckets)}
 
 
-def _symbols(values: Sequence[str]) -> dict[str, int]:
-    result = {value: index for index, value in enumerate(values)}
-    if len(result) != len(values) or "" in result:
-        raise RecipeError("Recipe policy vocabulary must contain unique nonempty symbols")
-    return result
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class PreparedCriticInputs:
     packed_visible: mx.array
@@ -244,31 +230,9 @@ class PreparedCriticInputs:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class _PreparedSettledVectors:
-    batch: PreparedRecipeBatch
-    offsets: tuple[int, ...]
-    routes: ActionRoutes
-    choice_owners: mx.array | None
-    controls: mx.array | None
-    picked_rows: mx.array | None
-    pick_owners: mx.array | None
-    ordered_positions: mx.array | None
-    longest_ordered: int
-    pick_counts: mx.array | None
-    source_rows: mx.array | None
-    source_slots: mx.array | None
-    after_rows: mx.array | None
-    after_slots: mx.array | None
-    removed_slots: mx.array | None
-    position_values: mx.array | None
-    position_slots: mx.array | None
-    boundaries: tuple[int, ...]
-
-
-@dataclass(frozen=True, slots=True, eq=False)
 class _PreparedHistoryBatch:
     lengths: tuple[int, ...]
-    settled: _PreparedSettledVectors | None
+    settled: PackedSettledBatch | None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -310,18 +274,6 @@ def _pick_positions(length: int, values: mx.array) -> mx.array:
     return 1 + sinusoidal_positions(length, values.shape[-1], values.dtype)
 
 
-@dataclass(slots=True)
-class _TrainingOperands:
-    owners: list[int] = field(default_factory=list)
-    roles: list[int] = field(default_factory=list)
-    values: list[int] = field(default_factory=list)
-
-    def append(self, route: OperandRoutes, root_start: int, value_start: int = 0) -> None:
-        self.owners.extend(root_start + owner for owner in route.owners)
-        self.roles.extend(route.roles)
-        self.values.extend(value_start + value for value in route.values)
-
-
 def _apply_logit_softcap(scores: mx.array, cap: float | None) -> mx.array:
     return scores if cap is None else cap * mx.tanh(scores / cap)
 
@@ -347,7 +299,7 @@ def _swiglu_pair_score(in_proj: nn.Linear, out_proj: nn.Linear, pair: mx.array) 
 
 
 class RecipePolicy(nn.Module):
-    _supports_pcgrad = True
+    supports_pcgrad: bool = True
 
     def __init__(
         self, table_size: int, width: int, *, operations: Sequence[str], roles: Sequence[str],
@@ -355,7 +307,7 @@ class RecipePolicy(nn.Module):
         compute_dtype: mx.Dtype | str = mx.float32, heads: int = 1, schedule: str = "A | B",
         feed_forward: int | None = None,
         history_slots: int = 1, history_layers: int = 1,
-        critic: CriticConfig = CriticConfig(), critic_move_count: int = 0,
+        critic: CriticConfig | None = None, critic_move_count: int = 0,
         character_experts: CharacterExpertsConfig | None = None,
         embedding_width: int | None = None, embedding_precision: Precision | None = None,
         embedding_normalization: EmbeddingNormalization = "rmsnorm",
@@ -364,16 +316,17 @@ class RecipePolicy(nn.Module):
         logit_softcap: float | None = None,
     ) -> None:
         super().__init__()
+        critic_config = CriticConfig() if critic is None else critic
         self.entities = EntityRecipeEncoder(
             table_size, width, compute_dtype, embedding_width=embedding_width, embedding_precision=embedding_precision,
             embedding_normalization=embedding_normalization,
         )
-        self._operation_ids = _symbols(operations)
-        self._role_ids = _symbols(roles)
-        self._category_ids = _symbols(categories)
+        self._operation_ids = validate_symbols(operations)
+        self._role_ids = validate_symbols(roles)
+        self._category_ids = validate_symbols(categories)
         self.noncombat_map_depth = noncombat_map_depth
         self.logit_softcap = logit_softcap
-        self.scene_encoder = SceneEncoder(width, _symbols(relation_kinds))
+        self.scene_encoder = SceneEncoder(width, validate_symbols(relation_kinds))
         self._scene_teacher: _SceneTeacher | None = None
         self.operation_embeddings = nn.Embedding(len(operations), width)
         self.role_embeddings = nn.Embedding(len(roles), width)
@@ -395,8 +348,8 @@ class RecipePolicy(nn.Module):
         self.choice_scorer_out.bias = mx.zeros_like(self.choice_scorer_out.bias)
 
         actor, successor = parse_scene_schedule(schedule)
-        actor_symbols = _symbols(tuple(dict.fromkeys(actor)))
-        successor_symbols = _symbols(tuple(dict.fromkeys(successor)))
+        actor_symbols = validate_symbols(tuple(dict.fromkeys(actor)))
+        successor_symbols = validate_symbols(tuple(dict.fromkeys(successor)))
         scene_hidden = scene_feed_forward_width(width, feed_forward)
         self._scene_feed_forward_width = scene_hidden
         self._character_experts = character_experts
@@ -450,12 +403,12 @@ class RecipePolicy(nn.Module):
             input_width=width, output_width=width,
         )
         self.critic = CriticHead(
-            width, critic_move_count, heads=heads, layers=critic.layers, feed_forward_width=scene_hidden,
+            width, critic_move_count, heads=heads, layers=critic_config.layers, feed_forward_width=scene_hidden,
             definition_width=self.entities.embedding_width, compute_dtype=self.entities.compute_dtype,
-            readout_hidden_width=critic.readout_hidden_width, readout_layers=critic.readout_layers,
-            bins=critic.bins,
+            readout_hidden_width=critic_config.readout_hidden_width, readout_layers=critic_config.readout_layers,
+            bins=critic_config.bins,
         )
-        self._critic_configuration = critic
+        self._critic_configuration = critic_config
         self._cache_frozen = False
         self._frozen_scene_weights: PackedStackParameters | None = None
         self._frozen_scene_weights_by_character: dict[str, PackedStackParameters] | None = None
@@ -542,56 +495,6 @@ class RecipePolicy(nn.Module):
             self._refresh_frozen_cache()
         return result
 
-    def _routes(
-        self, actions: Sequence[RecipeAction | None], *, settled_rows: Sequence[int] = (),
-        scene: SceneLayout | None = None, encoding: SceneEncoding | None = None,
-    ) -> ActionRoutes:
-        operands: defaultdict[str, list[tuple[int, int, int]]] = defaultdict(list)
-        travel: list[tuple[int, int, int]] = []
-        operations = []
-        for owner, action in enumerate(actions):
-            if action is None:
-                operations.append(len(self._operation_ids))
-                continue
-            operations.append(self._operation_ids[action.operation])
-            row = settled_rows[owner] if settled_rows else 0
-            rank_travel = encoding is not None and action.operation == "travel"
-            if rank_travel:
-                coordinates = {operand.role: int(operand.value) for operand in action.operands if operand.kind == "scalar"}
-                travel.append((coordinates["row"], coordinates["col"], owner))
-            for operand in action.operands:
-                if rank_travel and operand.role == "col":
-                    continue
-                if operand.kind == "category":
-                    operands["category"].append((owner, self._role_ids[operand.role], self._category_ids[str(operand.value)]))
-                elif operand.kind == "row" and settled_rows:
-                    operands["row"].append((owner, self._role_ids[operand.role], row))
-                    row += 1
-                elif operand.kind == "row" and scene is not None and encoding is not None:
-                    native = int(operand.value)
-                    scene_pos = scene.row_position(native)
-                    if scene_pos >= 0:
-                        operands["row"].append((owner, self._role_ids[operand.role], scene_pos))
-                    else:
-                        operands["preview"].append((owner, self._role_ids[operand.role], encoding.input_position(native)))
-                else:
-                    operands[operand.kind].append((owner, self._role_ids[operand.role], int(operand.value)))
-
-        for _, floor in groupby(sorted(travel), key=lambda candidate: candidate[0]):
-            operands["position"].extend((owner, self._role_ids["col"], rank)
-                                        for rank, (_, _, owner) in enumerate(floor))
-
-        def route(kind: str) -> OperandRoutes:
-            rows = operands[kind]
-            if not rows:
-                return OperandRoutes((), (), ())
-            owners, roles, values = zip(*rows, strict=True)
-            return OperandRoutes(owners, roles, values)
-
-        return ActionRoutes(
-            tuple(operations), route("row"), route("scalar"), route("category"), route("position"), route("preview"),
-        )
-
     def scene_compile_metrics(self) -> JSONObject:
         return self._scene_programs.metrics()
 
@@ -599,21 +502,12 @@ class RecipePolicy(nn.Module):
         self, decision: DecisionRecipes, *, layout: SceneLayout | None = None, encoding: SceneEncoding | None = None,
         character: str | None = None,
     ) -> PreparedRecipeDecision:
-        routes = decision.routes
-        if routes is None or not (routes.actions or routes.choice is not None):
-            raise RecipeError("Decision recipes do not contain legal action routes")
         resolved_character = self.resolve_character(character) if self.has_character_experts else character
-        choices = tuple(action.choice for action in routes.actions)
-        if routes.choice is not None:
-            choices = (*choices, routes.choice)
-        scene = layout or scene_layout(decision, noncombat_map_depth=self.noncombat_map_depth)
-        encoding = encoding or scene.actor_encoding()
-        actions = self._routes(
-            (*routes.actions, None) if routes.choice is not None else routes.actions,
-            scene=scene, encoding=encoding,
+        return prepare_decision(
+            decision, operation_ids=self._operation_ids, role_ids=self._role_ids, category_ids=self._category_ids,
+            layout=layout, encoding=encoding, noncombat_map_depth=self.noncombat_map_depth,
+            character=resolved_character,
         )
-        entities = self.entities.prepare_batch((scene_recipe_rows(decision.entities, encoding),))
-        return PreparedRecipeDecision(decision, entities, actions, choices, scene, encoding, resolved_character)
 
     def _live_teacher(self) -> _SceneTeacher:
         return _SceneTeacher(self.entities, self.scene_encoder)
@@ -645,28 +539,36 @@ class RecipePolicy(nn.Module):
             return self._frozen_operation_table
         return mx.concatenate((self.operation_embeddings.weight, self.controls.weight[:1]))
 
-    def _operations(self, routes: ActionRoutes) -> mx.array:
-        return self._operation_table()[mx.array(np.asarray(routes.operations, dtype=np.int32))]
-
     def _operand_tokens(
-        self, kind: str, roles: Sequence[int], operands: Sequence[int], entities: mx.array,
+        self, kind: str, roles: Sequence[int], operands: Sequence[int], source: mx.array | None = None,
     ) -> mx.array:
         indices = mx.array(np.asarray(operands, dtype=np.int32))
         if kind in ("row", "preview"):
-            values = entities[indices].astype(mx.float32)
+            assert source is not None
+            values = source[indices].astype(mx.float32)
         elif kind == "scalar":
             values = indices[:, None].astype(mx.float32) * self.scalar_weight.astype(mx.float32)
         elif kind == "position":
-            values = sinusoidal_positions(max(operands) + 1, entities.shape[-1], mx.float32)[indices] * self.position_weight.astype(mx.float32)
+            width = self.entities.width
+            values = sinusoidal_positions(max(operands) + 1, width, mx.float32)[indices] * self.position_weight.astype(mx.float32)
         else:
             values = self.category_embeddings(indices).astype(mx.float32)
         return mx.tanh(self.role_embeddings(mx.array(np.asarray(roles, dtype=np.int32))).astype(mx.float32) + values)
 
-    def _action_embeddings(self, actions: ActionRoutes, entities: mx.array) -> mx.array:
-        roots = self._operations(actions).astype(mx.float32)
-        for kind, route in (("row", actions.row), ("scalar", actions.scalar), ("category", actions.category)):
+    def _encode_action_routes(
+        self, routes: ActionRoutes, *, row_source: mx.array, preview_source: mx.array | None = None,
+    ) -> mx.array:
+        """Encode operations and all role-typed operands into FP32 action vectors."""
+        roots = self._operation_table()[mx.array(np.asarray(routes.operations, dtype=np.int32))].astype(mx.float32)
+        for kind, route, source in (
+            ("row", routes.row, row_source),
+            ("preview", routes.preview, preview_source),
+            ("scalar", routes.scalar, None),
+            ("category", routes.category, None),
+            ("position", routes.position, None),
+        ):
             if route.owners:
-                tokens = self._operand_tokens(kind, route.roles, route.values, entities)
+                tokens = self._operand_tokens(kind, route.roles, route.values, source)
                 roots = roots.at[mx.array(np.asarray(route.owners, dtype=np.int32))].add(tokens)
         return roots
 
@@ -727,58 +629,16 @@ class RecipePolicy(nn.Module):
         """Encode scenes and assemble the padded backbone input in one gather."""
         layouts = [item.encoding for item in prepared]
         encoded_entities, key_starts = self.scene_encoder.encode_raw(layouts, entities)
-        slot_count = self.history.slots
-        readout_offset = 1
-        entity_offset = readout_offset + len(prepared) * slot_count
-        summary_index = np.array([0], dtype=np.int32)
-        gather_parts: list[NDArray[np.int32]] = []
-        starts = [0]
-        output_spans: list[tuple[int, int]] = [(0, 0)] * len(prepared)
-        character_slices: list[tuple[str, int, int]] = []
-
-        if self.has_character_experts:
-            resolved_chars = [self.resolve_character(item.character) for item in prepared]
-            by_char: dict[str, list[int]] = {}
-            for index, char_name in enumerate(resolved_chars):
-                by_char.setdefault(char_name, []).append(index)
-            groups: Sequence[tuple[str | None, Sequence[int]]] = tuple(by_char.items())
-        else:
-            groups = ((None, range(len(layouts))),)
-
-        for char_name, indices in groups:
-            slice_start = starts[-1]
-            for i in indices:
-                layout = layouts[i]
-                gather_parts.append(summary_index)
-                r_start = readout_offset + i * slot_count
-                gather_parts.append(np.arange(r_start, r_start + slot_count, dtype=np.int32))
-                e_start = entity_offset + key_starts[i]
-                if layout.output_rows is None:
-                    e_len = key_starts[i + 1] - key_starts[i]
-                    gather_parts.append(np.arange(e_start, e_start + e_len, dtype=np.int32))
-                    scene_len = 1 + slot_count + e_len
-                else:
-                    out_rows = np.asarray(layout.output_rows, dtype=np.int32)
-                    gather_parts.append(out_rows + e_start)
-                    scene_len = 1 + slot_count + out_rows.size
-                scene_start = starts[-1]
-                scene_stop = scene_start + scene_len
-                starts.append(scene_stop)
-                output_spans[i] = (scene_start, scene_stop)
-            if char_name is not None:
-                character_slices.append((char_name, slice_start, starts[-1]))
-
+        characters = [self.resolve_character(item.character) for item in prepared] if self.has_character_experts else None
+        plan = plan_scene_gather(layouts, key_starts, self.history.slots, characters=characters)
         packed = mx.concatenate((
             self.scene_summary.astype(mx.float32),
             packed_readouts.astype(mx.float32),
             encoded_entities.astype(mx.float32),
-        ))[mx.array(np.concatenate(gather_parts))]
-        rows = starts[-1]
-        capacity = _scene_capacity(rows)
-        segments = 1 << (len(prepared) - 1).bit_length()
-        offsets = mx.array(np.asarray((*starts, *((rows,) * (segments - len(prepared)))), dtype=np.int32))
+        ))[mx.array(plan.gather)]
         return (
-            _ScenePack(pad_tokens(packed, capacity), tuple(starts), offsets, tuple(output_spans), tuple(character_slices)),
+            _ScenePack(pad_tokens(packed, plan.capacity), plan.starts, mx.array(plan.offsets),
+                       plan.output_spans, plan.character_slices),
             encoded_entities,
             key_starts,
         )
@@ -802,8 +662,7 @@ class RecipePolicy(nn.Module):
             capacity = len(pack.tokens)
             program.online_buckets[f"rows={capacity},segments={count}"] += 1
             if attention._static_starts is None:
-                forward = program.lookup(capacity, pack.offsets.size - 1)
-                output = forward(pack.tokens, pack.offsets, weights)
+                output = program.lookup(capacity, pack.offsets.size - 1)(pack.tokens, pack.offsets, weights)
             else:
                 output = program.run(pack.tokens, pack.offsets, weights, attention)
         else:
@@ -819,158 +678,42 @@ class RecipePolicy(nn.Module):
         prepared: dict[int, PreparedRecipeDecision],
         metadata: Sequence[_StepMetadata],
     ) -> _ScenePack:
-        """Vectorized packing of action-conditioned successor scenes using a single pool gather."""
-        actor_pos = {idx: pos for pos, idx in enumerate(actor_indices)}
-        entity_offset = self._entity_offset
+        """Pack action-conditioned successor scenes from pre-computed pure-NumPy gather indices."""
+        plan = plan_successor_pack(
+            len(base), actor_output_spans, actor_indices, successor_indices, prepared,
+            [row[0] for row in metadata],
+            entity_offset=self._entity_offset, operation_ids=self._operation_ids,
+            role_ids=self._role_ids, category_ids=self._category_ids,
+        )
+        base_fp32 = base.astype(mx.float32)
+        controls_w = self.controls.weight.astype(mx.float32)
         width = self.entities.width
 
-        op_ids: list[int] = []
-        row_roles: list[int] = []
-        row_base_idx: list[int] = []
-        scalar_roles: list[int] = []
-        scalar_vals: list[float] = []
-        cat_roles: list[int] = []
-        cat_ids: list[int] = []
-        ctrl_ids: list[int] = []
-        pick_base_idx: list[int] = []
-        pick_ordered_pos: list[int] = []  # -1 if unordered, >=0 if ordered
-        max_ordered = 0
-
-        # Record per-decision token layout as (kind_code, local_index) before resolving pool offsets.
-        # kind_code: 0=base_range(lo, hi), 1=op, 2=row_op, 3=scalar_op, 4=cat_op, 5=ctrl, 6=pick
-        per_dec_specs: list[tuple[int, int, list[tuple[int, int]]]] = []
-        succ_starts = [0]
-        total_rows = 0
-
-        for idx in successor_indices:
-            pos = actor_pos[idx]
-            lo, hi = actor_output_spans[pos]
-            item = prepared[idx]
-            step = metadata[idx][0]
-            ordinal = step.command_ordinal
-            selection = step.selection
-            routes = item.decision.routes
-            assert routes is not None
-            action = routes.actions[ordinal] if ordinal < len(routes.actions) else None
-
-            extras: list[tuple[int, int]] = []
-            op_id = len(self._operation_ids) if action is None else self._operation_ids[action.operation]
-            extras.append((1, len(op_ids)))
-            op_ids.append(op_id)
-
-            if action is not None:
-                for operand in action.operands:
-                    if operand.role == "target_preview":
-                        continue
-                    role_id = self._role_ids[operand.role]
-                    if operand.kind == "row":
-                        scene_pos = item.scene.row_position(int(operand.value))
-                        assert scene_pos >= 0
-                        extras.append((2, len(row_roles)))
-                        row_roles.append(role_id)
-                        row_base_idx.append(lo + entity_offset + scene_pos)
-                    elif operand.kind == "scalar":
-                        extras.append((3, len(scalar_roles)))
-                        scalar_roles.append(role_id)
-                        scalar_vals.append(float(int(operand.value)))
-                    else:
-                        extras.append((4, len(cat_roles)))
-                        cat_roles.append(role_id)
-                        cat_ids.append(self._category_ids[str(operand.value)])
-
-            choice = item.choices[ordinal]
-            if choice is not None:
-                extras.append((5, len(ctrl_ids)))
-                ctrl_ids.append(_CANCEL if selection is None else _SUBMIT)
-                if selection:
-                    if choice.ordered and len(selection) > max_ordered:
-                        max_ordered = len(selection)
-                    for sel_pos, pick in enumerate(selection):
-                        scene_pos = item.scene.row_position(choice.rows[pick])
-                        assert scene_pos >= 0
-                        extras.append((6, len(pick_base_idx)))
-                        pick_base_idx.append(lo + entity_offset + scene_pos)
-                        pick_ordered_pos.append(sel_pos if choice.ordered else -1)
-
-            per_dec_specs.append((lo, hi, extras))
-            total_rows += (hi - lo) + len(extras)
-            succ_starts.append(total_rows)
-
-        base_fp32 = base.astype(mx.float32)
-        role_w = self.role_embeddings.weight.astype(mx.float32)
-        controls_w = self.controls.weight.astype(mx.float32)
-
         pool_parts: list[mx.array] = [base_fp32]
-        pool_offsets: dict[int, int] = {0: 0}
-        cursor = len(base_fp32)
-
-        if op_ids:
-            pool_offsets[1] = cursor
-            op_vecs = self._operation_table()[mx.array(np.asarray(op_ids, dtype=np.int32))].astype(mx.float32)
-            pool_parts.append(op_vecs)
-            cursor += len(op_ids)
-        if row_roles:
-            pool_offsets[2] = cursor
-            row_vecs = mx.tanh(
-                role_w[mx.array(np.asarray(row_roles, dtype=np.int32))]
-                + base_fp32[mx.array(np.asarray(row_base_idx, dtype=np.int32))]
-            )
-            pool_parts.append(row_vecs)
-            cursor += len(row_roles)
-        if scalar_roles:
-            pool_offsets[3] = cursor
-            sc_vecs = mx.tanh(
-                role_w[mx.array(np.asarray(scalar_roles, dtype=np.int32))]
-                + mx.array(np.asarray(scalar_vals, dtype=np.float32))[:, None] * self.scalar_weight.astype(mx.float32)
-            )
-            pool_parts.append(sc_vecs)
-            cursor += len(scalar_roles)
-        if cat_roles:
-            pool_offsets[4] = cursor
-            cat_w = self.category_embeddings.weight.astype(mx.float32)
-            cat_vecs = mx.tanh(
-                role_w[mx.array(np.asarray(cat_roles, dtype=np.int32))]
-                + cat_w[mx.array(np.asarray(cat_ids, dtype=np.int32))]
-            )
-            pool_parts.append(cat_vecs)
-            cursor += len(cat_roles)
-        if ctrl_ids:
-            pool_offsets[5] = cursor
-            pool_parts.append(controls_w[mx.array(np.asarray(ctrl_ids, dtype=np.int32))])
-            cursor += len(ctrl_ids)
-        if pick_base_idx:
-            pool_offsets[6] = cursor
-            pick_vecs = base_fp32[mx.array(np.asarray(pick_base_idx, dtype=np.int32))] + controls_w[_ADD_TARGET]
-            if max_ordered:
+        if plan.op_ids:
+            pool_parts.append(self._operation_table()[mx.array(np.asarray(plan.op_ids, dtype=np.int32))].astype(mx.float32))
+        if plan.row_roles:
+            pool_parts.append(self._operand_tokens("row", plan.row_roles, plan.row_base_indices, base_fp32))
+        if plan.scalar_roles:
+            pool_parts.append(self._operand_tokens("scalar", plan.scalar_roles, plan.scalar_values))
+        if plan.cat_roles:
+            pool_parts.append(self._operand_tokens("category", plan.cat_roles, plan.cat_ids))
+        if plan.ctrl_ids:
+            pool_parts.append(controls_w[mx.array(np.asarray(plan.ctrl_ids, dtype=np.int32))])
+        if plan.pick_base_indices:
+            pick_vecs = base_fp32[mx.array(np.asarray(plan.pick_base_indices, dtype=np.int32))] + controls_w[ADD_TARGET_CONTROL]
+            if plan.max_ordered:
                 pos_table = mx.concatenate((
                     mx.zeros((1, width), dtype=mx.float32),
-                    sinusoidal_positions(max_ordered, width, mx.float32) * self.position_weight.astype(mx.float32),
+                    sinusoidal_positions(plan.max_ordered, width, mx.float32) * self.position_weight.astype(mx.float32),
                 ))
-                pos_idx = np.asarray([p + 1 for p in pick_ordered_pos], dtype=np.int32)
+                pos_idx = np.asarray([p + 1 for p in plan.pick_ordered_positions], dtype=np.int32)
                 pick_vecs = pick_vecs + pos_table[mx.array(pos_idx)]
             pool_parts.append(pick_vecs)
-            cursor += len(pick_base_idx)
-
-        zero_idx = cursor
         pool_parts.append(mx.zeros((1, width), dtype=mx.float32))
-        pool = mx.concatenate(pool_parts)
 
-        capacity = _scene_capacity(total_rows)
-        gather = np.full(capacity, zero_idx, dtype=np.int32)
-        out_cursor = 0
-        for lo, hi, extras in per_dec_specs:
-            n_base = hi - lo
-            gather[out_cursor:out_cursor + n_base] = np.arange(lo, hi, dtype=np.int32)
-            out_cursor += n_base
-            for kind_code, local_i in extras:
-                gather[out_cursor] = pool_offsets[kind_code] + local_i
-                out_cursor += 1
-
-        packed_tokens = pool[mx.array(gather)]
-        count = len(successor_indices)
-        segments = 1 << (count - 1).bit_length()
-        offsets = mx.array(np.asarray((*succ_starts, *((total_rows,) * (segments - count))), dtype=np.int32))
-        return _ScenePack(packed_tokens, tuple(succ_starts), offsets)
+        packed_tokens = mx.concatenate(pool_parts)[mx.array(plan.gather)]
+        return _ScenePack(packed_tokens, plan.starts, mx.array(plan.offsets))
 
     def _successor_readout_packed(
         self, weights: PackedStackParameters, pack: _ScenePack, rows: Sequence[tuple[int, ...]],
@@ -983,7 +726,7 @@ class RecipePolicy(nn.Module):
         projected = policy_linear(self.successor_out, policy_norm(self.successor_norm, output))
         return projected, starts
 
-    def _read_training_decisions(
+    def _score_decisions(
         self, items: Sequence[PreparedRecipeDecision], *, packed_keys: mx.array,
         key_spans: Sequence[tuple[int, int]], packed_output: mx.array,
         output_spans: Sequence[tuple[int, int]], histories: Sequence[CausalCache | None] | None = None,
@@ -992,38 +735,12 @@ class RecipePolicy(nn.Module):
         if not items:
             return ()
         context_packed = self.scene.final_norm(packed_output).astype(mx.float32)
-        entity_offset = self._entity_offset
-        root_starts = [0]
-        root_owners: list[int] = []
-        operation_ids: list[int] = []
-        row, preview, scalar, category, position = (_TrainingOperands() for _ in range(5))
-        output_starts = [span[0] for span in output_spans]
-        for i, (item, (key_start, _), out_start) in enumerate(zip(items, key_spans, output_starts, strict=True)):
-            actions = item.actions
-            root_start = root_starts[-1]
-            root_starts.append(root_start + len(actions.operations))
-            root_owners.extend(repeat(i, len(actions.operations)))
-            operation_ids.extend(actions.operations)
-            row.append(actions.row, root_start, out_start + entity_offset)
-            preview.append(actions.preview, root_start, key_start)
-            scalar.append(actions.scalar, root_start)
-            category.append(actions.category, root_start)
-            position.append(actions.position, root_start)
-
-        summaries = context_packed[mx.array(np.asarray(output_starts, dtype=np.int32))]
-        owners = mx.array(np.asarray(root_owners, dtype=np.int32))
-        action_vecs = self._operation_table()[mx.array(np.asarray(operation_ids, dtype=np.int32))].astype(mx.float32)
-        for kind, route, source in (
-            ("row", row, context_packed),
-            ("preview", preview, packed_keys),
-            ("scalar", scalar, context_packed),
-            ("category", category, context_packed),
-            ("position", position, context_packed),
-        ):
-            if route.owners:
-                tokens = self._operand_tokens(kind, route.roles, route.values, source)
-                action_vecs = action_vecs.at[mx.array(np.asarray(route.owners, dtype=np.int32))].add(tokens)
-
+        packed_actions = pack_decision_actions(items, key_spans, output_spans, entity_offset=self._entity_offset)
+        summaries = context_packed[mx.array(packed_actions.output_starts)]
+        owners = mx.array(packed_actions.root_owners)
+        action_vecs = self._encode_action_routes(
+            packed_actions.routes, row_source=context_packed, preview_source=packed_keys,
+        )
         pair = mx.concatenate((action_vecs, summaries[owners]), axis=-1)
         scores = _apply_logit_softcap(
             _swiglu_pair_score(self.action_scorer_in, self.action_scorer_out, pair), self.logit_softcap,
@@ -1034,17 +751,8 @@ class RecipePolicy(nn.Module):
             root_probs = mx.exp(packed_log_probs)
             neg_p_lp = -mx.where(root_probs > 0, root_probs * packed_log_probs, mx.array(0.0, dtype=mx.float32))
             packed_entropies = mx.zeros((len(items),), dtype=mx.float32).at[owners].add(neg_p_lp)
-        if histories is None:
-            return tuple(
-                RecipePolicyDecision(
-                    packed_log_probs, root_starts[i], root_starts[i + 1], item.choices, item, None,
-                    context_packed, out_start, out_stop, packed_keys, key_start, key_stop,
-                    packed_entropies, i,
-                )
-                for i, (item, (out_start, out_stop), (key_start, key_stop)) in enumerate(
-                    zip(items, output_spans, key_spans, strict=True),
-                )
-            )
+        root_starts = packed_actions.root_starts
+        history_seq = (None,) * len(items) if histories is None else histories
         return tuple(
             RecipePolicyDecision(
                 packed_log_probs, root_starts[i], root_starts[i + 1], item.choices, item, history,
@@ -1052,7 +760,7 @@ class RecipePolicy(nn.Module):
                 packed_entropies, i,
             )
             for i, (item, (out_start, out_stop), (key_start, key_stop), history) in enumerate(
-                zip(items, output_spans, key_spans, histories, strict=True),
+                zip(items, output_spans, key_spans, history_seq, strict=True),
             )
         )
 
@@ -1067,38 +775,10 @@ class RecipePolicy(nn.Module):
             prepared, self._encoded_entities(prepared), packed_readouts,
         )
         packed_output = self._scene_forward_packed(pack, count=len(prepared), online=True)
-        key_spans = tuple(pairwise(key_starts))
-        return self._read_training_decisions(
-            prepared, packed_keys=encoded_entities, key_spans=key_spans,
+        return self._score_decisions(
+            prepared, packed_keys=encoded_entities, key_spans=tuple(pairwise(key_starts)),
             packed_output=packed_output, output_spans=pack.output_spans, histories=histories,
         )
-
-    def _bound_action_tokens(
-        self, item: PreparedRecipeDecision, ordinal: int, context: mx.array, *,
-        preview_keys: mx.array,
-    ) -> list[mx.array]:
-        routes = item.decision.routes
-        assert routes is not None
-        action = routes.actions[ordinal] if ordinal < len(routes.actions) else None
-        tokens = [
-            self.controls.weight[0].astype(mx.float32) if action is None
-            else self.operation_embeddings.weight[self._operation_ids[action.operation]].astype(mx.float32)
-        ]
-        entity_offset = self._entity_offset
-        for operand in action.operands if action is not None else ():
-            if operand.kind == "row":
-                native = int(operand.value)
-                scene_pos = item.scene.row_position(native)
-                if scene_pos >= 0:
-                    value = context[entity_offset + scene_pos].astype(mx.float32)
-                else:
-                    value = preview_keys[item.encoding.input_position(native)].astype(mx.float32)
-            elif operand.kind == "scalar":
-                value = float(int(operand.value)) * self.scalar_weight.astype(mx.float32)
-            else:
-                value = self.category_embeddings.weight[self._category_ids[str(operand.value)]].astype(mx.float32)
-            tokens.append(mx.tanh(self.role_embeddings.weight[self._role_ids[operand.role]].astype(mx.float32) + value))
-        return tokens
 
     def _choice_context(self, state: RecipePolicyDecision, ordinal: int) -> _ChoiceContext:
         cached = state.choice_contexts.get(ordinal)
@@ -1107,14 +787,17 @@ class RecipePolicy(nn.Module):
         choice = state.choices[ordinal]
         assert choice is not None
         ctx = state.context_tokens.astype(mx.float32)
-        summary = ctx[0]
-        parent = mx.sum(
-            mx.stack(self._bound_action_tokens(
-                state.prepared, ordinal, ctx, preview_keys=state.entity_keys,
-            )),
-            axis=0,
+        routes = state.prepared.decision.routes
+        assert routes is not None
+        action = routes.actions[ordinal] if ordinal < len(routes.actions) else None
+        action_routes = build_action_routes(
+            (action,), operation_ids=self._operation_ids, role_ids=self._role_ids, category_ids=self._category_ids,
+            scene=state.prepared.scene, encoding=state.prepared.encoding, rank_travel=False,
         )
-        context = (choice, state.prepared.scene, ctx, summary, parent)
+        parent = self._encode_action_routes(
+            action_routes, row_source=ctx[self._entity_offset:], preview_source=state.entity_keys,
+        )[0]
+        context = (choice, state.prepared.scene, ctx, ctx[0], parent)
         state.choice_contexts[ordinal] = context
         return context
 
@@ -1134,7 +817,7 @@ class RecipePolicy(nn.Module):
             prefix = prefix + previous.mean(axis=0)
 
         control_ids = mx.array(
-            [_ADD_TARGET if isinstance(token, int) else _COMPLETION_CONTROLS[token] for token in legal],
+            [ADD_TARGET_CONTROL if isinstance(token, int) else COMPLETION_CONTROLS[token] for token in legal],
             dtype=mx.int32,
         )
         candidates = self.controls(control_ids).astype(mx.float32)
@@ -1237,119 +920,44 @@ class RecipePolicy(nn.Module):
         sampled = iter((legal[index], logp[index]) for (legal, logp), index in zip(ranked, indices, strict=True))
         return tuple((forced[i], mx.array(0.0)) if i in forced else next(sampled) for i in range(len(requests)))
 
-    def _prepare_settled_vectors(self, steps: Sequence[RecipeStep]) -> _PreparedSettledVectors:
-        groups = [group for step in steps for group in (step.history_before, step.history_after)]
-        batch = self.entities.prepare_batch(groups)
-        offsets = tuple(accumulate(batch.row_counts, initial=0))
-        actions = [step.action for step in steps]
-        routes = self._routes(actions, settled_rows=offsets[:-1:2])
-
-        choice_owners: list[int] = []
-        controls: list[int] = []
-        picked_rows: list[int] = []
-        pick_owners: list[int] = []
-        ordered_positions: list[int] = []
-        longest_ordered = 0
-        for owner, (step, action, start) in enumerate(zip(steps, actions, offsets[:-1:2], strict=True)):
-            step_routes = step.decision.routes
-            assert step_routes is not None
-            choice = step_routes.choice if action is None else action.choice
-            if choice is None:
-                continue
-            choice_owners.append(owner)
-            controls.append(_CANCEL if step.selection is None else _SUBMIT)
-            count = step.history_picks
-            first = start + step.history_operand_rows
-            picked_rows.extend(range(first, first + count))
-            pick_owners.extend(repeat(owner, count))
-            if choice.ordered and choice.maximum > 1:
-                ordered_positions.extend(range(1, count + 1))
-                longest_ordered = max(longest_ordered, count)
-            else:
-                ordered_positions.extend(repeat(0, count))
-
-        source_rows: list[int] = []
-        source_slots: list[int] = []
-        after_rows: list[int] = []
-        after_slots: list[int] = []
-        removed_slots: list[int] = []
-        positions: list[tuple[int, int]] = []
-        position_slots: list[int] = []
-        boundaries = [0]
-        for i, step in enumerate(steps):
-            first, middle, end = offsets[2 * i:2 * i + 3]
-            source = first + step.history_operand_rows + step.history_picks
-            slot = boundaries[-1]
-            source_rows.extend(range(source, middle))
-            after_rows.extend(range(middle, end))
-            observed = step.observed
-            old_end = slot + len(observed.before)
-            new_end = old_end + len(observed.after)
-            stop = new_end + len(step.targets.removed_rows)
-            source_slots.extend(range(slot, old_end))
-            source_slots.extend(range(new_end, stop))
-            after_slots.extend(range(old_end, new_end))
-            removed_slots.extend(range(new_end, stop))
-            positions.extend((*observed.before_positions, *observed.after_positions))
-            position_slots.extend(range(slot, new_end))
-            boundaries.append(stop)
-
-        return _PreparedSettledVectors(
-            batch=batch, offsets=offsets, routes=routes,
-            choice_owners=mx.array(np.asarray(choice_owners, dtype=np.int32)) if choice_owners else None,
-            controls=mx.array(np.asarray(controls, dtype=np.int32)) if choice_owners else None,
-            picked_rows=mx.array(np.asarray(picked_rows, dtype=np.int32)) if picked_rows else None,
-            pick_owners=mx.array(np.asarray(pick_owners, dtype=np.int32)) if picked_rows else None,
-            ordered_positions=(mx.array(np.asarray(ordered_positions, dtype=np.int32))
-                               if picked_rows and longest_ordered else None),
-            longest_ordered=longest_ordered,
-            pick_counts=(mx.array(np.fromiter((step.history_picks for step in steps), dtype=np.float32, count=len(steps)))[:, None]
-                         if picked_rows else None),
-            source_rows=mx.array(np.asarray(source_rows, dtype=np.int32)) if source_rows else None,
-            source_slots=mx.array(np.asarray(source_slots, dtype=np.int32)) if source_rows else None,
-            after_rows=mx.array(np.asarray(after_rows, dtype=np.int32)) if after_rows else None,
-            after_slots=mx.array(np.asarray(after_slots, dtype=np.int32)) if after_rows else None,
-            removed_slots=mx.array(np.asarray(removed_slots, dtype=np.int32)) if removed_slots else None,
-            position_values=mx.log1p(mx.array(np.asarray(positions, dtype=np.float32))) if position_slots else None,
-            position_slots=mx.array(np.asarray(position_slots, dtype=np.int32)) if position_slots else None,
-            boundaries=tuple(boundaries),
-        )
-
-    def _encode_settled_vectors(self, prepared: _PreparedSettledVectors) -> mx.array:
+    def _encode_settled_vectors(self, prepared: PackedSettledBatch) -> mx.array:
         encoded = self.entities.encode_prepared(prepared.batch).astype(mx.float32)
-        contexts = self._action_embeddings(prepared.routes, encoded)
+        contexts = self._encode_action_routes(prepared.routes, row_source=encoded)
         if prepared.picked_rows is not None:
             assert prepared.pick_owners is not None and prepared.pick_counts is not None
-            picked = encoded[prepared.picked_rows] + self.controls.weight[_ADD_TARGET]
+            picked = encoded[mx.array(prepared.picked_rows)] + self.controls.weight[ADD_TARGET_CONTROL]
             if prepared.longest_ordered:
                 assert prepared.ordered_positions is not None
                 identity = mx.ones_like(picked[:1])
                 weights = mx.concatenate((identity, _pick_positions(prepared.longest_ordered, picked)))
-                picked = picked * weights[prepared.ordered_positions]
-            selected = mx.zeros_like(contexts).at[prepared.pick_owners].add(picked)
-            contexts = contexts + selected / mx.maximum(prepared.pick_counts, 1) + prepared.pick_counts * self.scalar_weight
+                picked = picked * weights[mx.array(prepared.ordered_positions)]
+            selected = mx.zeros_like(contexts).at[mx.array(prepared.pick_owners)].add(picked)
+            pick_counts = mx.array(prepared.pick_counts)
+            contexts = contexts + selected / mx.maximum(pick_counts, 1) + pick_counts * self.scalar_weight
         if prepared.choice_owners is not None:
             assert prepared.controls is not None
-            contexts = contexts.at[prepared.choice_owners].add(self.controls(prepared.controls))
+            contexts = contexts.at[mx.array(prepared.choice_owners)].add(self.controls(mx.array(prepared.controls)))
 
         changes = mx.zeros((prepared.boundaries[-1], self.entities.width))
         if prepared.source_rows is not None:
             assert prepared.source_slots is not None
-            changes[prepared.source_slots] = self.history_before(encoded[prepared.source_rows])
+            changes[mx.array(prepared.source_slots)] = self.history_before(encoded[mx.array(prepared.source_rows)])
         if prepared.after_rows is not None:
             assert prepared.after_slots is not None
-            changes = changes.at[prepared.after_slots].add(self.history_after(encoded[prepared.after_rows]))
+            changes = changes.at[mx.array(prepared.after_slots)].add(self.history_after(encoded[mx.array(prepared.after_rows)]))
         if prepared.removed_slots is not None:
-            changes = changes.at[prepared.removed_slots].add(self.history_after(self.removed))
+            changes = changes.at[mx.array(prepared.removed_slots)].add(self.history_after(self.removed))
         if prepared.position_slots is not None:
             assert prepared.position_values is not None
-            block, row = prepared.position_values.T
+            block, row = mx.array(prepared.position_values).T
             locations = block[:, None] * self.scalar_weight + row[:, None] * self.position_weight
-            changes = changes.at[prepared.position_slots].add(locations)
+            changes = changes.at[mx.array(prepared.position_slots)].add(locations)
         return self.history.encode_steps(contexts, mx.tanh(changes), prepared.boundaries)
 
     def _settled_vectors(self, steps: Sequence[RecipeStep]) -> mx.array:
-        return self._encode_settled_vectors(self._prepare_settled_vectors(steps))
+        return self._encode_settled_vectors(pack_settled_steps(
+            steps, operation_ids=self._operation_ids, role_ids=self._role_ids, category_ids=self._category_ids,
+        ))
 
     def advance_histories(
         self, histories: Sequence[CausalCache | None], steps: Sequence[Sequence[RecipeStep]],
@@ -1370,7 +978,7 @@ class RecipePolicy(nn.Module):
             caches[i] = cache
         return caches
 
-    def training_parameter_groups(self, params: _ParameterTree) -> TrainingParameterGroups:
+    def training_parameter_groups(self, params: _ParameterTree) -> TrainingParameterGroups[_ParameterTree]:
         action = {
             "entities", "operation_embeddings", "role_embeddings", "category_embeddings", "controls",
             "scalar_weight", "position_weight",
@@ -1387,16 +995,21 @@ class RecipePolicy(nn.Module):
         def select(names: set[str]) -> _ParameterTree:
             return {name: value for name, value in params.items() if name in names}
 
-        return TrainingParameterGroups(
-            actor=select(actor), critic=select(critic), history=select(history),
-        )
+        return TrainingParameterGroups(actor=select(actor), critic=select(critic), history=select(history))
 
     def prepare_history_batch(self, episodes: Sequence[tuple[Sequence[RecipeStep], int]]) -> _PreparedHistoryBatch:
         lengths = tuple(length for _, length in episodes)
         steps = [step for episode, length in episodes for step in episode[:length]]
-        return _PreparedHistoryBatch(lengths, self._prepare_settled_vectors(steps) if steps else None)
+        settled = (
+            pack_settled_steps(
+                steps, operation_ids=self._operation_ids, role_ids=self._role_ids, category_ids=self._category_ids,
+            )
+            if steps else None
+        )
+        return _PreparedHistoryBatch(lengths, settled)
 
-    def encode_prepared_history(self, prepared: _PreparedHistoryBatch) -> list[mx.array]:
+    def encode_prepared_history(self, prepared: object) -> list[mx.array]:
+        assert isinstance(prepared, _PreparedHistoryBatch)
         if prepared.settled is None:
             return [self.history.empty_history(mx.float32)[None] for _ in prepared.lengths]
         vectors = self._encode_settled_vectors(prepared.settled)
@@ -1493,7 +1106,6 @@ class RecipePolicy(nn.Module):
         self, steps: Sequence[RecipeStep], critic_inputs: Sequence[CriticInputs], packed_readouts: mx.array,
     ) -> PreparedCriticInputs:
         """Compute stop-gradient Actor trunk output H (h_summary + visible entities) and privileged anchors."""
-        scenes = [step.scene for step in steps]
         prepared = [
             step.prepared or self.prepare_decision(
                 step.decision, layout=step.scene, encoding=step.encoding, character=step.character,
@@ -1505,92 +1117,38 @@ class RecipePolicy(nn.Module):
         packed_output = self._scene_forward_packed(pack, count=len(prepared), online=False)
         context_packed = self.scene.final_norm(packed_output).astype(mx.float32)
 
-        entity_offset = self._entity_offset
-        gather_parts: list[NDArray[np.int32]] = []
-        visible_starts = [0]
-        for out_start, out_stop in pack.output_spans:
-            gather_parts.append(np.array([out_start], dtype=np.int32))
-            e_start = out_start + entity_offset
-            e_len = out_stop - e_start
-            if e_len:
-                gather_parts.append(np.arange(e_start, out_stop, dtype=np.int32))
-            visible_starts.append(visible_starts[-1] + 1 + e_len)
-
-        if gather_parts and len(context_packed):
-            packed_visible = mx.stop_gradient(context_packed[mx.array(np.concatenate(gather_parts))])
+        anchors = plan_critic_anchors(steps, critic_inputs, pack.output_spans, entity_offset=self._entity_offset)
+        if anchors.visible_gather is not None and len(context_packed):
+            packed_visible = mx.stop_gradient(context_packed[mx.array(anchors.visible_gather)])
         else:
             packed_visible = mx.zeros((0, self.entities.width), dtype=mx.float32)
 
-        # Build enemy and unknown-room anchors (index 0 at vis_base is h_summary; visible entities start at +1).
-        enemy_anchor_indices: list[int] = []
-        room_vis_slots: list[tuple[int, int]] = []  # (anchor_out_pos, visible_index)
-        room_hidden_by_dec: list[tuple[int, tuple[int, ...]]] = []  # (local_decision_i, native_rows)
-        room_hidden_out_pos: list[int] = []
-        total_room_records = 0
-
-        for local_i, (step, entry, sc) in enumerate(zip(steps, critic_inputs, scenes, strict=True)):
-            vis_base = visible_starts[local_i]
-            enemy_off = 0
-            map_off = 0
-            off = 0
-            for name, cnt in step.decision.sections:
-                if name == "enemies":
-                    enemy_off = off
-                elif name == "map_nodes":
-                    map_off = off
-                off += cnt
-            if entry.enemy_moves is not None and entry.enemy_moves.enemy_row.size:
-                for local_row in entry.enemy_moves.enemy_row.tolist():
-                    pos = sc.row_position(enemy_off + int(local_row))
-                    assert pos >= 0
-                    enemy_anchor_indices.append(vis_base + 1 + pos)
-            if entry.unknown_rooms is not None and entry.unknown_rooms.map_node_row.size:
-                dec_hidden_rows: list[int] = []
-                for local_row in entry.unknown_rooms.map_node_row.tolist():
-                    native_row = map_off + int(local_row)
-                    pos = sc.row_position(native_row)
-                    if pos >= 0:
-                        room_vis_slots.append((total_room_records, vis_base + 1 + pos))
-                    else:
-                        dec_hidden_rows.append(native_row)
-                        room_hidden_out_pos.append(total_room_records)
-                    total_room_records += 1
-                if dec_hidden_rows:
-                    room_hidden_by_dec.append((local_i, tuple(dec_hidden_rows)))
-
         packed_enemy_anchors = (
-            packed_visible[mx.array(np.asarray(enemy_anchor_indices, dtype=np.int32))]
-            if enemy_anchor_indices else None
+            packed_visible[mx.array(anchors.enemy_indices)] if anchors.enemy_indices is not None else None
         )
-
         packed_room_anchors: mx.array | None = None
-        if total_room_records:
-            if not room_hidden_by_dec:
-                vis_idx = np.asarray([vis_i for _, vis_i in room_vis_slots], dtype=np.int32)
-                packed_room_anchors = packed_visible[mx.array(vis_idx)]
+        if anchors.total_room_records:
+            if anchors.room_hidden_batch is None:
+                assert anchors.room_visible_src is not None
+                packed_room_anchors = packed_visible[mx.array(anchors.room_visible_src)]
             else:
-                # Batch hidden `?` map node lookups once per decision via EntityRecipeEncoder (stop_gradient).
-                hidden_groups = [
-                    selected_rows(steps[dec_i].decision.entities, native_rows)
-                    for dec_i, native_rows in room_hidden_by_dec
-                ]
                 hidden_vecs = mx.stop_gradient(
-                    self.entities.encode_prepared(self.entities.prepare_batch(hidden_groups)).astype(mx.float32)
+                    self.entities.encode_prepared(anchors.room_hidden_batch).astype(mx.float32)
                 )
-                if not room_vis_slots:
+                if anchors.room_visible_out is None:
                     packed_room_anchors = hidden_vecs
                 else:
-                    vis_out = np.asarray([out_i for out_i, _ in room_vis_slots], dtype=np.int32)
-                    vis_src = np.asarray([vis_i for _, vis_i in room_vis_slots], dtype=np.int32)
-                    hid_out = np.asarray(room_hidden_out_pos, dtype=np.int32)
-                    combined = mx.zeros((total_room_records, self.entities.width), dtype=mx.float32)
-                    combined = combined.at[mx.array(vis_out)].add(packed_visible[mx.array(vis_src)].astype(mx.float32))
-                    combined = combined.at[mx.array(hid_out)].add(hidden_vecs)
+                    assert anchors.room_visible_src is not None and anchors.room_hidden_out is not None
+                    combined = mx.zeros((anchors.total_room_records, self.entities.width), dtype=mx.float32)
+                    combined = combined.at[mx.array(anchors.room_visible_out)].add(
+                        packed_visible[mx.array(anchors.room_visible_src)].astype(mx.float32)
+                    )
+                    combined = combined.at[mx.array(anchors.room_hidden_out)].add(hidden_vecs)
                     packed_room_anchors = mx.stop_gradient(combined)
 
         return PreparedCriticInputs(
             packed_visible=packed_visible,
-            visible_starts=tuple(visible_starts),
+            visible_starts=anchors.visible_starts,
             packed_enemy_anchors=packed_enemy_anchors,
             packed_room_anchors=packed_room_anchors,
         )
@@ -1598,7 +1156,6 @@ class RecipePolicy(nn.Module):
     def _critic_from_prepared(
         self, prepared: PreparedCriticInputs, critic_inputs: Sequence[CriticInputs], packed_readouts: mx.array,
     ) -> mx.array:
-        assert self.critic is not None
         return self.critic.forward_packed(
             prepared.packed_visible, prepared.visible_starts,
             prepared.packed_enemy_anchors, prepared.packed_room_anchors,
@@ -1609,7 +1166,6 @@ class RecipePolicy(nn.Module):
         self, steps: Sequence[RecipeStep], critic_inputs: Sequence[CriticInputs], packed_readouts: mx.array,
     ) -> mx.array:
         """Feed Critic Actor trunk normalized output H (h_summary + visible entities, stop_gradient) + privileged anchors."""
-        assert self.critic is not None
         if not steps:
             return mx.zeros((0, self.critic.bins), dtype=mx.float32)
         prepared = self._prepare_critic_inputs(steps, critic_inputs, packed_readouts)
@@ -1660,7 +1216,7 @@ class RecipePolicy(nn.Module):
                     policy_items.append(prepared[i])
                     key_spans.append((enc_key_starts[pos], enc_key_starts[pos + 1]))
                     output_spans.append(pack.output_spans[pos])
-            policy_states = self._read_training_decisions(
+            policy_states = self._score_decisions(
                 policy_items, packed_keys=encoded_entities, key_spans=key_spans,
                 packed_output=policy_packed_output, output_spans=output_spans,
                 compute_entropy=True,
@@ -1702,9 +1258,7 @@ class RecipePolicy(nn.Module):
         terms: list[tuple[mx.array | None, mx.array | None, mx.array | None]] = []
         states = iter(policy_states)
         for i, (step, policy, difference) in enumerate(metadata):
-            probability = None
-            entropy = None
-            loss = None
+            probability = entropy = loss = None
             if policy:
                 probability, entropy = self.action_logp_and_entropy(
                     next(states), step.command_ordinal, step.selection, choice_prefixes=step.choice_prefixes,
@@ -1739,7 +1293,6 @@ class RecipePolicy(nn.Module):
         critic_inputs: Sequence[CriticInputs],
     ) -> tuple[mx.array, PreparedCriticInputs]:
         """Compute frozen Critic logits and return materialized stop-gradient H/anchor inputs for backward reuse."""
-        assert self.critic is not None
         steps = [steps[position] for steps, positions, _, _ in requests for position in positions]
         packed_histories = self._packed_training_readouts(requests, readout_rows)
         if not steps:
@@ -1754,7 +1307,6 @@ class RecipePolicy(nn.Module):
     ) -> mx.array:
         """Compute Critic logits reusing frozen Actor trunk output H and anchors from Pass 1."""
         assert isinstance(cached, PreparedCriticInputs)
-        assert self.critic is not None
         if not critic_inputs:
             return mx.zeros((0, self.critic.bins), dtype=mx.float32)
         packed_histories = self._packed_training_readouts(requests, readout_rows)

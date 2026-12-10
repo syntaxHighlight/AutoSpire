@@ -7,9 +7,9 @@ from struct import pack
 import pytest
 
 from autospire import public_decision_pb as wire
-from autospire.mlx_model import recipe_steps
-from autospire.mlx_model.recipe_steps import RecipeStep, RecipeTargets
 from autospire.recipes import DecisionRecipes, RecipeRows, SegmentedRecipeRows
+from autospire.representation import recipe_steps
+from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
 
 
 def _rows(*ids: int) -> wire.RecipeRows:

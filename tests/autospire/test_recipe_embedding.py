@@ -9,13 +9,13 @@ import pytest
 from mlx import nn, optimizers
 
 from autospire import public_decision_pb as wire
-from autospire.mlx_model import recipe_embedding
 from autospire.mlx_model.recipe_embedding import (
     EntityRecipeEncoder,
-    segmented_embedding,
     split_packed_rows,
 )
 from autospire.recipes import DecisionRecipes, RecipeRows
+from kernels import mlx_segmented_embedding
+from kernels.mlx_segmented_embedding import segmented_embedding
 
 pytestmark = pytest.mark.metal
 
@@ -298,7 +298,7 @@ def test_portable_embedding_keeps_csr_rows_and_rounds_each_weight_gradient(
 
     # Exercise the path without Metal on the active device, including CUDA.
     monkeypatch.setattr(mx.metal, "is_available", lambda: False)
-    monkeypatch.setattr(recipe_embedding, "_kernels", unexpected_kernel)
+    monkeypatch.setattr(mlx_segmented_embedding, "_kernels", unexpected_kernel)
     embed = segmented_embedding(dtype)
 
     @mx.compile

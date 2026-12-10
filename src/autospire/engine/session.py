@@ -30,7 +30,7 @@ from autospire.recipes import DecisionRecipes, RecipeVocabulary
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng_mode
 
 if TYPE_CHECKING:
-    from autospire.mlx_model.recipe_steps import RecipeChoiceToken
+    from autospire.representation.recipe_steps import RecipeChoiceToken
 
 _HEADLESS_ASSEMBLY = Path("src/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll")
 DEFAULT_MAX_REUSES = 128

@@ -23,16 +23,18 @@ from autospire.critic_inputs import (
 )
 from autospire.mlx_model.critic import (
     CriticHead,
-    critic_private_record_count,
-    critic_token_count,
     hl_gauss_bin_centers,
     hl_gauss_cross_entropy,
     hl_gauss_expected_value,
     hl_gauss_targets,
 )
 from autospire.mlx_model.recipe_policy import RecipePolicy, RecipeStep, RecipeTargets
-from autospire.mlx_model.scene_layout import SceneEncoding
 from autospire.recipes import DecisionRecipes
+from autospire.representation.packing import (
+    critic_private_record_count,
+    critic_token_count,
+)
+from autospire.representation.scene_layout import SceneEncoding
 from autospire.training.critic_credit import CriticCreditStep
 from autospire.training.rloo import RLOOOptions, Rollout, train_rloo
 

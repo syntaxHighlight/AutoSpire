@@ -3,8 +3,8 @@ from struct import pack
 from protobuf import Oneof
 
 from autospire import public_decision_pb as wire
-from autospire.mlx_model.scene_layout import scene_layout
 from autospire.recipes import DecisionRecipes
+from autospire.representation.scene_layout import scene_layout
 
 
 def _decision(

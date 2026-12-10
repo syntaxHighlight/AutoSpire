@@ -26,6 +26,16 @@ _PREVIEW_EDGES = frozenset(("preview_target", "target_damage", "target_highlight
 _MAP_TRAVEL_HOPS = 3
 
 
+def section_ranges(sections: Sequence[tuple[str, int]]) -> dict[str, range]:
+    """Map each published section name to its contiguous native row range."""
+    start = 0
+    ranges: dict[str, range] = {}
+    for name, count in sections:
+        ranges[name] = range(start, start + count)
+        start += count
+    return ranges
+
+
 @dataclass(frozen=True, slots=True)
 class SceneEncoding:
     row_count: int
@@ -241,11 +251,7 @@ def scene_layout(
     decision: DecisionRecipes, *, noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
 ) -> SceneLayout:
     row_count = decision.entities.row_count
-    start = 0
-    sections: dict[str, range] = {}
-    for name, count in decision.sections:
-        sections[name] = range(start, start + count)
-        start += count
+    sections = section_ranges(decision.sections)
 
     combat = sections.get("combat")
     deck = sections.get("deck")

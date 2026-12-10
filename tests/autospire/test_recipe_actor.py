@@ -16,13 +16,13 @@ from autospire.engine.session import RecipeChoicePrefix
 from autospire.mlx_model.history import CausalCache
 from autospire.mlx_model.recipe_policy import RecipePrefixRequest
 from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
-from autospire.mlx_model.recipe_steps import (
+from autospire.recipes import DecisionRecipes
+from autospire.representation.recipe_steps import (
     RecipeChoiceToken,
     RecipeStep,
     RecipeTargets,
     bind_choice_prefixes,
 )
-from autospire.recipes import DecisionRecipes
 
 
 def _decision(vocabulary_id: str, table_size: int, revision: str, index: int) -> DecisionRecipes:

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-import hashlib
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -14,9 +14,9 @@ from . import public_decision_pb as wire
 from .json_types import JSONValue
 
 if TYPE_CHECKING:
-    from .mlx_model.inputs import EntityVocabulary
     from .public_decision_pb import DecisionRecipes as WireDecisionRecipes
     from .public_decision_pb import RecipeRows as WireRecipeRows
+    from .representation.vocabulary import EntityVocabulary
 
 
 class RecipeError(ValueError):

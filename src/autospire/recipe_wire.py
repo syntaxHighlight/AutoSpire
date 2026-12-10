@@ -7,8 +7,8 @@ from enum import StrEnum
 
 from . import public_decision_pb as wire
 from .critic_inputs import CriticInputs
-from .mlx_model.recipe_steps import forced_recipe_action
 from .recipes import DecisionRecipes, RecipeError, RecipeVocabulary
+from .representation.recipe_steps import forced_recipe_action
 
 _Kind = wire.RecipeReply.Kind
 _RESPONSE_TYPES = {

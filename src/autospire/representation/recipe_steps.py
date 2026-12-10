@@ -22,10 +22,10 @@ from autospire.recipes import (
     _borrow_rows,
 )
 
-from .scene_layout import SceneEncoding, SceneLayout, scene_layout
+from .scene_layout import SceneEncoding, SceneLayout, scene_layout, section_ranges
 
 if TYPE_CHECKING:
-    from .recipe_embedding import PreparedRecipeBatch
+    from .packing import PreparedRecipeBatch
 
 type RecipeChoiceToken = int | Literal["cancel", "submit"]
 type RecipeSelection = tuple[int, ...] | None
@@ -152,12 +152,8 @@ class ObservedSectionRows:
 
 
 def _sections(frame: DecisionRecipes) -> dict[str, tuple[int, int]]:
-    start = 0
-    spans = {}
-    for name, count in frame.sections or (("", frame.entities.row_count),):
-        spans[name] = (start, count)
-        start += count
-    return spans
+    ranges = section_ranges(frame.sections or (("", frame.entities.row_count),))
+    return {name: (span.start, len(span)) for name, span in ranges.items()}
 
 
 def _same_window(
@@ -347,10 +343,6 @@ class RecipeStep:
     @property
     def has_visible_targets(self) -> bool:
         return bool(self.visible_before_rows or self.visible_removed_rows)
-
-    @property
-    def space(self) -> RecipeStep:
-        return self
 
     @property
     def has_choice(self) -> bool:

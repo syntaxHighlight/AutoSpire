@@ -7,8 +7,8 @@ from mlx import nn
 
 from autospire.mlx_model.recipe_embedding import split_packed_rows
 from autospire.mlx_model.scene_encoder import SceneEncoder
-from autospire.mlx_model.scene_layout import SceneEncoding, SceneLayout
 from autospire.recipes import RecipeRelation
+from autospire.representation.scene_layout import SceneEncoding, SceneLayout
 
 pytestmark = pytest.mark.metal
 

@@ -20,6 +20,35 @@ from autospire.training.optimizing import make_optimizer
 _MIB = 1024 * 1024
 _EMA_PREFIX = "scene_encoder_ema."
 type Emit = Callable[[JSONValue], None]
+type WeightSnapshot = tuple[tuple[str, mx.array], ...]
+
+
+def seed_device(seed: int) -> None:
+    mx.random.seed(seed)
+
+
+def materialize(*items: object) -> None:
+    mx.eval(*items)
+
+
+def flatten_parameters(model: nn.Module) -> WeightSnapshot:
+    return tuple(tree_flatten(model.parameters()))
+
+
+def memory_peak() -> int:
+    return int(mx.get_peak_memory())
+
+
+def reset_memory_peak() -> None:
+    mx.reset_peak_memory()
+
+
+def memory_active() -> int:
+    return int(mx.get_active_memory())
+
+
+def memory_cache() -> int:
+    return int(mx.get_cache_memory())
 
 
 @runtime_checkable

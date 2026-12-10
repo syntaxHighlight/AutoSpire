@@ -30,8 +30,8 @@ from autospire.engine import RunTarget
 from autospire.engine.catalog import DefinitionCatalog
 from autospire.engine.session import EffectiveStart, EngineOptions, RecipeChoicePrefix
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
-from autospire.mlx_model.recipe_steps import RecipeStep, RecipeTargets
 from autospire.recipes import DecisionRecipes, RecipeVocabulary
+from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts import recipe_collection
 from autospire.rollouts.qualification import (
@@ -64,8 +64,9 @@ from autospire.training.curriculum import CurriculumObservation, CurriculumState
 
 if TYPE_CHECKING:
     import mlx.core as mx
-    from autospire.mlx_model.recipe_batching import RecipeTrainingMemory
+
     from autospire.mlx_model.recipe_policy import RecipePolicy, RecipePolicyDecision
+    from autospire.training.batching import RecipeTrainingMemory
     from autospire.training.rloo import TrainingLossRequest
 
 _FIXTURE_RLOO = Path(__file__).with_name("fixtures") / "rloo.json"

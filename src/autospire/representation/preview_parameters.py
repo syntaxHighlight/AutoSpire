@@ -2,8 +2,8 @@
 
 from autospire.config import ModelConfig, scene_feed_forward_width
 
-from .recipe_symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
 from .scene_layout import LEAF_FOLD_KINDS
+from .symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
 
 
 def _affine(inputs: int, outputs: int) -> int:

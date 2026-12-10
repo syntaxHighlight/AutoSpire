@@ -22,14 +22,14 @@ from autospire.mlx_model.recipe_policy import (
     RecipeStep,
     RecipeTargets,
 )
-from autospire.mlx_model.recipe_steps import (
+from autospire.recipes import DecisionRecipes, RecipeChoice, RecipeError, RecipeRowGroup
+from autospire.representation.recipe_steps import (
     PreparedRecipeDecision,
     RecipeChoiceToken,
     ScoredChoicePrefix,
     bind_choice_prefixes,
 )
-from autospire.mlx_model.scene_layout import SceneEncoding, scene_layout
-from autospire.recipes import DecisionRecipes, RecipeChoice, RecipeError, RecipeRowGroup
+from autospire.representation.scene_layout import SceneEncoding, scene_layout
 
 pytestmark = pytest.mark.metal
 
@@ -866,9 +866,7 @@ def test_combat_folds_nested_details_and_excludes_preview_values_from_state(prec
         native.row_count, None, native.retained, native.folds, native.relations,
         native.owner_tags, native.map_edges, native.map_hops,
     )
-    dense = _decide(model, replace(first.prepared, entities=model.entities.prepare_batch((decision.entities,)),
-                                   actions=model._routes(decision.routes.actions, scene=native, encoding=dense_encoding),
-                                   encoding=dense_encoding))
+    dense = _decide(model, model.prepare_decision(decision, layout=native, encoding=dense_encoding))
     assert mx.allclose(first.context_tokens, dense.context_tokens, atol=1e-6).item()
     assert mx.allclose(first.root_log_probs, dense.root_log_probs, atol=1e-6).item()
     _, compact_prefix = _prefix_distribution(model, first, 0, (0,), legal=(1, "submit"))

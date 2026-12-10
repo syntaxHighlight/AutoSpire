@@ -15,10 +15,6 @@ from time import perf_counter
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
-import mlx.core as mx
-from mlx.optimizers import Optimizer
-from mlx.utils import tree_flatten
-
 from autospire.config import (
     ModelConfig,
     TrainingConfig,
@@ -32,11 +28,11 @@ from autospire.config import (
 from autospire.engine import GAME_BUILD, RunTarget
 from autospire.engine.session import EngineOptions
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
-from autospire.mlx_model.inputs import EntityVocabulary
 from autospire.mlx_model.recipe_policy import RecipePolicy
 from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
-from autospire.mlx_model.recipe_steps import RecipeStep
 from autospire.recipes import RecipeVocabulary
+from autospire.representation.recipe_steps import RecipeStep
+from autospire.representation.vocabulary import EntityVocabulary
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts.qualification import GrpoGroupPlan
 from autospire.rollouts.recipe_collection import RecipeEvaluation, RecipeGroupResult
@@ -44,10 +40,18 @@ from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 from autospire.training._support import (
     _MIB,
     Emit,
+    WeightSnapshot,
     _configure_memory,
     _optimizer,
     _training_optimizer_state,
     _write_json,
+    flatten_parameters,
+    materialize,
+    memory_active,
+    memory_cache,
+    memory_peak,
+    reset_memory_peak,
+    seed_device,
 )
 from autospire.training.checkpoint import (
     CheckpointMetadata,
@@ -74,6 +78,8 @@ from autospire.training.rloo import (
 )
 
 if TYPE_CHECKING:
+    from mlx.optimizers import Optimizer
+
     from autospire.rollouts.recipe_collection import RecipeCollector
 
 _CHECKPOINT_INTERVAL_SECONDS = 600
@@ -113,7 +119,7 @@ class _PolicyVersion:
 @dataclass(frozen=True, slots=True)
 class _PolicySnapshot:
     version: _PolicyVersion
-    weights: tuple[tuple[str, mx.array], ...]
+    weights: WeightSnapshot
     curriculum: CurriculumState
 
 
@@ -242,27 +248,27 @@ async def train_configured_online(
 
             def make_model() -> RecipePolicy:
                 # Each owner starts construction with a local key graph. Sampling has per-slot keys.
-                mx.random.seed(training_seed)
+                seed_device(training_seed)
                 return recipe_policy(vocabulary.table_size, model_config, critic_move_count=critic_move_count)
 
-            def freeze_weights() -> tuple[tuple[str, mx.array], ...]:
+            def freeze_weights() -> WeightSnapshot:
                 # Optimizer publication replaces leaves. The actor only reads these materialized arrays.
-                return tuple(tree_flatten(model.parameters()))
+                return flatten_parameters(model)
 
             def policy_id(optimizer_updates: int) -> str:
                 return f"{learner_session}:{optimizer_updates}"
 
-            def initialize() -> tuple[_PolicyVersion, tuple[tuple[str, mx.array], ...]]:
+            def initialize() -> tuple[_PolicyVersion, WeightSnapshot]:
                 nonlocal model, optimizer
                 model = make_model()
                 if checkpoint is None:
                     optimizer = make_optimizer(model, optimizer_config)
-                    mx.eval(model.parameters())
+                    materialize(model.parameters())
                     return _PolicyVersion(0, 0, policy_id(0)), freeze_weights()
                 metadata = checkpoint.metadata
                 model.load_weights(list(checkpoint.weights.items()), strict=True)
                 optimizer = _optimizer(model, optimizer_config, checkpoint.optimizer_state)
-                mx.eval(model.parameters(), optimizer.state)
+                materialize(model.parameters(), optimizer.state)
                 return _PolicyVersion(
                     metadata.completed_rounds, metadata.optimizer_updates,
                     metadata.online_policy_id or policy_id(metadata.optimizer_updates),
@@ -422,7 +428,7 @@ async def train_configured_online(
                         await publish(updated, reason)
                     return updated
 
-                process_peak = mx.get_peak_memory()
+                process_peak = memory_peak()
                 capture_peak_before_commit = 0
 
                 async def capture(round_index: int, behavior: _PolicySnapshot) -> _OnlineBatch:
@@ -457,7 +463,7 @@ async def train_configured_online(
                     )
                     batch_stats = actor.metrics()
                     capture_compile = await actor.run(actor.model.scene_compile_metrics)
-                    capture_peak = max(capture_peak_before_commit, mx.get_peak_memory())
+                    capture_peak = max(capture_peak_before_commit, memory_peak())
                     groups, auxiliary, sources, summary, observations = _round_objectives(
                         collections, round_plans,
                         round_index=round_index, batching=batch_stats, emit=emit, track_curriculum=curriculum_enabled,
@@ -470,7 +476,7 @@ async def train_configured_online(
                 pending: asyncio.Task[_OnlineBatch] | None = None
                 last_commit = perf_counter()
                 previous_update = (last_commit, last_commit)
-                mx.reset_peak_memory()
+                reset_memory_peak()
 
                 async def commit(round_index: int, batch: _OnlineBatch) -> _PolicySnapshot:
                     nonlocal pending, last_commit, previous_update, process_peak, capture_peak_before_commit
@@ -496,7 +502,7 @@ async def train_configured_online(
                     if max_policy_lag > 0 and round_index < rounds and not _evaluation_due(configuration, round_index):
                         pending = asyncio.create_task(capture(round_index + 1, snapshot))
 
-                    def learn() -> tuple[RLOOMetrics, float, float, JSONObject, JSONObject, tuple[tuple[str, mx.array], ...]]:
+                    def learn() -> tuple[RLOOMetrics, float, float, JSONObject, JSONObject, WeightSnapshot]:
                         update_start = perf_counter()
                         metrics = train_rloo(
                             model, optimizer, groups, options=round_options, auxiliary=auxiliary,
@@ -583,14 +589,14 @@ async def train_configured_online(
                     elapsed = committed - batch.started
                     interval = committed - last_commit
                     last_commit = committed
-                    round_peak = mx.get_peak_memory()
+                    round_peak = memory_peak()
                     if max_policy_lag == 0:
                         round_peak = max(batch.peak, round_peak)
                     process_peak = max(process_peak, round_peak)
                     # Keep the process-wide peak visible to a capture spanning this reset.
                     if pending is not None and not pending.done():
                         capture_peak_before_commit = round_peak
-                    mx.reset_peak_memory()
+                    reset_memory_peak()
                     emit({
                         "type": "rloo_round_committed", "round": round_index, "checkpoint": str(saved) if saved else None,
                         "policy_id": updated.version.policy_id, "eligible_groups": len(groups),
@@ -602,7 +608,7 @@ async def train_configured_online(
                         "round_wall_seconds": elapsed, "checkpoint_wall_seconds": checkpoint_seconds,
                         "elapsed_seconds": committed - started, "round_peak_mlx_active_bytes": round_peak,
                         "peak_mlx_active_bytes": process_peak,
-                        "mlx_active_bytes": mx.get_active_memory(), "mlx_cache_bytes": mx.get_cache_memory(),
+                        "mlx_active_bytes": memory_active(), "mlx_cache_bytes": memory_cache(),
                         "metrics": str(metrics_path), "summary": summary,
                     })
                     return updated
@@ -615,7 +621,7 @@ async def train_configured_online(
                     for round_index in range(version.completed_rounds + 1, rounds + 1):
                         if pending is None:
                             if not max_policy_lag:
-                                mx.reset_peak_memory()
+                                reset_memory_peak()
                             batch = await capture(round_index, snapshot)
                         else:
                             batch = await pending

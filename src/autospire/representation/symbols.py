@@ -1,4 +1,8 @@
-"""Closed alphabets used to embed recipe action operands and relationships."""
+"""Closed alphabets and control indices used to embed recipe action operands and relationships."""
+
+from collections.abc import Sequence
+
+from autospire.recipes import RecipeError
 
 OPERATIONS = ("buy", "choose", "discard", "divine", "end_turn", "leave", "open_chest",
               "skip_reward", "take_reward", "travel", "use")
@@ -10,3 +14,16 @@ RELATIONS = ("affliction", "alternative", "boss", "bundle_card", "candidate", "c
              "map_child", "orb", "parameter", "pet", "potion", "power", "preview_target", "relic", "reward_card",
              "sly_gold_candidate", "target_damage", "target_highlight", "transform_preview", "unupgraded_preview",
              "upgrade_preview")
+
+CANCEL_CONTROL = 1
+SUBMIT_CONTROL = 2
+ADD_TARGET_CONTROL = 3
+COMPLETION_CONTROLS = {"cancel": CANCEL_CONTROL, "submit": SUBMIT_CONTROL}
+
+
+def validate_symbols(values: Sequence[str]) -> dict[str, int]:
+    """Map unique nonempty symbol names to dense integer indices."""
+    result = {value: index for index, value in enumerate(values)}
+    if len(result) != len(values) or "" in result:
+        raise RecipeError("Recipe policy vocabulary must contain unique nonempty symbols")
+    return result

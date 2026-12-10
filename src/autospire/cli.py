@@ -121,7 +121,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "preview":
             from autospire.config import ModelConfig, read_config
-            from autospire.mlx_model.preview import (
+            from autospire.representation.preview import (
                 open_model_preview,
                 preview_vocabulary_sizes,
                 render_model_preview,

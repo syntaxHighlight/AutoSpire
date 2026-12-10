@@ -57,5 +57,5 @@ superseded_by: null
 ## 相关文档
 
 - 规格：[visible-scene-interactive-policy-20261207.md](../../specs/visible-scene-interactive-policy-20261207.md)
-- 模型实现：[recipe_policy.py](../../src/autospire/mlx_model/recipe_policy.py) · [scene_layout.py](../../src/autospire/mlx_model/scene_layout.py) · [scene_encoder.py](../../src/autospire/mlx_model/scene_encoder.py) · [critic.py](../../src/autospire/mlx_model/critic.py)
+- 模型实现：[recipe_policy.py](../../src/autospire/mlx_model/recipe_policy.py) · [scene_layout.py](../../src/autospire/representation/scene_layout.py) · [scene_encoder.py](../../src/autospire/mlx_model/scene_encoder.py) · [critic.py](../../src/autospire/mlx_model/critic.py)
 - 默认配置：[scene-20m-mingru-critic.yaml](../../configs/models/scene-20m-mingru-critic.yaml)

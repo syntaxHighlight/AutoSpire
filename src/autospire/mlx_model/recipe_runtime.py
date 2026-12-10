@@ -18,24 +18,25 @@ import mlx.core as mx
 from autospire.config import ModelConfig
 from autospire.json_types import JSONObject
 from autospire.recipes import DecisionRecipes
-
-from .history import CausalCache
-from .recipe_policy import (
+from autospire.representation.recipe_steps import (
     PreparedRecipeDecision,
-    RecipePolicy,
-    RecipePolicyDecision,
-    RecipePrefixRequest,
+    RecipeChoiceToken,
     RecipeSelection,
     RecipeStep,
 )
-from .recipe_steps import RecipeChoiceToken
-from .recipe_symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
+from autospire.representation.symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
+
+from .history import CausalCache
+from .recipe_policy import (
+    RecipePolicy,
+    RecipePolicyDecision,
+    RecipePrefixRequest,
+)
 
 if TYPE_CHECKING:
     from autospire.engine.session import RecipeChoicePrefix
+    from autospire.representation.scene_layout import SceneLayout
     from autospire.rollouts.recipe_collection import RecipePrefixPublisher
-
-    from .scene_layout import SceneLayout
 
 type Choice = tuple[int, RecipeSelection, float, PreparedRecipeDecision]
 

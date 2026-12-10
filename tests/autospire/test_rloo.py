@@ -12,7 +12,7 @@ from mlx.utils import tree_flatten
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
 from autospire.mlx_model.critic import hl_gauss_cross_entropy, hl_gauss_expected_value
-from autospire.mlx_model.recipe_batching import RecipeDecisionWork, RecipeTrainingMemory
+from autospire.training.batching import RecipeDecisionWork, RecipeTrainingMemory
 from autospire.training.critic_credit import CriticCreditStep, critic_credit_and_targets
 from autospire.training.rloo import (
     RLOOBehaviorAuditError,
@@ -40,13 +40,8 @@ def use_cpu() -> Iterator[None]:
 
 
 @dataclass(frozen=True)
-class _Space:
-    has_choice: bool
-
-
-@dataclass(frozen=True)
 class _Step:
-    space: _Space
+    has_choice: bool
     value: float
     targets: tuple[float, ...] = ()
     singular: bool = False
@@ -62,7 +57,7 @@ class _Model(nn.Module):
         self._history_calls = 0
         self._batch_calls = 0
 
-    def training_parameter_groups(self, params: _ParameterTree) -> TrainingParameterGroups:
+    def training_parameter_groups(self, params: _ParameterTree) -> TrainingParameterGroups[_ParameterTree]:
         return TrainingParameterGroups(params, params, params)
 
     def training_history_readouts(self, episodes: Sequence[tuple[Sequence[_Step], int]]) -> list[mx.array]:
@@ -171,7 +166,7 @@ class _CriticWithSharedHistory(_CriticModel):
 
 @pytest.mark.parametrize("balanced", [False, True])
 def test_rloo_critic_uses_hl_gauss_td_lambda_and_unbiased_gae(balanced: bool) -> None:
-    steps = (_Step(_Space(True), 1), _Step(_Space(True), 2))
+    steps = (_Step(True, 1), _Step(True, 2))
     credit = (CriticCreditStep(0.25, True, 1), CriticCreditStep(0.40, True, 1))
     episode = Rollout(
         steps, 1.0, (-2.0, -2.0),
@@ -217,7 +212,7 @@ def test_rloo_critic_uses_hl_gauss_td_lambda_and_unbiased_gae(balanced: bool) ->
 
 
 def test_rloo_critic_value_gradient_reaches_shared_parameters_and_causal_history() -> None:
-    steps = (_Step(_Space(True), 1, scene_rows=4096), _Step(_Space(True), 2, scene_rows=4096))
+    steps = (_Step(True, 1, scene_rows=4096), _Step(True, 2, scene_rows=4096))
     episode = Rollout(
         steps, 0.10, (-2.0, -2.0),
         critic_inputs=tuple(CriticInputs(str(i), None, None, None, None, None) for i in range(2)),
@@ -239,7 +234,7 @@ def test_rloo_critic_value_gradient_reaches_shared_parameters_and_causal_history
 
 def test_rloo_critic_warmup_trains_hl_gauss_without_policy_credit() -> None:
     episode = Rollout(
-        (_Step(_Space(True), 1),), 0.3, (-2.0,),
+        (_Step(True, 1),), 0.3, (-2.0,),
         critic_inputs=(CriticInputs("only", None, None, None, None, None),),
         critic_credit=(CriticCreditStep(0.1, True, 1),),
     )
@@ -261,7 +256,7 @@ def test_rloo_critic_warmup_trains_hl_gauss_without_policy_credit() -> None:
 
 
 def test_rloo_only_batches_selected_actor_steps_and_keeps_all_critic_steps() -> None:
-    steps = (_Step(_Space(False), 1), _Step(_Space(True), 2), _Step(_Space(False), 3))
+    steps = (_Step(False, 1), _Step(True, 2), _Step(False, 3))
     credit = (CriticCreditStep(0.0, True, 1), CriticCreditStep(0.0, True, 1), CriticCreditStep(0.0, True, 1))
     episode = Rollout(
         steps, 1.0, (0.0, -2.0, 0.0),
@@ -284,7 +279,7 @@ def test_rloo_only_batches_selected_actor_steps_and_keeps_all_critic_steps() -> 
 
 @pytest.mark.parametrize("post_combat_feature", [2.0, 6.0])
 def test_rloo_combat_credit_bootstraps_from_a_forced_post_combat_decision(post_combat_feature: float) -> None:
-    steps = (_Step(_Space(True), 1), _Step(_Space(False), post_combat_feature))
+    steps = (_Step(True, 1), _Step(False, post_combat_feature))
     credit = (CriticCreditStep(0.1, True, 1), CriticCreditStep(0.3, False, 1))
     episode = Rollout(
         steps, 0.6, (-2.0, 0.0),
@@ -311,7 +306,7 @@ def test_rloo_combat_credit_bootstraps_from_a_forced_post_combat_decision(post_c
 
 @pytest.mark.parametrize("balanced", [False, True])
 def test_rloo_critic_weights_and_measures_mixed_phases(balanced: bool) -> None:
-    steps = tuple(_Step(_Space(True), value) for value in (1, 2, 3))
+    steps = tuple(_Step(True, value) for value in (1, 2, 3))
     credit = (CriticCreditStep(0.0, False), CriticCreditStep(0.25, True, 1), CriticCreditStep(0.50, True, 1))
     episode = Rollout(
         steps, 1.0, (-2.0,) * 3,
@@ -392,7 +387,7 @@ def test_rloo_rejects_invalid_phase_and_clipping_configuration(field: JSONObject
 @pytest.mark.parametrize("split", [False, True])
 def test_rloo_clips_accumulated_gradient_once_per_update(split: bool) -> None:
     model, optimizer = _HistoryModel(), Adam(0.001)
-    forced, choice = _Space(False), _Space(True)
+    forced, choice = False, True
     groups = ((
         Rollout((_Step(forced, 8), _Step(choice, 7)), 1.0, (0, -2.0)),
         Rollout((_Step(forced, 0), _Step(choice, 1)), 0.0, (0, -2.0)),
@@ -410,7 +405,7 @@ def test_rloo_clips_accumulated_gradient_once_per_update(split: bool) -> None:
 
 
 def test_rloo_sums_episode_log_probabilities_and_uses_original_group_slots() -> None:
-    choice, forced = _Space(True), _Space(False)
+    choice, forced = True, False
     groups = (
         (
             Rollout((_Step(choice, 1, (1,)), _Step(forced, 2, (2,)), _Step(choice, 3)), 2, (-1, 0, -3)),
@@ -457,7 +452,7 @@ def test_rloo_sums_episode_log_probabilities_and_uses_original_group_slots() -> 
 
 def test_lagged_rloo_requires_ppo_clip_epsilon() -> None:
     model, optimizer = _Model(), Adam(0.001)
-    choice = _Space(True)
+    choice = True
     groups = ((
         Rollout((_Step(choice, 2),), 1, (-2 - log(4),)),
         Rollout((_Step(choice, 1),), 0, (-2 + log(2),)),
@@ -480,8 +475,8 @@ def test_lagged_rloo_requires_ppo_clip_epsilon() -> None:
 
 def test_rloo_forced_episode_reward_contributes_to_advantage_and_ties_skip_update() -> None:
     model, optimizer = _Model(), Adam(0.001)
-    choice = Rollout((_Step(_Space(True), 1),), 0, (-2,))
-    tie = Rollout((_Step(_Space(False), 1),), 0, (0,))
+    choice = Rollout((_Step(True, 1),), 0, (-2,))
+    tie = Rollout((_Step(False, 1),), 0, (0,))
     win = Rollout(tie.steps, 1, (0,))
     options = RLOOOptions(difference_weight=0, policy_reduction="episodeSum")
     tied = train_rloo(model, optimizer, ((choice, tie),), options=options, training_memory_budget_bytes=_LARGE_BUDGET)
@@ -505,7 +500,7 @@ def test_rloo_tied_group_only_scores_successor_targets_in_normal_training() -> N
             return super().training_batch_losses(requests, readout_rows=readout_rows)
 
     model, optimizer = SuccessorOnlyModel(), Adam(0.001)
-    choice = _Space(True)
+    choice = True
     observed = Rollout((_Step(choice, 2, (3,)),), 1, (-2,))
     masked = Rollout((_Step(choice, 1),), 1, (-2,))
     metrics = train_rloo(model, optimizer, ((observed, masked),), options=RLOOOptions(),
@@ -524,7 +519,7 @@ def test_rloo_tied_group_only_scores_successor_targets_in_normal_training() -> N
 ])
 def test_rloo_rejects_later_bad_batch_before_any_publication(bad_log: float, singular: bool, message: str) -> None:
     model, optimizer = _Model(), Adam(0.001)
-    choice, forced = _Space(True), _Space(False)
+    choice, forced = True, False
     steps = (_Step(choice, 1), _Step(choice, 2, singular=singular))
     groups = ((Rollout(steps, 1, (-2, bad_log)), Rollout((_Step(forced, 1),), 0, (0,))),)
     with pytest.raises(RLOOError, match=message):
@@ -539,7 +534,7 @@ def test_rloo_rejects_later_bad_batch_before_any_publication(bad_log: float, sin
 @pytest.mark.parametrize("reward", [1, 2])
 def test_rloo_audit_points_to_original_episode_and_choice_in_one_forward(reward: float) -> None:
     model, optimizer = _Model(), Adam(0.001)
-    choice, forced = _Space(True), _Space(False)
+    choice, forced = True, False
     steps = (_Step(forced, 1), _Step(choice, 1), _Step(forced, 1), _Step(choice, 1))
     groups = ((Rollout((_Step(forced, 1),), 1, (0,)), Rollout(steps, reward, (0, -1.984375, 0, -1.875))),)
     options = RLOOOptions(behavior_log_probability_tolerance=0.005)
@@ -566,7 +561,7 @@ class _RecordingAdam(Adam):
 @pytest.mark.parametrize("max_grad_norm", [None, 1.0])
 def test_rloo_checks_accumulated_gradient_before_calling_optimizer(max_grad_norm: float | None) -> None:
     model, optimizer = _Model(), _RecordingAdam()
-    choice, forced = _Space(True), _Space(False)
+    choice, forced = True, False
     steps = (_Step(choice, 1, singular=True), _Step(choice, 2))
     groups = ((Rollout(steps, 1, (-2, -2)), Rollout((_Step(forced, 1),), 0, (0,))),)
     with pytest.raises(RLOOError, match="Nonfinite RLOO gradient"):
@@ -588,7 +583,7 @@ class _FailingAdam(Adam):
 
 def test_rloo_optimizer_failure_keeps_prior_slots_and_can_retry() -> None:
     model, optimizer = _Model(), _FailingAdam(0.001)
-    groups = ((Rollout((_Step(_Space(True), 1),), 1, (-2,)), Rollout((_Step(_Space(False), 1),), 0, (0,))),)
+    groups = ((Rollout((_Step(True, 1),), 1, (-2,)), Rollout((_Step(False, 1),), 0, (0,))),)
     options = RLOOOptions(difference_weight=0)
     with pytest.raises(RuntimeError, match="optimizer failed"):
         train_rloo(model, optimizer, groups, options=options, training_memory_budget_bytes=_LARGE_BUDGET)
@@ -603,8 +598,8 @@ def test_rloo_optimizer_failure_keeps_prior_slots_and_can_retry() -> None:
 def test_rloo_rejects_nonfinite_adam_slots_from_a_finite_gradient() -> None:
     model, optimizer = _Model(), Adam(0.001)
     # A finite policy gradient overflows Adam's FP32 squared moment.
-    groups = ((Rollout((_Step(_Space(True), 1e20),), 1, (-2,)),
-               Rollout((_Step(_Space(False), 1),), 0, (0,))),)
+    groups = ((Rollout((_Step(True, 1e20),), 1, (-2,)),
+               Rollout((_Step(False, 1),), 0, (0,))),)
     with pytest.raises(RLOOError, match="Nonfinite RLOO optimizer update"):
         train_rloo(model, optimizer, groups, options=RLOOOptions(difference_weight=0),
                    training_memory_budget_bytes=_LARGE_BUDGET)
@@ -615,8 +610,8 @@ def test_rloo_rejects_nonfinite_adam_slots_from_a_finite_gradient() -> None:
 @pytest.mark.parametrize("device", [mx.cpu, mx.gpu])
 def test_rloo_clips_a_large_finite_gradient_without_norm_overflow(device: mx.DeviceType) -> None:
     model, optimizer = _Model(), Adam(0.001)
-    groups = ((Rollout((_Step(_Space(True), 1e38),), 1, (-2,)),
-               Rollout((_Step(_Space(False), 1),), 0, (0,))),)
+    groups = ((Rollout((_Step(True, 1e38),), 1, (-2,)),
+               Rollout((_Step(False, 1),), 0, (0,))),)
     with mx.stream(device):
         metrics = train_rloo(
             model, optimizer, groups,
@@ -630,9 +625,9 @@ def test_rloo_clips_a_large_finite_gradient_without_norm_overflow(device: mx.Dev
 
 def test_rloo_memory_budget_keeps_one_decision_in_the_same_batch() -> None:
     model, optimizer = _Model(), Adam(0.001)
-    choice = _Space(True)
+    choice = True
     steps = (_Step(choice, 1, (1,)), _Step(choice, 2), _Step(choice, 3))
-    forced = (_Step(_Space(False), 1),)
+    forced = (_Step(False, 1),)
     groups = ((Rollout(steps, 1, (-2, -2, -2)), Rollout(forced, 0, (0,))),)
     budget = _scene_budget(model, rows=64, episodes=1, longest=2, auxiliary_rows=1)
     metrics = train_rloo(model, optimizer, groups, options=RLOOOptions(policy_reduction="episodeSum"),
@@ -650,7 +645,7 @@ def test_rloo_widens_history_cohorts_for_short_actor_scenes(
 ) -> None:
     model = _Model()
     episode_lengths = (32, 80, 32)[:len(scene_lengths)]
-    groups = (tuple(Rollout(tuple(_Step(_Space(True), 1, scene_rows=scene_rows) for _ in range(length)),
+    groups = (tuple(Rollout(tuple(_Step(True, 1, scene_rows=scene_rows) for _ in range(length)),
                             float(length), (-2,) * length)
                     for length, scene_rows in zip(episode_lengths, scene_lengths, strict=True)),)
     episodes, _, _ = _prepare(groups, (), RLOOOptions(), debug_validation=False, stale_behavior=False)
@@ -670,8 +665,8 @@ def test_rloo_widens_history_cohorts_for_short_actor_scenes(
 @pytest.mark.parametrize("root_score_bytes", [0, 4096])
 def test_rloo_rejects_a_budget_that_cannot_fit_one_decision_before_forward(root_score_bytes: int) -> None:
     model, optimizer = _Model(), _RecordingAdam()
-    chosen = (_Step(_Space(True), 1, (1,), root_score_bytes=root_score_bytes),)
-    forced = (_Step(_Space(False), 1),)
+    chosen = (_Step(True, 1, (1,), root_score_bytes=root_score_bytes),)
+    forced = (_Step(False, 1),)
     groups = ((Rollout(chosen, 1, (-2,)), Rollout(forced, 0, (0,))),)
     budget = _scene_budget(model, rows=64, episodes=1, longest=0, auxiliary_rows=1) + root_score_bytes
     with pytest.raises(RLOOError, match="cannot fit episode 0"):
@@ -693,7 +688,7 @@ class _HistoryModel(_Model):
 
 
 def test_rloo_reuses_bounded_histories_with_exact_gradients() -> None:
-    choice, forced = _Space(True), _Space(False)
+    choice, forced = True, False
     # The first episode's pooled history is too large to share a cohort. Its two scene decisions also exceed the
     # budget together, whereas all three decisions in the second cohort fit in one batch.
     long_history = (_Step(forced, 2, history_pool_rows=230_000), _Step(choice, 1, scene_rows=96),
@@ -738,7 +733,7 @@ def test_rloo_reuses_bounded_histories_with_exact_gradients() -> None:
 
 def test_rloo_aborts_history_replay_when_a_late_batch_fails_audit() -> None:
     model, optimizer = _HistoryModel(), Adam(0.001)
-    choice, forced = _Space(True), _Space(False)
+    choice, forced = True, False
     steps = (_Step(choice, 1), _Step(choice, 3))
     groups = ((Rollout(steps, 1, (-2, -1.5)), Rollout((_Step(forced, 2),), 0, (0,))),)
     with pytest.raises(RLOOError, match="Recorded behavior log probability"):
@@ -752,8 +747,8 @@ def test_rloo_aborts_history_replay_when_a_late_batch_fails_audit() -> None:
 
 def test_rloo_debug_validates_logs_and_only_reports_executed_audits() -> None:
     model, optimizer = _Model(), Adam(0.001)
-    choice = (_Step(_Space(True), 1),)
-    forced = Rollout((_Step(_Space(False), 1),), 0, (0,))
+    choice = (_Step(True, 1),)
+    forced = Rollout((_Step(False, 1),), 0, (0,))
     options = RLOOOptions(difference_weight=0, behavior_log_probability_tolerance=0.005)
     with pytest.raises(RLOOError, match="requires settled steps and their behavior log probabilities"):
         train_rloo(model, optimizer, ((Rollout(choice, 1, (float("nan"),)), forced),), options=options,
@@ -767,7 +762,7 @@ def test_rloo_debug_validates_logs_and_only_reports_executed_audits() -> None:
 
 
 def test_ppo_bidirectional_clipping_and_multi_epoch_updates() -> None:
-    choice = _Space(True)
+    choice = True
     # Current logp at weight=0 is -2.0.
     # Behavior logp = -2.5 -> log_ratio = +0.5 -> ratio = exp(0.5) ≈ 1.6487 > 1.2 (clipped for positive adv).
     # Behavior logp = -1.5 -> log_ratio = -0.5 -> ratio = exp(-0.5) ≈ 0.6065 < 0.8 (clipped for negative adv).
@@ -801,7 +796,7 @@ def test_ppo_bidirectional_clipping_and_multi_epoch_updates() -> None:
 
 def test_domain_separated_entropy_balanced_policy_and_advantage_norm_floor() -> None:
     # 3 combat steps + 1 between-combat step per episode -> balancedByPhase gives 50%/50% gradient weight.
-    steps = (_Step(_Space(True), 1), _Step(_Space(True), 1), _Step(_Space(True), 1), _Step(_Space(True), 10))
+    steps = (_Step(True, 1), _Step(True, 1), _Step(True, 1), _Step(True, 10))
     credit = (
         CriticCreditStep(0.0, True, 1), CriticCreditStep(0.0, True, 1),
         CriticCreditStep(0.0, True, 1), CriticCreditStep(0.0, False, 1),
