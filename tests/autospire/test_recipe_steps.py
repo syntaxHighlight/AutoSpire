@@ -46,15 +46,16 @@ def test_choice_evidence_rejects_action_outside_the_published_domain() -> None:
         recipe_steps.bind_choice_prefixes((1,), ((0, 2), ("submit",)))
 
 
-@pytest.mark.metal
 def test_actual_block_changes_enter_only_settled_history_without_instance_supervision() -> None:
-    import mlx.core as mx
     import numpy as np
+    import torch
 
-    from autospire.mlx_model.recipe_policy import RecipePolicy
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from kernels.torch_device import default_device
 
-    mx.random.seed(124)
-    model = RecipePolicy(8, 16, operations=("use", "end"), roles=())
+    device = default_device()
+    torch.manual_seed(124)
+    model = RecipePolicy(8, 16, operations=("use", "end"), roles=()).to(device)
     routes = wire.RecipeRouteDomain(actions=[
         wire.RecipeActionRoute(operation="use"), wire.RecipeActionRoute(operation="end", command_ordinal=1),
     ])
@@ -74,9 +75,9 @@ def test_actual_block_changes_enter_only_settled_history_without_instance_superv
     assert current[0].item() == quiet_scores[0].item()
     actual, unchanged = model.advance_histories((None, None), ((draw,), (quiet,)))
     assert actual is not None and unchanged is not None
-    assert not np.allclose(actual.latest.tolist(), unchanged.latest.tolist())
+    assert not np.allclose(actual.latest.detach().cpu().tolist(), unchanged.latest.detach().cpu().tolist())
     train_history = model.training_history_readouts((((draw,), 1),))[0][1]
-    np.testing.assert_allclose(actual.latest.tolist(), train_history.tolist(), atol=3e-6)
+    np.testing.assert_allclose(actual.latest.detach().cpu().tolist(), train_history.detach().cpu().tolist(), atol=3e-6)
     swapped = replace(_decode(_rows(0, 5, 2, 3), routes), sections=after.sections)
     reordered = RecipeStep(after, 0, None, targets, after=swapped)
     assert reordered.observed is not None and reordered.observed.before == reordered.observed.after == (1, 2)

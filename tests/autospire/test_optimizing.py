@@ -3,15 +3,15 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from mlx import core as mx
-from mlx import nn
-from mlx.optimizers import AdamW, MultiOptimizer
-from mlx.utils import tree_flatten, tree_map, tree_unflatten
+import torch
+from torch import nn
 
 from autospire.config import MOONLIGHT_MUON_KIND, TrainingConfig, read_config
 from autospire.json_types import JSONObject
 from autospire.training.optimizing import (
+    CompanionAdamW,
     MoonlightMuon,
+    MoonlightOptimizer,
     make_optimizer,
     muon_parameter_names,
 )
@@ -21,7 +21,7 @@ class _Model(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.scene = nn.Module()
-        self.scene.blocks = [nn.Linear(2, 2)]
+        self.scene.blocks = nn.ModuleList([nn.Linear(2, 2)])
         self.output = nn.Linear(2, 1)
 
 
@@ -30,7 +30,12 @@ def _optimizer_settings(overrides: JSONObject) -> JSONObject:
     return TrainingConfig.from_json({**fields, **overrides}).optimizer_configuration()
 
 
-@pytest.mark.metal
+def _assign_ones_grads(model: nn.Module) -> None:
+    for param in model.parameters():
+        if param.requires_grad:
+            param.grad = torch.ones_like(param)
+
+
 @pytest.mark.parametrize("field", ["beta1", "beta2", "epsilon", "biasCorrection", "weightDecay", "momentum",
                                   "nesterov", "nsSteps", "learningRateSchedule", "warmupUpdates", "minLearningRateRatio"])
 def test_optimizer_requires_values_from_the_canonical_configuration(field: str) -> None:
@@ -40,21 +45,20 @@ def test_optimizer_requires_values_from_the_canonical_configuration(field: str) 
         make_optimizer(_Model(), settings)
 
 
-@pytest.mark.metal
 def test_muon_routes_linear_weights_at_the_model_root() -> None:
     assert muon_parameter_names(nn.Linear(2, 3)) == {"weight"}
 
 
-@pytest.mark.metal
 def test_muon_routes_hidden_linears_and_recurrent_matrices_only() -> None:
     model = nn.Module()
     model.backbone = nn.Module()
     model.backbone.layers = nn.Module()
-    model.backbone.layers.blocks = [nn.Module()]
-    model.backbone.layers.blocks[0].projection = nn.Linear(4, 4)
+    block = nn.Module()
+    block.projection = nn.Linear(4, 4)
+    model.backbone.layers.blocks = nn.ModuleList([block])
     model.history = nn.Module()
     model.history.mingru = nn.Module()
-    model.history.mingru.layers = [nn.Linear(4, 8)]
+    model.history.mingru.layers = nn.ModuleList([nn.Linear(4, 8)])
     model.history.readout = nn.Linear(4, 6)
     model.critic = nn.Module()
     model.critic.transformer = nn.Sequential(nn.Linear(4, 4), nn.RMSNorm(4))
@@ -62,47 +66,53 @@ def test_muon_routes_hidden_linears_and_recurrent_matrices_only() -> None:
     model.critic.readout = nn.Linear(8, 51)
     model.critic.upgrade_projection = nn.Linear(1, 4)
     model.critic.embedding = nn.Embedding(3, 4)
-    model.critic.query = mx.ones((2, 4))
+    model.critic.query = nn.Parameter(torch.ones((2, 4)))
 
     expected = frozenset({
         "backbone.layers.blocks.0.projection.weight", "history.mingru.layers.0.weight", "history.readout.weight",
-        "critic.transformer.layers.0.weight", "critic.readout_hidden.weight",
+        "critic.transformer.0.weight", "critic.readout_hidden.weight",
     })
     assert muon_parameter_names(model) == expected
     optimizer_config = _optimizer_settings({"optimizer": "muon", "learningRate": 0.01})
     optimizer = make_optimizer(model, optimizer_config)
-    assert isinstance(optimizer, MultiOptimizer)
-    assert isinstance(optimizer.optimizers[0], MoonlightMuon)
-    assert isinstance(optimizer.optimizers[1], AdamW)
-    parameters = model.trainable_parameters()
-    updated = optimizer.apply_gradients(tree_map(mx.ones_like, parameters), parameters)
-    mx.eval(updated, optimizer.state)
-    muon, adamw = optimizer.state["states"]
-    assert {path.removesuffix(".v") for path, _ in tree_flatten(muon) if path.endswith(".v")} == expected
-    assert {path.removesuffix(".m") for path, _ in tree_flatten(adamw) if path.endswith(".m")} == (
-        {path for path, _ in tree_flatten(parameters)} - expected
+    assert isinstance(optimizer, MoonlightOptimizer)
+    assert isinstance(optimizer.muon, MoonlightMuon)
+    assert isinstance(optimizer.adamw, CompanionAdamW)
+    _assign_ones_grads(model)
+    optimizer.step()
+    state = optimizer.state_tensors()
+    assert {
+        key.removeprefix("muon.").removesuffix(".v")
+        for key in state if key.startswith("muon.") and key.endswith(".v")
+    } == expected
+    assert {
+        key.removeprefix("adamw.").removesuffix(".m")
+        for key in state if key.startswith("adamw.") and key.endswith(".m")
+    } == ({name for name, _ in model.named_parameters()} - expected)
+    assert optimizer.step_count == state["optimizer.step"].item() == 1
+    assert all(
+        value.item() == 1
+        for key, value in state.items() if key.startswith("adamw.") and key.endswith(".step")
     )
-    assert muon["step"].item() == adamw["step"].item() == 1
 
 
-@pytest.mark.metal
 def test_moonlight_decay_uses_unscaled_learning_rate_at_zero_gradient() -> None:
-    weight = mx.full((2, 7), 4.0)
-    optimizer = MoonlightMuon(0.1, weight_decay=0.2)
-    observed = optimizer.apply_gradients({"weight": mx.zeros_like(weight)}, {"weight": weight})
-    np.testing.assert_allclose(np.asarray(observed["weight"]), 4 * (1 - 0.1 * 0.2), rtol=1e-6)
-    assert mx.all(optimizer.state["weight"]["v"] == 0).item()
+    weight = nn.Parameter(torch.full((2, 7), 4.0))
+    optimizer = MoonlightMuon([weight], lr=0.1, weight_decay=0.2)
+    weight.grad = torch.zeros_like(weight)
+    optimizer.step()
+    np.testing.assert_allclose(weight.detach().numpy(), 4 * (1 - 0.1 * 0.2), rtol=1e-6)
+    assert torch.all(optimizer.state[weight]["v"] == 0).item()
 
 
-@pytest.mark.metal
 @pytest.mark.parametrize("shape", [(2, 3), (3, 2)])
 @pytest.mark.parametrize("nesterov", [False, True])
 def test_moonlight_matches_rectangular_update_equation(shape: tuple[int, int], nesterov: bool) -> None:
     rate, decay, beta = 0.03, 0.2, 0.8
     steps = 3
-    optimizer = MoonlightMuon(rate, momentum=beta, weight_decay=decay, nesterov=nesterov, ns_steps=steps)
     weight = np.linspace(-1, 1, 6, dtype=np.float32).reshape(shape)
-    params = {"weight": mx.array(weight)}
+    param = nn.Parameter(torch.tensor(weight))
+    optimizer = MoonlightMuon([param], lr=rate, momentum=beta, weight_decay=decay, nesterov=nesterov, ns_steps=steps)
     momentum = np.zeros_like(weight)
     first_gradient = np.array([0.7, 0.4, -0.2, -0.5, 0.1, 0.3], dtype=np.float32)
 
@@ -118,12 +128,12 @@ def test_moonlight_matches_rectangular_update_equation(shape: tuple[int, int], n
         if transpose:
             orthogonal = orthogonal.T
         weight = (1 - rate * decay) * weight - rate * 0.2 * sqrt(max(shape)) * orthogonal
-        params = optimizer.apply_gradients({"weight": mx.array(gradient)}, params)
-        np.testing.assert_allclose(np.asarray(params["weight"]), weight, rtol=1e-6, atol=1e-7)
-        np.testing.assert_allclose(np.asarray(optimizer.state["weight"]["v"]), momentum, rtol=1e-6, atol=1e-7)
+        param.grad = torch.tensor(gradient)
+        optimizer.step()
+        np.testing.assert_allclose(param.detach().numpy(), weight, rtol=1e-6, atol=1e-7)
+        np.testing.assert_allclose(optimizer.state[param]["v"].numpy(), momentum, rtol=1e-6, atol=1e-7)
 
 
-@pytest.mark.metal
 @pytest.mark.parametrize(("schedule", "settings", "ratios"), [
     ("constant", {"warmupUpdates": 3}, [1 / 3, 2 / 3, 1, 1, 1, 1]),
     ("linear", {"warmupUpdates": 2, "decayUpdates": 2, "minLearningRateRatio": 0.2}, [0.5, 1, 1, 0.6, 0.2, 0.2]),
@@ -135,18 +145,17 @@ def test_learning_rate_schedule_uses_completed_updates(
     model = _Model()
     config = _optimizer_settings({"learningRate": 0.1, "learningRateSchedule": schedule, **settings})
     optimizer = make_optimizer(model, config)
-    params = model.trainable_parameters()
-    grads = tree_map(mx.ones_like, params)
-    assert isinstance(optimizer, MultiOptimizer)
+    assert isinstance(optimizer, MoonlightOptimizer)
+    assert optimizer.muon is not None and optimizer.adamw is not None
     for update, ratio in enumerate(ratios, 1):
-        params = optimizer.apply_gradients(grads, params)
-        mx.eval(params, optimizer.state)
-        for sub in optimizer.optimizers:
-            assert sub.step.item() == update
-            assert sub.learning_rate.item() == pytest.approx(0.1 * ratio)
+        _assign_ones_grads(model)
+        optimizer.step()
+        assert optimizer.step_count == update
+        assert optimizer.learning_rate == pytest.approx(0.1 * ratio)
+        assert optimizer.muon.learning_rate == pytest.approx(0.1 * ratio)
+        assert optimizer.adamw.learning_rate == pytest.approx(0.1 * ratio)
 
 
-@pytest.mark.metal
 def test_moonlight_resumes_shared_schedule_from_optimizer_state() -> None:
     model = _Model()
     config: JSONObject = {
@@ -156,53 +165,61 @@ def test_moonlight_resumes_shared_schedule_from_optimizer_state() -> None:
         "learningRateSchedule": "cosine", "warmupUpdates": 3, "decayUpdates": 4, "minLearningRateRatio": 0.2,
     }
     optimizer = make_optimizer(model, config)
-    assert isinstance(optimizer, MultiOptimizer)
-    muon, adam = optimizer.optimizers
-    assert isinstance(muon, MoonlightMuon) and isinstance(adam, AdamW)
+    assert isinstance(optimizer, MoonlightOptimizer)
+    muon, adam = optimizer.muon, optimizer.adamw
+    assert isinstance(muon, MoonlightMuon) and isinstance(adam, CompanionAdamW)
     assert (muon.momentum, muon.weight_decay, muon.nesterov, muon.ns_steps) == (0.8, 0.1, False, 3)
-    assert (adam.betas, adam.eps, adam.bias_correction, adam.weight_decay) == ([0.75, 0.95], 0.002, True, 0.1)
-    params = model.trainable_parameters()
-    grads = tree_map(mx.ones_like, params)
-    params = optimizer.apply_gradients(grads, params)
-    mx.eval(params, optimizer.state)
-    assert muon.learning_rate.item() == pytest.approx(0.1 / 3)
-    assert adam.learning_rate.item() == muon.learning_rate.item()
+    assert (adam.betas, adam.eps, adam.bias_correction, adam.weight_decay) == ((0.75, 0.95), 0.002, True, 0.1)
+    _assign_ones_grads(model)
+    optimizer.step()
+    assert optimizer.learning_rate == pytest.approx(0.1 / 3)
+    assert muon.learning_rate == pytest.approx(0.1 / 3)
+    assert adam.learning_rate == muon.learning_rate
 
-    restored = make_optimizer(model, config)
-    restored.state = tree_unflatten(tree_flatten(optimizer.state))
-    observed = restored.apply_gradients(grads, params)
-    expected = optimizer.apply_gradients(grads, params)
-    mx.eval(observed, expected, restored.state, optimizer.state)
-    assert isinstance(restored, MultiOptimizer)
-    assert [opt.step.item() for opt in restored.optimizers] == [2, 2]
-    assert [opt.learning_rate.item() for opt in restored.optimizers] == pytest.approx([0.1 * 2 / 3] * 2)
-    observed_leaves, expected_leaves = dict(tree_flatten(observed)), dict(tree_flatten(expected))
-    assert observed_leaves.keys() == expected_leaves.keys()
-    assert all(mx.array_equal(value, expected_leaves[key]).item() for key, value in observed_leaves.items())
+    restored_model = _Model()
+    restored_model.load_state_dict(model.state_dict())
+    restored = make_optimizer(restored_model, config)
+    restored.load_state_tensors(optimizer.state_tensors())
+
+    _assign_ones_grads(restored_model)
+    restored.step()
+    _assign_ones_grads(model)
+    optimizer.step()
+
+    assert restored.step_count == optimizer.step_count == 2
+    assert restored.muon is not None and restored.adamw is not None
+    assert [restored.muon.learning_rate, restored.adamw.learning_rate] == pytest.approx([0.1 * 2 / 3] * 2)
+    observed_params, expected_params = restored_model.state_dict(), model.state_dict()
+    assert observed_params.keys() == expected_params.keys()
+    assert all(torch.equal(value, expected_params[key]) for key, value in observed_params.items())
+    observed_state, expected_state = restored.state_tensors(), optimizer.state_tensors()
+    assert observed_state.keys() == expected_state.keys()
+    assert all(torch.equal(value, expected_state[key]) for key, value in observed_state.items())
 
 
-@pytest.mark.metal
 def test_resume_constant_learning_rate_applies_updated_config_rate() -> None:
     from autospire.training._support import _optimizer
 
     model = _Model()
     initial_config = _optimizer_settings({"learningRate": 0.01, "learningRateSchedule": "constant"})
     optimizer = make_optimizer(model, initial_config)
-    params = model.trainable_parameters()
-    grads = tree_map(mx.ones_like, params)
-    params = optimizer.apply_gradients(grads, params)
-    mx.eval(params, optimizer.state)
-    saved_state = dict(tree_flatten(optimizer.state))
+    _assign_ones_grads(model)
+    optimizer.step()
+    saved_state = optimizer.state_tensors()
 
+    restored_model = _Model()
+    restored_model.load_state_dict(model.state_dict())
     updated_config = _optimizer_settings({"learningRate": 0.25, "learningRateSchedule": "constant"})
-    restored = _optimizer(model, updated_config, saved_state)
-    assert isinstance(restored, MultiOptimizer)
-    assert [sub.learning_rate.item() for sub in restored.optimizers] == pytest.approx([0.25, 0.25])
+    restored = _optimizer(restored_model, updated_config, saved_state)
+    assert isinstance(restored, MoonlightOptimizer)
+    assert restored.muon is not None and restored.adamw is not None
+    assert [restored.muon.learning_rate, restored.adamw.learning_rate] == pytest.approx([0.25, 0.25])
 
-    after_updated = restored.apply_gradients(grads, params)
-    after_old = optimizer.apply_gradients(grads, params)
-    mx.eval(after_updated, after_old, restored.state, optimizer.state)
-    assert [sub.learning_rate.item() for sub in restored.optimizers] == pytest.approx([0.25, 0.25])
-    updated_leaves, old_leaves = dict(tree_flatten(after_updated)), dict(tree_flatten(after_old))
-    assert updated_leaves.keys() == old_leaves.keys()
-    assert any(not mx.array_equal(updated_leaves[key], old_leaves[key]).item() for key in updated_leaves)
+    _assign_ones_grads(restored_model)
+    restored.step()
+    _assign_ones_grads(model)
+    optimizer.step()
+    assert [restored.muon.learning_rate, restored.adamw.learning_rate] == pytest.approx([0.25, 0.25])
+    updated_params, old_params = restored_model.state_dict(), model.state_dict()
+    assert updated_params.keys() == old_params.keys()
+    assert any(not torch.equal(updated_params[key], old_params[key]) for key in updated_params)

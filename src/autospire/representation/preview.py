@@ -13,7 +13,7 @@ from .scene_layout import LEAF_FOLD_KINDS
 
 
 def preview_vocabulary_sizes(checkpoint: Path, *, include_critic: bool) -> tuple[int, int]:
-    """Read the two vocabulary dimensions without loading tensors or MLX."""
+    """Read the two vocabulary dimensions without loading tensors or PyTorch."""
     weights = checkpoint / "model.safetensors"
     with weights.open("rb") as stream:
         prefix = stream.read(8)

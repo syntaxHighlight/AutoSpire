@@ -47,16 +47,16 @@ for memory_file in /var/colab/cgroup/jupyter-children/memory.max /sys/fs/cgroup/
 done
 printf 'export DOTNET_GCTotalPhysicalMemory=0x%x\nexport DOTNET_ROLL_FORWARD=LatestPatch\nexport PATH=%q:%q:"$PATH"\n' \
     "$memory_bytes" "$runtime/dotnet" "$runtime/uv" > "$runtime/colab-env.sh"
+if [[ $mode == cpu ]]; then
+    printf 'export AUTOSPIRE_DEVICE=cpu\n' >> "$runtime/colab-env.sh"
+fi
 source "$runtime/colab-env.sh"
 
-extras=()
 if [[ $mode == cuda ]]; then
     if ! nvidia-smi --query-gpu=compute_cap --format=csv,noheader | awk '$1 + 0 >= 8 { ready = 1 } END { exit !ready }'; then
         printf 'CUDA training requires an NVIDIA GPU with native BF16 support (SM 8.0 or newer).\n' >&2
         exit 1
     fi
-    extras+=(--extra cuda)
-    export MLX_ENABLE_TF32=0
 fi
 
 if ! command -v dotnet >/dev/null 2>&1 || ! dotnet --list-sdks 2>/dev/null | grep -q '^9\.0\.'; then
@@ -73,20 +73,21 @@ if ! command -v uv >/dev/null 2>&1 || (
 fi
 
 bash vendor/sts2-cli/setup.sh "$game_dir"
-uv sync --locked --no-dev --python "$python_spec" "${extras[@]}"
+uv sync --locked --no-dev --python "$python_spec"
 uv run --no-sync autospire model-info
 if [[ $mode == cuda ]]; then
     uv run --no-sync python - <<'PY'
-from mlx import core as mx
+import torch
 
 from autospire.runtime import require_free_threaded_runtime
-from kernels.mlx_device import cuda_active
+from kernels.torch_device import cuda_active
 
 require_free_threaded_runtime()
 if not cuda_active():
-    raise RuntimeError("MLX did not select a CUDA GPU")
-value = mx.ones((32, 32), dtype=mx.bfloat16)
-mx.eval(mx.take(value @ value, mx.array([0, 1]), axis=0))
-print("MLX CUDA BF16 and NVRTC preflight passed")
+    raise RuntimeError("PyTorch did not select a CUDA GPU")
+value = torch.ones((32, 32), dtype=torch.bfloat16, device="cuda")
+_ = (value @ value)[torch.tensor([0, 1], device="cuda")]
+torch.cuda.synchronize()
+print(f"PyTorch CUDA BF16 preflight passed on {torch.cuda.get_device_name(0)}")
 PY
 fi

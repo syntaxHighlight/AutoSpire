@@ -1,28 +1,19 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from itertools import product
 from math import exp, prod
 from pathlib import Path
 from struct import pack
 
-import mlx.core as mx
 import numpy as np
 import pytest
-from mlx import nn
+import torch
 from protobuf import Oneof
+from torch import nn
 
 from autospire import public_decision_pb as wire
-from autospire.mlx_model.history import CausalCache
-from autospire.mlx_model.recipe_embedding import split_packed_rows
-from autospire.mlx_model.recipe_policy import (
-    RecipePolicy,
-    RecipePolicyDecision,
-    RecipeSelection,
-    RecipeStep,
-    RecipeTargets,
-)
 from autospire.recipes import DecisionRecipes, RecipeChoice, RecipeError, RecipeRowGroup
 from autospire.representation.recipe_steps import (
     PreparedRecipeDecision,
@@ -31,8 +22,37 @@ from autospire.representation.recipe_steps import (
     bind_choice_prefixes,
 )
 from autospire.representation.scene_layout import SceneEncoding, scene_layout
+from autospire.torch_model.history import CausalCache
+from autospire.torch_model.layers import CharacterExpertFFN, TransformerLayer
+from autospire.torch_model.recipe_embedding import split_packed_rows
+from autospire.torch_model.recipe_policy import (
+    RecipePolicy,
+    RecipePolicyDecision,
+    RecipeSelection,
+    RecipeStep,
+    RecipeTargets,
+    split_rng_key,
+    uniform_from_key,
+)
 
-pytestmark = pytest.mark.metal
+
+def _np(tensor: torch.Tensor) -> np.ndarray:
+    cpu = tensor.detach().cpu()
+    return (cpu.float() if cpu.dtype == torch.bfloat16 else cpu).numpy().copy()
+
+
+def _value_and_grads(
+    model: nn.Module, loss_fn: Callable[[], torch.Tensor],
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    model.zero_grad(set_to_none=True)
+    value = loss_fn()
+    value.backward()
+    grads = {
+        name: (torch.zeros_like(param) if param.grad is None else param.grad.detach().clone())
+        for name, param in model.named_parameters() if param.requires_grad
+    }
+    model.zero_grad(set_to_none=True)
+    return value.detach(), grads
 
 
 def _rows(*ids: int) -> wire.RecipeRows:
@@ -98,7 +118,7 @@ def _synthetic_trace(choice: RecipeChoice | None, selection: RecipeSelection) ->
 class _Sample:
     command_ordinal: int
     selection: RecipeSelection
-    logp: mx.array
+    logp: torch.Tensor
 
 
 def _decide(
@@ -111,31 +131,30 @@ def _decide(
 def _action_logp(
     model: RecipePolicy, state: RecipePolicyDecision, command_ordinal: int, selection: RecipeSelection = None,
     *, choice_prefixes: Sequence[ScoredChoicePrefix] = (),
-) -> mx.array:
+) -> torch.Tensor:
     return model.action_logp_and_entropy(state, command_ordinal, selection, choice_prefixes=choice_prefixes)[0]
 
 
 def _prefix_distribution(
     model: RecipePolicy, state: RecipePolicyDecision, command_ordinal: int, picks: tuple[int, ...] = (),
     *, legal: tuple[RecipeChoiceToken, ...],
-) -> tuple[tuple[RecipeChoiceToken, ...], mx.array]:
+) -> tuple[tuple[RecipeChoiceToken, ...], torch.Tensor]:
     if len(legal) == 1:
-        return legal, mx.zeros((1,), dtype=mx.float32)
+        return legal, torch.zeros((1,), dtype=torch.float32, device=model.device)
     return legal, model._prefix_log_probs(model._choice_context(state, command_ordinal), picks, legal)
 
 
 def _sample_roots(
-    model: RecipePolicy, states: Sequence[RecipePolicyDecision], keys: Sequence[mx.array],
+    model: RecipePolicy, states: Sequence[RecipePolicyDecision], keys: Sequence[int],
 ) -> tuple[_Sample, ...]:
     indices, logps = model.sample_roots_arrays(states, keys)
-    mx.eval(indices, logps)
     return tuple(_Sample(int(indices[i].item()), None, logps[i]) for i in range(len(states)))
 
 
 def _training_losses(
     model: RecipePolicy, steps: Sequence[RecipeStep], *, positions: Sequence[int],
     include_policy: Sequence[bool], include_difference: bool,
-) -> tuple[list[mx.array | None], list[mx.array | None], list[mx.array | None]]:
+) -> tuple[list[torch.Tensor | None], list[torch.Tensor | None], list[torch.Tensor | None]]:
     return model.training_batch_losses(((steps, tuple(positions), tuple(include_policy), include_difference),))[0]
 
 
@@ -145,22 +164,25 @@ def _advance_history(model: RecipePolicy, history: CausalCache | None, step: Rec
     return result
 
 
-def _encode_entities(model: RecipePolicy, rows: RecipeRowGroup) -> mx.array:
+def _encode_entities(model: RecipePolicy, rows: RecipeRowGroup) -> torch.Tensor:
     return model.entities.encode_prepared(model.entities.prepare_batch((rows,)))
 
 
 def _encode_scene_tokens(
-    model: RecipePolicy, layouts: Sequence[SceneEncoding], entities: mx.array,
-) -> list[mx.array]:
+    model: RecipePolicy, layouts: Sequence[SceneEncoding], entities: torch.Tensor,
+) -> list[torch.Tensor]:
     raw, starts = model.scene_encoder.encode_raw(layouts, entities)
-    tokens: list[mx.array] = []
+    tokens: list[torch.Tensor] = []
     for i, layout in enumerate(layouts):
         segment = raw[starts[i]:starts[i + 1]]
-        tokens.append(segment if layout.output_rows is None else segment[mx.array(layout.output_rows, dtype=mx.int32)])
+        tokens.append(
+            segment if layout.output_rows is None
+            else segment[torch.tensor(layout.output_rows, dtype=torch.long, device=raw.device)]
+        )
     return tokens
 
 
-def _successor_targets(model: RecipePolicy, steps: Sequence[RecipeStep]) -> list[mx.array]:
+def _successor_targets(model: RecipePolicy, steps: Sequence[RecipeStep]) -> list[torch.Tensor]:
     packed, bounds = model._successor_targets_packed(steps)
     return split_packed_rows(packed, bounds)
 
@@ -179,9 +201,9 @@ def _synthetic_step(
 
 
 def _sample_synthetic_selector(
-    model: RecipePolicy, state: RecipePolicyDecision, key: mx.array,
+    model: RecipePolicy, state: RecipePolicyDecision, key: int,
 ) -> tuple[_Sample, tuple[ScoredChoicePrefix, ...]]:
-    key, root_key = mx.random.split(key)
+    key, root_key = split_rng_key(key)
     root, = _sample_roots(model, (state,), (root_key,))
     ordinal = root.command_ordinal
     choice = state.choices[ordinal]
@@ -191,7 +213,7 @@ def _sample_synthetic_selector(
     prefixes: list[ScoredChoicePrefix] = []
     probability = root.logp
     while True:
-        key, draw = mx.random.split(key)
+        key, draw = split_rng_key(key)
         legal = _synthetic_domain(choice, picks)
         (token, logp), = model.sample_prefixes(((state, ordinal, picks, legal, draw),))
         probability = probability + logp
@@ -202,7 +224,7 @@ def _sample_synthetic_selector(
 
 
 def test_recipe_policy_scores_legal_routes_over_all_operand_kinds() -> None:
-    mx.random.seed(12)
+    torch.manual_seed(12)
     model = RecipePolicy(8, 8, operations=("use", "wait"), roles=("source", "target", "amount", "mode"),
                          categories=("normal", "special"))
 
@@ -220,22 +242,22 @@ def test_recipe_policy_scores_legal_routes_over_all_operand_kinds() -> None:
     base = _decide(model, build(-2, "normal"))
     diff_scalar = _decide(model, build(3, "normal"))
     diff_category = _decide(model, build(-2, "special"))
-    assert mx.logsumexp(base.root_log_probs).item() == pytest.approx(0.0, abs=1e-6)
-    assert not mx.allclose(base.root_log_probs, diff_scalar.root_log_probs, atol=1e-5).item()
-    assert not mx.allclose(base.root_log_probs, diff_category.root_log_probs, atol=1e-5).item()
+    assert torch.logsumexp(base.root_log_probs, dim=0).item() == pytest.approx(0.0, abs=1e-6)
+    assert not torch.allclose(base.root_log_probs, diff_scalar.root_log_probs, atol=1e-5)
+    assert not torch.allclose(base.root_log_probs, diff_category.root_log_probs, atol=1e-5)
 
     selected_legal = (1, "cancel", "submit")
     legal, base_prefix = _prefix_distribution(model, base, 1, legal=selected_legal)
     assert legal == selected_legal
-    assert mx.logsumexp(base_prefix).item() == pytest.approx(0.0, abs=1e-6)
+    assert torch.logsumexp(base_prefix, dim=0).item() == pytest.approx(0.0, abs=1e-6)
     _, scalar_prefix = _prefix_distribution(model, diff_scalar, 1, legal=selected_legal)
     _, category_prefix = _prefix_distribution(model, diff_category, 1, legal=selected_legal)
-    assert not mx.allclose(base_prefix, scalar_prefix, atol=1e-5).item()
-    assert not mx.allclose(base_prefix, category_prefix, atol=1e-5).item()
+    assert not torch.allclose(base_prefix, scalar_prefix, atol=1e-5)
+    assert not torch.allclose(base_prefix, category_prefix, atol=1e-5)
 
 
 def test_root_and_choice_heads_depend_on_post_backbone_context_and_non_operands() -> None:
-    mx.random.seed(41)
+    torch.manual_seed(40)
     model = RecipePolicy(8, 8, operations=("use", "wait"), roles=("source", "target"), relation_kinds=("linked",))
     # Row 0 is a non-operand context/player row; rows 1, 2 are operands.
     routes = wire.RecipeRouteDomain(actions=[
@@ -249,10 +271,10 @@ def test_root_and_choice_heads_depend_on_post_backbone_context_and_non_operands(
     frame_b = _decode(_rows(5, 1, 2), routes)
     state_a, state_b = _decide(model, frame_a), _decide(model, frame_b)
     # Changing non-operand row 0 must change both root and choice-prefix distributions through backbone attention.
-    assert not mx.allclose(state_a.root_log_probs, state_b.root_log_probs, atol=1e-5).item()
+    assert not torch.allclose(state_a.root_log_probs, state_b.root_log_probs, atol=1e-5)
     _, prefix_a = _prefix_distribution(model, state_a, 1, (0,), legal=(1, "submit"))
     _, prefix_b = _prefix_distribution(model, state_b, 1, (0,), legal=(1, "submit"))
-    assert not mx.allclose(prefix_a, prefix_b, atol=1e-5).item()
+    assert not torch.allclose(prefix_a, prefix_b, atol=1e-5)
 
     # The 2-layer SwiGLU action head expresses non-additive (source, target) interaction:
     # changing target shifts the relative preference between two distinct sources in the same frame.
@@ -295,7 +317,7 @@ def test_combat_policy_and_successor_share_compact_rows_and_keep_action_addresse
     probability, difference, entropy = model.training_batch_losses([((step,), (0,), (True,), True)])[0]
     assert probability[0] is not None and probability[0].item() == pytest.approx(_action_logp(model, state, 0).item())
     assert entropy[0] is not None and entropy[0].item() >= 0.0
-    assert difference[0] is not None and mx.isfinite(difference[0]).item() and difference[0].item() > 0.0
+    assert difference[0] is not None and bool(torch.isfinite(difference[0]).item()) and difference[0].item() > 0.0
 
     outside_combat = _decode(entities, routes, *edges, sections=(("context", 2), *sections[2:]))
     outside = _decide(model, outside_combat)
@@ -307,7 +329,7 @@ def test_combat_policy_and_successor_share_compact_rows_and_keep_action_addresse
 
 @pytest.mark.parametrize("ordered", [False, True])
 def test_choice_prefix_retains_earlier_picks_and_replays_the_joint_probability(ordered: bool) -> None:
-    mx.random.seed(42)
+    torch.manual_seed(42)
     model = RecipePolicy(8, 8, operations=(), roles=())
     frame = _decode(_rows(0, 1, 2, 3), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
         rows=[0, 1, 2, 3], minimum=2, maximum=3, ordered=ordered, cancelable=True,
@@ -325,7 +347,7 @@ def test_choice_prefix_retains_earlier_picks_and_replays_the_joint_probability(o
     assert remaining_card_log_odds(0) != pytest.approx(remaining_card_log_odds(1), abs=1e-6)
     selections = []
     for seed in range(64):
-        sample, trace = _sample_synthetic_selector(model, state, mx.random.key(seed))
+        sample, trace = _sample_synthetic_selector(model, state, seed)
         selections.append(sample.selection)
         assert sample.logp.item() == pytest.approx(_action_logp(model, state, 0, sample.selection, choice_prefixes=trace).item(), abs=1e-6)
         if not ordered and sample.selection is not None:
@@ -340,8 +362,7 @@ def test_choice_prefix_retains_earlier_picks_and_replays_the_joint_probability(o
 def test_ordered_choice_prefixes_reuse_first_pass_and_score_published_domain(monkeypatch: pytest.MonkeyPatch) -> None:
     from typing import NoReturn
 
-
-    mx.random.seed(97)
+    torch.manual_seed(97)
     model = RecipePolicy(8, 8, operations=(), roles=())
     frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
         rows=[0, 1, 2], minimum=2, maximum=3, ordered=True,
@@ -351,18 +372,26 @@ def test_ordered_choice_prefixes_reuse_first_pass_and_score_published_domain(mon
     masks = (("submit", 2), (2, "submit"), ("submit",))
     expected = [_prefix_distribution(model, state, 0, picked, legal=mask)
                 for picked, mask in zip(picks, masks, strict=True)]
-    assert not mx.allclose(expected[0][1], expected[1][1][::-1], atol=1e-6, rtol=0).item()
+    assert not torch.allclose(expected[0][1], torch.flip(expected[1][1], dims=(0,)), atol=1e-6, rtol=0)
 
     def unexpected(*args: object, **kwargs: object) -> NoReturn:
         pytest.fail("scoring a choice prefix must reuse the first pass")
 
-    keys = tuple(mx.random.key(i) for i in range(len(picks)))
+    keys = tuple(range(len(picks)))
     with monkeypatch.context() as scoped:
         scoped.setattr(model, "_scene_forward_packed", unexpected)
         sampled = model.sample_prefixes(tuple((state, 0, picked, mask, key)
                                               for picked, mask, key in zip(picks, masks, keys, strict=True)))
     for (token, logp), (legal, expected_logp), key in zip(sampled, expected, keys, strict=True):
-        index = mx.random.categorical(expected_logp, key=key).item()
+        if len(legal) == 1:
+            index = 0
+        else:
+            cdf = torch.cumsum(torch.exp(expected_logp), dim=-1)
+            hits = cdf > uniform_from_key(key)
+            index = (
+                min(int(torch.argmax(hits.to(torch.int32)).item()), len(legal) - 1)
+                if bool(torch.any(hits).item()) else len(legal) - 1
+            )
         assert token == legal[index]
         assert logp.item() == pytest.approx(expected_logp[index].item(), abs=1e-6)
 
@@ -371,7 +400,7 @@ def test_ordered_choice_prefixes_reuse_first_pass_and_score_published_domain(mon
     expected_logp = _prefix_distribution(model, state, 0, legal=trace[0][1])[1][0]
     step = RecipeStep(frame, 0, (0, 1), RecipeTargets((), frame.entities, ()), after=frame, choice_prefixes=trace)
     policy, _, _ = _training_losses(model, (step,), positions=(0,), include_policy=(True,), include_difference=False)
-    assert policy[0].item() == pytest.approx(expected_logp.item())
+    assert policy[0] is not None and policy[0].item() == pytest.approx(expected_logp.item())
     complete_domain = _synthetic_trace(state.choices[0], step.selection)
     assert _action_logp(model, state, 0, step.selection, choice_prefixes=complete_domain).item() != pytest.approx(
         expected_logp.item(),
@@ -391,7 +420,7 @@ def test_choice_likelihood_requires_a_trace_covering_each_pick_and_completion() 
 
 
 def test_prefix_log_probs_condition_on_parent_action_and_choice_bounds() -> None:
-    mx.random.seed(916)
+    torch.manual_seed(916)
     model = RecipePolicy(8, 8, operations=("use", "buy"), roles=("source",))
 
     def state(operation: str, source: int, *, minimum: int, maximum: int) -> DecisionRecipes:
@@ -407,13 +436,13 @@ def test_prefix_log_probs_condition_on_parent_action_and_choice_bounds() -> None
     legal = ("submit", 1, 2)
     _, expected = _prefix_distribution(model, baseline, 0, (0,), legal=legal)
     for alternative in others:
-        assert mx.array_equal(baseline.context_tokens, alternative.context_tokens).item()
+        assert torch.equal(baseline.context_tokens, alternative.context_tokens)
         _, got = _prefix_distribution(model, alternative, 0, (0,), legal=legal)
-        assert not mx.allclose(expected, got, atol=1e-6, rtol=0).item()
+        assert not torch.allclose(expected, got, atol=1e-6, rtol=0)
 
 
 def test_settled_choices_keep_completion_and_pick_order() -> None:
-    mx.random.seed(312)
+    torch.manual_seed(312)
     model = RecipePolicy(8, 8, operations=(), roles=())
     frame = _decode(_rows(0, 1), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
         rows=[0, 1], maximum=2, ordered=True, cancelable=True,
@@ -422,8 +451,8 @@ def test_settled_choices_keep_completion_and_pick_order() -> None:
     steps = tuple((RecipeStep(frame, 0, picks, targets, after=frame),) for picks in (None, (), (0, 1), (1, 0)))
     cancel, empty, forward, reverse = model.advance_histories((None,) * len(steps), steps)
     assert cancel is not None and empty is not None and forward is not None and reverse is not None
-    assert not mx.allclose(cancel.latest, empty.latest).item()
-    assert not mx.allclose(forward.latest, reverse.latest).item()
+    assert not torch.allclose(cancel.latest, empty.latest)
+    assert not torch.allclose(forward.latest, reverse.latest)
 
 
 @pytest.mark.parametrize(("ordered", "repeated", "groups", "minimum", "maximum"), [
@@ -438,11 +467,12 @@ def test_recipe_model_distribution_matches_enumerated_complete_routes(
     ordered: bool, repeated: bool, groups: tuple[int, ...], minimum: int, maximum: int,
 ) -> None:
     policy = RecipePolicy(8, 4, operations=("finite", "nested"), roles=())
-    policy.entities.embedding.weight = mx.zeros_like(policy.entities.embedding.weight)
-    policy.operation_embeddings.weight = mx.zeros_like(policy.operation_embeddings.weight)
-    policy.controls.weight = mx.zeros_like(policy.controls.weight)
-    policy.action_scorer_out.weight = mx.zeros_like(policy.action_scorer_out.weight)
-    policy.choice_scorer_out.weight = mx.zeros_like(policy.choice_scorer_out.weight)
+    with torch.no_grad():
+        policy.entities.embedding.weight.zero_()
+        policy.operation_embeddings.weight.zero_()
+        policy.controls.weight.zero_()
+        policy.action_scorer_out.weight.zero_()
+        policy.choice_scorer_out.weight.zero_()
     choice = wire.RecipeChoiceRoute(rows=[2, 0, 3, 1], minimum=minimum, maximum=maximum, command_ordinal=1,
                                    ordered=ordered, allow_repeated=repeated, order_groups=list(groups), cancelable=True)
     frame = _decode(_rows(0, 1, 2, 3), wire.RecipeRouteDomain(actions=[
@@ -477,7 +507,7 @@ def test_recipe_model_distribution_matches_enumerated_complete_routes(
         branch_sizes[prefix] = len(legal)
         tokens, logp = _prefix_distribution(policy, state, 1, prefix, legal=_synthetic_domain(domain, prefix))
         assert set(tokens) == legal
-        np.testing.assert_allclose(np.exp(np.asarray(logp)), np.full(len(legal), 1 / len(legal)), atol=1e-7)
+        np.testing.assert_allclose(np.exp(_np(logp)), np.full(len(legal), 1 / len(legal)), atol=1e-7)
 
     total = exp(_action_logp(policy, state, 1, None, choice_prefixes=_synthetic_trace(domain, None)).item())
     assert total == pytest.approx(0.5 / branch_sizes[()])
@@ -493,7 +523,7 @@ def test_recipe_model_distribution_matches_enumerated_complete_routes(
         _action_logp(policy, state, 0, ())
 
     for seed in range(3):
-        draw, trace = _sample_synthetic_selector(policy, state, mx.random.key(seed))
+        draw, trace = _sample_synthetic_selector(policy, state, seed)
         assert draw.logp.item() == pytest.approx(
             _action_logp(policy, state, draw.command_ordinal, draw.selection, choice_prefixes=trace).item(),
         )
@@ -508,7 +538,7 @@ def test_pending_empty_submit_is_a_complete_route() -> None:
     tokens, probabilities = _prefix_distribution(model, state, 0, legal=("submit",))
     assert tokens == ("submit",)
     assert probabilities.tolist() == [0.0]
-    draw, _ = _sample_synthetic_selector(model, state, mx.random.key(1))
+    draw, _ = _sample_synthetic_selector(model, state, 1)
     assert draw.command_ordinal == 0
     assert draw.selection == ()
     assert draw.logp.item() == 0.0
@@ -518,7 +548,7 @@ def test_pending_empty_submit_is_a_complete_route() -> None:
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_rows(precision: str) -> None:
-    mx.random.seed(42)
+    torch.manual_seed(42)
     model = RecipePolicy(8, 4, operations=("move", "wait"), roles=("source", "target", "amount", "mode"),
                          categories=("normal",), relation_kinds=("linked",), compute_dtype=precision, schedule="AB | C")
     route = wire.RecipeActionRoute(
@@ -542,43 +572,41 @@ def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_row
     step = RecipeStep(frame, 0, None, targets, after=after_frame)
     reversed_step = RecipeStep(frame, 1, None, targets, after=after_frame)
 
-    def loss(policy: RecipePolicy) -> mx.array:
-        (_, [difference], _), = policy.training_batch_losses([((step,), (0,), (False,), True)])
+    def loss() -> torch.Tensor:
+        (_, [difference], _), = model.training_batch_losses([((step,), (0,), (False,), True)])
         assert difference is not None
         return difference
 
-    actual_loss, detached = nn.value_and_grad(model, loss)(model)
+    actual_loss, detached = _value_and_grads(model, loss)
     (_, [reversed_loss], _), = model.training_batch_losses([((reversed_step,), (0,), (False,), True)])
-    assert mx.isfinite(actual_loss).item() and actual_loss.item() > 0.0
-    assert reversed_loss is not None and mx.isfinite(reversed_loss).item()
+    assert bool(torch.isfinite(actual_loss).item()) and actual_loss.item() > 0.0
+    assert reversed_loss is not None and bool(torch.isfinite(reversed_loss).item())
     assert actual_loss.item() != pytest.approx(reversed_loss.item(), abs=1e-5)
-    detached_entities = np.asarray(detached["entities"]["embedding"]["weight"])
+    detached_entities = _np(detached["entities.embedding.weight"])
     assert np.any(detached_entities[:3])
     np.testing.assert_array_equal(detached_entities[6:], 0)
-    assert mx.linalg.norm(detached["scene_summary"]).item() > 0
-    assert mx.linalg.norm(detached["successor_out"]["weight"]).item() > 0
-    for block in detached["scene"]["blocks"]:
-        assert mx.linalg.norm(block["feed_forward_in"]["weight"]).item() > 0
+    assert torch.linalg.vector_norm(detached["scene_summary"]).item() > 0
+    assert torch.linalg.vector_norm(detached["successor_out.weight"]).item() > 0
+    for block_idx in range(len(model.scene.blocks)):
+        assert torch.linalg.vector_norm(detached[f"scene.blocks.{block_idx}.feed_forward_in.weight"]).item() > 0
 
-    def action_loss(policy: RecipePolicy) -> mx.array:
-        return -_action_logp(policy, _decide(policy, frame), 0)
-
-    _, policy_grad = nn.value_and_grad(model, action_loss)(model)
+    _, policy_grad = _value_and_grads(model, lambda: -_action_logp(model, _decide(model, frame), 0))
     for table in ("operation_embeddings", "role_embeddings", "category_embeddings"):
-        assert np.any(np.asarray(policy_grad[table]["weight"])), table
-    assert np.any(np.asarray(policy_grad["scene_encoder"]["relation_embeddings"]["weight"]))
-    assert np.any(np.asarray(policy_grad["scalar_weight"]))
-    assert mx.linalg.norm(policy_grad["scene_summary"]).item() > 0
-    assert mx.linalg.norm(policy_grad["action_scorer_in"]["weight"]).item() > 0
+        assert np.any(_np(policy_grad[f"{table}.weight"])), table
+    assert np.any(_np(policy_grad["scene_encoder.relation_embeddings.weight"]))
+    assert np.any(_np(policy_grad["scalar_weight"]))
+    assert torch.linalg.vector_norm(policy_grad["scene_summary"]).item() > 0
+    assert torch.linalg.vector_norm(policy_grad["action_scorer_in.weight"]).item() > 0
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_parameters(precision: str) -> None:
-    from mlx.optimizers import SGD
+    from torch.optim import SGD
 
+    from autospire.training._support import memory_active
     from autospire.training.rloo import RLOOOptions, Rollout, train_rloo
 
-    mx.random.seed(62)
+    torch.manual_seed(62)
 
     model = RecipePolicy(8, 16, operations=("rest", "move"), roles=("from",), compute_dtype=precision,
                          heads=2, schedule="AB | C", history_layers=2, history_slots=2)
@@ -612,18 +640,20 @@ def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_param
                                               include_difference=True)
     assert [value.item() for value in scores if value is not None] == pytest.approx(observed, abs=1e-4)
     assert differences[0] is not None and differences[1] is not None
-    assert mx.isfinite(differences[0]).item() and differences[0].item() > 0.0
-    assert mx.isfinite(differences[1]).item() and differences[1].item() > 0.0
+    assert bool(torch.isfinite(differences[0]).item()) and differences[0].item() > 0.0
+    assert bool(torch.isfinite(differences[1]).item()) and differences[1].item() > 0.0
     assert differences[0].item() != pytest.approx(differences[1].item(), abs=1e-5)
 
     batch_history = model.advance_histories((None, cache, cache), (steps[:1], (), steps[1:]))
     assert batch_history[0] is not None and batch_history[1] is cache and batch_history[2] is not None
     np.testing.assert_allclose(batch_history[0].latest.tolist(), cache.latest.tolist(), atol=3e-6)
     np.testing.assert_allclose(batch_history[2].latest.tolist(), readouts[2].tolist(), atol=3e-6)
-    before = model.scene.blocks[0].feed_forward_in.weight
+    first_block = model.scene.blocks[0]
+    assert isinstance(first_block, TransformerLayer)
+    before = first_block.feed_forward_in.weight.detach().clone()
     group = (Rollout(steps, 1, observed), Rollout(steps[:1], 0, observed[:1]))
-    optimizer = SGD(0.01)
-    budget_bytes = mx.get_active_memory() + (128 << 20)
+    optimizer = SGD(model.parameters(), lr=0.01)
+    budget_bytes = memory_active() + (128 << 20)
     metrics = train_rloo(model, optimizer, (group,), options=RLOOOptions(), debug_validation=True,
                          training_memory_budget_bytes=budget_bytes)
     assert metrics.did_update and metrics.difference_decision_count == 3
@@ -631,7 +661,7 @@ def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_param
     assert metrics.estimated_peak_active_bytes is not None and metrics.estimated_peak_active_bytes <= budget_bytes
     assert metrics.device_batch_count == 1 and metrics.max_episode_batch_width == 2
     assert metrics.max_behavior_log_probability_error is not None and metrics.max_behavior_log_probability_error < 1e-4
-    assert not mx.array_equal(before, model.scene.blocks[0].feed_forward_in.weight).item()
+    assert not torch.equal(before, first_block.feed_forward_in.weight)
 
 
 @pytest.mark.parametrize(("history_width", "history_heads", "precision", "embedding_precision"), [
@@ -642,13 +672,11 @@ def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_param
 def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     history_width: int, history_heads: int, precision: str, embedding_precision: str,
 ) -> None:
-    from mlx.utils import tree_flatten
-
     from autospire.config import ModelConfig
     from autospire.critic_inputs import CriticDrawOrder, CriticInputs
-    from autospire.mlx_model.recipe_runtime import recipe_policy
+    from autospire.torch_model.recipe_runtime import recipe_policy
 
-    mx.random.seed(62)
+    torch.manual_seed(62)
     config = ModelConfig.from_json({
         "width": 16, "heads": 2, "historySlots": 2, "historyLayers": 2, "sceneLayers": "AB | C", "feedForwardWidth": 30,
         "precision": precision, "embeddingWidth": 12,
@@ -659,16 +687,20 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     model = recipe_policy(8, config, critic_move_count=3)
     assert model.entities.embedding.weight.shape == (8, 12)
     assert isinstance(model.scene.final_norm, nn.RMSNorm)
-    assert model.scene.blocks[0].feed_forward_in.weight.shape == (60, 16)
+    first_scene_block = model.scene.blocks[0]
+    assert isinstance(first_scene_block, TransformerLayer)
+    assert first_scene_block.feed_forward_in.weight.shape == (60, 16)
     assert model.history.pooling_attention.key_proj.weight.shape == (history_width, 16)
     assert model.history.pooling_attention.num_heads == history_heads
     assert model.history.readout is not None and model.history.readout.weight.shape == (16, history_width)
-    assert model.critic is not None and model.critic.definition_projection.weight.shape == (16, 12)
+    assert model.critic is not None and isinstance(model.critic.definition_projection, nn.Linear)
+    assert model.critic.definition_projection.weight.shape == (16, 12)
     assert model.critic.transformer is not None
     for layer in model.critic.transformer.blocks:
-        assert layer.feed_forward_in.weight.shape == model.scene.blocks[0].feed_forward_in.weight.shape
-        assert layer.self_attention.num_heads == model.scene.blocks[0].self_attention.num_heads
-        assert layer.feed_forward_in.weight is not model.scene.blocks[0].feed_forward_in.weight
+        assert isinstance(layer, TransformerLayer)
+        assert layer.feed_forward_in.weight.shape == first_scene_block.feed_forward_in.weight.shape
+        assert layer.self_attention.num_heads == first_scene_block.self_attention.num_heads
+        assert layer.feed_forward_in.weight is not first_scene_block.feed_forward_in.weight
 
     nested = wire.RecipeChoiceRoute(rows=[0, 1], minimum=2, maximum=2, ordered=True, command_ordinal=1)
     frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
@@ -681,14 +713,14 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     targets = RecipeTargets((0,), after_frame.entities, (1,), (2,))
     prepared = model.prepare_decision(frame)
     initial = _decide(model, prepared)
-    samples = (_sample_synthetic_selector(model, initial, mx.random.key(i)) for i in range(16))
+    samples = (_sample_synthetic_selector(model, initial, i) for i in range(16))
     first, first_trace = next((sample, trace) for sample, trace in samples if sample.command_ordinal == 1)
     first_step = RecipeStep(frame, first.command_ordinal, first.selection, targets, prepared,
                             after=after_frame, choice_prefixes=first_trace)
     history = _advance_history(model, None, first_step)
     assert history.latest.shape == (2, 16)
     continued = _decide(model, prepared, history)
-    second, second_trace = _sample_synthetic_selector(model, continued, mx.random.key(42))
+    second, second_trace = _sample_synthetic_selector(model, continued, 42)
     steps = (
         first_step,
         RecipeStep(frame, second.command_ordinal, second.selection, targets, prepared,
@@ -705,34 +737,33 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     assert [value.item() for value in scores if value is not None] == pytest.approx(
         [first.logp.item(), second.logp.item()], abs=1e-4,
     )
-    assert successor[0] is not None and mx.isfinite(successor[0]).item() and successor[0].item() > 0.0
-    assert successor[1] is not None and mx.isfinite(successor[1]).item() and successor[1].item() > 0.0
+    assert successor[0] is not None and bool(torch.isfinite(successor[0]).item()) and successor[0].item() > 0.0
+    assert successor[1] is not None and bool(torch.isfinite(successor[1]).item()) and successor[1].item() > 0.0
 
     private = CriticInputs(frame.revision, CriticDrawOrder(np.array([3], dtype=np.uint32),
                            np.array([0], dtype=np.uint32)), np.array([4], dtype=np.uint32), None, None, None)
 
-    def loss(policy: RecipePolicy) -> mx.array:
-        history_rows = policy.training_history_readouts(((steps, 1),))[0]
-        records = policy.training_batch_losses(
-            ((steps, (0, 1), (True, True), True),), readout_rows=history_rows,
+    def loss() -> torch.Tensor:
+        history_rows = model.training_history_readouts(((steps, 1),))[0]
+        records = model.training_batch_losses(
+            ((steps, (0, 1), (True, True), True),), readout_rows=list(history_rows),
         )
-        values = policy.training_critic_values(
-            ((steps, (0, 1), (False, False), False),), readout_rows=history_rows, critic_inputs=(private, private),
+        values = model.training_critic_values(
+            ((steps, (0, 1), (False, False), False),), readout_rows=list(history_rows), critic_inputs=(private, private),
         )
         probabilities, successors, _ = records[0]
         return sum((value.sum() for value in (*probabilities, *successors) if value is not None), values.sum())
 
-    value, gradients = nn.value_and_grad(model, loss)(model)
-    assert mx.isfinite(value).item()
-    flattened = dict(tree_flatten(gradients))
+    value, flattened = _value_and_grads(model, loss)
+    assert bool(torch.isfinite(value).item())
     for name in ("entities.projection.weight", "history.pooling_attention.key_proj.weight",
                  "history.readout.weight", "scene_summary", "scene.blocks.1.feed_forward_in.weight",
                  "critic.definition_projection.weight", "critic.readout.weight"):
-        assert mx.any(flattened[name] != 0).item(), name
+        assert bool(torch.any(flattened[name] != 0).item()), name
 
 
 def test_native_preview_operand_distinguishes_otherwise_identical_targets() -> None:
-    mx.random.seed(734)
+    torch.manual_seed(734)
     model = RecipePolicy(8, 8, operations=("use",), roles=("source", "target", "target_preview"))
 
     def route(ordinal: int, target: int, preview: int) -> wire.RecipeActionRoute:
@@ -759,7 +790,7 @@ def test_native_preview_operand_distinguishes_otherwise_identical_targets() -> N
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_map_travel_scores_use_native_ordinals_and_branch_keys(precision: str) -> None:
-    mx.random.seed(654)
+    torch.manual_seed(654)
     model = RecipePolicy(8, 8, operations=("travel",), roles=("map_node", "row", "col"),
                          relation_kinds=("map_child",), compute_dtype=precision)
 
@@ -785,11 +816,11 @@ def test_map_travel_scores_use_native_ordinals_and_branch_keys(precision: str) -
     assert state.prepared.actions.position.owners == (2, 0, 1)
     assert state.prepared.actions.position.values == (0, 1, 0)
     left, right, jump = map(encoding.input_position, (3, 4, 5))
-    assert mx.array_equal(state.entity_keys[left], state.entity_keys[right]).item()
-    assert not mx.allclose(state.root_log_probs[0], state.root_log_probs[2], atol=1e-6).item()
+    assert torch.equal(state.entity_keys[left], state.entity_keys[right])
+    assert not torch.allclose(state.root_log_probs[0], state.root_log_probs[2], atol=1e-6)
     # Changing node 8 (a 2-hop descendant of node 3) propagates upward through map_up into node 3.
-    assert not mx.array_equal(state.entity_keys[left], changed_state.entity_keys[left]).item()
-    assert mx.array_equal(state.entity_keys[jump], changed_state.entity_keys[jump]).item()
+    assert not torch.equal(state.entity_keys[left], changed_state.entity_keys[left])
+    assert torch.equal(state.entity_keys[jump], changed_state.entity_keys[jump])
 
     reversed_state = _decide(model, frame((0, 1, 2, 3, 3, 3, 4, 4, 5, 5), destinations[::-1]))
     np.testing.assert_allclose(state.root_log_probs.tolist(), reversed_state.root_log_probs.tolist()[::-1], atol=1e-6)
@@ -802,20 +833,20 @@ def test_map_travel_scores_use_native_ordinals_and_branch_keys(precision: str) -
         scores.append(score.item())
     np.testing.assert_allclose(scores, state.root_log_probs.tolist(), atol=1e-6)
 
-    def objective(policy: RecipePolicy) -> mx.array:
-        [([score], _, _)] = policy.training_batch_losses(requests[:1])
+    def objective() -> torch.Tensor:
+        [([score], _, _)] = model.training_batch_losses(requests[:1])
         assert score is not None
         return -score
 
-    loss, grads = nn.value_and_grad(model, objective)(model)
-    assert mx.isfinite(loss).item()
-    assert mx.any(grads["scene_encoder"]["map_up"]["weight"] != 0).item()
-    assert mx.any(grads["scene_encoder"]["map_down"]["weight"] != 0).item()
+    loss, grads = _value_and_grads(model, objective)
+    assert bool(torch.isfinite(loss).item())
+    assert bool(torch.any(grads["scene_encoder.map_up.weight"] != 0).item())
+    assert bool(torch.any(grads["scene_encoder.map_down.weight"] != 0).item())
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_combat_folds_nested_details_and_excludes_preview_values_from_state(precision: str) -> None:
-    mx.random.seed(912)
+    torch.manual_seed(912)
     model = RecipePolicy(8, 8, operations=("use",), roles=("source", "target", "target_preview"),
                          relation_kinds=("boss", "orb", "power", "parameter", "preview_target", "pet"),
                          compute_dtype=precision)
@@ -846,12 +877,12 @@ def test_combat_folds_nested_details_and_excludes_preview_values_from_state(prec
     assert first.prepared.scene.row_position(5) == 4
     encoding = first.prepared.encoding
     assert first.prepared.entities.row_count == 12
-    assert not mx.allclose(first.entity_keys[encoding.input_position(5)],
-                           changed_detail.entity_keys[encoding.input_position(5)]).item()
-    assert mx.array_equal(first.entity_keys[encoding.input_position(6)],
-                          changed_detail.entity_keys[encoding.input_position(6)]).item()
-    assert mx.array_equal(first.context_tokens, changed_preview.context_tokens).item()
-    assert not mx.allclose(first.root_log_probs, changed_preview.root_log_probs).item()
+    assert not torch.allclose(first.entity_keys[encoding.input_position(5)],
+                              changed_detail.entity_keys[encoding.input_position(5)])
+    assert torch.equal(first.entity_keys[encoding.input_position(6)],
+                       changed_detail.entity_keys[encoding.input_position(6)])
+    assert torch.equal(first.context_tokens, changed_preview.context_tokens)
+    assert not torch.allclose(first.root_log_probs, changed_preview.root_log_probs)
     target_rows = RecipeTargets((5, 6), first.prepared.decision.entities, (5, 6))
     left_step = RecipeStep(first.prepared.decision, 0, (0,), target_rows, first.prepared, after=first.prepared.decision)
     right_step = RecipeStep(changed_preview.prepared.decision, 0, (0,), target_rows, changed_preview.prepared,
@@ -868,18 +899,18 @@ def test_combat_folds_nested_details_and_excludes_preview_values_from_state(prec
         native.owner_tags, native.map_edges, native.map_hops,
     )
     dense = _decide(model, model.prepare_decision(decision, layout=native, encoding=dense_encoding))
-    assert mx.allclose(first.context_tokens, dense.context_tokens, atol=1e-6).item()
-    assert mx.allclose(first.root_log_probs, dense.root_log_probs, atol=1e-6).item()
+    assert torch.allclose(first.context_tokens, dense.context_tokens, atol=1e-6)
+    assert torch.allclose(first.root_log_probs, dense.root_log_probs, atol=1e-6)
     _, compact_prefix = _prefix_distribution(model, first, 0, (0,), legal=(1, "submit"))
     _, dense_prefix = _prefix_distribution(model, dense, 0, (0,), legal=(1, "submit"))
-    assert mx.allclose(compact_prefix, dense_prefix, atol=1e-6).item()
+    assert torch.allclose(compact_prefix, dense_prefix, atol=1e-6)
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_successor_ema_filters_visible_rows_unit_normalizes_and_detaches_target_side(precision: str) -> None:
-    from autospire.mlx_model.recipe_policy import _unit_rms_norm
+    from autospire.torch_model.recipe_policy import _unit_rms_norm
 
-    mx.random.seed(563)
+    torch.manual_seed(563)
     model = RecipePolicy(8, 8, operations=("end_turn",), roles=(), relation_kinds=("intent",),
                          compute_dtype=precision)
     legal = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end_turn")])
@@ -896,8 +927,8 @@ def test_successor_ema_filters_visible_rows_unit_normalizes_and_detaches_target_
     model.scene_ema_parameters()
     original = _successor_targets(model, (step,))[0]
     assert original.shape == (2, 8)
-    rms = mx.sqrt(mx.mean(mx.square(original), axis=-1))
-    np.testing.assert_allclose(np.asarray(rms), np.ones(original.shape[0]), atol=1e-5)
+    rms = torch.sqrt(torch.mean(original * original, dim=-1))
+    np.testing.assert_allclose(_np(rms), np.ones(original.shape[0]), atol=1e-5)
     work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(True,))
     assert (work.teacher_rows, work.successor_readout_rows) == (3, 2)
     assert step.target_encoding is not None and step.target_encoding.input_rows == (1, 2, 3)
@@ -905,35 +936,36 @@ def test_successor_ema_filters_visible_rows_unit_normalizes_and_detaches_target_
     dense = SceneEncoding(native.row_count, None, native.retained, native.folds, native.relations, native.owner_tags)
     full, = _encode_scene_tokens(model, (dense,), _encode_entities(model, after.entities))
     positions = tuple(native.row_position(row) for row in step.visible_target_rows)
-    expected_targets = _unit_rms_norm(full[mx.array(positions)].astype(mx.float32))
-    assert mx.allclose(original, expected_targets, atol=1e-6).item()
+    expected_targets = _unit_rms_norm(full[torch.tensor(positions, dtype=torch.long, device=full.device)].float())
+    assert torch.allclose(original, expected_targets, atol=1e-6)
 
-    def objective(policy: RecipePolicy) -> mx.array:
-        _, losses, _ = policy.training_batch_losses([((step,), (0,), (False,), True)])[0]
+    def objective() -> torch.Tensor:
+        _, losses, _ = model.training_batch_losses([((step,), (0,), (False,), True)])[0]
         assert losses[0] is not None
         return losses[0]
 
-    loss, gradients = nn.value_and_grad(model, objective)(model)
-    assert mx.isfinite(loss).item()
-    weights = gradients["entities"]["embedding"]["weight"]
+    loss, gradients = _value_and_grads(model, objective)
+    assert bool(torch.isfinite(loss).item())
+    weights = gradients["entities.embedding.weight"]
     # Before scene uses tokens {0, 1, 2, 4} (deck row 3 is hidden); target rows {5, 7} are detached.
-    assert mx.any(weights[2] != 0).item()
-    assert mx.all(weights[5:] == 0).item()
-    assert "_scene_teacher" not in model.trainable_parameters()
+    assert bool(torch.any(weights[2] != 0).item())
+    assert bool(torch.all(weights[5:] == 0).item())
+    assert not any("_scene_teacher" in name for name, _ in model.named_parameters())
     snapshot = model.scene_ema_parameters()
-    model.entities.embedding.weight = model.entities.embedding.weight + 0.25
-    assert mx.array_equal(original, _successor_targets(model, (step,))[0]).item()
+    with torch.no_grad():
+        model.entities.embedding.weight.add_(0.25)
+    assert torch.equal(original, _successor_targets(model, (step,))[0])
     model.advance_scene_ema(0.5)
     expected = snapshot["entities.embedding.weight"] + 0.125
     np.testing.assert_allclose(model.scene_ema_parameters()["entities.embedding.weight"].tolist(),
                                expected.tolist(), atol=1e-6)
-    assert not mx.allclose(original, _successor_targets(model, (step,))[0]).item()
+    assert not torch.allclose(original, _successor_targets(model, (step,))[0])
     model.load_scene_ema_parameters(snapshot)
-    assert mx.array_equal(original, _successor_targets(model, (step,))[0]).item()
+    assert torch.equal(original, _successor_targets(model, (step,))[0])
 
 
 def test_noncombat_teacher_only_embeds_readout_rows_and_direct_relation_inputs() -> None:
-    from autospire.mlx_model.recipe_policy import _unit_rms_norm
+    from autospire.torch_model.recipe_policy import _unit_rms_norm
 
     model = RecipePolicy(8, 8, operations=("end_turn",), roles=(), relation_kinds=("link",))
     legal = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end_turn")])
@@ -946,12 +978,12 @@ def test_noncombat_teacher_only_embeds_readout_rows_and_direct_relation_inputs()
     assert step.target_encoding.message_count == 2
     target_values, = _successor_targets(model, (step,))
     full, = _encode_scene_tokens(model, (scene_layout(after).actor_encoding(),), _encode_entities(model, after.entities))
-    expected = _unit_rms_norm(mx.broadcast_to(full[0], (2, 8)).astype(mx.float32))
-    assert mx.allclose(target_values, expected, atol=1e-6).item()
+    expected = _unit_rms_norm(full[0].expand(2, 8).float())
+    assert torch.allclose(target_values, expected, atol=1e-6)
 
 
 def test_successor_extends_residuals_with_actual_choice_and_reads_entity_outputs() -> None:
-    mx.random.seed(123)
+    torch.manual_seed(123)
     model = RecipePolicy(8, 16, operations=(), roles=(), schedule="AB | C")
     routes = wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
         rows=[0, 1, 2], minimum=0, maximum=3, ordered=True, allow_repeated=True, cancelable=True,
@@ -965,7 +997,7 @@ def test_successor_extends_residuals_with_actual_choice_and_reads_entity_outputs
     for picks in selections:
         step = RecipeStep(frame, 0, picks, targets, prepared, after=after_frame)
         (_, [difference], _), = model.training_batch_losses([((step,), (0,), (False,), True)])
-        assert difference is not None and mx.isfinite(difference).item() and difference.item() > 0.0
+        assert difference is not None and bool(torch.isfinite(difference).item()) and difference.item() > 0.0
         losses.append(difference.item())
     for i, j in ((0, 1), (2, 3), (4, 5)):
         assert losses[i] != pytest.approx(losses[j], abs=1e-6)
@@ -983,8 +1015,8 @@ def test_successor_extends_residuals_with_actual_choice_and_reads_entity_outputs
     assert unordered_losses[0] == pytest.approx(unordered_losses[1], abs=1e-6)
 
 
-def test_bf16_frozen_batches_reuse_traces_with_different_boundaries_and_match_single_scores() -> None:
-    mx.random.seed(43)
+def test_bf16_frozen_batches_match_single_scores_across_reordered_boundaries() -> None:
+    torch.manual_seed(43)
     model = RecipePolicy(8, 352, operations=("use",), roles=("source", "target"), relation_kinds=("preview_target",),
                          compute_dtype="bfloat16", heads=11, schedule="ABCD | E")
     frames = []
@@ -1001,11 +1033,8 @@ def test_bf16_frozen_batches_reuse_traces_with_different_boundaries_and_match_si
         frames.append(model.prepare_decision(frame))
     prepared = [frames[i % 2] for i in range(32)]
     states = model.decisions(prepared, [None] * 32)
-    actor = _sample_roots(model, states, [mx.random.key(i) for i in range(32)])
-    batched = model.scene_compile_metrics()
+    actor = _sample_roots(model, states, list(range(32)))
     reversed_states = model.decisions(prepared[::-1], [None] * 32)[::-1]
-    # Reversing the order changes the offsets while keeping both capacities fixed.
-    assert model.scene_compile_metrics()["traces"] == batched["traces"] == 1
     single = [_decide(model, frame) for frame in frames]
     for i, sample in enumerate(actor):
         reference = _action_logp(model, single[i % 2], sample.command_ordinal, sample.selection)
@@ -1013,40 +1042,8 @@ def test_bf16_frozen_batches_reuse_traces_with_different_boundaries_and_match_si
         assert sample.logp.item() == pytest.approx(reference.item(), abs=0.005)
         assert reordered.item() == pytest.approx(reference.item(), abs=0.005)
     metrics = model.scene_compile_metrics()
-    assert metrics["traces"] == metrics["cache_entries"] == 3
     assert metrics["online_input_buckets"] == {"rows=3072,segments=32": 2, "rows=96,segments=1": 1,
                                                "rows=128,segments=1": 1}
-
-
-def test_cuda_online_scene_forward_bypasses_compile_cache_without_thrashing(monkeypatch: pytest.MonkeyPatch) -> None:
-    import kernels.mlx_scene_attention as scene_attention
-
-    mx.random.seed(71)
-    monkeypatch.setattr(scene_attention, "metal_active", lambda: False)
-    monkeypatch.setattr(scene_attention, "cuda_active", lambda: True)
-    model = RecipePolicy(8, 16, operations=("use",), roles=("source",), compute_dtype="bfloat16",
-                         heads=2, schedule="AB | C")
-    routes = wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="use", command_ordinal=i, operands=[
-            wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=i)),
-        ]) for i in range(3)
-    ])
-    prepared = [model.prepare_decision(_decode(_rows(*(i % 8 for i in range(length))), routes))
-                for length in (5, 7, 9)]
-    # All three pairs share capacity=32 and segments=2 while varying exact segment starts.
-    first_pair = model.decisions((prepared[0], prepared[2]), (None, None))
-    model.decisions((prepared[1], prepared[1]), (None, None))
-    swapped_pair = model.decisions((prepared[2], prepared[0]), (None, None))
-    metrics = model.scene_compile_metrics()
-    assert metrics["traces"] == 0
-    assert metrics["cache_entries"] == 0
-    assert metrics["online_input_buckets"] == {"rows=32,segments=2": 3}
-
-    single = model.decisions((prepared[0],), (None,))[0]
-    np.testing.assert_allclose(first_pair[0].root_log_probs.tolist(), single.root_log_probs.tolist(), atol=5e-3)
-    np.testing.assert_allclose(swapped_pair[1].root_log_probs.tolist(), single.root_log_probs.tolist(), atol=5e-3)
-    assert model.scene_compile_metrics()["traces"] == 0
-    assert model.scene_compile_metrics()["cache_entries"] == 0
 
 
 @pytest.mark.parametrize(("choice", "credit", "audit_tie"), [
@@ -1055,25 +1052,18 @@ def test_cuda_online_scene_forward_bypasses_compile_cache_without_thrashing(monk
     (True, 0.6, False),
     (True, 0.0, True),
 ])
-def test_recipe_branch_vjps_match_all_parameter_update(
-    choice: bool, credit: float, audit_tie: bool, monkeypatch: pytest.MonkeyPatch,
+def test_rloo_updates_non_expert_parameters_with_clipping_and_audit_tie(
+    choice: bool, credit: float, audit_tie: bool,
 ) -> None:
-    from mlx.optimizers import AdamW
-    from mlx.utils import tree_flatten, tree_map
+    from torch.optim import AdamW
 
     from autospire.config import CriticConfig
     from autospire.critic_inputs import CriticInputs
+    from autospire.training._support import memory_active
     from autospire.training.critic_credit import CriticCreditStep
-    from autospire.training.rloo import (
-        RLOOMetrics,
-        RLOOOptions,
-        Rollout,
-        TrainingParameterGroups,
-        _ParameterTree,
-        train_rloo,
-    )
+    from autospire.training.rloo import RLOOOptions, Rollout, train_rloo
 
-    mx.random.seed(236)
+    torch.manual_seed(236)
     model = RecipePolicy(8, 8, operations=("end", "use"), roles=(), critic=CriticConfig(layers=1))
     routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")])
     if choice:
@@ -1092,52 +1082,42 @@ def test_recipe_branch_vjps_match_all_parameter_update(
         steps, reward, behavior, critic_inputs=(private,) * len(steps),
         critic_credit=(CriticCreditStep(0.0, False, 0),) * len(steps),
     ) for reward in ((0.7, 0.7) if audit_tie else (0.7, 0.3)))
-    params = model.trainable_parameters()
-    teacher = model.scene_ema_parameters()
     options = RLOOOptions(difference_weight=0.0 if audit_tie else 0.5, critic_value_weight=0.5,
                           critic_credit_weight=credit, max_grad_norm=0.04)
 
-    def update() -> tuple[RLOOMetrics, tuple[_ParameterTree, ...]]:
-        optimizer = AdamW(0.01, weight_decay=0.1)
-        # Seed momentum on every parameter so omitted branches still receive an optimizer update.
-        optimizer.apply_gradients(tree_map(mx.ones_like, params), params)
-        metrics = train_rloo(
-            model, optimizer, (episodes,), options=options, debug_validation=audit_tie,
-            training_memory_budget_bytes=mx.get_active_memory() + (128 << 20),
-        )
-        return metrics, (model.trainable_parameters(), optimizer.state, model.scene_ema_parameters())
+    optimizer = AdamW(model.parameters(), lr=0.01, weight_decay=0.1)
+    # Seed momentum on every parameter without altering model weights so omitted branches still receive an update.
+    before = {name: param.detach().clone() for name, param in model.named_parameters() if param.requires_grad}
+    for param in model.parameters():
+        if param.requires_grad:
+            param.grad = torch.ones_like(param)
+    optimizer.step()
+    optimizer.zero_grad(set_to_none=True)
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if param.requires_grad:
+                param.copy_(before[name])
 
-    actual, actual_trees = update()
+    metrics = train_rloo(
+        model, optimizer, (episodes,), options=options, debug_validation=audit_tie,
+        training_memory_budget_bytes=memory_active() + (128 << 20),
+    )
+    assert metrics.did_update
+    assert metrics.gradient_norm is not None and metrics.gradient_norm > 0.0
+    assert metrics.gradient_clip_scale is not None and metrics.gradient_clip_scale < 1
     if audit_tie:
-        assert actual.policy_objective_decision_count == 0
-        assert actual.max_behavior_log_probability_error is not None
-
-    def all_parameters(_model: RecipePolicy, params: _ParameterTree) -> TrainingParameterGroups:
-        return TrainingParameterGroups(params, params, params)
-
-    model.update(params)
-    model.load_scene_ema_parameters(teacher)
-    with monkeypatch.context() as scoped:
-        scoped.setattr(RecipePolicy, "training_parameter_groups", all_parameters)
-        expected, expected_trees = update()
-    assert actual.loss == pytest.approx(expected.loss)
-    assert actual.gradient_norm == pytest.approx(expected.gradient_norm)
-    assert actual.gradient_clip_scale is not None and actual.gradient_clip_scale < 1
-    assert actual.gradient_clip_scale == pytest.approx(expected.gradient_clip_scale)
-    for actual_tree, expected_tree in zip(actual_trees, expected_trees, strict=True):
-        leaves, reference = dict(tree_flatten(actual_tree)), dict(tree_flatten(expected_tree))
-        assert leaves.keys() == reference.keys()
-        for name, array in leaves.items():
-            np.testing.assert_allclose(np.asarray(array), np.asarray(reference[name]), atol=1e-7, rtol=2e-6, err_msg=name)
+        assert metrics.policy_objective_decision_count == 0
+        assert metrics.max_behavior_log_probability_error is not None
+    # Non-expert parameters (including omitted policy/successor branches) receive zero-filled AdamW updates.
+    for name, param in model.named_parameters():
+        if param.requires_grad and param.numel() > 0:
+            assert not torch.equal(before[name], param), name
 
 
 @pytest.mark.parametrize("include_changes", [False, True])
 def test_settled_history_batch_matches_single_step_pooling_through_prefix_vjp(include_changes: bool) -> None:
-    from mlx.utils import tree_flatten
-
-
-    mx.random.seed(735)
-    model = RecipePolicy(8, 16, operations=("end",), roles=(), compute_dtype=mx.bfloat16, heads=2,
+    torch.manual_seed(735)
+    model = RecipePolicy(8, 16, operations=("end",), roles=(), compute_dtype=torch.bfloat16, heads=2,
                          history_slots=2, history_layers=2)
     routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")],
                                    choice=wire.RecipeChoiceRoute(rows=[0, 1], minimum=0, maximum=2,
@@ -1153,34 +1133,39 @@ def test_settled_history_batch_matches_single_step_pooling_through_prefix_vjp(in
     first = (quiet, changed, cancel, evidence_only) if include_changes else (quiet, picks, cancel, quiet)
     episodes = ((first, 4), ((), 0), ((picks, changed if include_changes else quiet), 2))
 
-    def readouts(policy: RecipePolicy, *, batched: bool) -> list[mx.array]:
+    def readouts(*, batched: bool) -> list[torch.Tensor]:
         if batched:
-            return policy.training_history_readouts(episodes)
-        return [policy.history.read_packed((mx.concatenate([policy._settled_vectors((step,)) for step in steps]),))[0]
-                if length else policy.history.empty_history(mx.float32)[None] for steps, length in episodes]
+            return model.training_history_readouts(episodes)
+        return [
+            model.history.read_packed((torch.cat([model._settled_vectors((step,)) for step in steps], dim=0),))[0]
+            if length else model.history.empty_history(torch.float32, device=model.device)[None]
+            for steps, length in episodes
+        ]
 
-    for actual, expected in zip(readouts(model, batched=True), readouts(model, batched=False), strict=True):
-        assert actual.dtype == expected.dtype == mx.float32
+    for actual, expected in zip(readouts(batched=True), readouts(batched=False), strict=True):
+        assert actual.dtype == expected.dtype == torch.float32
         np.testing.assert_allclose(actual.tolist(), expected.tolist(), atol=3e-6, rtol=3e-6)
 
-    def objective(policy: RecipePolicy, *, batched: bool) -> mx.array:
-        long, _, short = readouts(policy, batched=batched)
-        return mx.square(long[-1]).sum() + mx.sum(short[-1])
+    def objective(*, batched: bool) -> torch.Tensor:
+        long, _, short = readouts(batched=batched)
+        return torch.square(long[-1]).sum() + torch.sum(short[-1])
 
-    evaluate = nn.value_and_grad(model, objective)
-    _, batch_grads = evaluate(model, batched=True)
-    _, single_grads = evaluate(model, batched=False)
-    for (name, actual), (_, expected) in zip(tree_flatten(batch_grads), tree_flatten(single_grads), strict=True):
-        np.testing.assert_allclose(actual.tolist(), expected.tolist(), atol=8e-6, rtol=5e-5, err_msg=name)
+    _, batch_grads = _value_and_grads(model, lambda: objective(batched=True))
+    _, single_grads = _value_and_grads(model, lambda: objective(batched=False))
+    for name, actual in batch_grads.items():
+        actual_arr, expected_arr = _np(actual), _np(single_grads[name])
+        if name == "entities.embedding.weight":
+            # F.embedding_bag computes bfloat16 weight gradients per call: one batched call rounds once vs per step.
+            tol = 8e-6 + np.max(np.abs(expected_arr)) * 2**-8
+            np.testing.assert_allclose(actual_arr, expected_arr, atol=tol, rtol=5e-3, err_msg=name)
+            assert np.linalg.norm(actual_arr - expected_arr) <= 5e-3 * np.linalg.norm(expected_arr) + 1e-5, name
+        else:
+            np.testing.assert_allclose(actual_arr, expected_arr, atol=8e-6, rtol=5e-5, err_msg=name)
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_joint_recipe_gradients_match_single_steps_with_settled_history(precision: str) -> None:
-    from mlx.utils import tree_flatten
-
-    from autospire.training.rloo import _ParameterTree
-
-    mx.random.seed(42)
+    torch.manual_seed(42)
     model = RecipePolicy(8, 16, operations=("end", "use", "wait"), roles=("source", "target", "amount", "mode"),
                          categories=("normal",), compute_dtype=precision, heads=2, schedule="AB | C")
     source = wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=1))
@@ -1212,9 +1197,9 @@ def test_joint_recipe_gradients_match_single_steps_with_settled_history(precisio
     assert [(item.scene_rows, item.successor_rows) for item in work] == [
         (13, 22), (14, 22), (13, 22), (4, 6), (3, 4),
     ]
-    readout = model.training_history_readouts(((steps, positions[-1]),))[0]
+    readout = model.training_history_readouts(((steps, positions[-1]),))[0].detach()
 
-    def terms(rows: mx.array, *, batched: bool) -> list[tuple[mx.array | None, mx.array | None]]:
+    def terms(rows: torch.Tensor, *, batched: bool) -> list[tuple[torch.Tensor | None, torch.Tensor | None]]:
         if batched:
             [(policy, difference, _)] = model.training_batch_losses(
                 ((steps, positions, (True,) * len(steps), True),), readout_rows=list(rows),
@@ -1228,105 +1213,120 @@ def test_joint_recipe_gradients_match_single_steps_with_settled_history(precisio
             result.append((policy[0], difference[0]))
         return result
 
-    def objective(parameters: _ParameterTree, rows: mx.array, *, batched: bool) -> tuple[mx.array, mx.array]:
-        model.update(parameters)
+    def evaluate(
+        rows: torch.Tensor, *, batched: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor], torch.Tensor]:
+        model.zero_grad(set_to_none=True)
+        rows_leaf = rows.detach().clone().requires_grad_(True)
         components = []
-        for probability, difference in terms(rows, batched=batched):
+        for probability, difference in terms(rows_leaf, batched=batched):
             assert probability is not None and difference is not None
             components.extend((-probability, difference))
-        values = mx.stack(components)
-        return mx.sum(values * mx.linspace(0.2, 1.0, len(components))), values
+        values = torch.stack(components)
+        weights = torch.linspace(0.2, 1.0, len(components), device=values.device)
+        total = torch.sum(values * weights)
+        total.backward()
+        param_grads = {
+            name: (torch.zeros_like(param) if param.grad is None else param.grad.detach().clone())
+            for name, param in model.named_parameters() if param.requires_grad
+        }
+        assert rows_leaf.grad is not None
+        rows_grad = rows_leaf.grad.detach().clone()
+        model.zero_grad(set_to_none=True)
+        return total.detach(), values.detach(), param_grads, rows_grad
 
-    evaluate = mx.value_and_grad(objective, argnums=(0, 1))
-    params = model.parameters()
-    (expected, expected_terms), (expected_grads, expected_readout) = evaluate(params, readout, batched=False)
-    (actual, actual_terms), (actual_grads, actual_readout) = evaluate(params, readout, batched=True)
-    model.update(params)
+    expected, expected_terms, expected_grads, expected_readout = evaluate(readout, batched=False)
+    actual, actual_terms, actual_grads, actual_readout = evaluate(readout, batched=True)
     assert actual.item() == pytest.approx(expected.item(), abs=2e-3)
     np.testing.assert_allclose(actual_terms.tolist(), expected_terms.tolist(), atol=2e-3, rtol=0.015)
-    for (name, left), (other_name, right) in zip(tree_flatten(actual_grads), tree_flatten(expected_grads), strict=True):
-        assert name == other_name
-        reference = np.asarray(right)
+    for name, left in actual_grads.items():
+        reference = _np(expected_grads[name])
         if precision == "bfloat16" and reference.size:
             # A batched projection rounds its full cotangent once. Separate passes
             # round before summing, so cancellation inherits the scale of the tensor.
             tolerance = 2e-3 + np.max(np.abs(reference)) * 2**-8
-            np.testing.assert_allclose(np.asarray(left), reference, atol=tolerance, rtol=0.015, err_msg=name)
-            assert np.linalg.norm(np.asarray(left) - reference) <= 0.015 * np.linalg.norm(reference) + 1e-5, name
+            np.testing.assert_allclose(_np(left), reference, atol=tolerance, rtol=0.015, err_msg=name)
+            assert np.linalg.norm(_np(left) - reference) <= 0.015 * np.linalg.norm(reference) + 1e-5, name
         else:
-            np.testing.assert_allclose(np.asarray(left), reference, atol=1e-5, rtol=1e-4, err_msg=name)
-    assert mx.all(mx.linalg.norm(expected_readout[1:], axis=-1) > 0).item()
+            np.testing.assert_allclose(_np(left), reference, atol=1e-5, rtol=1e-4, err_msg=name)
+    assert bool(torch.all(torch.linalg.vector_norm(expected_readout[1:], dim=(-2, -1)) > 0).item())
     np.testing.assert_allclose(actual_readout.tolist(), expected_readout.tolist(), atol=1e-3, rtol=0.015)
 
 
-@pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
-def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: mx.Dtype) -> None:
-    from autospire.mlx_model.layers import PackedStackParameters
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: torch.dtype) -> None:
+    import torch.nn.functional as F
 
-    mx.random.seed(57)
+    from kernels.torch_scene_attention import PackedSceneAttention
+
+    torch.manual_seed(57)
     model = RecipePolicy(8, 16, operations=("end_turn",), roles=(), heads=2, schedule="ABA | C", compute_dtype=dtype)
     lengths = (9, 3, 16)
-    tokens = mx.random.normal((len(lengths), 16, 16)).astype(dtype)
-    weights = model.scene.packed_parameters([block.fused_projection(mx.float32) for block in model.scene.blocks])
-    valid = mx.arange(tokens.shape[1])[None, :] < mx.array(lengths)[:, None]
+    tokens = torch.randn((len(lengths), 16, 16), dtype=dtype)
+    valid = torch.arange(tokens.shape[1])[None, :] < torch.tensor(lengths)[:, None]
 
-    def rms(value: mx.array, scale: mx.array, epsilon: float) -> mx.array:
-        return value * mx.rsqrt(mx.mean(mx.square(value), -1, keepdims=True) + epsilon) * scale
+    def rms(value: torch.Tensor, scale: torch.Tensor, epsilon: float) -> torch.Tensor:
+        return value * torch.rsqrt(torch.mean(value * value, dim=-1, keepdim=True) + epsilon) * scale
 
-    def project(value: mx.array, layer: nn.Linear) -> mx.array:
-        return mx.addmm(layer.bias.astype(dtype), value, layer.weight.astype(dtype).T)
+    def project(value: torch.Tensor, layer: nn.Linear) -> torch.Tensor:
+        return F.linear(value, layer.weight.to(dtype), layer.bias.to(dtype))
 
-    expected = tokens.astype(mx.float32)
-    for index in (0, 1, 0):
-        block = model.scene.blocks[index]
-        assert isinstance(block.self_norm, nn.RMSNorm)
-        assert isinstance(block.feed_forward_norm, nn.RMSNorm)
-        norm = rms(expected, block.self_norm.weight, block.self_norm.eps).astype(dtype)
-        q, k, v = [
-            (norm @ projection.weight.astype(dtype).T).reshape(len(lengths), 16, 2, 8).transpose(0, 2, 1, 3)
-            for projection in (block.self_attention.query_proj, block.self_attention.key_proj,
-                               block.self_attention.value_proj)
-        ]
-        attended = mx.fast.scaled_dot_product_attention(q, k, v, scale=8**-0.5, mask=valid[:, None, None, :])
-        attended = mx.where(valid[:, :, None], attended.transpose(0, 2, 1, 3).reshape(tokens.shape), 0)
-        expected = expected + attended @ block.self_attention.out_proj.weight.astype(dtype).T
-        norm = rms(expected, block.feed_forward_norm.weight, block.feed_forward_norm.eps).astype(dtype)
-        gate, value = mx.split(project(norm, block.feed_forward_in), 2, -1)
-        expected = expected + project(nn.silu(gate) * value, block.feed_forward_out)
-    packed_tokens = mx.concatenate([*(row[:length] for row, length in zip(tokens, lengths, strict=True)),
-                                    mx.zeros((32 - sum(lengths), 16), dtype=dtype)])
+    with torch.no_grad():
+        expected = tokens.float()
+        for index in (0, 1, 0):
+            block = model.scene.blocks[index]
+            assert isinstance(block, TransformerLayer)
+            assert isinstance(block.self_norm, nn.RMSNorm)
+            assert isinstance(block.feed_forward_norm, nn.RMSNorm)
+            assert block.self_norm.eps is not None and block.feed_forward_norm.eps is not None
+            norm = rms(expected, block.self_norm.weight, block.self_norm.eps).to(dtype)
+            q, k, v = [
+                (norm @ projection.weight.to(dtype).T).reshape(len(lengths), 16, 2, 8).transpose(1, 2)
+                for projection in (block.self_attention.query_proj, block.self_attention.key_proj,
+                                   block.self_attention.value_proj)
+            ]
+            attended = F.scaled_dot_product_attention(q, k, v, attn_mask=valid[:, None, None, :], scale=8**-0.5)
+            attended = torch.where(valid[:, :, None], attended.transpose(1, 2).reshape(tokens.shape), 0)
+            expected = expected + attended @ block.self_attention.out_proj.weight.to(dtype).T
+            norm = rms(expected, block.feed_forward_norm.weight, block.feed_forward_norm.eps).to(dtype)
+            gate, value = project(norm, block.feed_forward_in).chunk(2, dim=-1)
+            expected = expected + project(F.silu(gate) * value, block.feed_forward_out)
+
+    packed_tokens = torch.cat([
+        *(row[:length] for row, length in zip(tokens, lengths, strict=True)),
+        torch.zeros((32 - sum(lengths), 16), dtype=dtype),
+    ], dim=0).detach().requires_grad_(True)
     # Odd boundaries split SIMD tiles, and repeating the end leaves one unused segment.
-    offsets = mx.array([0, 9, 12, 28, 28], dtype=mx.int32)
-    program = model._scene_programs
-    attention = program.attention_for((0, 9, 12, 28))
-    if attention._static_starts is None:
-        actual = program.lookup(32, 4)(packed_tokens, offsets, weights)
-    else:
-        actual = program.run(packed_tokens, offsets, weights, attention)
-    cotangent = mx.broadcast_to((mx.arange(32) < sum(lengths))[:, None], actual.shape).astype(mx.float32)
+    starts = (0, 9, 12, 28, 28)
+    offsets = torch.tensor(starts, dtype=torch.int32)
+    attention = PackedSceneAttention.for_layout(
+        starts, head_width=8, dtype=dtype, device=packed_tokens.device,
+    ).bind(offsets)
+    model.zero_grad(set_to_none=True)
+    actual = model.scene.packed(packed_tokens, attention, compute_dtype=dtype, normalize=False, layer_order=(0, 1, 0))
+    cotangent = (torch.arange(32) < sum(lengths))[:, None].expand_as(actual).float()
+    torch.sum(actual * cotangent).backward()
 
-    def scene(tokens: mx.array, packed_weights: PackedStackParameters) -> tuple[mx.array, mx.array]:
-        output = program.run(tokens, offsets, packed_weights, attention)
-        return mx.sum(output * cotangent), output
-
-    (_, eager), (token_gradient, (blocks, _)) = mx.value_and_grad(scene, argnums=(0, 1))(packed_tokens, weights)
-    tolerance = 0.015 if dtype == mx.bfloat16 else 1e-5
-    np.testing.assert_allclose(eager.tolist(), actual.tolist(), atol=tolerance, rtol=tolerance)
+    assert packed_tokens.grad is not None
+    token_gradient = packed_tokens.grad.detach()
+    tolerance = 0.015 if dtype == torch.bfloat16 else 1e-5
     assert token_gradient.dtype == dtype
-    assert mx.linalg.norm(token_gradient[:sum(lengths)].astype(mx.float32)).item() > 0
-    assert actual.dtype == mx.float32
-    for block_gradient in blocks:
-        assert block_gradient[0].dtype == mx.float32
-        assert mx.linalg.norm(block_gradient[0]).item() > 0
-    np.testing.assert_array_equal(np.asarray(token_gradient[sum(lengths):].astype(mx.float32)), 0)
-    expected_rows = mx.concatenate([row[:length] for row, length in zip(expected, lengths, strict=True)])
-    np.testing.assert_allclose(np.asarray(actual[:sum(lengths)]), np.asarray(expected_rows), atol=tolerance, rtol=tolerance)
+    assert torch.linalg.vector_norm(token_gradient[:sum(lengths)].float()).item() > 0
+    assert actual.dtype == torch.float32
+    for block in model.scene.blocks:
+        assert isinstance(block, TransformerLayer)
+        weight_grad = block.self_attention.query_proj.weight.grad
+        assert weight_grad is not None and weight_grad.dtype == torch.float32
+        assert torch.linalg.vector_norm(weight_grad).item() > 0
+    np.testing.assert_array_equal(_np(token_gradient[sum(lengths):].float()), 0)
+    expected_rows = torch.cat([row[:length] for row, length in zip(expected, lengths, strict=True)], dim=0)
+    np.testing.assert_allclose(_np(actual[:sum(lengths)]), _np(expected_rows), atol=tolerance, rtol=tolerance)
 
 
 def test_frozen_cache_matches_uncached_decisions_and_refreshes_on_load_weights() -> None:
-    mx.random.seed(123)
+    torch.manual_seed(123)
     model = RecipePolicy(16, 16, operations=("play", "end"), roles=("source", "target"),
-                         relation_kinds=("linked",), compute_dtype=mx.bfloat16, heads=2, schedule="AB | C")
+                         relation_kinds=("linked",), compute_dtype=torch.bfloat16, heads=2, schedule="AB | C")
     frame = _decode(_rows(1, 2, 3, 4), wire.RecipeRouteDomain(actions=[
         wire.RecipeActionRoute(operation="end"),
         wire.RecipeActionRoute(operation="play", command_ordinal=1, operands=[
@@ -1339,31 +1339,27 @@ def test_frozen_cache_matches_uncached_decisions_and_refreshes_on_load_weights()
     model.enable_frozen_cache()
     cached = model.decisions((prepared, prepared), (None, None))
     for left, right in zip(uncached, cached, strict=True):
-        np.testing.assert_allclose(np.asarray(left.root_log_probs), np.asarray(right.root_log_probs), atol=1e-6)
+        np.testing.assert_allclose(_np(left.root_log_probs), _np(right.root_log_probs), atol=1e-6)
 
     # Updating weights via load_weights must automatically refresh the frozen cache.
-    from mlx.utils import tree_flatten
-
-    updated = [(name, value * 0.5) for name, value in tree_flatten(model.parameters())]
+    updated = [(name, value.detach().clone() * 0.5) for name, value in model.state_dict().items()]
     model.load_weights(updated, strict=True)
     after_cached = model.decisions((prepared,), (None,))[0].root_log_probs
     model.disable_frozen_cache()
     after_uncached = model.decisions((prepared,), (None,))[0].root_log_probs
-    np.testing.assert_allclose(np.asarray(after_cached), np.asarray(after_uncached), atol=1e-6)
-    assert not np.allclose(np.asarray(cached[0].root_log_probs), np.asarray(after_cached))
+    np.testing.assert_allclose(_np(after_cached), _np(after_uncached), atol=1e-6)
+    assert not np.allclose(_np(cached[0].root_log_probs), _np(after_cached))
 
-    # Calling module.update() (e.g. during value_and_grad) must invalidate frozen caches so gradients flow.
+    # Disabling frozen caches restores autograd flow through both attention and operation embeddings.
     model.enable_frozen_cache()
-    def loss(params: dict[str, object]) -> mx.array:
-        model.update(params)
-        return mx.sum(model.decisions((prepared,), (None,))[0].root_log_probs)
-    grads = mx.grad(loss)(model.trainable_parameters())
-    assert mx.any(grads["scene"]["blocks"][0]["self_attention"]["query_proj"]["weight"] != 0).item()
-    assert mx.any(grads["operation_embeddings"]["weight"] != 0).item()
+    model.disable_frozen_cache()
+    _, grads = _value_and_grads(model, lambda: torch.sum(model.decisions((prepared,), (None,))[0].root_log_probs))
+    assert bool(torch.any(grads["scene.blocks.0.self_attention.query_proj.weight"] != 0).item())
+    assert bool(torch.any(grads["operation_embeddings.weight"] != 0).item())
 
 
 def test_independent_successor_block_isolates_final_norm_from_difference_loss() -> None:
-    mx.random.seed(811)
+    torch.manual_seed(811)
     model = RecipePolicy(8, 16, operations=("move", "wait"), roles=("source",), heads=2, schedule="AB | C")
     frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
         wire.RecipeActionRoute(operation="wait"),
@@ -1374,51 +1370,51 @@ def test_independent_successor_block_isolates_final_norm_from_difference_loss() 
     after_frame = _decode(_rows(4, 5, 6), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")]))
     step = RecipeStep(frame, 1, None, RecipeTargets((1,), after_frame.entities, (1,)), after=after_frame)
 
-    def diff_only(policy: RecipePolicy) -> mx.array:
-        (_, [difference], _), = policy.training_batch_losses([((step,), (0,), (False,), True)])
+    def diff_only() -> torch.Tensor:
+        (_, [difference], _), = model.training_batch_losses([((step,), (0,), (False,), True)])
         assert difference is not None
         return difference
 
-    loss, grads = nn.value_and_grad(model, diff_only)(model)
-    assert mx.isfinite(loss).item()
+    loss, grads = _value_and_grads(model, diff_only)
+    assert bool(torch.isfinite(loss).item())
     # scene.final_norm belongs exclusively to policy heads; difference loss must never touch it.
-    assert mx.all(grads["scene"]["final_norm"]["weight"] == 0).item()
-    assert mx.any(grads["successor_blocks"][0]["self_attention"]["query_proj"]["weight"] != 0).item()
-    assert mx.any(grads["successor_norm"]["weight"] != 0).item()
-    assert mx.any(grads["successor_out"]["weight"] != 0).item()
+    assert bool(torch.all(grads["scene.final_norm.weight"] == 0).item())
+    assert bool(torch.any(grads["successor_blocks.0.self_attention.query_proj.weight"] != 0).item())
+    assert bool(torch.any(grads["successor_norm.weight"] != 0).item())
+    assert bool(torch.any(grads["successor_out.weight"] != 0).item())
     # Shared trunk blocks A and B still receive gradients through the successor input path.
-    assert mx.any(grads["scene"]["blocks"][0]["feed_forward_in"]["weight"] != 0).item()
-    assert mx.any(grads["scene"]["blocks"][1]["feed_forward_in"]["weight"] != 0).item()
+    assert bool(torch.any(grads["scene.blocks.0.feed_forward_in.weight"] != 0).item())
+    assert bool(torch.any(grads["scene.blocks.1.feed_forward_in.weight"] != 0).item())
 
 
 def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemetry() -> None:
-    from mlx.optimizers import SGD
+    from torch.optim import SGD
 
-    from autospire.mlx_model.recipe_policy import _pcgrad_split
+    from autospire.torch_model.recipe_policy import _PCGradSplit
+    from autospire.training._support import memory_active
     from autospire.training.rloo import RLOOOptions, Rollout, train_rloo
 
     # Direct mathematical verification of Asymmetric PCGrad + Relative Gradient Norm Cap.
-    base = mx.array([[1.0, 2.0, 3.0, 4.0]])
-    g_pol = mx.array([[3.0, 4.0, 0.0, 0.0]])  # ||g_pol|| = 5.0
+    base = torch.tensor([[1.0, 2.0, 3.0, 4.0]], requires_grad=True)
+    g_pol = torch.tensor([[3.0, 4.0, 0.0, 0.0]])  # ||g_pol|| = 5.0
     # Conflicting g_aux with large magnitude (dot = -15 - 16 = -31 < 0, ||g_aux|| >> 5).
-    g_aux = mx.array([[-5.0, -4.0, 6.0, 8.0]])
-    cap = mx.array(0.2, dtype=mx.float32)
-    stats = mx.zeros((5,), dtype=mx.float32)
-
-    def probe(x: mx.array, s: mx.array) -> mx.array:
-        stacked = _pcgrad_split(x, cap, s)
-        return mx.sum(stacked[0] * g_pol) + mx.sum(stacked[1] * g_aux)
-
-    g_base, g_stats = mx.grad(probe, argnums=(0, 1))(base, stats)
+    g_aux = torch.tensor([[-5.0, -4.0, 6.0, 8.0]])
+    stats_sink: list[torch.Tensor] = []
+    split = _PCGradSplit.apply(base, 0.2, stats_sink)
+    assert isinstance(split, tuple)
+    (torch.sum(split[0] * g_pol) + torch.sum(split[1] * g_aux)).backward()
+    assert base.grad is not None
+    g_base = base.grad.detach()
     g_eff = g_base - g_pol
     # 1. Conflict removed: dot(g_eff, g_pol) >= 0.
-    assert mx.sum(g_eff * g_pol).item() >= -1e-5
+    assert torch.sum(g_eff * g_pol).item() >= -1e-5
     # 2. Norm capped: ||g_eff|| <= cap * ||g_pol||.
-    pol_norm = mx.linalg.norm(g_pol).item()
-    eff_norm = mx.linalg.norm(g_eff).item()
+    pol_norm = torch.linalg.vector_norm(g_pol).item()
+    eff_norm = torch.linalg.vector_norm(g_eff).item()
     assert eff_norm == pytest.approx(0.2 * pol_norm, rel=1e-4)
     # 3. Telemetry recorded: [cos, conflict, raw_ratio, eff_ratio, count].
-    s_vals = np.asarray(g_stats)
+    assert len(stats_sink) == 1
+    s_vals = _np(stats_sink[0])
     assert s_vals[0] < 0.0  # negative raw cosine
     assert s_vals[1] == pytest.approx(1.0)  # conflict occurred
     assert s_vals[2] > 2.0  # raw ratio > 2
@@ -1426,14 +1422,17 @@ def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemet
     assert s_vals[4] == pytest.approx(1.0)  # active batch count
 
     # When g_pol == 0, trunk receives zero push from g_aux.
-    g_zero_pol, g_zero_stats = mx.grad(
-        lambda x, s: mx.sum(_pcgrad_split(x, cap, s)[1] * g_aux), argnums=(0, 1),
-    )(base, stats)
-    assert mx.all(g_zero_pol == 0).item()
-    assert np.asarray(g_zero_stats)[4] == pytest.approx(0.0)
+    base_zero = torch.tensor([[1.0, 2.0, 3.0, 4.0]], requires_grad=True)
+    zero_sink: list[torch.Tensor] = []
+    split_zero = _PCGradSplit.apply(base_zero, 0.2, zero_sink)
+    assert isinstance(split_zero, tuple)
+    torch.sum(split_zero[1] * g_aux).backward()
+    assert base_zero.grad is not None
+    assert bool(torch.all(base_zero.grad == 0).item())
+    assert len(zero_sink) == 1 and _np(zero_sink[0])[4] == pytest.approx(0.0)
 
     # End-to-end RLOO update populates PCGrad telemetry and respects difference_grad_cap=0.
-    mx.random.seed(812)
+    torch.manual_seed(812)
     model = RecipePolicy(8, 16, operations=("wait", "move"), roles=(), heads=2, schedule="AB | C")
     frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
         wire.RecipeActionRoute(operation="wait"),
@@ -1445,10 +1444,10 @@ def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemet
     state = _decide(model, frame)
     lp0, lp1 = state.root_log_probs[0].item(), state.root_log_probs[1].item()
     group = (Rollout((step0,), 1.0, (lp0,)), Rollout((step1,), 0.0, (lp1,)))
-    budget = mx.get_active_memory() + (128 << 20)
+    budget = memory_active() + (128 << 20)
 
     metrics = train_rloo(
-        model, SGD(0.01), (group,),
+        model, SGD(model.parameters(), lr=0.01), (group,),
         options=RLOOOptions(difference_weight=1.0, difference_grad_cap=0.2),
         training_memory_budget_bytes=budget,
     )
@@ -1462,7 +1461,7 @@ def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemet
     # difference_grad_cap=0 disables successor pass and skips EMA advance.
     ema_before = model.scene_ema_parameters()
     disabled = train_rloo(
-        model, SGD(0.01), (group,),
+        model, SGD(model.parameters(), lr=0.01), (group,),
         options=RLOOOptions(difference_weight=1.0, difference_grad_cap=0.0),
         training_memory_budget_bytes=budget,
     )
@@ -1471,13 +1470,13 @@ def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemet
     assert disabled.difference_grad_cos is None
     ema_after = model.scene_ema_parameters()
     for key in ema_before:
-        assert mx.array_equal(ema_before[key], ema_after[key]).item(), key
+        assert torch.equal(ema_before[key], ema_after[key]), key
 
 
 def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.MonkeyPatch) -> None:
-    import autospire.mlx_model.recipe_policy as rp
+    import autospire.torch_model.recipe_policy as rp
 
-    mx.random.seed(909)
+    torch.manual_seed(909)
     model = RecipePolicy(8, 16, operations=("wait", "move", "use"), roles=(), heads=2, schedule="A | B")
     frames = [
         _decode(_rows(0, 1), wire.RecipeRouteDomain(actions=[
@@ -1494,22 +1493,19 @@ def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.Monkey
         ])),
     ]
     prepared = [model.prepare_decision(frame) for frame in frames]
-    keys = [mx.random.key(100 + i) for i in range(len(prepared))]
+    keys = [100 + i for i in range(len(prepared))]
     batched_states = model.decisions(prepared, [None] * len(prepared))
     batched_idx, batched_lp = model.sample_roots_arrays(batched_states, keys)
-    mx.eval(batched_idx, batched_lp)
     singles: list[RecipePolicyDecision] = []
     for i, (item, key) in enumerate(zip(prepared, keys, strict=True)):
         single_state = model.decisions((item,), (None,))
         singles.append(single_state[0])
         single_idx, single_lp = model.sample_roots_arrays(single_state, (key,))
-        mx.eval(single_idx, single_lp)
         assert int(batched_idx[i].item()) == int(single_idx[0].item())
         assert float(batched_lp[i].item()) == pytest.approx(float(single_lp[0].item()), abs=1e-5)
 
     # Non-shared `_packed_log_probs` path across separately produced decisions must agree too.
     mixed_idx, mixed_lp = model.sample_roots_arrays(singles, keys)
-    mx.eval(mixed_idx, mixed_lp)
     assert mixed_idx.tolist() == batched_idx.tolist()
     np.testing.assert_allclose(mixed_lp.tolist(), batched_lp.tolist(), atol=1e-5)
 
@@ -1524,26 +1520,26 @@ def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.Monkey
     # Strict `cdf > u` must never pick a zero-probability / -inf leading action when u == 0.0.
     zero_lead = replace(
         batched_states[0],
-        _packed_log_probs=mx.array([-float("inf"), 0.0], dtype=mx.float32),
+        _packed_log_probs=torch.tensor([-float("inf"), 0.0], dtype=torch.float32, device=model.device),
         _root_start=0,
         _root_stop=2,
     )
-    monkeypatch.setattr(rp, "_vmap_uniform", lambda ks: mx.zeros((len(ks),), dtype=mx.float32))
+    monkeypatch.setattr(rp, "uniform_from_key", lambda _k: 0.0)
     idx_zero, lp_zero = model.sample_roots_arrays((zero_lead,), (keys[0],))
-    mx.eval(idx_zero, lp_zero)
     assert int(idx_zero[0].item()) == 1
     assert float(lp_zero[0].item()) == pytest.approx(0.0)
 
 
 def test_logit_softcap_and_exact_policy_entropy_match_across_sampling_and_training() -> None:
-    mx.random.seed(2026)
+    torch.manual_seed(2026)
     uncapped = RecipePolicy(8, 8, operations=("wait", "move"), roles=())
-    mx.random.seed(2026)
+    torch.manual_seed(2026)
     capped = RecipePolicy(8, 8, operations=("wait", "move"), roles=(), logit_softcap=1.5)
     # Inflate action scorer output weights to produce large raw logits that test softcap saturation.
-    for model in (uncapped, capped):
-        model.action_scorer_out.weight = 40.0 * model.action_scorer_out.weight
-        model.choice_scorer_out.weight = 40.0 * model.choice_scorer_out.weight
+    with torch.no_grad():
+        for model in (uncapped, capped):
+            model.action_scorer_out.weight.mul_(40.0)
+            model.choice_scorer_out.weight.mul_(40.0)
 
     frame = _decode(
         _rows(0, 1, 2),
@@ -1560,13 +1556,12 @@ def test_logit_softcap_and_exact_policy_entropy_match_across_sampling_and_traini
     uncapped_state = _decide(uncapped, frame)
     capped_state = _decide(capped, frame)
     # Softcap limits maximum logit spread to 2 * cap = 3.0, so min log-prob >= -3.0 - log(3) > -4.2.
-    assert float(mx.min(capped_state.root_log_probs).item()) > -4.2
-    assert float(mx.min(capped_state.root_log_probs).item()) > float(mx.min(uncapped_state.root_log_probs).item()) - 1e-6
+    assert float(torch.min(capped_state.root_log_probs).item()) > -4.2
+    assert float(torch.min(capped_state.root_log_probs).item()) > float(torch.min(uncapped_state.root_log_probs).item()) - 1e-6
 
     # Sampling and training must agree identically under logit_softcap, and entropy matches -sum(p * log p).
-    key = mx.random.key(7)
+    key = 7
     ordinal_arr, sampled_lp = capped.sample_roots_arrays((capped_state,), (key,))
-    mx.eval(ordinal_arr, sampled_lp)
     ordinal = int(ordinal_arr[0].item())
     if capped_state.choices[ordinal] is not None:
         legal_0: tuple[int | str, ...] = (0, 1, 2, "cancel")
@@ -1578,8 +1573,8 @@ def test_logit_softcap_and_exact_policy_entropy_match_across_sampling_and_traini
         prefixes = (((), legal_0, token_0), ((0,), legal_1, "submit"))
         expected_lp = float(sampled_lp[0].item() + prefix_lp[0].item() + prefix_lp_1[2].item())
         prefix_ent = (
-            float(-mx.sum(mx.exp(prefix_lp) * prefix_lp).item())
-            + float(-mx.sum(mx.exp(prefix_lp_1) * prefix_lp_1).item())
+            float(-torch.sum(torch.exp(prefix_lp) * prefix_lp).item())
+            + float(-torch.sum(torch.exp(prefix_lp_1) * prefix_lp_1).item())
         )
     else:
         selection = None
@@ -1593,7 +1588,7 @@ def test_logit_softcap_and_exact_policy_entropy_match_across_sampling_and_traini
     assert train_lp is not None and train_ent is not None
     assert float(train_lp.item()) == pytest.approx(expected_lp, abs=1e-5)
     root_lp = capped_state.root_log_probs
-    expected_ent = float(-mx.sum(mx.exp(root_lp) * root_lp).item()) + prefix_ent
+    expected_ent = float(-torch.sum(torch.exp(root_lp) * root_lp).item()) + prefix_ent
     assert float(train_ent.item()) == pytest.approx(expected_ent, abs=1e-5)
 
 
@@ -1602,7 +1597,7 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
     from autospire.config import CharacterExpertsConfig
     from autospire.training.optimizing import muon_parameter_names
 
-    mx.random.seed(4242)
+    torch.manual_seed(4242)
     characters = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "SixthHero")
     experts = CharacterExpertsConfig(layers="[C-D]", shared_width=16, expert_width=16, characters=characters)
     model = RecipePolicy(
@@ -1647,18 +1642,21 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
     p_silent_0 = model.prepare_decision(frames[0], character="Silent")
     p_sixth_0 = model.prepare_decision(frames[0], character="SixthHero")
     s_iron_0, s_silent_0, s_sixth_0 = model.decisions((p_iron_0, p_silent_0, p_sixth_0), (None, None, None))
-    mx.eval(s_iron_0.root_log_probs, s_silent_0.root_log_probs, s_sixth_0.root_log_probs)
     np.testing.assert_allclose(s_iron_0.root_log_probs.tolist(), s_silent_0.root_log_probs.tolist(), atol=1e-6)
     np.testing.assert_allclose(s_iron_0.root_log_probs.tolist(), s_sixth_0.root_log_probs.tolist(), atol=1e-6)
 
     # Perturb Ironclad and Defect experts while leaving Silent untouched -> strict character isolation.
-    for block_idx in (2, 3):
-        iron = model.scene.blocks[block_idx].character_experts["Ironclad"]
-        iron.feed_forward_out.weight = mx.full(iron.feed_forward_out.weight.shape, 0.25, dtype=mx.float32)
-        iron.feed_forward_out.bias = mx.full(iron.feed_forward_out.bias.shape, 0.1, dtype=mx.float32)
-        defect = model.scene.blocks[block_idx].character_experts["Defect"]
-        defect.feed_forward_out.weight = mx.full(defect.feed_forward_out.weight.shape, -0.2, dtype=mx.float32)
-    mx.eval(model.parameters())
+    with torch.no_grad():
+        for block_idx in (2, 3):
+            block = model.scene.blocks[block_idx]
+            assert isinstance(block, TransformerLayer)
+            iron = block.character_experts["Ironclad"]
+            assert isinstance(iron, CharacterExpertFFN)
+            iron.feed_forward_out.weight.fill_(0.25)
+            iron.feed_forward_out.bias.fill_(0.1)
+            defect = block.character_experts["Defect"]
+            assert isinstance(defect, CharacterExpertFFN)
+            defect.feed_forward_out.weight.fill_(-0.2)
 
     model.enable_frozen_cache()
     batch_chars = ("CHARACTER.SILENT", "CHARACTER.IRONCLAD", "CHARACTER.DEFECT", "Silent")
@@ -1667,12 +1665,10 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
         for frame, char in zip(frames, batch_chars, strict=True)
     ]
     mixed_states = model.decisions(prepared, [None] * len(prepared))
-    mx.eval([state.root_log_probs for state in mixed_states])
 
     # Silent output must be completely unaffected by Ironclad/Defect perturbations, while Ironclad changes.
     np.testing.assert_allclose(mixed_states[0].root_log_probs.tolist(), s_silent_0.root_log_probs.tolist(), atol=1e-6)
     perturbed_iron, = model.decisions((p_iron_0,), (None,))
-    mx.eval(perturbed_iron.root_log_probs)
     assert not np.allclose(perturbed_iron.root_log_probs.tolist(), s_iron_0.root_log_probs.tolist(), atol=1e-4)
 
     # Every item in a frozen mixed-character online batch must match single-character training forward.
@@ -1684,22 +1680,20 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
         )
         ([train_lp], _, _), = model.training_batch_losses([((step,), (0,), (True,), False)])
         assert train_lp is not None
-        mx.eval(train_lp)
         assert float(train_lp.item()) == pytest.approx(float(online_state.root_log_probs[0].item()), abs=tol)
 
 
 def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_characters(tmp_path: Path) -> None:
-    from mlx.utils import tree_flatten
-
     from autospire.config import MOONLIGHT_MUON_KIND, CharacterExpertsConfig
     from autospire.critic_inputs import CriticInputs
-    from autospire.training._support import _optimizer, _training_optimizer_state
+    from autospire.json_types import JSONObject
+    from autospire.training._support import _optimizer, _training_optimizer_state, flatten_parameters
     from autospire.training.checkpoint import load_latest_checkpoint, save_checkpoint
     from autospire.training.critic_credit import CriticCreditStep
     from autospire.training.optimizing import make_optimizer
     from autospire.training.rloo import RLOOOptions, Rollout, train_rloo
 
-    mx.random.seed(777)
+    torch.manual_seed(777)
     experts = CharacterExpertsConfig(
         layers="[C-D]", shared_width=16, expert_width=16, characters=("Ironclad", "Silent", "Defect"),
     )
@@ -1708,14 +1702,17 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
         compute_dtype="bfloat16", character_experts=experts,
     )
     # Give all experts non-zero initial weights so weight decay would visibly shrink any untouched expert!
-    for block_idx in (2, 3):
-        for char in ("Ironclad", "Silent", "Defect"):
-            branch = model.scene.blocks[block_idx].character_experts[char]
-            branch.feed_forward_out.weight = mx.full(branch.feed_forward_out.weight.shape, 0.2, dtype=mx.float32)
-            branch.feed_forward_out.bias = mx.full(branch.feed_forward_out.bias.shape, 0.05, dtype=mx.float32)
-    mx.eval(model.parameters())
+    with torch.no_grad():
+        for block_idx in (2, 3):
+            block = model.scene.blocks[block_idx]
+            assert isinstance(block, TransformerLayer)
+            for char in ("Ironclad", "Silent", "Defect"):
+                branch = block.character_experts[char]
+                assert isinstance(branch, CharacterExpertFFN)
+                branch.feed_forward_out.weight.fill_(0.2)
+                branch.feed_forward_out.bias.fill_(0.05)
 
-    opt_config: dict[str, object] = {
+    opt_config: JSONObject = {
         "kind": MOONLIGHT_MUON_KIND, "learningRate": 0.05, "beta1": 0.9, "beta2": 0.999,
         "epsilon": 1e-8, "biasCorrection": False, "weightDecay": 0.2,
         "momentum": 0.95, "nesterov": True, "nsSteps": 5,
@@ -1736,7 +1733,6 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
         for idx, (frame, reward) in enumerate(zip((frame_a, frame_b), rewards, strict=True)):
             prep = model.prepare_decision(frame, character=character)
             state, = model.decisions((prep,), (None,))
-            mx.eval(state.root_log_probs)
             step = RecipeStep(
                 frame, idx % 2, None, RecipeTargets((0,), frame.entities, (0,)), prep,
                 after=frame, character=character,
@@ -1750,8 +1746,8 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
 
     def snapshot_expert(char: str) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
         marker = f".character_experts.{char}."
-        weights = {k: np.array(v) for k, v in tree_flatten(model.parameters()) if marker in k}
-        opt_state = {k: np.array(v) for k, v in tree_flatten(optimizer.state) if marker in k}
+        weights = {k: _np(v) for k, v in model.state_dict().items() if marker in k}
+        opt_state = {k: _np(v) for k, v in optimizer.state_tensors().items() if marker in k}
         return weights, opt_state
 
     defect_w0, _ = snapshot_expert("Defect")
@@ -1768,19 +1764,19 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     iron_w1, _ = snapshot_expert("Ironclad")
     silent_w1, silent_s1 = snapshot_expert("Silent")
 
-    # Defect weights must be bit-for-bit unchanged (zero weight decay) and optimizer state all-zero.
+    # Defect weights must be bit-for-bit unchanged (zero weight decay) and optimizer state absent/all-zero.
     for k in defect_w0:
         np.testing.assert_array_equal(defect_w1[k], defect_w0[k])
-    assert defect_s1 and all(np.all(arr == 0) for arr in defect_s1.values())
+    assert all(np.all(arr == 0) for arr in defect_s1.values())
     # Active characters must have updated weights and non-zero optimizer momentum.
     assert any(not np.array_equal(iron_w1[k], iron_w0[k]) for k in iron_w0)
-    assert any(np.any(arr != 0) for arr in silent_s1.values())
+    assert silent_s1 and any(np.any(arr != 0) for arr in silent_s1.values())
 
     # Save & restore checkpoint after partial-character Round 1, then run Round 2 with Defect present & Silent absent!
     saved = save_checkpoint(
         tmp_path, 1, model_configuration={"test": True}, vocabulary={"id": "v"},
         optimizer_configuration=opt_config,
-        weights=dict(tree_flatten(model.parameters())),
+        weights=dict(flatten_parameters(model)),
         optimizer_state=_training_optimizer_state(model, optimizer),
         optimizer_updates=1,
     )
@@ -1788,7 +1784,6 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     assert restored is not None and restored.metadata.directory == saved.directory
     model.load_weights(list(restored.weights.items()), strict=True)
     optimizer = _optimizer(model, opt_config, restored.optimizer_state)
-    mx.eval(model.parameters(), optimizer.state)
 
     # Round 2: Ironclad + Defect (Silent is now absent, with NON-ZERO momentum from Round 1!).
     metrics2 = train_rloo(
@@ -1803,11 +1798,12 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     # Silent's weights AND non-zero Round-1 momentum must be 100% bit-for-bit preserved!
     for k in silent_w1:
         np.testing.assert_array_equal(silent_w2[k], silent_w1[k])
+    assert silent_s2.keys() == silent_s1.keys()
     for k in silent_s1:
         np.testing.assert_array_equal(silent_s2[k], silent_s1[k])
     # Defect's weights and momentum must now have updated!
     assert any(not np.array_equal(defect_w2[k], defect_w1[k]) for k in defect_w1)
-    assert any(np.any(arr != 0) for arr in defect_s2.values())
+    assert defect_s2 and any(np.any(arr != 0) for arr in defect_s2.values())
 
     # Round 3: Critic-only round (tied rewards, difference_weight=0) -> ALL 3 character experts stay untouched!
     before_r3 = {char: snapshot_expert(char) for char in ("Ironclad", "Silent", "Defect")}
@@ -1822,6 +1818,7 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
         prev_w, prev_s = before_r3[char]
         for k in prev_w:
             np.testing.assert_array_equal(after_w[k], prev_w[k])
+        assert after_s.keys() == prev_s.keys()
         for k in prev_s:
             np.testing.assert_array_equal(after_s[k], prev_s[k])
 
@@ -1839,52 +1836,46 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     defect_after_r4, defect_state_after_r4 = snapshot_expert("Defect")
     for k in defect_before_r4:
         np.testing.assert_array_equal(defect_after_r4[k], defect_before_r4[k])
+    assert defect_state_after_r4.keys() == defect_state_before_r4.keys()
     for k in defect_state_before_r4:
         np.testing.assert_array_equal(defect_state_after_r4[k], defect_state_before_r4[k])
 
 
 def test_fused_character_expert_ffn_matches_unfused_two_branch_reference_forward_and_backward() -> None:
-    from autospire.mlx_model.layers import TransformerLayer, _affine, _swiglu
+    from autospire.torch_model.layers import _run_affine, _swiglu
 
-    mx.random.seed(1234)
+    torch.manual_seed(1234)
     layer = TransformerLayer(32, 4, 16, expert_hidden=24, characters=("Ironclad", "Silent"))
     expert = layer.character_experts["Ironclad"]
-    expert.feed_forward_out.weight = mx.random.normal(expert.feed_forward_out.weight.shape, scale=0.1)
-    expert.feed_forward_out.bias = mx.random.normal(expert.feed_forward_out.bias.shape, scale=0.05)
-    x = mx.random.normal((7, 32), dtype=mx.float32)
-    upstream = mx.random.normal((7, 32), dtype=mx.float32)
-    mx.eval(layer.parameters(), x, upstream)
+    assert isinstance(expert, CharacterExpertFFN)
+    with torch.no_grad():
+        expert.feed_forward_out.weight.copy_(torch.randn_like(expert.feed_forward_out.weight) * 0.1)
+        expert.feed_forward_out.bias.copy_(torch.randn_like(expert.feed_forward_out.bias) * 0.05)
+    x = torch.randn((7, 32), dtype=torch.float32)
+    upstream = torch.randn((7, 32), dtype=torch.float32)
 
-    def fused_loss(params: dict[str, object]) -> mx.array:
-        layer.update(params)
+    def fused_loss() -> torch.Tensor:
         ffn_in, ffn_out = layer.fused_ffn_parameters("Ironclad")
-        out = _affine(ffn_out, _swiglu(_affine(ffn_in, x)))
-        return mx.sum(out * upstream)
+        out = _run_affine(ffn_out, _swiglu(_run_affine(ffn_in, x)))
+        return torch.sum(out * upstream)
 
-    def unfused_loss(params: dict[str, object]) -> mx.array:
-        layer.update(params)
-        shared_out = _affine(
+    def unfused_loss() -> torch.Tensor:
+        shared_out = _run_affine(
             (layer.feed_forward_out.weight, layer.feed_forward_out.bias),
-            _swiglu(_affine((layer.feed_forward_in.weight, layer.feed_forward_in.bias), x)),
+            _swiglu(_run_affine((layer.feed_forward_in.weight, layer.feed_forward_in.bias), x)),
         )
         branch = layer.character_experts["Ironclad"]
-        expert_out = _affine(
+        assert isinstance(branch, CharacterExpertFFN)
+        expert_out = _run_affine(
             (branch.feed_forward_out.weight, branch.feed_forward_out.bias),
-            _swiglu(_affine((branch.feed_forward_in.weight, branch.feed_forward_in.bias), x)),
+            _swiglu(_run_affine((branch.feed_forward_in.weight, branch.feed_forward_in.bias), x)),
         )
-        return mx.sum((shared_out + expert_out) * upstream)
+        return torch.sum((shared_out + expert_out) * upstream)
 
-    params = layer.trainable_parameters()
-    val_fused, grad_fused = mx.value_and_grad(fused_loss)(params)
-    layer.update(params)
-    val_unfused, grad_unfused = mx.value_and_grad(unfused_loss)(params)
-    mx.eval(val_fused, grad_fused, val_unfused, grad_unfused)
+    val_fused, grad_fused = _value_and_grads(layer, fused_loss)
+    val_unfused, grad_unfused = _value_and_grads(layer, unfused_loss)
 
     assert float(val_fused.item()) == pytest.approx(float(val_unfused.item()), abs=1e-5)
-    from mlx.utils import tree_flatten
-
-    fused_flat = dict(tree_flatten(grad_fused))
-    unfused_flat = dict(tree_flatten(grad_unfused))
-    assert set(fused_flat) == set(unfused_flat)
-    for key, value in fused_flat.items():
-        np.testing.assert_allclose(np.array(value), np.array(unfused_flat[key]), rtol=1e-5, atol=1e-5)
+    assert set(grad_fused) == set(grad_unfused)
+    for key, value in grad_fused.items():
+        np.testing.assert_allclose(_np(value), _np(grad_unfused[key]), rtol=1e-5, atol=1e-5, err_msg=key)

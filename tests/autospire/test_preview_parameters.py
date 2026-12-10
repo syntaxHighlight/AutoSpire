@@ -23,7 +23,6 @@ def test_parameter_counts_can_include_vocabulary_dependent_tables() -> None:
     }
 
 
-@pytest.mark.metal
 @pytest.mark.parametrize(("schedule", "critic_layers", "readout_layers", "embedding_norm"), [
     ("ABAC | D", 1, 0, "rmsnorm"),
     ("ABAB | EF", 1, 0, "none"),
@@ -33,10 +32,7 @@ def test_parameter_counts_can_include_vocabulary_dependent_tables() -> None:
 def test_parameter_breakdown_matches_model_weights(
     schedule: str, critic_layers: int, readout_layers: int, embedding_norm: str,
 ) -> None:
-    pytest.importorskip("mlx.core")
-    from mlx.utils import tree_flatten
-
-    from autospire.mlx_model.recipe_runtime import recipe_policy
+    from autospire.torch_model.recipe_runtime import recipe_policy
 
     critic = {"layers": critic_layers, "readoutHiddenWidth": 20, "readoutLayers": readout_layers}
     config = ModelConfig.from_json({
@@ -48,7 +44,7 @@ def test_parameter_breakdown_matches_model_weights(
     })
     vocabulary_size, move_count = 5111, 21
     model = recipe_policy(vocabulary_size, config, critic_move_count=move_count)
-    weights = {name: array.size for name, array in tree_flatten(model.trainable_parameters())}
+    weights = {name: param.numel() for name, param in model.named_parameters() if param.requires_grad}
     expected = parameter_breakdown(config, training=True, vocabulary_size=vocabulary_size, critic_move_count=move_count)
 
     groups = {
@@ -74,12 +70,8 @@ def test_parameter_breakdown_matches_model_weights(
                                          if not name.startswith((*groups["successor_scene"], "critic.")))
 
 
-@pytest.mark.metal
 def test_parameter_breakdown_matches_character_expert_model_weights() -> None:
-    pytest.importorskip("mlx.core")
-    from mlx.utils import tree_flatten
-
-    from autospire.mlx_model.recipe_runtime import recipe_policy
+    from autospire.torch_model.recipe_runtime import recipe_policy
 
     config = ModelConfig.from_json({
         "width": 32, "heads": 4, "historySlots": 2, "historyLayers": 1, "sceneLayers": "[A-D] | E",
@@ -91,7 +83,7 @@ def test_parameter_breakdown_matches_character_expert_model_weights() -> None:
     })
     vocabulary_size, move_count = 128, 9
     model = recipe_policy(vocabulary_size, config, critic_move_count=move_count)
-    weights = {name: array.size for name, array in tree_flatten(model.trainable_parameters())}
+    weights = {name: param.numel() for name, param in model.named_parameters() if param.requires_grad}
     expected = parameter_breakdown(config, training=True, vocabulary_size=vocabulary_size, critic_move_count=move_count)
     active = parameter_breakdown(
         config, training=True, vocabulary_size=vocabulary_size, critic_move_count=move_count, active_only=True,

@@ -77,19 +77,18 @@ def test_recipe_prefix_checks_authoritative_reply(
             asyncio.run(session.publish_recipe_prefix(decision, 0, (), 1))
 
 
-@pytest.mark.metal
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
 def test_native_recipe_prefix_publications_leave_the_complete_action_unsettled() -> None:
-    import mlx.core as mx
+    import torch
 
     from autospire.config import ModelConfig
-    from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
     from autospire.representation.recipe_steps import (
         RecipeStep,
         RecipeTargets,
         bind_choice_prefixes,
     )
+    from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 
     async def run() -> None:
         async with _recipe_engine(critic_inputs=True) as (engine, vocabulary):
@@ -144,9 +143,8 @@ def test_native_recipe_prefix_publications_leave_the_complete_action_unsettled()
                 prefixes.append(published)
                 return published
 
-            mx.random.seed(3)
+            torch.manual_seed(3)
             model = recipe_policy(vocabulary.table_size, ModelConfig(32, 4, 2, 1, "A | B", precision="bfloat16"))
-            mx.eval(model.parameters())
             async with RecipeActor(model, width=1, wait_seconds=0, work_limit=4096) as actor:
                 ordinal, selected, behavior_logp, prepared = await actor("picker", picker, (), 4, publish_prefix)
             assert ordinal == route and selected is not None
@@ -278,16 +276,15 @@ def test_recipe_only_route_wire_contract() -> None:
     asyncio.run(run())
 
 
-@pytest.mark.metal
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
 def test_recipe_policy_updates_from_an_actual_native_action() -> None:
-    import mlx.core as mx
-    from mlx import nn, optimizers
+    import torch
+    from torch.optim import SGD
 
-    from autospire.mlx_model.recipe_policy import RecipePolicy
     from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
     from autospire.representation.symbols import RELATIONS
+    from autospire.torch_model.recipe_policy import RecipePolicy
 
     def player_row(frame: DecisionRecipes) -> int:
         offset = 0
@@ -316,12 +313,12 @@ def test_recipe_policy_updates_from_an_actual_native_action() -> None:
                 roles=sorted({operand.role for route in routes for operand in route.operands}),
                 categories=sorted({str(operand.value) for route in routes for operand in route.operands
                                    if operand.kind == "category"}),
-                relation_kinds=RELATIONS, compute_dtype=mx.bfloat16,
+                relation_kinds=RELATIONS, compute_dtype=torch.bfloat16,
             )
             decision, = model.decisions((model.prepare_decision(before),), (None,))
             public_only, = model.decisions((model.prepare_decision(without_critic),), (None,))
-            assert mx.array_equal(decision.root_log_probs, public_only.root_log_probs).item()
-            ordinals, _ = model.sample_roots_arrays((decision,), (mx.random.key(7),))
+            assert torch.equal(decision.root_log_probs, public_only.root_log_probs)
+            ordinals, _ = model.sample_roots_arrays((decision,), (7,))
             command_ordinal = int(ordinals[0].item())
             assert (
                 model.action_logp_and_entropy(decision, command_ordinal)[0].item()
@@ -336,17 +333,15 @@ def test_recipe_policy_updates_from_an_actual_native_action() -> None:
             )
             model.scene_ema_parameters()
 
-            def loss(policy: RecipePolicy) -> mx.array:
-                ([logp], [difference], _), = policy.training_batch_losses([((step,), (0,), (True,), True)])
-                assert logp is not None and difference is not None
-                return -logp + difference
-
-            old_weight = model.entities.embedding.weight
-            value, gradients = nn.value_and_grad(model, loss)(model)
-            optimizer = optimizers.SGD(0.001)
-            optimizer.update(model, gradients)
-            mx.eval(value, model.parameters())
-            assert mx.isfinite(value).item()
-            assert mx.any(old_weight != model.entities.embedding.weight).item()
+            old_weight = model.entities.embedding.weight.detach().clone()
+            optimizer = SGD(model.parameters(), lr=0.001)
+            optimizer.zero_grad()
+            ([logp], [difference], _), = model.training_batch_losses([((step,), (0,), (True,), True)])
+            assert logp is not None and difference is not None
+            value = -logp + difference
+            value.backward()
+            optimizer.step()
+            assert bool(torch.isfinite(value).item())
+            assert bool(torch.any(old_weight != model.entities.embedding.weight).item())
 
     asyncio.run(run())

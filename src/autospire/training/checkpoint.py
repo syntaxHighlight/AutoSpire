@@ -19,13 +19,14 @@ from typing import TYPE_CHECKING, BinaryIO, Self
 from autospire.json_types import JSONObject, JSONValue, load_json
 
 if TYPE_CHECKING:
-    from mlx.core import array as Array
+    from torch import Tensor
 
 _FORMAT = "autospire-checkpoint-v2"
 _MANIFEST = "checkpoint.json"
 _WEIGHTS = "model.safetensors"
 _OPTIMIZER = "optimizer.safetensors"
 _ROUND_NAME = re.compile(r"round-(0|[1-9][0-9]*)")
+_MAX_HEADER_BYTES = 100_000_000
 
 
 class CheckpointError(ValueError):
@@ -94,8 +95,8 @@ class CheckpointMetadata:
 @dataclass(frozen=True, slots=True)
 class LoadedCheckpoint:
     metadata: CheckpointMetadata
-    weights: dict[str, Array]
-    optimizer_state: dict[str, Array]
+    weights: dict[str, Tensor]
+    optimizer_state: dict[str, Tensor]
 
 
 def _round_directory(checkpoints_directory: Path, completed_rounds: int) -> Path:
@@ -115,28 +116,112 @@ def _open_regular(path: Path) -> BinaryIO:
         raise
 
 
-def _write_arrays(path: Path, arrays: Mapping[str, Array]) -> None:
-    from mlx import core as mx
+def _safetensors_dtypes() -> tuple[dict[object, str], dict[str, object]]:
+    import torch
 
+    to_code: dict[object, str] = {
+        torch.float32: "F32",
+        torch.bfloat16: "BF16",
+        torch.float16: "F16",
+        torch.float64: "F64",
+        torch.int64: "I64",
+        torch.int32: "I32",
+        torch.int16: "I16",
+        torch.int8: "I8",
+        torch.uint8: "U8",
+        torch.bool: "BOOL",
+    }
+    from_code: dict[str, object] = {code: dtype for dtype, code in to_code.items()}
+    return to_code, from_code
+
+
+def _write_arrays(path: Path, arrays: Mapping[str, Tensor]) -> None:
+    import torch
+
+    to_code, _ = _safetensors_dtypes()
+    header: dict[str, dict[str, object]] = {}
+    chunks: list[bytes] = []
+    cursor = 0
+    for name in sorted(arrays):
+        tensor = arrays[name].detach().cpu().contiguous()
+        code = to_code.get(tensor.dtype)
+        if code is None:
+            raise CheckpointError(f"Unsupported SafeTensors dtype {tensor.dtype} for {name}")
+        raw = b"" if tensor.numel() == 0 else tensor.reshape(-1).view(torch.uint8).numpy().tobytes()
+        end = cursor + len(raw)
+        header[name] = {"dtype": code, "shape": list(tensor.shape), "data_offsets": [cursor, end]}
+        chunks.append(raw)
+        cursor = end
+    header_bytes = json.dumps(header, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     with path.open("xb") as stream:
-        mx.save_safetensors(stream, dict(sorted(arrays.items())))
+        stream.write(len(header_bytes).to_bytes(8, "little"))
+        stream.write(header_bytes)
+        for chunk in chunks:
+            if chunk:
+                stream.write(chunk)
         stream.flush()
         os.fsync(stream.fileno())
 
 
-def _load_arrays(path: Path) -> dict[str, Array]:
+def _load_arrays(path: Path) -> dict[str, Tensor]:
+    import torch
+
+    _, from_code = _safetensors_dtypes()
     try:
         with _open_regular(path) as stream:
-            from mlx import core as mx
-
-            tensors = mx.load(stream, format="safetensors")
-            if not isinstance(tensors, dict):
-                raise CheckpointError(f"Invalid SafeTensors payload: {path}")
-            # File-object loads are lazy; materialize before closing the stream.
-            mx.eval(tensors)
-            return tensors
-    except (OSError, RuntimeError) as error:
+            file_size = os.fstat(stream.fileno()).st_size
+            prefix = stream.read(8)
+            if len(prefix) != 8:
+                raise CheckpointError(f"Truncated SafeTensors header: {path}")
+            header_size = int.from_bytes(prefix, "little")
+            if not 2 <= header_size <= min(_MAX_HEADER_BYTES, file_size - 8):
+                raise CheckpointError(f"Invalid SafeTensors header size: {path}")
+            header = load_json(stream.read(header_size))
+            if not isinstance(header, dict):
+                raise CheckpointError(f"Invalid SafeTensors header object: {path}")
+            payload = stream.read()
+    except CheckpointError:
+        raise
+    except (OSError, ValueError) as error:
         raise CheckpointError(f"Could not load checkpoint tensors: {path}") from error
+
+    payload_size = len(payload)
+    tensors: dict[str, Tensor] = {}
+    for name, entry in header.items():
+        if name == "__metadata__":
+            continue
+        if not isinstance(entry, dict):
+            raise CheckpointError(f"Invalid SafeTensors tensor entry {name!r} in {path}")
+        dtype_code = entry.get("dtype")
+        shape_raw = entry.get("shape")
+        offsets = entry.get("data_offsets")
+        dtype = from_code.get(dtype_code) if isinstance(dtype_code, str) else None
+        if (
+            not isinstance(dtype, torch.dtype)
+            or not isinstance(shape_raw, list)
+            or not isinstance(offsets, list)
+            or len(offsets) != 2
+        ):
+            raise CheckpointError(f"Malformed SafeTensors metadata for {name!r} in {path}")
+        shape: list[int] = []
+        for dim in shape_raw:
+            if type(dim) is not int or dim < 0:
+                raise CheckpointError(f"Malformed SafeTensors shape for {name!r} in {path}")
+            shape.append(dim)
+        start, end = offsets[0], offsets[1]
+        if type(start) is not int or type(end) is not int:
+            raise CheckpointError(f"Malformed SafeTensors offsets for {name!r} in {path}")
+        numel = 1
+        for dim in shape:
+            numel *= dim
+        expected_bytes = numel * dtype.itemsize
+        if start < 0 or end < start or end > payload_size or (end - start) != expected_bytes:
+            raise CheckpointError(f"Corrupt SafeTensors byte range for {name!r} in {path}")
+        if expected_bytes == 0:
+            tensors[name] = torch.empty(shape, dtype=dtype)
+        else:
+            tensors[name] = torch.frombuffer(bytearray(payload[start:end]), dtype=torch.uint8).view(dtype).reshape(shape)
+    return tensors
 
 
 def _sync_directory(directory: Path) -> None:
@@ -241,8 +326,8 @@ def save_checkpoint(
     model_configuration: JSONObject,
     vocabulary: JSONObject,
     optimizer_configuration: JSONObject,
-    weights: Mapping[str, Array],
-    optimizer_state: Mapping[str, Array],
+    weights: Mapping[str, Tensor],
+    optimizer_state: Mapping[str, Tensor],
     optimizer_updates: int = 0,
     curriculum_state: JSONObject | None = None,
     online_policy_id: str | None = None,
@@ -326,7 +411,7 @@ def save_checkpoint(
 
 
 def read_checkpoint_metadata(checkpoints_directory: Path, completed_rounds: int) -> CheckpointMetadata:
-    """Read and validate the manifest without opening MLX or the tensor files."""
+    """Read and validate the manifest without opening PyTorch or the tensor files."""
     directory = _round_directory(checkpoints_directory, completed_rounds)
     try:
         if not stat.S_ISDIR(directory.lstat().st_mode):

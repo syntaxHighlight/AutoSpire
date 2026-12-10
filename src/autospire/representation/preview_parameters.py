@@ -1,4 +1,4 @@
-"""Count the parameters of a recipe policy without constructing MLX arrays."""
+"""Count the parameters of a recipe policy without constructing PyTorch tensors."""
 
 from autospire.config import ModelConfig, scene_feed_forward_width
 

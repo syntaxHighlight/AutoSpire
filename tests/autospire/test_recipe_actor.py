@@ -7,15 +7,12 @@ from collections.abc import Sequence
 from struct import pack
 from threading import Event
 
-import mlx.core as mx
 import pytest
+import torch
 
 from autospire import public_decision_pb as wire
 from autospire.config import ModelConfig
 from autospire.engine.session import RecipeChoicePrefix
-from autospire.mlx_model.history import CausalCache
-from autospire.mlx_model.recipe_policy import RecipePrefixRequest
-from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.recipes import DecisionRecipes
 from autospire.representation.recipe_steps import (
     RecipeChoiceToken,
@@ -23,6 +20,9 @@ from autospire.representation.recipe_steps import (
     RecipeTargets,
     bind_choice_prefixes,
 )
+from autospire.torch_model.history import CausalCache
+from autospire.torch_model.recipe_policy import RecipePrefixRequest
+from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 
 
 def _decision(vocabulary_id: str, table_size: int, revision: str, index: int) -> DecisionRecipes:
@@ -41,10 +41,8 @@ async def _unexpected_prefix(route: int, picks: tuple[int, ...], target: int | N
     raise AssertionError(f"Finite fixture requested prefix {route}, {picks}, {target}")
 
 
-@pytest.mark.metal
 def test_recipe_actor_keeps_history_owned_by_the_run_through_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
     model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"))
-    mx.eval(model.parameters())
     opening, middle, current = (_decision("test", 8, f"r{i}", i) for i in range(3))
     first = RecipeStep(opening, 0, None, RecipeTargets((0,), middle.entities, (0,)), after=middle)
     second = RecipeStep(middle, 1, None, RecipeTargets((0,), current.entities, (0,)), after=current)
@@ -99,10 +97,8 @@ def test_recipe_actor_keeps_history_owned_by_the_run_through_cancellation(monkey
     asyncio.run(exercise())
 
 
-@pytest.mark.metal
 def test_recipe_actor_batches_choice_lanes_while_native_publication_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"))
-    mx.eval(model.parameters())
     initial = _decision("test", 8, "start", 0)
     frame = wire.DecisionRecipes(
         vocabulary_id="test",
@@ -119,7 +115,7 @@ def test_recipe_actor_batches_choice_lanes_while_native_publication_waits(monkey
     scored: list[tuple[RecipePrefixRequest, ...]] = []
     sample_prefixes = model.sample_prefixes
 
-    def observe(requests: Sequence[RecipePrefixRequest]) -> tuple[tuple[RecipeChoiceToken, mx.array], ...]:
+    def observe(requests: Sequence[RecipePrefixRequest]) -> tuple[tuple[RecipeChoiceToken, torch.Tensor], ...]:
         scored.append(tuple(requests))
         return sample_prefixes(requests)
 

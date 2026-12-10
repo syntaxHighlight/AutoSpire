@@ -63,9 +63,9 @@ from autospire.training.critic_credit import CriticCreditStep
 from autospire.training.curriculum import CurriculumObservation, CurriculumState
 
 if TYPE_CHECKING:
-    import mlx.core as mx
+    import torch
 
-    from autospire.mlx_model.recipe_policy import RecipePolicy, RecipePolicyDecision
+    from autospire.torch_model.recipe_policy import RecipePolicy, RecipePolicyDecision
     from autospire.training.batching import RecipeTrainingMemory
     from autospire.training.rloo import TrainingLossRequest
 
@@ -263,7 +263,6 @@ def _collection(
     return plan, RecipeGroupResult({}, tuple(reports), tuple(episodes), qualified_scores(plan, reports))
 
 
-@pytest.mark.metal
 def test_online_training_commits_qualified_round_and_runs_evaluation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -295,7 +294,7 @@ def test_online_training_commits_qualified_round_and_runs_evaluation(
     assert sorted(item.name for item in checkpoints.iterdir()) == ["round-1"]
     updated = load_checkpoint(checkpoints, 1)
     assert updated.metadata.online_policy_id == published[0]["policy_id"] != started[0]["policy_id"]
-    assert updated.optimizer_state["states.0.step"].item() == 1
+    assert updated.optimizer_state["optimizer.step"].item() == 1
 
     progress = _events_of_type(events, "rloo_evaluation_progress")
     assert progress == [
@@ -318,7 +317,6 @@ def test_online_training_commits_qualified_round_and_runs_evaluation(
     assert summary["nonzero_advantage_fraction"] == 1.0
 
 
-@pytest.mark.metal
 def test_online_training_commits_auxiliary_only_round_and_rejects_ineligible_round(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -365,7 +363,6 @@ def test_online_training_commits_auxiliary_only_round_and_rejects_ineligible_rou
     assert not list(ineligible_experiment.glob("rollouts/attempt-*/metrics.json"))
 
 
-@pytest.mark.metal
 def test_online_training_cancellation_during_collection_keeps_initial_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -395,14 +392,13 @@ def test_online_training_cancellation_during_collection_keeps_initial_checkpoint
     assert not list(experiment.glob("rollouts/attempt-*/metrics.json"))
 
 
-@pytest.mark.metal
 @pytest.mark.parametrize("nonfinite", [False, True])
 def test_online_training_writes_behavior_audit_report_on_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nonfinite: bool,
 ) -> None:
-    import mlx.core as mx
+    import torch
 
-    from autospire.mlx_model.recipe_policy import RecipePolicy
+    from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.training.online import train_online
     from autospire.training.rloo import RLOOBehaviorAuditError
 
@@ -421,15 +417,15 @@ def test_online_training_writes_behavior_audit_report_on_mismatch(
 
         def nonfinite_score(
             model: RecipePolicy, requests: Sequence[TrainingLossRequest[RecipeStep]], *,
-            readout_rows: Sequence[mx.array] | None = None,
+            readout_rows: Sequence[torch.Tensor] | None = None,
             pcgrad_cap: float | None = None,
-            pcgrad_stats: mx.array | None = None,
-        ) -> list[tuple[list[mx.array | None], list[mx.array | None], list[mx.array | None]]]:
+            pcgrad_stats_sink: list[torch.Tensor] | None = None,
+        ) -> list[tuple[list[torch.Tensor | None], list[torch.Tensor | None], list[torch.Tensor | None]]]:
             return [
-                ([mx.array(-inf, dtype=mx.float32) if score is not None else None for score in policy],
+                ([torch.tensor(-inf, dtype=torch.float32, device=score.device) if score is not None else None for score in policy],
                  difference, entropy)
                 for policy, difference, entropy in training_losses(
-                    model, requests, readout_rows=readout_rows, pcgrad_cap=pcgrad_cap, pcgrad_stats=pcgrad_stats,
+                    model, requests, readout_rows=readout_rows, pcgrad_cap=pcgrad_cap, pcgrad_stats_sink=pcgrad_stats_sink,
                 )
             ]
 
@@ -451,11 +447,10 @@ def test_online_training_writes_behavior_audit_report_on_mismatch(
     assert sorted(item.name for item in checkpoints.iterdir()) == ["round-0"]
 
 
-@pytest.mark.metal
 def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import mlx.core as mx
+    import torch
 
     from autospire.training.online import train_online
 
@@ -464,7 +459,7 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
     experiment = tmp_path / "experiment"
     checkpoints = experiment / "checkpoints"
     move_id = "f" * 64
-    initial_weights: mx.array | None = None
+    initial_weights: torch.Tensor | None = None
 
     async def snapshot_initial(_round_index: int, group_index: int, _plan: GrpoGroupPlan) -> None:
         nonlocal initial_weights
@@ -488,7 +483,7 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
     assert updated.metadata.vocabulary["criticMoveCount"] == 2
     assert updated.weights["critic.enemy_move.weight"].shape == (2, model_config.width)
     assert initial_weights is not None
-    assert not mx.array_equal(initial_weights, updated.weights["critic.readout.weight"]).item()
+    assert not torch.equal(initial_weights, updated.weights["critic.readout.weight"])
     assert updated.weights["scene.blocks.0.feed_forward_out.weight"].shape == (16, 40)
 
     summary = json_object(published["summary"], "RLOO round summary")
@@ -513,7 +508,6 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
         asyncio.run(train_online(model_path, training_path, experiment, emit=resume_events.append))
 
 
-@pytest.mark.metal
 def test_online_training_preserves_lr_schedule_across_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -557,20 +551,18 @@ def test_online_training_preserves_lr_schedule_across_resume(
 
     resumed = load_checkpoint(checkpoints, 3)
     rate = real(fields, "learningRate")
-    assert resumed.optimizer_state["states.0.step"].item() == 2
+    assert resumed.optimizer_state["optimizer.step"].item() == 2
     assert resumed.metadata.optimizer_updates == 2
-    assert resumed.optimizer_state["states.0.learning_rate"].item() == pytest.approx(rate)
     assert [summary["learning_rate"] for summary in summaries[1:]] == pytest.approx([rate / 2, rate])
     assert resumed.metadata.optimizer_configuration["learningRateSchedule"] == "linear"
     assert resumed.metadata.optimizer_configuration["warmupUpdates"] == 2
     assert resumed.metadata.optimizer_configuration["decayUpdates"] == 3
 
 
-@pytest.mark.metal
 def test_online_training_pipelines_lookahead_collection_with_separate_owners(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from autospire.mlx_model.recipe_policy import RecipePolicy
+    from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.training.online import train_online
 
     fields = _base_fields(rounds=3, differenceWeight=0, maxPolicyLag=1, ppoClipEpsilon=0.2)
@@ -590,8 +582,8 @@ def test_online_training_pipelines_lookahead_collection_with_separate_owners(
         return training_memory(model, active_bytes, gradient_bytes)
 
     def observe_sampling(
-        model: RecipePolicy, decisions: Sequence[RecipePolicyDecision], keys: Sequence[mx.array],
-    ) -> tuple[mx.array, mx.array]:
+        model: RecipePolicy, decisions: Sequence[RecipePolicyDecision], keys: Sequence[int],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         actor_owners.add((id(model), get_ident()))
         return sample_roots_arrays(model, decisions, keys)
 
@@ -631,7 +623,6 @@ def test_online_training_pipelines_lookahead_collection_with_separate_owners(
     ]
 
 
-@pytest.mark.metal
 @pytest.mark.parametrize("pipelined", [False, True])
 def test_online_training_saves_interrupt_checkpoint_after_committed_round(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pipelined: bool,
@@ -692,11 +683,10 @@ def test_online_training_saves_interrupt_checkpoint_after_committed_round(
     assert saved.metadata.online_policy_id == published[0]["policy_id"]
     assert saved.metadata.optimizer_updates == int(not pipelined)
     if not pipelined:
-        assert saved.optimizer_state["states.0.step"].item() == 1
+        assert saved.optimizer_state["optimizer.step"].item() == 1
     assert [read_config(path)["round"] for path in sorted(experiment.glob("rollouts/attempt-*/attempt.json"))] == [1, 2]
 
 
-@pytest.mark.metal
 def test_online_training_evaluation_round_advances_curriculum_and_skips_reevaluation_on_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -761,7 +751,6 @@ def test_online_training_evaluation_round_advances_curriculum_and_skips_reevalua
     assert resumed == saved
 
 
-@pytest.mark.metal
 def test_online_training_resumes_interrupted_evaluation_and_overwrites_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -835,7 +824,6 @@ def test_online_training_resumes_interrupted_evaluation_and_overwrites_checkpoin
     assert json_object(after_progress["Ironclad"], "Ironclad")["ascension"] == 1
 
 
-@pytest.mark.metal
 def test_online_training_syncs_checkpoints_to_store_including_same_round_overwrite(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -909,10 +897,8 @@ def test_online_training_syncs_checkpoints_to_store_including_same_round_overwri
                                      directory=restored_after.directory)
 
 
-@pytest.mark.metal
 @pytest.mark.parametrize("adaptive_roles", [False, True])
 def test_resume_curriculum_recovers_state_from_checkpoint_metadata(tmp_path: Path, adaptive_roles: bool) -> None:
-    pytest.importorskip("mlx.core")
     from autospire.training import online
 
     configuration = TrainingConfig.from_json({
@@ -946,12 +932,10 @@ def test_resume_curriculum_recovers_state_from_checkpoint_metadata(tmp_path: Pat
         online._resume_curriculum(missing, configuration)
 
 
-@pytest.mark.metal
 def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_restores_completed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("mlx.core")
-    from autospire.mlx_model.recipe_runtime import RecipeActor
+    from autospire.torch_model.recipe_runtime import RecipeActor
     from autospire.training.online import _evaluate_recipes, _PolicyVersion
 
     seeds = ["EVAL01", "EVAL02", "EVAL03", "EVAL04"]
@@ -1061,7 +1045,6 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
     ]
 
 
-@pytest.mark.metal
 def test_round_floor_metrics_weight_valid_runs_and_split_opening_ascensions(tmp_path: Path) -> None:
     from autospire.training.online import _round_objectives
 
@@ -1099,14 +1082,13 @@ def test_round_floor_metrics_weight_valid_runs_and_split_opening_ascensions(tmp_
     ]
 
 
-@pytest.mark.metal
 @pytest.mark.parametrize(
     "reached, stale_report", [(18, None), (None, None), (18, "policy_id"), (18, "target_ascension")],
 )
 def test_evaluation_floor_metrics_use_known_verified_runs_and_persist_receipt(
     tmp_path: Path, reached: int | None, stale_report: str | None,
 ) -> None:
-    from autospire.mlx_model.recipe_runtime import RecipeActor
+    from autospire.torch_model.recipe_runtime import RecipeActor
     from autospire.training.online import _evaluate_panel, _PolicyVersion
 
     configuration = TrainingConfig.from_json({
@@ -1159,9 +1141,8 @@ def test_evaluation_floor_metrics_use_known_verified_runs_and_persist_receipt(
     collector.collect_recipes.assert_awaited_once()
 
 
-@pytest.mark.metal
 def test_evaluate_panel_validates_multi_lane_seed_multiset_and_rejects_mismatch(tmp_path: Path) -> None:
-    from autospire.mlx_model.recipe_runtime import RecipeActor
+    from autospire.torch_model.recipe_runtime import RecipeActor
     from autospire.training.online import _evaluate_panel, _PolicyVersion
 
     seeds = ["EVAL01", "EVAL02", "EVAL03", "EVAL04"]

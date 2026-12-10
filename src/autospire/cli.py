@@ -109,9 +109,6 @@ def main(arguments: Sequence[str] | None = None) -> int:
     for command in (collect, train):
         command.add_argument("--training", type=Path, help="override the project training configuration")
     args = parser.parse_args(arguments)
-    if sys.platform == "linux":
-        # Set before importing the model. MLX caches this choice at first use.
-        os.environ["MLX_ENABLE_TF32"] = "0"
     try:
         if args.command == "model-info":
             from autospire.model_console import print_model_info

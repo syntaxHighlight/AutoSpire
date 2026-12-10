@@ -171,41 +171,44 @@ def test_store_rejects_overlapping_store_and_experiment_directories(tmp_path: Pa
 def test_restore_cli_recovers_safetensors_and_curriculum(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    mx = pytest.importorskip("mlx.core")
+    import torch
+
     local, durable, recovered = (tmp_path / name for name in ("local", "store", "recovered"))
     store = CheckpointStore(durable, local, _TRAINING)
     curriculum: JSONObject = {"progress": {"Ironclad": 1}}
 
-    with mx.stream(mx.cpu):
-        for completed_rounds in (1, 2):
-            saved = save_checkpoint(
-                local / "checkpoints", completed_rounds,
-                model_configuration={"width": 16},
-                vocabulary=_VOCAB,
-                optimizer_configuration=_OPTIMIZER,
-                weights={"weight": mx.array([float(completed_rounds)])},
-                optimizer_state={"step": mx.array(completed_rounds), "scene_encoder_ema.weight": mx.array([0.5])},
-                optimizer_updates=completed_rounds, curriculum_state=curriculum,
-                online_policy_id=f"sess:{completed_rounds}",
-            )
-            assert store.sync(saved)
-        # Simulate an incomplete round-2 missing checkpoint.json -> falls back to round-1.
-        (durable / "round-2" / "checkpoint.json").unlink()
-
-        assert main(["restore-checkpoint", str(durable), str(recovered)]) == 0
-        output = json.loads(capsys.readouterr().out)
-        assert output["round"] == output["optimizer_updates"] == 1
-        assert output["optimizer_kind"] == MOONLIGHT_MUON_KIND
-        restored = checkpoint.load_checkpoint(
-            recovered / "checkpoints", 1,
+    for completed_rounds in (1, 2):
+        saved = save_checkpoint(
+            local / "checkpoints", completed_rounds,
             model_configuration={"width": 16},
-            optimizer_kind=MOONLIGHT_MUON_KIND,
             vocabulary=_VOCAB,
+            optimizer_configuration=_OPTIMIZER,
+            weights={"weight": torch.tensor([float(completed_rounds)])},
+            optimizer_state={
+                "step": torch.tensor(completed_rounds, dtype=torch.int64),
+                "scene_encoder_ema.weight": torch.tensor([0.5]),
+            },
+            optimizer_updates=completed_rounds, curriculum_state=curriculum,
+            online_policy_id=f"sess:{completed_rounds}",
         )
-        assert restored.weights["weight"].tolist() == [1.0]
-        assert restored.optimizer_state["step"].item() == 1
-        assert restored.optimizer_state["scene_encoder_ema.weight"].tolist() == [0.5]
-        assert restored.metadata.curriculum_state == curriculum
+        assert store.sync(saved)
+    # Simulate an incomplete round-2 missing checkpoint.json -> falls back to round-1.
+    (durable / "round-2" / "checkpoint.json").unlink()
+
+    assert main(["restore-checkpoint", str(durable), str(recovered)]) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["round"] == output["optimizer_updates"] == 1
+    assert output["optimizer_kind"] == MOONLIGHT_MUON_KIND
+    restored = checkpoint.load_checkpoint(
+        recovered / "checkpoints", 1,
+        model_configuration={"width": 16},
+        optimizer_kind=MOONLIGHT_MUON_KIND,
+        vocabulary=_VOCAB,
+    )
+    assert restored.weights["weight"].tolist() == [1.0]
+    assert restored.optimizer_state["step"].item() == 1
+    assert restored.optimizer_state["scene_encoder_ema.weight"].tolist() == [0.5]
+    assert restored.metadata.curriculum_state == curriculum
 
     assert json.loads((recovered / "training.json").read_bytes()) == _TRAINING
     assert json.loads((recovered / "model.json").read_bytes()) == {"width": 16}

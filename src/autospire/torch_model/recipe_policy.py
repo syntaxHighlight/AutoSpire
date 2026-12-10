@@ -3,26 +3,26 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
-from functools import lru_cache
 from itertools import accumulate, pairwise
 from math import log1p
-from typing import cast
+from typing import Any, Self
 
-import mlx.core as mx
 import numpy as np
-from mlx import nn
-from mlx.utils import tree_flatten
+import torch
+import torch.nn.functional as F
 from numpy.typing import NDArray
+from torch import nn
 
 from autospire.config import (
     DEFAULT_NONCOMBAT_MAP_DEPTH,
     CharacterExpertsConfig,
     CriticConfig,
     EmbeddingNormalization,
+    ModelConfig,
     Precision,
     normalize_character_name,
     parse_scene_schedule,
@@ -58,27 +58,22 @@ from autospire.representation.symbols import (
     validate_symbols,
 )
 from autospire.training.batching import RecipeDecisionWork, RecipeTrainingMemory
-from autospire.training.rloo_math import TrainingLossRequest, TrainingParameterGroups
-from kernels.mlx_device import cuda_active
-from kernels.mlx_scene_attention import (
+from autospire.training.rloo_math import TrainingLossRequest
+from kernels.torch_device import pack_indices_to_device, to_device
+from kernels.torch_scene_attention import (
     PackedSceneAttention,
     packed_scene_readout_attention,
     packed_scene_readout_uses_padding,
 )
 
-from ._mlx_types import flatten_arrays
 from .critic import CriticHead
 from .history import CausalCache, HistoryEncoder, RecurrentPrefix
 from .layers import (
+    AffineTensors,
     PackedReadout,
-    PackedStackParameters,
-    PackedStackStructure,
-    RoutedFFNSlice,
     TransformerLayer,
     TransformerStack,
-    compiled_activations,
     packed_readout_rows,
-    packed_stack,
     pad_tokens,
     policy_linear,
     policy_norm,
@@ -90,144 +85,134 @@ from .scene_encoder import SceneEncoder
 __all__ = [
     "PreparedCriticInputs", "PreparedRecipeDecision", "RecipePolicy", "RecipePolicyDecision",
     "RecipePrefixRequest", "RecipeSelection", "RecipeStep", "RecipeTargets", "forced_recipe_action",
+    "split_rng_key", "uniform_from_key",
 ]
 
 _RMS_EPS = 1e-6
 
-type _ParameterTree = dict[str, _ParameterNode]
-type _ParameterNode = mx.array | _ParameterTree | list[_ParameterNode] | tuple[_ParameterNode, ...]
-type _Losses = tuple[list[mx.array | None], list[mx.array | None], list[mx.array | None]]
-type _SceneFunction = Callable[[mx.array, mx.array, PackedStackParameters], mx.array]
+type _Losses = tuple[list[torch.Tensor | None], list[torch.Tensor | None], list[torch.Tensor | None]]
 type _StepMetadata = tuple[RecipeStep, bool, bool]
-type _ChoiceContext = tuple[RecipeChoice, SceneLayout, mx.array, mx.array, mx.array]
-type RecipePrefixRequest = tuple[RecipePolicyDecision, int, tuple[int, ...], tuple[RecipeChoiceToken, ...], mx.array]
-
-_vmap_uniform = mx.vmap(lambda key: mx.random.uniform(key=key))
+type _ChoiceContext = tuple[RecipeChoice, SceneLayout, torch.Tensor, torch.Tensor, torch.Tensor]
+type RecipePrefixRequest = tuple[RecipePolicyDecision, int, tuple[int, ...], tuple[RecipeChoiceToken, ...], int]
 
 
-def _unit_rms_norm(rows: mx.array) -> mx.array:
+def _mix64(value: int) -> int:
+    z = (value + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return (z ^ (z >> 31)) & 0xFFFFFFFFFFFFFFFF
+
+
+def split_rng_key(key: int) -> tuple[int, int]:
+    """Deterministically split a 64-bit integer RNG key into (next_key, draw_key)."""
+    base = key & 0xFFFFFFFFFFFFFFFF
+    return _mix64(base), _mix64((base + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF)
+
+
+def uniform_from_key(key: int) -> float:
+    """Map an integer RNG key deterministically to a uniform float in [0, 1)."""
+    return (_mix64(key & 0xFFFFFFFFFFFFFFFF) >> 11) * (1.0 / (1 << 53))
+
+
+def _unit_rms_norm(rows: torch.Tensor) -> torch.Tensor:
     """Parameter-free per-row RMS normalization for scale-invariant successor targets."""
-    values = rows.astype(mx.float32)
-    return values * mx.rsqrt(mx.mean(mx.square(values), axis=-1, keepdims=True) + _RMS_EPS)
+    values = rows.float()
+    return values * torch.rsqrt(torch.mean(values * values, dim=-1, keepdim=True) + _RMS_EPS)
 
 
-@mx.custom_function
-def _pcgrad_split(base: mx.array, cap: mx.array, stats: mx.array) -> mx.array:
-    """Duplicate trunk output `base` for policy and successor heads, applying Asymmetric PCGrad + norm cap in VJP."""
-    return mx.stack([base, base], axis=0)
+class _PCGradSplit(torch.autograd.Function):
+    """Duplicate trunk output `base` for policy and successor heads, applying Asymmetric PCGrad + norm cap in backward."""
+
+    @staticmethod
+    def forward(
+        ctx: Any, base: torch.Tensor, cap: float, stats_sink: list[torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        ctx.cap = cap
+        ctx.stats_sink = stats_sink
+        ctx.base_dtype = base.dtype
+        return base.clone(), base.clone()
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor, None, None]:
+        raw_pol, raw_diff = grad_outputs
+        if raw_pol is None and raw_diff is None:
+            raise RuntimeError("PCGrad split requires at least one gradient branch")
+        ref = raw_pol if raw_pol is not None else raw_diff
+        g_pol = torch.zeros_like(ref, dtype=torch.float32) if raw_pol is None else raw_pol.float()
+        g_diff = torch.zeros_like(ref, dtype=torch.float32) if raw_diff is None else raw_diff.float()
+        pol_norm_sq = torch.sum(g_pol * g_pol)
+        pol_norm = torch.sqrt(pol_norm_sq)
+        diff_norm = torch.sqrt(torch.sum(g_diff * g_diff))
+        dot = torch.sum(g_diff * g_pol)
+        has_pol = pol_norm > 1e-8
+        has_both = has_pol & (diff_norm > 1e-8)
+        conflict = has_both & (dot < 0.0)
+        # Asymmetric PCGrad: remove only the conflicting (negative) projection of g_diff onto g_pol.
+        g_proj = torch.where(conflict, g_diff - (dot / (pol_norm_sq + 1e-12)) * g_pol, g_diff)
+        proj_norm = torch.sqrt(torch.sum(g_proj * g_proj))
+        zero = torch.zeros((), dtype=torch.float32, device=g_pol.device)
+        one = torch.ones((), dtype=torch.float32, device=g_pol.device)
+        # Relative gradient norm cap: ||g_eff|| <= cap * ||g_pol||, and 0 when batch has no policy signal.
+        scale = torch.where(
+            has_pol,
+            torch.minimum(one, (ctx.cap * pol_norm) / (proj_norm + 1e-12)),
+            zero,
+        )
+        g_eff = g_proj * scale
+        eff_norm = torch.sqrt(torch.sum(g_eff * g_eff))
+        cos = torch.where(has_both, dot / (pol_norm * diff_norm + 1e-12), zero)
+        conflict_f = torch.where(conflict, one, zero)
+        raw_ratio = torch.where(has_both, diff_norm / (pol_norm + 1e-12), zero)
+        eff_ratio = torch.where(has_both, eff_norm / (pol_norm + 1e-12), zero)
+        has_both_f = torch.where(has_both, one, zero)
+        ctx.stats_sink.append(torch.stack((cos, conflict_f, raw_ratio, eff_ratio, has_both_f)).detach())
+        return (g_pol + g_eff).to(ctx.base_dtype), None, None
 
 
-@_pcgrad_split.vjp
-def _pcgrad_split_vjp(
-    primals: tuple[mx.array, mx.array, mx.array],
-    cotangent: mx.array,
-    _output: mx.array,
-) -> tuple[mx.array, mx.array, mx.array]:
-    base, cap, _ = primals
-    g_pol = cotangent[0].astype(mx.float32)
-    g_diff = cotangent[1].astype(mx.float32)
-    pol_norm_sq = mx.sum(mx.square(g_pol))
-    pol_norm = mx.sqrt(pol_norm_sq)
-    diff_norm = mx.sqrt(mx.sum(mx.square(g_diff)))
-    dot = mx.sum(g_diff * g_pol)
-    has_pol = pol_norm > 1e-8
-    has_both = has_pol & (diff_norm > 1e-8)
-    conflict = has_both & (dot < 0.0)
-    # Asymmetric PCGrad: remove only the conflicting (negative) projection of g_diff onto g_pol.
-    g_proj = mx.where(conflict, g_diff - (dot / (pol_norm_sq + 1e-12)) * g_pol, g_diff)
-    proj_norm = mx.sqrt(mx.sum(mx.square(g_proj)))
-    # Relative gradient norm cap: ||g_eff|| <= cap * ||g_pol||, and 0 when batch has no policy signal.
-    scale = mx.where(
-        has_pol,
-        mx.minimum(mx.array(1.0, dtype=mx.float32), (cap * pol_norm) / (proj_norm + 1e-12)),
-        mx.array(0.0, dtype=mx.float32),
-    )
-    g_eff = g_proj * scale
-    eff_norm = mx.sqrt(mx.sum(mx.square(g_eff)))
-    zero = mx.array(0.0, dtype=mx.float32)
-    one = mx.array(1.0, dtype=mx.float32)
-    cos = mx.where(has_both, dot / (pol_norm * diff_norm + 1e-12), zero)
-    conflict_f = mx.where(conflict, one, zero)
-    raw_ratio = mx.where(has_both, diff_norm / (pol_norm + 1e-12), zero)
-    eff_ratio = mx.where(has_both, eff_norm / (pol_norm + 1e-12), zero)
-    has_both_f = mx.where(has_both, one, zero)
-    stats_grad = mx.stack([cos, conflict_f, raw_ratio, eff_ratio, has_both_f])
-    return (g_pol + g_eff).astype(base.dtype), mx.zeros_like(cap), stats_grad
-
-
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _SceneTeacher:
+    """Non-Module container so EMA teacher weights stay outside RecipePolicy.parameters()."""
+
     entities: EntityRecipeEncoder
     scene_encoder: SceneEncoder
 
-    def weights(self) -> dict[str, mx.array]:
-        return dict(tree_flatten({"entities": self.entities.parameters(), "scene_encoder": self.scene_encoder.parameters()}))
+    def weights(self) -> dict[str, torch.Tensor]:
+        result = {f"entities.{k}": v.detach().clone() for k, v in self.entities.state_dict().items()}
+        result.update({f"scene_encoder.{k}": v.detach().clone() for k, v in self.scene_encoder.state_dict().items()})
+        return result
 
-    def load(self, weights: dict[str, mx.array]) -> None:
-        entities, scene = [], []
+    def to(self, device: torch.device) -> None:
+        if self.entities.embedding.weight.device != device:
+            self.entities.to(device)
+            self.scene_encoder.to(device)
+
+    def load(self, weights: Mapping[str, torch.Tensor], *, device: torch.device) -> None:
+        self.to(device)
+        ent_state: dict[str, torch.Tensor] = {}
+        scene_state: dict[str, torch.Tensor] = {}
         for key, value in weights.items():
             module, name = key.split(".", 1)
-            {"entities": entities, "scene_encoder": scene}[module].append((name, value))
-        self.entities.load_weights(entities)
-        self.scene_encoder.load_weights(scene)
+            target = ent_state if module == "entities" else scene_state
+            target[name] = value.to(device=device)
+        self.entities.load_state_dict(ent_state, strict=True)
+        self.scene_encoder.load_state_dict(scene_state, strict=True)
 
 
 @dataclass(frozen=True, slots=True)
 class _ScenePack:
-    tokens: mx.array
+    tokens: torch.Tensor
     starts: tuple[int, ...]
-    offsets: mx.array
+    offsets: torch.Tensor
     output_spans: tuple[tuple[int, int], ...] = ()
     character_slices: tuple[tuple[str, int, int], ...] = ()
 
 
-class _ScenePrograms:
-    def __init__(
-        self, structure: PackedStackStructure, head_width: int, order: tuple[int, ...], compute_dtype: mx.Dtype,
-    ) -> None:
-        self.structure = structure
-        self.order = order
-        self.compute_dtype = compute_dtype
-        self.head_width = head_width
-        self.traces: Counter[str] = Counter()
-        self.online_buckets: Counter[str] = Counter()
-        self.lookup = lru_cache(maxsize=64)(self._make)
-
-    def attention_for(self, starts: tuple[int, ...]) -> PackedSceneAttention:
-        return PackedSceneAttention.for_layout(starts, head_width=self.head_width, dtype=self.compute_dtype)
-
-    def run(
-        self, tokens: mx.array, offsets: mx.array, weights: PackedStackParameters, attention: PackedSceneAttention,
-        *, readout: PackedReadout | None = None,
-        routed_ffns: Sequence[tuple[RoutedFFNSlice, ...] | None] | None = None,
-    ) -> mx.array:
-        if not len(tokens):
-            return tokens.astype(mx.float32)
-        return packed_stack(
-            tokens, attention.bind(offsets), weights, self.structure, normalize=False,
-            layer_order=self.order, compute_dtype=self.compute_dtype, readout=readout,
-            routed_ffns=routed_ffns,
-        )
-
-    def _make(self, capacity: int, segments: int) -> _SceneFunction:
-        attention = PackedSceneAttention(None)
-
-        def forward(tokens: mx.array, offsets: mx.array, weights: PackedStackParameters) -> mx.array:
-            self.traces[f"rows={capacity},segments={segments},dtype={tokens.dtype}"] += 1
-            return self.run(tokens, offsets, weights, attention)
-        return mx.compile(forward)
-
-    def metrics(self) -> JSONObject:
-        return {"traces": self.traces.total(), "traces_by_shape": dict(self.traces),
-                "cache_entries": self.lookup.cache_info().currsize, "online_input_buckets": dict(self.online_buckets)}
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class PreparedCriticInputs:
-    packed_visible: mx.array
+    packed_visible: torch.Tensor
     visible_starts: tuple[int, ...]
-    packed_enemy_anchors: mx.array | None
-    packed_room_anchors: mx.array | None
+    packed_enemy_anchors: torch.Tensor | None
+    packed_room_anchors: torch.Tensor | None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -238,32 +223,32 @@ class _PreparedHistoryBatch:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class RecipePolicyDecision:
-    _packed_log_probs: mx.array
+    _packed_log_probs: torch.Tensor
     _root_start: int
     _root_stop: int
     choices: tuple[RecipeChoice | None, ...]
     prepared: PreparedRecipeDecision
     history: CausalCache | None
-    _packed_context: mx.array
+    _packed_context: torch.Tensor
     _out_start: int
     _out_stop: int
-    _packed_keys: mx.array
+    _packed_keys: torch.Tensor
     _key_start: int
     _key_stop: int
-    _packed_root_entropies: mx.array | None = None
+    _packed_root_entropies: torch.Tensor | None = None
     _decision_index: int = 0
     choice_contexts: dict[int, _ChoiceContext] = field(default_factory=dict, repr=False)
 
     @property
-    def root_log_probs(self) -> mx.array:
+    def root_log_probs(self) -> torch.Tensor:
         return self._packed_log_probs[self._root_start:self._root_stop]
 
     @property
-    def context_tokens(self) -> mx.array:
+    def context_tokens(self) -> torch.Tensor:
         return self._packed_context[self._out_start:self._out_stop]
 
     @property
-    def entity_keys(self) -> mx.array:
+    def entity_keys(self) -> torch.Tensor:
         return self._packed_keys[self._key_start:self._key_stop]
 
     @property
@@ -271,41 +256,44 @@ class RecipePolicyDecision:
         return range(len(self.choices))
 
 
-def _pick_positions(length: int, values: mx.array) -> mx.array:
-    return 1 + sinusoidal_positions(length, values.shape[-1], values.dtype)
+def _pick_positions(length: int, values: torch.Tensor) -> torch.Tensor:
+    return 1.0 + sinusoidal_positions(length, values.shape[-1], values.dtype, device=values.device)
 
 
-def _apply_logit_softcap(scores: mx.array, cap: float | None) -> mx.array:
-    return scores if cap is None else cap * mx.tanh(scores / cap)
+def _apply_logit_softcap(scores: torch.Tensor, cap: float | None) -> torch.Tensor:
+    return scores if cap is None else cap * torch.tanh(scores / cap)
 
 
-def _entropy_from_log_probs(log_probs: mx.array) -> mx.array:
-    probs = mx.exp(log_probs)
-    return -mx.sum(mx.where(probs > 0, probs * log_probs, mx.array(0.0, dtype=log_probs.dtype)))
+def _entropy_from_log_probs(log_probs: torch.Tensor) -> torch.Tensor:
+    probs = torch.exp(log_probs)
+    zero = torch.zeros((), dtype=log_probs.dtype, device=log_probs.device)
+    return -torch.sum(torch.where(probs > 0, probs * log_probs, zero))
 
 
-def _root_segment_log_softmax(scores: mx.array, owners: mx.array, count: int) -> mx.array:
-    maximum = mx.full((count,), -float("inf"), dtype=scores.dtype)
-    maximum = maximum.at[owners].maximum(mx.stop_gradient(scores))
+def _root_segment_log_softmax(scores: torch.Tensor, owners: torch.Tensor, count: int) -> torch.Tensor:
+    maximum = torch.full((count,), -float("inf"), dtype=scores.dtype, device=scores.device)
+    maximum.scatter_reduce_(0, owners, scores.detach(), reduce="amax", include_self=True)
     shifted = scores - maximum[owners]
-    totals = mx.zeros_like(maximum).at[owners].add(mx.exp(shifted))
-    return shifted - mx.log(totals[owners])
+    totals = torch.zeros_like(maximum)
+    totals.index_add_(0, owners, torch.exp(shifted))
+    return shifted - torch.log(totals[owners])
 
 
-def _swiglu_pair_score(in_proj: nn.Linear, out_proj: nn.Linear, pair: mx.array) -> mx.array:
-    projected = policy_linear(in_proj, pair.astype(mx.float32))
-    gate, up = mx.split(projected, 2, axis=-1)
-    hidden = compiled_activations.silu(gate) * up
+def _swiglu_pair_score(in_proj: nn.Linear, out_proj: nn.Linear, pair: torch.Tensor) -> torch.Tensor:
+    projected = policy_linear(in_proj, pair.float())
+    gate, up = projected.chunk(2, dim=-1)
+    hidden = F.silu(gate) * up
     return policy_linear(out_proj, hidden)[..., 0]
 
 
 class RecipePolicy(nn.Module):
     supports_pcgrad: bool = True
+    configuration: ModelConfig
 
     def __init__(
         self, table_size: int, width: int, *, operations: Sequence[str], roles: Sequence[str],
         categories: Sequence[str] = (), relation_kinds: Sequence[str] = (),
-        compute_dtype: mx.Dtype | str = mx.float32, heads: int = 1, schedule: str = "A | B",
+        compute_dtype: torch.dtype | str = torch.float32, heads: int = 1, schedule: str = "A | B",
         feed_forward: int | None = None,
         history_slots: int = 1, history_layers: int = 1,
         critic: CriticConfig | None = None, critic_move_count: int = 0,
@@ -333,20 +321,22 @@ class RecipePolicy(nn.Module):
         self.role_embeddings = nn.Embedding(len(roles), width)
         self.category_embeddings = nn.Embedding(len(categories), width)
         self.controls = nn.Embedding(4, width)
-        self.scalar_weight = mx.random.normal((width,), scale=width**-0.5)
-        self.position_weight = mx.random.normal((width,), scale=width**-0.5)
+        self.scalar_weight = nn.Parameter(torch.randn(width) * width**-0.5)
+        self.position_weight = nn.Parameter(torch.randn(width) * width**-0.5)
 
         # Contextual interactive action and choice-prefix heads (2-layer SwiGLU MLPs over post-backbone H).
         self.action_scorer_in = nn.Linear(2 * width, 2 * width)
         self.action_scorer_out = nn.Linear(width, 1)
-        self.action_scorer_out.weight = 0.1 * self.action_scorer_out.weight
-        self.action_scorer_out.bias = mx.zeros_like(self.action_scorer_out.bias)
+        with torch.no_grad():
+            self.action_scorer_out.weight.mul_(0.1)
+            self.action_scorer_out.bias.zero_()
 
         self.choice_bounds = nn.Linear(3, width, bias=False)
         self.choice_scorer_in = nn.Linear(2 * width, 2 * width)
         self.choice_scorer_out = nn.Linear(width, 1)
-        self.choice_scorer_out.weight = 0.1 * self.choice_scorer_out.weight
-        self.choice_scorer_out.bias = mx.zeros_like(self.choice_scorer_out.bias)
+        with torch.no_grad():
+            self.choice_scorer_out.weight.mul_(0.1)
+            self.choice_scorer_out.bias.zero_()
 
         actor, successor = parse_scene_schedule(schedule)
         actor_symbols = validate_symbols(tuple(dict.fromkeys(actor)))
@@ -374,28 +364,19 @@ class RecipePolicy(nn.Module):
             expert_hidden=character_experts.expert_width if character_experts is not None else None,
             characters=self._character_names,
         )
-        self.successor_blocks: list[TransformerLayer] = [
+        self.successor_blocks = nn.ModuleList([
             TransformerLayer(width, heads, scene_hidden) for _ in range(len(successor_symbols))
-        ]
-        self.successor_norm = nn.RMSNorm(width)
+        ])
+        self.successor_norm = nn.RMSNorm(width, eps=1e-5)
         self.successor_out = nn.Linear(width, width)
 
-        actor_structure = self.scene.packed_structure()
-        self._scene_programs = _ScenePrograms(
-            actor_structure, width // heads, tuple(actor_symbols[symbol] for symbol in actor),
-            self.entities.compute_dtype,
-        )
-        succ_structure = PackedStackStructure(
-            heads, tuple((b.self_norm.eps, b.feed_forward_norm.eps) for b in self.successor_blocks),
-            self.successor_norm.eps,
-        )
-        self._successor_programs = _ScenePrograms(
-            succ_structure, width // heads, tuple(successor_symbols[symbol] for symbol in successor),
-            self.entities.compute_dtype,
-        )
+        self._actor_order = tuple(actor_symbols[symbol] for symbol in actor)
+        self._successor_order = tuple(successor_symbols[symbol] for symbol in successor)
+        self._head_width = width // heads
+        self._online_buckets: Counter[str] = Counter()
 
-        self.scene_summary = mx.random.normal((1, width), scale=width**-0.5)
-        self.removed = mx.random.normal((width,), scale=width**-0.5)
+        self.scene_summary = nn.Parameter(torch.randn(1, width) * width**-0.5)
+        self.removed = nn.Parameter(torch.randn(width) * width**-0.5)
         self.history_before = nn.Linear(width, width, bias=False)
         self.history_after = nn.Linear(width, width, bias=False)
         self.history = HistoryEncoder(
@@ -411,10 +392,14 @@ class RecipePolicy(nn.Module):
         )
         self._critic_configuration = critic_config
         self._cache_frozen = False
-        self._frozen_scene_weights: PackedStackParameters | None = None
-        self._frozen_scene_weights_by_character: dict[str, PackedStackParameters] | None = None
-        self._frozen_operation_table: mx.array | None = None
-        self._precomputed_targets: tuple[mx.array, tuple[int, ...]] | None = None
+        self._frozen_qkv: tuple[torch.Tensor, ...] | None = None
+        self._frozen_ffn: tuple[dict[str, tuple[AffineTensors, AffineTensors]] | None, ...] | None = None
+        self._frozen_operation_table: torch.Tensor | None = None
+        self._precomputed_targets: tuple[torch.Tensor, tuple[int, ...]] | None = None
+
+    @property
+    def device(self) -> torch.device:
+        return self.entities.embedding.weight.device
 
     @property
     def has_character_experts(self) -> bool:
@@ -429,32 +414,13 @@ class RecipePolicy(nn.Module):
         return canonical
 
     def active_parameter_count(self) -> int:
-        leaves = flatten_arrays(self.parameters())
         if not self.has_character_experts:
-            return sum(value.size for _, value in leaves)
+            return sum(param.numel() for param in self.parameters())
         active_marker = f".character_experts.{self._character_names[0]}."
         return sum(
-            value.size for name, value in leaves
+            param.numel() for name, param in self.named_parameters()
             if ".character_experts." not in name or active_marker in name
         )
-
-    def actor_parameters_for_characters(
-        self, actor_params: _ParameterTree, characters: Sequence[str | None],
-    ) -> _ParameterTree:
-        if not self.has_character_experts:
-            return actor_params
-        scene_params = actor_params.get("scene")
-        if not isinstance(scene_params, dict) or not isinstance(blocks := scene_params.get("blocks"), list):
-            return actor_params
-        active = {self.resolve_character(character) for character in characters}
-        filtered_blocks = []
-        for block in blocks:
-            if isinstance(block, dict) and isinstance(experts := block.get("character_experts"), dict):
-                filtered = {name: value for name, value in experts.items() if name in active}
-                filtered_blocks.append({**block, "character_experts": filtered})
-            else:
-                filtered_blocks.append(block)
-        return {**actor_params, "scene": {**scene_params, "blocks": filtered_blocks}}
 
     def enable_frozen_cache(self) -> None:
         self._cache_frozen = True
@@ -465,39 +431,61 @@ class RecipePolicy(nn.Module):
         self._clear_frozen_cache()
 
     def _clear_frozen_cache(self) -> None:
-        self._frozen_scene_weights = None
-        self._frozen_scene_weights_by_character = None
+        self._frozen_qkv = None
+        self._frozen_ffn = None
         self._frozen_operation_table = None
 
+    @torch.no_grad()
     def _refresh_frozen_cache(self) -> None:
         self._clear_frozen_cache()
-        projections = [layer.fused_projection(mx.float32) for layer in self.scene.blocks]
-        op_table = mx.concatenate([self.operation_embeddings.weight, self.controls.weight[:1]])
-        if self.has_character_experts:
-            by_character = {
-                name: self.scene.packed_parameters(projections, character=name)
-                for name in self._character_names
-            }
-            mx.eval(by_character, op_table)
-            self._frozen_scene_weights_by_character = by_character
-        else:
-            scene_weights = self.scene.packed_parameters(projections)
-            mx.eval(scene_weights, op_table)
-            self._frozen_scene_weights = scene_weights
-        self._frozen_operation_table = op_table
+        compute_dtype = self.entities.compute_dtype
+        qkvs: list[torch.Tensor] = []
+        ffns: list[dict[str, tuple[AffineTensors, AffineTensors]] | None] = []
+        for block in self.scene.blocks:
+            assert isinstance(block, TransformerLayer)
+            qkvs.append(block.self_attention.fused_qkv_weight(compute_dtype).detach())
+            if block.has_character_experts:
+                char_ffns: dict[str, tuple[AffineTensors, AffineTensors]] = {}
+                for name in self._character_names:
+                    (in_w, in_b), (out_w, out_b) = block.fused_ffn_parameters(name)
+                    char_ffns[name] = (
+                        (in_w.detach().to(compute_dtype), in_b.detach().to(compute_dtype)),
+                        (out_w.detach().to(compute_dtype), out_b.detach().to(compute_dtype)),
+                    )
+                ffns.append(char_ffns)
+            else:
+                ffns.append(None)
+        self._frozen_qkv = tuple(qkvs)
+        self._frozen_ffn = tuple(ffns)
+        self._frozen_operation_table = torch.cat(
+            (self.operation_embeddings.weight, self.controls.weight[:1]), dim=0,
+        ).detach()
 
-    def update(self, parameters: dict[str, object], strict: bool = True) -> RecipePolicy:
-        self._clear_frozen_cache()
-        return cast(RecipePolicy, super().update(parameters, strict=strict))
-
-    def load_weights(self, file_or_weights: str | list[tuple[str, mx.array]], strict: bool = True) -> RecipePolicy:
-        result = cast(RecipePolicy, super().load_weights(file_or_weights, strict=strict))
+    def _apply(self, fn: Any, recurse: bool = True) -> Self:
+        result = super()._apply(fn, recurse=recurse)
         if self._cache_frozen:
             self._refresh_frozen_cache()
+        else:
+            self._clear_frozen_cache()
         return result
 
+    def load_weights(
+        self, weights: Mapping[str, torch.Tensor] | Sequence[tuple[str, torch.Tensor]], *, strict: bool = True,
+    ) -> RecipePolicy:
+        target_device = self.device
+        state = {
+            name: tensor.to(device=target_device)
+            for name, tensor in (weights.items() if isinstance(weights, Mapping) else weights)
+        }
+        self.load_state_dict(state, strict=strict)
+        if self._cache_frozen:
+            self._refresh_frozen_cache()
+        else:
+            self._clear_frozen_cache()
+        return self
+
     def scene_compile_metrics(self) -> JSONObject:
-        return self._scene_programs.metrics()
+        return {"online_input_buckets": dict(self._online_buckets)}
 
     def prepare_decision(
         self, decision: DecisionRecipes, *, layout: SceneLayout | None = None, encoding: SceneEncoding | None = None,
@@ -516,51 +504,61 @@ class RecipePolicy(nn.Module):
     def _initialize_scene_teacher(self) -> _SceneTeacher:
         teacher = self._scene_teacher
         if teacher is None:
-            live = self._live_teacher()
-            shared = (*live.weights().values(), self.entities.compute_dtype, self.entities.embedding_compute_dtype)
-            teacher = deepcopy(live, {id(value): value for value in shared})
+            entities_copy = deepcopy(self.entities)
+            scene_copy = deepcopy(self.scene_encoder)
+            entities_copy.requires_grad_(False)
+            scene_copy.requires_grad_(False)
+            teacher = _SceneTeacher(entities_copy, scene_copy)
             self._scene_teacher = teacher
+        teacher.to(self.device)
         return teacher
 
-    def scene_ema_parameters(self) -> dict[str, mx.array]:
+    def scene_ema_parameters(self) -> dict[str, torch.Tensor]:
         return self._initialize_scene_teacher().weights()
 
-    def load_scene_ema_parameters(self, weights: dict[str, mx.array]) -> None:
-        self._initialize_scene_teacher().load(weights)
+    def load_scene_ema_parameters(self, weights: Mapping[str, torch.Tensor]) -> None:
+        self._initialize_scene_teacher().load(weights, device=self.device)
 
+    @torch.no_grad()
     def advance_scene_ema(self, decay: float) -> None:
         teacher = self._initialize_scene_teacher()
-        live = self._live_teacher().weights()
-        updated = {key: decay * value + (1 - decay) * live[key] for key, value in teacher.weights().items()}
-        mx.eval(updated)
-        teacher.load(updated)
+        for t_param, l_param in zip(teacher.entities.parameters(), self.entities.parameters(), strict=True):
+            t_param.mul_(decay).add_(l_param.detach(), alpha=1.0 - decay)
+        for t_param, l_param in zip(teacher.scene_encoder.parameters(), self.scene_encoder.parameters(), strict=True):
+            t_param.mul_(decay).add_(l_param.detach(), alpha=1.0 - decay)
 
-    def _operation_table(self) -> mx.array:
-        if self._frozen_operation_table is not None:
+    def _operation_table(self) -> torch.Tensor:
+        if self._frozen_operation_table is not None and not torch.is_grad_enabled():
             return self._frozen_operation_table
-        return mx.concatenate([self.operation_embeddings.weight, self.controls.weight[:1]])
+        return torch.cat((self.operation_embeddings.weight, self.controls.weight[:1]), dim=0)
 
     def _operand_tokens(
-        self, kind: str, roles: Sequence[int], operands: Sequence[int], source: mx.array | None = None,
-    ) -> mx.array:
-        indices = mx.array(np.asarray(operands, dtype=np.int32))
+        self, kind: str, roles: torch.Tensor, indices: torch.Tensor, max_operand: int,
+        source: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         if kind in ("row", "preview"):
             assert source is not None
-            values = source[indices].astype(mx.float32)
+            values = source[indices].float()
         elif kind == "scalar":
-            values = indices[:, None].astype(mx.float32) * self.scalar_weight.astype(mx.float32)
+            values = indices[:, None].float() * self.scalar_weight.float()
         elif kind == "position":
             width = self.entities.width
-            values = sinusoidal_positions(max(operands) + 1, width, mx.float32)[indices] * self.position_weight.astype(mx.float32)
+            values = (
+                sinusoidal_positions(max_operand + 1, width, torch.float32, device=indices.device)[indices]
+                * self.position_weight.float()
+            )
         else:
-            values = self.category_embeddings(indices).astype(mx.float32)
-        return mx.tanh(self.role_embeddings(mx.array(np.asarray(roles, dtype=np.int32))).astype(mx.float32) + values)
+            values = self.category_embeddings(indices).float()
+        role_vecs = self.role_embeddings(roles).float()
+        return torch.tanh(role_vecs + values)
 
     def _encode_action_routes(
-        self, routes: ActionRoutes, *, row_source: mx.array, preview_source: mx.array | None = None,
-    ) -> mx.array:
+        self, routes: ActionRoutes, *, row_source: torch.Tensor, preview_source: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         """Encode operations and all role-typed operands into FP32 action vectors."""
-        roots = self._operation_table()[mx.array(np.asarray(routes.operations, dtype=np.int32))].astype(mx.float32)
+        device = self.device
+        active: list[tuple[str, Sequence[int], Sequence[int], Sequence[int], torch.Tensor | None]] = []
+        arrays: list[Sequence[int]] = [routes.operations]
         for kind, route, source in (
             ("row", routes.row, row_source),
             ("preview", routes.preview, preview_source),
@@ -569,110 +567,75 @@ class RecipePolicy(nn.Module):
             ("position", routes.position, None),
         ):
             if route.owners:
-                tokens = self._operand_tokens(kind, route.roles, route.values, source)
-                roots = roots.at[mx.array(np.asarray(route.owners, dtype=np.int32))].add(tokens)
+                active.append((kind, route.owners, route.roles, route.values, source))
+                arrays.extend((route.owners, route.roles, route.values))
+        transferred = pack_indices_to_device(arrays, device, dtype=torch.long)
+        roots = self._operation_table()[transferred[0]].float()
+        for idx_i, (kind, _, _, raw_values, source) in enumerate(active):
+            base = 1 + 3 * idx_i
+            owner_idx, role_idx, val_idx = transferred[base], transferred[base + 1], transferred[base + 2]
+            max_val = max(raw_values) if kind == "position" else 0
+            tokens = self._operand_tokens(kind, role_idx, val_idx, max_val, source)
+            roots = roots.index_add(0, owner_idx, tokens)
         return roots
 
     @property
     def _entity_offset(self) -> int:
         return 1 + self.history.slots
 
-    def _encoded_entities(self, prepared: Sequence[PreparedRecipeDecision]) -> mx.array:
+    def _encoded_entities(self, prepared: Sequence[PreparedRecipeDecision]) -> torch.Tensor:
         return self.entities.encode_packed_batches([item.entities for item in prepared])
 
-    def _scene_weights(self, *, character: str | None = None) -> PackedStackParameters:
-        if character is not None:
-            if self._frozen_scene_weights_by_character is not None:
-                return self._frozen_scene_weights_by_character[character]
-            return self.scene.packed_parameters(
-                [layer.fused_projection(mx.float32) for layer in self.scene.blocks], character=character,
-            )
-        if self._frozen_scene_weights is not None:
-            return self._frozen_scene_weights
-        return self.scene.packed_parameters([layer.fused_projection(mx.float32) for layer in self.scene.blocks])
-
-    def _scene_routed_weights(
-        self, character_slices: tuple[tuple[str, int, int], ...],
-    ) -> tuple[PackedStackParameters, tuple[tuple[RoutedFFNSlice, ...] | None, ...]]:
-        if self._frozen_scene_weights_by_character is not None:
-            by_char = self._frozen_scene_weights_by_character
-            base_weights = by_char[character_slices[0][0]]
-            routed_ffns = tuple(
-                tuple(
-                    (start, stop, by_char[char][0][index][4], by_char[char][0][index][5])
-                    for char, start, stop in character_slices
-                )
-                if index in self._expert_block_indices else None
-                for index in range(len(self.scene.blocks))
-            )
-            return base_weights, routed_ffns
-        projections = [layer.fused_projection(mx.float32) for layer in self.scene.blocks]
-        base_weights = self.scene.packed_parameters(projections, character=character_slices[0][0])
-        routed_ffns = tuple(
-            tuple(
-                (start, stop, *self.scene.blocks[index].fused_ffn_parameters(char))
-                for char, start, stop in character_slices
-            )
-            if index in self._expert_block_indices else None
-            for index in range(len(self.scene.blocks))
-        )
-        return base_weights, routed_ffns
-
-    def _successor_weights(self) -> PackedStackParameters:
-        return (
-            tuple(block.packed_parameters(block.fused_projection(mx.float32)) for block in self.successor_blocks),
-            (self.successor_norm.weight,),
-        )
-
     def _scene_pack_encoded(
-        self, prepared: Sequence[PreparedRecipeDecision], entities: mx.array, packed_readouts: mx.array,
-    ) -> tuple[_ScenePack, mx.array, tuple[int, ...]]:
+        self, prepared: Sequence[PreparedRecipeDecision], entities: torch.Tensor, packed_readouts: torch.Tensor,
+    ) -> tuple[_ScenePack, torch.Tensor, tuple[int, ...]]:
         """Encode scenes and assemble the padded backbone input in one gather."""
+        device = self.device
         layouts = [item.encoding for item in prepared]
         encoded_entities, key_starts = self.scene_encoder.encode_raw(layouts, entities)
         characters = [self.resolve_character(item.character) for item in prepared] if self.has_character_experts else None
         plan = plan_scene_gather(layouts, key_starts, self.history.slots, characters=characters)
-        packed = mx.concatenate([
-            self.scene_summary.astype(mx.float32),
-            packed_readouts.astype(mx.float32),
-            encoded_entities.astype(mx.float32),
-        ])[mx.array(plan.gather)]
+        gather_idx, offsets_idx = pack_indices_to_device((plan.gather, plan.offsets), device, dtype=torch.int32)
+        packed = torch.cat((
+            self.scene_summary.float(),
+            packed_readouts.float(),
+            encoded_entities.float(),
+        ), dim=0)[gather_idx]
         return (
-            _ScenePack(pad_tokens(packed, plan.capacity), plan.starts, mx.array(plan.offsets),
-                       plan.output_spans, plan.character_slices),
+            _ScenePack(
+                pad_tokens(packed, plan.capacity),
+                plan.starts,
+                offsets_idx,
+                plan.output_spans,
+                plan.character_slices,
+            ),
             encoded_entities,
             key_starts,
         )
 
     def _scene_forward_packed(
         self, pack: _ScenePack, *, count: int, online: bool,
-    ) -> mx.array:
-        program = self._scene_programs
-        attention = program.attention_for(pack.starts)
-        if self.has_character_experts and len(pack.character_slices) > 1:
-            if online:
-                program.online_buckets[f"rows={len(pack.tokens)},segments={count}"] += 1
-            base_weights, routed_ffns = self._scene_routed_weights(pack.character_slices)
-            output = program.run(pack.tokens, pack.offsets, base_weights, attention, routed_ffns=routed_ffns)
-            return output[:pack.starts[-1]]
-        weights = (
-            self._scene_weights(character=pack.character_slices[0][0])
-            if self.has_character_experts else self._scene_weights()
-        )
+    ) -> torch.Tensor:
         if online:
-            capacity = len(pack.tokens)
-            program.online_buckets[f"rows={capacity},segments={count}"] += 1
-            if attention._static_starts is None:
-                output = program.lookup(capacity, pack.offsets.size - 1)(pack.tokens, pack.offsets, weights)
-            else:
-                output = program.run(pack.tokens, pack.offsets, weights, attention)
-        else:
-            output = program.run(pack.tokens, pack.offsets, weights, attention)
+            self._online_buckets[f"rows={len(pack.tokens)},segments={count}"] += 1
+        compute_dtype = self.entities.compute_dtype
+        attention = PackedSceneAttention.for_layout(
+            pack.starts, head_width=self._head_width, dtype=compute_dtype, device=self.device,
+        ).bind(pack.offsets)
+        use_cache = online and self._cache_frozen and self._frozen_qkv is not None and not torch.is_grad_enabled()
+        output = self.scene.packed(
+            pack.tokens, attention, compute_dtype=compute_dtype, normalize=False,
+            layer_order=self._actor_order,
+            character=pack.character_slices[0][0] if self.has_character_experts and len(pack.character_slices) == 1 else None,
+            character_slices=pack.character_slices if self.has_character_experts else None,
+            cached_qkv=self._frozen_qkv if use_cache else None,
+            cached_ffn=self._frozen_ffn if use_cache else None,
+        )
         return output[:pack.starts[-1]]
 
     def _successor_pack_packed(
         self,
-        base: mx.array,
+        base: torch.Tensor,
         actor_output_spans: Sequence[tuple[int, int]],
         actor_indices: Sequence[int],
         successor_indices: Sequence[int],
@@ -680,78 +643,102 @@ class RecipePolicy(nn.Module):
         metadata: Sequence[_StepMetadata],
     ) -> _ScenePack:
         """Pack action-conditioned successor scenes from pre-computed pure-NumPy gather indices."""
+        device = self.device
         plan = plan_successor_pack(
             len(base), actor_output_spans, actor_indices, successor_indices, prepared,
             [row[0] for row in metadata],
             entity_offset=self._entity_offset, operation_ids=self._operation_ids,
             role_ids=self._role_ids, category_ids=self._category_ids,
         )
-        base_fp32 = base.astype(mx.float32)
-        controls_w = self.controls.weight.astype(mx.float32)
+        base_fp32 = base.float()
+        controls_w = self.controls.weight.float()
         width = self.entities.width
 
-        pool_parts: list[mx.array] = [base_fp32]
+        pool_parts: list[torch.Tensor] = [base_fp32]
         if plan.op_ids:
-            pool_parts.append(self._operation_table()[mx.array(np.asarray(plan.op_ids, dtype=np.int32))].astype(mx.float32))
+            pool_parts.append(self._operation_table()[to_device(plan.op_ids, device, dtype=torch.long)].float())
         if plan.row_roles:
-            pool_parts.append(self._operand_tokens("row", plan.row_roles, plan.row_base_indices, base_fp32))
+            r_roles, r_vals = pack_indices_to_device((plan.row_roles, plan.row_base_indices), device, dtype=torch.long)
+            pool_parts.append(self._operand_tokens("row", r_roles, r_vals, 0, base_fp32))
         if plan.scalar_roles:
-            pool_parts.append(self._operand_tokens("scalar", plan.scalar_roles, plan.scalar_values))
+            s_roles, s_vals = pack_indices_to_device((plan.scalar_roles, plan.scalar_values), device, dtype=torch.long)
+            pool_parts.append(self._operand_tokens("scalar", s_roles, s_vals, 0))
         if plan.cat_roles:
-            pool_parts.append(self._operand_tokens("category", plan.cat_roles, plan.cat_ids))
+            c_roles, c_vals = pack_indices_to_device((plan.cat_roles, plan.cat_ids), device, dtype=torch.long)
+            pool_parts.append(self._operand_tokens("category", c_roles, c_vals, 0))
         if plan.ctrl_ids:
-            pool_parts.append(controls_w[mx.array(np.asarray(plan.ctrl_ids, dtype=np.int32))])
+            pool_parts.append(controls_w[to_device(plan.ctrl_ids, device, dtype=torch.long)])
         if plan.pick_base_indices:
-            pick_vecs = base_fp32[mx.array(np.asarray(plan.pick_base_indices, dtype=np.int32))] + controls_w[ADD_TARGET_CONTROL]
+            pick_idx = to_device(plan.pick_base_indices, device, dtype=torch.long)
+            pick_vecs = base_fp32[pick_idx] + controls_w[ADD_TARGET_CONTROL]
             if plan.max_ordered:
-                pos_table = mx.concatenate([
-                    mx.zeros((1, width), dtype=mx.float32),
-                    sinusoidal_positions(plan.max_ordered, width, mx.float32) * self.position_weight.astype(mx.float32),
-                ])
-                pos_idx = np.asarray([p + 1 for p in plan.pick_ordered_positions], dtype=np.int32)
-                pick_vecs = pick_vecs + pos_table[mx.array(pos_idx)]
+                pos_table = torch.cat((
+                    torch.zeros((1, width), dtype=torch.float32, device=device),
+                    sinusoidal_positions(plan.max_ordered, width, torch.float32, device=device)
+                    * self.position_weight.float(),
+                ), dim=0)
+                pos_idx = to_device([p + 1 for p in plan.pick_ordered_positions], device, dtype=torch.long)
+                pick_vecs = pick_vecs + pos_table[pos_idx]
             pool_parts.append(pick_vecs)
-        pool_parts.append(mx.zeros((1, width), dtype=mx.float32))
+        pool_parts.append(torch.zeros((1, width), dtype=torch.float32, device=device))
 
-        packed_tokens = mx.concatenate(pool_parts)[mx.array(plan.gather)]
-        return _ScenePack(packed_tokens, plan.starts, mx.array(plan.offsets))
+        gather_idx, offsets_idx = pack_indices_to_device((plan.gather, plan.offsets), device, dtype=torch.int32)
+        packed_tokens = torch.cat(pool_parts, dim=0)[gather_idx]
+        return _ScenePack(packed_tokens, plan.starts, offsets_idx)
 
     def _successor_readout_packed(
-        self, weights: PackedStackParameters, pack: _ScenePack, rows: Sequence[tuple[int, ...]],
-    ) -> tuple[mx.array, tuple[int, ...]]:
+        self, pack: _ScenePack, rows: Sequence[tuple[int, ...]],
+    ) -> tuple[torch.Tensor, tuple[int, ...]]:
+        device = self.device
         selected = [tuple(self._entity_offset + row for row in scene_rows) for scene_rows in rows]
-        positions, starts = packed_readout_rows(pack.starts, selected)
-        readout = PackedReadout(positions, packed_scene_readout_attention(pack.starts, starts))
-        program = self._successor_programs
-        output = program.run(pack.tokens, pack.offsets, weights, program.attention_for(pack.starts), readout=readout)
+        positions, starts = packed_readout_rows(pack.starts, selected, device=device)
+        readout = PackedReadout(positions, packed_scene_readout_attention(pack.starts, starts, device=device))
+        compute_dtype = self.entities.compute_dtype
+        attention = PackedSceneAttention.for_layout(
+            pack.starts, head_width=self._head_width, dtype=compute_dtype, device=device,
+        ).bind(pack.offsets)
+        tokens = pack.tokens.float()
+        order = self._successor_order
+        for index in order[:-1]:
+            block = self.successor_blocks[index]
+            assert isinstance(block, TransformerLayer)
+            tokens = block.forward_packed(tokens, attention, compute_dtype=compute_dtype)
+        last_block = self.successor_blocks[order[-1]]
+        assert isinstance(last_block, TransformerLayer)
+        output = last_block.forward_packed(tokens, readout.attention, compute_dtype=torch.float32, rows=readout.rows)
         projected = policy_linear(self.successor_out, policy_norm(self.successor_norm, output))
         return projected, starts
 
     def _score_decisions(
-        self, items: Sequence[PreparedRecipeDecision], *, packed_keys: mx.array,
-        key_spans: Sequence[tuple[int, int]], packed_output: mx.array,
+        self, items: Sequence[PreparedRecipeDecision], *, packed_keys: torch.Tensor,
+        key_spans: Sequence[tuple[int, int]], packed_output: torch.Tensor,
         output_spans: Sequence[tuple[int, int]], histories: Sequence[CausalCache | None] | None = None,
         compute_entropy: bool = False,
     ) -> tuple[RecipePolicyDecision, ...]:
         if not items:
             return ()
-        context_packed = self.scene.final_norm(packed_output).astype(mx.float32)
+        device = self.device
+        context_packed = policy_norm(self.scene.final_norm, packed_output.float())
         packed_actions = pack_decision_actions(items, key_spans, output_spans, entity_offset=self._entity_offset)
-        summaries = context_packed[mx.array(packed_actions.output_starts)]
-        owners = mx.array(packed_actions.root_owners)
+        output_starts_t, owners = pack_indices_to_device(
+            (packed_actions.output_starts, packed_actions.root_owners), device, dtype=torch.long,
+        )
+        summaries = context_packed[output_starts_t]
         action_vecs = self._encode_action_routes(
             packed_actions.routes, row_source=context_packed, preview_source=packed_keys,
         )
-        pair = mx.concatenate([action_vecs, summaries[owners]], axis=-1)
+        pair = torch.cat((action_vecs, summaries[owners]), dim=-1)
         scores = _apply_logit_softcap(
             _swiglu_pair_score(self.action_scorer_in, self.action_scorer_out, pair), self.logit_softcap,
         )
         packed_log_probs = _root_segment_log_softmax(scores, owners, len(items))
-        packed_entropies: mx.array | None = None
+        packed_entropies: torch.Tensor | None = None
         if compute_entropy:
-            root_probs = mx.exp(packed_log_probs)
-            neg_p_lp = -mx.where(root_probs > 0, root_probs * packed_log_probs, mx.array(0.0, dtype=mx.float32))
-            packed_entropies = mx.zeros((len(items),), dtype=mx.float32).at[owners].add(neg_p_lp)
+            root_probs = torch.exp(packed_log_probs)
+            zero = torch.zeros((), dtype=torch.float32, device=device)
+            neg_p_lp = -torch.where(root_probs > 0, root_probs * packed_log_probs, zero)
+            packed_entropies = torch.zeros((len(items),), dtype=torch.float32, device=device)
+            packed_entropies.index_add_(0, owners, neg_p_lp)
         root_starts = packed_actions.root_starts
         history_seq = (None,) * len(items) if histories is None else histories
         return tuple(
@@ -770,8 +757,8 @@ class RecipePolicy(nn.Module):
     ) -> tuple[RecipePolicyDecision, ...]:
         if not prepared:
             return ()
-        empty = self.history.empty_history(mx.float32)
-        packed_readouts = mx.concatenate([empty if cache is None else cache.latest for cache in histories])
+        empty = self.history.empty_history(torch.float32, device=self.device)
+        packed_readouts = torch.cat([empty if cache is None else cache.latest for cache in histories], dim=0)
         pack, encoded_entities, key_starts = self._scene_pack_encoded(
             prepared, self._encoded_entities(prepared), packed_readouts,
         )
@@ -787,7 +774,7 @@ class RecipePolicy(nn.Module):
             return cached
         choice = state.choices[ordinal]
         assert choice is not None
-        ctx = state.context_tokens.astype(mx.float32)
+        ctx = state.context_tokens.float()
         routes = state.prepared.decision.routes
         assert routes is not None
         action = routes.actions[ordinal] if ordinal < len(routes.actions) else None
@@ -804,44 +791,53 @@ class RecipePolicy(nn.Module):
 
     def _prefix_log_probs(
         self, context: _ChoiceContext, picks: tuple[int, ...], legal: tuple[RecipeChoiceToken, ...],
-    ) -> mx.array:
+    ) -> torch.Tensor:
+        device = self.device
         choice, scene, ctx, summary, parent = context
         rows = choice.rows
         entity_offset = self._entity_offset
-        bounds = mx.array([log1p(choice.minimum), log1p(choice.maximum), log1p(len(picks))], dtype=mx.float32)
+        bounds = torch.tensor(
+            [log1p(choice.minimum), log1p(choice.maximum), log1p(len(picks))],
+            dtype=torch.float32, device=device,
+        )
         prefix = summary + parent + policy_linear(self.choice_bounds, bounds)
         if picks:
-            pick_indices = mx.array([entity_offset + scene.row_position(rows[pick]) for pick in picks], dtype=mx.int32)
+            pick_indices = torch.tensor(
+                [entity_offset + scene.row_position(rows[pick]) for pick in picks],
+                dtype=torch.long, device=device,
+            )
             previous = ctx[pick_indices]
             if choice.ordered:
                 previous = previous * _pick_positions(len(picks), previous)
-            prefix = prefix + previous.mean(axis=0)
+            prefix = prefix + previous.mean(dim=0)
 
-        control_ids = mx.array(
+        control_ids = torch.tensor(
             [ADD_TARGET_CONTROL if isinstance(token, int) else COMPLETION_CONTROLS[token] for token in legal],
-            dtype=mx.int32,
+            dtype=torch.long, device=device,
         )
-        candidates = self.controls(control_ids).astype(mx.float32)
+        candidates = self.controls(control_ids).float()
         add_positions = [index for index, token in enumerate(legal) if isinstance(token, int)]
         if add_positions:
-            cand_indices = mx.array(
+            cand_indices = torch.tensor(
                 [entity_offset + scene.row_position(rows[token]) for token in legal if isinstance(token, int)],
-                dtype=mx.int32,
+                dtype=torch.long, device=device,
             )
-            candidates = candidates.at[mx.array(add_positions, dtype=mx.int32)].add(ctx[cand_indices])
-        prefix_broadcast = mx.broadcast_to(prefix[None], candidates.shape)
+            candidates = candidates.index_add(
+                0, torch.tensor(add_positions, dtype=torch.long, device=device), ctx[cand_indices],
+            )
+        prefix_broadcast = prefix.unsqueeze(0).expand(candidates.shape)
         scores = _apply_logit_softcap(
             _swiglu_pair_score(
-                self.choice_scorer_in, self.choice_scorer_out, mx.concatenate([candidates, prefix_broadcast], axis=-1),
+                self.choice_scorer_in, self.choice_scorer_out, torch.cat((candidates, prefix_broadcast), dim=-1),
             ),
             self.logit_softcap,
         )
-        return compiled_activations.log_softmax(scores)
+        return F.log_softmax(scores, dim=-1)
 
     def action_logp_and_entropy(
         self, state: RecipePolicyDecision, command_ordinal: int, selection: RecipeSelection = None,
         *, choice_prefixes: Sequence[ScoredChoicePrefix] = (),
-    ) -> tuple[mx.array, mx.array]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         if command_ordinal not in state.command_ordinals:
             raise RecipeError("Recipe command is outside the decision routes")
         probability = state._packed_log_probs[state._root_start + command_ordinal]
@@ -871,14 +867,18 @@ class RecipePolicy(nn.Module):
         return probability, entropy
 
     def sample_roots_arrays(
-        self, states: Sequence[RecipePolicyDecision], keys: Sequence[mx.array],
-    ) -> tuple[mx.array, mx.array]:
+        self, states: Sequence[RecipePolicyDecision], keys: Sequence[int],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Vectorized batch-width-invariant root sampling without host synchronization."""
+        device = self.device
         n_items = len(states)
         if len(keys) != n_items:
             raise ValueError("Expected one RNG key per decision state")
         if not n_items:
-            return mx.zeros((0,), dtype=mx.int32), mx.zeros((0,), dtype=mx.float32)
+            return (
+                torch.zeros((0,), dtype=torch.int32, device=device),
+                torch.zeros((0,), dtype=torch.float32, device=device),
+            )
         counts = [len(state.choices) for state in states]
         max_len = max(counts)
         shared = states[0]._packed_log_probs
@@ -886,76 +886,115 @@ class RecipePolicy(nn.Module):
             packed = shared
             starts = [state._root_start for state in states]
         else:
-            packed = mx.concatenate([state.root_log_probs for state in states])
+            packed = torch.cat([state.root_log_probs for state in states], dim=0)
             starts = list(accumulate(counts[:-1], initial=0))
         if max_len == 1:
-            idx_mx = mx.array(np.asarray(starts, dtype=np.int32))
-            return mx.zeros((n_items,), dtype=mx.int32), packed[idx_mx]
+            idx = to_device(starts, device, dtype=torch.long)
+            return torch.zeros((n_items,), dtype=torch.int32, device=device), packed[idx]
         sentinel = len(packed)
-        gather = np.full((n_items, max_len), sentinel, dtype=np.int32)
+        gather = np.full((n_items, max_len), sentinel, dtype=np.int64)
         for i, (start, count) in enumerate(zip(starts, counts, strict=True)):
-            gather[i, :count] = np.arange(start, start + count, dtype=np.int32)
-        buf = mx.concatenate([packed, mx.array([-float("inf")], dtype=mx.float32)])
-        padded = buf[mx.array(gather)]
-        cdf = mx.cumsum(mx.exp(padded), axis=-1)
-        u = _vmap_uniform(mx.stack(list(keys)))[:, None]
+            gather[i, :count] = np.arange(start, start + count, dtype=np.int64)
+        gather_flat, last_valid_i64 = pack_indices_to_device(
+            (gather.reshape(-1), np.asarray(counts, dtype=np.int64) - 1), device, dtype=torch.long,
+        )
+        buf = torch.cat((packed, torch.full((1,), -float("inf"), dtype=torch.float32, device=device)), dim=0)
+        padded = buf[gather_flat.reshape(n_items, max_len)]
+        cdf = torch.cumsum(torch.exp(padded), dim=-1)
+        u = to_device([uniform_from_key(k) for k in keys], device, dtype=torch.float32)[:, None]
         hits = cdf > u
-        raw_idx = mx.argmax(hits, axis=-1).astype(mx.int32)
-        last_valid = mx.array(np.asarray(counts, dtype=np.int32) - 1)
-        indices = mx.where(mx.any(hits, axis=-1), mx.minimum(raw_idx, last_valid), last_valid)
-        logps = padded[mx.arange(n_items, dtype=mx.int32), indices]
+        raw_idx = torch.argmax(hits.to(torch.int32), dim=-1)
+        last_valid = last_valid_i64.to(torch.int32)
+        indices = torch.where(torch.any(hits, dim=-1), torch.minimum(raw_idx, last_valid), last_valid)
+        logps = padded[torch.arange(n_items, dtype=torch.long, device=device), indices.to(torch.long)]
         return indices, logps
 
-    def sample_prefixes(self, requests: Sequence[RecipePrefixRequest]) -> tuple[tuple[RecipeChoiceToken, mx.array], ...]:
-        ranked: list[tuple[tuple[RecipeChoiceToken, ...], mx.array]] = []
-        draws = []
+    def sample_prefixes(self, requests: Sequence[RecipePrefixRequest]) -> tuple[tuple[RecipeChoiceToken, torch.Tensor], ...]:
+        device = self.device
+        ranked: list[tuple[tuple[RecipeChoiceToken, ...], torch.Tensor, int]] = []
         forced: dict[int, RecipeChoiceToken] = {}
         for i, (state, ordinal, picks, legal, key) in enumerate(requests):
             if len(legal) == 1:
                 forced[i] = legal[0]
                 continue
             logp = self._prefix_log_probs(self._choice_context(state, ordinal), picks, legal)
-            ranked.append((legal, logp))
-            draws.append(mx.random.categorical(logp, key=key))
-        indices = cast(list[int], mx.stack(draws).tolist()) if draws else []
-        sampled = iter((legal[index], logp[index]) for (legal, logp), index in zip(ranked, indices, strict=True))
-        return tuple((forced[i], mx.array(0.0)) if i in forced else next(sampled) for i in range(len(requests)))
+            ranked.append((legal, logp, key))
+        sampled_list: list[tuple[RecipeChoiceToken, torch.Tensor]] = []
+        for legal, logp, key in ranked:
+            cdf = torch.cumsum(torch.exp(logp), dim=-1)
+            u = uniform_from_key(key)
+            hits = cdf > u
+            if bool(torch.any(hits).item()):
+                index = min(int(torch.argmax(hits.to(torch.int32)).item()), len(legal) - 1)
+            else:
+                index = len(legal) - 1
+            sampled_list.append((legal[index], logp[index]))
+        sampled = iter(sampled_list)
+        zero = torch.zeros((), dtype=torch.float32, device=device)
+        return tuple((forced[i], zero) if i in forced else next(sampled) for i in range(len(requests)))
 
-    def _encode_settled_vectors(self, prepared: PackedSettledBatch) -> mx.array:
-        encoded = self.entities.encode_prepared(prepared.batch).astype(mx.float32)
+    def _encode_settled_vectors(self, prepared: PackedSettledBatch) -> torch.Tensor:
+        device = self.device
+        encoded = self.entities.encode_prepared(prepared.batch).float()
         contexts = self._encode_action_routes(prepared.routes, row_source=encoded)
-        if prepared.picked_rows is not None:
-            assert prepared.pick_owners is not None and prepared.pick_counts is not None
-            picked = encoded[mx.array(prepared.picked_rows)] + self.controls.weight[ADD_TARGET_CONTROL]
-            if prepared.longest_ordered:
-                assert prepared.ordered_positions is not None
-                identity = mx.ones_like(picked[:1])
-                weights = mx.concatenate([identity, _pick_positions(prepared.longest_ordered, picked)])
-                picked = picked * weights[mx.array(prepared.ordered_positions)]
-            selected = mx.zeros_like(contexts).at[mx.array(prepared.pick_owners)].add(picked)
-            pick_counts = mx.array(prepared.pick_counts)
-            contexts = contexts + selected / mx.maximum(pick_counts, 1) + pick_counts * self.scalar_weight
-        if prepared.choice_owners is not None:
-            assert prepared.controls is not None
-            contexts = contexts.at[mx.array(prepared.choice_owners)].add(self.controls(mx.array(prepared.controls)))
+        # Pack all optional settled index arrays into a single non-blocking host->device transfer.
+        idx_arrays: list[NDArray[np.int32]] = []
+        idx_map: dict[str, int] = {}
+        for key, arr in (
+            ("picked_rows", prepared.picked_rows),
+            ("pick_owners", prepared.pick_owners),
+            ("ordered_positions", prepared.ordered_positions if prepared.longest_ordered else None),
+            ("choice_owners", prepared.choice_owners),
+            ("controls", prepared.controls),
+            ("source_rows", prepared.source_rows),
+            ("source_slots", prepared.source_slots),
+            ("after_rows", prepared.after_rows),
+            ("after_slots", prepared.after_slots),
+            ("removed_slots", prepared.removed_slots),
+            ("position_slots", prepared.position_slots),
+        ):
+            if arr is not None:
+                idx_map[key] = len(idx_arrays)
+                idx_arrays.append(arr)
+        idx_t = pack_indices_to_device(idx_arrays, device, dtype=torch.long) if idx_arrays else ()
 
-        changes = mx.zeros((prepared.boundaries[-1], self.entities.width))
+        if prepared.picked_rows is not None:
+            assert prepared.pick_counts is not None
+            picked = encoded[idx_t[idx_map["picked_rows"]]] + self.controls.weight[ADD_TARGET_CONTROL]
+            if prepared.longest_ordered:
+                identity = torch.ones_like(picked[:1])
+                weights = torch.cat((identity, _pick_positions(prepared.longest_ordered, picked)), dim=0)
+                picked = picked * weights[idx_t[idx_map["ordered_positions"]]]
+            selected = torch.zeros_like(contexts)
+            selected.index_add_(0, idx_t[idx_map["pick_owners"]], picked)
+            pick_counts = to_device(prepared.pick_counts, device, dtype=torch.float32)
+            contexts = contexts + selected / torch.clamp(pick_counts, min=1.0) + pick_counts * self.scalar_weight
+        if prepared.choice_owners is not None:
+            contexts = contexts.index_add(
+                0, idx_t[idx_map["choice_owners"]], self.controls(idx_t[idx_map["controls"]]),
+            )
+
+        changes = torch.zeros((prepared.boundaries[-1], self.entities.width), dtype=torch.float32, device=device)
         if prepared.source_rows is not None:
-            assert prepared.source_slots is not None
-            changes[mx.array(prepared.source_slots)] = self.history_before(encoded[mx.array(prepared.source_rows)])
+            changes = changes.index_add(
+                0, idx_t[idx_map["source_slots"]], self.history_before(encoded[idx_t[idx_map["source_rows"]]]),
+            )
         if prepared.after_rows is not None:
-            assert prepared.after_slots is not None
-            changes = changes.at[mx.array(prepared.after_slots)].add(self.history_after(encoded[mx.array(prepared.after_rows)]))
+            changes = changes.index_add(
+                0, idx_t[idx_map["after_slots"]], self.history_after(encoded[idx_t[idx_map["after_rows"]]]),
+            )
         if prepared.removed_slots is not None:
-            changes = changes.at[mx.array(prepared.removed_slots)].add(self.history_after(self.removed))
+            rem_slots = idx_t[idx_map["removed_slots"]]
+            rem_vec = self.history_after(self.removed).unsqueeze(0).expand(len(rem_slots), -1)
+            changes = changes.index_add(0, rem_slots, rem_vec)
         if prepared.position_slots is not None:
             assert prepared.position_values is not None
-            block, row = mx.array(prepared.position_values).T
-            locations = block[:, None] * self.scalar_weight + row[:, None] * self.position_weight
-            changes = changes.at[mx.array(prepared.position_slots)].add(locations)
-        return self.history.encode_steps(contexts, mx.tanh(changes), prepared.boundaries)
+            pos_vals = to_device(prepared.position_values, device, dtype=torch.float32)
+            locations = pos_vals[:, 0:1] * self.scalar_weight + pos_vals[:, 1:2] * self.position_weight
+            changes = changes.index_add(0, idx_t[idx_map["position_slots"]], locations)
+        return self.history.encode_steps(contexts, torch.tanh(changes), prepared.boundaries)
 
-    def _settled_vectors(self, steps: Sequence[RecipeStep]) -> mx.array:
+    def _settled_vectors(self, steps: Sequence[RecipeStep]) -> torch.Tensor:
         return self._encode_settled_vectors(pack_settled_steps(
             steps, operation_ids=self._operation_ids, role_ids=self._role_ids, category_ids=self._category_ids,
         ))
@@ -979,25 +1018,6 @@ class RecipePolicy(nn.Module):
             caches[i] = cache
         return caches
 
-    def training_parameter_groups(self, params: _ParameterTree) -> TrainingParameterGroups[_ParameterTree]:
-        action = {
-            "entities", "operation_embeddings", "role_embeddings", "category_embeddings", "controls",
-            "scalar_weight", "position_weight",
-        }
-        actor = action | {
-            "scene", "scene_encoder", "scene_summary",
-            "action_scorer_in", "action_scorer_out",
-            "choice_bounds", "choice_scorer_in", "choice_scorer_out",
-            "successor_blocks", "successor_norm", "successor_out",
-        }
-        critic = {"entities", "critic"}
-        history = action | {"history", "history_before", "history_after", "removed"}
-
-        def select(names: set[str]) -> _ParameterTree:
-            return {name: value for name, value in params.items() if name in names}
-
-        return TrainingParameterGroups(actor=select(actor), critic=select(critic), history=select(history))
-
     def prepare_history_batch(self, episodes: Sequence[tuple[Sequence[RecipeStep], int]]) -> _PreparedHistoryBatch:
         lengths = tuple(length for _, length in episodes)
         steps = [step for episode, length in episodes for step in episode[:length]]
@@ -1009,36 +1029,48 @@ class RecipePolicy(nn.Module):
         )
         return _PreparedHistoryBatch(lengths, settled)
 
-    def encode_prepared_history(self, prepared: object) -> list[mx.array]:
+    def encode_prepared_history(self, prepared: object) -> list[torch.Tensor]:
         assert isinstance(prepared, _PreparedHistoryBatch)
         if prepared.settled is None:
-            return [self.history.empty_history(mx.float32)[None] for _ in prepared.lengths]
+            return [self.history.empty_history(torch.float32, device=self.device)[None] for _ in prepared.lengths]
         vectors = self._encode_settled_vectors(prepared.settled)
         starts = tuple(accumulate(prepared.lengths, initial=0))
         return self.history.read_packed(split_packed_rows(vectors, starts))
 
-    def training_history_readouts(self, episodes: Sequence[tuple[Sequence[RecipeStep], int]]) -> list[mx.array]:
+    def history_requires_grad(self) -> bool:
+        if self.removed.requires_grad or self.scalar_weight.requires_grad or self.position_weight.requires_grad:
+            return True
+        modules = (
+            self.history, self.history_before, self.history_after, self.entities,
+            self.operation_embeddings, self.role_embeddings, self.category_embeddings, self.controls,
+        )
+        return any(param.requires_grad for module in modules for param in module.parameters())
+
+    def training_history_readouts(self, episodes: Sequence[tuple[Sequence[RecipeStep], int]]) -> list[torch.Tensor]:
         return self.encode_prepared_history(self.prepare_history_batch(episodes))
 
     def _packed_training_readouts(
-        self, requests: Sequence[TrainingLossRequest[RecipeStep]], supplied: Sequence[mx.array] | mx.array | None,
-    ) -> mx.array:
+        self, requests: Sequence[TrainingLossRequest[RecipeStep]], supplied: Sequence[torch.Tensor] | torch.Tensor | None,
+    ) -> torch.Tensor:
         width = self.entities.width
+        device = self.device
         if supplied is not None:
-            if isinstance(supplied, mx.array):
+            if isinstance(supplied, torch.Tensor):
                 return supplied.reshape(-1, width)
             if not supplied:
-                return mx.zeros((0, width), dtype=mx.float32)
+                return torch.zeros((0, width), dtype=torch.float32, device=device)
             first = supplied[0]
             if first.ndim == 3:
-                return (first if len(supplied) == 1 else mx.concatenate(list(supplied))).reshape(-1, width)
-            return mx.concatenate(list(supplied))
+                return (first if len(supplied) == 1 else torch.cat(list(supplied), dim=0)).reshape(-1, width)
+            return torch.cat(list(supplied), dim=0)
         histories = self.training_history_readouts([(steps, max(positions)) for steps, positions, _, _ in requests])
-        selected = [readout[mx.array(np.asarray(positions, dtype=np.int32))]
-                    for readout, (_, positions, _, _) in zip(histories, requests, strict=True)]
+        selected = [
+            readout[torch.as_tensor(np.asarray(positions, dtype=np.int64), device=device)]
+            for readout, (_, positions, _, _) in zip(histories, requests, strict=True)
+        ]
         if not selected:
-            return mx.zeros((0, width), dtype=mx.float32)
-        return (selected[0] if len(selected) == 1 else mx.concatenate(selected)).reshape(-1, width)
+            return torch.zeros((0, width), dtype=torch.float32, device=device)
+        return (selected[0] if len(selected) == 1 else torch.cat(selected, dim=0)).reshape(-1, width)
 
     def _training_plan(self, requests: Sequence[TrainingLossRequest[RecipeStep]]) -> list[_StepMetadata]:
         return [
@@ -1062,21 +1094,26 @@ class RecipePolicy(nn.Module):
         finally:
             self._precomputed_targets = previous
 
-    def _successor_targets_packed(self, steps: Sequence[RecipeStep]) -> tuple[mx.array, tuple[int, ...]]:
+    @torch.no_grad()
+    def _successor_targets_packed(self, steps: Sequence[RecipeStep]) -> tuple[torch.Tensor, tuple[int, ...]]:
+        device = self.device
         teacher = self._scene_teacher or self._live_teacher()
+        teacher.to(device)
         width = self.entities.width
-        real = [(i, step.target_recipes, step.target_encoding) for i, step in enumerate(steps)
-                if step.target_recipes is not None and step.target_encoding is not None]
+        real = [
+            (i, step.target_recipes, step.target_encoding) for i, step in enumerate(steps)
+            if step.target_recipes is not None and step.target_encoding is not None
+        ]
 
-        source_parts: list[mx.array] = [self.removed.astype(mx.float32)[None]]
+        source_parts: list[torch.Tensor] = [self.removed.detach().float()[None]]
         real_entity_offset = 1
         real_info: dict[int, tuple[int, SceneEncoding]] = {}
         if real:
             batch = teacher.entities.prepare_batch([recipes for _, recipes, _ in real])
-            embeddings = mx.stop_gradient(teacher.entities.encode_prepared(batch))
+            embeddings = teacher.entities.encode_prepared(batch)
             layouts = [layout for _, _, layout in real]
             entities, starts = teacher.scene_encoder.encode_raw(layouts, embeddings)
-            source_parts.append(entities.astype(mx.float32))
+            source_parts.append(entities.float())
             for idx, (i, _, layout) in enumerate(real):
                 real_info[i] = (starts[idx], layout)
 
@@ -1098,15 +1135,17 @@ class RecipePolicy(nn.Module):
             bounds.append(bounds[-1] + native + removed)
 
         if not gather_parts:
-            return mx.zeros((0, width), dtype=mx.float32), tuple(bounds)
-        gathered = mx.concatenate(source_parts)[mx.array(np.concatenate(gather_parts))]
-        packed = mx.stop_gradient(_unit_rms_norm(gathered))
-        return packed, tuple(bounds)
+            return torch.zeros((0, width), dtype=torch.float32, device=device), tuple(bounds)
+        gather_idx = torch.as_tensor(np.concatenate(gather_parts), dtype=torch.long, device=device)
+        gathered = torch.cat(source_parts, dim=0)[gather_idx]
+        return _unit_rms_norm(gathered).detach(), tuple(bounds)
 
+    @torch.no_grad()
     def _prepare_critic_inputs(
-        self, steps: Sequence[RecipeStep], critic_inputs: Sequence[CriticInputs], packed_readouts: mx.array,
+        self, steps: Sequence[RecipeStep], critic_inputs: Sequence[CriticInputs], packed_readouts: torch.Tensor,
     ) -> PreparedCriticInputs:
         """Compute stop-gradient Actor trunk output H (h_summary + visible entities) and privileged anchors."""
+        device = self.device
         prepared = [
             step.prepared or self.prepare_decision(
                 step.decision, layout=step.scene, encoding=step.encoding, character=step.character,
@@ -1114,38 +1153,45 @@ class RecipePolicy(nn.Module):
             for step in steps
         ]
         raw_entities = self._encoded_entities(prepared)
-        pack, _, _ = self._scene_pack_encoded(prepared, raw_entities, mx.stop_gradient(packed_readouts))
+        pack, _, _ = self._scene_pack_encoded(prepared, raw_entities, packed_readouts.detach())
         packed_output = self._scene_forward_packed(pack, count=len(prepared), online=False)
-        context_packed = self.scene.final_norm(packed_output).astype(mx.float32)
+        context_packed = policy_norm(self.scene.final_norm, packed_output.float())
 
         anchors = plan_critic_anchors(steps, critic_inputs, pack.output_spans, entity_offset=self._entity_offset)
         if anchors.visible_gather is not None and len(context_packed):
-            packed_visible = mx.stop_gradient(context_packed[mx.array(anchors.visible_gather)])
+            packed_visible = context_packed[torch.as_tensor(anchors.visible_gather, dtype=torch.long, device=device)].detach()
         else:
-            packed_visible = mx.zeros((0, self.entities.width), dtype=mx.float32)
+            packed_visible = torch.zeros((0, self.entities.width), dtype=torch.float32, device=device)
 
         packed_enemy_anchors = (
-            packed_visible[mx.array(anchors.enemy_indices)] if anchors.enemy_indices is not None else None
+            packed_visible[torch.as_tensor(anchors.enemy_indices, dtype=torch.long, device=device)].detach()
+            if anchors.enemy_indices is not None else None
         )
-        packed_room_anchors: mx.array | None = None
+        packed_room_anchors: torch.Tensor | None = None
         if anchors.total_room_records:
             if anchors.room_hidden_batch is None:
                 assert anchors.room_visible_src is not None
-                packed_room_anchors = packed_visible[mx.array(anchors.room_visible_src)]
+                packed_room_anchors = packed_visible[
+                    torch.as_tensor(anchors.room_visible_src, dtype=torch.long, device=device)
+                ].detach()
             else:
-                hidden_vecs = mx.stop_gradient(
-                    self.entities.encode_prepared(anchors.room_hidden_batch).astype(mx.float32)
-                )
+                hidden_vecs = self.entities.encode_prepared(anchors.room_hidden_batch).float().detach()
                 if anchors.room_visible_out is None:
                     packed_room_anchors = hidden_vecs
                 else:
                     assert anchors.room_visible_src is not None and anchors.room_hidden_out is not None
-                    combined = mx.zeros((anchors.total_room_records, self.entities.width), dtype=mx.float32)
-                    combined = combined.at[mx.array(anchors.room_visible_out)].add(
-                        packed_visible[mx.array(anchors.room_visible_src)].astype(mx.float32)
+                    combined = torch.zeros((anchors.total_room_records, self.entities.width), dtype=torch.float32, device=device)
+                    combined.index_add_(
+                        0,
+                        torch.as_tensor(anchors.room_visible_out, dtype=torch.long, device=device),
+                        packed_visible[torch.as_tensor(anchors.room_visible_src, dtype=torch.long, device=device)],
                     )
-                    combined = combined.at[mx.array(anchors.room_hidden_out)].add(hidden_vecs)
-                    packed_room_anchors = mx.stop_gradient(combined)
+                    combined.index_add_(
+                        0,
+                        torch.as_tensor(anchors.room_hidden_out, dtype=torch.long, device=device),
+                        hidden_vecs,
+                    )
+                    packed_room_anchors = combined.detach()
 
         return PreparedCriticInputs(
             packed_visible=packed_visible,
@@ -1155,8 +1201,8 @@ class RecipePolicy(nn.Module):
         )
 
     def _critic_from_prepared(
-        self, prepared: PreparedCriticInputs, critic_inputs: Sequence[CriticInputs], packed_readouts: mx.array,
-    ) -> mx.array:
+        self, prepared: PreparedCriticInputs, critic_inputs: Sequence[CriticInputs], packed_readouts: torch.Tensor,
+    ) -> torch.Tensor:
         return self.critic.forward_packed(
             prepared.packed_visible, prepared.visible_starts,
             prepared.packed_enemy_anchors, prepared.packed_room_anchors,
@@ -1164,18 +1210,19 @@ class RecipePolicy(nn.Module):
         )
 
     def _critic_forward(
-        self, steps: Sequence[RecipeStep], critic_inputs: Sequence[CriticInputs], packed_readouts: mx.array,
-    ) -> mx.array:
-        """Feed Critic Actor trunk normalized output H (h_summary + visible entities, stop_gradient) + privileged anchors."""
+        self, steps: Sequence[RecipeStep], critic_inputs: Sequence[CriticInputs], packed_readouts: torch.Tensor,
+    ) -> torch.Tensor:
+        """Feed Critic Actor trunk normalized output H (h_summary + visible entities, detached) + privileged anchors."""
         if not steps:
-            return mx.zeros((0, self.critic.bins), dtype=mx.float32)
+            return torch.zeros((0, self.critic.bins), dtype=torch.float32, device=self.device)
         prepared = self._prepare_critic_inputs(steps, critic_inputs, packed_readouts)
         return self._critic_from_prepared(prepared, critic_inputs, packed_readouts)
 
     def training_batch_losses(
-        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[mx.array] | None = None,
-        pcgrad_cap: mx.array | None = None, pcgrad_stats: mx.array | None = None,
+        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[torch.Tensor] | None = None,
+        pcgrad_cap: float | None = None, pcgrad_stats_sink: list[torch.Tensor] | None = None,
     ) -> list[_Losses]:
+        device = self.device
         metadata = self._training_plan(requests)
         packed_readouts = self._packed_training_readouts(requests, readout_rows)
         slot_count = self.history.slots
@@ -1189,7 +1236,7 @@ class RecipePolicy(nn.Module):
         actor_items = tuple(prepared.values())
         successor = [i for i in actor if metadata[i][2]]
         policy_states: tuple[RecipePolicyDecision, ...] = ()
-        succ_projected: mx.array | None = None
+        succ_projected: torch.Tensor | None = None
         succ_row_starts: tuple[int, ...] = (0,)
 
         if actor:
@@ -1197,15 +1244,17 @@ class RecipePolicy(nn.Module):
             if len(actor) == len(metadata):
                 actor_readouts = packed_readouts
             else:
-                actor_r_idx = (np.asarray(actor, dtype=np.int32)[:, None] * slot_count
-                               + np.arange(slot_count, dtype=np.int32)[None, :]).reshape(-1)
-                actor_readouts = packed_readouts[mx.array(actor_r_idx)]
+                actor_r_idx = (
+                    np.asarray(actor, dtype=np.int64)[:, None] * slot_count
+                    + np.arange(slot_count, dtype=np.int64)[None, :]
+                ).reshape(-1)
+                actor_readouts = packed_readouts[torch.as_tensor(actor_r_idx, device=device)]
             pack, encoded_entities, enc_key_starts = self._scene_pack_encoded(actor_items, actor_entities, actor_readouts)
             packed_output = self._scene_forward_packed(pack, count=len(actor), online=False)
 
-            if successor and pcgrad_cap is not None and pcgrad_stats is not None:
-                split = _pcgrad_split(packed_output, pcgrad_cap, pcgrad_stats)
-                assert isinstance(split, mx.array)
+            if successor and pcgrad_cap is not None and pcgrad_stats_sink is not None:
+                split = _PCGradSplit.apply(packed_output, pcgrad_cap, pcgrad_stats_sink)
+                assert isinstance(split, tuple)
                 policy_packed_output, successor_packed_output = split[0], split[1]
             else:
                 policy_packed_output = successor_packed_output = packed_output
@@ -1235,11 +1284,9 @@ class RecipePolicy(nn.Module):
                 succ_pack = self._successor_pack_packed(
                     successor_packed_output, pack.output_spans, actor, successor, prepared, metadata,
                 )
-                succ_projected, succ_row_starts = self._successor_readout_packed(
-                    self._successor_weights(), succ_pack, supervised_rows,
-                )
+                succ_projected, succ_row_starts = self._successor_readout_packed(succ_pack, supervised_rows)
 
-        diff_losses_by_index: dict[int, mx.array] = {}
+        diff_losses_by_index: dict[int, torch.Tensor] = {}
         if successor:
             assert succ_projected is not None
             if self._precomputed_targets is not None:
@@ -1247,17 +1294,17 @@ class RecipePolicy(nn.Module):
             else:
                 packed_targets, target_starts = self._successor_targets_packed([metadata[i][0] for i in successor])
             assert target_starts == succ_row_starts
-            row_mse = mx.mean(mx.square(succ_projected - packed_targets), axis=-1)
+            diff = succ_projected - packed_targets
+            row_mse = torch.mean(diff * diff, dim=-1)
             counts_np = np.diff(np.asarray(succ_row_starts, dtype=np.int32))
-            owners_np = np.repeat(np.arange(len(successor), dtype=np.int32), counts_np)
-            per_dec_mse = (
-                mx.zeros((len(successor),), dtype=mx.float32).at[mx.array(owners_np)].add(row_mse)
-                / mx.array(counts_np.astype(np.float32))
-            )
+            owners_np = np.repeat(np.arange(len(successor), dtype=np.int64), counts_np)
+            summed = torch.zeros((len(successor),), dtype=torch.float32, device=device)
+            summed.index_add_(0, torch.as_tensor(owners_np, device=device), row_mse)
+            per_dec_mse = summed / torch.as_tensor(counts_np.astype(np.float32), device=device)
             for pos, i in enumerate(successor):
                 diff_losses_by_index[i] = per_dec_mse[pos]
 
-        terms: list[tuple[mx.array | None, mx.array | None, mx.array | None]] = []
+        terms: list[tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]] = []
         states = iter(policy_states)
         for i, (step, policy, difference) in enumerate(metadata):
             probability = entropy = loss = None
@@ -1282,62 +1329,60 @@ class RecipePolicy(nn.Module):
         return result
 
     def training_critic_values(
-        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[mx.array],
+        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[torch.Tensor],
         critic_inputs: Sequence[CriticInputs],
-    ) -> mx.array:
+    ) -> torch.Tensor:
         """Return an [N, bins] matrix of FP32 HL-Gauss remaining-progress logits."""
         steps = [steps[position] for steps, positions, _, _ in requests for position in positions]
         packed_histories = self._packed_training_readouts(requests, readout_rows)
         return self._critic_forward(steps, critic_inputs, packed_histories)
 
     def training_critic_values_and_cache(
-        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[mx.array],
+        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[torch.Tensor],
         critic_inputs: Sequence[CriticInputs],
-    ) -> tuple[mx.array, PreparedCriticInputs]:
-        """Compute frozen Critic logits and return materialized stop-gradient H/anchor inputs for backward reuse."""
+    ) -> tuple[torch.Tensor, PreparedCriticInputs]:
+        """Compute frozen Critic logits and return detached H/anchor inputs for backward reuse."""
         steps = [steps[position] for steps, positions, _, _ in requests for position in positions]
         packed_histories = self._packed_training_readouts(requests, readout_rows)
         if not steps:
-            empty = PreparedCriticInputs(mx.zeros((0, self.entities.width), dtype=mx.float32), (0,), None, None)
-            return mx.zeros((0, self.critic.bins), dtype=mx.float32), empty
+            empty = PreparedCriticInputs(
+                torch.zeros((0, self.entities.width), dtype=torch.float32, device=self.device), (0,), None, None,
+            )
+            return torch.zeros((0, self.critic.bins), dtype=torch.float32, device=self.device), empty
         prepared = self._prepare_critic_inputs(steps, critic_inputs, packed_histories)
-        return self._critic_from_prepared(prepared, critic_inputs, packed_histories), prepared
+        with torch.no_grad():
+            logits = self._critic_from_prepared(prepared, critic_inputs, packed_histories)
+        return logits, prepared
 
     def training_critic_values_cached(
         self, cached: object, requests: Sequence[TrainingLossRequest[RecipeStep]], *,
-        readout_rows: Sequence[mx.array], critic_inputs: Sequence[CriticInputs],
-    ) -> mx.array:
+        readout_rows: Sequence[torch.Tensor], critic_inputs: Sequence[CriticInputs],
+    ) -> torch.Tensor:
         """Compute Critic logits reusing frozen Actor trunk output H and anchors from Pass 1."""
         assert isinstance(cached, PreparedCriticInputs)
         if not critic_inputs:
-            return mx.zeros((0, self.critic.bins), dtype=mx.float32)
+            return torch.zeros((0, self.critic.bins), dtype=torch.float32, device=self.device)
         packed_histories = self._packed_training_readouts(requests, readout_rows)
         return self._critic_from_prepared(cached, critic_inputs, packed_histories)
-
-    @staticmethod
-    def critic_cache_arrays(cached: object) -> tuple[mx.array, ...]:
-        assert isinstance(cached, PreparedCriticInputs)
-        arrays: list[mx.array] = [cached.packed_visible]
-        if cached.packed_enemy_anchors is not None:
-            arrays.append(cached.packed_enemy_anchors)
-        if cached.packed_room_anchors is not None:
-            arrays.append(cached.packed_room_anchors)
-        return tuple(arrays)
 
     def training_memory(self, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
         history = self.history
         layer = self.scene.blocks[0]
+        assert isinstance(layer, TransformerLayer)
         heads = layer.self_attention.num_heads
         base_hidden = self._scene_feed_forward_width
-        scene_hidden = max(base_hidden, *(block.active_feed_forward_width for block in self.scene.blocks))
+        scene_hidden = max(
+            base_hidden,
+            *(block.active_feed_forward_width for block in self.scene.blocks if isinstance(block, TransformerLayer)),
+        )
         critic = self._critic_configuration
         return RecipeTrainingMemory(
             active_bytes=active_bytes, gradient_bytes=gradient_bytes, width=self.entities.width,
-            heads=heads, scene_layers=len(self._scene_programs.order),
-            successor_layers=len(self._successor_programs.order),
-            scene_hidden=scene_hidden, scene_compute_bytes=self.entities.compute_dtype.size,
+            heads=heads, scene_layers=len(self._actor_order),
+            successor_layers=len(self._successor_order),
+            scene_hidden=scene_hidden, scene_compute_bytes=self.entities.compute_dtype.itemsize,
             history_slots=history.slots, history_layers=len(history.mingru.layers),
-            history_pool_pads_keys=packed_scene_readout_uses_padding(history.slots),
+            history_pool_pads_keys=packed_scene_readout_uses_padding(history.slots, device=self.device),
             critic_width=self.entities.width,
             critic_heads=heads,
             critic_layers=critic.layers,
@@ -1345,7 +1390,7 @@ class RecipePolicy(nn.Module):
             critic_readout=(critic.readout_hidden_width or base_hidden) * critic.readout_layers,
             history_width=history.width, history_heads=history.pooling_attention.num_heads,
             embedding_width=self.entities.embedding_width,
-            cuda=cuda_active(),
+            cuda=self.device.type == "cuda",
         )
 
     def training_memory_work(

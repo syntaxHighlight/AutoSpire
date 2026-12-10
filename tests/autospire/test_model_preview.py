@@ -23,7 +23,7 @@ def test_preview_resolves_the_network_without_importing_training(
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setitem(sys.modules, "autospire.training.online", None)
-    monkeypatch.setitem(sys.modules, "mlx.core", None)
+    monkeypatch.setitem(sys.modules, "torch", None)
     monkeypatch.setitem(sys.modules, "netron", None)
 
     assert main(["preview"]) == 0

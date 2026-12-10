@@ -535,13 +535,14 @@ def _synthetic_step(
     )
 
 
-@pytest.mark.metal
 def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_boundary() -> None:
-    import mlx.core as mx
+    import torch
 
-    from autospire.mlx_model.recipe_policy import RecipePolicy
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from kernels.torch_device import default_device
 
-    model = RecipePolicy(8, 16, operations=("end",), roles=(), heads=2)
+    device = default_device()
+    model = RecipePolicy(8, 16, operations=("end",), roles=(), heads=2).to(device)
     routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")])
     frames = [_decode(_rows(*(0,) * length), routes) for length in (254, 255)]
     prepared = [model.prepare_decision(frame) for frame in frames]
@@ -549,18 +550,19 @@ def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_bounda
              for frame, item in zip(frames, prepared, strict=True)]
     work = model.training_memory_work(steps, include_policy=(True, True), include_difference=(False, False))
     pack_data, _, _ = model._scene_pack_encoded(
-        prepared, model._encoded_entities(prepared), mx.concatenate([model.history.empty_history(mx.float32)] * 2),
+        prepared, model._encoded_entities(prepared),
+        torch.cat([model.history.empty_history(torch.float32)] * 2, dim=0),
     )
     assert pack_data.starts == (0, 256, 513)
     assert tuple(item.scene_rows for item in work) == (256, 257)
     assert len(pack_data.tokens) == scene_capacity(sum(item.scene_rows for item in work)) == 576
 
 
-@pytest.mark.metal
 def test_successor_scene_estimate_matches_finite_nested_and_top_level_routes() -> None:
-    import mlx.core as mx
+    import torch
 
-    from autospire.mlx_model.recipe_policy import RecipePolicy
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from kernels.torch_device import default_device
 
     def choice(ordinal: int) -> wire.RecipeChoiceRoute:
         return wire.RecipeChoiceRoute(rows=[1, 2], minimum=0, maximum=2, cancelable=True, command_ordinal=ordinal)
@@ -575,14 +577,15 @@ def test_successor_scene_estimate_matches_finite_nested_and_top_level_routes() -
         wire.RecipeActionRoute(operation="use", command_ordinal=3, choice=choice(3)),
         wire.RecipeActionRoute(operation="use", command_ordinal=4, operands=operands, choice=choice(4)),
     ], choice=choice(5)))
-    model = RecipePolicy(8, 16, operations=("use",), roles=("arg",), categories=("preview",), heads=2)
+    device = default_device()
+    model = RecipePolicy(8, 16, operations=("use",), roles=("arg",), categories=("preview",), heads=2).to(device)
     targets = RecipeTargets((0,), decision.entities, (0,))
     prepared = model.prepare_decision(decision)
     steps = tuple(_synthetic_step(decision, i, selection, targets, prepared)
                   for i, selection in enumerate((None, None, None, (), (0, 1), None)))
     policies = (False,) * len(steps)
     base_pack, _, _ = model._scene_pack_encoded(
-        (prepared,), model._encoded_entities((prepared,)), model.history.empty_history(mx.float32),
+        (prepared,), model._encoded_entities((prepared,)), model.history.empty_history(torch.float32),
     )
     base = model._scene_forward_packed(base_pack, count=1, online=False)
     rows = tuple(
@@ -595,14 +598,14 @@ def test_successor_scene_estimate_matches_finite_nested_and_top_level_routes() -
     assert tuple(shape.successor_pairs for shape in estimated) == (1024, 1024, 4096, 1024, 4096, 1024)
 
 
-@pytest.mark.metal
 def test_memory_plan_counts_choice_scoring_without_repeating_backbone() -> None:
-    from autospire.mlx_model.recipe_policy import RecipePolicy
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from kernels.torch_device import default_device
 
     frame = _decode(_rows(0, 1, 2, 3), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
         rows=[0, 1, 2, 3], minimum=2, maximum=3, ordered=True, order_groups=[1, 0, 1, 0],
     )))
-    model = RecipePolicy(8, 8, operations=(), roles=())
+    model = RecipePolicy(8, 8, operations=(), roles=()).to(default_device())
     targets = RecipeTargets((), frame.entities, ())
     ranked, flexible = (_synthetic_step(frame, 0, picks, targets) for picks in ((0, 2), (1, 0)))
     estimated = model.training_memory_work((ranked, flexible), include_policy=(True, True),
@@ -613,18 +616,18 @@ def test_memory_plan_counts_choice_scoring_without_repeating_backbone() -> None:
     memory = model.training_memory(0, 0)
     budget = memory.scene(1, first.scene_rows, first.scene_pairs, first.scene_auxiliary_rows, 0,
                           root_score_bytes=first.root_score_bytes).peak_bytes
-    assert first.root_score_bytes == second.root_score_bytes >= 8 * (model.scene_summary.size + 1)
+    assert first.root_score_bytes == second.root_score_bytes >= 8 * (model.scene_summary.numel() + 1)
     assert memory.plan_scenes((first,), resident_bytes=0, budget_bytes=budget) is not None
     assert memory.plan_scenes((first,), resident_bytes=0, budget_bytes=budget - 1) is None
     assert memory.plan_scenes((second,), resident_bytes=0, budget_bytes=budget) is None
 
 
-@pytest.mark.metal
 def test_mingru_history_budget_admits_heavy_prefix_and_rejects_larger_one() -> None:
-    import mlx.core as mx
+    import torch
 
-    from autospire.mlx_model.recipe_policy import RecipePolicy
+    from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.training.rloo import RLOOError, _Episode, _plan_recipe_update
+    from kernels.torch_device import default_device
 
     routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait"),
                                            wire.RecipeActionRoute(operation="wait", command_ordinal=1)])
@@ -633,7 +636,7 @@ def test_mingru_history_budget_admits_heavy_prefix_and_rejects_larger_one() -> N
     step = RecipeStep(before, 0, None, RecipeTargets((), after.entities, ()), after=after)
     assert len(step.observed.before) == len(step.observed.after) == 16
     model = RecipePolicy(8, 352, operations=("wait",), roles=(), heads=11, schedule="ABCD | E", history_slots=4,
-                         compute_dtype=mx.bfloat16)
+                         compute_dtype=torch.bfloat16).to(default_device())
     memory = model.training_memory(96 << 20, 64 << 20)
     budget = 768 << 20
     optimizer_peak = memory.optimizer_peak(muon=False)

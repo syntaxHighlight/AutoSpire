@@ -265,55 +265,66 @@ def test_latest_ignores_abandoned_stages(tmp_path: Path) -> None:
     assert latest is not None and latest.metadata.completed_rounds == 1
 
 
-@pytest.mark.metal
-def test_mlx_checkpoint_resumes_moonlight_muon_update_exactly(tmp_path: Path) -> None:
-    from mlx import core as mx
-    from mlx import optimizers as optim
-    from mlx.utils import tree_flatten, tree_unflatten
+def test_torch_checkpoint_resumes_moonlight_muon_update_exactly(tmp_path: Path) -> None:
+    import torch
+    from torch import nn
 
-    from autospire.training.optimizing import MoonlightMuon
+    from autospire.training._support import flatten_parameters
+    from autospire.training.optimizing import make_optimizer
 
-    configuration: JSONObject = {"kind": MOONLIGHT_MUON_KIND, "learningRate": 0.01, "weightDecay": 0.01}
+    configuration = TrainingConfig.from_json({
+        **read_config(_RLOO_FIXTURE), "learningRate": 0.01, "weightDecay": 0.01,
+    }).optimizer_configuration()
 
-    def make_optimizer() -> optim.Optimizer:
-        return optim.MultiOptimizer(
-            [MoonlightMuon(0.01, weight_decay=0.01), optim.AdamW(0.01, weight_decay=0.01)],
-            [lambda name, _: name == "weight"],
-        )
+    def build_model() -> nn.Linear:
+        layer = nn.Linear(2, 2)
+        with torch.no_grad():
+            layer.weight.copy_(torch.tensor([[1.0, 2.0], [3.0, 4.0]]))
+            layer.bias.copy_(torch.tensor([0.1, -0.2]))
+        return layer
 
-    weights = {"bias": mx.array([0.1, -0.2]), "weight": mx.array([[1.0, 2.0], [3.0, 4.0]])}
-    gradients = {"bias": mx.array([0.07, -0.03]), "weight": mx.full((2, 2), 0.25)}
-    optimizer = make_optimizer()
+    def assign_grads(layer: nn.Linear) -> None:
+        layer.bias.grad = torch.tensor([0.07, -0.03])
+        layer.weight.grad = torch.full((2, 2), 0.25)
 
-    def save_round(current: int, tensors: dict[str, mx.array]) -> CheckpointMetadata:
+    model = build_model()
+    optimizer = make_optimizer(model, configuration)
+
+    def save_round(current: int) -> CheckpointMetadata:
         return save_checkpoint(
             tmp_path, current, model_configuration=MODEL, vocabulary=VOCABULARY,
-            optimizer_configuration=configuration, weights=tensors,
-            optimizer_state=dict(tree_flatten(optimizer.state)),
+            optimizer_configuration=configuration, weights=dict(flatten_parameters(model)),
+            optimizer_state=optimizer.state_tensors(),
             optimizer_updates=current,
         )
 
-    save_round(0, weights)
-    optimizer.update(weights, gradients)
-    trained = save_round(1, weights)
+    save_round(0)
+    assign_grads(model)
+    optimizer.step()
+    trained = save_round(1)
     with pytest.raises(CheckpointExistsError):
-        save_round(1, weights)
+        save_round(1)
 
     latest = load_latest_checkpoint(
         tmp_path, model_configuration=MODEL, optimizer_kind=MOONLIGHT_MUON_KIND, vocabulary=VOCABULARY,
     )
     assert latest is not None
     assert latest.metadata == trained
-    restored_optimizer = make_optimizer()
-    restored_optimizer.state = tree_unflatten(list(latest.optimizer_state.items()))
-    optimizer.update(weights, gradients)
-    restored_optimizer.update(latest.weights, gradients)
-    assert all(mx.array_equal(weights[key], latest.weights[key]).item() for key in weights)
-    expected_state = dict(tree_flatten(optimizer.state))
-    observed_state = dict(tree_flatten(restored_optimizer.state))
+    restored_model = nn.Linear(2, 2)
+    restored_model.load_state_dict(latest.weights, strict=True)
+    restored_optimizer = make_optimizer(restored_model, configuration)
+    restored_optimizer.load_state_tensors(latest.optimizer_state)
+
+    assign_grads(model)
+    assign_grads(restored_model)
+    optimizer.step()
+    restored_optimizer.step()
+    assert all(torch.equal(model.state_dict()[key], restored_model.state_dict()[key]) for key in model.state_dict())
+    expected_state = optimizer.state_tensors()
+    observed_state = restored_optimizer.state_tensors()
     assert expected_state.keys() == observed_state.keys()
-    assert all(mx.array_equal(expected_state[key], observed_state[key]).item() for key in expected_state)
+    assert all(torch.equal(expected_state[key], observed_state[key]) for key in expected_state)
 
     (trained.directory / "optimizer.safetensors").write_bytes(b"corrupt")
-    with pytest.raises(CheckpointError, match="Could not load checkpoint tensors"):
+    with pytest.raises(CheckpointError, match="SafeTensors"):
         load_checkpoint(tmp_path, 1)

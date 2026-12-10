@@ -28,14 +28,14 @@ from autospire.config import (
 from autospire.engine import GAME_BUILD, RunTarget
 from autospire.engine.session import EngineOptions
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
-from autospire.mlx_model.recipe_policy import RecipePolicy
-from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.recipes import RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.representation.vocabulary import EntityVocabulary
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts.qualification import GrpoGroupPlan
 from autospire.rollouts.recipe_collection import RecipeEvaluation, RecipeGroupResult
+from autospire.torch_model.recipe_policy import RecipePolicy
+from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 from autospire.training._support import (
     _MIB,
@@ -78,9 +78,8 @@ from autospire.training.rloo import (
 )
 
 if TYPE_CHECKING:
-    from mlx.optimizers import Optimizer
-
     from autospire.rollouts.recipe_collection import RecipeCollector
+    from autospire.training.optimizing import MoonlightOptimizer as Optimizer
 
 _CHECKPOINT_INTERVAL_SECONDS = 600
 
@@ -268,7 +267,7 @@ async def train_configured_online(
                 metadata = checkpoint.metadata
                 model.load_weights(list(checkpoint.weights.items()), strict=True)
                 optimizer = _optimizer(model, optimizer_config, checkpoint.optimizer_state)
-                materialize(model.parameters(), optimizer.state)
+                materialize()
                 return _PolicyVersion(
                     metadata.completed_rounds, metadata.optimizer_updates,
                     metadata.online_policy_id or policy_id(metadata.optimizer_updates),
@@ -356,7 +355,7 @@ async def train_configured_online(
                     "optimizer": optimizer_kind, "rollout_concurrency": concurrency,
                     "training_memory_budget_mib": memory_budget_mib,
                     "max_policy_lag": max_policy_lag, "optimizer_updates": version.optimizer_updates,
-                    "parameter_count": sum(value.size for _, value in snapshot.weights),
+                    "parameter_count": sum(value.numel() for _, value in snapshot.weights),
                     **(
                         {"active_parameter_count": model.active_parameter_count()}
                         if model_config.character_experts is not None else {}
