@@ -1042,8 +1042,7 @@ def test_bf16_frozen_batches_match_single_scores_across_reordered_boundaries() -
         assert sample.logp.item() == pytest.approx(reference.item(), abs=0.005)
         assert reordered.item() == pytest.approx(reference.item(), abs=0.005)
     metrics = model.scene_compile_metrics()
-    assert metrics["online_input_buckets"] == {"rows=3072,segments=32": 2, "rows=96,segments=1": 1,
-                                               "rows=128,segments=1": 1}
+    assert metrics["online_input_buckets"] == {"rows=3072,segments=32": 2, "rows=128,segments=1": 2}
 
 
 @pytest.mark.parametrize(("choice", "credit", "audit_tie"), [

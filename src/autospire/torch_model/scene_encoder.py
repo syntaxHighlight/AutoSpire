@@ -1,32 +1,39 @@
-"""Normalized leaf folding, owner-tag binding, bidirectional relations, and map propagation."""
+"""Normalized leaf folding (shared projection + FiLM), owner-tag binding, bidirectional relations, and map propagation."""
 
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Sequence
 from itertools import accumulate
 
+import numpy as np
 import torch
 import torch.nn.functional as F
+from numpy.typing import NDArray
 from torch import nn
 
 from autospire.representation.scene_layout import LEAF_FOLD_KINDS, SceneEncoding
-from kernels.torch_device import pack_indices_to_device
+from kernels.torch_device import pack_floats_to_device, pack_indices_to_device
 
 from .layers import policy_linear, policy_norm, sinusoidal_positions
 
+_FOLD_KIND_IDS = {kind: idx for idx, kind in enumerate(LEAF_FOLD_KINDS)}
 
-def _scatter_sqrt_norm(
-    total_rows: int, targets: torch.Tensor, messages: torch.Tensor, width: int,
+
+def _edge_inv_sqrt(total_rows: int, targets: NDArray[np.int64]) -> NDArray[np.float32]:
+    """Precompute per-edge 1/sqrt(deg[target]) weights on CPU so scatter uses one GPU index_add_."""
+    counts = np.bincount(targets, minlength=total_rows)
+    inv_sqrt = np.zeros(total_rows, dtype=np.float32)
+    nonzero = counts > 0
+    inv_sqrt[nonzero] = (1.0 / np.sqrt(counts[nonzero])).astype(np.float32)
+    return inv_sqrt[targets]
+
+
+def _scatter_weighted(
+    total_rows: int, targets: torch.Tensor, messages: torch.Tensor, weights: torch.Tensor, width: int,
 ) -> torch.Tensor:
-    """Sum `messages` into `targets` and divide each touched row by sqrt(degree) on device."""
-    device = messages.device
-    summed = torch.zeros((total_rows, width), dtype=torch.float32, device=device)
-    summed.index_add_(0, targets, messages.float())
-    counts = torch.zeros((total_rows,), dtype=torch.float32, device=device)
-    counts.index_add_(0, targets, torch.ones((targets.shape[0],), dtype=torch.float32, device=device))
-    inv_sqrt = torch.where(counts > 0.0, torch.rsqrt(counts.clamp(min=1.0)), torch.zeros_like(counts))
-    return summed * inv_sqrt[:, None]
+    summed = torch.zeros((total_rows, width), dtype=torch.float32, device=messages.device)
+    summed.index_add_(0, targets, messages.float() * weights[:, None])
+    return summed
 
 
 class SceneEncoder(nn.Module):
@@ -40,7 +47,13 @@ class SceneEncoder(nn.Module):
         self.reverse_relation_bias = nn.Parameter(torch.randn(width) * scale)
         self.relation_position = nn.Parameter(torch.randn(width) * scale)
         self.owner_tag_weight = nn.Parameter(torch.randn(width) * scale)
-        self.fold_projection = nn.ModuleDict({kind: nn.Linear(width, width, bias=False) for kind in LEAF_FOLD_KINDS})
+        # Single shared fold projection with per-kind FiLM modulation collapses up to 10 GEMMs/depth into 1.
+        self.fold_projection = nn.Linear(width, width, bias=False)
+        self.fold_kind_scale = nn.Embedding(len(LEAF_FOLD_KINDS), width)
+        self.fold_kind_bias = nn.Embedding(len(LEAF_FOLD_KINDS), width)
+        with torch.no_grad():
+            self.fold_kind_scale.weight.zero_()
+            self.fold_kind_bias.weight.zero_()
         self.map_up = nn.Linear(width, width, bias=False)
         self.map_down = nn.Linear(width, width, bias=False)
         self.output_norm = nn.RMSNorm(width, eps=1e-5)
@@ -55,38 +68,32 @@ class SceneEncoder(nn.Module):
         total_rows, width = entities.shape
         device = entities.device
         rel_pos = self.relation_position.float()
+        kind_ids_map = _FOLD_KIND_IDS
         for depth in range(max_depth):
-            routes: defaultdict[str, list[tuple[int, int, int]]] = defaultdict(list)
+            sources: list[int] = []
+            targets: list[int] = []
+            kinds: list[int] = []
+            positions: list[int] = []
             for layout, start in zip(layouts, starts, strict=True):
                 if depth < len(layout.folds):
                     for edge in layout.folds[depth]:
-                        position = 0 if edge.position is None else edge.position + 1
-                        routes[edge.kind].append((start + edge.source, start + edge.target, position))
-            if not routes:
+                        sources.append(start + edge.source)
+                        targets.append(start + edge.target)
+                        kinds.append(kind_ids_map[edge.kind])
+                        positions.append(0 if edge.position is None else edge.position + 1)
+            if not sources:
                 continue
-            route_items = list(routes.items())
-            packed_arrays: list[Sequence[int]] = []
-            owners: list[int] = []
-            for _, edges in route_items:
-                source, target, position = zip(*edges, strict=True)
-                owners.extend(source)
-                packed_arrays.append(target)
-                packed_arrays.append(position)
-            packed_arrays.append(owners)
-            transferred = pack_indices_to_device(packed_arrays, device, dtype=torch.long)
-            owner_idx = transferred[-1]
-            messages: list[torch.Tensor] = []
-            for idx_i, (kind, _) in enumerate(route_items):
-                target_idx = transferred[2 * idx_i]
-                pos = transferred[2 * idx_i + 1].float()[:, None]
-                child = entities[target_idx]
-                # Bounded position modulation prevents unbounded growth at high sibling counts.
-                order = 1.0 + (pos / (1.0 + pos)) * rel_pos
-                proj = self.fold_projection[kind]
-                assert isinstance(proj, nn.Linear)
-                messages.append(F.silu(policy_linear(proj, child * order)))
-            update = _scatter_sqrt_norm(total_rows, owner_idx, torch.cat(messages, dim=0), width)
-            entities = entities + update
+            src_np = np.asarray(sources, dtype=np.int64)
+            pos_np = np.asarray(positions, dtype=np.float32)
+            pos_mod_np = (pos_np / (1.0 + pos_np)).astype(np.float32)
+            edge_scale_np = _edge_inv_sqrt(total_rows, src_np)
+            src_idx, tgt_idx, kind_idx = pack_indices_to_device((src_np, targets, kinds), device, dtype=torch.long)
+            (pos_mod, edge_scale) = pack_floats_to_device((pos_mod_np, edge_scale_np), device)
+            # Bounded position modulation + per-kind FiLM scale/bias with a single shared GEMM.
+            order = 1.0 + self.fold_kind_scale(kind_idx).float() + pos_mod[:, None] * rel_pos
+            projected = policy_linear(self.fold_projection, entities[tgt_idx] * order)
+            messages = F.silu(projected + self.fold_kind_bias(kind_idx).float())
+            entities = entities + _scatter_weighted(total_rows, src_idx, messages, edge_scale, width)
         return entities
 
     def _apply_owner_tags(
@@ -125,12 +132,17 @@ class SceneEncoder(nn.Module):
                         children.append(start + dst)
             if not parents:
                 continue
-            p_idx, c_idx = pack_indices_to_device((parents, children), device, dtype=torch.long)
-            up_msg = F.silu(policy_linear(self.map_up, entities[c_idx]))
-            down_msg = F.silu(policy_linear(self.map_down, entities[p_idx]))
-            up_update = _scatter_sqrt_norm(total_rows, p_idx, up_msg, width)
-            down_update = _scatter_sqrt_norm(total_rows, c_idx, down_msg, width)
-            entities = entities + 0.5 * (up_update + down_update)
+            p_np = np.asarray(parents, dtype=np.int64)
+            c_np = np.asarray(children, dtype=np.int64)
+            p_scale_np = 0.5 * _edge_inv_sqrt(total_rows, p_np)
+            c_scale_np = 0.5 * _edge_inv_sqrt(total_rows, c_np)
+            p_idx, c_idx = pack_indices_to_device((p_np, c_np), device, dtype=torch.long)
+            p_scale, c_scale = pack_floats_to_device((p_scale_np, c_scale_np), device)
+            up_msg = F.silu(policy_linear(self.map_up, entities[c_idx])) * p_scale[:, None]
+            down_msg = F.silu(policy_linear(self.map_down, entities[p_idx])) * c_scale[:, None]
+            update = torch.zeros((total_rows, width), dtype=torch.float32, device=device)
+            update.index_add_(0, torch.cat((p_idx, c_idx), dim=0), torch.cat((up_msg, down_msg), dim=0))
+            entities = entities + update
         return entities
 
     def _relate(
@@ -151,14 +163,15 @@ class SceneEncoder(nn.Module):
             return entities
         total_rows, width = entities.shape
         device = entities.device
-        src_idx, tgt_idx, kind_idx, pos_idx = pack_indices_to_device(
-            (sources, targets, kinds, positions), device, dtype=torch.long,
-        )
-        pos = pos_idx.float()[:, None]
-        bias = (
-            self.relation_embeddings(kind_idx).float()
-            + (pos / (1.0 + pos)) * self.relation_position.float()
-        )
+        src_np = np.asarray(sources, dtype=np.int64)
+        tgt_np = np.asarray(targets, dtype=np.int64)
+        pos_np = np.asarray(positions, dtype=np.float32)
+        pos_mod_np = (pos_np / (1.0 + pos_np)).astype(np.float32)
+        src_scale_np = 0.5 * _edge_inv_sqrt(total_rows, src_np)
+        tgt_scale_np = 0.5 * _edge_inv_sqrt(total_rows, tgt_np)
+        src_idx, tgt_idx, kind_idx = pack_indices_to_device((src_np, tgt_np, kinds), device, dtype=torch.long)
+        pos_mod, src_scale, tgt_scale = pack_floats_to_device((pos_mod_np, src_scale_np, tgt_scale_np), device)
+        bias = self.relation_embeddings(kind_idx).float() + pos_mod[:, None] * self.relation_position.float()
         # Bidirectional degree-normalized message passing: child->owner and owner->child.
         edge_count = len(sources)
         if total_rows <= 2 * edge_count:
@@ -172,11 +185,11 @@ class SceneEncoder(nn.Module):
             proj_t = policy_linear(self.relation_target, both)
             fwd_sum = proj_s[:edge_count] + proj_t[edge_count:]
             bwd_sum = proj_s[edge_count:] + proj_t[:edge_count]
-        msg_fwd = torch.tanh(fwd_sum + bias)
-        msg_bwd = torch.tanh(bwd_sum + bias + self.reverse_relation_bias.float())
-        upd_fwd = _scatter_sqrt_norm(total_rows, src_idx, msg_fwd, width)
-        upd_bwd = _scatter_sqrt_norm(total_rows, tgt_idx, msg_bwd, width)
-        return entities + 0.5 * (upd_fwd + upd_bwd)
+        msg_fwd = torch.tanh(fwd_sum + bias) * src_scale[:, None]
+        msg_bwd = torch.tanh(bwd_sum + bias + self.reverse_relation_bias.float()) * tgt_scale[:, None]
+        update = torch.zeros((total_rows, width), dtype=torch.float32, device=device)
+        update.index_add_(0, torch.cat((src_idx, tgt_idx), dim=0), torch.cat((msg_fwd, msg_bwd), dim=0))
+        return entities + update
 
     def encode_raw(
         self, layouts: Sequence[SceneEncoding], entities: torch.Tensor,

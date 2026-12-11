@@ -33,10 +33,17 @@ from .recipe_steps import (
 from .scene_layout import SceneEncoding, SceneLayout, scene_layout, section_ranges
 from .symbols import CANCEL_CONTROL, SUBMIT_CONTROL
 
+_STATIC_SCENE_BUCKETS = (32, 64, 128, 192, 256, 384, 512)
+
 
 def scene_capacity(rows: int) -> int:
-    """Align packed scene length to 32-row attention tiles (or coarser buckets above 511)."""
-    q_mask = (1 << (bl - 4)) - 1 if (bl := rows.bit_length()) > 9 else 31
+    """Snap packed scene length to coarse static buckets (<=512) or tile-aligned steps above 512."""
+    if rows <= 0:
+        return 0
+    for bucket in _STATIC_SCENE_BUCKETS:
+        if rows <= bucket:
+            return bucket
+    q_mask = (1 << (rows.bit_length() - 4)) - 1
     return (rows + q_mask) & ~q_mask
 
 

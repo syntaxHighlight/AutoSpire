@@ -139,7 +139,8 @@ def test_multihop_map_propagation_and_target_encoding_parity(device: torch.devic
     named = dict(encoder.named_parameters())
     for key in (
         "map_up.weight", "map_down.weight", "relation_source.weight", "relation_target.weight",
-        "output_norm.weight", "owner_tag_weight", "reverse_relation_bias", "fold_projection.intent.weight",
+        "output_norm.weight", "owner_tag_weight", "reverse_relation_bias",
+        "fold_projection.weight", "fold_kind_scale.weight", "fold_kind_bias.weight",
     ):
         grad = named[key].grad
         assert grad is not None and torch.any(grad != 0).item(), key

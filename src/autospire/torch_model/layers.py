@@ -169,6 +169,7 @@ class TransformerLayer(nn.Module):
         character_slices: Sequence[tuple[str, int, int]] | None = None,
         cached_qkv: torch.Tensor | None = None,
         cached_ffn_by_character: dict[str, tuple[AffineTensors, AffineTensors]] | None = None,
+        cached_split_ffn: tuple[tuple[AffineTensors, AffineTensors], dict[str, tuple[AffineTensors, AffineTensors]]] | None = None,
     ) -> torch.Tensor:
         length, width = tokens.shape
         heads = self.self_attention.num_heads
@@ -196,18 +197,27 @@ class TransformerLayer(nn.Module):
             return tokens + policy_linear(self.feed_forward_out, _swiglu(projected))
 
         if character_slices is not None and len(character_slices) > 1:
-            parts: list[torch.Tensor] = []
-            for name, start, stop in character_slices:
-                ffn_in, ffn_out = (
-                    cached_ffn_by_character[name]
-                    if cached_ffn_by_character is not None
-                    else self.fused_ffn_parameters(name)
-                )
-                parts.append(_run_affine(ffn_out, _swiglu(_run_affine(ffn_in, ffn_in_tokens[start:stop]))))
-            ffn_output = parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
-            if len(ffn_output) < len(tokens):
-                ffn_output = pad_tokens(ffn_output, len(tokens))
-            return tokens + ffn_output
+            # Run shared FFN once across the full batch and only slice compact per-character experts.
+            if cached_split_ffn is not None:
+                (sh_in, sh_out), exp_map = cached_split_ffn
+                shared_out = _run_affine(sh_out, _swiglu(_run_affine(sh_in, ffn_in_tokens)))
+                parts = [
+                    _run_affine(exp_map[name][1], _swiglu(_run_affine(exp_map[name][0], ffn_in_tokens[start:stop])))
+                    for name, start, stop in character_slices
+                ]
+            else:
+                shared_out = policy_linear(self.feed_forward_out, _swiglu(policy_linear(self.feed_forward_in, ffn_in_tokens)))
+                parts = []
+                for name, start, stop in character_slices:
+                    expert = self.character_experts[name]
+                    assert isinstance(expert, CharacterExpertFFN)
+                    parts.append(policy_linear(
+                        expert.feed_forward_out, _swiglu(policy_linear(expert.feed_forward_in, ffn_in_tokens[start:stop])),
+                    ))
+            expert_out = parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
+            if len(expert_out) < len(tokens):
+                expert_out = pad_tokens(expert_out, len(tokens))
+            return tokens + shared_out + expert_out
 
         active_character = character if character is not None else (character_slices[0][0] if character_slices else None)
         if active_character is None:
@@ -254,6 +264,7 @@ class TransformerStack(nn.Module):
         character_slices: Sequence[tuple[str, int, int]] | None = None,
         cached_qkv: Sequence[torch.Tensor] | None = None,
         cached_ffn: Sequence[dict[str, tuple[AffineTensors, AffineTensors]] | None] | None = None,
+        cached_split_ffn: Sequence[tuple[tuple[AffineTensors, AffineTensors], dict[str, tuple[AffineTensors, AffineTensors]]] | None] | None = None,
     ) -> torch.Tensor:
         tokens = tokens.float()
         if not len(tokens):
@@ -268,6 +279,7 @@ class TransformerStack(nn.Module):
                 character=character, character_slices=character_slices,
                 cached_qkv=None if cached_qkv is None else cached_qkv[index],
                 cached_ffn_by_character=None if cached_ffn is None else cached_ffn[index],
+                cached_split_ffn=None if cached_split_ffn is None else cached_split_ffn[index],
             )
         if readout is not None:
             index = order[-1]
@@ -279,5 +291,6 @@ class TransformerStack(nn.Module):
                 character=character, character_slices=character_slices,
                 cached_qkv=None if cached_qkv is None else cached_qkv[index],
                 cached_ffn_by_character=None if cached_ffn is None else cached_ffn[index],
+                cached_split_ffn=None if cached_split_ffn is None else cached_split_ffn[index],
             )
         return policy_norm(self.final_norm, tokens) if normalize else tokens

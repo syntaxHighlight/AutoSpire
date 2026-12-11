@@ -38,8 +38,8 @@ def parameter_breakdown(
     else:
         actor_scene = len(actor_blocks) * block + width
     scene_encoding = (
-        (len(RELATIONS) + 4) * width  # relation_embeddings + reverse/position/owner_tag/output_norm
-        + (4 + len(LEAF_FOLD_KINDS)) * width**2  # relation_source/target + map_up/down + leaf folds
+        (len(RELATIONS) + 2 * len(LEAF_FOLD_KINDS) + 4) * width  # relations + FiLM fold kind scale/bias + biases/norm
+        + 5 * width**2  # relation_source/target + map_up/down + shared fold_projection
     )
     pooling_attention = 2 * history_width * (history_width + width)
     history_readout = history_width + _affine(history_width, width)  # readout_norm + readout Linear

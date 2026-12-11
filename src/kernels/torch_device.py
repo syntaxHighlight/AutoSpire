@@ -87,3 +87,25 @@ def pack_indices_to_device(
         out.append(packed[cursor:stop])
         cursor = stop
     return tuple(out)
+
+
+def pack_floats_to_device(
+    arrays: Sequence[NDArray[np.floating]],
+    device: torch.device,
+    *,
+    dtype: torch.dtype = torch.float32,
+) -> tuple[torch.Tensor, ...]:
+    """Transfer multiple small 1-D float arrays in a single non-blocking host-to-device copy."""
+    if not arrays:
+        return ()
+    parts = [np.asarray(item, dtype=np.float32).reshape(-1) for item in arrays]
+    if len(parts) == 1:
+        return (to_device(parts[0], device, dtype=dtype),)
+    packed = to_device(np.concatenate(parts), device, dtype=dtype)
+    out: list[torch.Tensor] = []
+    cursor = 0
+    for part in parts:
+        stop = cursor + part.size
+        out.append(packed[cursor:stop])
+        cursor = stop
+    return tuple(out)
