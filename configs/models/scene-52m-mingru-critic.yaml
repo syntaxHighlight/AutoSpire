@@ -1,0 +1,22 @@
+# 场景 Transformer（~52M 总参 / ~28.6M 单角色激活，面向 Colab L4/A100 线上训练）。
+width: 384              # 公共场景特征宽度（64 对齐）
+heads: 12               # 场景注意力头数（每头宽度 32，与 20M 保持一致）
+sceneLayers: "[A-J] | K" # 左侧 10 层主干，右侧独立 1 层薄块 K 用于动作条件化后继预测
+precision: bfloat16     # 场景计算精度，也用于未单独指定精度的实体嵌入
+characterExperts:       # 后 8 层主干 FFN 拆为 1/3 共享 + 2/3 按角色确定性激活（合计 960 = 2.5×384，64 对齐）
+  layers: "[C-J]"
+  sharedWidth: 320
+  expertWidth: 640
+  characters: [Ironclad, Silent, Defect, Regent, Necrobinder]
+noncombatMapDepth: 2    # 非战斗场景（商店/篝火/奖励/事件）保留的前方可达地图跳数，0 表示隐藏
+logitSoftcap: 15.0      # 动作与多选前缀打分软截断 C*tanh(z/C)，防止策略过度尖锐坍缩
+embeddingNormalization: rmsnorm
+
+# 各历史槽独立递推，共享 MinGRU 权重，经 RMSNorm + Linear 投影输出 width 维给场景。
+historySlots: 4
+historyLayers: 2
+
+# 特权价值头继承主干单层配置，复用 Actor 归一化出口 H（stop_gradient）与特权列。
+critic:
+  layers: 3
+  readoutLayers: 2
