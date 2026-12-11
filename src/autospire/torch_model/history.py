@@ -6,8 +6,9 @@ import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import accumulate, pairwise
+from itertools import accumulate
 
+import numpy as np
 import torch
 from torch import nn
 
@@ -109,11 +110,20 @@ class HistoryEncoder(nn.Module):
         device = actions.device
         records = actions
         if len(changes):
-            indices = [
-                index for step, (start, end) in enumerate(pairwise(change_starts))
-                for index in (step, *range(count + start, count + end))
-            ]
-            records = torch.cat((actions, changes), dim=0)[to_device(indices, device, dtype=torch.long)]
+            counts = np.diff(np.asarray(change_starts, dtype=np.int64))
+            if int(counts.sum()) > 0:
+                total_rec = count + int(counts.sum())
+                indices_np = np.empty(total_rec, dtype=np.int64)
+                pos = 0
+                c_cursor = count
+                for step, c_len in enumerate(counts.tolist()):
+                    indices_np[pos] = step
+                    pos += 1
+                    if c_len:
+                        indices_np[pos:pos + c_len] = np.arange(c_cursor, c_cursor + c_len, dtype=np.int64)
+                        pos += c_len
+                        c_cursor += c_len
+                records = torch.cat((actions, changes), dim=0)[to_device(indices_np, device, dtype=torch.long)]
         key_starts = tuple(step + start for step, start in enumerate(change_starts))
         query_starts = tuple(range(0, (count + 1) * self.slots, self.slots))
         queries = self.pooling_queries.to(actions.dtype).unsqueeze(0).expand(count, self.slots, self.width)
@@ -176,13 +186,48 @@ class HistoryEncoder(nn.Module):
             by_length[len(prefix.steps)].append(i)
         ordered: dict[int, CausalCache] = {}
         for indices in by_length.values():
-            ordered.update(zip(indices, self._advance_recurrent([prefixes[i] for i in indices]), strict=True))
+            group = [prefixes[i] for i in indices]
+            inputs = torch.stack([torch.stack(list(prefix.steps)) for prefix in group])
+            existing = [None if prefix.cache is None else prefix.cache.recurrent for prefix in group]
+            ordered.update(zip(indices, self._advance_recurrent_tensor(inputs, existing), strict=True))
         return [ordered[i] for i in range(len(prefixes))]
 
-    def _advance_recurrent(self, prefixes: Sequence[RecurrentPrefix]) -> list[CausalCache]:
-        inputs = torch.stack([torch.stack(list(prefix.steps)) for prefix in prefixes])
+    def extend_recurrent_packed(
+        self,
+        caches: Sequence[CausalCache | None],
+        vectors: torch.Tensor,
+        lengths: Sequence[int],
+    ) -> list[CausalCache]:
+        """Advance recurrent caches directly from packed step vectors without per-episode torch.stack."""
+        if not caches:
+            return []
+        if all(length == 1 for length in lengths):
+            existing = [None if cache is None else cache.recurrent for cache in caches]
+            return self._advance_recurrent_tensor(vectors.unsqueeze(1), existing)
+        starts = tuple(accumulate(lengths, initial=0))
+        by_length: defaultdict[int, list[int]] = defaultdict(list)
+        for i, length in enumerate(lengths):
+            if length <= 0:
+                raise ValueError("extending a history cache requires settled steps")
+            by_length[length].append(i)
+        ordered: dict[int, CausalCache] = {}
+        for indices in by_length.values():
+            if len(indices) == 1:
+                i = indices[0]
+                inputs = vectors[starts[i]:starts[i + 1]].unsqueeze(0)
+            else:
+                inputs = torch.stack([vectors[starts[i]:starts[i + 1]] for i in indices], dim=0)
+            existing = [None if (c := caches[i]) is None else c.recurrent for i in indices]
+            ordered.update(zip(indices, self._advance_recurrent_tensor(inputs, existing), strict=True))
+        return [ordered[i] for i in range(len(caches))]
+
+    def _advance_recurrent_tensor(
+        self,
+        inputs: torch.Tensor,
+        existing: Sequence[tuple[torch.Tensor, ...] | None],
+    ) -> list[CausalCache]:
         device = inputs.device
-        existing = [None if prefix.cache is None else prefix.cache.recurrent for prefix in prefixes]
+        batch_size = inputs.shape[0]
         initial = None
         if any(state is not None for state in existing):
             zero = torch.zeros((self.slots, self.width), dtype=torch.float32, device=device)
@@ -192,14 +237,12 @@ class HistoryEncoder(nn.Module):
             ]
         states = self.mingru.advance(self._slot_sequences(inputs), initial)
         readouts = self._project_readout(states[-1].to(inputs.dtype))
-        if len(prefixes) == 1:
+        if batch_size == 1:
             return [CausalCache(readouts, recurrent=states)]
-        states_by_episode = tuple(state.reshape(len(prefixes), self.slots, self.width) for state in states)
-        readouts = readouts.reshape(len(prefixes), self.slots, self.output_width)
-        outputs: list[CausalCache] = []
-        for index in range(len(prefixes)):
-            # Clone per-episode rows so one live run does not pin the whole batch storage.
-            recurrent = tuple(state[index].clone() for state in states_by_episode)
-            latest = readouts[index].clone()
-            outputs.append(CausalCache(latest, recurrent=recurrent))
-        return outputs
+        # Unbind views avoid 3*B tiny clone kernel launches per online batch (each batch buffer is ~50-100 KB).
+        per_layer = tuple(state.reshape(batch_size, self.slots, self.width).unbind(0) for state in states)
+        per_readout = readouts.reshape(batch_size, self.slots, self.output_width).unbind(0)
+        return [
+            CausalCache(per_readout[index], recurrent=tuple(layer[index] for layer in per_layer))
+            for index in range(batch_size)
+        ]

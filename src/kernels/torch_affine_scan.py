@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from functools import cache
 from typing import Any
 
@@ -210,6 +211,9 @@ def affine_scan(gate: torch.Tensor, candidate: torch.Tensor, state: torch.Tensor
         raise ValueError("affine scan projections and state must be FP32")
     if gate.device.type == "mps":
         result = _MPSAffineScan.apply(gate, candidate, state)
+    elif gate.device.type == "cuda" and os.environ.get("AUTOSPIRE_CUDA_TRITON_KERNELS", "1") != "0":
+        from kernels._triton_cuda import triton_affine_scan
+        return triton_affine_scan(gate, candidate, state)
     else:
         result = _PortableAffineScan.apply(gate, candidate, state)
     assert isinstance(result, torch.Tensor)

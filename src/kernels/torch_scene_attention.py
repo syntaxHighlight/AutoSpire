@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -19,6 +20,11 @@ from kernels.torch_device import pack_indices_to_device, to_device
 
 type PackedAttention = Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]
 _MAX_SEGMENTED_QUERIES = 4
+_MAX_CUDA_READOUT_QUERIES = 16
+
+
+def _cuda_triton_enabled() -> bool:
+    return os.environ.get("AUTOSPIRE_CUDA_TRITON_KERNELS", "1") != "0"
 
 
 # ---------------------------------------------------------------------------
@@ -605,6 +611,7 @@ class PackedSceneAttention:
 
     _static_starts: tuple[int, ...] | None
     _device: torch.device
+    _use_triton: bool = False
 
     @classmethod
     def for_layout(
@@ -613,19 +620,31 @@ class PackedSceneAttention:
         if (device.type == "mps" and torch.backends.mps.is_available()
                 and head_width in range(8, 65, 8) and dtype in (torch.bfloat16, torch.float32)):
             return cls(None, device)
+        if (device.type == "cuda" and torch.cuda.is_available()
+                and 1 <= head_width <= 64 and dtype in (torch.bfloat16, torch.float32)
+                and _cuda_triton_enabled()):
+            return cls(starts, device, _use_triton=True)
         return cls(starts, device)
 
     def bind(self, offsets: torch.Tensor) -> PackedAttention:
         if self._static_starts is None:
             return _tiled_mps_attention(offsets)
         if self._device.type == "cuda":
+            if self._use_triton:
+                from kernels._triton_cuda import triton_scene_attention
+                return triton_scene_attention(self._static_starts, device=self._device)
             return _bucketed_self_attention(self._static_starts, device=self._device)
         return partial(_native_scene_attention, starts=self._static_starts)
 
 
 def packed_scene_readout_uses_padding(max_queries: int, *, device: torch.device | None = None) -> bool:
-    is_mps = device is not None and device.type == "mps" and torch.backends.mps.is_available()
-    return max_queries > _MAX_SEGMENTED_QUERIES or not is_mps
+    if device is None:
+        return True
+    if device.type == "mps" and torch.backends.mps.is_available():
+        return max_queries > _MAX_SEGMENTED_QUERIES
+    if device.type == "cuda" and torch.cuda.is_available() and _cuda_triton_enabled():
+        return max_queries > _MAX_CUDA_READOUT_QUERIES
+    return True
 
 
 def packed_scene_readout_attention(
@@ -638,6 +657,10 @@ def packed_scene_readout_attention(
         if buckets is not None:
             return _bucketed_scene_attention(key_starts, query_starts, buckets, device=device)
         return _padded_scene_attention(key_starts, query_starts, longest_query, device=device)
+
+    if device.type == "cuda":
+        from kernels._triton_cuda import triton_segmented_readout
+        return triton_segmented_readout(key_starts, query_starts, device=device)
 
     uniform = all(stop - start == longest_query for start, stop in pairwise(query_starts))
     q_mode = longest_query if uniform else 0

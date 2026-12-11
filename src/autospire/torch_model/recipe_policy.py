@@ -67,9 +67,10 @@ from kernels.torch_scene_attention import (
 )
 
 from .critic import CriticHead
-from .history import CausalCache, HistoryEncoder, RecurrentPrefix
+from .history import CausalCache, HistoryEncoder
 from .layers import (
     AffineTensors,
+    CachedSplitFFN,
     CharacterExpertFFN,
     PackedReadout,
     TransformerLayer,
@@ -395,9 +396,7 @@ class RecipePolicy(nn.Module):
         self._cache_frozen = False
         self._frozen_qkv: tuple[torch.Tensor, ...] | None = None
         self._frozen_ffn: tuple[dict[str, tuple[AffineTensors, AffineTensors]] | None, ...] | None = None
-        self._frozen_split_ffn: tuple[
-            tuple[tuple[AffineTensors, AffineTensors], dict[str, tuple[AffineTensors, AffineTensors]]] | None, ...,
-        ] | None = None
+        self._frozen_split_ffn: tuple[CachedSplitFFN | None, ...] | None = None
         self._frozen_operation_table: torch.Tensor | None = None
         self._precomputed_targets: tuple[torch.Tensor, tuple[int, ...]] | None = None
 
@@ -446,15 +445,18 @@ class RecipePolicy(nn.Module):
         compute_dtype = self.entities.compute_dtype
         qkvs: list[torch.Tensor] = []
         ffns: list[dict[str, tuple[AffineTensors, AffineTensors]] | None] = []
-        split_ffns: list[
-            tuple[tuple[AffineTensors, AffineTensors], dict[str, tuple[AffineTensors, AffineTensors]]] | None
-        ] = []
+        split_ffns: list[CachedSplitFFN | None] = []
+        char_index = {name: idx for idx, name in enumerate(self._character_names)}
         for block in self.scene.blocks:
             assert isinstance(block, TransformerLayer)
             qkvs.append(block.self_attention.fused_qkv_weight(compute_dtype).detach())
             if block.has_character_experts:
                 char_ffns: dict[str, tuple[AffineTensors, AffineTensors]] = {}
                 exp_only: dict[str, tuple[AffineTensors, AffineTensors]] = {}
+                in_ws: list[torch.Tensor] = []
+                in_bs: list[torch.Tensor] = []
+                out_ws: list[torch.Tensor] = []
+                out_bs: list[torch.Tensor] = []
                 for name in self._character_names:
                     (in_w, in_b), (out_w, out_b) = block.fused_ffn_parameters(name)
                     char_ffns[name] = (
@@ -463,20 +465,30 @@ class RecipePolicy(nn.Module):
                     )
                     expert = block.character_experts[name]
                     assert isinstance(expert, CharacterExpertFFN)
-                    exp_only[name] = (
-                        (expert.feed_forward_in.weight.detach().to(compute_dtype),
-                         expert.feed_forward_in.bias.detach().to(compute_dtype)),
-                        (expert.feed_forward_out.weight.detach().to(compute_dtype),
-                         expert.feed_forward_out.bias.detach().to(compute_dtype)),
-                    )
+                    ew_in = expert.feed_forward_in.weight.detach().to(compute_dtype)
+                    eb_in = expert.feed_forward_in.bias.detach().to(compute_dtype)
+                    ew_out = expert.feed_forward_out.weight.detach().to(compute_dtype)
+                    eb_out = expert.feed_forward_out.bias.detach().to(compute_dtype)
+                    exp_only[name] = ((ew_in, eb_in), (ew_out, eb_out))
+                    in_ws.append(ew_in)
+                    in_bs.append(eb_in)
+                    out_ws.append(ew_out)
+                    out_bs.append(eb_out)
                 shared_pair = (
                     (block.feed_forward_in.weight.detach().to(compute_dtype),
                      block.feed_forward_in.bias.detach().to(compute_dtype)),
                     (block.feed_forward_out.weight.detach().to(compute_dtype),
                      block.feed_forward_out.bias.detach().to(compute_dtype)),
                 )
+                stacked_experts = (
+                    char_index,
+                    torch.stack(in_ws, dim=0).transpose(-1, -2).contiguous(),
+                    torch.stack(in_bs, dim=0).contiguous(),
+                    torch.stack(out_ws, dim=0).transpose(-1, -2).contiguous(),
+                    torch.stack(out_bs, dim=0).contiguous(),
+                )
                 ffns.append(char_ffns)
-                split_ffns.append((shared_pair, exp_only))
+                split_ffns.append((shared_pair, exp_only, stacked_experts))
             else:
                 ffns.append(None)
                 split_ffns.append(None)
@@ -1082,13 +1094,11 @@ class RecipePolicy(nn.Module):
         if not active:
             return caches
         vectors = self._settled_vectors([step for i in active for step in steps[i]])
-        prefixes = []
-        start = 0
-        for i in active:
-            end = start + len(steps[i])
-            prefixes.append(RecurrentPrefix(histories[i], tuple(vectors[start:end])))
-            start = end
-        updated = self.history.extend_recurrent_caches(prefixes)
+        updated = self.history.extend_recurrent_packed(
+            [histories[i] for i in active],
+            vectors,
+            [len(steps[i]) for i in active],
+        )
         for i, cache in zip(active, updated, strict=True):
             caches[i] = cache
         return caches

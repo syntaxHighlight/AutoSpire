@@ -3,17 +3,60 @@
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import accumulate
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
 
+from kernels.torch_device import to_device
 from kernels.torch_scene_attention import PackedAttention
 
 type AffineTensors = tuple[torch.Tensor, torch.Tensor]
+type StackedExperts = tuple[dict[str, int], torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+type CachedSplitFFN = tuple[
+    tuple[AffineTensors, AffineTensors],
+    dict[str, tuple[AffineTensors, AffineTensors]],
+    StackedExperts,
+]
+
+
+def _cuda_grouped_mm_enabled() -> bool:
+    return os.environ.get("AUTOSPIRE_CUDA_GROUPED_MM", "1") != "0"
+
+
+def _prepare_grouped_slices(
+    character_slices: Sequence[tuple[str, int, int]], device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    offs_np = np.fromiter((stop for _, _, stop in character_slices), dtype=np.int32, count=len(character_slices))
+    lengths_np = np.fromiter(
+        (stop - start for _, start, stop in character_slices), dtype=np.int64, count=len(character_slices),
+    )
+    group_ids_np = np.repeat(np.arange(len(character_slices), dtype=np.int64), lengths_np)
+    return to_device(offs_np, device, dtype=torch.int32), to_device(group_ids_np, device, dtype=torch.long)
+
+
+def _grouped_expert_ffn_cuda(
+    ffn_in_tokens: torch.Tensor,
+    active_rows: int,
+    offs: torch.Tensor,
+    group_ids: torch.Tensor,
+    exp_in_w_t: torch.Tensor,
+    exp_in_b: torch.Tensor,
+    exp_out_w_t: torch.Tensor,
+    exp_out_b: torch.Tensor,
+) -> torch.Tensor:
+    """Run all active character experts in two torch._grouped_mm launches on CUDA BF16."""
+    x = ffn_in_tokens[:active_rows].contiguous()
+    # torch._grouped_mm expects (M, K) @ (G, K, N).
+    proj = torch._grouped_mm(x, exp_in_w_t, offs=offs) + exp_in_b[group_ids]
+    gate, up = proj.chunk(2, dim=-1)
+    activated = (F.silu(gate) * up).contiguous()
+    return torch._grouped_mm(activated, exp_out_w_t, offs=offs) + exp_out_b[group_ids]
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,12 +212,19 @@ class TransformerLayer(nn.Module):
         character_slices: Sequence[tuple[str, int, int]] | None = None,
         cached_qkv: torch.Tensor | None = None,
         cached_ffn_by_character: dict[str, tuple[AffineTensors, AffineTensors]] | None = None,
-        cached_split_ffn: tuple[tuple[AffineTensors, AffineTensors], dict[str, tuple[AffineTensors, AffineTensors]]] | None = None,
+        cached_split_ffn: CachedSplitFFN | None = None,
+        grouped_slice_meta: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> torch.Tensor:
         length, width = tokens.shape
         heads = self.self_attention.num_heads
-        normalized = F.rms_norm(tokens.float(), self.self_norm.normalized_shape, self.self_norm.weight, self.self_norm.eps)
-        qkv_w = self.self_attention.fused_qkv_weight(compute_dtype) if cached_qkv is None else cached_qkv.to(compute_dtype)
+        normalized = F.rms_norm(
+            tokens.float(), self.self_norm.normalized_shape, self.self_norm.weight, self.self_norm.eps,
+        )
+        qkv_w = (
+            self.self_attention.fused_qkv_weight(compute_dtype)
+            if cached_qkv is None
+            else (cached_qkv if cached_qkv.dtype == compute_dtype else cached_qkv.to(compute_dtype))
+        )
         if rows is None:
             q, k, v = F.linear(normalized.to(compute_dtype), qkv_w).chunk(3, dim=-1)
         else:
@@ -186,7 +236,7 @@ class TransformerLayer(nn.Module):
             k.reshape(length, heads, -1),
             v.reshape(length, heads, -1),
         ).reshape(len(q), width)
-        tokens = tokens + F.linear(attended, self.self_attention.out_proj.weight.to(attended.dtype))
+        tokens = tokens + policy_linear(self.self_attention.out_proj, attended)
         ffn_in_tokens = F.rms_norm(
             tokens.float(), self.feed_forward_norm.normalized_shape,
             self.feed_forward_norm.weight, self.feed_forward_norm.eps,
@@ -199,14 +249,62 @@ class TransformerLayer(nn.Module):
         if character_slices is not None and len(character_slices) > 1:
             # Run shared FFN once across the full batch and only slice compact per-character experts.
             if cached_split_ffn is not None:
-                (sh_in, sh_out), exp_map = cached_split_ffn
+                (sh_in, sh_out), exp_map, stacked_exp = cached_split_ffn
                 shared_out = _run_affine(sh_out, _swiglu(_run_affine(sh_in, ffn_in_tokens)))
+            else:
+                shared_out = policy_linear(
+                    self.feed_forward_out, _swiglu(policy_linear(self.feed_forward_in, ffn_in_tokens)),
+                )
+                exp_map = None
+                stacked_exp = None
+
+            if (
+                tokens.device.type == "cuda"
+                and compute_dtype == torch.bfloat16
+                and _cuda_grouped_mm_enabled()
+                and character_slices[0][1] == 0
+                and all(
+                    character_slices[i][2] == character_slices[i + 1][1]
+                    for i in range(len(character_slices) - 1)
+                )
+            ):
+                if stacked_exp is not None:
+                    char_index, all_in_w_t, all_in_b, all_out_w_t, all_out_b = stacked_exp
+                    order_ids = [char_index[name] for name, _, _ in character_slices]
+                    if len(order_ids) == all_in_w_t.shape[0] and order_ids == list(range(len(order_ids))):
+                        exp_in_w_t, exp_in_b, exp_out_w_t, exp_out_b = all_in_w_t, all_in_b, all_out_w_t, all_out_b
+                    else:
+                        sel = torch.tensor(order_ids, dtype=torch.long, device=tokens.device)
+                        exp_in_w_t = all_in_w_t.index_select(0, sel)
+                        exp_in_b = all_in_b.index_select(0, sel)
+                        exp_out_w_t = all_out_w_t.index_select(0, sel)
+                        exp_out_b = all_out_b.index_select(0, sel)
+                else:
+                    experts: list[CharacterExpertFFN] = []
+                    for name, _, _ in character_slices:
+                        expert = self.character_experts[name]
+                        assert isinstance(expert, CharacterExpertFFN)
+                        experts.append(expert)
+                    exp_in_w_t = torch.stack([e.feed_forward_in.weight.to(compute_dtype) for e in experts], dim=0).transpose(-1, -2)
+                    exp_in_b = torch.stack([e.feed_forward_in.bias.to(compute_dtype) for e in experts], dim=0)
+                    exp_out_w_t = torch.stack([e.feed_forward_out.weight.to(compute_dtype) for e in experts], dim=0).transpose(-1, -2)
+                    exp_out_b = torch.stack([e.feed_forward_out.bias.to(compute_dtype) for e in experts], dim=0)
+                offs, group_ids = (
+                    grouped_slice_meta
+                    if grouped_slice_meta is not None
+                    else _prepare_grouped_slices(character_slices, tokens.device)
+                )
+                expert_out = _grouped_expert_ffn_cuda(
+                    ffn_in_tokens, character_slices[-1][2], offs, group_ids,
+                    exp_in_w_t, exp_in_b, exp_out_w_t, exp_out_b,
+                )
+            elif exp_map is not None:
                 parts = [
                     _run_affine(exp_map[name][1], _swiglu(_run_affine(exp_map[name][0], ffn_in_tokens[start:stop])))
                     for name, start, stop in character_slices
                 ]
+                expert_out = parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
             else:
-                shared_out = policy_linear(self.feed_forward_out, _swiglu(policy_linear(self.feed_forward_in, ffn_in_tokens)))
                 parts = []
                 for name, start, stop in character_slices:
                     expert = self.character_experts[name]
@@ -214,7 +312,7 @@ class TransformerLayer(nn.Module):
                     parts.append(policy_linear(
                         expert.feed_forward_out, _swiglu(policy_linear(expert.feed_forward_in, ffn_in_tokens[start:stop])),
                     ))
-            expert_out = parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
+                expert_out = parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
             if len(expert_out) < len(tokens):
                 expert_out = pad_tokens(expert_out, len(tokens))
             return tokens + shared_out + expert_out
@@ -264,13 +362,28 @@ class TransformerStack(nn.Module):
         character_slices: Sequence[tuple[str, int, int]] | None = None,
         cached_qkv: Sequence[torch.Tensor] | None = None,
         cached_ffn: Sequence[dict[str, tuple[AffineTensors, AffineTensors]] | None] | None = None,
-        cached_split_ffn: Sequence[tuple[tuple[AffineTensors, AffineTensors], dict[str, tuple[AffineTensors, AffineTensors]]] | None] | None = None,
+        cached_split_ffn: Sequence[CachedSplitFFN | None] | None = None,
     ) -> torch.Tensor:
         tokens = tokens.float()
         if not len(tokens):
             return tokens
         order = tuple(range(len(self.blocks))) if layer_order is None else tuple(layer_order)
         body = order if readout is None else order[:-1]
+        grouped_meta: tuple[torch.Tensor, torch.Tensor] | None = None
+        if (
+            tokens.device.type == "cuda"
+            and compute_dtype == torch.bfloat16
+            and _cuda_grouped_mm_enabled()
+            and character_slices is not None
+            and len(character_slices) > 1
+            and character_slices[0][1] == 0
+            and all(
+                character_slices[i][2] == character_slices[i + 1][1]
+                for i in range(len(character_slices) - 1)
+            )
+            and any(isinstance(self.blocks[i], TransformerLayer) and self.blocks[i].has_character_experts for i in body)
+        ):
+            grouped_meta = _prepare_grouped_slices(character_slices, tokens.device)
         for index in body:
             block = self.blocks[index]
             assert isinstance(block, TransformerLayer)
@@ -280,6 +393,7 @@ class TransformerStack(nn.Module):
                 cached_qkv=None if cached_qkv is None else cached_qkv[index],
                 cached_ffn_by_character=None if cached_ffn is None else cached_ffn[index],
                 cached_split_ffn=None if cached_split_ffn is None else cached_split_ffn[index],
+                grouped_slice_meta=grouped_meta,
             )
         if readout is not None:
             index = order[-1]

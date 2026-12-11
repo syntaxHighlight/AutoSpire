@@ -135,11 +135,7 @@ def test_cuda_scene_self_attention_batches_variable_lengths_and_preserves_vjp(
     starts = tuple(accumulate(lengths, initial=0))
     shape = (starts[-1] + 13, 2, 32)
     q, k, v, seed = (_pattern(shape, step, device=device, dtype=torch.bfloat16) for step in (7, 41, 83, 23))
-    if device.type == "cuda":
-        layout = PackedSceneAttention.for_layout(starts, head_width=shape[-1], dtype=torch.bfloat16, device=device)
-        attend = layout.bind(torch.tensor(starts, dtype=torch.int32, device=device))
-    else:
-        attend = _bucketed_self_attention(starts, device=device)
+    attend = _bucketed_self_attention(starts, device=device)
 
     output, gradients = _vjp3(attend, q, k, v, seed)
     expected, expected_gradients = _vjp3(partial(_reference_self_attention, starts=starts), q, k, v, seed)
@@ -148,6 +144,33 @@ def test_cuda_scene_self_attention_batches_variable_lengths_and_preserves_vjp(
         _assert_close(actual, target, atol=0.004)
         assert torch.all(actual[starts[-1]:] == 0).item()
     assert sorted(rectangles) == [(1, 4), (1, 129), (2, 6), (2, 128)]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("head_width", [12, 32, 64])
+def test_cuda_triton_scene_self_attention_matches_reference_and_vjp(
+    dtype: torch.dtype, head_width: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def reject_sdpa(*args: object, **kwargs: object) -> torch.Tensor:
+        pytest.fail("CUDA Triton varlen self-attention must not fall back to padded SDPA")
+
+    monkeypatch.setattr(torch_scene_attention.F, "scaled_dot_product_attention", reject_sdpa)
+    device = torch.device("cuda")
+    lengths = (6, 129, 0, 4, 128, 0, 72, 5, 0)
+    starts = tuple(accumulate(lengths, initial=0))
+    shape = (starts[-1] + 13, 4, head_width)
+    q, k, v, seed = (_pattern(shape, step, device=device, dtype=dtype) for step in (7, 41, 83, 23))
+    layout = PackedSceneAttention.for_layout(starts, head_width=head_width, dtype=dtype, device=device)
+    assert layout._use_triton
+    attend = layout.bind(torch.tensor(starts, dtype=torch.int32, device=device))
+    output, gradients = _vjp3(attend, q, k, v, seed)
+    expected, expected_gradients = _vjp3(partial(_reference_self_attention, starts=starts), q, k, v, seed)
+    tolerance = 2e-5 if dtype == torch.float32 else 0.008
+    for actual, target in zip((output, *gradients), (expected, *expected_gradients), strict=True):
+        assert actual.dtype == dtype
+        _assert_close(actual, target, atol=tolerance)
+        assert torch.all(actual[starts[-1]:] == 0).item()
 
 
 @pytest.mark.parametrize("device", [
@@ -171,11 +194,15 @@ def test_packed_scene_readout_matches_dense_rows_and_vjp(
     key_starts = tuple(accumulate(lengths, initial=0))
     query_starts = tuple(accumulate(map(len, selections), initial=0))
     max_queries = max(map(len, selections))
-    if device.type == "mps" and torch.backends.mps.is_available() and max_queries <= 4:
+    uses_direct_kernel = (
+        (device.type == "mps" and torch.backends.mps.is_available() and max_queries <= 4)
+        or (device.type == "cuda" and torch.cuda.is_available() and max_queries <= 16)
+    )
+    if uses_direct_kernel:
         assert not packed_scene_readout_uses_padding(max_queries, device=device)
 
         def reject_padded_attention(*args: object, **kwargs: object) -> torch.Tensor:
-            pytest.fail("MPS readout with up to four queries per scene must attend directly to packed K/V")
+            pytest.fail("Direct GPU readout kernel must attend directly to packed K/V without padded SDPA")
 
         monkeypatch.setattr(torch_scene_attention.F, "scaled_dot_product_attention", reject_padded_attention)
     else:
