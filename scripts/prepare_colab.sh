@@ -45,7 +45,7 @@ for memory_file in /var/colab/cgroup/jupyter-children/memory.max /sys/fs/cgroup/
         memory_bytes=$limit
     fi
 done
-printf 'export DOTNET_GCTotalPhysicalMemory=0x%x\nexport DOTNET_ROLL_FORWARD=LatestPatch\nexport PATH=%q:%q:"$PATH"\n' \
+printf 'export DOTNET_GCTotalPhysicalMemory=0x%x\nexport DOTNET_ROLL_FORWARD=LatestPatch\nexport PYTHON_GIL=0\nexport TRITON_DEFAULT_FP_FUSION=1\nexport PATH=%q:%q:"$PATH"\n' \
     "$memory_bytes" "$runtime/dotnet" "$runtime/uv" > "$runtime/colab-env.sh"
 if [[ $mode == cpu ]]; then
     printf 'export AUTOSPIRE_DEVICE=cpu\n' >> "$runtime/colab-env.sh"
