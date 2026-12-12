@@ -2,51 +2,23 @@
 set -euo pipefail
 
 usage() {
-    printf 'Usage: bash scripts/prepare_colab.sh {cpu|cuda} /path/to/game-dlls\n' >&2
+    printf 'Usage: bash scripts/prepare_colab.sh {cpu|cuda}\n' >&2
     exit 2
 }
 
-[[ $# == 2 ]] || usage
+[[ $# == 1 ]] || usage
 mode=$1
-game_dir=$(realpath "$2")
 [[ $mode == cpu || $mode == cuda ]] || usage
-[[ -f "$game_dir/sts2.dll" ]] || { printf 'Missing original sts2.dll in %s\n' "$game_dir" >&2; exit 1; }
-if [[ $(uname -m) == x86_64 ]]; then
-    if ! python3 - "$game_dir/sts2.dll" <<'PY'
-import sys
-
-with open(sys.argv[1], "rb") as stream:
-    data = stream.read(4096)
-if data[:2] == b"MZ" and len(data) >= 64:
-    pe = int.from_bytes(data[60:64], "little")
-    if data[pe:pe + 4] == b"PE\0\0" and int.from_bytes(data[pe + 4:pe + 6], "little") == 0xAA64:
-        sys.exit(1)
-PY
-    then
-        printf 'This Colab VM is x86-64. Supply the original sts2.dll from the matching Linux x86-64 Steam depot.\n' >&2
-        exit 1
-    fi
-fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 runtime="$PWD/.local/runtime"
-export DOTNET_CLI_HOME="$runtime/dotnet-home"
-export NUGET_PACKAGES="$PWD/.local/cache/nuget"
-export PATH="$runtime/dotnet:$runtime/uv:$PATH"
-mkdir -p "$runtime" "$NUGET_PACKAGES"
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+export PATH="$CARGO_HOME/bin:$runtime/uv:$PATH"
+mkdir -p "$runtime"
 
-# .NET 9 cannot walk up from Colab's cgroup mount root. Give GC the memory
-# limit directly so startup does not use that probe.
-memory_bytes=$(( $(getconf _PHYS_PAGES) * $(getconf PAGE_SIZE) ))
-for memory_file in /var/colab/cgroup/jupyter-children/memory.max /sys/fs/cgroup/memory.max; do
-    [[ -r $memory_file ]] || continue
-    read -r limit < "$memory_file"
-    if [[ $limit != max ]] && (( limit < memory_bytes )); then
-        memory_bytes=$limit
-    fi
-done
-printf 'export DOTNET_GCTotalPhysicalMemory=0x%x\nexport DOTNET_ROLL_FORWARD=LatestPatch\nexport PYTHON_GIL=0\nexport TRITON_DEFAULT_FP_FUSION=1\nexport PATH=%q:%q:"$PATH"\n' \
-    "$memory_bytes" "$runtime/dotnet" "$runtime/uv" > "$runtime/colab-env.sh"
+printf 'export PYTHON_GIL=0\nexport TRITON_DEFAULT_FP_FUSION=1\nexport PATH=%q:%q:"$PATH"\n' \
+    "$CARGO_HOME/bin" "$runtime/uv" > "$runtime/colab-env.sh"
 if [[ $mode == cpu ]]; then
     printf 'export AUTOSPIRE_DEVICE=cpu\n' >> "$runtime/colab-env.sh"
 fi
@@ -59,10 +31,12 @@ if [[ $mode == cuda ]]; then
     fi
 fi
 
-if ! command -v dotnet >/dev/null 2>&1 || ! dotnet --list-sdks 2>/dev/null | grep -q '^9\.0\.'; then
-    curl --fail --silent --show-error --location https://dot.net/v1/dotnet-install.sh |
-        bash -s -- --channel 9.0 --install-dir "$runtime/dotnet" --no-path
+if ! command -v cargo >/dev/null 2>&1; then
+    curl --proto '=https' --tlsv1.2 --fail --silent --show-error https://sh.rustup.rs |
+        sh -s -- -y --profile minimal --default-toolchain stable
+    export PATH="$CARGO_HOME/bin:$PATH"
 fi
+
 python_spec=$(cat .python-version)
 if ! command -v uv >/dev/null 2>&1 || (
     ! uv python find "$python_spec" >/dev/null 2>&1 &&
@@ -72,7 +46,7 @@ if ! command -v uv >/dev/null 2>&1 || (
         UV_INSTALL_DIR="$runtime/uv" UV_UNMANAGED_INSTALL="$runtime/uv" sh
 fi
 
-bash vendor/sts2-cli/setup.sh "$game_dir"
+env -u PYTHON_GIL python3 vendor/spire-sim/tools/build_campaign.py
 uv sync --locked --no-dev --python "$python_spec"
 uv run --no-sync autospire model-info
 if [[ $mode == cuda ]]; then

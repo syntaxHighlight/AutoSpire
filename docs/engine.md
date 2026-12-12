@@ -1,8 +1,18 @@
 # 本地引擎
 
-AutoSpire 的 C# 引擎位于 [`vendor/sts2-cli`](../vendor/sts2-cli)。原生游戏版本为 Steam public-beta build `24724944`（`v0.111.0+41cef1ea`）。Mac 本地可使用 .NET 运行时 `9.0.20`，Colab Linux 使用 `9.0.23`。`vendor/sts2-cli/lib/` 存放隔离的原版游戏 DLL 副本。 [Colab 与跨机运行说明](colab.md)
+AutoSpire 默认使用进程内 Rust 模拟器 [`vendor/spire-sim`](../vendor/spire-sim)（STS2 **v0.114.0**，支持含愚者在内的 6 角色与 330 项真实怪物招式词表）作为高速训练与评估主线引擎，通过 `ctypes` 直接调用 `libspire_native.{dylib,so}`，零 `.NET 9` / `sts2.dll` 依赖。构建命令：
 
-## 构建与执行
+```sh
+python3 vendor/spire-sim/tools/build_campaign.py
+```
+
+当 `engine.fork` 指向 `vendor/spire-sim` 时，[`EngineSession.launch`](../src/autospire/engine/session.py) 与 `EnginePool` 自动分派至 [`RustEngineSession`](../src/autospire/engine/rust_session.py)。 [Colab 与跨机运行说明](colab.md) · [Rust 模拟器集成规格](../specs/rust-simulator-v0114-20261211.md)
+
+## 轻量原版 DLL 对拍工具（Oracle）
+
+原 C# 引擎 [`vendor/sts2-cli`](../vendor/sts2-cli) 仅作为本地轻量 Oracle 保留，用于目录导出与同种子规则对拍（不再作为高速训练并发主线或 Colab 依赖）。原生游戏版本为 Steam public-beta build `24724944`（`v0.111.0+41cef1ea`），`vendor/sts2-cli/lib/` 存放隔离的原版游戏 DLL 副本。
+
+### C# 构建与执行（仅本地对拍需要）
 
 新环境需要 .NET 9 SDK 和固定版本的游戏文件。运行 `vendor/sts2-cli/setup.sh /path/to/game/data` 将原版 `sts2.dll` 及其依赖复制到 `vendor/sts2-cli/lib/`。可将 `9.0.20` 运行时安装到项目内（`--runtime dotnet --version 9.0.20 --install-dir "$PWD/.local/runtime/dotnet" --no-path`），或省略训练配置中的 `engine.dotnet` 自动使用 `PATH` 中的 `dotnet`。
 

@@ -52,7 +52,7 @@ differenceGradCap: 0.2
 sceneEncoderEmaDecay: 0.98
 
 engine:
-  fork: vendor/sts2-cli
+  fork: vendor/spire-sim
   character: Ironclad
   ascension: 0
   actPool: standard_unlocked
