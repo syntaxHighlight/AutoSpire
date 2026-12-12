@@ -394,6 +394,7 @@ class RecipePolicy(nn.Module):
         )
         self._critic_configuration = critic_config
         self._cache_frozen = False
+        self._frozen_cache_valid = False
         self._frozen_qkv: tuple[torch.Tensor, ...] | None = None
         self._frozen_ffn: tuple[dict[str, tuple[AffineTensors, AffineTensors]] | None, ...] | None = None
         self._frozen_split_ffn: tuple[CachedSplitFFN | None, ...] | None = None
@@ -434,77 +435,152 @@ class RecipePolicy(nn.Module):
         self._clear_frozen_cache()
 
     def _clear_frozen_cache(self) -> None:
+        self._frozen_cache_valid = False
+
+    def _release_frozen_cache(self) -> None:
+        self._frozen_cache_valid = False
         self._frozen_qkv = None
         self._frozen_ffn = None
         self._frozen_split_ffn = None
         self._frozen_operation_table = None
+        self.scene.clear_cuda_graphs()
 
-    @torch.no_grad()
     def _refresh_frozen_cache(self) -> None:
-        self._clear_frozen_cache()
-        compute_dtype = self.entities.compute_dtype
-        qkvs: list[torch.Tensor] = []
-        ffns: list[dict[str, tuple[AffineTensors, AffineTensors]] | None] = []
-        split_ffns: list[CachedSplitFFN | None] = []
-        char_index = {name: idx for idx, name in enumerate(self._character_names)}
-        for block in self.scene.blocks:
-            assert isinstance(block, TransformerLayer)
-            qkvs.append(block.self_attention.fused_qkv_weight(compute_dtype).detach())
-            if block.has_character_experts:
-                char_ffns: dict[str, tuple[AffineTensors, AffineTensors]] = {}
-                exp_only: dict[str, tuple[AffineTensors, AffineTensors]] = {}
-                in_ws: list[torch.Tensor] = []
-                in_bs: list[torch.Tensor] = []
-                out_ws: list[torch.Tensor] = []
-                out_bs: list[torch.Tensor] = []
-                for name in self._character_names:
-                    (in_w, in_b), (out_w, out_b) = block.fused_ffn_parameters(name)
-                    char_ffns[name] = (
-                        (in_w.detach().to(compute_dtype), in_b.detach().to(compute_dtype)),
-                        (out_w.detach().to(compute_dtype), out_b.detach().to(compute_dtype)),
+        with torch.inference_mode(False), torch.no_grad():
+            compute_dtype = self.entities.compute_dtype
+            device = self.device
+            op_dtype = self.operation_embeddings.weight.dtype
+            can_update_in_place = (
+                self._frozen_qkv is not None
+                and self._frozen_ffn is not None
+                and self._frozen_split_ffn is not None
+                and self._frozen_operation_table is not None
+                and len(self._frozen_qkv) == len(self.scene.blocks)
+                and (
+                    not self._frozen_qkv
+                    or (self._frozen_qkv[0].device == device and self._frozen_qkv[0].dtype == compute_dtype)
+                )
+                and self._frozen_operation_table.device == device
+                and self._frozen_operation_table.dtype == op_dtype
+            )
+            if can_update_in_place:
+                assert self._frozen_qkv is not None
+                assert self._frozen_ffn is not None
+                assert self._frozen_split_ffn is not None
+                assert self._frozen_operation_table is not None
+                for idx, block in enumerate(self.scene.blocks):
+                    assert isinstance(block, TransformerLayer)
+                    self._frozen_qkv[idx].copy_(block.self_attention.fused_qkv_weight(compute_dtype).detach())
+                    if block.has_character_experts:
+                        dst_ffns = self._frozen_ffn[idx]
+                        dst_split = self._frozen_split_ffn[idx]
+                        assert dst_ffns is not None and dst_split is not None
+                        (dst_sh_in, dst_sh_out), dst_exp_only, (
+                            _, dst_in_w_t, dst_in_b, dst_out_w_t, dst_out_b,
+                        ) = dst_split
+                        in_ws: list[torch.Tensor] = []
+                        in_bs: list[torch.Tensor] = []
+                        out_ws: list[torch.Tensor] = []
+                        out_bs: list[torch.Tensor] = []
+                        for name in self._character_names:
+                            (in_w, in_b), (out_w, out_b) = block.fused_ffn_parameters(name)
+                            (dst_in_w, dst_in_b_c), (dst_out_w, dst_out_b_c) = dst_ffns[name]
+                            dst_in_w.copy_(in_w.detach().to(compute_dtype))
+                            dst_in_b_c.copy_(in_b.detach().to(compute_dtype))
+                            dst_out_w.copy_(out_w.detach().to(compute_dtype))
+                            dst_out_b_c.copy_(out_b.detach().to(compute_dtype))
+                            expert = block.character_experts[name]
+                            assert isinstance(expert, CharacterExpertFFN)
+                            ew_in = expert.feed_forward_in.weight.detach().to(compute_dtype)
+                            eb_in = expert.feed_forward_in.bias.detach().to(compute_dtype)
+                            ew_out = expert.feed_forward_out.weight.detach().to(compute_dtype)
+                            eb_out = expert.feed_forward_out.bias.detach().to(compute_dtype)
+                            (dst_ew_in, dst_eb_in), (dst_ew_out, dst_eb_out) = dst_exp_only[name]
+                            dst_ew_in.copy_(ew_in)
+                            dst_eb_in.copy_(eb_in)
+                            dst_ew_out.copy_(ew_out)
+                            dst_eb_out.copy_(eb_out)
+                            in_ws.append(ew_in)
+                            in_bs.append(eb_in)
+                            out_ws.append(ew_out)
+                            out_bs.append(eb_out)
+                        dst_sh_in[0].copy_(block.feed_forward_in.weight.detach().to(compute_dtype))
+                        dst_sh_in[1].copy_(block.feed_forward_in.bias.detach().to(compute_dtype))
+                        dst_sh_out[0].copy_(block.feed_forward_out.weight.detach().to(compute_dtype))
+                        dst_sh_out[1].copy_(block.feed_forward_out.bias.detach().to(compute_dtype))
+                        dst_in_w_t.copy_(torch.stack(in_ws, dim=0).transpose(-1, -2))
+                        dst_in_b.copy_(torch.stack(in_bs, dim=0))
+                        dst_out_w_t.copy_(torch.stack(out_ws, dim=0).transpose(-1, -2))
+                        dst_out_b.copy_(torch.stack(out_bs, dim=0))
+                self._frozen_operation_table.copy_(
+                    torch.cat((self.operation_embeddings.weight, self.controls.weight[:1]), dim=0).detach(),
+                )
+                self._frozen_cache_valid = True
+                return
+
+            self._release_frozen_cache()
+            qkvs: list[torch.Tensor] = []
+            ffns: list[dict[str, tuple[AffineTensors, AffineTensors]] | None] = []
+            split_ffns: list[CachedSplitFFN | None] = []
+            char_index = {name: idx for idx, name in enumerate(self._character_names)}
+            for block in self.scene.blocks:
+                assert isinstance(block, TransformerLayer)
+                qkvs.append(block.self_attention.fused_qkv_weight(compute_dtype).detach())
+                if block.has_character_experts:
+                    char_ffns: dict[str, tuple[AffineTensors, AffineTensors]] = {}
+                    exp_only: dict[str, tuple[AffineTensors, AffineTensors]] = {}
+                    in_ws = []
+                    in_bs = []
+                    out_ws = []
+                    out_bs = []
+                    for name in self._character_names:
+                        (in_w, in_b), (out_w, out_b) = block.fused_ffn_parameters(name)
+                        char_ffns[name] = (
+                            (in_w.detach().to(compute_dtype), in_b.detach().to(compute_dtype)),
+                            (out_w.detach().to(compute_dtype), out_b.detach().to(compute_dtype)),
+                        )
+                        expert = block.character_experts[name]
+                        assert isinstance(expert, CharacterExpertFFN)
+                        ew_in = expert.feed_forward_in.weight.detach().to(compute_dtype)
+                        eb_in = expert.feed_forward_in.bias.detach().to(compute_dtype)
+                        ew_out = expert.feed_forward_out.weight.detach().to(compute_dtype)
+                        eb_out = expert.feed_forward_out.bias.detach().to(compute_dtype)
+                        exp_only[name] = ((ew_in, eb_in), (ew_out, eb_out))
+                        in_ws.append(ew_in)
+                        in_bs.append(eb_in)
+                        out_ws.append(ew_out)
+                        out_bs.append(eb_out)
+                    shared_pair = (
+                        (block.feed_forward_in.weight.detach().to(compute_dtype),
+                         block.feed_forward_in.bias.detach().to(compute_dtype)),
+                        (block.feed_forward_out.weight.detach().to(compute_dtype),
+                         block.feed_forward_out.bias.detach().to(compute_dtype)),
                     )
-                    expert = block.character_experts[name]
-                    assert isinstance(expert, CharacterExpertFFN)
-                    ew_in = expert.feed_forward_in.weight.detach().to(compute_dtype)
-                    eb_in = expert.feed_forward_in.bias.detach().to(compute_dtype)
-                    ew_out = expert.feed_forward_out.weight.detach().to(compute_dtype)
-                    eb_out = expert.feed_forward_out.bias.detach().to(compute_dtype)
-                    exp_only[name] = ((ew_in, eb_in), (ew_out, eb_out))
-                    in_ws.append(ew_in)
-                    in_bs.append(eb_in)
-                    out_ws.append(ew_out)
-                    out_bs.append(eb_out)
-                shared_pair = (
-                    (block.feed_forward_in.weight.detach().to(compute_dtype),
-                     block.feed_forward_in.bias.detach().to(compute_dtype)),
-                    (block.feed_forward_out.weight.detach().to(compute_dtype),
-                     block.feed_forward_out.bias.detach().to(compute_dtype)),
-                )
-                stacked_experts = (
-                    char_index,
-                    torch.stack(in_ws, dim=0).transpose(-1, -2).contiguous(),
-                    torch.stack(in_bs, dim=0).contiguous(),
-                    torch.stack(out_ws, dim=0).transpose(-1, -2).contiguous(),
-                    torch.stack(out_bs, dim=0).contiguous(),
-                )
-                ffns.append(char_ffns)
-                split_ffns.append((shared_pair, exp_only, stacked_experts))
-            else:
-                ffns.append(None)
-                split_ffns.append(None)
-        self._frozen_qkv = tuple(qkvs)
-        self._frozen_ffn = tuple(ffns)
-        self._frozen_split_ffn = tuple(split_ffns)
-        self._frozen_operation_table = torch.cat(
-            (self.operation_embeddings.weight, self.controls.weight[:1]), dim=0,
-        ).detach()
+                    stacked_experts = (
+                        char_index,
+                        torch.stack(in_ws, dim=0).transpose(-1, -2).contiguous(),
+                        torch.stack(in_bs, dim=0).contiguous(),
+                        torch.stack(out_ws, dim=0).transpose(-1, -2).contiguous(),
+                        torch.stack(out_bs, dim=0).contiguous(),
+                    )
+                    ffns.append(char_ffns)
+                    split_ffns.append((shared_pair, exp_only, stacked_experts))
+                else:
+                    ffns.append(None)
+                    split_ffns.append(None)
+            self._frozen_qkv = tuple(qkvs)
+            self._frozen_ffn = tuple(ffns)
+            self._frozen_split_ffn = tuple(split_ffns)
+            self._frozen_operation_table = torch.cat(
+                (self.operation_embeddings.weight, self.controls.weight[:1]), dim=0,
+            ).detach()
+            self._frozen_cache_valid = True
 
     def _apply(self, fn: Any, recurse: bool = True) -> Self:
         result = super()._apply(fn, recurse=recurse)
+        self._release_frozen_cache()
         if self._cache_frozen:
             self._refresh_frozen_cache()
-        else:
-            self._clear_frozen_cache()
         return result
 
     def load_weights(
@@ -566,7 +642,7 @@ class RecipePolicy(nn.Module):
             t_param.mul_(decay).add_(l_param.detach(), alpha=1.0 - decay)
 
     def _operation_table(self) -> torch.Tensor:
-        if self._frozen_operation_table is not None and not torch.is_grad_enabled():
+        if self._frozen_cache_valid and self._frozen_operation_table is not None and not torch.is_grad_enabled():
             return self._frozen_operation_table
         return torch.cat((self.operation_embeddings.weight, self.controls.weight[:1]), dim=0)
 
@@ -671,15 +747,37 @@ class RecipePolicy(nn.Module):
         if online:
             self._online_buckets[f"rows={len(pack.tokens)},segments={count}"] += 1
         compute_dtype = self.entities.compute_dtype
+        use_cache = (
+            online and self._cache_frozen and self._frozen_cache_valid
+            and self._frozen_qkv is not None and not torch.is_grad_enabled()
+        )
+        character = (
+            pack.character_slices[0][0]
+            if self.has_character_experts and len(pack.character_slices) == 1
+            else None
+        )
+        character_slices = pack.character_slices if self.has_character_experts else None
+        if use_cache and self.scene.can_use_cuda_graph(
+            pack.tokens, pack.starts, compute_dtype=compute_dtype,
+            layer_order=self._actor_order, character_slices=character_slices,
+            cached_qkv=self._frozen_qkv, cached_ffn=self._frozen_ffn,
+            cached_split_ffn=self._frozen_split_ffn,
+        ):
+            output = self.scene.packed_cuda_graph(
+                pack.tokens, pack.starts, compute_dtype=compute_dtype, normalize=False,
+                layer_order=self._actor_order, character=character, character_slices=character_slices,
+                cached_qkv=self._frozen_qkv, cached_ffn=self._frozen_ffn,
+                cached_split_ffn=self._frozen_split_ffn,
+            )
+            return output[:pack.starts[-1]]
         attention = PackedSceneAttention.for_layout(
             pack.starts, head_width=self._head_width, dtype=compute_dtype, device=self.device,
         ).bind(pack.offsets)
-        use_cache = online and self._cache_frozen and self._frozen_qkv is not None and not torch.is_grad_enabled()
         output = self.scene.packed(
             pack.tokens, attention, compute_dtype=compute_dtype, normalize=False,
             layer_order=self._actor_order,
-            character=pack.character_slices[0][0] if self.has_character_experts and len(pack.character_slices) == 1 else None,
-            character_slices=pack.character_slices if self.has_character_experts else None,
+            character=character,
+            character_slices=character_slices,
             cached_qkv=self._frozen_qkv if use_cache else None,
             cached_ffn=self._frozen_ffn if use_cache else None,
             cached_split_ffn=self._frozen_split_ffn if use_cache else None,
@@ -1081,10 +1179,32 @@ class RecipePolicy(nn.Module):
             changes = changes.index_add(0, all_slots, all_vecs)
         return self.history.encode_steps(contexts, torch.tanh(changes), prepared.boundaries)
 
-    def _settled_vectors(self, steps: Sequence[RecipeStep]) -> torch.Tensor:
-        return self._encode_settled_vectors(pack_settled_steps(
+    def prepare_settled_steps(self, steps: Sequence[RecipeStep]) -> PackedSettledBatch:
+        """Pure-CPU NumPy packing for settled history steps (safe to run on worker threads)."""
+        return pack_settled_steps(
             steps, operation_ids=self._operation_ids, role_ids=self._role_ids, category_ids=self._category_ids,
-        ))
+        )
+
+    def _settled_vectors(self, steps: Sequence[RecipeStep]) -> torch.Tensor:
+        return self._encode_settled_vectors(self.prepare_settled_steps(steps))
+
+    def _advance_histories_prepared(
+        self,
+        histories: Sequence[CausalCache | None],
+        active: Sequence[int],
+        lengths: Sequence[int],
+        prepared: PackedSettledBatch,
+    ) -> list[CausalCache | None]:
+        caches = list(histories)
+        vectors = self._encode_settled_vectors(prepared)
+        updated = self.history.extend_recurrent_packed(
+            [histories[i] for i in active],
+            vectors,
+            lengths,
+        )
+        for i, cache in zip(active, updated, strict=True):
+            caches[i] = cache
+        return caches
 
     def advance_histories(
         self, histories: Sequence[CausalCache | None], steps: Sequence[Sequence[RecipeStep]],
@@ -1093,15 +1213,8 @@ class RecipePolicy(nn.Module):
         active = [i for i, prefix in enumerate(steps) if prefix]
         if not active:
             return caches
-        vectors = self._settled_vectors([step for i in active for step in steps[i]])
-        updated = self.history.extend_recurrent_packed(
-            [histories[i] for i in active],
-            vectors,
-            [len(steps[i]) for i in active],
-        )
-        for i, cache in zip(active, updated, strict=True):
-            caches[i] = cache
-        return caches
+        prepared = self.prepare_settled_steps([step for i in active for step in steps[i]])
+        return self._advance_histories_prepared(histories, active, [len(steps[i]) for i in active], prepared)
 
     def prepare_history_batch(self, episodes: Sequence[tuple[Sequence[RecipeStep], int]]) -> _PreparedHistoryBatch:
         lengths = tuple(length for _, length in episodes)

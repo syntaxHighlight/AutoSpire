@@ -3,7 +3,8 @@
 from bisect import bisect_left
 from collections import defaultdict, deque
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
 from autospire.recipes import DecisionRecipes, RecipeRelation
@@ -46,6 +47,7 @@ class SceneEncoding:
     owner_tags: tuple[tuple[int, int], ...] = ()
     map_edges: tuple[tuple[int, int], ...] = ()
     map_hops: int = 0
+    _compiled_edges: Any = field(default=None, repr=False, compare=False, hash=False)
 
     def input_position(self, row: int) -> int:
         return row if self.input_rows is None else bisect_left(self.input_rows, row)

@@ -457,6 +457,37 @@ def triton_scene_attention(starts: tuple[int, ...], *, device: torch.device) -> 
     return attend
 
 
+def triton_scene_attention_static(
+    offsets: torch.Tensor,
+    tile_scene: torch.Tensor,
+    tile_start: torch.Tensor,
+    tile_cap: int,
+) -> PackedAttention:
+    """Build a CUDA Graph-safe inference Triton varlen self-attention closure over static index buffers."""
+
+    def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+        qc, kc, vc = q.contiguous(), k.contiguous(), v.contiguous()
+        total_rows, heads, head_dim = qc.shape
+        out = torch.zeros_like(qc)
+        lse = torch.empty((total_rows, heads), dtype=torch.float32, device=qc.device)
+        block_d = _next_pow2_ge16(head_dim)
+        is_fp32 = qc.dtype == torch.float32
+        _triton_scene_attn_fwd[(tile_cap, heads)](
+            qc, kc, vc, out, lse, offsets, tile_scene, tile_start,
+            qc.stride(0), qc.stride(1), qc.stride(2),
+            kc.stride(0), kc.stride(1), kc.stride(2),
+            vc.stride(0), vc.stride(1), vc.stride(2),
+            out.stride(0), out.stride(1), out.stride(2),
+            lse.stride(0), lse.stride(1),
+            head_dim ** -0.5,
+            HEAD_DIM=head_dim, BLOCK_M=_ATTN_BLOCK_M, BLOCK_N=_ATTN_BLOCK_N,
+            BLOCK_D=block_d, IS_FP32=is_fp32,
+        )
+        return out
+
+    return attend
+
+
 # ---------------------------------------------------------------------------
 # 3. Thin segmented readout cross-attention (1 program per (query, head), zero-atomic bwd)
 # ---------------------------------------------------------------------------
@@ -732,3 +763,105 @@ def triton_segmented_readout(
         return result
 
     return attend
+
+
+@triton.jit
+def _triton_grouped_linear_fwd(
+    X, W, BIAS, GROUP_IDS, OUT,
+    M, K, N,
+    stride_xm, stride_xk,
+    stride_wg, stride_wk, stride_wn,
+    stride_bg, stride_bn,
+    stride_om, stride_on,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+):
+    pid_m = tl.program_id(0)
+    pid_n = tl.program_id(1)
+    m_start = pid_m * BLOCK_M
+    offs_m = m_start + tl.arange(0, BLOCK_M)
+    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+    m_mask = offs_m < M
+    n_mask = offs_n < N
+
+    g_first = tl.load(GROUP_IDS + m_start)
+    last_m = tl.minimum(m_start + BLOCK_M, M) - 1
+    g_last = tl.load(GROUP_IDS + last_m)
+
+    if g_first == g_last:
+        acc = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
+        w_base = W + g_first * stride_wg
+        for k_start in range(0, K, BLOCK_K):
+            offs_k = k_start + tl.arange(0, BLOCK_K)
+            k_mask = offs_k < K
+            a = tl.load(
+                X + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xk,
+                mask=m_mask[:, None] & k_mask[None, :], other=0.0,
+            )
+            b = tl.load(
+                w_base + offs_k[:, None] * stride_wk + offs_n[None, :] * stride_wn,
+                mask=k_mask[:, None] & n_mask[None, :], other=0.0,
+            )
+            acc += tl.dot(a, b)
+        b_vec = tl.load(BIAS + g_first * stride_bg + offs_n * stride_bn, mask=n_mask, other=0.0)
+        out = acc + b_vec[None, :]
+    else:
+        row_g = tl.load(GROUP_IDS + offs_m, mask=m_mask, other=-1)
+        out = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
+        for g in range(g_first, g_last + 1):
+            acc = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
+            w_base = W + g * stride_wg
+            for k_start in range(0, K, BLOCK_K):
+                offs_k = k_start + tl.arange(0, BLOCK_K)
+                k_mask = offs_k < K
+                a = tl.load(
+                    X + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xk,
+                    mask=m_mask[:, None] & k_mask[None, :], other=0.0,
+                )
+                b = tl.load(
+                    w_base + offs_k[:, None] * stride_wk + offs_n[None, :] * stride_wn,
+                    mask=k_mask[:, None] & n_mask[None, :], other=0.0,
+                )
+                acc += tl.dot(a, b)
+            b_vec = tl.load(BIAS + g * stride_bg + offs_n * stride_bn, mask=n_mask, other=0.0)
+            out = tl.where((row_g == g)[:, None], acc + b_vec[None, :], out)
+
+    tl.store(
+        OUT + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
+        out.to(OUT.dtype.element_ty),
+        mask=m_mask[:, None] & n_mask[None, :],
+    )
+
+
+def triton_grouped_linear(
+    x: torch.Tensor,
+    w_t: torch.Tensor,
+    bias: torch.Tensor,
+    group_ids: torch.Tensor,
+) -> torch.Tensor:
+    """CUDA-Graph-safe grouped linear: y[m] = x[m] @ w_t[group_ids[m]] + bias[group_ids[m]].
+
+    Assumes ``group_ids`` is monotonically non-decreasing (rows sorted by character).
+    """
+    xc = x.contiguous()
+    wc = w_t.contiguous()
+    bc = bias.contiguous()
+    gc = group_ids.contiguous()
+    m_dim, k_dim = xc.shape
+    n_dim = wc.shape[2]
+    out = torch.empty((m_dim, n_dim), dtype=xc.dtype, device=xc.device)
+    if m_dim == 0 or n_dim == 0:
+        return out
+    block_m, block_n, block_k = 32, 64, 64
+    grid = (triton.cdiv(m_dim, block_m), triton.cdiv(n_dim, block_n))
+    _triton_grouped_linear_fwd[grid](
+        xc, wc, bc, gc, out,
+        m_dim, k_dim, n_dim,
+        xc.stride(0), xc.stride(1),
+        wc.stride(0), wc.stride(1), wc.stride(2),
+        bc.stride(0), bc.stride(1),
+        out.stride(0), out.stride(1),
+        BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k,
+    )
+    return out

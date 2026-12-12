@@ -18,6 +18,7 @@ import torch
 from autospire.config import ModelConfig
 from autospire.json_types import JSONObject
 from autospire.recipes import DecisionRecipes
+from autospire.representation.packing import PackedSettledBatch
 from autospire.representation.recipe_steps import (
     PreparedRecipeDecision,
     RecipeChoiceToken,
@@ -165,6 +166,7 @@ class RecipeActor:
     ) -> tuple[PreparedRecipeDecision, int, float]:
         started = perf_counter()
         prepared = self.model.prepare_decision(decision, layout=cached_layout, character=character)
+        self.model.scene_encoder.precompile(prepared.encoding)
         work = prepared.entities.row_count + prepared.entities.indices.size
         root_work = work + self.model.scene_encoder.rollout_work(prepared.encoding)
         return prepared, root_work, perf_counter() - started
@@ -229,8 +231,31 @@ class RecipeActor:
     def set_producers(self, producers: int) -> None:
         self._producers = producers
 
+    def _prepare_settled_batch(
+        self, batch: Sequence[_Request],
+    ) -> tuple[list[int], list[int], PackedSettledBatch] | None:
+        root_idx = 0
+        active: list[int] = []
+        lengths: list[int] = []
+        flat_steps: list[RecipeStep] = []
+        for item in batch:
+            inputs = item.inputs
+            if isinstance(inputs, _RootInputs):
+                if inputs.unsettled:
+                    active.append(root_idx)
+                    lengths.append(len(inputs.unsettled))
+                    flat_steps.extend(inputs.unsettled)
+                root_idx += 1
+        if not active:
+            return None
+        return active, lengths, self.model.prepare_settled_steps(flat_steps)
+
     @torch.inference_mode()
-    def _sample(self, batch: Sequence[_Request]) -> list[_Draw]:
+    def _sample(
+        self,
+        batch: Sequence[_Request],
+        prepacked_settled: tuple[list[int], list[int], PackedSettledBatch] | None = None,
+    ) -> list[_Draw]:
         roots = []
         prefixes: list[tuple[int, int, RecipePrefixRequest]] = []
         for index, item in enumerate(batch):
@@ -243,9 +268,14 @@ class RecipeActor:
                 prefixes.append((index, next_key, (inputs.state, inputs.ordinal, prefix.selection, prefix.legal, draw)))
         results: dict[int, _Draw] = {}
         if roots:
-            histories = self.model.advance_histories(
-                tuple(item.history for _, item, _, _ in roots), tuple(item.unsettled for _, item, _, _ in roots),
-            )
+            raw_histories = tuple(item.history for _, item, _, _ in roots)
+            if prepacked_settled is not None:
+                active_ids, lengths, prepared_settled = prepacked_settled
+                histories = self.model._advance_histories_prepared(raw_histories, active_ids, lengths, prepared_settled)
+            else:
+                histories = self.model.advance_histories(
+                    raw_histories, tuple(item.unsettled for _, item, _, _ in roots),
+                )
             decisions = self.model.decisions(tuple(item.prepared for _, item, _, _ in roots), histories)
             ordinals_arr, root_logps = self.model.sample_roots_arrays(
                 decisions, tuple(draw for _, _, _, draw in roots),
@@ -301,7 +331,21 @@ class RecipeActor:
             self._wait_total += sum(started - item.queued for item in active)
             self._batches[len(active)] += 1
             try:
-                results = await self.run(partial(self._sample, active))
+                prepacked_settled: tuple[list[int], list[int], PackedSettledBatch] | None = None
+                if (
+                    getattr(self.model.advance_histories, "__func__", None) is RecipePolicy.advance_histories
+                    and any(isinstance(item.inputs, _RootInputs) and item.inputs.unsettled for item in active)
+                ):
+                    prep_started = perf_counter()
+                    prepacked_settled = await asyncio.get_running_loop().run_in_executor(
+                        self._prepare_executor, self._prepare_settled_batch, active,
+                    )
+                    self._preparation_total += perf_counter() - prep_started
+                device_started = perf_counter()
+                try:
+                    results = await self.run(partial(self._sample, active, prepacked_settled))
+                finally:
+                    self._device_total += perf_counter() - device_started
             except Exception as error:  # noqa: BLE001 - Forward device failures to every owning request.
                 for item in active:
                     if not item.result.done():
@@ -310,5 +354,3 @@ class RecipeActor:
                 for item, result in zip(active, results, strict=True):
                     if not item.result.done():
                         item.result.set_result(result)
-            finally:
-                self._device_total += perf_counter() - started

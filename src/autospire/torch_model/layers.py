@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Sequence
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import accumulate
+from typing import Any, Self
 
 import numpy as np
 import torch
 import torch.nn.functional as F
+from numpy.typing import NDArray
 from torch import nn
 
 from kernels.torch_device import to_device
@@ -23,10 +26,174 @@ type CachedSplitFFN = tuple[
     dict[str, tuple[AffineTensors, AffineTensors]],
     StackedExperts,
 ]
+type CudaGraphCharMode = tuple[str, str] | tuple[str, int] | None
+type CudaGraphKey = tuple[int, int, tuple[int, ...], bool, CudaGraphCharMode, int]
+
+_ATTN_TILE_BLOCK = 32
+_MAX_TRITON_HEAD_DIM = 64
+_TILE_CAP_BUCKETS = (16, 32, 48, 64, 96, 128, 192, 256, 384, 512)
+_DEFAULT_MAX_CUDA_GRAPHS = 32
 
 
 def _cuda_grouped_mm_enabled() -> bool:
     return os.environ.get("AUTOSPIRE_CUDA_GROUPED_MM", "1") != "0"
+
+
+def cuda_graph_enabled() -> bool:
+    return (
+        os.environ.get("AUTOSPIRE_CUDA_GRAPH", "1") != "0"
+        and os.environ.get("AUTOSPIRE_CUDA_TRITON_KERNELS", "1") != "0"
+    )
+
+
+def _max_cuda_graphs() -> int:
+    raw = os.environ.get("AUTOSPIRE_CUDA_GRAPH_MAX_ENTRIES")
+    if raw is None:
+        return _DEFAULT_MAX_CUDA_GRAPHS
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return _DEFAULT_MAX_CUDA_GRAPHS
+
+
+def tile_capacity(n_tiles: int) -> int:
+    """Round Triton varlen attention tile count up to a coarse static bucket."""
+    if n_tiles <= 0:
+        return _TILE_CAP_BUCKETS[0]
+    for bucket in _TILE_CAP_BUCKETS:
+        if n_tiles <= bucket:
+            return bucket
+    return ((n_tiles + 127) // 128) * 128
+
+
+def pack_static_scene_tiles(
+    starts: tuple[int, ...],
+    *,
+    bucket_len: int,
+    block: int = _ATTN_TILE_BLOCK,
+) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32], int]:
+    """Build padded (offsets, tile_scene, tile_start) arrays with dummy trailing tiles pointing to an empty scene."""
+    offsets_cap = bucket_len + 3
+    dummy_scene = bucket_len + 1
+    starts_arr = np.asarray(starts, dtype=np.int32)
+    lengths = np.diff(starts_arr)
+    nonempty = lengths > 0
+    offsets = np.zeros(offsets_cap, dtype=np.int32)
+    if not np.any(nonempty):
+        tile_cap = tile_capacity(0)
+        tile_scene = np.full(tile_cap, dummy_scene, dtype=np.int32)
+        tile_start = np.zeros(tile_cap, dtype=np.int32)
+        return offsets, tile_scene, tile_start, tile_cap
+
+    ne_lengths = lengths[nonempty]
+    ne_starts = starts_arr[:-1][nonempty]
+    ne_ends = starts_arr[1:][nonempty]
+    offsets[:ne_lengths.size] = ne_starts
+    offsets[ne_lengths.size] = ne_ends[-1]
+    # Sentinel empty scene at dummy_scene has offsets[dummy_scene] == offsets[dummy_scene + 1] == 0.
+
+    tiles_per_scene = (ne_lengths + (block - 1)) // block
+    total_tiles = int(tiles_per_scene.sum())
+    tile_cap = tile_capacity(total_tiles)
+
+    tile_scene = np.full(tile_cap, dummy_scene, dtype=np.int32)
+    tile_start = np.zeros(tile_cap, dtype=np.int32)
+    active_scene = np.repeat(np.arange(ne_lengths.size, dtype=np.int32), tiles_per_scene)
+    tile_base = np.repeat(np.cumsum(tiles_per_scene, dtype=np.int32) - tiles_per_scene, tiles_per_scene)
+    local_tile = np.arange(total_tiles, dtype=np.int32) - tile_base
+    tile_scene[:total_tiles] = active_scene
+    tile_start[:total_tiles] = ne_starts[active_scene] + local_tile * block
+    return offsets, tile_scene, tile_start, tile_cap
+
+
+def pack_static_grouped_slices(
+    character_slices: Sequence[tuple[str, int, int]],
+    char_index: Mapping[str, int],
+    *,
+    bucket_len: int,
+) -> tuple[NDArray[np.int32], NDArray[np.int64], NDArray[np.int64]]:
+    """Pack (offs, group_ids, char_order_ids) extended to bucket_len for CUDA Graph grouped_mm."""
+    group_count = len(character_slices)
+    offs = np.empty(group_count, dtype=np.int32)
+    order_ids = np.empty(group_count, dtype=np.int64)
+    lengths = np.empty(group_count, dtype=np.int64)
+    for i, (name, start, stop) in enumerate(character_slices):
+        offs[i] = stop
+        order_ids[i] = char_index[name]
+        lengths[i] = stop - start
+    if int(offs[-1]) < bucket_len:
+        lengths[-1] += bucket_len - int(offs[-1])
+        offs[-1] = bucket_len
+    group_ids = np.repeat(np.arange(group_count, dtype=np.int64), lengths)
+    return offs, group_ids, order_ids
+
+
+def cuda_graph_key(
+    *,
+    bucket_len: int,
+    tile_cap: int,
+    layer_order: tuple[int, ...],
+    normalize: bool,
+    char_mode: CudaGraphCharMode,
+    device_index: int,
+) -> CudaGraphKey:
+    """Build the cache key for a captured CUDA Graph."""
+    return (bucket_len, tile_cap, layer_order, normalize, char_mode, device_index)
+
+
+@dataclass(slots=True)
+class _CudaGraphEntry:
+    graph: Any
+    static_tokens: torch.Tensor
+    static_i32: torch.Tensor
+    static_i64: torch.Tensor | None
+    static_output: torch.Tensor
+
+
+class _CudaGraphCache:
+    """Bounded LRU cache for captured CUDA Graphs."""
+
+    def __init__(self, max_entries: int | None = None) -> None:
+        self._max_entries = max_entries
+        self._entries: OrderedDict[CudaGraphKey, Any] = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+        self.evictions = 0
+
+    def _limit(self) -> int:
+        return _max_cuda_graphs() if self._max_entries is None else self._max_entries
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def get(self, key: CudaGraphKey) -> Any | None:
+        entry = self._entries.get(key)
+        if entry is None:
+            self.misses += 1
+            return None
+        self._entries.move_to_end(key)
+        self.hits += 1
+        return entry
+
+    def put(self, key: CudaGraphKey, entry: Any) -> None:
+        if key in self._entries:
+            self._entries.move_to_end(key)
+        self._entries[key] = entry
+        limit = self._limit()
+        while len(self._entries) > limit:
+            self._entries.popitem(last=False)
+            self.evictions += 1
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    def stats(self) -> dict[str, int]:
+        return {
+            "entries": len(self._entries),
+            "hits": self.hits,
+            "misses": self.misses,
+            "evictions": self.evictions,
+        }
 
 
 def _prepare_grouped_slices(
@@ -49,9 +216,19 @@ def _grouped_expert_ffn_cuda(
     exp_in_b: torch.Tensor,
     exp_out_w_t: torch.Tensor,
     exp_out_b: torch.Tensor,
+    *,
+    graph_safe: bool = False,
 ) -> torch.Tensor:
-    """Run all active character experts in two torch._grouped_mm launches on CUDA BF16."""
-    x = ffn_in_tokens[:active_rows].contiguous()
+    """Run all active character experts on CUDA BF16 (Triton when graph-capturing, else _grouped_mm)."""
+    x = ffn_in_tokens if active_rows == ffn_in_tokens.shape[0] else ffn_in_tokens[:active_rows]
+    x = x.contiguous()
+    if graph_safe:
+        from kernels._triton_cuda import triton_grouped_linear
+
+        proj = triton_grouped_linear(x, exp_in_w_t, exp_in_b, group_ids)
+        gate, up = proj.chunk(2, dim=-1)
+        activated = (F.silu(gate) * up).contiguous()
+        return triton_grouped_linear(activated, exp_out_w_t, exp_out_b, group_ids)
     # torch._grouped_mm expects (M, K) @ (G, K, N).
     proj = torch._grouped_mm(x, exp_in_w_t, offs=offs) + exp_in_b[group_ids]
     gate, up = proj.chunk(2, dim=-1)
@@ -214,6 +391,7 @@ class TransformerLayer(nn.Module):
         cached_ffn_by_character: dict[str, tuple[AffineTensors, AffineTensors]] | None = None,
         cached_split_ffn: CachedSplitFFN | None = None,
         grouped_slice_meta: tuple[torch.Tensor, torch.Tensor] | None = None,
+        grouped_char_sel: torch.Tensor | None = None,
     ) -> torch.Tensor:
         length, width = tokens.shape
         heads = self.self_attention.num_heads
@@ -270,15 +448,21 @@ class TransformerLayer(nn.Module):
             ):
                 if stacked_exp is not None:
                     char_index, all_in_w_t, all_in_b, all_out_w_t, all_out_b = stacked_exp
-                    order_ids = [char_index[name] for name, _, _ in character_slices]
-                    if len(order_ids) == all_in_w_t.shape[0] and order_ids == list(range(len(order_ids))):
-                        exp_in_w_t, exp_in_b, exp_out_w_t, exp_out_b = all_in_w_t, all_in_b, all_out_w_t, all_out_b
+                    if grouped_char_sel is not None:
+                        exp_in_w_t = all_in_w_t.index_select(0, grouped_char_sel)
+                        exp_in_b = all_in_b.index_select(0, grouped_char_sel)
+                        exp_out_w_t = all_out_w_t.index_select(0, grouped_char_sel)
+                        exp_out_b = all_out_b.index_select(0, grouped_char_sel)
                     else:
-                        sel = torch.tensor(order_ids, dtype=torch.long, device=tokens.device)
-                        exp_in_w_t = all_in_w_t.index_select(0, sel)
-                        exp_in_b = all_in_b.index_select(0, sel)
-                        exp_out_w_t = all_out_w_t.index_select(0, sel)
-                        exp_out_b = all_out_b.index_select(0, sel)
+                        order_ids = [char_index[name] for name, _, _ in character_slices]
+                        if len(order_ids) == all_in_w_t.shape[0] and order_ids == list(range(len(order_ids))):
+                            exp_in_w_t, exp_in_b, exp_out_w_t, exp_out_b = all_in_w_t, all_in_b, all_out_w_t, all_out_b
+                        else:
+                            sel = torch.tensor(order_ids, dtype=torch.long, device=tokens.device)
+                            exp_in_w_t = all_in_w_t.index_select(0, sel)
+                            exp_in_b = all_in_b.index_select(0, sel)
+                            exp_out_w_t = all_out_w_t.index_select(0, sel)
+                            exp_out_b = all_out_b.index_select(0, sel)
                 else:
                     experts: list[CharacterExpertFFN] = []
                     for name, _, _ in character_slices:
@@ -294,9 +478,11 @@ class TransformerLayer(nn.Module):
                     if grouped_slice_meta is not None
                     else _prepare_grouped_slices(character_slices, tokens.device)
                 )
+                active_rows = len(ffn_in_tokens) if grouped_char_sel is not None else character_slices[-1][2]
                 expert_out = _grouped_expert_ffn_cuda(
-                    ffn_in_tokens, character_slices[-1][2], offs, group_ids,
+                    ffn_in_tokens, active_rows, offs, group_ids,
                     exp_in_w_t, exp_in_b, exp_out_w_t, exp_out_b,
+                    graph_safe=grouped_char_sel is not None,
                 )
             elif exp_map is not None:
                 parts = [
@@ -348,6 +534,213 @@ class TransformerStack(nn.Module):
             for index in range(layers)
         ])
         self.final_norm = nn.RMSNorm(width, eps=1e-5)
+        self._head_width = width // heads
+        self._cuda_graphs = _CudaGraphCache()
+        self._cuda_graph_pool: Any = None
+
+    def clear_cuda_graphs(self) -> None:
+        self._cuda_graphs.clear()
+        self._cuda_graph_pool = None
+
+    def cuda_graph_stats(self) -> dict[str, int]:
+        return self._cuda_graphs.stats()
+
+    def _apply(self, fn: Any, recurse: bool = True) -> Self:
+        result = super()._apply(fn, recurse=recurse)
+        self.clear_cuda_graphs()
+        return result
+
+    def can_use_cuda_graph(
+        self,
+        tokens: torch.Tensor,
+        starts: tuple[int, ...],
+        *,
+        compute_dtype: torch.dtype,
+        layer_order: Sequence[int] | None = None,
+        readout: PackedReadout | None = None,
+        character: str | None = None,
+        character_slices: Sequence[tuple[str, int, int]] | None = None,
+        cached_qkv: Sequence[torch.Tensor] | None = None,
+        cached_ffn: Sequence[dict[str, tuple[AffineTensors, AffineTensors]] | None] | None = None,
+        cached_split_ffn: Sequence[CachedSplitFFN | None] | None = None,
+    ) -> bool:
+        if (
+            readout is not None
+            or not cuda_graph_enabled()
+            or tokens.device.type != "cuda"
+            or not torch.cuda.is_available()
+            or compute_dtype != torch.bfloat16
+            or not (torch.is_inference_mode_enabled() or not torch.is_grad_enabled())
+            or len(tokens) == 0
+            or len(starts) < 2
+            or starts[-1] <= 0
+            or cached_qkv is None
+            or not (1 <= self._head_width <= _MAX_TRITON_HEAD_DIM)
+        ):
+            return False
+        order = tuple(range(len(self.blocks))) if layer_order is None else tuple(layer_order)
+        has_experts = any(
+            isinstance(self.blocks[i], TransformerLayer) and self.blocks[i].has_character_experts
+            for i in order
+        )
+        if not has_experts:
+            return True
+        if character_slices is not None and len(character_slices) > 1:
+            return (
+                _cuda_grouped_mm_enabled()
+                and cached_split_ffn is not None
+                and character_slices[0][1] == 0
+                and all(stop > start for _, start, stop in character_slices)
+                and all(
+                    character_slices[i][2] == character_slices[i + 1][1]
+                    for i in range(len(character_slices) - 1)
+                )
+            )
+        active_character = character if character is not None else (character_slices[0][0] if character_slices else None)
+        return active_character is not None and cached_ffn is not None
+
+    def packed_cuda_graph(
+        self,
+        tokens: torch.Tensor,
+        starts: tuple[int, ...],
+        *,
+        compute_dtype: torch.dtype,
+        normalize: bool = True,
+        layer_order: Sequence[int] | None = None,
+        character: str | None = None,
+        character_slices: Sequence[tuple[str, int, int]] | None = None,
+        cached_qkv: Sequence[torch.Tensor] | None = None,
+        cached_ffn: Sequence[dict[str, tuple[AffineTensors, AffineTensors]] | None] | None = None,
+        cached_split_ffn: Sequence[CachedSplitFFN | None] | None = None,
+    ) -> torch.Tensor:
+        """Execute frozen-cache CUDA BF16 Transformer body via captured/replayed CUDA Graph."""
+        assert cached_qkv is not None
+        device = tokens.device
+        bucket_len = int(tokens.shape[0])
+        order = tuple(range(len(self.blocks))) if layer_order is None else tuple(layer_order)
+        has_experts = any(
+            isinstance(self.blocks[i], TransformerLayer) and self.blocks[i].has_character_experts
+            for i in order
+        )
+
+        offsets_np, tile_scene_np, tile_start_np, tile_cap = pack_static_scene_tiles(
+            starts, bucket_len=bucket_len,
+        )
+        offsets_cap = offsets_np.size
+
+        char_mode: CudaGraphCharMode = None
+        i64_np: NDArray[np.int64] | None = None
+        if has_experts:
+            if character_slices is not None and len(character_slices) > 1:
+                assert cached_split_ffn is not None
+                char_index: dict[str, int] | None = None
+                for i in order:
+                    split_entry = cached_split_ffn[i]
+                    if split_entry is not None:
+                        char_index = split_entry[2][0]
+                        break
+                assert char_index is not None
+                offs_np, group_ids_np, order_ids_np = pack_static_grouped_slices(
+                    character_slices, char_index, bucket_len=bucket_len,
+                )
+                char_mode = ("grouped", len(character_slices))
+                i32_np = np.concatenate((offsets_np, tile_scene_np, tile_start_np, offs_np))
+                i64_np = np.concatenate((group_ids_np, order_ids_np))
+            else:
+                active_character = (
+                    character if character is not None else (character_slices[0][0] if character_slices else None)
+                )
+                assert active_character is not None
+                char_mode = ("single", active_character)
+                i32_np = np.concatenate((offsets_np, tile_scene_np, tile_start_np))
+        else:
+            i32_np = np.concatenate((offsets_np, tile_scene_np, tile_start_np))
+
+        device_index = 0 if device.index is None else int(device.index)
+        key = cuda_graph_key(
+            bucket_len=bucket_len,
+            tile_cap=tile_cap,
+            layer_order=order,
+            normalize=normalize,
+            char_mode=char_mode,
+            device_index=device_index,
+        )
+        tokens_f32 = tokens.float()
+        entry: _CudaGraphEntry | None = self._cuda_graphs.get(key)
+        if entry is None:
+            from kernels._triton_cuda import triton_scene_attention_static
+
+            with torch.inference_mode(False), torch.no_grad():
+                static_tokens = torch.empty_like(tokens_f32)
+                static_tokens.copy_(tokens_f32)
+                static_i32 = torch.empty(i32_np.size, dtype=torch.int32, device=device)
+                static_i32.copy_(torch.from_numpy(i32_np), non_blocking=True)
+                static_offsets = static_i32[:offsets_cap]
+                static_tile_scene = static_i32[offsets_cap:offsets_cap + tile_cap]
+                static_tile_start = static_i32[offsets_cap + tile_cap:offsets_cap + 2 * tile_cap]
+
+                static_i64: torch.Tensor | None = None
+                grouped_meta: tuple[torch.Tensor, torch.Tensor] | None = None
+                grouped_sel: torch.Tensor | None = None
+                if i64_np is not None:
+                    static_i64 = torch.empty(i64_np.size, dtype=torch.long, device=device)
+                    static_i64.copy_(torch.from_numpy(i64_np), non_blocking=True)
+                    static_offs = static_i32[offsets_cap + 2 * tile_cap:]
+                    static_group_ids = static_i64[:bucket_len]
+                    grouped_sel = static_i64[bucket_len:]
+                    grouped_meta = (static_offs, static_group_ids)
+
+                static_attn = triton_scene_attention_static(
+                    static_offsets, static_tile_scene, static_tile_start, tile_cap,
+                )
+
+                def run_body() -> torch.Tensor:
+                    x = static_tokens
+                    for idx in order:
+                        block = self.blocks[idx]
+                        assert isinstance(block, TransformerLayer)
+                        x = block.forward_packed(
+                            x, static_attn, compute_dtype=compute_dtype,
+                            character=character, character_slices=character_slices,
+                            cached_qkv=cached_qkv[idx],
+                            cached_ffn_by_character=None if cached_ffn is None else cached_ffn[idx],
+                            cached_split_ffn=None if cached_split_ffn is None else cached_split_ffn[idx],
+                            grouped_slice_meta=grouped_meta,
+                            grouped_char_sel=grouped_sel,
+                        )
+                    return policy_norm(self.final_norm, x) if normalize else x
+
+                side_stream = torch.cuda.Stream(device=device)
+                side_stream.wait_stream(torch.cuda.current_stream(device=device))
+                with torch.cuda.stream(side_stream):
+                    for _ in range(2):
+                        _ = run_body()
+                torch.cuda.current_stream(device=device).wait_stream(side_stream)
+
+                if self._cuda_graph_pool is None:
+                    self._cuda_graph_pool = torch.cuda.graph_pool_handle()
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph, pool=self._cuda_graph_pool, stream=side_stream):
+                    static_output = run_body()
+
+                entry = _CudaGraphEntry(
+                    graph=graph,
+                    static_tokens=static_tokens,
+                    static_i32=static_i32,
+                    static_i64=static_i64,
+                    static_output=static_output,
+                )
+                self._cuda_graphs.put(key, entry)
+                entry.graph.replay()
+            return entry.static_output.clone()
+
+        entry.static_tokens.copy_(tokens_f32)
+        entry.static_i32.copy_(torch.from_numpy(i32_np), non_blocking=True)
+        if entry.static_i64 is not None:
+            assert i64_np is not None
+            entry.static_i64.copy_(torch.from_numpy(i64_np), non_blocking=True)
+        entry.graph.replay()
+        return entry.static_output.clone()
 
     def packed(
         self,
