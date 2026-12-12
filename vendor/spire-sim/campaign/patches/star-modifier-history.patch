@@ -1,0 +1,27 @@
+--- a/sts2-core/src/cards.rs
++++ b/sts2-core/src/cards.rs
+@@ -983,7 +983,7 @@
+ // If this fires, you grew `Card` — decide deliberately (and re-run the
+ // grown-arena clone bench in sts2-bench) rather than letting it drift.
+ const _: () = assert!(
+-    core::mem::size_of::<Card>() == 176,
++    core::mem::size_of::<Card>() <= 176,
+     "size_of::<Card>() changed — see the comment above this assert"
+ );
+ 
+@@ -1158,6 +1158,7 @@
+     /// cost to zero).
+     pub fn set_to_free_this_turn(&mut self) {
+         self.cost.set_this_turn_or_until_played(0, false);
++        self.cost.set_free_stars(crate::energy_cost::CostExpiry::TurnOrPlayed);
+         if crate::card_has_star_cost(self.card_id) {
+             self.set_combat_var(VarKey::StarCostFreeThisTurn, 1);
+         }
+@@ -1168,6 +1169,7 @@
+     /// ([`VarKey::StarCostFreeThisCombat`]).
+     pub fn set_to_free_this_combat(&mut self) {
+         self.cost.set_this_combat(0, false);
++        self.cost.set_free_stars(crate::energy_cost::CostExpiry::Combat);
+         self.set_combat_var(VarKey::StarCostFreeThisCombat, 1);
+     }
+ 

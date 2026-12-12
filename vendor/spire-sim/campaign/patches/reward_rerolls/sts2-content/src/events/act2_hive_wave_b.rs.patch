@@ -1,0 +1,77 @@
+--- a/act2_hive_wave_b.rs
++++ b/act2_hive_wave_b.rs
+@@ -1005,6 +1005,34 @@
+     .collect()
+ }
+ 
++pub fn future_of_potions_cards(state: &mut RunState, rarity: CardRarity, card_type: CardType) -> Vec<sts2_core::cards::Card> {
++    let mut pool = future_of_potions_pool(state, rarity, card_type);
++    let mut options: Vec<CardId> = Vec::with_capacity(3);
++    for _ in 0..3 {
++        if pool.is_empty() {
++            break;
++        }
++        let len = i32::try_from(pool.len()).unwrap_or(1);
++        let idx = usize::try_from(state.rng.rewards.next_int_exclusive(0, len)).unwrap_or(0);
++        options.push(pool.remove(idx));
++    }
++    if options.is_empty() {
++        return Vec::new();
++    }
++    let version = state.game_version;
++    let cards: Vec<sts2_core::cards::Card> = options
++        .into_iter()
++        .filter_map(|id| crate::cards::v0111::card_pod_for(id, false, version))
++        .collect();
++    let mut cards = state.offer_card_slate(cards, true);
++    for card in &mut cards {
++        if !card.upgraded {
++            card.upgrade_for(version);
++        }
++    }
++    cards
++}
++
+ /// C# `TheFutureOfPotions.Trade(potion)`: discard it, then offer three cards
+ /// of the matched rarity and type, every one UPGRADED.
+ ///
+@@ -1029,35 +1057,13 @@
+     // C# uniform odds: three DISTINCT picks from the filtered pool, on the
+     // rewards stream (`CardReward` rolls there). `NoRarityModification` means
+     // no rarity roll precedes each pick, so it is one draw per card.
+-    let mut pool = future_of_potions_pool(state, rarity, card_type);
+-    let mut options: Vec<CardId> = Vec::with_capacity(3);
+-    for _ in 0..3 {
+-        if pool.is_empty() {
+-            break;
+-        }
+-        let len = i32::try_from(pool.len()).unwrap_or(1);
+-        let idx = usize::try_from(state.rng.rewards.next_int_exclusive(0, len)).unwrap_or(0);
+-        options.push(pool.remove(idx));
+-    }
+-    if options.is_empty() {
+-        return EventOutcome::finished("The machine had nothing to give.");
+-    }
+-    let count = options.len();
+-    let version = state.game_version;
+-    let cards: Vec<sts2_core::cards::Card> = options
+-        .into_iter()
+-        .filter_map(|id| crate::cards::v0111::card_pod_for(id, false, version))
+-        .collect();
+-    let mut cards = state.offer_card_slate(cards, true);
+-    for card in &mut cards {
+-        if !card.upgraded {
+-            card.upgrade_for(version);
+-        }
+-    }
++    let cards = future_of_potions_cards(state,rarity,card_type);
++    if cards.is_empty() { return EventOutcome::finished("The machine had nothing to give."); }
++    let count = cards.len();
+     state
+         .pending_rewards
+         .push(sts2_core::runstate::Reward::Card(
+-            sts2_core::runstate::CardReward::from_cards(&cards),
++            sts2_core::runstate::CardReward::from_cards(&cards).with_reroll(sts2_core::runstate::CardRewardPreset::PotionTrade(rarity.reward_bucket(),card_type)),
+         ));
+     EventOutcome::finished(format!(
+         "Fed the machine a potion for {count} upgraded cards to choose from."

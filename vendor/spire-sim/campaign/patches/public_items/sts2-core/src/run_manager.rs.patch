@@ -1,0 +1,10 @@
+--- a/sts2-core/src/run_manager.rs
++++ b/sts2-core/src/run_manager.rs
+@@ -3650,4 +3650,7 @@
+         self.combat = Some(combat);
+         self.phase = Phase::Combat;
++        if std::mem::take(&mut self.run_state.pending_planisphere_combat_flash) {
++            self.combat.as_mut().expect("new combat").relics.record_public_flash(crate::RelicKind::Planisphere, 1);
++        }
+         if over {
+             return self.exit_combat_and_transition();

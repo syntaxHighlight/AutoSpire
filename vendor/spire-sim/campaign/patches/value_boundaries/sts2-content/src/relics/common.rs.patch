@@ -1,0 +1,15 @@
+--- common.rs
++++ common.rs
+@@ -751,8 +751,10 @@
+         .or_insert(0);
+     *counter += 1;
+-    if *counter < BOOK_OF_FIVE_RINGS_CARDS_THRESHOLD {
++    if *counter % BOOK_OF_FIVE_RINGS_CARDS_THRESHOLD != 0 {
+         return EffectResult::Resolved;
+     }
+-    *counter = 0;
++    if rs.game_version < sts2_core::GameVersion::V0_114_0 {
++        *counter = 0;
++    }
+     if rs.current_hp <= 0 {
+         return EffectResult::Resolved;

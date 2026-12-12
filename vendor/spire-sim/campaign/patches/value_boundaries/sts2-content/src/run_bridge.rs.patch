@@ -1,0 +1,15 @@
+--- run_bridge.rs
++++ run_bridge.rs
+@@ -476,5 +476,11 @@
+     let first_uid = u32::try_from(state.cards.len() + 1).expect("cards arena fits in u32");
+     for card in rs.master_deck.iter().rev() {
+-        let _ = state.add_card_to_draw_pile(*card);
++        // Serialization metadata belongs to the master card, not its combat copy.
++        let mut combat_card = *card;
++        if combat_card.combat_var(sts2_core::cards::VarKey::FloorAddedToDeck) != 0 {
++            combat_card.combat_vars = card.combat_vars.iter()
++                .filter(|(key, _)| *key != sts2_core::cards::VarKey::FloorAddedToDeck).collect();
++        }
++        let _ = state.add_card_to_draw_pile(combat_card);
+     }
+     state.deck_link = Some(sts2_core::DeckLink {

@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/stone_calendar.rs
++++ sts2-core/src/relic_effects/stone_calendar.rs
+@@ -15,6 +15,7 @@
+     if !player_owns_relic(state, crate::RelicKind::StoneCalendar) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::StoneCalendar, state.round);
+     let _ = deal_damage_to_all_alive_enemies(state, 52, ValueProps::UNPOWERED, None);
+     EffectResult::Resolved
+ }

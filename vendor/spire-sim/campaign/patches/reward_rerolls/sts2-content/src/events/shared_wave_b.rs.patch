@@ -1,0 +1,11 @@
+--- a/shared_wave_b.rs
++++ b/shared_wave_b.rs
+@@ -2138,7 +2138,7 @@
+         let cards = state.offer_card_slate(cards, true);
+         state
+             .pending_rewards
+-            .push(Reward::Card(CardReward::from_cards(&cards)));
++            .push(Reward::Card(CardReward::from_cards(&cards).with_reroll(sts2_core::runstate::CardRewardPreset::Trial)));
+     }
+     EventOutcome::finished("Guilty: gained Doubt and two card rewards.")
+ }

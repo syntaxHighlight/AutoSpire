@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/kusarigama.rs
++++ sts2-core/src/relic_effects/kusarigama.rs
+@@ -50,6 +50,7 @@
+         return EffectResult::NotImplemented;
+     };
+     if new_count % KUSARIGAMA_ATTACK_THRESHOLD == 0 {
++        state.relics.record_public_flash(crate::RelicKind::Kusarigama, state.round);
+         if let Some(target) = crate::card_effects::pick_random_alive_enemy(state) {
+             // C# Kusarigama `DamageVar(6m, ValueProp.Unpowered)` — the relic's
+             // proc damage does NOT scale with Strength (round-8 OVICOPTER

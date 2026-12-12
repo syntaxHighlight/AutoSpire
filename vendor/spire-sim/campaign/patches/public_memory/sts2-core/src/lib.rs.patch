@@ -1,0 +1,43 @@
+--- sts2-core/src/lib.rs
++++ sts2-core/src/lib.rs
+@@ -1767,2 +1767,4 @@
+     pub draw: SmallVec<[CardUid; 32]>,
++    /// Facts licensed by visible CardPileCmd placements. Reading the hidden permutation is unnecessary.
++    pub public_draw: crate::cards::PublicDrawKnowledge,
+     pub discard: SmallVec<[CardUid; 32]>,
+@@ -2241,2 +2243,3 @@
+             play,
++            public_draw,
+             pinned_top,
+@@ -2283,2 +2286,3 @@
+             play: clone_copy_sv(play),
++            public_draw: public_draw.clone(),
+             pinned_top: clone_copy_sv(pinned_top),
+@@ -4624,2 +4628,4 @@
+     /// per combat, exactly like `record_card_play_log`.
++    /// Public displays recorded when enemies began acting, promoted after their side ended.
++    pub public_enemy_memory: crate::monster_ai::PublicEnemyMemory,
+     pub event_log: crate::event_log::EventLog,
+@@ -4768,2 +4774,3 @@
+             event_log,
++            public_enemy_memory,
+             resolving_auto_play,
+@@ -4836,2 +4843,3 @@
+             event_log: event_log.clone(),
++            public_enemy_memory: public_enemy_memory.clone(),
+             resolving_auto_play: *resolving_auto_play,
+@@ -9712,2 +9720,3 @@
+                 self.player.hand.remove(0);
++                self.player.public_draw.placed(uid,true,self.player.draw.len());
+                 self.player.draw.insert(0, uid);
+@@ -11872,4 +11881,6 @@
+             let insert_at = self.run_rng.shuffle.next_int(0, len as i32) as usize;
++            self.player.public_draw.unknown_added(len);
+             self.player.draw.insert(insert_at, uid);
+         } else {
++            self.player.public_draw.placed(uid,true,self.player.draw.len());
+             self.player.draw.insert(0, uid);
+@@ -14687,2 +14698,3 @@
+     if removed {
++        state.player.public_draw.placed(uid,true,state.player.draw.len());
+         state.player.draw.insert(0, uid);

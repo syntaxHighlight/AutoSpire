@@ -1,0 +1,19 @@
+--- sts2-core/src/run_manager.rs
++++ sts2-core/src/run_manager.rs
+@@ -3046,4 +3046,7 @@
+             }
+             (Phase::Event, RunAction::EventChoice { idx }) => self.do_event_choice(idx),
++            (Phase::Treasure, RunAction::CollectTreasure) if self.run_state.reward_screen && !self.run_state.game_mode.is_blitz() => {
++                self.resolve_treasure_room()
++            }
+             (Phase::Treasure, RunAction::CollectTreasure) => {
+                 // Open the chest. `enter_treasure` queued the relic via
+@@ -3294,4 +3297,8 @@
+             crate::runstate::RoomType::RestSite => {
+                 self.enter_rest_site();
++                ActionResult::Advanced
++            }
++            crate::runstate::RoomType::Treasure if self.run_state.reward_screen && !self.run_state.game_mode.is_blitz() => {
++                self.phase = Phase::Treasure;
+                 ActionResult::Advanced
+             }

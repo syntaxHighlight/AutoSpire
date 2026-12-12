@@ -1,0 +1,62 @@
+--- run_manager.rs
++++ run_manager.rs
+@@ -761,4 +761,6 @@
+ #[non_exhaustive]
+ pub struct RunManager {
++    /// Fresh fight practice rerolls only once the original map node has resolved.
++    pub practice_reseed: Option<(u64, fn(&mut crate::run_rng_set::RunRngSet, u64))>,
+     pub milestone_sequence: u32,
+     pub emitted_milestones: Vec<RunMilestone>,
+@@ -1273,4 +1275,5 @@
+             run_state,
+             combat: None,
++            practice_reseed: None,
+             milestone_sequence: 0,
+             emitted_milestones: Vec::new(),
+@@ -1489,4 +1492,36 @@
+     pub const fn phase(&self) -> Phase {
+         self.phase
++    }
++
++    /// Expose a loaded persisted room as a map without collecting any room rewards.
++    pub fn load_value_map(&mut self) {
++        self.combat = None;
++        self.phase = Phase::MapChoice;
++        self.run_state.is_over = false;
++        self.run_state.player_won = false;
++        self.run_state.current_event = None;
++        self.debug_clear_pending_choices();
++        self.reward_screen = None;
++        self.outer_reward_screens.clear();
++        self.reward_screen_must_take = false;
++        self.card_reward_bundles = None;
++        self.card_reward_options.clear();
++        self.card_reward_upgraded.clear();
++        self.card_reward_enchantments.clear();
++        self.card_offer_choose_screen = false;
++        self.card_offer_can_skip = true;
++        self.pending_choose_screen_post_add.clear();
++        self.boss_relic_options.clear();
++        self.shop_inventory = None;
++        self.blitz_shop = None;
++        self.blitz_pick = None;
++        self.blitz_chest = None;
++        self.pending_boss_act_advance = false;
++        self.pending_run_win = false;
++        self.resume_event_after_rewards = false;
++        self.resume_shop_after_rewards = None;
++        self.parasol_resume = None;
++        self.resume_rest_site_after_rewards = false;
++        self.emitted_milestones.clear();
+     }
+ 
+@@ -3303,4 +3338,9 @@
+             point_type.to_room_type()
+         };
++        if matches!(resolved, crate::runstate::RoomType::Monster | crate::runstate::RoomType::Elite | crate::runstate::RoomType::Boss) {
++            if let Some((seed, reseed)) = self.practice_reseed.take() {
++                reseed(&mut self.run_state.rng, seed);
++            }
++        }
+         // v0.111.0 (GH #793): `Hook.BeforeRoomEntered` runs after the room is
+         // pushed and before it is entered (decomp RunManager.cs:1228-1231);

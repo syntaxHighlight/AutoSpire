@@ -1,0 +1,23 @@
+--- sts2-core/src/combat_loop.rs
++++ sts2-core/src/combat_loop.rs
+@@ -1456,6 +1456,12 @@
+         );
+     }
+     // The count is final: v0.107.1 Pollinous Core's `AfterModifyingHandDraw`.
++    // The native hand-draw modifier flashes after all passive modifications.
++    if state.round > 1 && state.relics.owns(crate::RelicKind::Pocketwatch)
++        && state.combat_log.card_plays_finished_last_player_turn <= 3
++    {
++        state.relics.record_public_flash(crate::RelicKind::Pocketwatch, state.round);
++    }
+     crate::relic_effects::pendulum::pollinous_core_after_modifying_hand_draw_v0107(state);
+     hooks::draw_cards_next_turn_after_modifying_hand_draw_v0113(state);
+     // Card-side `BeforeHandDraw`: Bolas / ThrummingHatchet return themselves
+@@ -1838,6 +1844,7 @@
+ /// DemonForm / PrepTime / CreativeAi). Skips the folded `AfterPlayerTurnStart`
+ /// kinds (those are dispatched in the cluster). Bead `sts2-rs-o0rz3`.
+ fn fire_after_side_turn_start(state: &mut CombatState) {
++    state.relics.public_side_start_round = Some(state.round);
+     fire_side_turn_start_listeners(state, Side::Player);
+ }
+ 

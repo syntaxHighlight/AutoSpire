@@ -1,0 +1,22 @@
+--- a/sts2-core/src/fool.rs
++++ b/sts2-core/src/fool.rs
+@@ -770,6 +770,9 @@
+ /// `History.CardPlayStarted` for one play iteration of `card`.
+ #[inline]
+ pub fn note_play_started(state: &mut CombatState, card: CardUid) {
++    if let Some(model) = crate::card_by_uid(&state.cards, card) {
++        state.combat_log.public_counts.started[model.card_type.index()] += 1;
++    }
+     // Inline guard: the body's own opening early return, tested here so the
+     // common no-op skips the out-of-line call. The body still tests it.
+     if enabled(state) {
+@@ -819,6 +822,9 @@
+ /// `History.CardPlayFinished` for one play iteration of `card`.
+ #[inline]
+ pub fn note_play_finished(state: &mut CombatState, card: CardUid) {
++    if let Some(model) = crate::card_by_uid(&state.cards, card) {
++        state.combat_log.public_counts.finished[model.card_type.index()] += 1;
++    }
+     // Inline guard: the body's own opening early return, tested here so the
+     // common no-op skips the out-of-line call. The body still tests it.
+     if enabled(state) && state.player.fool.is_some() {

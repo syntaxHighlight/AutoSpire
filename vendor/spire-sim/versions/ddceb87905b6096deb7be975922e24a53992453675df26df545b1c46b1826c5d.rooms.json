@@ -1,0 +1,1220 @@
+{
+  "game": "ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d",
+  "acts_by_index": [
+    [
+      "ACT.OVERGROWTH",
+      "ACT.UNDERDOCKS"
+    ],
+    [
+      "ACT.HIVE"
+    ],
+    [
+      "ACT.GLORY"
+    ]
+  ],
+  "shared_ancients": [
+    "EVENT.DARV"
+  ],
+  "shared_relics": [
+    {
+      "id": "RELIC.AKABEKO",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.AMETHYST_AUBERGINE",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.ANCHOR",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.ART_OF_WAR",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.BAG_OF_MARBLES",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.BAG_OF_PREPARATION",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.BEATING_REMNANT",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.BELLOWS",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.BELT_BUCKLE",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.BLOOD_VIAL",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.BOOK_OF_FIVE_RINGS",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.BOWLER_HAT",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.BREAD",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.BRONZE_SCALES",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.BURNING_STICKS",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.CANDELABRA",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.CAPTAINS_WHEEL",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.CAULDRON",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.CENTENNIAL_PUZZLE",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.CHANDELIER",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.CHEMICAL_X",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.CLOAK_CLASP",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.DINGY_RUG",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.DOLLYS_MIRROR",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.DRAGON_FRUIT",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.ETERNAL_FEATHER",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.FESTIVE_POPPER",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.FRESNEL_LENS",
+      "rarity": "event"
+    },
+    {
+      "id": "RELIC.FROZEN_EGG",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.GAMBLING_CHIP",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.GAME_PIECE",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.GHOST_SEED",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.GIRYA",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.GNARLED_HAMMER",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.GORGET",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.GREMLIN_HORN",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.HAPPY_FLOWER",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.HORN_CLEAT",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.ICE_CREAM",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.INTIMIDATING_HELMET",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.JOSS_PAPER",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.JUZU_BRACELET",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.KIFUDA",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.KUNAI",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.KUSARIGAMA",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.LANTERN",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.LASTING_CANDY",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.LAVA_LAMP",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.LEES_WAFFLE",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.LETTER_OPENER",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.LIZARD_TAIL",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.LOOMING_FRUIT",
+      "rarity": "ancient"
+    },
+    {
+      "id": "RELIC.LUCKY_FYSH",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.MANGO",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.MEAL_TICKET",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.MEAT_ON_THE_BONE",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.MEMBERSHIP_CARD",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.MERCURY_HOURGLASS",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.MINIATURE_CANNON",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.MINIATURE_TENT",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.MOLTEN_EGG",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.MUMMIFIED_HAND",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.MYSTIC_LIGHTER",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.NUNCHAKU",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.ODDLY_SMOOTH_STONE",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.OLD_COIN",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.ORICHALCUM",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.ORNAMENTAL_FAN",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.ORRERY",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.PANTOGRAPH",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.PARRYING_SHIELD",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.PEAR",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.PEN_NIB",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.PENDULUM",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.PERMAFROST",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.PETRIFIED_TOAD",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.PLANISPHERE",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.POCKETWATCH",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.POTION_BELT",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.PRAYER_WHEEL",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.PUNCH_DAGGER",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.RAINBOW_RING",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.RAZOR_TOOTH",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.RED_MASK",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.REGAL_PILLOW",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.REPTILE_TRINKET",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.RINGING_TRIANGLE",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.RIPPLE_BASIN",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.ROYAL_STAMP",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.SCREAMING_FLAGON",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.SHOVEL",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.SHURIKEN",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.SLING_OF_COURAGE",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.SPARKLING_ROUGE",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.STONE_CALENDAR",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.STONE_CRACKER",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.STRAWBERRY",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.STRIKE_DUMMY",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.STURDY_CLAMP",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.THE_ABACUS",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.THE_COURIER",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.TINY_MAILBOX",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.TOOLBOX",
+      "rarity": "shop"
+    },
+    {
+      "id": "RELIC.TOXIC_EGG",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.TUNGSTEN_ROD",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.TUNING_FORK",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.UNCEASING_TOP",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.UNSETTLING_LAMP",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.VAJRA",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.VAMBRACE",
+      "rarity": "uncommon"
+    },
+    {
+      "id": "RELIC.VENERABLE_TEA_SET",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.VERY_HOT_COCOA",
+      "rarity": "ancient"
+    },
+    {
+      "id": "RELIC.VEXING_PUZZLEBOX",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.WAR_PAINT",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.WHETSTONE",
+      "rarity": "common"
+    },
+    {
+      "id": "RELIC.WHITE_BEAST_STATUE",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.WHITE_STAR",
+      "rarity": "rare"
+    },
+    {
+      "id": "RELIC.WING_CHARM",
+      "rarity": "shop"
+    }
+  ],
+  "relics": {
+    "CHARACTER.IRONCLAD": [
+      {
+        "id": "RELIC.BRIMSTONE",
+        "rarity": "shop"
+      },
+      {
+        "id": "RELIC.BURNING_BLOOD",
+        "rarity": "starter"
+      },
+      {
+        "id": "RELIC.CHARONS_ASHES",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.DEMON_TONGUE",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.PAPER_PHROG",
+        "rarity": "uncommon"
+      },
+      {
+        "id": "RELIC.RED_SKULL",
+        "rarity": "common"
+      },
+      {
+        "id": "RELIC.RUINED_HELMET",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.SELF_FORMING_CLAY",
+        "rarity": "uncommon"
+      }
+    ],
+    "CHARACTER.SILENT": [
+      {
+        "id": "RELIC.HELICAL_DART",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.NINJA_SCROLL",
+        "rarity": "shop"
+      },
+      {
+        "id": "RELIC.PAPER_KRANE",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.RING_OF_THE_SNAKE",
+        "rarity": "starter"
+      },
+      {
+        "id": "RELIC.SNECKO_SKULL",
+        "rarity": "common"
+      },
+      {
+        "id": "RELIC.TINGSHA",
+        "rarity": "uncommon"
+      },
+      {
+        "id": "RELIC.TOUGH_BANDAGES",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.TWISTED_FUNNEL",
+        "rarity": "uncommon"
+      }
+    ],
+    "CHARACTER.REGENT": [
+      {
+        "id": "RELIC.DIVINE_RIGHT",
+        "rarity": "starter"
+      },
+      {
+        "id": "RELIC.FENCING_MANUAL",
+        "rarity": "common"
+      },
+      {
+        "id": "RELIC.GALACTIC_DUST",
+        "rarity": "uncommon"
+      },
+      {
+        "id": "RELIC.LUNAR_PASTRY",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.MINI_REGENT",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.ORANGE_DOUGH",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.REGALITE",
+        "rarity": "uncommon"
+      },
+      {
+        "id": "RELIC.VITRUVIAN_MINION",
+        "rarity": "shop"
+      }
+    ],
+    "CHARACTER.NECROBINDER": [
+      {
+        "id": "RELIC.BIG_HAT",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.BONE_FLUTE",
+        "rarity": "common"
+      },
+      {
+        "id": "RELIC.BOOK_REPAIR_KNIFE",
+        "rarity": "uncommon"
+      },
+      {
+        "id": "RELIC.BOOKMARK",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.BOUND_PHYLACTERY",
+        "rarity": "starter"
+      },
+      {
+        "id": "RELIC.FUNERARY_MASK",
+        "rarity": "uncommon"
+      },
+      {
+        "id": "RELIC.IVORY_TILE",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.UNDYING_SIGIL",
+        "rarity": "shop"
+      }
+    ],
+    "CHARACTER.DEFECT": [
+      {
+        "id": "RELIC.CRACKED_CORE",
+        "rarity": "starter"
+      },
+      {
+        "id": "RELIC.DATA_DISK",
+        "rarity": "common"
+      },
+      {
+        "id": "RELIC.EMOTION_CHIP",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.GOLD_PLATED_CABLES",
+        "rarity": "uncommon"
+      },
+      {
+        "id": "RELIC.POWER_CELL",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.METRONOME",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.RUNIC_CAPACITOR",
+        "rarity": "shop"
+      },
+      {
+        "id": "RELIC.SYMBIOTIC_VIRUS",
+        "rarity": "uncommon"
+      }
+    ],
+    "CHARACTER.FOOL": [
+      {
+        "id": "RELIC.BIZARRE_LAMP",
+        "rarity": "shop"
+      },
+      {
+        "id": "RELIC.CONDUCTORS_BATON",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.EXERCISE_MAT",
+        "rarity": "common"
+      },
+      {
+        "id": "RELIC.FERTILIZER",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.OCARINA",
+        "rarity": "uncommon"
+      },
+      {
+        "id": "RELIC.SONG_BOW",
+        "rarity": "starter"
+      },
+      {
+        "id": "RELIC.TWINE",
+        "rarity": "rare"
+      },
+      {
+        "id": "RELIC.WHITTLING_KNIFE",
+        "rarity": "uncommon"
+      }
+    ]
+  },
+  "acts": {
+    "ACT.OVERGROWTH": {
+      "events": [
+        "EVENT.AROMA_OF_CHAOS",
+        "EVENT.BYRDONIS_NEST",
+        "EVENT.DENSE_VEGETATION",
+        "EVENT.JUNGLE_MAZE_ADVENTURE",
+        "EVENT.LUMINOUS_CHOIR",
+        "EVENT.MORPHIC_GROVE",
+        "EVENT.SAPPHIRE_SEED",
+        "EVENT.SUNKEN_STATUE",
+        "EVENT.TABLET_OF_TRUTH",
+        "EVENT.UNREST_SITE",
+        "EVENT.WELLSPRING",
+        "EVENT.WHISPERING_HOLLOW",
+        "EVENT.WOOD_CARVINGS",
+        "EVENT.BRAIN_LEECH",
+        "EVENT.CRYSTAL_SPHERE",
+        "EVENT.DOLL_ROOM",
+        "EVENT.FAKE_MERCHANT",
+        "EVENT.MUSEUM_OF_TORTURE",
+        "EVENT.POTION_COURIER",
+        "EVENT.RANWID_THE_ELDER",
+        "EVENT.RELIC_TRADER",
+        "EVENT.ROOM_FULL_OF_CHEESE",
+        "EVENT.SELF_HELP_BOOK",
+        "EVENT.SLIPPERY_BRIDGE",
+        "EVENT.STONE_OF_ALL_TIME",
+        "EVENT.SYMBIOTE",
+        "EVENT.TEA_MASTER",
+        "EVENT.THE_FUTURE_OF_POTIONS",
+        "EVENT.THE_LEGENDS_WERE_TRUE",
+        "EVENT.THIS_OR_THAT",
+        "EVENT.WAR_HISTORIAN_REPY",
+        "EVENT.WELCOME_TO_WONGOS"
+      ],
+      "weak": [
+        {
+          "id": "ENCOUNTER.FUZZY_WURM_CRAWLER_WEAK",
+          "tags": [
+            "Crawler"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.NIBBITS_WEAK",
+          "tags": [
+            "Nibbit"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.SHRINKER_BEETLE_WEAK",
+          "tags": [
+            "Shrinker"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.SLIMES_WEAK",
+          "tags": [
+            "Slimes"
+          ]
+        }
+      ],
+      "normal": [
+        {
+          "id": "ENCOUNTER.CUBEX_CONSTRUCT_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.FLYCONID_NORMAL",
+          "tags": [
+            "Mushroom",
+            "Slimes"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.FOGMOG_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.INKLETS_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.MAWLER_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.NIBBITS_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.OVERGROWTH_CRAWLERS",
+          "tags": [
+            "Shrinker",
+            "Crawler"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.RUBY_RAIDERS_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.SLIMES_NORMAL",
+          "tags": [
+            "Slimes"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.SLITHERING_STRANGLER_NORMAL",
+          "tags": [
+            "Jaxfruit",
+            "Slimes"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.SNAPPING_JAXFRUIT_NORMAL",
+          "tags": [
+            "Mushroom",
+            "Jaxfruit"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.VINE_SHAMBLER_NORMAL",
+          "tags": []
+        }
+      ],
+      "elite": [
+        {
+          "id": "ENCOUNTER.BYGONE_EFFIGY_ELITE",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.BYRDONIS_ELITE",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.PHROG_PARASITE_ELITE",
+          "tags": []
+        }
+      ],
+      "bosses": [
+        "ENCOUNTER.CEREMONIAL_BEAST_BOSS",
+        "ENCOUNTER.THE_KIN_BOSS",
+        "ENCOUNTER.VANTOM_BOSS"
+      ],
+      "ancients": [
+        "EVENT.NEOW"
+      ]
+    },
+    "ACT.UNDERDOCKS": {
+      "events": [
+        "EVENT.ABYSSAL_BATHS",
+        "EVENT.DROWNING_BEACON",
+        "EVENT.ENDLESS_CONVEYOR",
+        "EVENT.PUNCH_OFF",
+        "EVENT.SPIRALING_WHIRLPOOL",
+        "EVENT.SUNKEN_STATUE",
+        "EVENT.SUNKEN_TREASURY",
+        "EVENT.DOORS_OF_LIGHT_AND_DARK",
+        "EVENT.TRASH_HEAP",
+        "EVENT.WATERFALL_OF_OBVIOUS_SECRETS",
+        "EVENT.WATERLOGGED_SCRIPTORIUM",
+        "EVENT.WUPPY_IN_TROUBLE",
+        "EVENT.BRAIN_LEECH",
+        "EVENT.CRYSTAL_SPHERE",
+        "EVENT.DOLL_ROOM",
+        "EVENT.FAKE_MERCHANT",
+        "EVENT.MUSEUM_OF_TORTURE",
+        "EVENT.POTION_COURIER",
+        "EVENT.RANWID_THE_ELDER",
+        "EVENT.RELIC_TRADER",
+        "EVENT.ROOM_FULL_OF_CHEESE",
+        "EVENT.SELF_HELP_BOOK",
+        "EVENT.SLIPPERY_BRIDGE",
+        "EVENT.STONE_OF_ALL_TIME",
+        "EVENT.SYMBIOTE",
+        "EVENT.TEA_MASTER",
+        "EVENT.THE_FUTURE_OF_POTIONS",
+        "EVENT.THE_LEGENDS_WERE_TRUE",
+        "EVENT.THIS_OR_THAT",
+        "EVENT.WAR_HISTORIAN_REPY",
+        "EVENT.WELCOME_TO_WONGOS"
+      ],
+      "weak": [
+        {
+          "id": "ENCOUNTER.CORPSE_SLUGS_WEAK",
+          "tags": [
+            "Slugs"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.SEAPUNK_WEAK",
+          "tags": [
+            "Seapunk"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.SLUDGE_SPINNER_WEAK",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.TOADPOLES_WEAK",
+          "tags": []
+        }
+      ],
+      "normal": [
+        {
+          "id": "ENCOUNTER.CORPSE_SLUGS_NORMAL",
+          "tags": [
+            "Slugs"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.CULTISTS_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.FOSSIL_STALKER_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.GREMLIN_MERC_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.HAUNTED_SHIP_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.LIVING_FOG_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.PUNCH_CONSTRUCT_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.SEAPUNK_NORMAL",
+          "tags": [
+            "Seapunk"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.SEWER_CLAM_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.TWO_TAILED_RATS_NORMAL",
+          "tags": []
+        }
+      ],
+      "elite": [
+        {
+          "id": "ENCOUNTER.PHANTASMAL_GARDENERS_ELITE",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.SKULKING_COLONY_ELITE",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.TERROR_EEL_ELITE",
+          "tags": []
+        }
+      ],
+      "bosses": [
+        "ENCOUNTER.LAGAVULIN_MATRIARCH_BOSS",
+        "ENCOUNTER.SOUL_FYSH_BOSS",
+        "ENCOUNTER.WATERFALL_GIANT_BOSS"
+      ],
+      "ancients": [
+        "EVENT.NEOW"
+      ]
+    },
+    "ACT.HIVE": {
+      "events": [
+        "EVENT.AMALGAMATOR",
+        "EVENT.BUGSLAYER",
+        "EVENT.COLORFUL_PHILOSOPHERS",
+        "EVENT.COLOSSAL_FLOWER",
+        "EVENT.FIELD_OF_MAN_SIZED_HOLES",
+        "EVENT.INFESTED_AUTOMATON",
+        "EVENT.LOST_WISP",
+        "EVENT.SPIRIT_GRAFTER",
+        "EVENT.THE_LANTERN_KEY",
+        "EVENT.ZEN_WEAVER",
+        "EVENT.BRAIN_LEECH",
+        "EVENT.CRYSTAL_SPHERE",
+        "EVENT.DOLL_ROOM",
+        "EVENT.FAKE_MERCHANT",
+        "EVENT.MUSEUM_OF_TORTURE",
+        "EVENT.POTION_COURIER",
+        "EVENT.RANWID_THE_ELDER",
+        "EVENT.RELIC_TRADER",
+        "EVENT.ROOM_FULL_OF_CHEESE",
+        "EVENT.SELF_HELP_BOOK",
+        "EVENT.SLIPPERY_BRIDGE",
+        "EVENT.STONE_OF_ALL_TIME",
+        "EVENT.SYMBIOTE",
+        "EVENT.TEA_MASTER",
+        "EVENT.THE_FUTURE_OF_POTIONS",
+        "EVENT.THE_LEGENDS_WERE_TRUE",
+        "EVENT.THIS_OR_THAT",
+        "EVENT.WAR_HISTORIAN_REPY",
+        "EVENT.WELCOME_TO_WONGOS"
+      ],
+      "weak": [
+        {
+          "id": "ENCOUNTER.BOWLBUGS_WEAK",
+          "tags": [
+            "Workers"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.EXOSKELETONS_WEAK",
+          "tags": [
+            "Exoskeletons"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.THIEVING_HOPPER_WEAK",
+          "tags": [
+            "Thieves"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.TUNNELER_WEAK",
+          "tags": [
+            "Burrower"
+          ]
+        }
+      ],
+      "normal": [
+        {
+          "id": "ENCOUNTER.BOWLBUGS_NORMAL",
+          "tags": [
+            "Workers"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.CHOMPERS_NORMAL",
+          "tags": [
+            "Chomper"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.EXOSKELETONS_NORMAL",
+          "tags": [
+            "Exoskeletons"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.HUNTER_KILLER_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.LOUSE_PROGENITOR_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.MYTES_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.OVICOPTER_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.SLUMBERING_BEETLE_NORMAL",
+          "tags": [
+            "Workers"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.SPINY_TOAD_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.THE_OBSCURA_NORMAL",
+          "tags": []
+        }
+      ],
+      "elite": [
+        {
+          "id": "ENCOUNTER.DECIMILLIPEDE_ELITE",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.ENTOMANCER_ELITE",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.INFESTED_PRISMS_ELITE",
+          "tags": []
+        }
+      ],
+      "bosses": [
+        "ENCOUNTER.KAISER_CRAB_BOSS",
+        "ENCOUNTER.KNOWLEDGE_DEMON_BOSS",
+        "ENCOUNTER.THE_INSATIABLE_BOSS"
+      ],
+      "ancients": [
+        "EVENT.OROBAS",
+        "EVENT.PAEL",
+        "EVENT.TEZCATARA"
+      ]
+    },
+    "ACT.GLORY": {
+      "events": [
+        "EVENT.BATTLEWORN_DUMMY",
+        "EVENT.GRAVE_OF_THE_FORGOTTEN",
+        "EVENT.HUNGRY_FOR_MUSHROOMS",
+        "EVENT.REFLECTIONS",
+        "EVENT.ROUND_TEA_PARTY",
+        "EVENT.SHRINE_OF_THE_WARLORD",
+        "EVENT.THERMAE_NONUPEIPE",
+        "EVENT.TINKER_TIME",
+        "EVENT.TRIAL",
+        "EVENT.BRAIN_LEECH",
+        "EVENT.CRYSTAL_SPHERE",
+        "EVENT.DOLL_ROOM",
+        "EVENT.FAKE_MERCHANT",
+        "EVENT.MUSEUM_OF_TORTURE",
+        "EVENT.POTION_COURIER",
+        "EVENT.RANWID_THE_ELDER",
+        "EVENT.RELIC_TRADER",
+        "EVENT.ROOM_FULL_OF_CHEESE",
+        "EVENT.SELF_HELP_BOOK",
+        "EVENT.SLIPPERY_BRIDGE",
+        "EVENT.STONE_OF_ALL_TIME",
+        "EVENT.SYMBIOTE",
+        "EVENT.TEA_MASTER",
+        "EVENT.THE_FUTURE_OF_POTIONS",
+        "EVENT.THE_LEGENDS_WERE_TRUE",
+        "EVENT.THIS_OR_THAT",
+        "EVENT.WAR_HISTORIAN_REPY",
+        "EVENT.WELCOME_TO_WONGOS"
+      ],
+      "weak": [
+        {
+          "id": "ENCOUNTER.DEVOTED_SCULPTOR_WEAK",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.SCROLLS_OF_BITING_WEAK",
+          "tags": [
+            "Scrolls"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.TURRET_OPERATOR_WEAK",
+          "tags": []
+        }
+      ],
+      "normal": [
+        {
+          "id": "ENCOUNTER.AXEBOTS_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.CONSTRUCT_MENAGERIE_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.FABRICATOR_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.FROG_KNIGHT_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.GLOBE_HEAD_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.OWL_MAGISTRATE_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.SCROLLS_OF_BITING_NORMAL",
+          "tags": [
+            "Scrolls"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.SLIMED_BERSERKER_NORMAL",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.THE_LOST_AND_FORGOTTEN_NORMAL",
+          "tags": []
+        }
+      ],
+      "elite": [
+        {
+          "id": "ENCOUNTER.KNIGHTS_ELITE",
+          "tags": [
+            "Knights"
+          ]
+        },
+        {
+          "id": "ENCOUNTER.MECHA_KNIGHT_ELITE",
+          "tags": []
+        },
+        {
+          "id": "ENCOUNTER.SOUL_NEXUS_ELITE",
+          "tags": []
+        }
+      ],
+      "bosses": [
+        "ENCOUNTER.AEONGLASS_BOSS",
+        "ENCOUNTER.QUEEN_BOSS",
+        "ENCOUNTER.TEST_SUBJECT_BOSS"
+      ],
+      "ancients": [
+        "EVENT.NONUPEIPE",
+        "EVENT.TANX",
+        "EVENT.VAKUU"
+      ]
+    }
+  }
+}

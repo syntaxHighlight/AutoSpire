@@ -1,0 +1,12 @@
+--- a/sts2-core/src/relic_effects/emotion_chip.rs
++++ b/sts2-core/src/relic_effects/emotion_chip.rs
+@@ -86,6 +86,9 @@
+     recorded: bool,
+     was_fully_blocked: bool,
+ ) {
++    if !was_fully_blocked {
++        state.combat_log.public_counts.unblocked_total += 1;
++    }
+     if !recorded || was_fully_blocked {
+         return;
+     }

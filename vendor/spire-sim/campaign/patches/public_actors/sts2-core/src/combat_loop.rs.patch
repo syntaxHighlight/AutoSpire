@@ -1,0 +1,92 @@
+--- a/sts2-core/src/combat_loop.rs
++++ b/sts2-core/src/combat_loop.rs
+@@ -426,6 +426,15 @@
+ ///     creature-back-references; the relationship is stored in the
+ ///     `enemy_uids` `SmallVec` only.
+ pub fn start_combat(state: &mut CombatState) -> StepResult {
++    start_combat_internal(state, false)
++}
++
++/// Run entry with a created roster awaiting each monster's AfterAddedToRoom callback.
++pub fn start_combat_with_pending_spawn_buffs(state: &mut CombatState) -> StepResult {
++    start_combat_internal(state, true)
++}
++
++fn start_combat_internal(state: &mut CombatState, pending_spawn_buffs: bool) -> StepResult {
+     // Step 1: combat-end short-circuit. If a previous step already
+     // resolved combat (e.g. all enemies dead before start_combat is
+     // called — defensive only; the canonical caller invokes us with
+@@ -536,13 +545,21 @@
+     let dread = state.dominion.is_some();
+     let dread_marks = dread.then(|| crate::dread::enemy_power_marks(state));
+     ringing_triangle_after_room_entered_v0113(state);
+-    if let Some(marks) = dread_marks {
++    let early_room_entry = dread || pending_spawn_buffs;
++    if early_room_entry {
+         let _ = crate::relic_effects::dispatch_before_combat_start_where(
+             state,
+             crate::dread::is_room_entry_relic,
+         );
++    }
++    if let Some(marks) = dread_marks {
+         crate::dread::after_room_entered_enemies(state, &marks);
+         crate::dread::after_room_entered_player(state);
++    }
++    if pending_spawn_buffs {
++        for uid in state.enemy_uids.clone() {
++            state.apply_creature_spawn_buffs(uid);
++        }
+     }
+     hooks::dispatch_before_combat_start(state, &CombatLifecycleCtx::default());
+     // VitalSpark (Infested Prism) `BeforeCombatStart`: taint every player Skill
+@@ -568,7 +585,7 @@
+     // listener bodies registered by `sts2-content`'s P7 pool beads.
+     // Both must fire so future retrofits (bead `sts2-rs-01o`) light up.
+     let _ = crate::relic_effects::dispatch_before_combat_start_where(state, |id| {
+-        !dread || !crate::dread::is_room_entry_relic(id)
++        !early_room_entry || !crate::dread::is_room_entry_relic(id)
+     });
+     // Co-op: every teammate's own combat start, seated — their deck shuffle,
+     // fresh log and orb slots, then their relics' `BeforeCombatStart`.
+@@ -705,6 +722,18 @@
+     // use `reset_per_turn` so the combat-wide
+     // `unblocked_damage_received_this_combat` counter (consumed by
+     // TearAsunder's `CalculatedHits`) survives the turn boundary.
++    let log = &mut state.combat_log;
++    let count = log.unblocked_damage_received_this_combat;
++    let public = &mut log.public_counts;
++    public.hits_last_player_turn = public.unblocked_total - public.unblocked_at_player_start;
++    public.unblocked_at_player_start = public.unblocked_total;
++    public.unblocked_at_side_start = public.unblocked_total;
++    public.hp_losses_at_side_start = count;
++    public.draw_at_side_start = state.cards_drawn;
++    public.started = [0; 6];
++    public.finished = [0; 6];
++    public.auto_finished = 0;
++    public.doom = 0;
+     state.combat_log.reset_per_turn();
+     // Bead `sts2-rs-zlx.3`: reset the per-turn Shiv counter for
+     // PhantomBlades. Mirrors the Python `_shiv_played_this_turn = False`
+@@ -5148,6 +5177,14 @@
+ 
+     // Step 2: set side to Enemy.
+     state.side = Side::Enemy;
++    let public = &mut state.combat_log.public_counts;
++    public.unblocked_at_side_start = public.unblocked_total;
++    public.hp_losses_at_side_start = state.combat_log.unblocked_damage_received_this_combat;
++    public.draw_at_side_start = state.cards_drawn;
++    public.started = [0; 6];
++    public.finished = [0; 6];
++    public.auto_finished = 0;
++    public.doom = 0;
+     // C# `HappenedThisTurn` (CombatHistoryEntry.cs:62-75) also matches
+     // `CurrentSide`, so the enemy turn starts a fresh Status count for
+     // `IterationPower.AfterCardDrawn` (IterationPower.cs:22-23): a Status
+@@ -12761,6 +12798,7 @@
+     card_type: crate::cards::CardType,
+     card_idx: usize,
+ ) {
++    state.combat_log.public_counts.auto_finished += 1;
+     let idx = card_type.index();
+     state.player.cards_played_this_turn[idx] =
+         state.player.cards_played_this_turn[idx].saturating_add(1);

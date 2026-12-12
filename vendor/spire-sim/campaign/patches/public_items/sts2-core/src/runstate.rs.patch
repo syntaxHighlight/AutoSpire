@@ -1,0 +1,30 @@
+--- a/sts2-core/src/runstate.rs
++++ b/sts2-core/src/runstate.rs
+@@ -1738,4 +1738,7 @@
+     /// out. Cleared on every room entry.
+     pub rest_site_taken: Vec<RestSiteOption>,
++    /// The native Regal Pillow display resets on the rest-site heal callback.
++    pub public_rested_here: bool,
++    pub pending_planisphere_combat_flash: bool,
+ 
+     /// Number of master-deck cards the player still owes an interactive
+@@ -2584,4 +2587,6 @@
+             interactive_card_removal: false,
+             rest_site_taken: Vec::new(),
++            public_rested_here: false,
++            pending_planisphere_combat_flash: false,
+             pending_deck_removals: 0,
+             pending_removal_basic_tag: None,
+@@ -3298,4 +3303,6 @@
+         }
+         self.rest_site_taken.clear();
++        self.public_rested_here = false;
++        self.pending_planisphere_combat_flash = false;
+         self.current_room = Some(room);
+         self.in_ancient_room = false;
+@@ -3870,4 +3877,5 @@
+     /// `sts2-rs-70anj.3.17`.
+     pub fn rest_site_heal(&mut self, base: i32) -> i32 {
++        self.public_rested_here = true;
+         let amount = self.compute_rest_site_heal_amount(base).max(0);
+         let healed = if amount == 0 {

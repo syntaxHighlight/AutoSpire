@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/v0113_event.rs
++++ sts2-core/src/relic_effects/v0113_event.rs
+@@ -95,6 +95,7 @@
+     let Some(uid) = state.player.creature_uid else {
+         return EffectResult::NotImplemented;
+     };
++    state.relics.record_public_flash(crate::RelicKind::MightyWings, state.round);
+     apply_power_to_creature(state, uid, PowerKind::Strength, MIGHTY_WINGS_STRENGTH);
+     EffectResult::Resolved
+ }

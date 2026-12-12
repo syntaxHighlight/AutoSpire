@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/rainbow_ring.rs
++++ sts2-core/src/relic_effects/rainbow_ring.rs
+@@ -44,6 +44,7 @@
+         return EffectResult::NotImplemented;
+     };
+     if new_mask & RAINBOW_RING_MASK_ALL == RAINBOW_RING_MASK_ALL {
++        state.relics.record_public_flash(crate::RelicKind::RainbowRing, state.round);
+         // C# increments `ActivationCountThisTurn` (does NOT clear the per-type
+         // counters) — set the sticky activated bit so further cards this turn
+         // are capped out by the guard above. The whole mask is cleared at

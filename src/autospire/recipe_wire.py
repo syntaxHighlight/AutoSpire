@@ -76,7 +76,7 @@ class RecipeContinuity:
 
 @dataclass(frozen=True, slots=True)
 class RecipeWireSuccessor:
-    _recipes: wire.DecisionRecipes = field(repr=False)
+    _recipes: wire.DecisionRecipes | None = field(repr=False)
     revision: str
     completed: bool | None
     run_start: wire.RunStart | None
@@ -86,6 +86,7 @@ class RecipeWireSuccessor:
     victory: bool | None
     collection_issues: tuple[str, ...]
     recovered_from: str | None
+    _direct: tuple[DecisionRecipes, RecipeContinuity | None] | None = field(default=None, repr=False)
 
     @classmethod
     def _read(cls, message: wire.RecipeSuccessor) -> RecipeWireSuccessor:
@@ -120,6 +121,9 @@ class RecipeWireSuccessor:
     def _bind(
         self, vocabulary: RecipeVocabulary, previous: DecisionRecipes | None,
     ) -> tuple[DecisionRecipes, RecipeContinuity | None]:
+        if self._direct is not None:
+            return self._direct
+        assert self._recipes is not None
         decision = DecisionRecipes.from_wire(
             self._recipes, revision=self.revision, table_size=vocabulary.table_size,
             previous=None if self.run_start is not None else previous,
@@ -172,7 +176,7 @@ class RecipeWireReply:
     start_revision: str | None
     stop: AdvanceStop | None
     failure: wire.EngineFailure | None
-    _critic_inputs: wire.CriticInputs | None = field(default=None, repr=False)
+    _critic_inputs: wire.CriticInputs | CriticInputs | None = field(default=None, repr=False)
 
     @classmethod
     def read(
@@ -263,6 +267,8 @@ class RecipeWireReply:
             return None
         if decision.revision != message.revision:
             raise RecipeError("Critic inputs disagree with the bound decision revision")
+        if isinstance(message, CriticInputs):
+            return message
         return CriticInputs._bind(message, decision, vocabulary, move_count)
 
     def bind(

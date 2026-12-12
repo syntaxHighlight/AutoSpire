@@ -1,0 +1,40 @@
+--- a/sts2-content/src/relics/uncommon.rs
++++ b/sts2-content/src/relics/uncommon.rs
+@@ -485,4 +485,5 @@
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(sts2_core::RelicKind::MercuryHourglass, state.round);
+     let _ = deal_damage_to_all_alive_enemies(
+         state,
+@@ -545,4 +546,5 @@
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(sts2_core::RelicKind::Bellows, state.round);
+     let hand: Vec<sts2_core::CardUid> = state.player.hand.iter().copied().collect();
+     for uid in hand {
+@@ -595,5 +597,5 @@
+ /// re-enter), so every dispatch at a `?` point is its first room and both
+ /// builds share this body.
+-fn listener_planisphere(rs: &mut RunState, _room_type: RoomType) -> EffectResult {
++fn listener_planisphere(rs: &mut RunState, room_type: RoomType) -> EffectResult {
+     if !rs.owns_active_relic(RelicId::Planisphere) {
+         return EffectResult::NotImplemented;
+@@ -604,4 +606,6 @@
+         return EffectResult::NotImplemented;
+     }
++    // Native hooks see Flash only when this first room has a combat observation.
++    rs.pending_planisphere_combat_flash = matches!(room_type, RoomType::Monster | RoomType::Elite | RoomType::Boss);
+     rs.heal(PLANISPHERE_HEAL);
+     EffectResult::Resolved
+@@ -1073,4 +1077,5 @@
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(sts2_core::RelicKind::PenNib, state.round);
+     state.combat_log.pen_nib_attack_to_double = None;
+     EffectResult::Resolved
+@@ -1234,4 +1239,5 @@
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(sts2_core::RelicKind::StoneCracker, state.round);
+     let mut candidates: Vec<CardUid> = state
+         .player

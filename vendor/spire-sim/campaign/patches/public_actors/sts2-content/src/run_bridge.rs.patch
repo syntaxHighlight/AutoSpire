@@ -1,0 +1,54 @@
+--- a/sts2-content/src/run_bridge.rs
++++ b/sts2-content/src/run_bridge.rs
+@@ -278,6 +278,14 @@
+     state: &mut CombatState,
+     roster: &[(MonsterKind, MonsterSpawnArgs, i32)],
+ ) -> SmallVec<[CreatureUid; 8]> {
++    spawn_roster_with_buffs(state, roster, true)
++}
++
++fn spawn_roster_with_buffs(
++    state: &mut CombatState,
++    roster: &[(MonsterKind, MonsterSpawnArgs, i32)],
++    apply_buffs: bool,
++) -> SmallVec<[CreatureUid; 8]> {
+     let n = roster.len();
+     let mut uids: SmallVec<[CreatureUid; 8]> = SmallVec::with_capacity(n);
+     for (i, &(kind, args, hp)) in roster.iter().enumerate() {
+@@ -311,8 +319,10 @@
+     if state.player.creature_uid.is_none() {
+         let _ = state.init_player_creature();
+     }
+-    for &uid in &uids {
+-        state.apply_creature_spawn_buffs(uid);
++    if apply_buffs {
++        for &uid in &uids {
++            state.apply_creature_spawn_buffs(uid);
++        }
+     }
+     // C# `PunchConstruct.AfterAddedToRoom` (PunchConstruct.cs:71-79): after
+     // its Artifact, a PunchOff construct drops `StartingHpReduction` current
+@@ -555,7 +565,9 @@
+     state.act_index = rs.act_index;
+     state.total_floor = u16::try_from(rs.csharp_total_floor().max(0)).unwrap_or(u16::MAX);
+ 
+-    spawn_roster(&mut state, roster);
++    // CombatRoom.StartCombat enters the room before CombatManager invokes AfterAddedToRoom.
++    let defer_spawn_buffs = state.game_version >= sts2_core::GameVersion::V0_114_0;
++    spawn_roster_with_buffs(&mut state, roster, !defer_spawn_buffs);
+     // Slot model before anything can summon (see the doc comment). Inert for
+     // an empty `member_slots`; every shipped roster is already slot-ascending,
+     // so this only informs a later add.
+@@ -606,7 +618,11 @@
+     // reads it.
+     state.combat_log.dread_weak_encounter = encounter_is_weak && state.dominion.is_some();
+ 
+-    let _ = sts2_core::combat_loop::start_combat(&mut state);
++    if defer_spawn_buffs {
++        sts2_core::combat_loop::start_combat_with_pending_spawn_buffs(&mut state);
++    } else {
++        sts2_core::combat_loop::start_combat(&mut state);
++    }
+     // v0.113.0 Wuppy: its `BeforeCombatStart` summon (inside `start_combat`)
+     // gives the pet a placeholder max HP, because the relic's saved `MaxHp`
+     // is run state the combat does not carry; set the real one here

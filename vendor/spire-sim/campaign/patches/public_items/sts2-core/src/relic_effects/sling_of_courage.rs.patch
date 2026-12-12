@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/sling_of_courage.rs
++++ sts2-core/src/relic_effects/sling_of_courage.rs
+@@ -21,6 +21,7 @@
+     // Pin: `shop_event.py::SlingOfCourage.STRENGTH = 2`. Constant lives
+     // in `sts2_content::relics::shop_event::SLING_OF_COURAGE_STRENGTH`;
+     // inlined here because `sts2-core` cannot depend on `sts2-content`.
++    state.relics.record_public_flash(crate::RelicKind::SlingOfCourage, state.round);
+     apply_power_to_creature(state, player_uid, PowerKind::Strength, 2);
+     EffectResult::Resolved
+ }

@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/petrified_toad.rs
++++ sts2-core/src/relic_effects/petrified_toad.rs
+@@ -20,6 +20,7 @@
+     // First-free-slot insert (C# AddPotionInternal) — a belt with a hole
+     // from a pre-combat drink gets the Rock in the HOLE, not appended.
+     // `TryToProcure` asks the Sozu veto first.
++    state.relics.record_public_flash(crate::RelicKind::PetrifiedToad, state.round);
+     let _ = state.try_procure_potion(crate::potions::PotionKind::PotionShapedRock);
+     EffectResult::Resolved
+ }

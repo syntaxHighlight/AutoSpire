@@ -1,0 +1,24 @@
+--- runstate.rs
++++ runstate.rs
+@@ -1353,4 +1353,7 @@
+     /// relic list read from here. Defaults to empty.
+     pub relics: Vec<RelicId>,
++    pub relic_floors: BTreeMap<RelicId, i32>,
++    pub archaic_cards: Option<(Card, Card)>,
++    pub orobas_relics: Option<(RelicId, RelicId)>,
+ 
+     /// Transient slot set by [`Self::accept_relic_reward`] to the
+@@ -2541,4 +2544,7 @@
+             card_slate_not_card_reward: false,
+             relics: Vec::new(),
++            relic_floors: BTreeMap::new(),
++            archaic_cards: None,
++            orobas_relics: None,
+             last_obtained_relic: None,
+             last_combat_gold_proportion: 1.0,
+@@ -5636,4 +5642,5 @@
+     /// `sts2-rs-9wx7`.
+     pub fn modify_card_being_added_to_deck(&mut self, card: &mut Card) {
++        card.set_combat_var(crate::cards::VarKey::FloorAddedToDeck, self.game_floor());
+         // A deck card carries the run's game build's numbers (cost, damage,
+         // block, type, target, keywords), whichever factory minted it: run-side

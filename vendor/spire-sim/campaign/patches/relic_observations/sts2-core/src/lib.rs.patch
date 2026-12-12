@@ -1,0 +1,26 @@
+--- a/sts2-core/src/lib.rs
++++ b/sts2-core/src/lib.rs
+@@ -1449,6 +1449,7 @@
+     relics: Vec<Relic>,
+     public_flashes: Vec<(RelicKind, u16, u32, u32)>,
+     pub public_side_start_round: Option<u16>,
++    pub ripple_basin_active: bool,
+     owned: RelicKindSet,
+     plan: relic_effects::channels::RelicPlan,
+ }
+@@ -1518,6 +1519,7 @@
+             owned: RelicKindSet::EMPTY,
+             public_flashes: Vec::new(),
+             public_side_start_round: None,
++            ripple_basin_active: false,
+             plan: relic_effects::channels::RelicPlan::EMPTY_STORE,
+         }
+     }
+@@ -1676,6 +1678,7 @@
+             owned: RelicKindSet::EMPTY,
+             public_flashes: Vec::new(),
+             public_side_start_round: None,
++            ripple_basin_active: false,
+             plan: relic_effects::channels::RelicPlan::EMPTY_STORE,
+         };
+         store.rebuild();

@@ -1,0 +1,10 @@
+--- a/sts2-content/src/relics/uncommon.rs
++++ b/sts2-content/src/relics/uncommon.rs
+@@ -1345,6 +1345,7 @@
+     if !matches!(state.player.orbs.slots[idx], Orb::Plasma) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(RelicKind::GoldPlatedCables, state.round);
+     trigger_first_orb_passive(state);
+     EffectResult::Resolved
+ }

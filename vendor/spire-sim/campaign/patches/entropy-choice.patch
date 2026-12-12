@@ -1,0 +1,63 @@
+--- sts2-core/src/combat_loop.rs
++++ sts2-core/src/combat_loop.rs
+@@ -1930,7 +1930,7 @@
+     snapshot: smallvec::SmallVec<[crate::PowerUid; 8]>,
+     start_idx: usize,
+     resume_autoplay: Option<crate::PendingAutoplay>,
+-    mut side_turn_start_fired: bool,
++    side_turn_start_fired: bool,
+     mayhem_resume: Option<crate::PendingAutoplay>,
+ ) -> StepResult {
+     let ctx = hooks::TurnSideCtx::default();
+@@ -2048,29 +2048,28 @@
+                         .take(amount as usize)
+                         .copied()
+                         .collect();
+-                    // With interactive turn-start picks (agent mode: the host's
+-                    // `STS2_INTERACTIVE_TURN_START_PICKS`, and the game), a hand
+-                    // larger than `Amount` is a real screen: the host's
+-                    // `SignalledSelection` (and the game, always) raises
+-                    // `SignalPlayerChoiceBegun`, which pauses `SetupPlayerTurn`.
+-                    // `StartTurn` then runs `AfterSideTurnStart` (Furnace's
+-                    // Forge) and Plasma before the pick transforms anything
+-                    // (v0.111.0 `CombatManager.cs:779-785`). The options were
+-                    // listed before the pause (`CardSelectCmd.cs:839`), hence
+-                    // `targets` above. A forge onto a held Sovereign Blade must
+-                    // land before Entropy transforms it, or Furnace mints a
+-                    // fresh blade (GH #1642, Regent AP1000). `FromHand`'s
+-                    // `Count <= MinSelect` fast path opens no screen. Parity mode
+-                    // stays as is: the host's `EntropyAfterPlayerTurnStartPrefix`
+-                    // auto-takes synchronously, with no pause.
+-                    if state.interactive_turn_start_picks
+-                        && state.player.hand.len() > amount as usize
+-                    {
+-                        side_turn_start_fired =
+-                            fire_side_turn_start_on_setup_pause(state, side_turn_start_fired);
+-                        if combat_is_ending(state) {
+-                            return setup_pause_or_combat_end(state);
+-                        }
++                    // EntropyPower awaits FromHand before transforming. Use the snapshotted
++                    // UIDs from the player's actual choices; equal card IDs can denote
++                    // different upgrades or instance modifiers.
++                    if state.interactive_turn_start_picks && state.player.hand.len() > amount as usize {
++                        let options = state.player.hand.iter().map(|&uid| {
++                            let card = crate::card_by_uid(&state.cards, uid).expect("hand card");
++                            crate::ChoiceOption {
++                                card_id: card.card_id,
++                                upgraded: card.upgraded,
++                                card_uid: Some(uid),
++                                source_pile: Some(crate::cards::PileKind::Hand),
++                            }
++                        }).collect();
++                        let count = u8::try_from(amount).unwrap_or(u8::MAX);
++                        state.request_card_choice(crate::ChoiceKind::EntropyTransformFromHand,
++                            options, count, count, false);
++                        let side_turn_start_fired = fire_side_turn_start_on_setup_pause(state, side_turn_start_fired);
++                        state.pending_cluster_resume = Some(crate::PendingClusterResume {
++                            snapshot, idx: i, autoplay: crate::PendingAutoplay::default(),
++                            side_turn_start_fired, mayhem_phase: false, relic_start: None,
++                        });
++                        return setup_pause_or_combat_end(state);
+                     }
+                     for t in targets {
+                         let _ = crate::card_effects::transform_card_to_random(state, t);

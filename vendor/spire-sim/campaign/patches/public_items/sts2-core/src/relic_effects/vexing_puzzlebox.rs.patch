@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/vexing_puzzlebox.rs
++++ sts2-core/src/relic_effects/vexing_puzzlebox.rs
+@@ -33,6 +33,7 @@
+     if !player_owns_relic(state, crate::RelicKind::VexingPuzzlebox) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::VexingPuzzlebox, state.round);
+     let Some(character) = state.player.character else {
+         return EffectResult::NotImplemented;
+     };

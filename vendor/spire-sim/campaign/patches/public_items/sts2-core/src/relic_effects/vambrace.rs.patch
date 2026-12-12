@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/vambrace.rs
++++ sts2-core/src/relic_effects/vambrace.rs
+@@ -131,6 +131,7 @@
+     if state.relics[idx].counter == VAMBRACE_USED {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::Vambrace, state.round);
+     state.relics[idx].counter = vambrace_pending_for(src);
+     EffectResult::Resolved
+ }

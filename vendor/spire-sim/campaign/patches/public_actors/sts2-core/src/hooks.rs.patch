@@ -1,0 +1,36 @@
+--- a/sts2-core/src/hooks.rs
++++ b/sts2-core/src/hooks.rs
+@@ -8953,6 +8953,10 @@
+             // trials, FrogKnight cs=15 vs rs=14). `round_no()` is still 1 here
+             // (the round increment runs later in the enemy-turn-end phase).
+             // Player-owned Plating (NeutronAegis) and Colossus tick normally.
++            if state.game_version >= crate::GameVersion::V0_114_0 && power.kind == PowerKind::Plating
++                && owner_of_listener(state, listener) == Some(CreatureRef::Player) {
++                return None;
++            }
+             let enemy_plating = power.kind == PowerKind::Plating
+                 && owner_of_listener(state, listener).map(creature_ref_side) == Some(Side::Enemy);
+             if enemy_plating
+@@ -9897,7 +9901,12 @@
+             // skips: no enemy turn runs before it, yet C# still ticks at its
+             // start (act23 Necrobinder:1006). Tick here for exactly that turn;
+             // the next enemy turn end covers the following one as usual.
+-            if ctx.side != Side::Player || !state.combat_log.taking_extra_turn {
++            let should_tick = if state.game_version >= crate::GameVersion::V0_114_0 {
++                state.turn_number() > 1
++            } else {
++                state.combat_log.taking_extra_turn
++            };
++            if ctx.side != Side::Player || !should_tick {
+                 return None;
+             }
+             if owner_of_listener(state, listener) != Some(CreatureRef::Player) {
+@@ -13687,7 +13696,7 @@
+ 
+ /// [`modify_block`] before its single floor: the additive total and the
+ /// composed multiplier.
+-fn modify_block_parts(state: &CombatState, base_block: i32, ctx: &BlockCtx) -> (i32, DamageMul) {
++pub fn modify_block_parts(state: &CombatState, base_block: i32, ctx: &BlockCtx) -> (i32, DamageMul) {
+     // Single-pass listener fold (additive sum + multiplicative compose are
+     // independent accumulators). Walks `iter_power_listeners` /
+     // `iter_relic_listeners` once each instead of twice (the prior

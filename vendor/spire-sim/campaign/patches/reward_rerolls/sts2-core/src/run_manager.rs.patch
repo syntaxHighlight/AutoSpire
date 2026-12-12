@@ -1,0 +1,20 @@
+--- a/run_manager.rs
++++ b/run_manager.rs
+@@ -5524,7 +5524,8 @@
+     /// [`crate::runstate::RunState::reward_screen`] run has one open (it
+     /// stays `Some` while a reward taken off it is being resolved).
+     #[must_use]
+-    pub fn reroll_screen_card(&mut self, index: usize) -> Result<(), &'static str> {
++    pub fn reroll_screen_card(&mut self, index: usize,
++        custom: fn(&mut RunState,crate::runstate::CardRewardPreset)->Result<crate::runstate::CardReward,&'static str>) -> Result<(), &'static str> {
+         use crate::runstate::{CardRewardRoll, ScreenReward};
+         let entry = self.reward_screen().and_then(|r| r.iter().find(|e| e.index == index))
+             .ok_or("Reward group is absent")?;
+@@ -5537,6 +5538,7 @@
+             return Err("Card reward has no reroll");
+         }
+         let rerolled = match recipe {
++            CardRewardRoll::Preset(preset) => custom(&mut self.run_state,preset)?,
+             CardRewardRoll::Hook(room) => self.callbacks.roll_hook_card_reward
+                 .ok_or("Missing card reward hook")?(&mut self.run_state, room),
+             CardRewardRoll::Combat | CardRewardRoll::Other => {

@@ -1,0 +1,11 @@
+--- a/sts2-core/src/combat_loop.rs
++++ b/sts2-core/src/combat_loop.rs
+@@ -12101,7 +12101,7 @@
+     // v0.107.1: a Catastrophe'd Rend under Void Form carried 2, so
+     // Intimidating Helmet granted 4 block).
+     stamp_out_of_hand_energy_value(state, uid);
+-    state.player.draw.remove(pos);
++    crate::cards::pop_index(&mut state.player, crate::cards::PileKind::Draw, pos);
+     state.player.play.push(uid);
+     resolve_auto_played_card(state, uid, force_exhaust);
+     true

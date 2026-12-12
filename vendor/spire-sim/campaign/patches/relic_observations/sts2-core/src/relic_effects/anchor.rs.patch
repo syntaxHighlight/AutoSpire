@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/anchor.rs
++++ sts2-core/src/relic_effects/anchor.rs
+@@ -10,6 +10,7 @@
+     }
+     // C# `Anchor.cs` declares `BlockVar(10m, ValueProp.Unpowered)`
+     // — bypass Frail/Dexterity (bead `sts2-rs-fkwls`).
++    state.relics.record_public_flash(crate::RelicKind::Anchor, state.round);
+     gain_block_player_unpowered(state, 10);
+     EffectResult::Resolved
+ }

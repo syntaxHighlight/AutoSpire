@@ -1,0 +1,41 @@
+--- sts2-core/src/lib.rs
++++ sts2-core/src/lib.rs
+@@ -2772,6 +2772,8 @@
+     /// auto-plays it — mirroring C# `CardCmd.AutoPlay` taking the `CardModel`
+     /// reference directly and replaying it regardless of pile.
+     AutoPlaySkillFromHand,
++    /// EntropyPower's selected hand cards transform in selection order.
++    EntropyTransformFromHand,
+ }
+ 
+ impl ChoiceKind {
+@@ -2815,6 +2817,7 @@
+         Self::CloneChosenCardNextTurn,
+         Self::RetainAtTurnEnd,
+         Self::AutoPlaySkillFromHand,
++        Self::EntropyTransformFromHand,
+     ];
+ 
+     /// This variant's position in [`Self::ALL`].
+@@ -2855,6 +2858,7 @@
+             Self::CloneChosenCardNextTurn => 28,
+             Self::RetainAtTurnEnd => 29,
+             Self::AutoPlaySkillFromHand => 30,
++            Self::EntropyTransformFromHand => 31,
+         }
+     }
+ }
+@@ -12768,6 +12772,13 @@
+                 ChoiceKind::CloneChosenCardNextTurn => {
+                     resolve_clone_chosen_card_next_turn(state, &pc, selection);
+                 }
++                ChoiceKind::EntropyTransformFromHand => {
++                    for &index in selection {
++                        if let Some(uid) = pc.options.get(usize::from(index)).and_then(|o| o.card_uid) {
++                            let _ = card_effects::transform_card_to_random(state, uid);
++                        }
++                    }
++                }
+                 ChoiceKind::DiscardFromHand => {
+                     resolve_discard_from_hand(state, &pc, selection);
+                 }

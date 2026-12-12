@@ -1,0 +1,16 @@
+--- a/shop_event.rs
++++ b/shop_event.rs
+@@ -2939,10 +2939,11 @@
+     if rs.last_obtained_relic != Some(RelicId::GlassEye) {
+         return EffectResult::NotImplemented;
+     }
+-    for cards in crate::cards::spec_index::roll_glass_eye_card_rewards(rs) {
++    use sts2_core::card_rewards::RewardRarity::*;
++    for (rarity,cards) in [Common,Common,Uncommon,Uncommon,Rare].into_iter().zip(crate::cards::spec_index::roll_glass_eye_card_rewards(rs)) {
+         let cards = rs.offer_card_slate(cards, true);
+         rs.pending_rewards
+-            .push(Reward::Card(CardReward::from_cards(&cards)));
++            .push(Reward::Card(CardReward::from_cards(&cards).with_reroll(sts2_core::runstate::CardRewardPreset::GlassEye(rarity))));
+     }
+     EffectResult::Resolved
+ }

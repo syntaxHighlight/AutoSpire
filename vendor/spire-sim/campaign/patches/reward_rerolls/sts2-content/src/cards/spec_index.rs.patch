@@ -1,0 +1,20 @@
+--- a/spec_index.rs
++++ b/spec_index.rs
+@@ -1634,7 +1634,7 @@
+ /// [`roll_uniform_rarity_reward_cards`] with the upgrade roll explicit:
+ /// `roll_upgrade = false` is C#'s `CardCreationFlags.NoUpgradeRoll`, which
+ /// skips `RollForUpgrade` and its `NextFloat` entirely.
+-fn roll_uniform_rarity_reward_cards_with(
++pub fn roll_uniform_rarity_reward_cards_with(
+     rs: &mut RunState,
+     pool: CharacterId,
+     rarity: CardRarity,
+@@ -2648,7 +2648,7 @@
+ /// content-side [`CardRarity`] used by every [`CardSpec`]. Reward rolls
+ /// only ever produce `Common`/`Uncommon`/`Rare`, so the mapping is
+ /// total.
+-const fn reward_rarity_to_card_rarity(r: sts2_core::card_rewards::RewardRarity) -> CardRarity {
++pub const fn reward_rarity_to_card_rarity(r: sts2_core::card_rewards::RewardRarity) -> CardRarity {
+     use sts2_core::card_rewards::RewardRarity as RR;
+     match r {
+         RR::Common => CardRarity::Common,

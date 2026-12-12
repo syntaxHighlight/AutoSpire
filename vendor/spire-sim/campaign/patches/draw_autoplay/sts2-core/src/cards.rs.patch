@@ -1,0 +1,11 @@
+--- a/sts2-core/src/cards.rs
++++ b/sts2-core/src/cards.rs
+@@ -2252,7 +2252,7 @@
+ /// Remove the element at `idx` from `pile`. Caller must ensure `idx` is in
+ /// bounds (validated by [`move_card`] beforehand). Order of remaining cards
+ /// is preserved (matters for shuffle parity / play-order of hand).
+-fn pop_index(player: &mut PlayerCombatState, pile: PileKind, idx: usize) -> CardUid {
++pub(crate) fn pop_index(player: &mut PlayerCombatState, pile: PileKind, idx: usize) -> CardUid {
+     match pile {
+         PileKind::Hand => player.hand.remove(idx),
+         PileKind::Draw => {

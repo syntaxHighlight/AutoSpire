@@ -1,0 +1,9 @@
+--- unknown_room_odds.rs
++++ unknown_room_odds.rs
+@@ -248,5 +248,5 @@
+         self.lantern_key_redirects_to_war_historian() ||
+             self.relics.contains(&crate::RelicId::GoldenCompass) &&
+-            self.current_act_map.as_ref().is_some_and(|map| !map.points.is_empty() &&
++            self.current_act_map.as_ref().is_some_and(|map| !map.restored && !map.points.is_empty() &&
+                 map.points.iter().all(|point| point.coord.col == 3))
+     }

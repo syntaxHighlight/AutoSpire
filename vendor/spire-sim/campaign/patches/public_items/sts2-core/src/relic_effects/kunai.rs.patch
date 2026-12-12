@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/kunai.rs
++++ sts2-core/src/relic_effects/kunai.rs
+@@ -34,6 +34,7 @@
+     };
+     if new_count % KUNAI_ATTACK_THRESHOLD == 0 {
+         if let Some(player_uid) = state.player.creature_uid {
++            state.relics.record_public_flash(crate::RelicKind::Kunai, state.round);
+             apply_power_to_creature(state, player_uid, PowerKind::Dexterity, KUNAI_DEXTERITY);
+         }
+     }

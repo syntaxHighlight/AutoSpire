@@ -1,0 +1,42 @@
+--- sts2-content/src/relics/event_reward.rs
++++ sts2-content/src/relics/event_reward.rs
+@@ -700,6 +700,7 @@
+     if !player_owns(state, RelicKind::FakeAnchor) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(sts2_core::RelicKind::FakeAnchor, state.round);
+     gain_block_player_unpowered(state, 4);
+     EffectResult::Resolved
+ }
+@@ -994,6 +995,7 @@
+         return EffectResult::NotImplemented;
+     }
+     state.relics[idx].counter = 0;
++    state.relics.record_public_flash(sts2_core::RelicKind::FakeVenerableTeaSet, state.round);
+     state.gain_energy(FAKE_VENERABLE_TEA_SET_ENERGY);
+     EffectResult::Resolved
+ }
+@@ -1242,6 +1244,7 @@
+     else {
+         return EffectResult::NotImplemented;
+     };
++    state.relics.record_public_flash(RelicKind::HistoryCourse, state.round);
+     // C# `CardCmd.AutoPlay(card.CreateDupe())`: synthesize a dupe card
+     // instance and play it for free. Many handlers read the originating
+     // card's stats off the top of the play pile (`current_card_damage` /
+@@ -1440,6 +1443,7 @@
+     }
+     // v0.107.1 amount = PlayerCombatState.TurnNumber; == round_no() until
+     // extra-turn support lands (see doc above).
++    state.relics.record_public_flash(sts2_core::RelicKind::MrStruggles, state.round);
+     let damage = i32::from(state.turn_number());
+     if damage <= 0 {
+         return EffectResult::NotImplemented;
+@@ -2534,6 +2538,7 @@
+     relic.counter = relic.counter.saturating_add(1);
+     if relic.counter >= POLLINOUS_CORE_TURNS {
+         relic.counter = 0;
++        state.relics.record_public_flash(sts2_core::RelicKind::PollinousCore, state.round);
+     }
+     EffectResult::Resolved
+ }

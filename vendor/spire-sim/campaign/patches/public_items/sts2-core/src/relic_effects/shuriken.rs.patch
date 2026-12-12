@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/shuriken.rs
++++ sts2-core/src/relic_effects/shuriken.rs
+@@ -37,6 +37,7 @@
+     };
+     if new_count % SHURIKEN_ATTACK_THRESHOLD == 0 {
+         if let Some(player_uid) = state.player.creature_uid {
++            state.relics.record_public_flash(crate::RelicKind::Shuriken, state.round);
+             apply_power_to_creature(state, player_uid, PowerKind::Strength, SHURIKEN_STRENGTH);
+         }
+     }

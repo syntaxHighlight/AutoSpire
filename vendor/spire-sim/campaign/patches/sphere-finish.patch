@@ -1,0 +1,24 @@
+--- a/sts2-core/src/run_manager.rs
++++ b/sts2-core/src/run_manager.rs
+@@ -1978,6 +1978,21 @@
+     ///
+     /// Reconstruction surface, never call on a recorded or parity-pinned run.
+     pub fn debug_open_reward_screen(&mut self, rewards: Vec<crate::runstate::ScreenReward>) {
++        self.set_ordered_reward_screen(rewards);
++    }
++
++    /// Resume a player-driven Crystal Sphere event when its last divination
++    /// finishes. Claiming the offered items uses the regular reward handlers.
++    pub fn complete_crystal_sphere(&mut self, rewards: Vec<crate::runstate::ScreenReward>) {
++        self.run_state.exit_event_room();
++        if rewards.is_empty() {
++            self.phase = Phase::MapChoice;
++        } else {
++            self.set_ordered_reward_screen(rewards);
++        }
++    }
++
++    fn set_ordered_reward_screen(&mut self, rewards: Vec<crate::runstate::ScreenReward>) {
+         self.reward_screen_must_take = false;
+         self.reward_screen = Some(
+             rewards

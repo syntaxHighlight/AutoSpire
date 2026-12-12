@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/cloak_clasp.rs
++++ sts2-core/src/relic_effects/cloak_clasp.rs
+@@ -18,6 +18,7 @@
+     }
+     // C# `CloakClasp.cs` declares `BlockVar(1m, ValueProp.Unpowered)`
+     // (scaled by hand size) — bypass Frail/Dexterity (bead `sts2-rs-fkwls`).
++    state.relics.record_public_flash(crate::RelicKind::CloakClasp, state.round);
+     gain_block_player_unpowered(state, hand_size);
+     EffectResult::Resolved
+ }

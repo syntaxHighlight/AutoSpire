@@ -1,0 +1,9 @@
+[package]
+name = "spire-campaign"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+sts2-content = { path = "../crates/sts2-content" }
+sts2-core = { path = "../crates/sts2-core" }
+serde_json.workspace = true

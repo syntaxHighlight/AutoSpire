@@ -1,0 +1,141 @@
+--- a/sts2-core/src/run_manager.rs
++++ b/sts2-core/src/run_manager.rs
+@@ -819,6 +819,9 @@
+     /// `RewardsSet.cs:96-103`). `advance_after_card_reward` stamps the win
+     /// once the set has drained.
+     pending_run_win: bool,
++    /// Keep the act map and its opening Ancient as separate player decisions.
++    pub interactive_act_entrances: bool,
++    awaiting_act_entrance: bool,
+     /// The next act's Ancient-event entry heal already landed when the
+     /// boss-relic (= Ancient) screen opened (`AncientEventModel.cs:172-193`
+     /// heals in `BeforeEventStarted`, before the options are offered), so
+@@ -1272,6 +1275,8 @@
+             boss_relic_options: Vec::new(),
+             pending_boss_act_advance: false,
+             pending_run_win: false,
++            interactive_act_entrances: false,
++            awaiting_act_entrance: false,
+             ancient_heal_done: false,
+             dread_act_entry_done: false,
+             resume_event_after_rewards: false,
+@@ -3072,6 +3077,9 @@
+     /// Available column values for the next map step. Mirrors Python's
+     /// `_actions_map_choice` shape (current row's children).
+     fn next_map_children_cols(&self) -> Vec<i32> {
++        if self.awaiting_act_entrance {
++            return self.run_state.current_act_map.as_ref().and_then(|m| m.start.map(|i| m.point(i).col())).into_iter().collect();
++        }
+         let Some(act_map) = self.run_state.current_act_map.as_ref() else {
+             return Vec::new();
+         };
+@@ -3137,6 +3145,25 @@
+     }
+ 
+     fn do_map_move(&mut self, col: i32) -> ActionResult {
++        if self.awaiting_act_entrance {
++            if !self.next_map_children_cols().contains(&col) {
++                return ActionResult::InvalidForPhase;
++            }
++            self.awaiting_act_entrance = false;
++            let index = usize::from(self.run_state.act_index) - 1;
++            self.run_state.act_floor = 1;
++            if let Some(act) = self.run_state.acts.get_mut(index) {
++                act.events_visited += 1;
++            }
++            self.run_state.apply_ancient_event_heal();
++            self.boss_relic_options = self.run_state.ancient_offers_for_act(index);
++            if let Some(setup) = self.callbacks.setup_boss_relic_ancient {
++                setup(&mut self.run_state, &self.boss_relic_options);
++            }
++            self.fire_ancient_room_entered();
++            self.phase = Phase::BossRelic;
++            return ActionResult::Advanced;
++        }
+         // `off_path` rides out of the resolver block alongside the target
+         // so the `WingedBoots` charge can be spent after the immutable
+         // `act_map` borrow ends (the decrement needs `&mut self`).
+@@ -5242,7 +5269,10 @@
+             return ActionResult::InvalidForPhase;
+         };
+         let entry = screen.remove(pos);
+-        if screen.is_empty() {
++        let explicit_boss_exit = self.interactive_act_entrances
++            && (self.pending_boss_act_advance || self.pending_run_win)
++            && self.outer_reward_screens.is_empty();
++        if screen.is_empty() && !explicit_boss_exit {
+             self.reward_screen = None;
+         }
+         if take {
+@@ -5905,6 +5935,13 @@
+             self.phase = Phase::CardReward;
+             return;
+         }
++        if self.interactive_act_entrances && self.pending_boss_act_advance && self.boss_relic_options.is_empty() {
++            self.pending_boss_act_advance = false;
++            self.advance_boss_act(true);
++            self.awaiting_act_entrance = true;
++            self.phase = Phase::MapChoice;
++            return;
++        }
+         if self.pending_boss_act_advance && self.boss_relic_options.is_empty() {
+             // Dread: the next act is entered, and `AfterActEntered` adds its
+             // Ascender's Bane, BEFORE that act's Ancient starts
+@@ -5954,7 +5991,7 @@
+         // card reward has drained. Consumes the flag so a later (non-boss)
+         // card reward doesn't re-trigger it. Bead `sts2-rs-jenwp`.
+         if std::mem::take(&mut self.pending_boss_act_advance) {
+-            self.advance_boss_act();
++            self.advance_boss_act(false);
+         }
+         // Nothing left — back to map (or, in Blitz, to the merchant or the
+         // chest whose reward screen just drained).
+@@ -5989,7 +6026,7 @@
+         // `pending_boss_act_advance` flag set in the Boss win branch
+         // (bead `sts2-rs-jenwp`).
+         let _ = std::mem::take(&mut self.pending_boss_act_advance);
+-        self.advance_boss_act();
++        self.advance_boss_act(false);
+         self.run_state.relics.push(relic);
+         self.run_state.last_obtained_relic = Some(relic);
+         // Bead `sts2-rs-wt4w1`: fire the on-obtain channel so boss-relic
+@@ -6045,7 +6082,7 @@
+     /// don't match the player's freshly-cleared boss coord. Mirrors Python
+     /// `_on_boss_relic_picked` → `_advance_to_next_act` at
+     /// `sts2-rl-agent@01c094d:sts2_env/run/run_manager.py:1331-1345`.
+-    fn advance_boss_act(&mut self) {
++    fn advance_boss_act(&mut self, stop_before_ancient: bool) {
+         let ancient_heal_done = std::mem::take(&mut self.ancient_heal_done);
+         let dread_act_entry_done = std::mem::take(&mut self.dread_act_entry_done);
+         if self.run_state.act_index < 3
+@@ -6068,7 +6105,7 @@
+             // phase-machine act-advance path driven by `do_boss_relic_pick`.
+             // Already applied if the Ancient screen opened (see
+             // `ancient_heal_done`); the empty-pool path still heals here.
+-            if !ancient_heal_done {
++            if !ancient_heal_done && !stop_before_ancient {
+                 let _ = self.run_state.apply_ancient_event_heal();
+             }
+             // Each act opens with its Ancient event room (the "boss relic"
+@@ -6082,8 +6119,10 @@
+             // `advance_act_on_boss_kill` (3219-3221) and the act-1 Neow path
+             // (`with_neow_start`, ~836) already do this; this LIVE
+             // phase-machine path had drifted and omitted it (sts2-rs-RP19).
+-            if let Some(act) = self.run_state.acts.get_mut(usize::from(new_act) - 1) {
+-                act.events_visited += 1;
++            if !stop_before_ancient {
++                if let Some(act) = self.run_state.acts.get_mut(usize::from(new_act) - 1) {
++                    act.events_visited += 1;
++                }
+             }
+             // Per-act map length: acts shrink (C# `ActModel.BaseNumberOfRooms`
+             // 15/14/13 for acts 1/2/3 → `StandardActMap._mapLength = rooms + 1`,
+@@ -6132,7 +6171,7 @@
+             self.run_state.current_act_map = Some(act_map);
+             // No Ancient screen opened (empty pool): the Ancient room is still
+             // entered, so fire its `AfterRoomEntered` here (EventRoom.cs:81).
+-            if !ancient_heal_done {
++            if !ancient_heal_done && !stop_before_ancient {
+                 self.fire_ancient_room_entered();
+             }
+             // Pre-roll the new act's boss now that the map is laid out

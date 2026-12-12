@@ -1,0 +1,16 @@
+--- runstate.rs
++++ runstate.rs
+@@ -1353,4 +1353,6 @@
+     /// relic list read from here. Defaults to empty.
+     pub relics: Vec<RelicId>,
++    pub reloaded_lava_rock: bool,
++    pub reloaded_pollinous: bool,
+     pub relic_floors: BTreeMap<RelicId, i32>,
+     pub archaic_cards: Option<(Card, Card)>,
+@@ -2549,4 +2551,6 @@
+             card_slate_not_card_reward: false,
+             relics: Vec::new(),
++            reloaded_lava_rock: false,
++            reloaded_pollinous: false,
+             relic_floors: BTreeMap::new(),
+             archaic_cards: None,

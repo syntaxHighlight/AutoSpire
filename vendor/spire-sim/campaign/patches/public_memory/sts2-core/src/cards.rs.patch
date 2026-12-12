@@ -1,0 +1,82 @@
+--- sts2-core/src/cards.rs
++++ sts2-core/src/cards.rs
+@@ -2242,3 +2242,8 @@
+         PileKind::Hand => player.hand.remove(idx),
+-        PileKind::Draw => player.draw.remove(idx),
++        PileKind::Draw => {
++            let before=player.draw.len();
++            let uid=player.draw.remove(idx);
++            player.public_draw.removed(uid,before);
++            uid
++        },
+         PileKind::Discard => player.discard.remove(idx),
+@@ -2253,3 +2258,6 @@
+         PileKind::Hand => player.hand.push(uid),
+-        PileKind::Draw => player.draw.push(uid),
++        PileKind::Draw => {
++            player.public_draw.unknown_added(player.draw.len());
++            player.draw.push(uid);
++        },
+         PileKind::Discard => player.discard.push(uid),
+@@ -2357,2 +2365,3 @@
+ ) {
++    player.public_draw = PublicDrawKnowledge::default();
+     let child_seeded = version >= crate::GameVersion::V0_113_0;
+@@ -2470,3 +2479,49 @@
+ /// unchecked `draw.remove(0)` this replaces.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct PublicDrawKnowledge {
++    count: usize,
++    pub ordered: Vec<(CardUid, usize, usize)>,
++}
++
++impl PublicDrawKnowledge {
++    pub fn placed(&mut self, uid: CardUid, top: bool, before: usize) {
++        if self.count != before { self.ordered.clear(); }
++        for (_, min, max) in &mut self.ordered {
++            if top { *min += 1; *max += 1; }
++        }
++        if top { self.ordered.insert(0, (uid, 0, 0)); }
++        else { self.ordered.push((uid, before, before)); }
++        self.count = before + 1;
++    }
++    pub fn unknown_added(&mut self, before: usize) {
++        if self.count != before { self.ordered.clear(); }
++        for (_, _, max) in &mut self.ordered { *max += 1; }
++        self.count = before + 1;
++    }
++    pub fn removed(&mut self, uid: CardUid, before: usize) {
++        if self.count != before { self.ordered.clear(); }
++        let length=self.ordered.len();
++        let removed=self.ordered.iter().position(|entry|entry.0==uid);
++        for (i,(_,lo,hi)) in self.ordered.iter_mut().enumerate() {
++            if let Some(pos)=removed {
++                if i>pos { *lo-=1; *hi-=1; }
++            } else {
++                *lo=lo.saturating_sub(1).max(i);
++                *hi=(*hi).min(before.saturating_sub(1+length-i));
++            }
++        }
++        if let Some(pos)=removed { self.ordered.remove(pos); }
++        self.count=before.saturating_sub(1);
++    }
++    pub fn ranges(&self, count:usize) -> &[(CardUid,usize,usize)] {
++        if self.count==count { &self.ordered } else { &[] }
++    }
++}
+ pub(crate) fn pop_next_card(player: &mut PlayerCombatState, rng: &mut CombatRng) -> CardUid {
++    let before = player.draw.len();
++    let uid = pop_next_card_inner(player, rng);
++    player.public_draw.removed(uid,before);
++    uid
++}
++fn pop_next_card_inner(player: &mut PlayerCombatState, rng: &mut CombatRng) -> CardUid {
+     if !player.deferred_draw_order {
+@@ -3621,2 +3676,3 @@
+     // pins were referring to the now-empty pre-reshuffle draw pile).
++    player.public_draw = PublicDrawKnowledge::default();
+     player.pinned_top.clear();
+@@ -3700,2 +3756,3 @@
+     // A full shuffle scrambles all draw-pile position knowledge.
++    player.public_draw = PublicDrawKnowledge::default();
+     player.pinned_top.clear();

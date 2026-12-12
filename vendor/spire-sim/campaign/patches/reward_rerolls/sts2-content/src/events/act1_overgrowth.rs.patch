@@ -1,0 +1,11 @@
+--- a/act1_overgrowth.rs
++++ b/act1_overgrowth.rs
+@@ -98,7 +98,7 @@
+         .filter_map(|id| crate::cards::spec_index::card_pod_from_id(id, false))
+         .collect();
+     let cards = state.offer_card_slate(cards, true);
+-    let reward = CardReward::from_cards(&cards);
++    let reward = CardReward::from_cards(&cards).with_reroll(sts2_core::runstate::CardRewardPreset::BrainLeech);
+     state.pending_rewards.push(Reward::Card(reward));
+     EventOutcome::finished(format!("Took {lost} damage, gained a colorless card."))
+ }

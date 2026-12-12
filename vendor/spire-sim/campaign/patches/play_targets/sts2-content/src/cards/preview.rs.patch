@@ -1,0 +1,28 @@
+--- a/preview.rs
++++ b/preview.rs
+@@ -156,6 +156,14 @@
+ ) -> Option<(PreviewFn, ValueKind)> {
+     // Cards whose placeholder is `CalculatedDamage` (see `ValueKind`).
+     Some(match card_id {
++        CardId::Anguish => (
++            |s, card, _| crate::cards::fool::misc::anguish_damage(s, card.upgraded),
++            ValueKind::Damage,
++        ),
++        CardId::WahSymphony => (
++            |s, card, _| crate::cards::fool::melody::wah_symphony_damage(s, card.upgraded),
++            ValueKind::Damage,
++        ),
+         CardId::AshenStrike => (
+             crate::cards::ironclad::ashen_strike::preview_ashen_strike,
+             ValueKind::Damage,
+@@ -233,6 +241,10 @@
+             ValueKind::OstyDamage,
+         ),
+         // `CalculatedBlock`, `CalculatedHits` and the plain counts.
++        CardId::RhythmStrike => (
++            |s, _, _| crate::cards::fool::melody::rhythm_strike_hits(s),
++            ValueKind::Hits,
++        ),
+         CardId::Barrage => (
+             crate::cards::defect::barrage::preview_barrage,
+             ValueKind::Hits,

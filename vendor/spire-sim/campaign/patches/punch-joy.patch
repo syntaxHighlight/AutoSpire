@@ -1,0 +1,14 @@
+--- a/sts2-content/src/cards/fool/generate.rs
++++ b/sts2-content/src/cards/fool/generate.rs
+@@ -205,9 +205,8 @@
+     // v0.114.0 `PunchOfJoy.cs`: the first `CardsVar` 1 (+1) of them, in one
+     // `CardCmd.Transform(list)` batch.
+     let n = usize::try_from(var_by(state, (1, 1), (1, 2))).unwrap_or(1);
+-    for &uid in sadness.iter().take(n) {
+-        let _ = card_effects::transform_card_in_place(state, uid, fool_card(CardId::Joy));
+-    }
++    let transformations = sadness.into_iter().take(n).map(|uid| (uid, fool_card(CardId::Joy)));
++    card_effects::transform_hand_batch(state, transformations);
+     EffectResult::Resolved
+ }
+ 

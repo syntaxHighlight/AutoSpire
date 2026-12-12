@@ -1,0 +1,6 @@
+--- sts2-content/src/cards/fool/arrows.rs
++++ sts2-content/src/cards/fool/arrows.rs
+@@ -271,2 +271,3 @@
+         state.player.discard.remove(pos);
++        state.player.public_draw.placed(uid,true,state.player.draw.len());
+         state.player.draw.insert(0, uid);

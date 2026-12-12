@@ -1,0 +1,68 @@
+--- a/crystal_sphere.rs
++++ b/crystal_sphere.rs
+@@ -472,7 +472,7 @@
+     Gold(i32),
+     Potion(Option<PotionKind>),
+     Relic(Option<RelicId>),
+-    Cards(Vec<Card>),
++    Cards(CardRarity,Vec<Card>),
+ }
+ 
+ impl SphereReward {
+@@ -482,7 +482,7 @@
+             Self::Gold(_) => 1,
+             Self::Potion(_) => 2,
+             Self::Relic(_) => 3,
+-            Self::Cards(_) => 5,
++            Self::Cards(..) => 5,
+         }
+     }
+ }
+@@ -540,11 +540,13 @@
+         click(state, &mut self.board, x, y);
+         (self.board.divinations() == 0).then(|| {
+             use sts2_core::runstate::ScreenReward;
+-            rolled_rewards(state, &mut self.rng, self.board.revealed()).into_iter().filter_map(|r| match r {
++            let rewards = rolled_rewards(state,&mut self.rng,self.board.revealed());
++            state.sphere_reward_rng = Some(self.rng.clone());
++            rewards.into_iter().filter_map(|r| match r {
+                 SphereReward::Gold(n) => Some(ScreenReward::Gold(n)),
+                 SphereReward::Potion(Some(p)) => Some(ScreenReward::Potion(p)),
+                 SphereReward::Relic(Some(relic)) => Some(ScreenReward::Relic { relic, is_wax:false }),
+-                SphereReward::Cards(cards) if !cards.is_empty() => Some(ScreenReward::Card(sts2_core::CardReward::from_cards(&cards))),
++                SphereReward::Cards(rarity,cards) if !cards.is_empty() => Some(ScreenReward::Card(sts2_core::CardReward::from_cards(&cards).with_reroll(sts2_core::runstate::CardRewardPreset::CrystalSphere(rarity.reward_bucket())))),
+                 _ => None,
+             }).collect()
+         })
+@@ -565,7 +567,7 @@
+                 rewards.push((SphereReward::Potion(potion), None));
+             }
+             K::Relic => rewards.push((SphereReward::Relic(None), None)),
+-            K::CardReward(rarity) => rewards.push((SphereReward::Cards(Vec::new()), Some(rarity))),
++            K::CardReward(rarity) => rewards.push((SphereReward::Cards(rarity,Vec::new()), Some(rarity))),
+             K::Curse => {}
+         }
+     }
+@@ -579,7 +581,7 @@
+                 let rarity = sts2_core::runstate::roll_relic_rarity(rng);
+                 *relic = state.pop_relic_from_grab_bag(rarity);
+             }
+-            SphereReward::Cards(cards) => {
++            SphereReward::Cards(_,cards) => {
+                 let rarity = card_rarity.expect("card reward carries its rarity");
+                 let rolled = crate::cards::spec_index::roll_uniform_rarity_reward_cards(
+                     state,
+@@ -614,10 +616,10 @@
+             SphereReward::Relic(Some(id)) => state.obtain_relic(id),
+             // An empty slate would read as an unrolled sentinel to the drain;
+             // the owner's pool always has cards of each rarity.
+-            SphereReward::Cards(cards) if !cards.is_empty() => state.pending_rewards.push(
+-                sts2_core::Reward::Card(sts2_core::CardReward::from_cards(&cards)),
++            SphereReward::Cards(rarity,cards) if !cards.is_empty() => state.pending_rewards.push(
++                sts2_core::Reward::Card(sts2_core::CardReward::from_cards(&cards).with_reroll(sts2_core::runstate::CardRewardPreset::CrystalSphere(rarity.reward_bucket()))),
+             ),
+-            SphereReward::Cards(_) | SphereReward::Potion(None) | SphereReward::Relic(None) => {}
++            SphereReward::Cards(..) | SphereReward::Potion(None) | SphereReward::Relic(None) => {}
+         }
+     }
+ }

@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/lizard_tail.rs
++++ sts2-core/src/relic_effects/lizard_tail.rs
+@@ -48,6 +48,7 @@
+     let Some(creature_idx) = state.creatures.iter().position(|c| c.id == uid.0) else {
+         return EffectResult::NotImplemented;
+     };
++    state.relics.record_public_flash(crate::RelicKind::LizardTail, state.round);
+     state.relics[relic_idx].counter = 1;
+     // The lethal hit's 0-HP `AfterCurrentHpChanged` ran before `ShouldDie`
+     // (see `red_skull_probe_at_death`).

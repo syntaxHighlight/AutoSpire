@@ -1,0 +1,19 @@
+--- sts2-core/src/cards.rs
++++ sts2-core/src/cards.rs
+@@ -2258,6 +2258,7 @@
+         PileKind::Draw => {
+             let before=player.draw.len();
+             let uid=player.draw.remove(idx);
++            crate::fool::moved_from_initial_draw(player, uid);
+             player.public_draw.removed(uid,before);
+             uid
+         },
+@@ -2535,7 +2536,8 @@
+ pub(crate) fn pop_next_card(player: &mut PlayerCombatState, rng: &mut CombatRng) -> CardUid {
+     let before = player.draw.len();
+     let uid = pop_next_card_inner(player, rng);
++    crate::fool::moved_from_initial_draw(player, uid);
+     player.public_draw.removed(uid,before);
+     uid
+ }
+ fn pop_next_card_inner(player: &mut PlayerCombatState, rng: &mut CombatRng) -> CardUid {

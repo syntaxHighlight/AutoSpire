@@ -1,0 +1,12 @@
+--- sts2-core/src/relic_effects/helpers.rs
++++ sts2-core/src/relic_effects/helpers.rs
+@@ -646,6 +646,9 @@
+     let threshold = max.saturating_mul(RED_SKULL_HP_THRESHOLD_PCT) / 100;
+     let low_hp = cur <= threshold;
+     let applied = red_skull_relic_mut(state).is_some_and(|r| r.counter == 1);
++    if low_hp != applied {
++        state.relics.record_public_flash(crate::RelicKind::RedSkull, state.round);
++    }
+     if low_hp && !applied {
+         if let Some(player_uid) = state.player.creature_uid {
+             apply_power_to_creature(state, player_uid, PowerKind::Strength, RED_SKULL_STRENGTH);

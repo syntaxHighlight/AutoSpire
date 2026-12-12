@@ -1,0 +1,46 @@
+--- a/sts2-core/src/lib.rs
++++ b/sts2-core/src/lib.rs
+@@ -4108,8 +4108,25 @@
+     pub target: Option<u8>,
+ }
+ 
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
++pub struct PublicCombatCounts {
++    pub draw_at_side_start: u16,
++    pub hp_losses_at_side_start: u32,
++    pub unblocked_total: u32,
++    pub unblocked_at_side_start: u32,
++    pub unblocked_at_player_start: u32,
++    pub hits_last_player_turn: u32,
++    pub orbs: u32,
++    pub auto_finished: u32,
++    pub doom: u32,
++    pub started: [u32; 6],
++    pub finished: [u32; 6],
++}
++
+ #[derive(Debug, PartialEq, Eq, Default)]
+ pub struct TurnEvents {
++    pub public_counts: PublicCombatCounts,
++    pub toric_block_values: smallvec::SmallVec<[(PowerUid, i64, i64); 2]>,
+     /// v0.111.0 (GH #803): extra player turns taken this combat. C#
+     /// `CombatManager.SwitchSides` (v0.111.0 Combat/CombatManager.cs:1866-1888)
+     /// runs `PlayerCombatState.IncrementTurnNumber()` for a player taking an
+@@ -4713,6 +4730,8 @@
+     #[inline]
+     fn clone(&self) -> Self {
+         let Self {
++            public_counts,
++            toric_block_values,
+             extra_turns_taken_this_combat,
+             taking_extra_turn,
+             cards_drawn_by_effect_this_turn,
+@@ -4779,6 +4798,8 @@
+             dread_knowledge_choice_opened,
+         } = self;
+         Self {
++            public_counts: *public_counts,
++            toric_block_values: toric_block_values.clone(),
+             extra_turns_taken_this_combat: *extra_turns_taken_this_combat,
+             taking_extra_turn: *taking_extra_turn,
+             cards_drawn_by_effect_this_turn: *cards_drawn_by_effect_this_turn,

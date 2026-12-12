@@ -1,0 +1,10 @@
+--- sts2-core/src/combat_loop.rs
++++ sts2-core/src/combat_loop.rs
+@@ -435,6 +435,7 @@
+ }
+ 
+ fn start_combat_internal(state: &mut CombatState, pending_spawn_buffs: bool) -> StepResult {
++    crate::fool::initial_arrow_deck(state);
+     // Step 1: combat-end short-circuit. If a previous step already
+     // resolved combat (e.g. all enemies dead before start_combat is
+     // called — defensive only; the canonical caller invokes us with

@@ -1,0 +1,26 @@
+--- a/sts2-content/src/monsters/act3_glory.rs
++++ b/sts2-content/src/monsters/act3_glory.rs
+@@ -2460,14 +2460,6 @@
+ /// `PowerCmd.Apply<StrengthPower>(item, 1m, …)` for each teammate that
+ /// isn't self, then `CreatureCmd.GainBlock(self, 20m, Move, …)`.
+ fn queen_burn_bright_effect(state: &mut CombatState, owner: CreatureUid) {
+-    use sts2_core::CreatureKind;
+-    let teammates: Vec<CreatureUid> = state
+-        .creatures
+-        .iter()
+-        .filter(|c| c.current_hp > 0)
+-        .map(|c| CreatureUid(c.id))
+-        .filter(|&uid| uid != owner && state.creature_kind(uid) == CreatureKind::Monster)
+-        .collect();
+     // `strengthAmount = IsDread() ? 2 : 1` (v0.113.0 `Queen.cs:205`, GH #1346).
+     let strength = 1 + crate::dread_bosses::power_bonus(
+         state,
+@@ -2475,7 +2467,7 @@
+         "BURN_BRIGHT_FOR_ME_MOVE",
+         PowerKind::Strength,
+     );
+-    for uid in teammates {
++    for uid in state.active_enemy_uids().into_iter().filter(|&uid| uid != owner) {
+         sts2_core::card_effects::apply_power_to_creature(state, uid, PowerKind::Strength, strength);
+     }
+     // Via the shared `CreatureCmd.GainBlock` funnel (modify chain +

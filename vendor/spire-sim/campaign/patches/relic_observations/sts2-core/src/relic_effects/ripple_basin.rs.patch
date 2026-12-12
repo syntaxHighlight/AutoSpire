@@ -1,0 +1,34 @@
+--- a/sts2-core/src/relic_effects/ripple_basin.rs
++++ b/sts2-core/src/relic_effects/ripple_basin.rs
+@@ -12,6 +12,7 @@
+     }
+     if let Some(r) = ripple_basin_relic_mut(state) {
+         r.counter = 0;
++        state.relics.ripple_basin_active = true;
+         return EffectResult::Resolved;
+     }
+     EffectResult::NotImplemented
+@@ -36,6 +37,7 @@
+     }
+     if let Some(r) = ripple_basin_relic_mut(state) {
+         r.counter = r.counter.saturating_add(1);
++        state.relics.ripple_basin_active = false;
+     }
+     EffectResult::Resolved
+ }
+@@ -63,6 +65,7 @@
+     }
+     // C# `RippleBasin.cs` declares `BlockVar(4m, ValueProp.Unpowered)`
+     // — bypass Frail/Dexterity (bead `sts2-rs-fkwls`).
++    state.relics.ripple_basin_active = false;
+     state.relics.record_public_flash(crate::RelicKind::RippleBasin, state.round);
+     gain_block_player_unpowered(state, 4);
+     EffectResult::Resolved
+@@ -70,6 +73,7 @@
+ 
+ /// `RippleBasin.after_combat_end` — reset the per-combat counter.
+ pub(crate) fn on_after_combat_end_ripple_basin(state: &mut CombatState) -> EffectResult {
++    state.relics.ripple_basin_active = false;
+     if let Some(r) = ripple_basin_relic_mut(state) {
+         r.counter = 0;
+         return EffectResult::Resolved;

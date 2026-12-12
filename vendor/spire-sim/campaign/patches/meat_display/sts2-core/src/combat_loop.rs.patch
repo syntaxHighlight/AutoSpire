@@ -1,0 +1,20 @@
+--- a/sts2-core/src/combat_loop.rs
++++ b/sts2-core/src/combat_loop.rs
+@@ -6739,6 +6739,7 @@
+     let revive = (max_hp.saturating_mul(30) / 100).max(1).min(max_hp);
+     state.creatures[idx].current_hp = revive;
+     state.player.current_hp = revive;
++    crate::relic_effects::meat_on_the_bone::current_hp_changed(state);
+     // `OnUse` heals through `CreatureCmd.Heal`, whose `AfterCurrentHpChanged`
+     // lets Red Skull re-probe its 50% threshold (as LizardTail's revive does).
+     if crate::relic_effects::helpers::player_owns_relic(state, crate::RelicKind::RedSkull) {
+@@ -7360,6 +7361,9 @@
+     // the post-block step above. Consumed by TearAsunder `CalculatedHits`
+     // and Spite `LostHpThisTurn`.
+     let actual_hp_lost = hp_before_loss - state.player.current_hp;
++    if actual_hp_lost > 0 {
++        crate::relic_effects::meat_on_the_bone::current_hp_changed(state);
++    }
+     // Forensics only — see `damage_trace`. The enemy-side twin lives at the
+     // `damage::apply_damage_with_final_impl` chokepoint; the player has its
+     // own pipeline, so it needs its own row or a player-HP desync traces

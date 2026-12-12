@@ -1,0 +1,20 @@
+--- a/sts2-core/src/lib.rs
++++ b/sts2-core/src/lib.rs
+@@ -6101,6 +6101,9 @@
+             // `Creature::gain_max_hp` bumps current HP alongside max, so the
+             // player's current HP moved (`delta > 0`) and the 50% threshold
+             // must be re-probed (mirror of the `creature_heal` re-probe).
++            if is_player {
++                crate::relic_effects::meat_on_the_bone::current_hp_changed(self);
++            }
+             if is_player
+                 && crate::relic_effects::helpers::player_owns_relic(
+                     self,
+@@ -6304,6 +6307,7 @@
+         // read `state.player.current_hp` see the heal.
+         if self.player.creature_uid == Some(uid) {
+             self.player.current_hp = creature.current_hp;
++            crate::relic_effects::meat_on_the_bone::current_hp_changed(self);
+             // C# `RedSkull.AfterCurrentHpChanged` fires on EVERY player HP
+             // change — including a heal that lifts HP back above the 50%
+             // threshold, which removes the +3 Strength. Rust previously only

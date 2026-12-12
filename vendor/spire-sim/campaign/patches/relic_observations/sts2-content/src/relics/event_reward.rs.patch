@@ -1,0 +1,34 @@
+--- sts2-content/src/relics/event_reward.rs
++++ sts2-content/src/relics/event_reward.rs
+@@ -887,6 +887,7 @@
+     let Some(player_uid) = state.player.creature_uid else {
+         return EffectResult::NotImplemented;
+     };
++    state.relics.record_public_flash(RelicKind::EmberTea, state.round);
+     apply_power_to_creature(state, player_uid, PowerKind::Strength, 2);
+     EffectResult::Resolved
+ }
+@@ -1471,6 +1472,7 @@
+     if card.card_type != sts2_core::cards::CardType::Power {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(RelicKind::LostWisp, state.round);
+     let _ = deal_damage_to_all_alive_enemies(state, 8, ValueProps::UNPOWERED, None);
+     EffectResult::Resolved
+ }
+@@ -1580,6 +1582,7 @@
+     if !fired {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(RelicKind::TeaOfDiscourtesy, state.round);
+     for _ in 0..2 {
+         let dazed =
+             crate::cards::status::card_from_spec(&crate::cards::status_specs_generated::dazed());
+@@ -1659,6 +1662,7 @@
+     if !player_owns(state, RelicKind::ForgottenSoul) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(RelicKind::ForgottenSoul, state.round);
+     let Some(target_uid) = state.get_random_enemy() else {
+         return EffectResult::NotImplemented;
+     };

@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/unsettling_lamp.rs
++++ sts2-core/src/relic_effects/unsettling_lamp.rs
+@@ -98,6 +98,7 @@
+     if unsettling_lamp_state(state) != Some(UNSETTLING_LAMP_CAPTURED) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::UnsettlingLamp, state.round);
+     if let Some(r) = unsettling_lamp_relic_mut(state) {
+         r.counter = UNSETTLING_LAMP_FINISHED;
+         EffectResult::Resolved

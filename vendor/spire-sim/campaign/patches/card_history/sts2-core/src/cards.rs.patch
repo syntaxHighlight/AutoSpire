@@ -1,0 +1,30 @@
+--- cards.rs
++++ cards.rs
+@@ -1157,7 +1157,12 @@
+     /// ([`VarKey::StarCostFreeThisTurn`], kept only on a card that has a star
+     /// cost to zero).
+     pub fn set_to_free_this_turn(&mut self) {
+-        self.cost.set_this_turn_or_until_played(0, false);
++        if self.is_x_cost() {
++            // C# energy-X cards have canonical zero and retain their local modifiers.
++            self.cost.push(crate::energy_cost::LocalCostMod::absolute(0,crate::energy_cost::CostExpiry::TurnOrPlayed,false));
++        } else {
++            self.cost.set_this_turn_or_until_played(0, false);
++        }
+         self.cost.set_free_stars(crate::energy_cost::CostExpiry::TurnOrPlayed);
+         if crate::card_has_star_cost(self.card_id) {
+             self.set_combat_var(VarKey::StarCostFreeThisTurn, 1);
+@@ -1168,7 +1173,12 @@
+     /// `EnergyCost.SetThisCombat(0)` plus `SetStarCostThisCombat(0)`
+     /// ([`VarKey::StarCostFreeThisCombat`]).
+     pub fn set_to_free_this_combat(&mut self) {
+-        self.cost.set_this_combat(0, false);
++        if self.is_x_cost() {
++            // C# energy-X cards have canonical zero and retain their local modifiers.
++            self.cost.push(crate::energy_cost::LocalCostMod::absolute(0,crate::energy_cost::CostExpiry::Combat,false));
++        } else {
++            self.cost.set_this_combat(0, false);
++        }
+         self.cost.set_free_stars(crate::energy_cost::CostExpiry::Combat);
+         self.set_combat_var(VarKey::StarCostFreeThisCombat, 1);
+     }

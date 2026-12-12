@@ -1,0 +1,15 @@
+--- shop_event.rs
++++ shop_event.rs
+@@ -1468,4 +1468,6 @@
+     let old = rs.relics[slot];
+     rs.relics[slot] = old.refined_starter().unwrap_or(RelicId::Circlet);
++    rs.orobas_relics = Some((old, rs.relics[slot]));
++    rs.relic_floors.insert(rs.relics[slot], rs.game_floor());
+     if !rs.relics.contains(&old) {
+         rs.relic_counters.remove(&old);
+@@ -4799,4 +4799,5 @@
+     replacement.uid = original.uid;
+     replacement.enchantments = original.enchantments;
++    rs.archaic_cards = Some((original, replacement));
+     let _ = rs.transform_specific_cards(&[idx], vec![replacement]);
+     EffectResult::Resolved

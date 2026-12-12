@@ -1,0 +1,65 @@
+--- a/sts2-core/src/run_manager.rs
++++ b/sts2-core/src/run_manager.rs
+@@ -822,6 +822,7 @@
+     /// Keep the act map and its opening Ancient as separate player decisions.
+     pub interactive_act_entrances: bool,
+     awaiting_act_entrance: bool,
++    prepared_treasure: Option<Option<crate::RelicId>>,
+     /// The next act's Ancient-event entry heal already landed when the
+     /// boss-relic (= Ancient) screen opened (`AncientEventModel.cs:172-193`
+     /// heals in `BeforeEventStarted`, before the options are offered), so
+@@ -1277,6 +1278,7 @@
+             pending_run_win: false,
+             interactive_act_entrances: false,
+             awaiting_act_entrance: false,
++            prepared_treasure: None,
+             ancient_heal_done: false,
+             dread_act_entry_done: false,
+             resume_event_after_rewards: false,
+@@ -3326,6 +3328,12 @@
+                 ActionResult::Advanced
+             }
+             crate::runstate::RoomType::Treasure if self.run_state.reward_screen && !self.run_state.game_mode.is_blitz() => {
++                // The native synchronizer deals the relic upon entering. Gold is paid on opening.
++                self.prepared_treasure = None;
++                if !self.run_state.shared_relic_grab_bag_by_rarity.is_empty()
++                    && crate::run_effects::dispatch_should_generate_treasure(&mut self.run_state) {
++                    self.prepared_treasure = Some(self.roll_chest_relic());
++                }
+                 self.phase = Phase::Treasure;
+                 ActionResult::Advanced
+             }
+@@ -3378,13 +3386,10 @@
+             }
+             return ActionResult::Advanced;
+         }
+-        let rolled = self.run_state.roll_treasure_relic_rarity();
+-        let rarity = match rolled {
+-            crate::card_rewards::RewardRarity::Common => crate::runstate::RelicRarity::Common,
+-            crate::card_rewards::RewardRarity::Uncommon => crate::runstate::RelicRarity::Uncommon,
+-            crate::card_rewards::RewardRarity::Rare => crate::runstate::RelicRarity::Rare,
++        let picked = match self.prepared_treasure.take() {
++            Some(relic) => relic,
++            None => self.roll_chest_relic(),
+         };
+-        let picked = self.run_state.pop_relic_from_shared_grab_bag(rarity);
+         // C# `OneOffSynchronizer.DoTreasureRoomRewards`
+         // (`OneOffSynchronizer.cs:104-117`): `double gold =
+         // Rewards.NextInt(42, 53)`, then A3 Poverty multiplies the ROLLED
+@@ -3431,6 +3436,16 @@
+             self.phase = Phase::MapChoice;
+         }
+         ActionResult::Advanced
++    }
++
++    fn roll_chest_relic(&mut self) -> Option<crate::RelicId> {
++        let rolled = self.run_state.roll_treasure_relic_rarity();
++        let rarity = match rolled {
++            crate::card_rewards::RewardRarity::Common => crate::runstate::RelicRarity::Common,
++            crate::card_rewards::RewardRarity::Uncommon => crate::runstate::RelicRarity::Uncommon,
++            crate::card_rewards::RewardRarity::Rare => crate::runstate::RelicRarity::Rare,
++        };
++        self.run_state.pop_relic_from_shared_grab_bag(rarity)
+     }
+ 
+     /// A Blitz treasure room (GH #1347). C# `TreasureRoomRelicSynchronizer.

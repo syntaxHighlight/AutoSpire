@@ -1,0 +1,19 @@
+--- a/types.rs
++++ b/types.rs
+@@ -161,6 +161,16 @@
+     Quest,
+ }
+ 
++impl CardRarity {
++    pub fn reward_bucket(self) -> sts2_core::card_rewards::RewardRarity {
++        use sts2_core::card_rewards::RewardRarity as R;
++        match self {
++            Self::Common => R::Common, Self::Uncommon => R::Uncommon, Self::Rare => R::Rare,
++            _ => unreachable!("A filtered reward must have a reward-eligible rarity"),
++        }
++    }
++}
++
+ /// Spec-level upgrade delta for a card: the upgraded *absolute* values of
+ /// the POD fields that change when a card is upgraded. `None` fields are
+ /// left at their un-upgraded value. Sourced from the Python-pin

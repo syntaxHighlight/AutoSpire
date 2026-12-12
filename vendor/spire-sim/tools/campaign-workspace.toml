@@ -1,0 +1,22 @@
+[workspace]
+members = ["crates/*", "campaign", "spire_native"]
+resolver="2"
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+authors = ["Thomas Friedel"]
+repository = "https://github.com/tfriedel/spire-mentor"
+[workspace.lints.rust]
+[workspace.dependencies]
+smallvec = { version = "1.13", features = ["const_generics", "union"] }
+rand = "0.8"
+rand_xoshiro = "0.6"
+thiserror = "1.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+arc-swap = "1.7"
+xxhash-rust = { version = "0.8.19", default-features = false, features = ["xxh64"] }
+ahash = { version = "0.8", default-features = false, features = ["std"] }
+mimalloc = { version = "0.1", default-features = false, features = ["local_dynamic_tls"] }
+sts2-core = { path = "crates/sts2-core", version = "0.0.1" }

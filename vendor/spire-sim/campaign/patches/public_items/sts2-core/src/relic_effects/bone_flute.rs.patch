@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/bone_flute.rs
++++ sts2-core/src/relic_effects/bone_flute.rs
+@@ -47,6 +47,7 @@
+     // common.rs::BONE_FLUTE_BLOCK`; inlined to avoid the content→core
+     // dep cycle). C# `BoneFlute.cs`: `BlockVar(2m, ValueProp.Unpowered)`
+     // — bypass Frail/Dexterity (bead `sts2-rs-fkwls`).
++    state.relics.record_public_flash(crate::RelicKind::BoneFlute, state.round);
+     gain_block_player_unpowered(state, 2);
+ }
+ 

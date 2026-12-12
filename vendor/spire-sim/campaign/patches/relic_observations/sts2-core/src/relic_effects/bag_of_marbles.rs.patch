@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/bag_of_marbles.rs
++++ sts2-core/src/relic_effects/bag_of_marbles.rs
+@@ -15,6 +15,7 @@
+     if !player_owns_relic(state, crate::RelicKind::BagOfMarbles) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::BagOfMarbles, state.round);
+     let targets: smallvec::SmallVec<[crate::CreatureUid; 8]> = state
+         .enemy_uids
+         .iter()

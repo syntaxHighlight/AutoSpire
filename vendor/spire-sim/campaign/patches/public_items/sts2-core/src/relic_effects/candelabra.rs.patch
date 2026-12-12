@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/candelabra.rs
++++ sts2-core/src/relic_effects/candelabra.rs
+@@ -18,6 +18,7 @@
+     if !player_owns_relic(state, crate::RelicKind::Candelabra) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::Candelabra, state.round);
+     state.gain_energy(2);
+     EffectResult::Resolved
+ }

@@ -1,0 +1,6 @@
+--- sts2-content/src/cards/ironclad/headbutt.rs
++++ sts2-content/src/cards/ironclad/headbutt.rs
+@@ -37,2 +37,3 @@
+             state.player.discard.remove(0);
++            state.player.public_draw.placed(uid,true,state.player.draw.len());
+             state.player.draw.insert(0, uid);

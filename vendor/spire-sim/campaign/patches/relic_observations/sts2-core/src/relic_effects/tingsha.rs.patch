@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/tingsha.rs
++++ sts2-core/src/relic_effects/tingsha.rs
+@@ -14,6 +14,7 @@
+     let Some(target) = pick_random_alive_enemy(state) else {
+         return EffectResult::Resolved;
+     };
++    state.relics.record_public_flash(crate::RelicKind::Tingsha, state.round);
+     let _ = crate::damage::apply_damage(
+         state,
+         crate::hooks::CreatureRef::Player,

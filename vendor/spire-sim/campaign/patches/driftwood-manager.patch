@@ -1,0 +1,156 @@
+--- a/run_manager.rs
++++ b/run_manager.rs
+@@ -793,6 +793,7 @@
+     /// alongside `card_reward_upgraded`. Empty when the offering carries none.
+     /// GH #806 (SilkenTress's Glam stamp survives the pick).
+     card_reward_enchantments: Vec<crate::cards::CardEnchantments>,
++    card_reward_reroll: crate::runstate::CardRewardRoll,
+     /// When `Some`, the current `Phase::CardReward` offering is a Scroll
+     /// Boxes *bundle* pick rather than a single-card reward: each inner
+     /// `Vec<CardId>` is one pack, the player picks one pack index and **all**
+@@ -1272,6 +1273,7 @@
+             card_reward_options: Vec::new(),
+             card_reward_upgraded: Vec::new(),
+             card_reward_enchantments: Vec::new(),
++            card_reward_reroll: crate::runstate::CardRewardRoll::Combat,
+             card_reward_bundles: None,
+             boss_relic_options: Vec::new(),
+             pending_boss_act_advance: false,
+@@ -4564,6 +4566,7 @@
+         if reward.options.is_empty() {
+             return;
+         }
++        std::mem::swap(&mut reward.reroll, &mut self.card_reward_reroll);
+         std::mem::swap(&mut reward.options, &mut self.card_reward_options);
+         std::mem::swap(&mut reward.upgraded, &mut self.card_reward_upgraded);
+         std::mem::swap(&mut reward.enchantments, &mut self.card_reward_enchantments);
+@@ -4939,6 +4942,7 @@
+ 
+     /// Roll the post-combat card offering (C# `CardReward.Populate`).
+     fn roll_card_reward_options(&mut self) {
++        self.card_reward_reroll = crate::runstate::CardRewardRoll::Combat;
+         self.card_reward_options = self
+             .callbacks
+             .generate_card_reward_options
+@@ -5205,6 +5209,7 @@
+             && !self.card_offer_choose_screen
+         {
+             items.push(ScreenReward::Card(crate::runstate::CardReward {
++                reroll: self.card_reward_reroll,
+                 options: std::mem::take(&mut self.card_reward_options),
+                 upgraded: std::mem::take(&mut self.card_reward_upgraded),
+                 enchantments: std::mem::take(&mut self.card_reward_enchantments),
+@@ -5519,6 +5524,44 @@
+     /// [`crate::runstate::RunState::reward_screen`] run has one open (it
+     /// stays `Some` while a reward taken off it is being resolved).
+     #[must_use]
++    pub fn reroll_screen_card(&mut self, index: usize) -> Result<(), &'static str> {
++        use crate::runstate::{CardRewardRoll, ScreenReward};
++        let entry = self.reward_screen().and_then(|r| r.iter().find(|e| e.index == index))
++            .ok_or("Reward group is absent")?;
++        let ScreenReward::Card(card) = &entry.reward else {return Err("Reward is not a card choice")};
++        let recipe = card.reroll;
++        if recipe == CardRewardRoll::Custom {
++            return Err("Unsupported custom reroll card-generation options");
++        }
++        if !self.run_state.owns_active_relic(crate::RelicId::Driftwood) {
++            return Err("Card reward has no reroll");
++        }
++        let rerolled = match recipe {
++            CardRewardRoll::Hook(room) => self.callbacks.roll_hook_card_reward
++                .ok_or("Missing card reward hook")?(&mut self.run_state, room),
++            CardRewardRoll::Combat | CardRewardRoll::Other => {
++                let draw = if recipe == CardRewardRoll::Combat {
++                    self.callbacks.generate_card_reward_options
++                } else {
++                    self.callbacks.generate_noncombat_card_reward_options
++                }.ok_or("Missing card reward generator")?;
++                crate::runstate::CardReward {
++                    options: draw(&mut self.run_state),
++                    upgraded: std::mem::take(&mut self.run_state.card_reward_upgraded_flags),
++                    enchantments: std::mem::take(&mut self.run_state.card_reward_enchantments),
++                    for_room: None, reroll: recipe,
++                }
++            }
++            CardRewardRoll::Custom => unreachable!(),
++        };
++        let entry = self.reward_screen.as_mut().and_then(|r| r.iter_mut().find(|e| e.index == index))
++            .expect("Card generation preserves the open reward set");
++        entry.reward = ScreenReward::Card(rerolled);
++        debug_assert!(self.get_available_actions().contains(&RunAction::TakeReward{idx:index}));
++        self.do_reward_screen_action(RunAction::TakeReward{idx:index});
++        Ok(())
++    }
++
+     pub fn reward_screen(&self) -> Option<&[RewardScreenEntry]> {
+         self.reward_screen.as_deref()
+     }
+@@ -5583,6 +5626,7 @@
+                     Vec<bool>,
+                     Vec<crate::cards::CardEnchantments>,
+                     Option<crate::runstate::RoomType>,
++                    crate::runstate::CardRewardRoll,
+                 ),
+             }
+             // A card removal waits until every card reward is taken: the C#
+@@ -5613,6 +5657,7 @@
+                         reward.upgraded.clone(),
+                         reward.enchantments.clone(),
+                         reward.for_room,
++                        reward.reroll,
+                     ))
+                 }
+                 Reward::Card(_) => break, // later drain rolls this one
+@@ -5656,13 +5701,14 @@
+                     }
+                     let _ = self.run_state.remove_cards_from_deck(count as usize);
+                 }
+-                Resolve::SurfaceCard(pre_resolved, pre_upgraded, pre_enchantments, for_room) => {
++                Resolve::SurfaceCard(pre_resolved, pre_upgraded, pre_enchantments, for_room, reroll) => {
+                     let slate = self.roll_card_reward_slate(crate::runstate::CardReward {
+                         options: pre_resolved,
+                         upgraded: pre_upgraded,
+                         enchantments: pre_enchantments,
+-                        for_room,
++                        for_room, reroll,
+                     });
++                    self.card_reward_reroll = slate.reroll;
+                     self.card_reward_options = slate.options;
+                     self.card_reward_upgraded = slate.upgraded;
+                     self.card_reward_enchantments = slate.enchantments;
+@@ -5685,7 +5731,7 @@
+             options: pre_resolved,
+             upgraded: pre_upgraded,
+             enchantments: pre_enchantments,
+-            for_room,
++            for_room, reroll,
+         } = reward;
+         let room_roll = for_room
+             .filter(|_| pre_resolved.is_empty())
+@@ -5702,7 +5748,7 @@
+                 options: reward.options,
+                 upgraded: reward.upgraded,
+                 enchantments: reward.enchantments,
+-                for_room: None,
++                for_room: None, reroll,
+             };
+         }
+         if pre_resolved.is_empty() {
+@@ -5721,7 +5767,7 @@
+                 options,
+                 upgraded: std::mem::take(&mut self.run_state.card_reward_upgraded_flags),
+                 enchantments: std::mem::take(&mut self.run_state.card_reward_enchantments),
+-                for_room: None,
++                for_room: None, reroll,
+             };
+         }
+         // Empty flags unless the caller built the reward with
+@@ -5732,7 +5778,7 @@
+             options: pre_resolved,
+             upgraded: pre_upgraded,
+             enchantments: pre_enchantments,
+-            for_room: None,
++            for_room: None, reroll,
+         }
+     }
+ 

@@ -1,0 +1,10 @@
+--- a/sts2-core/src/orbs.rs
++++ b/sts2-core/src/orbs.rs
+@@ -515,6 +515,7 @@
+     );
+     // Bead `sts2-rs-7y9vg`: combat-wide counter feeding Voltaic's C#
+     // `CalculatedVar` (`History.OfType<OrbChanneledEntry>.Count(...)`).
++    state.combat_log.public_counts.orbs += 1;
+     if matches!(orb, Orb::Lightning) {
+         state.combat_log.lightning_orbs_channeled_this_combat = state
+             .combat_log

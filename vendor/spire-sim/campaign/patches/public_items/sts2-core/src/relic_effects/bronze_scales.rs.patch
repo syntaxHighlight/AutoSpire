@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/bronze_scales.rs
++++ sts2-core/src/relic_effects/bronze_scales.rs
+@@ -11,6 +11,7 @@
+     let Some(uid) = state.player.creature_uid else {
+         return EffectResult::NotImplemented;
+     };
++    state.relics.record_public_flash(crate::RelicKind::BronzeScales, state.round);
+     apply_power_to_creature(state, uid, PowerKind::Thorns, 3);
+     EffectResult::Resolved
+ }

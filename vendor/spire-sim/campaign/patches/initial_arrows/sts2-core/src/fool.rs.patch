@@ -1,0 +1,42 @@
+--- sts2-core/src/fool.rs
++++ sts2-core/src/fool.rs
+@@ -86,6 +86,9 @@
+ pub struct FoolState {
+     /// `PlayerCombatState.Arrows`, in gain order.
+     pub arrows: SmallVec<[ArrowSlot; 4]>,
++    /// Shoot cards loaded before combat started. Their initial placement in the
++    /// draw pile does not run CardPile.AddInternal's in-progress arrow hook.
++    starting_shots: SmallVec<[CardUid; 2]>,
+     /// Impaled enemies: `(enemy, FIFO of arrow-slot indices)`, the
+     /// `ImpaledPower.arrowSources` list of the player's instance.
+     pub impaled: SmallVec<[(CreatureUid, SmallVec<[u8; 4]>); 2]>,
+@@ -628,7 +631,28 @@
+     enabled(state)
+         && arrow_slot_count_raw(state) == 0
+         && (state.player.character == Some(crate::potions::CharacterId::Fool)
+-            || state.cards.holds_shoot_tag())
++            || (state.cards.holds_shoot_tag() && fool(state).is_none_or(|f| {
++                f.starting_shots.is_empty() || state.cards.iter().any(|card|
++                    card.tags.contains(CardTag::Shoot) && (!f.starting_shots.contains(&card.uid)
++                        || !state.player.draw.contains(&card.uid)))
++            })))
++}
++
++pub fn initial_arrow_deck(state: &mut CombatState) {
++    if !enabled(state) || !state.cards.holds_shoot_tag()
++        || state.player.character == Some(crate::potions::CharacterId::Fool) {
++        return;
++    }
++    let starting = state.player.draw.iter().copied().filter(|&uid| {
++        crate::card_by_uid(&state.cards, uid).is_some_and(|c| c.tags.contains(CardTag::Shoot))
++    }).collect();
++    fool_mut(state).starting_shots = starting;
++}
++
++pub fn moved_from_initial_draw(player: &mut crate::PlayerCombatState, uid: CardUid) {
++    if let Some(fool) = player.fool.as_deref_mut() {
++        fool.starting_shots.retain(|id| *id != uid);
++    }
+ }
+ 
+ /// Materialise a pending [`shoot_slot_pending`] slot.

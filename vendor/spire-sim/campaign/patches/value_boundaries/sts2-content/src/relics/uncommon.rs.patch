@@ -1,0 +1,26 @@
+--- uncommon.rs
++++ uncommon.rs
+@@ -285,4 +285,5 @@
+     // which is a pin-side fabrication. Combat-side
+     // `on_trigger_stone_cracker` stays a `resolved_marker`.
++    register_before_combat_start(RelicId::Pantograph, pantograph_before_combat as BeforeCombatStartFn);
+     register_before_combat_start(
+         RelicId::StoneCracker,
+@@ -573,5 +573,17 @@
+ /// also fires `after_room_entered` on `RoomType::Boss` revivals.
+ /// Bead `sts2-rs-onyo`.
++fn pantograph_before_combat(state: &mut CombatState) -> EffectResult {
++    if state.game_version >= sts2_core::GameVersion::V0_114_0 && state.is_boss
++        && state.relics.owns(RelicKind::Pantograph) && state.player.current_hp > 0 {
++        if let Some(owner) = state.player.creature_uid {
++            state.creature_heal(owner, PANTOGRAPH_HEAL);
++            return EffectResult::Resolved;
++        }
++    }
++    EffectResult::NotImplemented
++}
++
+ fn listener_pantograph(rs: &mut RunState, room_type: RoomType) -> EffectResult {
++    if rs.game_version >= sts2_core::GameVersion::V0_114_0 {return EffectResult::NotImplemented;}
+     if !rs.owns_active_relic(RelicId::Pantograph) {
+         return EffectResult::NotImplemented;

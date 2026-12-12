@@ -1,0 +1,18 @@
+--- sts2-content/src/relics/uncommon.rs
++++ sts2-content/src/relics/uncommon.rs
+@@ -389,6 +389,7 @@
+     let Some(uid) = state.player.creature_uid else {
+         return EffectResult::NotImplemented;
+     };
++    state.relics.record_public_flash(RelicKind::ReptileTrinket, state.round);
+     apply_power_to_creature(state, uid, PowerKind::Strength, REPTILE_TRINKET_STRENGTH);
+     apply_power_to_creature(
+         state,
+@@ -1147,6 +1148,7 @@
+             return EffectResult::NotImplemented;
+         }
+         relic.counter = 1;
++        state.relics.record_public_flash(RelicKind::Regalite, state.round);
+         gain_block_player_unpowered(state, REGALITE_BLOCK_V0111);
+         return EffectResult::Resolved;
+     }

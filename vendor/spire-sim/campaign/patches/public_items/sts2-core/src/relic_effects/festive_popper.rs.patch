@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/festive_popper.rs
++++ sts2-core/src/relic_effects/festive_popper.rs
+@@ -20,6 +20,7 @@
+     if !player_owns_relic(state, crate::RelicKind::FestivePopper) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::FestivePopper, state.round);
+     let _ = deal_damage_to_all_alive_enemies(state, 9, ValueProps::UNPOWERED, None);
+     EffectResult::Resolved
+ }

@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/joss_paper.rs
++++ sts2-core/src/relic_effects/joss_paper.rs
+@@ -66,6 +66,7 @@
+     if count < JOSS_PAPER_EXHAUST_THRESHOLD {
+         return;
+     }
++    state.relics.record_public_flash(crate::RelicKind::JossPaper, state.round);
+     let draws = (count / JOSS_PAPER_EXHAUST_THRESHOLD) * JOSS_PAPER_CARDS;
+     let draw_was_suspended = state.pending_draw_resume.is_some();
+     let _ = crate::cards::draw_via_state(state, draws);

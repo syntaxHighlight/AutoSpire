@@ -1,0 +1,14 @@
+--- a/sts2-content/src/cards/draw_then.rs
++++ b/sts2-content/src/cards/draw_then.rs
+@@ -67,6 +67,11 @@
+ /// Wind's `GainBlock` (SecondWind.cs:31-32, both builds).
+ fn after_each_exhaust(state: &mut CombatState, tail: DrawThen) {
+     if let DrawThen::SecondWind(block) = tail {
++        // Exhaust hooks can kill the Magi Knight and restore this card's upgrade
++        // before its next GainBlock. Read the resolving instance after each exhaust.
++        let block = sts2_core::card_effects::resolving_card_inst(state)
++            .filter(|card| card.card_id == sts2_core::cards::CardId::SecondWind)
++            .map_or(block, |card| if card.upgraded { 7 } else { 5 });
+         let _ = sts2_core::card_effects::gain_block_player(state, i32::from(block));
+     }
+ }

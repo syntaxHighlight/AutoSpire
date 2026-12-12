@@ -1,0 +1,38 @@
+--- combat_loop.rs
++++ combat_loop.rs
+@@ -9896,7 +9896,7 @@
+     // (a OneTwoPunch+EchoForm-active card produces:
+     //   1 initial + 1 OneTwoPunch + 1 EchoForm = 3 hits).
+     let extra_plays = generate_extra_play_count(state, card_uid, target_uid);
+-    state.combat_log.event_log.observe_play_start(card_uid,extra_plays);
++    state.combat_log.event_log.observe_play_start(card_uid,extra_plays,target_uid);
+ 
+     // Bead `sts2-rs-replay-choice` (subsumed by the unconditional inline-choice
+     // resolution below): a card whose `OnPlay` opens a player choice must have
+@@ -11107,7 +11107,7 @@
+     // Combat-end short-circuit: if a replay killed the last enemy,
+     // stop replaying to avoid `apply_damage` on an empty board.
+     for i in first_replay..fin.extra_plays.max(0) {
+-        state.combat_log.event_log.observe_play_start(card_uid,fin.extra_plays-i-1);
++        state.combat_log.event_log.observe_play_start(card_uid,fin.extra_plays-i-1,fin.target_uid);
+         // v0.111.0: the play loop breaks at the top of an iteration once combat
+         // is over or ending (decomp CardModel.cs:1898). No-op before v0.111.0.
+         if multi_play_stops_v0111(state) {
+@@ -13482,7 +13482,7 @@
+         (extra + echo_extra).max(0)
+     };
+ 
+-    state.combat_log.event_log.observe_play_start(top_uid,auto_extra_plays);
++    state.combat_log.event_log.observe_play_start(top_uid,auto_extra_plays,target_uid);
+     if !skip_dispatch {
+         let _ = crate::card_effects::dispatch_for_auto_played_card(
+             state,
+@@ -14099,7 +14099,7 @@
+     // 0 when `skip_dispatch`, so the guard is belt-and-suspenders.
+     if !skip_dispatch {
+         for i in first_replay..extra_plays {
+-            state.combat_log.event_log.observe_play_start(top_uid,extra_plays-i-1);
++            state.combat_log.event_log.observe_play_start(top_uid,extra_plays-i-1,target_uid);
+             if replay_loop_owner_dead(state) {
+                 break;
+             }

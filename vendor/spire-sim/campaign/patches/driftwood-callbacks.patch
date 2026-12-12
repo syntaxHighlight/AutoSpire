@@ -1,0 +1,24 @@
+--- a/run_callbacks.rs
++++ b/run_callbacks.rs
+@@ -1437,7 +1437,9 @@
+         ..CardRewardGenerationOptions::default()
+     };
+     let cards = crate::cards::spec_index::roll_card_reward_cards(rs, opts, character);
+-    sts2_core::runstate::CardReward::from_cards(&cards)
++    let mut reward = sts2_core::runstate::CardReward::from_cards(&cards);
++    reward.reroll = sts2_core::runstate::CardRewardRoll::Hook(rs.current_room.map_or(RoomType::Monster, |r|r.room_type));
++    reward
+ }
+ 
+ /// A relic-added combat card reward (`TryModifyRewards`: Prayer Wheel's
+@@ -1457,7 +1459,9 @@
+     };
+     let character = rs.character_id;
+     let cards = crate::cards::spec_index::roll_card_reward_cards(rs, opts, character);
+-    sts2_core::runstate::CardReward::from_cards(&cards)
++    let mut reward = sts2_core::runstate::CardReward::from_cards(&cards);
++    reward.reroll = sts2_core::runstate::CardRewardRoll::Hook(room);
++    reward
+ }
+ 
+ /// Offer up to 3 boss-relic choices from `run_state.boss_relic_pool`

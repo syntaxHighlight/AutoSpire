@@ -1,0 +1,18 @@
+[package]
+name = "spire-native"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "spire_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+spire-campaign = { path = "../campaign" }
+sts2-core = { path = "../crates/sts2-core" }
+sts2-content = { path = "../crates/sts2-content" }
+serde.workspace = true
+serde_json.workspace = true
+ahash.workspace = true
+xxhash-rust.workspace = true
+mimalloc.workspace = true

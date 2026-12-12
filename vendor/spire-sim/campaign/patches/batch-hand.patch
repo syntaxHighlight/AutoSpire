@@ -1,0 +1,63 @@
+--- a/sts2-core/src/card_effects.rs
++++ b/sts2-core/src/card_effects.rs
+@@ -4664,7 +4664,7 @@
+     // `CombatManager.IsEnding` (v0.107.1 CardCmd.cs:371-374, v0.111.0
+     // :373-376), before anything moves or rolls.
+     let pile = find_card_pile(state, old_uid)?;
+-    transform_card_in_pile(state, old_uid, new_card, Some(pile))
++    transform_card_in_pile(state, old_uid, new_card, Some(pile), None)
+ }
+ 
+ /// [`transform_card_in_place`] for a card on the Play pile: C#
+@@ -4681,7 +4681,28 @@
+     if !state.player.play.contains(&old_uid) {
+         return None;
+     }
+-    transform_card_in_pile(state, old_uid, new_card, None)
++    transform_card_in_pile(state, old_uid, new_card, None, None)
++}
++
++/// Native CardCmd.Transform batches every removal before the first addition.
++pub fn transform_hand_batch(
++    state: &mut CombatState,
++    transformations: impl IntoIterator<Item = (CardUid, crate::cards::Card)>,
++) {
++    if crate::combat_loop::combat_is_ending(state) {
++        return;
++    }
++    let mut removed = Vec::new();
++    for (uid, replacement) in transformations {
++        if let Some(index) = state.player.hand.iter().position(|&card| card == uid) {
++            state.player.hand.remove(index);
++            removed.push((index, uid, replacement));
++        }
++    }
++    removed.sort_by_key(|(index, _, _)| *index);
++    for (index, uid, replacement) in removed {
++        transform_card_in_pile(state, uid, replacement, Some(PileKind::Hand), Some(index));
++    }
+ }
+ 
+ /// `pile` is the pile holding `old_uid`; `None` is the Play pile, which
+@@ -4691,8 +4712,9 @@
+     old_uid: CardUid,
+     mut new_card: crate::cards::Card,
+     pile: Option<PileKind>,
++    hand_insertion: Option<usize>,
+ ) -> Option<CardUid> {
+-    if crate::combat_loop::combat_is_ending(state) {
++    if hand_insertion.is_none() && crate::combat_loop::combat_is_ending(state) {
+         return None;
+     }
+     // Allocate a fresh arena row.
+@@ -4721,6 +4743,10 @@
+     // `state.player.<pile>` is a `SmallVec` with a different inline
+     // capacity, so `&mut`s to different piles have different types.
+     match pile {
++        Some(PileKind::Hand) if hand_insertion.is_some() => {
++            let index = hand_insertion.unwrap().min(state.player.hand.len());
++            state.player.hand.insert(index, new_uid);
++        }
+         Some(PileKind::Hand) => {
+             let pos = state
+                 .player

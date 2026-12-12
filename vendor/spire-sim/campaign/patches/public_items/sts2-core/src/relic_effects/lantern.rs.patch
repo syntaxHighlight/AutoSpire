@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/lantern.rs
++++ sts2-core/src/relic_effects/lantern.rs
+@@ -14,6 +14,7 @@
+     if !player_owns_relic(state, crate::RelicKind::Lantern) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::Lantern, state.round);
+     state.gain_energy(1);
+     EffectResult::Resolved
+ }

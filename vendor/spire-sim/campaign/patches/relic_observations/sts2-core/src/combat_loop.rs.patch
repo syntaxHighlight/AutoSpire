@@ -1,0 +1,12 @@
+--- sts2-core/src/combat_loop.rs
++++ sts2-core/src/combat_loop.rs
+@@ -1878,6 +1878,9 @@
+ /// kinds (those are dispatched in the cluster). Bead `sts2-rs-o0rz3`.
+ fn fire_after_side_turn_start(state: &mut CombatState) {
+     state.relics.public_side_start_round = Some(state.round);
++    if state.turn_number() >= 3 && state.relics.owns(crate::RelicKind::PaelsFlesh) && state.relics.public_flash_counts(crate::RelicKind::PaelsFlesh, state.round).0 == 0 {
++        state.relics.record_public_flash(crate::RelicKind::PaelsFlesh, state.round);
++    }
+     fire_side_turn_start_listeners(state, Side::Player);
+ }
+ 

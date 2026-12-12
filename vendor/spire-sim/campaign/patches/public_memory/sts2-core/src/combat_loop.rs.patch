@@ -1,0 +1,57 @@
+--- sts2-core/src/combat_loop.rs
++++ sts2-core/src/combat_loop.rs
+@@ -5413,2 +5413,8 @@
+     // same order.
++    crate::monster_ai::observe_public_boundary(state);
++    // Battle Friend performs a legal empty move; Rust has no effect to dispatch for it.
++    let idle=state.enemy_uids.iter().copied().filter(|uid|
++        crate::creature_by_id(&state.creatures,uid.0).is_some_and(|enemy|
++            enemy.current_hp>0 && enemy.monster_id.0=="BattleFriendV2" && enemy.intent.is_none())).collect::<Vec<_>>();
++    for uid in idle {crate::monster_ai::observe_enemy_acting(state,uid);}
+     let mut acting_enemies: smallvec::SmallVec<[(CreatureUid, Option<Intent>); 8]> =
+@@ -5490,2 +5496,4 @@
+         for idx in reviving_indices {
++            let uid = CreatureUid(state.creatures[idx].id);
++            crate::monster_ai::observe_enemy_acting(state, uid);
+             let c = &mut state.creatures[idx];
+@@ -5548,2 +5556,3 @@
+     for uid in adaptable_corpse_uids {
++        crate::monster_ai::observe_enemy_acting(state, uid);
+         if let Some(handler) = crate::enemy_death_effects::lookup(crate::PowerKind::Adaptable) {
+@@ -5651,2 +5660,4 @@
+         let intent = live.map_or(snapshot_intent, |c| c.intent);
++        crate::monster_ai::observe_enemy_acting(state, enemy_uid);
++        let live = crate::creature_by_id(&state.creatures, enemy_uid.0);
+         // The move that is about to run: C# marks THAT `MoveState` performed
+@@ -7772,2 +7783,3 @@
+ pub fn enemy_turn_end(state: &mut CombatState) -> StepResult {
++    crate::monster_ai::promote_enemy_memory(state);
+     // Step 1: combat-end short-circuit.
+@@ -7870,2 +7882,3 @@
+     state.round = state.round.saturating_add(1);
++    crate::monster_ai::observe_public_boundary(state);
+     // C# `PlayerCombatState.IncrementTurnNumber` runs at the same switch
+@@ -10602,2 +10615,3 @@
+     if state.remove_card_from_piles(uid) {
++        state.player.public_draw.placed(uid,true,state.player.draw.len());
+         state.player.draw.insert(0, uid);
+@@ -11467,2 +11481,3 @@
+                 state.player.play.remove(pos);
++                state.player.public_draw.placed(card_uid,true,state.player.draw.len());
+                 state.player.draw.insert(0, card_uid);
+@@ -11502,2 +11517,3 @@
+                 state.player.play.remove(pos);
++                state.player.public_draw.placed(card_uid,true,state.player.draw.len());
+                 state.player.draw.insert(0, card_uid);
+@@ -11754,2 +11770,3 @@
+                 state.player.play.remove(pos);
++                state.player.public_draw.placed(uid,true,state.player.draw.len());
+                 state.player.draw.insert(0, uid);
+@@ -14274,2 +14291,3 @@
+                 state.player.play.remove(pos);
++                state.player.public_draw.placed(top_uid,true,state.player.draw.len());
+                 state.player.draw.insert(0, top_uid);
+@@ -14377,2 +14395,3 @@
+                     state.player.play.remove(pos);
++                    state.player.public_draw.placed(top_uid,true,state.player.draw.len());
+                     state.player.draw.insert(0, top_uid);

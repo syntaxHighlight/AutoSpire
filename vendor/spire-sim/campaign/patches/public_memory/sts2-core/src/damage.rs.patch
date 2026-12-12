@@ -1,0 +1,10 @@
+--- sts2-core/src/damage.rs
++++ sts2-core/src/damage.rs
+@@ -954,2 +954,7 @@
+         );
++    }
++    if state.enemy_uids.contains(&target) && (hp_loss>0 || just_died) {
++        let observed=&mut state.combat_log.public_enemy_memory;
++        if hp_loss>0 {observed.damaged.insert(target);}
++        if just_died {observed.killed.insert(target);}
+     }

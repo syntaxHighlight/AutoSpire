@@ -1,0 +1,22 @@
+--- a/sts2-core/src/orbs.rs
++++ b/sts2-core/src/orbs.rs
+@@ -1004,6 +1004,10 @@
+         if orb_cmd_blocked(state) {
+             return;
+         }
++        let repeats_front = cables_front == Some(idx) && !matches!(orb, Orb::Plasma);
++        if repeats_front {
++            state.relics.record_public_flash(crate::RelicKind::GoldPlatedCables, state.round);
++        }
+         let _trace = crate::damage_trace::push_source(orb_trace_label(orb, "passive"));
+         match orb {
+             Orb::Lightning => {
+@@ -1050,7 +1054,7 @@
+             Orb::Plasma | Orb::Empty => {}
+         }
+         // The extra trigger re-reads the slot, so Dark/Glass compound.
+-        if cables_front == Some(idx) && !matches!(orb, Orb::Plasma) {
++        if repeats_front {
+             trigger_orb_passive_at(state, idx);
+         }
+     }

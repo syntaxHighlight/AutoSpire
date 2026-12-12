@@ -1,0 +1,26 @@
+--- sts2-content/src/relics/shop_event.rs
++++ sts2-content/src/relics/shop_event.rs
+@@ -1339,6 +1339,7 @@
+             .card_uid
+             .is_none_or(|uid| paels_legion_pending(uid) == counter);
+     if latched {
++        state.relics.record_public_flash(RelicKind::PaelsLegion, state.round);
+         state.relics[idx].counter = PAELS_LEGION_TURNS;
+         EffectResult::Resolved
+     } else {
+@@ -1693,6 +1694,7 @@
+         // card-effect draw, so `Hook.ShouldDraw` vetoes it under NoDraw
+         // (CardPileCmd.cs:826-830): the 4th card of a Battle Trance turn
+         // draws nothing (act23 Ironclad:1012).
++        state.relics.record_public_flash(RelicKind::IronClub, state.round);
+         let _ = state.draw_into_hand_card_effect(1);
+         EffectResult::Resolved
+     } else {
+@@ -4117,6 +4119,7 @@
+     let Some(character) = state.player.character else {
+         return EffectResult::NotImplemented;
+     };
++    state.relics.record_public_flash(RelicKind::ChoicesParadox, state.round);
+     // C# `CardFactory.GetDistinctForCombat(Owner, CardPool.GetUnlockedCards(..),
+     // Cards(5), Rng.CombatCardGeneration)` (ChoicesParadox.cs AfterPlayerTurnStart):
+     // an UnstableShuffle of the whole fight pool on CombatCardGeneration, take 5.

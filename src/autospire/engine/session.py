@@ -12,7 +12,7 @@ from itertools import pairwise
 from math import isfinite
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Self, cast
 
 from autospire import public_decision_pb as wire
 from autospire.config import integer, real, string
@@ -253,7 +253,12 @@ class EngineSession:
     @classmethod
     async def launch(
         cls, options: EngineOptions, *, runtime: EngineRuntime | None = None,
-    ) -> Self:
+    ) -> EngineSession:
+        repository = options.repository.resolve(strict=True)
+        fork = (repository / options.fork).resolve(strict=True)
+        from autospire.engine.rust_session import RustEngineSession, is_rust_sim_fork
+        if is_rust_sim_fork(fork):
+            return cast(EngineSession, await RustEngineSession.launch(options))
         if runtime is None:
             runtime = await asyncio.to_thread(EngineRuntime.resolve, options)
         if runtime.options != options:
@@ -547,6 +552,11 @@ class EnginePool:
             raise
 
     async def _launch(self) -> EngineSession:
+        repository = self.options.repository.resolve(strict=True)
+        fork = (repository / self.options.fork).resolve(strict=True)
+        from autospire.engine.rust_session import RustEngineSession, is_rust_sim_fork
+        if is_rust_sim_fork(fork):
+            return cast(EngineSession, await RustEngineSession.launch(self.options))
         async with self._configure:
             if self._runtime is None:
                 self._runtime = await asyncio.to_thread(EngineRuntime.resolve, self.options)

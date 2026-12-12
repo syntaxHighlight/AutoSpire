@@ -1,0 +1,9 @@
+--- cards.rs
++++ cards.rs
+@@ -313,4 +313,6 @@
+     /// large-stack-array limit. Appended so no existing discriminant moves.
+     AfterCardDrawnWalk = 44,
++    /// Persistent acquisition floor on a master-deck card only.
++    FloorAddedToDeck = 45,
+ }
+ 

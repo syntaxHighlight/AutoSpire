@@ -1,0 +1,15 @@
+--- sts2-core/src/combat_loop.rs
++++ sts2-core/src/combat_loop.rs
+@@ -1230,7 +1230,11 @@
+     if already_fired {
+         return true;
+     }
+-    if state.coop.seat_run.is_some() {
++    // The v0.114.0 CardSelectCmd direct ICardSelector branch waits on
++    // GetSelectedCards without SignalPlayerChoiceBegun. SetupPlayerTurn is
++    // still blocked, so StartTurn cannot run AfterSideTurnStart until the
++    // selector returns. The unmodified UI branch signals before opening.
++    if state.direct_card_selector || state.coop.seat_run.is_some() {
+         return false;
+     }
+     if !state.is_over {

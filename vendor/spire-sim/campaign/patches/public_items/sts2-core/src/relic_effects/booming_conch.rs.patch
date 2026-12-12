@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/booming_conch.rs
++++ sts2-core/src/relic_effects/booming_conch.rs
+@@ -43,6 +43,7 @@
+     }
+     // C# `Energy.BaseValue = 1` (CanonicalVars `EnergyVar(1)`).
+     // `PlayerCmd.GainEnergy`, so No Energy Gain zeroes it.
++    state.relics.record_public_flash(crate::RelicKind::BoomingConch, state.round);
+     state.gain_energy(1);
+     EffectResult::Resolved
+ }

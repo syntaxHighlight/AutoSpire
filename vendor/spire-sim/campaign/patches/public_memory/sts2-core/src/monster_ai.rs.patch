@@ -1,0 +1,93 @@
+--- sts2-core/src/monster_ai.rs
++++ sts2-core/src/monster_ai.rs
+@@ -20,2 +20,90 @@
+ /// unchanged); it is compiled into this table at spawn.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct PublicEnemyMemory {
++    pub pending: std::collections::BTreeMap<CreatureUid, Vec<serde_json::Value>>,
++    pending_displays: std::collections::BTreeMap<CreatureUid,Vec<String>>,
++    last_seen: std::collections::BTreeMap<CreatureUid, String>,
++    pub replaced: std::collections::BTreeMap<CreatureUid, String>,
++    shriek: std::collections::BTreeMap<CreatureUid, i32>,
++    pub causes: std::collections::BTreeMap<CreatureUid,Vec<String>>,
++    observed_round: u16,
++    pub whistled: std::collections::BTreeSet<CreatureUid>,
++    pub damaged: std::collections::BTreeSet<CreatureUid>,
++    pub killed: std::collections::BTreeSet<CreatureUid>,
++    pub previous: std::collections::BTreeMap<CreatureUid, Vec<serde_json::Value>>,
++    pub displays: std::collections::BTreeMap<CreatureUid, Vec<String>>,
++}
++
++type PublicIntents = fn(&CombatState, CreatureUid) -> Vec<serde_json::Value>;
++static PUBLIC_INTENTS: std::sync::OnceLock<PublicIntents> = std::sync::OnceLock::new();
++pub fn set_public_intents(callback: PublicIntents) {
++    let _ = PUBLIC_INTENTS.set(callback);
++}
++fn public_icons(rows: &[serde_json::Value]) -> String {
++    rows.iter().map(|r| {
++        let kind=r["intent"].as_str().unwrap_or_default();
++        r["hits"].as_u64().map_or_else(||kind.to_owned(), |count| format!("{kind}:{count}"))
++    }).collect::<Vec<_>>().join(",")
++}
++
++pub fn observe_public_boundary(state: &mut CombatState) {
++    let Some(describe)=PUBLIC_INTENTS.get() else {return};
++    let previous=&state.combat_log.public_enemy_memory;
++    let same_round=previous.observed_round==state.round;
++    let mut fresh=Vec::new();
++    for uid in state.active_enemy_uids() {
++        let Some(c)=crate::creature_by_id(&state.creatures,uid.0) else {continue};
++        let icons=public_icons(&describe(state,uid));
++        let powers=|kind| c.powers.iter().filter_map(|p|state.powers.get_by_id(p.0)).find(|p|p.kind==kind).map(|p|p.amount);
++        let hp=c.current_hp;
++        let threshold=powers(crate::PowerKind::Shriek);
++        let mut causes=Vec::new();
++        if same_round && icons.split(',').any(|s|s=="Stun") {
++            if previous.whistled.contains(&uid) {causes.push("CARD.WHISTLE".to_owned());}
++            if let Some(&old)=previous.shriek.get(&uid) {
++                if threshold.is_none() && hp<=old && previous.damaged.contains(&uid) { causes.push("POWER.SHRIEK_POWER".to_owned()); }
++            }
++            let ally_killed=previous.killed.iter().any(|other|*other!=uid &&
++                crate::creature_by_id(&state.creatures,other.0).is_some_and(|e|e.current_hp<=0));
++            if powers(crate::PowerKind::Ravenous).is_some() && ally_killed {causes.push("POWER.RAVENOUS_POWER".to_owned());}
++        }
++        fresh.push((uid,icons,threshold,causes));
++    }
++    let memory=&mut state.combat_log.public_enemy_memory;
++    if !same_round {memory.causes.clear();}
++    memory.observed_round=state.round;
++    memory.whistled.clear(); memory.damaged.clear(); memory.killed.clear();
++    for (uid,icons,threshold,causes) in fresh {
++        if same_round {
++            if let Some(old)=memory.last_seen.get(&uid).filter(|old|!old.is_empty() && *old!=&icons) {
++                let chain=memory.replaced.entry(uid).or_default();
++                if !chain.is_empty() {chain.push('>');} chain.push_str(old);
++            }
++        }
++        if !causes.is_empty() {memory.causes.insert(uid,causes);}
++        else if !icons.split(',').any(|s|s=="Stun") {memory.causes.remove(&uid);}
++        memory.last_seen.insert(uid,icons);
++        if let Some(amount)=threshold {memory.shriek.insert(uid,amount);} else {memory.shriek.remove(&uid);}
++    }
++}
++pub fn observe_enemy_acting(state: &mut CombatState, uid: CreatureUid) {
++    if let Some(describe) = PUBLIC_INTENTS.get() {
++        let rows = describe(state, uid);
++        let current=public_icons(&rows);
++        let memory=&mut state.combat_log.public_enemy_memory;
++        let turn=memory.replaced.get(&uid).map_or_else(||current.clone(),|old|format!("{old}>{current}"));
++        memory.pending_displays.entry(uid).or_default().push(turn);
++        memory.pending.insert(uid,rows);
++    }
++}
++pub fn promote_enemy_memory(state: &mut CombatState) {
++    let memory = &mut state.combat_log.public_enemy_memory;
++    if memory.pending.is_empty() {return;}
++    memory.previous = std::mem::take(&mut memory.pending);
++    for (uid,mut displays) in std::mem::take(&mut memory.pending_displays) {
++        memory.displays.entry(uid).or_default().append(&mut displays);
++    }
++    memory.replaced.clear();memory.last_seen.clear();
++}
++
+ #[derive(Clone, Debug, Default)]

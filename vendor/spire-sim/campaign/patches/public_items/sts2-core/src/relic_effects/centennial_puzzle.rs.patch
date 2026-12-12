@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/centennial_puzzle.rs
++++ sts2-core/src/relic_effects/centennial_puzzle.rs
+@@ -27,6 +27,7 @@
+     if !ready {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::CentennialPuzzle, state.round);
+     if let Some(r) = centennial_puzzle_relic_mut(state) {
+         r.counter = 1;
+     }

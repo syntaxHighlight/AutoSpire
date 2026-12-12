@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/gremlin_horn.rs
++++ sts2-core/src/relic_effects/gremlin_horn.rs
+@@ -28,6 +28,7 @@
+     if ctx.dead_side != crate::Side::Enemy {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::GremlinHorn, state.round);
+     state.gain_energy(GREMLIN_HORN_ENERGY);
+     let _ = crate::cards::draw_via_state(state, GREMLIN_HORN_CARDS);
+     EffectResult::Resolved

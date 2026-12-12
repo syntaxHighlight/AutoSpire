@@ -1,0 +1,10 @@
+--- sts2-content/src/run_bridge.rs
++++ sts2-content/src/run_bridge.rs
+@@ -412,6 +412,7 @@
+         // ToughEnemies / DeadlyEnemies part of its level set (GH #1347).
+         ascension: rs.combat_ascension(),
+         // The run's game build rides into combat beside ascension (GH #787).
++        direct_card_selector: rs.direct_card_selector,
+         game_version: rs.game_version,
+         // So does its game mode (GH #1346).
+         game_mode: rs.game_mode,

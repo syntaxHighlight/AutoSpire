@@ -1,0 +1,10 @@
+--- sts2-core/src/parity.rs
++++ sts2-core/src/parity.rs
+@@ -317,6 +317,7 @@
+         crate::ChoiceKind::CloneChosenCardNextTurn => "clone_chosen_card_next_turn",
+         crate::ChoiceKind::RetainAtTurnEnd => "retain_at_turn_end",
+         crate::ChoiceKind::AutoPlaySkillFromHand => "auto_play_skill_from_hand",
++        crate::ChoiceKind::EntropyTransformFromHand => "entropy_transform_from_hand",
+     };
+     json!({
+         "type": "card_select",

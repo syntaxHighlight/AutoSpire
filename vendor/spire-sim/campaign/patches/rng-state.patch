@@ -1,0 +1,19 @@
+--- a/src/dotnet_rng.rs
++++ b/src/dotnet_rng.rs
+@@ -425,6 +425,16 @@
+     #[must_use]
+     pub const fn seed(&self) -> u64 {
+         self.seed
++    }
++
++    /// The four words recorded by the v0.114 native save format.
++    pub fn state_words(&self) -> [u64; 4] {
++        [self.base.s0, self.base.s1, self.base.s2, self.base.s3]
++    }
++
++    /// Replace the generator state, keeping the original stream identity and call counter.
++    pub fn load_words_from(&mut self, source: &Rng) {
++        self.base = source.base.clone();
+     }
+ 
+     /// Number of public `next_*` calls so far.

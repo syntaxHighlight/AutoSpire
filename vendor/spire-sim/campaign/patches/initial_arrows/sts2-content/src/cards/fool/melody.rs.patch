@@ -1,0 +1,10 @@
+--- sts2-content/src/cards/fool/melody.rs
++++ sts2-content/src/cards/fool/melody.rs
+@@ -212,6 +212,7 @@
+         for &uid in already.iter().rev() {
+             if state.player.draw.contains(&uid) {
+                 let count=state.player.draw.len();
++                sts2_core::fool::moved_from_initial_draw(&mut state.player, uid);
+                 state.player.public_draw.removed(uid,count);
+                 state.player.public_draw.placed(uid,true,count-1);
+             }

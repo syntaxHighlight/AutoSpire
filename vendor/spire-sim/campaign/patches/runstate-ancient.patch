@@ -1,0 +1,20 @@
+--- a/sts2-core/src/runstate.rs
++++ b/sts2-core/src/runstate.rs
+@@ -5159,11 +5159,15 @@
+     /// flat boss pool. Pickup side effects are applied at the pick site.
+     #[must_use]
+     pub fn roll_boss_relic_offers(&self) -> Vec<RelicId> {
+-        use crate::run_room_gen::AncientId;
+         // `act_index` (1-based) names the act whose boss just died; the
+         // Ancient belongs to the NEXT act, whose 0-based index equals the
+         // 1-based `act_index` value.
+-        let next_act = self.act_index as usize;
++        self.ancient_offers_for_act(self.act_index as usize)
++    }
++
++    /// Roll the options when the Ancient room in this zero-based act opens.
++    pub fn ancient_offers_for_act(&self, next_act: usize) -> Vec<RelicId> {
++        use crate::run_room_gen::AncientId;
+         let Some(gen) = self.generated_rooms.get(next_act) else {
+             return Vec::new();
+         };

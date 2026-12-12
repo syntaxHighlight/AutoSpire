@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/art_of_war.rs
++++ sts2-core/src/relic_effects/art_of_war.rs
+@@ -76,6 +76,7 @@
+     if attacks_last_turn {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::ArtOfWar, state.round);
+     state.gain_energy(1);
+     EffectResult::Resolved
+ }

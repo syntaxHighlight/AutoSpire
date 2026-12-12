@@ -1,0 +1,27 @@
+--- a/sts2-content/src/monsters/act2_hive.rs
++++ b/sts2-content/src/monsters/act2_hive.rs
+@@ -69,7 +69,7 @@
+ };
+ use sts2_core::monsters::Intent;
+ use sts2_core::powers::PowerKind;
+-use sts2_core::{CombatState, CreatureKind, CreatureUid, MonsterKind};
++use sts2_core::{CombatState, CreatureUid, MonsterKind};
+ 
+ use super::apply_power_to_player_via_legacy_surface;
+ use super::dsl::{always_true, br, cb, mv, mv_eff, proto_ai, proto_ais, stun_mv, ProtoAis};
+@@ -145,14 +145,7 @@
+ /// `Intent::Buff{Strength,3}` telegraph was previously a `mv()` noop
+ /// because the teammate-target widening was deferred).
+ fn the_obscura_sail_effect(state: &mut CombatState, _owner: CreatureUid) {
+-    let targets: Vec<CreatureUid> = state
+-        .creatures
+-        .iter()
+-        .filter(|c| c.current_hp > 0)
+-        .map(|c| CreatureUid(c.id))
+-        .filter(|&uid| state.creature_kind(uid) == CreatureKind::Monster)
+-        .collect();
+-    for uid in targets {
++    for uid in state.active_enemy_uids() {
+         apply_power_to_creature(state, uid, PowerKind::Strength, 3);
+     }
+ }

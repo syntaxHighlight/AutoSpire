@@ -1,0 +1,10 @@
+--- sts2-core/src/hooks.rs
++++ sts2-core/src/hooks.rs
+@@ -10649,6 +10649,7 @@
+     }
+     // `cardSource: null`: Unsettling Lamp ignores it (random-loadout
+     // Ironclad v0.111.0 seed 1117).
++    state.relics.record_public_flash(crate::RelicKind::HandDrill, state.round);
+     crate::card_effects::apply_power_to_creature_cardless(
+         state,
+         ctx.broken,

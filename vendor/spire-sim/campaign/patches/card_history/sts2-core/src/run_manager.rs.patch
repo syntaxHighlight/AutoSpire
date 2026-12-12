@@ -1,0 +1,60 @@
+--- run_manager.rs
++++ run_manager.rs
+@@ -750,8 +750,18 @@
+ /// the manager to simulate candidate futures without perturbing the
+ /// live run (plan 2026-06-12, P0 — bead `sts2-rs-40ikw.1`).
+ #[derive(Clone, Debug)]
++pub enum RunMilestone {
++    Begin { number: u32, act: u8, room: crate::runstate::RoomType,
++            encounter: Option<usize>, event: Option<crate::events::EventEncounter> },
++    Win { number: u32, act: u8, room: crate::runstate::RoomType, last: bool },
++    Terminal { act: u8, won: bool },
++}
++
++#[derive(Clone, Debug)]
+ #[non_exhaustive]
+ pub struct RunManager {
++    pub milestone_sequence: u32,
++    pub emitted_milestones: Vec<RunMilestone>,
+     /// Run-side state — deck, relics, gold, map, pending rewards.
+     pub run_state: RunState,
+     /// Live combat state during [`Phase::Combat`], `None` otherwise.
+@@ -1262,6 +1272,8 @@
+         Self {
+             run_state,
+             combat: None,
++            milestone_sequence: 0,
++            emitted_milestones: Vec::new(),
+             seed,
+             character_id,
+             ascension_level,
+@@ -3710,6 +3722,13 @@
+     /// `Phase::Combat` with an empty action list (`no_actions`). The exit
+     /// call settles the fight through the normal combat-end path instead.
+     fn enter_built_combat(&mut self, combat: CombatState) -> ActionResult {
++        let rs = &self.run_state;
++        self.milestone_sequence += 1;
++        self.emitted_milestones.push(RunMilestone::Begin {
++            number:self.milestone_sequence, act:rs.act_index,
++            room:rs.current_room.map_or(crate::runstate::RoomType::Monster,|r| r.room_type),
++            encounter:rs.current_encounter_idx, event:rs.event_combat.as_ref().map(|req| req.encounter)
++        });
+         let over = combat.is_over;
+         self.combat = Some(combat);
+         self.phase = Phase::Combat;
+@@ -3990,6 +4009,15 @@
+     fn exit_combat_and_offer_rewards(&mut self) -> ActionResult {
+         let combat = self.combat.as_ref().expect("combat slot set");
+         let player_won = combat.player_won;
++        let rs = &self.run_state;
++        let room = rs.current_room.map_or(crate::runstate::RoomType::Monster, |r|r.room_type);
++        let last = room == crate::runstate::RoomType::Boss && !rs.awaiting_second_boss();
++        if player_won {
++            self.emitted_milestones.push(RunMilestone::Win {number:self.milestone_sequence, act:rs.act_index, room, last});
++        }
++        if !player_won || (last && rs.act_index == 3) {
++            self.emitted_milestones.push(RunMilestone::Terminal {act:rs.act_index, won:player_won});
++        }
+         if let Some(exit) = self.callbacks.exit_combat {
+             // Take ownership of combat ref-share via clone-free split: the
+             // callback only reads combat + mutates rs, no aliasing on

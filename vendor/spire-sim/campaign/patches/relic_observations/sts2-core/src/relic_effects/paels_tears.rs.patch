@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/paels_tears.rs
++++ sts2-core/src/relic_effects/paels_tears.rs
+@@ -44,6 +44,7 @@
+     if !armed {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::PaelsTears, state.round);
+     state.gain_energy(PAELS_TEARS_ENERGY);
+     if let Some(r) = paels_tears_relic_mut(state) {
+         r.counter = 0;

@@ -1,0 +1,54 @@
+--- monster_ai.rs
++++ monster_ai.rs
+@@ -1827,7 +1827,42 @@
+         self.set_current_at(target);
+     }
+ 
++    /// AlphaHost's critic follows GetNextState at most eight times. Every living
++    /// enemy consults one copy of the current combat's shared MonsterAi stream.
++    /// The native state log includes the selected move as soon as it is rolled.
++    pub fn project_critic_move(
++        &self,
++        rng: &mut DotNetRng,
++        combat: &CombatState,
++        owner: CreatureUid,
++    ) -> Option<StateId> {
++        let mut state = self.cur();
++        let log = self.wire_move_log();
++        for _ in 0..8 {
++            let next = match state {
++                MonsterState::Move(m) => m.follow_up?,
++                MonsterState::ConditionalBranch(b) => b.branches.iter()
++                    .find(|branch| branch.condition.resolve(combat, Some(owner), self.counter))?
++                    .state_id,
++                MonsterState::RandomBranch(b) => Self::resolve_random_branch_log(b, rng, &log),
++            };
++            state = self.states.get(next)?;
++            if let MonsterState::Move(m) = state {
++                return Some(m.id);
++            }
++        }
++        None
++    }
++
+     fn resolve_random_branch(&self, rb: &RandomBranchState, rng: &mut DotNetRng) -> StateId {
++        Self::resolve_random_branch_log(rb, rng, &self.state_log)
++    }
++
++    fn resolve_random_branch_log(
++        rb: &RandomBranchState,
++        rng: &mut DotNetRng,
++        log: &[StateId],
++    ) -> StateId {
+         // C# works in `float` throughout (RandomBranchState.cs:114-128): the
+         // `Func<float>` weights, their `Sum`, `NextFloat(max)` and the
+         // `num -= weight` walk. A draw within an ulp of a branch boundary
+@@ -1836,7 +1871,7 @@
+         let weights: SmallVec<[f32; 4]> = rb
+             .branches
+             .iter()
+-            .map(|b| b.effective_weight(&self.state_log) as f32)
++            .map(|b| b.effective_weight(log) as f32)
+             .collect();
+         // .NET `Enumerable.Sum(Func<T, float>)` accumulates in double and
+         // casts the result to float once.

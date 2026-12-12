@@ -1,0 +1,316 @@
+use crate::sim::catalogs;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+pub fn opaque(content_id: &str) -> Value {
+    json!({"kind": "effect", "op": "OPAQUE_RULE", "content_id": content_id, "coverage": "opaque"})
+}
+
+fn period(name: &str) -> Option<i64> {
+    match name {
+        "BOOK_OF_FIVE_RINGS" | "FAKE_HAPPY_FLOWER" => Some(5),
+        "HAPPY_FLOWER" | "KUNAI" | "KUSARIGAMA" | "PENDULUM" | "LETTER_OPENER"
+        | "ORNAMENTAL_FAN" | "SHURIKEN" => Some(3),
+        "IRON_CLUB" | "POLLINOUS_CORE" => Some(4),
+        "TUNING_FORK" | "NUNCHAKU" | "PEN_NIB" => Some(10),
+        "LASTING_CANDY" => Some(2),
+        _ => None,
+    }
+}
+
+fn is_combat_counter(name: &str) -> bool {
+    matches!(
+        name,
+        "KUNAI" | "KUSARIGAMA" | "LETTER_OPENER" | "ORNAMENTAL_FAN" | "POCKETWATCH" | "SHURIKEN"
+    )
+}
+
+pub fn owned(facts: &Value) -> Vec<Value> {
+    let faces = &catalogs().items;
+    let mut rows = Vec::new();
+    let round_number = facts["round"].as_i64();
+    let turn = facts["turn"].as_i64().unwrap_or(0);
+    let side_started = facts["side_started"].as_bool().unwrap_or(false);
+    let reloaded_lava = facts["reloaded_lava_rock"].as_bool().unwrap_or(false);
+    let reloaded_poll = facts["reloaded_pollinous"].as_bool().unwrap_or(false);
+    let ripple_active = facts["ripple_basin_active"].as_bool().unwrap_or(false);
+    let next_boss = facts["next_is_first_boss"].as_bool().unwrap_or(false);
+    let rested = facts["rested"].as_bool().unwrap_or(false);
+    let room = facts["room"].as_str().unwrap_or("");
+    let hp_lost = facts["hp_lost_this_turn"].as_i64().unwrap_or(0);
+
+    if let Some(relics) = facts["relics"].as_array() {
+        for instance in relics {
+            let item = instance["id"].as_str().unwrap_or("");
+            let name = item.split_once('.').map_or(item, |(_, b)| b);
+            let Some(face) = faces.get(item) else {
+                continue;
+            };
+            let face_stats = face["stats"].as_object().unwrap();
+            let mut visible = face["counter_visible"].as_bool().unwrap_or(false)
+                || (is_combat_counter(name) && round_number.is_some());
+            let raw = instance["counter"].as_i64().unwrap_or(0);
+            let run_counter = instance["run_counter"].as_i64().unwrap_or(0);
+            let mut count = match period(name) {
+                Some(p) => raw.rem_euclid(p),
+                None => raw,
+            };
+            if name == "PAELS_WING" {
+                let s = face_stats["Sacrifices"].as_i64().unwrap_or(1);
+                count = run_counter.rem_euclid(s);
+            }
+            if name == "SWORD_OF_STONE" {
+                count = face_stats["Elites"].as_i64().unwrap_or(5) - raw;
+            }
+            if name == "FISHING_ROD" {
+                let c = face_stats["Combats"].as_i64().unwrap_or(1);
+                count = raw.rem_euclid(c);
+            }
+            if name == "POCKETWATCH" {
+                count = raw & 255;
+            }
+            let flashes = instance["flashes"]
+                .as_array()
+                .map(|a| (a[0].as_i64().unwrap_or(0), a[1].as_i64().unwrap_or(0)))
+                .unwrap_or((0, 0));
+
+            let mut status = face["relic_status"].as_str().unwrap_or("Normal");
+            if matches!(name, "LIZARD_TAIL" | "LAVA_ROCK" | "SILKEN_TRESS")
+                && raw > 0
+                && !(name == "LAVA_ROCK" && reloaded_lava)
+            {
+                status = "Disabled";
+            } else if matches!(name, "VENERABLE_TEA_SET" | "FAKE_VENERABLE_TEA_SET") && raw != 0 {
+                status = "Active";
+            } else if name == "PAELS_LEGION" && round_number.is_some() {
+                visible = raw > 0;
+                if !visible && side_started {
+                    status = "Active";
+                }
+            } else if matches!(name, "EMBER_TEA" | "TEA_OF_DISCOURTESY") && raw <= 0 {
+                status = "Disabled";
+            } else if name == "PAELS_FLESH" && round_number.is_some() {
+                let active = flashes.0 != 0;
+                status = if active { "Active" } else { "Normal" };
+                visible = !active;
+                count = turn;
+            } else if name == "STONE_CALENDAR" && round_number.is_some() {
+                let dt = face_stats["DamageTurn"].as_i64().unwrap_or(7);
+                count = turn;
+                visible = count < dt;
+                if count == dt && side_started {
+                    status = "Active";
+                }
+            } else if name == "RED_SKULL" && round_number.is_some() && raw != 0 {
+                status = "Active";
+            } else if name == "UNSETTLING_LAMP" && round_number.is_some() && raw != 2 {
+                status = "Active";
+            } else if name == "POLLINOUS_CORE"
+                && reloaded_poll
+                && count == period(name).unwrap() - 1
+            {
+                status = "Active";
+            } else if name == "JOSS_PAPER"
+                && raw == face_stats["ExhaustAmount"].as_i64().unwrap_or(5) - 1
+            {
+                status = "Active";
+            } else if let Some(p) = period(name) {
+                if !matches!(name, "LASTING_CANDY" | "BOOK_OF_FIVE_RINGS")
+                    && count == p - 1
+                    && visible
+                    && (round_number.is_some()
+                        || matches!(
+                            name,
+                            "NUNCHAKU" | "PEN_NIB" | "IRON_CLUB" | "TUNING_FORK"
+                        ))
+                {
+                    status = "Active";
+                }
+            } else if name == "POCKETWATCH" && visible {
+                let before_side = !side_started && count == 0;
+                let shown = if before_side { raw >> 8 } else { count };
+                let thresh = face_stats["CardThreshold"].as_i64().unwrap_or(3);
+                if (!before_side || round_number.unwrap_or(0) > 1) && shown <= thresh {
+                    status = "Active";
+                }
+            } else if name == "VAMBRACE" && round_number.is_some() && flashes.0 == 0 {
+                status = "Active";
+            } else if name == "RAINBOW_RING" && (raw & 8) != 0 {
+                status = "Active";
+            } else if name == "MEAT_ON_THE_BONE" && raw != 0 {
+                status = "Active";
+            } else if name == "RIPPLE_BASIN" && ripple_active {
+                status = "Active";
+            } else if name == "ART_OF_WAR" && round_number.is_some() && raw == 0 {
+                status = "Active";
+            } else if name == "PANTOGRAPH" && next_boss {
+                status = "Active";
+            } else if name == "REGAL_PILLOW" && room == "RestSite" && !rested {
+                status = "Active";
+            }
+
+            let stats = face_stats.clone();
+            let mut row = json!({
+                "entity_type": "relic",
+                "content_id": item,
+                "owner_ref": "player",
+                "stats": stats,
+                "effect_coverage": "opaque",
+                "semantic_program": opaque(item),
+                "relic_status": status,
+                "counter_visible": visible
+            });
+            if name == "WINGED_BOOTS" {
+                let rooms = face_stats["Rooms"].as_i64().unwrap_or(3);
+                count = (rooms - run_counter).max(0);
+                visible = count > 0;
+                row["counter_visible"] = json!(visible);
+                row["stats"]["Rooms"] = json!(count);
+                if !visible {
+                    row["relic_status"] = json!("Disabled");
+                }
+            }
+            if matches!(name, "EMBER_TEA" | "TEA_OF_DISCOURTESY") {
+                row["stats"]["Combats"] = json!(raw);
+            }
+            if visible {
+                row["counter"] = json!(count);
+            }
+            if let Some(rn) = round_number {
+                row["flashes_this_combat"] = json!(flashes.0);
+                row["flashes_this_round"] = json!(flashes.1);
+                if name == "PANTOGRAPH" && room == "Boss" {
+                    row["flashes_this_combat"] = json!(1);
+                    row["flashes_this_round"] = json!(i64::from(rn == 1));
+                }
+                if name == "DEMON_TONGUE" {
+                    row["remaining"] = json!(i64::from(hp_lost == 0));
+                } else if name == "BEATING_REMNANT" {
+                    let max_loss = face_stats["MaxHpLoss"].as_i64().unwrap_or(20);
+                    row["remaining"] = json!((max_loss - hp_lost).max(0));
+                }
+                if name == "RAINBOW_RING" {
+                    row["needs_attack"] = json!((raw & 1) == 0);
+                    row["needs_skill"] = json!((raw & 2) == 0);
+                    row["needs_power"] = json!((raw & 4) == 0);
+                }
+            }
+            rows.push(row);
+        }
+    }
+
+    if let Some(potions) = facts["potions"].as_array() {
+        for entry in potions {
+            let Some(pair) = entry.as_array() else {
+                continue;
+            };
+            let slot = pair[0].as_i64().unwrap_or(0);
+            let item = pair[1].as_str().unwrap_or("");
+            let Some(face) = faces.get(item) else {
+                continue;
+            };
+            rows.push(json!({
+                "ref": format!("potion:{slot}"),
+                "entity_type": "potion",
+                "slot": slot,
+                "content_id": item,
+                "owner_ref": "player",
+                "target_type": face["target_type"],
+                "stats": face["stats"],
+                "effect_coverage": "opaque",
+                "semantic_program": opaque(item)
+            }));
+        }
+    }
+    rows
+}
+
+pub fn offered(frame: &Value) -> Vec<Value> {
+    let mut rows = Vec::new();
+    let mut rewards: HashMap<i64, &Value> = HashMap::new();
+    if let Some(arr) = frame.get("rewards").and_then(|v| v.as_array()) {
+        for g in arr {
+            if let Some(idx) = g["index"].as_i64() {
+                rewards.insert(idx, &g["content"]);
+            }
+        }
+    }
+    let options: Option<Vec<String>> = if let Some(neow) = frame.get("neow").and_then(|v| v.as_array()) {
+        Some(
+            neow.iter()
+                .filter_map(|e| e.as_str().map(|s| format!("RELIC.{s}")))
+                .collect(),
+        )
+    } else if let Some(ao) = frame.get("ancient_offers").and_then(|v| v.as_array()) {
+        Some(
+            ao.iter()
+                .filter_map(|e| e.as_str().map(str::to_owned))
+                .collect(),
+        )
+    } else if frame.get("event").and_then(|v| v.as_str()) == Some("HungryForMushrooms") {
+        Some(vec![
+            "RELIC.BIG_MUSHROOM".into(),
+            "RELIC.FRAGRANT_MUSHROOM".into(),
+        ])
+    } else {
+        None
+    };
+
+    if let Some(legal) = frame.get("legal").and_then(|v| v.as_array()) {
+        for (index, action) in legal.iter().enumerate() {
+            let Some(obj) = action.as_object() else {
+                continue;
+            };
+            if let Some(choice) = obj.get("event").and_then(|v| v.as_u64()) {
+                if let Some(opts) = &options {
+                    if (choice as usize) < opts.len() {
+                        rows.push(json!({
+                            "entity_type": "relic",
+                            "owner_ref": format!("option:{index}"),
+                            "zone": "reward",
+                            "content_id": opts[choice as usize]
+                        }));
+                    }
+                }
+            } else if let Some(slot) = obj.get("chest_relic").and_then(|v| v.as_i64()) {
+                if let Some(item) = rewards.get(&slot).and_then(|c| c.get("relic")).and_then(|v| v.as_str()) {
+                    rows.push(json!({
+                        "entity_type": "relic",
+                        "ref": format!("treasure:{index}"),
+                        "content_id": item,
+                        "semantic_program": opaque(item),
+                        "zone": "treasure"
+                    }));
+                }
+            } else if let Some(group) = obj.get("reward").and_then(|v| v.as_i64()) {
+                if !obj.contains_key("card") {
+                    if let Some(contents) = rewards.get(&group) {
+                        if let Some(item) = contents
+                            .get("relic")
+                            .or_else(|| contents.get("potion"))
+                            .and_then(|v| v.as_str())
+                        {
+                            rows.push(json!({
+                                "entity_type": "reward",
+                                "ref": format!("reward:{group}"),
+                                "content_id": item,
+                                "semantic_program": opaque(item)
+                            }));
+                        }
+                    }
+                }
+            } else if obj.contains_key("buy_relic") || obj.contains_key("buy_potion") {
+                if let Some(item) = obj.get("item").and_then(|v| v.as_str()) {
+                    rows.push(json!({
+                        "entity_type": "shop_item",
+                        "ref": format!("shop:{index}"),
+                        "content_id": item,
+                        "semantic_program": opaque(item),
+                        "price": obj["price"]
+                    }));
+                }
+            }
+        }
+    }
+    rows
+}

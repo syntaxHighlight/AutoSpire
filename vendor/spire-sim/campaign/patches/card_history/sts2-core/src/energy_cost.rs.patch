@@ -1,0 +1,31 @@
+--- energy_cost.rs
++++ energy_cost.rs
+@@ -344,22 +344,23 @@
+     }
+ 
+     #[test]
+-    fn compaction_keeps_the_list_short() {
++    fn all_ordered_modifiers_survive_numeric_equivalence() {
+         let mut c = CardEnergyCost::new(4);
+         for _ in 0..20 {
+             c.add_this_combat(-1);
+         }
+-        assert_eq!(c.mods().len(), 1);
++        assert_eq!(c.mods().len(), 20);
+         for _ in 0..5 {
+             c.set_this_turn(0, false);
+         }
+-        assert_eq!(c.mods().len(), 2);
++        assert_eq!(c.mods().len(), 25);
+         c.set_this_combat(2, false);
+-        assert_eq!(c.mods().len(), 1);
++        assert_eq!(c.mods().len(), 26);
+         assert_eq!(c.local(), 2);
+         c.add_this_combat(1);
+         c.add_this_combat(-1);
+-        assert_eq!(c.mods().len(), 1, "a zero sum drops out");
++        assert_eq!(c.mods().len(), 28);
++        assert_eq!(c.local(), 2);
+     }
+ 
+     #[test]

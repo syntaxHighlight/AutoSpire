@@ -1,0 +1,15 @@
+--- map.rs
++++ map.rs
+@@ -275,4 +275,6 @@
+ #[derive(Debug, Clone, Default, PartialEq)]
+ pub struct ActMap {
++    /// A deserialized SavedActMap has connectivity but no unsaved quest markers or subtype.
++    pub restored: bool,
+     pub points: Vec<MapPoint>,
+     /// Coord → index into `points`. Mirrors Python's `_grid` dict.
+@@ -330,4 +332,5 @@
+     pub fn new(num_rooms: i32) -> Self {
+         Self {
++            restored: false,
+             points: Vec::new(),
+             grid: std::collections::BTreeMap::new(),

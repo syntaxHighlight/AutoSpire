@@ -1,0 +1,12 @@
+--- sts2-core/src/relic_effects/sturdy_clamp.rs
++++ sts2-core/src/relic_effects/sturdy_clamp.rs
+@@ -46,6 +46,9 @@
+     if !player_owns_relic(state, crate::RelicKind::SturdyClamp) {
+         return EffectResult::NotImplemented;
+     }
++    if state.player.block > 0 {
++        state.relics.record_public_flash(crate::RelicKind::SturdyClamp, state.round);
++    }
+     if state.player.block > STURDY_CLAMP_MAX_RETAINED_BLOCK {
+         state.player.block = STURDY_CLAMP_MAX_RETAINED_BLOCK;
+         // Player-block mutations must back-sync the mirror Creature row.

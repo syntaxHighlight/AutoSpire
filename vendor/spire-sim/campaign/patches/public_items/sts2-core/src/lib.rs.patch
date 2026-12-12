@@ -1,0 +1,53 @@
+--- sts2-core/src/lib.rs
++++ sts2-core/src/lib.rs
+@@ -1447,6 +1447,8 @@
+ #[derive(Clone)]
+ pub struct RelicStore {
+     relics: Vec<Relic>,
++    public_flashes: Vec<(RelicKind, u16, u32, u32)>,
++    pub public_side_start_round: Option<u16>,
+     owned: RelicKindSet,
+     plan: relic_effects::channels::RelicPlan,
+ }
+@@ -1490,6 +1492,23 @@
+ }
+ 
+ impl RelicStore {
++    /// AlphaHost counts RelicModel.Flash once per call, scoped to the combat and round.
++    pub fn record_public_flash(&mut self, kind: RelicKind, round: u16) {
++        if let Some((_, last, combat_count, round_count)) =
++            self.public_flashes.iter_mut().find(|entry| entry.0 == kind) {
++            *combat_count += 1;
++            *round_count = if *last == round { *round_count + 1 } else { 1 };
++            *last = round;
++        } else {
++            self.public_flashes.push((kind, round, 1, 1));
++        }
++    }
++
++    pub fn public_flash_counts(&self, kind: RelicKind, round: u16) -> (u32, u32) {
++        self.public_flashes.iter().find(|entry| entry.0 == kind)
++            .map_or((0, 0), |&(_, last, total, count)| (total, if last == round { count } else { 0 }))
++    }
++
+     /// Empty store.
+     #[inline]
+     #[must_use]
+@@ -1497,6 +1516,8 @@
+         Self {
+             relics: Vec::new(),
+             owned: RelicKindSet::EMPTY,
++            public_flashes: Vec::new(),
++            public_side_start_round: None,
+             plan: relic_effects::channels::RelicPlan::EMPTY_STORE,
+         }
+     }
+@@ -1653,6 +1674,8 @@
+         let mut store = Self {
+             relics,
+             owned: RelicKindSet::EMPTY,
++            public_flashes: Vec::new(),
++            public_side_start_round: None,
+             plan: relic_effects::channels::RelicPlan::EMPTY_STORE,
+         };
+         store.rebuild();

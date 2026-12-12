@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/oddly_smooth_stone.rs
++++ sts2-core/src/relic_effects/oddly_smooth_stone.rs
+@@ -12,6 +12,7 @@
+     let Some(uid) = state.player.creature_uid else {
+         return EffectResult::NotImplemented;
+     };
++    state.relics.record_public_flash(crate::RelicKind::OddlySmoothStone, state.round);
+     apply_power_to_creature(state, uid, PowerKind::Dexterity, 1);
+     EffectResult::Resolved
+ }

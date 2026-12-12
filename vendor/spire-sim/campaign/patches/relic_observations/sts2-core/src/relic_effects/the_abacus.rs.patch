@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/the_abacus.rs
++++ sts2-core/src/relic_effects/the_abacus.rs
+@@ -22,6 +22,7 @@
+     // A parity test in shop_event.rs keeps the literal in sync.
+     // C# `TheAbacus.cs` declares `BlockVar(6m, ValueProp.Unpowered)`
+     // — bypass Frail/Dexterity (bead `sts2-rs-fkwls`).
++    state.relics.record_public_flash(crate::RelicKind::TheAbacus, state.round);
+     gain_block_player_unpowered(state, 6);
+     EffectResult::Resolved
+ }

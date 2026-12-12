@@ -1,0 +1,109 @@
+{
+  "CHARACTER.DEFECT": {
+    "deck": [
+      "CARD.STRIKE_DEFECT",
+      "CARD.STRIKE_DEFECT",
+      "CARD.STRIKE_DEFECT",
+      "CARD.STRIKE_DEFECT",
+      "CARD.DEFEND_DEFECT",
+      "CARD.DEFEND_DEFECT",
+      "CARD.DEFEND_DEFECT",
+      "CARD.DEFEND_DEFECT",
+      "CARD.ZAP",
+      "CARD.DUALCAST"
+    ],
+    "gold": 99,
+    "max_energy": 3,
+    "max_hp": 75,
+    "orb_slots": 3,
+    "relics": [
+      "RELIC.CRACKED_CORE"
+    ]
+  },
+  "CHARACTER.IRONCLAD": {
+    "deck": [
+      "CARD.STRIKE_IRONCLAD",
+      "CARD.STRIKE_IRONCLAD",
+      "CARD.STRIKE_IRONCLAD",
+      "CARD.STRIKE_IRONCLAD",
+      "CARD.STRIKE_IRONCLAD",
+      "CARD.DEFEND_IRONCLAD",
+      "CARD.DEFEND_IRONCLAD",
+      "CARD.DEFEND_IRONCLAD",
+      "CARD.DEFEND_IRONCLAD",
+      "CARD.BASH"
+    ],
+    "gold": 99,
+    "max_energy": 3,
+    "max_hp": 80,
+    "orb_slots": 0,
+    "relics": [
+      "RELIC.BURNING_BLOOD"
+    ]
+  },
+  "CHARACTER.NECROBINDER": {
+    "deck": [
+      "CARD.STRIKE_NECROBINDER",
+      "CARD.STRIKE_NECROBINDER",
+      "CARD.STRIKE_NECROBINDER",
+      "CARD.STRIKE_NECROBINDER",
+      "CARD.DEFEND_NECROBINDER",
+      "CARD.DEFEND_NECROBINDER",
+      "CARD.DEFEND_NECROBINDER",
+      "CARD.DEFEND_NECROBINDER",
+      "CARD.BODYGUARD",
+      "CARD.UNLEASH"
+    ],
+    "gold": 99,
+    "max_energy": 3,
+    "max_hp": 66,
+    "orb_slots": 0,
+    "relics": [
+      "RELIC.BOUND_PHYLACTERY"
+    ]
+  },
+  "CHARACTER.REGENT": {
+    "deck": [
+      "CARD.STRIKE_REGENT",
+      "CARD.STRIKE_REGENT",
+      "CARD.STRIKE_REGENT",
+      "CARD.STRIKE_REGENT",
+      "CARD.DEFEND_REGENT",
+      "CARD.DEFEND_REGENT",
+      "CARD.DEFEND_REGENT",
+      "CARD.DEFEND_REGENT",
+      "CARD.FALLING_STAR",
+      "CARD.VENERATE"
+    ],
+    "gold": 99,
+    "max_energy": 3,
+    "max_hp": 75,
+    "orb_slots": 0,
+    "relics": [
+      "RELIC.DIVINE_RIGHT"
+    ]
+  },
+  "CHARACTER.SILENT": {
+    "deck": [
+      "CARD.STRIKE_SILENT",
+      "CARD.STRIKE_SILENT",
+      "CARD.STRIKE_SILENT",
+      "CARD.STRIKE_SILENT",
+      "CARD.STRIKE_SILENT",
+      "CARD.DEFEND_SILENT",
+      "CARD.DEFEND_SILENT",
+      "CARD.DEFEND_SILENT",
+      "CARD.DEFEND_SILENT",
+      "CARD.DEFEND_SILENT",
+      "CARD.NEUTRALIZE",
+      "CARD.SURVIVOR"
+    ],
+    "gold": 99,
+    "max_energy": 3,
+    "max_hp": 70,
+    "orb_slots": 0,
+    "relics": [
+      "RELIC.RING_OF_THE_SNAKE"
+    ]
+  }
+}

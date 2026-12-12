@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/nunchaku.rs
++++ sts2-core/src/relic_effects/nunchaku.rs
+@@ -27,6 +27,7 @@
+         return EffectResult::NotImplemented;
+     };
+     if new_count % NUNCHAKU_ATTACK_THRESHOLD == 0 {
++        state.relics.record_public_flash(crate::RelicKind::Nunchaku, state.round);
+         state.gain_energy(NUNCHAKU_ENERGY);
+     }
+     EffectResult::Resolved

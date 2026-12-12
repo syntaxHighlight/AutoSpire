@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/screaming_flagon.rs
++++ sts2-core/src/relic_effects/screaming_flagon.rs
+@@ -23,6 +23,7 @@
+     if !state.player.hand.is_empty() {
+         return EffectResult::Resolved;
+     }
++    state.relics.record_public_flash(crate::RelicKind::ScreamingFlagon, state.round);
+     let _ = deal_damage_to_all_alive_enemies(state, 20, ValueProps::UNPOWERED, None);
+     EffectResult::Resolved
+ }

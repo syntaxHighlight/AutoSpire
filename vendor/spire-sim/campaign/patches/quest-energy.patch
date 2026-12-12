@@ -1,0 +1,12 @@
+--- a/sts2-core/src/cards.rs
++++ b/sts2-core/src/cards.rs
+@@ -1727,7 +1727,8 @@
+     #[inline]
+     #[must_use]
+     pub const fn is_x_cost(&self) -> bool {
+-        self.cost.base() == -1 && !matches!(self.card_type, CardType::Curse | CardType::Status)
++        self.cost.base() == -1
++            && !matches!(self.card_type, CardType::Curse | CardType::Status | CardType::Quest)
+     }
+ }
+ 

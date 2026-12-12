@@ -1,0 +1,48 @@
+--- event_log.rs
++++ event_log.rs
+@@ -515,6 +515,7 @@
+ /// cloned with the state and travels across threads.
+ #[derive(Clone, Debug, Default)]
+ pub struct EventLog {
++    card_history: Option<Box<ObservedCardHistory>>,
+     /// Recorded rows, in event order.
+     rows: Vec<EventLogRow>,
+     /// Open sources, outermost first; `last()` is what a row attributes to.
+@@ -538,6 +539,37 @@
+ /// dedup / transposition behaviour in search. Hand-writing it here (rather
+ /// than hand-writing all of `TurnEvents`) keeps the derive — and its
+ /// compile-time coverage of every real field — intact.
++#[derive(Debug, Clone, Default)]
++struct ObservedCardHistory {
++    resolving: Vec<(crate::CardUid, i32)>,
++    watched_plays: Vec<(crate::CardUid, u16, Side, u16)>,
++}
++
++impl EventLog {
++    pub fn observe_play_start(&mut self, uid: crate::CardUid, remaining: i32) {
++        let history = self.card_history.get_or_insert_with(Default::default);
++        history.resolving.retain(|(id,_)| *id != uid);
++        history.resolving.push((uid, remaining));
++    }
++    pub fn observe_play_finish(&mut self, uid: crate::CardUid, id: crate::cards::CardId,
++                               round: u16, side: Side, turn: u16) {
++        let history = self.card_history.get_or_insert_with(Default::default);
++        history.resolving.retain(|(id,_)| *id != uid);
++        use crate::cards::CardId::*;
++        if matches!(id, Fetch | Bolas | ThrummingHatchet) {
++            history.watched_plays.push((uid,round,side,turn));
++        }
++    }
++    pub fn remaining_replays(&self, uid:crate::CardUid) -> Option<i32> {
++        self.card_history.as_ref()?.resolving.iter().find(|(id,_)| *id==uid).map(|&(_,n)| n)
++    }
++    pub fn watched_counts(&self, uid: crate::CardUid, round: u16, side: Side, turn: u16) -> (usize,usize) {
++        let Some(history) = &self.card_history else {return (0,0)};
++        history.watched_plays.iter().filter(|(id,..)| *id==uid).fold((0,0),|(now,prior),&(_,r,s,t)|
++            (now + usize::from((r,s,t)==(round,side,turn)), prior + usize::from(t.checked_add(1)==Some(turn))))
++    }
++}
++
+ impl PartialEq for EventLog {
+     fn eq(&self, _other: &Self) -> bool {
+         true

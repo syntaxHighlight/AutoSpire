@@ -1,0 +1,47 @@
+--- a/runstate.rs
++++ b/runstate.rs
+@@ -376,11 +376,28 @@
+ pub enum CardRewardRoll {
+     Combat,
+     Hook(RoomType),
++    /// A real custom CardReward whose generation flags and filter are retained.
++    Preset(CardRewardPreset),
+     Other,
+     Custom,
+ }
+ 
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum CardRewardPreset {
++    BrainLeech,
++    Trial,
++    Philosophers(CharacterId, crate::card_rewards::RewardRarity),
++    PotionTrade(crate::card_rewards::RewardRarity, crate::cards::CardType),
++    GlassEye(crate::card_rewards::RewardRarity),
++    CrystalSphere(crate::card_rewards::RewardRarity),
++}
++
+ impl CardReward {
++    pub fn with_reroll(mut self, recipe: CardRewardPreset) -> Self {
++        self.reroll = CardRewardRoll::Preset(recipe);
++        self
++    }
++
+     /// Construct an empty `CardReward` (no options).
+     #[must_use]
+     pub fn empty() -> Self {
+@@ -2259,6 +2276,7 @@
+     /// rolls onto the appropriate named stream (`rs.rng.rewards`,
+     /// `rs.rng.shops`, `rs.rng.treasure_room`, …).
+     pub rng: crate::run_rng_set::RunRngSet,
++    pub sphere_reward_rng: Option<crate::dotnet_rng::Rng>,
+ 
+     /// Pre-shuffled flat relic-reward pool drained by post-combat
+     /// rewards. Holds `RelicId`s already filtered to the player's
+@@ -2668,6 +2686,7 @@
+             // seeded from master 0 by default. Tests overriding seed
+             // can reassign `rng` post-construction.
+             rng: crate::run_rng_set::RunRngSet::new(0),
++            sphere_reward_rng: None,
+             // Bead `sts2-rs-597ws` (P9.1.f): relic grab-bag + boss-relic
+             // pool default to empty; populator wires them at run-start.
+             relic_grab_bag: Vec::new(),

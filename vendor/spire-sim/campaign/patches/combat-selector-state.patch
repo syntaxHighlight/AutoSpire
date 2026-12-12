@@ -1,0 +1,36 @@
+--- sts2-core/src/lib.rs
++++ sts2-core/src/lib.rs
+@@ -5580,6 +5580,9 @@
+     /// the state digests only when non-default, so v0.107.1 hashes are
+     /// unchanged.
+     pub game_version: GameVersion,
++    /// Uses a direct ICardSelector, like the native RL host's SetTestSelector.
++    /// The default game UI signals a player-choice pause instead.
++    pub direct_card_selector: bool,
+ 
+     /// The run's game mode (GH #1346), copied from `RunState::game_mode` by
+     /// every run→combat builder like [`Self::ascension`]. C#
+@@ -5817,6 +5820,7 @@
+             player_won,
+             ascension,
+             game_version,
++            direct_card_selector,
+             game_mode,
+             dominion,
+             master_deck,
+@@ -5880,6 +5884,7 @@
+             player_won: *player_won,
+             ascension: *ascension,
+             game_version: *game_version,
++            direct_card_selector: *direct_card_selector,
+             game_mode: *game_mode,
+             dominion: *dominion,
+             master_deck: master_deck.clone(),
+@@ -5965,6 +5970,7 @@
+             player_won: false,
+ 
+             ascension: 0,
++            direct_card_selector: false,
+             game_version: GameVersion::V0_107_1,
+             master_deck: Vec::new(),
+             last_added_card: None,

@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/letter_opener.rs
++++ sts2-core/src/relic_effects/letter_opener.rs
+@@ -68,6 +68,7 @@
+         return EffectResult::NotImplemented;
+     };
+     if new_count % LETTER_OPENER_SKILL_THRESHOLD == 0 {
++        state.relics.record_public_flash(crate::RelicKind::LetterOpener, state.round);
+         let _ = deal_damage_to_all_alive_enemies(
+             state,
+             LETTER_OPENER_DAMAGE,

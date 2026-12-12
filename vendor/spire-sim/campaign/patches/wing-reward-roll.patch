@@ -1,0 +1,43 @@
+--- a/run_manager.rs
++++ b/run_manager.rs
+@@ -5050,14 +5050,8 @@
+     /// The sacrifice-counter lives on [`RunState`] (see
+     /// [`crate::runstate::RunState::pael_record_sacrifice`]) so it
+     /// survives `RunManager` reconstruction and matches Python's
+-    /// per-instance `_rewards_sacrificed` semantics (collapsed into the
+-    /// Pael cluster ledger at bead `sts2-rs-70anj.3.20`). Pull rarity
+-    /// defaults to Common — Python rolls a random rarity via the
+-    /// rewards RNG; the cross-rarity fallback in
+-    /// [`crate::runstate::RunState::pop_relic_from_grab_bag`] covers
+-    /// the degenerate exhaustion path. A follow-up bead can wire the
+-    /// proper rarity-roll once a per-RunState rewards-RNG handle is
+-    /// threaded.
++    /// per-instance sacrifice count. Every second sacrifice rolls a rewards-stream
++    /// rarity, consumes the first eligible player grab-bag relic, and grants it.
+     fn do_card_reward_sacrifice(&mut self) -> ActionResult {
+         if self.card_reward_options.is_empty() {
+             return ActionResult::InvalidForPhase;
+@@ -5070,19 +5064,10 @@
+         }
+         let count = self.run_state.pael_record_sacrifice();
+         if count.is_multiple_of(2) {
+-            if let Some(relic) = self
+-                .run_state
+-                .pop_relic_from_grab_bag(crate::RelicRarity::Common)
+-            {
+-                self.run_state.relics.push(relic);
+-                self.run_state.last_obtained_relic = Some(relic);
+-                // Bead `sts2-rs-wt4w1`: fire the on-obtain channel
+-                // (eager, matching the shop path) so run-side
+-                // `after_obtained` listeners apply for the grab-bag
+-                // grant. `last_obtained_relic` is intentionally left
+-                // set — a downstream test + display read it post-pick.
+-                let _ = crate::run_effects::dispatch_after_obtained(&mut self.run_state);
+-            }
++            // Pael's Wing calls PullNextRelicForRewardFromFront and then RelicCmd.Obtain.
++            let rarity = self.run_state.roll_reward_relic_rarity();
++            let relic = self.run_state.pop_relic_from_grab_bag(rarity).unwrap_or(crate::RelicId::Circlet);
++            self.run_state.obtain_relic(relic);
+         }
+         self.card_reward_options.clear();
+         // Defensive: a sacrifice consuming a choose screen still owes its

@@ -1,0 +1,18 @@
+--- sts2-core/src/relic_effects/philosophers_stone.rs
++++ sts2-core/src/relic_effects/philosophers_stone.rs
+@@ -11,6 +11,7 @@
+     if !player_owns_relic(state, crate::RelicKind::PhilosophersStone) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::PhilosophersStone, state.round);
+     let targets: smallvec::SmallVec<[crate::CreatureUid; 8]> = state
+         .enemy_uids
+         .iter()
+@@ -44,6 +45,7 @@
+     {
+         return;
+     }
++    state.relics.record_public_flash(crate::RelicKind::PhilosophersStone, state.round);
+     apply_power_to_enemy(state, uid, PowerKind::Strength, 1);
+ }
+ 

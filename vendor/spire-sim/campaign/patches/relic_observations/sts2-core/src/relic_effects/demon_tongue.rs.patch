@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/demon_tongue.rs
++++ sts2-core/src/relic_effects/demon_tongue.rs
+@@ -36,6 +36,7 @@
+     if let Some(r) = demon_tongue_relic_mut(state) {
+         r.counter = 1;
+     }
++    state.relics.record_public_flash(crate::RelicKind::DemonTongue, state.round);
+     let _ = state.creature_heal(player_uid, damage);
+     EffectResult::Resolved
+ }

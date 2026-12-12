@@ -1,0 +1,58 @@
+--- a/runstate.rs
++++ b/runstate.rs
+@@ -345,6 +345,7 @@
+ /// as the rewards-flow surfaces land.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct CardReward {
++    pub reroll: CardRewardRoll,
+     /// Card-id choices on offer for this reward. Index-keyed; the
+     /// `modify_card_reward_options_late` hook bus mutates this vector
+     /// in place.
+@@ -370,6 +371,15 @@
+     pub for_room: Option<RoomType>,
+ }
+ 
++/// The same card-creation options must be reused when Driftwood rerolls this reward.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum CardRewardRoll {
++    Combat,
++    Hook(RoomType),
++    Other,
++    Custom,
++}
++
+ impl CardReward {
+     /// Construct an empty `CardReward` (no options).
+     #[must_use]
+@@ -378,6 +388,7 @@
+             options: Vec::new(),
+             upgraded: Vec::new(),
+             enchantments: Vec::new(),
++            reroll: CardRewardRoll::Other,
+             for_room: None,
+         }
+     }
+@@ -389,6 +400,7 @@
+     pub fn for_room(room: RoomType) -> Self {
+         Self {
+             for_room: Some(room),
++            reroll: CardRewardRoll::Hook(room),
+             ..Self::empty()
+         }
+     }
+@@ -398,6 +410,7 @@
+     pub fn from_options(options: Vec<CardId>) -> Self {
+         Self {
+             options,
++            reroll: CardRewardRoll::Custom,
+             ..Self::empty()
+         }
+     }
+@@ -407,6 +420,7 @@
+     #[must_use]
+     pub fn from_cards(cards: &[Card]) -> Self {
+         Self {
++            reroll: CardRewardRoll::Custom,
+             options: cards.iter().map(|c| c.card_id).collect(),
+             upgraded: cards.iter().map(|c| c.upgraded).collect(),
+             enchantments: cards.iter().map(|c| c.enchantments).collect(),

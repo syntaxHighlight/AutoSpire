@@ -1,0 +1,19 @@
+--- sts2-core/src/runstate.rs
++++ sts2-core/src/runstate.rs
+@@ -1949,6 +1949,8 @@
+     /// TooFull potion reward is simply never obtained) — parity sweeps
+     /// stay byte-identical; agent hosts opt in. GH #252.
+     pub interactive_potion_swap: bool,
++    /// This host installs the native direct selection provider for card choices.
++    pub direct_card_selector: bool,
+ 
+     /// Potion-reward kinds awaiting an interactive full-belt swap
+     /// decision, oldest first (only ever non-empty when
+@@ -2604,6 +2606,7 @@
+             pending_claws_selection: None,
+             pending_deck_enchants: Vec::new(),
+             interactive_potion_swap: false,
++            direct_card_selector: false,
+             pending_potion_swaps: Vec::new(),
+             potions_overflow_dropped: 0,
+             direct_event_relic_grant: false,

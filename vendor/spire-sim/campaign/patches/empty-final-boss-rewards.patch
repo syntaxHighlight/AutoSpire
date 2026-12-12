@@ -1,0 +1,13 @@
+--- a/sts2-core/src/run_manager.rs
++++ b/sts2-core/src/run_manager.rs
+@@ -5213,7 +5213,9 @@
+             items.push(item);
+         }
+         items.sort_by_key(ScreenReward::rewards_set_index);
+-        if items.is_empty() {
++        // At the first A10 final boss, the empty room reward screen still waits
++        // for Proceed before returning to the map for the second boss.
++        if items.is_empty() && !self.run_state.awaiting_second_boss() {
+             // Nothing to take: on as `open_card_reward_phase` would have.
+             if self.phase == Phase::CardReward && self.card_reward_options.is_empty() {
+                 self.advance_after_card_reward();

@@ -1,0 +1,35 @@
+--- sts2-core/src/runstate.rs
++++ sts2-core/src/runstate.rs
+@@ -2211,2 +2211,7 @@
+     pub unknown_map_point_odds: crate::unknown_room_odds::UnknownMapPointOdds,
++    /// Public-only AlphaHost observer. It sees roll outcomes, never engine RNG words or hidden odds.
++    pub observed_potion_chance: f32,
++    pub observed_question_act: u8,
++    pub observed_question_chances: [f32; 4],
++    pub previous_point_had_shop: bool,
+ 
+@@ -2644,2 +2649,6 @@
+             unknown_map_point_odds: crate::unknown_room_odds::UnknownMapPointOdds::new(),
++            observed_potion_chance: 0.4,
++            observed_question_act: 1,
++            observed_question_chances: [0.1, -1.0, 0.02, 0.03],
++            previous_point_had_shop: false,
+             // Bead `sts2-rs-70anj.3.13`: pending-choice slot defaults
+@@ -2913,2 +2922,3 @@
+         }
++        self.previous_point_had_shop = room_type == Some(RoomType::Shop);
+         self.visited_map_coords.push(coord);
+@@ -3300,2 +3310,3 @@
+         self.current_room = Some(room);
++        self.previous_point_had_shop |= room_type == RoomType::Shop;
+         self.in_ancient_room = false;
+@@ -5801,4 +5812,7 @@
+         let is_elite = room_type == RoomType::Elite;
+-        self.potion_reward_odds
+-            .roll(&mut self.rng.rewards, is_elite, force)
++        let dropped = self.potion_reward_odds.roll(&mut self.rng.rewards, is_elite, force);
++        if !force {
++            self.observed_potion_chance += if dropped { -0.1 } else { 0.1 };
++        }
++        dropped
+     }

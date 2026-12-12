@@ -1,0 +1,10 @@
+--- sts2-core/src/relic_effects/chandelier.rs
++++ sts2-core/src/relic_effects/chandelier.rs
+@@ -14,6 +14,7 @@
+     if !player_owns_relic(state, crate::RelicKind::Chandelier) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::Chandelier, state.round);
+     state.gain_energy(3);
+     EffectResult::Resolved
+ }

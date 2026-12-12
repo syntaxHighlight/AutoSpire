@@ -1,0 +1,10 @@
+--- run_effects.rs
++++ run_effects.rs
+@@ -227,4 +227,7 @@
+ /// (MawBank-style trackers) ignore the field. Bead `sts2-rs-70anj.3.9`.
+ pub fn dispatch_after_obtained(run_state: &mut RunState) -> EffectResult {
++    if let Some(id) = run_state.last_obtained_relic {
++        run_state.relic_floors.insert(id,run_state.game_floor());
++    }
+     if is_empty_after_obtained() {
+         return EffectResult::NotImplemented;

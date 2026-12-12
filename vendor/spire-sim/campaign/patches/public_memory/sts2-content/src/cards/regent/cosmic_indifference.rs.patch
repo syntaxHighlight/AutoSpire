@@ -1,0 +1,6 @@
+--- sts2-content/src/cards/regent/cosmic_indifference.rs
++++ sts2-content/src/cards/regent/cosmic_indifference.rs
+@@ -41,2 +41,3 @@
+             state.player.discard.remove(0);
++            state.player.public_draw.placed(uid,true,state.player.draw.len());
+             state.player.draw.insert(0, uid);

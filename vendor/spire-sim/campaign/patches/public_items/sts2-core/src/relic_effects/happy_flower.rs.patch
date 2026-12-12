@@ -1,0 +1,27 @@
+--- sts2-core/src/relic_effects/happy_flower.rs
++++ sts2-core/src/relic_effects/happy_flower.rs
+@@ -82,18 +82,19 @@
+         return;
+     }
+     // In equip order, as C# iterates the hook listeners.
+-    let grants: smallvec::SmallVec<[i32; 2]> = state
++    let grants: smallvec::SmallVec<[crate::RelicKind; 2]> = state
+         .relics
+         .iter()
+         .filter(|r| !r.is_melted)
+         .filter_map(|r| match r.kind {
+-            crate::RelicKind::HappyFlower if r.counter > 0 && r.counter % 3 == 0 => Some(1),
+-            crate::RelicKind::FakeHappyFlower if r.counter > 0 && r.counter % 5 == 0 => Some(1),
++            crate::RelicKind::HappyFlower if r.counter > 0 && r.counter % 3 == 0 => Some(r.kind),
++            crate::RelicKind::FakeHappyFlower if r.counter > 0 && r.counter % 5 == 0 => Some(r.kind),
+             _ => None,
+         })
+         .collect();
+-    for energy in grants {
+-        state.gain_energy(energy);
++    for kind in grants {
++        state.relics.record_public_flash(kind, state.round);
++        state.gain_energy(1);
+     }
+ }
+ 

@@ -1,0 +1,25 @@
+--- sts2-core/src/relic_effects/channels.rs
++++ sts2-core/src/relic_effects/channels.rs
+@@ -3945,6 +3945,22 @@
+         current = f(state, ctx, current);
+     }
+     current
++}
++
++/// Record AfterModifyingHpLostAfterOsty only when the equipped relic changed the loss.
++pub(crate) fn apply_hp_loss_relics(state: &mut CombatState, ctx: &ModifyHpLostCtx, base: i32) -> i32 {
++    if !state.relics.owns(crate::RelicKind::TungstenRod) || Some(ctx.target) != state.player.creature_uid {
++        return dispatch_modify_hp_lost(state, ctx, base);
++    }
++    let mut amount = base;
++    for (_, id, handler) in collect_equip_order_listeners(registry_modify_hp_lost(), state) {
++        let next = handler(state, ctx, amount);
++        if id == RelicId::TungstenRod && next != amount {
++            state.relics.record_public_flash(crate::RelicKind::TungstenRod, state.round);
++        }
++        amount = next;
++    }
++    amount
+ }
+ 
+ /// Dispatch `modify_hand_draw` as a left-to-right fold. Mirrors Python

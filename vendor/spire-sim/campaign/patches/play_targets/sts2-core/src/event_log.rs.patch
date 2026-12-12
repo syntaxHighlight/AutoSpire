@@ -1,0 +1,40 @@
+--- event_log.rs
++++ event_log.rs
+@@ -541,27 +541,31 @@
+ /// compile-time coverage of every real field — intact.
+ #[derive(Debug, Clone, Default)]
+ struct ObservedCardHistory {
+-    resolving: Vec<(crate::CardUid, i32)>,
++    resolving: Vec<(crate::CardUid, i32, Option<crate::CreatureUid>)>,
+     watched_plays: Vec<(crate::CardUid, u16, Side, u16)>,
+ }
+ 
+ impl EventLog {
+-    pub fn observe_play_start(&mut self, uid: crate::CardUid, remaining: i32) {
++    pub fn observe_play_start(&mut self, uid: crate::CardUid, remaining: i32, target: Option<crate::CreatureUid>) {
+         let history = self.card_history.get_or_insert_with(Default::default);
+-        history.resolving.retain(|(id,_)| *id != uid);
+-        history.resolving.push((uid, remaining));
++        history.resolving.retain(|(id,..)| *id != uid);
++        history.resolving.push((uid, remaining, target));
+     }
+     pub fn observe_play_finish(&mut self, uid: crate::CardUid, id: crate::cards::CardId,
+                                round: u16, side: Side, turn: u16) {
+         let history = self.card_history.get_or_insert_with(Default::default);
+-        history.resolving.retain(|(id,_)| *id != uid);
++        history.resolving.retain(|(id,..)| *id != uid);
+         use crate::cards::CardId::*;
+         if matches!(id, Fetch | Bolas | ThrummingHatchet) {
+             history.watched_plays.push((uid,round,side,turn));
+         }
+     }
+     pub fn remaining_replays(&self, uid:crate::CardUid) -> Option<i32> {
+-        self.card_history.as_ref()?.resolving.iter().find(|(id,_)| *id==uid).map(|&(_,n)| n)
++        self.card_history.as_ref()?.resolving.iter().find(|(id,..)| *id==uid).map(|&(_,n,_)| n)
++    }
++    pub fn resolving_targets(&self) -> impl Iterator<Item=(crate::CardUid, crate::CreatureUid)> + '_ {
++        self.card_history.iter().flat_map(|history| history.resolving.iter())
++            .filter_map(|&(card, _, target)| target.map(|creature| (card, creature)))
+     }
+     pub fn watched_counts(&self, uid: crate::CardUid, round: u16, side: Side, turn: u16) -> (usize,usize) {
+         let Some(history) = &self.card_history else {return (0,0)};

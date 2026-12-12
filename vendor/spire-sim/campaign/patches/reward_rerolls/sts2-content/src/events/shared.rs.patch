@@ -1,0 +1,11 @@
+--- a/shared.rs
++++ b/shared.rs
+@@ -1001,7 +1001,7 @@
+         let cards = state.offer_card_slate(cards, true);
+         state
+             .pending_rewards
+-            .push(Reward::Card(CardReward::from_cards(&cards)));
++            .push(Reward::Card(CardReward::from_cards(&cards).with_reroll(sts2_core::runstate::CardRewardPreset::Philosophers(pool,rarity.reward_bucket()))));
+     }
+     EventOutcome::finished(format!("The philosophers offer {pool:?} cards."))
+ }

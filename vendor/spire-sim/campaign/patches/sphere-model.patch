@@ -1,0 +1,64 @@
+--- a/sts2-content/src/events/crystal_sphere.rs
++++ b/sts2-content/src/events/crystal_sphere.rs
+@@ -514,7 +514,44 @@
+ ///    `List.Sort` ([`rewards_set_order`]) and the headless auto-taker
+ ///    selects in that order: gold, potions, relic, then each card reward as
+ ///    a decision.
+-fn offer_rewards(state: &mut RunState, rng: &mut Rng, revealed: &[CrystalSphereItemKind]) {
++/// A live event instance. The event RNG advances with board generation and
++/// the final reward population. Each legal click is supplied by the caller.
++#[derive(Clone, Debug)] pub struct InteractiveSphere {
++    pub board: CrystalSphereMinigame,
++    pub total: u32,
++    rng: Rng,
++}
++
++impl InteractiveSphere {
++    pub fn begin(state: &mut RunState, option: usize) -> Option<Self> {
++        let (mut rng, cost) = super::act2_hive::crystal_sphere_rng_and_cost(state);
++        let total = match option {
++            0 => { state.gold = state.gold.saturating_sub(cost).max(0); 3 }
++            1 => { add_curse_to_deck(state, CardId::Debt); 6 }
++            _ => return None,
++        };
++        let board = CrystalSphereMinigame::new(&mut rng, total);
++        Some(Self { board, total, rng })
++    }
++
++    pub fn click(&mut self, state: &mut RunState, x: i32, y: i32, tool: CrystalSphereTool)
++        -> Option<Vec<sts2_core::runstate::ScreenReward>> {
++        self.board.set_tool(tool);
++        click(state, &mut self.board, x, y);
++        (self.board.divinations() == 0).then(|| {
++            use sts2_core::runstate::ScreenReward;
++            rolled_rewards(state, &mut self.rng, self.board.revealed()).into_iter().filter_map(|r| match r {
++                SphereReward::Gold(n) => Some(ScreenReward::Gold(n)),
++                SphereReward::Potion(Some(p)) => Some(ScreenReward::Potion(p)),
++                SphereReward::Relic(Some(relic)) => Some(ScreenReward::Relic { relic, is_wax:false }),
++                SphereReward::Cards(cards) if !cards.is_empty() => Some(ScreenReward::Card(sts2_core::CardReward::from_cards(&cards))),
++                _ => None,
++            }).collect()
++        })
++    }
++}
++
++fn rolled_rewards(state: &mut RunState, rng: &mut Rng, revealed: &[CrystalSphereItemKind]) -> Vec<SphereReward> {
+     use CrystalSphereItemKind as K;
+     let character = state.character_id;
+     let mut rewards: Vec<(SphereReward, Option<CardRarity>)> = Vec::new();
+@@ -564,10 +601,11 @@
+         .into_iter()
+         .map(|(reward, _)| Some(reward))
+         .collect();
+-    for i in rewards_set_order(&keys) {
+-        let Some(reward) = slots[i].take() else {
+-            continue;
+-        };
++    rewards_set_order(&keys).into_iter().filter_map(|i| slots[i].take()).collect()
++}
++
++fn offer_rewards(state: &mut RunState, rng: &mut Rng, revealed: &[CrystalSphereItemKind]) {
++    for reward in rolled_rewards(state, rng, revealed) {
+         match reward {
+             SphereReward::Gold(amount) => state.gain_gold(amount),
+             SphereReward::Potion(Some(kind)) => {

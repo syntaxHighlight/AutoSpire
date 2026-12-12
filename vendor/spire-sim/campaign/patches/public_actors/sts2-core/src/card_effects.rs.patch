@@ -1,0 +1,18 @@
+--- a/sts2-core/src/card_effects.rs
++++ b/sts2-core/src/card_effects.rs
+@@ -2270,6 +2270,7 @@
+     // Oblivion/ReaperForm/PotionOfDoom); the card-play enemy path keeps its
+     // own flag logic in `apply_power_to_enemy` (idempotent — flag is a bool).
+     if kind == PowerKind::Doom && applier.is_some() && applier == state.player.creature_uid {
++        state.combat_log.public_counts.doom += 1;
+         state.combat_log.doom_applied_by_player_this_turn = true;
+     }
+ 
+@@ -2513,6 +2514,7 @@
+             .iter()
+             .any(|c| c.id == target_uid.0 && c.current_hp > 0);
+     if doom_landed {
++        state.combat_log.public_counts.doom += 1;
+         state.combat_log.doom_applied_by_player_this_turn = true;
+     }
+     apply_power_to_creature(state, target_uid, kind, amount);

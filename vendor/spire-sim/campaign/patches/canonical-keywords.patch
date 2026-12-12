@@ -1,0 +1,29 @@
+--- a/sts2-content/src/cards/v0111.rs
++++ b/sts2-content/src/cards/v0111.rs
+@@ -70,6 +70,13 @@
+ fn v0114_spec(mut s: CardSpec) -> Option<CardSpec> {
+     use CardRarity as R;
+     match s.id {
++        // Local v0.114.0 canonical keywords. Knowledge Demon offers these
++        // status models as choices; they carry no Unplayable keyword.
++        CardId::Amnesia | CardId::Disintegration | CardId::MindRot
++        | CardId::SlothStatus | CardId::WasteAway => {
++            s.keywords = s.keywords.without(CardKeywords::UNPLAYABLE);
++        }
++        CardId::Enlightenment => s.keywords = s.keywords.without(CardKeywords::EXHAUST),
+         // Archery.cs:19: Uncommon -> Rare.
+         CardId::ArcheryCard => s.rarity = R::Rare,
+         // ArrowStab.cs:65,71: cost 1 -> 2, DamageVar 9 -> 13.
+@@ -625,6 +632,12 @@
+ 
+ /// Every card [`v0114_spec`] or [`v0114_upgrade_delta`] touches.
+ const V0114_POD_CARDS: &[CardId] = &[
++    CardId::Amnesia,
++    CardId::Disintegration,
++    CardId::Enlightenment,
++    CardId::MindRot,
++    CardId::SlothStatus,
++    CardId::WasteAway,
+     CardId::ArcheryCard,
+     CardId::ArrowStab,
+     CardId::ChoBarbsCard,

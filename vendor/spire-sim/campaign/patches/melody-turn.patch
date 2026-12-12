@@ -1,0 +1,28 @@
+--- a/sts2-core/src/fool.rs
++++ b/sts2-core/src/fool.rs
+@@ -65,11 +65,11 @@
+ }
+ 
+ /// Per-turn melody tallies, valid while `stamp` equals the live
+-/// `(round, side)`.
++/// `(round, player turn number, side)`.
+ #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+ pub struct MelodyTurn {
+-    /// `(round, side == Player)` the tallies belong to; `None` = empty.
+-    pub stamp: Option<(u16, bool)>,
++    /// Round, player turn number (including extra turns), and current side.
++    pub stamp: Option<(u16, u16, bool)>,
+     /// Finished plays this turn per note, index [`note_index`].
+     pub finished: [u8; 3],
+     /// Finished plays this turn carrying any note.
+@@ -735,8 +735,8 @@
+ 
+ // ───────────────────────────── melody ─────────────────────────────
+ 
+-fn turn_stamp(state: &CombatState) -> (u16, bool) {
+-    (state.round, state.side == Side::Player)
++fn turn_stamp(state: &CombatState) -> (u16, u16, bool) {
++    (state.round, state.turn_number(), state.side == Side::Player)
+ }
+ 
+ fn melody_now(state: &CombatState) -> Option<&MelodyTurn> {

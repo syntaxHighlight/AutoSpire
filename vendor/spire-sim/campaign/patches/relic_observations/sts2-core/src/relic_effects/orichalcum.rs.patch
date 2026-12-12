@@ -1,0 +1,18 @@
+--- sts2-core/src/relic_effects/orichalcum.rs
++++ sts2-core/src/relic_effects/orichalcum.rs
+@@ -26,6 +26,7 @@
+     }
+     // C# `Orichalcum.cs` declares `BlockVar(6m, ValueProp.Unpowered)`
+     // — bypass Frail/Dexterity (bead `sts2-rs-fkwls`).
++    state.relics.record_public_flash(crate::RelicKind::Orichalcum, state.round);
+     gain_block_player_unpowered(state, 6);
+     EffectResult::Resolved
+ }
+@@ -47,6 +48,7 @@
+     if !state.combat_log.block_zero_at_turn_end {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(crate::RelicKind::FakeOrichalcum, state.round);
+     gain_block_player_unpowered(state, 3);
+     EffectResult::Resolved
+ }

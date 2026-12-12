@@ -1,0 +1,32 @@
+--- sts2-core/src/hooks.rs
++++ sts2-core/src/hooks.rs
+@@ -8988,5 +8988,5 @@
+     let power = state.powers.get_by_id(uid.0)?;
+     match power.kind {
+-        PowerKind::Unmovable => {
++        PowerKind::Unmovable | PowerKind::Sloth => {
+             let owner = owner_of_listener(state, listener)?;
+             if creature_ref_side(owner) != ctx.side {
+@@ -15215,4 +15215,5 @@
+ /// returns immediately. See [`MODIFY_DAMAGE_ADDITIVE_KINDS`] on drift safety.
+ const BEFORE_CARD_PLAYED_POWERS_KINDS: crate::PowerKindSet = crate::PowerKindSet::from_kinds(&[
++    PowerKind::Sloth,
+     PowerKind::DanseMacabre,
+     PowerKind::SpiritOfAsh,
+@@ -15603,4 +15604,10 @@
+         }
+         match kind {
++            PowerKind::Sloth => {
++                // BeforeCardPlayed belongs to the acquired power instance, including replays.
++                if let Some(power) = state.powers.get_mut_by_id(uid.0) {
++                    power.counter += 1;
++                }
++            }
+             PowerKind::DanseMacabre => {
+                 let cost = match card_uid {
+@@ -19989,4 +19996,5 @@
+ /// [`MODIFY_DAMAGE_ADDITIVE_KINDS`] on drift safety.
+ const BEFORE_SIDE_TURN_START_KINDS: crate::PowerKindSet = crate::PowerKindSet::from_kinds(&[
++    PowerKind::Sloth,
+     PowerKind::Aggression,
+     PowerKind::HardenedShell,
