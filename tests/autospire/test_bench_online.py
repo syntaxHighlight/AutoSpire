@@ -1,0 +1,165 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from autospire.bench_online import summarize_online
+
+
+def _write(path: Path, events: list[dict[str, Any]]) -> None:
+    (path / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+
+
+def _run(path: Path, lag: int) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = [{
+        "type": "rloo_started", "completed_rounds": 0, "rounds": 3, "optimizer_updates": 0,
+        "max_policy_lag": lag, "groups_per_round": 1, "group_size": 2,
+    }]
+    elapsed = 1.0
+    for n in (1, 2, 3):
+        stale = lag if n > 1 else 0
+        updates = n - 1 - stale
+        behavior = f"policy:{updates}"
+        overlap = stale * 0.5
+        updated = n != 3
+        summary = {"planned_runs": 2, "valid_runs": 2, "capture_seconds": 2, "update_seconds": 1, "did_update": updated}
+        actor = {
+            "prefix_requests": 1, "forced_prefixes": 1, "requests": 10 * n, "batches": 10, "batch_widths": {str(n): 10}, "mean_queue_wait_ms": n,
+            "root_prepare_service_ms": 2, "settled_prepare_service_ms": 1, "settled_prepare_await_ms": 3, "settled_prepare_overlap_ms": 1,
+            "sample_service_ms": 5, "host_prepare_service_ms": 5, "device_service_ms": 6,
+        }
+        directory = path / "rollouts" / f"attempt-{n}"
+        group = directory / "group-1"
+        group.mkdir(parents=True)
+        slot = {"stop": "terminal", "failure_code": None, "steps": 6 * n, "policy_decisions": 5 * n}
+        (group / "summary.json").write_text(json.dumps({
+            "model": {"policy_id": behavior},
+            "grpo": {"slots": [dict(slot, group_slot=i, run_id=f"r{n}-{i}") for i in range(2)],
+                     "retried_slots": 0, "failures": {}, "retry_reasons": {}},
+        }))
+        metrics = directory / "metrics.json"
+        metrics.write_text(json.dumps({
+            "round": n, "behaviorPolicyID": behavior, "behaviorOptimizerUpdates": updates,
+            "learnerOptimizerUpdatesBefore": n - 1, "policyLag": stale, "captureAndQualificationWallSeconds": 2,
+            "updateWallSeconds": 1, "captureUpdateOverlapSeconds": overlap, "summary": summary,
+            "onlineRecipeBatching": actor, "metrics": [{
+                "didUpdate": updated, "policyDecisionCount": 10 * n, "policyObjectiveDecisionCount": 9 * n,
+                "deviceBatchCount": 1, "maxEpisodeBatchWidth": 2, "estimatedPeakActiveBytes": 100 * n,
+            }],
+        }))
+        interval = 2 * n + 1 - overlap
+        elapsed += interval
+        events.extend([
+            {"type": "rloo_round_started", "round": n}, {"type": "rloo_update_started", "round": n},
+            {
+                "type": "rloo_round_committed", "round": n, "summary": summary, "policy_lag": stale,
+                "behavior_policy_id": behavior, "behavior_optimizer_updates": updates, "optimizer_updates": min(n, 2),
+                "policy_id": f"policy:{min(n, 2)}", "metrics": str(metrics), "committed_policy_decisions": 9 * n if updated else 0,
+                "capture_update_overlap_seconds": overlap, "commit_interval_seconds": interval,
+                "round_wall_seconds": 3, "elapsed_seconds": elapsed,
+                "committed_policy_decisions_per_second": (9 * n if updated else 0) / interval,
+                "checkpoint_wall_seconds": 0.2, "round_peak_mlx_active_bytes": 80 * n,
+            },
+        ])
+    events.append({"type": "rloo_checkpoint_saved", "reason": "final", "round": 3, "policy_id": "policy:2"})
+    _write(path, events)
+    return events
+
+
+@pytest.mark.parametrize("lag", [0, 1])
+def test_commit_intervals_include_skips_and_exclude_warmup(tmp_path: Path, lag: int) -> None:
+    _run(tmp_path, lag)
+    result = summarize_online(tmp_path, 1)
+    assert result["committed_policy_decisions"] == 18
+    assert result["eligible_policy_decisions"] == result["substantive_decisions"] == 50
+    assert result["trusted_successors"] == 60
+    assert result["updates"] == result["no_update_rounds"] == 1
+    assert result["commit_interval_seconds"] == 12 - lag
+    assert result["committed_policy_decisions_per_second"] == 18 / (12 - lag)
+    assert result["update_decisions_per_second"] == 9
+    assert result["capture_update_overlap_seconds"] == lag
+    assert result["memory"] == {"round_peak_active_bytes": 240, "estimated_peak_active_bytes": 300}
+    assert result["actor"]["mean_queue_wait_ms"] == 2.6
+    assert result["actor"]["batch_widths"] == {"2": 10, "3": 10}
+    assert result["actor"]["device_service_ms"] == 12
+    assert result["actor"]["settled_prepare_overlap_ms"] == 2
+    assert summarize_online(tmp_path, 2)["committed_policy_decisions_per_second"] == 0
+
+
+@pytest.mark.parametrize("warmup", [-1, 3])
+def test_empty_window(tmp_path: Path, warmup: int) -> None:
+    _run(tmp_path, 0)
+    with pytest.raises(ValueError, match="warmup"):
+        summarize_online(tmp_path, warmup)
+
+
+@pytest.mark.parametrize("failure", ["commit", "checkpoint", "count", "lag", "duration", "clock", "duplicate", "evaluation", "error", "budget"])
+def test_inconsistent_or_incomplete_runs(tmp_path: Path, failure: str) -> None:
+    events = _run(tmp_path, 1)
+    match failure:
+        case "commit":
+            events.pop(-2)
+        case "checkpoint":
+            events.pop()
+        case "count":
+            events[-2]["committed_policy_decisions"] = 27
+        case "lag":
+            events[0]["max_policy_lag"] = 0
+        case "duration":
+            events[3]["commit_interval_seconds"] = 0
+        case "clock":
+            events[6]["commit_interval_seconds"] = 2
+            events[6]["committed_policy_decisions_per_second"] = 9
+        case "duplicate":
+            path = tmp_path / "rollouts/attempt-1/group-1/summary.json"
+            path.write_text(path.read_text().replace("r1-1", "r1-0"))
+        case "evaluation":
+            events.append({"type": "rloo_evaluation_started", "round": 3})
+        case "error":
+            events.append({"type": "rloo_failed"})
+        case "budget":
+            path = tmp_path / "rollouts/attempt-1/group-1/summary.json"
+            path.write_text(path.read_text().replace("terminal", "budget"))
+    _write(tmp_path, events)
+    with pytest.raises(ValueError):
+        summarize_online(tmp_path, 1)
+
+
+def test_timeline_run_cannot_be_resummarized_as_throughput(tmp_path: Path) -> None:
+    _run(tmp_path, 1)
+    (tmp_path / "setup.json").write_text(json.dumps({"args": {"timeline": True}}))
+    with pytest.raises(ValueError, match="timeline"):
+        summarize_online(tmp_path, 1)
+
+
+def test_concurrent_evaluation_panels_finish_out_of_order(tmp_path: Path) -> None:
+    events = _run(tmp_path, 1)
+    for name in ("Silent", "Defect"):
+        events.append(dict(type="rloo_evaluation_started", round=3, character=name))
+    for name in ("Defect", "Silent"):
+        events.append(dict(type="rloo_evaluation", round=3, character=name,
+                           status="completed", attempts=1, verified_terminal_runs=1))
+    _write(tmp_path, events)
+    assert summarize_online(tmp_path, 1)["updates"] == 1
+    events[-1]["character"] = "Defect"
+    _write(tmp_path, events)
+    with pytest.raises(ValueError, match="Unexpected evaluation"):
+        summarize_online(tmp_path, 1)
+
+
+def test_drain_excluded_but_still_validated(tmp_path: Path) -> None:
+    events = _run(tmp_path, 1)
+    result = summarize_online(tmp_path, 1, 1)
+    assert result["measured_rounds"] == 1 and len(result["rounds"]) == 3
+    assert result["no_update_rounds"] == 0
+    assert result["committed_policy_decisions"] == 18
+    assert result["commit_interval_seconds"] == result["rounds"][1]["commit_interval_seconds"]
+    assert result["actor"]["batch_widths"] == {"2": 10}
+    for drain in (-1, 2):
+        with pytest.raises(ValueError, match="drain"):
+            summarize_online(tmp_path, 1, drain)
+    events[-2]["committed_policy_decisions"] = 1
+    _write(tmp_path, events)
+    with pytest.raises(ValueError, match="Inconsistent committed"):
+        summarize_online(tmp_path, 1, 1)
