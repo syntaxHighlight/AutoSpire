@@ -45,8 +45,11 @@ def analyze(data: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     commits = [t for kind, _, t in data["rounds"] if kind == "rloo_round_committed"]
     start = commits[warmup - 1] if warmup else data["rounds"][0][2]
     end = commits[stop - 1]
+    out = {"window": utilization(data["gpu"], [(start, end)])}
+    if not data["updates"]:
+        return out
     updates = data["updates"][warmup:stop]
-    out = {"window": utilization(data["gpu"], [(start, end)]), "updates": utilization(data["gpu"], updates)}
+    out["updates"] = utilization(data["gpu"], updates)
     if result["configuration"]["max_policy_lag"] == 0:
         starts = [t for kind, _, t in data["rounds"] if kind == "rloo_round_started"]
         out["collection"] = utilization(data["gpu"], [(t, a) for t, (a, _) in zip(starts[warmup:stop], updates, strict=True)])

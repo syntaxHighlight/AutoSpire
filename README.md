@@ -39,6 +39,6 @@ uv run --project . --locked autospire train py-rloo-all-characters
 
 引擎通过 `--protobuf --public-decisions` 向 Python 策略发布嵌入配方、合法动作路由、已确认回执与特权 Critic 输入。在线采样与训练共享轨迹持有的数值输入。 [配方契约](specs/typed-decision-embedding-20261129.md)
 
-Python 模型使用编译的 SwiGLU 场景主干、Metal 加权分段嵌入和融合 FP32 MinGRU。训练按 `trainingMemoryBudgetMiB` 解算历史批和场景批，默认配置设为 8192 MiB。 [训练配置](docs/engine.md#整局-rloo-训练)
+Python 模型使用编译的 SwiGLU 场景主干、Metal 加权分段嵌入和融合 FP32 MinGRU。训练按 `trainingMemoryBudgetMiB` 解算历史批和场景批，CUDA 默认取设备显存的 70%，上限 16 GiB，CPU 和 Metal 默认 12 GiB。 [训练配置](docs/engine.md#整局-rloo-训练)
 
 旧实验的历史测量口径与迁移验收见 [迁移验收记录](reports/python-mlx-migration-20261123.md) 与 [本地实验历史结论](reports/local-experiment-conclusions-20261201.md)。

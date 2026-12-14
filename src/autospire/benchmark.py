@@ -7,7 +7,7 @@ import os
 import platform
 import resource
 import sys
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -18,6 +18,7 @@ import torch
 from autospire.config import ModelConfig, TrainingConfig, read_config
 from autospire.host_workers import host_workers
 from autospire.training import online
+from autospire.training._support import Emit
 from kernels.torch_device import default_device
 
 
@@ -80,25 +81,32 @@ def profile_update(root: Path, target: int):
     return patch.object(online, "train_rloo", wrapped)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("online", "frozen", "summarize"))
+def main(*, emit: Emit = lambda _: None, diagnostics: AbstractContextManager[None] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("mode", choices=("online",) if diagnostics is not None else ("online", "frozen", "summarize"))
     parser.add_argument("output", type=Path)
     parser.add_argument("--model", type=Path, default=Path("configs/models/scene-20m-mingru-critic.yaml"))
     parser.add_argument("--training", type=Path, default=Path("configs/training/rloo-all-characters.yaml"))
     parser.add_argument("--seed", type=int, help="use a fresh seed for each independent run")
     parser.add_argument("--concurrency", type=positive, default=4)
     parser.add_argument("--batch", type=positive, default=4)
-    parser.add_argument("--groups", type=positive, default=1)
+    parser.add_argument("--groups", type=positive, help="groups per update (streaming uses training config by default)")
     parser.add_argument("--rounds", type=positive, default=10)
     parser.add_argument("--warmup", type=int, default=3, help="initial online rounds to exclude")
     parser.add_argument("--drain", type=int, default=1, help="final online rounds to validate but exclude")
-    parser.add_argument("--timeline", action="store_true", help="trace a separate online run, excluded from throughput")
-    parser.add_argument("--profile-update", action="store_true", help="profile last Lag 0 warmup update")
-    parser.add_argument("--lag", type=int, choices=(0, 1), default=0)
-    parser.add_argument("--games", type=positive, default=8)
-    parser.add_argument("--widths", nargs="+", type=positive, default=[1, 4, 16])
-    parser.add_argument("--repeats", type=positive, default=5, help="minimum replay batches, rounded up to full passes")
+    parser.set_defaults(timeline=False, profile_update=False, diagnostics=False)
+    if diagnostics is None:
+        parser.add_argument("--timeline", action="store_true", help="trace a separate online run, excluded from throughput")
+        parser.add_argument("--profile-update", action="store_true", help="profile last Lag 0 warmup update")
+    else:
+        parser.add_argument("--diagnostics", action="store_true", help="instrument graph keys and learner update windows")
+    parser.add_argument("--schedule", choices=("round", "streaming"), default="round")
+    parser.add_argument("--lag", type=int, choices=(0, 1, 2), default=0)
+    parser.add_argument("--fixed-openings", action="store_true", help="rotate characters without adaptive role sampling")
+    if diagnostics is None:
+        parser.add_argument("--games", type=positive, default=8)
+        parser.add_argument("--widths", nargs="+", type=positive, default=[1, 4, 16])
+        parser.add_argument("--repeats", type=positive, default=5, help="minimum replay batches, rounded up to full passes")
     args = parser.parse_args()
     root = args.output
     if args.timeline and (args.mode != "online" or args.profile_update):
@@ -114,14 +122,22 @@ def main() -> None:
         parser.error("provide --seed in [0, 2**63)")
     if args.mode == "online" and (args.drain < 0 or not 0 <= args.warmup < args.rounds - args.drain):
         parser.error("warmup and drain must leave at least one measured round")
+    if args.mode == "online" and args.lag not in {"round": (0, 1), "streaming": (1, 2)}[args.schedule]:
+        parser.error("round requires --lag 0 or 1, streaming requires --lag 1 or 2")
     fields = read_config(args.training)
     fields.update(trainingSeed=args.seed, rolloutConcurrency=args.concurrency,
                   rolloutBatchSize=args.batch, onlineMaximumInFlight=args.concurrency)
     if args.mode == "online":
         if isinstance(evaluation := fields.get("evaluation"), dict):
             evaluation["everyRounds"] = args.rounds + 1
-        fields.update(rounds=args.rounds, groupsPerRound=args.groups, maxPolicyLag=args.lag, criticWarmupRounds=0)
+        if args.fixed_openings and isinstance(curriculum := fields.get("curriculum"), dict):
+            curriculum.pop("roleSampling", None)
+        if args.groups is None:
+            args.groups = fields["groupsPerRound"] if args.schedule == "streaming" else 1
+        fields.update(rounds=args.rounds, groupsPerRound=args.groups, rolloutSchedule=args.schedule,
+                      maxPolicyLag=args.lag, criticWarmupRounds=0)
     config = TrainingConfig.from_json(fields)
+    fields["trainingMemoryBudgetMiB"] = config.training_memory_budget_mib
     model = ModelConfig.from_json(read_config(args.model))
     root.mkdir(parents=True)
     save(root / "setup.json", {
@@ -132,10 +148,11 @@ def main() -> None:
     if args.mode == "online":
         from autospire.bench_timeline import timeline
         with (
+            diagnostics if diagnostics is not None and args.diagnostics else nullcontext(),
             profile_update(root, args.warmup) if args.profile_update else nullcontext(),
             timeline() if args.timeline else nullcontext() as trace,
         ):
-            asyncio.run(online.train_configured_online(model, config, root, emit=lambda event: None))
+            asyncio.run(online.train_configured_online(model, config, root, emit=emit))
         from autospire.bench_online import _summarize
         result = _summarize(root, args.warmup, args.drain)
         if trace is not None:

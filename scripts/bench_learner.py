@@ -2,8 +2,7 @@
 
 import argparse
 import asyncio
-import os
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -30,8 +29,8 @@ class StageTimer:
 
     def __init__(self, sync=None):
         self.sync = sync
-        self.stages = Counter()
-        self.cpu = Counter()
+        self.stages = defaultdict(float)
+        self.cpu = defaultdict(float)
         self.parent = ""
 
     @contextmanager
@@ -109,9 +108,8 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
     ema = cpu_copy(model.scene_ema_parameters())
     opt = cpu_copy(optimizer.state_tensors())
     gradient_bytes = 4 * sum(p.numel() for p in model.parameters() if p.requires_grad)
-    with patch.dict(os.environ, AUTOSPIRE_CUDA_SCENE_FUSION="8" if fusion else "1"):
-        memory = model.training_memory(rloo.memory_active(), gradient_bytes)
-    if fusion and memory.scene_fusion != 8:
+    memory = model.training_memory(rloo.memory_active(), gradient_bytes)
+    if fusion and not memory.triton_attention:
         raise ValueError("--fusion requires CUDA with Triton scene attention")
     plan = RecipeTrainingMemory.plan_scenes
     reference = None
@@ -119,7 +117,7 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
     cases = []
 
     def restore():
-        model.load_state_dict(weights)
+        model.load_weights(weights)
         model.load_scene_ema_parameters(ema)
         optimizer.load_state_tensors(opt)
 
@@ -131,11 +129,17 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
         ready = Event()
         calls = []
 
+        @torch.inference_mode()
         def concurrent():
             actor.model.scene.seal_cuda_graphs()
             ready.set()
             while not stop.is_set():
-                batch, packed = batches[len(calls) % len(batches)]
+                batch, packed, history = batches[len(calls) % len(batches)]
+                if history is not None:
+                    ids, recurrent, latest = history
+                    pool = actor.graphs.pool
+                    pool.recurrent.index_copy_(0, ids, recurrent)
+                    pool.latest.index_copy_(0, ids, latest)
                 sample(actor, batch, packed)
                 calls.append(len(batch))
 
@@ -208,6 +212,8 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
             thread_cpu=dict(timer.cpu),
             unattributed_seconds=end - start - sum(timer.stages.values()),
             batches=result.device_batch_count,
+            history_cohorts=result.history_adjoint_cohort_count,
+            budget_bytes=kwargs["training_memory_budget_bytes"],
             critic_batches=result.critic_device_batch_count,
             decisions=result.policy_objective_decision_count,
             predicted=result.estimated_peak_active_bytes,
@@ -217,6 +223,8 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
             delta_relative=((delta - reference).norm() / reference.norm()).item(),
             cosine=torch.nn.functional.cosine_similarity(delta, reference, dim=0).item(),
         )
+        if (visible := kwargs.get("visible_round")) is not None:
+            row["critic_visible"] = visible.metrics()
         if fusion:
             (grad,) = gradients
             grad = grad.cpu().double()
@@ -248,21 +256,31 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
             # factor wins a single exploratory run.
             best = memory.scene_fusion
         if best != 1:
+            # The memory cutoff may skip the production shape in the sweep.
+            # Separate its first use (including compilation) from warm replays.
             trial(best, False)
+            if fusion:
+                for _ in range(3):
+                    trial(best, False)
             trial(best, True)
         if fusion:
-            trial(8, False, audit=True)
+            trial(best, False, audit=True)
             trial(1, False, audit=True)
         if sync_stages:
             # Replay the identical update once more, keeping barriers out of the throughput trials.
             trial(best, False, synchronize=True)
             if fusion:
                 trial(1, False, audit=True, eager=True)
+                if best != 8:
+                    # Keep the historical eight-group Kineto point separate
+                    # from all timed production replays.
+                    with profile_batch(path, filename="profile-8.json"):
+                        trial(8, False)
     finally:
         restore()
 
 
-def profile_batch(path):
+def profile_batch(path, *, filename="profile.json"):
     original = rloo._differentiate_device_batch
     index = 0
 
@@ -279,22 +297,25 @@ def profile_batch(path):
         spans = sorted(
             (e.time_range.start, e.time_range.end) for e in events if e.device_type == torch.autograd.DeviceType.CUDA
         )
+        cuda_names = [e.name for e in events if e.device_type == torch.autograd.DeviceType.CUDA]
         covered = end = 0.0
         for a, b in spans:
             covered += max(0.0, b - max(a, end))
             end = max(end, b)
         save(
-            path / "profile.json",
+            path / filename,
             dict(
                 host=seconds,
                 activities=len(spans),
+                kernel_count=sum(not name.startswith(("Memcpy", "Memset")) for name in cuda_names),
+                cat_calls=sum(e.name == "aten::cat" for e in events),
+                logical_groups=len(kwargs["pcgrad_stops"]) + 1,
+                decisions=sum(len(block.positions) for block in args[0]),
                 covered_us=covered,
                 span_us=end - spans[0][0] if spans else None,
                 under_5us=sum(b - a < 5 for a, b in spans),
                 syncs=sum("Synchronize" in e.name for e in events),
-                kernels=Counter(
-                    e.name[:120] for e in events if e.device_type == torch.autograd.DeviceType.CUDA
-                ).most_common(24),
+                kernels=Counter(name[:120] for name in cuda_names).most_common(24),
             ),
         )
         return result
@@ -316,7 +337,20 @@ async def run(path, seed, groups, factors, fusion, sync_stages):
         owner = actor
         count += 1
         if index == 1 and count in range(10, 90, 5):
-            batches.append((batch, packed))
+            # Replays outlive the live A/B slab leases and the resident History
+            # advances. Keep both inputs private for these contention trials.
+            replay_batch = packed
+            history = None
+            if packed.roots and packed.roots[0][1].slot is not None:
+                pool = actor.graphs.pool
+                slots = [item.slot for _, item, _, _ in packed.roots]
+                ids = torch.tensor(slots, device=pool.latest.device, dtype=torch.long)
+                history = ids, pool.recurrent.index_select(0, ids), pool.latest.index_select(0, ids)
+                if packed.static is not None:
+                    static = actor.graphs.prepare(packed.root_plan, slots, dedicated=True)
+                    assert static is not None
+                    replay_batch = replace(packed, static=static)
+            batches.append((batch, replay_batch, history))
         return sample(actor, batch, packed)
 
     def update(model, optimizer, episodes, **kwargs):
@@ -361,5 +395,5 @@ if __name__ == "__main__":
     parser.add_argument("--sync-stages", action="store_true", help="add a separate synchronized stage breakdown")
     args = parser.parse_args()
     if args.fusion:
-        args.factors = [1, 2, 4, 8]
+        args.factors = [1, 2, 4, 8, 16, 32]
     asyncio.run(run(args.output, args.seed, args.groups, args.factors, args.fusion, args.sync_stages))

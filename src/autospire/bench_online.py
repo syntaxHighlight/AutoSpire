@@ -1,5 +1,7 @@
 """Summarize one fresh online training run without replaying any episodes."""
 
+import hashlib
+import json
 from collections import Counter
 from math import isclose
 from pathlib import Path
@@ -60,29 +62,44 @@ def _events(experiment: Path) -> tuple[Row, list[Row], list[Row]]:
     return config, commits, evaluations
 
 
-def _slots(directory: Path, config: Row, policy: str) -> list[Row]:
+def _slots(
+    directory: Path, config: Row, policies: list[str], seen: set[str], openings: dict[str, tuple[str, int]],
+) -> list[Row]:
     slots = []
-    seen: set[str] = set()
-    for i in range(1, integer(config, "groups_per_round") + 1):
+    for i, policy in enumerate(policies, 1):
         group = _read(directory / f"group-{i}" / "summary.json")
         grpo = group["grpo"]
-        if group["model"]["policy_id"] != policy or len(grpo["slots"]) != integer(config, "group_size"):
+        if (group["model"]["policy_id"] != policy or len(grpo["slots"]) != integer(config, "group_size")
+                or len(group["lanes"]) != len(grpo["slots"])):
             raise ValueError(f"Inconsistent group evidence in {directory}")
         if grpo["retried_slots"] or grpo["failures"]:
             raise ValueError(f"Failed or retried training slots in {directory}: {grpo['failures']} {grpo['retry_reasons']}")
-        for index, slot in enumerate(grpo["slots"]):
+        first = group["lanes"][0]
+        seed = string(first, "seed")
+        opening = (string(first, "character"), integer(first, "ascension", minimum=0))
+        if seed in openings:
+            raise ValueError(f"Duplicate opening {seed}")
+        openings[seed] = opening
+        for index, (slot, lane) in enumerate(zip(grpo["slots"], group["lanes"], strict=True)):
             run = string(slot, "run_id")
+            if lane["run_id"] != run or lane["seed"] != seed or (lane["character"], lane["ascension"]) != opening:
+                raise ValueError(f"Inconsistent group opening in {directory}")
             if run in seen or integer(slot, "group_slot", minimum=0) != index:
                 raise ValueError("Duplicate or out-of-order training slot")
             seen.add(run)
-            if slot["stop"] != "terminal" or slot["failure_code"] is not None:
+            if (slot["stop"] != "terminal" or slot["failure_code"] is not None
+                    or lane["stop"] != "terminal" or lane["failure"] is not None):
                 raise ValueError(f"Failed or truncated training slot in {directory}: {slot['stop']}")
             slots.append({"group": i, "slot": index, "run_id": run, "steps": integer(slot, "steps", minimum=0),
                           "policy_decisions": integer(slot, "policy_decisions", minimum=0)})
     return slots
 
 
-def _round(experiment: Path, config: Row, event: Row, before: int) -> Row:
+def _round(
+    experiment: Path, config: Row, event: Row, policies: list[str], seen: set[str], openings: dict[str, tuple[str, int]],
+) -> Row:
+    before = len(policies) - 1
+    streaming = config["rollout_schedule"] == "streaming"
     # The event path may be relative to the training command's working directory.
     source = Path(string(event, "metrics"))
     if source.name != "metrics.json" or not source.parent.name.startswith("attempt-"):
@@ -107,14 +124,21 @@ def _round(experiment: Path, config: Row, event: Row, before: int) -> Row:
     if (updated != summary["did_update"] or event["optimizer_updates"] != before + updated
             or active > eligible or decisions != (active if updated else 0)):
         raise ValueError(f"Inconsistent committed decisions or update in {path}")
-    slots = _slots(path.parent, config, data["behaviorPolicyID"])
+    groups = integer(config, "groups_per_round")
+    oldest = integer(data, "behaviorOptimizerUpdates", minimum=0)
+    versions = data["groupBehaviorOptimizerUpdates"] if streaming else [oldest] * groups
+    if (len(versions) != groups or any(type(v) is not int or not oldest <= v <= before for v in versions)
+            or min(versions) != oldest or data["behaviorPolicyID"] != policies[oldest]):
+        raise ValueError(f"Inconsistent group policy versions in {path}")
+    slots = _slots(path.parent, config, [policies[v] for v in versions], seen, openings)
     if len(slots) != summary["planned_runs"] or len(slots) != summary["valid_runs"]:
         raise ValueError(f"Incomplete rollouts in {path}")
     substantive = sum(s["policy_decisions"] for s in slots)
     actor = data["onlineRecipeBatching"]
     prefixes = integer(actor, "prefix_requests", minimum=0)
     forced = integer(actor, "forced_prefixes", minimum=0)
-    if (eligible != substantive or forced > prefixes or integer(actor, "requests") - prefixes + forced != substantive
+    roots = integer(actor, "requests", minimum=0) - prefixes + forced
+    if (eligible != substantive or forced > prefixes or (not streaming and roots != substantive)
             or any(s["steps"] < s["policy_decisions"] for s in slots)):
         raise ValueError(f"Inconsistent root decision counts in {path}")
     interval = real(event, "commit_interval_seconds")
@@ -127,6 +151,8 @@ def _round(experiment: Path, config: Row, event: Row, before: int) -> Row:
         raise ValueError(f"Inconsistent timing in {path}")
     return {
         "round": index, "policy_lag": lag, "did_update": updated, "slots": slots,
+        "group_lags": [before - v for v in versions], "actor_roots": roots,
+        "committed_policy_decisions_per_second": decisions / interval,
         "trusted_successors": sum(s["steps"] for s in slots),
         "substantive_decisions": substantive,
         "eligible_policy_decisions": eligible, "committed_policy_decisions": decisions,
@@ -137,26 +163,36 @@ def _round(experiment: Path, config: Row, event: Row, before: int) -> Row:
         "estimated_peak_active_bytes": integer(metric, "estimatedPeakActiveBytes", minimum=0),
         "round_peak_active_bytes": integer(event, "round_peak_mlx_active_bytes", minimum=0),
         "actor": data["onlineRecipeBatching"],
+        **{k: summary[k] for k in (
+            "critic_explained_variance", "policy_loss", "critic_value_loss", "mean_progress", "ppo_clip_fraction", "approx_kl",
+        )},
+        "critic_visible": summary.get("critic_visible"),
     }
 
 
 def _actor(rows: list[Row]) -> Row:
     widths: Counter[str] = Counter()
+    triggers: Counter[str] = Counter()
     wait = 0.0
     for row in rows:
         actor = row["actor"]
         histogram = actor["batch_widths"]
-        requests = integer(actor, "requests")
+        requests = integer(actor, "requests", minimum=0)
         batches = sum(integer(histogram, w) for w in histogram)
-        if (any(int(w) <= 0 for w in histogram) or batches != integer(actor, "batches")
+        if (any(int(w) <= 0 for w in histogram) or batches != integer(actor, "batches", minimum=0)
                 or sum(int(w) * n for w, n in histogram.items()) != requests):
             raise ValueError("Inconsistent actor batch histogram")
+        if sum(actor["batch_triggers"].values()) != batches:
+            raise ValueError("Inconsistent actor batch triggers")
+        triggers.update(actor["batch_triggers"])
         widths.update(histogram)
         wait += real(actor, "mean_queue_wait_ms") * requests
     total = sum(int(w) * n for w, n in widths.items())
     return {
         "requests": total, "batches": widths.total(), "batch_widths": dict(widths),
+        "batch_triggers": dict(triggers),
         "mean_batch_width": total / widths.total(), "mean_queue_wait_ms": wait / total,
+        "width_le_4_fraction": sum(n for w, n in widths.items() if int(w) <= 4) / widths.total(),
         **{key: sum(real(r["actor"], key) for r in rows) for key in _SERVICE_MS},
     }
 
@@ -172,13 +208,18 @@ def summarize_online(experiment: Path, warmup: int, drain: int = 0) -> Row:
 def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
     try:
         config, commits, evaluations = _events(experiment)
-        if drain < 0 or not 0 <= warmup < len(commits) - drain or config["max_policy_lag"] not in (0, 1):
-            raise ValueError("Require Lag 0 or 1 and at least one round after warmup and drain")
+        if drain < 0 or not 0 <= warmup < len(commits) - drain:
+            raise ValueError("Require at least one round after warmup and drain")
+        schedule = config["rollout_schedule"]
+        if config["max_policy_lag"] not in {"round": (0, 1), "streaming": (1, 2)}[schedule]:
+            raise ValueError("Inconsistent lag for rollout schedule")
         rows: list[Row] = []
-        before = 0
+        policies = [string(config, "policy_id")]
+        seen: set[str] = set()
+        openings: dict[str, tuple[str, int]] = {}
         previous_elapsed = None
         for event in commits:
-            row = _round(experiment, config, event, before)
+            row = _round(experiment, config, event, policies, seen, openings)
             elapsed = real(event, "elapsed_seconds")
             interval = row["commit_interval_seconds"]
             wall = real(event, "round_wall_seconds")
@@ -189,11 +230,20 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
                     or not isclose(rate, row["committed_policy_decisions"] / interval)):
                 raise ValueError("Inconsistent commit clock or decision throughput")
             previous_elapsed = elapsed
-            before = event["optimizer_updates"]
+            if row["did_update"]:
+                policies.append(string(event, "policy_id"))
+            elif event["policy_id"] != policies[-1]:
+                raise ValueError("Policy changed without an update")
             previous = rows[-1]["update_seconds"] if rows and config["max_policy_lag"] else 0
             if row["capture_update_overlap_seconds"] > previous:
                 raise ValueError("Capture overlap exceeds previous update")
             rows.append(row)
+        # Streaming windows can contain samples that commit later. Validate across the full drain.
+        if sum(r["actor_roots"] for r in rows) != sum(r["substantive_decisions"] for r in rows):
+            raise ValueError("Unaccounted actor decisions after drain")
+        seed = int(config["training_seed"])
+        planned = (f"GRP-{seed:X}-{n}-{i}" for n in range(1, len(rows) + 1) for i in range(1, config["groups_per_round"] + 1))
+        ordered = [(key, *openings[key]) for key in planned]
         measured = rows[warmup:len(rows) - drain]
         actor = _actor(measured)
     except (KeyError, TypeError, AttributeError) as error:
@@ -206,6 +256,8 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
     decisions = totals["committed_policy_decisions"]
     updates = sum(row["did_update"] for row in measured)
     return {
+        "opening_sha256": hashlib.sha256(json.dumps(ordered).encode()).hexdigest(),
+        "verification": {"terminal_runs": len(seen), "failures": 0, "retries": 0, "truncated": 0, "dropped": 0},
         "configuration": config, "warmup_rounds": warmup, "drain_rounds": drain, "rounds": rows, "measured_rounds": len(measured),
         "updates": updates, "no_update_rounds": len(measured) - updates, **totals,
         "committed_policy_decisions_per_second": decisions / totals["commit_interval_seconds"],

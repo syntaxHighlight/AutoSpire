@@ -42,6 +42,18 @@ uv run --no-sync autospire train /content/runs/colab-smoke \
   --training /content/colab-smoke.json --debug-validation
 ```
 
+### L4 固定开局推荐配置
+
+在 12 vCPU L4 上使用 [20M BF16 的 50 轮配置](../configs/training/rloo-l4-50.yaml)，每轮 16×4，streaming、lag 上限 2，并发与在途上限 64，批宽 32。使用新目录并加载准备脚本生成的环境。
+
+```sh
+source .local/runtime/colab-env.sh
+AUTOSPIRE_DEVICE=cuda OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run --no-sync autospire train /content/runs/l4-50 \
+  --model configs/models/scene-20m-mingru-critic.yaml --training configs/training/rloo-l4-50.yaml
+```
+
+该配置固定种子 76314850，关闭自适应角色采样和 Critic 预热，50 轮内不评估。需要长期课程训练时保留通用五角色配置。32×4 仅有短程吞吐证据。[同机吞吐与收敛对照](../reports/native-rollout-round4-20261214.md)
+
 ## 持久化与跨机续训
 
 使用 Colab CLI 时，先执行 `colab drivemount -s SESSION /content/drive`；使用 Notebook 时运行 `from google.colab import drive; drive.mount('/content/drive')`。一个实验使用一个持久目录和一个写入会话。

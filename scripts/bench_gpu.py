@@ -1,18 +1,22 @@
 """Timestamp online work and sample NVIDIA telemetry without a kernel profiler."""
 
 import json
+import os
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from threading import Thread
 from time import perf_counter
 from unittest.mock import patch
 
+import torch
+
 from autospire import benchmark
 from autospire.bench_gpu import analyze, utilization
 from autospire.torch_model.layers import _CudaGraphCache
 from autospire.training import online
+from kernels.torch_device import pinned_slabs
 
 
 @contextmanager
@@ -44,16 +48,17 @@ def monitor():
 
 
 def run():
-    if len(sys.argv) < 3 or sys.argv[1] not in {"online", "learner"} or "--timeline" in sys.argv:
-        raise SystemExit("usage: bench_gpu.py {online|learner} OUTPUT --seed SEED [options] (without --timeline)")
+    if (len(sys.argv) < 3 or sys.argv[1] not in {"online", "learner"}
+            or {"--timeline", "--profile-update"}.intersection(sys.argv)):
+        raise SystemExit("usage: bench_gpu.py {online|learner} OUTPUT --seed SEED [options] (no profiler or timeline)")
     path = Path(sys.argv[2])
-    train = online.train_configured_online
     step = online.train_rloo
     graph = _CudaGraphCache.get
     updates = []
     rounds = []
     keys = []
     batches = []
+    memory = []
 
     def observe(cache, key):
         keys.append((key[0], key[1]))
@@ -65,30 +70,33 @@ def run():
         updates.append([start, perf_counter()])
         return result
 
-    async def training(*args, emit, **kwargs):
-        def event(row):
-            if row["type"] in ("rloo_round_started", "rloo_round_committed"):
-                rounds.append([row["type"], row["round"], perf_counter()])
-            if row["type"] == "rloo_round_started":
-                batches.append(len(keys))
-            emit(row)
+    @contextmanager
+    def diagnostics():
+        with patch.object(online, "train_rloo", update), patch.object(_CudaGraphCache, "get", observe):
+            yield
 
-        return await train(*args, emit=event, **kwargs)
+    def event(row):
+        if row["type"] in ("rloo_round_started", "rloo_round_committed"):
+            rounds.append([row["type"], row["round"], perf_counter()])
+        if row["type"] == "rloo_round_started":
+            batches.append(len(keys))
+        elif row["type"] == "rloo_round_committed":
+            # Snapshot current Linux RSS at commit, independently of peak RSS.
+            resident = int(Path("/proc/self/statm").read_text().split()[1])
+            memory.append(dict(
+                round=row["round"], rss_mib=resident * os.sysconf("SC_PAGE_SIZE") / 2**20,
+                pinned_slabs=pinned_slabs.stats(), num_host_alloc=torch.cuda.memory.host_memory_stats()["num_host_alloc"],
+            ))
 
-    with monitor() as gpu:
+    with nullcontext() if {"--help", "-h"}.intersection(sys.argv) else monitor() as gpu:
         if sys.argv[1] == "learner":
             import runpy
 
             del sys.argv[1]
             runpy.run_path(str(Path(__file__).with_name("bench_learner.py")), run_name="__main__")
         else:
-            with (
-                patch.object(online, "train_configured_online", training),
-                patch.object(online, "train_rloo", update),
-                patch.object(_CudaGraphCache, "get", observe),
-            ):
-                benchmark.main()
-    data = dict(gpu=gpu, updates=updates, rounds=rounds, keys=keys, batches=batches)
+            benchmark.main(emit=event, diagnostics=diagnostics())
+    data = dict(gpu=gpu, updates=updates, rounds=rounds, keys=keys, batches=batches, memory=memory)
     benchmark.save(path / "gpu.json", data)
     summarize(path, data)
 

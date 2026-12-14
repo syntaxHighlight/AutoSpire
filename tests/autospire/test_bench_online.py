@@ -1,10 +1,40 @@
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from autospire.bench_online import summarize_online
+
+
+@pytest.mark.parametrize(("args", "groups"), [([], 16), (["--groups", "24"], 24)])
+def test_streaming_benchmark_options_reach_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], groups: int,
+) -> None:
+    from autospire import benchmark
+    from autospire.config import TrainingConfig
+
+    class Configured(Exception):
+        pass
+
+    async def inspect(model, config: TrainingConfig, root, *, emit) -> None:
+        assert config.rollout_schedule == "streaming" and config.max_policy_lag == 2
+        assert config.fields["rolloutConcurrency"] == config.fields["onlineMaximumInFlight"] == groups * 4
+        assert config.fields["groupsPerRound"] == groups and config.fields["rolloutBatchSize"] == 32
+        assert config.curriculum is not None and config.curriculum.role_sampling is None
+        assert len(config.rollout_characters) == 5
+        assert config.evaluation is not None and config.evaluation["everyRounds"] == 51
+        raise Configured
+
+    monkeypatch.chdir(Path(__file__).resolve().parents[2])
+    monkeypatch.setattr(sys, "argv", [
+        "bench_gpu.py", "online", str(tmp_path / "run"), "--seed", "7", "--schedule", "streaming", "--lag", "2",
+        "--rounds", "50", *args, "--concurrency", str(groups * 4), "--batch", "32", "--fixed-openings",
+    ])
+    monkeypatch.setattr(benchmark.online, "train_configured_online", inspect)
+    with pytest.raises(Configured):
+        benchmark.main()
 
 
 def _write(path: Path, events: list[dict[str, Any]]) -> None:
@@ -15,6 +45,7 @@ def _run(path: Path, lag: int) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = [{
         "type": "rloo_started", "completed_rounds": 0, "rounds": 3, "optimizer_updates": 0,
         "max_policy_lag": lag, "groups_per_round": 1, "group_size": 2,
+        "policy_id": "policy:0", "training_seed": "10", "rollout_schedule": "round",
     }]
     elapsed = 1.0
     for n in (1, 2, 3):
@@ -24,7 +55,10 @@ def _run(path: Path, lag: int) -> list[dict[str, Any]]:
         overlap = stale * 0.5
         updated = n != 3
         summary = {"planned_runs": 2, "valid_runs": 2, "capture_seconds": 2, "update_seconds": 1, "did_update": updated}
+        summary.update(critic_explained_variance=-0.1, policy_loss=0.3, critic_value_loss=1.0,
+                       mean_progress=0.02, ppo_clip_fraction=0.01, approx_kl=0.005)
         actor = {
+            "batch_triggers": {"full_width": n, "wait_timeout": 10 - n},
             "prefix_requests": 1, "forced_prefixes": 1, "requests": 10 * n, "batches": 10, "batch_widths": {str(n): 10}, "mean_queue_wait_ms": n,
             "root_prepare_service_ms": 2, "settled_prepare_service_ms": 1, "settled_prepare_await_ms": 3, "settled_prepare_overlap_ms": 1,
             "sample_service_ms": 5, "host_prepare_service_ms": 5, "device_service_ms": 6,
@@ -35,6 +69,8 @@ def _run(path: Path, lag: int) -> list[dict[str, Any]]:
         slot = {"stop": "terminal", "failure_code": None, "steps": 6 * n, "policy_decisions": 5 * n}
         (group / "summary.json").write_text(json.dumps({
             "model": {"policy_id": behavior},
+            "lanes": [dict(run_id=f"r{n}-{i}", seed=f"GRP-A-{n}-1", character="Ironclad", ascension=0,
+                           stop="terminal", failure=None) for i in range(2)],
             "grpo": {"slots": [dict(slot, group_slot=i, run_id=f"r{n}-{i}") for i in range(2)],
                      "retried_slots": 0, "failures": {}, "retry_reasons": {}},
         }))
@@ -82,9 +118,70 @@ def test_commit_intervals_include_skips_and_exclude_warmup(tmp_path: Path, lag: 
     assert result["memory"] == {"round_peak_active_bytes": 240, "estimated_peak_active_bytes": 300}
     assert result["actor"]["mean_queue_wait_ms"] == 2.6
     assert result["actor"]["batch_widths"] == {"2": 10, "3": 10}
+    assert result["actor"]["batch_triggers"] == {"full_width": 5, "wait_timeout": 15}
     assert result["actor"]["device_service_ms"] == 12
     assert result["actor"]["settled_prepare_overlap_ms"] == 2
     assert summarize_online(tmp_path, 2)["committed_policy_decisions_per_second"] == 0
+
+
+def test_streaming_validates_published_versions_and_roots_across_windows(tmp_path: Path) -> None:
+    events = _run(tmp_path, 1)
+    baseline = summarize_online(tmp_path, 1)
+    events[0].update(rollout_schedule="streaming", max_policy_lag=2)
+    _write(tmp_path, events)
+    for n, delta in enumerate((5, -5, 0), 1):
+        path = tmp_path / f"rollouts/attempt-{n}/metrics.json"
+        data = json.loads(path.read_text())
+        data["groupBehaviorOptimizerUpdates"] = [data["behaviorOptimizerUpdates"]]
+        actor = data["onlineRecipeBatching"]
+        actor["requests"] += delta
+        actor["batch_widths"] = {"1": 5, "2": 5} if delta else {"1": 5, "5": 5}
+        path.write_text(json.dumps(data))
+    result = summarize_online(tmp_path, 1)
+    assert result["verification"] == {"terminal_runs": 6, "failures": 0, "retries": 0, "truncated": 0, "dropped": 0}
+    assert result["opening_sha256"] == baseline["opening_sha256"]
+    assert result["actor"]["width_le_4_fraction"] == 0.75
+    assert result["rounds"][1]["critic_explained_variance"] == -0.1
+    assert result["rounds"][1]["approx_kl"] == 0.005
+    assert result["rounds"][1]["group_lags"] == [1]
+    data["onlineRecipeBatching"]["requests"] += 1
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Unaccounted"):
+        summarize_online(tmp_path, 1)
+    data["groupBehaviorOptimizerUpdates"] = [3]
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="group policy"):
+        summarize_online(tmp_path, 1)
+
+
+def test_streaming_reconciles_mixed_group_lag_against_each_manifest(tmp_path: Path) -> None:
+    events = _run(tmp_path, 1)
+    events[0].update(rollout_schedule="streaming", max_policy_lag=2, groups_per_round=2)
+    for event in (e for e in events if e["type"] == "rloo_round_committed"):
+        n = event["round"]
+        event["summary"].update(planned_runs=4, valid_runs=4)
+        event.update(behavior_policy_id="policy:0", behavior_optimizer_updates=0, policy_lag=n - 1)
+        path = Path(event["metrics"])
+        data = json.loads(path.read_text())
+        data.update(summary=event["summary"], behaviorPolicyID="policy:0", behaviorOptimizerUpdates=0,
+                    groupBehaviorOptimizerUpdates=[0, n - 1], policyLag=n - 1)
+        path.write_text(json.dumps(data))
+        template = json.loads((path.parent / "group-1/summary.json").read_text())
+        for g, version in enumerate(data["groupBehaviorOptimizerUpdates"], 1):
+            template["model"]["policy_id"] = f"policy:{version}"
+            for i, slot in enumerate(template["grpo"]["slots"]):
+                run = f"r{n}-{g}-{i}"
+                slot.update(run_id=run, policy_decisions=(g + 1) * n)
+                template["lanes"][i].update(run_id=run, seed=f"GRP-A-{n}-{g}")
+            manifest = path.parent / f"group-{g}/summary.json"
+            manifest.parent.mkdir(exist_ok=True)
+            manifest.write_text(json.dumps(template))
+    _write(tmp_path, events)
+    result = summarize_online(tmp_path, 1)
+    assert [row["group_lags"] for row in result["rounds"]] == [[0, 0], [1, 0], [2, 0]]
+    manifest.write_text(manifest.read_text().replace("policy:2", "policy:0"))
+    with pytest.raises(ValueError, match="group evidence"):
+        summarize_online(tmp_path, 1)
 
 
 @pytest.mark.parametrize("warmup", [-1, 3])
@@ -163,3 +260,28 @@ def test_drain_excluded_but_still_validated(tmp_path: Path) -> None:
     _write(tmp_path, events)
     with pytest.raises(ValueError, match="Inconsistent committed"):
         summarize_online(tmp_path, 1, 1)
+
+
+def test_l4_preset_matches_measured_streaming_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire import benchmark
+    from autospire.config import TrainingConfig, read_config
+
+    monkeypatch.chdir(Path(__file__).resolve().parents[2])
+    preset = TrainingConfig.from_json(read_config(Path("configs/training/rloo-l4-50.yaml")))
+    # The benchmark records the resolved device budget in its training fields.
+    preset.fields["trainingMemoryBudgetMiB"] = preset.training_memory_budget_mib
+
+    class Configured(Exception):
+        pass
+
+    async def inspect(model, config: TrainingConfig, root, *, emit) -> None:
+        assert config == preset
+        raise Configured
+
+    monkeypatch.setattr(benchmark.online, "train_configured_online", inspect)
+    monkeypatch.setattr(sys, "argv", [
+        "bench_gpu.py", "online", str(tmp_path / "l4"), "--seed", "76314850", "--schedule", "streaming",
+        "--lag", "2", "--groups", "16", "--concurrency", "64", "--batch", "32", "--rounds", "50", "--fixed-openings",
+    ])
+    with pytest.raises(Configured):
+        benchmark.main()

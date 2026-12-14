@@ -17,6 +17,7 @@ import torch
 from autospire.bench_online import _summarize
 from autospire.benchmark import environment, save
 from autospire.config import ModelConfig, TrainingConfig, read_config
+from autospire.torch_model.history import CausalCache
 from autospire.torch_model.layers import TransformerStack
 from autospire.torch_model.recipe_runtime import RecipeActor, _Request, _RootInputs
 from autospire.training import online
@@ -83,15 +84,27 @@ def stage_hooks(model, mark):
 
 
 class Replay:
-    def __init__(self, actor, batches, sample):
+    def __init__(self, actor, batches, sample, histories):
         self.actor = actor
         self.batches = batches
         self.sample = sample
         self.cuda = actor.model.device.type == "cuda"
         self.packed = list(actor._prepare_executor.map(actor._prepare_batch, batches))
+        self.histories = histories
+        self.graph_plans = []
         self.reference = {}
         self.tokens = {}
         self.output = {}
+
+    def prepare_graphs(self):
+        graphs = self.actor.graphs
+        assert graphs is not None
+        for packed in self.packed:
+            slots, _, _ = self.histories[len(self.graph_plans)]
+            static = graphs.prepare(packed.root_plan, slots, dedicated=True)
+            roots = [(index, replace(item, slot=slot, history=None), key, draw)
+                     for (index, item, key, draw), slot in zip(packed.roots, slots, strict=True)]
+            self.graph_plans.append(replace(packed, roots=roots, static=static))
 
     @torch.inference_mode()
     def measure(self, label: str, passes: int, *, stages: bool = False, blocked: bool = False) -> None:
@@ -102,6 +115,16 @@ class Replay:
             order.sort()
         for i in order:
             batch, packed = self.batches[i], self.packed[i]
+            if label.startswith("graph_"):
+                packed = self.graph_plans[i]
+                # Rewind only this diagnostic batch. Never time the rewind,
+                # and never let one replay advance the next one's History.
+                pool = self.actor.graphs.pool
+                slots, recurrent, latest = self.histories[i]
+                ids = torch.tensor(slots, device=pool.latest.device)
+                pool.recurrent.index_copy_(0, ids, recurrent)
+                pool.latest.index_copy_(0, ids, latest)
+                torch.cuda.current_stream().synchronize()
             marks = []
             events = []
             def mark(name, events=events, marks=marks):
@@ -132,6 +155,8 @@ class Replay:
             torch.testing.assert_close(probs, self.reference[i], atol=0.005, rtol=0.)
             row = dict(batch=i, max_logp_error=(probs - self.reference[i]).abs().max().item(), start=started, end=ended, wall_ms=(ended-started)*1000,
                        hits=after["hits"]-before["hits"], misses=after["misses"]-before["misses"])
+            if label.startswith("graph_"):
+                row["whole_actor"] = packed.static is not None
             if stages:
                 if events:
                     events[-1].synchronize()
@@ -177,6 +202,7 @@ async def run(path: Path, seed: int) -> None:
     loop = asyncio.get_running_loop()
     empty = loop.create_future()
     batches: list[list[_Request]] = []
+    histories = []
     sample = RecipeActor._sample
     learn = online.train_rloo
     actor = None
@@ -190,6 +216,19 @@ async def run(path: Path, seed: int) -> None:
         if count in range(16, 96, 10):
             roots = [replace(batch[i], inputs=root, result=empty) for i, root, _, _ in packed.roots]
             if roots:
+                if owner.graphs is not None:
+                    pool = owner.graphs.pool
+                    slots = [r.inputs.slot for r in roots]
+                    ids = torch.tensor(slots, device=pool.latest.device)
+                    recurrent = pool.recurrent.index_select(0, ids)
+                    latest = pool.latest.index_select(0, ids)
+                    histories.append((slots, recurrent, latest))
+                    # The independent reference uses the original per-run cache.
+                    roots = [
+                        replace(r, inputs=replace(r.inputs, slot=None,
+                                history=CausalCache(latest[i], tuple(recurrent[i].unbind(0)))))
+                        for i, r in enumerate(roots)
+                    ]
                 batches.append(roots)
         return sample(owner, batch, packed)
 
@@ -198,7 +237,7 @@ async def run(path: Path, seed: int) -> None:
         def submit(fn):
             return asyncio.run_coroutine_threadsafe(actor.run(fn), loop)
 
-        replay = submit(lambda: Replay(actor, batches, sample)).result()
+        replay = submit(lambda: Replay(actor, batches, sample, histories)).result()
         report["inputs"] = [[(r.inputs.prepared.character, r.inputs.prepared.entities.row_count, r.key)
                              for r in batch if isinstance(r.inputs, _RootInputs)] for batch in batches]
         if replay.cuda:
@@ -215,26 +254,16 @@ async def run(path: Path, seed: int) -> None:
         submit(lambda: replay.measure("plain", 3)).result()
         submit(lambda: replay.measure("blocked", 3, blocked=True)).result()
         submit(lambda: replay.measure("solo", 3, stages=True)).result()
-        learner = args[0]
-        losses = learner.training_batch_losses
-        parallel = None
-
+        # Include Critic work in the overlap window. Large policy packs
+        # leave too little time after the first policy forward begins.
         def concurrent_samples():
-            replay.measure("joint", 3, stages=True)
-            replay.measure("joint_plain", 3)
-
-        def first_forward(*a, **kw):
-            nonlocal parallel
-            if parallel is None:
-                parallel = submit(concurrent_samples)
-            return losses(*a, **kw)
+            replay.measure("joint", 1, stages=True)
+            replay.measure("joint_plain", 1)
 
         start = perf_counter()
-        with patch.object(learner, "training_batch_losses", first_forward):
-            result = learn(*args, **kwargs)
+        parallel = submit(concurrent_samples)
+        result = learn(*args, **kwargs)
         stop = perf_counter()
-        if parallel is None:
-            raise ValueError("No learner forward observed")
         parallel.result()
         if not all(start <= r["start"] < r["end"] <= stop for r in replay.output["joint"] + replay.output["joint_plain"]):
             raise ValueError("Concurrent replay exceeded the actual update window")
@@ -246,6 +275,7 @@ async def run(path: Path, seed: int) -> None:
             # Capture only after the real update and profiling have stopped.
             actor.model.scene.allow_cuda_graphs = True
             try:
+                submit(replay.prepare_graphs).result()
                 submit(lambda: replay.measure("graph_first", 1)).result()
                 submit(lambda: replay.measure("graph_warm", 3)).result()
             finally:
