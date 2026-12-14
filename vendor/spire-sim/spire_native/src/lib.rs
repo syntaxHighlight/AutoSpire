@@ -1,6 +1,7 @@
 pub mod enc;
 pub mod pool;
 pub mod sim;
+mod training;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;

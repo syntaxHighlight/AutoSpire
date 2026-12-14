@@ -26,6 +26,38 @@ use sts2_core::{
 };
 
 pub const GAME: &str = "ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d";
+/// Use the same public IDs as live rows. Upstream keeps version extensions
+/// separate from frozen registries used by its own trained models.
+pub fn training_model_ids() -> Vec<String> {
+    use sts2_core::{cards::CardId, EventId, MonsterKind, PotionKind, PowerKind, RelicId};
+
+    let version = GameVersion::V0_114_0;
+    let mut ids = Vec::new();
+    for kind in MonsterKind::ALL_KNOWN.iter().chain(MonsterKind::V0113_ONLY) {
+        let name = privileged::canonical_monster_class(kind.python_name());
+        ids.push(format!("MONSTER.{}", privileged::model_entry(name)));
+    }
+    for kind in PowerKind::all_for(version) {
+        ids.push(actors_public::power_model_id(kind.python_name()));
+    }
+    for kind in CardId::all_for(version) {
+        ids.push(format!("CARD.{}", card_model_entry(kind)));
+    }
+    for kind in RelicId::all_for(version) {
+        ids.push(format!("RELIC.{}", kind.to_python_name()));
+    }
+    for kind in PotionKind::ALL.into_iter().chain(PotionKind::V0111_ONLY).chain(PotionKind::V0113_ONLY) {
+        ids.push(format!("POTION.{}", kind.python_name()));
+    }
+    for kind in EventId::all().iter().chain(&EventId::V0113_ONLY) {
+        ids.push(format!("EVENT.{}", privileged::model_entry(kind.python_name())));
+    }
+    for orb in ["LIGHTNING", "FROST", "PLASMA", "DARK", "GLASS"] {
+        ids.push(format!("ORB.{orb}_ORB"));
+    }
+    ids
+}
+
 pub const RULES: &str = "7d6d9e97d5a21e307c4afcd0b2d3eca1c4fecbbb";
 
 #[derive(Clone)]

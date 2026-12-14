@@ -1,0 +1,177 @@
+//! AutoSpire training ABI. Installation and inspection stay off the rollout path.
+mod batch;
+mod frame;
+mod observed;
+mod pool;
+mod ready;
+mod rows;
+mod session;
+mod trajectory;
+
+use crate::sim::{catalogs, ADAPTER, GAME};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::{c_char, CStr, CString};
+use std::sync::OnceLock;
+
+#[derive(Default, Deserialize)]
+pub struct Vocabulary {
+    #[serde(skip)]
+    identity: std::sync::Arc<()>,
+    pub game: String,
+    pub adapter: String,
+    pub rules: String,
+    pub ids: HashMap<String, u32>,
+    pub transforms: HashMap<String, String>,
+    pub categories: HashSet<String>,
+    pub effects: HashMap<String, Vec<BTreeMap<String, String>>>,
+    pub sections: HashMap<String, u32>,
+    pub roles: HashMap<String, u32>,
+    pub relations: HashMap<String, u32>,
+    pub moves: HashMap<String, u32>,
+    pub verbs: HashMap<String, u32>,
+}
+
+fn catalog() -> Value {
+    let c = catalogs();
+    let mut definitions: BTreeSet<_> = c
+        .cards
+        .keys()
+        .chain(c.items.keys())
+        .chain(c.event_baselines.keys())
+        .chain(c.event_names.values())
+        .cloned()
+        .collect();
+    definitions.extend(spire_campaign::training_model_ids());
+    let mut stats = BTreeSet::new();
+    let mut categories: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for face in c
+        .cards
+        .values()
+        .flatten()
+        .map(|t| &t.face)
+        .chain(c.items.values())
+    {
+        if let Some(values) = face.get("stats").and_then(Value::as_object) {
+            stats.extend(values.keys());
+        }
+        for field in [
+            "card_type",
+            "rarity",
+            "target_type",
+            "keywords",
+            "card_family",
+            "usage",
+            "relic_status",
+        ] {
+            match face.get(field) {
+                Some(Value::String(s)) => {
+                    categories.entry(field).or_default().insert(s);
+                }
+                Some(Value::Array(a)) => categories
+                    .entry(field)
+                    .or_default()
+                    .extend(a.iter().filter_map(Value::as_str)),
+                _ => {}
+            }
+        }
+    }
+    for (key, vars) in &c.event_templates {
+        categories
+            .entry("variable")
+            .or_default()
+            .extend(vars.iter().map(String::as_str));
+        if let Some((name, _)) = key.rsplit_once('.') {
+            if name.contains(".options.") {
+                categories.entry("option").or_default().insert(name);
+            }
+        }
+    }
+    json!({"game":GAME, "adapter":ADAPTER,"rules":env!("SPIRE_RULESET_SHA256"),
+           "definitions":definitions,"stats":stats,"categories":categories})
+}
+
+#[no_mangle]
+pub extern "C" fn training_catalog() -> *const c_char {
+    static DATA: OnceLock<CString> = OnceLock::new();
+    DATA.get_or_init(|| CString::new(catalog().to_string()).unwrap())
+        .as_ptr()
+}
+
+fn install(value: &[u8]) -> Result<Vocabulary, String> {
+    let v: Vocabulary = serde_json::from_slice(value).map_err(|e| e.to_string())?;
+    if v.game != GAME || v.adapter != ADAPTER || v.rules != env!("SPIRE_RULESET_SHA256") {
+        return Err("Training vocabulary does not match game, adapter or ruleset".into());
+    }
+    let n = v.ids.len();
+    if v.ids.values().any(|&id| id == 0 || id as usize > n)
+        || v.ids.values().collect::<HashSet<_>>().len() != n
+    {
+        return Err("Invalid embedding indices".into());
+    }
+    for (field, transform) in &v.transforms {
+        if !matches!(transform.as_str(), "linear" | "signed_log") {
+            return Err(format!("Unknown numeric transform {field}: {transform}"));
+        }
+    }
+    Ok(v)
+}
+
+thread_local! {
+    static ERROR: std::cell::RefCell<CString> = std::cell::RefCell::default();
+}
+
+fn fail(message: String) {
+    ERROR.with(|e| *e.borrow_mut() = CString::new(message.replace('\0', "?")).unwrap());
+}
+
+#[no_mangle]
+pub extern "C" fn training_error() -> *const c_char {
+    ERROR.with(|e| e.borrow().as_ptr())
+}
+
+// The Python plan owns the immutable allocation and outlives every use.
+#[no_mangle]
+pub unsafe extern "C" fn training_install(data: *const c_char) -> *mut Vocabulary {
+    match install(CStr::from_ptr(data).to_bytes()) {
+        Ok(v) => Box::into_raw(Box::new(v)),
+        Err(e) => {
+            fail(e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn training_release(v: *mut Vocabulary) {
+    drop(Box::from_raw(v));
+}
+
+// Diagnostic projection for one public record, using exactly the runtime encoder.
+#[no_mangle]
+pub unsafe extern "C" fn training_inspect(
+    v: *const Vocabulary,
+    data: *const c_char,
+) -> *mut c_char {
+    let encode = || -> Result<Value, String> {
+        let record =
+            serde_json::from_slice(CStr::from_ptr(data).to_bytes()).map_err(|e| e.to_string())?;
+        let mut r = rows::Rows::default();
+        r.entity(&*v, &record)?;
+        r.effects(&*v, &record)?;
+        Ok(json!([r.offsets, r.indices, r.weights]))
+    };
+    match encode() {
+        Ok(value) => CString::new(value.to_string()).unwrap().into_raw(),
+        Err(e) => {
+            fail(e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn training_free_inspection(data: *mut c_char) {
+    drop(CString::from_raw(data));
+}

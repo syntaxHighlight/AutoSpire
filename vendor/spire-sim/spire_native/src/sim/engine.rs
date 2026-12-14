@@ -33,8 +33,17 @@ pub struct StaticMap {
     pub relations_json: Vec<u8>,
 }
 
+/// Training supervision only. Keep instance IDs outside the public observation.
+#[derive(Default)]
+pub struct EnemyEvidence {
+    pub encounter: u64,
+    pub active: Vec<u32>,
+    pub removed: Vec<u32>,
+}
+
 pub struct SplitFrame {
     pub frame: Value,
+    pub enemies: EnemyEvidence,
     pub deck: Option<Arc<StaticDeck>>,
     pub map: Option<Arc<StaticMap>>,
     pub deck_insert_pos: usize,
@@ -749,8 +758,25 @@ impl NativeTrainingEngine {
             }
         }
         frame.insert("events".into(), Value::Array(events));
+        // Exactly the projection used by actors_public::public_creatures.
+        // A retained corpse (e.g. Illusion) still occupies a public position.
+        let mut enemies = EnemyEvidence::default();
+        if let Some(combat) = self.current.as_ref()
+            .filter(|c| c.game.phase() == sts2_core::Phase::Combat)
+            .and_then(|c| c.game.combat.as_ref())
+        {
+            enemies.encounter = self.encounters;
+            for &uid in &combat.enemy_uids {
+                if combat.is_removed_corpse(uid) {
+                    enemies.removed.push(uid.0.get());
+                } else {
+                    enemies.active.push(uid.0.get());
+                }
+            }
+        }
         Ok(SplitFrame {
             frame: Value::Object(frame),
+            enemies,
             deck: deck_arc,
             map: map_arc,
             deck_insert_pos: deck_pos,

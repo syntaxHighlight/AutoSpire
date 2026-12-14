@@ -326,7 +326,7 @@ pub fn build_pile(
                     }
                 }
             }
-            if live["seeking_edge"].as_bool().unwrap_or(false) {
+            if live["all_enemies_override"].as_bool().unwrap_or(false) {
                 face.insert("target_type".into(), json!("AllEnemies"));
             }
             if live["generated"].as_bool().unwrap_or(false)

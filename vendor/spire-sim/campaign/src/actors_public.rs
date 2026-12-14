@@ -77,22 +77,26 @@ fn player_row(game: &RunManager, character: &str, c: Option<&CombatState>) -> Va
     row
 }
 
+pub(super) fn power_model_id(name: &str) -> String {
+    if name == "AMBERGRIS" {
+        "POWER.EXTRA_TURN_POWER".to_owned()
+    } else {
+        let full = format!("POWER.{name}_POWER");
+        if !catalog()["powers"][&full].is_null() {
+            full
+        } else {
+            format!("POWER.{name}")
+        }
+    }
+}
+
 fn push_powers(rows: &mut Vec<Value>, c: &CombatState, owner: &str, powers: &[PowerUid]) {
     for &uid in powers {
         let Some(p) = c.powers.iter().find(|p| p.id == uid.0) else {
             continue;
         };
         let name = p.kind.python_name();
-        let id = if name == "AMBERGRIS" {
-            "POWER.EXTRA_TURN_POWER".to_owned()
-        } else {
-            let full = format!("POWER.{name}_POWER");
-            if !catalog()["powers"][&full].is_null() {
-                full
-            } else {
-                format!("POWER.{name}")
-            }
-        };
+        let id = power_model_id(name);
         let def = &catalog()["powers"][&id];
         let mut row = json!({"entity_type":"power","content_id":id,"owner_ref":owner,"stacks":p.amount,"stats":def["stats"]});
         if def["counter"] == true {

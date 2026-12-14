@@ -149,12 +149,18 @@ fn combat_instance(state: &CombatState, card: &Card, zone: &str, automatic: bool
             state.turn_number(),
         )
     });
+    // Use the same dynamic Shiv targeting as legal play and resolution.
+    let all_enemies_override = match card.card_id {
+        CardId::Shiv => sts2_core::cards::shiv_hits_all_enemies(state),
+        CardId::SovereignBlade => state.player_power_amount(sts2_core::PowerKind::SeekingEdge) > 0,
+        _ => false,
+    };
     row["uid"] = json!(card.uid.get());
     row["live"] = json!({
         "ethereal":sts2_core::combat_loop::card_is_ethereal_at_play(state,card),
         "star_free":card.combat_var(VarKey::StarCostFreeThisTurn) != 0 || card.combat_var(VarKey::StarCostFreeThisCombat) != 0,
         "extra_damage":if card.card_id == CardId::Wither {3*card.combat_var(VarKey::WitherFakeUpgradeLevel)} else {card.combat_var(VarKey::RampageDamage)},
-        "seeking_edge":card.card_id == CardId::SovereignBlade && state.player_power_amount(sts2_core::PowerKind::SeekingEdge)>0,
+        "all_enemies_override":all_enemies_override,
         "generated":deck_link.is_none(),"replays":card.base_replay_count + replay_bonus, "enchantment_used":used != 0,
         "cost":resolved, "retain":kw::card_retain_inst(card) || state.player.retain_this_turn.contains(&card.uid),
         "exhaust_on_next_play":card.combat_var(VarKey::ExhaustOnNextPlay) != 0,

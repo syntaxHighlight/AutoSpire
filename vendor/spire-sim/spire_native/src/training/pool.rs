@@ -1,0 +1,528 @@
+//! Fixed workers, one credit per submitted handle until its result is taken.
+//! The caller retains all pointees until take or exclusive close. Only the
+//! cancellation flag can be touched concurrently, via training_cancel.
+use super::{fail, session, training_error, Vocabulary};
+use crate::SimHandle;
+use session::View;
+use std::collections::{HashMap, VecDeque};
+use std::ffi::{c_char, CStr};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Job {
+    handle: *mut SimHandle,
+    v: *const Vocabulary,
+    before: *const View, // null for reset
+    route: usize,
+    character: *const c_char,
+    seed: *const c_char,
+    ascension: u8,
+    privileged: bool,
+    settle: bool,
+    cancel: *const AtomicBool,
+    timeout_ms: u64,
+    out: *mut View,
+    error: *mut c_char,
+    error_capacity: usize,
+    trajectory: *mut super::trajectory::Trajectory,
+    logp: f64,
+}
+
+// SAFETY: The caller lends one training-only handle and unique output/error
+// buffers to this pool. The mutex serializes handoff and only one worker gets
+// the handle. All Rc owners of the campaign's ModifierArena move together:
+// session's ClearActiveGuard releases the thread-local ACTIVE clone before
+// completion. Inputs (including the published View) are immutable. No Send
+// implementation for SimHandle itself is implied.
+unsafe impl Send for Job {}
+
+#[repr(C)]
+pub struct Done {
+    handle: *mut SimHandle,
+    ok: bool,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn training_cancel(cancel: *const AtomicBool) {
+    (*cancel).store(true, Ordering::Release);
+}
+
+#[derive(Default)]
+pub(super) struct Budget {
+    limit: usize,
+    usage: Mutex<Usage>,
+    released: Condvar,
+}
+
+#[derive(Default)]
+struct Usage {
+    live: usize,
+    peak: usize,
+}
+
+pub(super) struct Charge {
+    budget: Arc<Budget>,
+    bytes: usize,
+}
+
+impl Charge {
+    pub(super) fn split(&mut self, bytes: usize) -> Self {
+        self.bytes -= bytes;
+        Self {
+            budget: self.budget.clone(),
+            bytes,
+        }
+    }
+}
+
+impl Budget {
+    pub(super) fn reserve(
+        self: &Arc<Self>,
+        bytes: usize,
+        cancel: &AtomicBool,
+        wait: Duration,
+    ) -> Option<Charge> {
+        if bytes > self.limit {
+            return None;
+        }
+        let mut usage = self.usage.lock().unwrap();
+        if bytes > self.limit - usage.live {
+            let started = Instant::now();
+            while bytes > self.limit - usage.live {
+                let remaining = wait.checked_sub(started.elapsed())?;
+                if remaining.is_zero() || cancel.load(Ordering::Acquire) {
+                    return None;
+                }
+                // A single request can be cancelled without stopping the pool.
+                let poll = remaining.min(Duration::from_millis(10));
+                usage = self.released.wait_timeout(usage, poll).unwrap().0;
+            }
+        }
+        usage.live += bytes;
+        usage.peak = usage.peak.max(usage.live);
+        Some(Charge {
+            budget: self.clone(),
+            bytes,
+        })
+    }
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        let mut usage = self.budget.usage.lock().unwrap();
+        usage.live -= self.bytes;
+        self.budget.released.notify_all();
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn training_pool_peak_bytes(pool: *const Pool) -> usize {
+    (&*pool).queue.budget.usage.lock().unwrap().peak
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn training_pool_live_bytes(pool: *const Pool) -> usize {
+    (&*pool).queue.budget.usage.lock().unwrap().live
+}
+
+impl Job {
+    unsafe fn run(self, budget: &Arc<Budget>) -> bool {
+        let ok = if !self.trajectory.is_null()
+            && (self.before.is_null()
+                || !(*self.trajectory).accepts(&*self.before, self.settle, self.logp))
+        {
+            fail("Non-contiguous native trajectory or invalid probability".into());
+            false
+        } else if (*self.cancel).load(Ordering::Acquire) {
+            fail("Training job cancelled before execution".into());
+            false
+        } else if self.before.is_null() {
+            session::training_reset(
+                self.handle,
+                self.v,
+                self.character,
+                self.seed,
+                self.ascension,
+                self.privileged,
+                self.settle,
+                self.cancel,
+                self.timeout_ms,
+                self.out,
+            )
+        } else {
+            session::training_advance(
+                self.handle,
+                self.v,
+                self.before,
+                self.route,
+                self.settle,
+                self.cancel,
+                self.timeout_ms,
+                self.out,
+            )
+        };
+        // The entire round may be pinned until the learner runs. Bound a
+        // temporary wait so permanent overcommit cannot deadlock the round.
+        let wait = Duration::from_millis(self.timeout_ms.min(1000));
+        let ok = ok && (*self.out).charge(budget, &*self.cancel, wait);
+        if ok && !self.trajectory.is_null() {
+            (*self.trajectory).push(
+                &*self.before,
+                self.route,
+                &*self.out,
+                self.settle,
+                self.logp,
+            );
+        }
+        if !ok {
+            // Copy thread-local diagnostics before this worker starts its next job.
+            let message = CStr::from_ptr(training_error()).to_str().unwrap();
+            let mut n = message.len().min(self.error_capacity - 1);
+            while !message.is_char_boundary(n) {
+                n -= 1;
+            }
+            std::ptr::copy_nonoverlapping(message.as_ptr(), self.error.cast(), n);
+            self.error.add(n).write(0);
+        }
+        ok
+    }
+}
+
+#[derive(Default)]
+struct State {
+    stopped: bool,
+    jobs: HashMap<usize, Job>,
+    pending: VecDeque<usize>,
+    ready: VecDeque<(usize, bool)>,
+}
+
+#[derive(Default)]
+struct Queue {
+    budget: Arc<Budget>,
+    state: Mutex<State>,
+    work: Condvar,
+    results: Condvar,
+}
+
+impl Queue {
+    fn work(&self) {
+        loop {
+            let mut state = self.state.lock().unwrap();
+            while state.pending.is_empty() && !state.stopped {
+                state = self.work.wait(state).unwrap();
+            }
+            let Some(id) = state.pending.pop_front() else {
+                return;
+            };
+            let job = state.jobs[&id];
+            drop(state);
+            let ok = unsafe { job.run(&self.budget) };
+            self.state.lock().unwrap().ready.push_back((id, ok));
+            self.results.notify_one();
+        }
+    }
+
+    fn stop(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.stopped = true;
+        for job in state.jobs.values() {
+            unsafe { training_cancel(job.cancel) };
+        }
+        // Workers still publish a completion for every cancelled job.
+        self.work.notify_all();
+        self.results.notify_all();
+        self.budget.released.notify_all();
+    }
+}
+
+pub struct Pool {
+    queue: Arc<Queue>,
+    capacity: usize,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.queue.stop();
+        for worker in self.threads.drain(..) {
+            worker.join().unwrap();
+        }
+        let state = self.queue.state.lock().unwrap();
+        for &(id, ok) in &state.ready {
+            if ok {
+                unsafe { session::training_drop_frame(state.jobs[&id].out) };
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn training_pool_new(workers: usize, capacity: usize, budget: usize) -> *mut Pool {
+    if workers == 0 || capacity == 0 || budget == 0 {
+        fail("Pool workers, capacity and frame budget must be positive".into());
+        return std::ptr::null_mut();
+    }
+    let mut pool = Box::new(Pool {
+        queue: Arc::new(Queue {
+            budget: Arc::new(Budget {
+                limit: budget,
+                ..Budget::default()
+            }),
+            ..Queue::default()
+        }),
+        capacity,
+        threads: Vec::new(),
+    });
+    for _ in 0..workers {
+        let queue = pool.queue.clone();
+        match thread::Builder::new().spawn(move || queue.work()) {
+            Ok(worker) => pool.threads.push(worker),
+            Err(err) => {
+                fail(err.to_string());
+                return std::ptr::null_mut();
+            }
+        }
+    }
+    Box::into_raw(pool)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn training_pool_submit(
+    pool: *const Pool,
+    jobs: *const Job,
+    count: usize,
+) -> bool {
+    let pool = &*pool;
+    let mut state = pool.queue.state.lock().unwrap();
+    if state.stopped {
+        fail("Training pool stopped".into());
+        return false;
+    }
+    if count > pool.capacity - state.jobs.len() {
+        fail("Training pool capacity exhausted".into());
+        return false;
+    }
+    if count == 0 {
+        return true;
+    }
+    let batch = std::slice::from_raw_parts(jobs, count);
+    for (i, job) in batch.iter().enumerate() {
+        let id = job.handle as usize;
+        if job.handle.is_null()
+            || job.v.is_null()
+            || job.cancel.is_null()
+            || job.out.is_null()
+            || job.error.is_null()
+            || job.error_capacity == 0
+            || (job.before.is_null() && (job.character.is_null() || job.seed.is_null()))
+            || state.jobs.contains_key(&id)
+        {
+            for prior in &batch[..i] {
+                state.jobs.remove(&(prior.handle as usize));
+            }
+            fail("Invalid or duplicate training job".into());
+            return false;
+        }
+        state.jobs.insert(id, *job);
+    }
+    state
+        .pending
+        .extend(batch.iter().map(|j| j.handle as usize));
+    drop(state);
+    if count == 1 {
+        pool.queue.work.notify_one();
+    } else {
+        pool.queue.work.notify_all();
+    }
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn training_pool_take(
+    pool: *const Pool,
+    out: *mut Done,
+    capacity: usize,
+) -> usize {
+    let queue = &(*pool).queue;
+    let mut state = queue.state.lock().unwrap();
+    while capacity != 0 && state.ready.is_empty() && !state.jobs.is_empty() {
+        state = queue.results.wait(state).unwrap();
+    }
+    let n = capacity.min(state.ready.len());
+    for i in 0..n {
+        let (id, ok) = state.ready.pop_front().unwrap();
+        let job = state.jobs.remove(&id).unwrap();
+        out.add(i).write(Done {
+            handle: job.handle,
+            ok,
+        });
+    }
+    if state.jobs.is_empty() {
+        queue.results.notify_all();
+    }
+    n
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn training_pool_stop(pool: *const Pool) {
+    (*pool).queue.stop();
+}
+
+// Exclusive destruction: concurrent clients call stop first, then join takers.
+#[no_mangle]
+pub unsafe extern "C" fn training_pool_close(pool: *mut Pool) {
+    drop(Box::from_raw(pool));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::MaybeUninit;
+    use std::ptr::null;
+
+    struct Request {
+        handle: *mut SimHandle,
+        cancel: AtomicBool,
+        view: MaybeUninit<View>,
+        error: [c_char; 128],
+    }
+
+    impl Request {
+        fn new() -> Self {
+            Self {
+                handle: crate::sim_create(0),
+                cancel: AtomicBool::new(false),
+                view: MaybeUninit::uninit(),
+                error: [0; 128],
+            }
+        }
+
+        fn job(&mut self, v: &Vocabulary) -> Job {
+            Job {
+                handle: self.handle,
+                v,
+                before: null(),
+                route: 0,
+                // Invalid UTF-8 fails in reset before running a game.
+                character: c"\xff".as_ptr(),
+                seed: c"seed".as_ptr(),
+                ascension: 0,
+                privileged: false,
+                settle: true,
+                cancel: &self.cancel,
+                timeout_ms: 0,
+                out: self.view.as_mut_ptr(),
+                error: self.error.as_mut_ptr(),
+                error_capacity: self.error.len(),
+                trajectory: std::ptr::null_mut(),
+                logp: 0.0,
+            }
+        }
+    }
+
+    impl Drop for Request {
+        fn drop(&mut self) {
+            crate::sim_destroy(self.handle);
+        }
+    }
+
+    #[test]
+    fn submission_is_atomic_and_take_releases_capacity() {
+        let v = Vocabulary::default();
+        let mut a = Request::new();
+        let mut b = Request::new();
+        let mut c = Request::new();
+        let jobs = [a.job(&v), b.job(&v)];
+        let next = c.job(&v);
+        let mut done = MaybeUninit::uninit();
+        unsafe {
+            let pool = training_pool_new(1, 2, 1024);
+            assert!(!pool.is_null());
+            training_cancel(jobs[0].cancel);
+            assert!(!training_pool_submit(pool, [jobs[0]; 2].as_ptr(), 2));
+            assert!(training_pool_submit(pool, jobs.as_ptr(), 2));
+            assert!(!training_pool_submit(pool, &next, 1));
+            assert_eq!(training_pool_take(pool, done.as_mut_ptr(), 1), 1);
+            assert_eq!(done.assume_init_ref().handle, a.handle);
+            assert!(!done.assume_init_ref().ok);
+            assert!(!training_pool_submit(pool, &jobs[1], 1));
+            assert!(training_pool_submit(pool, &next, 1));
+            for handle in [b.handle, c.handle] {
+                assert_eq!(training_pool_take(pool, done.as_mut_ptr(), 1), 1);
+                assert_eq!(done.assume_init_ref().handle, handle);
+                assert!(!done.assume_init_ref().ok);
+            }
+            assert_eq!(training_pool_take(pool, done.as_mut_ptr(), 1), 0);
+            training_pool_close(pool);
+            assert!(CStr::from_ptr(a.error.as_ptr())
+                .to_str()
+                .unwrap()
+                .contains("cancelled"));
+            assert!(CStr::from_ptr(b.error.as_ptr())
+                .to_str()
+                .unwrap()
+                .contains("utf-8"));
+        }
+    }
+
+    #[test]
+    fn stop_rejects_refills_and_close_drains_untaken_jobs() {
+        let v = Vocabulary::default();
+        let mut requests: Vec<_> = (0..16).map(|_| Request::new()).collect();
+        let jobs: Vec<_> = requests.iter_mut().map(|request| request.job(&v)).collect();
+        unsafe {
+            let pool = training_pool_new(2, jobs.len() + 1, 1024);
+            assert!(!pool.is_null());
+            assert!(training_pool_submit(pool, jobs.as_ptr(), jobs.len()));
+            training_pool_stop(pool);
+            assert!(!training_pool_submit(pool, null(), 0));
+            training_pool_close(pool);
+        }
+        for request in requests {
+            assert!(request.cancel.load(Ordering::Acquire));
+            assert_ne!(request.error[0], 0);
+        }
+    }
+}
+
+#[cfg(test)]
+impl Pool {
+    pub(super) fn budget(&self) -> &Arc<Budget> {
+        &self.queue.budget
+    }
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    use super::*;
+
+    #[test]
+    fn one_release_resumes_a_blocked_publication() {
+        let pool = Arc::new(Budget {
+            limit: 100,
+            ..Budget::default()
+        });
+        let cancel = AtomicBool::new(false);
+        let held = pool.reserve(99, &cancel, Duration::ZERO).unwrap();
+        assert!(pool.reserve(2, &cancel, Duration::ZERO).is_none());
+        assert!(pool
+            .reserve(2, &AtomicBool::new(true), Duration::from_secs(10))
+            .is_none());
+        thread::scope(|scope| {
+            let waiter = scope.spawn(|| pool.reserve(50, &cancel, Duration::from_secs(1)));
+            thread::sleep(Duration::from_millis(10));
+            assert!(!waiter.is_finished());
+            drop(held);
+            let mut next = waiter.join().unwrap().unwrap();
+            let shared = next.split(20);
+            drop(next);
+            assert_eq!(pool.usage.lock().unwrap().live, 20);
+            drop(shared);
+            assert_eq!(pool.usage.lock().unwrap().live, 0);
+        });
+    }
+}
