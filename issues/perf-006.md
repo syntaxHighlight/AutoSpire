@@ -1,10 +1,12 @@
 ---
 id: perf-006
 title: 推进引擎与模型交互提速
-status: in-progress
+status: cancelled
 category: enhancement
 depends_on: []
 ---
+
+**2026-12-14 取消。** 原 C# 与 MLX 生产链路已退出主线。bridge-019 与 perf-008 的剩余实验同步取消，A1–A8 未全部验收。现行吞吐见[第四轮报告](../reports/cuda-end-to-end-training-round4-20261213.md)。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 已发布 · 2026-11-24
 

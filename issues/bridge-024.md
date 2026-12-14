@@ -1,11 +1,13 @@
 ---
 id: bridge-024
 title: 验证配方传输整轮收益并决定生产切换
-status: in-progress
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [bridge-023, model-016]
 ---
+
+**2026-12-14 取消。** 主线已切到 Rust，停止以 C# 配方传输为候选的 48 槽切换实验。[新批次验收](../reports/training-batch-validation-20261212.md)采用独立口径。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 结合配方发布、轨迹归档和策略模型在正常入口完成配对基准。原生两帧连续性需通过模型集成验证。采用新路径时，在同一交付中收尾被替代的 Python 策略公开字段投影及对应传输，更新现行协议和训练入口。 [规格 V4](../specs/typed-decision-embedding-20261129.md#5-验收与验证入口)
 

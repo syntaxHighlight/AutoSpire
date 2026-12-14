@@ -1,10 +1,12 @@
 ---
 id: model-016
 title: 以嵌入配方构建策略、真实历史和稀疏后继训练
-status: in-progress
+status: cancelled
 category: enhancement
 depends_on: [bridge-022]
 ---
+
+**2026-12-14 取消。** 旧 MLX GRPO 后继监督方案已被 PyTorch RLOO 替代，停止旧模型学习曲线对照。配方与历史语义沿用现行契约，bridge-024 同步取消。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 生产 GRPO 使用共享 SwiGLU 场景主干、加权分段 Metal 聚合和完整动作前缀。第一次前向评分，第二次从第一层读取选定完整动作供后继头使用。目标侧停止梯度。已结算历史记录真实改变的区块，实例监督按原生证据单独掩码。更长学习曲线与未证明的新实体、部分覆盖目标仍有独立验收项。 [配方策略](../src/autospire/mlx_model/recipe_policy.py) · [实机更新](../tests/autospire/test_native_recipe_session.py)
 

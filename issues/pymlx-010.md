@@ -1,12 +1,14 @@
 ---
 id: pymlx-010
 title: 切换正式入口并退役 Swift 与旧 Node 路径
-status: blocked
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [pymlx-009]
 parent: pymlx-000
 ---
+
+**2026-12-14 取消。** Swift 和 Node 诊断已分别在 4b2fb5ac、0e4c11bd 退役，正式入口随后切至 PyTorch。原定 MLX 净环境验收未补齐，不再作为清理前置。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 已发布 · 2026-11-23
 

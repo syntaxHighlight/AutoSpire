@@ -1,11 +1,13 @@
 ---
 id: perf-005
 title: 用端到端实训选择资源预算与调度参数
-status: in-progress
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [perf-004, bridge-014, model-013]
 ---
+
+**2026-12-14 取消。** 旧 Swift GRPO 调度器已随 4b2fb5ac 退役，停止其余参数扫描。现行资源实验见[训练规模报告](../reports/training-scale-20261213.md)。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 以合格策略决策进入已提交更新的速度选择优化。实现可观测、有界和可回退的资源对照，结论覆盖同轮 CPU/GPU 解耦。 [调参与指标 B5](../specs/grpo-cpu-gpu-pipeline-20261122.md#b5-优化开发构建可观测性与自适应资源分配)
 

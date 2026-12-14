@@ -1,11 +1,13 @@
 ---
 id: schema-015
 title: 测量并优化 schema 消费与 RL 采集关键路径
-status: blocked
+status: cancelled
 category: enhancement
 triage: needs-triage
 depends_on: []
 ---
+
+**2026-12-14 取消。** Node 诊断已在 0e4c11bd 退役，C# 仅保留对拍用途，不再等待该桥接路径接入正式训练。当前采集测量见[原生采集池报告](../reports/native-collection-pool-20261213.md)。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 本文引用的旧 Node 源码和用例可按[历史提交与文件回查方法](../reports/rebuild-evidence.md#node-诊断与历史用例)查阅。
 

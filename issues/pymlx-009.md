@@ -1,12 +1,14 @@
 ---
 id: pymlx-009
 title: 完成固定回放与冷暖实训的切换验收
-status: blocked
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [pymlx-008]
 parent: pymlx-000
 ---
+
+**2026-12-14 取消。** 旧 MLX 冷暖轮次门槛不再决定主线切换。保留未验收的热轮与大规模配置，pymlx-010 同步取消。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 已发布 · 2026-11-23
 

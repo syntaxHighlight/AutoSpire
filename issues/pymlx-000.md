@@ -1,10 +1,12 @@
 ---
 id: pymlx-000
 title: 全量迁移 AutoSpire 到 Python MLX 并清理残留
-status: in-progress
+status: cancelled
 category: enhancement
 depends_on: []
 ---
+
+**2026-12-14 取消。** 主线已切换至 Rust 与 PyTorch，停止以 MLX 为最终目标的迁移。子票保留各自证据，未完成的跨语言对照和净环境验收不计通过。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 已发布 · 2026-11-23
 

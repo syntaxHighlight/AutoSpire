@@ -1,11 +1,13 @@
 ---
 id: model-015
 title: 按工作量批量执行多局 GRPO 决策块
-status: in-progress
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [model-012, model-013]
 ---
+
+**2026-12-14 取消。** Swift GRPO 设备批已随 4b2fb5ac 退役，停止旧编译变体对照。现行 PyTorch 批处理测量见[训练规模报告](../reports/training-scale-20261213.md)。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 当前入口逐局分块构造目标和梯度，完成后一次 Adam。让已准备的不同局在同一设备批执行，保留整组归约与逐局因果历史。 [GPU 更新 B4](../specs/grpo-cpu-gpu-pipeline-20261122.md#b4-满组后提高-gpu-更新有效工作量)
 

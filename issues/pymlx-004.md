@@ -1,12 +1,14 @@
 ---
 id: pymlx-004
 title: 归拢 Python MLX 原语和共享 Metal 资源
-status: in-progress
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [pymlx-001]
 parent: pymlx-000
 ---
+
+**2026-12-14 取消。** PyTorch 已替代 MLX，不再迁移 Swift 的 MLX 资源或补做原安装包验收。依赖该资源布局的 pymlx-006 同步取消。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 已发布 · 2026-11-23
 

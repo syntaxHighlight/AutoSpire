@@ -1,11 +1,13 @@
 ---
 id: bridge-023
 title: 让轨迹直接持有模型配方并由 C# 写入显式公开归档
-status: in-progress
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [bridge-022]
 ---
+
+**2026-12-14 取消。** 训练轨迹改用 Rust 帧，停止 C# 归档与 Python 证据双写验收。原下游 bridge-024 同步取消。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 显式采集已由原生进程流式写公开帧。宿主侧记录修订、行为和封存证明。原生文件及伴随记录按同一次尝试发布，冷读按修订重新组装公开观察。另验证了纯配方 IPC 和独立公开归档同时运行。普通生产训练的配方轨迹接入仍待完成。 [原生归档与会话检查](../tests/autospire/test_native_public_archive.py) · [冷读与封存](../src/autospire/archive.py)
 

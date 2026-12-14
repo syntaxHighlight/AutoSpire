@@ -1,10 +1,12 @@
 ---
 id: colab-002
 title: 接通 MLX CUDA 固定回放和 Mac 在线短跑
-status: blocked
+status: cancelled
 category: enhancement
 depends_on: []
 ---
+
+**2026-12-14 取消。** MLX CUDA 已由 PyTorch 替代，停止补录旧后端的真实联选回放。colab-003 的实跑记录保留，跨会话恢复仍由 [colab-004](colab-004.md) 跟踪。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 已发布 · 已授权实施 · 2026-12-06
 

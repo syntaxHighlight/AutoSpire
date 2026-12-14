@@ -1,11 +1,13 @@
 ---
 id: model-014
 title: 为冻结在线策略增量维护历史 K/V
-status: in-progress
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [model-013]
 ---
+
+**2026-12-14 取消。** Swift Transformer 历史缓存已随 4b2fb5ac 退役。当前默认模型使用 minGRU，不再筛选旧 K/V 内核和权重视图。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 在线每一步重新执行时序 Transformer 的整个历史前缀。以冻结策略、逻辑局和修订管理缓存，在设备侧只推进新增因果位置。 [历史与设备策略 B3](../specs/grpo-cpu-gpu-pipeline-20261122.md#b3-在线设备调度历史缓存与可度量的异步)
 

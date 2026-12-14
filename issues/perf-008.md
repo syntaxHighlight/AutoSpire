@@ -1,12 +1,14 @@
 ---
 id: perf-008
 title: 实验共享前向与设备读回优化
-status: in-progress
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: []
 parent: perf-006
 ---
+
+**2026-12-14 取消。** 停止旧 MLX 队列的共享前向与读回实验。已有命中上限仍只适用于原归档，父票 perf-006 同步取消。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 已发布 · 2026-11-24
 

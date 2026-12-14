@@ -1,12 +1,14 @@
 ---
 id: bridge-019
 title: 提交完整动作后续行到下一实质决策
-status: in-progress
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [bridge-018]
 parent: perf-006
 ---
+
+**2026-12-14 取消。** C# 现仅用于对拍，停止旧训练通道的中间快照压缩与冷读计时。父票 perf-006 同步取消，既有续行回归保留。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 已发布 · 2026-11-24
 

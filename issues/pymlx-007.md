@@ -1,12 +1,14 @@
 ---
 id: pymlx-007
 title: 迁移固定轨迹训练、GRPO 更新和性能剖析
-status: in-progress
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [pymlx-005, pymlx-006]
 parent: pymlx-000
 ---
+
+**2026-12-14 取消。** 现行更新使用 PyTorch RLOO，停止 Swift 与 MLX 的 GRPO 对照。已有 Muon 偏差仍保留，pymlx-008 的独立结果不变。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 已发布 · 2026-11-23
 

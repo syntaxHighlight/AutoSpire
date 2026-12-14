@@ -1,11 +1,13 @@
 ---
 id: bridge-022
 title: 从权威公开事实发布扁平模型配方和合法路由
-status: in-progress
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: []
 ---
+
+**2026-12-14 取消。** 训练改由 Rust 发布原生批次，停止 C# 配方线协议的完整等价与成本对照。原下游 bridge-023、model-016 和 bridge-024 同步取消。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 统一 C# 配方写入与 Python 通用读取的边界，为轨迹与模型提供同一份可用决策帧。保留建议的 Protobuf 外层和现有回执、提交修订。先用固定原生观察串起写入及读取，再补齐正常训练消费的战斗和非战斗场景。该切片提供可验证的帧和路由，生产切换依赖后续集成。 [规格 A1、A2、A4 和 V1](../specs/typed-decision-embedding-20261129.md)
 

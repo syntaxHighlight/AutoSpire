@@ -1,12 +1,14 @@
 ---
 id: pymlx-006
 title: 迁移场景主干、完整动作评分与增量历史策略
-status: in-progress
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [pymlx-003, pymlx-004]
 parent: pymlx-000
 ---
+
+**2026-12-14 取消。** 旧 MLX 主干与前缀缓存已退出主线，不再补做 Swift 与 MLX 的逐项对照。依赖它的 pymlx-007 同步取消。 [现行训练边界](../docs/adr/0012-rust-training-batches.md)
 
 已发布 · 2026-11-23
 
