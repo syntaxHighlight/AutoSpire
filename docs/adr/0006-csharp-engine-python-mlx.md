@@ -1,13 +1,15 @@
 ---
 id: ADR-0006
 date: 2026-11-23
-status: accepted
+status: superseded
 deciders: [项目维护者]
 supersedes: [ADR-0004]
-superseded_by: null
+superseded_by: ADR-0012
 ---
 
 # C# 执行引擎，Python 承接在线采集和 MLX 训练
+
+由 [ADR-0012](0012-rust-training-batches.md) 替代。
 
 [ADR-0004](0004-csharp-engine-swift-training.md) 将采集和训练放在同一进程，减少了 Node 与 Swift 之间的调度边界。AutoSpire 已有 Python MLX 内核和记录嵌入，Python 与 Swift 都能调用项目的 Metal 场景内核。维护者选择将采集、策略、模型和训练全量迁入 Python，以同一工具栈进行模型和运行开发。
 

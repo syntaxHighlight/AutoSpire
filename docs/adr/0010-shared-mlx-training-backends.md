@@ -1,13 +1,15 @@
 ---
 id: ADR-0010
 date: 2026-12-06
-status: proposed
+status: superseded
 deciders: [项目维护者]
 supersedes: []
-superseded_by: null
+superseded_by: ADR-0012
 ---
 
 # Colab 优先验证 MLX CUDA，Mac 保留在线短跑
+
+平台支持方案已由 [ADR-0012](0012-rust-training-batches.md) 取代。
 
 ## 背景与约束
 
