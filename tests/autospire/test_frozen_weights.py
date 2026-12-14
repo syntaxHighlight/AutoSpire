@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+from struct import pack
+from typing import Any
+
+import pytest
+import torch
+from torch.utils._python_dispatch import TorchDispatchMode
+
+from autospire import public_decision_pb as wire
+from autospire.config import CriticConfig
+from autospire.critic_inputs import CriticInputs
+from autospire.recipes import DecisionRecipes
+from autospire.torch_model.layers import TransformerLayer
+from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep, RecipeTargets
+
+
+def _policy() -> RecipePolicy:
+    return RecipePolicy(
+        32, 16, operations=("end", "leave"), roles=(), schedule="AB | C",
+        heads=2, compute_dtype=torch.bfloat16, embedding_width=8, critic=CriticConfig(layers=2),
+    )
+
+
+def _step() -> RecipeStep:
+    frame = DecisionRecipes.from_wire(wire.DecisionRecipes(
+        revision="r", vocabulary_id="test",
+        entities=wire.RecipeRows(row_count=2, offsets_u32=pack("<3I", 0, 1, 2), indices_u32=pack("<2I", 1, 2)),
+        routes=wire.RecipeRouteDomain(actions=[
+            wire.RecipeActionRoute(operation="end"), wire.RecipeActionRoute(operation="leave", command_ordinal=1),
+        ]),
+    ), revision="r", table_size=32)
+    return RecipeStep(frame, 0, None, RecipeTargets((0,), frame.entities, (1,)), after=frame)
+
+
+class _WeightCasts(TorchDispatchMode):
+    """Identify parameter casts and QKV concatenations independently of activation shapes."""
+
+    def __init__(self, policy: RecipePolicy) -> None:
+        super().__init__()
+        self.sources = {p.data_ptr() for p in policy.parameters()}
+        if policy._scene_teacher is not None:
+            self.sources.update(p.data_ptr() for p in policy._scene_teacher.entities.parameters())
+        self.concatenated: list[torch.Tensor] = []
+        self.casts: list[torch.Size] = []
+
+    def __torch_dispatch__(self, func: Any, types: Any, args: Any = (), kwargs: Any = None) -> Any:
+        result = func(*args, **(kwargs or {}))
+        if func == torch.ops.aten.cat.default and all(t.data_ptr() in self.sources for t in args[0]):
+            self.concatenated.append(result)  # Keep the allocator from recycling a tracked address.
+            self.sources.add(result.data_ptr())
+        if func in (torch.ops.aten._to_copy.default, torch.ops.aten.copy_.default):
+            source = args[0] if func == torch.ops.aten._to_copy.default else args[1]
+            if result.dtype == torch.bfloat16 and source.dtype == torch.float32 and source.data_ptr() in self.sources:
+                self.casts.append(source.shape)
+        return result
+
+
+def _forwards(policy: RecipePolicy, step: RecipeStep) -> tuple[torch.Tensor, ...]:
+    decision = policy.decisions((policy.prepare_decision(step.decision),), (None,))[0]
+    history, = policy.training_history_readouts((((step,), 1),))
+    logits, cached = policy.training_critic_values_and_cache(
+        (((step,), (0,), (False,), False),), readout_rows=[history[0]],
+        critic_inputs=(CriticInputs(step.decision.revision, None, None, None, None, None),),
+    )
+    targets, _ = policy._successor_targets_packed((step,))
+    return decision.root_log_probs, history, logits, cached.packed_visible, targets
+
+
+def test_frozen_forwards_reuse_compute_weights_after_update() -> None:
+    policy, step = _policy(), _step()
+    keys = set(policy.state_dict())
+    policy.scene_ema_parameters()
+    with torch.no_grad(), _WeightCasts(policy) as eager:
+        reference = _forwards(policy, step)
+    assert (32, 8) in eager.casts and (48, 16) in eager.casts
+    with torch.inference_mode(), policy.frozen_weights(), _WeightCasts(policy) as frozen:
+        torch.testing.assert_close(_forwards(policy, step), reference)
+    assert not frozen.casts
+    assert not policy._frozen_cache_valid
+    assert set(policy.state_dict()) == keys
+    block = policy.scene.blocks[0]
+    assert isinstance(block, TransformerLayer)
+    layers = (block.self_attention.out_proj, block.feed_forward_in, block.feed_forward_out)
+    copies = [layer.frozen_weight for layer in layers]
+    embedding = policy.entities._frozen_embedding
+    assert embedding is not None and not embedding.is_inference()
+    with torch.no_grad():
+        for layer in layers:
+            layer.weight.add_(0.1)
+        policy.entities.embedding.weight.add_(0.25)
+        updated = _forwards(policy, step)
+    with policy.frozen_weights(), _WeightCasts(policy) as refreshed:
+        torch.testing.assert_close(_forwards(policy, step), updated)
+    assert not refreshed.casts
+    assert policy.entities._frozen_embedding is embedding
+    torch.testing.assert_close(embedding, policy.entities.embedding.weight.bfloat16())
+    for layer, old in zip(layers, copies, strict=True):
+        assert layer.frozen_weight is old
+        torch.testing.assert_close(old, layer.weight.bfloat16())
+    assert not torch.equal(reference[3], updated[3])
+
+
+def test_exception_disables_snapshot_and_restores_gradients() -> None:
+    policy, step = _policy(), _step()
+    with pytest.raises(RuntimeError, match="abort"), policy.frozen_weights():
+        raise RuntimeError("abort")
+    assert not policy._frozen_cache_valid
+    decision = policy.decisions((policy.prepare_decision(step.decision),), (None,))[0]
+    decision.root_log_probs[0].backward()
+    for name in ("entities.embedding.weight", "entities.projection.weight", "scene.blocks.0.feed_forward_in.weight"):
+        grad = policy.get_parameter(name).grad
+        assert grad is not None and grad.dtype == torch.float32 and grad.count_nonzero()
+
+
+def test_migration_rebuilds_active_cache_on_destination() -> None:
+    policy = _policy()
+    policy.enable_frozen_cache()
+    old = policy.entities._frozen_embedding
+    policy.to("cuda" if torch.cuda.is_available() else "meta")
+    new = policy.entities._frozen_embedding
+    assert new is not None and new is not old and new.device == policy.device
+    block = policy.scene.blocks[0]
+    assert isinstance(block, TransformerLayer)
+    projection = block.self_attention.out_proj.frozen_weight
+    assert projection is not None and projection.device == policy.device
+
+
+def test_ema_refreshes_and_restores_embedding_in_place() -> None:
+    policy, step = _policy(), _step()
+    snapshot = policy.scene_ema_parameters()
+    teacher = policy._scene_teacher
+    assert teacher is not None
+    cache = teacher.entities._frozen_embedding
+    assert cache is not None
+    before, _ = policy._successor_targets_packed((step,))
+    with torch.no_grad():
+        policy.entities.embedding.weight.add_(1)
+    policy.advance_scene_ema(0.5)
+    assert teacher.entities._frozen_embedding is cache
+    torch.testing.assert_close(cache, (snapshot["entities.embedding.weight"] + 0.5).bfloat16())
+    after, _ = policy._successor_targets_packed((step,))
+    assert not torch.equal(before, after)
+    policy.load_scene_ema_parameters(snapshot)
+    assert teacher.entities._frozen_embedding is cache
+    restored, _ = policy._successor_targets_packed((step,))
+    torch.testing.assert_close(restored, before)
+
+
+def test_history_only_snapshot_skips_transformer_and_preserves_outer_snapshot() -> None:
+    policy, step = _policy(), _step()
+    with policy.frozen_weights(history_only=True), _WeightCasts(policy) as casts:
+        history, = policy.training_history_readouts((((step,), 1),))
+    assert not casts.casts
+    assert policy._frozen_qkv is None
+    assert not policy.entities._frozen
+    policy.enable_frozen_cache()
+    with policy.frozen_weights(history_only=True):
+        nested, = policy.training_history_readouts((((step,), 1),))
+    torch.testing.assert_close(nested, history)
+    assert policy._frozen_cache_valid and policy.entities._frozen
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_cuda_actor_replay_and_critic_do_not_recast_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from autospire.torch_model.recipe_runtime import RecipeActor, _Request, _RootInputs
+
+    monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
+    policy = RecipePolicy(
+        32, 64, operations=("end", "leave"), roles=(), schedule="AB | C",
+        heads=4, compute_dtype=torch.bfloat16, critic=CriticConfig(layers=2),
+    ).cuda().eval()
+    step = _step()
+    policy.scene_ema_parameters()
+
+    async def exercise() -> None:
+        async with RecipeActor(policy, width=1, wait_seconds=0, work_limit=128) as actor:
+            root = _RootInputs(policy.prepare_decision(step.decision), None, (step,))
+            requests = [_Request(root, 42, 1, 0, asyncio.get_running_loop().create_future())]
+            prepared = actor._prepare_batch(requests)
+
+            def profile() -> None:
+                with _WeightCasts(policy) as capture:
+                    reference, = actor._sample(requests, prepared)
+                assert not capture.casts
+                policy.scene.seal_cuda_graphs()
+                hits = policy.scene.cuda_graph_stats()["hits"]
+                with torch.no_grad(), torch.profiler.profile() as profiler, _WeightCasts(policy) as replay:
+                    sample, = actor._sample(requests, prepared)
+                    _forwards(policy, step)
+                assert any(e.device_type == torch.autograd.DeviceType.CUDA for e in profiler.events())
+                assert policy.scene.cuda_graph_stats()["hits"] > hits
+                assert sample.token == reference.token
+                assert sample.logp == pytest.approx(reference.logp, abs=0.005)
+                assert not replay.casts
+
+            await actor.run(profile)
+
+    asyncio.run(exercise())

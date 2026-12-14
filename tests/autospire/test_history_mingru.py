@@ -237,3 +237,59 @@ def test_mingru_packed_vjp_matches_sequential_cached_readout(
     for name, gradient in gradients.items():
         assert torch.any(gradient != 0).item()
         _equal(gradient, expected[name], atol=atol, rtol=rtol)
+
+
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
+])
+def test_history_reuses_bound_layout_with_ragged_prefix_gradients(device: str) -> None:
+    from autospire.torch_model.history import PreparedEpisodes
+
+    torch.manual_seed(513)
+    model = HistoryEncoder(width=16, heads=2, layers=2, slots=3, output_width=12).to(device)
+    lengths = (0, 2, 5, 0, 1)
+    actions = torch.randn((8, 16), device=device, requires_grad=True)
+    changes = torch.randn((7, 16), device=device, requires_grad=True)
+    starts = (0, 1, 1, 1, 3, 4, 4, 7, 7)
+    layout = PreparedEpisodes.from_lengths(lengths)
+    plan = model.prepare_steps(starts)
+    with torch.no_grad():
+        model.refresh_pool_cache()
+        frozen = model.encode_steps(actions, changes, starts, plan)
+        frozen_readouts = model.read_vectors(frozen, lengths, layout=layout)
+    gather, attention, bound = plan.gather, plan.attention, layout.bound
+    assert gather is not None and attention is not None and bound is not None
+    actual = model.read_vectors(model.encode_steps(actions, changes, starts, plan), lengths, layout=layout)
+    assert plan.gather is gather and plan.attention is attention and layout.bound is bound
+    model.clear_pool_cache()
+    reference = model.read_packed(model.encode_steps(actions, changes, starts).split(lengths))
+    probes = [torch.randn_like(row) for row in reference]
+    for cached, result, expected in zip(frozen_readouts, actual, reference, strict=True):
+        torch.testing.assert_close(cached, expected, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(result, expected)
+    variables = (actions, changes, *model.parameters())
+    grads = torch.autograd.grad(torch.cat(actual), variables, torch.cat(probes))
+    expected_grads = torch.autograd.grad(torch.cat(reference), variables, torch.cat(probes))
+    for grad, expected in zip(grads, expected_grads, strict=True):
+        torch.testing.assert_close(grad, expected, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
+])
+@torch.inference_mode()
+def test_single_step_carry_and_readout_match_mixed_ragged_runs(device: str) -> None:
+    torch.manual_seed(97)
+    # Non-power-of-two width exercises inactive lanes of the fused RMS reduction.
+    encoder = HistoryEncoder(width=48, heads=3, layers=2, slots=4, output_width=16).to(device)
+    prior, current = torch.randn((2, 3, 4, 48), device=device)
+    initial = encoder.extend_recurrent_packed([None] * 3, prior, (1, 1, 1))
+    caches = [initial[2], None, initial[0]]
+    actual = encoder.extend_recurrent_packed(caches, current, (1, 1, 1))
+    for index, previous in enumerate(caches):
+        rows = current[index].unsqueeze(1)
+        expected, states = encoder.mingru(rows, previous.recurrent if previous is not None else None)
+        expected_readout = encoder.readout(encoder.readout_norm(expected[:, 0]))
+        torch.testing.assert_close(actual[index].latest, expected_readout, atol=1e-5, rtol=1e-5)
+        for carry, reference in zip(actual[index].recurrent, states, strict=True):
+            torch.testing.assert_close(carry, reference, atol=1e-5, rtol=1e-5)

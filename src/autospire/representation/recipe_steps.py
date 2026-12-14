@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, field
 from itertools import accumulate
 from typing import TYPE_CHECKING, Literal
@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 from numpy.typing import NDArray
 
+from autospire.engine.native_batch import HistoryStep, IndexColumn
 from autospire.recipes import (
     DecisionRecipes,
     RecipeAction,
@@ -23,6 +24,7 @@ from autospire.recipes import (
 )
 
 from .scene_layout import SceneEncoding, SceneLayout, scene_layout, section_ranges
+from .symbols import CANCEL_CONTROL, SUBMIT_CONTROL
 
 if TYPE_CHECKING:
     from .packing import PreparedRecipeBatch
@@ -116,19 +118,20 @@ class RecipeTargets:
 
 @dataclass(frozen=True, slots=True)
 class OperandRoutes:
-    owners: tuple[int, ...]
-    roles: tuple[int, ...]
-    values: tuple[int, ...]
+    owners: IndexColumn
+    roles: IndexColumn
+    values: IndexColumn
 
 
 @dataclass(frozen=True, slots=True)
 class ActionRoutes:
-    operations: tuple[int, ...]
+    operations: IndexColumn
     row: OperandRoutes
     scalar: OperandRoutes
     category: OperandRoutes
     position: OperandRoutes
     preview: OperandRoutes = OperandRoutes((), (), ())
+    packed: NDArray[np.int64] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -139,6 +142,7 @@ class PreparedRecipeDecision:
     choices: tuple[RecipeChoice | None, ...]
     scene: SceneLayout
     encoding: SceneEncoding
+    symbol_ids: tuple[Mapping[str, int], Mapping[str, int], Mapping[str, int]] = field(repr=False)
     character: str | None = None
 
 
@@ -281,11 +285,18 @@ class RecipeStep:
     choice_prefixes: tuple[ScoredChoicePrefix, ...] = ()
     character: str | None = None
 
+    selection_override: RecipeSelection = None
+
+    @property
+    def settled_selection(self) -> RecipeSelection:
+        """Behavior logP uses selection. History and successor supervision use the executed order."""
+        return self.selection if self.selection_override is None else self.selection_override
+
     observed: ObservedSectionRows = field(init=False, repr=False)
     history_after: RecipeRowGroup = field(init=False, repr=False)
     history_before: RecipeRowGroup = field(init=False, repr=False)
-    history_operand_rows: int = field(init=False, repr=False)
-    history_picks: int = field(init=False, repr=False)
+    history: HistoryStep = field(init=False, repr=False)
+    history_action: ActionRoutes | None = field(default=None, repr=False, compare=False)
     scene: SceneLayout = field(init=False, repr=False)
     encoding: SceneEncoding = field(init=False, repr=False)
     after_scene: SceneLayout = field(init=False, repr=False)
@@ -302,7 +313,8 @@ class RecipeStep:
         operands = (() if action is None else
                     tuple(int(operand.value) for operand in action.operands if operand.kind == "row"))
         choice = routes.choice if action is None else action.choice
-        picks = tuple(choice.rows[pick] for pick in self.selection) if self.selection and choice is not None else ()
+        settled = self.settled_selection
+        picks = tuple(choice.rows[pick] for pick in settled) if settled and choice is not None else ()
         if self.character is None and self.prepared is not None and self.prepared.character is not None:
             object.__setattr__(self, "character", self.prepared.character)
         scene = self.prepared.scene if self.prepared is not None else scene_layout(self.decision)
@@ -329,7 +341,10 @@ class RecipeStep:
         object.__setattr__(self, "visible_before_rows", visible_before_rows)
         object.__setattr__(self, "visible_target_rows", visible_target_rows)
         object.__setattr__(self, "visible_removed_rows", visible_removed_rows)
-        observed = _observed_sections(self.decision, self.after)
+        native = self.after.native_observed
+        observed = native[1] if native is not None and native[0] == self.decision.revision else _observed_sections(
+            self.decision, self.after,
+        )
         before = (*operands, *picks, *observed.before, *self.targets.removed_rows)
         after_rows = selected_rows(self.after.entities, observed.after)
         object.__setattr__(self, "observed", observed)
@@ -337,8 +352,15 @@ class RecipeStep:
         if any(not 0 <= row < self.decision.entities.row_count for row in before):
             raise RecipeError("Settled recipe row is outside the prior decision")
         object.__setattr__(self, "history_before", selected_rows(self.decision.entities, before))
-        object.__setattr__(self, "history_operand_rows", len(operands))
-        object.__setattr__(self, "history_picks", len(picks))
+        control = -1 if choice is None else CANCEL_CONTROL if self.selection is None else SUBMIT_CONTROL
+        object.__setattr__(self, "history", HistoryStep(
+            len(operands), len(picks), choice is not None and choice.ordered and choice.maximum > 1,
+            control, len(observed.before), len(observed.after), len(self.targets.removed_rows),
+        ))
+
+    @property
+    def history_picks(self) -> int:
+        return self.history.picks
 
     @property
     def has_visible_targets(self) -> bool:

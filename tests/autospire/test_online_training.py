@@ -10,8 +10,8 @@ from dataclasses import replace
 from math import inf
 from pathlib import Path
 from struct import pack
-from threading import Event, get_ident
-from typing import TYPE_CHECKING
+from threading import Event, current_thread, get_ident
+from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock
 
 import pytest
@@ -67,7 +67,7 @@ if TYPE_CHECKING:
 
     from autospire.torch_model.recipe_policy import RecipePolicy, RecipePolicyDecision
     from autospire.training.batching import RecipeTrainingMemory
-    from autospire.training.rloo import TrainingLossRequest
+    from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
 
 _FIXTURE_RLOO = Path(__file__).with_name("fixtures") / "rloo.json"
 _EMPTY_CATALOG = DefinitionCatalog({"definitions": [], "accepted_tag_vocabulary": []}, {})
@@ -420,14 +420,13 @@ def test_online_training_writes_behavior_audit_report_on_mismatch(
             readout_rows: Sequence[torch.Tensor] | None = None,
             pcgrad_cap: float | None = None,
             pcgrad_stats_sink: list[torch.Tensor] | None = None,
-        ) -> list[tuple[list[torch.Tensor | None], list[torch.Tensor | None], list[torch.Tensor | None]]]:
-            return [
-                ([torch.tensor(-inf, dtype=torch.float32, device=score.device) if score is not None else None for score in policy],
-                 difference, entropy)
-                for policy, difference, entropy in training_losses(
-                    model, requests, readout_rows=readout_rows, pcgrad_cap=pcgrad_cap, pcgrad_stats_sink=pcgrad_stats_sink,
-                )
-            ]
+            pcgrad_stops: tuple[int, ...] = (),
+        ) -> TrainingBatchLosses[torch.Tensor]:
+            losses = training_losses(
+                model, requests, readout_rows=readout_rows, pcgrad_cap=pcgrad_cap, pcgrad_stats_sink=pcgrad_stats_sink,
+                pcgrad_stops=pcgrad_stops,
+            )
+            return losses._replace(log_probs=torch.full_like(losses.log_probs, -inf))
 
         monkeypatch.setattr(RecipePolicy, "training_batch_losses", nonfinite_score)
 
@@ -577,15 +576,18 @@ def test_online_training_pipelines_lookahead_collection_with_separate_owners(
     sample_roots_arrays = RecipePolicy.sample_roots_arrays
 
     def observe_training(model: RecipePolicy, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
+        assert model.scene.allow_cuda_graphs
         learner_owners.add((id(model), get_ident()))
         assert prefetched.wait(5), "lookahead did not start while the learner was training"
         return training_memory(model, active_bytes, gradient_bytes)
 
     def observe_sampling(
-        model: RecipePolicy, decisions: Sequence[RecipePolicyDecision], keys: Sequence[int],
+        model: RecipePolicy, decisions: Sequence[RecipePolicyDecision], keys: Sequence[int], **kwargs: Any,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        assert model.scene.allow_cuda_graphs
+        assert model.scene.graph_replay_only == prefetched.is_set()
         actor_owners.add((id(model), get_ident()))
-        return sample_roots_arrays(model, decisions, keys)
+        return sample_roots_arrays(model, decisions, keys, **kwargs)
 
     monkeypatch.setattr(RecipePolicy, "training_memory", observe_training)
     monkeypatch.setattr(RecipePolicy, "sample_roots_arrays", observe_sampling)
@@ -621,6 +623,58 @@ def test_online_training_pipelines_lookahead_collection_with_separate_owners(
         ("rloo_round_started", 1), ("rloo_round_started", 2), ("rloo_round_committed", 1),
         ("rloo_round_started", 3), ("rloo_round_committed", 2), ("rloo_round_committed", 3),
     ]
+
+
+@pytest.mark.parametrize(("lag", "expected_scans"), [(0, [(1, 1), (2, 2)]), (1, [(2, 3)])])
+def test_online_training_releases_trajectories_on_learner_and_scans_only_between_captures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lag: int, expected_scans: list[tuple[int, int]],
+) -> None:
+    import gc
+
+    from autospire.training import online
+
+    fields = _base_fields(rounds=3, maxPolicyLag=lag, ppoClipEpsilon=0.2)
+    model, training, _ = _write_configs(tmp_path, fields)
+    experiment = tmp_path / "experiment"
+    resume_capture = asyncio.Event()
+    loop: asyncio.AbstractEventLoop
+    released: list[str] = []
+    scans: list[tuple[int, int]] = []
+    captured = 0
+    release = online._OnlineBatch.release
+
+    async def delay_lookahead(round_index: int, group_index: int, _plan: GrpoGroupPlan) -> None:
+        nonlocal loop
+        loop = asyncio.get_running_loop()
+        if lag and round_index == 3 and group_index == 1:
+            # Keep capture in flight across the periodic collection boundary.
+            await asyncio.wait_for(resume_capture.wait(), timeout=5)
+
+    def observe_release(batch: online._OnlineBatch) -> None:
+        assert batch.groups and batch.auxiliary
+        release(batch)
+        assert not batch.groups and not batch.auxiliary
+        released.append(current_thread().name)
+        if lag and len(released) == 2:
+            loop.call_soon_threadsafe(resume_capture.set)
+
+    def observe_event(event: JSONValue) -> None:
+        nonlocal captured
+        if isinstance(event, dict) and event.get("type") == "rloo_group" and event.get("group") == 2:
+            captured += 1
+
+    def collect() -> int:
+        if gc.get_freeze_count():
+            scans.append((len(released), captured))
+        return gc.collect()
+
+    _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints", before_group=delay_lookahead)
+    monkeypatch.setattr(online, "gc", Mock(wraps=gc, collect=collect))
+    monkeypatch.setattr(online, "_PIPELINED_GC_INTERVAL", 2)
+    monkeypatch.setattr(online._OnlineBatch, "release", observe_release)
+    asyncio.run(online.train_online(model, training, experiment, emit=observe_event))
+    assert len(released) == 3 and all(name.startswith("autospire-learner") for name in released)
+    assert scans == expected_scans
 
 
 @pytest.mark.parametrize("pipelined", [False, True])
@@ -938,7 +992,7 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
     from autospire.torch_model.recipe_runtime import RecipeActor
     from autospire.training.online import _evaluate_recipes, _PolicyVersion
 
-    seeds = ["EVAL01", "EVAL02", "EVAL03", "EVAL04"]
+    seeds: list[JSONValue] = ["EVAL01", "EVAL02", "EVAL03", "EVAL04"]
     configuration = TrainingConfig.from_json({
         **read_config(_FIXTURE_RLOO),
         "rolloutConcurrency": 6,
@@ -1145,7 +1199,7 @@ def test_evaluate_panel_validates_multi_lane_seed_multiset_and_rejects_mismatch(
     from autospire.torch_model.recipe_runtime import RecipeActor
     from autospire.training.online import _evaluate_panel, _PolicyVersion
 
-    seeds = ["EVAL01", "EVAL02", "EVAL03", "EVAL04"]
+    seeds: list[JSONValue] = ["EVAL01", "EVAL02", "EVAL03", "EVAL04"]
     configuration = TrainingConfig.from_json({
         **read_config(_FIXTURE_RLOO),
         "evaluation": {"everyRounds": 2, "seeds": seeds},
@@ -1222,3 +1276,94 @@ def test_evaluate_panel_validates_multi_lane_seed_multiset_and_rejects_mismatch(
                 bad_dir, version, Mock(spec=RecipeActor), Mock(spec=RecipeVocabulary),
                 configuration, events.append, None, collector,
             ))
+
+
+def test_cancel_during_serial_warmup_drains_before_seal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.torch_model.layers import TransformerStack
+    from autospire.torch_model.recipe_runtime import RecipeActor
+    from autospire.training.online import train_online
+
+    model, training, _ = _write_configs(tmp_path, _base_fields(rounds=2, maxPolicyLag=1, ppoClipEpsilon=0.2))
+    experiment = tmp_path / "experiment"
+    _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints")
+    order = []
+    release = Event()
+    sample = RecipeActor._sample
+    seal = TransformerStack.seal_cuda_graphs
+
+    async def exercise() -> None:
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+
+        def blocked(actor, *args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            value = sample(actor, *args, **kwargs)
+            order.append("sample")
+            return value
+
+        def close_window(scene):
+            seal(scene)
+            order.append("sealed")
+
+        def emit(event):
+            if event["type"] == "rloo_stopping":
+                order.append("stop")
+                release.set()
+
+        monkeypatch.setattr(RecipeActor, "_sample", blocked)
+        monkeypatch.setattr(TransformerStack, "seal_cuda_graphs", close_window)
+        task = asyncio.create_task(train_online(model, training, experiment, emit=emit))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(exercise())
+    assert order == ["stop", "sample", "sealed"]
+    assert load_checkpoint(experiment / "checkpoints", 0).metadata.optimizer_updates == 0
+
+
+def test_round_gc_restores_caller_policy_on_cancellation() -> None:
+    import gc
+    from weakref import ref
+
+    from autospire.training.online import _round_gc
+
+    class Cycle:
+        def __init__(self) -> None:
+            self.owner = self
+
+    async def exercise() -> None:
+        thresholds = gc.get_threshold()
+        with pytest.raises(asyncio.CancelledError):
+            async with _round_gc() as owner:
+                assert owner and not gc.isenabled() and gc.get_freeze_count() > 0
+                async with _round_gc() as nested:
+                    assert not nested
+                assert not gc.isenabled() and gc.get_freeze_count() > 0
+                retained = ref(Cycle())
+                assert retained() is not None
+                raise asyncio.CancelledError
+        assert gc.isenabled() and gc.get_freeze_count() == 0
+        assert thresholds == gc.get_threshold()
+        assert retained() is None
+
+    asyncio.run(exercise())
+
+
+def test_round_gc_respects_existing_freeze() -> None:
+    import gc
+
+    from autospire.training.online import _round_gc
+
+    async def exercise() -> None:
+        gc.freeze()
+        try:
+            async with _round_gc() as owner:
+                assert not owner and gc.isenabled()
+            assert gc.get_freeze_count() > 0
+        finally:
+            gc.unfreeze()
+
+    asyncio.run(exercise())

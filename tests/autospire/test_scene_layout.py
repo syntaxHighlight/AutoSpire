@@ -241,3 +241,18 @@ def test_two_level_owner_chain_assigns_non_orphaned_owner_tags_and_drops_hidden_
     assert power_target.input_rows == (4, 5)
     assert (0, 1) in power_target.owner_tags and (1, 1) in power_target.owner_tags
 
+
+def test_fold_levels_do_not_retain_completed_edges() -> None:
+    from weakref import ref
+
+    from autospire.recipes import RecipeRelation
+    from autospire.representation.scene_layout import _leaf_folds
+
+    class Edge(RecipeRelation):
+        pass
+
+    edge = Edge(1, 2, "effect", None)
+    reference = ref(edge)
+    assert _leaf_folds([edge], set(), set()) == ((edge,),)
+    del edge
+    assert reference() is None

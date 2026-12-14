@@ -184,7 +184,9 @@ def test_critic_pooling_records_use_memory_before_attention_in_critic_plan() -> 
                                   critic_feed_forward=64, critic_readout=64, history_pool_pads_keys=True)
     sparse = RecipeDecisionWork(0, 0, 4, 16, 0, critic_tokens=12, critic_pool_records=4)
     dense = replace(sparse, critic_pool_records=20)
-    batch, = memory.plan_critic((sparse, sparse), resident_bytes=0, budget_bytes=1 << 30)
+    baseline = memory.plan_critic((sparse, sparse), resident_bytes=0, budget_bytes=1 << 30)
+    assert baseline is not None
+    batch, = baseline
     actual = memory.plan_critic((sparse, dense), resident_bytes=0, budget_bytes=batch.peak_bytes)
     assert actual is not None
     assert [batch.stop for batch in actual] == [1, 2]
@@ -648,8 +650,141 @@ def test_mingru_history_budget_admits_heavy_prefix_and_rejects_larger_one() -> N
 
     plan = _plan_recipe_update(model, (episode(160),), memory=memory, budget_bytes=budget,
                                optimizer_peak_bytes=optimizer_peak)
-    assert len(plan.cohorts) == 1 and plan.cohorts[0].batches[0][0].positions == (160,)
+    assert len(plan.cohorts) == 1 and plan.cohorts[0].batches[0].blocks[0].positions == (160,)
     assert plan.peak_bytes <= budget
     with pytest.raises(RLOOError, match="cannot fit episode 0 with its causal history"):
         _plan_recipe_update(model, (episode(640),), memory=memory, budget_bytes=budget,
                             optimizer_peak_bytes=optimizer_peak)
+
+
+def test_triton_plans_packed_tokens_without_padding_or_changing_pcgrad(monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+
+    from autospire.critic_inputs import CriticInputs
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.training.rloo import _CriticEpisode, _Episode, _plan_recipe_update
+    from kernels.torch_scene_attention import PackedSceneAttention
+
+    # Exercise the planner without allocating a 20M model or requiring a CUDA device.
+    model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2, history_slots=4)
+    monkeypatch.setattr(PackedSceneAttention, "uses_triton", staticmethod(lambda **kwargs: True))
+    monkeypatch.delenv("AUTOSPIRE_CUDA_SCENE_FUSION", raising=False)
+    memory = replace(
+        model.training_memory(512 << 20, 80 << 20), cuda=True, width=256, heads=8,
+        scene_layers=8, scene_hidden=672, scene_compute_bytes=torch.bfloat16.itemsize,
+        successor_layers=1, critic_width=256, critic_heads=8, critic_layers=3,
+        critic_feed_forward=672, critic_readout=1344, embedding_width=256,
+        history_layers=2, history_width=256, history_heads=8, history_pool_pads_keys=False,
+    )
+    monkeypatch.setenv("AUTOSPIRE_CUDA_SCENE_FUSION", "2")
+    assert model.training_memory(0, 0).scene_fusion == 2
+    assert memory.triton_attention and memory.scene_fusion == 8
+    # Same packed workload, different longest span.
+    assert memory.critic(2, 2, 96, 192, 0) == memory.critic(2, 2, 160, 192, 0)
+    baseline = replace(memory, triton_attention=False, scene_fusion=1)
+    assert baseline.critic(2, 2, 96, 192, 0).peak_bytes < baseline.critic(2, 2, 160, 192, 0).peak_bytes
+
+    monkeypatch.setattr(RecipePolicy, "has_character_experts", property(lambda self: True))
+    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait", command_ordinal=i) for i in range(5)])
+    frame = _decode(_rows(*(1,) * 52), routes)
+    targets = RecipeTargets(tuple(range(52)), frame.entities, tuple(range(52)))
+    private = CriticInputs(frame.revision, None, None, None, None, None)
+    episodes = []
+    for index in range(64):
+        character = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder")[index // 12 % 5]
+        step = RecipeStep(frame, 0, None, targets, after=frame, character=character)
+        length = 160 if index == 0 else 56
+        episodes.append(_Episode(
+            index, (step,) * length, (True,) * length, (True,) * length, (0.0,) * length, 1.0, 1.0, True,
+            _CriticEpisode((private,) * length, (), 0.0, (0.0,) * length),
+        ))
+
+    budget = 8192 << 20
+
+    def plan(m: RecipeTrainingMemory):
+        return _plan_recipe_update(model, episodes, memory=m, budget_bytes=budget, optimizer_peak_bytes=0)
+
+    old, new = plan(baseline), plan(memory)
+    with monkeypatch.context() as disabled:
+        disabled.setattr(model, "history_requires_grad", lambda: False)
+        detached = plan(memory)
+    assert all(c.retain_history for c in new.cohorts)
+    assert not any(c.retain_history for c in detached.cohorts)
+    assert [len(c.batches) for c in new.cohorts] == [len(c.batches) for c in detached.cohorts]
+    assert new.peak_bytes <= budget
+    assert sum(len(c.critic_batches) for c in new.cohorts) <= 4
+    assert sum(len(c.batches) for c in new.cohorts) <= 8
+    assert len(old.cohorts) == len(new.cohorts)
+    for before, after in zip(old.cohorts, new.cohorts, strict=True):
+        assert [b for batch in before.batches for b in batch.blocks] == [b for batch in after.batches for b in batch.blocks]
+        logical = iter(before.batches)
+        for physical in after.batches:
+            start = 0
+            for stop in (*physical.pcgrad_stops, sum(len(b.positions) for b in physical.blocks)):
+                assert sum(len(b.positions) for b in next(logical).blocks) == stop - start
+                start = stop
+        assert next(logical, None) is None
+
+
+@pytest.mark.parametrize("kind", ["parameter", "linked"])
+def test_triton_critic_only_budget_covers_unfolded_rows_and_dense_edges(kind: str) -> None:
+    from autospire.torch_model.recipe_policy import RecipePolicy
+
+    model = RecipePolicy(8, 16, operations=("wait",), roles=(), relation_kinds=(kind,), heads=2)
+    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")])
+    if kind == "parameter":
+        # Leaves collapse to a single owner only after encoding.
+        rows = 513
+        edges = [(0, i) for i in range(1, rows)]
+    else:
+        # Dense relations increase temporary memory without increasing token count.
+        rows = 24
+        edges = [(i, j) for i in range(rows) for j in range(i + 1, rows)]
+    frame = _decode(_rows(*(1,) * rows), routes, *(wire.RecipeRelation(source=i, target=j, kind=kind) for i, j in edges))
+    step = RecipeStep(frame, 0, None, RecipeTargets((), frame.entities, ()), after=frame)
+    work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(False,))
+    assert work.scene_rows == work.scene_auxiliary_rows == 0
+    assert work.critic_entity_rows == rows
+    assert work.critic_stage_messages == len(edges) * (1 if kind == "parameter" else 2)
+    assert work.public_rows == (2 if kind == "parameter" else rows + 1)
+
+    memory = replace(model.training_memory(0, 0), cuda=True, triton_attention=True)
+    shape = replace(work, critic_tokens=work.public_rows + memory.history_slots + 2)
+    small = replace(shape, critic_entity_rows=work.public_rows - 1, critic_stage_messages=0, critic_message_count=0)
+    single = memory.plan_critic((shape,), resident_bytes=0, budget_bytes=1 << 30)
+    assert single is not None
+    budget = single[0].peak_bytes
+    assert memory.plan_critic((shape,), resident_bytes=0, budget_bytes=budget - 1) is None
+    split = memory.plan_critic((shape, shape), resident_bytes=0, budget_bytes=budget)
+    assert split is not None and [b.stop for b in split] == [1, 2]
+    ordinary = memory.plan_critic((small, small), resident_bytes=0, budget_bytes=budget)
+    assert ordinary is not None and [b.stop for b in ordinary] == [2]
+
+
+def test_history_layout_reuses_pooling_plan_and_device_indices(monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from kernels.torch_device import default_device
+
+    model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2).to(default_device())
+    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")])
+    before, after = (_decode(_rows(1, row), routes) for row in (2, 3))
+    step = RecipeStep(before, 0, None, RecipeTargets((), after.entities, ()), after=after)
+    prepared = model.prepare_history_batch((((step,), 1), ((), 0)))
+    with torch.no_grad():
+        expected = model.encode_prepared_history(prepared)
+    history = prepared.history
+    assert history is not None and history.attention is not None and history.gather is not None
+    gather, attention, columns = history.gather, history.attention, history.columns
+
+    def unexpected_prepare(*args: object, **kwargs: object) -> None:
+        pytest.fail("History replay rebuilt pooling metadata")
+
+    monkeypatch.setattr(model.history, "prepare_steps", unexpected_prepare)
+    monkeypatch.setattr(history, "bind", unexpected_prepare)
+    actual = model.encode_prepared_history(prepared)
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+    assert history.gather is gather and history.attention is attention and history.columns is columns
+    actual[0].sum().backward()
+    assert model.history.readout.weight.grad is not None

@@ -2,7 +2,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from math import exp, inf, log, nextafter
 from statistics import pvariance
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 import torch
@@ -12,6 +12,7 @@ from torch.optim import Adam
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
 from autospire.torch_model.critic import hl_gauss_cross_entropy, hl_gauss_expected_value
+from autospire.training.batch_planning import BatchCandidate
 from autospire.training.batching import RecipeDecisionWork, RecipeTrainingMemory
 from autospire.training.critic_credit import CriticCreditStep, critic_credit_and_targets
 from autospire.training.rloo import (
@@ -26,6 +27,7 @@ from autospire.training.rloo import (
     group_advantages,
     train_rloo,
 )
+from autospire.training.rloo_math import TrainingBatchLosses
 
 _LARGE_BUDGET = 128 << 20
 
@@ -73,23 +75,25 @@ class _Model(nn.Module):
 
     def training_batch_losses(
         self, requests: Sequence[TrainingLossRequest[_Step]], *, readout_rows: Sequence[torch.Tensor],
-    ) -> list[_ModelLosses]:
+    ) -> _ModelLosses:
         self._batch_calls += 1
         device = self.weight.device
-        results: list[_ModelLosses] = []
+        policy, difference, entropies = [], [], []
         for (steps, positions, choices, include_difference), block_readouts in zip(requests, readout_rows, strict=True):
             assert len(block_readouts) == len(positions)
-            policy: list[torch.Tensor | None] = []
-            difference: list[torch.Tensor | None] = []
-            entropies: list[torch.Tensor | None] = []
             for position, choice, prefix in zip(positions, choices, block_readouts, strict=True):
                 step = steps[position]
                 prediction = self._prediction(step, prefix.reshape(()))
-                policy.append(prediction - 2 if choice else None)
-                difference.append((prediction - step.targets[0]) ** 2 if include_difference and step.targets else None)
-                entropies.append(torch.tensor(0.5, dtype=torch.float32, device=device) + 0.1 * prediction if choice else None)
-            results.append((policy, difference, entropies))
-        return results
+                if choice:
+                    policy.append(prediction - 2)
+                    entropies.append(0.5 + 0.1 * prediction)
+                if include_difference and step.targets:
+                    difference.append((prediction - step.targets[0]) ** 2)
+        empty = torch.empty(0, device=device)
+        return TrainingBatchLosses(
+            torch.stack(policy) if policy else empty, torch.stack(difference) if difference else empty,
+            torch.stack(entropies) if entropies else empty,
+        )
 
     def training_memory_work(
         self, steps: Sequence[_Step], *, include_policy: Sequence[bool], include_difference: Sequence[bool],
@@ -368,6 +372,37 @@ def test_rloo_critic_weights_and_measures_mixed_phases(balanced: bool) -> None:
     assert metrics.loss == pytest.approx(expected_policy_loss + 0.5 * expected_value_loss, abs=1e-5)
 
 
+def test_critic_predictions_preserve_episode_order_across_device_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    def episode(values: tuple[float, ...], score: float) -> Rollout[_Step]:
+        return Rollout(
+            tuple(_Step(True, x) for x in values), score, (-2.0,) * len(values),
+            critic_inputs=tuple(CriticInputs(str(i), None, None, None, None, None) for i in range(len(values))),
+            critic_credit=tuple(CriticCreditStep(i * 0.1, True, 1) for i in range(len(values))),
+        )
+
+    groups = ((episode((1, 2, 4), 1.0), episode((7, 8), 0.6)),)
+
+    def update() -> tuple[int, tuple[float, ...]]:
+        model = _CriticModel()
+        optimizer = Adam(model.parameters(), lr=0.001)
+        metrics = train_rloo(
+            model, optimizer, groups, training_memory_budget_bytes=_LARGE_BUDGET,
+            options=RLOOOptions(difference_weight=0, critic_value_weight=0.5, critic_credit_weight=1.0),
+        )
+        return metrics.critic_device_batch_count, (
+            metrics.loss, metrics.policy_loss, _adam_moment(optimizer, model.value_weight), _adam_moment(optimizer, model.weight),
+        )
+
+    count, reference = update()
+    assert count == 1
+    monkeypatch.setattr(RecipeTrainingMemory, "plan_critic", lambda *args, **kwargs: (
+        BatchCandidate(1, 1, 1), BatchCandidate(4, 1, 1), BatchCandidate(5, 1, 1),
+    ))
+    count, split = update()
+    assert count == 3
+    assert split == pytest.approx(reference, abs=1e-6)
+
+
 def test_rloo_configures_phase_credit_and_disables_only_credit_during_warmup() -> None:
     options = RLOOOptions.from_config({
         "differenceWeight": 0.25, "behaviorLogProbabilityTolerance": 1e-4,
@@ -514,7 +549,7 @@ def test_rloo_tied_group_only_scores_successor_targets_in_normal_training() -> N
     class SuccessorOnlyModel(_Model):
         def training_batch_losses(
             self, requests: Sequence[TrainingLossRequest[_Step]], *, readout_rows: Sequence[torch.Tensor],
-        ) -> list[_ModelLosses]:
+        ) -> _ModelLosses:
             assert all(include_difference and not any(choices) for _, _, choices, include_difference in requests)
             return super().training_batch_losses(requests, readout_rows=readout_rows)
 
@@ -568,6 +603,47 @@ def test_rloo_audit_points_to_original_episode_and_choice_in_one_forward(reward:
     assert (error.error, error.tolerance) == (0.125, 0.005)
     assert model._batch_calls == 1
     assert model.weight.item() == _adam_step(optimizer, model.weight) == 0
+
+
+def test_audit_uses_first_failing_block_and_earliest_tied_maximum() -> None:
+    model = _Model()
+    steps = (_Step(True, 1), _Step(False, 1), _Step(True, 1), _Step(True, 1))
+    first = Rollout(steps, 1, (-1.99, 0, -1.875, -1.875))
+    later = Rollout(steps, 0, (-1, 0, -2, -2))
+    with pytest.raises(RLOOBehaviorAuditError) as caught:
+        train_rloo(model, Adam(model.parameters()), ((first, later),), options=RLOOOptions(),
+                   training_memory_budget_bytes=_LARGE_BUDGET, debug_validation=True)
+    assert model._batch_calls == 1
+    error = caught.value
+    assert (error.episode_index, error.position, error.choice_index, error.error) == (0, 2, 1, 0.125)
+
+
+@pytest.mark.parametrize(("reduction", "scale"), [("episodeSum", 0.25), ("balancedByPhase", 1 / 3)])
+def test_mixed_batch_ppo_gradient_and_statistics_exclude_audit_only_choices(
+    reduction: Literal["episodeSum", "balancedByPhase"], scale: float,
+) -> None:
+    model = _Model()
+    optimizer = Adam(model.parameters())
+    hi = Rollout((_Step(True, 2, (1,)), _Step(False, 1), _Step(True, 2)), 1, (-2.5, 0, -2))
+    lo = Rollout((_Step(True, 3, (2,)),), 0, (-2.1,))
+    tied = Rollout((_Step(True, 4),), 1, (-2.625,))
+    metrics = train_rloo(
+        model, optimizer, ((hi, lo), (tied, tied)), training_memory_budget_bytes=_LARGE_BUDGET,
+        options=RLOOOptions(policy_reduction=reduction, ppo_clip_epsilon=0.2, difference_weight=0.25,
+                            behavior_log_probability_tolerance=0.7),
+        debug_validation=True,
+    )
+    assert model._batch_calls == 1
+    # Only the first positive advantage is clipped. The remaining policy slopes are 5 and 3.
+    expected_policy = (-1.2 - 1 + exp(0.1)) * scale
+    expected_gradient = (-5 + 3 * exp(0.1)) * scale - 0.25 * (2 * 1 + 3 * 2)
+    assert metrics.policy_loss == pytest.approx(expected_policy)
+    assert metrics.difference_loss == pytest.approx(2.5)
+    assert metrics.loss == pytest.approx(expected_policy + 0.25 * 2.5)
+    assert _adam_moment(optimizer, model.weight) == pytest.approx(0.1 * expected_gradient)
+    assert metrics.max_behavior_log_probability_error == pytest.approx(0.625)
+    assert metrics.ppo_clip_fraction == pytest.approx(1 / 3)
+    assert metrics.approx_kl == pytest.approx((exp(0.5) - 1.5 + exp(0.1) - 1.1) / 3)
 
 
 class _RecordingAdam(Adam):
@@ -688,7 +764,7 @@ def test_rloo_widens_history_cohorts_for_short_actor_scenes(
     ]
     if cohort_count == 1:
         assert len(plan.cohorts[0].batches) == 1
-        assert plan.cohorts[0].batches[0] == plan.cohorts[0].episodes
+        assert plan.cohorts[0].batches[0].blocks == plan.cohorts[0].episodes
     assert plan.peak_bytes <= _LARGE_BUDGET
 
 
@@ -861,3 +937,80 @@ def test_domain_separated_entropy_balanced_policy_and_advantage_norm_floor() -> 
     assert metrics.policy_loss == pytest.approx(-0.025, abs=1e-5)
     # Entropy d/dw = +0.1 * x, so -entropy_weight * mean(dH/dw) pushes weight positive!
     assert _adam_moment(optimizer, model.weight) < 0.0
+
+
+def test_history_graph_reuse_matches_replay_and_refreshes_after_ppo_step() -> None:
+    class Model(_CriticWithSharedHistory):
+        def __init__(self, *, tiled: bool) -> None:
+            super().__init__()
+            self.tiled = tiled
+            self.preparations = 0
+            self.grad_modes: list[bool] = []
+
+        def training_memory(self, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
+            return replace(
+                super().training_memory(active_bytes, gradient_bytes),
+                cuda=self.tiled, triton_attention=self.tiled, history_pool_pads_keys=False,
+                critic_layers=1, critic_width=1, critic_heads=1, critic_feed_forward=1,
+            )
+
+        def prepare_history_batch(self, episodes: Sequence[tuple[Sequence[_Step], int]]) -> object:
+            self.preparations += 1
+            return tuple(episodes)
+
+        def encode_prepared_history(self, prepared: object) -> list[torch.Tensor]:
+            assert isinstance(prepared, tuple)
+            self.grad_modes.append(torch.is_grad_enabled())
+            return self.training_history_readouts(prepared)
+
+    steps = (_Step(True, 1), _Step(True, 2), _Step(True, 3))
+    group = tuple(
+        Rollout(
+            steps, reward, (-2.0,) * len(steps),
+            critic_inputs=tuple(CriticInputs(str(i), None, None, None, None, None) for i in range(len(steps))),
+            critic_credit=tuple(CriticCreditStep(0.01 * i, True, 1) for i in range(len(steps))),
+        ) for reward in (0.1, 0.7)
+    )
+    options = RLOOOptions(
+        difference_weight=0, critic_value_weight=0.5, critic_credit_weight=1, combat_lambda=0,
+        update_epochs=2, ppo_clip_epsilon=0.2,
+    )
+
+    def run(tiled: bool):
+        model = Model(tiled=tiled)
+        optimizer = Adam(model.parameters(), lr=0.001)
+        result = train_rloo(
+            model, optimizer, (group,), training_memory_budget_bytes=_LARGE_BUDGET, options=options,
+        )
+        return model, optimizer, result
+
+    baseline, baseline_optimizer, reference = run(False)
+    actual, optimizer, result = run(True)
+    assert baseline.grad_modes == [False, True, False, True]
+    assert actual.grad_modes == [True, True] and actual.preparations == 1
+    assert result.loss == pytest.approx(reference.loss)
+    assert result.history_adjoint_cohort_count == reference.history_adjoint_cohort_count
+    assert _adam_moment(optimizer, actual.history_weight) != 0.0
+    torch.testing.assert_close(actual.state_dict(), baseline.state_dict())
+    torch.testing.assert_close(optimizer.state_dict(), baseline_optimizer.state_dict())
+
+
+def test_history_replays_when_activation_and_policy_do_not_fit_together() -> None:
+    class Model(_HistoryModel):
+        def training_memory(self, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
+            return replace(
+                super().training_memory(active_bytes, gradient_bytes),
+                cuda=True, triton_attention=True, history_pool_pads_keys=False,
+            )
+
+    model = Model()
+    steps = (_Step(False, 1, history_pool_rows=1_100_000), _Step(True, 2, root_score_bytes=32 << 20))
+    groups = ((Rollout(steps, 1, (0, -2)), Rollout((_Step(False, 1),), 0, (0,))),)
+    optimizer = Adam(model.parameters(), lr=0.001)
+    result = train_rloo(
+        model, optimizer, groups, options=RLOOOptions(difference_weight=0), training_memory_budget_bytes=_LARGE_BUDGET,
+    )
+    assert model._history_calls == 2
+    assert result.device_batch_count == result.history_adjoint_cohort_count == 1
+    assert result.estimated_peak_active_bytes is not None and result.estimated_peak_active_bytes <= _LARGE_BUDGET
+    assert _adam_moment(optimizer, model.history_weight) != 0

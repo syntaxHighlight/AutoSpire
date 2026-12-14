@@ -16,8 +16,9 @@ from autospire.representation.packing import (
     concat_prepared_recipe_batches,
     prepare_recipe_batch,
 )
-from kernels.torch_device import pack_indices_to_device, to_device
+from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
 
+from .frozen_weights import FrozenLinear, refresh_copy
 from .layers import policy_linear, policy_norm
 
 
@@ -56,27 +57,48 @@ class EntityRecipeEncoder(nn.Module):
         self.embedding_compute_dtype = resolved if embedding_precision is None else parse_compute_dtype(embedding_precision)
         self.embedding = nn.Embedding(table_size, self.embedding_width)
         # Keep zero-term recipes zero in both the pooled and projected spaces.
-        self.projection = nn.Linear(self.embedding_width, width, bias=False) if self.embedding_width != width else None
+        self._frozen_embedding: torch.Tensor | None = None
+        self._frozen = False
+        self.projection = FrozenLinear(self.embedding_width, width, bias=False) if self.embedding_width != width else None
         self.normalization = nn.RMSNorm(width, eps=1e-5) if embedding_normalization == "rmsnorm" else None
+
+    def refresh_frozen_weights(self) -> None:
+        with torch.inference_mode(False), torch.no_grad():
+            dtype = self.embedding_compute_dtype
+            if dtype != self.embedding.weight.dtype:
+                self._frozen_embedding = refresh_copy(self._frozen_embedding, self.embedding.weight, dtype)
+            if self.projection is not None:
+                self.projection.refresh(dtype)
+            self._frozen = True
+
+    def disable_frozen_weights(self, *, release: bool) -> None:
+        self._frozen = False
+        if release:
+            self._frozen_embedding = None
+        if self.projection is not None:
+            self.projection.disable(release=release)
 
     def prepare_batch(self, rows: Sequence[RecipeRowGroup]) -> PreparedRecipeBatch:
         """Lay out all groups consecutively, retaining their row counts for routing."""
         return prepare_recipe_batch(rows)
 
-    def encode_prepared(self, batch: PreparedRecipeBatch) -> torch.Tensor:
+    def encode_prepared(self, batch: PreparedRecipeBatch, columns: DeviceColumns | None = None) -> torch.Tensor:
         device = self.embedding.weight.device
         if not batch.indices.size:
             return torch.zeros((batch.row_count, self.width), dtype=self.compute_dtype, device=device)
-        weight = (
-            self.embedding.weight
-            if self.embedding_compute_dtype == self.embedding.weight.dtype
-            else self.embedding.weight.to(self.embedding_compute_dtype)
-        )
-        indices, offsets = pack_indices_to_device((batch.indices, batch.offsets), device, dtype=torch.long)
-        coefficients = (
-            None if batch.coefficients is None
-            else to_device(batch.coefficients, device, dtype=self.embedding_compute_dtype)
-        )
+        if self._frozen and self._frozen_embedding is not None and not torch.is_grad_enabled():
+            weight = self._frozen_embedding
+        else:
+            weight = self.embedding.weight.to(self.embedding_compute_dtype)
+        if columns is None:
+            indices, offsets = pack_indices_to_device((batch.indices, batch.offsets), device, dtype=torch.long)
+            coefficients = (
+                None if batch.coefficients is None
+                else to_device(batch.coefficients, device, dtype=self.embedding_compute_dtype)
+            )
+        else:
+            indices, offsets = columns[batch.indices], columns[batch.offsets]
+            coefficients = None if batch.coefficients is None else columns[batch.coefficients].to(self.embedding_compute_dtype)
         rows = F.embedding_bag(
             indices, weight, offsets, mode="sum", per_sample_weights=coefficients, include_last_offset=True,
         )

@@ -27,6 +27,7 @@ from autospire.representation.packing import (
 )
 from autospire.torch_model.critic import (
     CriticHead,
+    PreparedCriticBatch,
     hl_gauss_bin_centers,
     hl_gauss_cross_entropy,
     hl_gauss_expected_value,
@@ -402,28 +403,26 @@ def test_critic_reuses_visible_relation_encoded_scene_with_stop_gradient_and_hid
         expected_context[out_start:out_start + 1],
         expected_context[out_start + model._entity_offset:out_stop],
     ), dim=0)
-    evaluate_packed = CriticHead.forward_packed
+    evaluate_packed = CriticHead.forward_prepared
     seen_visible_rows: list[bool] = []
 
     def inspect_packed_inputs(
-        head: CriticHead, packed_visible: torch.Tensor, visible_starts: Sequence[int],
+        head: CriticHead, batch: PreparedCriticBatch, packed_visible: torch.Tensor,
         enemy_anchors: torch.Tensor | None, room_anchors: torch.Tensor | None,
-        packed_histories: torch.Tensor, history_count_per_decision: int,
-        inputs: Sequence[CriticInputs], definitions: nn.Embedding,
+        packed_histories: torch.Tensor, definitions: nn.Embedding,
     ) -> torch.Tensor:
-        for lo, hi in zip(visible_starts[:-1], visible_starts[1:], strict=True):
-            assert hi - lo == 5
-            assert torch.allclose(packed_visible[lo:hi], expected_visible, atol=1e-5)
-            seen_visible_rows.append(True)
+        assert batch.packed.public_slots is not None and len(batch.packed.public_slots) == 5
+        assert packed_visible.shape == expected_visible.shape
+        assert torch.allclose(packed_visible, expected_visible, atol=1e-5)
+        seen_visible_rows.append(True)
         # Hidden map_nodes(4, 5) were still embedded on demand as Critic room anchors.
         assert room_anchors is not None and room_anchors.shape == (2, 8)
         return evaluate_packed(
-            head, packed_visible, visible_starts, enemy_anchors, room_anchors,
-            packed_histories, history_count_per_decision, inputs, definitions,
+            head, batch, packed_visible, enemy_anchors, room_anchors, packed_histories, definitions,
         )
 
     with monkeypatch.context() as scoped:
-        scoped.setattr(CriticHead, "forward_packed", inspect_packed_inputs)
+        scoped.setattr(CriticHead, "forward_prepared", inspect_packed_inputs)
         prediction = model.training_critic_values(requests, readout_rows=(readout,), critic_inputs=(private,))
     assert seen_visible_rows == [True]
     assert prediction.shape == (1, model.critic.bins)
@@ -463,7 +462,13 @@ def test_critic_reuses_visible_relation_encoded_scene_with_stop_gradient_and_hid
     assert not torch.allclose(v1, v2, atol=1e-5)
 
 
-def test_recipe_critic_update_with_frozen_history() -> None:
+def test_recipe_critic_update_with_frozen_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from autospire.training import rloo
+
+    transfers = Mock(wraps=rloo.pack_indices_to_device)
+    monkeypatch.setattr(rloo, "pack_indices_to_device", transfers)
     device = default_device()
     model = RecipePolicy(8, 8, operations=("end",), roles=(), critic=CriticConfig(layers=1)).to(device)
     model.requires_grad_(False)
@@ -483,6 +488,8 @@ def test_recipe_critic_update_with_frozen_history() -> None:
         training_memory_budget_bytes=memory_active() + (128 << 20),
     )
     assert metrics.did_update and metrics.critic_decisions == 4
+    # Only Critic steps are active. Both passes must use the same device positions.
+    assert transfers.call_count == metrics.critic_device_batch_count == 1
     assert metrics.history_adjoint_cohort_count == 0
     updated = dict(model.named_parameters())
     assert not torch.equal(updated["critic.readout.bias"], frozen["critic.readout.bias"])
@@ -491,7 +498,7 @@ def test_recipe_critic_update_with_frozen_history() -> None:
             assert torch.equal(updated[name], value), name
 
 
-def test_cached_critic_inputs_match_uncached_logits_and_gradients() -> None:
+def test_cached_critic_inputs_match_uncached_logits_and_gradients(monkeypatch: pytest.MonkeyPatch) -> None:
     device = default_device()
     torch.manual_seed(902)
     model = RecipePolicy(8, 8, operations=("end",), roles=(), critic=CriticConfig(layers=2, readout_layers=2)).to(device)
@@ -525,6 +532,12 @@ def test_cached_critic_inputs_match_uncached_logits_and_gradients() -> None:
     }
 
     model.zero_grad()
+    def unexpected_prepare(*args: object, **kwargs: object) -> None:
+        pytest.fail("Cached Critic backward rebuilt a layout or transferred a constant tensor")
+
+    for name in ("pack_critic_batch", "pack_indices_to_device", "to_device", "packed_scene_readout_attention"):
+        monkeypatch.setattr(f"autospire.torch_model.critic.{name}", unexpected_prepare)
+    monkeypatch.setattr("kernels.torch_scene_attention.PackedSceneAttention.bind", unexpected_prepare)
     r_c = readout.detach().clone().requires_grad_(True)
     v_c = torch.sum(
         model.training_critic_values_cached(cached, requests, readout_rows=(r_c,), critic_inputs=(private,)) ** 2,
@@ -541,3 +554,55 @@ def test_cached_critic_inputs_match_uncached_logits_and_gradients() -> None:
     assert torch.allclose(dr_u, dr_c, atol=1e-6)
     for key, val_u in grads_u.items():
         assert torch.allclose(val_u, grads_c[key], atol=1e-6), key
+
+
+def test_frozen_critic_restores_mixed_hidden_and_visible_anchors() -> None:
+    device = default_device()
+    model = RecipePolicy(
+        8, 16, operations=(), roles=(), heads=2, history_slots=2, compute_dtype=torch.bfloat16,
+        critic=CriticConfig(layers=2), critic_move_count=3,
+    ).to(device)
+    # Only map node 1 is a legal choice. Nodes 0 and 2 are hidden during combat.
+    frame = _decode(
+        _rows(0, 1, 2, 3, 4, 5),
+        wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(rows=[4], minimum=1, maximum=1)),
+        sections=(("combat", 1), ("enemies", 2), ("map_nodes", 3)),
+    )
+    step = RecipeStep(frame, 0, (0,), RecipeTargets((), frame.entities, ()), after=frame)
+    private = CriticInputs(
+        frame.revision, None, None, None, _moves((1, 0), (1, 2)), _rooms((2, 1, 0), (1, 3, 4)),
+    )
+    history = model.history.empty_history(torch.float32)
+    with model.frozen_weights():
+        packed = model._prepare_critic_inputs((step,), (private,), history)
+        entities = model.entities.encode_prepared(model.entities.prepare_batch((frame.entities,))).float()
+    visible = packed.packed_visible
+    assert visible.shape == (5, 16)
+    torch.testing.assert_close(packed.packed_enemy_anchors, torch.stack((visible[3], visible[2])))
+    torch.testing.assert_close(packed.packed_room_anchors, torch.stack((entities[5], visible[4], entities[3])))
+    assert not visible.requires_grad and not model.scene.cuda_graph_stats()["captures"]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Critic BF16 fusion requires CUDA")
+def test_cuda_frozen_critic_projection_norm_matches_eager(monkeypatch: pytest.MonkeyPatch) -> None:
+    torch.manual_seed(587)
+    model = RecipePolicy(
+        8, 64, operations=("end",), roles=(), heads=2, schedule="AB | C",
+        compute_dtype=torch.bfloat16, critic=CriticConfig(layers=2),
+    ).cuda()
+    frame = _decode(_rows(1, 2, 3, 4), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]))
+    step = RecipeStep(frame, 0, None, RecipeTargets((), frame.entities, ()), after=frame)
+    private = CriticInputs(frame.revision, None, None, None, None, None)
+    history = model.history.empty_history(torch.float32)
+
+    def evaluate() -> tuple[torch.Tensor, torch.Tensor]:
+        prepared = model._prepare_critic_inputs((step,), (private,), history)
+        return prepared.packed_visible, model._critic_from_prepared(prepared, history)
+
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    with model.frozen_weights():
+        with monkeypatch.context() as patch:
+            patch.setattr("autospire.torch_model.layers.use_scene_kernels", lambda device: False)
+            expected = evaluate()
+        actual = evaluate()
+    torch.testing.assert_close(actual, expected, rtol=1e-3, atol=1e-3)

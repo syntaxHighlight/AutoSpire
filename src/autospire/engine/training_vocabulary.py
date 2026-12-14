@@ -1,0 +1,176 @@
+"""Compile the native observation projection once per training run."""
+
+import ctypes as ct
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from weakref import finalize
+
+import numpy as np
+
+from autospire.engine.mechanism_review import reviewed_effects
+from autospire.engine.native_inventory import native_inventory
+from autospire.recipes import RecipeRows
+from autospire.representation.symbols import NATIVE_OPERATIONS, OPERATIONS, RELATIONS, ROLES
+
+SECTIONS = tuple("""
+player combat enemies map_nodes relics potions orbs powers intents pets event choices rewards shop parameters
+piles hand draw_pile discard_pile exhaust_pile deck play cards bundle_cards memory selection previews effects other
+""".split())
+_KINDS = """
+player combat enemy summon map_node relic potion orb orb_slots power intent event event_state event_option
+rest_option reward reward_alternative shop_item bundle displayed_variable pile_summary card selection preview
+history_rule history_probability tool board_cell known_draw_position previous_intent effect
+""".split()
+_NUMERIC = """
+hp max_hp block energy max_energy gold stars floor act round cost star_cost base_star_cost upgrade_level amount
+damage hits total_damage price count row col ascension capacity position slot counter stacks remaining replay_count
+enchantment_amount affliction_amount min_total max_total selected_count remaining_required x y draw_order probability
+arrow_capacity available_arrows hits_from_player_this_turn hits_from_allies_this_turn effect.amount
+""".split()
+_FLAGS = """
+known revealed enabled upgraded x_cost stars_x retain exhaust_on_next_play current visited quest_marker complete
+order_known available playable can_finish can_cancel order_matters repetition_allowed can_skip counter_visible
+free_travel lost_hp_this_turn
+""".split()
+_ENUMS = {
+    "zone": "deck hand draw_pile discard_pile exhaust_pile play reward shop offer selection",
+    "room_type": "Monster Elite RestSite Shop Treasure Event Unknown Boss Ancient Unassigned",
+    "rest": "HEAL SMITH DIG LIFT COOK CLONE HATCH EVOLVE KINDLE MEND RESTORE",
+    "hp_display": "Normal InfiniteWithNumbers InfiniteWithoutNumbers",
+    "operation": "move discard upgrade enchant transform remove exhaust unknown",
+    "source": "discard_pile hand deck unknown",
+    "destination": "discard_pile exhaust_pile hand deck removed unknown",
+    "history_rule": "question_previous_shop",
+    "history_probability": "potion_drop question_room",
+    "scope": "before_block monster elite boss combat event shop treasure",
+    "hit_scope": "guaranteed if_hit",
+    "shop_item": "Removal CardRemoval",
+    "reward": "GoldReward CardReward PotionReward RelicReward SpecialCardReward",
+    "tool": "big small",
+    "board_cell": "empty revealed hidden",
+    "reward_alternative": "gold card relic potion",
+}
+
+
+def native_catalog(lib: ct.CDLL, fork: Path) -> dict[str, Any]:
+    """Combine embedded public templates with the tables for the exact same build."""
+    lib.training_catalog.argtypes = []
+    lib.training_catalog.restype = ct.c_char_p
+    catalog = json.loads(lib.training_catalog())
+    inventory = native_inventory(fork, set())
+    for identity in ("game", "adapter"):
+        if catalog[identity] != inventory[identity]:
+            raise ValueError(f"Rust library and installed snapshots disagree on {identity}")
+    definitions = set(catalog["definitions"]) | inventory["sources"].keys()
+    catalog["definitions"] = sorted(definitions)
+    catalog["moves"] = inventory["critic_moves"]
+    catalog["categories"]["intent"] = inventory["intents"]
+    catalog["stats"] = sorted(set(catalog["stats"]).union(["passive", "evoke"], *inventory["power_parameters"].values()))
+    return catalog
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenVocabulary:
+    vocabulary_id: str
+    payload: bytes
+    table_size: int
+    definitions: tuple[str, ...]
+    moves: tuple[str, ...]
+
+
+def compile_vocabulary(
+    catalog: dict[str, Any], effects: dict[str, list[dict[str, str]]],
+    *, transforms: dict[str, str] | None = None,
+) -> FrozenVocabulary:
+    definitions = tuple(sorted(set(catalog["definitions"])))
+    moves = tuple(sorted(set(catalog["moves"])))
+    missing = effects.keys() - set(definitions)
+    if missing:
+        raise ValueError(f"Effect sources absent from native catalog: {sorted(missing)}")
+    numeric: dict[str, str] = dict.fromkeys(_NUMERIC, "signed_log")
+    numeric.update({f"stats.{name}": "signed_log" for name in catalog["stats"]})
+    numeric["probability"] = "linear"
+    if transforms:
+        if unknown := transforms.keys() - numeric.keys():
+            raise ValueError(f"Unknown numeric fields: {sorted(unknown)}")
+        numeric.update(transforms)
+    categories = {key: set(values) for key, values in catalog["categories"].items()}
+    for key, domain in _ENUMS.items():
+        categories.setdefault(key, set()).update(domain.split())
+    for key in _FLAGS:
+        categories[key] = {"true", "false"}
+
+    features = {f"kind:{kind}" for kind in _KINDS}
+    for key, values in categories.items():
+        features.update(f"cat:{key}:{value}" for value in values | {"?"})
+    for field in numeric:
+        features.add(f"num:{field}")
+        features.update(f"state:{field}:{state}" for state in ("unknown", "zero", "na"))
+    for records in effects.values():
+        for record in records:
+            features.update(f"effect:{key}:{value}" for key, value in record.items())
+
+    # Zero is reserved for unavailable private definitions. Published entity rows use 1..N.
+    symbols = [*(f"def:{key}" for key in definitions), *sorted(features)]
+    plan = {
+        "game": catalog["game"], "adapter": catalog["adapter"], "rules": catalog["rules"],
+        "ids": dict(zip(symbols, range(1, len(symbols) + 1), strict=True)),
+        "transforms": numeric, "categories": sorted(categories), "effects": effects,
+        "sections": {name: i for i, name in enumerate(SECTIONS)},
+        "roles": {name: i for i, name in enumerate(ROLES)},
+        "relations": {name: i for i, name in enumerate(RELATIONS)},
+        "moves": {name: i for i, name in enumerate(moves)},
+        "verbs": {verb: OPERATIONS.index(operation) for verb, operation in NATIVE_OPERATIONS.items()},
+        "operations": OPERATIONS,
+    }
+    payload = json.dumps(plan, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return FrozenVocabulary(hashlib.sha256(payload).hexdigest(), payload, len(symbols) + 1, definitions, moves)
+
+
+class InstalledVocabulary:
+    """Own a shared immutable Rust allocation for the lifetime of the policy."""
+
+    def __init__(self, lib: ct.CDLL, plan: FrozenVocabulary) -> None:
+        lib.training_install.argtypes = [ct.c_char_p]
+        lib.training_install.restype = ct.c_void_p
+        lib.training_error.argtypes = []
+        lib.training_error.restype = ct.c_char_p
+        lib.training_release.argtypes = [ct.c_void_p]
+        lib.training_release.restype = None
+        lib.training_inspect.argtypes = [ct.c_void_p, ct.c_char_p]
+        lib.training_inspect.restype = ct.c_void_p
+        lib.training_free_inspection.argtypes = [ct.c_void_p]
+        lib.training_free_inspection.restype = None
+        self.lib = lib
+        self.plan = plan
+        self.ptr = lib.training_install(plan.payload)
+        if not self.ptr:
+            raise ValueError(lib.training_error().decode())
+        finalize(self, lib.training_release, self.ptr)
+
+    @property
+    def vocabulary_id(self) -> str:
+        return self.plan.vocabulary_id
+
+    @property
+    def definitions(self) -> tuple[str, ...]:
+        return self.plan.definitions
+
+    @classmethod
+    def load(cls, lib: ct.CDLL, repository: Path, fork: Path) -> InstalledVocabulary:
+        return cls(lib, compile_vocabulary(native_catalog(lib, fork), reviewed_effects(repository)))
+
+    def inspect(self, record: dict[str, Any]) -> RecipeRows:
+        """Diagnostic only. Project one record through the installed native encoder."""
+        ptr = self.lib.training_inspect(self.ptr, json.dumps(record, allow_nan=False).encode())
+        if not ptr:
+            raise ValueError(self.lib.training_error().decode())
+        try:
+            offsets, ids, weights = json.loads(ct.string_at(ptr))
+        finally:
+            self.lib.training_free_inspection(ptr)
+        return RecipeRows(len(offsets) - 1, np.asarray(offsets, np.uint32), np.asarray(ids, np.uint32),
+                          np.asarray(weights, np.float32))

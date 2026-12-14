@@ -1,0 +1,27 @@
+import os
+
+import pytest
+
+from autospire.host_workers import HostWorkers, host_workers
+
+
+@pytest.mark.parametrize("cpus", [None, 1, 4, 7, 8, 12, 16, 24, 64])
+def test_pools_share_available_cpus(monkeypatch, cpus):
+    for pool in ("RUST", "SETTLE", "PREPARE"):
+        monkeypatch.delenv(f"AUTOSPIRE_{pool}_WORKERS", raising=False)
+    monkeypatch.setattr(os, "process_cpu_count", lambda: cpus)
+    w = host_workers()
+    assert min(w.rust, w.settle, w.prepare) >= 1
+    assert w.rust + w.settle + w.prepare <= max(3, (cpus or 1) - 4)
+    if cpus == 12:
+        assert w == HostWorkers(2, 2, 1)
+
+
+def test_controlled_worker_overrides(monkeypatch):
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 12)
+    for pool, value in zip(("RUST", "SETTLE", "PREPARE"), (8, 4, 4), strict=True):
+        monkeypatch.setenv(f"AUTOSPIRE_{pool}_WORKERS", str(value))
+    assert host_workers() == HostWorkers(8, 4, 4)
+    monkeypatch.setenv("AUTOSPIRE_PREPARE_WORKERS", "0")
+    with pytest.raises(ValueError, match="positive"):
+        host_workers()

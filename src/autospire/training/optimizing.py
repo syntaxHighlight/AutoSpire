@@ -35,17 +35,18 @@ class OptimizerConfigError(ValueError):
 
 def _zeropower_via_newtonschulz5(direction: torch.Tensor, *, steps: int, eps: float = 1e-7) -> torch.Tensor:
     a, b, c = _NS_COEFFS
-    transpose = direction.shape[0] > direction.shape[1]
-    ortho = direction.float().T if transpose else direction.float()
-    peak = ortho.abs().max()
-    # Scale before squaring only at extreme magnitudes so normal gradients keep exact eps=1e-7 behavior.
-    scale = torch.where(peak > 1e15, peak, torch.ones_like(peak))
-    norm = torch.linalg.vector_norm(ortho / scale) * scale
+    transpose = direction.size(-2) > direction.size(-1)
+    ortho = direction.mT if transpose else direction
+    peak = ortho.abs().amax(dim=(-2, -1), keepdim=True)
+    # Scale each matrix independently so an outlier cannot change its peers' eps behavior.
+    scale = torch.where(peak > 1e15, peak, 1.0)
+    norm = torch.linalg.vector_norm(ortho / scale, dim=(-2, -1), keepdim=True) * scale
     ortho = ortho / (norm + eps)
     for _ in range(steps):
-        gram = ortho @ ortho.T
-        ortho = torch.addmm(ortho, torch.addmm(gram, gram, gram, beta=b, alpha=c), ortho, beta=a)
-    return ortho.T if transpose else ortho
+        gram = torch.bmm(ortho, ortho.mT)
+        polynomial = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
+        ortho = torch.baddbmm(ortho, polynomial, ortho, beta=a)
+    return ortho.mT if transpose else ortho
 
 
 class MoonlightMuon(Optimizer):
@@ -105,22 +106,30 @@ class MoonlightMuon(Optimizer):
             nesterov = bool(group["nesterov"])
             ns_steps = int(group["ns_steps"])
             eps = float(group["eps"])
+            batches: dict[tuple[torch.device, torch.dtype, torch.Size], list[torch.Tensor]] = {}
             for param in group["params"]:
-                grad = param.grad
-                if grad is None:
+                if param.grad is None:
                     continue
                 if param.ndim != 2:
                     raise ValueError(f"MoonlightMuon expects 2D parameter, got shape {tuple(param.shape)}")
-                state = self.state[param]
-                if "v" not in state:
-                    state["v"] = torch.zeros_like(param, dtype=torch.float32)
-                buf: torch.Tensor = state["v"]
-                g = grad.float()
-                buf.mul_(beta).add_(g)
-                direction = g.add(buf, alpha=beta) if nesterov else buf
+                batches.setdefault((param.device, param.dtype, param.shape), []).append(param)
+            for (_, dtype, shape), params in batches.items():
+                grads = [p.grad.float() for p in params if p.grad is not None]
+                buffers: list[torch.Tensor] = []
+                for param in params:
+                    state = self.state[param]
+                    if "v" not in state:
+                        state["v"] = torch.zeros_like(param, dtype=torch.float32)
+                    buffers.append(state["v"])
+                torch._foreach_mul_(buffers, beta)
+                torch._foreach_add_(buffers, grads)
+                direction = torch.stack(buffers)
+                if nesterov:
+                    direction = torch.stack(grads).add_(direction, alpha=beta)
                 orthogonal = _zeropower_via_newtonschulz5(direction, steps=ns_steps, eps=eps)
-                scale = 0.2 * sqrt(max(param.shape))
-                param.mul_(1.0 - lr * decay).add_(orthogonal.to(param.dtype), alpha=-(lr * scale))
+                scale = 0.2 * sqrt(max(shape))
+                torch._foreach_mul_(params, 1.0 - lr * decay)
+                torch._foreach_add_(params, orthogonal.to(dtype).contiguous().unbind(), alpha=-(lr * scale))
         return loss
 
 
@@ -179,33 +188,40 @@ class CompanionAdamW(Optimizer):
             eps = float(group["eps"])
             decay = float(group["weight_decay"])
             bias_correction = bool(group["bias_correction"])
+            # Experts can have different CPU step counters after missing an update.
+            batches: dict[tuple[torch.device, torch.dtype, int], list[torch.Tensor]] = {}
             for param in group["params"]:
-                grad = param.grad
-                if grad is None:
+                if param.grad is None:
                     continue
                 state = self.state[param]
                 if "m" not in state:
                     state["step"] = torch.zeros((), dtype=torch.int64)
                     state["m"] = torch.zeros_like(param, dtype=torch.float32)
                     state["v"] = torch.zeros_like(param, dtype=torch.float32)
-                step_t: torch.Tensor = state["step"]
-                m: torch.Tensor = state["m"]
-                v: torch.Tensor = state["v"]
-                step_t.add_(1)
-                g = grad.float()
-                m.mul_(beta1).add_(g, alpha=1.0 - beta1)
-                v.mul_(beta2).addcmul_(g, g, value=1.0 - beta2)
+                state["step"].add_(1)
+                step = int(state["step"].item()) if bias_correction else 0
+                batches.setdefault((param.device, param.dtype, step), []).append(param)
+            for (_, dtype, step), params in batches.items():
+                grads = [p.grad.float() for p in params if p.grad is not None]
+                m = [self.state[p]["m"] for p in params]
+                v = [self.state[p]["v"] for p in params]
+                torch._foreach_mul_(m, beta1)
+                torch._foreach_add_(m, grads, alpha=1.0 - beta1)
+                torch._foreach_mul_(v, beta2)
+                torch._foreach_addcmul_(v, grads, grads, value=1.0 - beta2)
                 if bias_correction:
-                    step_num = int(step_t.item())
-                    c1 = 1.0 - beta1**step_num
-                    c2 = 1.0 - beta2**step_num
-                    step_size = lr / c1
-                    denom = (v / c2).sqrt().add_(eps)
-                    update = m / denom
+                    step_size = lr / (1.0 - beta1**step)
+                    denom = torch._foreach_div(v, 1.0 - beta2**step)
+                    torch._foreach_sqrt_(denom)
                 else:
                     step_size = lr
-                    update = m / v.sqrt().add_(eps)
-                param.mul_(1.0 - lr * decay).add_(update.to(param.dtype), alpha=-step_size)
+                    denom = torch._foreach_sqrt(v)
+                torch._foreach_add_(denom, eps)
+                torch._foreach_mul_(params, 1.0 - lr * decay)
+                updates = torch._foreach_div(m, denom)
+                if dtype != torch.float32:
+                    updates = tuple(u.to(dtype) for u in updates)
+                torch._foreach_add_(params, updates, alpha=-step_size)
         return loss
 
 
@@ -340,6 +356,10 @@ class MoonlightOptimizer:
         self.step_count += 1
 
     def state_tensors(self) -> dict[str, torch.Tensor]:
+        return {name: value.clone() for name, value in self.state_views().items()}
+
+    def state_views(self) -> dict[str, torch.Tensor]:
+        """Borrow live slots for a batched transaction snapshot."""
         tensors: dict[str, torch.Tensor] = {
             "optimizer.step": torch.tensor(self.step_count, dtype=torch.int64),
         }
@@ -348,16 +368,16 @@ class MoonlightOptimizer:
                 name = self._param_to_name[id(param)]
                 for key, value in state.items():
                     if isinstance(value, torch.Tensor):
-                        tensors[f"muon.{name}.{key}"] = value.detach().clone()
+                        tensors[f"muon.{name}.{key}"] = value.detach()
         if self.adamw is not None:
             for param, state in self.adamw.state.items():
                 name = self._param_to_name[id(param)]
                 for key, value in state.items():
                     if isinstance(value, torch.Tensor):
-                        tensors[f"adamw.{name}.{key}"] = value.detach().clone()
+                        tensors[f"adamw.{name}.{key}"] = value.detach()
         return tensors
 
-    def load_state_tensors(self, tensors: Mapping[str, torch.Tensor]) -> None:
+    def load_state_tensors(self, tensors: Mapping[str, torch.Tensor], *, rollback_lr: float | None = None) -> None:
         if self.muon is not None:
             self.muon.state.clear()
         if self.adamw is not None:
@@ -377,7 +397,7 @@ class MoonlightOptimizer:
                 continue
             target_device = torch.device("cpu") if slot == "step" else param.device
             sub.state[param][slot] = value.detach().to(device=target_device).clone()
-        self._apply_lr(self._scheduled_lr(self.step_count))
+        self._apply_lr(self._scheduled_lr(self.step_count) if rollback_lr is None else rollback_lr)
 
     def all_state_tensors(self) -> list[torch.Tensor]:
         out: list[torch.Tensor] = []

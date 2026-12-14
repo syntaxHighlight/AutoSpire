@@ -1,0 +1,214 @@
+"""Exercise the production lease, worker and borrowed-frame lifetimes together."""
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from autospire.engine.rust_session import _library_filename, _load_rust_library
+from autospire.engine.session import EngineOptions, EnginePool, StartedRecipeRun
+from autospire.engine.training_vocabulary import InstalledVocabulary
+from autospire.engine.transport import EngineError
+from autospire.recipes import DecisionRecipes, RecipeVocabulary
+
+ROOT = Path(__file__).resolve().parents[2]
+FORK = ROOT / "vendor" / "spire-sim"
+OPTIONS = EngineOptions(repository=ROOT, fork=FORK)
+
+
+@pytest.fixture(scope="module")
+def vocabulary() -> RecipeVocabulary:
+    library = FORK / "target" / "campaign" / "release" / _library_filename()
+    if not library.is_file():
+        pytest.skip("compiled libspire_native not present")
+    installed = InstalledVocabulary.load(_load_rust_library(str(library)), ROOT, FORK)
+    return RecipeVocabulary(installed, installed.plan.table_size)
+
+
+def _root(start: StartedRecipeRun, vocabulary: RecipeVocabulary) -> DecisionRecipes:
+    assert not isinstance(start.body, dict)
+    (decision,) = start.body.bind(vocabulary)
+    return decision
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_batched_leases_refill_before_peers_finish(
+    vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch, workers: int,
+) -> None:
+    monkeypatch.setenv("AUTOSPIRE_RUST_WORKERS", str(workers))
+
+    async def exercise() -> None:
+        async with asyncio.timeout(20), EnginePool(OPTIONS, 4) as pool:
+            leases = [await pool.acquire() for _ in range(4)]
+            seeds = [f"pool-{workers}-{i}" for i in range(4)]
+            starts = await asyncio.gather(*(lease.start_recipe_run(seed, vocabulary)
+                                            for lease, seed in zip(leases, seeds, strict=True)))
+            assert [start.effective.seed for start in starts] == seeds
+            roots = [_root(start, vocabulary) for start in starts]
+            first_stats = pool.native_stats()
+            assert first_stats["workers"] == workers
+            assert first_stats["peak_jobs"] == first_stats["capacity"] == 4
+            assert first_stats["submissions"] == 1
+            assert len({decision.revision for decision in roots}) == 4
+            waiting = asyncio.create_task(pool.acquire())
+            await asyncio.sleep(0)
+            assert not waiting.done()
+            await leases[0].release(reuse=True)
+            async with await waiting as fresh:
+                refill = await fresh.start_recipe_run(f"refill-{workers}", vocabulary)
+                assert refill.reused
+                for stale in roots[:2]:
+                    with pytest.raises(EngineError, match="revision"):
+                        await fresh.session.send_recipe_action(stale.revision, 0)
+                replies = await asyncio.gather(
+                    fresh.session.send_recipe_action(_root(refill, vocabulary).revision, 0),
+                    *(lease.session.send_recipe_action(root.revision, 0)
+                      for lease, root in zip(leases[1:], roots[1:], strict=True)),
+                )
+                for reply, previous in zip(replies, [_root(refill, vocabulary), *roots[1:]], strict=True):
+                    assert not isinstance(reply.body, dict)
+                    (after,) = reply.body.bind(vocabulary, previous)
+                    assert after.revision != previous.revision
+            stats = pool.native_stats()
+            assert stats["jobs"] == 9
+            assert stats["submissions"] == 3
+            assert 0 < stats["peak_frame_bytes"] <= stats["frame_budget_bytes"]
+
+    asyncio.run(exercise())
+
+
+def test_cancellation_and_shutdown_drain_busy_sessions(vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTOSPIRE_RUST_WORKERS", "1")
+
+    async def exercise() -> None:
+        retained = []
+        for cycle in range(3):
+            async with asyncio.timeout(20), EnginePool(OPTIONS, 2) as pool:
+                a, b = await pool.acquire(), await pool.acquire()
+                cancelled = asyncio.create_task(a.start_recipe_run(f"cancel-{cycle}", vocabulary))
+                peer = asyncio.create_task(b.start_recipe_run(f"peer-{cycle}", vocabulary))
+                # Yield to both submissions before their completion callback can run.
+                await asyncio.sleep(0)
+                assert pool.native_stats()["peak_jobs"] == 2
+                cancelled.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await cancelled
+                assert not a.session.can_reuse
+                indices = _root(await peer, vocabulary).entities.parts[0].indices[:]
+                assert indices.size and not indices.flags.writeable
+                retained.append((indices, indices.copy()))
+                del indices, peer
+                await b.release(reuse=True)
+                replacement = await pool.acquire()
+                restarted = await replacement.start_recipe_run(f"reset-{cycle}", vocabulary)
+                assert restarted.reused
+                waiting = asyncio.create_task(pool.acquire())
+                advancing = asyncio.create_task(
+                    replacement.session.send_recipe_action(_root(restarted, vocabulary).revision, 0)
+                )
+                await asyncio.sleep(0)
+                assert not waiting.done()
+                await pool.close()
+                with pytest.raises(EngineError, match="closed"):
+                    await waiting
+                # Completion may win the race with shutdown.
+                outcome, = await asyncio.gather(advancing, return_exceptions=True)
+                if isinstance(outcome, BaseException):
+                    assert isinstance(outcome, EngineError)
+                    assert "cancel" in str(outcome).lower() or "stop" in str(outcome).lower()
+            for view, snapshot in retained:
+                assert (view == snapshot).all()
+
+    asyncio.run(exercise())
+
+
+def test_retained_frame_budget_releases_with_last_array(vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTOSPIRE_RUST_FRAME_MIB", "1")
+
+    async def exercise() -> None:
+        async with asyncio.timeout(30), EnginePool(OPTIONS, 1, max_reuses=None) as pool:
+            retained = []
+            with pytest.raises(EngineError, match="frame budget"):
+                for i in range(1024):
+                    async with await pool.acquire() as lease:
+                        start = await lease.start_recipe_run(f"pressure-{i}", vocabulary)
+                        retained.append(_root(start, vocabulary).entities.parts[0].indices[:1])
+                        del start
+                        await lease.release(reuse=True)
+            stats = pool.native_stats()
+            assert stats["frame_budget_bytes"] == 1 << 20
+            assert len(retained) > 1
+            assert 0 < stats["peak_frame_bytes"] <= stats["frame_budget_bytes"]
+            retained.clear()
+            async with await pool.acquire() as lease:
+                recovered = await lease.start_recipe_run("pressure-released", vocabulary)
+                assert _root(recovered, vocabulary).entities.row_count > 0
+
+    asyncio.run(exercise())
+
+
+def test_shutdown_drains_a_cancelled_borrow(vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancel every task, including a submitter already awaiting a worker reply."""
+    from threading import Event
+
+    from autospire.engine.rust_session import RustEngineSession
+
+    entered, unblock = Event(), Event()
+    assert isinstance(vocabulary.message, InstalledVocabulary)
+    lib = vocabulary.message.lib
+    take = lib.training_pool_take
+
+    def delayed_take(*args):
+        entered.set()
+        assert unblock.wait(5)
+        return take(*args)
+
+    monkeypatch.setattr(lib, "training_pool_take", delayed_take)
+
+    async def exercise() -> None:
+        async with asyncio.timeout(10), await RustEngineSession.launch(OPTIONS) as session:
+            await session.install_recipe_vocabulary(vocabulary.message)
+            baseline = asyncio.all_tasks()
+            start = asyncio.create_task(session.start_recipe_run("cancel-drain"))
+            try:
+                assert await asyncio.to_thread(entered.wait, 5)
+                for task in asyncio.all_tasks() - baseline:
+                    task.cancel()
+            finally:
+                unblock.set()
+            with pytest.raises(asyncio.CancelledError):
+                await start
+            assert not session.can_reuse
+
+    asyncio.run(exercise())
+
+
+def test_streaming_diagnostic_releases_native_frames(
+    vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from autospire.rollouts.recipe_collection import collect_recipe_diagnostic
+
+    monkeypatch.setenv("AUTOSPIRE_RUST_FRAME_MIB", "1")
+
+    async def exercise() -> None:
+        result = await collect_recipe_diagnostic(
+            OPTIONS, output=tmp_path / "diagnostic", seeds=["stream-diagnostic"], lanes=1, decision_budget=512,
+        )
+        assert result["failed_episodes"] == 0
+        assert result["verified_training_eligible_runs"] == 1
+
+    asyncio.run(exercise())
+
+
+def test_pool_close_after_failed_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail() -> None:
+        raise AttributeError("missing native symbol")
+
+    async def exercise() -> None:
+        pool = EnginePool(OPTIONS, 1)
+        monkeypatch.setattr(pool, "_launch", fail)
+        with pytest.raises(AttributeError, match="missing native symbol"):
+            await pool.acquire()
+        await asyncio.wait_for(pool.close(), 0.5)
+
+    asyncio.run(exercise())

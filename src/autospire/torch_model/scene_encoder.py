@@ -12,10 +12,12 @@ import torch.nn.functional as F
 from numpy.typing import NDArray
 from torch import nn
 
+from autospire.engine.native_batch import Segment, relocate
 from autospire.representation.scene_layout import LEAF_FOLD_KINDS, SceneEncoding
-from kernels.torch_device import pack_floats_to_device, pack_indices_to_device
+from kernels.actor import use_scene_kernels
+from kernels.torch_device import DeviceColumns, to_device
 
-from .layers import policy_linear, policy_norm, sinusoidal_positions
+from .layers import policy_linear, policy_norm, select_rows, sinusoidal_positions
 
 _FOLD_KIND_IDS = {kind: idx for idx, kind in enumerate(LEAF_FOLD_KINDS)}
 
@@ -117,6 +119,19 @@ def _scatter_weighted(
     return summed
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class PreparedScene:
+    starts: tuple[int, ...]
+    indices: NDArray[np.int64] | None
+    lengths: list[int]
+    weights: NDArray[np.float32] | None
+    sizes: list[int]
+    folds: list[tuple[int, int, int, int, int]]
+    owner: tuple[int, int, int] | None
+    maps: list[tuple[int, int, int, int]]
+    relations: tuple[int, int, int, int, int, int, int] | None
+
+
 class SceneEncoder(nn.Module):
     def __init__(self, width: int, relation_ids: dict[str, int]) -> None:
         super().__init__()
@@ -141,9 +156,6 @@ class SceneEncoder(nn.Module):
         self.map_down = nn.Linear(width, width, bias=False)
         self.output_norm = nn.RMSNorm(width, eps=1e-5)
 
-    def rollout_work(self, layout: SceneEncoding) -> int:
-        return layout.message_count
-
     def precompile(self, layout: SceneEncoding) -> None:
         """Pre-pack a scene's edge arrays on CPU worker threads before GPU batching."""
         _compile_scene_edges(layout, self._relation_ids)
@@ -161,152 +173,209 @@ class SceneEncoder(nn.Module):
         self, layouts: Sequence[SceneEncoding], entities: torch.Tensor,
     ) -> tuple[torch.Tensor, tuple[int, ...]]:
         """Encode leaf folds, owner tags, map topology, bidirectional relations, and output norm."""
-        starts = tuple(accumulate((layout.row_count for layout in layouts), initial=0))
-        if not layouts:
-            return entities, starts
-        if starts[-1] != len(entities):
-            raise ValueError("Packed entity rows must match the scene encoding row counts")
+        return self.encode_prepared(self.prepare(layouts), entities)
 
-        total_rows, width = entities.shape
-        device = entities.device
-        scene_starts = starts[:-1]
+    def prepare(self, layouts: Sequence[SceneEncoding]) -> PreparedScene:
+        """Relocate CPU columns and compute degree weights before device dispatch."""
+        starts = tuple(accumulate((layout.row_count for layout in layouts), initial=0))
+        total_rows = starts[-1]
+        scene_spans = tuple(zip(starts[:-1], starts[1:], strict=True))
         compiled_list = [_compile_scene_edges(layout, self._relation_ids) for layout in layouts]
 
-        # Collect all index and float buffers across all stages so host->device uses at most 2 transfers total.
-        int_bufs: list[NDArray[np.int64]] = []
-        flt_bufs: list[NDArray[np.float32]] = []
+        # Plan all stages first. Rust relocates the indices directly into transfer order.
+        spans: list[Segment] = []
+        lengths: list[int] = []
+        floats: list[list[NDArray[np.float32]] | tuple[int, float]] = []
 
-        def add_int(arr: NDArray[np.int64]) -> int:
-            idx = len(int_bufs)
-            int_bufs.append(arr)
-            return idx
+        def add_int(parts: list[Segment]) -> int:
+            spans.extend(parts)
+            lengths.append(sum(len(data) for data, _, _ in parts))
+            return len(lengths) - 1
 
-        def add_flt(arr: NDArray[np.float32]) -> int:
-            idx = len(flt_bufs)
-            flt_bufs.append(arr)
-            return idx
+        def add_flt(parts: list[NDArray[np.float32]] | tuple[int, float]) -> int:
+            # A tuple denotes degree weights derived from a relocated index column.
+            floats.append(parts)
+            return len(floats) - 1
 
         # 1. Leaf fold depths
         max_depth = max((len(c.fold_depths) for c in compiled_list), default=0)
         fold_specs: list[tuple[int, int, int, int, int]] = []
         for depth in range(max_depth):
-            src_parts: list[NDArray[np.int64]] = []
-            tgt_parts: list[NDArray[np.int64]] = []
-            knd_parts: list[NDArray[np.int64]] = []
+            src_parts: list[Segment] = []
+            tgt_parts: list[Segment] = []
+            knd_parts: list[Segment] = []
             pos_parts: list[NDArray[np.float32]] = []
-            for comp, start in zip(compiled_list, scene_starts, strict=True):
+            for comp, (start, stop) in zip(compiled_list, scene_spans, strict=True):
                 if depth < len(comp.fold_depths):
                     level = comp.fold_depths[depth]
                     if level is not None:
                         s_arr, t_arr, k_arr, p_arr = level
-                        src_parts.append(s_arr + start if start else s_arr)
-                        tgt_parts.append(t_arr + start if start else t_arr)
-                        knd_parts.append(k_arr)
+                        src_parts.append((s_arr, start, stop))
+                        tgt_parts.append((t_arr, start, stop))
+                        knd_parts.append((k_arr, 0, -1))
                         pos_parts.append(p_arr)
             if src_parts:
-                src_np = src_parts[0] if len(src_parts) == 1 else np.concatenate(src_parts)
-                tgt_np = tgt_parts[0] if len(tgt_parts) == 1 else np.concatenate(tgt_parts)
-                knd_np = knd_parts[0] if len(knd_parts) == 1 else np.concatenate(knd_parts)
-                pos_np = pos_parts[0] if len(pos_parts) == 1 else np.concatenate(pos_parts)
+                source = add_int(src_parts)
                 fold_specs.append((
-                    add_int(src_np),
-                    add_int(tgt_np),
-                    add_int(knd_np),
-                    add_flt(pos_np),
-                    add_flt(_edge_inv_sqrt(total_rows, src_np)),
+                    source, add_int(tgt_parts), add_int(knd_parts), add_flt(pos_parts), add_flt((source, 1.0)),
                 ))
 
         # 2. Owner tags
-        tag_row_parts: list[NDArray[np.int64]] = []
-        tag_val_parts: list[NDArray[np.int64]] = []
+        tag_row_parts: list[Segment] = []
+        tag_val_parts: list[Segment] = []
         max_tag = -1
-        for comp, start in zip(compiled_list, scene_starts, strict=True):
+        for comp, (start, stop) in zip(compiled_list, scene_spans, strict=True):
             if comp.tag_rows is not None and comp.tag_vals is not None:
-                tag_row_parts.append(comp.tag_rows + start if start else comp.tag_rows)
-                tag_val_parts.append(comp.tag_vals)
+                tag_row_parts.append((comp.tag_rows, start, stop))
+                tag_val_parts.append((comp.tag_vals, 0, -1))
                 if comp.max_tag > max_tag:
                     max_tag = comp.max_tag
         owner_spec: tuple[int, int, int] | None = None
         if tag_row_parts:
-            tr_np = tag_row_parts[0] if len(tag_row_parts) == 1 else np.concatenate(tag_row_parts)
-            tv_np = tag_val_parts[0] if len(tag_val_parts) == 1 else np.concatenate(tag_val_parts)
-            owner_spec = (add_int(tr_np), add_int(tv_np), max_tag + 1)
+            owner_spec = (add_int(tag_row_parts), add_int(tag_val_parts), max_tag + 1)
 
         # 3. Map topology propagation
         max_hops = max((c.map_hops for c in compiled_list), default=0)
         map_specs: list[tuple[int, int, int, int]] = []
         for hop in range(max_hops):
-            p_parts: list[NDArray[np.int64]] = []
-            c_parts: list[NDArray[np.int64]] = []
-            for comp, start in zip(compiled_list, scene_starts, strict=True):
+            # Until some scene finishes propagation the topology and degree
+            # weights are identical. Reuse their packed device buffers.
+            if hop and all(comp.map_hops != hop for comp in compiled_list):
+                map_specs.append(map_specs[-1])
+                continue
+            p_parts: list[Segment] = []
+            c_parts: list[Segment] = []
+            for comp, (start, stop) in zip(compiled_list, scene_spans, strict=True):
                 if hop < comp.map_hops and comp.map_src is not None and comp.map_dst is not None:
-                    p_parts.append(comp.map_src + start if start else comp.map_src)
-                    c_parts.append(comp.map_dst + start if start else comp.map_dst)
+                    p_parts.append((comp.map_src, start, stop))
+                    c_parts.append((comp.map_dst, start, stop))
             if p_parts:
-                p_np = p_parts[0] if len(p_parts) == 1 else np.concatenate(p_parts)
-                c_np = c_parts[0] if len(c_parts) == 1 else np.concatenate(c_parts)
-                map_specs.append((
-                    add_int(p_np),
-                    add_int(c_np),
-                    add_flt(0.5 * _edge_inv_sqrt(total_rows, p_np)),
-                    add_flt(0.5 * _edge_inv_sqrt(total_rows, c_np)),
-                ))
+                parent, child = add_int(p_parts), add_int(c_parts)
+                map_specs.append((parent, child, add_flt((parent, 0.5)), add_flt((child, 0.5))))
 
         # 4. Bidirectional relations
-        rel_src_parts: list[NDArray[np.int64]] = []
-        rel_tgt_parts: list[NDArray[np.int64]] = []
-        rel_knd_parts: list[NDArray[np.int64]] = []
+        rel_src_parts: list[Segment] = []
+        rel_tgt_parts: list[Segment] = []
+        rel_knd_parts: list[Segment] = []
         rel_pos_parts: list[NDArray[np.float32]] = []
-        for comp, start in zip(compiled_list, scene_starts, strict=True):
+        for comp, (start, stop) in zip(compiled_list, scene_spans, strict=True):
             if comp.rel_src is not None and comp.rel_tgt is not None and comp.rel_kind is not None and comp.rel_pos_mod is not None:
-                rel_src_parts.append(comp.rel_src + start if start else comp.rel_src)
-                rel_tgt_parts.append(comp.rel_tgt + start if start else comp.rel_tgt)
-                rel_knd_parts.append(comp.rel_kind)
+                rel_src_parts.append((comp.rel_src, start, stop))
+                rel_tgt_parts.append((comp.rel_tgt, start, stop))
+                rel_knd_parts.append((comp.rel_kind, 0, -1))
                 rel_pos_parts.append(comp.rel_pos_mod)
         rel_spec: tuple[int, int, int, int, int, int, int] | None = None
         if rel_src_parts:
-            src_np = rel_src_parts[0] if len(rel_src_parts) == 1 else np.concatenate(rel_src_parts)
-            tgt_np = rel_tgt_parts[0] if len(rel_tgt_parts) == 1 else np.concatenate(rel_tgt_parts)
-            knd_np = rel_knd_parts[0] if len(rel_knd_parts) == 1 else np.concatenate(rel_knd_parts)
-            pos_np = rel_pos_parts[0] if len(rel_pos_parts) == 1 else np.concatenate(rel_pos_parts)
+            source, target = add_int(rel_src_parts), add_int(rel_tgt_parts)
             rel_spec = (
-                add_int(src_np),
-                add_int(tgt_np),
-                add_int(knd_np),
-                add_flt(pos_np),
-                add_flt(0.5 * _edge_inv_sqrt(total_rows, src_np)),
-                add_flt(0.5 * _edge_inv_sqrt(total_rows, tgt_np)),
-                int(src_np.size),
+                source, target, add_int(rel_knd_parts), add_flt(rel_pos_parts),
+                add_flt((source, 0.5)), add_flt((target, 0.5)), lengths[source],
             )
 
-        int_t = pack_indices_to_device(int_bufs, device, dtype=torch.long) if int_bufs else ()
-        flt_t = pack_floats_to_device(flt_bufs, device) if flt_bufs else ()
+        indices = packed_weights = None
+        sizes: list[int] = []
+        if spans:
+            indices = relocate(spans, readonly=False)
+            if floats:
+                offsets = tuple(accumulate(lengths, initial=0))
+                parts: list[NDArray[np.float32]] = []
+                for spec in floats:
+                    if isinstance(spec, tuple):
+                        col, scale = spec
+                        weights = _edge_inv_sqrt(total_rows, indices[offsets[col]:offsets[col + 1]])
+                        weights *= scale
+                        parts.append(weights)
+                        sizes.append(weights.size)
+                    else:
+                        parts.extend(spec)
+                        sizes.append(sum(arr.size for arr in spec))
+                packed_weights = np.concatenate(parts)
+        return PreparedScene(starts, indices, lengths, packed_weights, sizes, fold_specs, owner_spec, map_specs, rel_spec)
+
+    def encode_prepared(
+        self, prepared: PreparedScene, entities: torch.Tensor, columns: DeviceColumns | None = None,
+    ) -> tuple[torch.Tensor, tuple[int, ...]]:
+        starts = prepared.starts
+        if len(starts) == 1:
+            return entities, starts
+        if starts[-1] != len(entities):
+            raise ValueError("Packed entity rows must match the scene encoding row counts")
+        total_rows, width = entities.shape
+        device = entities.device
+        int_t = flt_t = ()
+        if prepared.indices is not None:
+            indices = columns[prepared.indices] if columns else to_device(prepared.indices, device, dtype=torch.long)
+            int_t = indices.split(prepared.lengths)
+        if prepared.weights is not None:
+            weights = columns[prepared.weights] if columns else to_device(prepared.weights, device, dtype=torch.float32)
+            flt_t = weights.split(prepared.sizes)
+        fold_specs, owner_spec = prepared.folds, prepared.owner
+        map_specs, rel_spec = prepared.maps, prepared.relations
 
         # Stay in FP32 across all message-passing stages to avoid repeated BF16 round-trip rounding.
         dtype = entities.dtype
+
+        fused = use_scene_kernels(device) and total_rows > 0
         cur = entities.float()
+        if fused:
+            from kernels import _triton_actor
+
+            cur = cur.contiguous()
 
         if fold_specs:
             rel_pos_w = self.relation_position.float()
             for i_src, i_tgt, i_kind, f_pos, f_scale in fold_specs:
                 kind_idx = int_t[i_kind]
+                if fused:
+                    inputs = _triton_actor.fold_input(
+                        cur, int_t[i_tgt], kind_idx, flt_t[f_pos], self.fold_kind_scale.weight, rel_pos_w,
+                    )
+                    cur = _triton_actor.scatter_silu(
+                        cur, policy_linear(self.fold_projection, inputs), int_t[i_src], flt_t[f_scale],
+                        kinds=kind_idx, bias=self.fold_kind_bias.weight,
+                    )
+                    continue
                 order = 1.0 + self.fold_kind_scale(kind_idx).float() + flt_t[f_pos][:, None] * rel_pos_w
-                projected = policy_linear(self.fold_projection, cur[int_t[i_tgt]] * order)
+                projected = policy_linear(self.fold_projection, select_rows(cur, int_t[i_tgt]) * order)
                 messages = F.silu(projected + self.fold_kind_bias(kind_idx).float())
                 cur = cur + _scatter_weighted(total_rows, int_t[i_src], messages, flt_t[f_scale], width)
 
         if owner_spec is not None:
             i_rows, i_tags, table_len = owner_spec
-            table = self._owner_tag_table(table_len, device) * self.owner_tag_weight.float()
-            cur = cur.index_add(0, int_t[i_rows], table[int_t[i_tags]])
+            table = self._owner_tag_table(table_len, device)
+            if fused and not torch.is_grad_enabled():
+                # Casting, contiguous conversion or a fold already produced private storage.
+                if cur is entities:
+                    cur = cur.clone()
+                _triton_actor.add_owner_tags_(cur, int_t[i_rows], int_t[i_tags], table, self.owner_tag_weight)
+            else:
+                weighted = table * self.owner_tag_weight.float()
+                cur = cur.index_add(0, int_t[i_rows], select_rows(weighted, int_t[i_tags]))
 
         for i_p, i_c, f_ps, f_cs in map_specs:
             p_idx, c_idx = int_t[i_p], int_t[i_c]
-            up_msg = F.silu(policy_linear(self.map_up, cur[c_idx])) * flt_t[f_ps][:, None]
-            down_msg = F.silu(policy_linear(self.map_down, cur[p_idx])) * flt_t[f_cs][:, None]
+            if fused:
+                cur = _triton_actor.scatter_silu(
+                    cur, policy_linear(self.map_up, select_rows(cur, c_idx)), p_idx, flt_t[f_ps],
+                    down=policy_linear(self.map_down, select_rows(cur, p_idx)), children=c_idx, child_scale=flt_t[f_cs],
+                )
+                continue
+            up_msg = F.silu(policy_linear(self.map_up, select_rows(cur, c_idx))) * flt_t[f_ps][:, None]
+            down_msg = F.silu(policy_linear(self.map_down, select_rows(cur, p_idx))) * flt_t[f_cs][:, None]
             update = torch.zeros((total_rows, width), dtype=torch.float32, device=device)
             update.index_add_(0, torch.cat((p_idx, c_idx), dim=0), torch.cat((up_msg, down_msg), dim=0))
             cur = cur + update
+
+        if fused:
+            residual = None
+            if rel_spec is not None:
+                i_src, i_tgt, i_kind, f_pos, f_ss, f_ts, _ = rel_spec
+                residual = _triton_actor.relations(
+                    policy_linear(self.relation_source, cur), policy_linear(self.relation_target, cur),
+                    int_t[i_src], int_t[i_tgt], int_t[i_kind], flt_t[f_pos], flt_t[f_ss], flt_t[f_ts],
+                    self.relation_embeddings.weight, self.relation_position, self.reverse_relation_bias,
+                )
+            return _triton_actor.norm(cur, residual, self.output_norm, dtype), starts
 
         if rel_spec is not None:
             i_src, i_tgt, i_kind, f_pos, f_ss, f_ts, edge_count = rel_spec
@@ -315,10 +384,10 @@ class SceneEncoder(nn.Module):
             if total_rows <= 2 * edge_count:
                 all_src = policy_linear(self.relation_source, cur)
                 all_tgt = policy_linear(self.relation_target, cur)
-                fwd_sum = all_src[src_idx] + all_tgt[tgt_idx]
-                bwd_sum = all_src[tgt_idx] + all_tgt[src_idx]
+                fwd_sum = select_rows(all_src, src_idx) + select_rows(all_tgt, tgt_idx)
+                bwd_sum = select_rows(all_src, tgt_idx) + select_rows(all_tgt, src_idx)
             else:
-                both = torch.cat((cur[src_idx], cur[tgt_idx]), dim=0)
+                both = torch.cat((select_rows(cur, src_idx), select_rows(cur, tgt_idx)), dim=0)
                 proj_s = policy_linear(self.relation_source, both)
                 proj_t = policy_linear(self.relation_target, both)
                 fwd_sum = proj_s[:edge_count] + proj_t[edge_count:]

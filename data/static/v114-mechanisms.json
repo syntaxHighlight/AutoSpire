@@ -1,0 +1,5542 @@
+{
+  "version": "v0.114.0",
+  "game": "ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d",
+  "adapter": "acd8967f9c9303beae7c2bc06f4bdc557d5d995b688f8c1807b85ee2c865f205",
+  "build": "7d6d9e97d5a21e307c4afcd0b2d3eca1c4fecbbb",
+  "scope": "Direct on-play, on-use and before-combat effects. Every absent definition is unreviewed.",
+  "excluded": {
+    "CARD.GO_FOR_THE_EYES": "Weak needs an attack intent. Do not read internal intent to specialize the effect.",
+    "CARD.UPROOT": "Vulnerable depends on dislodge_until_free. No public result at decision time.",
+    "RELIC.PANTOGRAPH": "listener_pantograph is disabled in v0.114. Reject the room-entry trigger.",
+    "RELIC.BOOK_OF_FIVE_RINGS": "Do not assume counter reset. The new listener uses modulo.",
+    "POWER.PLATING_POWER": "The player turn gate changed. Reassess the trigger separately."
+  },
+  "reviews": {
+    "CARD.ABRASIVE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/abrasive.rs#play_abrasive",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "DexterityPower",
+          "target": "self",
+          "object": "POWER.DEXTERITY_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "ThornsPower",
+          "target": "self",
+          "object": "POWER.THORNS_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ACCELERANT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/accelerant.rs#play_accelerant",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Accelerant",
+          "target": "self",
+          "object": "POWER.ACCELERANT_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ACCURACY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/accuracy.rs#play_accuracy",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "AccuracyPower",
+          "target": "self",
+          "object": "POWER.ACCURACY_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ACROBATICS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/acrobatics.rs#play_acrobatics",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ADAPTIVE_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/adaptive_strike.rs#play_adaptive_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ADRENALINE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/adrenaline.rs#play_adrenaline",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.AFTERIMAGE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/afterimage.rs#play_afterimage",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "AfterimagePower",
+          "target": "self",
+          "object": "POWER.AFTERIMAGE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.AFTERLIFE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/afterlife.rs#play_afterlife",
+      "effects": [
+        {
+          "operation": "summon",
+          "parameter": "Summon",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ALIGNMENT": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/regent/alignment.rs#play_alignment",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ALL_FOR_ONE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/all_for_one.rs#play_all_for_one",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ANGER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/anger.rs#play_anger",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ANTICIPATE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/silent/anticipate.rs#play_anticipate",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "DexterityPower",
+          "target": "self",
+          "object": "POWER.DEXTERITY_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "DexterityPower",
+          "target": "self",
+          "object": "POWER.ANTICIPATE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.APPARITION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/colorless/apparition.rs#play_apparition",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "IntangiblePower",
+          "target": "self",
+          "object": "POWER.INTANGIBLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ARMAMENTS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/armaments.rs#play_armaments",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ARROW_STAB": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/arrows.rs#play_arrow_stab",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ARSENAL": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/arsenal.rs#play_arsenal",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "ArsenalPower",
+          "target": "self",
+          "object": "POWER.ARSENAL_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ASSASSINATE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/silent/assassinate.rs#play_assassinate",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ASTRAL_PULSE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/astral_pulse.rs#play_astral_pulse",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BACKFLIP": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/silent/backflip.rs#play_backflip",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BACKSTAB": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/backstab.rs#play_backstab",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BALL_LIGHTNING": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/ball_lightning.rs#play_ball_lightning",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BANSHEES_CRY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/banshees_cry.rs#play_banshees_cry",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BASH": {
+      "status": "reviewed",
+      "rule": "sts2-core/src/card_effects.rs#play_bash",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BATTLE_TRANCE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/battle_trance.rs#play_battle_trance",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BEAM_CELL": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/defect/beam_cell.rs#play_beam_cell",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BEAT_INTO_SHAPE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/beat_into_shape.rs#play_beat_into_shape",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BIASED_COGNITION": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/biased_cognition.rs#play_biased_cognition",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "BiasedCognitionPower",
+          "target": "self",
+          "object": "POWER.BIASED_COGNITION_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BIG_BANG": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/big_bang.rs#play_big_bang",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BLACK_HOLE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/black_hole.rs#play_black_hole",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "BlackHolePower",
+          "target": "self",
+          "object": "POWER.BLACK_HOLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BLIGHT_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/blight_strike.rs#play_blight_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BLOODLETTING": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/ironclad/bloodletting.rs#play_bloodletting",
+      "effects": [
+        {
+          "operation": "lose_hp",
+          "parameter": "HpLoss",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BLOOD_WALL": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/blood_wall.rs#play_blood_wall",
+      "effects": [
+        {
+          "operation": "lose_hp",
+          "parameter": "HpLoss",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BLUDGEON": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/bludgeon.rs#play_bludgeon",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BLUR": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/blur.rs#play_blur",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BODYGUARD": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/necrobinder/bodyguard.rs#play_bodyguard",
+      "effects": [
+        {
+          "operation": "summon",
+          "parameter": "Summon",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BOLAS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/bolas.rs#play_bolas",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BOMBARDMENT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/bombardment.rs#play_bombardment",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BOOST_AWAY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/boost_away.rs#play_boost_away",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BOOT_SEQUENCE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/boot_sequence.rs#play_boot_sequence",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BORROWED_TIME": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/borrowed_time.rs#play_borrowed_time",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BOUNCE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/misc.rs#play_bounce",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "StretchPower",
+          "target": "self",
+          "object": "POWER.STRETCH_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BOW_SMACK": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/arrows.rs#play_bow_smack",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BRAND": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/brand.rs#play_brand",
+      "effects": [
+        {
+          "operation": "lose_hp",
+          "parameter": "HpLoss",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BREAK": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/ironclad/break.rs#play_break",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BREAKTHROUGH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/breakthrough.rs#play_breakthrough",
+      "effects": [
+        {
+          "operation": "lose_hp",
+          "parameter": "HpLoss",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BRIGHTEST_FLAME": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/brightest_flame.rs#play_brightest_flame",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BUFFER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/buffer.rs#play_buffer",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "BufferPower",
+          "target": "self",
+          "object": "POWER.BUFFER_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BULK_UP": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/bulk_up.rs#play_bulk_up",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "StrengthPower",
+          "target": "self",
+          "object": "POWER.STRENGTH_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "DexterityPower",
+          "target": "self",
+          "object": "POWER.DEXTERITY_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BULWARK": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/bulwark.rs#play_bulwark",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BURST": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/burst.rs#play_burst",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Skills",
+          "target": "self",
+          "object": "POWER.BURST_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BURY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/bury.rs#play_bury",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.BYRD_SWOOP": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/byrd_swoop.rs#play_byrd_swoop",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CALCIFY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/calcify.rs#play_calcify",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "CalcifyPower",
+          "target": "self",
+          "object": "POWER.CALCIFY_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CALTROPS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/caltrops.rs#play_caltrops",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "ThornsPower",
+          "target": "self",
+          "object": "POWER.THORNS_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CELESTIAL_MIGHT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/celestial_might.rs#play_celestial_might",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CHARGE_BATTERY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/charge_battery.rs#play_charge_battery",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CHILD_OF_THE_STARS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/child_of_the_stars.rs#play_child_of_the_stars",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "BlockForStars",
+          "target": "self",
+          "object": "POWER.CHILD_OF_THE_STARS_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CHO_BARBS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_cho_barbs",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CHO_CHORUS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/melody.rs#play_cho_chorus",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CHO_FIRM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/arrows.rs#play_cho_firm",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CHO_KI": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/melody.rs#play_cho_ki",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CHO_LIMBS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/melody.rs#play_cho_limbs",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CHO_READY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_cho_ready",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CINDER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/cinder.rs#play_cinder",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CLASH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/clash.rs#play_clash",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CLAW": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/claw.rs#play_claw",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CLEANSE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/cleanse.rs#play_cleanse",
+      "effects": [
+        {
+          "operation": "summon",
+          "parameter": "Summon",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CLOAK_AND_DAGGER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/cloak_and_dagger.rs#play_cloak_and_dagger",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CLOAK_OF_STARS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/cloak_of_stars.rs#play_cloak_of_stars",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CODA": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/melody.rs#play_coda",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.COLD_SNAP": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/cold_snap.rs#play_cold_snap",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.COLLISION_COURSE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/collision_course.rs#play_collision_course",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.COLOSSUS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/colossus.rs#play_colossus",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.COMET": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/regent/comet.rs#play_comet",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "enemy",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.COMPACT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/compact.rs#play_compact",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.COMPILE_DRIVER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/compile_driver.rs#play_compile_driver",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CONFLAGRATION": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/conflagration.rs#play_conflagration",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CONVERGENCE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/convergence.rs#play_convergence",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Energy",
+          "target": "self",
+          "object": "POWER.ENERGY_NEXT_TURN_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "Stars",
+          "target": "self",
+          "object": "POWER.STAR_NEXT_TURN_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.COOLANT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/coolant.rs#play_coolant",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "CoolantPower",
+          "target": "self",
+          "object": "POWER.COOLANT_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.COOLHEADED": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/coolheaded.rs#play_coolheaded",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CORROSIVE_WAVE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/corrosive_wave.rs#play_corrosive_wave",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "CorrosiveWave",
+          "target": "self",
+          "object": "POWER.CORROSIVE_WAVE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.COSMIC_INDIFFERENCE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/cosmic_indifference.rs#play_cosmic_indifference",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.COUNTDOWN": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/countdown.rs#play_countdown",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "CountdownPower",
+          "target": "self",
+          "object": "POWER.COUNTDOWN_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CRASH_LANDING": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/crash_landing.rs#play_crash_landing",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CRIMSON_MANTLE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/crimson_mantle.rs#play_crimson_mantle",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "CrimsonMantlePower",
+          "target": "self",
+          "object": "POWER.CRIMSON_MANTLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CRUELTY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/cruelty.rs#play_cruelty",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "CrueltyPower",
+          "target": "self",
+          "object": "POWER.CRUELTY_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.CRUSH_UNDER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/crush_under.rs#play_crush_under",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DAGGER_SPRAY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/dagger_spray.rs#play_dagger_spray",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DAGGER_THROW": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/dagger_throw.rs#play_dagger_throw",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DANSE_MACABRE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/danse_macabre.rs#play_danse_macabre",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "DanseMacabrePower",
+          "target": "self",
+          "object": "POWER.DANSE_MACABRE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DASH": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/silent/dash.rs#play_dash",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEADLY_POISON": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/deadly_poison.rs#play_deadly_poison",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "PoisonPower",
+          "target": "enemy",
+          "object": "POWER.POISON_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEATH": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_death",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "DoomPower",
+          "target": "enemy",
+          "object": "POWER.DOOM_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEATHBRINGER": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/necrobinder/deathbringer.rs#play_deathbringer",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "DoomPower",
+          "target": "all_enemies",
+          "object": "POWER.DOOM_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "all_enemies",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEATHS_DOOR": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/deaths_door.rs#play_deaths_door",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEBILITATE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/debilitate.rs#play_debilitate",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "DebilitatePower",
+          "target": "enemy",
+          "object": "POWER.DEBILITATE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DECISIONS_DECISIONS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/decisions_decisions.rs#play_decisions_decisions",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEEP_STRETCH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_deep_stretch",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "StretchPower",
+          "target": "self",
+          "object": "POWER.STRETCH_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEFEND_DEFECT": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/defect/defend_defect.rs#play_defend_defect",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEFEND_FOOL": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_block",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEFEND_IRONCLAD": {
+      "status": "reviewed",
+      "rule": "sts2-core/src/card_effects.rs#play_defend_ironclad",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEFEND_NECROBINDER": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/necrobinder/defend_necrobinder.rs#play_defend_necrobinder",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEFEND_REGENT": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/regent/defend_regent.rs#play_defend_regent",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEFEND_SILENT": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/silent/defend_silent.rs#play_defend_silent",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEFILE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/defile.rs#play_defile",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEFLECT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/deflect.rs#play_deflect",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEFRAGMENT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/defragment.rs#play_defragment",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "FocusPower",
+          "target": "self",
+          "object": "POWER.FOCUS_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEFY": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/necrobinder/defy.rs#play_defy",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "enemy",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DELAY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/delay.rs#play_delay",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEMONIC_SHIELD": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/demonic_shield.rs#play_demonic_shield",
+      "effects": [
+        {
+          "operation": "lose_hp",
+          "parameter": "HpLoss",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DEVASTATE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/devastate.rs#play_devastate",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DINGY_DAGGER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/dingy_dagger.rs#play_dingy_dagger",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DISLIKE_YOU": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_dislike_you",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "DislikeYouPower",
+          "target": "enemy",
+          "object": "POWER.DISLIKE_YOU_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DISMANTLE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/dismantle.rs#play_dismantle",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DODGE_AND_ROLL": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/dodge_and_roll.rs#play_dodge_and_roll",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DOMINATE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/dominate.rs#play_dominate",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DRAIN_POWER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/drain_power.rs#play_drain_power",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DRAMATIC_ENTRANCE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/dramatic_entrance.rs#play_dramatic_entrance",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DRUM_OF_BATTLE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/drum_of_battle.rs#play_drum_of_battle",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.DYING_STAR": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/dying_star.rs#play_dying_star",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ECHOING_SLASH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/echoing_slash.rs#play_echoing_slash",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ENCORE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_encore",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.END_OF_DAYS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/end_of_days.rs#play_end_of_days",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "DoomPower",
+          "target": "all_enemies",
+          "object": "POWER.DOOM_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ENNUI": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_ennui",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "EnnuiPower",
+          "target": "self",
+          "object": "POWER.ENNUI_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ENVENOM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/envenom.rs#play_envenom",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "EnvenomPower",
+          "target": "self",
+          "object": "POWER.ENVENOM_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.EPIC_RETRIEVAL": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_single_attack",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.EQUILIBRIUM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/equilibrium.rs#play_equilibrium",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ETERNAL_ARMOR": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/eternal_armor.rs#play_eternal_armor",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "PlatingPower",
+          "target": "self",
+          "object": "POWER.PLATING_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.EVIL_EYE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/evil_eye.rs#play_evil_eye",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.EXPOSE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/expose.rs#play_expose",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Power",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.EXTERMINATE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/exterminate.rs#play_exterminate",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FALLING_STAR": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/regent/falling_star.rs#play_falling_star",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "enemy",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FASTEN": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/fasten.rs#play_fasten",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "ExtraBlock",
+          "target": "self",
+          "object": "POWER.FASTEN_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FEAR": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/fear.rs#play_fear",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FEED": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/feed.rs#play_feed",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FERAL": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/feral.rs#play_feral",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "FeralPower",
+          "target": "self",
+          "object": "POWER.FERAL_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FIGHT_ME": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/fight_me.rs#play_fight_me",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "StrengthPower",
+          "target": "self",
+          "object": "POWER.STRENGTH_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "EnemyStrength",
+          "target": "enemy",
+          "object": "POWER.STRENGTH_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FIGHT_THROUGH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/fight_through.rs#play_fight_through",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FINESSE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/finesse.rs#play_finesse",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FISTICUFFS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/fisticuffs.rs#play_fisticuffs",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FLAME_BARRIER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/flame_barrier.rs#play_flame_barrier",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FLASH_OF_STEEL": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/flash_of_steel.rs#play_flash_of_steel",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FLICK_FLACK": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/flick_flack.rs#play_flick_flack",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FOCUSED_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/focused_strike.rs#play_focused_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "FocusPower",
+          "target": "self",
+          "object": "POWER.FOCUS_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FOOTWORK": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/footwork.rs#play_footwork",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "DexterityPower",
+          "target": "self",
+          "object": "POWER.DEXTERITY_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FOREGONE_CONCLUSION": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/foregone_conclusion.rs#play_foregone_conclusion",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Cards",
+          "target": "self",
+          "object": "POWER.FOREGONE_CONCLUSION_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FTL": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/ftl.rs#play_ftl",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.FURNACE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/furnace.rs#play_furnace",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Forge",
+          "target": "self",
+          "object": "POWER.FURNACE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GAMMA_BLAST": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/regent/gamma_blast.rs#play_gamma_blast",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "enemy",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GATHER_LIGHT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/gather_light.rs#play_gather_light",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GENESIS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/genesis.rs#play_genesis",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "StarsPerTurn",
+          "target": "self",
+          "object": "POWER.GENESIS_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GENETIC_ALGORITHM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/genetic_algorithm.rs#play_genetic_algorithm",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GIANT_ROCK": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/status/giant_rock.rs#play_giant_rock",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GLACIER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/glacier.rs#play_glacier",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GLASSWORK": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/glasswork.rs#play_glasswork",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GLIMMER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/glimmer.rs#play_glimmer",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GLITTERSTREAM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/glitterstream.rs#play_glitterstream",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "BlockNextTurn",
+          "target": "self",
+          "object": "POWER.BLOCK_NEXT_TURN_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GLOW": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/glow.rs#play_glow",
+      "effects": [
+        {
+          "operation": "gain_stars",
+          "parameter": "Stars",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GOD_BYRD": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/god_byrd.rs#play_god_byrd",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Damage",
+          "target": "self",
+          "object": "POWER.GOD_BYRD_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GO_FOR_THE_EYES": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/go_for_the_eyes.rs#play_go_for_the_eyes",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GRAND_FINALE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/grand_finale.rs#play_grand_finale",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GRAVEBLAST": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/graveblast.rs#play_graveblast",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GRAVE_WARDEN": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/grave_warden.rs#play_grave_warden",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GROWTH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/generate.rs#play_growth",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GUIDING_STAR": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/guiding_star.rs#play_guiding_star",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.GUNK_UP": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/gunk_up.rs#play_gunk_up",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HAILSTORM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/hailstorm.rs#play_hailstorm",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "HailstormPower",
+          "target": "self",
+          "object": "POWER.HAILSTORM_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HAND_OF_GREED": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/hand_of_greed.rs#play_hand_of_greed",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HAND_TRICK": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/hand_trick.rs#play_hand_trick",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HANG": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/hang.rs#play_hang",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HAUNT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/haunt.rs#play_haunt",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "HpLoss",
+          "target": "self",
+          "object": "POWER.HAUNT_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HAZE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/silent/haze.rs#play_haze",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "PoisonPower",
+          "target": "all_enemies",
+          "object": "POWER.POISON_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "all_enemies",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HEADBUTT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/headbutt.rs#play_headbutt",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HEGEMONY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/hegemony.rs#play_hegemony",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HEIRLOOM_HAMMER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/heirloom_hammer.rs#play_heirloom_hammer",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HEMOKINESIS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/hemokinesis.rs#play_hemokinesis",
+      "effects": [
+        {
+          "operation": "lose_hp",
+          "parameter": "HpLoss",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HIDDEN_CACHE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/hidden_cache.rs#play_hidden_cache",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "StarNextTurnPower",
+          "target": "self",
+          "object": "POWER.STAR_NEXT_TURN_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HOLOGRAM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/hologram.rs#play_hologram",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HOTFIX": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/hotfix.rs#play_hotfix",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "FocusPower",
+          "target": "self",
+          "object": "POWER.FOCUS_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HOWL_FROM_BEYOND": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/howl_from_beyond.rs#play_howl_from_beyond",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.HYPERBEAM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/hyperbeam.rs#play_hyperbeam",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ICE_LANCE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/ice_lance.rs#play_ice_lance",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.IMPERVIOUS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/impervious.rs#play_impervious",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.INFERNO": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/inferno.rs#play_inferno",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "InfernoPower",
+          "target": "self",
+          "object": "POWER.INFERNO_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.INFLAME": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/inflame.rs#play_inflame",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "StrengthPower",
+          "target": "self",
+          "object": "POWER.STRENGTH_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.INVOKE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/necrobinder/invoke.rs#play_invoke",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Summon",
+          "target": "self",
+          "object": "POWER.SUMMON_NEXT_TURN_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "Energy",
+          "target": "self",
+          "object": "POWER.ENERGY_NEXT_TURN_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.IRON_WAVE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/ironclad/iron_wave.rs#play_iron_wave",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ITERATION": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/iteration.rs#play_iteration",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "IterationPower",
+          "target": "self",
+          "object": "POWER.ITERATION_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.I_AM_INVINCIBLE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/i_am_invincible.rs#play_i_am_invincible",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.JACKPOT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/jackpot.rs#play_jackpot",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.JEST": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_jest",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.JOY": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_joy",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.JUGGERNAUT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/juggernaut.rs#play_juggernaut",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "JuggernautPower",
+          "target": "self",
+          "object": "POWER.JUGGERNAUT_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.JUSTICE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_single_attack",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.KINGLY_KICK": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/kingly_kick.rs#play_kingly_kick",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.KINGLY_PUNCH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/kingly_punch.rs#play_kingly_punch",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.KI_HOP": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/arrows.rs#play_ki_hop",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.KI_REST": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/melody.rs#play_ki_rest",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Energy",
+          "target": "self",
+          "object": "POWER.ENERGY_NEXT_TURN_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.KI_WHIP": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_ki_whip",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.KNOCKDOWN": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/knockdown.rs#play_knockdown",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.KNOCKOUT_BLOW": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/knockout_blow.rs#play_knockout_blow",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.KNOW_THY_PLACE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/know_thy_place.rs#play_know_thy_place",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "enemy",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.LEADING_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/leading_strike.rs#play_leading_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.LEAP": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/leap.rs#play_leap",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.LEG_SWEEP": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/leg_sweep.rs#play_leg_sweep",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "enemy",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.LETHALITY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/lethality.rs#play_lethality",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "LethalityPower",
+          "target": "self",
+          "object": "POWER.LETHALITY_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.LIGHTNING_ROD": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/lightning_rod.rs#play_lightning_rod",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "LightningRodPower",
+          "target": "self",
+          "object": "POWER.LIGHTNING_ROD_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.LUMINESCE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/status/luminesce.rs#play_luminesce",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MAKE_IT_SO": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/make_it_so.rs#play_make_it_so",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MANGLE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/mangle.rs#play_mangle",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MANIFEST_AUTHORITY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/manifest_authority.rs#play_manifest_authority",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MASTER_OF_STRATEGY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/master_of_strategy.rs#play_master_of_strategy",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MAUL": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/maul.rs#play_maul",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MELANCHOLY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/melancholy.rs#play_melancholy",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.METEOR_SHOWER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/meteor_shower.rs#play_meteor_shower",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.METEOR_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/meteor_strike.rs#play_meteor_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MIDNIGHT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/midnight.rs#play_midnight",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MIGHTY_SHIELD": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/mighty_shield.rs#play_mighty_shield",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MIGHTY_WEAPON": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/mighty_weapon.rs#play_mighty_weapon",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MINION_DIVE_BOMB": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/status/minion_dive_bomb.rs#play_minion_dive_bomb",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MINION_SACRIFICE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/status/minion_sacrifice.rs#play_minion_sacrifice",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MINION_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/status/minion_strike.rs#play_minion_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MISERY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/misery.rs#play_misery",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MODDED": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/modded.rs#play_modded",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MOLTEN_FIST": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/molten_fist.rs#play_molten_fist",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MOMENTUM_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/momentum_strike.rs#play_momentum_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.MOURNING_BLOW": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_single_attack",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.NEGATIVE_PULSE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/negative_pulse.rs#play_negative_pulse",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.NEOWS_FURY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/neows_fury.rs#play_neows_fury",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.NEUROSURGE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/necrobinder/neurosurge.rs#play_neurosurge",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "NeurosurgePower",
+          "target": "self",
+          "object": "POWER.NEUROSURGE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.NEUTRALIZE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/silent/neutralize.rs#play_neutralize",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "enemy",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.NEUTRON_AEGIS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/neutron_aegis.rs#play_neutron_aegis",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "PlatingPower",
+          "target": "self",
+          "object": "POWER.PLATING_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.NULL": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/null.rs#play_null",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.OBLIVION": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/oblivion.rs#play_oblivion",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "DoomPower",
+          "target": "enemy",
+          "object": "POWER.OBLIVION_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.OFFERING": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/offering.rs#play_offering",
+      "effects": [
+        {
+          "operation": "lose_hp",
+          "parameter": "HpLoss",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.OMNISLICE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/omnislice.rs#play_omnislice",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.OUTMANEUVER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/outmaneuver.rs#play_outmaneuver",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Energy",
+          "target": "self",
+          "object": "POWER.ENERGY_NEXT_TURN_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.OUTRAGE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/outrage.rs#play_outrage",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.OVERCLOCK": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/overclock.rs#play_overclock",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PALE_BLUE_DOT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/pale_blue_dot.rs#play_pale_blue_dot",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Cards",
+          "target": "self",
+          "object": "POWER.PALE_BLUE_DOT_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PANIC_BUTTON": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/panic_button.rs#play_panic_button",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PARSE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/parse.rs#play_parse",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PARTICLE_WALL": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/particle_wall.rs#play_particle_wall",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PATTER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/patter.rs#play_patter",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VigorPower",
+          "target": "self",
+          "object": "POWER.VIGOR_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PECK": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/peck.rs#play_peck",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PHOTON_CUT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/photon_cut.rs#play_photon_cut",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PILLAGE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/pillage.rs#play_pillage",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PILLAR_OF_CREATION": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/pillar_of_creation.rs#play_pillar_of_creation",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Block",
+          "target": "self",
+          "object": "POWER.PILLAR_OF_CREATION_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PINPOINT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/pinpoint.rs#play_pinpoint",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.POISONED_STAB": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/poisoned_stab.rs#play_poisoned_stab",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "PoisonPower",
+          "target": "enemy",
+          "object": "POWER.POISON_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.POMMEL_STRIKE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/ironclad/pommel_strike.rs#play_pommel_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.POUNCE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/pounce.rs#play_pounce",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PREDATOR": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/predator.rs#play_predator",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PREPARED": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/prepared.rs#play_prepared",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PREP_TIME": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/prep_time.rs#play_prep_time",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "PrepTimePower",
+          "target": "self",
+          "object": "POWER.PREP_TIME_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PRODUCTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/colorless/production.rs#play_production",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PROPHESIZE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/prophesize.rs#play_prophesize",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PROWESS": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/colorless/prowess.rs#play_prowess",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "StrengthPower",
+          "target": "self",
+          "object": "POWER.STRENGTH_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "DexterityPower",
+          "target": "self",
+          "object": "POWER.DEXTERITY_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PULL_AGGRO": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/necrobinder/pull_aggro.rs#play_pull_aggro",
+      "effects": [
+        {
+          "operation": "summon",
+          "parameter": "Summon",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PUNCH_OF_JOY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/generate.rs#play_punch_of_joy",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PUTREFY": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/necrobinder/putrefy.rs#play_putrefy",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Power",
+          "target": "enemy",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "Power",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.PYRE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/pyre.rs#play_pyre",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Energy",
+          "target": "self",
+          "object": "POWER.PYRE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.RALLY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/rally.rs#play_rally",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.REANIMATE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/necrobinder/reanimate.rs#play_reanimate",
+      "effects": [
+        {
+          "operation": "summon",
+          "parameter": "Summon",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.REAP": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/reap.rs#play_reap",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.REAVE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/reave.rs#play_reave",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.REBOUND": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/rebound.rs#play_rebound",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.REFRACT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/refract.rs#play_refract",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.RELAX": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/relax.rs#play_relax",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.RESONANCE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/resonance.rs#play_resonance",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "StrengthPower",
+          "target": "self",
+          "object": "POWER.STRENGTH_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ROCKET_PUNCH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/rocket_punch.rs#play_rocket_punch",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ROLLING_BOULDER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/rolling_boulder.rs#play_rolling_boulder",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "RollingBoulderPower",
+          "target": "self",
+          "object": "POWER.ROLLING_BOULDER_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ROYAL_GAMBLE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/regent/royal_gamble.rs#play_royal_gamble",
+      "effects": [
+        {
+          "operation": "gain_stars",
+          "parameter": "Stars",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.RUMMAGE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_rummage",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SALVO": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/salvo.rs#play_salvo",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SCOURGE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/scourge.rs#play_scourge",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "DoomPower",
+          "target": "enemy",
+          "object": "POWER.DOOM_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SCRAPE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/scrape.rs#play_scrape",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SCULPTING_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/sculpting_strike.rs#play_sculpting_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SEEKER_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/seeker_strike.rs#play_seeker_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SENTRY_MODE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/sentry_mode.rs#play_sentry_mode",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "SentryModePower",
+          "target": "self",
+          "object": "POWER.SENTRY_MODE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SERPENT_FORM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/serpent_form.rs#play_serpent_form",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "SerpentFormPower",
+          "target": "self",
+          "object": "POWER.SERPENT_FORM_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SETUP_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/setup_strike.rs#play_setup_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SEVEN_STARS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/seven_stars.rs#play_seven_stars",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SEVERANCE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/severance.rs#play_severance",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SHADOWMELD": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/shadowmeld.rs#play_shadowmeld",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Power",
+          "target": "self",
+          "object": "POWER.SHADOWMELD_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SHADOW_SHIELD": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/shadow_shield.rs#play_shadow_shield",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SHATTER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/shatter.rs#play_shatter",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SHINING_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/shining_strike.rs#play_shining_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SHOCKWAVE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/colorless/shockwave.rs#play_shockwave",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Power",
+          "target": "all_enemies",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "Power",
+          "target": "all_enemies",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SHOW_OFF": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_show_off",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "ShowOffPower",
+          "target": "self",
+          "object": "POWER.SHOW_OFF_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SHROUD": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/shroud.rs#play_shroud",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Block",
+          "target": "self",
+          "object": "POWER.SHROUD_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SHRUG_IT_OFF": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/shrug_it_off.rs#play_shrug_it_off",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SIDESTEP": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/sidestep.rs#play_sidestep",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Energy",
+          "target": "self",
+          "object": "POWER.ENERGY_NEXT_TURN_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SIGNAL_BOOST": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/signal_boost.rs#play_signal_boost",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "SignalBoostPower",
+          "target": "self",
+          "object": "POWER.SIGNAL_BOOST_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SKIM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/skim.rs#play_skim",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SLEIGHT_OF_FLESH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/sleight_of_flesh.rs#play_sleight_of_flesh",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "SleightOfFleshPower",
+          "target": "self",
+          "object": "POWER.SLEIGHT_OF_FLESH_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SLICE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/slice.rs#play_slice",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SLIMED": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/status/slimed.rs#play_slimed",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SMOKESTACK": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/smokestack.rs#play_smokestack",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "SmokestackPower",
+          "target": "self",
+          "object": "POWER.SMOKESTACK_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SNAKEBITE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/snakebite.rs#play_snakebite",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "PoisonPower",
+          "target": "enemy",
+          "object": "POWER.POISON_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SNEAKY": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/sneaky.rs#play_sneaky",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "SneakyPower",
+          "target": "self",
+          "object": "POWER.SNEAKY_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SOLAR_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/solar_strike.rs#play_solar_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SORROWFUL_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_sorrowful_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SOUL": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/status/soul.rs#play_soul",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SOW": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/sow.rs#play_sow",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SPINNER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/spinner.rs#play_spinner",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "SpinnerPower",
+          "target": "self",
+          "object": "POWER.SPINNER_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SPIRIT_OF_ASH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/spirit_of_ash.rs#play_spirit_of_ash",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "BlockOnExhaust",
+          "target": "self",
+          "object": "POWER.SPIRIT_OF_ASH_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SPITE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/spite.rs#play_spite",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SPUR": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/spur.rs#play_spur",
+      "effects": [
+        {
+          "operation": "summon",
+          "parameter": "Summon",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SQUASH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/squash.rs#play_squash",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.STEADY_CADENCE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/melody.rs#play_steady_cadence",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.STOMP": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/stomp.rs#play_stomp",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.STONE_ARMOR": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/stone_armor.rs#play_stone_armor",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "PlatingPower",
+          "target": "self",
+          "object": "POWER.PLATING_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.STORM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/storm.rs#play_storm",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "StormPower",
+          "target": "self",
+          "object": "POWER.STORM_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.STRANGLE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/strangle.rs#play_strangle",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "StranglePower",
+          "target": "enemy",
+          "object": "POWER.STRANGLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.STRENGTH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_strength",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "StrengthPower",
+          "target": "self",
+          "object": "POWER.STRENGTH_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.STRIKE_DEFECT": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/defect/strike_defect.rs#play_strike_defect",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.STRIKE_FOOL": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_single_attack",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.STRIKE_IRONCLAD": {
+      "status": "reviewed",
+      "rule": "sts2-core/src/card_effects.rs#play_strike_ironclad",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.STRIKE_NECROBINDER": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/necrobinder/strike_necrobinder.rs#play_strike_necrobinder",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.STRIKE_REGENT": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/regent/strike_regent.rs#play_strike_regent",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.STRIKE_SILENT": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/silent/strike_silent.rs#play_strike_silent",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SUCKER_PUNCH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/sucker_punch.rs#play_sucker_punch",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "enemy",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SUNDER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/sunder.rs#play_sunder",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SUPERCRITICAL": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/defect/supercritical.rs#play_supercritical",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SUPPRESS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/suppress.rs#play_suppress",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "enemy",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SURVIVOR": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/survivor.rs#play_survivor",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SWEEPING_BEAM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/sweeping_beam.rs#play_sweeping_beam",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SWORD_SAGE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/sword_sage.rs#play_sword_sage",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "SwordSagePower",
+          "target": "self",
+          "object": "POWER.SWORD_SAGE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.SYNTHESIS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/synthesis.rs#play_synthesis",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.TAG_TEAM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/tag_team.rs#play_tag_team",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.TAUNT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/taunt.rs#play_taunt",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.TEMPERANCE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_block",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.TERRAFORMING": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/terraforming.rs#play_terraforming",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "VigorPower",
+          "target": "self",
+          "object": "POWER.VIGOR_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.TESLA_COIL": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/tesla_coil.rs#play_tesla_coil",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THE_BALL": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/the_ball.rs#play_the_ball",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THE_CHARIOT": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_all_attack",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THE_EMPEROR": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_the_emperor",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THE_EMPRESS": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_the_empress",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Power",
+          "target": "enemy",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "Power",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THE_GAMBIT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/the_gambit.rs#play_the_gambit",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THE_HANGED_MAN": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/misc.rs#play_the_hanged_man",
+      "effects": [
+        {
+          "operation": "lose_hp",
+          "parameter": "HpLoss",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THE_HIGH_PRIESTESS": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_the_high_priestess",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THE_HUNT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/the_hunt.rs#play_the_hunt",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THE_SCYTHE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/the_scythe.rs#play_the_scythe",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THE_STAR": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_the_star",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "Energy",
+          "target": "self",
+          "object": "POWER.ENERGY_NEXT_TURN_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "Cards",
+          "target": "self",
+          "object": "POWER.DRAW_CARDS_NEXT_TURN_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THE_SUN": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/tarot.rs#play_the_sun",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THINKING_AHEAD": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/thinking_ahead.rs#play_thinking_ahead",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THRUMMING_HATCHET": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/thrumming_hatchet.rs#play_thrumming_hatchet",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.THUNDERCLAP": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/ironclad/thunderclap.rs#play_thunderclap",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "all_enemies",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.TIMBER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_timber",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.TREMBLE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/tremble.rs#play_tremble",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.TRUE_GRIT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/true_grit.rs#play_true_grit",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.TURBO": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/turbo.rs#play_turbo",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.TWIN_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/twin_strike.rs#play_twin_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ULTIMATE_DEFEND": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/ultimate_defend.rs#play_ultimate_defend",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.ULTIMATE_STRIKE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/ultimate_strike.rs#play_ultimate_strike",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.UNDEATH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/undeath.rs#play_undeath",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.UNRELENTING": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/unrelenting.rs#play_unrelenting",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.UNTOUCHABLE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/untouchable.rs#play_untouchable",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.UPPERCUT": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/ironclad/uppercut.rs#play_uppercut",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.UPROAR": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/defect/uproar.rs#play_uproar",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.VEILPIERCER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/necrobinder/veilpiercer.rs#play_veilpiercer",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.VENERATE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/regent/venerate.rs#play_venerate",
+      "effects": [
+        {
+          "operation": "gain_stars",
+          "parameter": "Stars",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.VITRIOL": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_vitriol",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "enemy",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.VOID_FORM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/void_form.rs#play_void_form",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "VoidFormPower",
+          "target": "self",
+          "object": "POWER.VOID_FORM_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.WAH_BLAST": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/melody.rs#play_wah_blast",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.WAH_CHO": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_wah_cho",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.WAH_CHO_KI": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_wah_cho_ki",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.WAH_HAMMER": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_single_attack",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.WAH_KI": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_wah_ki",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.WAH_SWEEP": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_all_attack",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.WAH_TOUCH": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_wah_touch",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.WHISTLE": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/colorless/whistle.rs#play_whistle",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.WHISTLING_ARROWS": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/arrows.rs#play_whistling_arrows",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.WISP": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/necrobinder/wisp.rs#play_wisp",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.WOUND": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/status/wound.rs#play_wound",
+      "effects": []
+    },
+    "CARD.WRAITH_FORM": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/silent/wraith_form.rs#play_wraith_form",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "IntangiblePower",
+          "target": "self",
+          "object": "POWER.INTANGIBLE_POWER",
+          "trigger": "on_play"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "WraithFormPower",
+          "target": "self",
+          "object": "POWER.WRAITH_FORM_POWER",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "CARD.WROUGHT_IN_WAR": {
+      "status": "partial",
+      "rule": "sts2-content/src/cards/regent/wrought_in_war.rs#play_wrought_in_war",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_play"
+        }
+      ]
+    },
+    "POTION.BLOCK_POTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/block_potion.rs#drink_block_potion",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.BONE_BREW": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/bone_brew.rs#drink_bone_brew",
+      "effects": [
+        {
+          "operation": "summon",
+          "parameter": "Summon",
+          "target": "self",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.CLARITY": {
+      "status": "partial",
+      "rule": "sts2-content/src/potions/dispatch/clarity.rs#drink_clarity",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.CURE_ALL": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/cure_all.rs#drink_cure_all",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_use"
+        },
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.DEXTERITY_POTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/dexterity_potion.rs#drink_dexterity_potion",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "DexterityPower",
+          "target": "self",
+          "object": "POWER.DEXTERITY_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.ENERGY_POTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/energy_potion.rs#drink_energy_potion",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.EXPLOSIVE_AMPOULE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/explosive_ampoule.rs#drink_explosive_ampoule",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "all_enemies",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.FIRE_POTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/fire_potion.rs#drink_fire_potion",
+      "effects": [
+        {
+          "operation": "damage",
+          "parameter": "Damage",
+          "target": "enemy",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.FOCUS_POTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/focus_potion.rs#drink_focus_potion",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "FocusPower",
+          "target": "self",
+          "object": "POWER.FOCUS_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.FRUIT_JUICE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/fruit_juice.rs#drink_fruit_juice",
+      "effects": [
+        {
+          "operation": "gain_max_hp",
+          "parameter": "MaxHp",
+          "target": "self",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.FYSH_OIL": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/fysh_oil.rs#drink_fysh_oil",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "StrengthPower",
+          "target": "self",
+          "object": "POWER.STRENGTH_POWER",
+          "trigger": "on_use"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "DexterityPower",
+          "target": "self",
+          "object": "POWER.DEXTERITY_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.GHOST_IN_A_JAR": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/ghost_in_a_jar.rs#drink_ghost_in_a_jar",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "IntangiblePower",
+          "target": "self",
+          "object": "POWER.INTANGIBLE_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.GIGANTIFICATION_POTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/gigantification_potion.rs#drink_gigantification_potion",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "GigantificationPower",
+          "target": "self",
+          "object": "POWER.GIGANTIFICATION_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.HEART_OF_IRON": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/heart_of_iron.rs#drink_heart_of_iron",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "PlatingPower",
+          "target": "self",
+          "object": "POWER.PLATING_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.LIQUID_BRONZE": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/liquid_bronze.rs#drink_liquid_bronze",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "ThornsPower",
+          "target": "self",
+          "object": "POWER.THORNS_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.LUCKY_TONIC": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/lucky_tonic.rs#drink_lucky_tonic",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "BufferPower",
+          "target": "self",
+          "object": "POWER.BUFFER_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.MAZALETHS_GIFT": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/mazaleths_gift.rs#drink_mazaleths_gift",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "RitualPower",
+          "target": "self",
+          "object": "POWER.RITUAL_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.POISON_POTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/poison_potion.rs#drink_poison_potion",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "PoisonPower",
+          "target": "enemy",
+          "object": "POWER.POISON_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.POTION_OF_BINDING": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/potion_of_binding.rs#drink_potion_of_binding",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "all_enemies",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_use"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "all_enemies",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.POTION_OF_DOOM": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/potion_of_doom.rs#drink_potion_of_doom",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "DoomPower",
+          "target": "enemy",
+          "object": "POWER.DOOM_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.RADIANT_TINCTURE": {
+      "status": "partial",
+      "rule": "sts2-content/src/potions/dispatch/radiant_tincture.rs#drink_radiant_tincture",
+      "effects": [
+        {
+          "operation": "gain_energy",
+          "parameter": "Energy",
+          "target": "self",
+          "trigger": "on_use"
+        },
+        {
+          "operation": "apply_power",
+          "parameter": "RadiancePower",
+          "target": "self",
+          "object": "POWER.RADIANCE_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.REGEN_POTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/regen_potion.rs#drink_regen_potion",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "RegenPower",
+          "target": "self",
+          "object": "POWER.REGEN_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.SHIP_IN_A_BOTTLE": {
+      "status": "partial",
+      "rule": "sts2-content/src/potions/dispatch/ship_in_a_bottle.rs#drink_ship_in_a_bottle",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.SNECKO_OIL": {
+      "status": "partial",
+      "rule": "sts2-content/src/potions/dispatch/snecko_oil.rs#drink_snecko_oil",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.STAR_POTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/star_potion.rs#drink_star_potion",
+      "effects": [
+        {
+          "operation": "gain_stars",
+          "parameter": "Stars",
+          "target": "self",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.STRENGTH_POTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/strength_potion.rs#drink_strength_potion",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "StrengthPower",
+          "target": "self",
+          "object": "POWER.STRENGTH_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.SWIFT_POTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/swift_potion.rs#drink_swift_potion",
+      "effects": [
+        {
+          "operation": "draw",
+          "parameter": "Cards",
+          "target": "self",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.VULNERABLE_POTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/vulnerable_potion.rs#drink_vulnerable_potion",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "VulnerablePower",
+          "target": "enemy",
+          "object": "POWER.VULNERABLE_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "POTION.WEAK_POTION": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/potions/dispatch/weak_potion.rs#drink_weak_potion",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "WeakPower",
+          "target": "enemy",
+          "object": "POWER.WEAK_POWER",
+          "trigger": "on_use"
+        }
+      ]
+    },
+    "RELIC.ANCHOR": {
+      "status": "reviewed",
+      "rule": "sts2-core/src/relic_effects/anchor.rs#on_before_combat_start_anchor",
+      "effects": [
+        {
+          "operation": "gain_block",
+          "parameter": "Block",
+          "target": "self",
+          "trigger": "before_combat"
+        }
+      ]
+    },
+    "RELIC.ODDLY_SMOOTH_STONE": {
+      "status": "reviewed",
+      "rule": "sts2-core/src/relic_effects/oddly_smooth_stone.rs#on_before_combat_start_oddly_smooth_stone",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "DexterityPower",
+          "target": "self",
+          "object": "POWER.DEXTERITY_POWER",
+          "trigger": "before_combat"
+        }
+      ]
+    },
+    "RELIC.PANTOGRAPH": {
+      "status": "reviewed",
+      "rule": "sts2-content/src/relics/uncommon.rs#pantograph_before_combat",
+      "effects": [
+        {
+          "operation": "heal",
+          "parameter": "Heal",
+          "target": "self",
+          "condition": "boss_and_alive",
+          "trigger": "before_combat"
+        }
+      ]
+    },
+    "RELIC.VAJRA": {
+      "status": "reviewed",
+      "rule": "sts2-core/src/relic_effects/vajra.rs#on_before_combat_start_vajra",
+      "effects": [
+        {
+          "operation": "apply_power",
+          "parameter": "StrengthPower",
+          "target": "self",
+          "object": "POWER.STRENGTH_POWER",
+          "trigger": "before_combat"
+        }
+      ]
+    }
+  }
+}

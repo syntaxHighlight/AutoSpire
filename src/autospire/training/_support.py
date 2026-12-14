@@ -36,7 +36,7 @@ def seed_device(seed: int) -> None:
 
 def materialize(*_items: object) -> None:
     if cuda_active():
-        torch.cuda.synchronize()
+        torch.cuda.current_stream().synchronize()
     elif mps_active():
         torch.mps.synchronize()
 

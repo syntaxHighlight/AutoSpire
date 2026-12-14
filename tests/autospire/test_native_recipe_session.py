@@ -160,7 +160,7 @@ def test_native_recipe_prefix_publications_leave_the_complete_action_unsettled()
             target = RecipeTargets((), after.entities, ())
             evidence = bind_choice_prefixes(selected, [prefix.legal for prefix in prefixes])
             step = RecipeStep(picker, ordinal, selected, target, prepared=prepared, after=after, choice_prefixes=evidence)
-            (probabilities, _, _), = model.training_batch_losses((((step,), (0,), (True,), False),))
+            probabilities, _, _ = model.training_batch_losses((((step,), (0,), (True,), False),))
             (replayed_logp,) = probabilities
             assert replayed_logp is not None and replayed_logp.item() == pytest.approx(behavior_logp, abs=1e-5)
 
@@ -336,7 +336,7 @@ def test_recipe_policy_updates_from_an_actual_native_action() -> None:
             old_weight = model.entities.embedding.weight.detach().clone()
             optimizer = SGD(model.parameters(), lr=0.001)
             optimizer.zero_grad()
-            ([logp], [difference], _), = model.training_batch_losses([((step,), (0,), (True,), True)])
+            [logp], [difference], _ = model.training_batch_losses([((step,), (0,), (True,), True)])
             assert logp is not None and difference is not None
             value = -logp + difference
             value.backward()

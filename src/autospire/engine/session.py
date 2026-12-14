@@ -30,6 +30,8 @@ from autospire.recipes import DecisionRecipes, RecipeVocabulary
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng_mode
 
 if TYPE_CHECKING:
+    from autospire.engine.native_pool import NativePool
+    from autospire.engine.training_vocabulary import InstalledVocabulary
     from autospire.representation.recipe_steps import RecipeChoiceToken
 
 _HEADLESS_ASSEMBLY = Path("src/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll")
@@ -351,7 +353,9 @@ class EngineSession:
                 await self.retire()
                 raise
 
-    async def install_recipe_vocabulary(self, vocabulary: wire.RecipeVocabulary, *, critic_inputs: bool = False) -> None:
+    async def install_recipe_vocabulary(self, vocabulary: wire.RecipeVocabulary | InstalledVocabulary, *, critic_inputs: bool = False) -> None:
+        if not isinstance(vocabulary, wire.RecipeVocabulary):
+            raise EngineError("Expected a wire recipe vocabulary")
         binding = (vocabulary.vocabulary_id, critic_inputs)
         async with self._lock:
             if self._recipe_binding == binding:
@@ -511,6 +515,8 @@ class EnginePool:
         self._runtime = runtime
         self._max_reuses = max_reuses
         self._configure = asyncio.Lock()
+        self._capacity = capacity
+        self._native: NativePool | None = None
         self._slots = asyncio.BoundedSemaphore(capacity)
         self._idle: list[EngineSession] = []
         self._leased: set[EngineLease] = set()
@@ -543,7 +549,7 @@ class EnginePool:
             lease = EngineLease(self, session)
             self._leased.add(lease)
             return lease
-        except (EngineError, OSError, ValueError, asyncio.CancelledError):
+        except BaseException:  # A lease was never delivered. Return its capacity on every exit.
             try:
                 if session is not None:
                     await session.retire()
@@ -551,12 +557,20 @@ class EnginePool:
                 self._free_slot()
             raise
 
+    def native_stats(self) -> dict[str, int]:
+        return self._native.stats() if self._native is not None else {}
+
     async def _launch(self) -> EngineSession:
         repository = self.options.repository.resolve(strict=True)
         fork = (repository / self.options.fork).resolve(strict=True)
         from autospire.engine.rust_session import RustEngineSession, is_rust_sim_fork
         if is_rust_sim_fork(fork):
-            return cast(EngineSession, await RustEngineSession.launch(self.options))
+            async with self._configure:
+                if self._closed:
+                    raise EngineError("engine pool closed during launch")
+                if self._native is None:
+                    self._native = await RustEngineSession.create_pool(self.options, self._capacity)
+                return cast(EngineSession, await RustEngineSession.launch(self.options, pool=self._native))
         async with self._configure:
             if self._runtime is None:
                 self._runtime = await asyncio.to_thread(EngineRuntime.resolve, self.options)
@@ -579,6 +593,9 @@ class EnginePool:
             if not self._closed and reuse and (
                 (session.can_reuse and within_reuse_limit) or session.is_primed
             ):
+                if self._native is not None:
+                    from autospire.engine.rust_session import RustEngineSession
+                    cast(RustEngineSession, session).release_run()
                 self._idle.append(session)
             else:
                 await session.close()
@@ -592,6 +609,8 @@ class EnginePool:
         await asyncio.shield(self._close_task)
 
     async def _close(self) -> None:
+        if self._native is not None:
+            self._native.stop()
         idle, self._idle = self._idle, []
         async with asyncio.TaskGroup() as tasks:
             for session in idle:
@@ -599,6 +618,8 @@ class EnginePool:
             for lease in tuple(self._leased):
                 tasks.create_task(lease._retire())
         await self._drained.wait()
+        if self._native is not None:
+            await self._native.close()
 
     async def __aenter__(self) -> Self:
         return self

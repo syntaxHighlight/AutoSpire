@@ -69,9 +69,9 @@ def test_actual_block_changes_enter_only_settled_history_without_instance_superv
     assert draw.history_after.row_count == 1
     assert quiet.history_after.row_count == quiet.history_before.row_count == 0
     assert not draw.targets and not quiet.targets
-    current, auxiliary, _ = model.training_batch_losses((((draw,), (0,), (True,), True),))[0]
-    quiet_scores, _, _ = model.training_batch_losses((((quiet,), (0,), (True,), True),))[0]
-    assert auxiliary == [None] and current[0] is not None and quiet_scores[0] is not None
+    current, auxiliary, _ = model.training_batch_losses((((draw,), (0,), (True,), True),))
+    quiet_scores, _, _ = model.training_batch_losses((((quiet,), (0,), (True,), True),))
+    assert auxiliary.numel() == 0 and current.shape == quiet_scores.shape == (1,)
     assert current[0].item() == quiet_scores[0].item()
     actual, unchanged = model.advance_histories((None, None), ((draw,), (quiet,)))
     assert actual is not None and unchanged is not None

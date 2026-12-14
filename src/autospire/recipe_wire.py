@@ -86,7 +86,14 @@ class RecipeWireSuccessor:
     victory: bool | None
     collection_issues: tuple[str, ...]
     recovered_from: str | None
-    _direct: tuple[DecisionRecipes, RecipeContinuity | None] | None = field(default=None, repr=False)
+    # Set only when confirmation expands a submitted prefix into a different selection.
+    selection_override: tuple[int, ...] | None = None
+    _direct: tuple[str, DecisionRecipes, RecipeContinuity | None] | None = field(default=None, repr=False)
+
+    # Complete forced actions and lower-level steps (including picks) are distinct.
+    native_forced_steps: int = 0
+    native_battles: int = 0
+    native_steps: int = 0
 
     @classmethod
     def _read(cls, message: wire.RecipeSuccessor) -> RecipeWireSuccessor:
@@ -122,7 +129,12 @@ class RecipeWireSuccessor:
         self, vocabulary: RecipeVocabulary, previous: DecisionRecipes | None,
     ) -> tuple[DecisionRecipes, RecipeContinuity | None]:
         if self._direct is not None:
-            return self._direct
+            identity, decision, continuity = self._direct
+            if identity != vocabulary.message.vocabulary_id:
+                raise RecipeError("Native decision belongs to a different vocabulary")
+            if continuity is not None and previous is not None and continuity.from_revision != previous.revision:
+                raise RecipeError("Native continuity belongs to a different predecessor")
+            return decision, continuity
         assert self._recipes is not None
         decision = DecisionRecipes.from_wire(
             self._recipes, revision=self.revision, table_size=vocabulary.table_size,
@@ -285,6 +297,9 @@ class RecipeWireReply:
                 raise RecipeError("Recipe advance start revision disagrees with the current decision")
             if self.kind == _Kind.ACTION_ADVANCE and any(step.revision == revision for step in self.successors):
                 raise RecipeError("Fused recipe reply revisits the current revision")
+        if self.kind == _Kind.DECISION:
+            successor, = self.successors
+            return (successor._bind(vocabulary, previous),)
         bound: list[tuple[DecisionRecipes, RecipeContinuity | None]] = []
         for successor in self.successors:
             previous, continuity = successor._bind(vocabulary, previous)

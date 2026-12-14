@@ -6,9 +6,8 @@ import asyncio
 from collections import Counter
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
-from functools import partial
-from os import process_cpu_count
 from time import perf_counter
 from types import TracebackType
 from typing import TYPE_CHECKING, Self
@@ -16,9 +15,10 @@ from typing import TYPE_CHECKING, Self
 import torch
 
 from autospire.config import ModelConfig
+from autospire.engine.native_batch import ready_queue
+from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject
 from autospire.recipes import DecisionRecipes
-from autospire.representation.packing import PackedSettledBatch
 from autospire.representation.recipe_steps import (
     PreparedRecipeDecision,
     RecipeChoiceToken,
@@ -26,10 +26,12 @@ from autospire.representation.recipe_steps import (
     RecipeStep,
 )
 from autospire.representation.symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
-from kernels.torch_device import default_device
+from kernels.torch_device import DeviceExecutor, default_device
 
 from .history import CausalCache
 from .recipe_policy import (
+    PreparedPrefixes,
+    PreparedRootBatch,
     RecipePolicy,
     RecipePolicyDecision,
     RecipePrefixRequest,
@@ -39,7 +41,7 @@ from .recipe_policy import (
 if TYPE_CHECKING:
     from autospire.engine.session import RecipeChoicePrefix
     from autospire.representation.scene_layout import SceneLayout
-    from autospire.rollouts.recipe_collection import RecipePrefixPublisher
+    from autospire.rollouts.recipe_collection import PreparedRoot, RecipePrefixPublisher
 
 type Choice = tuple[int, RecipeSelection, float, PreparedRecipeDecision]
 
@@ -65,6 +67,15 @@ def recipe_policy(
 
 
 @dataclass(frozen=True, slots=True)
+class _PendingRoot:
+    decision: DecisionRecipes
+    history: CausalCache | None
+    unsettled: tuple[RecipeStep, ...]
+    layout: SceneLayout | None
+    character: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class _RootInputs:
     prepared: PreparedRecipeDecision
     history: CausalCache | None
@@ -80,7 +91,7 @@ class _PrefixInputs:
 
 @dataclass(slots=True)
 class _Request:
-    inputs: _RootInputs | _PrefixInputs
+    inputs: _PendingRoot | _RootInputs | _PrefixInputs
     key: int
     work: int
     queued: float
@@ -93,6 +104,32 @@ class _Draw:
     logp: float
     next_key: int
     state: RecipePolicyDecision
+
+
+def _timed[Result, *Args](work: Callable[[*Args], Result], *args: *Args) -> tuple[Result, float]:
+    started = perf_counter()
+    result = work(*args)
+    return result, perf_counter() - started
+
+
+@dataclass(slots=True)
+class _PreparedBatch:
+    roots: list[tuple[int, _RootInputs, int, int]]
+    prefixes: list[tuple[int, int, RecipePrefixRequest]]
+    root_plan: PreparedRootBatch | None
+    prefix_plan: PreparedPrefixes | None
+    root_seconds: float
+
+
+@dataclass(slots=True)
+class _Job[T]:
+    batch: list[_Request]
+    started: float
+    future: asyncio.Future[tuple[T, float]]
+
+
+def _rolling_time(previous: float, elapsed: float) -> float:
+    return 0.875 * previous + 0.125 * elapsed if previous else elapsed
 
 
 class RecipeActor:
@@ -108,15 +145,19 @@ class RecipeActor:
         self._producers = width
         self._wait_seconds = wait_seconds
         self._work_limit = work_limit
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="autospire-torch")
-        prepare_workers = min(4, max(2, (process_cpu_count() or 1) // 3))
+        device = next(model.parameters()).device if isinstance(model, RecipePolicy) else default_device()
+        self._executor = DeviceExecutor("autospire-torch", device)
+        prepare_workers = host_workers().prepare
         self._prepare_executor = ThreadPoolExecutor(max_workers=prepare_workers, thread_name_prefix="autospire-prepare")
-        self._ready: asyncio.Queue[_Request | None] = asyncio.Queue()
+        self._ready = ready_queue()
+        self._pending: dict[int, _Request] = {}
+        self._wake = asyncio.Event()
+        self._stopping = False
         self._histories: dict[str, tuple[int, CausalCache | None]] = {}
         self._batches: Counter[int] = Counter()
-        self._wait_total = 0.0
-        self._preparation_total = 0.0
-        self._device_total = 0.0
+        self._triggers: Counter[str] = Counter()
+        self._sample_time = self._pack_time = 0.0
+        self.reset_metrics()
         self._task: asyncio.Task[None]
 
     async def __aenter__(self) -> Self:
@@ -138,20 +179,24 @@ class RecipeActor:
             finally:
                 self._prepare_executor.shutdown()
             raise
-        self._task = asyncio.create_task(self._dispatch())
+        self._task = asyncio.create_task(self._schedule())
         return self
 
     async def __aexit__(
         self, _kind: type[BaseException] | None, _exception: BaseException | None,
         _traceback: TracebackType | None,
     ) -> None:
-        self._ready.put_nowait(None)
+        self._stopping = True
+        self._wake.set()
         try:
             try:
                 await self._task
             finally:
                 if self._restore_uncached:
                     await self.run(self.model.disable_frozen_cache)
+                elif not isinstance(self._model_source, RecipePolicy):
+                    # Owned model: queue cleanup behind any cancelled executor work.
+                    await self.run(self.model.scene.clear_cuda_graphs)
         finally:
             try:
                 self._executor.shutdown()
@@ -161,27 +206,30 @@ class RecipeActor:
     async def run[Result](self, work: Callable[[], Result]) -> Result:
         return await asyncio.get_running_loop().run_in_executor(self._executor, work)
 
-    def _prepare_root(
-        self, decision: DecisionRecipes, cached_layout: SceneLayout | None, character: str | None = None,
-    ) -> tuple[PreparedRecipeDecision, int, float]:
+    def prepare_root(self, decision: DecisionRecipes, layout: SceneLayout | None, character: str | None) -> PreparedRoot:
+        """CPU-only work shared by settlement workers and standalone batch packing."""
         started = perf_counter()
-        prepared = self.model.prepare_decision(decision, layout=cached_layout, character=character)
+        prepared = self.model.prepare_decision(decision, layout=layout, character=character)
         self.model.scene_encoder.precompile(prepared.encoding)
-        work = prepared.entities.row_count + prepared.entities.indices.size
-        root_work = work + self.model.scene_encoder.rollout_work(prepared.encoding)
-        return prepared, root_work, perf_counter() - started
+        return prepared, perf_counter() - started
 
     async def __call__(
         self, run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
-        publish_prefix: RecipePrefixPublisher, *, character: str | None = None,
+        publish_prefix: RecipePrefixPublisher, *, character: str | None = None, prepared: PreparedRoot | None = None,
     ) -> Choice:
         position, history = self._histories.get(run_id, (0, None))
-        cached_layout = steps[-1].after_scene if steps and steps[-1].after is decision else None
-        prepared, root_work, prep_seconds = await asyncio.get_running_loop().run_in_executor(
-            self._prepare_executor, self._prepare_root, decision, cached_layout, character,
-        )
-        self._preparation_total += prep_seconds
-        root = await self._draw(_RootInputs(prepared, history, tuple(steps[position:])), seed, root_work)
+        unsettled = tuple(steps[position:])
+        if prepared is None:
+            cached_layout = steps[-1].after_scene if steps and steps[-1].after is decision else None
+            inputs = _PendingRoot(decision, history, unsettled, cached_layout, character)
+        else:
+            root_decision, elapsed = prepared
+            self._root_service += elapsed
+            inputs = _RootInputs(root_decision, history, unsettled)
+        # Estimate from column lengths without materializing the visible scene on the event loop.
+        entities = decision.entities
+        work = entities.row_count + sum(part.indices.size for part in entities.parts) + 2 * len(decision.relations)
+        root = await self._draw(inputs, seed, work)
         ordinal, probability, state = root.token, root.logp, root.state
         assert isinstance(ordinal, int)
         selection: RecipeSelection = None
@@ -189,168 +237,283 @@ class RecipeActor:
             key = root.next_key
             prefix = await publish_prefix(ordinal, (), None)
             while True:
-                draw = await self._draw(_PrefixInputs(state, ordinal, prefix), key, 1)
-                probability += draw.logp
-                key = draw.next_key
-                if draw.token == "submit":
+                if len(prefix.legal) == 1:
+                    # Preserve the draw stream and the native publication trace.
+                    self._forced_prefixes += 1
+                    key, _ = split_rng_key(key)
+                    token = prefix.legal[0]
+                else:
+                    draw = await self._draw(_PrefixInputs(state, ordinal, prefix), key, 1)
+                    probability += draw.logp
+                    key, token = draw.next_key, draw.token
+                if token == "submit":
                     selection = prefix.selection
                     break
-                if draw.token == "cancel":
+                if token == "cancel":
                     break
-                prefix = await publish_prefix(ordinal, prefix.selection, draw.token)
+                prefix = await publish_prefix(ordinal, prefix.selection, token)
         self._histories[run_id] = len(steps), state.history
-        return ordinal, selection, probability, prepared
+        return ordinal, selection, probability, state.prepared
 
-    async def _draw(self, inputs: _RootInputs | _PrefixInputs, key: int, work: int) -> _Draw:
+    async def _draw(self, inputs: _PendingRoot | _RootInputs | _PrefixInputs, key: int, work: int) -> _Draw:
         task = _Request(inputs, key, work, perf_counter(), asyncio.get_running_loop().create_future())
-        self._ready.put_nowait(task)
+        self._pending[id(task)] = task
+        self._peak_ready = max(self._peak_ready, len(self._pending))
+        if self._ready is not None:
+            self._ready.push(id(task), work, task.queued)
+        self._wake.set()
         return await task.result
 
     def finish(self, run_id: str) -> None:
         self._histories.pop(run_id, None)
 
     def metrics(self) -> JSONObject:
+        """Host clock totals may overlap. Worker service excludes executor queueing.
+
+        Root service includes settlement callbacks and in-batch fallback.
+        Only fallback is also included in batch (settled) service and wait.
+        The host aggregate includes batch dispatch wait. Device service
+        spans sample dispatch through host readback, including scheduling. Neither
+        sample timing isolates GPU execution.
+        """
         requests = sum(width * count for width, count in self._batches.items())
         return {
+            "prefix_requests": self._prefix_requests + self._forced_prefixes,
+            "forced_prefixes": self._forced_prefixes,
             "batches": self._batches.total(), "requests": requests,
+            "batch_triggers": dict(self._triggers),
             "batch_widths": {str(width): count for width, count in sorted(self._batches.items())},
+            "peak_ready_requests": self._peak_ready,
             "maximum_batch_width": max(self._batches, default=0),
             "mean_queue_wait_ms": self._wait_total * 1000 / requests if requests else 0.0,
-            "host_prepare_service_ms": self._preparation_total * 1000,
+            "root_prepare_service_ms": self._root_service * 1000,
+            "settled_prepare_service_ms": self._settled_service * 1000,
+            "settled_prepare_overlap_ms": self._settled_overlap * 1000,
+            "settled_prepare_await_ms": self._settled_await * 1000,
+            "sample_service_ms": self._sample_service * 1000,
+            "host_prepare_service_ms": self._settled_await * 1000,
             "device_service_ms": self._device_total * 1000,
         }
 
     def reset_metrics(self) -> None:
         self._batches.clear()
-        self._preparation_total = self._wait_total = self._device_total = 0.0
+        self._triggers.clear()
+        self._peak_ready = len(self._pending)
+        self._prefix_requests = self._forced_prefixes = 0
+        self._root_service = self._settled_service = self._sample_service = 0.0
+        self._settled_overlap = 0.0
+        self._settled_await = self._wait_total = self._device_total = 0.0
 
     def set_width(self, width: int) -> None:
         self._width = width
-        self._producers = width
+        self.set_producers(width)
 
     def set_producers(self, producers: int) -> None:
         self._producers = producers
+        self._wake.set()
 
-    def _prepare_settled_batch(
-        self, batch: Sequence[_Request],
-    ) -> tuple[list[int], list[int], PackedSettledBatch] | None:
-        root_idx = 0
-        active: list[int] = []
-        lengths: list[int] = []
-        flat_steps: list[RecipeStep] = []
-        for item in batch:
-            inputs = item.inputs
-            if isinstance(inputs, _RootInputs):
-                if inputs.unsettled:
-                    active.append(root_idx)
-                    lengths.append(len(inputs.unsettled))
-                    flat_steps.extend(inputs.unsettled)
-                root_idx += 1
-        if not active:
-            return None
-        return active, lengths, self.model.prepare_settled_steps(flat_steps)
-
-    @torch.inference_mode()
-    def _sample(
-        self,
-        batch: Sequence[_Request],
-        prepacked_settled: tuple[list[int], list[int], PackedSettledBatch] | None = None,
-    ) -> list[_Draw]:
+    def _prepare_batch(self, batch: Sequence[_Request]) -> _PreparedBatch:
+        root_seconds = 0.0
         roots = []
         prefixes: list[tuple[int, int, RecipePrefixRequest]] = []
+        active = []
+        lengths = []
+        flat_steps: list[RecipeStep] = []
         for index, item in enumerate(batch):
-            next_key, draw = split_rng_key(item.key)
             inputs = item.inputs
+            if isinstance(inputs, _PendingRoot):
+                prepared, elapsed = self.prepare_root(inputs.decision, inputs.layout, inputs.character)
+                inputs = _RootInputs(prepared, inputs.history, inputs.unsettled)
+                root_seconds += elapsed
+            next_key, draw = split_rng_key(item.key)
             if isinstance(inputs, _RootInputs):
+                if inputs.unsettled:
+                    active.append(len(roots))
+                    lengths.append(len(inputs.unsettled))
+                    flat_steps.extend(inputs.unsettled)
                 roots.append((index, inputs, next_key, draw))
             else:
                 prefix = inputs.prefix
                 prefixes.append((index, next_key, (inputs.state, inputs.ordinal, prefix.selection, prefix.legal, draw)))
+        root_plan = prefix_plan = None
+        if roots:
+            settled = (active, lengths, self.model.prepare_settled_steps(flat_steps)) if active else None
+            root_plan = self.model.prepare_root_batch(
+                [item.prepared for _, item, _, _ in roots], [draw for _, _, _, draw in roots], settled,
+            )
+        if prefixes:
+            prefix_plan = self.model.prepare_prefixes([request for _, _, request in prefixes])
+        return _PreparedBatch(roots, prefixes, root_plan, prefix_plan, root_seconds)
+
+    @torch.inference_mode()
+    def _sample(
+        self, batch: Sequence[_Request], prepared: _PreparedBatch,
+        *, mark: Callable[[str], None] | None = None,
+    ) -> list[_Draw]:
+        roots, prefixes, packed = prepared.roots, prepared.prefixes, prepared.root_plan
         results: dict[int, _Draw] = {}
         if roots:
             raw_histories = tuple(item.history for _, item, _, _ in roots)
-            if prepacked_settled is not None:
-                active_ids, lengths, prepared_settled = prepacked_settled
-                histories = self.model._advance_histories_prepared(raw_histories, active_ids, lengths, prepared_settled)
-            else:
-                histories = self.model.advance_histories(
-                    raw_histories, tuple(item.unsettled for _, item, _, _ in roots),
+            assert packed is not None
+            packed = packed.bind(self.model.device)
+            if packed.settled is not None:
+                active_ids, lengths, prepared_settled = packed.settled
+                histories = self.model._advance_histories_prepared(
+                    raw_histories, active_ids, lengths, prepared_settled, packed.history,
                 )
-            decisions = self.model.decisions(tuple(item.prepared for _, item, _, _ in roots), histories)
+            else:
+                histories = raw_histories
+            if mark is not None:
+                mark("history")
+            decisions = self.model.decisions(tuple(item.prepared for _, item, _, _ in roots), histories, root=packed)
+            if mark is not None:
+                mark("root")
             ordinals_arr, root_logps = self.model.sample_roots_arrays(
-                decisions, tuple(draw for _, _, _, draw in roots),
+                decisions, tuple(draw for _, _, _, draw in roots), prepared=packed.sampling,
             )
-            ordinal_values = ordinals_arr.cpu().tolist()
-            logp_values = root_logps.cpu().tolist()
+            if mark is not None:
+                mark("root_sample")
+            # One device fence. Float32 represents every integer through 2**24.
+            if ordinals_arr.device.type != "cpu" and all(len(d.choices) <= 2**24 for d in decisions):
+                ordinal_values, logp_values = torch.stack((ordinals_arr.float(), root_logps)).cpu().tolist()
+            else:
+                ordinal_values = ordinals_arr.cpu().tolist()
+                logp_values = root_logps.cpu().tolist()
+            if mark is not None:
+                mark("root_readback")
             for (index, _, next_key, _), ordinal_val, logp_val, state in zip(
                 roots, ordinal_values, logp_values, decisions, strict=True,
             ):
                 results[index] = _Draw(int(ordinal_val), float(logp_val), next_key, state)
         if prefixes:
-            prefix_samples = self.model.sample_prefixes(tuple(request for _, _, request in prefixes))
+            prefix_samples = self.model.sample_prefixes(
+                tuple(request for _, _, request in prefixes), prepared=prepared.prefix_plan,
+            )
+            if mark is not None:
+                mark("prefix_sample_with_probability_readback")
             prefix_logps = torch.stack([logp for _, logp in prefix_samples]).cpu().tolist()
+            if mark is not None:
+                mark("prefix_logp_readback")
             for (index, next_key, request), (token, _), logp_val in zip(prefixes, prefix_samples, prefix_logps, strict=True):
                 results[index] = _Draw(token, float(logp_val), next_key, request[0])
         return [results[index] for index in range(len(batch))]
 
-    async def _dispatch(self) -> None:
-        held: _Request | None = None
-        stopping = False
-        while not stopping:
-            first = held if held is not None else await self._ready.get()
-            if first is None:
-                return
-            held = None
-            batch = [first]
-            work = first.work
-            deadline = first.queued + self._wait_seconds
-            while len(batch) < min(self._width, self._producers) and work < self._work_limit:
-                if not self._ready.empty():
-                    next_request = self._ready.get_nowait()
-                else:
-                    remaining = deadline - perf_counter()
-                    if remaining <= 0:
-                        break
-                    try:
-                        next_request = await asyncio.wait_for(self._ready.get(), remaining)
-                    except TimeoutError:
-                        break
-                if next_request is None:
-                    stopping = True
-                    break
-                if work + next_request.work > self._work_limit:
-                    held = next_request
-                    break
-                batch.append(next_request)
-                work += next_request.work
+    def _take(self, width: int, cutoff: float) -> list[int]:
+        if self._ready is not None:
+            return self._ready.take(width, self._work_limit, cutoff)
+        # Standalone policy evaluation without a simulator library.
+        ids: list[int] = []
+        work = 0
+        for key, request in self._pending.items():
+            if ids and work + request.work > self._work_limit:
+                return ids
+            ids.append(key)
+            work += request.work
+            if len(ids) == width or work >= self._work_limit:
+                return ids
+        return ids if self._pending[ids[0]].queued <= cutoff else []
 
-            active = [item for item in batch if not item.result.cancelled()]
-            if not active:
-                continue
-            started = perf_counter()
-            self._wait_total += sum(started - item.queued for item in active)
-            self._batches[len(active)] += 1
-            try:
-                prepacked_settled: tuple[list[int], list[int], PackedSettledBatch] | None = None
-                if (
-                    getattr(self.model.advance_histories, "__func__", None) is RecipePolicy.advance_histories
-                    and any(isinstance(item.inputs, _RootInputs) and item.inputs.unsettled for item in active)
-                ):
-                    prep_started = perf_counter()
-                    prepacked_settled = await asyncio.get_running_loop().run_in_executor(
-                        self._prepare_executor, self._prepare_settled_batch, active,
-                    )
-                    self._preparation_total += perf_counter() - prep_started
-                device_started = perf_counter()
+    @staticmethod
+    def _fail_batch(batch: list[_Request], error: Exception) -> None:
+        for item in batch:
+            if not item.result.done():
+                item.result.set_exception(error)
+
+    def _deliver(self, job: _Job[list[_Draw]]) -> None:
+        try:
+            results, service = job.future.result()
+            self._sample_service += service
+            self._sample_time = _rolling_time(self._sample_time, service)
+            for item, result in zip(job.batch, results, strict=True):
+                if not item.result.done():
+                    item.result.set_result(result)
+        except Exception as error:  # noqa: BLE001 - Propagate device failures to the originating requests.
+            self._fail_batch(job.batch, error)
+
+    def _submit[T, *Args](
+        self, executor: ThreadPoolExecutor, batch: list[_Request], work: Callable[[list[_Request], *Args], T], *args: *Args,
+    ) -> _Job[T]:
+        started = perf_counter()
+        future = asyncio.get_running_loop().run_in_executor(executor, _timed, work, batch, *args)
+        future.add_done_callback(lambda _: self._wake.set())
+        return _Job(batch, started, future)
+
+    async def _schedule(self) -> None:
+        # At most one device job and one prepared or preparing batch. Neither
+        # slow packing nor an empty input queue may delay a completed reply.
+        sampling: _Job[list[_Draw]] | None = None
+        packing: _Job[_PreparedBatch] | None = None
+        ready: tuple[list[_Request], _PreparedBatch] | None = None
+        # One packing/ready slot. Count its trigger only if dispatched to the device.
+        trigger = ""
+        while self._pending or sampling or packing or ready or not self._stopping:
+            self._wake.clear()
+            now = perf_counter()
+            completed = sampling if sampling and sampling.future.done() else None
+            if packing and sampling and (completed or packing.future.done()):
+                self._settled_overlap += now - max(sampling.started, packing.started)
+            if completed:
+                self._device_total += now - completed.started
+                sampling = None
+            if packing and packing.future.done():
                 try:
-                    results = await self.run(partial(self._sample, active, prepacked_settled))
-                finally:
-                    self._device_total += perf_counter() - device_started
-            except Exception as error:  # noqa: BLE001 - Forward device failures to every owning request.
-                for item in active:
-                    if not item.result.done():
-                        item.result.set_exception(error)
-            else:
-                for item, result in zip(active, results, strict=True):
-                    if not item.result.done():
-                        item.result.set_result(result)
+                    packed, service = packing.future.result()
+                    self._root_service += packed.root_seconds
+                    self._settled_service += service
+                    self._pack_time = _rolling_time(self._pack_time, service)
+                    self._settled_await += now - packing.started
+                    ready = packing.batch, packed
+                except Exception as error:  # noqa: BLE001 - Only this batch failed to pack.
+                    self._fail_batch(packing.batch, error)
+                packing = None
+            if ready and not sampling:
+                batch, packed = ready
+                ready = None
+                # Row positions are fixed once packed. Mask partial cancellations at delivery.
+                if not all(item.result.cancelled() for item in batch):
+                    self._batches[len(batch)] += 1
+                    self._triggers[trigger] += 1
+                    self._prefix_requests += sum(isinstance(item.inputs, _PrefixInputs) for item in batch)
+                    sampling = self._submit(self._executor, batch, self._sample, packed)
+            if completed:
+                # Submit the next device call before waking any previous producers.
+                self._deliver(completed)
+            if packing or ready or not self._pending:
+                if not (self._stopping and not (packing or ready or sampling)):
+                    await self._wake.wait()
+                continue
+
+            first = next(iter(self._pending.values()))
+            width = max(1, min(self._width, self._producers))
+            trigger = "wait_timeout"
+            remaining = first.queued + self._wait_seconds - perf_counter()
+            if sampling:
+                available = self._producers - len(sampling.batch)
+                if available > 0:
+                    width = min(width, available)
+                if self._executor.stream is not None and self._wait_seconds:
+                    # Leave half a millisecond for event loop and executor dispatch.
+                    refill = max(0.0, self._sample_time - self._pack_time - 0.0005)
+                    # Once the overlap window has closed, give a fresh queue its normal wait.
+                    deadline = sampling.started + refill
+                    if refill > 0 and first.queued < deadline:
+                        remaining = deadline - perf_counter()
+                        trigger = "refill_deadline"
+                elif len(self._pending) * 4 >= width * 3:
+                    remaining = 0
+                    trigger = "refill_deadline"
+            cutoff = float("inf") if self._stopping or remaining <= 0 else float("-inf")
+            ids = self._take(width, cutoff)
+            if not ids:
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), remaining)
+                continue
+            batch = [self._pending.pop(key) for key in ids]
+            if len(batch) == width:
+                trigger = "full_width"
+            elif self._pending or sum(item.work for item in batch) >= self._work_limit:
+                trigger = "work_limit"
+            active = [item for item in batch if not item.result.cancelled()]
+            if active:
+                self._wait_total += sum(perf_counter() - item.queued for item in active)
+                packing = self._submit(self._prepare_executor, active, self._prepare_batch)

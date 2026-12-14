@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence, Sized
 from dataclasses import dataclass, replace
 from math import fsum, isfinite, sqrt
-from typing import Literal, Protocol
+from typing import Literal, NamedTuple, Protocol
 
 from autospire.config import integer, real, string
 from autospire.critic_inputs import CriticInputs
@@ -16,6 +16,14 @@ _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 type TrainingLossRequest[Step] = tuple[Sequence[Step], tuple[int, ...], tuple[bool, ...], bool]
 type CriticValueReduction = Literal["perDecision", "balancedByPhase"]
 type PolicyReduction = Literal["episodeSum", "perDecision", "balancedByPhase"]
+
+
+class TrainingBatchLosses[Array](NamedTuple):
+    """Compact 1-D columns in request order. Policy columns cover choices, MSE covers supervised steps."""
+
+    log_probs: Array
+    differences: Array
+    entropies: Array
 
 
 class RLOOError(ValueError):

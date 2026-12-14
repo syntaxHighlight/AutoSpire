@@ -1,19 +1,23 @@
 """Run online whole-run RLOO training and held-out evaluation."""
 
 import asyncio
+import gc
 import json
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import AsyncGenerator, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from math import isfinite
 from pathlib import Path
 from statistics import pstdev
+from threading import Lock
 from time import perf_counter
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
+
+import torch
 
 from autospire.config import (
     ModelConfig,
@@ -25,15 +29,14 @@ from autospire.config import (
     real,
     string,
 )
-from autospire.engine import GAME_BUILD, RunTarget
+from autospire.engine import RunTarget
 from autospire.engine.session import EngineOptions
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.recipes import RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep
-from autospire.representation.vocabulary import EntityVocabulary
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts.qualification import GrpoGroupPlan
-from autospire.rollouts.recipe_collection import RecipeEvaluation, RecipeGroupResult
+from autospire.rollouts.recipe_collection import RecipeEvaluation, RecipeGroupResult, recipe_vocabulary
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
@@ -76,12 +79,38 @@ from autospire.training.rloo import (
     Rollout,
     train_rloo,
 )
+from kernels.torch_device import DeviceExecutor, default_device
 
 if TYPE_CHECKING:
     from autospire.rollouts.recipe_collection import RecipeCollector
     from autospire.training.optimizing import MoonlightOptimizer as Optimizer
 
 _CHECKPOINT_INTERVAL_SECONDS = 600
+_PIPELINED_GC_INTERVAL = 16
+_GC_OWNER = Lock()
+
+
+@asynccontextmanager
+async def _round_gc() -> AsyncGenerator[bool]:
+    """Move full scans to round boundaries after both models are resident."""
+    # GC policy is interpreter-wide. Never thaw a caller's permanent generation.
+    if not gc.isenabled() or gc.get_freeze_count() or not _GC_OWNER.acquire(blocking=False):
+        yield False
+        return
+    try:
+        gc.disable()
+        try:
+            gc.collect()
+            gc.freeze()
+            try:
+                yield True
+            finally:
+                gc.unfreeze()
+        finally:
+            gc.enable()
+            gc.collect()
+    finally:
+        _GC_OWNER.release()
 
 
 def _new_directory(parent: Path, name: str) -> Path:
@@ -120,6 +149,7 @@ class _PolicySnapshot:
     version: _PolicyVersion
     weights: WeightSnapshot
     curriculum: CurriculumState
+    ready: torch.cuda.Event | None
 
 
 @dataclass(slots=True)
@@ -140,6 +170,12 @@ class _OnlineBatch:
     @property
     def capture_seconds(self) -> float:
         return self.ready - self.started
+
+    def release(self) -> None:
+        # Drop the trajectory owners explicitly. The capture task may still
+        # retain the batch, and free-threaded Python can defer its finalizer.
+        self.groups.clear()
+        self.auxiliary.clear()
 
 
 async def train_online(
@@ -201,7 +237,7 @@ async def train_configured_online(
     with (
         ExperimentLock(experiment),
         (experiment / "events.jsonl").open("ab", buffering=0) as events,
-        ThreadPoolExecutor(max_workers=1, thread_name_prefix="autospire-learner") as learner,
+        DeviceExecutor("autospire-learner", default_device()) as learner,
     ):
         def emit(event: JSONValue) -> None:
             if isinstance(event, dict) and event.get("type") not in TRANSIENT_TRAINING_EVENT_TYPES:
@@ -223,8 +259,7 @@ async def train_configured_online(
         engine = EngineOptions.from_config(configuration.engine, command_timing=debug_validation)
         async with RecipeCollector(engine, concurrency=concurrency, critic_inputs=True) as collector:
             catalog = await collector.load_catalog()
-            entities = EntityVocabulary.from_catalog(catalog.record, GAME_BUILD)
-            vocabulary = RecipeVocabulary.from_entities(entities, catalog.canonical_card_parameters)
+            vocabulary = recipe_vocabulary(catalog)
             move_id, critic_move_count = await collector.bind_critic_vocabulary(vocabulary)
             checkpoint_vocabulary: JSONObject = {
                 "recipeVocabularyID": vocabulary.message.vocabulary_id,
@@ -251,7 +286,7 @@ async def train_configured_online(
                 return recipe_policy(vocabulary.table_size, model_config, critic_move_count=critic_move_count)
 
             def freeze_weights() -> WeightSnapshot:
-                # Optimizer publication replaces leaves. The actor only reads these materialized arrays.
+                # Immutable snapshot so the next optimizer step can overlap inference.
                 return flatten_parameters(model)
 
             def policy_id(optimizer_updates: int) -> str:
@@ -281,7 +316,7 @@ async def train_configured_online(
                 else _resume_curriculum(checkpoint.metadata, configuration)
             )
             evaluated_round = 0 if checkpoint is None else checkpoint.metadata.evaluated_round
-            snapshot = _PolicySnapshot(version, weights, curriculum)
+            snapshot = _PolicySnapshot(version, weights, curriculum, learner.ready())
             last_saved_round = -1 if checkpoint is None else version.completed_rounds
             last_saved_evaluated_round = 0 if checkpoint is None else evaluated_round
             last_saved_at = perf_counter()
@@ -340,7 +375,9 @@ async def train_configured_online(
                 make_model, width=min(target_width, concurrency),
                 wait_seconds=integer(fields, "rolloutBatchWaitMilliseconds", 2, minimum=0) / 1000,
                 work_limit=integer(fields, "rolloutBatchWorkLimit", 65_536),
-            ) as actor:
+            ) as actor, _round_gc() as collect_between_rounds:
+                if max_policy_lag:
+                    await actor.run(actor.model.scene.begin_graph_warmup)
                 emit({
                     "type": "rloo_started", "policy_id": version.policy_id,
                     "experiment_dir": str(experiment.resolve()), "rounds": rounds,
@@ -377,7 +414,17 @@ async def train_configured_online(
                 async def install(behavior: _PolicySnapshot) -> None:
                     nonlocal actor_policy_id
                     if actor_policy_id != behavior.version.policy_id:
-                        await actor.run(partial(actor.model.load_weights, list(behavior.weights), strict=False))
+                        def load() -> None:
+                            if behavior.ready is not None:
+                                stream = torch.cuda.current_stream()
+                                stream.wait_event(behavior.ready)
+                                # The learner may retire this snapshot before the copies finish.
+                                for _, tensor in behavior.weights:
+                                    if tensor.is_cuda:
+                                        tensor.record_stream(stream)
+                            actor.model.load_weights(list(behavior.weights), strict=False)
+
+                        await actor.run(load)
                         actor_policy_id = behavior.version.policy_id
 
                 async def evaluate(current: _PolicySnapshot) -> _PolicySnapshot:
@@ -460,6 +507,7 @@ async def train_configured_online(
                         }),
                     )
                     batch_stats = actor.metrics()
+                    batch_stats["native_pool_cumulative"] = collector.native_stats()
                     capture_compile = await actor.run(actor.model.scene_compile_metrics)
                     capture_peak = max(capture_peak_before_commit, memory_peak())
                     groups, auxiliary, sources, summary, observations = _round_objectives(
@@ -574,7 +622,7 @@ async def train_configured_online(
                     updates = current.optimizer_updates + int(metrics.did_update)
                     updated = _PolicySnapshot(
                         _PolicyVersion(round_index, updates, policy_id(updates) if metrics.did_update else current.policy_id),
-                        weights, curriculum,
+                        weights, curriculum, learner.ready(),
                     )
                     saved, checkpoint_seconds = None, 0.0
                     if not (curriculum_enabled and _evaluation_due(configuration, round_index)):
@@ -609,13 +657,26 @@ async def train_configured_online(
                         "mlx_active_bytes": memory_active(), "mlx_cache_bytes": memory_cache(),
                         "metrics": str(metrics_path), "summary": summary,
                     })
+                    # Keep retirement inside the shielded commit, including on cancellation.
+                    await run_learner(batch.release)
                     return updated
+
+                async def seal_graphs() -> None:
+                    def seal() -> torch.cuda.Event | None:
+                        actor.model.scene.seal_cuda_graphs()
+                        return torch.cuda.current_stream().record_event() if learner.stream is not None else None
+
+                    sealed = await actor.run(seal)
+                    if sealed is not None:
+                        assert learner.stream is not None
+                        learner.stream.wait_event(sealed)
 
                 committing: asyncio.Task[_PolicySnapshot] | None = None
                 try:
                     snapshot = await evaluate(snapshot)
                     last_commit = perf_counter()
                     previous_update = (last_commit, last_commit)
+                    warming = bool(max_policy_lag)
                     for round_index in range(version.completed_rounds + 1, rounds + 1):
                         if pending is None:
                             if not max_policy_lag:
@@ -624,10 +685,20 @@ async def train_configured_online(
                         else:
                             batch = await pending
                             pending = None
+                            # Defer the periodic scan until lookahead has drained.
+                            if collect_between_rounds and (round_index - 1) % _PIPELINED_GC_INTERVAL == 0:
+                                gc.collect()
+                        if warming:
+                            # Drain prior Actor work before starting ANY concurrent learner work.
+                            # A later cancellation, evaluation or refresh cannot reopen capture.
+                            await seal_graphs()
+                            warming = False
                         committing = asyncio.create_task(commit(round_index, batch))
+                        del batch
                         snapshot = await asyncio.shield(committing)
                         committing = None
-                        del batch
+                        if collect_between_rounds and pending is None and round_index < rounds:
+                            gc.collect()
                         snapshot = await evaluate(snapshot)
                 except asyncio.CancelledError:
                     emit({"type": "rloo_stopping"})
@@ -636,6 +707,8 @@ async def train_configured_online(
                     if committing is not None:
                         # A learner thread can still mutate the optimizer after cancellation.
                         snapshot = await committing
+                    # Cancellation can leave a serial capture executing on the device thread.
+                    await seal_graphs()
                     await publish(snapshot, "interrupt")
                     raise
                 finally:

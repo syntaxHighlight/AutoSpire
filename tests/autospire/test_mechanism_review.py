@@ -1,0 +1,138 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from autospire.engine.mechanism_review import reviewed_effects
+from autospire.engine.native_inventory import native_inventory
+
+ROOT = Path(__file__).resolve().parents[2]
+FORK = ROOT / "vendor/spire-sim"
+REVIEW = Path("data/static/v114-mechanisms.json")
+
+
+def test_partial_review_does_not_publish_conditional_or_unknown_effects() -> None:
+    records = json.loads((ROOT / REVIEW).read_bytes())["reviews"]
+    published = reviewed_effects(ROOT)
+    assert "CARD.UPROOT" not in records and "CARD.UPROOT" not in published
+    assert records["CARD.WOUND"]["status"] == "reviewed"
+    assert published["CARD.WOUND"] == []
+    assert records["CARD.GO_FOR_THE_EYES"]["status"] == "partial"
+    assert published["CARD.GO_FOR_THE_EYES"] == [
+        {"operation": "damage", "target": "enemy", "trigger": "on_play", "parameter": "Damage"}
+    ]
+    assert [effect["operation"] for effect in published["CARD.OFFERING"]] == ["lose_hp", "gain_energy", "draw"]
+
+
+def test_numeric_change_reuses_roles_but_trigger_change_requires_new_binding() -> None:
+    effects = reviewed_effects(ROOT)
+    game = json.loads((ROOT / REVIEW).read_bytes())["game"]
+    cards = json.loads((FORK / "versions" / f"{game}.cards.json").read_bytes())
+    assert effects["CARD.DEFEND_FOOL"] == [
+        {"operation": "gain_block", "target": "self", "trigger": "on_play", "parameter": "Block"}
+    ]
+    assert [form["values"]["Block"] for form in cards["CARD.DEFEND_FOOL"]["forms"]] == [5, 8]
+    assert effects["CARD.THE_EMPEROR"] == [
+        {"operation": "gain_energy", "target": "self", "trigger": "on_play", "parameter": "Energy"}
+    ]
+    assert [form["values"]["Energy"] for form in cards["CARD.THE_EMPEROR"]["forms"]] == [3, 4]
+    bash = effects["CARD.BASH"]
+    assert [effect["operation"] for effect in bash] == ["damage", "apply_power"]
+    assert bash[1]["object"] == "POWER.VULNERABLE_POWER"
+    assert [[form["values"][effect["parameter"]] for effect in bash] for form in cards["CARD.BASH"]["forms"]] == [
+        [8, 2],
+        [10, 3],
+    ]
+    assert effects["RELIC.PANTOGRAPH"] == [
+        {"operation": "heal", "trigger": "before_combat", "condition": "boss_and_alive", "target": "self", "parameter": "Heal"}
+    ]
+    assert "RELIC.BOOK_OF_FIVE_RINGS" not in effects
+
+
+@pytest.mark.parametrize("change", ["game", "rule", "condition", "hidden_field"])
+def test_untrusted_review_is_rejected(tmp_path: Path, change: str) -> None:
+    data = json.loads((ROOT / REVIEW).read_bytes())
+    record = data["reviews"]["CARD.BASH"]
+    if change == "game":
+        data["game"] = "another build"
+    elif change == "rule":
+        record["rule"] = ""
+    else:
+        record["effects"][0][change] = "future_roll"
+    (tmp_path / REVIEW).parent.mkdir(parents=True)
+    (tmp_path / REVIEW).write_text(json.dumps(data))
+    (tmp_path / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
+    with pytest.raises(ValueError, match="game|CARD.BASH"):
+        reviewed_effects(tmp_path)
+
+
+def test_published_references_and_card_parameter_keys_exist_in_native_inventory() -> None:
+    inventory = native_inventory(FORK, set())
+    for key, effects in reviewed_effects(ROOT).items():
+        assert key in inventory["sources"]
+        for effect in effects:
+            if effect["operation"] == "apply_power":
+                assert effect["object"] in inventory["power_parameters"]
+            if key.startswith("CARD."):
+                assert all(effect["parameter"] in form for form in inventory["card_parameters"][key]), key
+
+
+def test_review_matches_built_handlers_and_public_templates() -> None:
+    data = json.loads((ROOT / REVIEW).read_bytes())
+    build = FORK / "target/campaign-build" / data["build"]
+    if not build.exists():
+        pytest.skip("requires the audited local campaign build")
+    prefix = build / "versions" / f"{data['game']}.{data['adapter']}"
+    cards = json.loads(Path(f"{prefix}.public-cards.json").read_bytes())["cards"]
+    items = json.loads(Path(f"{prefix}.public-items.json").read_bytes())["items"]
+    for key, record in data["reviews"].items():
+        filename, handler = record["rule"].split("#")
+        assert f"fn {handler}(" in (build / "crates" / filename).read_text(), key
+        forms = cards[key] if key.startswith("CARD.") else [items[key]]
+        for effect in record["effects"]:
+            assert all(effect["parameter"] in form["stats"] for form in forms), key
+
+
+def test_review_plan_separates_current_evidence_from_legacy_tags(tmp_path: Path) -> None:
+    from autospire.engine.mechanism_plan import card_handlers, review_queue
+
+    core = tmp_path / "sts2-core/src"
+    core.mkdir(parents=True)
+    (core / "card_ids_generated.rs").write_text('Self::SomeCard => "SOME_CARD",')
+    folder = tmp_path / "sts2-content/src/cards/fool"
+    folder.mkdir(parents=True)
+    (folder / "mod.rs").write_text("(CardId::SomeCard,\n basic::play as PlayCardFn),")
+    (folder / "basic.rs").write_text("fn play() {}")
+    handlers = card_handlers(tmp_path)
+    key = "CARD.SOME_CARD"
+    assert handlers == {key: ["sts2-content/src/cards/fool/basic.rs#play"]}
+    review = {"reviews": {"CARD.EMPTY": {"status": "reviewed", "effects": []}}, "excluded": {}}
+    templates = {key: [{"Damage": 4, "Visible": True}, {}]}
+    rows = review_queue(["CARD.EMPTY", key, "ACT.X"], {key}, review, templates, handlers)
+    assert [row["queue"] for row in rows] == ["identity_only", "complete", "card_extract"]
+    assert rows[-1]["numeric_stats_by_form"] == [["Damage"], []]
+    assert rows[-1]["status"] == "unreviewed"
+    review["reviews"][key] = {"status": "partial"}
+    assert review_queue([key], set(), review, templates, handlers)[0]["queue"] == "card_review"
+    assert review_queue([key], set(), review, {}, handlers)[0]["queue"] == "card_evidence"
+    review["excluded"][key] = "unconfirmed condition"
+    assert review_queue([key], set(), review, templates, handlers)[0]["queue"] == "exception"
+
+
+def test_direct_effects_follow_v114_order_targets_and_shared_parameters() -> None:
+    effects = reviewed_effects(ROOT)
+    assert [e["operation"] for e in effects["CARD.WAH_CHO_KI"]] == ["damage", "gain_block", "draw"]
+    assert [(e["parameter"], e["target"]) for e in effects["CARD.FIGHT_ME"]] == [
+        ("Damage", "enemy"), ("StrengthPower", "self"), ("EnemyStrength", "enemy"),
+    ]
+    assert [(e["parameter"], e["object"]) for e in effects["CARD.PUTREFY"]] == [
+        ("Power", "POWER.WEAK_POWER"), ("Power", "POWER.VULNERABLE_POWER"),
+    ]
+    assert effects["CARD.SHROUD"] == [
+        {"operation": "apply_power", "parameter": "Block", "target": "self",
+         "object": "POWER.SHROUD_POWER", "trigger": "on_play"},
+    ]
+    assert [e["operation"] for e in effects["CARD.SUNDER"]] == ["damage"]
+    assert [e["object"] for e in effects["CARD.THE_STAR"]] == [
+        "POWER.ENERGY_NEXT_TURN_POWER", "POWER.DRAW_CARDS_NEXT_TURN_POWER",
+    ]

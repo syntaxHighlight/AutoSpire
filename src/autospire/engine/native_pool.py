@@ -1,0 +1,176 @@
+"""Batch submission on the event loop, execution on bounded Rust workers."""
+
+import asyncio
+import ctypes as ct
+import os
+from dataclasses import dataclass
+from time import perf_counter
+
+from autospire.engine.native_frame import NativeFrame, NativeTrajectory, View
+from autospire.engine.training_vocabulary import InstalledVocabulary
+from autospire.engine.transport import EngineError
+from autospire.host_workers import host_workers
+
+
+class _Job(ct.Structure):
+    _fields_ = [
+        ("handle", ct.c_void_p), ("vocab", ct.c_void_p), ("before", ct.POINTER(View)),
+        ("route", ct.c_size_t), ("character", ct.c_char_p), ("seed", ct.c_char_p),
+        ("ascension", ct.c_uint8), ("privileged", ct.c_bool), ("settle", ct.c_bool),
+        ("cancel", ct.POINTER(ct.c_bool)), ("timeout_ms", ct.c_uint64), ("out", ct.POINTER(View)),
+        ("error", ct.POINTER(ct.c_char)), ("error_capacity", ct.c_size_t),
+        ("trajectory", ct.c_void_p), ("logp", ct.c_double),
+    ]
+
+
+class _Done(ct.Structure):
+    _fields_ = [("handle", ct.c_void_p), ("ok", ct.c_bool)]
+
+
+def install(lib: ct.CDLL) -> None:
+    lib.training_pool_new.argtypes = [ct.c_size_t, ct.c_size_t, ct.c_size_t]
+    lib.training_pool_new.restype = ct.c_void_p
+    lib.training_pool_submit.argtypes = [ct.c_void_p, ct.POINTER(_Job), ct.c_size_t]
+    lib.training_pool_submit.restype = ct.c_bool
+    lib.training_pool_take.argtypes = [ct.c_void_p, ct.POINTER(_Done), ct.c_size_t]
+    lib.training_pool_take.restype = ct.c_size_t
+    for op in (lib.training_pool_stop, lib.training_pool_close):
+        op.argtypes = [ct.c_void_p]
+        op.restype = None
+    lib.training_cancel.argtypes = [ct.POINTER(ct.c_bool)]
+    lib.training_cancel.restype = None
+    for metric in (lib.training_pool_live_bytes, lib.training_pool_peak_bytes):
+        metric.argtypes = [ct.c_void_p]
+        metric.restype = ct.c_size_t
+    lib.training_error.argtypes = []
+    lib.training_error.restype = ct.c_char_p
+
+
+@dataclass(slots=True)
+class _Request:
+    # Pin everything borrowed by a worker through the matching completion.
+    job: _Job
+    vocabulary: InstalledVocabulary
+    before: NativeFrame | None
+    trajectory: NativeTrajectory | None
+    view: View
+    error: ct.Array[ct.c_char]
+    result: asyncio.Future[NativeFrame]
+    start: float
+
+
+class NativePool:
+    """One request per leased handle. No Python callback runs on a simulator thread."""
+
+    def __init__(self, lib: ct.CDLL, capacity: int) -> None:
+        self.lib = lib
+        self.capacity = capacity
+        self.workers = min(capacity, host_workers().rust)
+        self.budget = int(os.environ.get("AUTOSPIRE_RUST_FRAME_MIB", 2048)) << 20
+        if self.workers < 1 or self.budget < 1:
+            raise ValueError("Native worker and frame budgets must be positive")
+        self.ptr = lib.training_pool_new(self.workers, capacity, self.budget)
+        if not self.ptr:
+            raise EngineError(lib.training_error().decode())
+        self._requests: dict[int, _Request] = {}
+        self._queued: list[_Job] = []
+        self._done = (_Done * capacity)()
+        self._consumer: asyncio.Future[int] | None = None
+        self._stopping = False
+        self._final_stats: dict[str, int] | None = None
+        self.boundaries = self.forced = self.steps = self.prefixes = 0
+        self.peak_jobs = self.batches = self.jobs = 0
+
+    def stats(self) -> dict[str, int]:
+        if self._final_stats is not None:
+            return self._final_stats.copy()
+        return dict(boundaries=self.boundaries, prefixes=self.prefixes, forced=self.forced, steps=self.steps,
+                    workers=self.workers, capacity=self.capacity, peak_jobs=self.peak_jobs,
+                    jobs=self.jobs, submissions=self.batches, peak_frame_bytes=self.lib.training_pool_peak_bytes(self.ptr),
+                    live_frame_bytes=self.lib.training_pool_live_bytes(self.ptr),
+                    frame_budget_bytes=self.budget)
+
+    def cancel(self, handle: int) -> None:
+        if request := self._requests.get(handle):
+            self.lib.training_cancel(request.job.cancel)
+
+    def submit(
+        self, handle: int, vocabulary: InstalledVocabulary, before: NativeFrame | None,
+        command: int | tuple[str, str, int], trajectory: NativeTrajectory | None, logp: float | None,
+        *, privileged: bool, settle: bool, timeout_ms: int, timing: bool,
+    ) -> asyncio.Future[NativeFrame]:
+        if self._stopping or handle in self._requests or len(self._requests) >= self.capacity:
+            raise EngineError("Native pool closed, saturated or handle already in flight")
+        view, error = View(), ct.create_string_buffer(4096)
+        job = _Job(handle=handle, vocab=vocabulary.ptr, privileged=privileged, settle=settle,
+                   timeout_ms=timeout_ms, cancel=ct.pointer(ct.c_bool()), out=ct.pointer(view),
+                   error=error, error_capacity=len(error), trajectory=trajectory.ptr if trajectory else None,
+                   logp=logp if logp is not None else 0.)
+        if isinstance(command, int):
+            assert before is not None
+            job.before = ct.pointer(before.view)
+            job.route = command
+        else:
+            character, seed, ascension = command
+            if not 0 <= ascension <= 255 or "\0" in character or "\0" in seed:
+                raise EngineError("Invalid native start parameters")
+            job.character, job.seed, job.ascension = character.encode(), seed.encode(), ascension
+        loop = asyncio.get_running_loop()
+        result = loop.create_future()
+        self._requests[handle] = _Request(job, vocabulary, before, trajectory, view, error, result, perf_counter() if timing else 0.)
+        self.peak_jobs = max(self.peak_jobs, len(self._requests))
+        if not self._queued:
+            loop.call_soon(self._flush)
+        self._queued.append(job)
+        return result
+
+    def _flush(self) -> None:
+        queued, self._queued = self._queued, []
+        count = len(queued)
+        if not self.lib.training_pool_submit(self.ptr, (_Job * count)(*queued), count):
+            message = self.lib.training_error().decode()
+            for job in queued:
+                self._requests.pop(job.handle).result.set_exception(EngineError(message))
+            return
+        self.jobs += count
+        self.batches += 1
+        if self._consumer is None:
+            self._listen()
+
+    def _listen(self) -> None:
+        # asyncio.run cancels Tasks together. An executor Future + callback continues
+        # draining even while all request owners unwind cancellation concurrently.
+        self._consumer = asyncio.get_running_loop().run_in_executor(
+            None, self.lib.training_pool_take, self.ptr, self._done, self.capacity,
+        )
+        self._consumer.add_done_callback(self._receive)
+
+    def _receive(self, future: asyncio.Future[int]) -> None:
+        self._consumer = None
+        for i in range(future.result()):
+            done = self._done[i]
+            request = self._requests.pop(done.handle)
+            if not done.ok:
+                request.result.set_exception(EngineError(request.error.value.decode(errors="replace")))
+                continue
+            self.steps += request.view.native_steps
+            self.forced += request.view.forced_steps
+            if request.job.settle:
+                self.boundaries += 1
+            else:
+                self.prefixes += 1
+            elapsed = (perf_counter() - request.start) * 1000 if request.start else 0.
+            request.result.set_result(NativeFrame(self.lib, request.view, elapsed))
+        if len(self._requests) > len(self._queued):
+            self._listen()
+
+    def stop(self) -> None:
+        self._stopping = True
+        self.lib.training_pool_stop(self.ptr)
+
+    async def close(self) -> None:
+        # All owning sessions have drained their borrows, including cancelled calls.
+        assert not self._requests
+        assert self._consumer is None
+        self._final_stats = self.stats()
+        await asyncio.to_thread(self.lib.training_pool_close, self.ptr)

@@ -4,17 +4,22 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from itertools import accumulate
 
 import numpy as np
 import torch
+import torch.nn.functional as F
+from numpy.typing import NDArray
 from torch import nn
 
+from autospire.engine.native_batch import HistoryColumns
+from autospire.representation.packing import HistoryRecords
+from kernels.actor import use_actor_kernels
 from kernels.torch_affine_scan import affine_scan
-from kernels.torch_device import to_device
-from kernels.torch_scene_attention import packed_scene_readout_attention
+from kernels.torch_device import DeviceColumns, to_device
+from kernels.torch_scene_attention import PackedAttention, prepare_readout_attention
 
 from .layers import PackedMultiHeadAttention, pad_tokens, policy_linear, policy_norm
 from .recipe_embedding import split_packed_rows
@@ -60,6 +65,15 @@ class HistoryMinGRU(nn.Module):
             [torch.zeros((episodes, width), dtype=torch.float32, device=device) for _ in self.layers]
             if initial_states is None else list(initial_states)
         )
+        if episodes and steps and use_actor_kernels(device):
+            from kernels._triton_cuda import advance_interleaved
+
+            for index, layer in enumerate(self.layers):
+                assert isinstance(layer, nn.Linear)
+                sequence = advance_interleaved(policy_linear(layer, sequence.float()), states[index])
+                # Keep only the last step alive in the online cache.
+                states[index] = sequence[:, -1].clone() if steps > 1 else sequence[:, 0]
+            return tuple(states)
         for position in range(steps):
             inputs = sequence[:, position]
             for index, layer in enumerate(self.layers):
@@ -82,6 +96,52 @@ class RecurrentPrefix:
     steps: Sequence[torch.Tensor]
 
 
+@dataclass(slots=True, eq=False)
+class PreparedHistory:
+    indices: NDArray[np.int64] | None
+    bind: Callable[[], PackedAttention]
+    records: HistoryRecords | None = None
+    uploaded: DeviceColumns | None = None
+    gather: torch.Tensor | None = field(default=None, init=False)
+    attention: PackedAttention | None = field(default=None, init=False)
+    columns: HistoryColumns[torch.Tensor] | None = field(default=None, init=False)
+    pick_counts: torch.Tensor | None = field(default=None, init=False)
+    positions: torch.Tensor | None = field(default=None, init=False)
+
+    def attend(self) -> PackedAttention:
+        if self.records is not None:
+            # Actor batches are single-use. Replays must still bind on the
+            # sampling stream and pay the same transfer cost as a live batch.
+            return self.bind()
+        if self.attention is None:
+            self.attention = self.bind()
+        return self.attention
+
+
+@dataclass(slots=True, eq=False)
+class PreparedEpisodes:
+    longest: int
+    rows: NDArray[np.int64]
+    bound: tuple[torch.Tensor, torch.Tensor] | None = field(default=None, init=False)
+
+    @classmethod
+    def from_lengths(cls, lengths: Sequence[int]) -> PreparedEpisodes:
+        sizes = np.asarray(lengths, dtype=np.int64)
+        longest = int(sizes.max())
+        starts = np.cumsum(sizes) - sizes
+        episode = np.repeat(np.arange(len(sizes)), sizes)
+        rows = np.arange(len(episode))
+        # Prefix zero is reserved at the start of every output, including empty episodes.
+        padded = rows + episode * longest - starts[episode]
+        return cls(longest, np.stack((padded, rows + episode + 1)))
+
+    def positions(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.bound is None:
+            padded, output = to_device(self.rows, device, dtype=torch.long).unbind()
+            self.bound = padded, output
+        return self.bound
+
+
 class HistoryEncoder(nn.Module):
     """Pool settled steps into slots and run a shared MinGRU along each slot's timeline."""
 
@@ -102,38 +162,63 @@ class HistoryEncoder(nn.Module):
         self.readout_norm = nn.RMSNorm(width, eps=1e-5)
         self.readout = nn.Linear(width, self.output_width)
 
+    _pool_cache: tuple[torch.Tensor, torch.Tensor] | None = None
+
+    def refresh_pool_cache(self) -> None:
+        if self.pooling_queries.device.type == "cuda":
+            attn = self.pooling_attention
+            self._pool_cache = (
+                attn.query_proj(self.pooling_queries),
+                torch.cat((attn.key_proj.weight, attn.value_proj.weight)),
+            )
+
+    def clear_pool_cache(self) -> None:
+        self._pool_cache = None
+
+    def prepare_steps(
+        self, change_starts: Sequence[int], *, records: HistoryRecords | None = None,
+    ) -> PreparedHistory:
+        count = len(change_starts) - 1
+        starts = np.asarray(change_starts, dtype=np.int64) + np.arange(count + 1)
+        indices = None
+        if change_starts[-1] and records is None:
+            # Reserve the first record of each span for its action.
+            indices = np.full(starts[-1], -1, dtype=np.int64)
+            indices[starts[:-1]] = np.arange(count)
+            indices[indices < 0] = np.arange(count, len(indices))
+        query_starts = tuple(range(0, (count + 1) * self.slots, self.slots))
+        bind = prepare_readout_attention(tuple(starts.tolist()), query_starts, device=self.pooling_queries.device)
+        return PreparedHistory(indices, bind, records)
+
     def encode_steps(
         self, actions: torch.Tensor, changes: torch.Tensor, change_starts: Sequence[int],
+        prepared: PreparedHistory | None = None,
     ) -> torch.Tensor:
         """Pool each action and its span of changes to [step, slot, width]."""
         count = len(actions)
-        device = actions.device
+        plan = prepared if prepared is not None else self.prepare_steps(change_starts)
         records = actions
-        if len(changes):
-            counts = np.diff(np.asarray(change_starts, dtype=np.int64))
-            if int(counts.sum()) > 0:
-                total_rec = count + int(counts.sum())
-                indices_np = np.empty(total_rec, dtype=np.int64)
-                pos = 0
-                c_cursor = count
-                for step, c_len in enumerate(counts.tolist()):
-                    indices_np[pos] = step
-                    pos += 1
-                    if c_len:
-                        indices_np[pos:pos + c_len] = np.arange(c_cursor, c_cursor + c_len, dtype=np.int64)
-                        pos += c_len
-                        c_cursor += c_len
-                records = torch.cat((actions, changes), dim=0)[to_device(indices_np, device, dtype=torch.long)]
-        key_starts = tuple(step + start for step, start in enumerate(change_starts))
-        query_starts = tuple(range(0, (count + 1) * self.slots, self.slots))
-        queries = self.pooling_queries.to(actions.dtype).unsqueeze(0).expand(count, self.slots, self.width)
+        if plan.indices is not None:
+            if plan.gather is None:
+                plan.gather = to_device(plan.indices, actions.device, dtype=torch.long)
+            records = torch.cat((actions, changes), dim=0)[plan.gather]
+        return self.pool_records(records, count, plan)
+
+    def pool_records(self, records: torch.Tensor, count: int, plan: PreparedHistory) -> torch.Tensor:
+        queries = self.pooling_queries.to(records.dtype).unsqueeze(0).expand(count, self.slots, self.width)
         attn = self.pooling_attention
         shape = (-1, attn.num_heads, self.width // attn.num_heads)
-        q = policy_linear(attn.query_proj, queries).reshape(shape).float()
-        k = policy_linear(attn.key_proj, records).reshape(shape).float()
-        v = policy_linear(attn.value_proj, records).reshape(shape).float()
-        attend = packed_scene_readout_attention(key_starts, query_starts, device=device)
-        pooled = attend(q, k, v).reshape(queries.shape).to(actions.dtype)
+        if self._pool_cache is not None and not torch.is_grad_enabled() and records.dtype == torch.float32:
+            query, kv_weight = self._pool_cache
+            q = query.expand(count, self.slots, self.width).reshape(shape)
+            keys, values = F.linear(records, kv_weight).chunk(2, dim=-1)
+            k, v = keys.reshape(shape), values.reshape(shape)
+        else:
+            q = policy_linear(attn.query_proj, queries).reshape(shape).float()
+            k = policy_linear(attn.key_proj, records).reshape(shape).float()
+            v = policy_linear(attn.value_proj, records).reshape(shape).float()
+        attend = plan.attend()
+        pooled = attend(q, k, v).reshape(queries.shape).to(records.dtype)
         return queries + policy_linear(attn.out_proj, pooled)
 
     @staticmethod
@@ -142,6 +227,10 @@ class HistoryEncoder(nn.Module):
         return batch.permute(0, 2, 1, 3).reshape(episodes * slots, steps, width)
 
     def _project_readout(self, states: torch.Tensor) -> torch.Tensor:
+        if use_actor_kernels(states.device):
+            from kernels._triton_actor import norm
+            normalized = norm(states.reshape(-1, self.width), None, self.readout_norm, states.dtype)
+            return policy_linear(self.readout, normalized.view_as(states))
         return policy_linear(self.readout, policy_norm(self.readout_norm, states))
 
     def empty_history(self, dtype: torch.dtype, *, device: torch.device | None = None) -> torch.Tensor:
@@ -152,6 +241,28 @@ class HistoryEncoder(nn.Module):
         episodes, steps, slots, width = batch.shape
         sequence, _ = self.mingru(self._slot_sequences(batch))
         return sequence.reshape(episodes, slots, steps, width).permute(0, 2, 1, 3)
+
+    def prepare_episodes(self, lengths: Sequence[int]) -> PreparedEpisodes | None:
+        if self.pooling_queries.device.type != "cuda" or not any(lengths):
+            return None
+        return PreparedEpisodes.from_lengths(lengths)
+
+    def read_vectors(
+        self, vectors: torch.Tensor, lengths: Sequence[int], *, layout: PreparedEpisodes | None = None,
+    ) -> list[torch.Tensor]:
+        """Scan one packed cohort without per-episode padding or per-episode output copies."""
+        if layout is None:
+            return self.read_packed(split_packed_rows(vectors, tuple(accumulate(lengths, initial=0))))
+        padded, output = layout.positions(vectors.device)
+        batch = vectors.new_zeros((len(lengths) * layout.longest, self.slots, self.width))
+        batch.index_copy_(0, padded, vectors)
+        states = self._scan_prefix_batch(batch.view(len(lengths), layout.longest, self.slots, self.width))
+        # Never apply the readout to padding. Even discarded projections can overflow.
+        active = states.reshape(-1, self.slots, self.width).index_select(0, padded)
+        projected = self._project_readout(active)
+        result = projected.new_zeros((len(vectors) + len(lengths), self.slots, self.output_width))
+        result.index_copy_(0, output, projected)
+        return list(result.split([n + 1 for n in lengths]))
 
     def read_packed(self, episodes: Sequence[torch.Tensor]) -> list[torch.Tensor]:
         """Output position t sees settled actions and differences at positions < t."""
@@ -221,6 +332,22 @@ class HistoryEncoder(nn.Module):
             ordered.update(zip(indices, self._advance_recurrent_tensor(inputs, existing), strict=True))
         return [ordered[i] for i in range(len(caches))]
 
+    def _advance_one(
+        self, inputs: torch.Tensor, initial: Sequence[torch.Tensor] | None,
+    ) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
+        from kernels._triton_history import advance_step
+
+        rows = inputs.reshape(-1, self.width)
+        states = []
+        layers = self.mingru.layers
+        for index, layer in enumerate(layers):
+            assert isinstance(layer, nn.Linear)
+            carry = None if initial is None else initial[index]
+            norm = self.readout_norm if index == len(layers) - 1 else None
+            state, rows = advance_step(layer(rows), carry, norm)
+            states.append(state)
+        return tuple(states), self.readout(rows)
+
     def _advance_recurrent_tensor(
         self,
         inputs: torch.Tensor,
@@ -228,15 +355,28 @@ class HistoryEncoder(nn.Module):
     ) -> list[CausalCache]:
         device = inputs.device
         batch_size = inputs.shape[0]
+        single = inputs.shape[1] == 1 and inputs.dtype == torch.float32 and use_actor_kernels(device)
         initial = None
-        if any(state is not None for state in existing):
-            zero = torch.zeros((self.slots, self.width), dtype=torch.float32, device=device)
-            initial = [
-                torch.cat([zero if state is None else state[layer] for state in existing], dim=0)
-                for layer in range(len(self.mingru.layers))
-            ]
-        states = self.mingru.advance(self._slot_sequences(inputs), initial)
-        readouts = self._project_readout(states[-1].to(inputs.dtype))
+        if batch_size == 1:
+            initial = existing[0]
+        elif any(state is not None for state in existing):
+            # Stack layer-major so the entire step can use one concatenation.
+            zero = None
+            rows = []
+            for layer in range(len(self.mingru.layers)):
+                for state in existing:
+                    if state is None:
+                        if zero is None:
+                            zero = torch.zeros((self.slots, self.width), dtype=torch.float32, device=device)
+                        rows.append(zero)
+                    else:
+                        rows.append(state[layer])
+            initial = torch.cat(rows, dim=0).split(batch_size * self.slots)
+        if single:
+            states, readouts = self._advance_one(inputs, initial)
+        else:
+            states = self.mingru.advance(self._slot_sequences(inputs), initial)
+            readouts = self._project_readout(states[-1].to(inputs.dtype))
         if batch_size == 1:
             return [CausalCache(readouts, recurrent=states)]
         # Unbind views avoid 3*B tiny clone kernel launches per online batch (each batch buffer is ~50-100 KB).

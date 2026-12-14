@@ -6,13 +6,14 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
-from itertools import accumulate, groupby, repeat
+from itertools import accumulate, groupby
 
 import numpy as np
 from numpy.typing import NDArray
 
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
 from autospire.critic_inputs import CriticInputs
+from autospire.engine import native_batch
 from autospire.recipes import (
     DecisionRecipes,
     RecipeAction,
@@ -30,7 +31,7 @@ from .recipe_steps import (
     scene_recipe_rows,
     selected_rows,
 )
-from .scene_layout import SceneEncoding, SceneLayout, scene_layout, section_ranges
+from .scene_layout import SceneEncoding, SceneLayout, scene_layout
 from .symbols import CANCEL_CONTROL, SUBMIT_CONTROL
 
 _STATIC_SCENE_BUCKETS = (32, 64, 128, 192, 256, 384, 512)
@@ -118,8 +119,10 @@ def prepare_recipe_batch(rows: Sequence[RecipeRowGroup]) -> PreparedRecipeBatch:
     """Lay out recipe row groups consecutively into one immutable CSR batch."""
     row_counts = tuple(group.row_count for group in rows)
     parts = tuple(part for group in rows for part in group.parts if part.row_count)
-    offsets = _combine_offsets(parts, sum(row_counts))
     active = tuple(part for part in parts if part.indices.size)
+    if len(active) > 1 and (packed := native_batch.pack_csr(parts)) is not None:
+        return PreparedRecipeBatch(row_counts, *packed)
+    offsets = _combine_offsets(parts, sum(row_counts))
     if not active:
         empty = np.frombuffer(b"", dtype=np.uint32)
         return PreparedRecipeBatch(row_counts, empty, offsets, None)
@@ -224,7 +227,19 @@ def prepare_decision(
         scene=scene, encoding=encoding,
     )
     entities = prepare_recipe_batch((scene_recipe_rows(decision.entities, encoding),))
-    return PreparedRecipeDecision(decision, entities, actions, choices, scene, encoding, character)
+    symbols = operation_ids, role_ids, category_ids
+    return PreparedRecipeDecision(decision, entities, actions, choices, scene, encoding, symbols, character)
+
+
+def settled_action(prepared: PreparedRecipeDecision, ordinal: int) -> ActionRoutes:
+    """Settled row operands index the compact before rows, including preview operands."""
+    domain = prepared.decision.routes
+    assert domain is not None
+    action = domain.actions[ordinal] if ordinal < len(domain.actions) else None
+    operations, roles, categories = prepared.symbol_ids
+    return build_action_routes(
+        (action,), operation_ids=operations, role_ids=roles, category_ids=categories, settled_rows=(0,),
+    )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -247,8 +262,7 @@ def plan_scene_gather(
     """Compute gather indices, segment starts, and character slices for a packed scene batch."""
     readout_offset = 1
     entity_offset = readout_offset + len(layouts) * slot_count
-    summary_index = np.array([0], dtype=np.int32)
-    gather_parts: list[NDArray[np.int32]] = []
+    spans: list[native_batch.SceneSpan] = []
     starts = [0]
     output_spans: list[tuple[int, int]] = [(0, 0)] * len(layouts)
     character_slices: list[tuple[str, int, int]] = []
@@ -265,18 +279,11 @@ def plan_scene_gather(
         slice_start = starts[-1]
         for i in indices:
             layout = layouts[i]
-            gather_parts.append(summary_index)
-            r_start = readout_offset + i * slot_count
-            gather_parts.append(np.arange(r_start, r_start + slot_count, dtype=np.int32))
-            e_start = entity_offset + key_starts[i]
-            if layout.output_rows is None:
-                e_len = key_starts[i + 1] - key_starts[i]
-                gather_parts.append(np.arange(e_start, e_start + e_len, dtype=np.int32))
-                scene_len = 1 + slot_count + e_len
-            else:
-                out_rows = np.asarray(layout.output_rows, dtype=np.int32)
-                gather_parts.append(out_rows + e_start)
-                scene_len = 1 + slot_count + out_rows.size
+            readout = readout_offset + i * slot_count
+            start = entity_offset + key_starts[i]
+            stop = entity_offset + key_starts[i + 1]
+            spans.append((readout, start, stop, layout.output_rows))
+            scene_len = 1 + slot_count + (stop - start if layout.output_rows is None else len(layout.output_rows))
             scene_start = starts[-1]
             scene_stop = scene_start + scene_len
             starts.append(scene_stop)
@@ -286,7 +293,7 @@ def plan_scene_gather(
 
     rows = starts[-1]
     return PackedScenePlan(
-        gather=np.concatenate(gather_parts),
+        gather=native_batch.scene_gather(spans, slot_count, rows),
         starts=tuple(starts),
         offsets=padded_segment_offsets(starts, len(layouts)),
         capacity=scene_capacity(rows),
@@ -311,47 +318,56 @@ def pack_decision_actions(
     entity_offset: int,
 ) -> PackedActionBatch:
     """Flatten root action routes across a batch into global buffer indices."""
-    root_starts = [0]
-    root_owners: list[int] = []
-    operation_ids: list[int] = []
-    buffers: dict[str, tuple[list[int], list[int], list[int]]] = {
-        kind: ([], [], []) for kind in ("row", "preview", "scalar", "category", "position")
-    }
-    output_starts = [span[0] for span in output_spans]
+    counts = tuple(len(item.actions.operations) for item in items)
+    root_starts = tuple(accumulate(counts, initial=0))
+    routes = _pack_routes([item.actions for item in items], root_starts, key_spans, output_spans, entity_offset)
+    root_owners = np.repeat(np.arange(len(items), dtype=np.int32), counts)
+    output_starts = np.asarray([span[0] for span in output_spans], dtype=np.int32)
+    root_owners.setflags(write=False)
+    output_starts.setflags(write=False)
+    return PackedActionBatch(root_starts, root_owners, output_starts, routes)
 
-    def extend(kind: str, route: OperandRoutes, root_start: int, value_start: int = 0) -> None:
-        if not route.owners:
-            return
-        owners, roles, values = buffers[kind]
-        owners.extend(root_start + owner for owner in route.owners)
-        roles.extend(route.roles)
-        values.extend(value_start + value for value in route.values)
 
-    for i, (item, (key_start, _), out_start) in enumerate(zip(items, key_spans, output_starts, strict=True)):
-        actions = item.actions
-        root_start = root_starts[-1]
-        root_starts.append(root_start + len(actions.operations))
-        root_owners.extend(repeat(i, len(actions.operations)))
-        operation_ids.extend(actions.operations)
-        extend("row", actions.row, root_start, out_start + entity_offset)
-        extend("preview", actions.preview, root_start, key_start)
-        extend("scalar", actions.scalar, root_start)
-        extend("category", actions.category, root_start)
-        extend("position", actions.position, root_start)
-
-    def freeze(kind: str) -> OperandRoutes:
-        owners, roles, values = buffers[kind]
-        return OperandRoutes(tuple(owners), tuple(roles), tuple(values))
-
-    return PackedActionBatch(
-        root_starts=tuple(root_starts),
-        root_owners=np.asarray(root_owners, dtype=np.int32),
-        output_starts=np.asarray(output_starts, dtype=np.int32),
-        routes=ActionRoutes(
-            tuple(operation_ids),
-            freeze("row"), freeze("scalar"), freeze("category"), freeze("position"), freeze("preview"),
-        ),
-    )
+def _pack_routes(
+    items: Sequence[ActionRoutes], root_starts: Sequence[int], key_spans: Sequence[tuple[int, int]],
+    output_spans: Sequence[tuple[int, int]], entity_offset: int,
+) -> ActionRoutes:
+    operations: list[native_batch.Segment] = [(item.operations, 0, -1) for item in items]
+    owners: list[native_batch.Segment] = []
+    roles: list[native_batch.Segment] = []
+    values: list[native_batch.Segment] = []
+    sizes = []
+    # Keep the transfer order used by _encode_action_routes. All views below
+    # share one contiguous buffer, even when policy scenes are reordered.
+    for kind in ("row", "preview", "scalar", "category", "position"):
+        size = 0
+        for i, (item, key, out) in enumerate(zip(items, key_spans, output_spans, strict=True)):
+            route: OperandRoutes = getattr(item, kind)
+            if not len(route.owners):
+                continue
+            size += len(route.owners)
+            owners.append((route.owners, root_starts[i], root_starts[i + 1]))
+            roles.append((route.roles, 0, -1))
+            if kind == "row":
+                start, stop = out[0] + entity_offset, out[1]
+            elif kind == "preview":
+                start, stop = key
+            else:
+                start, stop = 0, -1
+            values.append((route.values, start, stop))
+        sizes.append(size)
+    buffer = native_batch.relocate((*operations, *values, *owners, *roles))
+    roots, operands = root_starts[-1], sum(sizes)
+    routes = []
+    start = roots
+    for size in sizes:
+        stop = start + size
+        routes.append(OperandRoutes(
+            buffer[start + operands:stop + operands], buffer[start + 2 * operands:stop + 2 * operands], buffer[start:stop],
+        ))
+        start = stop
+    row, preview, scalar, category, position = routes
+    return ActionRoutes(buffer[:roots], row, scalar, category, position, preview, packed=buffer)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -412,7 +428,7 @@ def plan_successor_pack(
         item = prepared[idx]
         step = steps[idx]
         ordinal = step.command_ordinal
-        selection = step.selection
+        selection = step.settled_selection
         routes = item.decision.routes
         assert routes is not None
         action = routes.actions[ordinal] if ordinal < len(routes.actions) else None
@@ -506,21 +522,89 @@ class PackedSettledBatch:
     batch: PreparedRecipeBatch
     offsets: tuple[int, ...]
     routes: ActionRoutes
-    choice_owners: NDArray[np.int32] | None
-    controls: NDArray[np.int32] | None
-    picked_rows: NDArray[np.int32] | None
-    pick_owners: NDArray[np.int32] | None
-    ordered_positions: NDArray[np.int32] | None
+    indices: NDArray[np.int64]
+    sizes: native_batch.HistoryColumns[int]
     longest_ordered: int
     pick_counts: NDArray[np.float32] | None
-    source_rows: NDArray[np.int32] | None
-    source_slots: NDArray[np.int32] | None
-    after_rows: NDArray[np.int32] | None
-    after_slots: NDArray[np.int32] | None
-    removed_slots: NDArray[np.int32] | None
     position_values: NDArray[np.float32] | None
-    position_slots: NDArray[np.int32] | None
     boundaries: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class HistoryRecords:
+    """One action descriptor per step, operand triples and disjoint change destinations."""
+
+    indices: NDArray[np.int64]
+    sizes: tuple[int, ...]
+
+
+def history_records(batch: PackedSettledBatch) -> HistoryRecords:
+    """Lay out inference records in their final attention spans, with no device scatter reductions."""
+    routes = batch.routes
+    count = len(routes.operations)
+    columns = native_batch.HistoryColumns(*np.split(batch.indices, np.cumsum(batch.sizes[:-1])))
+    starts = np.asarray(batch.boundaries, dtype=np.int64) + np.arange(count + 1)
+    # action: destination, operation, control, operand start/stop, pick start/count, ordered
+    actions = np.zeros((count, 8), dtype=np.int64)
+    actions[:, 0] = starts[:-1]
+    actions[:, 1] = routes.operations
+    actions[:, 2] = -1
+    actions[columns.choice_owners, 2] = columns.controls
+    if batch.pick_counts is not None:
+        actions[:, 6] = batch.pick_counts[:, 0]
+        owners_with_picks = np.flatnonzero(actions[:, 6])
+        first_pick = np.cumsum(actions[:, 6])[owners_with_picks] - actions[owners_with_picks, 6]
+        actions[owners_with_picks, 5] = columns.picked_rows[first_pick]
+        if batch.longest_ordered:
+            actions[owners_with_picks, 7] = columns.ordered_positions[first_pick] > 0
+    # The settled domain uses absolute scalar travel coordinates, not ranked positions.
+    parts = routes.row, routes.scalar, routes.category
+    assert routes.packed is not None
+    values, owners, roles = routes.packed[count:].reshape(3, -1)
+    operands = np.empty((len(owners), 3), dtype=np.int64)
+    if len(owners):
+        actions[:, 4] = np.cumsum(np.bincount(owners, minlength=count))
+        actions[1:, 3] = actions[:-1, 4]
+        operands[:, 0] = np.repeat(np.arange(3), [len(route.owners) for route in parts])
+        operands[:, 1] = roles
+        operands[:, 2] = values
+        operands = operands[owners.argsort(kind="stable")]
+
+    # Each change owns one projection plus either one position pair or the removal vector.
+    slots = np.concatenate((columns.source_slots, columns.after_slots))
+    changes = np.full((len(slots), 2), -1, dtype=np.int64)
+    changes[:, 0] = np.arange(len(slots)) + np.repeat(np.arange(1, count + 1), np.diff(batch.boundaries))
+    changes[columns.position_slots, 1] = np.arange(len(columns.position_slots))
+    parts_i64 = (columns.source_rows, columns.after_rows, actions.ravel(), operands.ravel(), changes[slots].ravel())
+    return HistoryRecords(np.concatenate(parts_i64), tuple(map(len, parts_i64)))
+
+
+def _settled_routes(actions: Sequence[ActionRoutes], starts: Sequence[int]) -> ActionRoutes:
+    """Each settled root has one operation and its row operands lead its compact span."""
+    values = [action.operations[0] for action in actions]
+    owners = []
+    roles = []
+    ends = [len(values)]
+    for kind in ("row", "scalar", "category"):
+        for i, action in enumerate(actions):
+            route: OperandRoutes = getattr(action, kind)
+            size = len(route.roles)
+            if size:
+                roles.extend(route.roles)
+                owners.extend([i] * size)
+                if kind == "row":
+                    values.extend(range(starts[i], starts[i] + size))
+                else:
+                    values.extend(route.values)
+        ends.append(len(values))
+    buffer = np.asarray(values + owners + roles, dtype=np.int64)
+    buffer.setflags(write=False)
+    count = len(owners)
+    row, scalar, category = (
+        OperandRoutes(buffer[a + count:b + count], buffer[a + 2 * count:b + 2 * count], buffer[a:b])
+        for a, b in zip(ends[:-1], ends[1:], strict=True)
+    )
+    return ActionRoutes(buffer[:len(actions)], row, scalar, category, OperandRoutes((), (), ()), packed=buffer)
 
 
 def pack_settled_steps(
@@ -530,85 +614,41 @@ def pack_settled_steps(
     role_ids: Mapping[str, int],
     category_ids: Mapping[str, int],
 ) -> PackedSettledBatch:
-    """Pack settled action and observed-difference indices in pure NumPy."""
+    """Pack settled actions and observed differences in trajectory order."""
     groups = [group for step in steps for group in (step.history_before, step.history_after)]
     batch = prepare_recipe_batch(groups)
     offsets = tuple(accumulate(batch.row_counts, initial=0))
-    actions = [step.action for step in steps]
-    routes = build_action_routes(
-        actions, operation_ids=operation_ids, role_ids=role_ids, category_ids=category_ids,
-        settled_rows=offsets[:-1:2],
-    )
+    actions = []
+    for step in steps:
+        action = step.history_action
+        if action is None:
+            action = build_action_routes(
+                (step.action,), operation_ids=operation_ids, role_ids=role_ids, category_ids=category_ids,
+                settled_rows=(0,),
+            )
+        actions.append(action)
+    routes = _settled_routes(actions, offsets[:-1:2])
 
-    choice_owners: list[int] = []
-    controls: list[int] = []
-    picked_rows: list[int] = []
-    pick_owners: list[int] = []
-    ordered_positions: list[int] = []
-    longest_ordered = 0
-    for owner, (step, action, start) in enumerate(zip(steps, actions, offsets[:-1:2], strict=True)):
-        step_routes = step.decision.routes
-        assert step_routes is not None
-        choice = step_routes.choice if action is None else action.choice
-        if choice is None:
-            continue
-        choice_owners.append(owner)
-        controls.append(CANCEL_CONTROL if step.selection is None else SUBMIT_CONTROL)
-        count = step.history_picks
-        first = start + step.history_operand_rows
-        picked_rows.extend(range(first, first + count))
-        pick_owners.extend(repeat(owner, count))
-        if choice.ordered and choice.maximum > 1:
-            ordered_positions.extend(range(1, count + 1))
-            longest_ordered = max(longest_ordered, count)
-        else:
-            ordered_positions.extend(repeat(0, count))
-
-    source_rows: list[int] = []
-    source_slots: list[int] = []
-    after_rows: list[int] = []
-    after_slots: list[int] = []
-    removed_slots: list[int] = []
+    descriptors = [step.history for step in steps]
     positions: list[tuple[int, int]] = []
-    position_slots: list[int] = []
     boundaries = [0]
-    for i, step in enumerate(steps):
-        first, middle, end = offsets[2 * i:2 * i + 3]
-        source = first + step.history_operand_rows + step.history_picks
-        slot = boundaries[-1]
-        source_rows.extend(range(source, middle))
-        after_rows.extend(range(middle, end))
+    for step, descriptor in zip(steps, descriptors, strict=True):
         observed = step.observed
-        old_end = slot + len(observed.before)
-        new_end = old_end + len(observed.after)
-        stop = new_end + len(step.targets.removed_rows)
-        source_slots.extend(range(slot, old_end))
-        source_slots.extend(range(new_end, stop))
-        after_slots.extend(range(old_end, new_end))
-        removed_slots.extend(range(new_end, stop))
-        positions.extend((*observed.before_positions, *observed.after_positions))
-        position_slots.extend(range(slot, new_end))
-        boundaries.append(stop)
+        positions.extend(observed.before_positions)
+        positions.extend(observed.after_positions)
+        boundaries.append(boundaries[-1] + descriptor.old + descriptor.new + descriptor.removed)
 
+    indices, sizes, longest = native_batch.history_indices(descriptors)
     return PackedSettledBatch(
         batch=batch,
         offsets=offsets,
         routes=routes,
-        choice_owners=np.asarray(choice_owners, dtype=np.int32) if choice_owners else None,
-        controls=np.asarray(controls, dtype=np.int32) if choice_owners else None,
-        picked_rows=np.asarray(picked_rows, dtype=np.int32) if picked_rows else None,
-        pick_owners=np.asarray(pick_owners, dtype=np.int32) if picked_rows else None,
-        ordered_positions=np.asarray(ordered_positions, dtype=np.int32) if picked_rows and longest_ordered else None,
-        longest_ordered=longest_ordered,
-        pick_counts=(np.fromiter((step.history_picks for step in steps), dtype=np.float32, count=len(steps))[:, None]
-                     if picked_rows else None),
-        source_rows=np.asarray(source_rows, dtype=np.int32) if source_rows else None,
-        source_slots=np.asarray(source_slots, dtype=np.int32) if source_rows else None,
-        after_rows=np.asarray(after_rows, dtype=np.int32) if after_rows else None,
-        after_slots=np.asarray(after_slots, dtype=np.int32) if after_rows else None,
-        removed_slots=np.asarray(removed_slots, dtype=np.int32) if removed_slots else None,
-        position_values=np.log1p(np.asarray(positions, dtype=np.float32)) if position_slots else None,
-        position_slots=np.asarray(position_slots, dtype=np.int32) if position_slots else None,
+        indices=indices,
+        sizes=sizes,
+        longest_ordered=longest,
+        pick_counts=(np.fromiter((s.picks for s in descriptors), dtype=np.float32, count=len(steps))[:, None]
+                     if sizes.picked_rows else None),
+        position_values=np.log1p(np.asarray(positions, dtype=np.float32)) if positions else None,
         boundaries=tuple(boundaries),
     )
 
@@ -619,13 +659,6 @@ class CriticTokenKind(IntEnum):
     ELITE_ENCOUNTER = 2
     ENEMY_MOVE = 3
     UNKNOWN_ROOM = 4
-
-
-@dataclass(frozen=True, slots=True)
-class PrivateCriticToken:
-    slot: int
-    count: int
-    kind: CriticTokenKind
 
 
 def _private_record_counts(inputs: CriticInputs) -> tuple[int, ...]:
@@ -672,7 +705,15 @@ class PackedCriticBatch:
     enemy_moves: NDArray[np.uint32] | None
     room_local_rows: NDArray[np.uint32] | None
     room_kinds: NDArray[np.uint8] | None
-    private_tokens: tuple[PrivateCriticToken, ...]
+    private_slots: NDArray[np.int32]
+    private_counts: NDArray[np.int32]
+    private_kinds: NDArray[np.int32]
+
+
+def _critic_positions(lengths: NDArray[np.int32]) -> NDArray[np.int32]:
+    """Zero-based positions within each nonempty draw or encounter prefix."""
+    ends = np.cumsum(lengths, dtype=np.int32)
+    return np.arange(ends[-1], dtype=np.int32) - np.repeat(ends - lengths, lengths)
 
 
 def pack_critic_batch(
@@ -681,104 +722,88 @@ def pack_critic_batch(
     inputs: Sequence[CriticInputs],
 ) -> PackedCriticBatch:
     """Assemble pure-NumPy slot and private-record arrays for CriticHead."""
-    count_decisions = len(inputs)
-    private_counts = [_private_record_counts(entry) for entry in inputs]
-    public_lengths = np.fromiter(
-        (visible_starts[row + 1] - visible_starts[row] for row in range(count_decisions)),
-        dtype=np.int32, count=count_decisions,
-    )
-    lengths = np.fromiter(
-        (_private_token_count(counts) + int(pub_len) + history_count_per_decision
-         for counts, pub_len in zip(private_counts, public_lengths, strict=True)),
-        dtype=np.int32, count=count_decisions,
-    )
-    starts = np.empty(count_decisions + 1, dtype=np.int32)
-    starts[0] = 0
-    np.cumsum(lengths, out=starts[1:])
-
+    # The records themselves are ragged views. Collect the views once, then
+    # derive every slot and per-record position from the dense count matrix.
     availability: list[tuple[int, ...]] = []
-    public_slot_ranges: list[NDArray[np.int32]] = []
-    history_slot_ranges: list[NDArray[np.int32]] = []
-    draw_tokens: list[PrivateCriticToken] = []
     draw_cards: list[NDArray[np.uint32]] = []
     draw_levels: list[NDArray[np.uint32]] = []
-    draw_positions: list[NDArray[np.int32]] = []
-    encounter_tokens: list[PrivateCriticToken] = []
     encounter_ids: list[NDArray[np.uint32]] = []
-    encounter_positions: list[NDArray[np.int32]] = []
-    enemy_tokens: list[PrivateCriticToken] = []
     enemy_local_rows: list[NDArray[np.uint32]] = []
     enemy_moves: list[NDArray[np.uint32]] = []
-    room_tokens: list[PrivateCriticToken] = []
     room_local_rows: list[NDArray[np.uint32]] = []
     room_kinds: list[NDArray[np.uint8]] = []
-
-    for row, (entry, counts, pub_len) in enumerate(zip(inputs, private_counts, public_lengths, strict=True)):
+    for entry in inputs:
         draw, moves, rooms = entry.draw_order, entry.enemy_moves, entry.unknown_rooms
         normal, elite = entry.normal_definition_indices, entry.elite_definition_indices
         availability.append((draw is not None, normal is not None, elite is not None,
-                             moves is not None, rooms is not None, *counts))
-        slot = int(starts[row]) + 2
-        if pub_len:
-            public_slot_ranges.append(np.arange(slot, slot + int(pub_len), dtype=np.int32))
-            slot += int(pub_len)
-        if history_count_per_decision:
-            history_slot_ranges.append(np.arange(slot, slot + history_count_per_decision, dtype=np.int32))
-            slot += history_count_per_decision
-
-        if draw is not None and (count := draw.card_definition_index.size):
-            draw_tokens.append(PrivateCriticToken(slot, count, CriticTokenKind.DRAW))
+                             moves is not None, rooms is not None, *_private_record_counts(entry)))
+        if draw is not None and draw.card_definition_index.size:
             draw_cards.append(draw.card_definition_index)
             draw_levels.append(draw.upgrade_level)
-            draw_positions.append(np.arange(count, dtype=np.int32))
-            slot += 1
-        for kind, definitions in (
-            (CriticTokenKind.NORMAL_ENCOUNTER, normal),
-            (CriticTokenKind.ELITE_ENCOUNTER, elite),
-        ):
-            if definitions is not None and (count := definitions.size):
-                encounter_tokens.append(PrivateCriticToken(slot, count, kind))
-                encounter_ids.append(definitions)
-                encounter_positions.append(np.arange(count, dtype=np.int32))
-                slot += 1
-        if moves is not None and (count := moves.enemy_row.size):
-            enemy_tokens.append(PrivateCriticToken(slot, count, CriticTokenKind.ENEMY_MOVE))
+        if normal is not None and normal.size:
+            encounter_ids.append(normal)
+        if elite is not None and elite.size:
+            encounter_ids.append(elite)
+        if moves is not None and moves.enemy_row.size:
             enemy_local_rows.append(moves.enemy_row)
             enemy_moves.append(moves.move_index)
-            slot += 1
-        if rooms is not None and (count := rooms.map_node_row.size):
-            room_tokens.append(PrivateCriticToken(slot, count, CriticTokenKind.UNKNOWN_ROOM))
+        if rooms is not None and rooms.map_node_row.size:
             room_local_rows.append(rooms.map_node_row)
             room_kinds.append(rooms.room_kind)
 
+    features = np.asarray(availability, dtype=np.float32).reshape(-1, 2 * len(CriticTokenKind))
+    counts = features[:, len(CriticTokenKind):].astype(np.int32)
+    present = counts > 0
+    visible = np.asarray(visible_starts, dtype=np.int32)
+    public_lengths = np.diff(visible)
+    lengths = public_lengths + history_count_per_decision + 2 + present.sum(axis=1, dtype=np.int32)
+    starts = np.empty(len(inputs) + 1, dtype=np.int32)
+    starts[0] = 0
+    np.cumsum(lengths, out=starts[1:])
+    first_public = starts[:-1] + 2
+    public = None
+    if visible[-1]:
+        public = np.arange(visible[-1], dtype=np.int32) + np.repeat(first_public - visible[:-1], public_lengths)
+    first_history = first_public + public_lengths
+    history = None
+    if history_count_per_decision and len(inputs):
+        history = (first_history[:, None] + np.arange(history_count_per_decision, dtype=np.int32)).ravel()
+
+    # The Transformer consumes decision-major slots. Private projections consume
+    # draw, encounters (normal then elite per decision), enemy and room records.
+    decisions, kinds = np.nonzero(present)
+    slots = (first_history[:, None] + history_count_per_decision - 1 + np.cumsum(present, axis=1, dtype=np.int32))
+    group = np.array([0, 1, 1, 2, 3], dtype=np.int8)[kinds]
+    order = np.argsort(group, kind="stable")
+    decisions, kinds = decisions[order], kinds[order]
     return PackedCriticBatch(
         lengths=lengths,
         starts=starts,
-        availability=np.asarray(availability, dtype=np.float32),
-        public_slots=np.concatenate(public_slot_ranges) if public_slot_ranges else None,
-        history_slots=np.concatenate(history_slot_ranges) if history_slot_ranges else None,
-        draw_cards=np.concatenate(draw_cards) if draw_tokens else None,
-        draw_levels=np.concatenate(draw_levels) if draw_tokens else None,
-        draw_positions=np.concatenate(draw_positions) if draw_tokens else None,
-        encounter_ids=np.concatenate(encounter_ids) if encounter_tokens else None,
-        encounter_positions=np.concatenate(encounter_positions) if encounter_tokens else None,
-        enemy_local_rows=np.concatenate(enemy_local_rows) if enemy_tokens else None,
-        enemy_moves=np.concatenate(enemy_moves) if enemy_tokens else None,
-        room_local_rows=np.concatenate(room_local_rows) if room_tokens else None,
-        room_kinds=np.concatenate(room_kinds) if room_tokens else None,
-        private_tokens=(*draw_tokens, *encounter_tokens, *enemy_tokens, *room_tokens),
+        availability=features,
+        public_slots=public,
+        history_slots=history,
+        draw_cards=np.concatenate(draw_cards) if draw_cards else None,
+        draw_levels=np.concatenate(draw_levels) if draw_levels else None,
+        draw_positions=_critic_positions(counts[:, 0]) if draw_cards else None,
+        encounter_ids=np.concatenate(encounter_ids) if encounter_ids else None,
+        encounter_positions=_critic_positions(counts[:, 1:3].ravel()) if encounter_ids else None,
+        enemy_local_rows=np.concatenate(enemy_local_rows) if enemy_local_rows else None,
+        enemy_moves=np.concatenate(enemy_moves) if enemy_moves else None,
+        room_local_rows=np.concatenate(room_local_rows) if room_local_rows else None,
+        room_kinds=np.concatenate(room_kinds) if room_kinds else None,
+        private_slots=slots[decisions, kinds],
+        private_counts=counts[decisions, kinds],
+        private_kinds=kinds.astype(np.int32),
     )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PackedCriticAnchors:
-    visible_gather: NDArray[np.int32] | None
+    visible_gather: NDArray[np.int32]
     visible_starts: tuple[int, ...]
-    enemy_indices: NDArray[np.int32] | None
-    total_room_records: int
-    room_visible_out: NDArray[np.int32] | None
-    room_visible_src: NDArray[np.int32] | None
-    room_hidden_out: NDArray[np.int32] | None
+    enemy_indices: NDArray[np.int32]
+    room_order: NDArray[np.int32]
+    room_visible_src: NDArray[np.int32]
     room_hidden_batch: PreparedRecipeBatch | None
 
 
@@ -790,56 +815,63 @@ def plan_critic_anchors(
     entity_offset: int,
 ) -> PackedCriticAnchors:
     """Plan Actor-H visible gathers and enemy/room anchor lookups in pure NumPy."""
-    gather_parts: list[NDArray[np.int32]] = []
-    visible_starts = [0]
-    for out_start, out_stop in output_spans:
-        gather_parts.append(np.array([out_start], dtype=np.int32))
-        e_start = out_start + entity_offset
-        e_len = out_stop - e_start
-        if e_len:
-            gather_parts.append(np.arange(e_start, out_stop, dtype=np.int32))
-        visible_starts.append(visible_starts[-1] + 1 + e_len)
-
+    spans = np.asarray(output_spans, dtype=np.int32).reshape(-1, 2)
+    lengths = spans[:, 1] - spans[:, 0] - entity_offset + 1
+    starts = np.empty(len(spans) + 1, dtype=np.int32)
+    starts[0] = 0
+    np.cumsum(lengths, out=starts[1:])
+    # Keep each summary but omit the history slots. Actor expert grouping may
+    # permute spans, so gather in original decision order.
+    shifts = spans[:, 0] + entity_offset - 1 - starts[:-1]
+    gather = np.arange(starts[-1], dtype=np.int32) + np.repeat(shifts, lengths)
+    gather[starts[:-1]] = spans[:, 0]
+    visible_starts = tuple(starts.tolist())
     enemy_indices: list[int] = []
-    room_vis_out: list[int] = []
-    room_vis_src: list[int] = []
+    room_sources: list[int] = []
     room_hidden_groups: list[RecipeRowGroup] = []
-    room_hidden_out: list[int] = []
-    total_room_records = 0
-
-    for local_i, (step, entry) in enumerate(zip(steps, critic_inputs, strict=True)):
-        vis_base = visible_starts[local_i]
-        sc = step.scene
-        ranges = section_ranges(step.decision.sections)
-        enemy_off = ranges["enemies"].start if "enemies" in ranges else 0
-        map_off = ranges["map_nodes"].start if "map_nodes" in ranges else 0
-        if entry.enemy_moves is not None and entry.enemy_moves.enemy_row.size:
-            for local_row in entry.enemy_moves.enemy_row.tolist():
-                pos = sc.row_position(enemy_off + int(local_row))
+    for i, (step, entry) in enumerate(zip(steps, critic_inputs, strict=True)):
+        moves, rooms = entry.enemy_moves, entry.unknown_rooms
+        if moves is None and rooms is None:
+            continue
+        base = visible_starts[i] + 1
+        scene = step.scene
+        enemy_off = map_off = offset = 0
+        for name, size in step.decision.sections:
+            if name == "enemies":
+                enemy_off = offset
+            elif name == "map_nodes":
+                map_off = offset
+            offset += size
+        if moves is not None:
+            for row in moves.enemy_row.tolist():
+                pos = scene.row_position(enemy_off + row)
                 assert pos >= 0
-                enemy_indices.append(vis_base + 1 + pos)
-        if entry.unknown_rooms is not None and entry.unknown_rooms.map_node_row.size:
-            dec_hidden_rows: list[int] = []
-            for local_row in entry.unknown_rooms.map_node_row.tolist():
-                native_row = map_off + int(local_row)
-                pos = sc.row_position(native_row)
-                if pos >= 0:
-                    room_vis_out.append(total_room_records)
-                    room_vis_src.append(vis_base + 1 + pos)
-                else:
-                    dec_hidden_rows.append(native_row)
-                    room_hidden_out.append(total_room_records)
-                total_room_records += 1
-            if dec_hidden_rows:
-                room_hidden_groups.append(selected_rows(step.decision.entities, tuple(dec_hidden_rows)))
+                enemy_indices.append(base + pos)
+        if rooms is not None:
+            hidden: list[int] = []
+            for row in rooms.map_node_row.tolist():
+                native_row = map_off + row
+                pos = scene.row_position(native_row)
+                room_sources.append(base + pos if pos >= 0 else -1)
+                if pos < 0:
+                    hidden.append(native_row)
+            if hidden:
+                room_hidden_groups.append(selected_rows(step.decision.entities, tuple(hidden)))
 
+    room_order = np.empty(0, dtype=np.int32)
+    sources = np.asarray(room_sources, dtype=np.int32)
+    if room_hidden_groups:
+        visible_mask = sources >= 0
+        sources = sources[visible_mask]
+        if sources.size:
+            # Restore the input order after concatenating visible and hidden rooms.
+            room_order = np.empty(len(room_sources), dtype=np.int32)
+            room_order[visible_mask] = np.arange(sources.size, dtype=np.int32)
+            room_order[~visible_mask] = np.arange(sources.size, len(room_sources), dtype=np.int32)
     return PackedCriticAnchors(
-        visible_gather=np.concatenate(gather_parts) if gather_parts else None,
-        visible_starts=tuple(visible_starts),
-        enemy_indices=np.asarray(enemy_indices, dtype=np.int32) if enemy_indices else None,
-        total_room_records=total_room_records,
-        room_visible_out=np.asarray(room_vis_out, dtype=np.int32) if room_vis_out else None,
-        room_visible_src=np.asarray(room_vis_src, dtype=np.int32) if room_vis_src else None,
-        room_hidden_out=np.asarray(room_hidden_out, dtype=np.int32) if room_hidden_out else None,
+        visible_gather=gather, visible_starts=visible_starts,
+        enemy_indices=np.asarray(enemy_indices, dtype=np.int32),
+        room_order=room_order,
+        room_visible_src=sources,
         room_hidden_batch=prepare_recipe_batch(room_hidden_groups) if room_hidden_groups else None,
     )

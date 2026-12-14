@@ -11,6 +11,7 @@ from autospire.recipes import DecisionRecipes, RecipeRelation
 
 LEAF_FOLD_KINDS = (
     "affliction",
+    "effect",
     "enchantment",
     "enchantment_preview",
     "held_card",
@@ -193,6 +194,14 @@ def _visible_map_nodes(
     return visible
 
 
+def _fold_level(target: int, details: dict[int, list[RecipeRelation]], levels: dict[int, int]) -> int:
+    # A recursive local function would retain every edge until cyclic GC.
+    if target not in levels:
+        children = (_fold_level(edge.target, details, levels) for edge in details.get(target, ()))
+        levels[target] = 1 + max(children, default=-1)
+    return levels[target]
+
+
 def _leaf_folds(
     relations: Sequence[RecipeRelation], hidden: set[int], operands: set[int],
     *, active_hidden: frozenset[int] = frozenset(),
@@ -220,15 +229,8 @@ def _leaf_folds(
     bottom_up: defaultdict[int, list[RecipeRelation]] = defaultdict(list)
     levels: dict[int, int] = {}
 
-    def level(target: int) -> int:
-        if target in levels:
-            return levels[target]
-        children = (edge.target for edge in details.get(target, ()))
-        levels[target] = depth = 1 + max(map(level, children), default=-1)
-        return depth
-
     for edge in folded:
-        bottom_up[level(edge.target)].append(edge)
+        bottom_up[_fold_level(edge.target, details, levels)].append(edge)
     return tuple(tuple(bottom_up[index]) for index in range(len(bottom_up)))
 
 

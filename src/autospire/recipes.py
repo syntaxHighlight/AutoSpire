@@ -14,8 +14,11 @@ from . import public_decision_pb as wire
 from .json_types import JSONValue
 
 if TYPE_CHECKING:
+    from autospire.engine.training_vocabulary import InstalledVocabulary
+
     from .public_decision_pb import DecisionRecipes as WireDecisionRecipes
     from .public_decision_pb import RecipeRows as WireRecipeRows
+    from .representation.recipe_steps import ObservedSectionRows
     from .representation.vocabulary import EntityVocabulary
 
 
@@ -25,7 +28,7 @@ class RecipeError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class RecipeVocabulary:
-    message: wire.RecipeVocabulary
+    message: wire.RecipeVocabulary | InstalledVocabulary
     table_size: int
 
     @classmethod
@@ -263,6 +266,7 @@ class DecisionRecipes:
     sections: tuple[tuple[str, int], ...]
     relations: tuple[RecipeRelation, ...]
     routes: RecipeRoutes | None = None
+    native_observed: tuple[str, ObservedSectionRows] | None = None
 
     @classmethod
     def from_wire(

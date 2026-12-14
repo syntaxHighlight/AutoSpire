@@ -173,6 +173,40 @@ def test_cuda_triton_scene_self_attention_matches_reference_and_vjp(
         assert torch.all(actual[starts[-1]:] == 0).item()
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_triton_self_attention_preserves_chunk_views_and_vjp(dtype: torch.dtype) -> None:
+    device = torch.device("cuda")
+    starts = (0, 1, 68, 68, 77)
+    packed = _pattern((80, 3 * 2 * 32), 13, device=device, dtype=dtype).requires_grad_()
+    q, k, v = (chunk.view(80, 2, 32) for chunk in packed.chunk(3, dim=-1))
+    seed = _pattern((80, 2, 64), 19, device=device, dtype=dtype)[..., :32]
+    layout = PackedSceneAttention.for_layout(starts, head_width=32, dtype=dtype, device=device)
+    attend = layout.bind(torch.tensor(starts, dtype=torch.int32, device=device))
+    saved: set[int] = set()
+
+    def record(tensor: torch.Tensor) -> torch.Tensor:
+        saved.add(tensor.data_ptr())
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        output = attend(q, k, v)
+    assert {q.data_ptr(), k.data_ptr(), v.data_ptr()} <= saved
+    gradients = torch.autograd.grad(output, (q, k, v), grad_outputs=seed)
+    expected, expected_gradients = _vjp3(partial(_reference_self_attention, starts=starts), q, k, v, seed)
+    for actual, target in zip((output, *gradients), (expected, *expected_gradients), strict=True):
+        _assert_close(actual, target, atol=2e-5 if dtype == torch.float32 else 0.008)
+
+
+def test_cuda_readout_padding_depends_on_triton_availability(monkeypatch: pytest.MonkeyPatch) -> None:
+    device = torch.device("cuda")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    assert not packed_scene_readout_uses_padding(57, device=device)
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "0")
+    assert packed_scene_readout_uses_padding(57, device=device)
+
+
 @pytest.mark.parametrize("device", [
     torch.device("cpu"),
     pytest.param(_GPU_DEVICE, marks=_GPU_MARKS),
@@ -180,6 +214,7 @@ def test_cuda_triton_scene_self_attention_matches_reference_and_vjp(
 @pytest.mark.parametrize("dtype,width", [(torch.float32, 12), (torch.float32, 64), (torch.bfloat16, 32)])
 @pytest.mark.parametrize("lengths,selections", [
     ((3, 9, 193), ((1,), (3,), (192,))),
+    ((3, 75, 5, 33, 130), ((1,), tuple(range(57)), (), tuple(range(17)), tuple(range(65)))),
     ((3, 9, 193), ((0, 1), (3, 5), (10, 192))),
     ((3, 9, 193), ((0, 1), (3,), (10, 192))),
     ((7, 7, 7), ((0, 6), (2,), (1, 3, 6))),
@@ -196,7 +231,7 @@ def test_packed_scene_readout_matches_dense_rows_and_vjp(
     max_queries = max(map(len, selections))
     uses_direct_kernel = (
         (device.type == "mps" and torch.backends.mps.is_available() and max_queries <= 4)
-        or (device.type == "cuda" and torch.cuda.is_available() and max_queries <= 16)
+        or (device.type == "cuda" and torch.cuda.is_available())
     )
     if uses_direct_kernel:
         assert not packed_scene_readout_uses_padding(max_queries, device=device)

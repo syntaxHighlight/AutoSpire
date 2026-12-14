@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import lru_cache
 from math import sqrt
 
@@ -16,11 +17,12 @@ from autospire.config import DEFAULT_CRITIC_BINS
 from autospire.critic_inputs import CriticInputs
 from autospire.representation.packing import (
     CriticTokenKind,
-    PrivateCriticToken,
+    PackedCriticBatch,
     pack_critic_batch,
 )
 from kernels.torch_device import pack_indices_to_device, to_device
 from kernels.torch_scene_attention import (
+    PackedAttention,
     PackedSceneAttention,
     packed_scene_readout_attention,
 )
@@ -70,6 +72,21 @@ def hl_gauss_cross_entropy(
     log_probs = F.log_softmax(logits.float(), dim=-1)
     target_probs = hl_gauss_targets(targets, logits.shape[-1], sigma_ratio=sigma_ratio)
     return -torch.sum(target_probs * log_probs, dim=-1)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PreparedCriticBatch:
+    """Only geometry and constant features survive the frozen pass."""
+
+    packed: PackedCriticBatch
+    availability: torch.Tensor
+    gather: torch.Tensor
+    columns: tuple[torch.Tensor, ...]
+    owners: torch.Tensor
+    kinds: torch.Tensor
+    counts: torch.Tensor
+    attention: PackedAttention
+    readout: PackedReadout
 
 
 class CriticHead(nn.Module):
@@ -127,50 +144,44 @@ class CriticHead(nn.Module):
         positions = torch.log1p(rows.float())[:, None]
         return self.entity_projection(vectors.float()) + self.anchor_position(positions)
 
-    def _pool_private(self, records: Sequence[torch.Tensor], tokens: Sequence[PrivateCriticToken]) -> torch.Tensor:
+    def prepare_batch(
+        self, visible_starts: Sequence[int], history_count_per_decision: int, inputs: Sequence[CriticInputs],
+    ) -> PreparedCriticBatch:
         device = self.query.device
-        counts = np.fromiter((token.count for token in tokens), dtype=np.int32, count=len(tokens))
-        owners, kinds = pack_indices_to_device(
-            (
-                np.repeat(np.arange(len(tokens), dtype=np.int64), counts),
-                np.fromiter((token.kind for token in tokens), dtype=np.int64, count=len(tokens)),
-            ),
-            device, dtype=torch.long,
+        packed = pack_critic_batch(visible_starts, history_count_per_decision, inputs)
+        counts = packed.private_counts
+        slots: list[NDArray[np.int32]] = [packed.starts[:-1], packed.starts[:-1] + 1]
+        if packed.public_slots is not None:
+            slots.append(packed.public_slots)
+        if packed.history_slots is not None:
+            slots.append(packed.history_slots)
+        slots.append(packed.private_slots)
+        gather = np.empty(int(packed.starts[-1]), dtype=np.int64)
+        gather[np.concatenate(slots)] = np.arange(gather.size, dtype=np.int64)
+        columns = (
+            packed.draw_cards, packed.draw_levels, packed.draw_positions,
+            packed.encounter_ids, packed.encounter_positions,
+            packed.enemy_local_rows, packed.enemy_moves, packed.room_local_rows, packed.room_kinds,
         )
-        # Nonlinearity binds attributes to their position or public anchor before reducing the records.
-        values = F.gelu(torch.cat(list(records), dim=0))
-        pooled = torch.zeros((len(tokens), values.shape[1]), dtype=torch.float32, device=device)
-        pooled.index_add_(0, owners, values)
-        return pooled / to_device(counts, device, dtype=torch.float32)[:, None] + self.token_kind(kinds)
-
-    def _finalize_packed(
-        self, values: list[torch.Tensor], slots: NDArray[np.int32], lengths: NDArray[np.int32],
-        starts: NDArray[np.int32],
-    ) -> torch.Tensor:
-        device = self.query.device
-        packed = torch.cat(values, dim=0)
-        gather = np.empty(slots.size, dtype=np.int64)
-        gather[slots] = np.arange(slots.size, dtype=np.int64)
-        gather_t, starts_long = pack_indices_to_device((gather, starts), device, dtype=torch.long)
-        tokens = packed[gather_t]
-        bounds = tuple(starts.tolist())
-        blocks = self.transformer.blocks
-        first = blocks[0]
+        gather_t, starts, owners, kinds, counts_t, *indices = pack_indices_to_device((
+            gather, packed.starts, np.repeat(np.arange(counts.size, dtype=np.int64), counts),
+            packed.private_kinds, counts,
+            *(col if col is not None else () for col in columns),
+        ), device)
+        bounds = tuple(packed.starts.tolist())
+        first = self.transformer.blocks[0]
         assert isinstance(first, TransformerLayer)
-        head_width = tokens.shape[-1] // first.self_attention.num_heads
         attention = PackedSceneAttention.for_layout(
-            bounds, head_width=head_width, dtype=self._compute_dtype, device=device,
-        ).bind(starts_long.to(torch.int32))
+            bounds, head_width=self.query.shape[1] // first.self_attention.num_heads,
+            dtype=self._compute_dtype, device=device,
+        ).bind(starts.to(torch.int32))
         readout = PackedReadout(
-            starts_long[:-1],
-            packed_scene_readout_attention(bounds, tuple(range(len(lengths) + 1)), device=device),
+            starts[:-1], packed_scene_readout_attention(bounds, tuple(range(len(bounds))), device=device),
         )
-        context = self.transformer.packed(
-            tokens, attention, compute_dtype=self._compute_dtype, readout=readout,
+        return PreparedCriticBatch(
+            packed, to_device(packed.availability, device, dtype=torch.float32), gather_t,
+            tuple(indices), owners, kinds, counts_t.float()[:, None], attention, readout,
         )
-        if self.readout_hidden is not None:
-            context = F.gelu(self.readout_hidden(context))
-        return self.readout(context).float()
 
     def forward_packed(
         self, packed_visible: torch.Tensor, visible_starts: Sequence[int],
@@ -179,56 +190,56 @@ class CriticHead(nn.Module):
         inputs: Sequence[CriticInputs], definition_embedding: nn.Embedding,
     ) -> torch.Tensor:
         """Vectorized batch forward over visible scene tokens, histories, and private inputs."""
-        device = self.query.device
-        packed = pack_critic_batch(visible_starts, history_count_per_decision, inputs)
-        queries = self.query.expand(len(inputs), self.query.shape[1])
-        status = self.availability(to_device(packed.availability, device, dtype=torch.float32))
-        values: list[torch.Tensor] = [queries, status]
-        slot_parts: list[NDArray[np.int32]] = [packed.starts[:-1], packed.starts[:-1] + 1]
+        return self.forward_prepared(
+            self.prepare_batch(visible_starts, history_count_per_decision, inputs),
+            packed_visible, packed_enemy_anchors, packed_room_anchors, packed_histories, definition_embedding,
+        )
 
+    def forward_prepared(
+        self, batch: PreparedCriticBatch, packed_visible: torch.Tensor, packed_enemy_anchors: torch.Tensor | None,
+        packed_room_anchors: torch.Tensor | None, packed_histories: torch.Tensor, definition_embedding: nn.Embedding,
+    ) -> torch.Tensor:
+        packed = batch.packed
+        queries = self.query.expand(len(packed.lengths), self.query.shape[1])
+        values = [queries, self.availability(batch.availability)]
         if packed.public_slots is not None:
             values.append(self.entity_projection(packed_visible.float()))
-            slot_parts.append(packed.public_slots)
         if packed.history_slots is not None:
             values.append(self.history_projection(packed_histories.float()))
-            slot_parts.append(packed.history_slots)
 
         records: list[torch.Tensor] = []
-        if packed.draw_cards is not None:
-            assert packed.draw_levels is not None and packed.draw_positions is not None
-            cards = definition_embedding(torch.as_tensor(packed.draw_cards, dtype=torch.long, device=device)).float()
-            levels = torch.as_tensor(packed.draw_levels, dtype=torch.float32, device=device)[:, None]
-            records.append(
-                self.definition_projection(cards) + self.upgrade_projection(levels)
-                + self.draw_position(torch.as_tensor(packed.draw_positions, dtype=torch.long, device=device))
-            )
-        if packed.encounter_ids is not None:
-            assert packed.encounter_positions is not None
-            encounters = definition_embedding(
-                torch.as_tensor(packed.encounter_ids, dtype=torch.long, device=device),
-            ).float()
-            records.append(
-                self.definition_projection(encounters)
-                + self.encounter_position(torch.as_tensor(packed.encounter_positions, dtype=torch.long, device=device))
-            )
-        if packed.enemy_local_rows is not None:
-            assert packed_enemy_anchors is not None and packed.enemy_moves is not None
-            records.append(
-                self._anchors_packed(packed_enemy_anchors, torch.as_tensor(packed.enemy_local_rows, device=device))
-                + self.enemy_move(torch.as_tensor(packed.enemy_moves, dtype=torch.long, device=device))
-            )
-        if packed.room_local_rows is not None:
-            assert packed_room_anchors is not None and packed.room_kinds is not None
-            kinds = torch.as_tensor(packed.room_kinds, dtype=torch.long, device=device) - 1
-            records.append(
-                self._anchors_packed(packed_room_anchors, torch.as_tensor(packed.room_local_rows, device=device))
-                + self.room_kind(kinds)
-            )
-        if packed.private_tokens:
-            values.append(self._pool_private(records, packed.private_tokens))
-            slot_parts.append(
-                np.fromiter((token.slot for token in packed.private_tokens),
-                            dtype=np.int32, count=len(packed.private_tokens)),
-            )
+        if packed.private_counts.size:
+            cards_idx, levels_idx, draw_pos, encounter_ids, encounter_pos, enemies, moves, rooms, kinds = batch.columns
+            if packed.draw_cards is not None:
+                cards = definition_embedding(cards_idx).float()
+                levels = levels_idx.float()[:, None]
+                records.append(
+                    self.definition_projection(cards) + self.upgrade_projection(levels)
+                    + self.draw_position(draw_pos)
+                )
+            if packed.encounter_ids is not None:
+                encounters = definition_embedding(encounter_ids).float()
+                records.append(self.definition_projection(encounters) + self.encounter_position(encounter_pos))
+            if packed.enemy_local_rows is not None:
+                assert packed_enemy_anchors is not None
+                records.append(
+                    self._anchors_packed(packed_enemy_anchors, enemies) + self.enemy_move(moves)
+                )
+            if packed.room_local_rows is not None:
+                assert packed_room_anchors is not None
+                records.append(
+                    self._anchors_packed(packed_room_anchors, rooms) + self.room_kind(kinds - 1)
+                )
+            # Bind attributes to each position or public anchor before reducing the records.
+            features = F.gelu(torch.cat(records, dim=0))
+            pooled = features.new_zeros((packed.private_counts.size, features.shape[1]), dtype=torch.float32)
+            pooled.index_add_(0, batch.owners, features)
+            values.append(pooled / batch.counts + self.token_kind(batch.kinds))
 
-        return self._finalize_packed(values, np.concatenate(slot_parts), packed.lengths, packed.starts)
+        context = self.transformer.packed(
+            torch.cat(values, dim=0)[batch.gather], batch.attention,
+            compute_dtype=self._compute_dtype, readout=batch.readout,
+        )
+        if self.readout_hidden is not None:
+            context = F.gelu(self.readout_hidden(context))
+        return self.readout(context).float()
