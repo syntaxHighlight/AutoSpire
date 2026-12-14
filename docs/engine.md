@@ -12,13 +12,17 @@ python3 vendor/spire-sim/tools/build_campaign.py
 
 [编译器](../src/autospire/engine/training_vocabulary.py) 合并原生注册表、公开模板、版本快照与[审核效果](../data/static/v114-mechanisms.json)。词表由采集器安装一次，会话共享同一份不可变分配。定义索引从 1 开始，0 供特权列未知定义占位。规则、字段变换、有效绑定、操作和角色进入检查点身份。仅切换设备、并发数或批宽可沿用同一词表。
 
-[原生模块](../vendor/spire-sim/spire_native/src/training/) 从分段公开帧生成稀疏记录、关系、候选和特权列。地图和牌组按模拟器版本缓存。Python 通过[只读数组](../src/autospire/engine/native_frame.py)保留轨迹、选择可见域并驱动异步任务。Rust 就绪队列按容量、工作量和等待截止时间返回请求 ID，主机打包重定位行索引。PyTorch 在设备上生成可学习表示。旧读者持有原生分配，后续局不会覆盖其数组。
+[原生模块](../vendor/spire-sim/spire_native/src/training/) 从分段公开帧生成稀疏记录、关系、候选和特权列。地图和牌组按模拟器版本缓存。[原生 Rollout](../vendor/spire-sim/spire_native/src/training/rollout.rs) 按并发上限批量开局，在 Rust 工作线程中执行动作、强制步骤和失败重试。每个槽位同时只借出一个决策，反馈绑定原生帧和槽位。等待工作池、执行多选前缀时释放调度状态锁。Actor 按设备读回顺序交还普通根与失败根，多选槽位各自推进合法前缀，只有完整提交才追加训练步。Python 保留组计划、采样键、策略版本和设备调度，按批交接，检查训练步与原生执行路径和联合概率的一致性。诊断采集和独立会话继续使用[采集池](../src/autospire/engine/native_pool.py)。
 
-更新原生库后按上方命令重新构建。当前训练 ABI 和规则指纹已变化，旧检查点不能续训。Rust 在开局和完整动作后自动执行唯一合法结果，直至出现选择或可信终局。强制步骤不占策略预算。超时或取消在步骤之间检查，失败的局不能作为终局。Python 仍管理组与槽位、采样键、设备传输和更新。Rust 在[采集池](../src/autospire/engine/native_pool.py)中批量推进会话，保留动作路径、联合概率和相邻边界，供训练核对。
+[原生帧](../src/autospire/engine/native_frame.py)按需暴露关系和动作。Rust 计算可见域、叶子折叠、归属、地图传播和边地址，给策略、后继监督和价值路径提供同源列。整轮的帧、布局、编码和紧凑历史 CSR 由 RoundArena 持有。最后一个借用视图释放后，后台线程回收整轮，队列最多额外容纳一轮。32 槽及以上分四路析构，`reclaim_stats` 记录从开始回收到所有分片释放完毕的耗时，不计排队。[Slab 打包器](../src/autospire/engine/native_slab.py)将整数列和权重写入 PyTorch 分配的连续主机内存，CPU 和 Metal 使用普通主机内存。CUDA 按设备和 2 的幂容量复用锁页槽，传输对象和主机视图均已释放且最后一次异步拷贝的事件已完成才可覆盖。CUDA Graph 捕获与锁页分配、池内事件查询互斥。设备线程只绑定已准备好的列，Actor 的 CUDA 流优先级为 -1，Learner 为 0。
 
-- `rolloutConcurrency` 限制并发局数。`AUTOSPIRE_RUST_WORKERS` 控制池内线程数，默认取池容量、8 和进程可用 CPU 数的最小值，显式设置也受池容量限制。
-- `AUTOSPIRE_RUST_FRAME_MIB` 默认 2048，按池估算已发布帧、共享静态列和强制事件等保留分配，最后一个持有者释放才归还额度。单项超限直接失败，暂时不足最多等一秒，受请求超时和取消约束。该值不限制整个进程、模拟器实例、临时打包或显存。设备批量仍受 `rolloutBatchWorkLimit` 和训练内存计划约束。
-- 冻结基准读取 `native_pool`，在线逐轮读取 `actor.native_pool_cumulative`。同一池的累计值不能跨轮相加。`peak_jobs` 是提交到取回期间的作业峰值，Actor 的 `peak_ready_requests` 是等待采样的请求峰值。对照命令和测量限制见[采集池报告](../reports/native-collection-pool-20261213.md)。
+CUDA 原生训练按并发数预留 FP32 MinGRU 状态和读出，重试和终局回收槽位。BF16 [Actor 整图](../src/autospire/torch_model/actor_graph.py)按 16、32 个根决策分桶，每桶两套锁页输入与结果缓冲。打包线程可在设备重放上一批时写下一批。图内使用定长 CSR、最多三级折叠和三跳地图传播。超出容量或并行封存后未命中的批次通过同一状态池直接执行。仅需继续多选的决策复制上下文与实体键。独立评估、CPU 和 Metal 仍按局持有历史。
+
+更新原生库后按上方命令重新构建。当前训练 ABI 和规则指纹已变化，旧检查点不能续训。强制步骤不占策略预算，超时或取消在步骤之间检查，失败的局不能作为终局。在线训练的组摘要和轮末指标由单个后台线程按顺序写入，提交事件可能早于文件可读，退出训练前排空。检查点仍同步落盘。
+
+- `rolloutConcurrency` 限制并发局数。主机线程数由 [host_workers.py](../src/autospire/host_workers.py) 根据 CPU 预算分配，12 个逻辑 CPU 默认使用 2 个 Rust 推进线程、2 个结算线程和 1 个准备线程。可以通过 `AUTOSPIRE_RUST_WORKERS`、`AUTOSPIRE_SETTLE_WORKERS`、`AUTOSPIRE_PREPARE_WORKERS` 分别指定，Rust 推进线程数受池容量限制。
+- `AUTOSPIRE_RUST_FRAME_MIB` 默认 2048，按池估算已发布帧、共享静态列、强制事件及在线派生列的保留分配。新帧超限最多等一秒，受请求超时和取消约束。已发布帧追加布局、编码和历史时若预算不足直接失败，避免等待本轮自身释放。该值不限制整个进程、模拟器实例、临时打包或显存。设备批量仍受 `rolloutBatchWorkLimit` 和训练内存计划约束。
+- 冻结基准读取 `native_pool`，在线逐轮读取 `actor.native_pool_cumulative`。在线每轮独立建池，累计值覆盖本轮。`peak_jobs` 是提交到取回期间的作业峰值，Actor 的 `peak_ready_requests` 是等待采样的请求峰值。对照命令和测量限制见[采集池报告](../reports/native-collection-pool-20261213.md)。
 
 开启 `--debug-validation` 后，诊断摘要的 `native_recipe_advance_ms` 包括规则推进和公开帧生成，`native_recipe_encode_ms` 包括训练编码与连续性。两者已包含在 `native_recipe_ffi_ms` 中。`native_response_bytes` 是列长度之和。并发累计服务时间可重叠。详见[验收报告](../reports/training-batch-validation-20261212.md)。
 
@@ -96,7 +100,11 @@ uv run --project . --locked --extra preview autospire preview --open
 uv run --project . --locked autospire train rloo-all-characters-adaptive
 ```
 
-每轮冻结采样权重，同组各槽使用相同开局和独立策略随机流。未取得资格的槽使用原计划重试一次。封组后，每个合格槽用自己的 `remaining-progress-v1` 得分减去同组其他合格槽的平均得分。策略组至少需要两个合格槽。 [槽级资格](../specs/online-training-performance-20261126.md#b4-槽级资格一次重试与封组)
+默认按轮冻结采样权重，同组各槽使用相同开局和独立策略随机流。未取得资格的槽使用原计划重试一次。封组后，每个合格槽用自己的 `remaining-progress-v1` 得分减去同组其他合格槽的平均得分。策略组至少需要两个合格槽。 [槽级资格](../specs/online-training-performance-20261126.md#b4-槽级资格一次重试与封组)
+
+可选的 `rolloutSchedule: streaming` 按组冻结策略。原生引擎每腾出一组槽位就按最新已发布版本和当前课程补开一组，未结束的组继续使用原版本。每次提交固定 `groupsPerRound` 个完整组，优先取最早开局的合格组。即将超出 `maxPolicyLag` 的组必须在本次提交中全部纳入。调度器为已开组预留期限内的更新名额，名额用尽、评估或最终排空时暂停补组。重试后仍缺槽则报错。各版本共用总并发上限，各自持有 Actor、History 和 Rust 采集池，设备内存和主机线程开销会随版本数增加。
+
+流式的 `metrics.json` 按组记录 `groupBehaviorOptimizerUpdates`，轮级版本取最旧组，`policyLag` 取最大值。调试模式只审计首个 epoch 的 lag 0 组，PPO 按每步实际行为 logP 计算比率。流式批宽按相邻批次就绪窗口计数，窗口中的决策可能在后续轮次提交。基准在完整排空后核对总请求数与全部终局。详见[第 4 轮报告](../reports/native-rollout-round4-20261214.md)。
 
 策略损失使用当前策略计算每个完整动作的 logP 与精确熵，并按 RL v2 契约结合双向 PPO 比率裁剪（`ppoClipEpsilon`）、分域策略规约（`policyReduction`，默认 `balancedByPhase`）、分域熵正则与无偏凸混合优势更新；`maxPolicyLag > 0` 或 `updateEpochs > 1` 时必须配置正的 `ppoClipEpsilon`。确立终局且有监督目标的轨迹继续供后继预测。每轮按设备批累积梯度，由 Moonlight Muon（隐藏线性矩阵）与伴随 AdamW（其余参数）更新，更新后的权重作为内存快照供在线采样与留出评估使用。 [RL 算法 v2 规格](../specs/rl-algorithm-v2-20261208.md) · [训练调度](../src/autospire/training/online.py)
 
@@ -110,6 +118,8 @@ Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前�
 
 模型必须启用特权 `critic`（`layers >= 1`）。独立的价值 Transformer 复用经 `stop_gradient` 截断的 Actor 主干归一化出口 `H`（含 `h_summary` 与可见场景实体表征）、MinGRU 历史和特权列（真实抽牌序列、遭遇前缀、敌招与合法问号房预览），读出层为 `[0, 1]` 区间上的 HL-Gauss 分类分布头（默认 `bins=51`，$\sigma=0.75\Delta$），以交叉熵拟合双时间尺度 $\text{TD}(\lambda)$ 剩余进度目标。 [模型配置](../configs/models/scene-20m-mingru-critic.yaml) · [训练配置](../configs/training/rloo-all-characters.yaml)
 
+CUDA 在线训练将行为策略的摘要和可见实体按决策顺序写入[轮级 H 缓冲](../src/autospire/torch_model/visible_round.py)。与归一化输出保持相同的 FP32 精度，按计划每局预留 4,096 行，超出时在 Actor 流扩容。流式按版本保留最多 `1 + maxPolicyLag` 个缓冲。Learner 使用每个来源的只读快照按决策定位行段，等最后一组更新完成并通过 CUDA 事件同步后才复用。Critic 继续用当前参数计算历史、隐藏房间和价值头，公开场景来自行为版本。离线和调试模式完整重算，调试模式仅在行为版本与当前版本相同时比较 H。在线摘要的 `critic_visible` 记录保存、复用、对拍行数和对拍误差。
+
 | 配置位置 | 字段 | 默认值与含义 |
 | --- | --- | --- |
 | 模型 | `sceneLayers` | 场景层执行顺序，如 `"[A-L] \| M"`。左侧为主干，右侧为独立薄后继块，两侧不可共享字母。 |
@@ -119,9 +129,10 @@ Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前�
 | 模型 | `historySlots`、`historyLayers`、`historyWidth`、`historyHeads` | 各历史槽独立递推，共享 MinGRU 权重，出口经 `RMSNorm + Linear` 投影到场景宽度。 |
 | 模型 `critic` | `layers`、`bins`、`readoutHiddenWidth`、`readoutLayers` | 必填特权价值头：`layers >= 1`，HL-Gauss 桶数默认 `51`，读出默认 1 层隐藏层。 |
 | 训练 | `groupsPerRound`、`groupSize`、`rolloutConcurrency` | 每轮开局数、每组计划槽数、同时运行的模拟器会话数。 |
+| 训练 | `rolloutSchedule` | 默认 `round`。可选 `streaming` 要求 lag 上限为 1 或 2，并发为组大小的整数倍且不超过每次更新的总局数。 |
 | 训练 | `maxPolicyLag` | 已提交优化器更新数的滞后上限，默认 0，设为 1 启用下一轮预取；正值时须配置 `ppoClipEpsilon`。 |
 | 训练 | `rolloutBatchSize`、`rolloutBatchWorkLimit`、`rolloutBatchWaitMilliseconds` | 就绪决策的目标批宽、工作量上限和凑批等待。 |
-| 训练 | `trainingMemoryBudgetMiB`、`mlxCacheLimitMiB` | RLOO 更新的设备活跃内存估算上限（默认 12288 MiB，五角色配置为 8192 MiB）与空闲缓存上限。 |
+| 训练 | `trainingMemoryBudgetMiB`、`mlxCacheLimitMiB` | RLOO 更新的设备活跃内存估算上限（CUDA 默认取显存的 70%，上限 16384 MiB，CPU 和 Metal 默认 12288 MiB）与空闲缓存上限。 |
 | 训练 | `optimizer`、`learningRate`、`weightDecay`、`maxGradNorm` | 统一使用 Moonlight Muon + 伴随 AdamW，共用基础学习率、解耦权重衰减（默认 0.01）、学习率调度与全局梯度裁剪。 |
 | 训练 | `ppoClipEpsilon`、`updateEpochs` | 双向 PPO 比率裁剪 $\epsilon$ 与同轮更新 Epoch 数（默认 `1`；`updateEpochs > 1` 须启用 `ppoClipEpsilon`）。 |
 | 训练 | `policyReduction`、`advantageNormFloor`、`combatEntropyWeight`、`betweenCombatEntropyWeight` | 策略损失规约（默认 `balancedByPhase`）、按阶段保底 RMS 优势缩放下限与分域精确熵权重。 |
@@ -141,6 +152,10 @@ uv run --project . --locked autospire dashboard --host 127.0.0.1 --port 7860
 `train --debug-validation` 会在同版轮次按训练批次重算完整动作的 logP 并与在线采样记录比较（默认容差 `0.005`）。正常训练在更新前验证归约目标、累积梯度和候选优化器状态的有限性。
 
 训练在初始化、距上次保存满 10 分钟后的第一个完整轮次、评估触发课程晋升以及正常结束时原子发布检查点（`ExperimentLock` 独占锁 + 临时目录 `fsync` + `os.replace`），每个实验只保留最新一份 `round-N/`。按 `Ctrl+C` 或发送 `SIGINT` 会收尾当前更新、保存最近完整轮次并以状态码 `130` 退出。
+
+检查点格式为 `autospire-checkpoint-v3`。自注意力的 `qkv_proj.weight` 与 Muon 动量均按 Q、K、V 顺序存为 `(3W, W)`，Newton–Schulz 迭代和缩放仍逐个方阵计算。CUDA BF16 训练从 FP32 主参数生成投影和共享／角色合并的 FFN 副本，更新成功后刷新。副本不写入检查点。历史交叉注意力保留独立投影。
+
+`AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB` 优先于配置的 `trainingMemoryBudgetMiB`。CUDA Triton 路径按原逻辑组进行 PCGrad，将相邻组按显存余量合入物理批。`AUTOSPIRE_CUDA_SCENE_FUSION` 可设为 1、2、4、8、16 或 32，默认 32。只有单次更新、整轮 History 与 Critic 各一批时，才保留第一次 Critic 前向的激活，在策略反传前完成价值反传。其余情况分两遍计算。
 
 `checkpoint.json` 以明文记录模型结构、优化器类型与词表身份。续训时核对模型结构、优化器类型、实体词表与 Critic 招式词表一致性（`model.load_weights(..., strict=True)`），不匹配时直接指出具体差异字段；调整 `engine.dotnet` 路径、`rounds` 或学习率等非结构项不会阻断续训。使用 `--checkpoint-store <持久目录>` 时，每次本地发布后单向镜像 `round-N/` 到持久目录（保留最近 2 份有效目录，忽略 `.DS_Store` 等无关文件），新会话通过 `autospire restore-checkpoint <持久目录> <新实验>` 恢复。
 

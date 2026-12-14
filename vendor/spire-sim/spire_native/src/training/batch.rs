@@ -38,9 +38,19 @@ pub unsafe extern "C" fn spire_pack_csr(
     indices: *mut u32,
     weights: *mut f32,
 ) -> usize {
+    pack_csr(slice::from_raw_parts(parts, count), offsets, indices, weights)
+}
+
+/// Same buffer contract as spire_pack_csr, with either wire or device index width.
+pub(super) unsafe fn pack_csr<T: From<u32>>(
+    parts: &[Part],
+    offsets: *mut T,
+    indices: *mut T,
+    weights: *mut f32,
+) -> usize {
     let (mut row, mut term) = (0, 0usize);
-    offsets.write(0);
-    for (index, part) in slice::from_raw_parts(parts, count).iter().enumerate() {
+    offsets.write(T::from(0));
+    for (index, part) in parts.iter().enumerate() {
         let error = index + 1;
         if part.terms > u32::MAX as usize - term {
             return error;
@@ -55,17 +65,17 @@ pub unsafe extern "C" fn spire_pack_csr(
             if local < prev || local as usize > part.terms {
                 return error;
             }
-            offsets.add(row + i).write(term as u32 + local);
+            offsets.add(row + i).write(T::from(term as u32 + local));
             prev = local;
         }
         if prev as usize != part.terms {
             return error;
         }
-        if part.index_width == 4 {
+        if part.index_width == 4 && size_of::<T>() == 4 {
             ptr::copy_nonoverlapping(part.indices, indices.add(term).cast(), part.terms * 4);
         } else {
             for i in 0..part.terms {
-                indices.add(term + i).write(unsigned(part.indices, 2, i));
+                indices.add(term + i).write(T::from(unsigned(part.indices, part.index_width, i)));
             }
         }
         if !weights.is_null() {

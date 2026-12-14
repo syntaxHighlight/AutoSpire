@@ -4,7 +4,11 @@ mod frame;
 mod observed;
 mod pool;
 mod ready;
+mod rollout;
+mod routes;
 mod rows;
+mod scene;
+mod slab;
 mod session;
 mod trajectory;
 

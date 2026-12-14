@@ -14,22 +14,22 @@ use std::time::{Duration, Instant};
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Job {
-    handle: *mut SimHandle,
-    v: *const Vocabulary,
-    before: *const View, // null for reset
-    route: usize,
-    character: *const c_char,
-    seed: *const c_char,
-    ascension: u8,
-    privileged: bool,
-    settle: bool,
-    cancel: *const AtomicBool,
-    timeout_ms: u64,
-    out: *mut View,
-    error: *mut c_char,
-    error_capacity: usize,
-    trajectory: *mut super::trajectory::Trajectory,
-    logp: f64,
+    pub(super) handle: *mut SimHandle,
+    pub(super) v: *const Vocabulary,
+    pub(super) before: *const View, // null for reset
+    pub(super) route: usize,
+    pub(super) character: *const c_char,
+    pub(super) seed: *const c_char,
+    pub(super) ascension: u8,
+    pub(super) privileged: bool,
+    pub(super) settle: bool,
+    pub(super) cancel: *const AtomicBool,
+    pub(super) timeout_ms: u64,
+    pub(super) out: *mut View,
+    pub(super) error: *mut c_char,
+    pub(super) error_capacity: usize,
+    pub(super) trajectory: *mut super::trajectory::Trajectory,
+    pub(super) logp: f64,
 }
 
 // SAFETY: The caller lends one training-only handle and unique output/error
@@ -42,8 +42,8 @@ unsafe impl Send for Job {}
 
 #[repr(C)]
 pub struct Done {
-    handle: *mut SimHandle,
-    ok: bool,
+    pub(super) handle: *mut SimHandle,
+    pub(super) ok: bool,
 }
 
 #[no_mangle]
@@ -53,6 +53,7 @@ pub unsafe extern "C" fn training_cancel(cancel: *const AtomicBool) {
 
 #[derive(Default)]
 pub(super) struct Budget {
+    retired: AtomicBool,
     limit: usize,
     usage: Mutex<Usage>,
     released: Condvar,
@@ -70,6 +71,13 @@ pub(super) struct Charge {
 }
 
 impl Charge {
+    pub(super) fn additional(&self, bytes: usize) -> Option<Self> {
+        // The requesting frame is already pinned until round completion.
+        // Waiting here could block the consumer that must release the round.
+        self.budget
+            .reserve(bytes, &AtomicBool::new(false), Duration::ZERO)
+    }
+
     pub(super) fn split(&mut self, bytes: usize) -> Self {
         self.bytes -= bytes;
         Self {
@@ -80,6 +88,12 @@ impl Charge {
 }
 
 impl Budget {
+    // Only the last round owner may retire a budget. All its workers are
+    // joined and no future charges or statistics readers are possible.
+    pub(super) fn retire(&self) {
+        self.retired.store(true, Ordering::Relaxed);
+    }
+
     pub(super) fn reserve(
         self: &Arc<Self>,
         bytes: usize,
@@ -113,6 +127,9 @@ impl Budget {
 
 impl Drop for Charge {
     fn drop(&mut self) {
+        if self.budget.retired.load(Ordering::Relaxed) {
+            return;
+        }
         let mut usage = self.budget.usage.lock().unwrap();
         usage.live -= self.bytes;
         self.budget.released.notify_all();
@@ -130,7 +147,7 @@ pub unsafe extern "C" fn training_pool_live_bytes(pool: *const Pool) -> usize {
 }
 
 impl Job {
-    unsafe fn run(self, budget: &Arc<Budget>) -> bool {
+    pub(super) unsafe fn run(self, budget: &Arc<Budget>) -> bool {
         let ok = if !self.trajectory.is_null()
             && (self.before.is_null()
                 || !(*self.trajectory).accepts(&*self.before, self.settle, self.logp))
@@ -195,6 +212,7 @@ impl Job {
 #[derive(Default)]
 struct State {
     stopped: bool,
+    rollout_failure: bool,
     jobs: HashMap<usize, Job>,
     pending: VecDeque<usize>,
     ready: VecDeque<(usize, bool)>,
@@ -347,10 +365,32 @@ pub unsafe extern "C" fn training_pool_take(
     out: *mut Done,
     capacity: usize,
 ) -> usize {
-    let queue = &(*pool).queue;
+    take(&*pool, out, capacity, None)
+}
+
+pub(super) unsafe fn take(
+    pool: &Pool,
+    out: *mut Done,
+    capacity: usize,
+    wait: Option<Duration>,
+) -> usize {
+    let queue = &pool.queue;
     let mut state = queue.state.lock().unwrap();
-    while capacity != 0 && state.ready.is_empty() && !state.jobs.is_empty() {
-        state = queue.results.wait(state).unwrap();
+    let start = Instant::now();
+    while capacity != 0
+        && state.ready.is_empty()
+        && !state.jobs.is_empty()
+        && !state.rollout_failure
+    {
+        if let Some(timeout) = wait {
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            state = queue.results.wait_timeout(state, remaining).unwrap().0;
+        } else {
+            state = queue.results.wait(state).unwrap();
+        }
     }
     let n = capacity.min(state.ready.len());
     for i in 0..n {
@@ -431,6 +471,38 @@ mod tests {
     }
 
     #[test]
+    fn scheduler_failure_interrupts_a_wait_with_unfinished_jobs() {
+        let v = Vocabulary::default();
+        let mut request = Request::new();
+        // No workers: only the scheduler can unblock this take.
+        let pool = Pool {
+            queue: Arc::default(),
+            capacity: 1,
+            threads: Vec::new(),
+        };
+        assert!(unsafe { training_pool_submit(&pool, &request.job(&v), 1) });
+        let wait = || {
+            let mut done = MaybeUninit::uninit();
+            let start = Instant::now();
+            assert_eq!(
+                unsafe { take(&pool, done.as_mut_ptr(), 1, Some(Duration::from_secs(2))) },
+                0
+            );
+            assert!(start.elapsed() < Duration::from_secs(1));
+        };
+        thread::scope(|scope| {
+            let waiter = scope.spawn(wait);
+            thread::sleep(Duration::from_millis(10));
+            assert!(!waiter.is_finished());
+            pool.set_rollout_failure(true);
+        });
+        // Also cover notification just before entering the wait.
+        wait();
+        pool.set_rollout_failure(false);
+        assert_eq!(pool.queue.state.lock().unwrap().jobs.len(), 1);
+    }
+
+    #[test]
     fn submission_is_atomic_and_take_releases_capacity() {
         let v = Vocabulary::default();
         let mut a = Request::new();
@@ -489,8 +561,16 @@ mod tests {
     }
 }
 
-#[cfg(test)]
 impl Pool {
+    // Some failures finish synchronously in the scheduler. Check this flag
+    // under the results mutex so a notification before take cannot be lost.
+    pub(super) fn set_rollout_failure(&self, pending: bool) {
+        self.queue.state.lock().unwrap().rollout_failure = pending;
+        if pending {
+            self.queue.results.notify_all();
+        }
+    }
+
     pub(super) fn budget(&self) -> &Arc<Budget> {
         &self.queue.budget
     }

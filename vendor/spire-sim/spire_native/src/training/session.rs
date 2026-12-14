@@ -45,10 +45,30 @@ pub(super) struct Published {
     commands: Vec<ForcedCommand>,
     events: Vec<(u64, Value)>,
     removed: Vec<u32>,
+    retained: std::sync::Mutex<Vec<Box<dyn std::any::Any + Send>>>,
     _charge: Option<Charge>,
 }
 
 impl Published {
+    // Derived immutable layouts share their publication's lifetime. Moving
+    // the Box when the collection grows never invalidates a borrowed layout.
+    pub(super) fn retain<T: Send + Sync + 'static>(
+        &self,
+        value: T,
+        heap_bytes: usize,
+    ) -> Option<*const T> {
+        let charge = match &self._charge {
+            Some(base) => Some(base.additional(
+                heap_bytes + std::mem::size_of::<T>() + std::mem::size_of::<Charge>(),
+            )?),
+            None => None,
+        };
+        let value = Box::new((value, charge));
+        let ptr = std::ptr::from_ref(&value.0);
+        self.retained.lock().unwrap().push(value);
+        Some(ptr)
+    }
+
     // Estimated retained allocation, including spare vector capacity and
     // both Arc counters. HashMap exposes usable capacity only, so estimate
     // bucket slack at a 7/8 load factor with one control byte per bucket.
@@ -119,6 +139,7 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Column {
     data: *const u8,
@@ -134,17 +155,18 @@ impl Column {
     }
 }
 
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct View {
     pub(super) owner: *const Published,
     act: u32,
     floor: u32,
-    outcome: u32,
+    pub(super) outcome: u32,
     advance_ns: u64,
     encode_ns: u64,
     columns: [Column; 13],
-    native_steps: u64,
-    forced_steps: u64,
+    pub(super) native_steps: u64,
+    pub(super) forced_steps: u64,
     floors: [u32; 3],
     bosses: [u32; 3],
     battles: u32,
@@ -410,6 +432,7 @@ impl<'a> Settlement<'a> {
         ];
         let (act, floor, outcome) = (frame.act, frame.floor, frame.outcome);
         let owner = Arc::into_raw(Arc::new(Published {
+            retained: Default::default(),
             _charge: None,
             frame,
             selection_root: self.selection_root,

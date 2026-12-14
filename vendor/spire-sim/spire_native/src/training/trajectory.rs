@@ -10,7 +10,7 @@ struct Action {
 
 #[derive(Default)]
 pub struct Trajectory {
-    boundary: Option<Arc<Published>>,
+    pub(super) boundary: Option<Arc<Published>>,
     pending: Vec<(Arc<Published>, usize)>,
     actions: Vec<Action>,
 }

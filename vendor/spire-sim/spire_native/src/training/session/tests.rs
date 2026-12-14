@@ -155,6 +155,7 @@ fn root_evidence_survives_prefix_and_respects_visibility_gaps() {
     let mut prefix = Published {
         selection_root: None,
         observed: Observed::default(),
+        retained: Default::default(),
         _charge: None,
         frame: Frame::default(),
         commands: Vec::new(),
