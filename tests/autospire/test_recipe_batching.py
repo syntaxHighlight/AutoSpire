@@ -678,7 +678,12 @@ def test_triton_plans_packed_tokens_without_padding_or_changing_pcgrad(monkeypat
     )
     monkeypatch.setenv("AUTOSPIRE_CUDA_SCENE_FUSION", "2")
     assert model.training_memory(0, 0).scene_fusion == 2
-    assert memory.triton_attention and memory.scene_fusion == 8
+    assert memory.triton_attention and memory.scene_fusion == 32
+    monkeypatch.setenv("AUTOSPIRE_CUDA_SCENE_FUSION", "16")
+    assert model.training_memory(0, 0).scene_fusion == 16
+    monkeypatch.setenv("AUTOSPIRE_CUDA_SCENE_FUSION", "3")
+    with pytest.raises(ValueError, match="AUTOSPIRE_CUDA_SCENE_FUSION"):
+        model.training_memory(0, 0)
     # Same packed workload, different longest span.
     assert memory.critic(2, 2, 96, 192, 0) == memory.critic(2, 2, 160, 192, 0)
     baseline = replace(memory, triton_attention=False, scene_fusion=1)
@@ -724,6 +729,28 @@ def test_triton_plans_packed_tokens_without_padding_or_changing_pcgrad(monkeypat
                 assert sum(len(b.positions) for b in next(logical).blocks) == stop - start
                 start = stop
         assert next(logical, None) is None
+
+    # A larger physical budget should not move the PCGrad cuts of the 8 GiB plan,
+    # including cuts created by the original multi-cohort History scan.
+    assert len(old.cohorts) > 1
+    budget = 16_123 << 20
+    expanded = plan(memory)
+    cohort, = expanded.cohorts
+    assert expanded.peak_bytes <= budget
+    assert cohort.retain_history and len(cohort.critic_batches) == 1
+    assert 2 <= len(cohort.batches) <= 4
+    assert any(len({b.episode.steps[0].character for b in batch.blocks}) > 1 for batch in cohort.batches)
+    logical = iter(batch for c in old.cohorts for batch in c.batches)
+    for physical in cohort.batches:
+        first = start = 0
+        for stop in (*physical.pcgrad_stops, sum(len(b.positions) for b in physical.blocks)):
+            expected = next(logical).blocks
+            assert physical.blocks[first:first + len(expected)] == expected
+            assert sum(len(b.positions) for b in expected) == stop - start
+            first += len(expected)
+            start = stop
+        assert first == len(physical.blocks)
+    assert next(logical, None) is None
 
 
 @pytest.mark.parametrize("kind", ["parameter", "linked"])
@@ -788,3 +815,120 @@ def test_history_layout_reuses_pooling_plan_and_device_indices(monkeypatch: pyte
     assert history.gather is gather and history.attention is attention and history.columns is columns
     actual[0].sum().backward()
     assert model.history.readout.weight.grad is not None
+
+
+def test_round_planner_maps_sparse_mixed_experts_and_private_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    import numpy as np
+
+    from autospire.critic_inputs import CriticInputs
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.training.rloo import _CriticEpisode, _Episode, _plan_recipe_update
+
+    model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2, history_slots=2)
+    monkeypatch.setattr(RecipePolicy, "has_character_experts", property(lambda self: True))
+    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")])
+    frame = _decode(_rows(0, 1, 2), routes)
+    steps = tuple(
+        RecipeStep(frame, 0, None, RecipeTargets((), frame.entities, ()), after=frame, character=name)
+        for name in ("Silent", "Ironclad", "Defect", "CHARACTER.SILENT")
+    )
+    private = tuple(
+        CriticInputs(frame.revision, None, np.arange(count, dtype=np.uint32), None, None, None)
+        for count in (0, 3, 2, 0)
+    )
+    episodes = (
+        _Episode(0, steps, (True, False, True, True), (False,) * 4, (0.,) * 4, 1., 1., True,
+                 _CriticEpisode(private, (), 0., (0.,) * 4)),
+        _Episode(1, steps, (False, False, True, False), (False,) * 4, (0.,) * 4, 1., 1., True),
+    )
+    memory = replace(model.training_memory(0, 0), critic_width=128, critic_layers=3, critic_feed_forward=256)
+    plan = _plan_recipe_update(model, episodes, memory=memory, budget_bytes=1 << 30, optimizer_peak_bytes=0)
+    cohort, = plan.cohorts
+    assert [[(b.episode.index, b.positions) for b in batch.blocks] for batch in cohort.batches] == [
+        [(0, (0, 3))], [(0, (2,)), (1, (2,))],
+    ]
+    assert [[(b.episode.index, b.positions) for b in batch] for batch in cohort.critic_batches] == [
+        [(0, (0, 1, 2, 3))],
+    ]
+    # Four public rows, two history slots, two fixed private tokens, plus
+    # one token for each populated private type (three and two records).
+    expected = memory.critic(4, 4, 9, 34, memory.history_resident_bytes(2, 3), pool_records=5, public_rows=16)
+    assert plan.peak_bytes == expected.peak_bytes
+
+
+@pytest.mark.parametrize("padded", [True, False])
+def test_history_cohorts_match_scalar_oracle_across_strips(padded: bool) -> None:
+    from autospire.training.rloo import _Block, _Episode, _plan_history, _RecipeEpisodeWork
+
+    rng = Random(123)
+    memory = RecipeTrainingMemory(
+        active_bytes=0, gradient_bytes=0, width=64, heads=4, scene_layers=1, scene_hidden=256,
+        scene_compute_bytes=2, history_slots=4, history_layers=2, history_pool_pads_keys=padded, cuda=True,
+    )
+    work = []
+    for i in range(71):
+        length = rng.randrange(81)
+        block = _Block(_Episode(i, (), (), (), (), 0., 0., False), (length,))
+        work.append(_RecipeEpisodeWork(
+            block, 0, 0, 10 * length, 6 * length, 9 if length else 0,
+            rng.randrange(1 << 20, 20 << 20), bool(rng.randrange(2)), True,
+        ))
+
+    def candidates(start: int):
+        length = steps = rows = pool_rows = pool_length = largest_scene = 0
+        previous_short = False
+        dispatch = 4096
+        for stop in range(start + 1, len(work) + 1):
+            item = work[stop - 1]
+            steps += item.block.positions[-1]
+            length = max(length, item.block.positions[-1])
+            rows += item.history_rows
+            pool_rows += item.history_pool_rows
+            pool_length = max(pool_length, item.history_pool_length)
+            largest_scene = max(largest_scene, item.largest_scene)
+            if item.mostly_short_actor_scenes and not previous_short:
+                dispatch += 1024
+            previous_short = item.mostly_short_actor_scenes
+            peak, cost = memory.history_peak(
+                stop - start, length, rows, steps, pool_length, pool_rows=pool_rows, logical=True,
+            )
+            resident = memory.history_resident_bytes(stop - start, length)
+            yield BatchCandidate(stop, max(peak, resident + largest_scene), cost + dispatch)
+
+    for budget in (24 << 20, 1 << 30):
+        expected = plan_batches(tuple(candidates(i) for i in range(len(work))), budget)
+        assert expected is not None and _plan_history(work, memory, budget) == expected
+
+
+def test_settled_columns_relocate_mixed_operands_and_interleaved_observations() -> None:
+    import numpy as np
+
+    from autospire.recipes import RecipeAction, RecipeOperand, RecipeRoutes
+    from autospire.representation.packing import build_action_routes, pack_settled_steps
+
+    moves = (
+        RecipeAction("move", 0, (
+            RecipeOperand("source", "row", 1), RecipeOperand("target", "row", 0),
+            RecipeOperand("rank", "scalar", -2), RecipeOperand("kind", "category", "card"),
+        ), None),
+        RecipeAction("wait", 1, (), None),
+    )
+    symbols = dict(operation_ids={"move": 0, "wait": 1}, role_ids={"target": 2, "source": 1, "rank": 3, "kind": 4},
+                   category_ids={"card": 7})
+    first, last = (
+        replace(_decode(_rows(*ids), wire.RecipeRouteDomain()), routes=RecipeRoutes(moves, None),
+                sections=(("player", 1), ("hand", len(ids) - 1)))
+        for ids in ((1, 2), (1, 3, 4))
+    )
+    changed = RecipeStep(first, 0, None, RecipeTargets((), last.entities, (), (1,)), after=last,
+                         history_action=build_action_routes((moves[0],), settled_rows=(0,), **symbols))
+    quiet = RecipeStep(last, 1, None, RecipeTargets((), last.entities, ()), after=last)
+    batch = pack_settled_steps((changed, quiet, changed), **symbols)
+    assert batch.offsets == (0, 4, 6, 6, 6, 10, 12)
+    assert batch.boundaries == (0, 4, 4, 8)
+    np.testing.assert_array_equal(batch.routes.row.owners, [0, 0, 2, 2])
+    np.testing.assert_array_equal(batch.routes.row.roles, [1, 2, 1, 2])
+    np.testing.assert_array_equal(batch.routes.row.values, [0, 1, 6, 7])
+    np.testing.assert_array_equal(batch.routes.scalar.values, [-2, -2])
+    np.testing.assert_array_equal(batch.routes.category.values, [7, 7])
+    np.testing.assert_array_equal(batch.position_values, np.log1p(np.array([[1, 0], [1, 0], [1, 1]] * 2, np.float32)))

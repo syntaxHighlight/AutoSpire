@@ -53,7 +53,7 @@ def _library_filename() -> str:
 
 @cache
 def _load_rust_library(lib_path: str) -> ctypes.CDLL:
-    from autospire.engine import native_batch
+    from autospire.engine import native_batch, native_rollout
 
     lib = ctypes.CDLL(lib_path)
     native_batch.install(lib)
@@ -63,6 +63,7 @@ def _load_rust_library(lib_path: str) -> ctypes.CDLL:
     lib.sim_destroy.restype = None
     native_frame.install(lib)
     native_pool.install(lib)
+    native_rollout.install(lib)
     # Warm up mimalloc main-thread heap once on library load.
     warmup = lib.sim_create(1)
     if warmup:
@@ -259,7 +260,7 @@ class RustEngineSession:
         self._trajectory = None
         self._behavior = None
         self._frame = await self._advance(command)
-        self._current = self._frame.decision(f"rust:{next(_revisions)}")
+        self._current = await asyncio.to_thread(self._frame.decision, f"rust:{next(_revisions)}")
         self._confirmed_run = True
         return self._current
 
@@ -285,7 +286,7 @@ class RustEngineSession:
             decision = await self._publish((raw_char, seed, ascension))
             self._step_seq = 0
             rev = decision.revision
-            critic = self._critic(decision)
+            critic = await asyncio.to_thread(self._critic, decision)
             assert self._frame is not None
             view = self._frame.view
             char_full = f"CHARACTER.{raw_char}"
@@ -454,15 +455,8 @@ class RustEngineSession:
             self._prefix = None
             self._picks = ()
             self._step_seq += 1
-            decision = frame.decision(f"rust:{next(_revisions)}", previous=current.revision)
-            successor = self._successor(current.revision, decision, frame, selection_override, prefix_count)
-            reply = RecipeWireReply(
-                kind=wire.RecipeReply.Kind.DECISION,
-                successors=(successor,),
-                start_revision=None,
-                stop=None,
-                failure=None,
-                _critic_inputs=self._critic(decision),
+            decision, reply = await asyncio.to_thread(
+                self._decode_action, frame, current, f"rust:{next(_revisions)}", selection_override, prefix_count,
             )
             if self._trajectory is not None:
                 self._trajectory.boundaries.append(decision)
@@ -489,6 +483,22 @@ class RustEngineSession:
                 native=timings,
             )
             return EngineReply(reply, b"", trace)
+
+    def _decode_action(
+        self, frame: NativeFrame, current: DecisionRecipes, revision: str,
+        selection_override: tuple[int, ...] | None, prefix_count: int,
+    ) -> tuple[DecisionRecipes, RecipeWireReply]:
+        decision = frame.decision(revision, previous=current.revision)
+        successor = self._successor(current.revision, decision, frame, selection_override, prefix_count)
+        reply = RecipeWireReply(
+            kind=wire.RecipeReply.Kind.DECISION,
+            successors=(successor,),
+            start_revision=None,
+            stop=None,
+            failure=None,
+            _critic_inputs=self._critic(decision),
+        )
+        return decision, reply
 
     def _successor(
         self, revision: str, decision: DecisionRecipes, frame: NativeFrame,

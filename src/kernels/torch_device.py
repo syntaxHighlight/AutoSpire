@@ -4,12 +4,136 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass
 
 import numpy as np
 import torch
 from numpy.typing import NDArray
+
+# Global stream capture rejects cuMemHostAlloc even from another thread.
+# Serialize just the allocator call with capture, never the Rust fill or replay.
+cuda_capture_lock = threading.RLock()
+
+
+def _allocate_pinned(capacity: int) -> torch.Tensor:
+    with cuda_capture_lock:
+        return torch.empty(capacity, dtype=torch.uint8, device="cpu", pin_memory=True)
+
+
+def _pending_limit(capacity: int) -> int:
+    # A fused batch can enqueue eight mid-sized copies before the first completes.
+    return 16 if capacity <= 64 << 10 else 8 if capacity <= 4 << 20 else 2
+
+
+@dataclass(slots=True)
+class _Slot:
+    storage: torch.Tensor
+    event: torch.cuda.Event | None = None
+
+
+class PinnedSlabPool:
+    """Shared by packing workers and device owners. Only unleased slots are queued."""
+
+    def __init__(self) -> None:
+        # GC can return another lease on this thread during a pool operation.
+        self._lock = threading.RLock()
+        self._free: dict[tuple[torch.device, int], list[_Slot]] = {}
+        self._acquisitions = self._allocations = self._bytes = 0
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return dict(acquisitions=self._acquisitions, allocations=self._allocations, allocated_bytes=self._bytes)
+
+    def acquire(self, size: int, device: torch.device) -> _PinnedSlab:
+        capacity = 1 << max(12, (size - 1).bit_length())
+        key = (device, capacity)
+        with self._lock:
+            self._acquisitions += 1
+            free = self._free.setdefault(key, [])
+            for i, slot in enumerate(free):
+                if slot.event is None or slot.event.query():
+                    available = free.pop(i)
+                    break
+            else:
+                available = free.pop(0) if len(free) >= _pending_limit(capacity) else None
+                if available is not None:
+                    assert available.event is not None
+                    available.event.synchronize()
+        if available is not None:
+            return _PinnedSlab(self, key, available, size)
+        # Capture can take a long time. Keep other buckets and returns independent.
+        storage = _allocate_pinned(capacity)
+        with self._lock:
+            self._allocations += 1
+            self._bytes += capacity
+        return _PinnedSlab(self, key, _Slot(storage), size)
+
+    def _release(self, key: tuple[torch.device, int], slot: _Slot) -> None:
+        with self._lock:
+            self._free[key].append(slot)
+
+
+class _PinnedSlab:
+    """Lease held by the replayable transfer and any surviving host CSR views."""
+
+    def __init__(self, pool: PinnedSlabPool, key: tuple[torch.device, int], slot: _Slot, size: int) -> None:
+        self._pool, self._key, self._slot = pool, key, slot
+        self._lock = threading.Lock()
+        self._bound = False
+        self._reusable = True
+        self.tensor = slot.storage[:size]
+
+    def __del__(self) -> None:
+        if self._reusable:
+            self._pool._release(self._key, self._slot)
+
+    @property
+    def __array_interface__(self) -> dict[str, object]:
+        # np.asarray(self) keeps this lease as its base. Tensor.numpy() alone
+        # would retain the storage but allow a new writer to overwrite it.
+        return self.tensor.numpy().__array_interface__
+
+    def data_ptr(self) -> int:
+        return self.tensor.data_ptr()
+
+    def copy_to(self, target: torch.Tensor) -> None:
+        if target.device != self._key[0]:
+            raise ValueError("Pinned slab bound to a different device")
+        stream = torch.cuda.current_stream(target.device)
+        with self._lock:
+            if self._slot.event is None:
+                self._slot.event = torch.cuda.Event()
+            elif self._bound:
+                # Replays may run on another stream. The final event must cover every read.
+                stream.wait_event(self._slot.event)
+            self._reusable = False
+            target.copy_(self.tensor[:target.numel()], non_blocking=True)
+            self._slot.event.record(stream)
+            self._bound = self._reusable = True
+
+
+pinned_slabs = PinnedSlabPool()
+
+
+@contextmanager
+def cuda_graph_capture() -> Generator[None]:
+    # Global graph capture also forbids querying a recorded event from a
+    # packing thread. Take the pool lock here so hits need only the pool lock.
+    # A miss always releases that lock before entering the allocator.
+    with cuda_capture_lock, pinned_slabs._lock:
+        yield
+
+
+def host_slab(size: int, device: torch.device) -> torch.Tensor | _PinnedSlab:
+    if device.type == "cuda":
+        if device.index is None:
+            device = torch.device("cuda", torch.cuda.current_device())
+        return pinned_slabs.acquire(size, device)
+    return torch.empty(size, dtype=torch.uint8, device="cpu")
+
 
 _INT_NP_DTYPE = {
     torch.int32: np.int32,
@@ -44,10 +168,10 @@ def cuda_active(device: torch.device | None = None) -> bool:
 class DeviceExecutor(ThreadPoolExecutor):
     """A single device owner. Join its stream back to the caller on shutdown."""
 
-    def __init__(self, name: str, device: torch.device) -> None:
+    def __init__(self, name: str, device: torch.device, *, priority: int = 0) -> None:
         self.stream: torch.cuda.Stream | None = None
         if device.type == "cuda":
-            self.stream = torch.cuda.Stream(device=device)
+            self.stream = torch.cuda.Stream(device=device, priority=priority)
             self.stream.wait_stream(torch.cuda.current_stream(device))
         super().__init__(max_workers=1, thread_name_prefix=name, initializer=self._bind, initargs=(self.stream,))
 
@@ -75,15 +199,13 @@ class _PinnedPool(threading.local):
         size = target.numel() * dtype.itemsize
         capacity = 1 << max(12, (size - 1).bit_length())
         ring = self.slots.setdefault((target.device, capacity), [])
-        # A fused batch can enqueue eight mid-sized copies before the first completes.
-        limit = 16 if capacity <= 64 << 10 else 8 if capacity <= 4 << 20 else 2
         ready = bool(ring) and ring[0][1].query()
-        if ready or len(ring) >= limit:
+        if ready or len(ring) >= _pending_limit(capacity):
             storage, event = ring.pop(0)
             if not ready:
                 event.synchronize()
         else:
-            storage = torch.empty(capacity, dtype=torch.uint8, pin_memory=True)
+            storage = _allocate_pinned(capacity)
             event = torch.cuda.Event()
         ring.append((storage, event))
         return storage[:size].view(dtype).view(target.shape), event
@@ -114,30 +236,45 @@ class DeviceColumns:
 
 
 class ColumnTransfer:
-    """Plan one aligned INT64/FP32 copy without an intermediate pageable buffer."""
+    """Prepare aligned INT64/FP32 columns or adopt a populated, caller-owned host slab."""
 
     def __init__(
         self, integers: Sequence[NDArray[np.integer] | Sequence[int] | None],
-        floats: Sequence[NDArray[np.float32] | None],
+        floats: Sequence[NDArray[np.float32] | None], *, slab: torch.Tensor | _PinnedSlab | None = None,
     ) -> None:
         indices = tuple(a for a in integers if a is not None)
         values = tuple(a for a in floats if a is not None)
         self.columns = indices + values
-        self.indices = [np.asarray(a).reshape(-1) for a in indices]
-        self.values = [a.reshape(-1) for a in values]
-        self.lengths = [a.size for a in self.indices]
-        self.sizes = [a.size for a in self.values]
+        self.lengths = [a.size if isinstance(a, np.ndarray) else len(a) for a in indices]
+        self.sizes = [a.size for a in values]
         self.offset = 8 * sum(self.lengths)
         self.size = self.offset + 4 * sum(self.sizes)
+        self._slab = slab
+        if slab is not None:
+            if isinstance(slab, _PinnedSlab):
+                slab = slab.tensor
+            if (slab.device.type != "cpu" or slab.dtype != torch.uint8 or slab.ndim != 1
+                    or not slab.is_contiguous() or slab.numel() < self.size or slab.storage_offset() % 8):
+                raise ValueError("Expected an aligned contiguous host byte slab large enough for all columns")
+            return
+        # Run conversion on the preparation worker. Only a single contiguous
+        # copy into a stream-owned pinned slot remains at dispatch.
+        self._buffer = np.empty(self.size, dtype=np.uint8)
+        if indices:
+            np.concatenate([np.asarray(a).reshape(-1) for a in indices],
+                           out=self._buffer[:self.offset].view(np.int64), casting="unsafe")
+        if values:
+            np.concatenate([a.reshape(-1) for a in values], out=self._buffer[self.offset:].view(np.float32))
 
     def bind(self, device: torch.device) -> DeviceColumns:
-        target = torch.empty(self.size, dtype=torch.uint8, device=device)
-        host, done = _pinned.acquire(target)
-        buffer = host.numpy()
-        np.concatenate(self.indices, out=buffer[:self.offset].view(np.int64), casting="unsafe")
-        np.concatenate(self.values, out=buffer[self.offset:].view(np.float32))
-        target.copy_(host, non_blocking=True)
-        done.record(torch.cuda.current_stream(device))
+        if self._slab is None:
+            target = torch.empty(self.size, dtype=torch.uint8, device=device)
+            copy_from_host_(target, self._buffer)
+        elif isinstance(self._slab, _PinnedSlab):
+            target = torch.empty(self.size, dtype=torch.uint8, device=device)
+            self._slab.copy_to(target)
+        else:
+            target = self._slab[:self.size].to(device=device, non_blocking=True)
         indices = target[:self.offset].view(torch.long).split(self.lengths)
         values = target[self.offset:].view(torch.float32).split(self.sizes)
         return DeviceColumns(self.columns, indices + values)

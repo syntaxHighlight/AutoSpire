@@ -62,6 +62,7 @@ class MoonlightMuon(Optimizer):
         nesterov: bool = True,
         ns_steps: int = 5,
         eps: float = 1e-7,
+        qkv_params: Iterable[nn.Parameter] = (),
     ) -> None:
         defaults: dict[str, Any] = {
             "lr": float(lr),
@@ -72,6 +73,7 @@ class MoonlightMuon(Optimizer):
             "eps": float(eps),
         }
         super().__init__(params, defaults)
+        self._qkv = frozenset(qkv_params)
 
     @property
     def learning_rate(self) -> float:
@@ -106,14 +108,14 @@ class MoonlightMuon(Optimizer):
             nesterov = bool(group["nesterov"])
             ns_steps = int(group["ns_steps"])
             eps = float(group["eps"])
-            batches: dict[tuple[torch.device, torch.dtype, torch.Size], list[torch.Tensor]] = {}
+            batches: dict[tuple[torch.device, torch.dtype, torch.Size, bool], list[torch.Tensor]] = {}
             for param in group["params"]:
                 if param.grad is None:
                     continue
                 if param.ndim != 2:
                     raise ValueError(f"MoonlightMuon expects 2D parameter, got shape {tuple(param.shape)}")
-                batches.setdefault((param.device, param.dtype, param.shape), []).append(param)
-            for (_, dtype, shape), params in batches.items():
+                batches.setdefault((param.device, param.dtype, param.shape, param in self._qkv), []).append(param)
+            for (_, dtype, shape, qkv), params in batches.items():
                 grads = [p.grad.float() for p in params if p.grad is not None]
                 buffers: list[torch.Tensor] = []
                 for param in params:
@@ -126,8 +128,11 @@ class MoonlightMuon(Optimizer):
                 direction = torch.stack(buffers)
                 if nesterov:
                     direction = torch.stack(grads).add_(direction, alpha=beta)
-                orthogonal = _zeropower_via_newtonschulz5(direction, steps=ns_steps, eps=eps)
-                scale = 0.2 * sqrt(max(shape))
+                # Momentum and checkpoint slots follow physical parameters. Only
+                # NS normalization, iterations and Moonlight scaling see logical matrices.
+                matrices = direction.view(-1, shape[1], shape[1]) if qkv else direction
+                orthogonal = _zeropower_via_newtonschulz5(matrices, steps=ns_steps, eps=eps).reshape_as(direction)
+                scale = 0.2 * sqrt(max(matrices.shape[-2:]))
                 torch._foreach_mul_(params, 1.0 - lr * decay)
                 torch._foreach_add_(params, orthogonal.to(dtype).contiguous().unbind(), alpha=-(lr * scale))
         return loss
@@ -316,6 +321,8 @@ class MoonlightOptimizer:
             MoonlightMuon(
                 muon_params, lr=self._last_lr, momentum=momentum, weight_decay=weight_decay,
                 nesterov=nesterov, ns_steps=ns_steps,
+                qkv_params=(p for name, p in self._name_to_param.items()
+                            if name == "qkv_proj.weight" or name.endswith(".qkv_proj.weight")),
             )
             if muon_params else None
         )

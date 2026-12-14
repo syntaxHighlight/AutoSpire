@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -14,6 +14,7 @@ from . import public_decision_pb as wire
 from .json_types import JSONValue
 
 if TYPE_CHECKING:
+    from autospire.engine.native_frame import BorrowedFrame
     from autospire.engine.training_vocabulary import InstalledVocabulary
 
     from .public_decision_pb import DecisionRecipes as WireDecisionRecipes
@@ -237,7 +238,7 @@ class RecipeAction:
 
 @dataclass(frozen=True, slots=True)
 class RecipeRoutes:
-    actions: tuple[RecipeAction, ...]
+    actions: Sequence[RecipeAction]
     choice: RecipeChoice | None
 
     @classmethod
@@ -264,9 +265,10 @@ class DecisionRecipes:
     revision: str
     entities: RecipeRowGroup
     sections: tuple[tuple[str, int], ...]
-    relations: tuple[RecipeRelation, ...]
+    relations: Sequence[RecipeRelation]
     routes: RecipeRoutes | None = None
     native_observed: tuple[str, ObservedSectionRows] | None = None
+    native_frame: BorrowedFrame | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def from_wire(

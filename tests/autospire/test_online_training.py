@@ -12,7 +12,7 @@ from pathlib import Path
 from struct import pack
 from threading import Event, current_thread, get_ident
 from typing import TYPE_CHECKING, Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -28,7 +28,7 @@ from autospire.config import (
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import RunTarget
 from autospire.engine.catalog import DefinitionCatalog
-from autospire.engine.session import EffectiveStart, EngineOptions, RecipeChoicePrefix
+from autospire.engine.session import EffectiveStart, EngineOptions, EnginePool, RecipeChoicePrefix
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.recipes import DecisionRecipes, RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
@@ -36,7 +36,6 @@ from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts import recipe_collection
 from autospire.rollouts.qualification import (
     GrpoGroupPlan,
-    GrpoSlot,
     GrpoSlotReport,
     qualified_scores,
 )
@@ -50,7 +49,6 @@ from autospire.rollouts.recipe_collection import (
 )
 from autospire.rollouts.trajectory import (
     ArchiveOutcome,
-    ArchiveScoreTarget,
     NativeMilestones,
 )
 from autospire.training.checkpoint import (
@@ -146,7 +144,16 @@ def _install_stub_collector(
     logp_bias: Callable[[int, int, int], float] | None = None,
     eval_attempt: Callable[[str, str, str, RunTarget | None], Awaitable[_Attempt]] | None = None,
     qualified_ids: list[str] | None = None,
-) -> None:
+) -> AsyncMock:
+    async def probe_start(seed: str, *, target: RunTarget | None = None) -> EffectiveStart:
+        return EffectiveStart(
+            seed, target.character if target else "Ironclad", (target.ascension or 0) if target else 0,
+            "standard_unlocked", rng_mode=EXACT_RNG_MODE, rng_implementation=NATIVE_RNG_IMPLEMENTATION,
+        )
+
+    acquire = AsyncMock(return_value=Mock(session=Mock(probe_start=probe_start), release=AsyncMock()))
+    monkeypatch.setattr(EnginePool, "acquire", acquire)
+
     class StubCollector(RecipeCollector):
         async def load_catalog(self) -> DefinitionCatalog:
             return _EMPTY_CATALOG
@@ -161,20 +168,6 @@ def _install_stub_collector(
             assert eval_attempt is not None, f"Unexpected evaluation capture for seed {seed}"
             return await eval_attempt(seed, run_id, policy_id, target)
 
-        async def prepare_grpo(
-            self, seed: str, group_size: int, *, policy_id: str, policy_seed: int = 0,
-            score_target: ArchiveScoreTarget = ArchiveScoreTarget.REMAINING_PROGRESS,
-            target: RunTarget | None = None,
-        ) -> GrpoGroupPlan:
-            character = target.character if target is not None else "Ironclad"
-            ascension = (target.ascension or 0) if target is not None else 0
-            start = EffectiveStart(
-                seed, character, ascension, "standard_unlocked",
-                rng_mode=EXACT_RNG_MODE, rng_implementation=NATIVE_RNG_IMPLEMENTATION,
-            )
-            slots = tuple(GrpoSlot(i, f"{seed}-slot-{i}", policy_seed + i) for i in range(group_size))
-            return GrpoGroupPlan(start, policy_id, slots, score_target)
-
         async def collect_recipe_round(
             self, outputs_and_plans: Sequence[tuple[Path, GrpoGroupPlan]], *, vocabulary: RecipeVocabulary,
             decision_budget: int, policy_id: str, choose: RecipeChooser, finish: Callable[[str], None] | None = None,
@@ -182,6 +175,7 @@ def _install_stub_collector(
             on_group_ready: Callable[[GrpoGroupPlan, RecipeGroupResult], Awaitable[None]] | None = None,
             on_producer_count: Callable[[int], None] | None = None,
             on_slot_finished: Callable[[int], None] | None = None,
+            write_summary: Callable[[Path, JSONObject], None] = recipe_collection._write_json,
         ) -> tuple[RecipeGroupResult, ...]:
             assert finish is not None and on_producer_count is not None and rollout_concurrency is not None
             assert debug_validation == expected_debug_validation
@@ -190,7 +184,7 @@ def _install_stub_collector(
             completed = 0
             on_producer_count(rollout_concurrency)
             move_id = critic_move_id()
-            for index, (_, plan) in enumerate(outputs_and_plans):
+            for index, (output, plan) in enumerate(outputs_and_plans):
                 assert plan.policy_id == policy_id and decision_budget >= 1
                 round_index = int(plan.start.seed.split("-")[2])
                 assert not (checkpoints / f"round-{round_index}").exists()
@@ -233,6 +227,8 @@ def _install_stub_collector(
                     completed += 1
                     assert on_slot_finished is not None
                     on_slot_finished(completed)
+                output.mkdir()
+                write_summary(output / "summary.json", {"seed": plan.start.seed})
                 group = RecipeGroupResult({}, tuple(reports), tuple(episodes), qualified_scores(plan, reports))
                 if on_group_ready is not None:
                     await on_group_ready(plan, group)
@@ -240,6 +236,7 @@ def _install_stub_collector(
             return tuple(results)
 
     monkeypatch.setattr(recipe_collection, "RecipeCollector", StubCollector)
+    return acquire
 
 
 def _collection(
@@ -261,6 +258,53 @@ def _collection(
             slot, "terminal", 1, 1, outcome, episode.score(plan.score_target), failure_code,
         ))
     return plan, RecipeGroupResult({}, tuple(reports), tuple(episodes), qualified_scores(plan, reports))
+
+
+def test_online_training_batches_openings_and_drains_evidence_after_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.training import online
+
+    model, training, _ = _write_configs(tmp_path, _base_fields(trainingSeed=42))
+    experiment = tmp_path / "experiment"
+    checkpoints = experiment / "checkpoints"
+    acquire = _install_stub_collector(monkeypatch, checkpoints=checkpoints)
+    committed = Event()
+    writes: list[tuple[str, int]] = []
+    write_json = online._write_json
+
+    def delayed_write(path: Path, payload: JSONValue, *, durable: bool = False) -> None:
+        if path.name in {"summary.json", "metrics.json"}:
+            writes.append((path.name, get_ident()))
+            assert committed.wait(timeout=10)
+        write_json(path, payload, durable=durable)
+
+    def notify(event: JSONValue) -> None:
+        if isinstance(event, dict) and event["type"] == "rloo_round_committed":
+            assert (checkpoints / "round-1").is_dir()
+            committed.set()
+
+    monkeypatch.setattr(online, "_write_json", delayed_write)
+    asyncio.run(online.train_online(model, training, experiment, emit=notify))
+
+    acquire.assert_awaited_once()
+    acquire.return_value.release.assert_awaited_once_with(reuse=True)
+    assert [name for name, _ in writes] == ["summary.json", "summary.json", "metrics.json"]
+    writer, = {thread for _, thread in writes}
+    assert writer != get_ident()
+    attempt = experiment / "rollouts" / "attempt-1"
+    assert read_config(attempt / "metrics.json")["round"] == 1
+    for index in (1, 2):
+        assert read_config(attempt / f"group-{index}" / "summary.json")["seed"] == f"GRP-2A-1-{index}"
+
+
+def test_round_writer_propagates_last_write_failure(tmp_path: Path) -> None:
+    from autospire.training.online import _round_json_writer
+
+    path = tmp_path / "metrics.json"
+    path.touch()
+    with pytest.raises(FileExistsError), _round_json_writer(1) as write:
+        write(path, {})
 
 
 def test_online_training_commits_qualified_round_and_runs_evaluation(
@@ -389,6 +433,7 @@ def test_online_training_cancellation_during_collection_keeps_initial_checkpoint
     assert [(e["round"], e["reason"]) for e in _events_of_type(journal, "rloo_checkpoint_saved")] == [(0, "initial")]
     assert sorted(item.name for item in checkpoints.iterdir()) == ["round-0"]
     assert load_checkpoint(checkpoints, 0).metadata.optimizer_updates == 0
+    assert (experiment / "rollouts/attempt-1/group-1/summary.json").is_file()
     assert not list(experiment.glob("rollouts/attempt-*/metrics.json"))
 
 

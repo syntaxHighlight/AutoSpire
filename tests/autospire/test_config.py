@@ -65,6 +65,38 @@ def test_difference_grad_cap_validation() -> None:
         TrainingConfig.from_json({**fields, "differenceGradCap": True})
 
 
+def test_training_budget_uses_selected_device_and_honors_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    import torch
+
+    fields = read_config(_CONFIGS / "training/rloo-all-characters.yaml")
+    key = "AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB"
+    monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
+    assert TrainingConfig.from_json(fields).training_memory_budget_mib == 12_288
+    monkeypatch.setenv("AUTOSPIRE_DEVICE", "cuda:1")
+
+    props = SimpleNamespace()
+
+    def properties(device: torch.device):
+        assert device == torch.device("cuda:1")
+        return props
+
+    monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
+    for total_mib, expected in ((8192, 5734), (23034, 16123), (40960, 16384)):
+        props.total_memory = total_mib << 20
+        assert TrainingConfig.from_json(fields).training_memory_budget_mib == expected
+    fields["trainingMemoryBudgetMiB"] = 6144
+    assert TrainingConfig.from_json(fields).training_memory_budget_mib == 6144
+    monkeypatch.setenv(key, "7168")
+    assert TrainingConfig.from_json(fields).training_memory_budget_mib == 7168
+    for value in ("0", "8G", "-1"):
+        monkeypatch.setenv(key, value)
+        with pytest.raises(ValueError, match=key):
+            TrainingConfig.from_json(fields)
+
+
 def test_yaml_and_json_configurations_load_the_same_values(tmp_path: Path) -> None:
     yaml_path = tmp_path / "training.yaml"
     json_path = tmp_path / "training.json"
@@ -325,6 +357,26 @@ def test_training_defaults_to_moonlight_muon() -> None:
         "momentum": 0.9, "nesterov": False, "nsSteps": 4,
         "learningRateSchedule": "cosine", "warmupUpdates": 3, "decayUpdates": 15, "minLearningRateRatio": 0.1,
     }
+
+
+def test_rollout_schedule_defaults_and_lag_bounds() -> None:
+    assert TrainingConfig.from_json(read_config(_TRAINING_FIXTURE)).rollout_schedule == "round"
+    fields = read_config(_CONFIGS / "training/rloo-all-characters.yaml")
+    assert TrainingConfig.from_json(fields).rollout_schedule == "round"
+    assert fields["groupsPerRound"] == 16 and fields["groupSize"] == 4 and fields["maxPolicyLag"] == 1
+    for invalid in ("other", False, None):
+        with pytest.raises(ValueError, match="rolloutSchedule"):
+            TrainingConfig.from_json({**fields, "rolloutSchedule": invalid})
+    fields["rolloutSchedule"] = "streaming"
+    for lag in (1, 2):
+        config = TrainingConfig.from_json({**fields, "maxPolicyLag": lag, "rolloutConcurrency": 64})
+        assert config.rollout_schedule == "streaming" and config.max_policy_lag == lag
+    for lag in (0, 3):
+        with pytest.raises(ValueError, match="maxPolicyLag"):
+            TrainingConfig.from_json({**fields, "maxPolicyLag": lag})
+    for concurrency in (1, 27, 68):
+        with pytest.raises(ValueError, match="rolloutConcurrency"):
+            TrainingConfig.from_json({**fields, "rolloutConcurrency": concurrency})
 
 
 def test_lagged_or_multi_epoch_training_requires_positive_ppo_clip_epsilon() -> None:

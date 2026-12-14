@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ctypes as ct
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, overload
 
 import numpy as np
 
@@ -51,6 +51,10 @@ class View(ct.Structure):
 
 
 def install(lib: ct.CDLL) -> None:
+    from autospire.engine import native_routes, native_scene
+
+    native_routes.install(lib)
+    native_scene.install(lib)
     ptr = ct.POINTER(View)
     lib.training_trajectory_new.argtypes = []
     lib.training_trajectory_new.restype = ct.c_void_p
@@ -65,21 +69,59 @@ def install(lib: ct.CDLL) -> None:
     lib.training_trajectory_logps.restype = ct.c_bool
 
 
-class NativeFrame:
-    def __init__(self, lib: ct.CDLL, view: View, service_ms: float) -> None:
+class _Records[T](Sequence[T]):
+    """Access individual records for inspection without expanding the whole domain."""
+
+    def __init__(self, frame: BorrowedFrame, count: int) -> None:
+        self.frame = frame
+        self._count = count
+
+    def __len__(self) -> int:
+        return self._count
+
+    def _read(self, index: int) -> T:
+        raise NotImplementedError
+
+    @overload
+    def __getitem__(self, index: int) -> T: ...
+    @overload
+    def __getitem__(self, index: slice) -> tuple[T, ...]: ...
+    def __getitem__(self, index: int | slice) -> T | tuple[T, ...]:
+        if isinstance(index, slice):
+            return tuple(self._read(i) for i in range(*index.indices(self._count)))
+        return self._read(range(self._count)[index])
+
+
+class _Relations(_Records[RecipeRelation]):
+    def _read(self, index: int) -> RecipeRelation:
+        a, b, k, pos = self.frame.column(4, 4, np.int32)[index].tolist()
+        return RecipeRelation(a, b, RELATIONS[k], pos if pos >= 0 else None)
+
+
+class _Actions(_Records[RecipeAction]):
+    # Settlement and planning consult the same chosen action. Keep one record
+    # per decision without instantiating the rest of the legal domain.
+    _selected: RecipeAction | None = None
+
+    def _read(self, index: int) -> RecipeAction:
+        if (selected := self._selected) is not None and selected.command_ordinal == index:
+            return selected
+        op = OPERATIONS[self.frame.column(5)[index]]
+        operands = tuple(
+            RecipeOperand(ROLES[role], "scalar" if scalar else "row", value)
+            for ordinal, role, scalar, value in self.frame.column(6, 4, np.int32).tolist() if ordinal == index
+        )
+        selected = RecipeAction(op, index, operands, None)
+        self._selected = selected
+        return selected
+
+
+class BorrowedFrame:
+    def __init__(self, lib: ct.CDLL, view: View, owner: object) -> None:
         self.view = view
         self._lib = lib
-        self.timings: JSONObject | None = (
-            {"recipe_ffi_ms": service_ms, "recipe_advance_ms": view.advance_ns / 1e6, "recipe_encode_ms": view.encode_ns / 1e6}
-            if service_ms
-            else None
-        )
-
-    def __del__(self) -> None:
-        # Claim the sole drop before entering Rust. The installed POINTER(View)
-        # signature implicitly borrows the view by reference, even at shutdown.
-        if (lib := self.__dict__.pop("_lib", None)) is not None:
-            lib.training_drop_frame(self.view)
+        self.owner = owner
+        self.timings: JSONObject | None = None
 
     @property
     def nbytes(self) -> int:
@@ -104,18 +146,15 @@ class NativeFrame:
         before, after = self.column(11, 3), self.column(12, 3)
         return ObservedSectionRows(
             tuple(before[:, 0].tolist()), tuple(after[:, 0].tolist()),
-            tuple(zip(before[:, 1].tolist(), before[:, 2].tolist(), strict=True)),
-            tuple(zip(after[:, 1].tolist(), after[:, 2].tolist(), strict=True)),
+            before[:, 1:], after[:, 1:],
         )
 
     def decision(self, revision: str, previous: str | None = None) -> DecisionRecipes:
         offsets = self.column(0)
         rows = RecipeRows(len(offsets) - 1, offsets, self.column(1), self.column(2, dtype=np.float32))
         sections = tuple((SECTIONS[k], n) for k, n in self.column(3, 2).tolist())
-        edges = tuple(
-            RecipeRelation(a, b, RELATIONS[k], p if p >= 0 else None) for a, b, k, p in self.column(4, 4, np.int32).tolist()
-        )
-        actions = self.actions()
+        edges = _Relations(self, self.view.columns[4].size // 16)
+        actions = _Actions(self, self.view.columns[5].size // 4)
         routes = RecipeRoutes(actions, None)
         context = self.column(8).tolist()
         if context and actions and all(a.operation in ("select_one", "finish_selection", "cancel") for a in actions):
@@ -125,7 +164,7 @@ class NativeFrame:
                 raise EngineError("Ambiguous selection root")
             routes = RecipeRoutes((), RecipeChoice(options, minimum, maximum, True, False, bool(cancel), 0, ()))
         observed = (previous, self._observed()) if previous is not None else None
-        return DecisionRecipes(revision, rows, sections, edges, routes, native_observed=observed)
+        return DecisionRecipes(revision, rows, sections, edges, routes, native_observed=observed, native_frame=self)
 
     def continuity(self, previous: str, revision: str) -> RecipeContinuity:
         return RecipeContinuity(
@@ -147,17 +186,28 @@ class NativeFrame:
         )
 
 
-class NativeTrajectory:
-    """Own the submitted native paths, including intermediate selection domains."""
-
-    def __init__(self, lib: ct.CDLL, opening: DecisionRecipes) -> None:
-        self.boundaries = [opening]
-        self.ptr = lib.training_trajectory_new()
-        self._lib = lib
+class NativeFrame(BorrowedFrame):
+    def __init__(self, lib: ct.CDLL, view: View, service_ms: float) -> None:
+        super().__init__(lib, view, None)
+        self.timings = (
+            {"recipe_ffi_ms": service_ms, "recipe_advance_ms": view.advance_ns / 1e6, "recipe_encode_ms": view.encode_ns / 1e6}
+            if service_ms
+            else None
+        )
 
     def __del__(self) -> None:
+        # Claim the sole drop before entering Rust. The installed POINTER(View)
+        # signature implicitly borrows the view by reference, even at shutdown.
         if (lib := self.__dict__.pop("_lib", None)) is not None:
-            lib.training_trajectory_drop(self.ptr)
+            lib.training_drop_frame(self.view)
+
+
+class BorrowedTrajectory:
+    def __init__(self, lib: ct.CDLL, ptr: int, owner: object, boundaries: list[DecisionRecipes]) -> None:
+        self._lib = lib
+        self.ptr = ptr
+        self.owner = owner
+        self.boundaries = boundaries
 
     def logps(self, steps: Sequence[RecipeStep]) -> tuple[float, ...]:
         if len(self.boundaries) != len(steps) + 1:
@@ -178,3 +228,14 @@ class NativeTrajectory:
         ):
             raise EngineError("Training positions disagree with executed native path")
         return tuple(output)
+
+
+class NativeTrajectory(BorrowedTrajectory):
+    """Own the submitted native paths, including intermediate selection domains."""
+
+    def __init__(self, lib: ct.CDLL, opening: DecisionRecipes) -> None:
+        super().__init__(lib, lib.training_trajectory_new(), None, [opening])
+
+    def __del__(self) -> None:
+        if (lib := self.__dict__.pop("_lib", None)) is not None:
+            lib.training_trajectory_drop(self.ptr)

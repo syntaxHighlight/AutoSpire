@@ -6,8 +6,10 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from itertools import groupby
+from functools import lru_cache
+from itertools import chain, repeat
 from math import fsum, isfinite, sqrt
+from operator import attrgetter
 from typing import Protocol, cast, runtime_checkable
 
 import numpy as np
@@ -18,14 +20,11 @@ from torch.optim import Optimizer
 from autospire.config import normalize_character_name
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
-from autospire.representation.packing import (
-    critic_private_record_count,
-    critic_token_count,
-)
 from autospire.torch_model.critic import hl_gauss_cross_entropy, hl_gauss_expected_value
+from autospire.torch_model.visible_round import VisibleRound
 from autospire.training._support import SceneEncoderEMA, memory_active, trim_device_cache
 from autospire.training.batch_planning import BatchCandidate, plan_batches
-from autospire.training.batching import RecipeDecisionWork, RecipeTrainingMemory
+from autospire.training.batching import Column, RecipeDecisionWork, RecipeTrainingMemory, work_columns
 from autospire.training.critic_credit import critic_credit_and_targets
 from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_math import (
@@ -91,7 +90,7 @@ class RLOOModel[Step: RLOOStep](Protocol):
 class _CriticRLOOModel[Step: RLOOStep](RLOOModel[Step], Protocol):
     def training_critic_values(
         self, requests: Sequence[TrainingLossRequest[Step]], *, readout_rows: Sequence[torch.Tensor],
-        critic_inputs: Sequence[CriticInputs],
+        critic_inputs: Sequence[CriticInputs], visible_round: VisibleRound | None = None,
     ) -> torch.Tensor: ...
 
 
@@ -99,7 +98,7 @@ class _CriticRLOOModel[Step: RLOOStep](RLOOModel[Step], Protocol):
 class _CachingCriticRLOOModel[Step: RLOOStep](_CriticRLOOModel[Step], Protocol):
     def training_critic_values_and_cache(
         self, requests: Sequence[TrainingLossRequest[Step]], *, readout_rows: Sequence[torch.Tensor],
-        critic_inputs: Sequence[CriticInputs],
+        critic_inputs: Sequence[CriticInputs], visible_round: VisibleRound | None = None, compare_visible: bool = False,
     ) -> tuple[torch.Tensor, object]: ...
 
     def training_critic_values_cached(
@@ -182,7 +181,8 @@ class _Block[Step: RLOOStep]:
 @dataclass(frozen=True, slots=True)
 class _RecipeEpisodeWork[Step: RLOOStep]:
     block: _Block[Step]
-    positions: tuple[tuple[int, RecipeDecisionWork], ...]
+    start: int
+    stop: int
     history_rows: int
     history_pool_rows: int
     history_pool_length: int
@@ -215,43 +215,45 @@ class _RecipeMemoryPlan[Step: RLOOStep]:
     peak_bytes: int
 
 
-type _RecipePosition[Step: RLOOStep] = tuple[_Episode[Step], int, RecipeDecisionWork]
+@runtime_checkable
+class _ColumnModel(Protocol):
+    def training_memory_columns(
+        self, records: bytes, policy: np.ndarray, difference: np.ndarray,
+    ) -> Column: ...
+
+
+@dataclass(slots=True)
+class _RoundWork[Step: RLOOStep]:
+    episodes: list[_RecipeEpisodeWork[Step]]
+    shapes: Column
+    actor: np.ndarray
+    cache: Column
+
+    def pack(self, indices: Column, plan: Sequence[BatchCandidate]) -> tuple[tuple[_Block[Step], ...], ...]:
+        """Map sorted round offsets to episode-local positions, splitting only at batch or episode boundaries."""
+        if not plan:
+            return ()
+        stops = [item.stop for item in self.episodes]
+        episode_ends = indices.searchsorted(stops)
+        batches = []
+        first = start = 0
+        for batch in plan:
+            blocks = []
+            while start < batch.stop:
+                while episode_ends[first] <= start:
+                    first += 1
+                item = self.episodes[first]
+                end = min(batch.stop, int(episode_ends[first]))
+                positions = tuple((indices[start:end] - item.start).tolist())
+                blocks.append(_Block(item.block.episode, positions))
+                start = end
+            batches.append(tuple(blocks))
+        return tuple(batches)
 
 
 def _model_device(module: nn.Module) -> torch.device:
     first = next(module.parameters(), None)
     return torch.device("cpu") if first is None else first.device
-
-
-def _pack_batches[Step: RLOOStep](
-    positions: Sequence[_RecipePosition[Step]], plan: Sequence[BatchCandidate],
-) -> tuple[tuple[_Block[Step], ...], ...]:
-    start = 0
-    batches = []
-    for batch in plan:
-        batches.append(tuple(
-            _Block(episode, tuple(position for _, position, _ in entries))
-            for episode, entries in groupby(positions[start:batch.stop], key=lambda entry: entry[0])
-        ))
-        start = batch.stop
-    return tuple(batches)
-
-
-def _singleton_peak(memory: RecipeTrainingMemory, shape: RecipeDecisionWork) -> int:
-    critic_tokens = shape.critic_tokens
-    actor_peak = memory.scene(
-        0, shape.scene_rows, shape.scene_pairs, shape.scene_auxiliary_rows, 0,
-        successor_rows=shape.successor_rows, successor_pairs=shape.successor_pairs,
-        successor_readout=(int(shape.successor_readout_rows > 0), shape.successor_rows, shape.successor_readout_rows),
-        teacher_rows=shape.teacher_rows, teacher_auxiliary=shape.teacher_auxiliary_rows,
-        root_score_bytes=shape.root_score_bytes,
-    ).peak_bytes
-    if critic_tokens:
-        return max(actor_peak, memory.critic(
-            0, 1, critic_tokens, critic_tokens, 0,
-            pool_records=shape.critic_pool_records, public_rows=shape.public_rows,
-        ).peak_bytes)
-    return actor_peak
 
 
 def _step_character_key(step: object) -> str | None:
@@ -260,12 +262,11 @@ def _step_character_key(step: object) -> str | None:
 
 
 def _actor_batches[Step: RLOOStep](
-    group_positions: Sequence[_RecipePosition[Step]], group_plan: tuple[BatchCandidate, ...],
+    logical: tuple[tuple[_Block[Step], ...], ...], shapes: Column, group_plan: tuple[BatchCandidate, ...],
     memory: RecipeTrainingMemory, resident: int, budget_bytes: int,
 ) -> list[_ActorBatch[Step]] | None:
-    """Fuse only whole logical batches within a single history and expert group."""
+    """Fuse whole logical batches, preserving character order and every PCGrad cut."""
     batches: list[_ActorBatch[Step]] = []
-    logical = _pack_batches(group_positions, group_plan)
     first = 0
     while first < len(logical):
         offset = group_plan[first - 1].stop if first else 0
@@ -273,7 +274,7 @@ def _actor_batches[Step: RLOOStep](
         physical_peak = group_plan[first].peak_bytes
         if memory.triton_attention:
             physical_peak = memory.fused_scene_peak(
-                [row[2] for row in group_positions[offset:group_plan[first].stop]], resident,
+                shapes[offset:group_plan[first].stop], resident,
             )
             if physical_peak > budget_bytes:
                 return None
@@ -282,7 +283,7 @@ def _actor_batches[Step: RLOOStep](
                 if not any(b.has_actor_signal for b in logical[end]):
                     break
                 estimate = memory.fused_scene_peak(
-                    [row[2] for row in group_positions[offset:group_plan[end].stop]], resident,
+                    shapes[offset:group_plan[end].stop], resident,
                 )
                 if estimate > budget_bytes:
                     break
@@ -296,6 +297,209 @@ def _actor_batches[Step: RLOOStep](
     return batches
 
 
+def _round_work[Step: RLOOStep](
+    model: RLOOModel[Step], episodes: Sequence[_Episode[Step]], memory: RecipeTrainingMemory, experts: bool,
+) -> _RoundWork[Step]:
+    blocks = []
+    for episode in episodes:
+        if episode.critic is not None:
+            positions = tuple(range(len(episode.steps)))
+        else:
+            positions = tuple(
+                i for i, (choice, covered) in enumerate(zip(episode.choices, episode.covered, strict=True))
+                if choice or covered
+            )
+        if positions:
+            blocks.append(_Block(episode, positions))
+    if experts:
+        grouped: dict[str | None, list[_Block[Step]]] = {}
+        for block in blocks:
+            key = _step_character_key(block.episode.steps[block.positions[0]])
+            grouped.setdefault(key, []).append(block)
+        blocks = list(chain.from_iterable(grouped.values()))
+    if not blocks:
+        return _RoundWork([], np.empty((0, 0), np.int64), np.empty(0, bool), np.empty(0, np.int64))
+
+    runs = [block.episode for block in blocks]
+    count = sum(len(e.steps) for e in runs)
+    choices = np.fromiter(chain.from_iterable(e.choices for e in runs), dtype=np.bool_, count=count)
+    covered = np.fromiter(chain.from_iterable(e.covered for e in runs), dtype=np.bool_, count=count)
+    actor = choices | covered
+    if isinstance(model, _ColumnModel):
+        records = b"".join(map(attrgetter("planning"), chain.from_iterable(e.steps for e in runs)))
+        shapes = model.training_memory_columns(records, choices, covered)
+    else:
+        shapes = work_columns([
+            shape for e in runs
+            for shape in model.training_memory_work(e.steps, include_policy=e.choices, include_difference=e.covered)
+        ])
+    rows, pool, scenes, _, _, tokens, successors, _, public, _, _, _, _, records_count, *_ = shapes
+    inputs = chain.from_iterable(e.critic.inputs for e in runs if e.critic is not None)
+    private = b"".join(map(attrgetter("planning"), inputs))
+    if private:
+        counts = np.frombuffer(private, np.uint32).reshape(-1, 2)
+        targets = np.repeat([e.critic is not None for e in runs], [len(e.steps) for e in runs])
+        tokens[targets] = public[targets] + memory.history_slots + counts[:, 0]
+        records_count[targets] = counts[:, 1]
+
+    cache = np.zeros(len(actor), np.int64)
+    if memory.triton_attention:
+        cache = np.where(tokens, memory.critic_cache_bytes(tokens, public, records_count), 0)
+    peaks = memory.singleton_peaks(shapes)
+    peaks[~(actor | (tokens > 0))] = 0
+    short = (scenes > 0) & (scenes <= _SHORT_ACTOR_SCENE_ROWS) & (successors <= _SHORT_ACTOR_SCENE_ROWS)
+    work = []
+    start = 0
+    for block in blocks:
+        stop = start + len(block.episode.steps)
+        history = slice(start, start + block.positions[-1])
+        selected = slice(start, stop)
+        mostly_short = bool(4 * np.count_nonzero(short[selected]) > 3 * np.count_nonzero(scenes[selected]))
+        work.append(_RecipeEpisodeWork(
+            block, start, stop, int(rows[history].sum()), int(pool[history].sum()), int(pool[history].max(initial=0)),
+            int(peaks[selected].max()), mostly_short, block.has_signal,
+        ))
+        start = stop
+    return _RoundWork(work, shapes, actor, cache)
+
+
+def _actor_groups[Step: RLOOStep](
+    cohort: Sequence[_RecipeEpisodeWork[Step]], actor: np.ndarray, experts: bool,
+) -> list[Column]:
+    start = cohort[0].start
+    if not experts:
+        return [np.flatnonzero(actor[start:cohort[-1].stop]) + start]
+    groups: dict[str | None, list[Column]] = {}
+    for item in cohort:
+        steps = item.block.episode.steps
+        chosen = np.flatnonzero(actor[item.start:item.stop])
+        if not chosen.size:
+            continue
+        # Normal trajectories have one character. Keep mixed expert episodes
+        # in their original per-character order as well.
+        character = getattr(steps[0], "character", None)
+        characters = list(map(getattr, steps, repeat("character"), repeat(None), strict=False))
+        if characters.count(character) == len(steps):
+            groups.setdefault(_step_character_key(steps[0]), []).append(chosen + item.start)
+        else:
+            for pos in chosen.tolist():
+                groups.setdefault(_step_character_key(steps[pos]), []).append(np.array([item.start + pos]))
+    return [np.concatenate(parts) for parts in groups.values()]
+
+
+def _plan_history(
+    work: Sequence[_RecipeEpisodeWork], memory: RecipeTrainingMemory, budget: int,
+) -> tuple[BatchCandidate, ...]:
+    """Price contiguous cohorts in strips. The DP consumes one start at a time in reverse order."""
+    count = len(work)
+    if not count:
+        return ()
+    lengths, rows, pools, longest_pool, scenes, short = np.asarray([
+        (w.block.positions[-1], w.history_rows, w.history_pool_rows, w.history_pool_length,
+         w.largest_scene, w.mostly_short_actor_scenes) for w in work
+    ], dtype=np.int64).T
+    # Charge a premium once per contiguous run of short episodes, including
+    # the first episode of a candidate that starts in the middle of a run.
+    runs = short * (1 - np.r_[0, short[:-1]])
+    strip = 64
+
+    @lru_cache(maxsize=1)
+    def prices(first: int) -> tuple[Column, Column]:
+        widths = np.arange(1, count - first + 1) - np.arange(min(strip, count - first))[:, None]
+        active = widths > 0
+
+        def total(column: Column) -> Column:
+            return np.cumsum(column[first:] * active, axis=1)
+
+        def largest(column: Column) -> Column:
+            return np.maximum.accumulate(column[first:] * active, axis=1)
+
+        longest = largest(lengths)
+        resident = memory.history_resident_bytes(widths, longest)
+        peak, cost = memory.history_peak(
+            widths, longest, total(rows), total(lengths), largest(longest_pool), pool_rows=total(pools), logical=True,
+        )
+        premium = total(runs) + (short - runs)[first:first + strip, None]
+        return np.maximum(peak, largest(scenes) + resident), (
+            cost + _HISTORY_DISPATCH_COST + premium * _SHORT_SCENE_HISTORY_DISPATCH_PREMIUM
+        )
+
+    def candidates(start: int) -> Iterator[BatchCandidate]:
+        row = start % strip
+        peak, cost = prices(start - row)
+        # Cohort peak never decreases as another episode is admitted.
+        size = int(peak[row, row:].searchsorted(memory.logical_budget(budget), side="right"))
+        # A single long episode can need the larger physical budget even before fusion.
+        if not size and peak[row, row] <= budget:
+            size = 1
+        if not size:
+            raise RLOOError(
+                f"Training memory budget {budget} bytes cannot fit episode "
+                f"{work[start].block.episode.index} with its causal history and smallest scene batches "
+                f"(estimated {peak[row, row]} bytes)"
+            )
+        selected = slice(row, row + size)
+        yield from map(BatchCandidate, range(start + 1, start + 1 + size),
+                       peak[row, selected].tolist(), cost[row, selected].tolist(), strict=True)
+
+    result = plan_batches(tuple(candidates(i) for i in range(count)), budget)
+    assert result is not None
+    return result
+
+
+def _physical_history(
+    work: Sequence[_RecipeEpisodeWork], history: tuple[BatchCandidate, ...],
+    memory: RecipeTrainingMemory, budget: int, cache: int,
+) -> tuple[BatchCandidate, ...]:
+    """Use a single scan when all histories, cached inputs and a scene fit together."""
+    if len(history) <= 1 or memory.logical_budget(budget) == budget:
+        return history
+    longest = max(item.block.positions[-1] for item in work)
+    peak, _ = memory.history_peak(
+        len(work), longest, sum(item.history_rows for item in work),
+        sum(item.block.positions[-1] for item in work), max(item.history_pool_length for item in work),
+        pool_rows=sum(item.history_pool_rows for item in work),
+    )
+    resident = memory.history_resident_bytes(len(work), longest)
+    peak = max(peak, resident + max(item.largest_scene for item in work)) + cache
+    if peak > budget:
+        return history
+    return (BatchCandidate(len(work), peak, 0),)
+
+
+def _logical_actor_batches[Step: RLOOStep](
+    work: _RoundWork[Step], start: int, history: Sequence[BatchCandidate],
+    memory: RecipeTrainingMemory, budget: int, experts: bool,
+) -> tuple[tuple[tuple[_Block[Step], ...], ...], Column, tuple[BatchCandidate, ...]]:
+    # Character slices are contiguous before the scene gather. Within each slice,
+    # split at the original history boundaries before applying the scene planner.
+    cohort = work.episodes[start:history[-1].stop]
+    groups = _actor_groups(cohort, work.actor, experts)
+    shapes = work.shapes[:, np.concatenate(groups)].T
+    blocks = []
+    plan = []
+    offset = 0
+    for group in groups:
+        first, begin = start, 0
+        for batch in history:
+            items = work.episodes[first:batch.stop]
+            first = batch.stop
+            end = int(group.searchsorted(items[-1].stop))
+            if end == begin:
+                continue
+            resident = memory.history_resident_bytes(len(items), max(item.block.positions[-1] for item in items))
+            cuts = memory.plan_scenes(
+                shapes[offset:offset + end - begin], resident_bytes=resident,
+                budget_bytes=max(memory.logical_budget(budget), batch.peak_bytes),
+            )
+            assert cuts is not None
+            blocks.extend(work.pack(group[begin:end], cuts))
+            plan.extend(BatchCandidate(offset + cut.stop, cut.peak_bytes, cut.cost) for cut in cuts)
+            offset += end - begin
+            begin = end
+    return tuple(blocks), shapes, tuple(plan)
+
+
 def _plan_recipe_update[Step: RLOOStep](
     model: RLOOModel[Step], episodes: Sequence[_Episode[Step]], *, memory: RecipeTrainingMemory,
     budget_bytes: int, optimizer_peak_bytes: int,
@@ -303,53 +507,8 @@ def _plan_recipe_update[Step: RLOOStep](
     """Plan consecutive history cohorts, then O(N) greedy device sweeps within each cohort."""
     use_character_groups = isinstance(model, _CharacterExpertModel) and model.has_character_experts
     # History cohorts also delimit PCGrad. Keep the same admission test as the logical plan.
-    logical_memory = replace(memory, triton_attention=False) if memory.triton_attention else memory
-    work: list[_RecipeEpisodeWork[Step]] = []
-    for episode in episodes:
-        positions = tuple(
-            i for i, (choice, covered) in enumerate(zip(episode.choices, episode.covered, strict=True))
-            if choice or covered
-        )
-        if episode.critic is not None:
-            positions = tuple(range(len(episode.steps)))
-        if not positions:
-            continue
-        estimates = model.training_memory_work(
-            episode.steps, include_policy=episode.choices, include_difference=episode.covered,
-        )
-        if episode.critic is not None:
-            estimates = tuple(
-                replace(
-                    shape,
-                    critic_tokens=(shape.public_rows + memory.history_slots + critic_token_count(inputs)),
-                    critic_pool_records=critic_private_record_count(inputs),
-                )
-                for shape, inputs in zip(estimates, episode.critic.inputs, strict=True)
-            )
-        scenes = tuple((position, estimates[position]) for position in positions)
-        largest_scene = max(_singleton_peak(logical_memory, shape) for _, shape in scenes)
-        history = estimates[:positions[-1]]
-        rows = sum(estimate.history_rows for estimate in history)
-        pool_rows = sum(estimate.history_pool_rows for estimate in history)
-        pool_length = max((estimate.history_pool_rows for estimate in history), default=0)
-        block = _Block(episode, positions)
-        actor_scenes = sum(shape.scene_rows > 0 for _, shape in scenes)
-        short_actor_scenes = sum(
-            0 < shape.scene_rows <= _SHORT_ACTOR_SCENE_ROWS and shape.successor_rows <= _SHORT_ACTOR_SCENE_ROWS
-            for _, shape in scenes
-        )
-        mostly_short_actor_scenes = 4 * short_actor_scenes > 3 * actor_scenes
-        work.append(_RecipeEpisodeWork(
-            block, scenes, rows, pool_rows, pool_length, largest_scene, mostly_short_actor_scenes, block.has_signal,
-        ))
-
-    if use_character_groups and len(work) > 1:
-        grouped: dict[str | None, list[_RecipeEpisodeWork[Step]]] = {}
-        for item in work:
-            key = _step_character_key(item.block.episode.steps[item.block.positions[0]])
-            grouped.setdefault(key, []).append(item)
-        work = [item for group in grouped.values() for item in group]
-
+    round_work = _round_work(model, episodes, memory, use_character_groups)
+    work = round_work.episodes
     peak = memory.active_bytes
     if any(row.has_signal for row in work):
         peak = optimizer_peak_bytes
@@ -358,48 +517,10 @@ def _plan_recipe_update[Step: RLOOStep](
                 f"Training memory budget {budget_bytes} bytes cannot fit the estimated optimizer peak of {peak} bytes"
             )
 
-    def history_candidates(start: int) -> Iterator[BatchCandidate]:
-        rows = steps = longest = largest_scene = pool_rows = pool_length = 0
-        dispatch = _HISTORY_DISPATCH_COST
-        previous_mostly_short = False
-        for index in range(start, len(work)):
-            item = work[index]
-            length = item.block.positions[-1]
-            width = index - start + 1
-            rows += item.history_rows
-            steps += length
-            longest = max(longest, length)
-            largest_scene = max(largest_scene, item.largest_scene)
-            pool_rows += item.history_pool_rows
-            pool_length = max(pool_length, item.history_pool_length)
-            if item.mostly_short_actor_scenes and not previous_mostly_short:
-                dispatch += _SHORT_SCENE_HISTORY_DISPATCH_PREMIUM
-            previous_mostly_short = item.mostly_short_actor_scenes
-            resident = memory.history_resident_bytes(width, longest)
-            history_peak, padded_work = logical_memory.history_peak(
-                width, longest, rows, steps, pool_length, pool_rows=pool_rows,
-            )
-            required = max(history_peak, largest_scene + resident)
-            if required > budget_bytes:
-                if width == 1:
-                    raise RLOOError(
-                        f"Training memory budget {budget_bytes} bytes cannot fit episode "
-                        f"{item.block.episode.index} with its causal history and smallest scene batches "
-                        f"(estimated {required} bytes)"
-                    )
-                break
-            yield BatchCandidate(index + 1, required, dispatch + padded_work)
-
-    history = plan_batches(tuple(history_candidates(i) for i in range(len(work))), budget_bytes)
-    assert history is not None
+    logical_history = _plan_history(work, memory, budget_bytes)
 
     # All Critic caches survive until Pass 2 consumes each cohort, before its Actor backward.
-    def cache_bytes(shape: RecipeDecisionWork) -> int:
-        return memory.critic_cache_bytes(shape.critic_tokens, shape.public_rows, shape.critic_pool_records)
-
-    total_cache = sum(
-        cache_bytes(shape) for item in work for _, shape in item.positions if shape.critic_tokens
-    ) if memory.triton_attention else 0
+    total_cache = int(round_work.cache.sum())
     # Only immutable layouts survive across cohorts and optimizer epochs.
     # Charge all of them even to the first batch and the optimizer peak.
     cache_layout = memory.triton_attention and isinstance(model, _PreparedHistoryModel)
@@ -412,6 +533,7 @@ def _plan_recipe_update[Step: RLOOStep](
         if peak > budget_bytes:
             raise RLOOError("Training memory budget cannot fit optimizer and cached history layouts")
         total_cache += layout_bytes
+    history = _physical_history(work, logical_history, memory, budget_bytes, total_cache)
     pending_cache = total_cache
     can_retain = (
         memory.triton_attention and not memory.history_pool_pads_keys
@@ -421,7 +543,6 @@ def _plan_recipe_update[Step: RLOOStep](
     start = 0
     for history_batch in history:
         cohort = work[start:history_batch.stop]
-        start = history_batch.stop
         longest = max(item.block.positions[-1] for item in cohort)
         steps = sum(item.block.positions[-1] for item in cohort)
         history_rows = sum(item.history_rows for item in cohort)
@@ -430,58 +551,36 @@ def _plan_recipe_update[Step: RLOOStep](
         activation = memory.history_activation_bytes(
             len(cohort), longest, history_rows, steps, pool_rows,
         ) if can_retain and steps and any(item.has_signal for item in cohort) else 0
-        positions = tuple((row.block.episode, position, shape) for row in cohort for position, shape in row.positions)
-
-        actor_positions = tuple(row for row in positions if row[0].choices[row[1]] or row[0].covered[row[1]])
-        critic_positions = tuple(row for row in positions if row[2].critic_tokens)
+        first, last = cohort[0].start, cohort[-1].stop
+        critic_positions = np.flatnonzero(round_work.shapes[5, first:last]) + first
         critic_resident = resident + total_cache
         if memory.triton_attention:
-            pending_cache -= sum(cache_bytes(shape) for _, _, shape in critic_positions)
+            pending_cache -= int(round_work.cache[first:last].sum())
         actor_batches: list[_ActorBatch[Step]] = []
-        if actor_positions:
-            if use_character_groups:
-                by_character: dict[str | None, list[_RecipePosition[Step]]] = {}
-                for entry in actor_positions:
-                    by_character.setdefault(_step_character_key(entry[0].steps[entry[1]]), []).append(entry)
-                actor_groups: Sequence[Sequence[_RecipePosition[Step]]] = tuple(by_character.values())
-            else:
-                actor_groups = (actor_positions,)
-            retained_batches: list[_ActorBatch[Step]] = []
-            for group_positions in actor_groups:
-                # Cache residency must never move logical PCGrad cuts.
-                group_plan = memory.plan_scenes(
-                    tuple(shape for _, _, shape in group_positions), resident_bytes=resident, budget_bytes=budget_bytes,
-                )
-                assert group_plan is not None
-                actor_resident = resident + pending_cache
-                batches = _actor_batches(group_positions, group_plan, memory, actor_resident, budget_bytes)
-                if batches is None:
-                    raise RLOOError("Training memory budget cannot fit a logical policy batch and cached Critic inputs")
-                actor_batches.extend(batches)
-                if not activation:
-                    continue
-                if all(b.peak_bytes + activation <= budget_bytes for b in batches):
-                    retained_batches.extend(replace(b, peak_bytes=b.peak_bytes + activation) for b in batches)
-                    continue
-                # A greedy first pack can be nearly full. Move whole logical batches
-                # to its neighbor only if this never increases the number of launches.
-                adjusted = _actor_batches(group_positions, group_plan, memory, actor_resident + activation, budget_bytes)
-                if adjusted is None or len(adjusted) > len(batches):
-                    activation = 0
-                else:
-                    retained_batches.extend(adjusted)
+        if round_work.actor[first:last].any():
+            cuts = logical_history if len(history) == 1 else (history_batch,)
+            logical, shapes, group_plan = _logical_actor_batches(
+                round_work, start, cuts, memory, budget_bytes, use_character_groups,
+            )
+            actor_resident = resident + pending_cache
+            batches = _actor_batches(logical, shapes, group_plan, memory, actor_resident + activation, budget_bytes)
+            if batches is None and activation:
+                activation = 0
+                batches = _actor_batches(logical, shapes, group_plan, memory, actor_resident, budget_bytes)
+            if batches is None:
+                raise RLOOError("Training memory budget cannot fit a logical policy batch and cached Critic inputs")
+            actor_batches = batches
+        start = history_batch.stop
 
-        critic_shapes = tuple(shape for _, _, shape in critic_positions)
+        critic_shapes = round_work.shapes[:, critic_positions].T
         critic_plan = memory.plan_critic(
             critic_shapes, resident_bytes=critic_resident + activation, budget_bytes=budget_bytes,
-        ) if critic_shapes else ()
+        ) if critic_positions.size else ()
         if critic_plan is None and activation:
             activation = 0
             critic_plan = memory.plan_critic(
                 critic_shapes, resident_bytes=critic_resident, budget_bytes=budget_bytes,
             )
-        if activation and actor_positions:
-            actor_batches = retained_batches
         for actor_batch in actor_batches:
             peak = max(peak, actor_batch.peak_bytes)
         if critic_plan is None:
@@ -503,14 +602,14 @@ def _plan_recipe_update[Step: RLOOStep](
         cohorts.append(_RecipeCohort(
             tuple(row.block for row in cohort),
             tuple(actor_batches),
-            _pack_batches(critic_positions, critic_plan), retain_history=bool(activation), cache_history_layout=cache_layout,
+            round_work.pack(critic_positions, critic_plan), retain_history=bool(activation), cache_history_layout=cache_layout,
         ))
     return _RecipeMemoryPlan(tuple(cohorts), peak)
 
 
 def _critic_value_report[Step: RLOOStep](
     entries: Sequence[tuple[_Block[Step], _CriticEpisode]], td_targets: Mapping[int, tuple[float, ...]],
-    logits: torch.Tensor, weight: float, scales: tuple[float, float],
+    logits: torch.Tensor, weight: float, scales: tuple[float, float], prediction: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     # All blocks in this device batch share phase weights and normalization.
     targets = [
@@ -519,7 +618,7 @@ def _critic_value_report[Step: RLOOStep](
     ]
     target_td, target_mc, combat = to_device(np.asarray(targets, dtype=np.float32), logits.device).unbind(1)
     ce = hl_gauss_cross_entropy(logits, target_td)
-    residual = hl_gauss_expected_value(logits.detach()) - target_mc
+    residual = prediction - target_mc
     squared = residual.square()
     between = 1.0 - combat
     combat_ce = (combat * ce).sum()
@@ -705,12 +804,25 @@ class _CohortAdjoint[Step: RLOOStep]:
         return contraction.detach()
 
 
+@dataclass(slots=True)
+class _CriticForward:
+    logits: torch.Tensor
+    prediction: torch.Tensor
+    leaves: tuple[torch.Tensor, ...]
+
+
 type _CriticCache = dict[tuple[int, int], tuple[object, tuple[torch.Tensor, ...]]]
+
+
+def _single_pass_critic(plan: _RecipeMemoryPlan, options: RLOOOptions) -> bool:
+    # GAE needs complete episodes. The planner charges for only one live Critic
+    # graph, so never carry an earlier graph into another batch or cohort.
+    return options.update_epochs == 1 and len(plan.cohorts) == 1 and len(plan.cohorts[0].critic_batches) == 1
 
 
 def _collect_critic_credit_and_targets[Step: RLOOStep](
     model: _CriticRLOOModel[Step], memory_plan: _RecipeMemoryPlan[Step], options: RLOOOptions,
-    *, debug_validation: bool, device: torch.device,
+    *, debug_validation: bool, device: torch.device, visible_round: VisibleRound | None = None,
 ) -> tuple[dict[int, tuple[float, ...]], dict[int, tuple[float, ...]], _CohortAdjoint[Step] | None, _CriticCache]:
     """Compute frozen Critic values once per round to derive two-timescale GAE and TD(lambda) targets."""
     values: dict[int, list[float]] = {}
@@ -720,7 +832,9 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
     predictions: list[torch.Tensor] = []
     spans: list[tuple[int, int]] = []
     single_cohort = len(memory_plan.cohorts) == 1
-    with _frozen_forward(model):
+    single_pass = _single_pass_critic(memory_plan, options)
+    train_history = single_pass and (not isinstance(model, _HistoryGradModel) or model.history_requires_grad())
+    with torch.enable_grad() if single_pass else _frozen_forward(model):
         for cohort_index, cohort in enumerate(memory_plan.cohorts):
             if not cohort.critic_batches:
                 continue
@@ -734,19 +848,24 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
                 entries = tuple((block, data) for block in blocks if (data := block.episode.critic) is not None)
                 assert len(entries) == len(blocks)
                 positions = pack_indices_to_device([block.positions for block in blocks], device)
-                selected = adjoint.select(blocks, positions, requires_grad=False)
+                selected = adjoint.select(blocks, positions, requires_grad=train_history)
                 requests = tuple(block.request for block in blocks)
                 private = tuple(data.inputs[position] for block, data in entries for position in block.positions)
                 if caching_model is not None:
                     logits, cached = caching_model.training_critic_values_and_cache(
                         requests, readout_rows=selected, critic_inputs=private,
+                        visible_round=visible_round, compare_visible=debug_validation,
                     )
-                    cached_batches[(cohort_index, batch_index)] = cached, positions
+                    if not single_pass:
+                        cached_batches[(cohort_index, batch_index)] = cached, positions
                 else:
                     logits = model.training_critic_values(requests, readout_rows=selected, critic_inputs=private)
                 if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] < 2:
                     raise RLOOError("Invalid frozen critic predictions")
-                predictions.append(hl_gauss_expected_value(logits))
+                prediction = hl_gauss_expected_value(logits.detach())
+                if single_pass:
+                    cached_batches[(cohort_index, batch_index)] = _CriticForward(logits, prediction, selected), positions
+                predictions.append(prediction)
                 spans.extend((block.episode.index, len(block.positions)) for block in blocks)
             if single_cohort:
                 reused_adjoint = adjoint
@@ -754,7 +873,8 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
                 del adjoint
 
     if predictions:
-        ordered = cast(list[float], torch.cat(predictions).cpu().tolist())
+        packed = predictions[0] if len(predictions) == 1 else torch.cat(predictions)
+        ordered = cast(list[float], packed.cpu().tolist())
         if not all(map(isfinite, ordered)):
             raise RLOOError("Invalid frozen critic predictions")
         offset = 0
@@ -785,7 +905,7 @@ def _cohort_critic_backward[Step: RLOOStep](
     cohort: _RecipeCohort[Step], adjoint: _CohortAdjoint[Step],
     options: RLOOOptions, critic_scales: tuple[float, float], td_targets: Mapping[int, tuple[float, ...]],
     *, debug_validation: bool, device: torch.device, train_history: bool, cohort_index: int = 0,
-    cached_critic_batches: _CriticCache | None = None,
+    cached_critic_batches: _CriticCache | None = None, visible_round: VisibleRound | None = None,
 ) -> tuple[list[torch.Tensor], bool]:
     """Train HL-Gauss Critic cross-entropy against TD(lambda) targets in bounded device batches."""
     caching_model = model if isinstance(model, _CachingCriticRLOOModel) else None
@@ -796,19 +916,30 @@ def _cohort_critic_backward[Step: RLOOStep](
         assert len(entries) == len(blocks)
         cached = cached_critic_batches.pop((cohort_index, batch_index), None) if cached_critic_batches is not None else None
         positions = cached[1] if cached is not None else pack_indices_to_device([block.positions for block in blocks], device)
-        leaves = adjoint.select(blocks, positions, requires_grad=train_history)
-        requests = tuple(block.request for block in blocks)
-        private = tuple(data.inputs[position] for block, data in entries for position in block.positions)
         try:
-            if cached is not None and caching_model is not None:
-                logits = caching_model.training_critic_values_cached(
-                    cached[0], requests, readout_rows=leaves, critic_inputs=private,
-                )
+            if cached is not None and isinstance(cached[0], _CriticForward):
+                logits, prediction, leaves = cached[0].logits, cached[0].prediction, cached[0].leaves
             else:
-                logits = model.training_critic_values(requests, readout_rows=leaves, critic_inputs=private)
-            if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] < 2:
-                raise RLOOError("Invalid critic logits shape")
-            total, stats = _critic_value_report(entries, td_targets, logits, options.critic_value_weight, critic_scales)
+                leaves = adjoint.select(blocks, positions, requires_grad=train_history)
+                requests = tuple(block.request for block in blocks)
+                private = tuple(data.inputs[position] for block, data in entries for position in block.positions)
+                if cached is not None and caching_model is not None:
+                    logits = caching_model.training_critic_values_cached(
+                        cached[0], requests, readout_rows=leaves, critic_inputs=private,
+                    )
+                elif visible_round is not None:
+                    # Later epochs keep behavior H but refresh hidden anchors and history.
+                    logits = model.training_critic_values(
+                        requests, readout_rows=leaves, critic_inputs=private, visible_round=visible_round,
+                    )
+                else:
+                    logits = model.training_critic_values(requests, readout_rows=leaves, critic_inputs=private)
+                if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] < 2:
+                    raise RLOOError("Invalid critic logits shape")
+                prediction = hl_gauss_expected_value(logits.detach())
+            total, stats = _critic_value_report(
+                entries, td_targets, logits, options.critic_value_weight, critic_scales, prediction,
+            )
             if debug_validation and (not bool(torch.isfinite(total).item()) or not bool(torch.all(torch.isfinite(stats)).item())):
                 raise RLOOError("Nonfinite RLOO objective or metrics")
             if total.requires_grad:
@@ -890,23 +1021,25 @@ def _differentiate_device_batch[Step: RLOOStep](
                 pcgrad_stats = torch.sum(torch.stack(stats_sink), dim=0)
             memory_active()
 
-    max_error = 0.0 if audit_behavior else None
+    max_error: float | None = None
     if audit_errors is not None:
-        errors = cast(list[float], audit_errors.cpu().tolist())
-        max_error = max(errors)
-        if max_error > options.behavior_log_probability_tolerance:
-            remaining = iter(errors)
-            for block in blocks:
-                episode = block.episode
-                worst, position = max(
-                    ((next(remaining), pos) for pos in block.positions if episode.choices[pos]),
-                    key=lambda pair: pair[0], default=(0.0, -1),
+        # The packed choice axis includes stale groups for PPO. Consume their
+        # offsets too, but never compare them with the current policy.
+        remaining = iter(cast(list[float], audit_errors.cpu().tolist()))
+        for block in blocks:
+            episode = block.episode
+            worst, position = max(
+                ((next(remaining), pos) for pos in block.positions if episode.choices[pos]),
+                key=lambda pair: pair[0], default=(0.0, -1),
+            )
+            if episode.lag or position < 0:
+                continue
+            max_error = worst if max_error is None else max(max_error, worst)
+            if worst > options.behavior_log_probability_tolerance:
+                raise RLOOBehaviorAuditError(
+                    episode.index, position, sum(episode.choices[:position]),
+                    worst, options.behavior_log_probability_tolerance, batch_context=_batch_context(blocks),
                 )
-                if worst > options.behavior_log_probability_tolerance:
-                    raise RLOOBehaviorAuditError(
-                        episode.index, position, sum(episode.choices[:position]),
-                        worst, options.behavior_log_probability_tolerance, batch_context=_batch_context(blocks),
-                    )
     if debug_validation:
         if not total_finite:
             raise RLOOError("Nonfinite RLOO objective or metrics")
@@ -984,6 +1117,12 @@ def _optimizer_state_tensors(optimizer: AnyOptimizer) -> list[torch.Tensor]:
     return tensors
 
 
+def _refresh_training_weights(model: nn.Module) -> None:
+    refresh = getattr(model, "refresh_training_weights", None)
+    if callable(refresh):
+        refresh()
+
+
 def _publish_update(model: nn.Module, optimizer: AnyOptimizer) -> None:
     saved_params = _snapshot(dict(model.named_parameters()))
     if isinstance(optimizer, MoonlightOptimizer):
@@ -1000,6 +1139,7 @@ def _publish_update(model: nn.Module, optimizer: AnyOptimizer) -> None:
         params_list = [param.detach() for param in model.parameters()]
         if not _all_finite(params_list + _optimizer_state_tensors(optimizer)):
             raise RLOOError("Nonfinite RLOO optimizer update")
+        _refresh_training_weights(model)
     except BaseException:
         with torch.no_grad():
             for name, param in model.named_parameters():
@@ -1028,17 +1168,17 @@ def _read_metrics(batches: list[torch.Tensor], *, reduce: bool = False) -> list[
 def _compute_update[Step: RLOOStep](
     model: RLOOModel[Step], episodes: Sequence[_Episode[Step]], *, group_count: int, tied_groups: int,
     policy_decisions: int, options: RLOOOptions, debug_validation: bool,
-    memory_plan: _RecipeMemoryPlan[Step], critic_model: _CriticRLOOModel[Step] | None, stale_behavior: bool,
+    memory_plan: _RecipeMemoryPlan[Step], critic_model: _CriticRLOOModel[Step] | None, first_epoch: bool,
     advantages_by_episode: Mapping[int, tuple[float, ...]],
     td_targets: Mapping[int, tuple[float, ...]],
     policy_scales: _PolicyScales,
     device: torch.device,
     reused_adjoint: _CohortAdjoint[Step] | None = None,
-    cached_critic_batches: _CriticCache | None = None,
+    cached_critic_batches: _CriticCache | None = None, visible_round: VisibleRound | None = None,
 ) -> tuple[RLOOMetrics, bool]:
     """Accumulate gradients over all device batches at the frozen learner weights."""
     assert isinstance(model, nn.Module)
-    audit_behavior = debug_validation and not stale_behavior and policy_decisions > 0
+    audit_behavior = debug_validation and first_epoch and policy_decisions > 0
     policy_objective_decisions = 0
     difference_decisions = sum(sum(episode.covered) for episode in episodes)
     policy_and_difference = 0
@@ -1076,7 +1216,7 @@ def _compute_update[Step: RLOOStep](
             value_reports, did_bwd = _cohort_critic_backward(
                 critic_model, cohort, adjoint, options, critic_scales, td_targets,
                 debug_validation=debug_validation, device=device, train_history=train_history,
-                cohort_index=cohort_index, cached_critic_batches=cached_critic_batches,
+                cohort_index=cohort_index, cached_critic_batches=cached_critic_batches, visible_round=visible_round,
             )
             has_signal_grad = has_signal_grad or did_bwd
             critic_batches.extend(value_reports)
@@ -1101,7 +1241,8 @@ def _compute_update[Step: RLOOStep](
             max_width = max(max_width, width)
             values, did_bwd, batch_error, batch_pcgrad = _differentiate_device_batch(
                 blocks, difference_scale, options, adjoint, pcgrad_stops=stops,
-                debug_validation=debug_validation, audit_behavior=audit_behavior, train_history=train_history,
+                debug_validation=debug_validation, train_history=train_history,
+                audit_behavior=audit_behavior and any(block.episode.lag == 0 for block in blocks),
                 advantages_by_episode=advantages_by_episode,
                 policy_scales=policy_scales, device=device,
             )
@@ -1230,26 +1371,25 @@ def _validate_and_publish(
 def train_rloo[Step: RLOOStep](
     model: RLOOModel[Step], optimizer: AnyOptimizer, groups: Sequence[Sequence[Rollout[Step]]], *,
     options: RLOOOptions, training_memory_budget_bytes: int, auxiliary: Sequence[Sequence[Step]] = (),
-    debug_validation: bool = False, stale_behavior: bool = False,
+    debug_validation: bool = False, group_lags: Sequence[int] | None = None, visible_round: VisibleRound | None = None,
 ) -> RLOOMetrics:
     """Apply whole-run RLOO/PPO + two-timescale HL-Gauss Critic updates over one or more epochs."""
     if not isinstance(model, nn.Module):
         raise TypeError("RLOO model must be a PyTorch nn.Module")
     if type(training_memory_budget_bytes) is not int or training_memory_budget_bytes <= 0:
         raise RLOOError("Training memory planning requires a positive byte budget")
-    if stale_behavior and options.ppo_clip_epsilon is None:
-        raise RLOOError("Stale behavior rollouts require ppoClipEpsilon")
     critic_model = None
     if options.critic_value_weight:
         if not isinstance(model, _CriticRLOOModel):
             raise RLOOError("Critic updates require a model with a value head")
         critic_model = model
     episodes, tied_groups, policy_decisions = _prepare(
-        groups, auxiliary, options, debug_validation=debug_validation, stale_behavior=stale_behavior,
+        groups, auxiliary, options, debug_validation=debug_validation, group_lags=group_lags,
     )
     device = _model_device(model)
     encoder_ema = model if isinstance(model, SceneEncoderEMA) else None
     gradients_bytes = 4 * sum(param.numel() for param in model.parameters() if param.requires_grad)
+    _refresh_training_weights(model)
     memory = model.training_memory(memory_active(), gradients_bytes)
     memory_plan = _plan_recipe_update(
         model, episodes, memory=memory, budget_bytes=training_memory_budget_bytes,
@@ -1260,9 +1400,13 @@ def train_rloo[Step: RLOOStep](
     cached_critic_batches: _CriticCache = {}
     raw_advantages: dict[int, tuple[float, ...]] = {}
     td_targets: dict[int, tuple[float, ...]] = {}
+    if visible_round is not None:
+        visible_round.wait()
     if critic_model is not None:
         raw_advantages, td_targets, reused_adjoint, cached_critic_batches = _collect_critic_credit_and_targets(
             critic_model, memory_plan, options, debug_validation=debug_validation, device=device,
+            # Only Lag 0 admits a numerical comparison at identical weights.
+            visible_round=None if debug_validation and any(e.lag for e in episodes) else visible_round,
         )
     advantages_by_episode = build_policy_advantages(episodes, raw_advantages, options)
     policy_scales = compute_policy_scales(episodes, options)
@@ -1275,19 +1419,19 @@ def train_rloo[Step: RLOOStep](
 
     try:
         for epoch in range(options.update_epochs):
-            epoch_stale = stale_behavior or epoch > 0
             _zero_all_grads(model, optimizer)
             metrics, has_grads = _compute_update(
                 model, episodes, group_count=len(groups), tied_groups=tied_groups,
                 policy_decisions=policy_decisions, options=options,
                 debug_validation=debug_validation, memory_plan=memory_plan,
-                critic_model=critic_model, stale_behavior=epoch_stale,
+                critic_model=critic_model, first_epoch=epoch == 0,
                 advantages_by_episode=advantages_by_episode,
                 td_targets=td_targets,
                 policy_scales=policy_scales,
                 device=device,
                 reused_adjoint=reused_adjoint if epoch == 0 else None,
                 cached_critic_batches=cached_critic_batches if epoch == 0 else None,
+                visible_round=None if debug_validation else visible_round,
             )
             if epoch == 0:
                 reused_adjoint = None

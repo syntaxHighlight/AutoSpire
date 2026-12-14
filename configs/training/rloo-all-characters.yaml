@@ -20,9 +20,10 @@ rolloutBatchSize: 16
 rolloutBatchWaitMilliseconds: 2
 rolloutBatchWorkLimit: 65536
 onlineMaximumInFlight: 28
+rolloutSchedule: round
 maxPolicyLag: 1
 mlxCacheLimitMiB: 2048
-trainingMemoryBudgetMiB: 8192
+# trainingMemoryBudgetMiB: 8192  # 省略时 CUDA 使用总显存的 70%，上限 16 GiB
 behaviorLogProbabilityTolerance: 0.005
 
 optimizer: muon

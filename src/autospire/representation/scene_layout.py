@@ -4,10 +4,16 @@ from bisect import bisect_left
 from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING
+
+import numpy as np
+from numpy.typing import NDArray
 
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
 from autospire.recipes import DecisionRecipes, RecipeRelation
+
+if TYPE_CHECKING:
+    from autospire.engine.native_scene import NativeScene
 
 LEAF_FOLD_KINDS = (
     "affliction",
@@ -39,16 +45,35 @@ def section_ranges(sections: Sequence[tuple[str, int]]) -> dict[str, range]:
 
 
 @dataclass(frozen=True, slots=True)
+class _CompiledSceneEdges:
+    """Contiguous scene columns keyed by the model relation vocabulary."""
+
+    relation_ids: dict[str, int]
+
+    fold_depths: tuple[tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64], NDArray[np.float32]] | None, ...]
+    tag_rows: NDArray[np.int64] | None
+    tag_vals: NDArray[np.int64] | None
+    max_tag: int
+    map_src: NDArray[np.int64] | None
+    map_dst: NDArray[np.int64] | None
+    map_hops: int
+    rel_src: NDArray[np.int64] | None
+    rel_tgt: NDArray[np.int64] | None
+    rel_kind: NDArray[np.int64] | None
+    rel_pos_mod: NDArray[np.float32] | None
+
+
+@dataclass(frozen=True, slots=True)
 class SceneEncoding:
     row_count: int
     input_rows: tuple[int, ...] | None
     output_rows: tuple[int, ...] | None
-    folds: tuple[tuple[RecipeRelation, ...], ...]
-    relations: tuple[RecipeRelation, ...]
+    folds: tuple[Sequence[RecipeRelation], ...]
+    relations: Sequence[RecipeRelation]
     owner_tags: tuple[tuple[int, int], ...] = ()
     map_edges: tuple[tuple[int, int], ...] = ()
     map_hops: int = 0
-    _compiled_edges: Any = field(default=None, repr=False, compare=False, hash=False)
+    _compiled_edges: _CompiledSceneEdges | None = field(default=None, repr=False, compare=False, hash=False)
 
     def input_position(self, row: int) -> int:
         return row if self.input_rows is None else bisect_left(self.input_rows, row)
@@ -67,13 +92,14 @@ class SceneLayout:
     row_count: int
     retained: tuple[int, ...] | None
     positions: tuple[int, ...]
-    folds: tuple[tuple[RecipeRelation, ...], ...]
-    relations: tuple[RecipeRelation, ...]
+    folds: tuple[Sequence[RecipeRelation], ...]
+    relations: Sequence[RecipeRelation]
     owner_tags: tuple[tuple[int, int], ...] = ()
     map_edges: tuple[tuple[int, int], ...] = ()
     map_hops: int = 0
     action_rows: frozenset[int] = frozenset()
     noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH
+    _native: NativeScene | None = field(default=None, repr=False, compare=False, hash=False)
 
     @property
     def token_count(self) -> int:
@@ -83,6 +109,8 @@ class SceneLayout:
         return row if self.retained is None else self.positions[row]
 
     def actor_encoding(self) -> SceneEncoding:
+        if self._native is not None:
+            return self._native.actor
         if self.retained is None:
             return SceneEncoding(
                 self.row_count, None, None, self.folds, self.relations,
@@ -91,6 +119,8 @@ class SceneLayout:
         return self._encoding(self.retained, self.action_rows)
 
     def target_encoding(self, rows: tuple[int, ...]) -> SceneEncoding:
+        if self._native is not None:
+            return self._native.encode(rows)
         assert all(self.row_position(row) >= 0 for row in rows)
         return self._encoding(rows)
 
@@ -254,6 +284,10 @@ def _owner_tags(relations: Sequence[RecipeRelation]) -> tuple[tuple[int, int], .
 def scene_layout(
     decision: DecisionRecipes, *, noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
 ) -> SceneLayout:
+    if decision.native_frame is not None and decision.native_frame.view.owner:
+        from autospire.engine.native_scene import native_layout
+
+        return native_layout(decision.native_frame, noncombat_map_depth)
     row_count = decision.entities.row_count
     sections = section_ranges(decision.sections)
 

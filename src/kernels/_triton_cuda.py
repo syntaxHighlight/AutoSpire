@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import torch
@@ -199,7 +199,7 @@ def triton_affine_scan(gate: torch.Tensor, candidate: torch.Tensor, state: torch
 
 
 # ---------------------------------------------------------------------------
-# 2. Packed varlen self-attention and readout (32x32 tiles, zero-atomic bwd)
+# 2. Packed varlen self-attention and readout (zero-atomic bwd)
 # ---------------------------------------------------------------------------
 
 @triton.jit
@@ -268,12 +268,13 @@ def _triton_scene_attn_fwd(
 
 @triton.jit
 def _triton_scene_attn_bwd_dq(
-    Q, K, V, DO, LSE, DELTA, DQ,
+    Q, K, V, DO, OUT, LSE, DELTA, DQ,
     Q_OFFSETS, K_OFFSETS, TILE_SCENE, TILE_START,
     stride_qt, stride_qh, stride_qd,
     stride_kt, stride_kh, stride_kd,
     stride_vt, stride_vh, stride_vd,
     stride_dot, stride_doh, stride_dod,
+    stride_ot, stride_oh, stride_od,
     stride_lt, stride_lh,
     stride_dqt, stride_dqh, stride_dqd,
     sm_scale,
@@ -300,7 +301,12 @@ def _triton_scene_attn_bwd_dq(
     do = tl.load(DO + offs_m[:, None] * stride_dot + head_id * stride_doh + offs_d[None, :] * stride_dod,
                  mask=q_mask[:, None] & d_mask[None, :], other=0.0)
     lse = tl.load(LSE + offs_m * stride_lt + head_id * stride_lh, mask=q_mask, other=0.0)
-    delta = tl.load(DELTA + offs_m * stride_lt + head_id * stride_lh, mask=q_mask, other=0.0)
+    # This program owns all D lanes of each Q row. Reuse DO here and publish
+    # the FP32 row reductions once for the subsequent dK/dV launch.
+    out = tl.load(OUT + offs_m[:, None] * stride_ot + head_id * stride_oh + offs_d[None, :] * stride_od,
+                  mask=q_mask[:, None] & d_mask[None, :], other=0.0)
+    delta = tl.sum(out.to(tl.float32) * do.to(tl.float32), axis=1)
+    tl.store(DELTA + offs_m * stride_lt + head_id * stride_lh, delta, mask=q_mask)
 
     dq = tl.zeros([BLOCK_M, BLOCK_D], dtype=tl.float32)
     for k_start in range(k_begin, k_end, BLOCK_N):
@@ -408,6 +414,16 @@ def _unit_inner_stride(x: torch.Tensor) -> torch.Tensor:
     return x if x.stride(-1) == 1 else x.contiguous()
 
 
+class AttentionTile(NamedTuple):
+    rows: int = 32
+    columns: int = 32
+    warps: int = 4
+    stages: int = 3
+
+
+_LEARNER_TILE = AttentionTile()
+
+
 class _TritonSceneAttentionFn(torch.autograd.Function):
     @staticmethod
     def forward(
@@ -416,7 +432,7 @@ class _TritonSceneAttentionFn(torch.autograd.Function):
         q_offsets: torch.Tensor, k_offsets: torch.Tensor,
         q_scene: torch.Tensor, q_start: torch.Tensor,
         k_scene: torch.Tensor, k_start: torch.Tensor,
-        active_queries: int, active_keys: int,
+        active_queries: int, active_keys: int, tile: AttentionTile,
     ) -> torch.Tensor:
         qc, kc, vc = _unit_inner_stride(q), _unit_inner_stride(k), _unit_inner_stride(v)
         total_rows, heads, head_dim = qc.shape
@@ -433,16 +449,18 @@ class _TritonSceneAttentionFn(torch.autograd.Function):
                 out.stride(0), out.stride(1), out.stride(2),
                 lse.stride(0), lse.stride(1),
                 head_dim ** -0.5,
-                HEAD_DIM=head_dim, BLOCK_M=_ATTN_BLOCK_M, BLOCK_N=_ATTN_BLOCK_N,
+                HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
+                num_warps=tile.warps, num_stages=tile.stages,
                 BLOCK_D=block_d, IS_FP32=is_fp32,
             )
         ctx.save_for_backward(qc, kc, vc, out, lse, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start)
+        ctx.tile = tile
         ctx.active_queries = active_queries
         ctx.active_keys = active_keys
         return out
 
     @staticmethod
-    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, None, None, None, None, None, None, None, None]:
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, None, None, None, None, None, None, None, None, None]:
         (grad_output,) = grad_outputs
         qc, kc, vc, out, lse, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start = ctx.saved_tensors
         do = _unit_inner_stride(grad_output.to(qc.dtype))
@@ -454,21 +472,24 @@ class _TritonSceneAttentionFn(torch.autograd.Function):
         else:
             dk = torch.empty_like(kc)
             dv = torch.empty_like(vc)
-        delta = (out.float() * do.float()).sum(dim=-1)
+        tile = ctx.tile
+        delta = torch.empty_like(lse)
         block_d = _next_pow2_ge16(head_dim)
         is_fp32 = qc.dtype == torch.float32
         sm_scale = head_dim ** -0.5
         if q_scene.numel() > 0:
             _triton_scene_attn_bwd_dq[(q_scene.numel(), heads)](
-                qc, kc, vc, do, lse, delta, dq, q_offsets, k_offsets, q_scene, q_start,
+                qc, kc, vc, do, out, lse, delta, dq, q_offsets, k_offsets, q_scene, q_start,
                 qc.stride(0), qc.stride(1), qc.stride(2),
                 kc.stride(0), kc.stride(1), kc.stride(2),
                 vc.stride(0), vc.stride(1), vc.stride(2),
                 do.stride(0), do.stride(1), do.stride(2),
+                out.stride(0), out.stride(1), out.stride(2),
                 lse.stride(0), lse.stride(1),
                 dq.stride(0), dq.stride(1), dq.stride(2),
                 sm_scale,
-                HEAD_DIM=head_dim, BLOCK_M=_ATTN_BLOCK_M, BLOCK_N=_ATTN_BLOCK_N,
+                HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
+                num_warps=tile.warps, num_stages=tile.stages,
                 BLOCK_D=block_d, IS_FP32=is_fp32,
             )
         if k_scene.numel() > 0:
@@ -482,10 +503,11 @@ class _TritonSceneAttentionFn(torch.autograd.Function):
                 dk.stride(0), dk.stride(1), dk.stride(2),
                 dv.stride(0), dv.stride(1), dv.stride(2),
                 sm_scale,
-                HEAD_DIM=head_dim, BLOCK_M=_ATTN_BLOCK_M, BLOCK_N=_ATTN_BLOCK_N,
+                HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
+                num_warps=tile.warps, num_stages=tile.stages,
                 BLOCK_D=block_d, IS_FP32=is_fp32,
             )
-        return dq, dk, dv, None, None, None, None, None, None, None, None
+        return dq, dk, dv, None, None, None, None, None, None, None, None, None
 
 
 def _build_tile_table(starts: tuple[int, ...], block: int) -> tuple[NDArray_i32, NDArray_i32]:
@@ -515,12 +537,13 @@ def triton_scene_attention(starts: tuple[int, ...], *, device: torch.device) -> 
 
 def prepare_tiled_attention(
     query_starts: tuple[int, ...], key_starts: tuple[int, ...], *, device: torch.device,
+    tile: AttentionTile = _LEARNER_TILE,
 ) -> Callable[[], PackedAttention]:
     """Build host tiles now, deferring transfer to the thread owning the device stream."""
-    shared = query_starts is key_starts
-    indices = (np.asarray(query_starts, dtype=np.int32), *_build_tile_table(query_starts, _ATTN_BLOCK_M))
+    shared = query_starts is key_starts and tile.rows == tile.columns
+    indices = (np.asarray(query_starts, dtype=np.int32), *_build_tile_table(query_starts, tile.rows))
     if not shared:
-        indices = (*indices, np.asarray(key_starts, dtype=np.int32), *_build_tile_table(key_starts, _ATTN_BLOCK_N))
+        indices = (*indices, np.asarray(key_starts, dtype=np.int32), *_build_tile_table(key_starts, tile.columns))
 
     def bind() -> PackedAttention:
         parts = pack_indices_to_device(indices, device, dtype=torch.int32)
@@ -529,7 +552,7 @@ def prepare_tiled_attention(
 
         def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
             result = _TritonSceneAttentionFn.apply(
-                q, k, v, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start, query_starts[-1], key_starts[-1],
+                q, k, v, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start, query_starts[-1], key_starts[-1], tile,
             )
             assert isinstance(result, torch.Tensor)
             return result
@@ -587,10 +610,14 @@ def _triton_seg_readout_fwd(
     HEAD_DIM: tl.constexpr,
     BLOCK_K: tl.constexpr,
     BLOCK_D: tl.constexpr,
+    UNIFORM_QUERIES: tl.constexpr,
 ):
     q_idx = tl.program_id(0)
     head_id = tl.program_id(1)
-    scene = tl.load(QUERY_SCENE + q_idx)
+    if QUERY_SCENE is None:
+        scene = q_idx // UNIFORM_QUERIES
+    else:
+        scene = tl.load(QUERY_SCENE + q_idx)
     k_start = tl.load(KEY_OFFSETS + scene)
     k_end = tl.load(KEY_OFFSETS + scene + 1)
 
@@ -630,12 +657,13 @@ def _triton_seg_readout_fwd(
 
 @triton.jit
 def _triton_seg_readout_bwd_dq(
-    Q, K, V, DO, LSE, DELTA, DQ,
+    Q, K, V, DO, OUT, LSE, DELTA, DQ,
     KEY_OFFSETS, QUERY_SCENE,
     stride_qt, stride_qh, stride_qd,
     stride_kt, stride_kh, stride_kd,
     stride_vt, stride_vh, stride_vd,
     stride_dot, stride_doh, stride_dod,
+    stride_ot, stride_oh, stride_od,
     stride_lt, stride_lh,
     stride_dqt, stride_dqh, stride_dqd,
     sm_scale,
@@ -654,7 +682,9 @@ def _triton_seg_readout_bwd_dq(
     q_vec = tl.load(Q + q_idx * stride_qt + head_id * stride_qh + offs_d * stride_qd, mask=d_mask, other=0.0).to(tl.float32)
     do_vec = tl.load(DO + q_idx * stride_dot + head_id * stride_doh + offs_d * stride_dod, mask=d_mask, other=0.0).to(tl.float32)
     lse_val = tl.load(LSE + q_idx * stride_lt + head_id * stride_lh)
-    delta_val = tl.load(DELTA + q_idx * stride_lt + head_id * stride_lh)
+    out_vec = tl.load(OUT + q_idx * stride_ot + head_id * stride_oh + offs_d * stride_od, mask=d_mask, other=0.0)
+    delta_val = tl.sum(out_vec.to(tl.float32) * do_vec, axis=0)
+    tl.store(DELTA + q_idx * stride_lt + head_id * stride_lh, delta_val)
 
     dq_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
     for k_pos in range(k_start, k_end, BLOCK_K):
@@ -741,6 +771,29 @@ def _triton_seg_readout_bwd_dkv(
     )
 
 
+def segmented_readout_forward(
+    qc: torch.Tensor, kc: torch.Tensor, vc: torch.Tensor, key_offsets: torch.Tensor, query_scene: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Accept device-resident offsets so inference graphs need no per-batch host transfers."""
+    n_queries, heads, head_dim = qc.shape
+    out = torch.empty_like(qc)
+    lse = torch.empty((n_queries, heads), dtype=torch.float32, device=qc.device)
+    block_d = _next_pow2_ge16(head_dim)
+    if n_queries > 0:
+        _triton_seg_readout_fwd[(n_queries, heads)](
+            qc, kc, vc, out, lse, key_offsets, query_scene,
+            qc.stride(0), qc.stride(1), qc.stride(2),
+            kc.stride(0), kc.stride(1), kc.stride(2),
+            vc.stride(0), vc.stride(1), vc.stride(2),
+            out.stride(0), out.stride(1), out.stride(2),
+            lse.stride(0), lse.stride(1),
+            head_dim ** -0.5,
+            HEAD_DIM=head_dim, BLOCK_K=_READOUT_BLOCK_K, BLOCK_D=block_d,
+            UNIFORM_QUERIES=n_queries // (len(key_offsets) - 1) if query_scene is None else 0,
+        )
+    return out, lse
+
+
 class _TritonSegmentedReadoutFn(torch.autograd.Function):
     @staticmethod
     def forward(
@@ -751,21 +804,7 @@ class _TritonSegmentedReadoutFn(torch.autograd.Function):
         active_keys: int, n_k_tiles: int,
     ) -> torch.Tensor:
         qc, kc, vc = _unit_inner_stride(q), _unit_inner_stride(k), _unit_inner_stride(v)
-        n_queries, heads, head_dim = qc.shape
-        out = torch.empty_like(qc)
-        lse = torch.empty((n_queries, heads), dtype=torch.float32, device=qc.device)
-        block_d = _next_pow2_ge16(head_dim)
-        if n_queries > 0:
-            _triton_seg_readout_fwd[(n_queries, heads)](
-                qc, kc, vc, out, lse, key_offsets, query_scene,
-                qc.stride(0), qc.stride(1), qc.stride(2),
-                kc.stride(0), kc.stride(1), kc.stride(2),
-                vc.stride(0), vc.stride(1), vc.stride(2),
-                out.stride(0), out.stride(1), out.stride(2),
-                lse.stride(0), lse.stride(1),
-                head_dim ** -0.5,
-                HEAD_DIM=head_dim, BLOCK_K=_READOUT_BLOCK_K, BLOCK_D=block_d,
-            )
+        out, lse = segmented_readout_forward(qc, kc, vc, key_offsets, query_scene)
         ctx.save_for_backward(qc, kc, vc, out, lse, key_offsets, query_offsets, query_scene, tile_scene, tile_start)
         ctx.active_keys = active_keys
         ctx.n_k_tiles = n_k_tiles
@@ -786,16 +825,17 @@ class _TritonSegmentedReadoutFn(torch.autograd.Function):
         else:
             dk = torch.empty_like(kc)
             dv = torch.empty_like(vc)
-        delta = (out.float() * do.float()).sum(dim=-1).contiguous()
+        delta = torch.empty_like(lse)
         block_d = _next_pow2_ge16(head_dim)
         sm_scale = head_dim ** -0.5
         if n_queries > 0:
             _triton_seg_readout_bwd_dq[(n_queries, heads)](
-                qc, kc, vc, do, lse, delta, dq, key_offsets, query_scene,
+                qc, kc, vc, do, out, lse, delta, dq, key_offsets, query_scene,
                 qc.stride(0), qc.stride(1), qc.stride(2),
                 kc.stride(0), kc.stride(1), kc.stride(2),
                 vc.stride(0), vc.stride(1), vc.stride(2),
                 do.stride(0), do.stride(1), do.stride(2),
+                out.stride(0), out.stride(1), out.stride(2),
                 lse.stride(0), lse.stride(1),
                 dq.stride(0), dq.stride(1), dq.stride(2),
                 sm_scale,

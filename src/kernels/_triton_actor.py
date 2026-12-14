@@ -109,7 +109,7 @@ def _silu_edge(X, Rows, Scale, Kinds, Bias, Out, DX, DScale, DBias, D: tl.conste
     scale = tl.load(Scale + edge)
     sig = tl.sigmoid(x)
     if DX is None:
-        tl.atomic_add(Out + row, x * sig * scale, mask=d < D, sem="relaxed")
+        tl.atomic_add(Out + row, x * sig * scale, mask=(d < D) & (scale != 0), sem="relaxed")
     else:
         grad = tl.load(Out + row, d < D, 0.)
         dx = grad * scale * sig * (1. + x * (1. - sig))
@@ -221,8 +221,8 @@ def _relations(
     ss = tl.load(SrcScale + edge)
     ts = tl.load(TgtScale + edge)
     if DSource is None:
-        tl.atomic_add(Out + src, a * ss, mask=d < D, sem="relaxed")
-        tl.atomic_add(Out + tgt, b * ts, mask=d < D, sem="relaxed")
+        tl.atomic_add(Out + src, a * ss, mask=(d < D) & (ss != 0), sem="relaxed")
+        tl.atomic_add(Out + tgt, b * ts, mask=(d < D) & (ts != 0), sem="relaxed")
     else:
         ga = tl.load(Out + src, d < D, 0.)
         gb = tl.load(Out + tgt, d < D, 0.)
@@ -437,3 +437,54 @@ def sample_roots(
     selected = logp.new_empty(rows)
     _draw_roots[(rows,)](cdf, uniforms, starts, logp, ordinals, selected, width, 128)
     return ordinals, selected
+
+
+@triton.jit
+def _root_pairs(
+    Context, Keys, Operations, Roles, Categories, Scalar, Position, Pairs, Arguments, Out,
+    D: tl.constexpr, BLOCK: tl.constexpr,
+):
+    row = tl.program_id(0)
+    d = tl.arange(0, BLOCK)
+    mask = d < D
+    fields = Pairs + 4 * row
+    op = tl.load(fields)
+    summary = tl.load(fields + 1)
+    first = tl.load(fields + 2)
+    stop = tl.load(fields + 3)
+    action = tl.load(Operations + op * D + d, mask, 0.).to(tl.float32)
+    for j in range(first, stop):
+        kind = tl.load(Arguments + 3 * j)
+        role = tl.load(Arguments + 3 * j + 1)
+        value = tl.load(Arguments + 3 * j + 2)
+        if kind == 0:
+            operand = tl.load(Context + value * D + d, mask, 0.).to(tl.float32)
+        elif kind == 1:
+            operand = tl.load(Keys + value * D + d, mask, 0.).to(tl.float32)
+        elif kind == 2:
+            operand = value.to(tl.float32) * tl.load(Scalar + d, mask, 0.).to(tl.float32)
+        elif kind == 3:
+            operand = tl.load(Categories + value * D + d, mask, 0.).to(tl.float32)
+        else:
+            angle = value * tl.exp((d // 2).to(tl.float32) * (-18.420680743952367 / D))
+            embedding = tl.where(d % 2 == 0, tl.sin(angle), tl.cos(angle))
+            operand = embedding * tl.load(Position + d, mask, 0.).to(tl.float32)
+        action += libdevice.tanh(tl.load(Roles + role * D + d, mask, 0.).to(tl.float32) + operand)
+    dst = Out + row * 2 * D + d
+    tl.store(dst, action, mask)
+    tl.store(dst + D, tl.load(Context + summary * D + d, mask, 0.), mask)
+
+
+def root_pairs(
+    context: torch.Tensor, keys: torch.Tensor, operations: torch.Tensor, roles: torch.Tensor,
+    categories: torch.Tensor, scalar: torch.Tensor, position: torch.Tensor, pairs: torch.Tensor, arguments: torch.Tensor,
+) -> torch.Tensor:
+    """Assemble one [action, summary] row per program, without an operand scatter."""
+    width = context.shape[1]
+    rows = pairs.numel() // 4
+    out = context.new_empty((rows, 2 * width), dtype=torch.float32)
+    _root_pairs[(rows,)](
+        context.contiguous(), keys.contiguous(), operations, roles, categories, scalar, position, pairs, arguments,
+        out, width, triton.next_power_of_2(width),
+    )
+    return out

@@ -1,5 +1,6 @@
 """Validation for the current scene-model and RLOO configuration."""
 
+import os
 from dataclasses import dataclass
 from fractions import Fraction
 from math import isfinite
@@ -17,7 +18,7 @@ from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng
 type Precision = Literal["float32", "bfloat16"]
 type EmbeddingNormalization = Literal["none", "rmsnorm"]
 
-RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-visible-scene-v8"
+RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-visible-scene-v9"
 MOONLIGHT_MUON_KIND = "moonlight-muon"
 DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
 MIN_ADAM_EPSILON = float.fromhex("0x1p-126")
@@ -69,6 +70,28 @@ def integer(fields: JSONObject, key: str, default: int | None = None, *, minimum
 
 def _optional_integer(fields: JSONObject, key: str, *, minimum: int = 1) -> int | None:
     return None if fields.get(key) is None else integer(fields, key, minimum=minimum)
+
+
+def _training_budget_mib(fields: JSONObject) -> int:
+    configured = _optional_integer(fields, "trainingMemoryBudgetMiB")
+    override = os.environ.get("AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB")
+    if override is not None:
+        if not override.isdecimal() or int(override) < 1:
+            raise ValueError("AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB must be a positive integer")
+        return int(override)
+    if configured is not None:
+        return configured
+
+    from torch import cuda
+
+    from kernels.torch_device import default_device
+
+    device = default_device()
+    if device.type != "cuda":
+        return DEFAULT_TRAINING_MEMORY_BUDGET_MIB
+    # Leave headroom for CUDA graphs, the overlapping Actor and allocator fragmentation.
+    total_mib = cuda.get_device_properties(device).total_memory >> 20
+    return min(16_384, total_mib * 7 // 10)
 
 
 def real(fields: JSONObject, key: str, default: float | None = None, *, minimum: float = 0) -> float:
@@ -509,9 +532,19 @@ class TrainingConfig:
             "rngImplementation": NATIVE_RNG_IMPLEMENTATION,
         }
         evaluation = fields.get("evaluation")
-        for key in ("rounds", "groupsPerRound", "rolloutConcurrency"):
-            integer(fields, key)
+        integer(fields, "rounds")
+        groups = integer(fields, "groupsPerRound")
+        group_size = integer(fields, "groupSize", minimum=2)
+        concurrency = integer(fields, "rolloutConcurrency")
         max_policy_lag = integer(fields, "maxPolicyLag", 0, minimum=0)
+        schedule = fields.get("rolloutSchedule", "round")
+        if schedule not in ("round", "streaming"):
+            raise ValueError("rolloutSchedule must be round or streaming")
+        if schedule == "streaming":
+            if max_policy_lag not in (1, 2):
+                raise ValueError("streaming requires maxPolicyLag 1 or 2")
+            if concurrency % group_size or concurrency > groups * group_size:
+                raise ValueError("streaming requires rolloutConcurrency to fit whole groups within one update")
         update_epochs = integer(fields, "updateEpochs", 1, minimum=1)
         ppo_clip_epsilon = real(fields, "ppoClipEpsilon") if fields.get("ppoClipEpsilon") is not None else None
         if ppo_clip_epsilon is not None and ppo_clip_epsilon <= 0:
@@ -520,8 +553,7 @@ class TrainingConfig:
             raise ValueError("maxPolicyLag > 0 or updateEpochs > 1 requires a positive ppoClipEpsilon")
         if real(fields, "sceneEncoderEmaDecay", 0.98) >= 1:
             raise ValueError("sceneEncoderEmaDecay must be in [0, 1)")
-        memory_budget_mib = integer(fields, "trainingMemoryBudgetMiB", DEFAULT_TRAINING_MEMORY_BUDGET_MIB)
-        integer(fields, "groupSize", minimum=2)
+        memory_budget_mib = _training_budget_mib(fields)
         if integer(fields, "trainingSeed", minimum=0) >= 2**64:
             raise ValueError("trainingSeed exceeds the unsigned 64-bit range")
         for key in ("rolloutBatchSize", "rolloutBatchWorkLimit", "onlineMaximumInFlight"):
@@ -573,6 +605,10 @@ class TrainingConfig:
     @property
     def max_policy_lag(self) -> int:
         return integer(self.fields, "maxPolicyLag", 0, minimum=0)
+
+    @property
+    def rollout_schedule(self) -> str:
+        return string(self.fields, "rolloutSchedule", "round")
 
     def optimizer_configuration(self) -> JSONObject:
         return _optimizer_configuration(self.fields)

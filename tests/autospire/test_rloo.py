@@ -203,8 +203,8 @@ def test_rloo_critic_uses_hl_gauss_td_lambda_and_unbiased_gae(balanced: bool) ->
             critic_value_reduction="balancedByPhase" if balanced else "perDecision",
         ),
     )
-    # 4 decisions in frozen forward + 4 decisions in backward.
-    assert model._critic_decisions == 8
+    # The target logits also drive the backward pass.
+    assert model._critic_decisions == 4
     mc_targets = (0.75, 0.60)
     mc_residuals = tuple(v - t for v, t in zip(init_values, mc_targets, strict=True))
     assert metrics.tied_group_count == 1 and metrics.policy_objective_decision_count == metrics.critic_decisions == 4
@@ -238,7 +238,7 @@ def test_rloo_critic_value_gradient_reaches_shared_parameters_and_causal_history
         options=RLOOOptions(difference_weight=0, critic_value_weight=0.5, critic_credit_weight=1, combat_lambda=0),
     )
     assert metrics.device_batch_count == 2 and metrics.critic_device_batch_count == 1
-    assert model._critic_decisions == 8
+    assert model._critic_decisions == 4
     assert _adam_moment(optimizer, model.weight) != 0.0
     assert _adam_moment(optimizer, model.history_weight) != 0.0
     assert _adam_moment(optimizer, model.value_weight) != 0.0
@@ -288,7 +288,7 @@ def test_rloo_only_batches_selected_actor_steps_and_keeps_all_critic_steps() -> 
     assert metrics.critic_device_batch_count == 1
     assert metrics.policy_objective_decision_count == 2
     assert metrics.critic_decisions == 6
-    assert model._critic_decisions == 12
+    assert model._critic_decisions == 6
     assert _adam_step(optimizer, model.weight) == 1
 
 
@@ -389,6 +389,7 @@ def test_critic_predictions_preserve_episode_order_across_device_batches(monkeyp
             model, optimizer, groups, training_memory_budget_bytes=_LARGE_BUDGET,
             options=RLOOOptions(difference_weight=0, critic_value_weight=0.5, critic_credit_weight=1.0),
         )
+        assert model._critic_decisions == (5 if metrics.critic_device_batch_count == 1 else 10)
         return metrics.critic_device_batch_count, (
             metrics.loss, metrics.policy_loss, _adam_moment(optimizer, model.value_weight), _adam_moment(optimizer, model.weight),
         )
@@ -514,12 +515,12 @@ def test_lagged_rloo_requires_ppo_clip_epsilon() -> None:
     with pytest.raises(RLOOError, match="ppoClipEpsilon"):
         train_rloo(
             model, optimizer, groups, options=RLOOOptions(difference_weight=0),
-            training_memory_budget_bytes=_LARGE_BUDGET, stale_behavior=True,
+            training_memory_budget_bytes=_LARGE_BUDGET, group_lags=(1,),
         )
 
     metrics = train_rloo(
         model, optimizer, groups, options=RLOOOptions(difference_weight=0, ppo_clip_epsilon=0.2),
-        training_memory_budget_bytes=_LARGE_BUDGET, stale_behavior=True, debug_validation=True,
+        training_memory_budget_bytes=_LARGE_BUDGET, group_lags=(1,), debug_validation=True,
     )
     assert metrics.max_behavior_log_probability_error is None
     assert metrics.ppo_clip_fraction == pytest.approx(1.0)
@@ -754,7 +755,7 @@ def test_rloo_widens_history_cohorts_for_short_actor_scenes(
     groups = (tuple(Rollout(tuple(_Step(True, 1, scene_rows=scene_rows) for _ in range(length)),
                             float(length), (-2,) * length)
                     for length, scene_rows in zip(episode_lengths, scene_lengths, strict=True)),)
-    episodes, _, _ = _prepare(groups, (), RLOOOptions(), debug_validation=False, stale_behavior=False)
+    episodes, _, _ = _prepare(groups, (), RLOOOptions(), debug_validation=False)
     memory = replace(model.training_memory(0, 4), history_slots=12, history_layers=4)
     plan = _plan_recipe_update(model, episodes, memory=memory, budget_bytes=_LARGE_BUDGET,
                                optimizer_peak_bytes=memory.optimizer_peak(muon=False))
@@ -986,6 +987,8 @@ def test_history_graph_reuse_matches_replay_and_refreshes_after_ppo_step() -> No
 
     baseline, baseline_optimizer, reference = run(False)
     actual, optimizer, result = run(True)
+    # One frozen credit pass followed by both PPO epochs.
+    assert actual._critic_decisions == baseline._critic_decisions == 18
     assert baseline.grad_modes == [False, True, False, True]
     assert actual.grad_modes == [True, True] and actual.preparations == 1
     assert result.loss == pytest.approx(reference.loss)
@@ -1014,3 +1017,38 @@ def test_history_replays_when_activation_and_policy_do_not_fit_together() -> Non
     assert result.device_batch_count == result.history_adjoint_cohort_count == 1
     assert result.estimated_peak_active_bytes is not None and result.estimated_peak_active_bytes <= _LARGE_BUDGET
     assert _adam_moment(optimizer, model.history_weight) != 0
+
+
+@pytest.mark.parametrize("lag", [1, 2])
+def test_mixed_policy_lags_audit_only_fresh_groups_and_clip_all_choices(lag: int) -> None:
+    model = _Model()
+    optimizer = Adam(model.parameters())
+    options = RLOOOptions(difference_weight=0, ppo_clip_epsilon=0.2, behavior_log_probability_tolerance=0.005)
+    stale = (Rollout((_Step(True, 2),), 1, (-2 - log(4),)), Rollout((_Step(True, 1),), 0, (-2 + log(2),)))
+    current = (Rollout((_Step(True, 2),), 1, (-2.001,)), Rollout((_Step(True, 1),), 0, (-2,)))
+    with pytest.raises(RLOOBehaviorAuditError) as failure:
+        train_rloo(
+            model, optimizer, (stale, stale), group_lags=(lag, 0), options=options,
+            training_memory_budget_bytes=_LARGE_BUDGET, debug_validation=True,
+        )
+    assert failure.value.episode_index == 2
+    assert _adam_step(optimizer, model.weight) == 0
+    metrics = train_rloo(
+        model, optimizer, (stale, current), group_lags=(lag, 0), options=options,
+        training_memory_budget_bytes=_LARGE_BUDGET, debug_validation=True,
+    )
+    assert metrics.group_count == 2 and metrics.did_update
+    assert metrics.max_behavior_log_probability_error == pytest.approx(0.001, abs=1e-7)
+    assert metrics.ppo_clip_fraction == pytest.approx(0.5)
+    assert metrics.approx_kl == pytest.approx((3 - log(4) - 0.5 + log(2) + exp(0.001) - 1.001) / 4)
+
+
+@pytest.mark.parametrize("lags", [(), (0, 1), (-1,)])
+def test_policy_lags_must_match_groups(lags: tuple[int, ...]) -> None:
+    model = _Model()
+    run = Rollout((_Step(True, 2),), 1, (-2,))
+    with pytest.raises(RLOOError, match="policy lag per group"):
+        train_rloo(
+            model, Adam(model.parameters()), ((run, run),), group_lags=lags, options=RLOOOptions(),
+            training_memory_budget_bytes=_LARGE_BUDGET,
+        )

@@ -21,7 +21,7 @@ from autospire.json_types import JSONObject, JSONValue, load_json
 if TYPE_CHECKING:
     from torch import Tensor
 
-_FORMAT = "autospire-checkpoint-v2"
+_FORMAT = "autospire-checkpoint-v3"
 _MANIFEST = "checkpoint.json"
 _WEIGHTS = "model.safetensors"
 _OPTIMIZER = "optimizer.safetensors"

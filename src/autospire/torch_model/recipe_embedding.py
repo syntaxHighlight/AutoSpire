@@ -82,14 +82,34 @@ class EntityRecipeEncoder(nn.Module):
         """Lay out all groups consecutively, retaining their row counts for routing."""
         return prepare_recipe_batch(rows)
 
+    def _embedding_weight(self) -> torch.Tensor:
+        if self._frozen and self._frozen_embedding is not None and not torch.is_grad_enabled():
+            return self._frozen_embedding
+        return self.embedding.weight.to(self.embedding_compute_dtype)
+
+    def encode_static(
+        self, indices: torch.Tensor, offsets: torch.Tensor, coefficients: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Encode a fixed actor bucket. Padded rows repeat the terminal CSR offset."""
+        weight = self._embedding_weight()
+        if weight.is_cuda:
+            from kernels._triton_embedding import embedding_bag
+
+            rows = embedding_bag(indices, weight, offsets, coefficients)
+        else:
+            # The reference operator expects an exactly sized term buffer.
+            terms = int(offsets[-1])
+            rows = F.embedding_bag(
+                indices[:terms], weight, offsets, mode="sum", include_last_offset=True,
+                per_sample_weights=None if coefficients is None else coefficients[:terms].to(weight.dtype),
+            )
+        return self._project(rows)
+
     def encode_prepared(self, batch: PreparedRecipeBatch, columns: DeviceColumns | None = None) -> torch.Tensor:
         device = self.embedding.weight.device
         if not batch.indices.size:
             return torch.zeros((batch.row_count, self.width), dtype=self.compute_dtype, device=device)
-        if self._frozen and self._frozen_embedding is not None and not torch.is_grad_enabled():
-            weight = self._frozen_embedding
-        else:
-            weight = self.embedding.weight.to(self.embedding_compute_dtype)
+        weight = self._embedding_weight()
         if columns is None:
             indices, offsets = pack_indices_to_device((batch.indices, batch.offsets), device, dtype=torch.long)
             coefficients = (
@@ -102,6 +122,9 @@ class EntityRecipeEncoder(nn.Module):
         rows = F.embedding_bag(
             indices, weight, offsets, mode="sum", per_sample_weights=coefficients, include_last_offset=True,
         )
+        return self._project(rows)
+
+    def _project(self, rows: torch.Tensor) -> torch.Tensor:
         if self.projection is not None:
             rows = policy_linear(self.projection, rows)
         if self.normalization is not None:

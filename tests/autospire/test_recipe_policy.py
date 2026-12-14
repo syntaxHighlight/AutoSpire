@@ -1385,9 +1385,8 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: t
             assert block.self_norm.eps is not None and block.feed_forward_norm.eps is not None
             norm = rms(expected, block.self_norm.weight, block.self_norm.eps).to(dtype)
             q, k, v = [
-                (norm @ projection.weight.to(dtype).T).reshape(len(lengths), 16, 2, 8).transpose(1, 2)
-                for projection in (block.self_attention.query_proj, block.self_attention.key_proj,
-                                   block.self_attention.value_proj)
+                (norm @ matrix.to(dtype).T).reshape(len(lengths), 16, 2, 8).transpose(1, 2)
+                for matrix in block.self_attention.qkv_proj.weight.chunk(3)
             ]
             attended = F.scaled_dot_product_attention(q, k, v, attn_mask=valid[:, None, None, :], scale=8**-0.5)
             attended = torch.where(valid[:, :, None], attended.transpose(1, 2).reshape(tokens.shape), 0)
@@ -1419,9 +1418,9 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: t
     assert actual.dtype == torch.float32
     for block in model.scene.blocks:
         assert isinstance(block, TransformerLayer)
-        weight_grad = block.self_attention.query_proj.weight.grad
+        weight_grad = block.self_attention.qkv_proj.weight.grad
         assert weight_grad is not None and weight_grad.dtype == torch.float32
-        assert torch.linalg.vector_norm(weight_grad).item() > 0
+        assert all(torch.linalg.vector_norm(grad).item() > 0 for grad in weight_grad.chunk(3))
     np.testing.assert_array_equal(_np(token_gradient[sum(lengths):].float()), 0)
     expected_rows = torch.cat([row[:length] for row, length in zip(expected, lengths, strict=True)], dim=0)
     np.testing.assert_allclose(_np(actual[:sum(lengths)]), _np(expected_rows), atol=tolerance, rtol=tolerance)
@@ -1458,7 +1457,7 @@ def test_frozen_cache_matches_uncached_decisions_and_refreshes_on_load_weights()
     model.enable_frozen_cache()
     model.disable_frozen_cache()
     _, grads = _value_and_grads(model, lambda: torch.sum(model.decisions((prepared,), (None,))[0].root_log_probs))
-    assert bool(torch.any(grads["scene.blocks.0.self_attention.query_proj.weight"] != 0).item())
+    assert bool(torch.any(grads["scene.blocks.0.self_attention.qkv_proj.weight"].chunk(3)[0] != 0).item())
     assert bool(torch.any(grads["operation_embeddings.weight"] != 0).item())
 
 
@@ -1483,7 +1482,7 @@ def test_independent_successor_block_isolates_final_norm_from_difference_loss() 
     assert bool(torch.isfinite(loss).item())
     # scene.final_norm belongs exclusively to policy heads; difference loss must never touch it.
     assert bool(torch.all(grads["scene.final_norm.weight"] == 0).item())
-    assert bool(torch.any(grads["successor_blocks.0.self_attention.query_proj.weight"] != 0).item())
+    assert bool(torch.any(grads["successor_blocks.0.self_attention.qkv_proj.weight"].chunk(3)[0] != 0).item())
     assert bool(torch.any(grads["successor_norm.weight"] != 0).item())
     assert bool(torch.any(grads["successor_out.weight"] != 0).item())
     # Shared trunk blocks A and B still receive gradients through the successor input path.
@@ -2130,7 +2129,8 @@ def test_root_batch_shares_one_column_upload_and_rebinds_on_replay(backend: str,
             if backend == "cpu":
                 binding.setattr(rp, "use_actor_kernels", lambda _: True)
             root = plan.bind(model.device)
-        assert acquire.call_count == 1
+        assert plan.transfer is not None
+        assert acquire.call_count == (1 if plan.transfer._slab is None else 0)
         assert root.history is not None and root.history.records is not None
         columns = root.uploaded
         assert columns is not None and columns is root.history.uploaded

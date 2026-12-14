@@ -11,7 +11,7 @@ from autospire import public_decision_pb as wire
 from autospire.config import CriticConfig
 from autospire.critic_inputs import CriticInputs
 from autospire.recipes import DecisionRecipes
-from autospire.torch_model.layers import TransformerLayer
+from autospire.torch_model.layers import TransformerLayer, TransformerStack, refresh_training_weights
 from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep, RecipeTargets
 
 
@@ -36,17 +36,19 @@ def _step() -> RecipeStep:
 class _WeightCasts(TorchDispatchMode):
     """Identify parameter casts and QKV concatenations independently of activation shapes."""
 
-    def __init__(self, policy: RecipePolicy) -> None:
+    def __init__(self, policy: RecipePolicy | TransformerStack) -> None:
         super().__init__()
         self.sources = {p.data_ptr() for p in policy.parameters()}
-        if policy._scene_teacher is not None:
+        if isinstance(policy, RecipePolicy) and policy._scene_teacher is not None:
             self.sources.update(p.data_ptr() for p in policy._scene_teacher.entities.parameters())
         self.concatenated: list[torch.Tensor] = []
         self.casts: list[torch.Size] = []
 
     def __torch_dispatch__(self, func: Any, types: Any, args: Any = (), kwargs: Any = None) -> Any:
         result = func(*args, **(kwargs or {}))
-        if func == torch.ops.aten.cat.default and all(t.data_ptr() in self.sources for t in args[0]):
+        if func == torch.ops.aten.cat.default and all(
+            t.untyped_storage().data_ptr() in self.sources for t in args[0]
+        ):
             self.concatenated.append(result)  # Keep the allocator from recycling a tracked address.
             self.sources.add(result.data_ptr())
         if func in (torch.ops.aten._to_copy.default, torch.ops.aten.copy_.default):
@@ -199,3 +201,31 @@ def test_cuda_actor_replay_and_critic_do_not_recast_parameters(monkeypatch: pyte
             await actor.run(profile)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_training_weights_avoid_microbatch_projection_casts_and_concatenations(device: str) -> None:
+    stack = TransformerStack(
+        32, 4, 2, 64, expert_layers=(0,), shared_hidden=16, expert_hidden=32, characters=("A", "B"),
+    ).to(device)
+    x = torch.randn(45, 32, device=device)
+
+    def run() -> None:
+        stack.packed(
+            x, lambda q, k, v: q + k + v, compute_dtype=torch.bfloat16, normalize=False,
+            character_slices=(("A", 0, 22), ("B", 22, 45)), layer_order=(0, 1, 0),
+        ).sum().backward()
+
+    with _WeightCasts(stack) as eager:
+        run()
+    assert (96, 32) in eager.casts
+    with _WeightCasts(stack) as refresh:
+        refresh_training_weights(stack)
+    assert refresh.concatenated
+    with _WeightCasts(stack) as training:
+        run()
+        run()
+    assert not training.casts
+    assert not training.concatenated

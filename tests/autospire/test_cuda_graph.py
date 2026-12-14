@@ -478,3 +478,135 @@ def test_capture_exception_does_not_publish(monkeypatch: pytest.MonkeyPatch) -> 
         assert stack.packed_cuda_graph(tokens, (0, 20), compute_dtype=torch.bfloat16, cached_qkv=weights) is not None
     stack.cpu()
     assert stack.cuda_graph_stats()["entries"] == 0
+
+
+def _whole_policy(device: str) -> RecipePolicy:
+    policy = RecipePolicy(
+        32, 64, operations=("play", "end"), roles=("source",), compute_dtype=torch.bfloat16,
+        history_slots=2, heads=4, schedule="AB | C", character_experts=CharacterExpertsConfig(
+            layers="B", shared_width=64, expert_width=32, characters=("IRONCLAD", "SILENT"),
+        ),
+    ).to(device).eval()
+    policy.enable_frozen_cache()
+    return policy
+
+
+@pytest.fixture
+def cpu_actor_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from autospire.torch_model.actor_graph import _Host
+
+    # Exercise the actual slab layout on CPU, including reinterpretation of FP32 fields.
+    monkeypatch.setattr(_Host, "allocate", lambda n, b: _Host(torch.empty(n, dtype=torch.int32), torch.empty(2, b), Mock()))
+
+
+def test_whole_actor_double_buffer_and_visible_permutation(cpu_actor_host: None) -> None:
+    from autospire.torch_model.actor_graph import ActorGraphs
+
+    model = _whole_policy("cpu")
+    graphs = ActorGraphs(model, 8)
+    items = [model.prepare_decision(_make_decision(list(range(i + 2))), character=char)
+             for i, char in enumerate(("SILENT", "IRONCLAD", "SILENT"))]
+    root = model.prepare_root_batch(items, [42, 43, 44], None, resident=True)
+    first = graphs.prepare(root, [5, 2, 6])
+    assert first is not None
+    saved = first.host.inputs.clone()
+    second = graphs.prepare(root, [1, 0, 3])
+    assert second is not None and second.host is not first.host
+    torch.testing.assert_close(first.host.inputs, saved)
+    columns = saved.split([size for size, _ in first.layout])
+    assert columns[0][:4].tolist() == [5, 2, 6, -1]
+    np.testing.assert_array_equal(columns[-1].view(torch.float32)[:3].numpy(), root.sampling.uniforms)
+    assert root.plan.output_spans == ((0, 5), (12, 18), (5, 12))
+    assert columns[7][:12].tolist() == [0, 3, 4, 12, 15, 16, 17, 5, 8, 9, 10, 11]
+    assert columns[6][:5].tolist() == [0, 1, 2, 33, 34]
+    third = graphs.prepare(root, [0, 2, 6])
+    assert third is not None and third.host is first.host
+    assert graphs.prepare(root, list(range(33))) is None
+
+
+def test_whole_actor_resident_csr(cpu_actor_host: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    from autospire.recipes import RecipeRows
+    from autospire.torch_model import recipe_policy
+    from autospire.torch_model.actor_graph import ActorGraphs
+
+    model = _whole_policy("cpu")
+    graphs = ActorGraphs(model, 8)
+    frame = _make_decision([4, 7])
+    mixed = replace(frame, entities=RecipeRows(
+        2, np.array([0, 0, 3], np.uint16), np.array([1, 2, 6], np.uint16),
+        np.array([0.5, -1], np.float32), np.array([0, 2], np.uint32),
+    ))
+    items = [model.prepare_decision(f, character="SILENT") for f in (mixed, frame, mixed)]
+    keys = [0, 1, 2]
+    eager = model.prepare_root_batch(items, keys, None)
+    with monkeypatch.context() as patch:
+        patch.setattr(recipe_policy, "concat_prepared_recipe_batches", lambda _: pytest.fail("intermediate CSR"))
+        root = model.prepare_root_batch(items, keys, None, resident=True)
+        static = graphs.prepare(root, keys)
+    assert static is not None
+    cols = static.host.inputs.split([size for size, _ in static.layout])
+    assert cols[1][:8].tolist() == [1, 2, 6, 4, 7, 1, 2, 6]
+    assert cols[2][:6].tolist() == [0, 0, 3, 4, 5, 5]
+    assert cols[2][6:].eq(8).all()
+    assert cols[3].view(torch.float32)[:8].tolist() == [0.5, 1, -1, 1, 1, 0.5, 1, -1]
+    # The dedicated benchmark path consumes the reference batch. A sealed
+    # graph miss consumes the original pieces through eager execution.
+    dedicated = graphs.prepare(eager, keys, dedicated=True)
+    assert dedicated is not None and dedicated.host is not static.host
+    other = dedicated.host.inputs.split([size for size, _ in dedicated.layout])
+    for i in (1, 2, 3):
+        torch.testing.assert_close(other[i][:8], cols[i][:8])
+    torch.testing.assert_close(model._encoded_entities(items, root), model._encoded_entities(items, eager))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
+def test_whole_actor_capture_replay_seal_prefix_and_refresh() -> None:
+    from autospire.torch_model.actor_graph import ActorGraphs
+    from autospire.torch_model.visible_round import VisibleRound
+
+    torch.manual_seed(214)
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        model = _whole_policy("cuda")
+        graphs = ActorGraphs(model, 32)
+        frame = wire.DecisionRecipes(
+            revision="choice", vocabulary_id="test",
+            entities=wire.RecipeRows(row_count=2, offsets_u32=pack("<III", 0, 1, 2), indices_u32=pack("<II", 1, 2)),
+            routes=wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(rows=[0, 1], minimum=1, maximum=2, ordered=True)),
+        )
+        choice = model.prepare_decision(DecisionRecipes.from_wire(frame, revision="choice", table_size=32), character="SILENT")
+        ordinary = model.prepare_decision(_make_decision([2, 5, 7]), character="IRONCLAD")
+        visible = VisibleRound(model.device, 64, 2, 128)
+        model.scene.begin_graph_warmup()
+        for i, items in enumerate(([choice], [ordinary, choice, ordinary], [ordinary] * 16)):
+            keys = list(range(len(items)))
+            root = model.prepare_root_batch(items, keys, None, resident=True)
+            static = graphs.prepare(root, keys)
+            assert static is not None
+            reference = model.decisions(items, [None] * len(items), readouts=graphs.pool.latest[:len(items)].flatten(0, 1))
+            expected, logps = model.sample_roots_arrays(reference, keys)
+            samples = graphs.sample(static, root, items, visible)
+            assert samples is not None
+            assert [s[0] for s in samples] == expected.tolist()
+            torch.testing.assert_close(torch.tensor([s[1] for s in samples]), logps.cpu(), atol=.005, rtol=0)
+            if i == 0:
+                retained = samples[0][2]
+                tokens = retained.context_tokens.clone()
+                preview = retained.entity_keys.clone()
+                model.scene.seal_cuda_graphs()
+                model.operation_embeddings.weight.mul_(0.1)
+                model.entities.embedding.weight.add_(0.1)
+                model._refresh_frozen_cache()
+            else:
+                torch.testing.assert_close(retained.context_tokens, tokens)
+                torch.testing.assert_close(retained.entity_keys, preview)
+        root = model.prepare_root_batch([ordinary] * 17, list(range(17)), None, resident=True)
+        miss = graphs.prepare(root, list(range(17)))
+        assert miss is not None and graphs.sample(miss, root, [ordinary] * 17, None) is None
+        stats = model.scene.cuda_graph_stats()
+        assert stats["captures"] == 1 and stats["hits"] == 2 and stats["fallbacks"] == 1

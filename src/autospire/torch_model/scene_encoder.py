@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from itertools import accumulate
 
 import numpy as np
@@ -13,35 +14,19 @@ from numpy.typing import NDArray
 from torch import nn
 
 from autospire.engine.native_batch import Segment, relocate
-from autospire.representation.scene_layout import LEAF_FOLD_KINDS, SceneEncoding
+from autospire.representation.scene_layout import LEAF_FOLD_KINDS, SceneEncoding, _CompiledSceneEdges
 from kernels.actor import use_scene_kernels
 from kernels.torch_device import DeviceColumns, to_device
 
 from .layers import policy_linear, policy_norm, select_rows, sinusoidal_positions
 
 _FOLD_KIND_IDS = {kind: idx for idx, kind in enumerate(LEAF_FOLD_KINDS)}
-
-
-@dataclass(frozen=True, slots=True)
-class _CompiledSceneEdges:
-    """Pre-vectorized per-scene NumPy edge arrays built on prepare worker threads."""
-
-    fold_depths: tuple[tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64], NDArray[np.float32]] | None, ...]
-    tag_rows: NDArray[np.int64] | None
-    tag_vals: NDArray[np.int64] | None
-    max_tag: int
-    map_src: NDArray[np.int64] | None
-    map_dst: NDArray[np.int64] | None
-    map_hops: int
-    rel_src: NDArray[np.int64] | None
-    rel_tgt: NDArray[np.int64] | None
-    rel_kind: NDArray[np.int64] | None
-    rel_pos_mod: NDArray[np.float32] | None
+_OWNER_TAGS = 64
 
 
 def _compile_scene_edges(layout: SceneEncoding, relation_ids: dict[str, int]) -> _CompiledSceneEdges:
     cached = layout._compiled_edges
-    if isinstance(cached, _CompiledSceneEdges):
+    if isinstance(cached, _CompiledSceneEdges) and cached.relation_ids == relation_ids:
         return cached
     kind_ids_map = _FOLD_KIND_IDS
     fold_depths: list[tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64], NDArray[np.float32]] | None] = []
@@ -86,6 +71,7 @@ def _compile_scene_edges(layout: SceneEncoding, relation_ids: dict[str, int]) ->
         rel_pos_mod = None
 
     compiled = _CompiledSceneEdges(
+        relation_ids=relation_ids,
         fold_depths=tuple(fold_depths),
         tag_rows=tag_rows,
         tag_vals=tag_vals,
@@ -122,7 +108,7 @@ def _scatter_weighted(
 @dataclass(frozen=True, slots=True, eq=False)
 class PreparedScene:
     starts: tuple[int, ...]
-    indices: NDArray[np.int64] | None
+    indices: NDArray[np.int64] | NDArray[np.int32] | None
     lengths: list[int]
     weights: NDArray[np.float32] | None
     sizes: list[int]
@@ -130,6 +116,79 @@ class PreparedScene:
     owner: tuple[int, int, int] | None
     maps: list[tuple[int, int, int, int]]
     relations: tuple[int, int, int, int, int, int, int] | None
+
+
+@lru_cache(maxsize=8)
+def _scene_bucket(rows: int) -> PreparedScene:
+    """Static column layout. Edge counts never contribute a graph cache key."""
+    lengths: list[int] = []
+    sizes: list[int] = []
+
+    def stage(capacity: int, integers: int, floats: int) -> tuple[int, int]:
+        i, f = len(lengths), len(sizes)
+        lengths.extend([capacity] * integers)
+        sizes.extend([capacity] * floats)
+        return i, f
+
+    # Most folds are first-level parameters. Reserve smaller, independent
+    # levels for nested previews, and enough map edges for a lone travel step.
+    folds = []
+    for capacity in (max(16, rows * 3 // 8), max(8, rows // 16), max(8, rows // 32)):
+        i, f = stage(capacity, 3, 2)
+        folds.append((i, i + 1, i + 2, f, f + 1))
+    i, _ = stage(max(16, rows // 4), 2, 0)
+    owner = (i, i + 1, _OWNER_TAGS)
+    maps = []
+    for _hop in range(3):
+        i, f = stage(max(96, rows // 4), 2, 2)
+        maps.append((i, i + 1, f, f + 1))
+    edges = max(16, rows // 2)
+    i, f = stage(edges, 3, 3)
+    relations = (i, i + 1, i + 2, f, f + 1, f + 2, edges)
+    return PreparedScene((0, rows), None, lengths, None, sizes, folds, owner, maps, relations)
+
+
+def pad_scene(scene: PreparedScene, rows: int) -> PreparedScene | None:
+    """Pad relocated scene columns for replay. Return None on any bucket miss.
+
+    Only the encoded rows are used by the static actor. Original per-scene
+    boundaries live in the caller's gather plan and action routes.
+    """
+    shape = _scene_bucket(rows)
+    if (scene.starts[-1] >= rows or len(scene.folds) > len(shape.folds) or len(scene.maps) > len(shape.maps)
+            or (scene.owner is not None and scene.owner[2] > _OWNER_TAGS)):
+        return None
+    assert shape.owner is not None and shape.relations is not None
+    stages = [
+        *((src, dst, 3) for src, dst in zip(scene.folds, shape.folds, strict=False)),
+        *((src, dst, 2) for src, dst in zip(scene.maps, shape.maps, strict=False)),
+    ]
+    if scene.owner is not None:
+        stages.append((scene.owner[:2], shape.owner[:2], 2))
+    if scene.relations is not None:
+        stages.append((scene.relations[:6], shape.relations[:6], 3))
+    if any(scene.lengths[src[0]] > shape.lengths[dst[0]] for src, dst, _ in stages):
+        return None
+
+    # All padded messages have zero degree weight. Owner tags are the sole
+    # unweighted updates, so direct their padding to a private sentinel row.
+    indices = np.zeros(sum(shape.lengths), dtype=np.int32)
+    weights = np.zeros(sum(shape.sizes), dtype=np.float32)
+    src_i = tuple(accumulate(scene.lengths, initial=0))
+    src_f = tuple(accumulate(scene.sizes, initial=0))
+    dst_i = tuple(accumulate(shape.lengths, initial=0))
+    dst_f = tuple(accumulate(shape.sizes, initial=0))
+    owner = shape.owner[0]
+    indices[dst_i[owner]:dst_i[owner + 1]] = rows - 1
+    for src, dst, n_int in stages:
+        assert scene.indices is not None
+        count = scene.lengths[src[0]]
+        for a, b in zip(src[:n_int], dst[:n_int], strict=True):
+            indices[dst_i[b]:dst_i[b] + count] = scene.indices[src_i[a]:src_i[a] + count]
+        for a, b in zip(src[n_int:], dst[n_int:], strict=True):
+            assert scene.weights is not None
+            weights[dst_f[b]:dst_f[b] + count] = scene.weights[src_f[a]:src_f[a] + count]
+    return replace(shape, indices=indices, weights=weights)
 
 
 class SceneEncoder(nn.Module):
@@ -164,7 +223,11 @@ class SceneEncoder(nn.Module):
         cached = self._sinusoidal_cache
         if cached is not None and cached.device == device and cached.shape[0] >= length:
             return cached[:length]
-        capacity = max(length, 64)
+        # A graph holds the address of the small table. An oversized eager
+        # fallback must never replace that storage while replay is possible.
+        if device.type == "cuda" and length > _OWNER_TAGS:
+            return sinusoidal_positions(length, self._width, torch.float32, device=device)
+        capacity = max(length, _OWNER_TAGS)
         table = sinusoidal_positions(capacity, self._width, torch.float32, device=device)
         self._sinusoidal_cache = table
         return table[:length]
@@ -311,6 +374,8 @@ class SceneEncoder(nn.Module):
             flt_t = weights.split(prepared.sizes)
         fold_specs, owner_spec = prepared.folds, prepared.owner
         map_specs, rel_spec = prepared.maps, prepared.relations
+        if not self.relation_embeddings.num_embeddings:
+            rel_spec = None
 
         # Stay in FP32 across all message-passing stages to avoid repeated BF16 round-trip rounding.
         dtype = entities.dtype

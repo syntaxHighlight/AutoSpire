@@ -627,11 +627,18 @@ class PackedSceneAttention:
                 and head_width in range(8, 65, 8) and dtype in (torch.bfloat16, torch.float32)):
             return cls(None, device)
         if cls.uses_triton(head_width=head_width, dtype=dtype, device=device):
+            if (head_width == 32 and dtype == torch.bfloat16 and starts[-1]
+                    and torch.cuda.get_device_capability(device) == (8, 9)):
+                from kernels._triton_cuda import AttentionTile, prepare_tiled_attention
+
+                # L4 forward + VJP sweep. Keep the 32-key reduction order.
+                prepared = prepare_tiled_attention(starts, starts, device=device, tile=AttentionTile(64, 32, 2, 2))
+                return cls(starts, device, _use_triton=True, _prepared=prepared)
             return cls(starts, device, _use_triton=True)
         return cls(starts, device)
 
     def prepare(self) -> PackedSceneAttention:
-        if not self._use_triton:
+        if not self._use_triton or self._prepared is not None:
             return self
         from kernels._triton_cuda import prepare_tiled_attention
         starts = self._static_starts

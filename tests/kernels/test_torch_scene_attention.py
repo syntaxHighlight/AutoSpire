@@ -318,3 +318,21 @@ def test_packed_readout_buckets_only_useful_ragged_gpu_layouts(
     attend = packed_scene_readout_attention(key_starts, query_starts, device=device)
     assert torch.equal(attend(q, kv, kv), q)
     assert tuple(observed) == rectangles
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
+@pytest.mark.parametrize("rows,columns", [(32, 64), (64, 32), (64, 64)])
+def test_cuda_varlen_fused_delta_handles_partial_tiles_and_strided_cotangents(rows: int, columns: int) -> None:
+    from kernels._triton_cuda import AttentionTile, prepare_tiled_attention
+
+    starts = (0, 13, 13, 109, 110, 208)
+    device = torch.device("cuda")
+    q, k, v, seed = (
+        _pattern((213, 3, 64), step, device=device, dtype=torch.bfloat16)[..., :32] for step in (7, 41, 83, 23)
+    )
+    fn = prepare_tiled_attention(starts, starts, device=device, tile=AttentionTile(rows, columns, 2, 2))()
+    output, gradients = _vjp3(fn, q, k, v, seed)
+    expected, expected_gradients = _vjp3(partial(_reference_self_attention, starts=starts), q, k, v, seed)
+    for actual, target in zip((output, *gradients), (expected, *expected_gradients), strict=True):
+        _assert_close(actual, target, atol=0.008)
+        assert torch.all(actual[starts[-1]:] == 0).item()

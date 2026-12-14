@@ -1,0 +1,185 @@
+"""Read immutable scene plans and precompiled edge columns from Rust."""
+
+from __future__ import annotations
+
+import ctypes as ct
+from collections.abc import Sequence
+from functools import cached_property
+from typing import TYPE_CHECKING, Any, overload
+
+import numpy as np
+from numpy.typing import NDArray
+
+from autospire.engine.training_vocabulary import SECTIONS
+from autospire.recipes import RecipeError, RecipeRelation
+from autospire.representation.scene_layout import (
+    LEAF_FOLD_KINDS,
+    OWNER_BIND_KINDS,
+    SceneEncoding,
+    SceneLayout,
+    _CompiledSceneEdges,
+)
+from autospire.representation.symbols import RELATIONS, ROLES, validate_symbols
+
+if TYPE_CHECKING:
+    from autospire.engine.native_frame import BorrowedFrame
+
+_RELATION_IDS = validate_symbols(RELATIONS)
+SYMBOLS = (ct.c_int32 * 25)(
+    SECTIONS.index("combat"), SECTIONS.index("deck"), SECTIONS.index("map_nodes"), ROLES.index("target_preview"),
+    *(RELATIONS.index(k) for k in ("map_origin", "map_child", "preview_target", "target_damage", "target_highlight")),
+    *(RELATIONS.index(k) for k in sorted(OWNER_BIND_KINDS)), *(RELATIONS.index(k) for k in LEAF_FOLD_KINDS),
+)
+
+
+class _View(ct.Structure):
+    _fields_ = [
+        ("layout", ct.c_void_p), ("data", ct.c_void_p), ("length", ct.c_size_t),
+        ("modulation", ct.c_void_p), ("count", ct.c_size_t), ("arena", ct.c_void_p),
+    ]
+
+
+def install(lib: ct.CDLL) -> None:
+    lib.training_scene.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.POINTER(_View)]
+    lib.training_scene.restype = ct.c_void_p
+    lib.training_scene_encode.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.POINTER(_View)]
+    lib.training_scene_encode.restype = ct.c_void_p
+    drop = "training_scene_drop"
+    setattr(lib, drop, ct.PYFUNCTYPE(None, ct.c_void_p)((drop, lib)))
+
+
+class _Storage:
+    def __init__(self, lib: ct.CDLL, address: int) -> None:
+        self.lib = lib
+        self.address = address
+
+    def __del__(self) -> None:
+        if (address := self.__dict__.pop("address", None)) is not None:
+            self.lib.training_scene_drop(address)
+
+
+def _array(owner: object, ptr: int, size: int, dtype: Any) -> np.ndarray:
+    buffer: Any = (ct.c_ubyte * (size * np.dtype(dtype).itemsize)).from_address(ptr)
+    buffer.owner = owner
+    return np.frombuffer(memoryview(buffer).toreadonly(), dtype=dtype)
+
+
+class _Edges(Sequence[RecipeRelation]):
+    """Expose the diagnostic records lazily. Training reads only the columns."""
+
+    def __init__(self, columns: NDArray[np.int64]) -> None:
+        self.columns = columns[:4]
+
+    def __len__(self) -> int:
+        return self.columns.shape[1]
+
+    @overload
+    def __getitem__(self, index: int) -> RecipeRelation: ...
+    @overload
+    def __getitem__(self, index: slice) -> tuple[RecipeRelation, ...]: ...
+    def __getitem__(self, index: int | slice) -> RecipeRelation | tuple[RecipeRelation, ...]:
+        if isinstance(index, slice):
+            return tuple(self[i] for i in range(*index.indices(len(self))))
+        a, b, kind, pos = self.columns[:, index].tolist()
+        return RecipeRelation(a, b, RELATIONS[kind], None if pos < 0 else pos)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Sequence) and tuple(self) == tuple(other)
+
+    def __hash__(self) -> int:
+        return hash(tuple(self))
+
+
+class _Reader:
+    def __init__(self, storage: object, view: _View) -> None:
+        self.data = _array(storage, view.data, view.length, np.int64)
+        self.pos = _array(storage, view.modulation, view.count, np.float32)
+        self.offset = 0
+        self.start = 0
+
+    def scalar(self) -> int:
+        self.offset += 1
+        return int(self.data[self.offset - 1])
+
+    def rows(self) -> tuple[int, ...] | None:
+        length = self.scalar()
+        if length < 0:
+            return None
+        self.offset += length
+        return tuple(self.data[self.offset-length:self.offset].tolist())
+
+    def columns(self, width: int) -> np.ndarray:
+        length = self.scalar()
+        offset = self.offset
+        self.offset += width * length
+        return self.data[offset:self.offset].reshape(width, length)
+
+    def modulation(self, count: int) -> NDArray[np.float32]:
+        self.start += count
+        return self.pos[self.start-count:self.start]
+
+    def graph(self, compile_edges: bool) -> None:
+        levels = tuple(self.columns(5 if compile_edges else 4) for _ in range(self.scalar()))
+        self.folds = tuple(_Edges(level) for level in levels)
+        relations = self.columns(4)
+        self.relations = _Edges(relations)
+        max_tag = self.scalar()
+        self.hops = self.scalar()
+        tags, edges = self.columns(2), self.columns(2)
+        self.tags = tuple(zip(tags[0].tolist(), tags[1].tolist(), strict=True))
+        self.map_edges = tuple(zip(edges[0].tolist(), edges[1].tolist(), strict=True))
+        if compile_edges:
+            self.compiled = _CompiledSceneEdges(
+                _RELATION_IDS,
+                tuple((m[0], m[1], m[4], self.modulation(m.shape[1])) for m in levels),
+                tags[0] if tags.size else None, tags[1] if tags.size else None, max_tag,
+                edges[0] if edges.size else None, edges[1] if edges.size else None, self.hops,
+                relations[0] if relations.size else None, relations[1] if relations.size else None,
+                relations[2] if relations.size else None, self.modulation(relations.shape[1]) if relations.size else None,
+            )
+        assert self.offset == self.data.size and self.start == self.pos.size
+
+
+class NativeScene:
+    def __init__(self, frame: BorrowedFrame, storage: object, view: _View, count: int) -> None:
+        self.lib = frame._lib
+        self.arena = view.arena
+        self.storage = storage
+        self.ptr = view.layout
+        self.count = count
+
+    @cached_property
+    def actor(self) -> SceneEncoding:
+        return self.encode(None)
+
+    def encode(self, rows: tuple[int, ...] | None) -> SceneEncoding:
+        view = _View(arena=self.arena)
+        lib = self.lib
+        targets = None if rows is None else (ct.c_int64 * len(rows))(*rows)
+        address = lib.training_scene_encode(self.ptr, targets, len(rows or ()), view)
+        if not address:
+            raise RecipeError(lib.training_error().decode())
+        reader = _Reader(self.storage if self.arena else _Storage(lib, address), view)
+        inputs, outputs = reader.rows(), reader.rows()
+        reader.graph(True)
+        return SceneEncoding(
+            self.count if inputs is None else len(inputs), inputs, outputs, reader.folds, reader.relations,
+            reader.tags, reader.map_edges, reader.hops, reader.compiled,
+        )
+
+
+def native_layout(frame: BorrowedFrame, depth: int) -> SceneLayout:
+    view = _View(arena=frame.view.owner if frame.owner is not None else None)
+    lib = frame._lib
+    address = lib.training_scene(frame.view.owner, SYMBOLS, depth, view)
+    if not address:
+        raise RecipeError(lib.training_error().decode())
+    storage = frame if view.arena else _Storage(lib, address)
+    reader = _Reader(storage, view)
+    retained, positions, actions = reader.rows(), reader.rows(), reader.rows()
+    assert positions is not None and actions is not None
+    reader.graph(False)
+    return SceneLayout(
+        len(positions), retained, positions, reader.folds, reader.relations, reader.tags, reader.map_edges,
+        reader.hops, frozenset(actions), depth, NativeScene(frame, storage, view, len(positions)),
+    )

@@ -2,6 +2,7 @@
 
 import ctypes as ct
 from collections.abc import Sequence
+from operator import attrgetter
 from typing import NamedTuple
 
 import numpy as np
@@ -43,6 +44,10 @@ def install(lib: ct.CDLL) -> None:
     global _library
     lib.spire_pack_csr.argtypes = [ct.POINTER(_Part), ct.c_size_t, ct.c_void_p, ct.c_void_p, ct.c_void_p]
     lib.spire_pack_csr.restype = ct.c_size_t
+    lib.spire_pack_slab_csr.argtypes = lib.spire_pack_csr.argtypes
+    lib.spire_pack_slab_csr.restype = ct.c_size_t
+    lib.spire_pack_slab.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t]
+    lib.spire_pack_slab.restype = ct.c_size_t
     lib.spire_relocate.argtypes = [ct.POINTER(_Span), ct.c_size_t, ct.c_void_p]
     lib.spire_relocate.restype = ct.c_size_t
     lib.spire_history_indices.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t]
@@ -108,6 +113,58 @@ def pack_csr(
         return None
     if len(parts) >= 32 and (dense := _dense_csr(parts)) is not None:
         return dense
+    plan = describe_csr(parts)
+    if plan is None:
+        return None
+    descriptors, rows, terms, weighted = plan
+    ids = np.empty(terms, dtype=np.uint32)
+    starts = np.empty(rows + 1, dtype=np.uint32)
+    values = np.empty(terms, dtype=np.float32) if weighted else None
+    failed = lib.spire_pack_csr(descriptors, len(parts), starts.ctypes.data, ids.ctypes.data,
+                                values.ctypes.data if values is not None else None)
+    if failed:
+        raise RecipeError(f"Invalid native recipe span in part {failed - 1}")
+    for column in (starts, ids, values):
+        if column is not None:
+            column.setflags(write=False)
+    return ids, starts, values
+
+
+def describe_history(
+    compact: Sequence[RecipeRows | None],
+) -> tuple[ct.Array[_Part], int, int, bool] | None:
+    """Borrow each complete native history allocation once, including empty steps.
+
+    compact_history publishes [u32 offsets, u32 indices, f32 weights]. The
+    original ctypes allocation owns all three columns. Restored or synthetic
+    steps without this backing use ordinary column descriptors instead.
+    """
+    if None in compact:
+        return None
+    raw = list(map(attrgetter("offsets.base"), compact))
+    if not all(isinstance(view, memoryview) and isinstance(view.obj, ct.Array) for view in raw):
+        return None
+    buffers = list(map(attrgetter("obj"), raw))
+    count = len(compact)
+    spans = np.empty((count, 9), dtype=np.uintp)
+    base, width, rows, ids, index_width, terms, weights, positions, weighted = spans.T
+    rows[:] = list(map(attrgetter("row_count"), compact))
+    terms[:] = list(map(attrgetter("indices.size"), compact))
+    if np.any(rows > 0xFFFFFFFF) or not np.array_equal(list(map(ct.sizeof, buffers)), 4 * (rows + 1 + 2 * terms)):
+        return None
+    base[:] = list(map(ct.addressof, buffers))
+    width.fill(4)
+    index_width.fill(4)
+    ids[:] = base + 4 * (rows + 1)
+    weights[:] = ids + 4 * terms
+    positions.fill(0)
+    weighted[:] = terms
+    length = int(terms.sum())
+    return (_Part * count).from_buffer(spans), int(rows.sum()), length, bool(length)
+
+
+def describe_csr(parts: Sequence[RecipeRows]) -> tuple[ct.Array[_Part], int, int, bool] | None:
+    """Borrow pointers only while the caller holds the input rows."""
     descriptors = (_Part * len(parts))()
     rows = terms = 0
     weighted = False
@@ -131,17 +188,7 @@ def pack_csr(
         rows += part.row_count
         terms += indices.size
         weighted |= weights is not None and weights.size > 0
-    ids = np.empty(terms, dtype=np.uint32)
-    starts = np.empty(rows + 1, dtype=np.uint32)
-    values = np.empty(terms, dtype=np.float32) if weighted else None
-    failed = lib.spire_pack_csr(descriptors, len(parts), starts.ctypes.data, ids.ctypes.data,
-                                values.ctypes.data if values is not None else None)
-    if failed:
-        raise RecipeError(f"Invalid native recipe span in part {failed - 1}")
-    for column in (starts, ids, values):
-        if column is not None:
-            column.setflags(write=False)
-    return ids, starts, values
+    return descriptors, rows, terms, weighted
 
 
 type IndexColumn = tuple[int, ...] | NDArray[np.int64]
@@ -234,28 +281,25 @@ class HistoryColumns[T](NamedTuple):
     position_slots: T
 
 
-def history_indices(steps: Sequence[HistoryStep]) -> tuple[NDArray[np.int64], HistoryColumns[int], int]:
+def history_indices(descriptors: NDArray[np.int64]) -> tuple[NDArray[np.int64], HistoryColumns[int], int]:
     """Produce a single transfer in device index dtype, retaining zero-length columns."""
-    longest = max((s.picks for s in steps if s.ordered), default=0)
-    picks = sum(s.picks for s in steps)
-    choices = sum(s.control >= 0 for s in steps)
-    old = sum(s.old for s in steps)
-    new = sum(s.new for s in steps)
-    removed = sum(s.removed for s in steps)
+    _, picks, _, _, old, new, removed = descriptors.sum(axis=0).tolist()
+    longest = int(descriptors[:, 1].max(where=descriptors[:, 2] != 0, initial=0))
+    choices = int(np.count_nonzero(descriptors[:, 3] >= 0))
     sizes = HistoryColumns(picks, picks, picks if longest else 0, choices, choices,
                            old + removed, old + removed, new, new, removed, old + new)
     lib = _library
     if lib is not None:
-        descriptors = np.asarray(steps, dtype=np.int64).reshape(len(steps), 7)
+        descriptors = np.require(descriptors, dtype=np.int64, requirements=["C", "A"])
         buffer = np.empty(sum(sizes), dtype=np.int64)
-        if not lib.spire_history_indices(descriptors.ctypes.data, len(steps), buffer.ctypes.data, buffer.size):
+        if not lib.spire_history_indices(descriptors.ctypes.data, len(descriptors), buffer.ctypes.data, buffer.size):
             raise RecipeError("Invalid settled history column sizes")
         return buffer, sizes, longest
 
     # Standalone model use without an installed engine.
     cols: HistoryColumns[list[int]] = HistoryColumns(*([] for _ in sizes))
     row = slot = 0
-    for owner, step in enumerate(steps):
+    for owner, step in enumerate(map(HistoryStep._make, descriptors.tolist())):
         if step.control >= 0:
             cols.choice_owners.append(owner)
             cols.controls.append(step.control)

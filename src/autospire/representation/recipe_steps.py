@@ -6,12 +6,14 @@ from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, field
 from itertools import accumulate
+from struct import Struct
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
 from autospire.engine.native_batch import HistoryStep, IndexColumn
+from autospire.engine.native_routes import compact_history
 from autospire.recipes import (
     DecisionRecipes,
     RecipeAction,
@@ -23,6 +25,7 @@ from autospire.recipes import (
     _borrow_rows,
 )
 
+from .planning import planning_record
 from .scene_layout import SceneEncoding, SceneLayout, scene_layout, section_ranges
 from .symbols import CANCEL_CONTROL, SUBMIT_CONTROL
 
@@ -146,13 +149,22 @@ class PreparedRecipeDecision:
     character: str | None = None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ObservedSectionRows:
     before: tuple[int, ...]
     after: tuple[int, ...]
     # A slot identifies the same published block on both sides of this transition.
-    before_positions: tuple[tuple[int, int], ...]
-    after_positions: tuple[tuple[int, int], ...]
+    # Borrow the native [slot, position] pairs without creating a tuple per changed row.
+    before_positions: NDArray[np.uint32]
+    after_positions: NDArray[np.uint32]
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, ObservedSectionRows)
+            and self.before == other.before and self.after == other.after
+            and np.array_equal(self.before_positions, other.before_positions)
+            and np.array_equal(self.after_positions, other.after_positions)
+        )
 
 
 def _sections(frame: DecisionRecipes) -> dict[str, tuple[int, int]]:
@@ -270,7 +282,14 @@ def _observed_sections(before: DecisionRecipes, after: DecisionRecipes) -> Obser
         for i in (*different, *range(shared, new_count)):
             new_rows.append(new + i)
             new_positions.append((slot, i))
-    return ObservedSectionRows(tuple(old_rows), tuple(new_rows), tuple(old_positions), tuple(new_positions))
+    return ObservedSectionRows(
+        tuple(old_rows), tuple(new_rows),
+        np.asarray(old_positions, dtype=np.uint32).reshape(-1, 2),
+        np.asarray(new_positions, dtype=np.uint32).reshape(-1, 2),
+    )
+
+
+_HISTORY = Struct("=7q")  # Rust HistoryStep
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -292,10 +311,12 @@ class RecipeStep:
         """Behavior logP uses selection. History and successor supervision use the executed order."""
         return self.selection if self.selection_override is None else self.selection_override
 
+    planning: bytes = field(init=False, repr=False, compare=False)
     observed: ObservedSectionRows = field(init=False, repr=False)
+    history_csr: RecipeRows | None = field(init=False, repr=False, compare=False)
     history_after: RecipeRowGroup = field(init=False, repr=False)
     history_before: RecipeRowGroup = field(init=False, repr=False)
-    history: HistoryStep = field(init=False, repr=False)
+    history_record: bytes = field(init=False, repr=False)
     history_action: ActionRoutes | None = field(default=None, repr=False, compare=False)
     scene: SceneLayout = field(init=False, repr=False)
     encoding: SceneEncoding = field(init=False, repr=False)
@@ -346,17 +367,31 @@ class RecipeStep:
             self.decision, self.after,
         )
         before = (*operands, *picks, *observed.before, *self.targets.removed_rows)
-        after_rows = selected_rows(self.after.entities, observed.after)
-        object.__setattr__(self, "observed", observed)
-        object.__setattr__(self, "history_after", after_rows)
         if any(not 0 <= row < self.decision.entities.row_count for row in before):
             raise RecipeError("Settled recipe row is outside the prior decision")
-        object.__setattr__(self, "history_before", selected_rows(self.decision.entities, before))
+        compact = compact_history(self.decision, self.after, before, observed.after)
+        history_csr = None
+        if compact is None:
+            before_rows = selected_rows(self.decision.entities, before)
+            after_rows = selected_rows(self.after.entities, observed.after)
+        else:
+            before_rows, after_rows, history_csr = compact
+        object.__setattr__(self, "history_csr", history_csr)
+        object.__setattr__(self, "observed", observed)
+        object.__setattr__(self, "history_after", after_rows)
+        object.__setattr__(self, "history_before", before_rows)
         control = -1 if choice is None else CANCEL_CONTROL if self.selection is None else SUBMIT_CONTROL
-        object.__setattr__(self, "history", HistoryStep(
+        object.__setattr__(self, "history_record", _HISTORY.pack(
             len(operands), len(picks), choice is not None and choice.ordered and choice.maximum > 1,
             control, len(observed.before), len(observed.after), len(self.targets.removed_rows),
         ))
+
+        object.__setattr__(self, "planning", planning_record(self, action, len(picks)))
+
+    @property
+    def history(self) -> HistoryStep:
+        operands, picks, ordered, control, old, new, removed = _HISTORY.unpack(self.history_record)
+        return HistoryStep(operands, picks, bool(ordered), control, old, new, removed)
 
     @property
     def history_picks(self) -> int:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -75,6 +75,7 @@ from autospire.training.critic_credit import CriticCreditStep
 
 if TYPE_CHECKING:
     from autospire.engine.rust_session import RustEngineSession
+    from autospire.torch_model.recipe_runtime import RecipeActor
 
 type RecipeSample = tuple[int, RecipeSelection, float] | tuple[int, RecipeSelection, float, PreparedRecipeDecision]
 type RecipePrefixPublisher = Callable[[int, tuple[int, ...], int | None], Awaitable[RecipeChoicePrefix]]
@@ -549,6 +550,7 @@ class RecipeCollector:
         self.concurrency = concurrency
         self._pool = EnginePool(options, concurrency)
         self._catalog: DefinitionCatalog | InstalledVocabulary | None = None
+        self._round_stats: JSONObject = {}
         self._catalog_lock = asyncio.Lock()
         self._collect_critic_inputs = critic_inputs
         self._critic_move_vocabulary: tuple[str, int] | None = None
@@ -556,7 +558,7 @@ class RecipeCollector:
         self._host_executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="autospire-rollout")
 
     def native_stats(self) -> JSONObject:
-        return dict(self._pool.native_stats())
+        return self._round_stats or dict(self._pool.native_stats())
 
     async def __aenter__(self) -> Self:
         return self
@@ -596,19 +598,32 @@ class RecipeCollector:
         score_target: ArchiveScoreTarget = ArchiveScoreTarget.REMAINING_PROGRESS,
         target: RunTarget | None = None,
     ) -> GrpoGroupPlan:
+        plan, = await self.prepare_grpo_round(
+            [(seed, target)], group_size, policy_id=policy_id, policy_seed=policy_seed, score_target=score_target,
+        )
+        return plan
+
+    async def prepare_grpo_round(
+        self, openings: Sequence[tuple[str, RunTarget | None]], group_size: int, *, policy_id: str, policy_seed: int = 0,
+        score_target: ArchiveScoreTarget = ArchiveScoreTarget.REMAINING_PROGRESS,
+    ) -> list[GrpoGroupPlan]:
+        """Freeze every group in input order with a single session lease."""
+        if not openings:
+            raise CollectionError("GRPO requires at least one opening")
         if type(group_size) is not int or group_size < 2:
             raise CollectionError("GRPO requires at least two original slots")
         await self.load_catalog()
         lease = await self._pool.acquire()
         retained = False
         try:
-            session = lease.session
-            effective = await session.probe_start(seed, target=target)
-            plan = GrpoGroupPlan.create(
-                effective, policy_id=policy_id, group_size=group_size, policy_seed=policy_seed, score_target=score_target,
-            )
+            plans = []
+            for seed, target in openings:
+                effective = await lease.session.probe_start(seed, target=target)
+                plans.append(GrpoGroupPlan.create(
+                    effective, policy_id=policy_id, group_size=group_size, policy_seed=policy_seed, score_target=score_target,
+                ))
             retained = True
-            return plan
+            return plans
         finally:
             await lease.release(reuse=retained)
 
@@ -805,6 +820,59 @@ class RecipeCollector:
                 ordered[job.position] = result.run
         return RecipeEvaluation(manifest, tuple(ordered))
 
+    async def stream(
+        self, plans: asyncio.Queue[GrpoGroupPlan | None], *, vocabulary: RecipeVocabulary,
+        decision_budget: int, policy_id: str, choose: RecipeActor, rollout_concurrency: int,
+        on_group_ready: Callable[[GrpoGroupPlan, RecipeGroupResult], None],
+        on_slot_finished: Callable[[], None], debug_validation: bool = False,
+    ) -> JSONObject:
+        """Run a frozen policy's group queue until its sentinel and all slots have drained."""
+        from .native_round import Stream, capture
+
+        started: dict[str, float] = {}
+        seen: set[str] = set()
+
+        async def refills() -> AsyncIterator[list[GrpoGroupPlan]]:
+            while True:
+                plan = await plans.get()
+                batch = []
+                while plan is not None:
+                    if (plan.policy_id != policy_id or plan.start.rng_mode != self.options.rng_mode
+                            or plan.start.rng_implementation != NATIVE_RNG_IMPLEMENTATION):
+                        raise CollectionError("Streaming group does not match the frozen policy")
+                    for slot in plan.slots:
+                        if slot.run_id in seen:
+                            raise CollectionError("Duplicate streaming slot")
+                        seen.add(slot.run_id)
+                    started[plan.slots[0].run_id] = perf_counter()
+                    batch.append(plan)
+                    if plans.empty():
+                        break
+                    plan = plans.get_nowait()
+                if batch:
+                    yield batch
+                if plan is None:
+                    return
+
+        def sealed(plan: GrpoGroupPlan, attempts: list[tuple[_Attempt, str | None]]) -> None:
+            results = [(_report(plan, slot, item), item, reason)
+                       for slot, (item, reason) in zip(plan.slots, attempts, strict=True)]
+            began = started.pop(plan.slots[0].run_id)
+            on_group_ready(plan, _group_result(plan, results, began, vocabulary, self.options.rng_mode))
+
+        batches = refills()
+        initial = await anext(batches, None)
+        if initial is None:
+            return {}
+        critic = await self.bind_critic_vocabulary(vocabulary) if self._collect_critic_inputs else None
+        _, stats = await capture(
+            initial, vocabulary, choose, capacity=min(rollout_concurrency, self.concurrency),
+            timeout=self.options.timeout, budget=decision_budget, critic=critic, audit=debug_validation,
+            executor=self._host_executor, on_finished=None, on_producers=None, finish=choose.finish,
+            stream=Stream(batches, on_slot_finished, sealed),
+        )
+        return stats
+
     async def collect_recipe_round(
         self, outputs_and_plans: Sequence[tuple[Path, GrpoGroupPlan]], *, vocabulary: RecipeVocabulary,
         decision_budget: int, policy_id: str, choose: RecipeChooser, finish: Callable[[str], None] | None = None,
@@ -812,6 +880,7 @@ class RecipeCollector:
         on_group_ready: Callable[[GrpoGroupPlan, RecipeGroupResult], Awaitable[None]] | None = None,
         on_producer_count: Callable[[int], None] | None = None,
         on_slot_finished: Callable[[int], None] | None = None,
+        write_summary: Callable[[Path, JSONObject], None] = _write_json,
     ) -> tuple[RecipeGroupResult, ...]:
         if (not outputs_and_plans or type(decision_budget) is not int or decision_budget <= 0
                 or rollout_concurrency is not None and (type(rollout_concurrency) is not int or rollout_concurrency <= 0)):
@@ -834,10 +903,28 @@ class RecipeCollector:
         if on_producer_count is not None:
             on_producer_count(producers)
 
+        native_results = None
+        if isinstance(vocabulary.message, InstalledVocabulary):
+            from autospire.torch_model.recipe_runtime import RecipeActor
+
+            if isinstance(choose, RecipeActor):
+                from .native_round import capture
+
+                critic = await self.bind_critic_vocabulary(vocabulary) if self._collect_critic_inputs else None
+                native_results, self._round_stats = await capture(
+                    [plan for _, plan in outputs_and_plans], vocabulary, choose,
+                    capacity=concurrency, timeout=self.options.timeout, budget=decision_budget,
+                    critic=critic, audit=debug_validation, executor=self._host_executor,
+                    on_finished=on_slot_finished, on_producers=on_producer_count, finish=finish,
+                )
+
         async def collect_slot(
             plan: GrpoGroupPlan, slot: GrpoSlot, target: RunTarget,
         ) -> tuple[GrpoSlotReport, _Attempt, str | None]:
             nonlocal producers, remaining
+            if native_results is not None:
+                result, retry_reason = native_results[slot.run_id]
+                return _report(plan, slot, result), result, retry_reason
             retry_reason = None
             fallback = None
             async with credits:
@@ -869,28 +956,8 @@ class RecipeCollector:
             async with asyncio.TaskGroup() as tasks:
                 members = [tasks.create_task(collect_slot(plan, slot, target)) for slot in plan.slots]
             results = [member.result() for member in members]
-            reports = tuple(report for report, _, _ in results)
-            attempts = [attempt for _, attempt, _ in results]
-            scores = qualified_scores(plan, reports)
-            manifest = _manifest(attempts, started, policy_id, vocabulary, self.options.rng_mode)
-            retry_counts = Counter(reason for _, _, reason in results if reason is not None)
-            valid = sum(report.score is not None for report in reports)
-            manifest["lanes"] = [attempt.row for attempt in attempts]
-            manifest["grpo_pipeline"] = {"capture_wall_ms": manifest["wall_ms"]}
-            manifest["grpo"] = {
-                "score_target": plan.score_target.value,
-                "planned_slots": len(reports), "valid_slots": valid, "missing_slots": len(reports) - valid,
-                "group_complete": valid == len(reports), "attempted_groups": 1, "complete_groups": int(valid == len(reports)),
-                "retried_slots": retry_counts.total(), "retry_reasons": dict(retry_counts),
-                "failures": dict(Counter(report.failure_code for report in reports if report.failure_code is not None)),
-                "victories": sum(report.outcome is not None and report.outcome.result == "victory" for report in reports),
-                "defeats": sum(report.outcome is not None and report.outcome.result == "defeat" for report in reports),
-                "group": {"scores": list(scores),
-                          "run_ids": [r.slot.run_id for r in reports if r.score is not None]} if scores is not None else None,
-                "slots": [r.to_json() for r in reports],
-            }
-            _write_json(output / "summary.json", manifest)
-            result = RecipeGroupResult(manifest, reports, tuple(item.run for item in attempts), scores)
+            result = _group_result(plan, results, started, vocabulary, self.options.rng_mode)
+            write_summary(output / "summary.json", result.manifest)
             if on_group_ready is not None:
                 await on_group_ready(plan, result)
             return result
@@ -898,6 +965,33 @@ class RecipeCollector:
         async with asyncio.TaskGroup() as tasks:
             groups = [tasks.create_task(collect_group(output, plan)) for output, plan in outputs_and_plans]
         return tuple(group.result() for group in groups)
+
+
+def _group_result(
+    plan: GrpoGroupPlan, results: Sequence[tuple[GrpoSlotReport, _Attempt, str | None]], started: float,
+    vocabulary: RecipeVocabulary, rng_mode: str,
+) -> RecipeGroupResult:
+    reports = tuple(report for report, _, _ in results)
+    attempts = [attempt for _, attempt, _ in results]
+    scores = qualified_scores(plan, reports)
+    manifest = _manifest(attempts, started, plan.policy_id, vocabulary, rng_mode)
+    retry_counts = Counter(reason for _, _, reason in results if reason is not None)
+    valid = sum(report.score is not None for report in reports)
+    manifest["lanes"] = [attempt.row for attempt in attempts]
+    manifest["grpo_pipeline"] = {"capture_wall_ms": manifest["wall_ms"]}
+    manifest["grpo"] = {
+        "score_target": plan.score_target.value,
+        "planned_slots": len(reports), "valid_slots": valid, "missing_slots": len(reports) - valid,
+        "group_complete": valid == len(reports), "attempted_groups": 1, "complete_groups": int(valid == len(reports)),
+        "retried_slots": retry_counts.total(), "retry_reasons": dict(retry_counts),
+        "failures": dict(Counter(report.failure_code for report in reports if report.failure_code is not None)),
+        "victories": sum(report.outcome is not None and report.outcome.result == "victory" for report in reports),
+        "defeats": sum(report.outcome is not None and report.outcome.result == "defeat" for report in reports),
+        "group": {"scores": list(scores),
+                  "run_ids": [r.slot.run_id for r in reports if r.score is not None]} if scores is not None else None,
+        "slots": [r.to_json() for r in reports],
+    }
+    return RecipeGroupResult(manifest, reports, tuple(item.run for item in attempts), scores)
 
 
 def _report(plan: GrpoGroupPlan, slot: GrpoSlot, result: _Attempt) -> GrpoSlotReport:

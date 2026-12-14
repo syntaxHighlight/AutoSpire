@@ -12,15 +12,15 @@ class HostWorkers:
 
 
 def host_workers() -> HostWorkers:
-    # Reserve four CPUs for the event loop, Actor, Learner and autograd, and
-    # keep worker count within half the remaining vCPUs for SMT headroom.
-    # Settlement also runs root decision preparation and scene precompilation,
-    # so 12-vCPU hosts default to 2/2/1 (Rust/settle/prepare).
     cpus = os.process_cpu_count() or 1
-    available = max(3, (cpus - 2) // 2)
-    settle = min(2, max(1, available // 2))
-    prepare = min(4, max(1, available // 5))
-    rust = min(8, max(1, available - settle - prepare))
+    if cpus == 12:
+        # Measured on the 12-vCPU L4 host with parallel root settlement.
+        rust, settle, prepare = 3, 4, 1
+    else:
+        available = max(3, (cpus - 2) // 2)
+        settle = min(2, max(1, available // 2))
+        prepare = min(4, max(1, available // 5))
+        rust = min(8, max(1, available - settle - prepare))
     # Explicit overrides allow controlled sweeps, including oversubscription.
     workers = HostWorkers(
         int(os.environ.get("AUTOSPIRE_RUST_WORKERS", rust)),

@@ -327,6 +327,7 @@ class PreparedEpisode[Step: RLOOStep]:
     policy_scale: float
     policy_signal: bool
     critic: CriticEpisodeData | None = None
+    lag: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,7 +352,7 @@ def has_difference_targets(step: RLOOStep) -> bool:
 
 def prepare_episodes[Step: RLOOStep](
     groups: Sequence[Sequence[Rollout[Step]]], auxiliary: Sequence[Sequence[Step]], options: RLOOOptions,
-    *, debug_validation: bool, stale_behavior: bool,
+    *, debug_validation: bool, group_lags: Sequence[int] | None = None,
 ) -> tuple[list[PreparedEpisode[Step]], int, int]:
     episodes: list[PreparedEpisode[Step]] = []
     tied_groups = 0
@@ -359,8 +360,14 @@ def prepare_episodes[Step: RLOOStep](
     group_count = len(groups)
     use_difference = options.difference_enabled
     use_critic_credit = any(options.critic_credit_weights)
-    require_behavior = debug_validation or stale_behavior or options.ppo_clip_epsilon is not None
-    for group in groups:
+    require_behavior = debug_validation or options.ppo_clip_epsilon is not None
+    if group_lags is None:
+        group_lags = (0,) * group_count
+    if len(group_lags) != group_count or any(type(lag) is not int or lag < 0 for lag in group_lags):
+        raise RLOOError("Expected one nonnegative policy lag per group")
+    if any(group_lags) and options.ppo_clip_epsilon is None:
+        raise RLOOError("Stale behavior rollouts require ppoClipEpsilon")
+    for group, lag in zip(groups, group_lags, strict=True):
         advantages = group_advantages([run.reward for run in group])
         tied_groups += not any(advantages)
         scale = 1 / (group_count * len(group))
@@ -387,7 +394,7 @@ def prepare_episodes[Step: RLOOStep](
             episodes.append(PreparedEpisode(
                 len(episodes), run.steps, choices,
                 tuple(use_difference and has_difference_targets(step) for step in run.steps),
-                run.behavior_log_probabilities, advantage, scale, policy_signal, critic,
+                run.behavior_log_probabilities, advantage, scale, policy_signal, critic, lag,
             ))
     if use_difference:
         for steps in auxiliary:

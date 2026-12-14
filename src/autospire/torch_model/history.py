@@ -21,8 +21,21 @@ from kernels.torch_affine_scan import affine_scan
 from kernels.torch_device import DeviceColumns, to_device
 from kernels.torch_scene_attention import PackedAttention, prepare_readout_attention
 
-from .layers import PackedMultiHeadAttention, pad_tokens, policy_linear, policy_norm
+from .frozen_weights import refresh_copy
+from .layers import pad_tokens, policy_linear, policy_norm
 from .recipe_embedding import split_packed_rows
+
+
+class _HistoryAttention(nn.Module):
+    """Cross-attention with a separate input width for history records."""
+
+    def __init__(self, width: int, heads: int, key_width: int) -> None:
+        super().__init__()
+        self.num_heads = heads
+        self.query_proj = nn.Linear(width, width, bias=False)
+        self.key_proj = nn.Linear(key_width, width, bias=False)
+        self.value_proj = nn.Linear(key_width, width, bias=False)
+        self.out_proj = nn.Linear(width, width, bias=False)
 
 
 class HistoryMinGRU(nn.Module):
@@ -157,23 +170,30 @@ class HistoryEncoder(nn.Module):
         self.slots = slots
         self.pooling_queries = nn.Parameter(torch.randn(slots, width) * (1.0 / math.sqrt(width)))
         key_width = width if input_width is None else input_width
-        self.pooling_attention = PackedMultiHeadAttention(width, heads, key_input_dims=key_width)
+        self.pooling_attention = _HistoryAttention(width, heads, key_width)
         self.mingru = HistoryMinGRU(width, layers)
         self.readout_norm = nn.RMSNorm(width, eps=1e-5)
         self.readout = nn.Linear(width, self.output_width)
 
     _pool_cache: tuple[torch.Tensor, torch.Tensor] | None = None
+    _pool_enabled = False
 
     def refresh_pool_cache(self) -> None:
         if self.pooling_queries.device.type == "cuda":
             attn = self.pooling_attention
+            query = attn.query_proj(self.pooling_queries)
+            kv = torch.cat((attn.key_proj.weight, attn.value_proj.weight))
+            previous_query, previous_kv = self._pool_cache or (None, None)
             self._pool_cache = (
-                attn.query_proj(self.pooling_queries),
-                torch.cat((attn.key_proj.weight, attn.value_proj.weight)),
+                refresh_copy(previous_query, query, query.dtype),
+                refresh_copy(previous_kv, kv, kv.dtype),
             )
+            self._pool_enabled = True
 
-    def clear_pool_cache(self) -> None:
-        self._pool_cache = None
+    def clear_pool_cache(self, *, release: bool = True) -> None:
+        self._pool_enabled = False
+        if release:
+            self._pool_cache = None
 
     def prepare_steps(
         self, change_starts: Sequence[int], *, records: HistoryRecords | None = None,
@@ -205,10 +225,13 @@ class HistoryEncoder(nn.Module):
         return self.pool_records(records, count, plan)
 
     def pool_records(self, records: torch.Tensor, count: int, plan: PreparedHistory) -> torch.Tensor:
+        return self._pool_records(records, count, plan.attend())
+
+    def _pool_records(self, records: torch.Tensor, count: int, attend: PackedAttention) -> torch.Tensor:
         queries = self.pooling_queries.to(records.dtype).unsqueeze(0).expand(count, self.slots, self.width)
         attn = self.pooling_attention
         shape = (-1, attn.num_heads, self.width // attn.num_heads)
-        if self._pool_cache is not None and not torch.is_grad_enabled() and records.dtype == torch.float32:
+        if self._pool_enabled and self._pool_cache is not None and not torch.is_grad_enabled() and records.dtype == torch.float32:
             query, kv_weight = self._pool_cache
             q = query.expand(count, self.slots, self.width).reshape(shape)
             keys, values = F.linear(records, kv_weight).chunk(2, dim=-1)
@@ -217,7 +240,6 @@ class HistoryEncoder(nn.Module):
             q = policy_linear(attn.query_proj, queries).reshape(shape).float()
             k = policy_linear(attn.key_proj, records).reshape(shape).float()
             v = policy_linear(attn.value_proj, records).reshape(shape).float()
-        attend = plan.attend()
         pooled = attend(q, k, v).reshape(queries.shape).to(records.dtype)
         return queries + policy_linear(attn.out_proj, pooled)
 
@@ -386,3 +408,78 @@ class HistoryEncoder(nn.Module):
             CausalCache(per_readout[index], recurrent=tuple(layer[index] for layer in per_layer))
             for index in range(batch_size)
         ]
+
+
+class HistoryPool:
+    """Actor-owned FP32 carries and latest readouts, indexed by stable live run slots.
+
+    Each live slot appears at most once per root batch. A negative slot denotes
+    padding, including during CUDA graph warmup, and never writes to the pool.
+    """
+
+    def __init__(self, encoder: HistoryEncoder, concurrency: int) -> None:
+        self.encoder = encoder
+        device = encoder.pooling_queries.device
+        with torch.inference_mode(False):
+            self.recurrent = torch.zeros(
+                (concurrency, len(encoder.mingru.layers), encoder.slots, encoder.width),
+                device=device, dtype=torch.float32,
+            )
+            self.latest = torch.zeros(
+                (concurrency, encoder.slots, encoder.output_width), device=device, dtype=torch.float32,
+            )
+
+    def reset(self, slot: int | None = None) -> None:
+        for buffer in (self.recurrent, self.latest):
+            (buffer if slot is None else buffer[slot]).zero_()
+
+    def read(self, slot_ids: torch.Tensor) -> torch.Tensor:
+        """Gather real slots in root order on the eager path."""
+        return self.latest.index_select(0, slot_ids).flatten(0, 1)
+
+    @torch.no_grad()
+    def advance(
+        self, slot_ids: torch.Tensor, vectors: torch.Tensor, active_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Consume zero or one settled step per slot. Return flattened readouts in root order."""
+        encoder = self.encoder
+        if use_actor_kernels(vectors.device):
+            from kernels._triton_history import advance_slots, commit_readout
+
+            ids = slot_ids.contiguous()
+            mask = None if active_mask is None else active_mask.contiguous()
+            rows = vectors.reshape(-1, encoder.width)
+            layers = encoder.mingru.layers
+            for index, layer in enumerate(layers):
+                norm = encoder.readout_norm if index == len(layers) - 1 else None
+                rows = advance_slots(layer(rows), self.recurrent[:, index], ids, mask, norm)
+            rows = encoder.readout(rows)
+            commit_readout(rows, self.latest, ids, mask)
+            return rows
+
+        # Device-independent reference for validating the resident state layout.
+        ids = slot_ids.clamp_min(0).long()
+        valid = slot_ids >= 0
+        update = valid if active_mask is None else valid & active_mask.bool()
+        states = self.recurrent.index_select(0, ids)
+        initial = [states[:, i].flatten(0, 1) for i in range(states.shape[1])]
+        next_states = encoder.mingru.advance(vectors.reshape(-1, 1, encoder.width), initial)
+        for index, state in enumerate(next_states):
+            self.recurrent[ids[update], index] = state.reshape_as(vectors)[update]
+        outputs = encoder._project_readout(next_states[-1]).view(-1, encoder.slots, encoder.output_width)
+        self.latest[ids[update]] = outputs[update]
+        return (self.latest.index_select(0, ids) * valid[:, None, None]).flatten(0, 1)
+
+    def advance_packed(
+        self, slot_ids: torch.Tensor, vectors: torch.Tensor, active: Sequence[int], lengths: Sequence[int],
+    ) -> torch.Tensor:
+        """Handle eager bucket misses, including several settled steps between roots."""
+        sizes = np.asarray(lengths, dtype=np.int64)
+        starts = sizes.cumsum() - sizes
+        owners = np.asarray(active, dtype=np.int64)
+        for position in range(max(lengths, default=0)):
+            keep = sizes > position
+            select = np.stack((owners[keep], starts[keep] + position))
+            indices = to_device(select, vectors.device, dtype=torch.long)
+            self.advance(slot_ids.index_select(0, indices[0]), vectors.index_select(0, indices[1]))
+        return self.read(slot_ids)

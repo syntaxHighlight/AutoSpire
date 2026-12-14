@@ -6,14 +6,16 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
-from itertools import accumulate, groupby
+from itertools import accumulate, chain, groupby
+from operator import attrgetter
+from typing import NamedTuple, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
 from autospire.critic_inputs import CriticInputs
-from autospire.engine import native_batch
+from autospire.engine import native_batch, native_routes
 from autospire.recipes import (
     DecisionRecipes,
     RecipeAction,
@@ -58,13 +60,19 @@ def padded_segment_offsets(starts: Sequence[int], segment_count: int) -> NDArray
 @dataclass(frozen=True, slots=True, eq=False)
 class PreparedRecipeBatch:
     row_counts: tuple[int, ...]
-    indices: RecipeUnsignedColumn
-    offsets: RecipeUnsignedColumn
+    indices: RecipeUnsignedColumn | NDArray[np.int64]
+    offsets: RecipeUnsignedColumn | NDArray[np.int64]
     coefficients: NDArray[np.float32] | None
 
     @property
     def row_count(self) -> int:
         return self.offsets.size - 1
+
+    def as_rows(self) -> RecipeRows:
+        # A completed transfer has already widened its wire columns to i64.
+        offsets = self.offsets.astype(np.uint32) if self.offsets.dtype == np.int64 else self.offsets
+        indices = self.indices.astype(np.uint32) if self.indices.dtype == np.int64 else self.indices
+        return RecipeRows(self.row_count, cast(RecipeUnsignedColumn, offsets), cast(RecipeUnsignedColumn, indices), self.coefficients)
 
 
 def _combine_offsets(parts: Sequence[RecipeRows], row_count: int) -> RecipeUnsignedColumn:
@@ -139,7 +147,7 @@ def concat_prepared_recipe_batches(batches: Sequence[PreparedRecipeBatch]) -> Pr
     """Merge already-prepared CSR batches into one batch without re-slicing raw recipes."""
     if len(batches) == 1:
         return batches[0]
-    rows = tuple(RecipeRows(batch.row_count, batch.offsets, batch.indices, batch.coefficients) for batch in batches)
+    rows = tuple(batch.as_rows() for batch in batches)
     return prepare_recipe_batch(rows)
 
 
@@ -216,12 +224,13 @@ def prepare_decision(
     routes = decision.routes
     if routes is None or not (routes.actions or routes.choice is not None):
         raise RecipeError("Decision recipes do not contain legal action routes")
-    choices = tuple(action.choice for action in routes.actions)
+    choices = ((None,) * len(routes.actions) if decision.native_frame is not None
+               else tuple(action.choice for action in routes.actions))
     if routes.choice is not None:
         choices = (*choices, routes.choice)
     scene = layout or scene_layout(decision, noncombat_map_depth=noncombat_map_depth)
     encoding = encoding or scene.actor_encoding()
-    actions = build_action_routes(
+    actions = native_routes.action_routes(decision, operation_ids, role_ids, scene, encoding) or build_action_routes(
         (*routes.actions, None) if routes.choice is not None else routes.actions,
         operation_ids=operation_ids, role_ids=role_ids, category_ids=category_ids,
         scene=scene, encoding=encoding,
@@ -235,8 +244,10 @@ def settled_action(prepared: PreparedRecipeDecision, ordinal: int) -> ActionRout
     """Settled row operands index the compact before rows, including preview operands."""
     domain = prepared.decision.routes
     assert domain is not None
-    action = domain.actions[ordinal] if ordinal < len(domain.actions) else None
     operations, roles, categories = prepared.symbol_ids
+    if native := native_routes.action_routes(prepared.decision, operations, roles, ordinal=ordinal):
+        return native
+    action = domain.actions[ordinal] if ordinal < len(domain.actions) else None
     return build_action_routes(
         (action,), operation_ids=operations, role_ids=roles, category_ids=categories, settled_rows=(0,),
     )
@@ -517,6 +528,17 @@ def plan_successor_pack(
     )
 
 
+class SettledPlan(NamedTuple):
+    offsets: tuple[int, ...]
+    routes: ActionRoutes
+    indices: NDArray[np.int64]
+    sizes: native_batch.HistoryColumns[int]
+    longest_ordered: int
+    pick_counts: NDArray[np.float32] | None
+    position_values: NDArray[np.float32] | None
+    boundaries: tuple[int, ...]
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class PackedSettledBatch:
     batch: PreparedRecipeBatch
@@ -581,25 +603,29 @@ def history_records(batch: PackedSettledBatch) -> HistoryRecords:
 
 def _settled_routes(actions: Sequence[ActionRoutes], starts: Sequence[int]) -> ActionRoutes:
     """Each settled root has one operation and its row operands lead its compact span."""
-    values = [action.operations[0] for action in actions]
+    operations = np.concatenate(list(map(attrgetter("operations"), actions)), dtype=np.int64) if actions else np.empty(0, np.int64)
+    values = [operations]
     owners = []
     roles = []
-    ends = [len(values)]
+    ends = [len(actions)]
     for kind in ("row", "scalar", "category"):
-        for i, action in enumerate(actions):
-            route: OperandRoutes = getattr(action, kind)
-            size = len(route.roles)
-            if size:
-                roles.extend(route.roles)
-                owners.extend([i] * size)
-                if kind == "row":
-                    values.extend(range(starts[i], starts[i] + size))
-                else:
-                    values.extend(route.values)
-        ends.append(len(values))
-    buffer = np.asarray(values + owners + roles, dtype=np.int64)
+        local = list(map(attrgetter(kind + ".roles"), actions))
+        counts = np.fromiter(map(len, local), dtype=np.int64, count=len(actions))
+        size = int(counts.sum())
+        ends.append(ends[-1] + size)
+        if not size:
+            continue
+        roles.append(np.concatenate(list(filter(len, local)), dtype=np.int64))
+        owners.append(np.repeat(np.arange(len(actions)), counts))
+        if kind == "row":
+            # Within each owner's compact span row operands always come first.
+            values.append(np.arange(size) + np.repeat(np.asarray(starts) + counts - counts.cumsum(), counts))
+        else:
+            parts = filter(len, map(attrgetter(kind + ".values"), actions))
+            values.append(np.concatenate(list(parts), dtype=np.int64))
+    buffer = np.concatenate((*values, *owners, *roles))
     buffer.setflags(write=False)
-    count = len(owners)
+    count = ends[-1] - len(actions)
     row, scalar, category = (
         OperandRoutes(buffer[a + count:b + count], buffer[a + 2 * count:b + 2 * count], buffer[a:b])
         for a, b in zip(ends[:-1], ends[1:], strict=True)
@@ -614,42 +640,48 @@ def pack_settled_steps(
     role_ids: Mapping[str, int],
     category_ids: Mapping[str, int],
 ) -> PackedSettledBatch:
-    """Pack settled actions and observed differences in trajectory order."""
     groups = [group for step in steps for group in (step.history_before, step.history_after)]
-    batch = prepare_recipe_batch(groups)
-    offsets = tuple(accumulate(batch.row_counts, initial=0))
-    actions = []
-    for step in steps:
-        action = step.history_action
-        if action is None:
-            action = build_action_routes(
+    plan = plan_settled_steps(
+        steps, groups, operation_ids=operation_ids, role_ids=role_ids, category_ids=category_ids,
+    )
+    return PackedSettledBatch(prepare_recipe_batch(groups), *plan)
+
+
+def plan_settled_steps(
+    steps: Sequence[RecipeStep], groups: Sequence[RecipeRowGroup],
+    *, operation_ids: Mapping[str, int], role_ids: Mapping[str, int], category_ids: Mapping[str, int],
+) -> SettledPlan:
+    """Plan row references before allocating the destination recipe and index columns."""
+    offsets = tuple(accumulate(map(attrgetter("row_count"), groups), initial=0))
+    actions = list(map(attrgetter("history_action"), steps))
+    if None in actions:
+        actions = [
+            action or build_action_routes(
                 (step.action,), operation_ids=operation_ids, role_ids=role_ids, category_ids=category_ids,
                 settled_rows=(0,),
             )
-        actions.append(action)
+            for action, step in zip(actions, steps, strict=True)
+        ]
     routes = _settled_routes(actions, offsets[:-1:2])
-
-    descriptors = [step.history for step in steps]
-    positions: list[tuple[int, int]] = []
-    boundaries = [0]
-    for step, descriptor in zip(steps, descriptors, strict=True):
-        observed = step.observed
-        positions.extend(observed.before_positions)
-        positions.extend(observed.after_positions)
-        boundaries.append(boundaries[-1] + descriptor.old + descriptor.new + descriptor.removed)
-
+    descriptors = np.frombuffer(b"".join(map(attrgetter("history_record"), steps)), dtype=np.int64).reshape(-1, 7)
     indices, sizes, longest = native_batch.history_indices(descriptors)
-    return PackedSettledBatch(
-        batch=batch,
+    boundaries = np.empty(len(steps) + 1, dtype=np.int64)
+    boundaries[0] = 0
+    np.cumsum(descriptors[:, 4:].sum(axis=1), out=boundaries[1:])
+    positions = None
+    if sizes.position_slots:
+        pairs = map(attrgetter("observed.before_positions", "observed.after_positions"), steps)
+        positions = np.concatenate(list(chain.from_iterable(pairs)), dtype=np.float32)
+        np.log1p(positions, out=positions)
+    return SettledPlan(
         offsets=offsets,
         routes=routes,
         indices=indices,
         sizes=sizes,
         longest_ordered=longest,
-        pick_counts=(np.fromiter((s.picks for s in descriptors), dtype=np.float32, count=len(steps))[:, None]
-                     if sizes.picked_rows else None),
-        position_values=np.log1p(np.asarray(positions, dtype=np.float32)) if positions else None,
-        boundaries=tuple(boundaries),
+        pick_counts=descriptors[:, 1:2].astype(np.float32) if sizes.picked_rows else None,
+        position_values=positions,
+        boundaries=tuple(boundaries.tolist()),
     )
 
 
@@ -661,32 +693,18 @@ class CriticTokenKind(IntEnum):
     UNKNOWN_ROOM = 4
 
 
-def _private_record_counts(inputs: CriticInputs) -> tuple[int, ...]:
-    draw, normal, elite, moves, rooms = (
-        inputs.draw_order, inputs.normal_definition_indices, inputs.elite_definition_indices,
-        inputs.enemy_moves, inputs.unknown_rooms,
-    )
-    return (
-        0 if draw is None else draw.card_definition_index.size,
-        0 if normal is None else normal.size,
-        0 if elite is None else elite.size,
-        0 if moves is None else moves.enemy_row.size,
-        0 if rooms is None else rooms.map_node_row.size,
-    )
-
-
 def _private_token_count(counts: Sequence[int]) -> int:
     return 2 + sum(count > 0 for count in counts)
 
 
 def critic_token_count(inputs: CriticInputs) -> int:
     """Count the query, availability, and pooled private tokens in a decision."""
-    return _private_token_count(_private_record_counts(inputs))
+    return _private_token_count(inputs.record_counts)
 
 
 def critic_private_record_count(inputs: CriticInputs) -> int:
     """Count the records used to build private tokens before attention."""
-    return sum(_private_record_counts(inputs))
+    return sum(inputs.record_counts)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -736,7 +754,7 @@ def pack_critic_batch(
         draw, moves, rooms = entry.draw_order, entry.enemy_moves, entry.unknown_rooms
         normal, elite = entry.normal_definition_indices, entry.elite_definition_indices
         availability.append((draw is not None, normal is not None, elite is not None,
-                             moves is not None, rooms is not None, *_private_record_counts(entry)))
+                             moves is not None, rooms is not None, *entry.record_counts))
         if draw is not None and draw.card_definition_index.size:
             draw_cards.append(draw.card_definition_index)
             draw_levels.append(draw.upgrade_level)

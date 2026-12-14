@@ -328,3 +328,41 @@ def test_torch_checkpoint_resumes_moonlight_muon_update_exactly(tmp_path: Path) 
     (trained.directory / "optimizer.safetensors").write_bytes(b"corrupt")
     with pytest.raises(CheckpointError, match="SafeTensors"):
         load_checkpoint(tmp_path, 1)
+
+
+def test_muon_qkv_checkpoint_restores_fp32_masters_without_training_copies(tmp_path: Path) -> None:
+    import torch
+
+    from autospire.torch_model.layers import TransformerLayer, refresh_training_weights
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.training.optimizing import make_optimizer
+
+    def policy() -> RecipePolicy:
+        return RecipePolicy(8, 16, operations=("end",), roles=(), heads=2, schedule="A | B", compute_dtype=torch.bfloat16)
+
+    model = policy()
+    config = TrainingConfig.from_json(read_config(_RLOO_FIXTURE)).optimizer_configuration()
+    optimizer = make_optimizer(model, config)
+    for p in model.parameters():
+        p.grad = torch.randn_like(p)
+    optimizer.step()
+    refresh_training_weights(model)
+    save_checkpoint(
+        tmp_path, 1, model_configuration=MODEL, vocabulary=VOCABULARY, optimizer_configuration=config,
+        weights=model.state_dict(), optimizer_state=optimizer.state_tensors(), optimizer_updates=1,
+    )
+    loaded = load_checkpoint(tmp_path, 1)
+    name = "scene.blocks.0.self_attention.qkv_proj.weight"
+    assert loaded.weights[name].shape == (48, 16)
+    assert loaded.weights[name].dtype == torch.float32
+    assert loaded.optimizer_state[f"muon.{name}.v"].shape == (48, 16)
+    assert not any("training_weights" in key for key in loaded.weights)
+    restored = policy()
+    refresh_training_weights(restored)
+    restored.load_weights(loaded.weights)
+    block = restored.scene.blocks[0]
+    assert isinstance(block, TransformerLayer) and block.training_weights is None
+    resumed = make_optimizer(restored, config)
+    resumed.load_state_tensors(loaded.optimizer_state)
+    torch.testing.assert_close(restored.state_dict(), model.state_dict(), rtol=0, atol=0)
+    torch.testing.assert_close(resumed.state_tensors(), optimizer.state_tensors(), rtol=0, atol=0)

@@ -15,6 +15,7 @@ from torch import nn
 
 from autospire.config import DEFAULT_CRITIC_BINS
 from autospire.critic_inputs import CriticInputs
+from autospire.engine import native_slab
 from autospire.representation.packing import (
     CriticTokenKind,
     PackedCriticBatch,
@@ -163,11 +164,20 @@ class CriticHead(nn.Module):
             packed.encounter_ids, packed.encounter_positions,
             packed.enemy_local_rows, packed.enemy_moves, packed.room_local_rows, packed.room_kinds,
         )
-        gather_t, starts, owners, kinds, counts_t, *indices = pack_indices_to_device((
+        integers = (
             gather, packed.starts, np.repeat(np.arange(counts.size, dtype=np.int64), counts),
             packed.private_kinds, counts,
             *(col if col is not None else () for col in columns),
-        ), device)
+        )
+        slab = native_slab.pack(device, integers, (packed.availability,))
+        if slab is None:
+            transferred = pack_indices_to_device(integers, device)
+            availability = to_device(packed.availability, device, dtype=torch.float32)
+        else:
+            uploaded = slab.transfer.bind(device)
+            transferred = tuple(uploaded[col] for col in integers)
+            availability = uploaded[packed.availability].view(packed.availability.shape)
+        gather_t, starts, owners, kinds, counts_t, *indices = transferred
         bounds = tuple(packed.starts.tolist())
         first = self.transformer.blocks[0]
         assert isinstance(first, TransformerLayer)
@@ -179,7 +189,7 @@ class CriticHead(nn.Module):
             starts[:-1], packed_scene_readout_attention(bounds, tuple(range(len(bounds))), device=device),
         )
         return PreparedCriticBatch(
-            packed, to_device(packed.availability, device, dtype=torch.float32), gather_t,
+            packed, availability, gather_t,
             tuple(indices), owners, kinds, counts_t.float()[:, None], attention, readout,
         )
 

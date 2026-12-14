@@ -130,3 +130,113 @@ def test_clipping_subnormal_gradients() -> None:
     assert norm == pytest.approx(5e-40, rel=1e-5, abs=0)
     assert scale == pytest.approx(0.5, rel=1e-5)
     torch.testing.assert_close(model.weight.grad, torch.tensor([[1.5e-40, 2e-40]]), rtol=1e-5, atol=0)
+
+
+@pytest.mark.parametrize("nesterov", [True, False])
+def test_muon_qkv_matches_three_independent_projections(device: str, nesterov: bool) -> None:
+    from autospire.torch_model.layers import PackedMultiHeadAttention
+    from autospire.training.optimizing import muon_parameter_names
+
+    torch.manual_seed(117)
+    model = PackedMultiHeadAttention(16, 2).to(device)
+    weight = model.qkv_proj.weight
+    assert weight.shape == (48, 16)
+    packed = MoonlightOptimizer(
+        model, muon_names=muon_parameter_names(model), base_lr=0.03, ratio=None,
+        momentum=0.8, weight_decay=0.2, nesterov=nesterov, ns_steps=5,
+        betas=(0.8, 0.95), eps=0.02, bias_correction=True,
+    )
+    projections = [nn.Parameter(matrix.clone()) for matrix in weight.detach().chunk(3)]
+    reference = MoonlightMuon(projections, lr=0.03, momentum=0.8, weight_decay=0.2, nesterov=nesterov)
+    for _ in range(3):
+        for p, scale in zip(projections, (1e-9, 0.2, 1e20), strict=True):
+            p.grad = torch.randn_like(p) * scale
+        weight.grad = torch.cat([p.grad for p in projections if p.grad is not None])
+        reference.step()
+        packed.step()
+        slots = packed.state_tensors()
+        torch.testing.assert_close(weight, torch.cat(tuple(projections)), rtol=0, atol=0)
+        torch.testing.assert_close(slots["muon.qkv_proj.weight.v"],
+                                   torch.cat([reference.state[p]["v"] for p in projections]), rtol=0, atol=0)
+        packed.load_state_tensors(slots)
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_training_weights_reuse_storage_accumulate_fp32_and_skip_absent_experts(
+    device: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from copy import deepcopy
+
+    from autospire.torch_model.layers import TransformerLayer, TransformerStack, refresh_training_weights
+
+    # Isolate the weight layout from the separately tested residual reduction kernels.
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "0")
+    torch.manual_seed(98)
+    stack = TransformerStack(
+        32, 4, 2, 64, expert_layers=(0,), shared_hidden=16, expert_hidden=32, characters=("A", "B", "C"),
+    ).to(device)
+    first = stack.blocks[0]
+    assert isinstance(first, TransformerLayer)
+    with torch.no_grad():
+        for name, p in first.named_parameters():
+            if "character_experts" in name:
+                p.uniform_(-0.25, 0.25)
+    reference = deepcopy(stack)
+    refresh_training_weights(stack)
+    cache = first.training_weights
+    assert cache is not None
+    refresh_training_weights(stack)
+    assert first.training_weights is cache
+    assert set(stack.state_dict()) == set(reference.state_dict())
+    assert cache.attention.copies[0].dtype == torch.bfloat16
+
+    def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+        return (q + k + v) / 3
+
+    for character in ("A", "B", "A"):
+        x = torch.randn(37, 32, device=device)
+        upstream = torch.randn_like(x)
+        for module in (reference, stack):
+            result = module.packed(
+                x, attend, compute_dtype=torch.bfloat16, layer_order=(0, 1, 0), normalize=False, character=character,
+            )
+            result.backward(upstream)
+        for (name, actual), expected in zip(stack.named_parameters(), reference.parameters(), strict=True):
+            if ".character_experts.C." in name:
+                assert actual.grad is None
+            if actual.grad is not None:
+                assert actual.grad.dtype == torch.float32
+            torch.testing.assert_close(actual.grad, expected.grad, rtol=1e-6, atol=1e-6, msg=name)
+    assert cache.attention.copies[0].grad_fn is None
+    with torch.no_grad():
+        first.self_attention.qkv_proj.weight.add_(0.1)
+    refresh_training_weights(stack)
+    assert first.training_weights is not None and first.training_weights is not cache
+    torch.testing.assert_close(first.training_weights.attention.copies[0], first.self_attention.qkv_proj.weight.bfloat16())
+
+
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_publish_rolls_back_finite_master_overflowing_bf16(device: str) -> None:
+    from autospire.torch_model.layers import TransformerLayer, refresh_training_weights
+
+    class Layer(TransformerLayer):
+        def refresh_training_weights(self) -> None:
+            refresh_training_weights(self)
+
+    layer = Layer(16, 2, 32).to(device)
+    layer.refresh_training_weights()
+    old = layer.training_weights
+    param = layer.self_attention.qkv_proj.weight
+    before = param.detach().clone()
+    optimizer = torch.optim.SGD(layer.parameters(), lr=1.0, momentum=0.5)
+    param.grad = torch.full_like(param, torch.finfo(torch.float32).max)
+    with pytest.raises(FloatingPointError, match="Nonfinite BF16"):
+        _publish_update(layer, optimizer)
+    assert layer.training_weights is old
+    torch.testing.assert_close(param, before, atol=0, rtol=0)
+    assert not optimizer.state

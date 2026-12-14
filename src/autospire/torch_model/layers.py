@@ -17,7 +17,7 @@ from numpy.typing import NDArray
 from torch import nn
 
 from kernels.actor import use_scene_kernels
-from kernels.torch_device import copy_from_host_, to_device
+from kernels.torch_device import copy_from_host_, cuda_graph_capture, to_device
 from kernels.torch_scene_attention import PackedAttention
 
 from .frozen_weights import FrozenLinear
@@ -79,30 +79,30 @@ def pack_static_scene_tiles(
     *,
     bucket_len: int,
     block: int = _ATTN_TILE_BLOCK,
+    max_scenes: int | None = None,
 ) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32], int]:
     """Build padded (offsets, tile_scene, tile_start) arrays with dummy trailing tiles pointing to an empty scene."""
-    offsets_cap = bucket_len + 3
-    dummy_scene = bucket_len + 1
+    dummy_scene = (bucket_len if max_scenes is None else max_scenes) + 1
+    offsets_cap = dummy_scene + 2
     starts_arr = np.asarray(starts, dtype=np.int32)
     lengths = np.diff(starts_arr)
     nonempty = lengths > 0
     offsets = np.zeros(offsets_cap, dtype=np.int32)
-    if not np.any(nonempty):
-        tile_cap = graph_tile_capacity(bucket_len, 0, block)
-        tile_scene = np.full(tile_cap, dummy_scene, dtype=np.int32)
-        tile_start = np.zeros(tile_cap, dtype=np.int32)
-        return offsets, tile_scene, tile_start, tile_cap
-
     ne_lengths = lengths[nonempty]
     ne_starts = starts_arr[:-1][nonempty]
-    ne_ends = starts_arr[1:][nonempty]
     offsets[:ne_lengths.size] = ne_starts
-    offsets[ne_lengths.size] = ne_ends[-1]
+    if ne_lengths.size:
+        offsets[ne_lengths.size] = starts_arr[-1]
     # Sentinel empty scene at dummy_scene has offsets[dummy_scene] == offsets[dummy_scene + 1] == 0.
 
     tiles_per_scene = (ne_lengths + (block - 1)) // block
     total_tiles = int(tiles_per_scene.sum())
-    tile_cap = graph_tile_capacity(bucket_len, total_tiles, block)
+    if max_scenes is None:
+        tile_cap = graph_tile_capacity(bucket_len, total_tiles, block)
+    else:
+        # Each nonempty scene consumes one row in its first tile. Additional
+        # tiles cost at least one full block, regardless of fragmentation.
+        tile_cap = max_scenes + (bucket_len - max_scenes) // block
 
     tile_scene = np.full(tile_cap, dummy_scene, dtype=np.int32)
     tile_start = np.zeros(tile_cap, dtype=np.int32)
@@ -348,6 +348,17 @@ def _projection_norm(layer: nn.RMSNorm, tokens: torch.Tensor, dtype: torch.dtype
     return F.rms_norm(tokens.float(), layer.normalized_shape, layer.weight, layer.eps).to(dtype)
 
 
+def _residual_norm(
+    tokens: torch.Tensor, delta: torch.Tensor, layer: nn.RMSNorm, *, fused: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if fused and torch.is_grad_enabled():
+        from kernels._triton_learner import residual_norm
+
+        return residual_norm(tokens, delta, layer)
+    tokens = tokens + delta
+    return tokens, _projection_norm(layer, tokens, delta.dtype, fused=fused)
+
+
 def sinusoidal_positions(
     length: int, width: int, dtype: torch.dtype, *, device: torch.device,
 ) -> torch.Tensor:
@@ -374,24 +385,21 @@ def _swiglu(projected: torch.Tensor) -> torch.Tensor:
 
 
 class PackedMultiHeadAttention(nn.Module):
-    """Bias-free Q/K/V/O linear projections preserving per-matrix weights for Muon."""
+    """One QKV projection with three independent square Muon matrices."""
 
-    def __init__(self, width: int, heads: int, *, key_input_dims: int | None = None) -> None:
+    def __init__(self, width: int, heads: int) -> None:
         super().__init__()
         if width % heads:
             raise ValueError(f"Attention width {width} must be divisible by heads {heads}")
         self.num_heads = heads
-        key_width = width if key_input_dims is None else key_input_dims
-        self.query_proj = nn.Linear(width, width, bias=False)
-        self.key_proj = nn.Linear(key_width, width, bias=False)
-        self.value_proj = nn.Linear(key_width, width, bias=False)
+        self.qkv_proj = nn.Linear(width, 3 * width, bias=False)
         self.out_proj = FrozenLinear(width, width, bias=False)
 
     def fused_qkv_weight(self, dtype: torch.dtype, *, out: torch.Tensor | None = None) -> torch.Tensor:
-        weights = self.query_proj.weight, self.key_proj.weight, self.value_proj.weight
+        weight = self.qkv_proj.weight
         if out is not None:
-            return torch.cat(weights, dim=0, out=out)
-        return torch.cat(weights, dim=0).to(dtype)
+            return out.copy_(weight)
+        return weight.to(dtype, copy=not torch.is_grad_enabled())
 
 
 class CharacterExpertFFN(nn.Module):
@@ -435,6 +443,106 @@ def _run_affine(params: AffineTensors, inputs: torch.Tensor) -> torch.Tensor:
     return F.linear(inputs, w, b)
 
 
+type _Tensors = tuple[torch.Tensor, ...]
+
+
+class _ProjectionCopy(torch.autograd.Function):
+    """Attach fresh autograd edges to the same BF16 storage at every layer use."""
+
+    @staticmethod
+    def forward(ctx: Any, copies: _Tensors, *masters: torch.Tensor) -> _Tensors:
+        ctx.shared_width = masters[2].shape[1] if len(masters) == 8 else None
+        return tuple(copy.detach() for copy in copies)
+
+    @staticmethod
+    def backward(ctx: Any, *grads: torch.Tensor) -> tuple[None, *tuple[torch.Tensor, ...]]:
+        # Convert before accumulating into tied layers, shared experts or earlier microbatches.
+        values = tuple(torch.empty_like(grad, dtype=torch.float32) for grad in grads)
+        torch._foreach_copy_(values, grads)
+        if ctx.shared_width is None:
+            return None, *values
+        # The FFN stores [shared gate, expert gate, shared up, expert up].
+        # Invert that layout and send the combined bias cotangent to both branches.
+        weight, bias, out, out_bias = values
+        hidden = ctx.shared_width
+        weights = weight.unflatten(0, (2, -1))
+        biases = bias.unflatten(0, (2, -1))
+        return (
+            None, weights[:, :hidden].flatten(0, 1), biases[:, :hidden].flatten(), out[:, :hidden], out_bias,
+            weights[:, hidden:].flatten(0, 1), biases[:, hidden:].flatten(), out[:, hidden:], out_bias,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _Projection:
+    masters: _Tensors
+    copies: _Tensors
+
+    def bind(self) -> _Tensors:
+        return _ProjectionCopy.apply(self.copies, *self.masters)
+
+
+@dataclass(frozen=True, slots=True)
+class _TrainingWeights:
+    versions: tuple[int, ...]
+    attention: _Projection
+    ffns: dict[str | None, _Projection]
+
+    def ffn(self, character: str | None, tokens: torch.Tensor) -> torch.Tensor:
+        wi, bi, wo, bo = self.ffns[character].bind()
+        return F.linear(_swiglu(F.linear(tokens, wi, bi)), wo, bo)
+
+
+@torch.no_grad()
+def refresh_training_weights(model: nn.Module) -> None:
+    """Publish detached, physically packed BF16 weights once per master version."""
+    sources: list[torch.Tensor] = []
+    destinations: list[torch.Tensor] = []
+    pending: list[tuple[TransformerLayer, _TrainingWeights]] = []
+
+    def projection(masters: _Tensors, packed: _Tensors) -> _Projection:
+        copies = tuple(torch.empty_like(value, dtype=torch.bfloat16) for value in packed)
+        sources.extend(packed)
+        destinations.extend(copies)
+        return _Projection(masters, copies)
+
+    for layer in model.modules():
+        if not isinstance(layer, TransformerLayer):
+            continue
+        versions = tuple(param._version for param in layer.parameters())
+        if layer.training_weights is not None and versions == layer.training_weights.versions:
+            continue
+        attention = layer.self_attention.qkv_proj.weight, layer.self_attention.out_proj.weight
+        shared = (layer.feed_forward_in.weight, layer.feed_forward_in.bias,
+                  layer.feed_forward_out.weight, layer.feed_forward_out.bias)
+        ffns: dict[str | None, _Projection] = {}
+        if layer.has_character_experts:
+            for name, expert in layer.character_experts.items():
+                assert isinstance(expert, CharacterExpertFFN)
+                inputs, outputs = layer.fused_ffn_parameters(name)
+                masters = (*shared, expert.feed_forward_in.weight, expert.feed_forward_in.bias,
+                           expert.feed_forward_out.weight, expert.feed_forward_out.bias)
+                ffns[name] = projection(masters, (*inputs, *outputs))
+        else:
+            ffns[None] = projection(shared, shared)
+        pending.append((layer, _TrainingWeights(versions, projection(attention, attention), ffns)))
+    if pending:
+        torch._foreach_copy_(destinations, sources)
+        # Finite FP32 masters can overflow when summed or rounded to BF16.
+        # Validate before replacing any layer so publication can roll back.
+        peaks = torch._foreach_norm(destinations, float("inf"))
+        if not math.isfinite(torch.stack(peaks).amax().item()):
+            raise FloatingPointError("Nonfinite BF16 training weights")
+        for layer, weights in pending:
+            layer.training_weights = weights
+
+
+def clear_training_weights(model: nn.Module) -> None:
+    for layer in model.modules():
+        if isinstance(layer, TransformerLayer):
+            layer.training_weights = None
+
+
 class TransformerLayer(nn.Module):
     def __init__(
         self, width: int, heads: int, hidden: int, *,
@@ -446,6 +554,7 @@ class TransformerLayer(nn.Module):
         self.feed_forward_norm = nn.RMSNorm(width, eps=1e-5)
         self.feed_forward_in = FrozenLinear(width, 2 * hidden)
         self.feed_forward_out = FrozenLinear(hidden, width)
+        self.training_weights: _TrainingWeights | None = None
         self._critic_qkv: torch.Tensor | None = None
         self._use_critic_qkv = False
         self._expert_hidden = expert_hidden
@@ -487,6 +596,42 @@ class TransformerLayer(nn.Module):
             expert,
         )
 
+    def _attention(
+        self, normalized: torch.Tensor, attention: PackedAttention, weight: torch.Tensor, rows: torch.Tensor | None,
+    ) -> torch.Tensor:
+        length, width = normalized.shape
+        heads = self.self_attention.num_heads
+        if rows is None:
+            q, k, v = F.linear(normalized, weight).chunk(3, dim=-1)
+        else:
+            q = F.linear(select_rows(normalized, rows), weight[:width])
+            k, v = F.linear(normalized, weight[width:]).chunk(2, dim=-1)
+        return attention(
+            q.reshape(len(q), heads, -1),
+            k.reshape(length, heads, -1),
+            v.reshape(length, heads, -1),
+        ).reshape(len(q), width)
+
+    def training_residual(
+        self, tokens: torch.Tensor, attention: PackedAttention, normalized: torch.Tensor,
+        character: str | None, character_slices: Sequence[tuple[str, int, int]] | None, *, fused_norm: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        weights = self.training_weights
+        assert weights is not None
+        qkv, output = weights.attention.bind()
+        delta = F.linear(self._attention(normalized, attention, qkv, None), output)
+        tokens, inputs = _residual_norm(tokens, delta, self.feed_forward_norm, fused=fused_norm)
+        if not self.has_character_experts:
+            return tokens, weights.ffn(None, inputs)
+        if character_slices is not None and len(character_slices) > 1:
+            # Preserve the per-character addmm bias rounding even in a mixed physical batch.
+            parts = [weights.ffn(name, inputs[start:stop]) for name, start, stop in character_slices]
+            return tokens, pad_tokens(torch.cat(parts), len(tokens))
+        active = character if character is not None else (character_slices[0][0] if character_slices else None)
+        if active is None:
+            raise ValueError("Character expert layer requires an active character")
+        return tokens, weights.ffn(active, inputs)
+
     def forward_packed(
         self,
         tokens: torch.Tensor,
@@ -502,9 +647,12 @@ class TransformerLayer(nn.Module):
         grouped_slice_meta: _GroupedSlices | _GraphExperts | None = None,
         fused_norm: bool = False,
     ) -> torch.Tensor:
-        length, width = tokens.shape
-        heads = self.self_attention.num_heads
         normalized = _projection_norm(self.self_norm, tokens, compute_dtype, fused=fused_norm)
+        if rows is None and self.training_weights is not None and torch.is_grad_enabled() and compute_dtype == torch.bfloat16:
+            tokens, delta = self.training_residual(
+                tokens, attention, normalized, character, character_slices, fused_norm=fused_norm,
+            )
+            return tokens + delta
         if self._use_critic_qkv and not torch.is_grad_enabled():
             cached_qkv = self._critic_qkv
         qkv_w = (
@@ -512,19 +660,11 @@ class TransformerLayer(nn.Module):
             if cached_qkv is None
             else (cached_qkv if cached_qkv.dtype == compute_dtype else cached_qkv.to(compute_dtype))
         )
-        if rows is None:
-            q, k, v = F.linear(normalized, qkv_w).chunk(3, dim=-1)
-        else:
-            q = F.linear(select_rows(normalized, rows), qkv_w[:width])
-            k, v = F.linear(normalized, qkv_w[width:]).chunk(2, dim=-1)
+        attended = self._attention(normalized, attention, qkv_w, rows)
+        if rows is not None:
             tokens = select_rows(tokens, rows)
-        attended = attention(
-            q.reshape(len(q), heads, -1),
-            k.reshape(length, heads, -1),
-            v.reshape(length, heads, -1),
-        ).reshape(len(q), width)
-        tokens = tokens + policy_linear(self.self_attention.out_proj, attended)
-        ffn_in_tokens = _projection_norm(self.feed_forward_norm, tokens, compute_dtype, fused=fused_norm)
+        delta = policy_linear(self.self_attention.out_proj, attended)
+        tokens, ffn_in_tokens = _residual_norm(tokens, delta, self.feed_forward_norm, fused=fused_norm)
 
         if not self.has_character_experts:
             projected = policy_linear(self.feed_forward_in, ffn_in_tokens)
@@ -717,6 +857,35 @@ class TransformerStack(nn.Module):
             and all(left[2] == right[1] for left, right in pairwise(character_slices))
         )
 
+    def packed_static(
+        self,
+        tokens: torch.Tensor,
+        columns: tuple[torch.Tensor, ...],
+        *,
+        compute_dtype: torch.dtype,
+        normalize: bool,
+        layer_order: Sequence[int],
+        cached_qkv: Sequence[torch.Tensor],
+        cached_split_ffn: Sequence[CachedSplitFFN | None] | None,
+    ) -> torch.Tensor:
+        """Run the graph body directly on resident tensors, including expert routing."""
+        from kernels._triton_cuda import triton_scene_attention_static
+
+        offsets, scenes, starts, *routing = columns
+        attention = triton_scene_attention_static(offsets, scenes, starts, len(scenes))
+        grouped_meta = _GraphExperts(*routing) if routing else None
+        x = tokens.float()
+        for idx in layer_order:
+            block = self.blocks[idx]
+            assert isinstance(block, TransformerLayer)
+            x = block.forward_packed(
+                x, attention, compute_dtype=compute_dtype,
+                cached_qkv=cached_qkv[idx],
+                cached_split_ffn=None if cached_split_ffn is None else cached_split_ffn[idx],
+                grouped_slice_meta=grouped_meta,
+            )
+        return policy_norm(self.final_norm, x) if normalize else x
+
     def packed_cuda_graph(
         self,
         tokens: torch.Tensor,
@@ -763,37 +932,20 @@ class TransformerStack(nn.Module):
             capture = self._cuda_graphs.admit(key)
             if not capture and not prepacked:
                 return None
-            from kernels._triton_cuda import triton_scene_attention_static
-
             with torch.inference_mode(False), torch.no_grad():
                 static_tokens = tokens_f32.clone() if capture else tokens_f32
                 static_i32 = torch.empty(i32_np.size, dtype=torch.int32, device=device)
                 copy_from_host_(static_i32, i32_np)
-                static_offsets = static_i32[:offsets_cap]
-                static_tile_scene = static_i32[offsets_cap:offsets_cap + tile_cap]
-                static_tile_start = static_i32[offsets_cap + tile_cap:offsets_cap + 2 * tile_cap]
-
-                grouped_meta = None
+                sizes = [offsets_cap, tile_cap, tile_cap]
                 if has_experts:
-                    routing = static_i32[offsets_cap + 2 * tile_cap:]
-                    grouped_meta = _GraphExperts(routing[:bucket_len], routing[bucket_len:])
-
-                static_attn = triton_scene_attention_static(
-                    static_offsets, static_tile_scene, static_tile_start, tile_cap,
-                )
+                    sizes.extend((bucket_len, static_i32.numel() - sum(sizes) - bucket_len))
+                columns = static_i32.split(sizes)
 
                 def run_body() -> torch.Tensor:
-                    x = static_tokens
-                    for idx in order:
-                        block = self.blocks[idx]
-                        assert isinstance(block, TransformerLayer)
-                        x = block.forward_packed(
-                            x, static_attn, compute_dtype=compute_dtype,
-                            cached_qkv=cached_qkv[idx],
-                            cached_split_ffn=None if cached_split_ffn is None else cached_split_ffn[idx],
-                            grouped_slice_meta=grouped_meta,
-                        )
-                    return policy_norm(self.final_norm, x) if normalize else x
+                    return self.packed_static(
+                        static_tokens, columns, compute_dtype=compute_dtype, normalize=normalize,
+                        layer_order=order, cached_qkv=cached_qkv, cached_split_ffn=cached_split_ffn,
+                    )
 
                 if not capture:
                     # An uncaptured bucket after sealing can still reuse the Actor's
@@ -810,7 +962,7 @@ class TransformerStack(nn.Module):
                 if self._cuda_graph_pool is None:
                     self._cuda_graph_pool = torch.cuda.graph_pool_handle()
                 graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(graph, pool=self._cuda_graph_pool, stream=side_stream):
+                with cuda_graph_capture(), torch.cuda.graph(graph, pool=self._cuda_graph_pool, stream=side_stream):
                     static_output = run_body()
 
                 entry = _CudaGraphEntry(
@@ -854,6 +1006,24 @@ class TransformerStack(nn.Module):
         # online Actor continues to use the same path inside and outside capture.
         fused_norm = ((frozen_critic or torch.is_grad_enabled()) and compute_dtype == torch.bfloat16
                       and use_scene_kernels(tokens.device))
+        if body and torch.is_grad_enabled() and compute_dtype == torch.bfloat16:
+            first = self.blocks[body[0]]
+            assert isinstance(first, TransformerLayer)
+            if first.training_weights is not None:
+                normalized = _projection_norm(first.self_norm, tokens, compute_dtype, fused=fused_norm)
+                for pos, index in enumerate(body):
+                    block = self.blocks[index]
+                    assert isinstance(block, TransformerLayer)
+                    tokens, delta = block.training_residual(
+                        tokens, attention, normalized, character, character_slices, fused_norm=fused_norm,
+                    )
+                    if pos + 1 < len(body):
+                        following = self.blocks[body[pos + 1]]
+                        assert isinstance(following, TransformerLayer)
+                        tokens, normalized = _residual_norm(tokens, delta, following.self_norm, fused=fused_norm)
+                    else:
+                        tokens = tokens + delta
+                body = ()
         grouped_meta: _GroupedSlices | None = None
         if (
             tokens.device.type == "cuda"
