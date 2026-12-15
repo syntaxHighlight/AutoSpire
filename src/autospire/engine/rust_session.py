@@ -412,7 +412,10 @@ class RustEngineSession:
         revision: str,
         route: int,
         selection: Sequence[int] | None = None,
+        *,
+        max_steps: int | None = None,
     ) -> EngineReply:
+        _ = max_steps
         async with self._lock:
             started = perf_counter()
             current = self._current

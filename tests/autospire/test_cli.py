@@ -23,24 +23,23 @@ def test_run_names_use_category_and_preserve_explicit_paths(category: str, tmp_p
         assert _run_directory(category, value) == Path(value)
 
 
-def _write_collect_project(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+def _write_collect_project(tmp_path: Path) -> tuple[Path, Path, Path]:
     fields = read_config(Path(__file__).with_name("fixtures") / "rloo.json")
     fork = tmp_path / "fork"
-    dotnet = tmp_path / "dotnet"
     engine = {
-        "fork": str(fork), "dotnet": str(dotnet), "character": "Silent", "ascension": 7,
+        "fork": str(fork), "character": "Silent", "ascension": 7,
         "locale": "zh", "decisionBudget": 37, "timeoutSeconds": 45,
     }
     (tmp_path / "training.json").write_text(json.dumps({**fields, "engine": engine}))
     project = tmp_path / "autospire.yaml"
     project.write_text("model: missing-model.yaml\ntraining: training.json\n")
-    return project, tmp_path / "archive", fork, dotnet
+    return project, tmp_path / "archive", fork
 
 
 def test_collect_uses_the_training_engine_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    project, archive, fork, dotnet = _write_collect_project(tmp_path)
+    project, archive, fork = _write_collect_project(tmp_path)
 
     for key in ("AUTOSPIRE_CHARACTER", "AUTOSPIRE_ASCENSION"):
         monkeypatch.delenv(key, raising=False)
@@ -50,7 +49,6 @@ def test_collect_uses_the_training_engine_settings(
         debug_validation: bool,
     ) -> JSONObject:
         assert options.fork == fork
-        assert options.dotnet == dotnet
         assert options.character == "Silent"
         assert options.ascension == 7
         assert options.act_pool == "standard_unlocked"
@@ -71,7 +69,7 @@ def test_collect_uses_the_training_engine_settings(
 def test_collect_applies_env_overrides_and_returns_nonzero_on_failed_episodes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    project, archive, _, _ = _write_collect_project(tmp_path)
+    project, archive, _ = _write_collect_project(tmp_path)
     monkeypatch.setenv("AUTOSPIRE_CHARACTER", "Defect")
     monkeypatch.setenv("AUTOSPIRE_ASCENSION", "5")
 

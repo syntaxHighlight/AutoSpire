@@ -181,7 +181,7 @@ def test_save_checkpoint_overwrite_restores_backup_on_replace_failure(
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
-def test_changing_dotnet_rounds_or_learning_rate_resumes_cleanly(tmp_path: Path) -> None:
+def test_changing_timeout_rounds_or_learning_rate_resumes_cleanly(tmp_path: Path) -> None:
     fields = read_config(_RLOO_FIXTURE)
     engine = json_object(fields["engine"], "engine")
     initial_training = TrainingConfig.from_json(fields)
@@ -200,7 +200,7 @@ def test_changing_dotnet_rounds_or_learning_rate_resumes_cleanly(tmp_path: Path)
         **fields,
         "rounds": 512,
         "learningRate": 0.0001,
-        "engine": {**engine, "dotnet": "/usr/local/bin/dotnet", "timeoutSeconds": 240},
+        "engine": {**engine, "timeoutSeconds": 240},
     })
     resumed = load_latest_checkpoint(
         tmp_path,

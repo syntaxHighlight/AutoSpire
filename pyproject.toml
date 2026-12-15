@@ -37,7 +37,6 @@ packages = ["src/autospire", "src/kernels"]
 addopts = "-m 'not slow'"
 markers = [
   "metal: requires Apple Silicon with access to Metal",
-  "native_engine: requires the locally built C# game engine",
   "slow: slow benchmark and script smoke tests",
 ]
 

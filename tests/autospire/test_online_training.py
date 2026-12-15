@@ -27,8 +27,8 @@ from autospire.config import (
 )
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import RunTarget
-from autospire.engine.catalog import DefinitionCatalog
 from autospire.engine.session import EffectiveStart, EngineOptions, EnginePool, RecipeChoicePrefix
+from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.recipes import DecisionRecipes, RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
@@ -67,8 +67,14 @@ if TYPE_CHECKING:
     from autospire.training.batching import RecipeTrainingMemory
     from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
 
+def _empty_catalog() -> InstalledVocabulary:
+    stub = object.__new__(InstalledVocabulary)
+    stub.plan = FrozenVocabulary("TEST-VOCAB", b"{}", 8, (), ())
+    return stub
+
+
 _FIXTURE_RLOO = Path(__file__).with_name("fixtures") / "rloo.json"
-_EMPTY_CATALOG = DefinitionCatalog({"definitions": [], "accepted_tag_vocabulary": []}, {})
+_EMPTY_CATALOG = _empty_catalog()
 _DEFEAT = ArchiveOutcome("defeat", "run_ended_defeat")
 _VICTORY = ArchiveOutcome("victory", "native")
 
@@ -155,7 +161,7 @@ def _install_stub_collector(
     monkeypatch.setattr(EnginePool, "acquire", acquire)
 
     class StubCollector(RecipeCollector):
-        async def load_catalog(self) -> DefinitionCatalog:
+        async def load_catalog(self) -> InstalledVocabulary:
             return _EMPTY_CATALOG
 
         async def bind_critic_vocabulary(self, vocabulary: RecipeVocabulary) -> tuple[str, int]:
@@ -1064,7 +1070,7 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
     class WarmCollector(RecipeCollector):
         def __init__(self) -> None:
             super().__init__(EngineOptions.from_config(configuration.engine), concurrency=6)
-            self._catalog = DefinitionCatalog({}, {})
+            self._catalog = _EMPTY_CATALOG
 
         async def _capture_recipe(
             self, *, seed: str, run_id: str, policy_id: str,

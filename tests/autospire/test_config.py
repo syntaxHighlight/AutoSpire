@@ -10,7 +10,6 @@ from autospire.config import (
     TrainingConfig,
     read_config,
 )
-from autospire.engine.session import EngineOptions
 from autospire.json_types import JSONObject, JSONValue, json_object
 
 _CONFIGS = Path(__file__).resolve().parents[2] / "configs"
@@ -144,9 +143,7 @@ def test_retained_presets_round_trip(tmp_path: Path) -> None:
     assert model.to_json() == expected_model
 
     training_fields = read_config(_CONFIGS / "training/rloo-all-characters.yaml")
-    assert "dotnet" not in json_object(training_fields["engine"], "engine")
     yaml_cfg = TrainingConfig.from_json(training_fields)
-    assert EngineOptions.from_config(yaml_cfg.engine).dotnet == Path("dotnet")
     path = tmp_path / "rloo.json"
     path.write_text(json.dumps(training_fields), encoding="utf-8")
     json_cfg = TrainingConfig.from_json(read_config(path))
@@ -154,14 +151,12 @@ def test_retained_presets_round_trip(tmp_path: Path) -> None:
     assert yaml_cfg.optimizer_configuration()["kind"] == MOONLIGHT_MUON_KIND
 
 
-def test_act_pool_is_fixed_to_standard_unlocked_and_dotnet_defaults_to_dotnet() -> None:
+def test_act_pool_is_fixed_to_standard_unlocked() -> None:
     fields = read_config(_TRAINING_FIXTURE)
     engine = dict(json_object(fields["engine"], "engine"))
     engine.pop("actPool")
-    engine.pop("dotnet", None)
     default = TrainingConfig.from_json({**fields, "engine": engine})
     assert default.engine["actPool"] == "standard_unlocked"
-    assert default.engine["dotnet"] == "dotnet"
     with pytest.raises(ValueError, match="standard_unlocked"):
         TrainingConfig.from_json({**fields, "engine": {**engine, "actPool": "native_profile"}})
 

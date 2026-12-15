@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -15,15 +14,15 @@ from protobuf import Oneof
 from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import RunTarget
-from autospire.engine.catalog import DefinitionCatalog
+from autospire.engine.rust_session import RustEngineSession
 from autospire.engine.session import (
     EffectiveStart,
     EngineOptions,
     EnginePool,
-    EngineSession,
     RecipeChoicePrefix,
     StartedRecipeRun,
 )
+from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
 from autospire.engine.transport import CommandTrace, EngineReply
 from autospire.json_types import json_object
 from autospire.recipe_wire import RecipeWireReply
@@ -53,13 +52,23 @@ from autospire.rollouts.trajectory import (
 from autospire.training.critic_credit import CriticCreditStep
 
 
+def _empty_catalog() -> InstalledVocabulary:
+    stub = object.__new__(InstalledVocabulary)
+    stub.plan = FrozenVocabulary("TEST-VOCAB", b"{}", 1, (), ())
+    return stub
+
+
+class _FakeSession:
+    critic_move_count = 0
+
+
 def test_collect_recipes_reports_finished_attempts_across_lanes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    catalog = DefinitionCatalog({}, {})
+    catalog = _empty_catalog()
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
     finished: list[str] = []
     progress: list[tuple[int, str]] = []
 
-    async def load_catalog(self: RecipeCollector) -> DefinitionCatalog:
+    async def load_catalog(self: RecipeCollector) -> InstalledVocabulary:
         return catalog
 
     async def collect() -> None:
@@ -81,7 +90,7 @@ def test_collect_recipes_reports_finished_attempts_across_lanes(tmp_path: Path, 
 
         monkeypatch.setattr(RecipeCollector, "load_catalog", load_catalog)
         monkeypatch.setattr(RecipeCollector, "_capture_recipe", capture)
-        collector = RecipeCollector(EngineOptions(tmp_path, tmp_path / "dotnet"), concurrency=2)
+        collector = RecipeCollector(EngineOptions(tmp_path), concurrency=2)
         result = await collector.collect_recipes(
             tmp_path / "evaluation", ["SLOW", "FAILED", "LAST", "FAST"], vocabulary=vocabulary,
             decision_budget=1, policy_id="policy", choose=_uniform_recipe, on_run_finished=on_run_finished,
@@ -96,10 +105,10 @@ def test_collect_recipes_reports_finished_attempts_across_lanes(tmp_path: Path, 
 def test_collect_recipes_respects_rollout_concurrency_and_shared_credits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    catalog = DefinitionCatalog({}, {})
+    catalog = _empty_catalog()
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
 
-    async def load_catalog(self: RecipeCollector) -> DefinitionCatalog:
+    async def load_catalog(self: RecipeCollector) -> InstalledVocabulary:
         return catalog
 
     async def run() -> None:
@@ -119,7 +128,7 @@ def test_collect_recipes_respects_rollout_concurrency_and_shared_credits(
 
         monkeypatch.setattr(RecipeCollector, "load_catalog", load_catalog)
         monkeypatch.setattr(RecipeCollector, "_capture_recipe", capture)
-        collector = RecipeCollector(EngineOptions(tmp_path, tmp_path / "dotnet"), concurrency=6)
+        collector = RecipeCollector(EngineOptions(tmp_path), concurrency=6)
         with pytest.raises(CollectionError):
             await collector.collect_recipes(
                 tmp_path / "invalid", ["S1"], vocabulary=vocabulary, decision_budget=1,
@@ -173,10 +182,10 @@ def _frame(
 def test_uniform_diagnostic_runs_smoke_without_native_archive_or_episode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, debug_validation: bool,
 ) -> None:
-    options = EngineOptions(tmp_path, tmp_path / "dotnet")
+    options = EngineOptions(tmp_path)
 
-    async def load_catalog(collector: RecipeCollector) -> DefinitionCatalog:
-        return DefinitionCatalog({}, {})
+    async def load_catalog(collector: RecipeCollector) -> InstalledVocabulary:
+        return _empty_catalog()
 
     class Session:
         is_running = True
@@ -414,7 +423,7 @@ def test_collector_rejects_a_domain_from_another_prefix(monkeypatch: pytest.Monk
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
     decision, = RecipeWireReply.read(wire.RecipeReply(successors=[frame])).bind(vocabulary)
     ledger = _Ledger(decision)
-    session = object.__new__(EngineSession)
+    session = cast(RustEngineSession, _FakeSession())
 
     async def publish(*_args: object) -> tuple[RecipeChoicePrefix, None]:
         return RecipeChoicePrefix((), ("submit", 0, 1)), None
@@ -427,7 +436,7 @@ def test_collector_rejects_a_domain_from_another_prefix(monkeypatch: pytest.Monk
         await publish_prefix(0, (), None)
         return 0, (0,), -1.0
 
-    monkeypatch.setattr(EngineSession, "publish_recipe_prefix", publish)
+    monkeypatch.setattr(session, "publish_recipe_prefix", publish, raising=False)
     monkeypatch.setattr(_Ledger, "trace", lambda *_: None)
     result = asyncio.run(_play(session, ledger, vocabulary, "run", 1, choose, lambda _: 1))
     assert result == ("policy_failure", "Policy selection disagrees with the published choice path")
@@ -446,7 +455,7 @@ def test_recipe_policy_must_report_a_valid_behavior_probability(probability: flo
     ) -> RecipeSample:
         return 0, None, probability
 
-    session = object.__new__(EngineSession)
+    session = cast(RustEngineSession, _FakeSession())
     stop = asyncio.run(_play(session, ledger, vocabulary, "run", 1, choose, lambda _: 1))
     assert stop == ("policy_failure", "Invalid behavior log probability")
     assert ledger.current is decision and not ledger.evidence
@@ -463,7 +472,7 @@ def test_recipe_collection_propagates_policy_resource_failure() -> None:
     ) -> RecipeSample:
         raise PolicyResourceError("resource exhausted")
 
-    session = object.__new__(EngineSession)
+    session = cast(RustEngineSession, _FakeSession())
     with pytest.raises(PolicyResourceError, match="resource exhausted"):
         asyncio.run(_play(session, ledger, vocabulary, "run", 1, choose, lambda _: 1))
     assert ledger.current is decision
@@ -492,147 +501,6 @@ def test_recipe_qualification_retains_partial_scores_in_original_slot_order() ->
         qualified_scores(plan, reports[:-1])
 
 
-@pytest.mark.native_engine
-@pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
-def test_native_recipe_episode_collects_critic_inputs_and_credit(tmp_path: Path) -> None:
-    async def choose(
-        run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
-        publish_prefix: RecipePrefixPublisher, *, character: str | None = None,
-    ) -> RecipeSample:
-        assert decision.routes is not None
-        for route in decision.routes.actions:
-            if route.operation == "end_turn":
-                return route.command_ordinal, None, 0.0
-        return await _uniform_recipe(run_id, decision, steps, seed, publish_prefix, character=character)
-
-    async def run() -> None:
-        options = EngineOptions(Path("vendor/sts2-cli"))
-        async with RecipeCollector(options, 1, critic_inputs=True) as collector:
-            vocabulary = recipe_collection.recipe_vocabulary(await collector.load_catalog())
-            move_vocabulary = await collector.bind_critic_vocabulary(vocabulary)
-            result = await collector.collect_recipes(
-                tmp_path, ("RECIPE-COLLECT",), vocabulary=vocabulary, choose=choose, policy_id="end-turn-test",
-                decision_budget=128,
-            )
-        episode, = result.episodes
-        assert episode is not None, result.manifest
-        assert episode.outcome.result == "defeat" and episode.steps
-        assert isinstance(episode.critic_move_vocabulary_id, str) and episode.critic_move_vocabulary_id
-        assert episode.critic_move_count > 0
-        assert move_vocabulary == (episode.critic_move_vocabulary_id, episode.critic_move_count)
-        assert episode.critic_inputs is not None
-        assert [inputs.revision for inputs in episode.critic_inputs if inputs is not None] == [
-            step.decision.revision for step in episode.steps
-        ]
-        assert any(inputs is not None and inputs.draw_order is not None for inputs in episode.critic_inputs)
-        assert episode.critic_credit is not None
-        score = episode.score()
-        assert score is not None
-        assert any(credit.in_combat and credit.battle for credit in episode.critic_credit)
-        assert all(0 <= credit.score_before <= score for credit in episode.critic_credit)
-        assert [credit.in_combat for credit in episode.critic_credit] == [
-            ("combat", 1) in step.decision.sections for step in episode.steps
-        ]
-
-    asyncio.run(run())
-
-
-@pytest.mark.native_engine
-@pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
-def test_native_recipe_round_retries_same_frozen_slot_after_policy_failure(tmp_path: Path) -> None:
-    async def run() -> None:
-        options = EngineOptions(Path("vendor/sts2-cli"))
-        async with RecipeCollector(options, 1) as collector:
-            vocabulary = recipe_collection.recipe_vocabulary(await collector.load_catalog())
-            plan = await collector.prepare_grpo("RECIPE-ROUND", 2, policy_id="test-round")
-            seen: dict[str, int] = {}
-            finished: list[str] = []
-
-            async def sample(
-                run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
-                publish_prefix: RecipePrefixPublisher, *, character: str | None = None,
-            ) -> RecipeSample:
-                if not steps:
-                    original = seen.setdefault(run_id, seed)
-                    assert original == seed
-                    if run_id == plan.slots[0].run_id and run_id not in finished:
-                        raise ValueError("one request-only test failure")
-                assert decision.routes is not None
-                for route in decision.routes.actions:
-                    if route.operation == "end_turn":
-                        return route.command_ordinal, None, 0.0
-                return await _uniform_recipe(run_id, decision, steps, seed, publish_prefix, character=character)
-
-            wrong_mode = replace(plan, start=replace(plan.start, rng_mode="distribution_equivalent"))
-            with pytest.raises(CollectionError, match="frozen plan"):
-                await collector.collect_recipe_round(
-                    ((tmp_path, wrong_mode),), vocabulary=vocabulary, decision_budget=128, policy_id=plan.policy_id,
-                    choose=sample, finish=finished.append,
-                )
-            assert not seen and not finished and not any(tmp_path.iterdir())
-
-            result, = await collector.collect_recipe_round(
-                ((tmp_path, plan),), vocabulary=vocabulary, decision_budget=128, policy_id=plan.policy_id,
-                choose=sample, finish=finished.append,
-            )
-        assert result.scores is not None and len(result.scores) == 2, result.manifest
-        assert [report.slot for report in result.reports] == list(plan.slots)
-        assert [episode.run_id for episode in result.episodes if episode] == [slot.run_id for slot in plan.slots]
-        assert finished == [plan.slots[0].run_id, plan.slots[0].run_id, plan.slots[1].run_id]
-        assert json_object(result.manifest["grpo"], "group")["retried_slots"] == 1
-        reused = result.manifest["reused_starts"]
-        assert isinstance(reused, int) and reused >= 1
-        assert sorted(path.name for path in tmp_path.iterdir()) == ["summary.json"]
-
-    asyncio.run(run())
-
-
-@pytest.mark.native_engine
-@pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
-def test_native_collector_switches_openings_and_replays_the_frozen_group_target(tmp_path: Path) -> None:
-    async def choose(
-        run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
-        publish_prefix: RecipePrefixPublisher, *, character: str | None = None,
-    ) -> RecipeSample:
-        assert decision.routes is not None
-        for route in decision.routes.actions:
-            if route.operation == "end_turn":
-                return route.command_ordinal, None, 0.0
-        return await _uniform_recipe(run_id, decision, steps, seed, publish_prefix, character=character)
-
-    async def run() -> None:
-        options = EngineOptions(Path("vendor/sts2-cli"))
-        async with RecipeCollector(options, 1) as collector:
-            vocabulary = recipe_collection.recipe_vocabulary(await collector.load_catalog())
-            seed = "RECIPE-MIXED-TARGET"
-            policy_id = "mixed-target"
-            plan = await collector.prepare_grpo(seed, 2, policy_id=policy_id, target=RunTarget("CHARACTER.SILENT", 3))
-            assert (plan.start.character, plan.start.ascension) == ("CHARACTER.SILENT", 3)
-            capture = await collector.collect_recipes(
-                tmp_path / "capture", [seed], vocabulary=vocabulary, choose=choose, policy_id=policy_id,
-                decision_budget=128, target=RunTarget("CHARACTER.DEFECT", 7),
-            )
-            lanes = capture.manifest["lanes"]
-            assert isinstance(lanes, list)
-            episodes = json_object(lanes[0], "lane")["episodes"]
-            assert isinstance(episodes, list)
-            row = json_object(episodes[0], "episode")
-            assert (row["character"], row["ascension"]) == ("CHARACTER.DEFECT", 7)
-            group, = await collector.collect_recipe_round(
-                [(tmp_path / "group", plan)], vocabulary=vocabulary, choose=choose, policy_id=policy_id,
-                decision_budget=128,
-            )
-            assert group.scores is not None, group.manifest
-            rows = group.manifest["lanes"]
-            assert isinstance(rows, list) and len(rows) == 2
-            for item in rows:
-                slot_row = json_object(item, "slot")
-                assert slot_row["character"] == plan.start.character and slot_row["reuse_started"] is True
-                assert slot_row["stop"] == "terminal", slot_row
-
-    asyncio.run(run())
-
-
 def test_forced_chunks_do_not_spend_policy_budget_or_shift_rng(monkeypatch: pytest.MonkeyPatch) -> None:
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
     opening, = RecipeWireReply.read(wire.RecipeReply(successors=[_frame("r0", commands=2)])).bind(vocabulary)
@@ -657,9 +525,8 @@ def test_forced_chunks_do_not_spend_policy_budget_or_shift_rng(monkeypatch: pyte
         ))
         return EngineReply(body, b"", CommandTrace("action", end, body.response_type, 0, 0, 0, 0, None))
 
-    monkeypatch.setattr(EngineSession, "send_recipe_action", send)
-    monkeypatch.setattr(EngineSession, "critic_move_count", 0)
-    session = object.__new__(EngineSession)
+    session = cast(RustEngineSession, _FakeSession())
+    monkeypatch.setattr(session, "send_recipe_action", lambda *a, **kw: send(session, *a, **kw), raising=False)
     result = asyncio.run(_play(session, ledger, vocabulary, "run", 2, choose, lambda i: 100 + i))
     assert result == ("terminal", None)
     assert observed == [("r0", 0, 100), ("r35", 1, 101)]
@@ -703,12 +570,11 @@ def test_collector_prepares_only_next_policy_root_on_settlement_worker(
 
     monkeypatch.setattr(model, "prepare_decision", observe)
     monkeypatch.setattr(model.scene_encoder, "precompile", compile_edges)
-    monkeypatch.setattr(EngineSession, "send_recipe_action", send)
-    monkeypatch.setattr(EngineSession, "critic_move_count", 0)
-    session = object.__new__(EngineSession)
+    session = cast(RustEngineSession, _FakeSession())
+    monkeypatch.setattr(session, "send_recipe_action", lambda *a, **kw: send(session, *a, **kw), raising=False)
 
     async def run():
-        async with RecipeCollector(EngineOptions(tmp_path, tmp_path / "dotnet"), 1) as collector, RecipeActor(
+        async with RecipeCollector(EngineOptions(tmp_path), 1) as collector, RecipeActor(
             model, width=1, wait_seconds=0, work_limit=32,
         ) as actor:
             return await _play(
@@ -730,7 +596,7 @@ def test_forced_opening_timeout_does_not_request_policy(monkeypatch: pytest.Monk
     ledger = _Ledger(opening)
     times = iter((0.0, 2.0))
     monkeypatch.setattr(recipe_collection, "perf_counter", lambda: next(times))
-    session = object.__new__(EngineSession)
+    session = cast(RustEngineSession, _FakeSession())
     result = asyncio.run(_play(session, ledger, vocabulary, "run", 1, _uniform_recipe, lambda _: 0,
                                settlement_timeout=1))
     assert result == ("interrupted", "automatic recipe settlement timed out")
@@ -742,7 +608,7 @@ def test_native_settlement_publishes_only_confirmed_boundaries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str,
 ) -> None:
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
-    options = EngineOptions(tmp_path, tmp_path / "dotnet")
+    options = EngineOptions(tmp_path)
     decisions: list[DecisionRecipes] = []
     observed = []
     behavior = []
@@ -895,7 +761,7 @@ def test_native_settlement_drains_worker_before_cancellation(monkeypatch: pytest
             return settle(*args)
 
         monkeypatch.setattr(recipe_collection, "_settle_reply", paused)
-        session = cast(EngineSession, Session())
+        session = cast(RustEngineSession, Session())
         task = asyncio.create_task(_play(session, ledger, vocabulary, "test", 1, _uniform_recipe, lambda _: 0))
         try:
             await asyncio.wait_for(started.wait(), 2)

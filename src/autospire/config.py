@@ -526,9 +526,8 @@ class TrainingConfig:
         act_pool = string(engine, "actPool", STANDARD_ACT_POOL)
         if act_pool != STANDARD_ACT_POOL:
             raise ValueError(f"engine.actPool must be {STANDARD_ACT_POOL}")
-        dotnet = string(engine, "dotnet", "dotnet")
         engine = {
-            **engine, "dotnet": dotnet, "actPool": act_pool, "rngMode": mode,
+            **engine, "actPool": act_pool, "rngMode": mode,
             "rngImplementation": NATIVE_RNG_IMPLEMENTATION,
         }
         evaluation = fields.get("evaluation")

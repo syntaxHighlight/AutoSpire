@@ -15,21 +15,16 @@ from pathlib import Path
 from random import Random
 from time import perf_counter
 from types import TracebackType
-from typing import TYPE_CHECKING, Protocol, Self, cast, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
 from uuid import uuid4
 
 from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
-from autospire.engine import GAME_BUILD, RunTarget
-from autospire.engine.catalog import (
-    CatalogSources,
-    DefinitionCatalog,
-    build_definition_catalog,
-)
+from autospire.engine import RunTarget
+from autospire.engine.rust_session import RustEngineSession
 from autospire.engine.session import (
     EngineOptions,
     EnginePool,
-    EngineSession,
     RecipeChoicePrefix,
 )
 from autospire.engine.training_vocabulary import InstalledVocabulary
@@ -54,7 +49,6 @@ from autospire.representation.recipe_steps import (
     forced_recipe_action,
 )
 from autospire.representation.scene_layout import SceneLayout
-from autospire.representation.vocabulary import EntityVocabulary
 from autospire.rng import NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts.qualification import (
     GrpoGroupPlan,
@@ -74,7 +68,6 @@ from autospire.rollouts.trajectory import (
 from autospire.training.critic_credit import CriticCreditStep
 
 if TYPE_CHECKING:
-    from autospire.engine.rust_session import RustEngineSession
     from autospire.torch_model.recipe_runtime import RecipeActor
 
 type RecipeSample = tuple[int, RecipeSelection, float] | tuple[int, RecipeSelection, float, PreparedRecipeDecision]
@@ -389,12 +382,12 @@ def _settle_reply(
 
 
 async def _play(
-    session: EngineSession, ledger: _Ledger, vocabulary: RecipeVocabulary, run_id: str,
+    session: RustEngineSession, ledger: _Ledger, vocabulary: RecipeVocabulary, run_id: str,
     budget: int, choose: RecipeChooser, seed_for: Callable[[int], int],
     *, host_executor: ThreadPoolExecutor | None = None, character: str | None = None,
     settlement_timeout: float = 120,
 ) -> tuple[str, str | None]:
-    native_session = cast("RustEngineSession", session) if ledger.native_settlement else None
+    native_session = session if ledger.native_settlement else None
     published_prefixes: list[tuple[int, RecipeChoicePrefix]] = []
 
     async def publish_prefix(route: int, picks: tuple[int, ...], target: int | None) -> RecipeChoicePrefix:
@@ -535,12 +528,8 @@ def _collection_output(output: Path) -> None:
         raise CollectionError(f"collection output must be empty: {output}")
 
 
-def recipe_vocabulary(catalog: DefinitionCatalog | InstalledVocabulary) -> RecipeVocabulary:
-    if isinstance(catalog, InstalledVocabulary):
-        return RecipeVocabulary(catalog, catalog.plan.table_size)
-    return RecipeVocabulary.from_entities(
-        EntityVocabulary.from_catalog(catalog.record, GAME_BUILD), catalog.canonical_card_parameters,
-    )
+def recipe_vocabulary(catalog: InstalledVocabulary) -> RecipeVocabulary:
+    return RecipeVocabulary(catalog, catalog.plan.table_size)
 
 
 class RecipeCollector:
@@ -550,7 +539,7 @@ class RecipeCollector:
         self.options = options
         self.concurrency = concurrency
         self._pool = EnginePool(options, concurrency)
-        self._catalog: DefinitionCatalog | InstalledVocabulary | None = None
+        self._catalog: InstalledVocabulary | None = None
         self._round_stats: JSONObject = {}
         self._catalog_lock = asyncio.Lock()
         self._collect_critic_inputs = critic_inputs
@@ -572,22 +561,14 @@ class RecipeCollector:
         finally:
             self._host_executor.shutdown()
 
-    async def load_catalog(self) -> DefinitionCatalog | InstalledVocabulary:
+    async def load_catalog(self) -> InstalledVocabulary:
         async with self._catalog_lock:
             if self._catalog is not None:
                 return self._catalog
             lease = await self._pool.acquire()
             retained = False
             try:
-                session = lease.session
-                from autospire.engine.rust_session import RustEngineSession
-
-                if isinstance(session, RustEngineSession):
-                    catalog = await session.load_catalog()
-                else:
-                    profiles = await session.load_catalog()
-                    sources = await asyncio.to_thread(CatalogSources.read, self.options.repository)
-                    catalog = await asyncio.to_thread(build_definition_catalog, profiles, sources)
+                catalog = await lease.session.load_catalog()
                 self._catalog = catalog
                 retained = True
                 return catalog
@@ -628,7 +609,7 @@ class RecipeCollector:
         finally:
             await lease.release(reuse=retained)
 
-    def _register_critic_vocabulary(self, session: EngineSession) -> tuple[str, int]:
+    def _register_critic_vocabulary(self, session: RustEngineSession) -> tuple[str, int]:
         move_id = session.critic_move_vocabulary_id
         assert move_id is not None
         binding = (move_id, session.critic_move_count)
@@ -688,7 +669,7 @@ class RecipeCollector:
                 initial = opening.body.successors[0]
                 if initial.recovered_from is not None:
                     raise RecipeError("Native recipe start has recovered execution")
-                native_session = cast("RustEngineSession", session) if getattr(session, "native_settlement", False) else None
+                native_session = session if getattr(session, "native_settlement", False) else None
                 ledger = _Ledger(
                     current, audit=debug_validation,
                     collect_critic_inputs=self._collect_critic_inputs, record_steps=not diagnostic or debug_validation,
