@@ -11,15 +11,21 @@ import numpy as np
 import torch
 from numpy.typing import NDArray
 
+from autospire.engine.native_ext import load_native_extension
 from kernels.torch_device import DeviceColumns, cuda_capture_lock, cuda_graph_capture
 
 from .history import HistoryPool
 from .layers import cuda_graph_enabled
 from .recipe_policy import PreparedRootBatch, RecipePolicy, RecipePolicyDecision
 from .scene_encoder import PreparedScene, _scene_bucket, pad_scene
-from .static_actions import prepare_actions, sample_actions, static_actions_layout
+from .static_actions import prepare_actions, prepare_actions_direct, sample_actions, static_actions_layout
 from .static_backbone import prepare_backbone, run_backbone, static_backbone_layout
-from .static_history import advance_static_history, prepare_static_history, static_history_layout
+from .static_history import (
+    advance_static_history,
+    prepare_static_history,
+    prepare_static_history_direct,
+    static_history_layout,
+)
 
 if TYPE_CHECKING:
     from autospire.representation.recipe_steps import PreparedRecipeDecision
@@ -222,7 +228,14 @@ class ActorGraphs:
                         host.busy = False
                 return None
             assert scene.indices is not None and scene.weights is not None
-            actions = prepare_actions(root, batch, out=views[backbone_end:])
+            if root.raw_action_items is not None:
+                actions = prepare_actions_direct(
+                    root.raw_action_items, root.scene.starts, root.plan.output_spans,
+                    model._entity_offset, root.sampling.uniforms, root.sampling.width, batch,
+                    out=views[backbone_end:],
+                )
+            else:
+                actions = prepare_actions(root, batch, out=views[backbone_end:])
             if actions is None:
                 if not dedicated:
                     with self._slot_lock:
@@ -234,31 +247,56 @@ class ActorGraphs:
                     with self._slot_lock:
                         host.busy = False
                 return None
-            records = root.history.records if root.history is not None else None
-            history = prepare_static_history(root.settled, batch, records=records, out=views[8:history_end])
+            if root.raw_settled is not None:
+                history = prepare_static_history_direct(root.raw_settled, batch, out=views[8:history_end])
+            else:
+                records = root.history.records if root.history is not None else None
+                history = prepare_static_history(root.settled, batch, records=records, out=views[8:history_end])
             if history is None:
                 if not dedicated:
                     with self._slot_lock:
                         host.busy = False
                 return None
-            _gathers(root, model.history.slots, batch, out=(views[6], views[7]))
+            packed_entities_and_gathers = False
+            try:
+                ext = load_native_extension()
+            except FileNotFoundError:
+                ext = None
+            if (
+                ext is not None
+                and all(
+                    p.offsets.dtype == np.uint32 and p.indices.dtype == np.uint32
+                    and p.offsets.flags.c_contiguous and p.indices.flags.c_contiguous
+                    and (p.coefficients is None or (p.coefficients.dtype == np.float32 and p.coefficients.flags.c_contiguous))
+                    for p in parts
+                )
+            ):
+                slots_arr = np.asarray(slots, dtype=np.int32)
+                part_args = [(p.offsets, p.indices, p.coefficients) for p in parts]
+                packed_entities_and_gathers = bool(ext.pack_static_entities_and_gathers_into(
+                    slots_arr, part_args, root.plan.gather, root.plan.output_spans,
+                    model.history.slots, batch,
+                    views[0], views[1], views[2], views[3], views[6], views[7],
+                ))
+            if not packed_entities_and_gathers:
+                _gathers(root, model.history.slots, batch, out=(views[6], views[7]))
 
-            # Write the largest CSR directly into the reusable host allocation.
-            # No kernel reads beyond offsets[-1], even if old terms remain there.
-            slot_view, indices, offsets, weights = views[0], views[1], views[2], views[3]
-            slot_view[:len(slots)] = slots
-            slot_view[len(slots):batch] = -1
-            row = term = 0
-            for part in parts:
-                stop = term + part.indices.size
-                end = row + part.row_count
-                indices[term:stop] = part.indices
-                weights[term:stop] = 1 if part.coefficients is None else part.coefficients
-                # Prepared offsets are zero-based. Widen before adding the
-                # displacement so a narrow wire column cannot wrap.
-                np.add(part.offsets[:-1], np.int32(term), out=offsets[row:end])
-                row, term = end, stop
-            offsets[row:] = size
+                # Write the largest CSR directly into the reusable host allocation.
+                # No kernel reads beyond offsets[-1], even if old terms remain there.
+                slot_view, indices, offsets, weights = views[0], views[1], views[2], views[3]
+                slot_view[:len(slots)] = slots
+                slot_view[len(slots):batch] = -1
+                row = term = 0
+                for part in parts:
+                    stop = term + part.indices.size
+                    end = row + part.row_count
+                    indices[term:stop] = part.indices
+                    weights[term:stop] = 1 if part.coefficients is None else part.coefficients
+                    # Prepared offsets are zero-based. Widen before adding the
+                    # displacement so a narrow wire column cannot wrap.
+                    np.add(part.offsets[:-1], np.int32(term), out=offsets[row:end])
+                    row, term = end, stop
+                offsets[row:] = size
         except BaseException:
             if not dedicated:
                 with self._slot_lock:

@@ -30,9 +30,18 @@ from autospire.torch_model.layers import (
 )
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.scene_encoder import PreparedScene, SceneEncoder, _scene_bucket, pad_scene
-from autospire.torch_model.static_actions import prepare_actions, sample_actions, static_actions_layout
+from autospire.torch_model.static_actions import (
+    prepare_actions,
+    prepare_actions_direct,
+    sample_actions,
+    static_actions_layout,
+)
 from autospire.torch_model.static_backbone import prepare_backbone, run_backbone
-from autospire.torch_model.static_history import prepare_static_history, static_history_layout
+from autospire.torch_model.static_history import (
+    prepare_static_history,
+    prepare_static_history_direct,
+    static_history_layout,
+)
 from kernels.torch_device import DeviceColumns, cuda_graph_capture
 from kernels.torch_scene_attention import PackedSceneAttention
 
@@ -421,3 +430,182 @@ def test_pack_static_scene_direct_matches_prepare_and_pad() -> None:
     assert direct is not None and direct.indices is not None and direct.weights is not None
     assert np.array_equal(direct.indices, ref_padded.indices)
     assert np.allclose(direct.weights, ref_padded.weights, atol=1e-6)
+
+
+def test_pack_settled_steps_direct_matches_reference() -> None:
+    from struct import Struct
+
+    from autospire.representation.packing import history_records, pack_settled_steps
+    from autospire.representation.recipe_steps import ActionRoutes, ObservedSectionRows, OperandRoutes
+    from autospire.representation.symbols import CATEGORIES, OPERATIONS, ROLES
+
+    pack_rec = Struct("=7q").pack
+    op_ids = validate_symbols(OPERATIONS)
+    role_ids = validate_symbols(ROLES)
+    cat_ids = validate_symbols(CATEGORIES)
+
+    # Step 0: operands=1, picks=2 (ordered=1, control=1), old=2, new=1, removed=1 -> 7 rows
+    csr0 = RecipeRows(
+        7,
+        np.array([0, 1, 2, 3, 4, 6, 7, 9], dtype=np.uint32),
+        np.array([1, 2, 3, 4, 5, 6, 7, 8, 9], dtype=np.uint32),
+        np.array([1.0, 2.0, 1.0, 0.5, 1.0, 1.5, 2.5, 1.0, 3.0], dtype=np.float32),
+    )
+    # Strided (2, 2) view simulating BorrowedFrame[:, 1:]
+    raw_before0 = np.array([[99, 1, 2], [88, 3, 4]], dtype=np.uint32)
+    obs0 = ObservedSectionRows(
+        (0, 1), (0,), raw_before0[:, 1:], np.array([[5, 6]], dtype=np.uint32),
+    )
+    act0 = ActionRoutes(
+        np.array([3], dtype=np.int64),
+        OperandRoutes(np.array([0], dtype=np.int64), np.array([2], dtype=np.int64), np.array([0], dtype=np.int64)),
+        OperandRoutes(np.array([0], dtype=np.int64), np.array([4], dtype=np.int64), np.array([17], dtype=np.int64)),
+        OperandRoutes((), (), ()),
+        OperandRoutes((), (), ()),
+    )
+    step0 = SimpleNamespace(
+        history_record=pack_rec(1, 2, 1, 1, 2, 1, 1),
+        history_action=act0,
+        history_csr=csr0,
+        history_before=csr0._slice(0, 6),
+        history_after=csr0._slice(6, 7),
+        observed=obs0,
+    )
+
+    # Step 1: operands=0, picks=0, ordered=0, control=-1, old=1, new=2, removed=0 -> 3 rows, coefficients=None
+    csr1 = RecipeRows(
+        3,
+        np.array([0, 2, 3, 5], dtype=np.uint32),
+        np.array([10, 11, 12, 13, 14], dtype=np.uint32),
+        None,
+    )
+    obs1 = ObservedSectionRows(
+        (0,), (0, 1), np.array([[0, 1]], dtype=np.uint32), np.array([[2, 3], [4, 5]], dtype=np.uint32),
+    )
+    act1 = ActionRoutes(
+        np.array([5], dtype=np.int64),
+        OperandRoutes((), (), ()),
+        OperandRoutes((), (), ()),
+        OperandRoutes(np.array([0], dtype=np.int64), np.array([1], dtype=np.int64), np.array([2], dtype=np.int64)),
+        OperandRoutes((), (), ()),
+    )
+    step1 = SimpleNamespace(
+        history_record=pack_rec(0, 0, 0, -1, 1, 2, 0),
+        history_action=act1,
+        history_csr=csr1,
+        history_before=csr1._slice(0, 1),
+        history_after=csr1._slice(1, 3),
+        observed=obs1,
+    )
+
+    steps = (step0, step1)
+    active = [0, 3]
+    batch = 4
+    packed = pack_settled_steps(steps, operation_ids=op_ids, role_ids=role_ids, category_ids=cat_ids)  # type: ignore[arg-type]
+    records = history_records(packed)
+    ref = prepare_static_history((active, [1, 1], packed), batch, records=records, out=None)
+    assert ref is not None
+    nat = prepare_static_history_direct(
+        (active, [1, 1], steps), batch, out=_alloc_out(static_history_layout(batch)),  # type: ignore[arg-type]
+    )
+    assert nat is not None
+    for idx, (a, b) in enumerate(zip(nat, ref, strict=True)):
+        if a.dtype == np.float32:
+            assert np.allclose(a, b, atol=1e-6), f"float mismatch at col {idx}"
+        else:
+            assert np.array_equal(a, b), f"int mismatch at col {idx}"
+    # Overflow / multi-step returns None cleanly
+    assert prepare_static_history_direct(([0], [2], [step0]), batch, out=_alloc_out(static_history_layout(batch))) is None  # type: ignore[arg-type]
+
+
+def test_pack_static_actions_direct_matches_reference() -> None:
+    from autospire.recipes import RecipeError
+    from autospire.representation.packing import pack_decision_actions
+    from autospire.representation.recipe_steps import ActionRoutes, OperandRoutes
+
+    act0 = ActionRoutes(
+        np.array([3, 7], dtype=np.int64),
+        OperandRoutes(np.array([1], dtype=np.int64), np.array([1], dtype=np.int64), np.array([2], dtype=np.int64)),
+        OperandRoutes(np.array([0], dtype=np.int64), np.array([3], dtype=np.int64), np.array([30], dtype=np.int64)),
+        OperandRoutes(np.array([1], dtype=np.int64), np.array([4], dtype=np.int64), np.array([40], dtype=np.int64)),
+        OperandRoutes(np.array([0], dtype=np.int64), np.array([5], dtype=np.int64), np.array([50], dtype=np.int64)),
+        OperandRoutes(np.array([0], dtype=np.int64), np.array([2], dtype=np.int64), np.array([1], dtype=np.int64)),
+    )
+    act1 = ActionRoutes(
+        np.array([11], dtype=np.int64),
+        OperandRoutes(np.array([0], dtype=np.int64), np.array([1], dtype=np.int64), np.array([0], dtype=np.int64)),
+        OperandRoutes((), (), ()),
+        OperandRoutes((), (), ()),
+        OperandRoutes((), (), ()),
+        OperandRoutes((), (), ()),
+    )
+    items = (SimpleNamespace(actions=act0), SimpleNamespace(actions=act1))
+    key_starts = (0, 5, 9)
+    key_spans = ((0, 5), (5, 9))
+    output_spans = ((10, 20), (20, 28))
+    entity_offset = 3
+    uniforms = np.array([0.1, 0.9], dtype=np.float32)
+    batch = 4
+    packed = pack_decision_actions(items, key_spans, output_spans, entity_offset=entity_offset)  # type: ignore[arg-type]
+    root = SimpleNamespace(actions=packed, sampling=SimpleNamespace(width=2, uniforms=uniforms))
+    ref = prepare_actions(root, batch, out=None)  # type: ignore[arg-type]
+    assert ref is not None
+    nat = prepare_actions_direct(
+        items, key_starts, output_spans, entity_offset, uniforms, 2, batch,  # type: ignore[arg-type]
+        out=_alloc_out(static_actions_layout(batch)),
+    )
+    assert nat is not None
+    for a, b in zip(nat, ref, strict=True):
+        assert np.array_equal(a, b)
+    # Out-of-span row reference raises RecipeError
+    bad_item = SimpleNamespace(actions=ActionRoutes(
+        np.array([3], dtype=np.int64),
+        OperandRoutes(np.array([0], dtype=np.int64), np.array([1], dtype=np.int64), np.array([99], dtype=np.int64)),
+        OperandRoutes((), (), ()), OperandRoutes((), (), ()), OperandRoutes((), (), ()), OperandRoutes((), (), ()),
+    ))
+    with pytest.raises(RecipeError, match="Row reference outside local span"):
+        prepare_actions_direct(
+            (bad_item,), (0, 5), ((10, 20),), entity_offset, np.array([0.5], dtype=np.float32), 1, batch,  # type: ignore[arg-type]
+            out=_alloc_out(static_actions_layout(batch)),
+        )
+
+
+def test_pack_static_entities_and_gathers_matches_numpy() -> None:
+    from autospire.engine.native_ext import load_native_extension
+    from autospire.torch_model.actor_graph import _gathers
+
+    ext = load_native_extension()
+    batch = 4
+    slots = [2, 0]
+    history_slots = 2
+    plan = SimpleNamespace(
+        gather=np.array([0, 1, 2, 5, 6, 0, 3, 4, 7], dtype=np.int32),
+        output_spans=((0, 5), (5, 9)),
+    )
+    root = SimpleNamespace(plan=plan)
+    ref_gather, ref_visible = _gathers(root, history_slots, batch)  # type: ignore[arg-type]
+    p0 = PreparedRecipeBatch(
+        (2,), np.array([10, 11, 12], dtype=np.uint32), np.array([0, 1, 3], dtype=np.uint32),
+        np.array([1.0, 2.0, 3.0], dtype=np.float32),
+    )
+    p1 = PreparedRecipeBatch(
+        (1,), np.array([20, 21], dtype=np.uint32), np.array([0, 2], dtype=np.uint32), None,
+    )
+    out_slots = np.zeros(batch, dtype=np.int32)
+    out_indices = np.zeros(16, dtype=np.int32)
+    out_offsets = np.zeros(10, dtype=np.int32)
+    out_weights = np.zeros(16, dtype=np.float32)
+    out_gather = np.full(batch * 64, 99, dtype=np.int32)
+    out_visible = np.full(batch * 64, 99, dtype=np.int32)
+    assert ext.pack_static_entities_and_gathers_into(
+        np.asarray(slots, dtype=np.int32),
+        [(p0.offsets, p0.indices, p0.coefficients), (p1.offsets, p1.indices, p1.coefficients)],
+        plan.gather, list(plan.output_spans), history_slots, batch,
+        out_slots, out_indices, out_offsets, out_weights, out_gather, out_visible,
+    )
+    assert np.array_equal(out_slots, np.array([2, 0, -1, -1], dtype=np.int32))
+    assert np.array_equal(out_indices[:5], np.array([10, 11, 12, 20, 21], dtype=np.int32))
+    assert np.array_equal(out_offsets, np.array([0, 1, 3, 5, 5, 5, 5, 5, 5, 5], dtype=np.int32))
+    assert np.allclose(out_weights[:5], np.array([1.0, 2.0, 3.0, 1.0, 1.0], dtype=np.float32))
+    assert np.array_equal(out_gather, ref_gather)
+    assert np.array_equal(out_visible, ref_visible)

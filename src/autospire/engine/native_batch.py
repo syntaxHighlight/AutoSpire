@@ -8,6 +8,7 @@ from typing import NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from autospire.engine.native_ext import load_native_extension
 from autospire.recipes import RecipeError, RecipeRows
 
 _library: ct.CDLL | None = None
@@ -330,6 +331,26 @@ type SceneSpan = tuple[int, int, int, Sequence[int] | None]
 
 def scene_gather(spans: Sequence[SceneSpan], slots: int, length: int) -> NDArray[np.int32]:
     """Gather summary, causal slots and visible entities in expert order."""
+    try:
+        ext = load_native_extension()
+    except FileNotFoundError:
+        ext = None
+    if ext is not None:
+        span_args = []
+        for readout, start, stop, rows in spans:
+            if rows is None:
+                arr = None
+            else:
+                raw = getattr(rows, "array", rows)
+                arr = (
+                    raw if isinstance(raw, np.ndarray) and raw.dtype == np.int32 and raw.flags.c_contiguous
+                    else np.ascontiguousarray(raw, dtype=np.int32)
+                )
+            span_args.append((readout, start, stop, arr))
+        try:
+            return ext.scene_gather(span_args, slots, length)
+        except ValueError as exc:
+            raise RecipeError(str(exc)) from exc
     output = np.empty(length, dtype=np.int32)
     lib = _library
     if lib is None:

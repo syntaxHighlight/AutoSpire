@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -14,7 +15,20 @@ from autospire.representation.symbols import ADD_TARGET_CONTROL
 from .history import HistoryPool
 
 if TYPE_CHECKING:
+    from autospire.representation.recipe_steps import RecipeStep
+
     from .recipe_policy import RecipePolicy
+
+_EMPTY_I64 = np.empty(0, dtype=np.int64)
+_EMPTY_U32_2D = np.empty((0, 2), dtype=np.uint32)
+
+
+def _i64_col(col: Sequence[int] | np.ndarray) -> np.ndarray:
+    if not len(col):
+        return _EMPTY_I64
+    if isinstance(col, np.ndarray) and col.dtype == np.int64 and col.flags.c_contiguous:
+        return col
+    return np.ascontiguousarray(col, dtype=np.int64)
 
 
 def static_history_layout(batch: int) -> tuple[tuple[int, torch.dtype], ...]:
@@ -150,6 +164,68 @@ def prepare_static_history(
     starts[1:][active] = np.diff(previous.boundaries) + 1
     np.cumsum(starts, out=starts)
     return columns
+
+
+def prepare_static_history_direct(
+    raw_settled: tuple[list[int], list[int], Sequence[RecipeStep]], batch: int,
+    *, out: tuple[np.ndarray, ...] | None = None,
+) -> tuple[np.ndarray, ...] | None:
+    """Single-pass Rust direct pack of settled RecipeSteps into pinned _Host history views."""
+    if out is None:
+        return None
+    active, lengths, steps = raw_settled
+    if any(n != 1 for n in lengths) or active != sorted(active) or active[-1] >= batch:
+        return None
+    try:
+        ext = load_native_extension()
+    except FileNotFoundError:
+        return None
+    step_args = []
+    for step in steps:
+        csr = step.history_csr
+        action = step.history_action
+        if (
+            csr is None
+            or action is None
+            or csr.offsets.dtype != np.uint32
+            or csr.indices.dtype != np.uint32
+            or not csr.offsets.flags.c_contiguous
+            or not csr.indices.flags.c_contiguous
+            or csr.offsets[0] != 0
+        ):
+            return None
+        coeffs = (
+            None if csr.coefficients is None
+            else (csr.coefficients if csr.coefficients.dtype == np.float32 and csr.coefficients.flags.c_contiguous
+                  else np.ascontiguousarray(csr.coefficients, dtype=np.float32))
+        )
+        before_pos = step.observed.before_positions
+        after_pos = step.observed.after_positions
+        if before_pos.dtype != np.uint32 or before_pos.ndim != 2 or before_pos.shape[1] != 2:
+            before_pos = np.asarray(before_pos, dtype=np.uint32).reshape(-1, 2) if before_pos.size else _EMPTY_U32_2D
+        if after_pos.dtype != np.uint32 or after_pos.ndim != 2 or after_pos.shape[1] != 2:
+            after_pos = np.asarray(after_pos, dtype=np.uint32).reshape(-1, 2) if after_pos.size else _EMPTY_U32_2D
+        step_args.append((
+            step.history_record,
+            int(action.operations[0]),
+            _i64_col(action.row.roles),
+            _i64_col(action.scalar.roles),
+            _i64_col(action.scalar.values),
+            _i64_col(action.category.roles),
+            _i64_col(action.category.values),
+            csr.offsets,
+            csr.indices,
+            coeffs,
+            before_pos,
+            after_pos,
+        ))
+    active_arr = np.asarray(active, dtype=np.int64)
+    ok = ext.pack_settled_steps_direct_into(
+        active_arr, step_args, batch,
+        out[0], out[1], out[2], out[3], out[4], out[5],
+        out[6], out[7], out[8], out[9], out[10],
+    )
+    return out if ok else None
 
 
 def advance_static_history(

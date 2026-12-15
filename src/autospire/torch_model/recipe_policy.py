@@ -287,7 +287,7 @@ class PreparedRootBatch:
     entities: PreparedRecipeBatch | tuple[PreparedRecipeBatch, ...]
     scene: PreparedScene
     plan: PackedScenePlan
-    actions: PackedActionBatch
+    actions: PackedActionBatch | None
     sampling: RootSampling
     history: PreparedHistory | None
     attention: PackedSceneAttention | None
@@ -295,6 +295,8 @@ class PreparedRootBatch:
     transfer: ColumnTransfer | None = None
     uploaded: DeviceColumns | None = None
     raw_scene_layouts: tuple[SceneEncoding, ...] | None = None
+    raw_action_items: tuple[PreparedRecipeDecision, ...] | None = None
+    raw_settled: tuple[list[int], list[int], Sequence[RecipeStep]] | None = None
 
     def packed_entities(self) -> PreparedRecipeBatch:
         """Only eager execution needs a contiguous, unpadded entity batch."""
@@ -308,6 +310,7 @@ class PreparedRootBatch:
             return self
         uploaded = self.transfer.bind(device)
         history = None if self.history is None else replace(self.history, uploaded=uploaded)
+        assert self.actions is not None
         draws = (uploaded[self.sampling.uniforms], uploaded[self.actions.root_starts]) if use_actor_kernels(device) else None
         return replace(self, uploaded=uploaded, history=history, sampling=replace(self.sampling, draws=draws, uploaded=uploaded))
 
@@ -1041,6 +1044,7 @@ class RecipePolicy(nn.Module):
         self, items: Sequence[PreparedRecipeDecision], keys: Sequence[int],
         settled: tuple[list[int], list[int], PackedSettledBatch] | None,
         *, resident: bool = False,
+        raw_settled: tuple[list[int], list[int], Sequence[RecipeStep]] | None = None,
     ) -> PreparedRootBatch:
         layouts = [item.encoding for item in items]
         if resident:
@@ -1050,6 +1054,21 @@ class RecipePolicy(nn.Module):
             scene = self.scene_encoder.prepare(layouts)
         characters = [self.resolve_character(item.character) for item in items] if self.has_character_experts else None
         plan = plan_scene_gather(layouts, scene.starts, self.history.slots, characters=characters)
+        if resident:
+            uniforms = np.fromiter((uniform_from_key(k) for k in keys), dtype=np.float32, count=len(keys))
+            sampling = RootSampling(max(len(item.choices) for item in items), 0, None, None, uniforms)
+            fused = use_scene_kernels(self.device)
+            history = None
+            if settled is not None:
+                records = history_records(settled[2]) if fused else None
+                history = self.history.prepare_steps(settled[2].boundaries, records=records)
+            parts = tuple(item.entities for item in items)
+            return PreparedRootBatch(
+                parts, scene, plan, None, sampling, history, None, settled,
+                raw_scene_layouts=tuple(layouts),
+                raw_action_items=tuple(items),
+                raw_settled=raw_settled,
+            )
         actions = pack_decision_actions(
             items, tuple(pairwise(scene.starts)), plan.output_spans, entity_offset=self._entity_offset,
         )
@@ -1060,12 +1079,6 @@ class RecipePolicy(nn.Module):
         if settled is not None:
             records = history_records(settled[2]) if fused else None
             history = self.history.prepare_steps(settled[2].boundaries, records=records)
-        if resident:
-            parts = tuple(item.entities for item in items)
-            return PreparedRootBatch(
-                parts, scene, plan, actions, sampling, history, None, settled,
-                raw_scene_layouts=tuple(layouts),
-            )
         attention = PackedSceneAttention.for_layout(
             plan.starts, head_width=self._head_width, dtype=self.entities.compute_dtype, device=self.device,
         ).prepare()

@@ -2,17 +2,32 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
+from numpy.typing import NDArray
 
 from autospire.engine.native_ext import load_native_extension
+from autospire.recipes import RecipeError
 
 from .layers import policy_linear
 
 if TYPE_CHECKING:
+    from autospire.representation.recipe_steps import PreparedRecipeDecision
+
     from .recipe_policy import PreparedRootBatch, RecipePolicy
+
+_EMPTY_I64 = np.empty(0, dtype=np.int64)
+
+
+def _i64_col(col: Sequence[int] | np.ndarray) -> np.ndarray:
+    if not len(col):
+        return _EMPTY_I64
+    if isinstance(col, np.ndarray) and col.dtype == np.int64 and col.flags.c_contiguous:
+        return col
+    return np.ascontiguousarray(col, dtype=np.int64)
 
 
 _MAX_CHOICES = 64
@@ -34,6 +49,7 @@ def prepare_actions(
 ) -> tuple[np.ndarray, ...] | None:
     """Group each action's operands stably in the same order as _encode_action_routes."""
     plan = root.actions
+    assert plan is not None
     routes = plan.routes
     packed = routes.packed
     assert packed is not None
@@ -96,6 +112,57 @@ def prepare_actions(
         np.cumsum(np.bincount(owners, minlength=actions), out=pairs[:actions, 3])
         pairs[1:actions, 2] = pairs[:actions - 1, 3]
     return pairs.ravel(), arguments.ravel(), starts, draws
+
+
+def prepare_actions_direct(
+    items: Sequence[PreparedRecipeDecision],
+    key_starts: Sequence[int],
+    output_spans: Sequence[tuple[int, int]],
+    entity_offset: int,
+    uniforms: NDArray[np.float32],
+    sampling_width: int,
+    batch: int,
+    *,
+    out: tuple[np.ndarray, ...] | None = None,
+) -> tuple[np.ndarray, ...] | None:
+    """Single-pass Rust direct scatter of per-decision ActionRoutes into pinned _Host action views."""
+    if out is None:
+        return None
+    try:
+        ext = load_native_extension()
+    except FileNotFoundError:
+        return None
+    direct_items = []
+    for i, item in enumerate(items):
+        r = item.actions
+        kinds = (
+            (_i64_col(r.row.owners), _i64_col(r.row.roles), _i64_col(r.row.values)),
+            (_i64_col(r.preview.owners), _i64_col(r.preview.roles), _i64_col(r.preview.values)),
+            (_i64_col(r.scalar.owners), _i64_col(r.scalar.roles), _i64_col(r.scalar.values)),
+            (_i64_col(r.category.owners), _i64_col(r.category.roles), _i64_col(r.category.values)),
+            (_i64_col(r.position.owners), _i64_col(r.position.roles), _i64_col(r.position.values)),
+        )
+        out_start, out_stop = output_spans[i]
+        direct_items.append((
+            _i64_col(r.operations),
+            kinds,
+            key_starts[i],
+            key_starts[i + 1],
+            out_start,
+            out_stop,
+        ))
+    uniforms_f32 = (
+        uniforms if uniforms.dtype == np.float32 and uniforms.flags.c_contiguous
+        else np.ascontiguousarray(uniforms, dtype=np.float32)
+    )
+    try:
+        ok = ext.pack_static_actions_direct_into(
+            direct_items, entity_offset, uniforms_f32, batch, sampling_width, _MAX_CHOICES,
+            out[0], out[1], out[2], out[3],
+        )
+    except ValueError as exc:
+        raise RecipeError(str(exc)) from exc
+    return out if ok else None
 
 
 def sample_actions(

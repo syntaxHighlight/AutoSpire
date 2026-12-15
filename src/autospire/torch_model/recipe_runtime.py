@@ -8,7 +8,7 @@ from collections import Counter, deque
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from time import perf_counter
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Self, cast
@@ -755,27 +755,25 @@ class RecipeActor:
                 prefixes.append((index, next_key, (inputs.state, inputs.ordinal, prefix.selection, prefix.legal, draw)))
         root_plan = prefix_plan = static = None
         if roots:
-            settled = (active, lengths, self.model.prepare_settled_steps(flat_steps)) if active else None
             resident = roots[0][1].slot is not None
-            root_plan = self.model.prepare_root_batch(
-                [item.prepared for _, item, _, _ in roots], [draw for _, _, _, draw in roots], settled,
-                resident=resident,
-            )
+            root_items = [item.prepared for _, item, _, _ in roots]
+            root_draws = [draw for _, _, _, draw in roots]
             if resident:
+                raw_settled = (active, lengths, flat_steps) if active else None
+                root_plan = self.model.prepare_root_batch(
+                    root_items, root_draws, None, resident=True, raw_settled=raw_settled,
+                )
                 assert self.graphs is not None
                 slots = [item.slot for _, item, _, _ in roots if item.slot is not None]
                 assert len(slots) == len(roots)
                 static = self.graphs.prepare(root_plan, slots)
                 if static is None:
                     # Keep capacity misses on the packing worker too.
-                    scene_prepared = (
-                        self.model.scene_encoder.prepare(root_plan.raw_scene_layouts)
-                        if root_plan.raw_scene_layouts is not None
-                        else root_plan.scene
-                    )
-                    root_plan = replace(
-                        root_plan, entities=root_plan.packed_entities(), scene=scene_prepared, raw_scene_layouts=None,
-                    )
+                    settled = (active, lengths, self.model.prepare_settled_steps(flat_steps)) if active else None
+                    root_plan = self.model.prepare_root_batch(root_items, root_draws, settled, resident=False)
+            else:
+                settled = (active, lengths, self.model.prepare_settled_steps(flat_steps)) if active else None
+                root_plan = self.model.prepare_root_batch(root_items, root_draws, settled, resident=False)
         if prefixes:
             try:
                 prefix_plan = self.model.prepare_prefixes([request for _, _, request in prefixes])
@@ -1044,8 +1042,6 @@ class RecipeActor:
                     if width >= 16 and len(self._pending) >= 16:
                         deadline = now
                         trigger = "bucket_ready"
-                    elif width >= 16 and self._wait_seconds > 0.0015:
-                        deadline = min(deadline, first.queued + 0.0015)
                 del first
                 remaining = deadline - perf_counter()
                 cutoff = float("inf") if stopping or remaining <= 0 else float("-inf")
