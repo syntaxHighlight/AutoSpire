@@ -54,9 +54,14 @@ def test_build_bench_command_streaming_and_round() -> None:
     assert "--diagnostics" not in round_cmd
 
 
-def test_parse_active_sessions_handles_table_and_empty_output() -> None:
+def test_parse_active_sessions_handles_bracket_table_and_empty_output() -> None:
     mod = _load_colab_bench()
     assert mod.parse_active_sessions("[colab] No active sessions found on server.\n") == set()
+    bracket = (
+        "[autospire-l4] gpu-l4-s-ass1a1-242xr7ulx83ua | Hardware: L4 | Shape: Standard | Variant: GPU\n"
+        "[?] gpu-t4-s-other | Hardware: T4 | Shape: Standard | Variant: GPU\n"
+    )
+    assert mod.parse_active_sessions(bracket) == {"autospire-l4"}
     table = (
         "╭──────────────┬─────┬─────────╮\n"
         "│ Name         │ GPU │ Status  │\n"
@@ -65,6 +70,33 @@ def test_parse_active_sessions_handles_table_and_empty_output() -> None:
         "╰──────────────┴─────┴─────────╯\n"
     )
     assert mod.parse_active_sessions(table) == {"autospire-l4", "bench-a100"}
+
+
+def test_ensure_drive_mounted_skips_in_non_tty_and_handles_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _load_colab_bench()
+    calls: list[list[str]] = []
+
+    class _NoMount:
+        returncode = 0
+        stdout = "NO\n"
+        stderr = ""
+
+    monkeypatch.setattr(mod, "ssh_exec", lambda *a, **kw: _NoMount())
+    monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(mod.sys.stdout, "isatty", lambda: False)
+    monkeypatch.setattr(mod.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    assert mod.ensure_drive_mounted("autospire-l4") is False
+    assert calls == []
+
+    monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(mod.sys.stdout, "isatty", lambda: True)
+
+    def raise_timeout(cmd: list[str], **kw: Any) -> Any:
+        assert "capture_output" not in kw
+        raise mod.subprocess.TimeoutExpired(cmd, 300)
+
+    monkeypatch.setattr(mod.subprocess, "run", raise_timeout)
+    assert mod.ensure_drive_mounted("autospire-l4") is False
 
 
 def test_format_ab_summary_computes_deltas_and_rejects_mismatched_openings() -> None:
@@ -107,7 +139,7 @@ def test_main_stops_new_session_on_failure_and_keeps_when_requested(
 
     monkeypatch.setattr(mod, "OUT_DIR", tmp_path)
     monkeypatch.setattr(mod, "acquire_session", lambda *a, **kw: ("sess-1", True))
-    monkeypatch.setattr(mod, "ensure_drive_mounted", lambda s: True)
+    monkeypatch.setattr(mod, "ensure_drive_mounted", lambda *a, **kw: True)
     monkeypatch.setattr(mod, "sync_source", lambda *a, **kw: None)
     monkeypatch.setattr(mod, "prepare_remote", lambda *a, **kw: None)
     monkeypatch.setattr(mod, "run_remote_pytest", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))

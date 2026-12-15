@@ -16,6 +16,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -167,7 +168,14 @@ def parse_active_sessions(output: str) -> set[str]:
     sessions: set[str] = set()
     for raw in output.splitlines():
         line = raw.strip()
-        if not line or line.startswith("[") or line.startswith("─") or line.startswith("╭") or line.startswith("╰"):
+        if not line or line.startswith("─") or line.startswith("╭") or line.startswith("╰"):
+            continue
+        if line.startswith("["):
+            end = line.find("]")
+            if end > 1:
+                name = line[1:end].strip()
+                if name and name.lower() not in {"colab", "?"}:
+                    sessions.add(name)
             continue
         if line.startswith("│"):
             cells = [c.strip() for c in line.strip("│").split("│")]
@@ -345,21 +353,31 @@ def run_detached_remote(
     raise RuntimeError(f"Remote job {job_name} exceeded {max_minutes} minutes")
 
 
-def ensure_drive_mounted(session: str) -> bool:
+def ensure_drive_mounted(session: str, *, force_mount: bool = False) -> bool:
     check = ssh_exec(session, f"test -d {shlex.quote(REMOTE_DRIVE)}/MyDrive && echo OK || echo NO", timeout=30, check=False)
     if "OK" in check.stdout:
         print(f"[colab-bench] Google Drive already mounted at {REMOTE_DRIVE}", flush=True)
         return True
-    print(f"[colab-bench] Mounting Google Drive at {REMOTE_DRIVE}...", flush=True)
-    proc = subprocess.run(
-        ["colab", "drivemount", "-s", session, REMOTE_DRIVE],
-        capture_output=True,
-        text=True,
-        timeout=90,
-    )
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if not interactive and not force_mount:
+        print(
+            f"[colab-bench] Google Drive not mounted (non-TTY); skipping drivemount. "
+            f"Run 'colab drivemount -s {session} {REMOTE_DRIVE}' in a terminal once to enable Drive cache.",
+            flush=True,
+        )
+        return False
+    print(f"[colab-bench] Mounting Google Drive at {REMOTE_DRIVE} (follow prompt if first-time auth)...", flush=True)
+    try:
+        # Inherit stdio so first-time DriveFS OAuth URL and Enter prompt remain visible to the user.
+        proc = subprocess.run(
+            ["colab", "drivemount", "-s", session, REMOTE_DRIVE],
+            timeout=300 if interactive else 45,
+        )
+    except subprocess.TimeoutExpired:
+        print("[colab-bench] Warning: drivemount timed out; continuing without Drive cache", flush=True)
+        return False
     if proc.returncode != 0:
-        msg = (proc.stdout + "\n" + proc.stderr).strip()[-300:]
-        print(f"[colab-bench] Warning: drivemount failed ({msg}); continuing without Drive cache", flush=True)
+        print(f"[colab-bench] Warning: drivemount failed (rc={proc.returncode}); continuing without Drive cache", flush=True)
         return False
     verify = ssh_exec(session, f"test -d {shlex.quote(REMOTE_DRIVE)}/MyDrive && echo OK || echo NO", timeout=30, check=False)
     if "OK" in verify.stdout:
@@ -723,6 +741,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stop", action="store_true", help="Stop even an existing reused session on exit")
     parser.add_argument("--sync", choices=("ssh", "drive", "upload", "none"), default="ssh", help="Source sync transport")
     parser.add_argument("--no-drive", action="store_true", help="Skip colab drivemount and Drive cache/mirror")
+    parser.add_argument("--mount-drive", action="store_true", help="Attempt colab drivemount even without an interactive TTY")
     parser.add_argument("--skip-prepare", action="store_true", help="Skip prepare_colab.sh on an already prepared session")
     parser.add_argument("--no-pytest", action="store_true", help="Skip CUDA pytest in smoke suite")
     parser.add_argument("--pytest-args", default="", help="Extra arguments passed to pytest")
@@ -793,7 +812,7 @@ def main(argv: list[str] | None = None) -> None:
     should_stop = args.stop or (created_new and not args.keep)
 
     try:
-        use_drive = False if args.no_drive else ensure_drive_mounted(session)
+        use_drive = False if args.no_drive else ensure_drive_mounted(session, force_mount=args.mount_drive)
         needs_dev = args.suite == "pytest" or (args.suite == "smoke" and not args.no_pytest)
 
         if args.suite == "ab":
