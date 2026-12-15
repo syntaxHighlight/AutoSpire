@@ -52,7 +52,17 @@ class VisibleRound:
             raise RuntimeError("Visible buffer is still in use by the Learner")
         if self._consumed is not None:
             torch.cuda.current_stream(self.rows.device).wait_event(self._consumed)
+        self._spans.clear()
         self.used = 0
+
+    def has_readers(self) -> bool:
+        return bool(self._readers)
+
+    def has_step(self, step: RecipeStep) -> bool:
+        prepared = step.prepared
+        if prepared is None:
+            return False
+        return prepared in (self._owners if self._snapshots else self._spans)
 
     @torch.no_grad()
     def append(self, items: Sequence[PreparedRecipeDecision], visible: torch.Tensor) -> None:

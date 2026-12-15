@@ -1955,7 +1955,13 @@ class RecipePolicy(nn.Module):
     ) -> PreparedCriticInputs:
         """Gather stop-gradient H in training order. Offline and debug runs recompute it."""
         device = self.device
-        if visible_round is None or compare_visible:
+        stitched_visible: torch.Tensor | None = None
+        packed_output: torch.Tensor | None = None
+        use_visible = visible_round is not None and not compare_visible
+        hits = [visible_round.has_step(step) for step in steps] if use_visible and visible_round is not None else []
+        all_hit = bool(use_visible and all(hits))
+        any_hit = bool(use_visible and any(hits))
+        if not any_hit:
             prepared = [
                 step.prepared or self.prepare_decision(
                     step.decision, layout=step.scene, encoding=step.encoding, character=step.character,
@@ -1965,10 +1971,67 @@ class RecipePolicy(nn.Module):
             pack, _, _ = self._scene_pack_encoded(prepared, None, packed_readouts.detach())
             packed_output = self._scene_forward_packed(pack, count=len(prepared), online=False, frozen_critic=True)
             anchors = plan_critic_anchors(steps, critic_inputs, pack.output_spans, entity_offset=self._entity_offset)
-        else:
+        elif all_hit:
+            assert visible_round is not None
             # The Actor already omitted the history slots and normalized each row.
-            packed_output = None
             anchors = plan_critic_anchors(steps, critic_inputs, visible_round.spans(steps), entity_offset=1)
+        else:
+            assert visible_round is not None
+            hit_indices = [i for i, hit in enumerate(hits) if hit]
+            miss_indices = [i for i, hit in enumerate(hits) if not hit]
+            hit_steps = [steps[i] for i in hit_indices]
+            hit_spans = visible_round.spans(hit_steps)
+            hit_starts: list[int] = []
+            hit_cursor = 0
+            for start, stop in hit_spans:
+                hit_starts.append(hit_cursor)
+                hit_cursor += stop - start
+            hit_gather = np.concatenate([np.arange(start, stop, dtype=np.int64) for start, stop in hit_spans])
+            hit_visible = visible_round.gather(hit_steps, hit_starts, to_device(hit_gather, device, dtype=torch.long))
+            visible_round.reused_rows += len(hit_visible)
+
+            miss_steps = [steps[i] for i in miss_indices]
+            miss_prepared = [
+                step.prepared or self.prepare_decision(
+                    step.decision, layout=step.scene, encoding=step.encoding, character=step.character,
+                )
+                for step in miss_steps
+            ]
+            miss_readouts = (
+                packed_readouts.detach()
+                .view(len(steps), self.history.slots, -1)[miss_indices]
+                .reshape(-1, packed_readouts.shape[-1])
+            )
+            miss_pack, _, _ = self._scene_pack_encoded(miss_prepared, None, miss_readouts)
+            miss_output = self._scene_forward_packed(
+                miss_pack, count=len(miss_prepared), online=False, frozen_critic=True,
+            )
+            miss_rows = np.concatenate([
+                np.concatenate((
+                    np.array([start], dtype=np.int64),
+                    np.arange(start + self._entity_offset, stop, dtype=np.int64),
+                ))
+                for start, stop in miss_pack.output_spans
+            ])
+            miss_visible = policy_norm(
+                self.scene.final_norm, miss_output.index_select(0, to_device(miss_rows, device, dtype=torch.long)),
+            )
+
+            step_spans: list[tuple[int, int]] = []
+            hit_dst: list[NDArray[np.int64]] = []
+            miss_dst: list[NDArray[np.int64]] = []
+            cursor = 0
+            for i, step in enumerate(steps):
+                count = 1 + step.scene.token_count
+                step_spans.append((cursor, cursor + count))
+                (hit_dst if hits[i] else miss_dst).append(np.arange(cursor, cursor + count, dtype=np.int64))
+                cursor += count
+            stitched_visible = hit_visible.new_empty((cursor, hit_visible.shape[1]))
+            stitched_visible.index_copy_(0, to_device(np.concatenate(hit_dst), device, dtype=torch.long), hit_visible)
+            stitched_visible.index_copy_(
+                0, to_device(np.concatenate(miss_dst), device, dtype=torch.long), miss_visible.to(stitched_visible.dtype),
+            )
+            anchors = plan_critic_anchors(steps, critic_inputs, step_spans, entity_offset=1)
         columns = (anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order)
         hidden_batch = anchors.room_hidden_batch
         slab = native_slab.pack(
@@ -1982,10 +2045,12 @@ class RecipePolicy(nn.Module):
             visible, enemies, rooms, order = pack_indices_to_device(columns, device)
         if packed_output is not None:
             packed_visible = policy_norm(self.scene.final_norm, packed_output.index_select(0, visible))
-            if visible_round is not None:
+            if visible_round is not None and all(visible_round.has_step(step) for step in steps):
                 check = plan_critic_anchors(steps, critic_inputs, visible_round.spans(steps), entity_offset=1)
                 indices, = pack_indices_to_device((check.visible_gather,), device)
                 visible_round.compare(visible_round.gather(steps, check.visible_starts, indices), packed_visible)
+        elif stitched_visible is not None:
+            packed_visible = stitched_visible.index_select(0, visible)
         else:
             assert visible_round is not None
             packed_visible = visible_round.gather(steps, anchors.visible_starts, visible)

@@ -1186,3 +1186,74 @@ def test_vectorized_backward_history_matches_per_episode_contraction() -> None:
     torch.testing.assert_close(actual_contraction, ref_contraction.detach(), rtol=1e-5, atol=1e-6)
     assert weights.grad is not None and ref_weights.grad is not None
     torch.testing.assert_close(weights.grad, ref_weights.grad, rtol=1e-5, atol=1e-6)
+
+
+def test_cispo_preserves_gradient_above_clip_and_damps_collapsed_negative_advantage() -> None:
+    import torch
+
+    from autospire.training.rloo import _batch_report, _Block
+    from autospire.training.rloo_math import PolicyScales, PreparedEpisode, RLOOOptions, TrainingBatchLosses
+
+    step = _Step(value=0.0, has_choice=True, targets=())
+    # Positive advantage with high ratio r = exp(1.0) ≈ 2.718 > 1 + 0.28:
+    # PPO zeroes gradient; CISPO keeps gradient scaled by (1 + 0.28) * adv.
+    ep_pos = PreparedEpisode(0, (step,), (True,), (False,), (-2.0,), 1.0, 1.0, True)
+    block_pos = _Block(ep_pos, (0,))
+    scales = PolicyScales(1.0, 1.0, 0.0, 0.0)
+    zero = torch.empty(0)
+
+    lp_ppo = torch.tensor([-1.0], requires_grad=True)
+    loss_ppo, _, _ = _batch_report(
+        (block_pos,), TrainingBatchLosses(lp_ppo, zero, torch.tensor([0.5])), 0.0,
+        RLOOOptions(ppo_clip_epsilon=0.28, policy_objective="ppo"),
+        debug_validation=False, audit_behavior=False, advantages_by_episode={0: (1.0,)},
+        policy_scales=scales, device=torch.device("cpu"),
+    )
+    loss_ppo.backward()
+    assert lp_ppo.grad is not None and float(lp_ppo.grad.item()) == pytest.approx(0.0)
+
+    lp_cispo = torch.tensor([-1.0], requires_grad=True)
+    loss_cispo, stats_cispo, _ = _batch_report(
+        (block_pos,), TrainingBatchLosses(lp_cispo, zero, torch.tensor([0.5])), 0.0,
+        RLOOOptions(policy_objective="cispo", cispo_clip_high=0.28),
+        debug_validation=False, audit_behavior=False, advantages_by_episode={0: (1.0,)},
+        policy_scales=scales, device=torch.device("cpu"),
+    )
+    loss_cispo.backward()
+    assert lp_cispo.grad is not None and float(lp_cispo.grad.item()) == pytest.approx(-1.28)
+    assert float(stats_cispo[0, 11].item()) == pytest.approx(1.0)  # clip_sum == 1
+
+    # Negative advantage with collapsed ratio r = exp(-3.0) ≈ 0.0498:
+    # CISPO lower bound is 0.0, so gradient is smoothly damped by r (NOT clamped up to 1 - eps).
+    lp_neg = torch.tensor([-5.0], requires_grad=True)
+    loss_neg, _, _ = _batch_report(
+        (block_pos,), TrainingBatchLosses(lp_neg, zero, torch.tensor([0.5])), 0.0,
+        RLOOOptions(policy_objective="cispo", cispo_clip_high=0.28),
+        debug_validation=False, audit_behavior=False, advantages_by_episode={0: (-1.0,)},
+        policy_scales=scales, device=torch.device("cpu"),
+    )
+    loss_neg.backward()
+    assert lp_neg.grad is not None and float(lp_neg.grad.item()) == pytest.approx(float(torch.tensor(-3.0).exp().item()))
+
+
+def test_running_normalization_gives_identical_scales_across_short_and_long_microbatches() -> None:
+    from autospire.training.rloo_math import RLOOOptions, RunningNormalization
+
+    norm = RunningNormalization(decay=0.9)
+    opts = RLOOOptions(policy_reduction="balancedByPhase", advantage_norm_floor=0.02, combat_entropy_weight=0.01)
+    norm.bootstrap_if_needed(
+        4, policy_combat=400, policy_between=80, critic_combat=400, critic_between=80,
+        difference_count=480, combat_adv_sq_mean=0.25, between_adv_sq_mean=0.04,
+    )
+    # Target 16 groups: scales are frozen for the whole round regardless of microbatch length.
+    p_scales = norm.policy_scales(16, opts)
+    assert p_scales.combat_policy == pytest.approx(0.5 / 1600.0)
+    assert p_scales.between_policy == pytest.approx(0.5 / 320.0)
+    assert p_scales.combat_entropy == pytest.approx(0.01 / 1600.0)
+    assert norm.advantage_scales(0.02) == (pytest.approx(0.5), pytest.approx(0.2))
+    # End-of-round EMA update blends smoothly.
+    norm.update(
+        16, policy_combat=3200, policy_between=640, critic_combat=3200, critic_between=640,
+        difference_count=3840, combat_adv_sq_mean=0.25, between_adv_sq_mean=0.04,
+    )
+    assert norm.policy_combat_per_group == pytest.approx(0.9 * 100.0 + 0.1 * 200.0)

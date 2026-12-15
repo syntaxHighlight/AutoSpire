@@ -24,10 +24,13 @@ def critic_credit_and_targets(
     steps: Sequence[CriticCreditStep], values: Sequence[float], *, score: float, group_advantage: float,
     combat_lambda: float, between_combat_lambda: float, credit_weight: float,
     combat_credit_weight: float | None = None, between_combat_credit_weight: float | None = None,
+    ratios: Sequence[float] | None = None, vtrace_rho_bar: float = 1.0, vtrace_c_bar: float = 1.0,
 ) -> CriticCreditResult:
-    """Compute per-decision two-timescale GAE, TD(lambda) value targets, and convex RLOO+GAE advantages."""
+    """Compute per-decision two-timescale GAE/V-trace, TD(lambda) value targets, and convex RLOO+GAE advantages."""
     count = len(steps)
     assert len(values) == count
+    if ratios is not None:
+        assert len(ratios) == count
     if not count:
         return CriticCreditResult((), ())
     combat_weight = credit_weight if combat_credit_weight is None else combat_credit_weight
@@ -49,13 +52,24 @@ def critic_credit_and_targets(
         anchor = steps[start]
         if anchor.in_combat:
             next_score, next_value = (steps[end].score_before, values[end]) if end < count else (score, 0.0)
-            combat_gae = 0.0
+            combat_vtrace = 0.0
             for i in range(end - 1, start - 1, -1):
                 before, value = steps[i].score_before, values[i]
-                combat_gae = next_score - before + next_value - value + combat_lambda * combat_gae
-                value_targets[i] = min(1.0, max(0.0, value + combat_gae))
+                delta = next_score - before + next_value - value
+                if ratios is None:
+                    adv_step = delta + combat_lambda * combat_vtrace
+                    combat_vtrace = adv_step
+                else:
+                    r = ratios[i]
+                    rho = min(vtrace_rho_bar, r)
+                    c = min(vtrace_c_bar, r)
+                    # IMPALA Eq. 2: policy advantage does not double-count r_i at step i.
+                    adv_step = delta + combat_lambda * combat_vtrace
+                    # IMPALA Eq. 1: V-trace value target recursion.
+                    combat_vtrace = rho * delta + combat_lambda * c * combat_vtrace
+                value_targets[i] = min(1.0, max(0.0, value + combat_vtrace))
                 if combat_weight:
-                    advantages[i] = (1.0 - combat_weight) * group_advantage + combat_weight * combat_gae
+                    advantages[i] = (1.0 - combat_weight) * group_advantage + combat_weight * adv_step
                 next_score, next_value = before, value
         else:
             next_score, next_value = outer_score, outer_value

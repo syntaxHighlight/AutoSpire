@@ -540,16 +540,43 @@ class TrainingConfig:
         if schedule not in ("round", "streaming"):
             raise ValueError("rolloutSchedule must be round or streaming")
         if schedule == "streaming":
-            if max_policy_lag not in (1, 2):
-                raise ValueError("streaming requires maxPolicyLag 1 or 2")
-            if concurrency % group_size or concurrency > groups * group_size:
-                raise ValueError("streaming requires rolloutConcurrency to fit whole groups within one update")
+            if max_policy_lag < 1:
+                raise ValueError("streaming requires maxPolicyLag of at least 1")
+            if concurrency % group_size or concurrency < group_size:
+                raise ValueError("streaming requires rolloutConcurrency to be a positive multiple of groupSize")
+        policy_objective = string(fields, "policyObjective", "ppo")
+        if policy_objective not in ("ppo", "cispo"):
+            raise ValueError("policyObjective must be ppo or cispo")
         update_epochs = integer(fields, "updateEpochs", 1, minimum=1)
         ppo_clip_epsilon = real(fields, "ppoClipEpsilon") if fields.get("ppoClipEpsilon") is not None else None
         if ppo_clip_epsilon is not None and ppo_clip_epsilon <= 0:
             raise ValueError("ppoClipEpsilon must be positive")
-        if (max_policy_lag > 0 or update_epochs > 1) and ppo_clip_epsilon is None:
+        cispo_clip_high = real(fields, "cispoClipHigh") if fields.get("cispoClipHigh") is not None else None
+        if cispo_clip_high is not None and cispo_clip_high <= 0:
+            raise ValueError("cispoClipHigh must be positive")
+        has_clip_bound = (
+            ppo_clip_epsilon is not None
+            or (policy_objective == "cispo" and cispo_clip_high is not None)
+        )
+        if (max_policy_lag > 0 or update_epochs > 1) and not has_clip_bound:
             raise ValueError("maxPolicyLag > 0 or updateEpochs > 1 requires a positive ppoClipEpsilon")
+        vtrace_rho_bar = real(fields, "vtraceRhoBar") if fields.get("vtraceRhoBar") is not None else None
+        if vtrace_rho_bar is not None and vtrace_rho_bar <= 0:
+            raise ValueError("vtraceRhoBar must be positive")
+        vtrace_c_bar = real(fields, "vtraceCBar") if fields.get("vtraceCBar") is not None else None
+        if vtrace_c_bar is not None:
+            if vtrace_c_bar <= 0:
+                raise ValueError("vtraceCBar must be positive")
+            if vtrace_rho_bar is None:
+                raise ValueError("vtraceCBar requires vtraceRhoBar")
+        if fields.get("vtraceMinLag") is not None:
+            integer(fields, "vtraceMinLag", minimum=0)
+        if fields.get("streamMicrobatchGroups") is not None:
+            if schedule != "streaming":
+                raise ValueError("streamMicrobatchGroups requires rolloutSchedule streaming")
+            microbatch = integer(fields, "streamMicrobatchGroups", minimum=1)
+            if microbatch > groups:
+                raise ValueError("streamMicrobatchGroups must not exceed groupsPerRound")
         if real(fields, "sceneEncoderEmaDecay", 0.98) >= 1:
             raise ValueError("sceneEncoderEmaDecay must be in [0, 1)")
         memory_budget_mib = _training_budget_mib(fields)
@@ -608,6 +635,10 @@ class TrainingConfig:
     @property
     def rollout_schedule(self) -> str:
         return string(self.fields, "rolloutSchedule", "round")
+
+    @property
+    def stream_microbatch_groups(self) -> int | None:
+        return _optional_integer(self.fields, "streamMicrobatchGroups", minimum=1)
 
     def optimizer_configuration(self) -> JSONObject:
         return _optimizer_configuration(self.fields)

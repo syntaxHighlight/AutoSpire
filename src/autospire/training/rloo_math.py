@@ -16,6 +16,7 @@ _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 type TrainingLossRequest[Step] = tuple[Sequence[Step], tuple[int, ...], tuple[bool, ...], bool]
 type CriticValueReduction = Literal["perDecision", "balancedByPhase"]
 type PolicyReduction = Literal["episodeSum", "perDecision", "balancedByPhase"]
+type PolicyObjective = Literal["ppo", "cispo"]
 
 
 class TrainingBatchLosses[Array](NamedTuple):
@@ -83,6 +84,11 @@ class RLOOOptions:
     scene_encoder_ema_decay: float = 0.98
     difference_grad_cap: float | None = 0.2
     ppo_clip_epsilon: float | None = None
+    policy_objective: PolicyObjective = "ppo"
+    cispo_clip_high: float | None = None
+    vtrace_rho_bar: float | None = None
+    vtrace_c_bar: float | None = None
+    vtrace_min_lag: int = 2
     update_epochs: int = 1
     policy_reduction: PolicyReduction = "balancedByPhase"
     advantage_norm_floor: float | None = None
@@ -117,14 +123,41 @@ class RLOOOptions:
             raise RLOOError("maxGradNorm must be positive and finite")
         if self.ppo_clip_epsilon is not None and (not isfinite(self.ppo_clip_epsilon) or self.ppo_clip_epsilon <= 0):
             raise RLOOError("ppoClipEpsilon must be positive and finite")
+        if self.policy_objective not in ("ppo", "cispo"):
+            raise RLOOError("policyObjective must be ppo or cispo")
+        if self.cispo_clip_high is not None and (not isfinite(self.cispo_clip_high) or self.cispo_clip_high <= 0):
+            raise RLOOError("cispoClipHigh must be positive and finite")
+        if self.vtrace_rho_bar is not None and (not isfinite(self.vtrace_rho_bar) or self.vtrace_rho_bar <= 0):
+            raise RLOOError("vtraceRhoBar must be positive and finite")
+        if self.vtrace_c_bar is not None:
+            if not isfinite(self.vtrace_c_bar) or self.vtrace_c_bar <= 0:
+                raise RLOOError("vtraceCBar must be positive and finite")
+            if self.vtrace_rho_bar is None:
+                raise RLOOError("vtraceCBar requires vtraceRhoBar")
+        if type(self.vtrace_min_lag) is not int or self.vtrace_min_lag < 0:
+            raise RLOOError("vtraceMinLag must be a nonnegative integer")
         if type(self.update_epochs) is not int or self.update_epochs < 1:
             raise RLOOError("updateEpochs must be an integer of at least 1")
-        if self.update_epochs > 1 and self.ppo_clip_epsilon is None:
+        if self.update_epochs > 1 and not self.uses_importance_ratio:
             raise RLOOError("updateEpochs > 1 requires ppoClipEpsilon")
         if self.advantage_norm_floor is not None and (
             not isfinite(self.advantage_norm_floor) or self.advantage_norm_floor <= 0
         ):
             raise RLOOError("advantageNormFloor must be positive and finite")
+
+    @property
+    def effective_cispo_clip_high(self) -> float | None:
+        return self.cispo_clip_high if self.cispo_clip_high is not None else self.ppo_clip_epsilon
+
+    @property
+    def uses_importance_ratio(self) -> bool:
+        if self.policy_objective == "cispo":
+            return self.effective_cispo_clip_high is not None
+        return self.ppo_clip_epsilon is not None
+
+    @property
+    def effective_vtrace_c_bar(self) -> float | None:
+        return self.vtrace_c_bar if self.vtrace_c_bar is not None else self.vtrace_rho_bar
 
     @property
     def difference_enabled(self) -> bool:
@@ -159,8 +192,19 @@ class RLOOOptions:
         if policy_reduction not in ("episodeSum", "perDecision", "balancedByPhase"):
             raise RLOOError("policyReduction must be episodeSum, perDecision, or balancedByPhase")
         ppo_clip_epsilon = real(fields, "ppoClipEpsilon") if fields.get("ppoClipEpsilon") is not None else None
+        policy_objective = string(fields, "policyObjective", "ppo")
+        if policy_objective not in ("ppo", "cispo"):
+            raise RLOOError("policyObjective must be ppo or cispo")
+        cispo_clip_high = real(fields, "cispoClipHigh") if fields.get("cispoClipHigh") is not None else None
+        vtrace_rho_bar = real(fields, "vtraceRhoBar") if fields.get("vtraceRhoBar") is not None else None
+        vtrace_c_bar = real(fields, "vtraceCBar") if fields.get("vtraceCBar") is not None else None
+        vtrace_min_lag = integer(fields, "vtraceMinLag", 2, minimum=0)
         update_epochs = integer(fields, "updateEpochs", 1, minimum=1)
-        if integer(fields, "maxPolicyLag", 0, minimum=0) > 0 and ppo_clip_epsilon is None:
+        has_clip = (
+            ppo_clip_epsilon is not None
+            or (policy_objective == "cispo" and cispo_clip_high is not None)
+        )
+        if integer(fields, "maxPolicyLag", 0, minimum=0) > 0 and not has_clip:
             raise RLOOError("maxPolicyLag > 0 requires a positive ppoClipEpsilon")
         return cls(
             difference_weight=real(fields, "differenceWeight", 1.0),
@@ -178,6 +222,11 @@ class RLOOOptions:
             scene_encoder_ema_decay=real(fields, "sceneEncoderEmaDecay", 0.98),
             difference_grad_cap=real(fields, "differenceGradCap", 0.2),
             ppo_clip_epsilon=ppo_clip_epsilon,
+            policy_objective=policy_objective,
+            cispo_clip_high=cispo_clip_high,
+            vtrace_rho_bar=vtrace_rho_bar,
+            vtrace_c_bar=vtrace_c_bar,
+            vtrace_min_lag=vtrace_min_lag,
             update_epochs=update_epochs,
             policy_reduction=policy_reduction,
             advantage_norm_floor=(real(fields, "advantageNormFloor")
@@ -238,6 +287,10 @@ class RLOOMetrics:
     between_combat_mean_prob: float | None = None
     ppo_clip_fraction: float | None = None
     approx_kl: float | None = None
+    max_group_lag: int | None = None
+    mean_group_lag: float | None = None
+    vtrace_episodes: int = 0
+    microbatch_count: int = 1
 
     def to_json(self) -> JSONObject:
         result: JSONObject = {
@@ -284,9 +337,15 @@ class RLOOMetrics:
             ("betweenCombatMeanProb", self.between_combat_mean_prob),
             ("ppoClipFraction", self.ppo_clip_fraction),
             ("approxKl", self.approx_kl),
+            ("maxGroupLag", self.max_group_lag),
+            ("meanGroupLag", self.mean_group_lag),
         ):
             if value is not None:
                 result[key] = value
+        if self.vtrace_episodes:
+            result["vtraceEpisodes"] = self.vtrace_episodes
+        if self.microbatch_count > 1:
+            result["microbatchCount"] = self.microbatch_count
         return result
 
 
@@ -338,6 +397,116 @@ class PolicyScales:
     between_entropy: float
 
 
+@dataclass(slots=True)
+class RunningNormalization:
+    """Cross-round EMA per-group counts and advantage RMS^2 for streaming microbatch accumulation."""
+
+    decay: float = 0.9
+    policy_combat_per_group: float | None = None
+    policy_between_per_group: float | None = None
+    critic_combat_per_group: float | None = None
+    critic_between_per_group: float | None = None
+    difference_per_group: float | None = None
+    combat_adv_sq: float | None = None
+    between_adv_sq: float | None = None
+
+    def _blend(self, current: float | None, observed: float) -> float:
+        if current is None:
+            return observed
+        return self.decay * current + (1.0 - self.decay) * observed
+
+    def bootstrap_if_needed(
+        self,
+        group_count: int,
+        *,
+        policy_combat: int,
+        policy_between: int,
+        critic_combat: int,
+        critic_between: int,
+        difference_count: int,
+        combat_adv_sq_mean: float | None = None,
+        between_adv_sq_mean: float | None = None,
+    ) -> None:
+        if group_count <= 0:
+            return
+        if self.policy_combat_per_group is None and policy_combat > 0:
+            self.policy_combat_per_group = policy_combat / group_count
+        if self.policy_between_per_group is None and policy_between > 0:
+            self.policy_between_per_group = policy_between / group_count
+        if self.critic_combat_per_group is None and critic_combat > 0:
+            self.critic_combat_per_group = critic_combat / group_count
+        if self.critic_between_per_group is None and critic_between > 0:
+            self.critic_between_per_group = critic_between / group_count
+        if self.difference_per_group is None and difference_count > 0:
+            self.difference_per_group = difference_count / group_count
+        if self.combat_adv_sq is None and combat_adv_sq_mean is not None:
+            self.combat_adv_sq = combat_adv_sq_mean
+        if self.between_adv_sq is None and between_adv_sq_mean is not None:
+            self.between_adv_sq = between_adv_sq_mean
+
+    def update(
+        self,
+        group_count: int,
+        *,
+        policy_combat: int,
+        policy_between: int,
+        critic_combat: int,
+        critic_between: int,
+        difference_count: int,
+        combat_adv_sq_mean: float | None = None,
+        between_adv_sq_mean: float | None = None,
+    ) -> None:
+        if group_count <= 0:
+            return
+        if policy_combat > 0:
+            self.policy_combat_per_group = self._blend(self.policy_combat_per_group, policy_combat / group_count)
+        if policy_between > 0:
+            self.policy_between_per_group = self._blend(self.policy_between_per_group, policy_between / group_count)
+        if critic_combat > 0:
+            self.critic_combat_per_group = self._blend(self.critic_combat_per_group, critic_combat / group_count)
+        if critic_between > 0:
+            self.critic_between_per_group = self._blend(self.critic_between_per_group, critic_between / group_count)
+        if difference_count > 0:
+            self.difference_per_group = self._blend(self.difference_per_group, difference_count / group_count)
+        if combat_adv_sq_mean is not None:
+            self.combat_adv_sq = self._blend(self.combat_adv_sq, combat_adv_sq_mean)
+        if between_adv_sq_mean is not None:
+            self.between_adv_sq = self._blend(self.between_adv_sq, between_adv_sq_mean)
+
+    def policy_scales(self, target_groups: int, options: RLOOOptions) -> PolicyScales:
+        combat = (self.policy_combat_per_group or 0.0) * target_groups
+        between = (self.policy_between_per_group or 0.0) * target_groups
+        total = combat + between
+        if options.policy_reduction == "balancedByPhase" and combat > 0.0 and between > 0.0:
+            combat_policy = 0.5 / combat
+            between_policy = 0.5 / between
+        elif options.policy_reduction in ("perDecision", "balancedByPhase") and total > 0.0:
+            combat_policy = between_policy = 1.0 / total
+        else:
+            combat_policy = between_policy = 0.0
+        combat_entropy = options.combat_entropy_weight / combat if combat > 0.0 else 0.0
+        between_entropy = options.between_combat_entropy_weight / between if between > 0.0 else 0.0
+        return PolicyScales(combat_policy, between_policy, combat_entropy, between_entropy)
+
+    def critic_scales(self, target_groups: int, options: RLOOOptions) -> tuple[float, float]:
+        combat = (self.critic_combat_per_group or 0.0) * target_groups
+        between = (self.critic_between_per_group or 0.0) * target_groups
+        total = combat + between
+        if options.critic_value_reduction == "balancedByPhase" and combat > 0.0 and between > 0.0:
+            return (0.5 / combat, 0.5 / between)
+        scale = 1.0 / total if total > 0.0 else 0.0
+        return (scale, scale)
+
+    def difference_scale(self, target_groups: int) -> float:
+        total = (self.difference_per_group or 0.0) * target_groups
+        return 1.0 / total if total > 0.0 else 0.0
+
+    def advantage_scales(self, floor: float) -> tuple[float, float]:
+        combat_scale = max(sqrt(self.combat_adv_sq), floor) if self.combat_adv_sq is not None else 1.0
+        between_scale = max(sqrt(self.between_adv_sq), floor) if self.between_adv_sq is not None else 1.0
+        return (combat_scale, between_scale)
+
+
 def valid_behavior_logs(logs: Sequence[float], choices: tuple[bool, ...]) -> bool:
     return len(logs) == len(choices) and all(
         not selected or -_FLOAT32_MAX <= log_probability <= 0
@@ -360,12 +529,12 @@ def prepare_episodes[Step: RLOOStep](
     group_count = len(groups)
     use_difference = options.difference_enabled
     use_critic_credit = any(options.critic_credit_weights)
-    require_behavior = debug_validation or options.ppo_clip_epsilon is not None
+    require_behavior = debug_validation or options.uses_importance_ratio
     if group_lags is None:
         group_lags = (0,) * group_count
     if len(group_lags) != group_count or any(type(lag) is not int or lag < 0 for lag in group_lags):
         raise RLOOError("Expected one nonnegative policy lag per group")
-    if any(group_lags) and options.ppo_clip_epsilon is None:
+    if any(group_lags) and not options.uses_importance_ratio:
         raise RLOOError("Stale behavior rollouts require ppoClipEpsilon")
     for group, lag in zip(groups, group_lags, strict=True):
         advantages = group_advantages([run.reward for run in group])
@@ -408,6 +577,7 @@ def prepare_episodes[Step: RLOOStep](
 
 def build_policy_advantages[Step: RLOOStep](
     episodes: Sequence[PreparedEpisode[Step]], raw_advantages: Mapping[int, tuple[float, ...]], options: RLOOOptions,
+    *, fixed_scales: tuple[float, float] | None = None,
 ) -> dict[int, tuple[float, ...]]:
     base: dict[int, tuple[float, ...]] = {}
     for episode in episodes:
@@ -420,23 +590,26 @@ def build_policy_advantages[Step: RLOOStep](
     if options.advantage_norm_floor is None or not base:
         return base
 
-    floor = options.advantage_norm_floor
-    combat_sq: list[float] = []
-    between_sq: list[float] = []
-    for episode in episodes:
-        if episode.index not in base:
-            continue
-        advs = base[episode.index]
-        for pos, chosen in enumerate(episode.choices):
-            if not chosen:
+    if fixed_scales is not None:
+        combat_scale, between_scale = fixed_scales
+    else:
+        floor = options.advantage_norm_floor
+        combat_sq: list[float] = []
+        between_sq: list[float] = []
+        for episode in episodes:
+            if episode.index not in base:
                 continue
-            val_sq = advs[pos] * advs[pos]
-            if episode.critic is None or episode.critic.credit[pos].in_combat:
-                combat_sq.append(val_sq)
-            else:
-                between_sq.append(val_sq)
-    combat_scale = max(sqrt(fsum(combat_sq) / len(combat_sq)), floor) if combat_sq else 1.0
-    between_scale = max(sqrt(fsum(between_sq) / len(between_sq)), floor) if between_sq else 1.0
+            advs = base[episode.index]
+            for pos, chosen in enumerate(episode.choices):
+                if not chosen:
+                    continue
+                val_sq = advs[pos] * advs[pos]
+                if episode.critic is None or episode.critic.credit[pos].in_combat:
+                    combat_sq.append(val_sq)
+                else:
+                    between_sq.append(val_sq)
+        combat_scale = max(sqrt(fsum(combat_sq) / len(combat_sq)), floor) if combat_sq else 1.0
+        between_scale = max(sqrt(fsum(between_sq) / len(between_sq)), floor) if between_sq else 1.0
 
     scaled: dict[int, tuple[float, ...]] = {}
     for episode in episodes:

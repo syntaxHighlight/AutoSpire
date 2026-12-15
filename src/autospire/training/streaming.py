@@ -1,4 +1,4 @@
-"""Bounded whole-group admission on a single shared native Actor and rollout pool."""
+"""Over-provisioned soft-lag streaming group pool on a single shared native Actor."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from autospire.config import TrainingConfig, integer
-from autospire.engine.native_rollout import stream_ready
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.json_types import JSONObject
 from autospire.recipes import RecipeVocabulary
@@ -21,6 +20,8 @@ from autospire.training.curriculum import CurriculumState
 if TYPE_CHECKING:
     from autospire.training.online import _PolicyVersion
 
+_VISIBLE_WINDOW = 2
+
 
 @dataclass(frozen=True, slots=True)
 class StreamGroup:
@@ -30,7 +31,7 @@ class StreamGroup:
 
 
 class GroupPool:
-    """One producer admits groups into a single shared Actor and NativeRollout pool."""
+    """One persistent producer admits over-provisioned groups with soft-lag backpressure."""
 
     def __init__(
         self, collector: RecipeCollector, vocabulary: RecipeVocabulary, config: TrainingConfig, debug: bool,
@@ -50,10 +51,9 @@ class GroupPool:
         self._actor: RecipeActor | None = None
         self._queue: asyncio.Queue[GrpoGroupPlan | None] | None = None
         self._task: asyncio.Task[JSONObject] | None = None
-        # VisibleRound buffers keyed by optimizer_updates version, in activation order.
+        # Sliding window of the most recent VisibleRound buffers keyed by optimizer_updates.
         self._visible_by_version: dict[int, VisibleRound] = {}
-        # Insertion order is the opening order. A pending key remains until
-        # selection, even when all its slots have already been recycled.
+        # Insertion order is opening order (monotonically non-decreasing optimizer_updates).
         self.pending: dict[str, _PolicyVersion] = {}
         self.ready: dict[str, StreamGroup] = {}
         self._free = concurrency
@@ -61,6 +61,9 @@ class GroupPool:
         self._changed = asyncio.Event()
         self._feeder: asyncio.Task[None] | None = None
         self._stopping = False
+        self._version: _PolicyVersion | None = None
+        self._curriculum: Callable[[], CurriculumState | None] = lambda: None
+        self._limit = opened
         self._release_runs: Callable[[Sequence[str]], None] | None = None
         self._committed_run_ids: list[str] = []
 
@@ -80,21 +83,21 @@ class GroupPool:
         self, version: _PolicyVersion, actor: RecipeActor, visible: Sequence[VisibleRound] | VisibleRound | None,
         curriculum: Callable[[], CurriculumState | None], through: int,
     ) -> None:
-        # A group started now needs a guaranteed learner slot by its deadline.
-        # Also drain completely at the final update and evaluation boundaries.
-        limit = min(through, version.completed_rounds + 1 + self.config.max_policy_lag) * self.size
-        if self.opened >= limit:
-            return
+        self._version = version
+        self._curriculum = curriculum
+        self._limit = through * self.size
         self._actor = actor
         key = version.optimizer_updates
         if visible is not None and key not in self._visible_by_version:
+            # Keep only the newest (_VISIBLE_WINDOW - 1) versions before activating the new one.
+            while len(self._visible_by_version) >= _VISIBLE_WINDOW:
+                oldest_ver = min(self._visible_by_version)
+                del self._visible_by_version[oldest_ver]
             if isinstance(visible, VisibleRound):
-                next_visible: VisibleRound | None = visible
+                next_visible: VisibleRound | None = None if visible.has_readers() else visible
             else:
                 in_use = set(self._visible_by_version.values())
-                next_visible = next((buf for buf in visible if buf not in in_use), None)
-                if next_visible is None and visible:
-                    raise RuntimeError("No free VisibleRound buffer available in streaming ring")
+                next_visible = next((buf for buf in visible if buf not in in_use and not buf.has_readers()), None)
             if next_visible is not None:
                 def activate(target: VisibleRound = next_visible) -> None:
                     target.begin()
@@ -102,6 +105,13 @@ class GroupPool:
 
                 await actor.run(activate)
                 self._visible_by_version[key] = next_visible
+            else:
+                def clear_writer() -> None:
+                    actor.visible_round = None
+
+                await actor.run(clear_writer)
+        if self.opened >= self._limit:
+            return
         if self._task is None:
             self._queue = asyncio.Queue()
             self._task = asyncio.create_task(self.collector.stream(
@@ -111,22 +121,46 @@ class GroupPool:
                 on_release_ready=self._bind_release_runs,
             ))
             self._task.add_done_callback(lambda _: self._changed.set())
-        self._stopping = False
-        self._feeder = asyncio.create_task(self._feed(version, curriculum, limit))
-        self._feeder.add_done_callback(lambda _: self._changed.set())
+        if self._feeder is None or self._feeder.done():
+            if self._feeder is not None:
+                self._feeder.result()
+            self._stopping = False
+            self._feeder = asyncio.create_task(self._feed())
+            self._feeder.add_done_callback(lambda _: self._changed.set())
+        self._vacancy.set()
 
-    async def _feed(
-        self, version: _PolicyVersion, curriculum: Callable[[], CurriculumState | None], limit: int,
-    ) -> None:
+    async def _feed(self) -> None:
         assert self._queue is not None
-        while self.opened < limit and not self._stopping:
+        while not self._stopping:
             self._vacancy.clear()
-            count = min(limit - self.opened, self._free // self.group_size)
-            if not count:
+            version = self._version
+            if version is None:
+                await self._vacancy.wait()
+                continue
+            remaining = self._limit - self.opened
+            if remaining <= 0:
+                await self._vacancy.wait()
+                continue
+            free_groups = self._free // self.group_size
+            if free_groups <= 0:
+                await self._vacancy.wait()
+                continue
+            oldest_lag = max(
+                (version.optimizer_updates - v.optimizer_updates for v in self.pending.values()),
+                default=0,
+            )
+            if oldest_lag < self.config.max_policy_lag:
+                allowed = free_groups
+            else:
+                # Soft-lag backpressure: pause over-provisioning while guaranteeing enough
+                # live groups to finish the current round without deadlock.
+                allowed = min(free_groups, max(0, self.size - len(self.pending)))
+            count = min(remaining, allowed)
+            if count <= 0:
                 await self._vacancy.wait()
                 continue
             index, offset = divmod(self.opened, self.size)
-            state = curriculum()
+            state = self._curriculum()
             targets = state.targets(index + 1, self.size) if state is not None else (None,) * self.size
             plans = await self.collector.prepare_grpo_round(
                 [(f"GRP-{self.seed:X}-{index + 1}-{i + 1}", targets[i])
@@ -145,32 +179,33 @@ class GroupPool:
         if self._task is not None and self._task.done():
             self._task.result()
 
-    async def take(self, current: int) -> list[StreamGroup]:
+    async def take_microbatch(self, count: int) -> list[StreamGroup]:
+        """Select up to `count` completed groups in aging-priority (oldest start version first)."""
         while True:
             self._changed.clear()
             self._check_tasks()
-            if len(self.ready) >= self.size:
-                starts = [v.optimizer_updates for v in self.pending.values()]
-                complete = [key in self.ready for key in self.pending]
-                if stream_ready(self.lib, current, self.config.max_policy_lag, self.size, starts, complete):
-                    selected = [key for key in self.pending if key in self.ready][:self.size]
-                    # Lag two can leave many long, partly finished groups from
-                    # the previous version. Never create more expiring groups
-                    # than the next update can fit.
-                    if self.config.max_policy_lag == 2 and sum(
-                        v.optimizer_updates < current and key not in selected for key, v in self.pending.items()
-                    ) > self.size:
-                        await self._changed.wait()
-                        continue
-                    for key in selected:
-                        del self.pending[key]
-                    groups = [self.ready.pop(key) for key in selected]
-                    self._committed_run_ids.extend(slot.run_id for g in groups for slot in g.plan.slots)
-                    return groups
+            if len(self.ready) >= count:
+                selected = [key for key in self.pending if key in self.ready][:count]
+                for key in selected:
+                    del self.pending[key]
+                groups = [self.ready.pop(key) for key in selected]
+                self._vacancy.set()
+                return groups
             await self._changed.wait()
 
+    async def take(self, current: int = 0) -> list[StreamGroup]:
+        del current
+        groups = await self.take_microbatch(self.size)
+        self._committed_run_ids.extend(slot.run_id for g in groups for slot in g.plan.slots)
+        return groups
+
+    def release_groups(self, groups: Sequence[StreamGroup]) -> None:
+        """Immediately free Rust rollout slots for consumed microbatch groups."""
+        if self._release_runs is not None and groups:
+            self._release_runs([slot.run_id for g in groups for slot in g.plan.slots])
+
     async def snapshot(self, selected: Sequence[StreamGroup]) -> VisibleRound | None:
-        if not self._visible_by_version or self._actor is None:
+        if not self._visible_by_version or self._actor is None or not selected:
             return None
         min_start = min(g.version.optimizer_updates for g in selected)
         snapshots = [
@@ -184,19 +219,13 @@ class GroupPool:
         self._release_runs = fn
 
     async def advance(self, run_learner: Callable[[Callable[[], None]], Awaitable[None]]) -> None:
-        """Called after the selected groups' Learner has released its snapshots."""
+        """Release any deferred slots and drain VisibleRound buffers at evaluation/end boundaries."""
         if self._committed_run_ids and self._release_runs is not None:
             run_ids = self._committed_run_ids
             self._committed_run_ids = []
             self._release_runs(run_ids)
-        self._stopping = True
-        self._vacancy.set()
-        if self._feeder is not None:
-            await self._feeder
-            self._feeder = None
         self._check_tasks()
-        min_live = min((v.optimizer_updates for v in self.pending.values()), default=None)
-        if min_live is None:
+        if not self.pending:
             if self._actor is not None:
                 actor = self._actor
 
@@ -205,14 +234,13 @@ class GroupPool:
 
                 await actor.run(clear_visible)
             for visible in self._visible_by_version.values():
-                await run_learner(visible.release)
+                if not visible.has_readers():
+                    await run_learner(visible.release)
             self._visible_by_version.clear()
-        else:
-            for ver in [k for k in self._visible_by_version if k < min_live]:
-                visible = self._visible_by_version.pop(ver)
-                await run_learner(visible.release)
 
     async def close(self) -> None:
+        self._stopping = True
+        self._vacancy.set()
         tasks: list[asyncio.Task[JSONObject] | asyncio.Task[None]] = []
         if self._task is not None:
             tasks.append(self._task)

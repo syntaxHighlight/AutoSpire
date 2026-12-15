@@ -9,7 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import chain, repeat
-from math import fsum, isfinite, sqrt
+from math import exp, fsum, isfinite, sqrt
 from operator import attrgetter
 from typing import Protocol, cast, runtime_checkable
 
@@ -44,6 +44,7 @@ from autospire.training.rloo_math import (
     RLOOOptions,
     RLOOStep,
     Rollout,
+    RunningNormalization,
     TrainingBatchLosses,
     TrainingLossRequest,
     build_policy_advantages,
@@ -59,7 +60,7 @@ from kernels.torch_device import pack_indices_to_device, to_device
 
 __all__ = [
     "RLOOBehaviorAuditError", "RLOOError", "RLOOMetrics", "RLOOModel", "RLOOOptions",
-    "RLOOStep", "Rollout", "TrainingLossRequest",
+    "RLOOStep", "Rollout", "RunningNormalization", "StreamingRLOOAccumulator", "TrainingLossRequest",
     "group_advantages", "train_rloo",
 ]
 
@@ -651,7 +652,7 @@ def _batch_report[Step: RLOOStep](
         episode = block.episode
         credit = episode.critic.credit if episode.critic is not None else None
         adv = advantages_by_episode.get(episode.index)
-        need_logs = audit_behavior or (episode.policy_signal and options.ppo_clip_epsilon is not None)
+        need_logs = audit_behavior or (episode.policy_signal and options.uses_importance_ratio)
         for pos in block.positions:
             if not episode.choices[pos]:
                 continue
@@ -693,7 +694,20 @@ def _batch_report[Step: RLOOStep](
         between_prob_sum = (probs * between_mask).sum()
 
         if any(block.episode.policy_signal for block in blocks):
-            if options.ppo_clip_epsilon is not None:
+            if options.policy_objective == "cispo" and options.effective_cispo_clip_high is not None:
+                eps_high = options.effective_cispo_clip_high
+                log_ratio = (current - behavior).clamp(-_MAX_PPO_LOG_RATIO, _MAX_PPO_LOG_RATIO)
+                ratio = log_ratio.exp()
+                # Strict MiniMax-M1 / ScaleRL CISPO: lower bound 0 prevents negative-advantage over-penalization.
+                weight = ratio.detach().clamp(0.0, 1.0 + eps_high)
+                per_step_policy = -weight * adv * current
+                delta = ratio.detach() - 1.0
+                kl_sum = ((delta - log_ratio.detach()) * signal).sum()
+                kl_count = signal.sum()
+                active_adv = (adv.abs() > 0.0) * signal
+                clip_sum = ((ratio.detach() > 1.0 + eps_high) * active_adv).sum()
+                clip_denom = active_adv.sum()
+            elif options.ppo_clip_epsilon is not None:
                 eps = options.ppo_clip_epsilon
                 log_ratio = (current - behavior).clamp(-_MAX_PPO_LOG_RATIO, _MAX_PPO_LOG_RATIO)
                 ratio = log_ratio.exp()
@@ -838,9 +852,10 @@ def _single_pass_critic(plan: _RecipeMemoryPlan, options: RLOOOptions) -> bool:
 def _collect_critic_credit_and_targets[Step: RLOOStep](
     model: _CriticRLOOModel[Step], memory_plan: _RecipeMemoryPlan[Step], options: RLOOOptions,
     *, debug_validation: bool, device: torch.device, visible_round: VisibleRound | None = None,
-) -> tuple[dict[int, tuple[float, ...]], dict[int, tuple[float, ...]], _CohortAdjoint[Step] | None, _CriticCache]:
-    """Compute frozen Critic values once per round to derive two-timescale GAE and TD(lambda) targets."""
+) -> tuple[dict[int, tuple[float, ...]], dict[int, tuple[float, ...]], _CohortAdjoint[Step] | None, _CriticCache, int]:
+    """Compute frozen Critic values once per round to derive two-timescale GAE/V-trace and TD(lambda) targets."""
     values: dict[int, list[float]] = {}
+    episode_ratios: dict[int, list[float]] = {}
     reused_adjoint: _CohortAdjoint[Step] | None = None
     cached_batches: _CriticCache = {}
     caching_model = model if isinstance(model, _CachingCriticRLOOModel) else None
@@ -849,6 +864,7 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
     single_cohort = len(memory_plan.cohorts) == 1
     single_pass = _single_pass_critic(memory_plan, options)
     train_history = single_pass and (not isinstance(model, _HistoryGradModel) or model.history_requires_grad())
+    use_vtrace = options.vtrace_rho_bar is not None
     with torch.enable_grad() if single_pass else _frozen_forward(model):
         for cohort_index, cohort in enumerate(memory_plan.cohorts):
             if not cohort.critic_batches:
@@ -856,9 +872,38 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
             adjoint = _CohortAdjoint.prepare(
                 model, cohort, debug_validation=debug_validation, retain_graph=single_cohort and cohort.retain_history,
             )
+            cohort_vtrace_eps: set[int] = set()
             for block in cohort.episodes:
                 if block.episode.critic is not None:
                     values[block.episode.index] = []
+                    if use_vtrace and block.episode.lag >= options.vtrace_min_lag:
+                        episode_ratios[block.episode.index] = [1.0] * len(block.episode.steps)
+                        cohort_vtrace_eps.add(block.episode.index)
+            if cohort_vtrace_eps:
+                with torch.no_grad():
+                    for actor_batch in cohort.batches:
+                        vtrace_blocks = tuple(
+                            b for b in actor_batch.blocks
+                            if b.episode.index in cohort_vtrace_eps and any(b.episode.choices[p] for p in b.positions)
+                        )
+                        if not vtrace_blocks:
+                            continue
+                        vtrace_pos = pack_indices_to_device([b.positions for b in vtrace_blocks], device)
+                        vtrace_readouts = adjoint.select(vtrace_blocks, vtrace_pos, requires_grad=False)
+                        vtrace_requests = tuple(
+                            (b.episode.steps, b.positions, tuple(b.episode.choices[p] for p in b.positions), False)
+                            for b in vtrace_blocks
+                        )
+                        vtrace_losses = model.training_batch_losses(vtrace_requests, readout_rows=vtrace_readouts)
+                        logps = cast(list[float], vtrace_losses.log_probs.detach().float().cpu().tolist())
+                        lp_iter = iter(logps)
+                        for b in vtrace_blocks:
+                            ep = b.episode
+                            target_ratios = episode_ratios[ep.index]
+                            for p in b.positions:
+                                if ep.choices[p]:
+                                    diff = max(-_MAX_PPO_LOG_RATIO, min(_MAX_PPO_LOG_RATIO, next(lp_iter) - ep.behavior_logs[p]))
+                                    target_ratios[p] = exp(diff)
             for batch_index, blocks in enumerate(cohort.critic_batches):
                 entries = tuple((block, data) for block in blocks if (data := block.episode.critic) is not None)
                 assert len(entries) == len(blocks)
@@ -899,6 +944,8 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
 
     raw_advantages: dict[int, tuple[float, ...]] = {}
     td_targets: dict[int, tuple[float, ...]] = {}
+    rho_bar = options.vtrace_rho_bar if options.vtrace_rho_bar is not None else 1.0
+    c_bar = options.effective_vtrace_c_bar if options.effective_vtrace_c_bar is not None else rho_bar
     for cohort in memory_plan.cohorts:
         for block in cohort.episodes:
             episode = block.episode
@@ -909,10 +956,13 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
                     credit_weight=options.critic_credit_weight,
                     combat_credit_weight=options.combat_credit_weight,
                     between_combat_credit_weight=options.between_combat_credit_weight,
+                    ratios=episode_ratios.get(episode.index),
+                    vtrace_rho_bar=rho_bar,
+                    vtrace_c_bar=c_bar,
                 )
                 raw_advantages[episode.index] = plan.advantages
                 td_targets[episode.index] = plan.value_targets
-    return raw_advantages, td_targets, reused_adjoint, cached_batches
+    return raw_advantages, td_targets, reused_adjoint, cached_batches, len(episode_ratios)
 
 
 def _cohort_critic_backward[Step: RLOOStep](
@@ -1195,6 +1245,9 @@ def _compute_update[Step: RLOOStep](
     device: torch.device,
     reused_adjoint: _CohortAdjoint[Step] | None = None,
     cached_critic_batches: _CriticCache | None = None, visible_round: VisibleRound | None = None,
+    fixed_critic_scales: tuple[float, float] | None = None,
+    fixed_difference_scale: float | None = None,
+    stats_out: dict[str, object] | None = None,
 ) -> tuple[RLOOMetrics, bool]:
     """Accumulate gradients over all device batches at the frozen learner weights."""
     assert isinstance(model, nn.Module)
@@ -1202,7 +1255,10 @@ def _compute_update[Step: RLOOStep](
     policy_objective_decisions = 0
     difference_decisions = sum(sum(episode.covered) for episode in episodes)
     policy_and_difference = 0
-    difference_scale = 1 / difference_decisions if difference_decisions else 0.0
+    difference_scale = (
+        fixed_difference_scale if fixed_difference_scale is not None
+        else (1 / difference_decisions if difference_decisions else 0.0)
+    )
     combat_mc_targets: list[float] = []
     between_mc_targets: list[float] = []
     if critic_model is not None:
@@ -1212,10 +1268,13 @@ def _compute_update[Step: RLOOStep](
                     (combat_mc_targets if step.in_combat else between_mc_targets).append(target)
     combat_count, between_count = len(combat_mc_targets), len(between_mc_targets)
     critic_decisions = combat_count + between_count
-    critic_scale = 1 / critic_decisions if critic_decisions else 0.0
-    critic_scales = (critic_scale, critic_scale)
-    if options.critic_value_reduction == "balancedByPhase" and combat_count and between_count:
-        critic_scales = (0.5 / combat_count, 0.5 / between_count)
+    if fixed_critic_scales is not None:
+        critic_scales = fixed_critic_scales
+    else:
+        critic_scale = 1 / critic_decisions if critic_decisions else 0.0
+        critic_scales = (critic_scale, critic_scale)
+        if options.critic_value_reduction == "balancedByPhase" and combat_count and between_count:
+            critic_scales = (0.5 / combat_count, 0.5 / between_count)
 
     train_history = model.history_requires_grad() if isinstance(model, _HistoryGradModel) else True
     has_signal_grad = False
@@ -1346,14 +1405,42 @@ def _compute_update[Step: RLOOStep](
     )
     objective_value = checked_objective(options, policy_loss, difference_loss, value_loss)
     diff_grad_cos = diff_grad_conflict = diff_grad_raw = diff_grad_eff = None
+    pcgrad_summed: list[float] | None = None
     if pcgrad_batches:
-        summed, = _read_metrics(pcgrad_batches, reduce=True)
-        active_batches = summed[4]
+        pcgrad_summed, = _read_metrics(pcgrad_batches, reduce=True)
+        active_batches = pcgrad_summed[4]
         if active_batches > 0:
-            diff_grad_cos = summed[0] / active_batches
-            diff_grad_conflict = summed[1] / active_batches
-            diff_grad_raw = summed[2] / active_batches
-            diff_grad_eff = summed[3] / active_batches
+            diff_grad_cos = pcgrad_summed[0] / active_batches
+            diff_grad_conflict = pcgrad_summed[1] / active_batches
+            diff_grad_raw = pcgrad_summed[2] / active_batches
+            diff_grad_eff = pcgrad_summed[3] / active_batches
+
+    if stats_out is not None:
+        stats_out.update(
+            policy_loss=policy_loss,
+            difference_loss=difference_loss,
+            value_loss=value_loss,
+            combat_ent_sum=combat_ent_sum,
+            between_ent_sum=between_ent_sum,
+            combat_prob_sum=combat_prob_sum,
+            between_prob_sum=between_prob_sum,
+            combat_choice_sum=combat_choice_sum,
+            between_choice_sum=between_choice_sum,
+            kl_sum=kl_sum,
+            kl_count=kl_count,
+            clip_sum=clip_sum,
+            clip_denom=clip_denom,
+            combat_ce=combat_ce,
+            combat_sq=combat_sq,
+            combat_res=combat_res,
+            between_ce=between_ce,
+            between_sq=between_sq,
+            between_res=between_res,
+            combat_mc_targets=combat_mc_targets,
+            between_mc_targets=between_mc_targets,
+            pcgrad_summed=pcgrad_summed,
+            policy_and_difference=policy_and_difference,
+        )
 
     has_grads = has_signal_grad and any(p.grad is not None for p in model.parameters())
     return RLOOMetrics(
@@ -1450,10 +1537,11 @@ def train_rloo[Step: RLOOStep](
     cached_critic_batches: _CriticCache = {}
     raw_advantages: dict[int, tuple[float, ...]] = {}
     td_targets: dict[int, tuple[float, ...]] = {}
+    vtrace_episodes = 0
     if visible_round is not None:
         visible_round.wait()
     if critic_model is not None:
-        raw_advantages, td_targets, reused_adjoint, cached_critic_batches = _collect_critic_credit_and_targets(
+        raw_advantages, td_targets, reused_adjoint, cached_critic_batches, vtrace_episodes = _collect_critic_credit_and_targets(
             critic_model, memory_plan, options, debug_validation=debug_validation, device=device,
             # Only Lag 0 admits a numerical comparison at identical weights.
             visible_round=None if debug_validation and any(e.lag for e in episodes) else visible_round,
@@ -1507,6 +1595,8 @@ def train_rloo[Step: RLOOStep](
     assert final_metrics is not None
     qualified = sum(map(len, groups))
     advantages = tuple(episode.advantage for episode in episodes[:qualified])
+    max_lag = max(group_lags) if group_lags else None
+    mean_lag = fsum(group_lags) / len(group_lags) if group_lags else None
     return replace(
         final_metrics,
         did_update=any_did_update,
@@ -1514,4 +1604,350 @@ def train_rloo[Step: RLOOStep](
         mean_abs_advantage=fsum(map(abs, advantages)) / qualified if qualified else None,
         nonzero_advantage_fraction=sum(value != 0 for value in advantages) / qualified if qualified else None,
         gradient_norm=gradient_norm, gradient_clip_scale=gradient_clip_scale,
+        max_group_lag=max_lag, mean_group_lag=mean_lag, vtrace_episodes=vtrace_episodes,
     )
+
+
+class StreamingRLOOAccumulator[Step: RLOOStep]:
+    """Accumulates gradients across streaming microbatches with frozen round-level EMA scales."""
+
+    def __init__(
+        self, model: RLOOModel[Step], optimizer: AnyOptimizer, *, training_memory_budget_bytes: int,
+    ) -> None:
+        if not isinstance(model, nn.Module):
+            raise TypeError("RLOO model must be a PyTorch nn.Module")
+        if type(training_memory_budget_bytes) is not int or training_memory_budget_bytes <= 0:
+            raise RLOOError("Training memory planning requires a positive byte budget")
+        self.model = model
+        self.optimizer = optimizer
+        self.budget_bytes = training_memory_budget_bytes
+        self.device = _model_device(model)
+        self._active = False
+        self._options: RLOOOptions | None = None
+        self._target_groups = 0
+        self._running_norm: RunningNormalization | None = None
+        self._debug_validation = False
+        self._round_policy_scales: _PolicyScales | None = None
+        self._round_critic_scales: tuple[float, float] | None = None
+        self._round_difference_scale: float | None = None
+        self._round_adv_scales: tuple[float, float] | None = None
+        self._reset_counters()
+
+    def _reset_counters(self) -> None:
+        self._has_grads = False
+        self._microbatches = 0
+        self._group_count = 0
+        self._tied_groups = 0
+        self._policy_decisions = 0
+        self._policy_objective_decisions = 0
+        self._difference_decisions = 0
+        self._policy_and_difference = 0
+        self._device_batches = 0
+        self._critic_device_batches = 0
+        self._multi_episode_batches = 0
+        self._max_width = 0
+        self._adjoint_cohorts = 0
+        self._peak_bytes = 0
+        self._max_error: float | None = None
+        self._vtrace_episodes = 0
+        self._policy_loss = 0.0
+        self._difference_loss = 0.0
+        self._value_loss = 0.0
+        self._combat_ent_sum = 0.0
+        self._between_ent_sum = 0.0
+        self._combat_prob_sum = 0.0
+        self._between_prob_sum = 0.0
+        self._combat_choice_sum = 0.0
+        self._between_choice_sum = 0.0
+        self._kl_sum = 0.0
+        self._kl_count = 0.0
+        self._clip_sum = 0.0
+        self._clip_denom = 0.0
+        self._combat_ce = 0.0
+        self._combat_sq = 0.0
+        self._combat_res = 0.0
+        self._between_ce = 0.0
+        self._between_sq = 0.0
+        self._between_res = 0.0
+        self._combat_mc_targets: list[float] = []
+        self._between_mc_targets: list[float] = []
+        self._pcgrad_totals: list[float] = [0.0, 0.0, 0.0, 0.0, 0.0]
+        self._episode_advantages: list[float] = []
+        self._group_lags: list[int] = []
+        self._raw_combat_adv_sq: list[float] = []
+        self._raw_between_adv_sq: list[float] = []
+        self._round_policy_combat = 0
+        self._round_policy_between = 0
+
+    def begin_round(
+        self, options: RLOOOptions, *, target_groups: int, running_norm: RunningNormalization,
+        debug_validation: bool = False,
+    ) -> None:
+        assert isinstance(self.model, nn.Module)
+        if options.critic_value_weight and not isinstance(self.model, _CriticRLOOModel):
+            raise RLOOError("Critic updates require a model with a value head")
+        self._options = options
+        self._target_groups = target_groups
+        self._running_norm = running_norm
+        self._debug_validation = debug_validation
+        self._round_policy_scales = None
+        self._round_critic_scales = None
+        self._round_difference_scale = None
+        self._round_adv_scales = None
+        self._reset_counters()
+        _zero_all_grads(self.model, self.optimizer)
+        _refresh_training_weights(self.model)
+        self._active = True
+
+    def accumulate_microbatch(
+        self, groups: Sequence[Sequence[Rollout[Step]]], *, auxiliary: Sequence[Sequence[Step]] = (),
+        group_lags: Sequence[int] | None = None, visible_round: VisibleRound | None = None,
+    ) -> None:
+        assert self._active and self._options is not None and self._running_norm is not None
+        assert isinstance(self.model, nn.Module)
+        options = self._options
+        critic_model = self.model if options.critic_value_weight and isinstance(self.model, _CriticRLOOModel) else None
+        episodes, tied_groups, policy_decisions = _prepare(
+            groups, auxiliary, options, debug_validation=self._debug_validation, group_lags=group_lags,
+        )
+        gradients_bytes = 4 * sum(param.numel() for param in self.model.parameters() if param.requires_grad)
+        memory = self.model.training_memory(memory_active(), gradients_bytes)
+        memory_plan = _plan_recipe_update(
+            self.model, episodes, memory=memory, budget_bytes=self.budget_bytes,
+            optimizer_peak_bytes=memory.optimizer_peak(muon=isinstance(self.optimizer, MoonlightOptimizer)),
+        )
+        reused_adjoint: _CohortAdjoint[Step] | None = None
+        cached_critic_batches: _CriticCache = {}
+        raw_advantages: dict[int, tuple[float, ...]] = {}
+        td_targets: dict[int, tuple[float, ...]] = {}
+        vtrace_eps = 0
+        if visible_round is not None:
+            visible_round.wait()
+        try:
+            if critic_model is not None:
+                raw_advantages, td_targets, reused_adjoint, cached_critic_batches, vtrace_eps = (
+                    _collect_critic_credit_and_targets(
+                        critic_model, memory_plan, options, debug_validation=self._debug_validation,
+                        device=self.device,
+                        visible_round=None if self._debug_validation and any(e.lag for e in episodes) else visible_round,
+                    )
+                )
+            mb_policy_combat = mb_policy_between = mb_critic_combat = mb_critic_between = 0
+            mb_diff = sum(sum(ep.covered) for ep in episodes)
+            mb_combat_sq: list[float] = []
+            mb_between_sq: list[float] = []
+            for ep in episodes:
+                if ep.critic is not None:
+                    for step in ep.critic.credit:
+                        if step.in_combat:
+                            mb_critic_combat += 1
+                        else:
+                            mb_critic_between += 1
+                if ep.policy_signal:
+                    advs = raw_advantages.get(ep.index)
+                    for pos, chosen in enumerate(ep.choices):
+                        if not chosen:
+                            continue
+                        val = ep.advantage if advs is None else advs[pos]
+                        if ep.critic is None or ep.critic.credit[pos].in_combat:
+                            mb_policy_combat += 1
+                            mb_combat_sq.append(val * val)
+                        else:
+                            mb_policy_between += 1
+                            mb_between_sq.append(val * val)
+            self._round_policy_combat += mb_policy_combat
+            self._round_policy_between += mb_policy_between
+            self._raw_combat_adv_sq.extend(mb_combat_sq)
+            self._raw_between_adv_sq.extend(mb_between_sq)
+
+            if self._round_policy_scales is None:
+                self._running_norm.bootstrap_if_needed(
+                    max(1, len(groups)),
+                    policy_combat=mb_policy_combat,
+                    policy_between=mb_policy_between,
+                    critic_combat=mb_critic_combat,
+                    critic_between=mb_critic_between,
+                    difference_count=mb_diff,
+                    combat_adv_sq_mean=fsum(mb_combat_sq) / len(mb_combat_sq) if mb_combat_sq else None,
+                    between_adv_sq_mean=fsum(mb_between_sq) / len(mb_between_sq) if mb_between_sq else None,
+                )
+                self._round_policy_scales = self._running_norm.policy_scales(self._target_groups, options)
+                self._round_critic_scales = self._running_norm.critic_scales(self._target_groups, options)
+                self._round_difference_scale = self._running_norm.difference_scale(self._target_groups)
+                if options.advantage_norm_floor is not None:
+                    self._round_adv_scales = self._running_norm.advantage_scales(options.advantage_norm_floor)
+
+            advantages_by_episode = build_policy_advantages(
+                episodes, raw_advantages, options, fixed_scales=self._round_adv_scales,
+            )
+            stats: dict[str, object] = {}
+            metrics, has_grads = _compute_update(
+                self.model, episodes, group_count=len(groups), tied_groups=tied_groups,
+                policy_decisions=policy_decisions, options=options,
+                debug_validation=self._debug_validation, memory_plan=memory_plan,
+                critic_model=critic_model, first_epoch=True,
+                advantages_by_episode=advantages_by_episode,
+                td_targets=td_targets,
+                policy_scales=self._round_policy_scales,
+                device=self.device,
+                reused_adjoint=reused_adjoint,
+                cached_critic_batches=cached_critic_batches,
+                visible_round=None if self._debug_validation else visible_round,
+                fixed_critic_scales=self._round_critic_scales,
+                fixed_difference_scale=self._round_difference_scale,
+                stats_out=stats,
+            )
+            reused_adjoint = None
+            cached_critic_batches.clear()
+
+            self._microbatches += 1
+            self._has_grads = self._has_grads or has_grads
+            self._group_count += len(groups)
+            self._tied_groups += tied_groups
+            self._policy_decisions += policy_decisions
+            self._policy_objective_decisions += metrics.policy_objective_decision_count
+            self._difference_decisions += metrics.difference_decision_count
+            self._policy_and_difference += cast(int, stats["policy_and_difference"])
+            self._device_batches += metrics.device_batch_count
+            self._critic_device_batches += metrics.critic_device_batch_count
+            self._multi_episode_batches += metrics.multi_episode_batch_count
+            self._max_width = max(self._max_width, metrics.max_episode_batch_width)
+            self._adjoint_cohorts += metrics.history_adjoint_cohort_count
+            self._peak_bytes = max(self._peak_bytes, memory_plan.peak_bytes)
+            self._vtrace_episodes += vtrace_eps
+            if metrics.max_behavior_log_probability_error is not None:
+                self._max_error = (
+                    metrics.max_behavior_log_probability_error if self._max_error is None
+                    else max(self._max_error, metrics.max_behavior_log_probability_error)
+                )
+            self._policy_loss += cast(float, stats["policy_loss"])
+            self._difference_loss += cast(float, stats["difference_loss"])
+            self._value_loss += cast(float, stats["value_loss"])
+            self._combat_ent_sum += cast(float, stats["combat_ent_sum"])
+            self._between_ent_sum += cast(float, stats["between_ent_sum"])
+            self._combat_prob_sum += cast(float, stats["combat_prob_sum"])
+            self._between_prob_sum += cast(float, stats["between_prob_sum"])
+            self._combat_choice_sum += cast(float, stats["combat_choice_sum"])
+            self._between_choice_sum += cast(float, stats["between_choice_sum"])
+            self._kl_sum += cast(float, stats["kl_sum"])
+            self._kl_count += cast(float, stats["kl_count"])
+            self._clip_sum += cast(float, stats["clip_sum"])
+            self._clip_denom += cast(float, stats["clip_denom"])
+            self._combat_ce += cast(float, stats["combat_ce"])
+            self._combat_sq += cast(float, stats["combat_sq"])
+            self._combat_res += cast(float, stats["combat_res"])
+            self._between_ce += cast(float, stats["between_ce"])
+            self._between_sq += cast(float, stats["between_sq"])
+            self._between_res += cast(float, stats["between_res"])
+            self._combat_mc_targets.extend(cast(list[float], stats["combat_mc_targets"]))
+            self._between_mc_targets.extend(cast(list[float], stats["between_mc_targets"]))
+            pcgrad_summed = cast(list[float] | None, stats["pcgrad_summed"])
+            if pcgrad_summed is not None:
+                for i in range(5):
+                    self._pcgrad_totals[i] += pcgrad_summed[i]
+            qualified = sum(map(len, groups))
+            self._episode_advantages.extend(ep.advantage for ep in episodes[:qualified])
+            if group_lags is not None:
+                self._group_lags.extend(group_lags)
+        finally:
+            cached_critic_batches.clear()
+            if visible_round is not None:
+                visible_round.release()
+
+    def abort_round(self) -> None:
+        if self._active:
+            assert isinstance(self.model, nn.Module)
+            _zero_all_grads(self.model, self.optimizer)
+            self._active = False
+
+    def finalize_round(self) -> RLOOMetrics:
+        assert self._active and self._options is not None and self._running_norm is not None
+        assert isinstance(self.model, nn.Module)
+        options = self._options
+        encoder_ema = self.model if isinstance(self.model, SceneEncoderEMA) else None
+        try:
+            self._running_norm.update(
+                self._group_count,
+                policy_combat=self._round_policy_combat,
+                policy_between=self._round_policy_between,
+                critic_combat=len(self._combat_mc_targets),
+                critic_between=len(self._between_mc_targets),
+                difference_count=self._difference_decisions,
+                combat_adv_sq_mean=(
+                    fsum(self._raw_combat_adv_sq) / len(self._raw_combat_adv_sq)
+                    if self._raw_combat_adv_sq else None
+                ),
+                between_adv_sq_mean=(
+                    fsum(self._raw_between_adv_sq) / len(self._raw_between_adv_sq)
+                    if self._raw_between_adv_sq else None
+                ),
+            )
+            gradient_norm, gradient_clip_scale = _validate_and_publish(
+                self.model, self.optimizer, self._has_grads,
+                max_grad_norm=options.max_grad_norm, debug_validation=self._debug_validation,
+            )
+            _zero_all_grads(self.model, self.optimizer)
+            if self._has_grads and encoder_ema is not None and options.difference_enabled:
+                encoder_ema.advance_scene_ema(options.scene_encoder_ema_decay)
+        finally:
+            _zero_all_grads(self.model, self.optimizer)
+            trim_device_cache(self.budget_bytes)
+            self._active = False
+
+        combat_count = len(self._combat_mc_targets)
+        between_count = len(self._between_mc_targets)
+        critic_decisions = combat_count + between_count
+        explained_variance = critic_explained_variance(
+            (self._combat_mc_targets, self._between_mc_targets),
+            critic_decisions, self._combat_sq + self._between_sq, self._combat_res + self._between_res,
+        )
+        objective_value = checked_objective(options, self._policy_loss, self._difference_loss, self._value_loss)
+        diff_grad_cos = diff_grad_conflict = diff_grad_raw = diff_grad_eff = None
+        if self._pcgrad_totals[4] > 0:
+            active_batches = self._pcgrad_totals[4]
+            diff_grad_cos = self._pcgrad_totals[0] / active_batches
+            diff_grad_conflict = self._pcgrad_totals[1] / active_batches
+            diff_grad_raw = self._pcgrad_totals[2] / active_batches
+            diff_grad_eff = self._pcgrad_totals[3] / active_batches
+        qualified = len(self._episode_advantages)
+        return RLOOMetrics(
+            objective_value, self._policy_loss, self._difference_loss, self._max_error,
+            self._group_count, self._tied_groups, self._policy_decisions,
+            self._policy_objective_decisions, self._difference_decisions,
+            self._difference_decisions - self._policy_and_difference,
+            self._has_grads, self._device_batches, self._multi_episode_batches, self._max_width,
+            self._adjoint_cohorts,
+            estimated_peak_active_bytes=self._peak_bytes,
+            mean_abs_advantage=fsum(map(abs, self._episode_advantages)) / qualified if qualified else None,
+            nonzero_advantage_fraction=sum(v != 0 for v in self._episode_advantages) / qualified if qualified else None,
+            critic_value_loss=self._value_loss if critic_decisions else None,
+            critic_explained_variance=explained_variance,
+            critic_decisions=critic_decisions,
+            critic_combat_value_loss=self._combat_ce / combat_count if combat_count else None,
+            critic_combat_explained_variance=critic_explained_variance(
+                (self._combat_mc_targets,), combat_count, self._combat_sq, self._combat_res,
+            ),
+            critic_combat_decisions=combat_count,
+            critic_between_combat_value_loss=self._between_ce / between_count if between_count else None,
+            critic_between_combat_explained_variance=critic_explained_variance(
+                (self._between_mc_targets,), between_count, self._between_sq, self._between_res,
+            ),
+            critic_between_combat_decisions=between_count,
+            gradient_norm=gradient_norm,
+            gradient_clip_scale=gradient_clip_scale,
+            critic_device_batch_count=self._critic_device_batches,
+            difference_grad_cos=diff_grad_cos,
+            difference_grad_conflict_fraction=diff_grad_conflict,
+            difference_grad_raw_ratio=diff_grad_raw,
+            difference_grad_effective_ratio=diff_grad_eff,
+            combat_entropy=self._combat_ent_sum / self._combat_choice_sum if self._combat_choice_sum > 0 else None,
+            between_combat_entropy=self._between_ent_sum / self._between_choice_sum if self._between_choice_sum > 0 else None,
+            combat_mean_prob=self._combat_prob_sum / self._combat_choice_sum if self._combat_choice_sum > 0 else None,
+            between_combat_mean_prob=self._between_prob_sum / self._between_choice_sum if self._between_choice_sum > 0 else None,
+            ppo_clip_fraction=self._clip_sum / self._clip_denom if self._clip_denom > 0 else None,
+            approx_kl=self._kl_sum / self._kl_count if self._kl_count > 0 else None,
+            max_group_lag=max(self._group_lags) if self._group_lags else None,
+            mean_group_lag=fsum(self._group_lags) / len(self._group_lags) if self._group_lags else None,
+            vtrace_episodes=self._vtrace_episodes,
+            microbatch_count=max(1, self._microbatches),
+        )

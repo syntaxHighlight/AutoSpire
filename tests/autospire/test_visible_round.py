@@ -246,3 +246,29 @@ def test_bf16_visible_round_append_batch_gather_and_fp32_compare() -> None:
     for buf in ring:
         buf.release()
         buf.begin()
+
+
+def test_visible_round_partial_hit_stitches_cached_and_recomputed_steps() -> None:
+    model = _model()
+    step_hit = _step(model, combat=True)
+    step_miss = _step(model, combat=False)
+    readouts = model.history.empty_history(torch.float32).repeat((2, 1))
+    private = CriticInputs("decision", None, None, None, _moves((0,), (1,)), _rooms((0,), (1,)))
+    critic_inputs = (private, private)
+
+    # Populate VisibleRound with ONLY step_hit (simulating step_miss evicted from sliding window).
+    assert step_hit.prepared is not None
+    pack, _, _ = model._scene_pack_encoded([step_hit.prepared], None, readouts[:model.history.slots])
+    out = model._scene_forward_packed(pack, count=1, online=False, frozen_critic=True)
+    start, stop = pack.output_spans[0]
+    hit_rows = torch.cat((out[start:start + 1], out[start + model._entity_offset:stop]), dim=0)
+    from autospire.torch_model.recipe_policy import policy_norm
+    visible = VisibleRound(model.device, model.entities.width, model.history.slots, len(hit_rows) + 4)
+    visible.begin()
+    visible.append((step_hit.prepared,), policy_norm(model.scene.final_norm, hit_rows))
+    visible.seal()
+
+    full = model._prepare_critic_inputs((step_hit, step_miss), critic_inputs, readouts, visible_round=None)
+    hybrid = model._prepare_critic_inputs((step_hit, step_miss), critic_inputs, readouts, visible_round=visible)
+    assert visible.reused_rows == len(hit_rows)
+    assert torch.allclose(hybrid.packed_visible.float(), full.packed_visible.float(), atol=1e-5, rtol=1e-5)

@@ -363,15 +363,24 @@ def test_rollout_schedule_defaults_and_lag_bounds() -> None:
         with pytest.raises(ValueError, match="rolloutSchedule"):
             TrainingConfig.from_json({**fields, "rolloutSchedule": invalid})
     fields["rolloutSchedule"] = "streaming"
-    for lag in (1, 2):
+    for lag in (1, 2, 4, 8):
         config = TrainingConfig.from_json({**fields, "maxPolicyLag": lag, "rolloutConcurrency": 64})
         assert config.rollout_schedule == "streaming" and config.max_policy_lag == lag
-    for lag in (0, 3):
-        with pytest.raises(ValueError, match="maxPolicyLag"):
-            TrainingConfig.from_json({**fields, "maxPolicyLag": lag})
-    for concurrency in (1, 27, 68):
+    # Over-provisioned concurrency (multiples of groupSize > groups * groupSize) is allowed.
+    over = TrainingConfig.from_json({
+        **fields, "maxPolicyLag": 4, "rolloutConcurrency": 96, "streamMicrobatchGroups": 4,
+        "policyObjective": "cispo", "cispoClipHigh": 0.28, "vtraceRhoBar": 1.0, "vtraceCBar": 1.0, "vtraceMinLag": 2,
+    })
+    assert over.stream_microbatch_groups == 4
+    with pytest.raises(ValueError, match="maxPolicyLag"):
+        TrainingConfig.from_json({**fields, "maxPolicyLag": 0})
+    for concurrency in (1, 27):
         with pytest.raises(ValueError, match="rolloutConcurrency"):
             TrainingConfig.from_json({**fields, "rolloutConcurrency": concurrency})
+    with pytest.raises(ValueError, match="streamMicrobatchGroups"):
+        TrainingConfig.from_json({**fields, "maxPolicyLag": 2, "rolloutConcurrency": 64, "streamMicrobatchGroups": 17})
+    with pytest.raises(ValueError, match="vtraceCBar"):
+        TrainingConfig.from_json({**fields, "maxPolicyLag": 2, "rolloutConcurrency": 64, "vtraceCBar": 1.0})
 
 
 def test_lagged_or_multi_epoch_training_requires_positive_ppo_clip_epsilon() -> None:

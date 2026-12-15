@@ -101,7 +101,9 @@ def main(*, emit: Emit = lambda _: None, diagnostics: AbstractContextManager[Non
     else:
         parser.add_argument("--diagnostics", action="store_true", help="instrument graph keys and learner update windows")
     parser.add_argument("--schedule", choices=("round", "streaming"), default="round")
-    parser.add_argument("--lag", type=int, choices=(0, 1, 2), default=0)
+    parser.add_argument("--lag", type=int, default=0)
+    parser.add_argument("--microbatch", type=positive, help="streaming microbatch size in groups")
+    parser.add_argument("--objective", choices=("ppo", "cispo"), help="policy objective override")
     parser.add_argument("--fixed-openings", action="store_true", help="rotate characters without adaptive role sampling")
     if diagnostics is None:
         parser.add_argument("--games", type=positive, default=8)
@@ -122,8 +124,11 @@ def main(*, emit: Emit = lambda _: None, diagnostics: AbstractContextManager[Non
         parser.error("provide --seed in [0, 2**63)")
     if args.mode == "online" and (args.drain < 0 or not 0 <= args.warmup < args.rounds - args.drain):
         parser.error("warmup and drain must leave at least one measured round")
-    if args.mode == "online" and args.lag not in {"round": (0, 1), "streaming": (1, 2)}[args.schedule]:
-        parser.error("round requires --lag 0 or 1, streaming requires --lag 1 or 2")
+    if args.mode == "online":
+        if args.schedule == "round" and args.lag not in (0, 1):
+            parser.error("round requires --lag 0 or 1")
+        if args.schedule == "streaming" and args.lag < 1:
+            parser.error("streaming requires --lag >= 1")
     fields = read_config(args.training)
     fields.update(trainingSeed=args.seed, rolloutConcurrency=args.concurrency,
                   rolloutBatchSize=args.batch, onlineMaximumInFlight=args.concurrency)
@@ -136,6 +141,10 @@ def main(*, emit: Emit = lambda _: None, diagnostics: AbstractContextManager[Non
             args.groups = fields["groupsPerRound"] if args.schedule == "streaming" else 1
         fields.update(rounds=args.rounds, groupsPerRound=args.groups, rolloutSchedule=args.schedule,
                       maxPolicyLag=args.lag, criticWarmupRounds=0)
+        if args.microbatch is not None:
+            fields["streamMicrobatchGroups"] = args.microbatch
+        if args.objective is not None:
+            fields["policyObjective"] = args.objective
     config = TrainingConfig.from_json(fields)
     fields["trainingMemoryBudgetMiB"] = config.training_memory_budget_mib
     model = ModelConfig.from_json(read_config(args.model))

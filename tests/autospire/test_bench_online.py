@@ -283,8 +283,10 @@ def test_l4_preset_matches_measured_streaming_run(tmp_path: Path, monkeypatch: p
 
     monkeypatch.setattr(benchmark.online, "train_configured_online", inspect)
     monkeypatch.setattr(sys, "argv", [
-        "bench_gpu.py", "online", str(tmp_path / "l4"), "--seed", "76314850", "--schedule", "streaming",
-        "--lag", "2", "--groups", "16", "--concurrency", "64", "--batch", "32", "--rounds", "50", "--fixed-openings",
+        "bench_gpu.py", "online", str(tmp_path / "l4"), "--training", "configs/training/rloo-l4-50.yaml",
+        "--seed", "76314850", "--schedule", "streaming", "--lag", "4", "--groups", "16",
+        "--concurrency", "96", "--batch", "32", "--rounds", "50", "--microbatch", "4", "--objective", "cispo",
+        "--fixed-openings",
     ])
     with pytest.raises(Configured):
         benchmark.main()

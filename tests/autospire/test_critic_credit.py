@@ -139,3 +139,42 @@ def test_phase_credit_weight_overrides_global_weight_including_zero(
         steps, (0.0, 0.0, 0.0), score=4.0, group_advantage=2.0, combat_lambda=0.0, between_combat_lambda=0.0,
         credit_weight=0.5, combat_credit_weight=combat_weight, between_combat_credit_weight=between_weight,
     ).advantages == pytest.approx(expected)
+
+
+def test_within_combat_vtrace_matches_gae_on_policy_and_truncates_off_policy() -> None:
+    steps = (
+        CriticCreditStep(0.1, True, battle=1),
+        CriticCreditStep(0.15, True, battle=1),
+        CriticCreditStep(0.25, False, battle=1),
+    )
+    values = (0.3, 0.4, 0.5)
+    baseline = critic_credit_and_targets(
+        steps, values, score=0.8, group_advantage=0.2,
+        combat_lambda=0.95, between_combat_lambda=0.9, credit_weight=0.5,
+    )
+    on_policy = critic_credit_and_targets(
+        steps, values, score=0.8, group_advantage=0.2,
+        combat_lambda=0.95, between_combat_lambda=0.9, credit_weight=0.5,
+        ratios=(1.0, 1.0, 1.0), vtrace_rho_bar=1.0, vtrace_c_bar=1.0,
+    )
+    assert on_policy == baseline
+
+    # Off-policy ratios inside combat: r0 = 0.2, r1 = 0.5.
+    # Step 1: delta1 = (0.25 - 0.15) + (0.5 - 0.4) = 0.2
+    #   adv1 = delta1 = 0.2 (no double-counting of r1!)
+    #   vtrace1 = 0.5 * 0.2 = 0.1 -> target1 = 0.4 + 0.1 = 0.5
+    # Step 0: delta0 = (0.15 - 0.1) + (0.4 - 0.3) = 0.15
+    #   adv0 = delta0 + 0.95 * vtrace1 = 0.15 + 0.095 = 0.245 (no double-counting of r0!)
+    #   vtrace0 = 0.2 * 0.15 + 0.95 * 0.2 * 0.1 = 0.03 + 0.019 = 0.049 -> target0 = 0.349
+    off_policy = critic_credit_and_targets(
+        steps, values, score=0.8, group_advantage=0.2,
+        combat_lambda=0.95, between_combat_lambda=0.9, credit_weight=0.5,
+        ratios=(0.2, 0.5, 0.1), vtrace_rho_bar=1.0, vtrace_c_bar=1.0,
+    )
+    assert off_policy.value_targets[1] == pytest.approx(0.5)
+    assert off_policy.value_targets[0] == pytest.approx(0.349)
+    assert off_policy.advantages[1] == pytest.approx(0.5 * 0.2 + 0.5 * 0.2)
+    assert off_policy.advantages[0] == pytest.approx(0.5 * 0.2 + 0.5 * 0.245)
+    # Between-combat span is untouched by V-trace ratios.
+    assert off_policy.value_targets[2] == baseline.value_targets[2]
+    assert off_policy.advantages[2] == baseline.advantages[2]
