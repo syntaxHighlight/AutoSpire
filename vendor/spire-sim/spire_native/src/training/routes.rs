@@ -3,17 +3,17 @@ use super::{frame::Frame, rows::Rows, scene::Layout, session::Published};
 use std::slice;
 
 #[repr(C)]
-pub(super) struct Symbols {
-    travel: u32,
-    row: i32,
-    col: i32,
-    choice: u32,
+pub(crate) struct Symbols {
+    pub(crate) travel: u32,
+    pub(crate) row: i32,
+    pub(crate) col: i32,
+    pub(crate) choice: u32,
 }
 
 // Index 0..4: row, scalar, position, preview. Native frames never emit categories.
 type Groups = [Vec<[i64; 3]>; 4];
 
-fn routes(
+pub(crate) fn routes(
     frame: &Frame,
     layout: Option<&Layout>,
     symbols: &Symbols,
@@ -111,6 +111,26 @@ fn routes(
         }
     }
     Some(())
+}
+
+pub(crate) fn routes_vec(
+    frame: &Frame,
+    layout: Option<&Layout>,
+    symbols: &Symbols,
+    ordinal: Option<usize>,
+    choice: bool,
+) -> Option<Vec<i64>> {
+    let count = if choice || ordinal.is_some() {
+        1
+    } else {
+        frame.operations.len()
+    };
+    let capacity = if choice { 0 } else { frame.operands.len() };
+    let mut out = vec![0i64; 4 + count + 3 * capacity];
+    routes(frame, layout, symbols, ordinal, choice, &mut out)?;
+    let used = 4 + count + 3 * (out[0] + out[1] + out[2] + out[3]) as usize;
+    out.truncate(used);
+    Some(out)
 }
 
 // Safety: caller keeps frame and layout alive and lends a unique output buffer.
@@ -236,6 +256,23 @@ pub(crate) fn select_i64(rows: &Rows, selected: &[i64]) -> Option<Box<[u32]>> {
         cursor = end;
     }
     Some(data)
+}
+
+pub(crate) fn select_rows_raw(
+    frame: &Published,
+    selected: &[i64],
+    retain: bool,
+) -> Option<(usize, usize)> {
+    let data = select_i64(&frame.frame.rows, selected)?;
+    let len = data.len();
+    if retain {
+        let ptr = data.as_ptr();
+        let bytes = std::mem::size_of_val(&*data);
+        frame.retain(data, bytes)?;
+        Some((ptr as usize, len))
+    } else {
+        Some((Box::into_raw(data).cast::<u32>() as usize, len))
+    }
 }
 
 // Safety: frame and rows slice live through this call.

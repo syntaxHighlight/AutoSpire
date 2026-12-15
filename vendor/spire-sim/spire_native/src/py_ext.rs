@@ -5,17 +5,22 @@
 //! `_spire_native.so` with `gil_used = false`.
 
 use crate::training::{
+    routes::{routes_vec, select_rows_raw, Symbols as RouteSymbols},
     scene::{Layout, Symbols},
     session::Published,
     settle::{settle_native_step, SettledNative},
     static_pack::{
+        pack_settled_steps_direct_into as rust_pack_settled_steps_direct_into,
+        pack_static_actions_direct_into as rust_pack_static_actions_direct_into,
         pack_static_actions_into as rust_pack_static_actions_into,
+        pack_static_entities_and_gathers_into as rust_pack_static_entities_and_gathers_into,
         pack_static_history_into as rust_pack_static_history_into,
         pack_static_scene_into as rust_pack_static_scene_into,
         pack_static_scene_tiles_into as rust_pack_static_scene_tiles_into,
+        scene_gather_vec as rust_scene_gather_vec, DirectActionItem, DirectSettledStep, PosPairs,
     },
 };
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadwriteArray1};
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyReadwriteArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -366,6 +371,317 @@ fn pack_static_scene_into<'py>(
     ))
 }
 
+enum OwnedOrBorrowedPos<'a> {
+    Borrowed(PosPairs<'a>),
+    Owned(Vec<u32>),
+}
+
+impl<'a> OwnedOrBorrowedPos<'a> {
+    fn as_pos_pairs(&'a self) -> PosPairs<'a> {
+        match self {
+            OwnedOrBorrowedPos::Borrowed(p) => *p,
+            OwnedOrBorrowedPos::Owned(v) => PosPairs::Contiguous(v),
+        }
+    }
+}
+
+fn extract_pos_pairs<'a>(arr: &'a PyReadonlyArray2<'_, u32>) -> PyResult<OwnedOrBorrowedPos<'a>> {
+    let view = arr.as_array();
+    let shape = view.shape();
+    if shape[1] != 2 {
+        return Err(PyValueError::new_err("Expected position array with shape (N, 2)"));
+    }
+    let rows = shape[0];
+    if rows == 0 {
+        return Ok(OwnedOrBorrowedPos::Borrowed(PosPairs::Contiguous(&[])));
+    }
+    if let Ok(s) = arr.as_slice() {
+        return Ok(OwnedOrBorrowedPos::Borrowed(PosPairs::Contiguous(s)));
+    }
+    let strides = view.strides();
+    if strides[1] == 1 && strides[0] >= 2 {
+        let row_stride = strides[0] as usize;
+        let len = (rows - 1) * row_stride + 2;
+        let slice = unsafe { std::slice::from_raw_parts(view.as_ptr(), len) };
+        return Ok(OwnedOrBorrowedPos::Borrowed(PosPairs::Strided {
+            data: slice,
+            rows,
+            row_stride,
+        }));
+    }
+    let mut flat = Vec::with_capacity(rows * 2);
+    for row in view.rows() {
+        flat.push(row[0]);
+        flat.push(row[1]);
+    }
+    Ok(OwnedOrBorrowedPos::Owned(flat))
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn pack_settled_steps_direct_into<'py>(
+    active: PyReadonlyArray1<'py, i64>,
+    steps: Vec<(
+        Bound<'py, PyBytes>,
+        i64,
+        PyReadonlyArray1<'py, i64>,
+        PyReadonlyArray1<'py, i64>,
+        PyReadonlyArray1<'py, i64>,
+        PyReadonlyArray1<'py, i64>,
+        PyReadonlyArray1<'py, i64>,
+        PyReadonlyArray1<'py, u32>,
+        PyReadonlyArray1<'py, u32>,
+        Option<PyReadonlyArray1<'py, f32>>,
+        PyReadonlyArray2<'py, u32>,
+        PyReadonlyArray2<'py, u32>,
+    )>,
+    batch: usize,
+    mut out_indices: PyReadwriteArray1<'py, i32>,
+    mut out_offsets: PyReadwriteArray1<'py, i32>,
+    mut out_coeffs: PyReadwriteArray1<'py, f32>,
+    mut out_source: PyReadwriteArray1<'py, i32>,
+    mut out_target: PyReadwriteArray1<'py, i32>,
+    mut out_actions: PyReadwriteArray1<'py, i32>,
+    mut out_operands: PyReadwriteArray1<'py, i32>,
+    mut out_changes: PyReadwriteArray1<'py, i32>,
+    mut out_positions: PyReadwriteArray1<'py, f32>,
+    mut out_starts: PyReadwriteArray1<'py, i32>,
+    mut out_advance: PyReadwriteArray1<'py, i32>,
+) -> PyResult<bool> {
+    let mut before_holders = Vec::with_capacity(steps.len());
+    let mut after_holders = Vec::with_capacity(steps.len());
+    for step in &steps {
+        before_holders.push(extract_pos_pairs(&step.10)?);
+        after_holders.push(extract_pos_pairs(&step.11)?);
+    }
+    let mut direct_steps = Vec::with_capacity(steps.len());
+    for ((step, bp), ap) in steps.iter().zip(&before_holders).zip(&after_holders) {
+        let coeffs = match &step.9 {
+            Some(arr) => Some(arr.as_slice()?),
+            None => None,
+        };
+        direct_steps.push(DirectSettledStep {
+            record: step.0.as_bytes(),
+            operation: step.1,
+            row_roles: step.2.as_slice()?,
+            scalar_roles: step.3.as_slice()?,
+            scalar_values: step.4.as_slice()?,
+            cat_roles: step.5.as_slice()?,
+            cat_values: step.6.as_slice()?,
+            csr_offsets: step.7.as_slice()?,
+            csr_indices: step.8.as_slice()?,
+            csr_coeffs: coeffs,
+            before_pos: bp.as_pos_pairs(),
+            after_pos: ap.as_pos_pairs(),
+        });
+    }
+    Ok(rust_pack_settled_steps_direct_into(
+        active.as_slice()?,
+        &direct_steps,
+        batch,
+        out_indices.as_slice_mut()?,
+        out_offsets.as_slice_mut()?,
+        out_coeffs.as_slice_mut()?,
+        out_source.as_slice_mut()?,
+        out_target.as_slice_mut()?,
+        out_actions.as_slice_mut()?,
+        out_operands.as_slice_mut()?,
+        out_changes.as_slice_mut()?,
+        out_positions.as_slice_mut()?,
+        out_starts.as_slice_mut()?,
+        out_advance.as_slice_mut()?,
+    ))
+}
+
+type ActionKindTriples<'py> = (
+    PyReadonlyArray1<'py, i64>,
+    PyReadonlyArray1<'py, i64>,
+    PyReadonlyArray1<'py, i64>,
+);
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn pack_static_actions_direct_into<'py>(
+    items: Vec<(
+        PyReadonlyArray1<'py, i64>,
+        [ActionKindTriples<'py>; 5],
+        i64,
+        i64,
+        i64,
+        i64,
+    )>,
+    entity_offset: i64,
+    uniforms: PyReadonlyArray1<'py, f32>,
+    batch: usize,
+    sampling_width: usize,
+    max_choices: usize,
+    mut out_pairs: PyReadwriteArray1<'py, i32>,
+    mut out_arguments: PyReadwriteArray1<'py, i32>,
+    mut out_starts: PyReadwriteArray1<'py, i32>,
+    mut out_draws: PyReadwriteArray1<'py, f32>,
+) -> PyResult<bool> {
+    let mut direct_items = Vec::with_capacity(items.len());
+    for item in &items {
+        let k = &item.1;
+        direct_items.push(DirectActionItem {
+            operations: item.0.as_slice()?,
+            kinds: [
+                (k[0].0.as_slice()?, k[0].1.as_slice()?, k[0].2.as_slice()?),
+                (k[1].0.as_slice()?, k[1].1.as_slice()?, k[1].2.as_slice()?),
+                (k[2].0.as_slice()?, k[2].1.as_slice()?, k[2].2.as_slice()?),
+                (k[3].0.as_slice()?, k[3].1.as_slice()?, k[3].2.as_slice()?),
+                (k[4].0.as_slice()?, k[4].1.as_slice()?, k[4].2.as_slice()?),
+            ],
+            key_start: item.2,
+            key_stop: item.3,
+            out_start: item.4,
+            out_stop: item.5,
+        });
+    }
+    rust_pack_static_actions_direct_into(
+        &direct_items,
+        entity_offset,
+        uniforms.as_slice()?,
+        batch,
+        sampling_width,
+        max_choices,
+        out_pairs.as_slice_mut()?,
+        out_arguments.as_slice_mut()?,
+        out_starts.as_slice_mut()?,
+        out_draws.as_slice_mut()?,
+    )
+    .map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn pack_static_entities_and_gathers_into<'py>(
+    slots: PyReadonlyArray1<'py, i32>,
+    parts: Vec<(
+        PyReadonlyArray1<'py, u32>,
+        PyReadonlyArray1<'py, u32>,
+        Option<PyReadonlyArray1<'py, f32>>,
+    )>,
+    plan_gather: PyReadonlyArray1<'py, i32>,
+    output_spans: Vec<(i32, i32)>,
+    history_slots: i32,
+    batch: usize,
+    mut out_slots: PyReadwriteArray1<'py, i32>,
+    mut out_indices: PyReadwriteArray1<'py, i32>,
+    mut out_offsets: PyReadwriteArray1<'py, i32>,
+    mut out_weights: PyReadwriteArray1<'py, f32>,
+    mut out_gather: PyReadwriteArray1<'py, i32>,
+    mut out_visible: PyReadwriteArray1<'py, i32>,
+) -> PyResult<bool> {
+    let mut parts_ref = Vec::with_capacity(parts.len());
+    for (o, i, c) in &parts {
+        let coeffs = match c {
+            Some(arr) => Some(arr.as_slice()?),
+            None => None,
+        };
+        parts_ref.push((o.as_slice()?, i.as_slice()?, coeffs));
+    }
+    Ok(rust_pack_static_entities_and_gathers_into(
+        slots.as_slice()?,
+        &parts_ref,
+        plan_gather.as_slice()?,
+        &output_spans,
+        history_slots,
+        batch,
+        out_slots.as_slice_mut()?,
+        out_indices.as_slice_mut()?,
+        out_offsets.as_slice_mut()?,
+        out_weights.as_slice_mut()?,
+        out_gather.as_slice_mut()?,
+        out_visible.as_slice_mut()?,
+    ))
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn action_routes<'py>(
+    py: Python<'py>,
+    frame_ptr: usize,
+    layout_ptr: usize,
+    travel: u32,
+    row_role: i32,
+    col_role: i32,
+    choice_op: u32,
+    ordinal: i64,
+    choice: bool,
+) -> PyResult<Bound<'py, PyArray1<i64>>> {
+    if frame_ptr == 0 {
+        return Err(PyValueError::new_err("Null native frame pointer"));
+    }
+    let symbols = RouteSymbols {
+        travel,
+        row: row_role,
+        col: col_role,
+        choice: choice_op,
+    };
+    let result = unsafe {
+        let frame = &*(frame_ptr as *const Published);
+        let layout = if layout_ptr == 0 {
+            None
+        } else {
+            Some(&*(layout_ptr as *const Layout))
+        };
+        routes_vec(
+            &frame.frame,
+            layout,
+            &symbols,
+            usize::try_from(ordinal).ok(),
+            choice,
+        )
+    };
+    match result {
+        Some(vec) => Ok(vec.into_pyarray(py)),
+        None => Err(PyValueError::new_err("Invalid native action routes")),
+    }
+}
+
+#[pyfunction]
+fn select_rows<'py>(
+    frame_ptr: usize,
+    rows: PyReadonlyArray1<'py, i64>,
+    retain: bool,
+) -> PyResult<(usize, usize)> {
+    if frame_ptr == 0 {
+        return Err(PyValueError::new_err("Null native frame pointer"));
+    }
+    let selected = rows.as_slice()?;
+    let result = unsafe {
+        let frame = &*(frame_ptr as *const Published);
+        select_rows_raw(frame, selected, retain)
+    };
+    result.ok_or_else(|| PyValueError::new_err("Invalid native selected rows"))
+}
+
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn scene_gather<'py>(
+    py: Python<'py>,
+    spans: Vec<(usize, usize, usize, Option<PyReadonlyArray1<'py, i32>>)>,
+    slots: usize,
+    length: usize,
+) -> PyResult<Bound<'py, PyArray1<i32>>> {
+    let mut spans_ref = Vec::with_capacity(spans.len());
+    for (readout, start, stop, rows) in &spans {
+        let r = match rows {
+            Some(arr) => Some(arr.as_slice()?),
+            None => None,
+        };
+        spans_ref.push((*readout, *start, *stop, r));
+    }
+    match rust_scene_gather_vec(&spans_ref, slots, length) {
+        Ok(vec) => Ok(vec.into_pyarray(py)),
+        Err(failed) => Err(PyValueError::new_err(format!(
+            "Scene row outside local span {}",
+            failed - 1
+        ))),
+    }
+}
+
 #[pymodule(gil_used = false)]
 fn _spire_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySettledStep>()?;
@@ -377,5 +693,11 @@ fn _spire_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pack_static_scene_tiles_into, m)?)?;
     m.add_function(wrap_pyfunction!(pack_static_history_into, m)?)?;
     m.add_function(wrap_pyfunction!(pack_static_scene_into, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_settled_steps_direct_into, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_static_actions_direct_into, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_static_entities_and_gathers_into, m)?)?;
+    m.add_function(wrap_pyfunction!(action_routes, m)?)?;
+    m.add_function(wrap_pyfunction!(select_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(scene_gather, m)?)?;
     Ok(())
 }
