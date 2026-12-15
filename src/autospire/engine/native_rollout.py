@@ -80,8 +80,6 @@ def install(lib: ct.CDLL) -> None:
     lib.training_rollout_extend.restype = ct.c_bool
     lib.training_rollout_release_slots.argtypes = [ptr, ct.POINTER(_Size), _Size]
     lib.training_rollout_release_slots.restype = None
-    lib.training_rollout_stream_ready.argtypes = [_Size, _Size, _Size, ct.POINTER(_Size), ct.POINTER(ct.c_bool), _Size]
-    lib.training_rollout_stream_ready.restype = ct.c_int
     lib.training_rollout_take.argtypes = [ptr, ct.POINTER(_Output), _Size, ct.c_uint64, ct.c_bool]
     lib.training_rollout_take.restype = ct.c_ssize_t
     lib.training_rollout_submit.argtypes = [ptr, ct.POINTER(_Sample), _Size]
@@ -175,19 +173,6 @@ class Root:
             raise EngineError("Training positions belong to a different rollout")
         boundaries.append(self.decision())
         return BorrowedTrajectory(self._run.lib, self._trajectory, self._run, boundaries)
-
-
-def stream_ready(
-    lib: ct.CDLL, current: int, max_lag: int, size: int, starts: Sequence[int], complete: Sequence[bool],
-) -> bool:
-    """Test the next learner deadline across every uncommitted group."""
-    if len(starts) != len(complete) or current < 0 or max_lag not in (1, 2) or size <= 0:
-        raise ValueError("Invalid streaming policy window")
-    n = len(starts)
-    ready = lib.training_rollout_stream_ready(current, max_lag, size, (_Size * n)(*starts), (ct.c_bool * n)(*complete), n)
-    if ready < 0:
-        raise EngineError(lib.training_error().decode())
-    return bool(ready)
 
 
 def _starts(starts: Sequence[tuple[str, str, int]]) -> ct.Array[_Start]:

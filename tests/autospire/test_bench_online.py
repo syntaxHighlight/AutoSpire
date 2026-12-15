@@ -48,7 +48,7 @@ def _run(path: Path, lag: int) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = [{
         "type": "rloo_started", "completed_rounds": 0, "rounds": 3, "optimizer_updates": 0,
         "max_policy_lag": lag, "groups_per_round": 1, "group_size": 2,
-        "policy_id": "policy:0", "training_seed": "10", "rollout_schedule": "round",
+        "policy_id": "policy:0", "training_seed": "10", "rollout_schedule": "streaming" if lag else "round",
     }]
     elapsed = 1.0
     for n in (1, 2, 3):
@@ -80,6 +80,7 @@ def _run(path: Path, lag: int) -> list[dict[str, Any]]:
         metrics = directory / "metrics.json"
         metrics.write_text(json.dumps({
             "round": n, "behaviorPolicyID": behavior, "behaviorOptimizerUpdates": updates,
+            "groupBehaviorOptimizerUpdates": [updates],
             "learnerOptimizerUpdatesBefore": n - 1, "policyLag": stale, "captureAndQualificationWallSeconds": 2,
             "updateWallSeconds": 1, "captureUpdateOverlapSeconds": overlap, "summary": summary,
             "onlineRecipeBatching": actor, "metrics": [{
@@ -98,7 +99,7 @@ def _run(path: Path, lag: int) -> list[dict[str, Any]]:
                 "capture_update_overlap_seconds": overlap, "commit_interval_seconds": interval,
                 "round_wall_seconds": 3, "elapsed_seconds": elapsed,
                 "committed_policy_decisions_per_second": (9 * n if updated else 0) / interval,
-                "checkpoint_wall_seconds": 0.2, "round_peak_mlx_active_bytes": 80 * n,
+                "checkpoint_wall_seconds": 0.2, "round_peak_device_active_bytes": 80 * n,
             },
         ])
     events.append({"type": "rloo_checkpoint_saved", "reason": "final", "round": 3, "policy_id": "policy:2"})

@@ -240,8 +240,8 @@ class _RunCache:
         values["sys/round_interval_s"] = _finite(event.get("commit_interval_seconds"))
         values["sys/capture_s"] = _finite(summary.get("capture_seconds"))
         values["sys/update_s"] = _finite(summary.get("update_seconds"))
-        peak_b = _finite(event.get("round_peak_mlx_active_bytes"))
-        active_b = _finite(event.get("mlx_active_bytes"))
+        peak_b = _finite(event.get("round_peak_device_active_bytes"))
+        active_b = _finite(event.get("device_active_bytes"))
         values["sys/gpu_peak_gib"] = peak_b / _GIB if peak_b is not None else None
         values["sys/gpu_active_gib"] = active_b / _GIB if active_b is not None else None
 

@@ -839,61 +839,6 @@ pub unsafe extern "C" fn training_rollout_release_slots(
     }
 }
 
-// Inspect all uncommitted groups, including completed groups still waiting
-// for a learner slot. A complete batch cannot overtake a group's deadline.
-fn stream_ready(
-    current: usize,
-    max_lag: usize,
-    size: usize,
-    starts: &[usize],
-    complete: &[bool],
-) -> Result<bool, String> {
-    let mut due = 0;
-    let mut waiting = false;
-    let mut ready = 0;
-    for (&start, &done) in starts.iter().zip(complete) {
-        let lag = current
-            .checked_sub(start)
-            .ok_or("Future streaming policy version")?;
-        if lag > max_lag {
-            return Err("Streaming policy lag exceeded".into());
-        }
-        if lag == max_lag {
-            due += 1;
-            waiting |= !done;
-        }
-        ready += usize::from(done);
-    }
-    if due > size {
-        return Err("Too many streaming groups at the lag limit".into());
-    }
-    Ok(!waiting && ready >= size)
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn training_rollout_stream_ready(
-    current: usize,
-    max_lag: usize,
-    size: usize,
-    starts: *const usize,
-    complete: *const bool,
-    count: usize,
-) -> i32 {
-    match stream_ready(
-        current,
-        max_lag,
-        size,
-        std::slice::from_raw_parts(starts, count),
-        std::slice::from_raw_parts(complete, count),
-    ) {
-        Ok(ready) => i32::from(ready),
-        Err(e) => {
-            fail(e);
-            -1
-        }
-    }
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn training_rollout_take(
     run: &Rollout,
@@ -980,19 +925,6 @@ pub unsafe extern "C" fn training_rollout_drop(run: *mut Rollout) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn streaming_fence_preserves_long_groups_without_overflow() {
-        for lag in [1, 2] {
-            let starts = [1, 2, 2];
-            let finished = [false, true, true];
-            assert!(stream_ready(lag, lag, 2, &[1; 3], &finished).unwrap());
-            assert!(!stream_ready(lag + 1, lag, 2, &starts, &finished).unwrap());
-            assert!(stream_ready(lag + 1, lag, 2, &starts, &[true; 3]).unwrap());
-            assert!(stream_ready(lag + 2, lag, 2, &starts, &[true; 3]).is_err());
-            assert!(stream_ready(lag + 1, lag, 2, &[1; 3], &[true; 3]).is_err());
-        }
-    }
 
     #[test]
     fn prefix_uses_root_ordinals_and_requires_acknowledgement() {

@@ -73,27 +73,15 @@ def action_routes(
     assert decision.routes is not None
     choice = decision.routes.choice is not None
     count = 1 if choice or ordinal is not None else len(decision.routes.actions)
+    ext = load_native_extension()
     try:
-        ext = load_native_extension()
-    except FileNotFoundError:
-        ext = None
-    if ext is not None:
-        try:
-            buffer = ext.action_routes(
-                int(frame.view.owner), int(layout or 0),
-                _OPERATIONS["travel"], _ROLES["row"], _ROLES["col"], len(OPERATIONS),
-                -1 if ordinal is None else ordinal, choice,
-            )
-        except ValueError as exc:
-            raise RecipeError(str(exc)) from exc
-    else:
-        # Each operand contributes at most one triple, including ranked columns.
-        capacity = 0 if choice else frame.view.columns[6].size // 16
-        buffer = np.empty(4 + count + 3 * capacity, dtype=np.int64)
-        if not frame._lib.training_action_routes(
-            frame.view.owner, layout, _SYMBOLS, -1 if ordinal is None else ordinal, choice, buffer.ctypes.data, buffer.size,
-        ):
-            raise RecipeError("Invalid native action routes")
+        buffer = ext.action_routes(
+            int(frame.view.owner), int(layout or 0),
+            _OPERATIONS["travel"], _ROLES["row"], _ROLES["col"], len(OPERATIONS),
+            -1 if ordinal is None else ordinal, choice,
+        )
+    except ValueError as exc:
+        raise RecipeError(str(exc)) from exc
     buffer.setflags(write=False)
     cursor = 4 + count
     empty = OperandRoutes((), (), ())
@@ -131,27 +119,16 @@ def select_rows(decision: DecisionRecipes, rows: np.ndarray) -> RecipeRows | Non
         return None
     count = int(rows.size)
     retained = frame.owner is not None
-    try:
-        ext = load_native_extension()
-    except FileNotFoundError:
-        ext = None
-    if ext is not None:
-        rows_i64 = (
-            rows if rows.dtype == np.int64 and rows.flags.c_contiguous
-            else np.ascontiguousarray(rows, dtype=np.int64)
-        )
-        try:
-            data, size_val = ext.select_rows(int(frame.view.owner), rows_i64, retained)
-        except ValueError as exc:
-            raise RecipeError(str(exc)) from exc
-        return selected_rows_from_raw(frame, data, size_val, count, retained)
-    size = ct.c_size_t()
-    data = frame._lib.training_select_rows(
-        frame.view.owner, rows.ctypes.data if count else 0, count, size, retained,
+    ext = load_native_extension()
+    rows_i64 = (
+        rows if rows.dtype == np.int64 and rows.flags.c_contiguous
+        else np.ascontiguousarray(rows, dtype=np.int64)
     )
-    if not data:
-        raise RecipeError("Invalid native selected rows")
-    return selected_rows_from_raw(frame, data, size.value, count, retained)
+    try:
+        data, size_val = ext.select_rows(int(frame.view.owner), rows_i64, retained)
+    except ValueError as exc:
+        raise RecipeError(str(exc)) from exc
+    return selected_rows_from_raw(frame, data, size_val, count, retained)
 
 
 class _History:

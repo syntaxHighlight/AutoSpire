@@ -441,7 +441,7 @@ async def train_configured_online(
                 # budget includes the full lookahead allocation from round one.
                 visible_ring: list[VisibleRound] = []
                 if learner.stream is not None and options.critic_value_weight:
-                    ring_size = 4 if streaming else (1 + max_policy_lag)
+                    ring_size = 4 if streaming else 1
                     for _ in range(ring_size):
                         visible_ring.append(await actor.run(lambda: VisibleRound(
                             model.device, model.entities.width, model.history.slots, planned_runs * 4096,
@@ -561,11 +561,8 @@ async def train_configured_online(
                     return updated
 
                 process_peak = memory_peak()
-                capture_peak_before_commit = 0
 
                 async def capture(round_index: int, behavior: _PolicySnapshot) -> _OnlineBatch:
-                    nonlocal capture_peak_before_commit
-                    capture_peak_before_commit = 0
                     capture_start = perf_counter()
                     await install(behavior)
                     actor.reset_metrics()
@@ -603,7 +600,7 @@ async def train_configured_online(
                     batch_stats = actor.metrics()
                     batch_stats["native_pool_cumulative"] = collector.native_stats()
                     capture_compile = await actor.run(actor.model.scene_compile_metrics)
-                    capture_peak = max(capture_peak_before_commit, memory_peak())
+                    capture_peak = memory_peak()
                     groups, auxiliary, sources, summary, observations = _round_objectives(
                         collections, round_plans,
                         round_index=round_index, batching=batch_stats, emit=emit, track_curriculum=curriculum_enabled,
@@ -650,20 +647,16 @@ async def train_configured_online(
                         groups, auxiliary, sources, summary, stats, compiled, observations, visible,
                     )
 
-                pending: asyncio.Task[_OnlineBatch] | None = None
                 last_commit = perf_counter()
                 previous_update = (last_commit, last_commit)
                 reset_memory_peak()
 
                 async def commit(round_index: int, batch: _OnlineBatch) -> _PolicySnapshot:
-                    nonlocal pending, last_commit, previous_update, process_peak, capture_peak_before_commit
-                    nonlocal curriculum
+                    nonlocal last_commit, previous_update, process_peak, curriculum
                     current = snapshot.version
                     lags = tuple(current.optimizer_updates - v.optimizer_updates for v in batch.group_versions)
                     policy_lag = current.optimizer_updates - batch.behavior.optimizer_updates
-                    if not streaming and (
-                        not 0 <= policy_lag <= max_policy_lag or any(not 0 <= lag <= max_policy_lag for lag in lags)
-                    ):
+                    if not streaming and (policy_lag != 0 or any(lag != 0 for lag in lags)):
                         raise ValueError(f"Round {round_index} behavior lag {policy_lag} exceeds the configured bound")
                     if policy_lag < 0 or any(lag < 0 for lag in lags):
                         raise ValueError(f"Round {round_index} behavior lag {policy_lag} is negative")
@@ -680,10 +673,6 @@ async def train_configured_online(
 
                     if curriculum_enabled:
                         curriculum = curriculum.observe(batch.curriculum_observations)
-                    # The current update can advance exactly once before the next batch is admitted.
-                    if (not streaming and max_policy_lag > 0 and round_index < rounds
-                            and not _evaluation_due(configuration, round_index)):
-                        pending = asyncio.create_task(capture(round_index + 1, snapshot))
 
                     def learn() -> tuple[RLOOMetrics, float, float, JSONObject, JSONObject, WeightSnapshot]:
                         update_start = perf_counter()
@@ -785,9 +774,6 @@ async def train_configured_online(
                     if max_policy_lag == 0:
                         round_peak = max(batch.peak, round_peak)
                     process_peak = max(process_peak, round_peak)
-                    # Keep the process-wide peak visible to a capture spanning this reset.
-                    if pending is not None and not pending.done():
-                        capture_peak_before_commit = round_peak
                     reset_memory_peak()
                     emit({
                         "type": "rloo_round_committed", "round": round_index, "checkpoint": str(saved) if saved else None,
@@ -798,9 +784,9 @@ async def train_configured_online(
                         "committed_policy_decisions": decisions,
                         "committed_policy_decisions_per_second": decisions / interval,
                         "round_wall_seconds": elapsed, "checkpoint_wall_seconds": checkpoint_seconds,
-                        "elapsed_seconds": committed - started, "round_peak_mlx_active_bytes": round_peak,
-                        "peak_mlx_active_bytes": process_peak,
-                        "mlx_active_bytes": memory_active(), "mlx_cache_bytes": memory_cache(),
+                        "elapsed_seconds": committed - started, "round_peak_device_active_bytes": round_peak,
+                        "peak_device_active_bytes": process_peak,
+                        "device_active_bytes": memory_active(), "device_cache_bytes": memory_cache(),
                         "metrics": str(metrics_path), "summary": summary,
                     })
                     # Keep retirement inside the shielded commit, including on cancellation.
@@ -1003,9 +989,9 @@ async def train_configured_online(
                         "committed_policy_decisions": decisions,
                         "committed_policy_decisions_per_second": decisions / interval,
                         "round_wall_seconds": elapsed, "checkpoint_wall_seconds": checkpoint_seconds,
-                        "elapsed_seconds": committed - started, "round_peak_mlx_active_bytes": round_peak,
-                        "peak_mlx_active_bytes": process_peak,
-                        "mlx_active_bytes": memory_active(), "mlx_cache_bytes": memory_cache(),
+                        "elapsed_seconds": committed - started, "round_peak_device_active_bytes": round_peak,
+                        "peak_device_active_bytes": process_peak,
+                        "device_active_bytes": memory_active(), "device_cache_bytes": memory_cache(),
                         "metrics": str(metrics_path), "summary": summary,
                     })
                     return updated
@@ -1040,16 +1026,9 @@ async def train_configured_online(
                             if pool is not None:
                                 batch = await stream_batch(round_index, capture_since)
                                 capture_since = batch.ready
-                            elif pending is None:
-                                if not max_policy_lag:
-                                    reset_memory_peak()
-                                batch = await capture(round_index, snapshot)
                             else:
-                                batch = await pending
-                                pending = None
-                                # Defer the periodic scan until lookahead has drained.
-                                if collect_between_rounds and (round_index - 1) % _PIPELINED_GC_INTERVAL == 0:
-                                    gc.collect()
+                                reset_memory_peak()
+                                batch = await capture(round_index, snapshot)
                             if warming:
                                 # Drain prior Actor work before starting ANY concurrent learner work.
                                 # A later cancellation, evaluation or refresh cannot reopen capture.
@@ -1061,7 +1040,7 @@ async def train_configured_online(
                             committing = None
                             if pool is not None:
                                 await pool.advance(run_learner)
-                        if (collect_between_rounds and pending is None and round_index < rounds
+                        if (collect_between_rounds and round_index < rounds
                                 and (pool is None or round_index % _PIPELINED_GC_INTERVAL == 0)):
                             gc.collect()
                         snapshot = await evaluate(snapshot)
@@ -1070,8 +1049,6 @@ async def train_configured_online(
                             capture_since = perf_counter()
                 except asyncio.CancelledError:
                     emit({"type": "rloo_stopping"})
-                    if pending is not None:
-                        pending.cancel()
                     if committing is not None:
                         # A learner thread can still mutate the optimizer after cancellation.
                         snapshot = await committing
@@ -1079,10 +1056,6 @@ async def train_configured_online(
                     await seal_graphs()
                     await publish(snapshot, "interrupt")
                     raise
-                finally:
-                    if pending is not None:
-                        pending.cancel()
-                        await asyncio.gather(pending, return_exceptions=True)
 
 
 def _length_buckets(

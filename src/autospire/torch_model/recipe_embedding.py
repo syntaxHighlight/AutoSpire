@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Literal
 
 import torch
 import torch.nn.functional as F
@@ -47,7 +46,6 @@ class EntityRecipeEncoder(nn.Module):
     def __init__(
         self, table_size: int, width: int, compute_dtype: torch.dtype | str = torch.float32, *,
         embedding_width: int | None = None, embedding_precision: Precision | None = None,
-        embedding_normalization: Literal["none", "rmsnorm"] = "none",
     ) -> None:
         super().__init__()
         resolved = parse_compute_dtype(compute_dtype)
@@ -60,7 +58,7 @@ class EntityRecipeEncoder(nn.Module):
         self._frozen_embedding: torch.Tensor | None = None
         self._frozen = False
         self.projection = FrozenLinear(self.embedding_width, width, bias=False) if self.embedding_width != width else None
-        self.normalization = nn.RMSNorm(width, eps=1e-5) if embedding_normalization == "rmsnorm" else None
+        self.normalization = nn.RMSNorm(width, eps=1e-5)
 
     def refresh_frozen_weights(self) -> None:
         with torch.inference_mode(False), torch.no_grad():

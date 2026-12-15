@@ -125,8 +125,8 @@ def main(*, emit: Emit = lambda _: None, diagnostics: AbstractContextManager[Non
     if args.mode == "online" and (args.drain < 0 or not 0 <= args.warmup < args.rounds - args.drain):
         parser.error("warmup and drain must leave at least one measured round")
     if args.mode == "online":
-        if args.schedule == "round" and args.lag not in (0, 1):
-            parser.error("round requires --lag 0 or 1")
+        if args.schedule == "round" and args.lag != 0:
+            parser.error("round requires --lag 0")
         if args.schedule == "streaming" and args.lag < 1:
             parser.error("streaming requires --lag >= 1")
     fields = read_config(args.training)

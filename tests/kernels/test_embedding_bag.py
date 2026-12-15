@@ -18,7 +18,7 @@ _CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"
 def test_static_entity_encoder_matches_projected_recipes(device: str, weighted: bool) -> None:
     torch.manual_seed(173)
     model = EntityRecipeEncoder(
-        13, 64, embedding_width=32, embedding_precision="bfloat16", embedding_normalization="rmsnorm",
+        13, 64, embedding_width=32, embedding_precision="bfloat16",
     ).to(device)
     model.refresh_frozen_weights()
     indices = np.array([2, 7, 2, 1, 8], dtype=np.int64)

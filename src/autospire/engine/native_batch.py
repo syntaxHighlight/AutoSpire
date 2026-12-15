@@ -331,51 +331,22 @@ type SceneSpan = tuple[int, int, int, Sequence[int] | None]
 
 def scene_gather(spans: Sequence[SceneSpan], slots: int, length: int) -> NDArray[np.int32]:
     """Gather summary, causal slots and visible entities in expert order."""
+    ext = load_native_extension()
+    span_args = []
+    for readout, start, stop, rows in spans:
+        if rows is None:
+            arr = None
+        else:
+            raw = getattr(rows, "array", rows)
+            arr = (
+                raw if isinstance(raw, np.ndarray) and raw.dtype == np.int32 and raw.flags.c_contiguous
+                else np.ascontiguousarray(raw, dtype=np.int32)
+            )
+        span_args.append((readout, start, stop, arr))
     try:
-        ext = load_native_extension()
-    except FileNotFoundError:
-        ext = None
-    if ext is not None:
-        span_args = []
-        for readout, start, stop, rows in spans:
-            if rows is None:
-                arr = None
-            else:
-                raw = getattr(rows, "array", rows)
-                arr = (
-                    raw if isinstance(raw, np.ndarray) and raw.dtype == np.int32 and raw.flags.c_contiguous
-                    else np.ascontiguousarray(raw, dtype=np.int32)
-                )
-            span_args.append((readout, start, stop, arr))
-        try:
-            return ext.scene_gather(span_args, slots, length)
-        except ValueError as exc:
-            raise RecipeError(str(exc)) from exc
-    output = np.empty(length, dtype=np.int32)
-    lib = _library
-    if lib is None:
-        cursor = 0
-        for readout, start, stop, rows in spans:
-            output[cursor] = 0
-            output[cursor + 1:cursor + 1 + slots] = np.arange(readout, readout + slots)
-            cursor += 1 + slots
-            indices = np.arange(start, stop) if rows is None else np.asarray(rows, dtype=np.int32) + start
-            output[cursor:cursor + indices.size] = indices
-            cursor += indices.size
-        return output
-    arrays = [
-        None if rows is None
-        else np.asarray(getattr(rows, "array", rows), dtype=np.int32)
-        for _, _, _, rows in spans
-    ]
-    descriptors = (_Scene * len(spans))()
-    for i, ((readout, start, stop, _), array) in enumerate(zip(spans, arrays, strict=True)):
-        descriptors[i] = _Scene(readout, start, stop, None if array is None else array.ctypes.data,
-                                stop - start if array is None else array.size)
-    failed = lib.spire_scene_gather(descriptors, len(spans), slots, output.ctypes.data, output.size)
-    if failed:
-        raise RecipeError(f"Scene row outside local span {failed - 1}")
-    return output
+        return ext.scene_gather(span_args, slots, length)
+    except ValueError as exc:
+        raise RecipeError(str(exc)) from exc
 
 
 type PrefixSpan = tuple[NDArray[np.int64], tuple[int, ...], tuple[int, ...]]

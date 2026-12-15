@@ -15,14 +15,14 @@ curriculum:
     explorationFraction: 0.25
     groupsPerWindow: 8
 
-rolloutConcurrency: 28
-rolloutBatchSize: 16
+rolloutConcurrency: 96
+rolloutBatchSize: 32
 rolloutBatchWaitMilliseconds: 2
 rolloutBatchWorkLimit: 65536
-onlineMaximumInFlight: 28
-rolloutSchedule: round
-maxPolicyLag: 1
-mlxCacheLimitMiB: 2048
+onlineMaximumInFlight: 96
+rolloutSchedule: streaming
+maxPolicyLag: 4
+streamMicrobatchGroups: 4
 # trainingMemoryBudgetMiB: 8192  # 省略时 CUDA 使用总显存的 70%，上限 16 GiB
 behaviorLogProbabilityTolerance: 0.005
 
@@ -33,7 +33,12 @@ maxGradNorm: 3.0
 learningRateSchedule: constant
 warmupUpdates: 16
 
+policyObjective: cispo
 ppoClipEpsilon: 0.2
+cispoClipHigh: 0.28
+vtraceRhoBar: 1.0
+vtraceCBar: 1.0
+vtraceMinLag: 2
 updateEpochs: 1
 policyReduction: balancedByPhase
 advantageNormFloor: 0.02

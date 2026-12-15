@@ -6,7 +6,6 @@
   "rolloutBatchWaitMilliseconds": 2,
   "rolloutBatchWorkLimit": 65536,
   "onlineMaximumInFlight": 16,
-  "mlxCacheLimitMiB": 2048,
   "trainingSeed": 20261121,
   "learningRate": 0.0003,
   "differenceWeight": 0.5,

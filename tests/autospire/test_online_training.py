@@ -11,7 +11,7 @@ from math import inf
 from pathlib import Path
 from struct import pack
 from threading import Event, current_thread, get_ident
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -63,8 +63,7 @@ from autospire.training.curriculum import CurriculumObservation, CurriculumState
 if TYPE_CHECKING:
     import torch
 
-    from autospire.torch_model.recipe_policy import RecipePolicy, RecipePolicyDecision
-    from autospire.training.batching import RecipeTrainingMemory
+    from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
 
 def _empty_catalog() -> InstalledVocabulary:
@@ -99,7 +98,7 @@ def _base_fields(**overrides: JSONValue) -> JSONObject:
     fields = read_config(_FIXTURE_RLOO)
     fields.update({
         "rounds": 1, "groupsPerRound": 2, "groupSize": 2, "rolloutConcurrency": 1,
-        "differenceWeight": 0.5, "evaluation": None, "mlxCacheLimitMiB": None,
+        "differenceWeight": 0.5, "evaluation": None,
         **overrides,
     })
     return fields
@@ -611,74 +610,7 @@ def test_online_training_preserves_lr_schedule_across_resume(
     assert resumed.metadata.optimizer_configuration["decayUpdates"] == 3
 
 
-def test_online_training_pipelines_lookahead_collection_with_separate_owners(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from autospire.torch_model.recipe_policy import RecipePolicy
-    from autospire.training.online import train_online
-
-    fields = _base_fields(rounds=3, differenceWeight=0, maxPolicyLag=1, ppoClipEpsilon=0.2)
-    model_path, training_path, _ = _write_configs(tmp_path, fields)
-    experiment = tmp_path / "experiment"
-    checkpoints = experiment / "checkpoints"
-    prefetched = Event()
-    learner_owners: set[tuple[int, int]] = set()
-    actor_owners: set[tuple[int, int]] = set()
-
-    training_memory = RecipePolicy.training_memory
-    sample_roots_arrays = RecipePolicy.sample_roots_arrays
-
-    def observe_training(model: RecipePolicy, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
-        assert model.scene.allow_cuda_graphs
-        learner_owners.add((id(model), get_ident()))
-        assert prefetched.wait(5), "lookahead did not start while the learner was training"
-        return training_memory(model, active_bytes, gradient_bytes)
-
-    def observe_sampling(
-        model: RecipePolicy, decisions: Sequence[RecipePolicyDecision], keys: Sequence[int], **kwargs: Any,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        assert model.scene.allow_cuda_graphs
-        assert model.scene.graph_replay_only == prefetched.is_set()
-        actor_owners.add((id(model), get_ident()))
-        return sample_roots_arrays(model, decisions, keys, **kwargs)
-
-    monkeypatch.setattr(RecipePolicy, "training_memory", observe_training)
-    monkeypatch.setattr(RecipePolicy, "sample_roots_arrays", observe_sampling)
-
-    async def mark_prefetch(round_index: int, _group_index: int, _plan: GrpoGroupPlan) -> None:
-        if round_index == 2:
-            prefetched.set()
-
-    _install_stub_collector(monkeypatch, checkpoints=checkpoints, no_update_rounds={1}, before_group=mark_prefetch)
-    events: list[JSONValue] = []
-    asyncio.run(train_online(model_path, training_path, experiment, emit=events.append))
-
-    journal = _assert_journal_matches(experiment, events)
-    started, = _events_of_type(journal, "rloo_started")
-    published = _events_of_type(journal, "rloo_round_committed")
-    (actor_model, actor_thread), = actor_owners
-    (learner_model, learner_thread), = learner_owners
-    assert actor_model != learner_model and actor_thread != learner_thread
-    assert [event["round"] for event in published] == [1, 2, 3]
-    assert [event["optimizer_updates"] for event in published] == [0, 1, 2]
-    assert [event["behavior_optimizer_updates"] for event in published] == [0, 0, 0]
-    assert [event["policy_lag"] for event in published] == [0, 0, 1]
-    assert [event["behavior_policy_id"] for event in published] == [started["policy_id"]] * 3
-    assert [event["checkpoint"] for event in published] == [None, None, str(checkpoints / "round-3")]
-    assert [(e["round"], e["reason"]) for e in _events_of_type(journal, "rloo_checkpoint_saved")] == [
-        (0, "initial"), (3, "final"),
-    ]
-    assert load_checkpoint(checkpoints, 3).metadata.optimizer_updates == 2
-    assert real(published[1], "capture_update_overlap_seconds") > 0
-    assert [(event["type"], event["round"]) for event in journal if event["type"] in {
-        "rloo_round_started", "rloo_round_committed",
-    }] == [
-        ("rloo_round_started", 1), ("rloo_round_started", 2), ("rloo_round_committed", 1),
-        ("rloo_round_started", 3), ("rloo_round_committed", 2), ("rloo_round_committed", 3),
-    ]
-
-
-@pytest.mark.parametrize(("lag", "expected_scans"), [(0, [(1, 1), (2, 2)]), (1, [(2, 3)])])
+@pytest.mark.parametrize(("lag", "expected_scans"), [(0, [(1, 1), (2, 2)])])
 def test_online_training_releases_trajectories_on_learner_and_scans_only_between_captures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lag: int, expected_scans: list[tuple[int, int]],
 ) -> None:
@@ -730,7 +662,7 @@ def test_online_training_releases_trajectories_on_learner_and_scans_only_between
     assert scans == expected_scans
 
 
-@pytest.mark.parametrize("pipelined", [False, True])
+@pytest.mark.parametrize("pipelined", [False])
 def test_online_training_saves_interrupt_checkpoint_after_committed_round(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pipelined: bool,
 ) -> None:
@@ -1336,7 +1268,7 @@ def test_cancel_during_serial_warmup_drains_before_seal(tmp_path: Path, monkeypa
     from autospire.torch_model.recipe_runtime import RecipeActor
     from autospire.training.online import train_online
 
-    model, training, _ = _write_configs(tmp_path, _base_fields(rounds=2, maxPolicyLag=1, ppoClipEpsilon=0.2))
+    model, training, _ = _write_configs(tmp_path, _base_fields(rounds=2, maxPolicyLag=0))
     experiment = tmp_path / "experiment"
     _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints")
     order = []

@@ -308,22 +308,6 @@ def test_replenishment_reuses_slot_before_terminal_settlement(
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("max_lag", [1, 2])
-def test_streaming_gate_waits_for_all_expiring_groups(vocabulary: InstalledVocabulary, max_lag: int) -> None:
-    from autospire.engine.native_rollout import stream_ready
-
-    lib = vocabulary.lib
-    current = max_lag + 1
-    starts = [1, *([current] * 16)]
-    assert not stream_ready(lib, current, max_lag, 16, starts, [False, *([True] * 16)])
-    assert stream_ready(lib, current, max_lag, 16, starts, [True] * 16 + [False])
-    assert not stream_ready(lib, current, max_lag, 16, starts, [True] * 15 + [False, False])
-    with pytest.raises(EngineError, match="exceeded"):
-        stream_ready(lib, current + 1, max_lag, 16, starts, [True] * 17)
-    with pytest.raises(EngineError, match="Too many"):
-        stream_ready(lib, current, max_lag, 16, [1] * 17, [True] * 17)
-
-
 def test_append_can_fill_capacity_while_root_is_leased_and_after_idle(vocabulary: InstalledVocabulary) -> None:
     run = NativeRollout(
         vocabulary, [("SILENT", "first", 0)], workers=2, capacity=2, privileged=False,

@@ -23,23 +23,23 @@ def test_parameter_counts_can_include_vocabulary_dependent_tables() -> None:
     }
 
 
-@pytest.mark.parametrize(("schedule", "critic_layers", "readout_layers", "embedding_norm"), [
-    ("ABAC | D", 1, 0, "rmsnorm"),
-    ("ABAB | EF", 1, 0, "none"),
-    ("[A-D] | E", 1, 1, "rmsnorm"),
-    ("ABA | CDD", 2, 3, "none"),
+@pytest.mark.parametrize(("schedule", "critic_layers", "readout_layers", "custom_history"), [
+    ("ABAC | D", 1, 0, True),
+    ("ABAB | EF", 1, 0, False),
+    ("[A-D] | E", 1, 1, True),
+    ("ABA | CDD", 2, 3, False),
 ])
 def test_parameter_breakdown_matches_model_weights(
-    schedule: str, critic_layers: int, readout_layers: int, embedding_norm: str,
+    schedule: str, critic_layers: int, readout_layers: int, custom_history: bool,
 ) -> None:
     from autospire.torch_model.recipe_runtime import recipe_policy
 
     critic = {"layers": critic_layers, "readoutHiddenWidth": 20, "readoutLayers": readout_layers}
     config = ModelConfig.from_json({
         "width": 32, "heads": 4, "historySlots": 3, "historyLayers": 2, "sceneLayers": schedule,
-        "embeddingWidth": 19 if readout_layers > 0 else 32, "embeddingNormalization": embedding_norm,
-        "historyWidth": 24 if embedding_norm == "rmsnorm" else None,
-        "historyHeads": 3 if embedding_norm == "rmsnorm" else None, "critic": critic,
+        "embeddingWidth": 19 if readout_layers > 0 else 32,
+        "historyWidth": 24 if custom_history else None,
+        "historyHeads": 3 if custom_history else None, "critic": critic,
         "feedForwardWidth": 40 if critic_layers > 1 else None, "precision": "bfloat16",
     })
     vocabulary_size, move_count = 5111, 21

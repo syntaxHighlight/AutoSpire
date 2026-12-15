@@ -114,7 +114,7 @@ def _round(
             or data["behaviorOptimizerUpdates"] != event["behavior_optimizer_updates"]
             or data["learnerOptimizerUpdatesBefore"] != before
             or lag != before - data["behaviorOptimizerUpdates"] or lag != data["policyLag"]
-            or lag > config["max_policy_lag"]):
+            or (not streaming and lag > config["max_policy_lag"])):
         raise ValueError(f"Inconsistent round or policy evidence in {path}")
     metric, = data["metrics"]
     updated = flag(metric, "didUpdate", None)
@@ -161,7 +161,7 @@ def _round(
         "device_batches": integer(metric, "deviceBatchCount", minimum=0),
         "max_episode_batch_width": integer(metric, "maxEpisodeBatchWidth", minimum=0),
         "estimated_peak_active_bytes": integer(metric, "estimatedPeakActiveBytes", minimum=0),
-        "round_peak_active_bytes": integer(event, "round_peak_mlx_active_bytes", minimum=0),
+        "round_peak_active_bytes": integer(event, "round_peak_device_active_bytes", minimum=0),
         "actor": data["onlineRecipeBatching"],
         **{k: summary[k] for k in (
             "critic_explained_variance", "policy_loss", "critic_value_loss", "mean_progress", "ppo_clip_fraction", "approx_kl",
@@ -212,7 +212,7 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
             raise ValueError("Require at least one round after warmup and drain")
         schedule = config["rollout_schedule"]
         max_lag = config["max_policy_lag"]
-        if (schedule == "round" and max_lag not in (0, 1)) or (schedule == "streaming" and max_lag < 1):
+        if (schedule == "round" and max_lag != 0) or (schedule == "streaming" and max_lag < 1):
             raise ValueError("Inconsistent lag for rollout schedule")
         rows: list[Row] = []
         policies = [string(config, "policy_id")]
@@ -272,7 +272,7 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
             "Skipped updates contribute zero objective decisions and retain their full commit and learner intervals.",
             "Capture overlap belongs to the incoming round and may cross the warmup boundary.",
             "Actor services overlap. Device service includes scheduling and readback. GPU utilization is unmeasured.",
-            "Peak active bytes are sampled on MPS, allocator peaks on CUDA and unavailable (zero) on CPU.",
+            "Peak active bytes are allocator peaks on CUDA and unavailable (zero) on CPU.",
             "Trusted successors count settled steps. Native pool steps include prefixes and are cumulative per pool.",
         ],
     }

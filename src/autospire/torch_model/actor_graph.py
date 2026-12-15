@@ -258,18 +258,12 @@ class ActorGraphs:
                         host.busy = False
                 return None
             packed_entities_and_gathers = False
-            try:
-                ext = load_native_extension()
-            except FileNotFoundError:
-                ext = None
-            if (
-                ext is not None
-                and all(
-                    p.offsets.dtype == np.uint32 and p.indices.dtype == np.uint32
-                    and p.offsets.flags.c_contiguous and p.indices.flags.c_contiguous
-                    and (p.coefficients is None or (p.coefficients.dtype == np.float32 and p.coefficients.flags.c_contiguous))
-                    for p in parts
-                )
+            ext = load_native_extension()
+            if all(
+                p.offsets.dtype == np.uint32 and p.indices.dtype == np.uint32
+                and p.offsets.flags.c_contiguous and p.indices.flags.c_contiguous
+                and (p.coefficients is None or (p.coefficients.dtype == np.float32 and p.coefficients.flags.c_contiguous))
+                for p in parts
             ):
                 slots_arr = np.asarray(slots, dtype=np.int32)
                 part_args = [(p.offsets, p.indices, p.coefficients) for p in parts]

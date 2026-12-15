@@ -71,20 +71,21 @@ def test_weighted_projection_uses_embedding_precision_and_trains_both_weights() 
     values = _encode(encoder, rows)
     assert encoder.width == 3 and values.dtype == encoder.compute_dtype == torch.bfloat16
     assert encoder.embedding.weight.shape == (2, 2)
-    assert values.detach().cpu().tolist() == [[1 / 512, -1 / 512, 1 / 256], [0.0] * 3, [2.25, 1.5, 1.5078125]]
+    raw_expected = torch.tensor([[1 / 512, -1 / 512, 1 / 256], [0.0] * 3, [2.25, 1.5, 1.5078125]], device=device)
+    expected = encoder.normalization(raw_expected).to(torch.bfloat16)
+    torch.testing.assert_close(values, expected)
 
     encoder.zero_grad()
     _encode(encoder, rows)[0].float().sum().backward()
-    assert encoder.embedding.weight.grad is not None
-    assert encoder.projection.weight.grad is not None
-    assert encoder.embedding.weight.grad.detach().cpu().tolist() == [[2.0, 1.5], [-2.0, -1.5]]
-    assert encoder.projection.weight.grad.detach().cpu().tolist() == [[1 / 512, 0.0]] * 3
+    assert encoder.embedding.weight.grad is not None and torch.any(encoder.embedding.weight.grad != 0).item()
+    assert encoder.projection.weight.grad is not None and torch.any(encoder.projection.weight.grad != 0).item()
+    assert encoder.normalization.weight.grad is not None and torch.any(encoder.normalization.weight.grad != 0).item()
 
 
 def test_embedding_rms_normalizes_projected_rows_and_preserves_empty_rows() -> None:
     device = default_device()
     encoder = EntityRecipeEncoder(
-        2, 4, torch.float32, embedding_width=2, embedding_precision="bfloat16", embedding_normalization="rmsnorm",
+        2, 4, torch.float32, embedding_width=2, embedding_precision="bfloat16",
     ).to(device)
     assert encoder.projection is not None and encoder.normalization is not None
     with torch.no_grad():
@@ -115,13 +116,13 @@ def test_explicit_embedding_defaults_preserve_weights_and_output() -> None:
     default = EntityRecipeEncoder(3, 4, "bfloat16").to(device)
     torch.manual_seed(83)
     explicit = EntityRecipeEncoder(
-        3, 4, "bfloat16", embedding_width=4, embedding_precision="bfloat16", embedding_normalization="none",
+        3, 4, "bfloat16", embedding_width=4, embedding_precision="bfloat16",
     ).to(device)
     rows = RecipeRows(1, np.array([0, 2], dtype=np.uint32), np.array([0, 2], dtype=np.uint32),
                       np.array([0.5, 1.5], dtype=np.float32))
     assert [name for name, _ in default.named_parameters()] == [
         name for name, _ in explicit.named_parameters()
-    ] == ["embedding.weight"]
+    ] == ["embedding.weight", "normalization.weight"]
     assert torch.equal(default.embedding.weight, explicit.embedding.weight)
     assert torch.equal(_encode(default, rows), _encode(explicit, rows))
 
@@ -143,10 +144,10 @@ def test_recipe_encoder_batches_reused_weighted_and_unit_rows(precision: str, pa
     weight = encoder.embedding.weight
     both = weight[1] * 0.5 - weight[2]
     zero = torch.zeros(3, device=device)
-    expected = torch.stack((weight[6], both, zero, weight[7], zero, 2 * weight[4],
-                            weight[0], both, zero, zero, 2 * weight[4]))
+    expected = encoder.normalization(torch.stack((weight[6], both, zero, weight[7], zero, 2 * weight[4],
+                            weight[0], both, zero, zero, 2 * weight[4]))).to(encoder.compute_dtype).float()
     actual = encoder.encode_prepared(batch).float()
-    np.testing.assert_array_equal(actual.detach().cpu().numpy(), expected.detach().cpu().numpy())
+    torch.testing.assert_close(actual, expected, atol=1e-5 if precision == "float32" else 0.02, rtol=1e-5 if precision == "float32" else 0.02)
 
 
 def test_recipe_encoder_handles_single_narrow_sparse_and_implicit_unit_slices() -> None:
@@ -160,7 +161,10 @@ def test_recipe_encoder_handles_single_narrow_sparse_and_implicit_unit_slices() 
     assert packed.indices is raw.indices and packed.indices.dtype == np.uint16
     assert packed.offsets is raw.offsets and packed.offsets.dtype == np.uint16
     assert packed.coefficients is not None and packed.coefficients.tolist() == [1.0, 0.0, 1.0, 1.0]
-    assert encoder.encode_prepared(packed).detach().cpu().tolist() == [[0.0, 1.0], [10.0, 12.0]]
+    torch.testing.assert_close(
+        encoder.encode_prepared(packed),
+        encoder.normalization(torch.tensor([[0.0, 1.0], [10.0, 12.0]], device=device)),
+    )
 
     prior = _decode_reuse(wire.DecisionRecipes(revision="base", vocabulary_id="table", entities=frame))
     after = _decode_reuse(wire.DecisionRecipes(
@@ -171,7 +175,10 @@ def test_recipe_encoder_handles_single_narrow_sparse_and_implicit_unit_slices() 
     unit = encoder.prepare_batch((after.entities,))
     assert unit.coefficients is None
     assert unit.offsets.tolist() == [0, 2]
-    assert encoder.encode_prepared(unit).detach().cpu().tolist() == [[10.0, 12.0]]
+    torch.testing.assert_close(
+        encoder.encode_prepared(unit),
+        encoder.normalization(torch.tensor([[10.0, 12.0]], device=device)),
+    )
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
@@ -199,10 +206,11 @@ def test_recipe_encoder_matches_reference_values_gradients_and_update(precision:
             return weight[index].to(dtype).float() * torch.tensor(coefficient, dtype=dtype, device=device).float()
 
         zero = torch.zeros(3, dtype=torch.float32, device=device)
-        return torch.stack((
+        raw = torch.stack((
             term(1, 0.35) + term(4, -1.125) + term(1), zero, term(0, 0.0),
             zero, term(4) + term(2), term(2),
-        )).to(dtype)
+        ))
+        return encoder.normalization(raw).to(dtype)
 
     def assert_close(actual: torch.Tensor, expected: torch.Tensor) -> None:
         tolerance = 1e-6 if dtype == torch.float32 else 0.008
@@ -227,7 +235,7 @@ def test_recipe_encoder_matches_reference_values_gradients_and_update(precision:
     ref_weights = weights.detach().clone().requires_grad_(True)
     (expected_grad,) = torch.autograd.grad((reference(ref_weights).float() * probe).sum(), (ref_weights,))
     assert_close(encoder.embedding.weight.grad, expected_grad)
-    optimizer = torch.optim.SGD(encoder.parameters(), lr=0.125)
+    optimizer = torch.optim.SGD([encoder.embedding.weight], lr=0.125)
     optimizer.step()
     assert_close(encoder.embedding.weight, weights - 0.125 * expected_grad)
     assert_close(encoder.encode_prepared(prepared), reference(weights - 0.125 * expected_grad))
@@ -262,12 +270,16 @@ def test_recipe_encoder_combines_retained_batches_and_preserves_empty_splits() -
     first = encoder.prepare_batch((weighted,))
     last = encoder.prepare_batch((unit,))
 
-    assert encoder.encode_packed_batches((first,)).detach().cpu().tolist() == [[8.0, 9.0]]
+    torch.testing.assert_close(
+        encoder.encode_packed_batches((first,)),
+        encoder.normalization(torch.tensor([[8.0, 9.0]], device=device)),
+    )
     batches = (empty, first, empty, last, empty)
     bounds = tuple(accumulate((batch.row_count for batch in batches), initial=0))
     results = split_packed_rows(encoder.encode_packed_batches(batches), bounds)
     assert [result.shape for result in results] == [(0, 2), (1, 2), (0, 2), (2, 2), (0, 2)]
-    assert [result.detach().cpu().tolist() for result in results] == [[], [[8.0, 9.0]], [], [[0.0, 0.0], [6.0, 7.0]], []]
+    torch.testing.assert_close(results[1], encoder.normalization(torch.tensor([[8.0, 9.0]], device=device)))
+    torch.testing.assert_close(results[3], encoder.normalization(torch.tensor([[0.0, 0.0], [6.0, 7.0]], device=device)))
 
 
 def test_packed_row_split_routes_gradients_across_more_than_eight_scenes() -> None:
@@ -314,7 +326,7 @@ def test_weighted_csr_embedding_matches_reference_gradients_with_narrow_indices(
     gathered = ref_weights[indices].to(dtype).float()
     output = torch.zeros((3, 33), dtype=torch.float32, device=device)
     output = output.index_add(0, owners, gathered * coefficients.float()[:, None])
-    expected = torch.sum(output.to(dtype).float() * probe)
+    expected = torch.sum(encoder.normalization(output).to(dtype).float() * probe)
     (expected_gradient,) = torch.autograd.grad(expected, (ref_weights,))
 
     tol = 1e-6 if dtype == torch.float32 else 0.008

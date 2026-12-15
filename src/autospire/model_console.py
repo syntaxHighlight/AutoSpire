@@ -82,8 +82,7 @@ def print_model_info(path: Path, vocabulary_from: Path | None) -> None:
     workdir = Path.cwd()
     display_path = path.relative_to(workdir) if path.is_relative_to(workdir) else path
     source = Text(f"Configuration {display_path}", style="dim")
-    visibility = Text(f"Visibility · scene-scoped · noncombatMapDepth {config.noncombat_map_depth}"
-                      f" · norm {config.embedding_normalization}")
+    visibility = Text(f"Visibility · scene-scoped · noncombatMapDepth {config.noncombat_map_depth} · norm rmsnorm")
     if vocabulary_bound:
         vocabulary = Text(f"Vocabulary · {vocabulary_size:,} entity rows · {critic_move_count:,} enemy moves",
                           style="dim")

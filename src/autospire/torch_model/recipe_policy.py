@@ -24,7 +24,6 @@ from autospire.config import (
     DEFAULT_NONCOMBAT_MAP_DEPTH,
     CharacterExpertsConfig,
     CriticConfig,
-    EmbeddingNormalization,
     ModelConfig,
     Precision,
     normalize_character_name,
@@ -569,7 +568,6 @@ class RecipePolicy(nn.Module):
         critic: CriticConfig | None = None, critic_move_count: int = 0,
         character_experts: CharacterExpertsConfig | None = None,
         embedding_width: int | None = None, embedding_precision: Precision | None = None,
-        embedding_normalization: EmbeddingNormalization = "rmsnorm",
         history_width: int | None = None, history_heads: int | None = None,
         noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
         logit_softcap: float | None = None,
@@ -578,7 +576,6 @@ class RecipePolicy(nn.Module):
         critic_config = CriticConfig() if critic is None else critic
         self.entities = EntityRecipeEncoder(
             table_size, width, compute_dtype, embedding_width=embedding_width, embedding_precision=embedding_precision,
-            embedding_normalization=embedding_normalization,
         )
         from autospire.engine.native_routes import _OPERATIONS as _NATIVE_OPS
         from autospire.engine.native_routes import _ROLES as _NATIVE_ROLES

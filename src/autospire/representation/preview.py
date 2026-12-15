@@ -118,7 +118,7 @@ def render_model_preview(
         _node("Public entities", "Entity Embedding", ("public_entity_recipes",), "entity_tokens",
               embedding_width=config.embedding_width or width, output_width=width,
               compute_precision=config.embedding_precision or config.precision,
-              normalization=config.embedding_normalization, **sizes["embedding"]),
+              normalization="rmsnorm", **sizes["embedding"]),
         _node("Public scene encoding", "Scene Encoder",
               ("entity_tokens", "public_entity_recipes", "legal_action_routes"), encoded_outputs,
               visibility="Scene-scoped visibility (combat hides map & deck; travel keeps reachable map; noncombat depth-limited map)",

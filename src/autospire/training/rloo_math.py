@@ -84,7 +84,7 @@ class RLOOOptions:
     scene_encoder_ema_decay: float = 0.98
     difference_grad_cap: float | None = 0.2
     ppo_clip_epsilon: float | None = None
-    policy_objective: PolicyObjective = "ppo"
+    policy_objective: PolicyObjective = "cispo"
     cispo_clip_high: float | None = None
     vtrace_rho_bar: float | None = None
     vtrace_c_bar: float | None = None
@@ -192,7 +192,7 @@ class RLOOOptions:
         if policy_reduction not in ("episodeSum", "perDecision", "balancedByPhase"):
             raise RLOOError("policyReduction must be episodeSum, perDecision, or balancedByPhase")
         ppo_clip_epsilon = real(fields, "ppoClipEpsilon") if fields.get("ppoClipEpsilon") is not None else None
-        policy_objective = string(fields, "policyObjective", "ppo")
+        policy_objective = string(fields, "policyObjective", "cispo")
         if policy_objective not in ("ppo", "cispo"):
             raise RLOOError("policyObjective must be ppo or cispo")
         cispo_clip_high = real(fields, "cispoClipHigh") if fields.get("cispoClipHigh") is not None else None

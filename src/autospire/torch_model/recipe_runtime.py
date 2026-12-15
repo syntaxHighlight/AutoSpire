@@ -67,8 +67,7 @@ def recipe_policy(
         critic=config.critic, critic_move_count=critic_move_count,
         character_experts=config.character_experts,
         embedding_width=config.embedding_width, embedding_precision=config.embedding_precision,
-        embedding_normalization=config.embedding_normalization, history_width=config.history_width,
-        history_heads=config.history_heads, noncombat_map_depth=config.noncombat_map_depth,
+        history_width=config.history_width, history_heads=config.history_heads, noncombat_map_depth=config.noncombat_map_depth,
         logit_softcap=config.logit_softcap,
     ).to(target_device)
     model.configuration = config

@@ -788,7 +788,7 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     config = ModelConfig.from_json({
         "width": 16, "heads": 2, "historySlots": 2, "historyLayers": 2, "sceneLayers": "AB | C", "feedForwardWidth": 30,
         "precision": precision, "embeddingWidth": 12,
-        "embeddingPrecision": embedding_precision, "embeddingNormalization": "rmsnorm",
+        "embeddingPrecision": embedding_precision,
         "historyWidth": history_width, "historyHeads": history_heads,
         "critic": {"layers": 2, "readoutHiddenWidth": 13, "readoutLayers": 2},
     })

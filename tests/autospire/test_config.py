@@ -18,21 +18,19 @@ _MODEL_FIELDS: JSONObject = {
     "width": 32, "heads": 4, "historySlots": 4, "historyLayers": 1,
     "sceneLayers": "AB | C", "precision": "bfloat16", "critic": {"layers": 1},
 }
-_DEFAULT_V8_FIELDS: JSONObject = {"embeddingNormalization": "rmsnorm", "noncombatMapDepth": 2}
+_DEFAULT_V8_FIELDS: JSONObject = {"noncombatMapDepth": 2}
 
 
 def test_omitted_v8_defaults_match_explicit_values_in_json() -> None:
     implicit = ModelConfig.from_json(_MODEL_FIELDS)
     explicit = ModelConfig.from_json({**_MODEL_FIELDS, **_DEFAULT_V8_FIELDS})
     assert implicit.to_json() == explicit.to_json() == {**_MODEL_FIELDS, **_DEFAULT_V8_FIELDS}
-    assert implicit.embedding_normalization == "rmsnorm"
     assert implicit.noncombat_map_depth == 2
 
 
 @pytest.mark.parametrize("settings", [
     {"noncombatMapDepth": 0},
     {"noncombatMapDepth": 3},
-    {"embeddingNormalization": "none"},
 ])
 def test_v8_model_settings_round_trip(settings: JSONObject) -> None:
     model = ModelConfig.from_json({**_MODEL_FIELDS, **settings})
@@ -46,7 +44,6 @@ def test_v8_model_settings_round_trip(settings: JSONObject) -> None:
     ({"noncombatMapDepth": True}, "noncombatMapDepth"),
     ({"noncombatMapDepth": 1.5}, "noncombatMapDepth"),
     ({"noncombatMapDepth": 2**31}, "int32"),
-    ({"embeddingNormalization": "layernorm"}, "embeddingNormalization"),
     ({"unknownField": 1}, "Unknown model fields: unknownField"),
 ])
 def test_model_rejects_invalid_v8_or_unknown_settings(override: JSONObject, error: str) -> None:
@@ -287,7 +284,6 @@ def test_model_round_trips_independent_embedding_history_and_critic_settings() -
         **_MODEL_FIELDS,
         "embeddingWidth": 48,
         "embeddingPrecision": "bfloat16",
-        "embeddingNormalization": "none",
         "noncombatMapDepth": 3,
         "historyWidth": 128,
         "historyHeads": 4,
@@ -357,11 +353,13 @@ def test_training_defaults_to_moonlight_muon() -> None:
 def test_rollout_schedule_defaults_and_lag_bounds() -> None:
     assert TrainingConfig.from_json(read_config(_TRAINING_FIXTURE)).rollout_schedule == "round"
     fields = read_config(_CONFIGS / "training/rloo-all-characters.yaml")
-    assert TrainingConfig.from_json(fields).rollout_schedule == "round"
-    assert fields["groupsPerRound"] == 16 and fields["groupSize"] == 4 and fields["maxPolicyLag"] == 1
+    assert TrainingConfig.from_json(fields).rollout_schedule == "streaming"
+    assert fields["groupsPerRound"] == 16 and fields["groupSize"] == 4 and fields["maxPolicyLag"] == 4
     for invalid in ("other", False, None):
         with pytest.raises(ValueError, match="rolloutSchedule"):
             TrainingConfig.from_json({**fields, "rolloutSchedule": invalid})
+    with pytest.raises(ValueError, match="round rolloutSchedule"):
+        TrainingConfig.from_json({**read_config(_TRAINING_FIXTURE), "rolloutSchedule": "round", "maxPolicyLag": 1, "ppoClipEpsilon": 0.2})
     fields["rolloutSchedule"] = "streaming"
     for lag in (1, 2, 4, 8):
         config = TrainingConfig.from_json({**fields, "maxPolicyLag": lag, "rolloutConcurrency": 64})
@@ -380,18 +378,19 @@ def test_rollout_schedule_defaults_and_lag_bounds() -> None:
     with pytest.raises(ValueError, match="streamMicrobatchGroups"):
         TrainingConfig.from_json({**fields, "maxPolicyLag": 2, "rolloutConcurrency": 64, "streamMicrobatchGroups": 17})
     with pytest.raises(ValueError, match="vtraceCBar"):
-        TrainingConfig.from_json({**fields, "maxPolicyLag": 2, "rolloutConcurrency": 64, "vtraceCBar": 1.0})
+        TrainingConfig.from_json({**fields, "maxPolicyLag": 2, "rolloutConcurrency": 64, "vtraceRhoBar": None, "vtraceCBar": 1.0})
 
 
 def test_lagged_or_multi_epoch_training_requires_positive_ppo_clip_epsilon() -> None:
     fields = read_config(_TRAINING_FIXTURE)
+    streaming_fields = {**fields, "rolloutSchedule": "streaming", "rolloutConcurrency": 4}
     with pytest.raises(ValueError, match="ppoClipEpsilon"):
-        TrainingConfig.from_json({**fields, "maxPolicyLag": 1})
+        TrainingConfig.from_json({**streaming_fields, "maxPolicyLag": 1})
     with pytest.raises(ValueError, match="ppoClipEpsilon"):
         TrainingConfig.from_json({**fields, "updateEpochs": 2})
     with pytest.raises(ValueError, match="ppoClipEpsilon"):
-        TrainingConfig.from_json({**fields, "maxPolicyLag": 1, "ppoClipEpsilon": 0.0})
-    TrainingConfig.from_json({**fields, "maxPolicyLag": 1, "ppoClipEpsilon": 0.2})
+        TrainingConfig.from_json({**streaming_fields, "maxPolicyLag": 1, "ppoClipEpsilon": 0.0})
+    TrainingConfig.from_json({**streaming_fields, "maxPolicyLag": 1, "ppoClipEpsilon": 0.2})
     TrainingConfig.from_json({**fields, "updateEpochs": 2, "ppoClipEpsilon": 0.2})
 
 

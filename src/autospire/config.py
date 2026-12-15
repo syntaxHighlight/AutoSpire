@@ -16,7 +16,6 @@ from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng_mode
 
 type Precision = Literal["float32", "bfloat16"]
-type EmbeddingNormalization = Literal["none", "rmsnorm"]
 
 RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-visible-scene-v9"
 MOONLIGHT_MUON_KIND = "moonlight-muon"
@@ -189,7 +188,7 @@ _CHARACTER_EXPERTS_FIELDS = frozenset({"layers", "sharedWidth", "expertWidth", "
 _MODEL_CONFIG_FIELDS = frozenset({
     "width", "heads", "historySlots", "historyLayers", "sceneLayers", "precision",
     "feedForwardWidth", "critic", "characterExperts", "embeddingWidth", "embeddingPrecision",
-    "embeddingNormalization", "historyWidth", "historyHeads", "noncombatMapDepth",
+    "historyWidth", "historyHeads", "noncombatMapDepth",
     "logitSoftcap",
 })
 
@@ -275,7 +274,6 @@ class ModelConfig:
     character_experts: CharacterExpertsConfig | None = None
     embedding_width: int | None = None
     embedding_precision: Precision | None = None
-    embedding_normalization: EmbeddingNormalization = "rmsnorm"
     history_width: int | None = None
     history_heads: int | None = None
     noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH
@@ -334,9 +332,6 @@ class ModelConfig:
             embedding_precision = "bfloat16"
         else:
             raise ValueError("embeddingPrecision must be float32 or bfloat16")
-        embedding_normalization = string(fields, "embeddingNormalization", "rmsnorm")
-        if embedding_normalization not in ("none", "rmsnorm"):
-            raise ValueError("embeddingNormalization must be none or rmsnorm")
         critic = CriticConfig.from_json(json_object(fields.get("critic"), "critic"))
         character_experts = (
             CharacterExpertsConfig.from_json(json_object(raw_experts, "characterExperts"))
@@ -355,7 +350,7 @@ class ModelConfig:
             critic=critic,
             character_experts=character_experts,
             embedding_width=_optional_integer(fields, "embeddingWidth"),
-            embedding_precision=embedding_precision, embedding_normalization=embedding_normalization,
+            embedding_precision=embedding_precision,
             history_width=history_width, history_heads=history_heads,
             noncombat_map_depth=noncombat_map_depth,
             logit_softcap=logit_softcap,
@@ -366,7 +361,6 @@ class ModelConfig:
             "width": self.width, "heads": self.heads, "historySlots": self.history_slots,
             "historyLayers": self.history_layers, "sceneLayers": self.scene_schedule,
             "precision": self.precision,
-            "embeddingNormalization": self.embedding_normalization,
             "noncombatMapDepth": self.noncombat_map_depth,
             "critic": self.critic.to_json(),
         }
@@ -539,12 +533,14 @@ class TrainingConfig:
         schedule = fields.get("rolloutSchedule", "round")
         if schedule not in ("round", "streaming"):
             raise ValueError("rolloutSchedule must be round or streaming")
+        if schedule == "round" and max_policy_lag != 0:
+            raise ValueError("round rolloutSchedule requires maxPolicyLag 0 (use streaming for async lag)")
         if schedule == "streaming":
             if max_policy_lag < 1:
                 raise ValueError("streaming requires maxPolicyLag of at least 1")
             if concurrency % group_size or concurrency < group_size:
                 raise ValueError("streaming requires rolloutConcurrency to be a positive multiple of groupSize")
-        policy_objective = string(fields, "policyObjective", "ppo")
+        policy_objective = string(fields, "policyObjective", "cispo")
         if policy_objective not in ("ppo", "cispo"):
             raise ValueError("policyObjective must be ppo or cispo")
         update_epochs = integer(fields, "updateEpochs", 1, minimum=1)
@@ -585,9 +581,8 @@ class TrainingConfig:
         for key in ("rolloutBatchSize", "rolloutBatchWorkLimit", "onlineMaximumInFlight"):
             if fields.get(key) is not None:
                 integer(fields, key)
-        for key in ("rolloutBatchWaitMilliseconds", "mlxCacheLimitMiB"):
-            if fields.get(key) is not None:
-                integer(fields, key, minimum=0)
+        if fields.get("rolloutBatchWaitMilliseconds") is not None:
+            integer(fields, "rolloutBatchWaitMilliseconds", minimum=0)
         real(fields, "differenceWeight", 1.0)
         real(fields, "differenceGradCap", 0.2)
         if not real(fields, "behaviorLogProbabilityTolerance"):

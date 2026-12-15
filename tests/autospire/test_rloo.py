@@ -519,7 +519,7 @@ def test_lagged_rloo_requires_ppo_clip_epsilon() -> None:
         )
 
     metrics = train_rloo(
-        model, optimizer, groups, options=RLOOOptions(difference_weight=0, ppo_clip_epsilon=0.2),
+        model, optimizer, groups, options=RLOOOptions(difference_weight=0, ppo_clip_epsilon=0.2, policy_objective="ppo"),
         training_memory_budget_bytes=_LARGE_BUDGET, group_lags=(1,), debug_validation=True,
     )
     assert metrics.max_behavior_log_probability_error is None
@@ -630,8 +630,8 @@ def test_mixed_batch_ppo_gradient_and_statistics_exclude_audit_only_choices(
     tied = Rollout((_Step(True, 4),), 1, (-2.625,))
     metrics = train_rloo(
         model, optimizer, ((hi, lo), (tied, tied)), training_memory_budget_bytes=_LARGE_BUDGET,
-        options=RLOOOptions(policy_reduction=reduction, ppo_clip_epsilon=0.2, difference_weight=0.25,
-                            behavior_log_probability_tolerance=0.7),
+        options=RLOOOptions(policy_reduction=reduction, ppo_clip_epsilon=0.2, policy_objective="ppo",
+                            difference_weight=0.25, behavior_log_probability_tolerance=0.7),
         debug_validation=True,
     )
     assert model._batch_calls == 1
@@ -711,7 +711,6 @@ def test_rloo_rejects_nonfinite_adam_slots_from_a_finite_gradient() -> None:
 
 @pytest.mark.parametrize("device", [
     "cpu",
-    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS unavailable")),
     pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")),
 ])
 def test_rloo_clips_a_large_finite_gradient_without_norm_overflow(device: str) -> None:
@@ -882,7 +881,7 @@ def test_ppo_bidirectional_clipping_and_multi_epoch_updates() -> None:
     optimizer = Adam(model.parameters(), lr=0.01)
     metrics = train_rloo(
         model, optimizer, ((hi, lo),), training_memory_budget_bytes=_LARGE_BUDGET,
-        options=RLOOOptions(difference_weight=0, ppo_clip_epsilon=0.2, policy_reduction="perDecision"),
+        options=RLOOOptions(difference_weight=0, ppo_clip_epsilon=0.2, policy_objective="ppo", policy_reduction="perDecision"),
     )
     # Both decisions exceed the 0.2 clip band in the clipped direction -> zero policy gradient!
     assert metrics.ppo_clip_fraction == pytest.approx(1.0)
@@ -897,7 +896,7 @@ def test_ppo_bidirectional_clipping_and_multi_epoch_updates() -> None:
     m2_metrics = train_rloo(
         m2, opt2, ((on_hi, on_lo),), training_memory_budget_bytes=_LARGE_BUDGET, debug_validation=True,
         options=RLOOOptions(
-            difference_weight=0, ppo_clip_epsilon=0.2, update_epochs=2, policy_reduction="perDecision",
+            difference_weight=0, ppo_clip_epsilon=0.2, policy_objective="ppo", update_epochs=2, policy_reduction="perDecision",
         ),
     )
     assert _adam_step(opt2, m2.weight) == 2
@@ -1023,7 +1022,9 @@ def test_history_replays_when_activation_and_policy_do_not_fit_together() -> Non
 def test_mixed_policy_lags_audit_only_fresh_groups_and_clip_all_choices(lag: int) -> None:
     model = _Model()
     optimizer = Adam(model.parameters())
-    options = RLOOOptions(difference_weight=0, ppo_clip_epsilon=0.2, behavior_log_probability_tolerance=0.005)
+    options = RLOOOptions(
+        difference_weight=0, ppo_clip_epsilon=0.2, policy_objective="ppo", behavior_log_probability_tolerance=0.005,
+    )
     stale = (Rollout((_Step(True, 2),), 1, (-2 - log(4),)), Rollout((_Step(True, 1),), 0, (-2 + log(2),)))
     current = (Rollout((_Step(True, 2),), 1, (-2.001,)), Rollout((_Step(True, 1),), 0, (-2,)))
     with pytest.raises(RLOOBehaviorAuditError) as failure:

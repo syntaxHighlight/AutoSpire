@@ -73,8 +73,7 @@ def parameter_breakdown(
         critic_count += _affine(readout_width, critic.bins)
 
     return {
-        "embedding": embedding_width * (vocabulary_size + (width if embedding_width != width else 0))
-        + (width if config.embedding_normalization == "rmsnorm" else 0),
+        "embedding": embedding_width * (vocabulary_size + (width if embedding_width != width else 0)) + width,
         "scene_encoding": scene_encoding,
         "history": history,
         "action_slots": width,

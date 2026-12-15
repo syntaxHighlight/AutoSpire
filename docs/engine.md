@@ -132,7 +132,7 @@ CUDA 在线训练将行为策略的摘要和可见实体按决策顺序写入[�
 | 训练 | `rolloutSchedule` | 默认 `round`。可选 `streaming` 要求 lag 上限为 1 或 2，并发为组大小的整数倍且不超过每次更新的总局数。 |
 | 训练 | `maxPolicyLag` | 已提交优化器更新数的滞后上限，默认 0，设为 1 启用下一轮预取；正值时须配置 `ppoClipEpsilon`。 |
 | 训练 | `rolloutBatchSize`、`rolloutBatchWorkLimit`、`rolloutBatchWaitMilliseconds` | 就绪决策的目标批宽、工作量上限和凑批等待。 |
-| 训练 | `trainingMemoryBudgetMiB`、`mlxCacheLimitMiB` | RLOO 更新的设备活跃内存估算上限（CUDA 默认取显存的 70%，上限 16384 MiB，CPU 和 Metal 默认 12288 MiB）与空闲缓存上限。 |
+| 训练 | `trainingMemoryBudgetMiB` | RLOO 更新的设备活跃内存估算上限（CUDA 默认取显存的 70%，上限 16384 MiB，CPU 默认 12288 MiB）。 |
 | 训练 | `optimizer`、`learningRate`、`weightDecay`、`maxGradNorm` | 统一使用 Moonlight Muon + 伴随 AdamW，共用基础学习率、解耦权重衰减（默认 0.01）、学习率调度与全局梯度裁剪。 |
 | 训练 | `ppoClipEpsilon`、`updateEpochs` | 双向 PPO 比率裁剪 $\epsilon$ 与同轮更新 Epoch 数（默认 `1`；`updateEpochs > 1` 须启用 `ppoClipEpsilon`）。 |
 | 训练 | `policyReduction`、`advantageNormFloor`、`combatEntropyWeight`、`betweenCombatEntropyWeight` | 策略损失规约（默认 `balancedByPhase`）、按阶段保底 RMS 优势缩放下限与分域精确熵权重。 |

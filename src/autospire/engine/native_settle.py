@@ -68,10 +68,7 @@ def settle_step(
         or not native_scene.ptr
     ):
         return None
-    try:
-        ext = load_native_extension()
-    except FileNotFoundError:
-        return None
+    ext = load_native_extension()
 
     prefix_rows = sum(
         len(p) + len(legal) for p, legal, _ in step.choice_prefixes if len(legal) > 1

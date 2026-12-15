@@ -21,7 +21,6 @@ onlineMaximumInFlight: 96
 rolloutSchedule: streaming
 maxPolicyLag: 4
 streamMicrobatchGroups: 4
-mlxCacheLimitMiB: 2048
 # trainingMemoryBudgetMiB: 8192  # 省略时 CUDA 使用总显存的 70%，上限 16 GiB
 behaviorLogProbabilityTolerance: 0.005
 

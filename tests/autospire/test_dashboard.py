@@ -23,8 +23,8 @@ def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, wins: int =
         "round": step,
         "committed_policy_decisions_per_second": 550.0,
         "commit_interval_seconds": 6.4,
-        "round_peak_mlx_active_bytes": 4 * 1024**3,
-        "mlx_active_bytes": 1 * 1024**3,
+        "round_peak_device_active_bytes": 4 * 1024**3,
+        "device_active_bytes": 1 * 1024**3,
         "elapsed_seconds": step * 6.4,
         "summary": {
             "mean_floors_reached": floors,
