@@ -13,13 +13,7 @@ from kernels.torch_device import default_device
 
 @pytest.fixture(params=[
     "cpu",
-    pytest.param(
-        "mps",
-        marks=(
-            pytest.mark.metal,
-            pytest.mark.skipif(not torch.backends.mps.is_available(), reason="Metal/MPS unavailable"),
-        ),
-    ),
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")),
 ])
 def torch_device(request: pytest.FixtureRequest) -> torch.device:
     return torch.device(request.param)

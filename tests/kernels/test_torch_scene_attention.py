@@ -21,17 +21,8 @@ from kernels.torch_scene_attention import (
     packed_scene_readout_uses_padding,
 )
 
-_MPS_ONLY = (
-    pytest.mark.metal,
-    pytest.mark.skipif(not torch.backends.mps.is_available(), reason="Metal/MPS required"),
-)
-
-_GPU_MARKS = (
-    _MPS_ONLY
-    if torch.backends.mps.is_available()
-    else pytest.mark.skipif(not torch.cuda.is_available(), reason="MPS or CUDA GPU required")
-)
-_GPU_DEVICE = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cuda")
+_GPU_MARKS = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
+_GPU_DEVICE = torch.device("cuda")
 
 
 def _pattern(
@@ -85,9 +76,8 @@ def _reference_self_attention(
 
 
 @pytest.mark.parametrize("device,width,expected_layouts", [
-    *(pytest.param(torch.device("mps"), width, 1, marks=_MPS_ONLY) for width in range(8, 65, 8)),
     (torch.device("cpu"), 32, 3),
-    pytest.param(torch.device("mps"), 12, 3, marks=_MPS_ONLY),
+    pytest.param(torch.device("cuda"), 32, 3, marks=_GPU_MARKS),
 ])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_packed_scene_self_attention_matches_independent_scenes_and_vjp(
@@ -229,10 +219,7 @@ def test_packed_scene_readout_matches_dense_rows_and_vjp(
     key_starts = tuple(accumulate(lengths, initial=0))
     query_starts = tuple(accumulate(map(len, selections), initial=0))
     max_queries = max(map(len, selections))
-    uses_direct_kernel = (
-        (device.type == "mps" and torch.backends.mps.is_available() and max_queries <= 4)
-        or (device.type == "cuda" and torch.cuda.is_available())
-    )
+    uses_direct_kernel = device.type == "cuda" and torch.cuda.is_available()
     if uses_direct_kernel:
         assert not packed_scene_readout_uses_padding(max_queries, device=device)
 
@@ -274,12 +261,11 @@ def test_packed_scene_readout_matches_dense_rows_and_vjp(
 
 
 @pytest.mark.parametrize("device_type,keys,queries,expected_buckets", [
-    ("mps", (193, 8, 59, 21, 32), (2, 1, 2, 4, 3), ((0,), (1, 2, 3, 4))),
+    ("cuda", (193, 8, 59, 21, 32), (2, 1, 2, 4, 3), ((0,), (1, 2, 3, 4))),
     ("cpu", (193, 8, 59, 21, 32), (2, 1, 2, 4, 3), None),
-    ("mps", (193, 8, 59, 21, 32), (3, 3, 3, 3, 3), None),
-    ("mps", (63, 62), (2, 3), None),
-    ("mps", (40, 200, 50, 40), (3, 2, 3, 4), ((0, 2, 3), (1,))),
-    ("mps", (80, 80, 80, 80), (2, 6, 2, 2), ((0, 2, 3), (1,))),
+    ("cuda", (63, 62), (2, 3), None),
+    ("cuda", (40, 200, 50, 40), (3, 2, 3, 4), ((0, 2, 3), (1,))),
+    ("cuda", (80, 80, 80, 80), (2, 6, 2, 2), ((0, 2, 3), (1,))),
 ])
 def test_readout_bucket_heuristic_selects_only_useful_ragged_gpu_splits(
     device_type: str, keys: tuple[int, ...], queries: tuple[int, ...],
@@ -293,12 +279,7 @@ def test_readout_bucket_heuristic_selects_only_useful_ragged_gpu_splits(
 
 
 @pytest.mark.parametrize("device,keys,queries,rectangles", [
-    pytest.param(torch.device("mps"), (193, 8, 59, 21, 32), (2, 1, 2, 5, 3), ((2, 2, 193), (3, 5, 32)), marks=_MPS_ONLY),
     (torch.device("cpu"), (193, 8, 59, 21, 32), (2, 1, 2, 5, 3), ((5, 5, 193),)),
-    pytest.param(torch.device("mps"), (193, 8, 59, 21, 32), (5, 5, 5, 5, 5), ((5, 5, 193),), marks=_MPS_ONLY),
-    pytest.param(torch.device("mps"), (63, 62), (2, 5), ((2, 5, 63),), marks=_MPS_ONLY),
-    pytest.param(torch.device("mps"), (40, 200, 50, 40), (3, 2, 3, 5), ((3, 5, 50), (1, 2, 200)), marks=_MPS_ONLY),
-    pytest.param(torch.device("mps"), (80, 80, 80, 80), (2, 6, 2, 2), ((3, 2, 80), (1, 6, 80)), marks=_MPS_ONLY),
 ])
 def test_packed_readout_buckets_only_useful_ragged_gpu_layouts(
     device: torch.device, keys: tuple[int, ...], queries: tuple[int, ...],

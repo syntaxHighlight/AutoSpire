@@ -7,18 +7,9 @@ import pytest
 import torch
 from numpy.typing import NDArray
 
-from kernels import torch_affine_scan
 from kernels.torch_affine_scan import affine_scan
 
-_MPS_ONLY = (
-    pytest.mark.metal,
-    pytest.mark.skipif(not torch.backends.mps.is_available(), reason="Metal/MPS required"),
-)
-
-_DEVICES = (
-    torch.device("cpu"),
-    pytest.param(torch.device("mps"), marks=_MPS_ONLY),
-)
+_DEVICES = (torch.device("cpu"),)
 
 
 def _oracle(
@@ -175,58 +166,10 @@ def test_invalid_kernel_shapes_and_dtypes_fail_before_dispatch(bad_input: str) -
         affine_scan(gate, candidate, state)
 
 
-def test_cpu_tensors_use_portable_scan_without_compiling_metal_shader(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def unexpected_shader() -> None:
-        raise AssertionError("CPU scan attempted to compile a Metal shader")
-
-    monkeypatch.setattr(torch_affine_scan, "_metal_library", unexpected_shader)
-    gate = torch.zeros((1, 3, 2), dtype=torch.float32)
-    candidate = torch.ones((1, 3, 2), dtype=torch.float32)
-    state = torch.ones((1, 2), dtype=torch.float32)
-    _assert_oracle(gate, candidate, state, torch.ones_like(gate))
-
-
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
-def test_cuda_tensors_use_portable_scan_without_compiling_metal_shader(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def unexpected_shader() -> None:
-        raise AssertionError("CUDA scan attempted to compile a Metal shader")
-
-    monkeypatch.setattr(torch_affine_scan, "_metal_library", unexpected_shader)
+def test_cuda_tensors_match_oracle() -> None:
     device = torch.device("cuda")
     gate = torch.tensor([[[0.0], [1.0], [-2.0]], [[1.0], [0.0], [-1.0]]], dtype=torch.float32, device=device)
     candidate = torch.tensor([[[1.0], [-2.0], [3.0]], [[-1.0], [2.0], [-3.0]]], dtype=torch.float32, device=device)
     state = torch.tensor([[1.0], [-1.0]], dtype=torch.float32, device=device)
     _assert_oracle(gate, candidate, state, torch.ones_like(gate))
-
-
-@pytest.mark.metal
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="Metal/MPS required")
-def test_metal_shader_failure_is_not_replaced_by_portable_fallback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def broken_shader() -> None:
-        raise RuntimeError("intentional Metal shader compilation failure")
-
-    monkeypatch.setattr(torch_affine_scan, "_metal_library", broken_shader)
-    device = torch.device("mps")
-    with pytest.raises(RuntimeError, match="intentional Metal shader compilation failure"):
-        affine_scan(
-            torch.zeros((1, 1, 1), dtype=torch.float32, device=device),
-            torch.zeros((1, 1, 1), dtype=torch.float32, device=device),
-            torch.zeros((1, 1), dtype=torch.float32, device=device),
-        )
-
-
-@pytest.mark.metal
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="Metal/MPS required")
-def test_metal_higher_order_gradient_is_explicitly_unsupported() -> None:
-    device = torch.device("mps")
-    gate = torch.zeros((1, 2, 3), dtype=torch.float32, device=device, requires_grad=True)
-    loss = affine_scan(gate, torch.ones_like(gate), torch.zeros((1, 3), dtype=torch.float32, device=device)).sum()
-    (first_grad,) = torch.autograd.grad(loss, (gate,), create_graph=True)
-    with pytest.raises(RuntimeError, match="grad_fn|require grad"):
-        torch.autograd.grad(first_grad.sum(), (gate,))

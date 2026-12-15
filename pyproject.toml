@@ -36,7 +36,6 @@ packages = ["src/autospire", "src/kernels"]
 [tool.pytest.ini_options]
 addopts = "-m 'not slow'"
 markers = [
-  "metal: requires Apple Silicon with access to Metal",
   "slow: slow benchmark and script smoke tests",
 ]
 

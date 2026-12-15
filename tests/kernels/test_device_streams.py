@@ -13,10 +13,8 @@ def test_cpu_executor_does_not_initialize_cuda() -> None:
         assert owner.submit(owner.ready).result() is None
 
 
-@pytest.mark.parametrize("backend", ["cpu", "mps", "cuda"])
+@pytest.mark.parametrize("backend", ["cpu", "cuda"])
 def test_boolean_sequence_transfer(backend: str) -> None:
-    if backend == "mps" and not torch.backends.mps.is_available():
-        pytest.skip("MPS required")
     if backend == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA required")
     device = torch.device(backend)

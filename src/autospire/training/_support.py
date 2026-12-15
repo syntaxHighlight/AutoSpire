@@ -16,29 +16,23 @@ from autospire.config import TrainingConfig
 from autospire.json_types import JSONObject, JSONValue
 from autospire.training.checkpoint import _sync_directory
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
-from kernels.torch_device import cuda_active, mps_active
+from kernels.torch_device import cuda_active
 
 _MIB = 1024 * 1024
 _EMA_PREFIX = "scene_encoder_ema."
 type Emit = Callable[[JSONValue], None]
 type WeightSnapshot = tuple[tuple[str, torch.Tensor], ...]
 
-_mps_peak_bytes: int = 0
-
 
 def seed_device(seed: int) -> None:
     torch.manual_seed(seed)
     if cuda_active():
         torch.cuda.manual_seed_all(seed)
-    if mps_active():
-        torch.mps.manual_seed(seed)
 
 
 def materialize(*_items: object) -> None:
     if cuda_active():
         torch.cuda.current_stream().synchronize()
-    elif mps_active():
-        torch.mps.synchronize()
 
 
 def flatten_parameters(model: nn.Module) -> WeightSnapshot:
@@ -46,43 +40,20 @@ def flatten_parameters(model: nn.Module) -> WeightSnapshot:
 
 
 def memory_active() -> int:
-    global _mps_peak_bytes
-    if cuda_active():
-        return int(torch.cuda.memory_allocated())
-    if mps_active():
-        current = int(torch.mps.current_allocated_memory())
-        if current > _mps_peak_bytes:
-            _mps_peak_bytes = current
-        return current
-    return 0
+    return int(torch.cuda.memory_allocated()) if cuda_active() else 0
 
 
 def memory_cache() -> int:
-    if cuda_active():
-        return int(torch.cuda.memory_reserved())
-    if mps_active():
-        return int(torch.mps.driver_allocated_memory())
-    return 0
+    return int(torch.cuda.memory_reserved()) if cuda_active() else 0
 
 
 def memory_peak() -> int:
-    global _mps_peak_bytes
-    if cuda_active():
-        return int(torch.cuda.max_memory_allocated())
-    if mps_active():
-        current = int(torch.mps.current_allocated_memory())
-        if current > _mps_peak_bytes:
-            _mps_peak_bytes = current
-        return _mps_peak_bytes
-    return 0
+    return int(torch.cuda.max_memory_allocated()) if cuda_active() else 0
 
 
 def reset_memory_peak() -> None:
-    global _mps_peak_bytes
     if cuda_active():
         torch.cuda.reset_peak_memory_stats()
-    elif mps_active():
-        _mps_peak_bytes = int(torch.mps.current_allocated_memory())
 
 
 @runtime_checkable
@@ -131,14 +102,10 @@ def _optimizer(
     return optimizer
 
 
-def trim_device_cache(limit_bytes: int) -> None:
-    """Release fragmented allocator pools when driver reservations exceed the training budget."""
-    if mps_active() and memory_cache() > limit_bytes:
-        torch.mps.empty_cache()
+def trim_device_cache(_limit_bytes: int) -> None:
+    """No-op on CUDA/CPU; PyTorch caching allocator manages CUDA pools directly."""
 
 
 def _configure_memory(_configuration: TrainingConfig) -> None:
-    if mps_active():
-        torch.mps.empty_cache()
-    elif cuda_active():
+    if cuda_active():
         torch.cuda.empty_cache()

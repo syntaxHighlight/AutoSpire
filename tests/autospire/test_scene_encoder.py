@@ -12,11 +12,6 @@ from autospire.torch_model.recipe_embedding import split_packed_rows
 from autospire.torch_model.scene_encoder import SceneEncoder
 from kernels.torch_device import default_device
 
-_MPS_ONLY = (
-    pytest.mark.metal,
-    pytest.mark.skipif(not torch.backends.mps.is_available(), reason="Metal/MPS required"),
-)
-
 
 def _encode_tokens(encoder: SceneEncoder, layouts: Sequence[SceneEncoding], entities: torch.Tensor) -> list[torch.Tensor]:
     encoded, starts = encoder.encode_raw(layouts, entities)
@@ -90,7 +85,7 @@ def test_owner_tag_and_bidirectional_relations_distinguish_swapped_power_ownersh
 
 @pytest.mark.parametrize("device", [
     torch.device("cpu"),
-    pytest.param(torch.device("mps"), marks=_MPS_ONLY),
+    pytest.param(torch.device("cuda"), marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
 ])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_multihop_map_propagation_and_target_encoding_parity(device: torch.device, dtype: torch.dtype) -> None:

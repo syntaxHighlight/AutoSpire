@@ -148,15 +148,7 @@ def default_device() -> torch.device:
         return torch.device(override)
     if torch.cuda.is_available():
         return torch.device("cuda")
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
     return torch.device("cpu")
-
-
-def mps_active(device: torch.device | None = None) -> bool:
-    """Return True when the target (or default) device executes on Apple Metal (MPS)."""
-    target = default_device() if device is None else device
-    return target.type == "mps" and torch.backends.mps.is_available()
 
 
 def cuda_active(device: torch.device | None = None) -> bool:
@@ -297,7 +289,7 @@ def to_device(
     *,
     dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
-    """Transfer a NumPy array or Python sequence to `device` without blocking MPS command buffers."""
+    """Transfer a NumPy array or Python sequence to `device`."""
     if device.type == "cuda":
         if isinstance(data, np.ndarray):
             array = data
