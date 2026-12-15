@@ -1,3 +1,4 @@
+
 from dataclasses import replace
 
 import pytest
@@ -5,6 +6,8 @@ import torch
 
 from autospire.torch_model.recipe_policy import _PCGradSplit, _split_pcgrad
 from autospire.training.batching import RecipeDecisionWork, RecipeTrainingMemory
+
+pytestmark = pytest.mark.slow
 
 
 @pytest.mark.parametrize(

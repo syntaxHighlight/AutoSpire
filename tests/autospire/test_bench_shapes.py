@@ -1,6 +1,10 @@
 from pathlib import Path
 from runpy import run_path
 
+import pytest
+
+pytestmark = pytest.mark.slow
+
 shapes = run_path(str(Path(__file__).resolve().parents[2] / "scripts/bench_shapes.py"))
 
 

@@ -1,8 +1,11 @@
+
 from types import SimpleNamespace
 
 import pytest
 
 from autospire import bench_timeline
+
+pytestmark = pytest.mark.slow
 
 
 def test_timeline_limits_capture_and_restores_training(monkeypatch: pytest.MonkeyPatch) -> None:

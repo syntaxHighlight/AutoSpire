@@ -1,5 +1,6 @@
 """Resource accounting and real root replay, independent of cloud credentials."""
 
+
 import json
 import os
 import subprocess
@@ -14,6 +15,8 @@ from autospire.config import ModelConfig
 from autospire.engine.rust_session import _library_filename
 from autospire.recipes import RecipeRows
 from autospire.representation.packing import prepare_recipe_batch
+
+pytestmark = pytest.mark.slow
 
 
 def test_borrowed_columns_are_not_charged_as_copies() -> None:

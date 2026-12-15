@@ -1,10 +1,13 @@
 """Exercise the L4 experiment design without booking a runtime."""
 
+
 import runpy
 from collections import Counter
 from pathlib import Path
 
 import pytest
+
+pytestmark = pytest.mark.slow
 
 
 @pytest.mark.parametrize("winner", [("round", 1), ("streaming", 2)])

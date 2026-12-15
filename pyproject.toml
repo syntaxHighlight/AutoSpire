@@ -34,9 +34,11 @@ profiling = ["viztracer==1.1.1"]
 packages = ["src/autospire", "src/kernels"]
 
 [tool.pytest.ini_options]
+addopts = "-m 'not slow'"
 markers = [
   "metal: requires Apple Silicon with access to Metal",
   "native_engine: requires the locally built C# game engine",
+  "slow: slow benchmark and script smoke tests",
 ]
 
 [tool.ruff]

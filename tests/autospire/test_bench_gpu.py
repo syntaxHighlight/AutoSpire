@@ -1,4 +1,8 @@
+import pytest
+
 from autospire.bench_gpu import analyze, coverage, utilization
+
+pytestmark = pytest.mark.slow
 
 
 def test_samples_overlap_once_and_preserve_unavailable_metrics():

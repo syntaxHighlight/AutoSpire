@@ -1,3 +1,4 @@
+
 import json
 import sys
 from pathlib import Path
@@ -6,6 +7,8 @@ from typing import Any
 import pytest
 
 from autospire.bench_online import summarize_online
+
+pytestmark = pytest.mark.slow
 
 
 @pytest.mark.parametrize(("args", "groups"), [([], 16), (["--groups", "24"], 24)])
