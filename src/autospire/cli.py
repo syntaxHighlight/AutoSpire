@@ -101,6 +101,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
     restore.add_argument("store", type=Path, help="persistent checkpoint store")
     restore.add_argument("experiment", type=partial(_run_directory, "train"),
                          help="new local experiment path or name under .local/runs/train")
+    bench = commands.add_parser("bench", add_help=False, help="run or summarize online/frozen benchmarks")
+    bench.add_argument("bench_args", nargs=argparse.REMAINDER)
     for command in (model_info, preview):
         command.add_argument("--vocabulary-from", type=Path, metavar="CHECKPOINT",
                              help="use vocabulary dimensions from a checkpoint directory for exact parameter counts")
@@ -108,7 +110,15 @@ def main(arguments: Sequence[str] | None = None) -> int:
         command.add_argument("--model", type=Path, help="override the project model configuration")
     for command in (collect, train):
         command.add_argument("--training", type=Path, help="override the project training configuration")
-    args = parser.parse_args(arguments)
+    raw_args = list(sys.argv[1:] if arguments is None else arguments)
+    if raw_args and raw_args[0] == "bench":
+        from autospire import benchmark
+
+        if not {"-h", "--help"}.intersection(raw_args[1:]):
+            require_free_threaded_runtime()
+        benchmark.main(raw_args[1:])
+        return 0
+    args = parser.parse_args(raw_args)
     try:
         if args.command == "model-info":
             from autospire.model_console import print_model_info

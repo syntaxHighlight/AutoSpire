@@ -384,3 +384,57 @@ def test_actor_summary_handles_zero_batches_in_measured_window(tmp_path: Path) -
     assert result["actor"]["mean_batch_width"] == 0.0
     assert result["actor"]["mean_queue_wait_ms"] == 0.0
     assert result["actor"]["width_le_4_fraction"] == 0.0
+
+
+def test_autospire_bench_inherits_training_yaml_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire import benchmark
+    from autospire.config import TrainingConfig, read_config
+
+    monkeypatch.chdir(Path(__file__).resolve().parents[2])
+    preset = TrainingConfig.from_json(read_config(Path("configs/training/rloo-l4-50.yaml")))
+    preset.fields["trainingMemoryBudgetMiB"] = preset.training_memory_budget_mib
+
+    class Configured(Exception):
+        pass
+
+    async def inspect(model, config: TrainingConfig, root, *, emit) -> None:
+        assert config == preset
+        raise Configured
+
+    monkeypatch.setattr(benchmark.online, "train_configured_online", inspect)
+    # No repeated seed/schedule/lag/groups/concurrency/batch/rounds/microbatch/objective flags needed.
+    with pytest.raises(Configured):
+        benchmark.main([
+            "online", str(tmp_path / "l4-defaults"),
+            "--training", "configs/training/rloo-l4-50.yaml", "--fixed-openings",
+        ])
+
+
+def test_autospire_bench_summarize_ab(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from autospire import benchmark
+
+    base_dir, cand_dir = tmp_path / "base", tmp_path / "cand"
+    base_dir.mkdir()
+    cand_dir.mkdir()
+    base = {
+        "opening_sha256": "abcdef0123456789",
+        "measured_rounds": 6, "warmup_rounds": 3, "drain_rounds": 1,
+        "committed_policy_decisions_per_second": 1500.0,
+        "update_decisions_per_second": 1600.0,
+        "capture_decisions_per_second": 2100.0,
+        "commit_interval_seconds": 15.0,
+        "update_seconds": 14.0,
+        "capture_seconds": 11.0,
+        "capture_update_overlap_seconds": 10.0,
+        "mean_group_lag": 1.5, "max_group_lag": 2, "vtrace_episodes": 180,
+        "memory": {"round_peak_active_bytes": 7 * 1024**3},
+        "process_peak_rss_bytes": 3 * 1024**3,
+    }
+    cand = {**base, "committed_policy_decisions_per_second": 1650.0}
+    (base_dir / "benchmark.json").write_text(json.dumps(base))
+    (cand_dir / "benchmark.json").write_text(json.dumps(cand))
+    benchmark.main(["summarize-ab", str(base_dir), str(cand_dir), "--base-label", "old", "--cand-label", "new"])
+    out = capsys.readouterr().out
+    assert "A/B Comparison (old -> new)" in out and "+10.0%" in out

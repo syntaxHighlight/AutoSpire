@@ -6,7 +6,9 @@ import json
 import os
 import platform
 import resource
+import shutil
 import sys
+from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from time import perf_counter
@@ -15,7 +17,7 @@ from unittest.mock import patch
 
 import torch
 
-from autospire.config import ModelConfig, TrainingConfig, read_config
+from autospire.config import ModelConfig, TrainingConfig, integer, read_config
 from autospire.host_workers import host_workers
 from autospire.training import online
 from autospire.training._support import Emit
@@ -81,55 +83,121 @@ def profile_update(root: Path, target: int):
     return patch.object(online, "train_rloo", wrapped)
 
 
-def main(*, emit: Emit = lambda _: None, diagnostics: AbstractContextManager[None] | None = None) -> None:
+def _archive_outputs(root: Path, archive_root: Path) -> Path:
+    dest = archive_root / root.name
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in ("benchmark.json", "gpu-summary.json", "setup.json", "summary.txt"):
+        src = root / name
+        if src.is_file():
+            shutil.copy2(src, dest / name)
+    return dest
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    emit: Emit = lambda _: None,
+    diagnostics: AbstractContextManager[None] | None = None,
+) -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("mode", choices=("online",) if diagnostics is not None else ("online", "frozen", "summarize"))
+    modes = ("online",) if diagnostics is not None else ("online", "frozen", "summarize", "summarize-ab")
+    parser.add_argument("mode", choices=modes)
     parser.add_argument("output", type=Path)
+    parser.add_argument("candidate", nargs="?", type=Path, help="candidate directory for summarize-ab")
     parser.add_argument("--model", type=Path, default=Path("configs/models/scene-20m-mingru-critic.yaml"))
     parser.add_argument("--training", type=Path, default=Path("configs/training/rloo-all-characters.yaml"))
-    parser.add_argument("--seed", type=int, help="use a fresh seed for each independent run")
-    parser.add_argument("--concurrency", type=positive, default=4)
-    parser.add_argument("--batch", type=positive, default=4)
-    parser.add_argument("--groups", type=positive, help="groups per update (streaming uses training config by default)")
-    parser.add_argument("--rounds", type=positive, default=10)
+    parser.add_argument("--seed", type=int, help="override trainingSeed from training config")
+    parser.add_argument("--concurrency", type=positive, help="override rolloutConcurrency from training config")
+    parser.add_argument("--batch", type=positive, help="override rolloutBatchSize from training config")
+    parser.add_argument("--groups", type=positive, help="override groupsPerRound from training config")
+    parser.add_argument("--rounds", type=positive, help="override rounds from training config")
     parser.add_argument("--warmup", type=int, default=3, help="initial online rounds to exclude")
     parser.add_argument("--drain", type=int, default=1, help="final online rounds to validate but exclude")
+    parser.add_argument("--gpu-telemetry", action="store_true", help="sample nvidia-smi GPU telemetry into gpu-summary.json")
+    parser.add_argument("--archive", type=Path, help="mirror summary artifacts into ARCHIVE/<output.name>/")
+    parser.add_argument("--label", default="", help="optional display label for summary output")
+    parser.add_argument("--base-label", default="base", help="baseline label for summarize-ab")
+    parser.add_argument("--cand-label", default="cand", help="candidate label for summarize-ab")
     parser.set_defaults(timeline=False, profile_update=False, diagnostics=False)
     if diagnostics is None:
         parser.add_argument("--timeline", action="store_true", help="trace a separate online run, excluded from throughput")
         parser.add_argument("--profile-update", action="store_true", help="profile last Lag 0 warmup update")
+        parser.add_argument("--diagnostics", action="store_true", help="instrument graph keys and learner update windows")
     else:
         parser.add_argument("--diagnostics", action="store_true", help="instrument graph keys and learner update windows")
-    parser.add_argument("--schedule", choices=("round", "streaming"), default="round")
-    parser.add_argument("--lag", type=int, default=0)
-    parser.add_argument("--microbatch", type=positive, help="streaming microbatch size in groups")
-    parser.add_argument("--objective", choices=("ppo", "cispo"), help="policy objective override")
+    parser.add_argument("--schedule", choices=("round", "streaming"), help="override rolloutSchedule from training config")
+    parser.add_argument("--lag", type=int, help="override maxPolicyLag from training config")
+    parser.add_argument("--microbatch", type=positive, help="override streamMicrobatchGroups from training config")
+    parser.add_argument("--objective", choices=("ppo", "cispo"), help="override policyObjective from training config")
     parser.add_argument("--fixed-openings", action="store_true", help="rotate characters without adaptive role sampling")
     if diagnostics is None:
         parser.add_argument("--games", type=positive, default=8)
         parser.add_argument("--widths", nargs="+", type=positive, default=[1, 4, 16])
         parser.add_argument("--repeats", type=positive, default=5, help="minimum replay batches, rounded up to full passes")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     root = args.output
-    if args.timeline and (args.mode != "online" or args.profile_update):
-        parser.error("--timeline requires online mode without --profile-update")
-    if args.profile_update and (args.mode != "online" or args.lag or args.warmup < 1):
-        parser.error("--profile-update requires online Lag 0 with warmup")
     if args.mode == "summarize":
         from autospire.bench_online import summarize_online
         print(json.dumps(summarize_online(root, args.warmup, args.drain), ensure_ascii=False, allow_nan=False))
         return
+    if args.mode == "summarize-ab":
+        if args.candidate is None:
+            parser.error("summarize-ab requires BASE_DIR and CAND_DIR")
+        from autospire.bench_online import format_ab_summary, format_run_summary
 
+        def _load_opt(path: Path) -> dict[str, Any] | None:
+            return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+        base_bench = json.loads((root / "benchmark.json").read_text(encoding="utf-8"))
+        cand_bench = json.loads((args.candidate / "benchmark.json").read_text(encoding="utf-8"))
+        base_gpu, cand_gpu = _load_opt(root / "gpu-summary.json"), _load_opt(args.candidate / "gpu-summary.json")
+        base_setup, cand_setup = _load_opt(root / "setup.json"), _load_opt(args.candidate / "setup.json")
+        print("\n\n".join((
+            format_run_summary(f"BASE ({args.base_label})", base_bench, base_gpu, base_setup),
+            format_run_summary(f"CAND ({args.cand_label})", cand_bench, cand_gpu, cand_setup),
+            format_ab_summary(args.base_label, base_bench, args.cand_label, cand_bench, base_gpu, cand_gpu),
+        )))
+        return
+
+    fields = read_config(args.training)
+    if args.seed is None and "trainingSeed" in fields:
+        args.seed = integer(fields, "trainingSeed", minimum=0)
     if args.seed is None or not 0 <= args.seed < 2**63:
-        parser.error("provide --seed in [0, 2**63)")
-    if args.mode == "online" and (args.drain < 0 or not 0 <= args.warmup < args.rounds - args.drain):
-        parser.error("warmup and drain must leave at least one measured round")
+        parser.error("provide --seed in [0, 2**63) or set trainingSeed in --training")
+
     if args.mode == "online":
+        if args.schedule is None:
+            args.schedule = str(fields.get("rolloutSchedule", "round"))
+        if args.lag is None:
+            args.lag = 0 if args.schedule == "round" else (
+                integer(fields, "maxPolicyLag", minimum=0) if "maxPolicyLag" in fields else 1
+            )
+        if args.concurrency is None:
+            args.concurrency = integer(fields, "rolloutConcurrency") if "rolloutConcurrency" in fields else 4
+        if args.batch is None:
+            args.batch = integer(fields, "rolloutBatchSize") if "rolloutBatchSize" in fields else 4
+        if args.rounds is None:
+            args.rounds = integer(fields, "rounds") if "rounds" in fields else 10
+        if args.groups is None:
+            args.groups = integer(fields, "groupsPerRound") if args.schedule == "streaming" else 1
+        if args.timeline and args.profile_update:
+            parser.error("--timeline requires online mode without --profile-update")
+        if args.profile_update and (args.lag or args.warmup < 1):
+            parser.error("--profile-update requires online Lag 0 with warmup")
+        if args.drain < 0 or not 0 <= args.warmup < args.rounds - args.drain:
+            parser.error("warmup and drain must leave at least one measured round")
         if args.schedule == "round" and args.lag != 0:
             parser.error("round requires --lag 0")
         if args.schedule == "streaming" and args.lag < 1:
             parser.error("streaming requires --lag >= 1")
-    fields = read_config(args.training)
+    else:
+        if args.timeline or args.profile_update:
+            parser.error("--timeline and --profile-update require online mode")
+        if args.concurrency is None:
+            args.concurrency = 4
+        if args.batch is None:
+            args.batch = 4
+
     fields.update(trainingSeed=args.seed, rolloutConcurrency=args.concurrency,
                   rolloutBatchSize=args.batch, onlineMaximumInFlight=args.concurrency)
     if args.mode == "online":
@@ -137,8 +205,6 @@ def main(*, emit: Emit = lambda _: None, diagnostics: AbstractContextManager[Non
             evaluation["everyRounds"] = args.rounds + 1
         if args.fixed_openings and isinstance(curriculum := fields.get("curriculum"), dict):
             curriculum.pop("roleSampling", None)
-        if args.groups is None:
-            args.groups = fields["groupsPerRound"] if args.schedule == "streaming" else 1
         fields.update(rounds=args.rounds, groupsPerRound=args.groups, rolloutSchedule=args.schedule,
                       maxPolicyLag=args.lag, criticWarmupRounds=0)
         if args.microbatch is not None:
@@ -149,14 +215,22 @@ def main(*, emit: Emit = lambda _: None, diagnostics: AbstractContextManager[Non
     fields["trainingMemoryBudgetMiB"] = config.training_memory_budget_mib
     model = ModelConfig.from_json(read_config(args.model))
     root.mkdir(parents=True)
-    save(root / "setup.json", {
+    setup_payload = {
         "environment": environment(), "model": model.to_json(), "training": fields,
         "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
-    })
+    }
+    save(root / "setup.json", setup_payload)
     start = perf_counter()
+
+    recorder = None
+    if args.mode == "online" and args.gpu_telemetry and diagnostics is None:
+        from autospire.bench_gpu import GpuTelemetryRecorder
+        recorder = GpuTelemetryRecorder()
 
     def progress_emit(row: Any) -> None:
         emit(row)
+        if recorder is not None:
+            recorder.on_event(row)
         if isinstance(row, dict) and row.get("type") == "rloo_round_committed":
             summary = row.get("summary")
             cap_s = summary.get("capture_seconds", 0.0) if isinstance(summary, dict) else 0.0
@@ -190,20 +264,42 @@ def main(*, emit: Emit = lambda _: None, diagnostics: AbstractContextManager[Non
                 file=sys.stderr, flush=True,
             )
 
+    gpu_summary: dict[str, Any] | None = None
     if args.mode == "online":
+        from autospire.bench_gpu import monitor_gpu, save_gpu_summary
         from autospire.bench_timeline import timeline
+
+        diag_ctx = (
+            diagnostics if diagnostics is not None and args.diagnostics
+            else recorder.diagnostics() if recorder is not None and args.diagnostics
+            else nullcontext()
+        )
         with (
-            diagnostics if diagnostics is not None and args.diagnostics else nullcontext(),
+            monitor_gpu() if recorder is not None else nullcontext() as gpu_samples,
+            diag_ctx,
             profile_update(root, args.warmup) if args.profile_update else nullcontext(),
             timeline() if args.timeline else nullcontext() as trace,
         ):
             asyncio.run(online.train_configured_online(model, config, root, emit=progress_emit))
-        from autospire.bench_online import _summarize
+        from autospire.bench_online import _summarize, format_run_summary
         result = _summarize(root, args.warmup, args.drain)
         if trace is not None:
             save(root / "timeline.json", {"spans": trace})
             print(root / "timeline.json")
             return
+        result.update(process_peak_rss_bytes=peak_rss_bytes(), elapsed_seconds=perf_counter() - start)
+        save(root / "benchmark.json", result)
+        if recorder is not None and gpu_samples is not None:
+            gpu_summary = save_gpu_summary(root, recorder.snapshot(gpu_samples))
+        label = args.label or root.name
+        summary_text = format_run_summary(label, result, gpu_summary, setup_payload)
+        (root / "summary.txt").write_text(summary_text + "\n", encoding="utf-8")
+        print("\n" + summary_text, file=sys.stderr, flush=True)
+        if args.archive is not None:
+            archived = _archive_outputs(root, args.archive)
+            print(f"[bench] archived -> {archived}", file=sys.stderr, flush=True)
+        print(root / "benchmark.json")
+        return
     else:
         from autospire.bench_frozen import measure_frozen
         print(
