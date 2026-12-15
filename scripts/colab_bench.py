@@ -260,8 +260,9 @@ def ssh_exec(
 ) -> subprocess.CompletedProcess[str]:
     """Execute a bash command on the Colab session over SSH."""
     last_proc: subprocess.CompletedProcess[str] | None = None
+    remote_cmd = f"bash -lc {shlex.quote(bash_cmd)}"
     for attempt in range(2):
-        cmd = [*build_ssh_base_args(session, force=attempt > 0), REMOTE_HOST, "bash", "-lc", bash_cmd]
+        cmd = [*build_ssh_base_args(session, force=attempt > 0), REMOTE_HOST, remote_cmd]
         if stream:
             proc = subprocess.run(cmd, timeout=timeout, text=True)
             if proc.returncode == 0 or attempt == 1:
@@ -492,11 +493,11 @@ def sync_via_ssh(session: str, src: Path, remote_dest: str) -> None:
     for pattern in SYNC_EXCLUDES:
         tar_cmd.append(f"--exclude={pattern.rstrip('/')}")
     tar_cmd.extend(["-czf", "-", "."])
+    remote_unpack = f"mkdir -p {shlex.quote(remote_dest)} && tar -xzf - -C {shlex.quote(remote_dest)}"
     ssh_cmd = [
         *build_ssh_base_args(session),
         REMOTE_HOST,
-        "bash", "-lc",
-        f"mkdir -p {shlex.quote(remote_dest)} && tar -xzf - -C {shlex.quote(remote_dest)}",
+        f"bash -lc {shlex.quote(remote_unpack)}",
     ]
     with subprocess.Popen(tar_cmd, cwd=str(src), env=env, stdout=subprocess.PIPE) as producer:
         assert producer.stdout is not None

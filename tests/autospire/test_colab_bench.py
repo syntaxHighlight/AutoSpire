@@ -99,6 +99,28 @@ def test_ensure_drive_mounted_skips_in_non_tty_and_handles_timeout(monkeypatch: 
     assert mod.ensure_drive_mounted("autospire-l4") is False
 
 
+def test_ssh_exec_quotes_bash_command_as_single_remote_argument(monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _load_colab_bench()
+    seen: list[list[str]] = []
+
+    class _Ok:
+        returncode = 0
+        stdout = "OK\n"
+        stderr = ""
+
+    def fake_run(cmd: list[str], **kw: Any) -> Any:
+        seen.append(cmd)
+        return _Ok()
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    mod.ssh_exec("autospire-l4", "mkdir -p '/content/autospire' && echo 'a b'")
+    assert len(seen) == 1
+    # OpenSSH concatenates remote argv with spaces, so bash -lc <script> must be one quoted string.
+    assert seen[0][-2] == "root@colab-runtime"
+    assert seen[0][-1].startswith("bash -lc ")
+    assert "'mkdir -p " in seen[0][-1]
+
+
 def test_format_ab_summary_computes_deltas_and_rejects_mismatched_openings() -> None:
     mod = _load_colab_bench()
     base = {
