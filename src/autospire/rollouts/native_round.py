@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from math import ceil
+from threading import Condition, Thread
 from time import perf_counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from autospire.engine.native_rollout import NativeRollout, Root
 from autospire.engine.session import RecipeChoicePrefix
@@ -113,6 +114,7 @@ class Stream:
     refills: AsyncIterator[Sequence[GrpoGroupPlan]]
     on_slot_finished: Callable[[], None]
     on_sealed: Callable[[GrpoGroupPlan, list[tuple[_Attempt, str | None]]], None]
+    on_release_ready: Callable[[Callable[[Sequence[str]], None]], None] | None = None
 
 
 async def capture(
@@ -131,29 +133,92 @@ async def capture(
     )
     loop = asyncio.get_running_loop()
     completed: dict[str, tuple[_Attempt, str | None]] = {}
+    slot_by_run_id: dict[str, int] = {}
+    if stream is not None and stream.on_release_ready is not None:
+        def release_runs(run_ids: Sequence[str]) -> None:
+            slots = [slot_by_run_id.pop(rid) for rid in run_ids if rid in slot_by_run_id]
+            if slots:
+                engine.release_slots(slots)
 
-    # Only leased nonterminal slots need feedback. A submission wakes the
-    # consumer even when its originating batch still has unfinished choices.
-    leased = finished = 0
-    submitted = asyncio.Event()
-    actor.set_producers(min(capacity, len(lanes)))
+        stream.on_release_ready(release_runs)
+
+    # Only leased nonterminal slots need feedback. The hot decision loop runs on
+    # direct OS threads (take -> settle -> actor -> engine.submit) and only wakes
+    # asyncio when a slot/group completes, the round ends, or an error occurs.
+    cond = Condition()
+    leased = finished = in_flight = 0
     accepting = stream is not None
+    error: BaseException | None = None
+    stop_requested = False
+    done_future: asyncio.Future[None] = loop.create_future()
+    actor.set_producers(min(capacity, len(lanes)))
 
-    async def refill(source: Stream) -> None:
-        nonlocal accepting
-        async for new_plans in source.refills:
-            added = [_Lane(plan, slot) for plan in new_plans for slot in plan.slots]
-            engine.extend(_starts(added))
-            lanes.extend(added)
-            actor.set_producers(min(capacity, len(lanes) - finished))
-            submitted.set()
-        accepting = False
-        submitted.set()
+    def _set_done(exc: BaseException | None = None) -> None:
+        if not done_future.done():
+            if exc is not None:
+                done_future.set_exception(exc)
+            else:
+                done_future.set_result(None)
+
+    def record_error(exc: BaseException) -> None:
+        nonlocal error
+        with cond:
+            if error is None:
+                error = exc
+            cond.notify_all()
+        loop.call_soon_threadsafe(_set_done, exc)
 
     def release(count: int) -> None:
         nonlocal leased
-        leased -= count
-        submitted.set()
+        with cond:
+            leased -= count
+            cond.notify_all()
+
+    def complete_in_flight() -> None:
+        nonlocal in_flight
+        with cond:
+            in_flight -= 1
+            cond.notify_all()
+
+    async def refill(source: Stream) -> None:
+        nonlocal accepting
+        try:
+            async for new_plans in source.refills:
+                added = [_Lane(plan, slot) for plan in new_plans for slot in plan.slots]
+                with cond:
+                    engine.extend(_starts(added))
+                    lanes.extend(added)
+                    remaining = len(lanes) - finished
+                    cond.notify_all()
+                actor.set_producers(min(capacity, remaining))
+        except BaseException as exc:
+            record_error(exc)
+            raise
+        finally:
+            with cond:
+                accepting = False
+                cond.notify_all()
+
+    def handle_ended(ended: list[tuple[Root, _Attempt]]) -> None:
+        try:
+            for root, result in ended:
+                lane = lanes[root.slot]
+                name = lane.slot.run_id
+                completed[name] = result, root.retry_reason
+                if stream is not None:
+                    slot_by_run_id[name] = root.slot
+                if finish is not None:
+                    finish(name)
+                lane.finished = True
+                if on_finished is not None:
+                    on_finished(len(completed))
+                if stream is not None:
+                    lane.ledger = None
+                    plan = lane.plan
+                    if all(slot.run_id in completed for slot in plan.slots):
+                        stream.on_sealed(plan, [completed.pop(slot.run_id) for slot in plan.slots])
+        except BaseException as exc:  # noqa: BLE001 - Propagate callback error to capture().
+            record_error(exc)
 
     def settle(
         batch: list[Root],
@@ -171,11 +236,11 @@ async def capture(
                     steps = lane.ledger.steps
                     layout = steps[-1].after_scene if steps else None
                     prepared.append(actor.prepare_root(lane.ledger.current, layout, lane.plan.start.character))
-            except (EngineError, RecipeError) as error:
+            except (EngineError, RecipeError) as err:
                 if root.view.outcome:
                     # A terminal trajectory is sealed. Audit errors must abort the update.
                     raise
-                failed.append((root, str(error)))
+                failed.append((root, str(err)))
                 continue
             if root.failure is not None or root.view.outcome:
                 ended.append((root, lane.finish(root, critic)))
@@ -183,63 +248,108 @@ async def capture(
                 active.append(root)
         return active, prepared, ended, failed
 
-    async def process(batch: list[Root]) -> None:
-        roots, prepared, ended, failures = await loop.run_in_executor(executor, settle, batch)
-        if failures:
-            engine.submit([r for r, _ in failures], [reason for _, reason in failures])
-            release(len(failures))
-        for root, result in ended:
-            lane = lanes[root.slot]
-            name = lane.slot.run_id
-            completed[name] = result, root.retry_reason
-            if finish is not None:
-                finish(name)
-            lane.finished = True
-            if on_finished is not None:
-                on_finished(len(completed))
-            if stream is not None:
-                lane.ledger = None
-                plan = lane.plan
-                if all(slot.run_id in completed for slot in plan.slots):
-                    stream.on_sealed(plan, [completed.pop(slot.run_id) for slot in plan.slots])
-        if not roots:
-            return
-        for root in roots:
-            if not root.position and root.attempt:
-                actor.finish(lanes[root.slot].slot.run_id)
+    use_direct_submit = hasattr(actor, "submit_roots") and "sample_batch" not in getattr(actor, "__dict__", {})
 
-        def submit(results: list[tuple[int, Choice | str]]) -> None:
-            feedback: list[tuple[int, tuple[int, ...] | None, float] | str] = []
-            selected = []
-            for i, choice in results:
-                root = roots[i]
-                selected.append(root)
-                if isinstance(choice, str):
-                    feedback.append(choice)
-                else:
-                    lanes[root.slot].sample = choice
-                    feedback.append(choice[:3])
-            engine.submit(selected, feedback)
-            release(len(selected))
+    def process_sync(batch: list[Root]) -> None:
+        handed_off = False
+        try:
+            roots, prepared, ended, failures = settle(batch)
+            if failures:
+                engine.submit([r for r, _ in failures], [reason for _, reason in failures])
+                release(len(failures))
+            if ended:
+                loop.call_soon_threadsafe(handle_ended, ended)
+            if not roots:
+                return
+            for root in roots:
+                if not root.position and root.attempt:
+                    actor.finish(lanes[root.slot].slot.run_id)
 
-        await actor.sample_batch([lanes[r.slot].request(r) for r in roots], prepared, submit=submit)
+            def submit(results: list[tuple[int, Choice | str]]) -> None:
+                if not results:
+                    return
+                feedback: list[tuple[int, tuple[int, ...] | None, float] | str] = []
+                selected = []
+                for i, choice in results:
+                    root = roots[i]
+                    selected.append(root)
+                    if isinstance(choice, str):
+                        feedback.append(choice)
+                    else:
+                        lanes[root.slot].sample = choice
+                        feedback.append(choice[:3])
+                engine.submit(selected, feedback)
+                release(len(selected))
 
-    try:
-        async with asyncio.TaskGroup() as group:
-            if stream is not None:
-                group.create_task(refill(stream))
-            while accepting or not engine.done:
-                available = min(capacity, len(lanes) - finished) - leased
-                if not available:
-                    submitted.clear()
-                    await submitted.wait()
-                    continue
+            items = [lanes[r.slot].request(r) for r in roots]
+            if use_direct_submit:
+                def on_roots(results: list[tuple[int, Choice | str]]) -> None:
+                    try:
+                        submit(results)
+                    except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
+                        record_error(exc)
+
+                def on_prefixes_done(results: list[tuple[int, Choice | str]]) -> None:
+                    try:
+                        submit(results)
+                    except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
+                        record_error(exc)
+                    finally:
+                        complete_in_flight()
+
+                def on_error(exc: Exception) -> None:
+                    record_error(exc)
+                    complete_in_flight()
+
+                handed_off = True
+                actor.submit_roots(
+                    items, prepared, on_roots=on_roots, on_prefixes_done=on_prefixes_done, on_error=on_error,
+                )
+            else:
+                def on_sample_done(fut: Future[Any]) -> None:
+                    try:
+                        exc = fut.exception()
+                        if exc is not None:
+                            record_error(exc)
+                    except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
+                        record_error(exc)
+                    finally:
+                        complete_in_flight()
+
+                handed_off = True
+                fut = asyncio.run_coroutine_threadsafe(actor.sample_batch(items, prepared, submit=submit), loop)
+                fut.add_done_callback(on_sample_done)
+        except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
+            record_error(exc)
+        finally:
+            if not handed_off:
+                complete_in_flight()
+
+    def take_loop() -> None:
+        nonlocal leased, finished, in_flight
+        try:
+            while True:
+                with cond:
+                    if error is not None or stop_requested:
+                        break
+                    if not accepting and engine.done:
+                        if in_flight == 0:
+                            break
+                        cond.wait()
+                        continue
+                    available = min(capacity, len(lanes) - finished) - leased
+                    if available <= 0:
+                        cond.wait()
+                        continue
+                    cur_leased = leased
                 width = min(actor.batch_width, available)
                 # Block only until the first completion with other work in flight.
                 # Keep both settlement workers available while Rust is advancing.
-                batch = await asyncio.to_thread(
-                    engine.take, width, 0 if leased else actor.batch_wait_seconds * 1000, wait_for_first=True,
+                batch = engine.take(
+                    width, 0 if cur_leased else actor.batch_wait_seconds * 1000, wait_for_first=True,
                 )
+                if not batch:
+                    continue
                 # Rust refills terminal lanes immediately. Reclaim Actor slots
                 # before a replacement can overtake slow trajectory settlement.
                 terminal = 0
@@ -248,22 +358,53 @@ async def capture(
                         actor.release_slot(lanes[root.slot].slot.run_id)
                         terminal += 1
                         if stream is not None:
-                            stream.on_slot_finished()
-                leased += len(batch) - terminal
-                finished += terminal
-                if terminal and len(lanes) - finished < capacity:
-                    actor.set_producers(len(lanes) - finished)
+                            loop.call_soon_threadsafe(stream.on_slot_finished)
+                with cond:
+                    leased += len(batch) - terminal
+                    finished += terminal
+                    remaining = len(lanes) - finished
+                if terminal and remaining < capacity:
+                    if use_direct_submit:
+                        actor.set_producers(remaining)
+                    else:
+                        loop.call_soon_threadsafe(actor.set_producers, remaining)
                     if on_producers is not None:
-                        on_producers(len(lanes) - finished)
-                # Split settlement only across available workers, independently
-                # of device width. The actor coalesces their results.
-                stride = ceil(len(batch) / workers.settle) if len(batch) == available else len(batch)
+                        loop.call_soon_threadsafe(on_producers, remaining)
+                # Split settlement across available workers so large batches settle
+                # and prepare_root() in parallel instead of serially on one thread.
+                stride = max(2, ceil(len(batch) / workers.settle)) if workers.settle > 1 and len(batch) >= 4 else len(batch)
                 for start in range(0, len(batch), stride):
-                    group.create_task(process(batch[start:start + stride]))
+                    sub = batch[start:start + stride]
+                    with cond:
+                        in_flight += 1
+                    executor.submit(process_sync, sub)
+        except BaseException as exc:  # noqa: BLE001 - Propagate take thread error to capture().
+            if not stop_requested:
+                record_error(exc)
+        finally:
+            loop.call_soon_threadsafe(_set_done, error)
+
+    refill_task: asyncio.Task[None] | None = None
+    take_thread = Thread(target=take_loop, name="autospire-take", daemon=True)
+    take_thread.start()
+    try:
+        if stream is not None:
+            refill_task = asyncio.create_task(refill(stream))
+        await done_future
+        if refill_task is not None:
+            await refill_task
+        await asyncio.to_thread(take_thread.join)
         return completed, dict(engine.stats())
     finally:
+        if refill_task is not None and not refill_task.done():
+            refill_task.cancel()
+            await asyncio.gather(refill_task, return_exceptions=True)
+        with cond:
+            stop_requested = True
+            cond.notify_all()
+        await asyncio.to_thread(engine.close)
+        await asyncio.to_thread(take_thread.join)
         if finish is not None:
             for lane in lanes:
                 if not lane.finished:
                     finish(lane.slot.run_id)
-        await asyncio.to_thread(engine.close)

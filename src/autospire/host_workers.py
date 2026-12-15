@@ -14,8 +14,8 @@ class HostWorkers:
 def host_workers() -> HostWorkers:
     cpus = os.process_cpu_count() or 1
     if cpus == 12:
-        # Measured on the 12-vCPU L4 host with parallel root settlement.
-        rust, settle, prepare = 3, 4, 1
+        # Unified single-pool budget on 12-vCPU L4 host (5 rust + 4 settle + 2 prepare).
+        rust, settle, prepare = 5, 4, 2
     else:
         available = max(3, (cpus - 2) // 2)
         settle = min(2, max(1, available // 2))

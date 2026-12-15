@@ -466,10 +466,12 @@ def test_online_training_writes_behavior_audit_report_on_mismatch(
             pcgrad_cap: float | None = None,
             pcgrad_stats_sink: list[torch.Tensor] | None = None,
             pcgrad_stops: tuple[int, ...] = (),
+            prepared: object | None = None,
         ) -> TrainingBatchLosses[torch.Tensor]:
+            extra = {"prepared": prepared} if prepared is not None else {}
             losses = training_losses(
                 model, requests, readout_rows=readout_rows, pcgrad_cap=pcgrad_cap, pcgrad_stats_sink=pcgrad_stats_sink,
-                pcgrad_stops=pcgrad_stops,
+                pcgrad_stops=pcgrad_stops, **extra,
             )
             return losses._replace(log_probs=torch.full_like(losses.log_probs, -inf))
 

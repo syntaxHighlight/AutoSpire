@@ -422,13 +422,16 @@ def test_stream_pool_refills_during_fence_and_commits_every_opening_once(
         def __init__(self):
             self.admitted = asyncio.Queue()
             self.live = {}
+            self.stream_calls = 0
 
         async def prepare_grpo_round(self, openings, group_size, *, policy_id, policy_seed):
             return [GrpoGroupPlan.create(EffectiveStart(
                 seed, "IRONCLAD", 0, "standard_unlocked", rng_mode=EXACT_RNG_MODE, rng_implementation=NATIVE_RNG_IMPLEMENTATION,
             ), group_size=group_size, policy_id=policy_id, policy_seed=policy_seed) for seed, _ in openings]
 
-        async def stream(self, queue, *, on_group_ready, on_slot_finished, **kwargs):
+        async def stream(self, queue, *, on_group_ready, on_slot_finished, policy_id=None, **kwargs):
+            assert policy_id is None
+            self.stream_calls += 1
             while (plan := await queue.get()) is not None:
                 self.live[plan.start.seed] = plan, on_group_ready, on_slot_finished
                 self.admitted.put_nowait(plan.start.seed)
@@ -451,6 +454,8 @@ def test_stream_pool_refills_during_fence_and_commits_every_opening_once(
         })
         collector = ControlledCollector()
         pool = GroupPool(collector, RecipeVocabulary(vocabulary, vocabulary.plan.table_size), config, False, 2, 2, 4, 10, 0)
+        shared_actor = Mock(run=run, visible_round=None)
+        ring = [VisibleRound(torch.device("cpu"), 16, 1, 8, dtype=torch.bfloat16) for _ in range(2 + lag)]
         starts = [f"GRP-A-{r}-{i}" for r in range(1, 5) for i in (1, 2)]
         opened = []
         committed = []
@@ -461,30 +466,32 @@ def test_stream_pool_refills_during_fence_and_commits_every_opening_once(
             return name
 
         async def start(v):
-            actor = Mock(run=run)
-            visible = VisibleRound(torch.device("cpu"), 16, 1, 8)
-            await pool.start(_PolicyVersion(v, v, str(v)), actor, visible, lambda: None, 4)
-            return actor
+            await pool.start(_PolicyVersion(v, v, str(v)), shared_actor, ring, lambda: None, 4)
 
         async def commit(groups):
             assert len(groups) == 2
             batch = await pool.snapshot(groups)
             assert batch is not None
-            assert len(batch._snapshots) == len({g.version.optimizer_updates for g in groups})
+            min_start = min(g.version.optimizer_updates for g in groups)
+            expected_versions = [ver for ver in pool._visible_by_version if ver >= min_start]
+            assert len(batch._snapshots) == len(expected_versions)
             committed.extend(g.plan.start.seed for g in groups)
             batch.release()
             await pool.advance(run)
 
         try:
             async with asyncio.timeout(5):
-                first_actor = await start(0)
+                await start(0)
+                v0_buf = shared_actor.visible_round
+                assert v0_buf is ring[0]
                 oldest = await admit()
                 collector.finish(await admit())
                 collector.finish(await admit())
                 fourth = await admit()
                 await commit(await pool.take(0))
-                assert first_actor.visible_round is not None
+                assert 0 in pool._visible_by_version
                 await start(1)
+                assert shared_actor.visible_round is ring[1]
                 collector.finish(fourth)
                 collector.finish(await admit())
                 sixth = await admit()
@@ -498,7 +505,7 @@ def test_stream_pool_refills_during_fence_and_commits_every_opening_once(
                     assert [g.version.optimizer_updates for g in waiting.result()] == [0, 1]
                 await commit(await waiting)
                 if lag == 1:
-                    assert first_actor.visible_round is None
+                    assert 0 not in pool._visible_by_version
                 await start(2)
                 collector.finish(sixth)
                 collector.finish(await admit())
@@ -506,16 +513,94 @@ def test_stream_pool_refills_during_fence_and_commits_every_opening_once(
                 waiting = asyncio.create_task(pool.take(2))
                 await asyncio.sleep(0)
                 if lag == 2:
-                    assert not waiting.done() and first_actor.visible_round is not None
+                    assert not waiting.done() and 0 in pool._visible_by_version
                     collector.finish(oldest)
                 await commit(await waiting)
-                assert first_actor.visible_round is None
+                assert 0 not in pool._visible_by_version
                 await start(3)
                 collector.finish(eighth)
                 await commit(await pool.take(3))
                 assert opened == starts and sorted(committed) == starts
-                assert not collector.live and not pool.workers and not pool.pending
+                assert collector.stream_calls == 1
+                assert not collector.live and not pool.pending and not pool._visible_by_version
+                assert shared_actor.visible_round is None
         finally:
             await pool.close()
+
+    asyncio.run(exercise())
+
+
+def test_capture_uses_direct_submit_roots_off_event_loop(
+    vocabulary: InstalledVocabulary, tmp_path: Path,
+) -> None:
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import get_ident
+
+    from autospire.config import ModelConfig
+    from autospire.engine.session import EngineOptions
+    from autospire.recipes import RecipeVocabulary
+    from autospire.rollouts.native_round import capture
+    from autospire.rollouts.recipe_collection import RecipeCollector
+    from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
+
+    async def exercise() -> None:
+        loop_thread = get_ident()
+        vocab = RecipeVocabulary(vocabulary, vocabulary.plan.table_size)
+        model = recipe_policy(vocab.table_size, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
+        options = EngineOptions(repository=ROOT, fork=FORK)
+        direct_calls = 0
+
+        class DirectActorProxy:
+            def __init__(self, inner: RecipeActor) -> None:
+                self._inner = inner
+                self.batch_width = inner.batch_width
+                self.batch_wait_seconds = inner.batch_wait_seconds
+
+            def set_producers(self, count: int) -> None:
+                self.producers = count
+
+            def release_slot(self, run_id: str) -> None:
+                self._inner.release_slot(run_id)
+
+            def finish(self, run_id: str) -> None:
+                self._inner.finish(run_id)
+
+            def prepare_root(self, decision, layout, character):
+                return self._inner.prepare_root(decision, layout, character)
+
+            async def sample_batch(self, *args, **kwargs):
+                raise AssertionError("sample_batch must not be called when submit_roots is available")
+
+            def submit_roots(self, items, prepared, *, on_roots, on_prefixes_done, on_error=None) -> None:
+                nonlocal direct_calls
+                assert get_ident() != loop_thread
+                direct_calls += 1
+                results = []
+                for idx, (_, decision, _, _, _, _) in enumerate(items):
+                    routes = decision.routes
+                    assert routes is not None
+                    if routes.actions:
+                        results.append((idx, (0, None, -0.1, prepared[idx][0])))
+                    else:
+                        results.append((idx, "no_action"))
+                on_roots(results)
+                on_prefixes_done([])
+
+        async with (
+            asyncio.timeout(15),
+            RecipeCollector(options, 2) as collector,
+            RecipeActor(model, width=2, concurrency=2, wait_seconds=.001, work_limit=65536) as actor,
+        ):
+            plan = await collector.prepare_grpo("direct-submit", 2, policy_id="test")
+            proxy = DirectActorProxy(actor)
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                completed, stats = await capture(
+                    [plan], vocab, proxy, capacity=2, timeout=5.0, budget=2, critic=None,
+                    audit=False, executor=executor, on_finished=None, on_producers=None, finish=proxy.finish,
+                )
+            assert direct_calls >= 2
+            assert len(completed) == 2
+            assert stats["boundaries"] >= 2
 
     asyncio.run(exercise())

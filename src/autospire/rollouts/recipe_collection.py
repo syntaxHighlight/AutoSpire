@@ -822,11 +822,12 @@ class RecipeCollector:
 
     async def stream(
         self, plans: asyncio.Queue[GrpoGroupPlan | None], *, vocabulary: RecipeVocabulary,
-        decision_budget: int, policy_id: str, choose: RecipeActor, rollout_concurrency: int,
+        decision_budget: int, policy_id: str | None = None, choose: RecipeActor, rollout_concurrency: int,
         on_group_ready: Callable[[GrpoGroupPlan, RecipeGroupResult], None],
         on_slot_finished: Callable[[], None], debug_validation: bool = False,
+        on_release_ready: Callable[[Callable[[Sequence[str]], None]], None] | None = None,
     ) -> JSONObject:
-        """Run a frozen policy's group queue until its sentinel and all slots have drained."""
+        """Run a streaming group queue until its sentinel and all slots have drained."""
         from .native_round import Stream, capture
 
         started: dict[str, float] = {}
@@ -837,7 +838,8 @@ class RecipeCollector:
                 plan = await plans.get()
                 batch = []
                 while plan is not None:
-                    if (plan.policy_id != policy_id or plan.start.rng_mode != self.options.rng_mode
+                    if (policy_id is not None and plan.policy_id != policy_id
+                            or plan.start.rng_mode != self.options.rng_mode
                             or plan.start.rng_implementation != NATIVE_RNG_IMPLEMENTATION):
                         raise CollectionError("Streaming group does not match the frozen policy")
                     for slot in plan.slots:
@@ -869,7 +871,7 @@ class RecipeCollector:
             initial, vocabulary, choose, capacity=min(rollout_concurrency, self.concurrency),
             timeout=self.options.timeout, budget=decision_budget, critic=critic, audit=debug_validation,
             executor=self._host_executor, on_finished=None, on_producers=None, finish=choose.finish,
-            stream=Stream(batches, on_slot_finished, sealed),
+            stream=Stream(batches, on_slot_finished, sealed, on_release_ready),
         )
         return stats
 

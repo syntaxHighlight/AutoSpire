@@ -209,8 +209,7 @@ def _stream_metrics(actors: Sequence[RecipeActor]) -> JSONObject:
     triggers: Counter[str] = Counter()
     totals: JSONObject = {}
     for actor in actors:
-        stats = actor.metrics()
-        actor.reset_metrics()
+        stats = actor.take_metrics()
         widths.update(cast(dict[str, int], stats.pop("batch_widths")))
         triggers.update(cast(dict[str, int], stats.pop("batch_triggers")))
         for key, value in stats.items():
@@ -429,26 +428,22 @@ async def train_configured_online(
                 )
 
             async with make_actor() as actor, AsyncExitStack() as stack, _round_gc() as collect_between_rounds:
-                actors = [actor]
                 pool = None
                 if streaming:
-                    for _ in range(max_policy_lag):
-                        actors.append(await stack.enter_async_context(make_actor()))
                     pool = GroupPool(
                         collector, vocabulary, configuration, debug_validation, groups_per_round,
                         group_size, concurrency, training_seed, version.completed_rounds * groups_per_round,
                     )
                     stack.push_async_callback(pool.close)
-                    if actor.graphs is not None:
-                        actor.graphs.peers = [a.graphs for a in actors[1:] if a.graphs is not None]
                 # Reserve every version slot before any planning so the memory
                 # budget includes the full lookahead allocation from round one.
                 visible_ring: list[VisibleRound] = []
                 if learner.stream is not None and options.critic_value_weight:
-                    for index in range(1 + max_policy_lag):
-                        writer = actors[index] if streaming else actor
-                        visible_ring.append(await writer.run(lambda: VisibleRound(
+                    ring_size = (2 + max_policy_lag) if streaming else (1 + max_policy_lag)
+                    for _ in range(ring_size):
+                        visible_ring.append(await actor.run(lambda: VisibleRound(
                             model.device, model.entities.width, model.history.slots, planned_runs * 4096,
+                            dtype=model.entities.compute_dtype,
                         )))
                 if max_policy_lag:
                     await actor.run(actor.model.scene.begin_graph_warmup)
@@ -604,16 +599,14 @@ async def train_configured_online(
                 async def stream_batch(round_index: int, since: float) -> _OnlineBatch:
                     assert pool is not None
                     current = snapshot.version
-                    slot = (current.optimizer_updates - version.optimizer_updates) % len(actors)
-                    owner = actors[slot]
-                    await install(snapshot, owner)
+                    await install(snapshot, actor)
                     through = rounds
                     if configuration.evaluation is not None:
                         every = integer(configuration.evaluation, "everyRounds")
                         through = min(rounds, ((round_index - 1) // every + 1) * every)
                     emit({"type": "rloo_round_started", "round": round_index, "planned_runs": planned_runs})
                     await pool.start(
-                        current, owner, visible_ring[slot] if visible_ring else None,
+                        current, actor, visible_ring or None,
                         lambda: curriculum if scheduled_openings else None, through,
                     )
                     selected = await pool.take(current.optimizer_updates)
@@ -630,11 +623,11 @@ async def train_configured_online(
                         write_evidence(directory / "summary.json", result.manifest)
                         results.append(result)
                     visible = await pool.snapshot(selected)
-                    stats = _stream_metrics(actors)
+                    stats = _stream_metrics((actor,))
                     groups, auxiliary, sources, summary, observations = _round_objectives(
                         results, plans, round_index=round_index, batching=stats, emit=emit, track_curriculum=curriculum_enabled,
                     )
-                    compiled = await owner.run(owner.model.scene_compile_metrics)
+                    compiled = await actor.run(actor.model.scene_compile_metrics)
                     return _OnlineBatch(
                         versions[0], versions, attempt, since, perf_counter(), memory_peak(),
                         groups, auxiliary, sources, summary, stats, compiled, observations, visible,
@@ -797,9 +790,6 @@ async def train_configured_online(
                     if sealed is not None:
                         assert learner.stream is not None
                         learner.stream.wait_event(sealed)
-                        for peer in actors[1:]:
-                            await peer.run(lambda: torch.cuda.current_stream().wait_event(sealed))
-                            await peer.run(peer.model.scene.seal_cuda_graphs)
 
                 committing: asyncio.Task[_PolicySnapshot] | None = None
                 try:
@@ -808,10 +798,6 @@ async def train_configured_online(
                     previous_update = (last_commit, last_commit)
                     warming = bool(max_policy_lag)
                     if pool is not None:
-                        for peer in actors[1:]:
-                            await install(snapshot, peer)
-                            if learner.stream is not None:
-                                await peer.run(lambda: torch.cuda.current_stream().synchronize())
                         actor.reset_metrics()
                     capture_since = last_commit
                     for round_index in range(version.completed_rounds + 1, rounds + 1):
