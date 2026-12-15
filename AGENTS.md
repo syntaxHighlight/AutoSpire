@@ -19,3 +19,8 @@
 - 项目配置见 [Gnosis 配置](.gnosis/project.json)。内核、schema 和引擎按改动范围选择验证入口，见 [README](README.md) 和 [引擎文档](docs/engine.md)。
 - 工单使用 `issues/` 下的本地 Markdown。创建、读取或更新任务前，读取 [工单约定](docs/agents/issue-tracker.md)。分诊时读取 [分诊状态](docs/agents/triage-labels.md)。
 - 调查领域概念或修改相关实现前，读取 [领域文档约定](docs/agents/domain.md)。规格放在 `specs/`，报告放在 `reports/`。
+
+## Git 提交约定
+
+- 完成改动并完成必要验证后，可直接按意图分组执行本地 `git commit`，无需每次再向用户确认。
+- `git push`、改写已推送历史、强制重置等破坏性或对外同步的 Git 操作仍须先获得用户明确授权；提交时避开范围外未跟踪目录（如 `.agents/`）。
