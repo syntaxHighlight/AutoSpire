@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -164,9 +165,12 @@ def build_bench_command(remote_out: str, spec: BenchSpec) -> list[str]:
     return cmd
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
 def parse_active_sessions(output: str) -> set[str]:
     sessions: set[str] = set()
-    for raw in output.splitlines():
+    for raw in _ANSI_RE.sub("", output).splitlines():
         line = raw.strip()
         if not line or line.startswith("─") or line.startswith("╭") or line.startswith("╰"):
             continue
@@ -189,10 +193,16 @@ def parse_active_sessions(output: str) -> set[str]:
 
 
 def list_active_sessions() -> set[str]:
-    proc = subprocess.run(["colab", "sessions"], capture_output=True, text=True, timeout=30)
-    if proc.returncode != 0:
-        return set()
-    return parse_active_sessions(proc.stdout + "\n" + proc.stderr)
+    for attempt in range(3):
+        try:
+            proc = subprocess.run(["colab", "sessions"], capture_output=True, text=True, timeout=30)
+            if proc.returncode == 0:
+                return parse_active_sessions(proc.stdout + "\n" + proc.stderr)
+        except subprocess.TimeoutExpired:
+            pass
+        if attempt < 2:
+            time.sleep(1)
+    return set()
 
 
 def acquire_session(
