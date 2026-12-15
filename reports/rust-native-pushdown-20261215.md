@@ -22,7 +22,7 @@
 
 ## 3. Colab L4 同机配对验证结果 (`base 4ec25592` vs `next`)
 
-- **环境**：Colab NVIDIA L4 (23034 MiB), 12 vCPU, Python 3.12；`/content/base` 与 `/content/next` 独立编译 Rust 库并隔离 `PYTHONPATH`。
+- **环境**：Colab NVIDIA L4 (23034 MiB), 12 vCPU, Python 3.14.10 free-threaded (`PYTHON_GIL=0`)；`/content/base` 与 `/content/next` 独立编译 Rust 库并隔离 `PYTHONPATH`。
 - **单元测试**：本地 47 passed / 3 skipped；L4 11 个测试文件 **229 passed / 3 skipped**（46.81s）。
 - **结构化原始数据**：[rust-native-pushdown-20261215.json](file:///Users/unlikely/projects/AutoSpire/reports/rust-native-pushdown-20261215.json)
 

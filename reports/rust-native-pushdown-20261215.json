@@ -1,6 +1,6 @@
 {
   "date": "2026-12-15",
-  "hardware": "Colab NVIDIA L4 (23034 MiB), 12 vCPU, Python 3.12",
+  "hardware": "Colab NVIDIA L4 (23034 MiB), 12 vCPU, Python 3.14.10 free-threaded (PYTHON_GIL=0)",
   "base_commit": "4ec25592",
   "bench_root_next": {
     "update_seconds": 13.227222573999995,
