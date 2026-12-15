@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import ctypes as ct
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from collections.abc import Set as AbstractSet
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, overload
 
@@ -115,6 +116,76 @@ class _Pairs(Sequence[tuple[int, int]]):
         return hash(tuple(self))
 
 
+class _IntSeq(Sequence[int]):
+    """Zero-copy lazy Sequence[int] over a 1D NumPy integer array (avoids hot-path .tolist())."""
+
+    __slots__ = ("array",)
+
+    def __init__(self, array: np.ndarray) -> None:
+        self.array = array
+
+    def __len__(self) -> int:
+        return int(self.array.size)
+
+    @overload
+    def __getitem__(self, index: int) -> int: ...
+    @overload
+    def __getitem__(self, index: slice) -> tuple[int, ...]: ...
+    def __getitem__(self, index: int | slice) -> int | tuple[int, ...]:
+        if isinstance(index, slice):
+            return tuple(self.array[index].tolist())
+        return int(self.array[index])
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(self.array.tolist())
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _IntSeq):
+            return bool(np.array_equal(self.array, other.array))
+        if isinstance(other, Sequence) and not isinstance(other, (str, bytes)):
+            return tuple(self.array.tolist()) == tuple(other)
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(tuple(self.array.tolist()))
+
+
+class _IntSet(AbstractSet[int]):
+    """Zero-copy lazy Set[int] over a 1D NumPy integer array (avoids hot-path frozenset)."""
+
+    __slots__ = ("array", "_cache")
+
+    def __init__(self, array: np.ndarray) -> None:
+        self.array = array
+        self._cache: frozenset[int] | None = None
+
+    def _frozen(self) -> frozenset[int]:
+        if self._cache is None:
+            self._cache = frozenset(self.array.tolist())
+        return self._cache
+
+    def __len__(self) -> int:
+        return int(self.array.size)
+
+    def __contains__(self, item: object) -> bool:
+        if not isinstance(item, int):
+            return False
+        return bool(np.any(self.array == item)) if self.array.size <= 32 else (item in self._frozen())
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(self._frozen())
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _IntSet):
+            return self._frozen() == other._frozen()
+        if isinstance(other, AbstractSet):
+            return self._frozen() == other
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(self._frozen())
+
+
 class _Reader:
     def __init__(self, storage: object, view: _View) -> None:
         self.data = _array(storage, view.data, view.length, np.int64)
@@ -126,20 +197,20 @@ class _Reader:
         self.offset += 1
         return int(self.data[self.offset - 1])
 
-    def rows(self) -> tuple[int, ...] | None:
+    def rows(self) -> _IntSeq | None:
         length = self.scalar()
         if length < 0:
             return None
         self.offset += length
-        return tuple(self.data[self.offset-length:self.offset].tolist())
+        return _IntSeq(self.data[self.offset-length:self.offset])
 
-    def rows_with_array(self) -> tuple[tuple[int, ...] | None, NDArray[np.int64] | None]:
+    def rows_with_array(self) -> tuple[_IntSeq | None, NDArray[np.int64] | None]:
         length = self.scalar()
         if length < 0:
             return None, None
         self.offset += length
         arr = self.data[self.offset-length:self.offset]
-        return tuple(arr.tolist()), arr
+        return _IntSeq(arr), arr
 
     def columns(self, width: int) -> np.ndarray:
         length = self.scalar()
@@ -248,7 +319,7 @@ def scene_layout_from_raw(
     )
     return SceneLayout(
         count, retained, positions, layout_folds, layout_relations, layout_tags, layout_map_edges,
-        layout_hops, frozenset(actions), depth, NativeScene(frame, storage, view, count, actor_encoding),
+        layout_hops, _IntSet(actions.array), depth, NativeScene(frame, storage, view, count, actor_encoding),
     )
 
 

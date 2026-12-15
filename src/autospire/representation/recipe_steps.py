@@ -75,7 +75,7 @@ def forced_recipe_action(decision: DecisionRecipes) -> tuple[int, RecipeSelectio
     return (0, tuple(sorted(range(size), key=ranks.__getitem__))) if len(set(ranks)) == size else None
 
 
-def selected_rows(group: RecipeRowGroup, rows: tuple[int, ...]) -> RecipeRowGroup:
+def selected_rows(group: RecipeRowGroup, rows: Sequence[int]) -> RecipeRowGroup:
     """Borrow consecutive spans, preserving requested order and repeated indices."""
     if not rows:
         return SegmentedRecipeRows(0, ())
@@ -152,8 +152,8 @@ class PreparedRecipeDecision:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ObservedSectionRows:
-    before: tuple[int, ...]
-    after: tuple[int, ...]
+    before: Sequence[int]
+    after: Sequence[int]
     # A slot identifies the same published block on both sides of this transition.
     # Borrow the native [slot, position] pairs without creating a tuple per changed row.
     before_positions: NDArray[np.uint32]
@@ -324,9 +324,9 @@ class RecipeStep:
     after_scene: SceneLayout = field(init=False, repr=False)
     target_encoding: SceneEncoding | None = field(init=False, repr=False)
     target_recipes: RecipeRowGroup | None = field(init=False, repr=False)
-    visible_before_rows: tuple[int, ...] = field(init=False, repr=False)
-    visible_target_rows: tuple[int, ...] = field(init=False, repr=False)
-    visible_removed_rows: tuple[int, ...] = field(init=False, repr=False)
+    visible_before_rows: Sequence[int] = field(init=False, repr=False)
+    visible_target_rows: Sequence[int] = field(init=False, repr=False)
+    visible_removed_rows: Sequence[int] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         routes = self.decision.routes

@@ -325,7 +325,7 @@ def history_indices(descriptors: NDArray[np.int64]) -> tuple[NDArray[np.int64], 
     return np.fromiter((index for col in cols for index in col), dtype=np.int64, count=sum(sizes)), sizes, longest
 
 
-type SceneSpan = tuple[int, int, int, tuple[int, ...] | None]
+type SceneSpan = tuple[int, int, int, Sequence[int] | None]
 
 
 def scene_gather(spans: Sequence[SceneSpan], slots: int, length: int) -> NDArray[np.int32]:
@@ -342,7 +342,11 @@ def scene_gather(spans: Sequence[SceneSpan], slots: int, length: int) -> NDArray
             output[cursor:cursor + indices.size] = indices
             cursor += indices.size
         return output
-    arrays = [None if rows is None else np.asarray(rows, dtype=np.int32) for _, _, _, rows in spans]
+    arrays = [
+        None if rows is None
+        else np.asarray(getattr(rows, "array", rows), dtype=np.int32)
+        for _, _, _, rows in spans
+    ]
     descriptors = (_Scene * len(spans))()
     for i, ((readout, start, stop, _), array) in enumerate(zip(spans, arrays, strict=True)):
         descriptors[i] = _Scene(readout, start, stop, None if array is None else array.ctypes.data,

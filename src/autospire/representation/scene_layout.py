@@ -3,6 +3,7 @@
 from bisect import bisect_left
 from collections import defaultdict, deque
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -66,8 +67,8 @@ class _CompiledSceneEdges:
 @dataclass(frozen=True, slots=True)
 class SceneEncoding:
     row_count: int
-    input_rows: tuple[int, ...] | None
-    output_rows: tuple[int, ...] | None
+    input_rows: Sequence[int] | None
+    output_rows: Sequence[int] | None
     folds: tuple[Sequence[RecipeRelation], ...]
     relations: Sequence[RecipeRelation]
     owner_tags: Sequence[tuple[int, int]] = ()
@@ -91,14 +92,14 @@ class SceneEncoding:
 @dataclass(frozen=True, slots=True)
 class SceneLayout:
     row_count: int
-    retained: tuple[int, ...] | None
-    positions: tuple[int, ...]
+    retained: Sequence[int] | None
+    positions: Sequence[int]
     folds: tuple[Sequence[RecipeRelation], ...]
     relations: Sequence[RecipeRelation]
     owner_tags: Sequence[tuple[int, int]] = ()
     map_edges: Sequence[tuple[int, int]] = ()
     map_hops: int = 0
-    action_rows: frozenset[int] = frozenset()
+    action_rows: AbstractSet[int] = frozenset()
     noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH
     _native: NativeScene | None = field(default=None, repr=False, compare=False, hash=False)
 
@@ -126,7 +127,7 @@ class SceneLayout:
         return self._encoding(rows)
 
     def _encoding(
-        self, output_rows: tuple[int, ...], action_rows: frozenset[int] = frozenset(),
+        self, output_rows: Sequence[int], action_rows: AbstractSet[int] = frozenset(),
     ) -> SceneEncoding:
         readouts = set(output_rows) | action_rows
         # Bidirectional relations read pre-message rows, so a 1-hop neighborhood

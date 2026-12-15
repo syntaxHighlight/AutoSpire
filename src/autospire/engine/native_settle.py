@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -10,6 +11,7 @@ from autospire.engine.native_ext import load_native_extension
 from autospire.engine.native_routes import history_from_raw, selected_rows_from_raw
 from autospire.engine.native_scene import (
     SYMBOLS,
+    _IntSeq,
     _View,
     scene_encoding_from_raw,
     scene_layout_from_raw,
@@ -42,9 +44,9 @@ def settle_step(
     SceneLayout,
     SceneEncoding | None,
     RecipeRowGroup | None,
-    tuple[int, ...],
-    tuple[int, ...],
-    tuple[int, ...],
+    Sequence[int],
+    Sequence[int],
+    Sequence[int],
     RecipeRows,
     RecipeRows,
     RecipeRows,
@@ -116,9 +118,9 @@ def settle_step(
     after_view, after_storage = _raw_to_view(settled.after_view)
     after_scene = scene_layout_from_raw(after_frame, after_storage, after_view, scene.noncombat_map_depth)
 
-    visible_before = tuple(settled.visible_before_rows)
-    visible_target = tuple(settled.visible_target_rows)
-    visible_removed = tuple(settled.visible_removed_rows)
+    visible_before = _IntSeq(settled.visible_before_rows)
+    visible_target = _IntSeq(settled.visible_target_rows)
+    visible_removed = _IntSeq(settled.visible_removed_rows)
 
     target_encoding: SceneEncoding | None = None
     target_recipes: RecipeRowGroup | None = None

@@ -105,9 +105,9 @@ def test_probe_replays_real_sampler_with_synthetic_history_and_prefix(monkeypatc
                 prefix = await actor.run(lambda w=width: actor.replay(w, 1, unused, prefix=True))
                 assert root["history_widths"]["min"] == width
                 assert set(root["stages"]) == {"root", "root_sample", "root_readback", "history"}
-                assert set(prefix["stages"]) == {"prefix_sample_with_probability_readback", "prefix_logp_readback"}
+                assert set(prefix["stages"]) == {"prefix_sample_with_probability_readback"}
                 assert root["roots_per_second"] > 0 and prefix["prefixes_per_second"] > 0
-                assert prefix["stages"]["prefix_logp_readback"]["host_ms"]["count"] == 256 // width
+                assert prefix["stages"]["prefix_sample_with_probability_readback"]["host_ms"]["count"] == 256 // width
                 assert root["distinct_measured_roots"] == prefix["distinct_measured_prefixes"] == 256
                 assert root["cuda_stream_ms"] == {"count": 0}
             assert actor.seen == actor.prefix_seen == 1

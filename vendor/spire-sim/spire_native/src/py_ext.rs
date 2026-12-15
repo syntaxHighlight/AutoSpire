@@ -11,6 +11,7 @@ use crate::training::{
     static_pack::{
         pack_static_actions_into as rust_pack_static_actions_into,
         pack_static_history_into as rust_pack_static_history_into,
+        pack_static_scene_into as rust_pack_static_scene_into,
         pack_static_scene_tiles_into as rust_pack_static_scene_tiles_into,
     },
 };
@@ -72,18 +73,18 @@ impl PySettledStep {
     }
 
     #[getter]
-    fn visible_before_rows(&self) -> Vec<i64> {
-        self.inner.visible_before_rows.clone()
+    fn visible_before_rows<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<i64>> {
+        PyArray1::from_slice(py, &self.inner.visible_before_rows)
     }
 
     #[getter]
-    fn visible_target_rows(&self) -> Vec<i64> {
-        self.inner.visible_target_rows.clone()
+    fn visible_target_rows<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<i64>> {
+        PyArray1::from_slice(py, &self.inner.visible_target_rows)
     }
 
     #[getter]
-    fn visible_removed_rows(&self) -> Vec<i64> {
-        self.inner.visible_removed_rows.clone()
+    fn visible_removed_rows<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<i64>> {
+        PyArray1::from_slice(py, &self.inner.visible_removed_rows)
     }
 
     #[getter]
@@ -301,6 +302,70 @@ fn pack_static_history_into<'py>(
     ))
 }
 
+#[pyfunction]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn pack_static_scene_into<'py>(
+    rows: usize,
+    total_rows: usize,
+    max_tag: i64,
+    fold_levels: Vec<
+        Vec<(
+            PyReadonlyArray1<'py, i64>,
+            PyReadonlyArray1<'py, i64>,
+            PyReadonlyArray1<'py, i64>,
+            PyReadonlyArray1<'py, f32>,
+            i64,
+        )>,
+    >,
+    owners: Vec<(PyReadonlyArray1<'py, i64>, PyReadonlyArray1<'py, i64>, i64)>,
+    maps: Vec<Vec<(PyReadonlyArray1<'py, i64>, PyReadonlyArray1<'py, i64>, i64)>>,
+    relations: Vec<(
+        PyReadonlyArray1<'py, i64>,
+        PyReadonlyArray1<'py, i64>,
+        PyReadonlyArray1<'py, i64>,
+        PyReadonlyArray1<'py, f32>,
+        i64,
+    )>,
+    mut out_edges: PyReadwriteArray1<'py, i32>,
+    mut out_weights: PyReadwriteArray1<'py, f32>,
+) -> PyResult<bool> {
+    let mut folds_ref = Vec::with_capacity(fold_levels.len());
+    for lvl in &fold_levels {
+        let mut parts = Vec::with_capacity(lvl.len());
+        for (s, t, k, p, b) in lvl {
+            parts.push((s.as_slice()?, t.as_slice()?, k.as_slice()?, p.as_slice()?, *b));
+        }
+        folds_ref.push(parts);
+    }
+    let mut owners_ref = Vec::with_capacity(owners.len());
+    for (r, v, b) in &owners {
+        owners_ref.push((r.as_slice()?, v.as_slice()?, *b));
+    }
+    let mut maps_ref = Vec::with_capacity(maps.len());
+    for hop in &maps {
+        let mut parts = Vec::with_capacity(hop.len());
+        for (p, c, b) in hop {
+            parts.push((p.as_slice()?, c.as_slice()?, *b));
+        }
+        maps_ref.push(parts);
+    }
+    let mut rels_ref = Vec::with_capacity(relations.len());
+    for (s, t, k, p, b) in &relations {
+        rels_ref.push((s.as_slice()?, t.as_slice()?, k.as_slice()?, p.as_slice()?, *b));
+    }
+    Ok(rust_pack_static_scene_into(
+        rows,
+        total_rows,
+        max_tag,
+        &folds_ref,
+        &owners_ref,
+        &maps_ref,
+        &rels_ref,
+        out_edges.as_slice_mut()?,
+        out_weights.as_slice_mut()?,
+    ))
+}
+
 #[pymodule(gil_used = false)]
 fn _spire_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySettledStep>()?;
@@ -311,5 +376,6 @@ fn _spire_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pack_static_actions_into, m)?)?;
     m.add_function(wrap_pyfunction!(pack_static_scene_tiles_into, m)?)?;
     m.add_function(wrap_pyfunction!(pack_static_history_into, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_static_scene_into, m)?)?;
     Ok(())
 }

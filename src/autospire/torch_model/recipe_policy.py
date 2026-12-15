@@ -294,6 +294,7 @@ class PreparedRootBatch:
     settled: tuple[list[int], list[int], PackedSettledBatch] | None
     transfer: ColumnTransfer | None = None
     uploaded: DeviceColumns | None = None
+    raw_scene_layouts: tuple[SceneEncoding, ...] | None = None
 
     def packed_entities(self) -> PreparedRecipeBatch:
         """Only eager execution needs a contiguous, unpadded entity batch."""
@@ -576,8 +577,13 @@ class RecipePolicy(nn.Module):
             table_size, width, compute_dtype, embedding_width=embedding_width, embedding_precision=embedding_precision,
             embedding_normalization=embedding_normalization,
         )
-        self._operation_ids = validate_symbols(operations)
-        self._role_ids = validate_symbols(roles)
+        from autospire.engine.native_routes import _OPERATIONS as _NATIVE_OPS
+        from autospire.engine.native_routes import _ROLES as _NATIVE_ROLES
+
+        op_ids = validate_symbols(operations)
+        role_ids = validate_symbols(roles)
+        self._operation_ids = _NATIVE_OPS if op_ids == _NATIVE_OPS else op_ids
+        self._role_ids = _NATIVE_ROLES if role_ids == _NATIVE_ROLES else role_ids
         self._category_ids = validate_symbols(categories)
         self.noncombat_map_depth = noncombat_map_depth
         self.logit_softcap = logit_softcap
@@ -1037,7 +1043,11 @@ class RecipePolicy(nn.Module):
         *, resident: bool = False,
     ) -> PreparedRootBatch:
         layouts = [item.encoding for item in items]
-        scene = self.scene_encoder.prepare(layouts)
+        if resident:
+            scene_starts = tuple(accumulate((layout.row_count for layout in layouts), initial=0))
+            scene = PreparedScene(scene_starts, None, [], None, [], [], None, [], None)
+        else:
+            scene = self.scene_encoder.prepare(layouts)
         characters = [self.resolve_character(item.character) for item in items] if self.has_character_experts else None
         plan = plan_scene_gather(layouts, scene.starts, self.history.slots, characters=characters)
         actions = pack_decision_actions(
@@ -1052,7 +1062,10 @@ class RecipePolicy(nn.Module):
             history = self.history.prepare_steps(settled[2].boundaries, records=records)
         if resident:
             parts = tuple(item.entities for item in items)
-            return PreparedRootBatch(parts, scene, plan, actions, sampling, history, None, settled)
+            return PreparedRootBatch(
+                parts, scene, plan, actions, sampling, history, None, settled,
+                raw_scene_layouts=tuple(layouts),
+            )
         attention = PackedSceneAttention.for_layout(
             plan.starts, head_width=self._head_width, dtype=self.entities.compute_dtype, device=self.device,
         ).prepare()

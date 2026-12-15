@@ -246,6 +246,55 @@ class SceneEncoder(nn.Module):
         """Encode leaf folds, owner tags, map topology, bidirectional relations, and output norm."""
         return self.encode_prepared(self.prepare(layouts), entities)
 
+    def prepare_static_into(
+        self, layouts: Sequence[SceneEncoding], rows: int,
+        out: tuple[NDArray[np.int32], NDArray[np.float32]],
+    ) -> PreparedScene | None:
+        """Single-pass Rust direct pack into pinned _Host (edges, weights) without intermediate relocate/bincount."""
+        from autospire.engine.native_ext import load_native_extension
+
+        try:
+            ext = load_native_extension()
+        except FileNotFoundError:
+            return None
+        starts = tuple(accumulate((layout.row_count for layout in layouts), initial=0))
+        total_rows = starts[-1]
+        if total_rows >= rows:
+            return None
+        compiled_list = [_compile_scene_edges(layout, self._relation_ids) for layout in layouts]
+        max_depth = max((len(c.fold_depths) for c in compiled_list), default=0)
+        if max_depth > 3:
+            return None
+        fold_levels: list[list[tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64], NDArray[np.float32], int]]] = [
+            [] for _ in range(max_depth)
+        ]
+        owners: list[tuple[NDArray[np.int64], NDArray[np.int64], int]] = []
+        max_tag = -1
+        max_hops = max((c.map_hops for c in compiled_list), default=0)
+        if max_hops > 3:
+            return None
+        maps: list[list[tuple[NDArray[np.int64], NDArray[np.int64], int]]] = [[] for _ in range(max_hops)]
+        relations: list[tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64], NDArray[np.float32], int]] = []
+        for comp, start in zip(compiled_list, starts[:-1], strict=True):
+            for d, level in enumerate(comp.fold_depths):
+                if level is not None:
+                    fold_levels[d].append((*level, start))
+            if comp.tag_rows is not None and comp.tag_vals is not None:
+                owners.append((comp.tag_rows, comp.tag_vals, start))
+                if comp.max_tag > max_tag:
+                    max_tag = comp.max_tag
+            if comp.map_src is not None and comp.map_dst is not None:
+                for h in range(comp.map_hops):
+                    maps[h].append((comp.map_src, comp.map_dst, start))
+            if comp.rel_src is not None and comp.rel_tgt is not None and comp.rel_kind is not None and comp.rel_pos_mod is not None:
+                relations.append((comp.rel_src, comp.rel_tgt, comp.rel_kind, comp.rel_pos_mod, start))
+        ok = ext.pack_static_scene_into(
+            rows, total_rows, max_tag, fold_levels, owners, maps, relations, out[0], out[1],
+        )
+        if not ok:
+            return None
+        return replace(_scene_bucket(rows), indices=out[0], weights=out[1])
+
     def prepare(self, layouts: Sequence[SceneEncoding]) -> PreparedScene:
         """Relocate CPU columns and compute degree weights before device dispatch."""
         starts = tuple(accumulate((layout.row_count for layout in layouts), initial=0))

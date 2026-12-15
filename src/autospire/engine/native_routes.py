@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ctypes as ct
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -55,7 +55,12 @@ def action_routes(
     from autospire.representation.recipe_steps import ActionRoutes, OperandRoutes
 
     frame = decision.native_frame
-    if frame is None or not frame.view.owner or operation_ids != _OPERATIONS or role_ids != _ROLES:
+    if (
+        frame is None
+        or not frame.view.owner
+        or (operation_ids is not _OPERATIONS and operation_ids != _OPERATIONS)
+        or (role_ids is not _ROLES and role_ids != _ROLES)
+    ):
         return None
     layout = None
     if ordinal is None:
@@ -150,8 +155,8 @@ def history_from_raw(
 def compact_history(
     decision: DecisionRecipes,
     after: DecisionRecipes,
-    before_rows: tuple[int, ...],
-    after_rows: tuple[int, ...],
+    before_rows: Sequence[int],
+    after_rows: Sequence[int],
 ) -> tuple[RecipeRows, RecipeRows, RecipeRows] | None:
     first, last = decision.native_frame, after.native_frame
     if first is None or last is None or not first.view.owner or not last.view.owner:

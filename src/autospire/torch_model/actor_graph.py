@@ -122,6 +122,9 @@ def _gathers(
     return gather, visible
 
 
+_ACTOR_GRAPH_BUCKETS = (16, 24, 32, 48, 64)
+
+
 class ActorGraphs:
     def __init__(self, model: RecipePolicy, concurrency: int, *, host_slots: int = 4) -> None:
         self.model = model
@@ -165,9 +168,11 @@ class ActorGraphs:
     def prepare(self, root: PreparedRootBatch, slots: Sequence[int], *, dedicated: bool = False) -> StaticRoot | None:
         model = self.model
         if (not model.scene.allow_cuda_graphs or not cuda_graph_enabled() or model._head_width > 64
-                or model.entities.compute_dtype != torch.bfloat16 or len(slots) > 32):
+                or model.entities.compute_dtype != torch.bfloat16):
             return None
-        batch = 16 if len(slots) <= 16 else 32
+        batch = next((b for b in _ACTOR_GRAPH_BUCKETS if len(slots) <= b), None)
+        if batch is None:
+            return None
         rows, terms = batch * 96, batch * 1536
         # Dedicated reference replays can also supply one pre-packed slab.
         parts = root.entities if isinstance(root.entities, tuple) else (root.entities,)
@@ -205,7 +210,12 @@ class ActorGraphs:
 
         try:
             views = host.views
-            scene = pad_scene(root.scene, rows, out=(views[4], views[5]))
+            if root.raw_scene_layouts is not None:
+                scene = model.scene_encoder.prepare_static_into(
+                    root.raw_scene_layouts, rows, (views[4], views[5]),
+                )
+            else:
+                scene = pad_scene(root.scene, rows, out=(views[4], views[5]))
             if scene is None:
                 if not dedicated:
                     with self._slot_lock:

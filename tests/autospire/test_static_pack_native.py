@@ -99,3 +99,58 @@ def test_pack_static_history_native_matches_numpy() -> None:
     assert nat is not None
     for a, b in zip(nat, ref, strict=True):
         assert np.array_equal(a, b)
+
+
+def test_actor_graph_dense_buckets() -> None:
+    from autospire.torch_model.actor_graph import _ACTOR_GRAPH_BUCKETS
+
+    assert _ACTOR_GRAPH_BUCKETS == (16, 24, 32, 48, 64)
+
+
+def test_pack_static_scene_direct_matches_prepare_and_pad() -> None:
+    from autospire.recipes import RecipeRelation
+    from autospire.representation.scene_layout import SceneEncoding
+    from autospire.representation.symbols import RELATIONS, validate_symbols
+    from autospire.torch_model.scene_encoder import SceneEncoder, _scene_bucket, pad_scene
+
+    rel_ids = validate_symbols(RELATIONS)
+    encoder = SceneEncoder(width=16, relation_ids=rel_ids)
+    layouts = [
+        SceneEncoding(
+            row_count=12,
+            input_rows=None,
+            output_rows=None,
+            folds=(
+                (RecipeRelation(0, 1, "effect", 0), RecipeRelation(0, 2, "parameter", 1)),
+            ),
+            relations=(RecipeRelation(3, 4, "target_damage", 0),),
+            owner_tags=((5, 1), (6, 2)),
+            map_edges=((7, 8), (8, 9)),
+            map_hops=2,
+        ),
+        SceneEncoding(
+            row_count=10,
+            input_rows=None,
+            output_rows=None,
+            folds=(
+                (RecipeRelation(1, 2, "intent", 0),),
+            ),
+            relations=(RecipeRelation(2, 3, "preview_target", 0),),
+            owner_tags=((4, 0),),
+            map_edges=((5, 6),),
+            map_hops=1,
+        ),
+    ]
+    rows = 128
+    ref_prep = encoder.prepare(layouts)
+    ref_padded = pad_scene(ref_prep, rows, out=None)
+    assert ref_padded is not None and ref_padded.indices is not None and ref_padded.weights is not None
+
+    shape = _scene_bucket(rows)
+    out_edges = np.full(sum(shape.lengths), 999, dtype=np.int32)
+    out_weights = np.full(sum(shape.sizes), 999.0, dtype=np.float32)
+    direct = encoder.prepare_static_into(layouts, rows, (out_edges, out_weights))
+    assert direct is not None and direct.indices is not None and direct.weights is not None
+    assert np.array_equal(direct.indices, ref_padded.indices)
+    assert np.allclose(direct.weights, ref_padded.weights, atol=1e-6)
+

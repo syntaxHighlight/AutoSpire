@@ -145,9 +145,11 @@ class BorrowedFrame:
         return tuple(RecipeAction(OPERATIONS[op], i, tuple(operands[i]), None) for i, op in enumerate(operations))
 
     def _observed(self) -> ObservedSectionRows:
+        from autospire.engine.native_scene import _IntSeq
+
         before, after = self.column(11, 3), self.column(12, 3)
         return ObservedSectionRows(
-            tuple(before[:, 0].tolist()), tuple(after[:, 0].tolist()),
+            _IntSeq(before[:, 0]), _IntSeq(after[:, 0]),
             before[:, 1:], after[:, 1:],
         )
 

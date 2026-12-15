@@ -445,7 +445,7 @@ def test_whole_actor_double_buffer_and_visible_permutation(cpu_actor_host: None)
     graphs.release(first)
     third = graphs.prepare(root, [0, 2, 6])
     assert third is not None and third.host is first.host
-    assert graphs.prepare(root, list(range(33))) is None
+    assert graphs.prepare(root, list(range(65))) is None
 
 
 def test_whole_actor_resident_csr(cpu_actor_host: None, monkeypatch: pytest.MonkeyPatch) -> None:

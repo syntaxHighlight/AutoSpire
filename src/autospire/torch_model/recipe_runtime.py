@@ -768,7 +768,14 @@ class RecipeActor:
                 static = self.graphs.prepare(root_plan, slots)
                 if static is None:
                     # Keep capacity misses on the packing worker too.
-                    root_plan = replace(root_plan, entities=root_plan.packed_entities())
+                    scene_prepared = (
+                        self.model.scene_encoder.prepare(root_plan.raw_scene_layouts)
+                        if root_plan.raw_scene_layouts is not None
+                        else root_plan.scene
+                    )
+                    root_plan = replace(
+                        root_plan, entities=root_plan.packed_entities(), scene=scene_prepared, raw_scene_layouts=None,
+                    )
         if prefixes:
             try:
                 prefix_plan = self.model.prepare_prefixes([request for _, _, request in prefixes])
@@ -1000,23 +1007,45 @@ class RecipeActor:
                     + sum(len(b) for b, _, _ in ready)
                 )
                 if in_flight_reqs > 0:
-                    if not stopping and len(self._pending) * 2 < width and width >= 8:
-                        if self._event_gen == gen:
-                            self._cond.wait()
-                        continue
                     available = self._producers - in_flight_reqs
                     if available > 0:
                         width = min(width, available)
                     near_full = len(self._pending) * 4 >= width * 3
-                    if sampling is not None and self._executor.stream is not None and self._wait_seconds:
-                        refill = self._sample_time - self._pack_time - 0.0005
-                        overlap_end = sampling.started + refill
-                        if refill > 0 and (near_full or overlap_end > deadline):
-                            deadline = overlap_end
+                    if ready:
+                        # GPU already has a packed batch queued; wait for fuller width.
+                        if not stopping and len(self._pending) * 2 < width and width >= 8:
+                            if self._event_gen == gen:
+                                self._cond.wait()
+                            continue
+                    elif sampling is not None and not packing and self._executor.stream is not None and self._wait_seconds:
+                        # Align packing start so the next batch lands right as GPU finishes.
+                        refill = self._sample_time - self._pack_time - 0.0003
+                        pack_by = sampling.started + refill
+                        if refill > 0 and now >= pack_by and (near_full or (width >= 16 and len(self._pending) >= max(8, width // 2))):
+                            deadline = pack_by
                             trigger = "refill_deadline"
-                    elif near_full:
+                        elif not stopping and len(self._pending) * 2 < width and width >= 8:
+                            if self._event_gen == gen:
+                                self._cond.wait()
+                            continue
+                        elif refill > 0 and (near_full or pack_by > deadline):
+                            deadline = pack_by
+                            trigger = "refill_deadline"
+                    else:
+                        if not stopping and len(self._pending) * 2 < width and width >= 8:
+                            if self._event_gen == gen:
+                                self._cond.wait()
+                            continue
+                        if near_full:
+                            deadline = now
+                            trigger = "refill_deadline"
+                else:
+                    # GPU is completely idle: dispatch promptly on dense bucket boundary (online width >= 16).
+                    if width >= 16 and len(self._pending) >= 16:
                         deadline = now
-                        trigger = "refill_deadline"
+                        trigger = "bucket_ready"
+                    elif width >= 16 and self._wait_seconds > 0.0015:
+                        deadline = min(deadline, first.queued + 0.0015)
                 del first
                 remaining = deadline - perf_counter()
                 cutoff = float("inf") if stopping or remaining <= 0 else float("-inf")
