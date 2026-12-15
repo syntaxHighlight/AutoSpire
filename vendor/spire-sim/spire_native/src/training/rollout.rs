@@ -10,12 +10,14 @@ use super::{
     Vocabulary,
 };
 use crate::{sim_create, sim_destroy, SimHandle};
+use crossbeam_channel::{bounded, Sender};
+use parking_lot::Mutex;
 use std::{
     collections::{HashMap, VecDeque},
     ffi::{c_char, CStr, CString},
     mem::MaybeUninit,
     ptr,
-    sync::{atomic::AtomicBool, mpsc, Arc, Mutex, OnceLock},
+    sync::{atomic::AtomicBool, Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -99,7 +101,7 @@ static RECLAIM_STATS: Mutex<ReclaimStats> = Mutex::new(ReclaimStats {
 
 #[no_mangle]
 pub extern "C" fn training_rollout_reclaim_stats() -> ReclaimStats {
-    *RECLAIM_STATS.lock().unwrap()
+    *RECLAIM_STATS.lock()
 }
 
 impl RoundArena {
@@ -112,7 +114,7 @@ impl RoundArena {
         let start = Instant::now();
         drop(self);
         let ns = start.elapsed().as_nanos() as u64;
-        let mut stats = RECLAIM_STATS.lock().unwrap();
+        let mut stats = RECLAIM_STATS.lock();
         stats.rounds += 1;
         stats.last_ns = ns;
         stats.peak_ns = ns.max(stats.peak_ns);
@@ -121,9 +123,9 @@ impl RoundArena {
     fn release(self) {
         // Keep deallocation off the last array's finalizer. Bounded backlog:
         // only one round may wait behind the one currently being freed.
-        static RECLAIM: OnceLock<Option<mpsc::SyncSender<RoundArena>>> = OnceLock::new();
+        static RECLAIM: OnceLock<Option<Sender<RoundArena>>> = OnceLock::new();
         let sender = RECLAIM.get_or_init(|| {
-            let (tx, rx) = mpsc::sync_channel::<RoundArena>(1);
+            let (tx, rx) = bounded::<RoundArena>(1);
             std::thread::Builder::new()
                 .name("rollout-reclaim".into())
                 .spawn(move || {
@@ -641,7 +643,7 @@ impl Rollout {
     ) -> Result<usize, String> {
         let mut done = Vec::<pool::Done>::with_capacity(width);
         let mut deadline = None;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         while state.ready.len() < width && state.running > 0 {
             let limit = if (state.leased == 0 || wait_for_first) && state.ready.is_empty() {
                 None
@@ -653,7 +655,7 @@ impl Rollout {
             let capacity = width - state.ready.len();
             drop(state);
             let count = unsafe { pool::take(&*pool, done.as_mut_ptr(), capacity, limit) };
-            state = self.state.lock().unwrap();
+            state = self.state.lock();
             if count == 0 {
                 break;
             }
@@ -667,7 +669,7 @@ impl Rollout {
 
     fn prefix(&self, sample: &Sample, target: isize) -> Result<Vec<isize>, String> {
         let id = sample.slot;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         let slot = state.validate(id, sample.owner)?;
         if sample.count != slot.picks.len()
             || sample.count > 0
@@ -710,7 +712,7 @@ impl Rollout {
         let pool = *pool;
         drop(state);
         let ok = unsafe { job.run((*pool).budget()) };
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         let RolloutState {
             slots,
             arena,
@@ -790,7 +792,6 @@ pub unsafe extern "C" fn training_rollout_extend(
     match run
         .state
         .lock()
-        .unwrap()
         .extend(std::slice::from_raw_parts(starts, count))
     {
         Ok(()) => true,
@@ -813,7 +814,7 @@ pub unsafe extern "C" fn training_rollout_release_slots(
         return;
     }
     let reclaimed = {
-        let mut state = run.state.lock().unwrap();
+        let mut state = run.state.lock();
         let ids = std::slice::from_raw_parts(slots, count);
         let mut drop_list = Vec::with_capacity(ids.len() + state.arena.retired.len());
         for &id in ids {
@@ -919,7 +920,6 @@ pub unsafe extern "C" fn training_rollout_submit(
     match run
         .state
         .lock()
-        .unwrap()
         .submit(std::slice::from_raw_parts(samples, n))
     {
         Ok(()) => true,
@@ -956,12 +956,20 @@ pub unsafe extern "C" fn training_rollout_prefix(
 
 #[no_mangle]
 pub extern "C" fn training_rollout_stats(run: &Rollout) -> Stats {
-    run.state.lock().unwrap().snapshot()
+    run.state.lock().snapshot()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn training_rollout_set_active_workers(run: &Rollout, limit: usize) {
+    let state = run.state.lock();
+    if !state.pool.is_null() {
+        (*state.pool).set_active_limit(limit);
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn training_rollout_close(run: &Rollout) {
-    run.state.lock().unwrap().close();
+    run.state.lock().close();
 }
 
 #[no_mangle]

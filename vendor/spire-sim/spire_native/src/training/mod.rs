@@ -1,15 +1,17 @@
 //! AutoSpire training ABI. Installation and inspection stay off the rollout path.
 mod batch;
-mod frame;
-mod observed;
+pub(crate) mod frame;
+pub(crate) mod observed;
 mod pool;
 mod ready;
 mod rollout;
-mod routes;
+pub(crate) mod routes;
 mod rows;
-mod scene;
+pub(crate) mod scene;
+pub(crate) mod session;
+pub(crate) mod settle;
+pub(crate) mod static_pack;
 mod slab;
-mod session;
 mod trajectory;
 
 use crate::sim::{catalogs, ADAPTER, GAME};

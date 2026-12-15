@@ -12,6 +12,7 @@ from autospire.recipes import DecisionRecipes, RecipeError, RecipeRows
 from autospire.representation.symbols import OPERATIONS, ROLES, validate_symbols
 
 if TYPE_CHECKING:
+    from autospire.engine.native_frame import BorrowedFrame
     from autospire.representation.recipe_steps import ActionRoutes
     from autospire.representation.scene_layout import SceneEncoding, SceneLayout
 
@@ -89,6 +90,20 @@ def action_routes(
     return ActionRoutes(buffer[4:4 + count], row, scalar, empty, position, preview)
 
 
+def selected_rows_from_raw(
+    frame: BorrowedFrame, data: int, size: int, count: int, retained: bool,
+) -> RecipeRows:
+    owner = frame if retained else _History(frame._lib, data, size)
+    buffer: Any = (ct.c_uint32 * size).from_address(data)
+    buffer.owner = owner
+    raw = memoryview(buffer).toreadonly()
+    terms = (size - count - 1) // 2
+    offsets = np.frombuffer(raw, dtype=np.uint32, count=count + 1)
+    indices = np.frombuffer(raw, dtype=np.uint32, count=terms, offset=offsets.nbytes)
+    weights = np.frombuffer(raw, dtype=np.float32, offset=offsets.nbytes + indices.nbytes)
+    return RecipeRows(count, offsets, indices, weights)
+
+
 def select_rows(decision: DecisionRecipes, rows: np.ndarray) -> RecipeRows | None:
     """Select an int64 row array from a native frame into one contiguous CSR buffer in Rust."""
     frame = decision.native_frame
@@ -96,20 +111,13 @@ def select_rows(decision: DecisionRecipes, rows: np.ndarray) -> RecipeRows | Non
         return None
     size = ct.c_size_t()
     count = int(rows.size)
+    retained = frame.owner is not None
     data = frame._lib.training_select_rows(
-        frame.view.owner, rows.ctypes.data if count else 0, count, size, frame.owner is not None,
+        frame.view.owner, rows.ctypes.data if count else 0, count, size, retained,
     )
     if not data:
         raise RecipeError("Invalid native selected rows")
-    owner = frame if frame.owner is not None else _History(frame._lib, data, size.value)
-    buffer: Any = (ct.c_uint32 * size.value).from_address(data)
-    buffer.owner = owner
-    raw = memoryview(buffer).toreadonly()
-    terms = (size.value - count - 1) // 2
-    offsets = np.frombuffer(raw, dtype=np.uint32, count=count + 1)
-    indices = np.frombuffer(raw, dtype=np.uint32, count=terms, offset=offsets.nbytes)
-    weights = np.frombuffer(raw, dtype=np.float32, offset=offsets.nbytes + indices.nbytes)
-    return RecipeRows(count, offsets, indices, weights)
+    return selected_rows_from_raw(frame, data, size.value, count, retained)
 
 
 class _History:
@@ -121,6 +129,22 @@ class _History:
     def __del__(self) -> None:
         if data := self.__dict__.pop("data", None):
             self.lib.training_drop_history(data, self.size)
+
+
+def history_from_raw(
+    first: BorrowedFrame, data: int, size: int, before_count: int, after_count: int, retained: bool,
+) -> tuple[RecipeRows, RecipeRows, RecipeRows]:
+    owner = first if retained else _History(first._lib, data, size)
+    buffer: Any = (ct.c_uint32 * size).from_address(data)
+    buffer.owner = owner
+    raw = memoryview(buffer).toreadonly()
+    rows = before_count + after_count
+    terms = (size - rows - 1) // 2
+    offsets = np.frombuffer(raw, dtype=np.uint32, count=rows + 1)
+    indices = np.frombuffer(raw, dtype=np.uint32, count=terms, offset=offsets.nbytes)
+    weights = np.frombuffer(raw, dtype=np.float32, offset=offsets.nbytes + indices.nbytes)
+    full = RecipeRows(rows, offsets, indices, weights)
+    return full._slice(0, before_count), full._slice(before_count, rows), full
 
 
 def compact_history(
@@ -135,20 +159,11 @@ def compact_history(
     old = np.asarray(before_rows, dtype=np.uint32)
     new = np.asarray(after_rows, dtype=np.uint32)
     size = ct.c_size_t()
+    retained = first.owner is not None
     data = first._lib.training_compact_history(
         first.view.owner, old.ctypes.data, old.size, last.view.owner, new.ctypes.data, new.size, size,
-        first.owner is not None,
+        retained,
     )
     if not data:
         raise RecipeError("Invalid native history rows")
-    owner = first if first.owner is not None else _History(first._lib, data, size.value)
-    buffer: Any = (ct.c_uint32 * size.value).from_address(data)
-    buffer.owner = owner
-    raw = memoryview(buffer).toreadonly()
-    rows = len(before_rows) + len(after_rows)
-    terms = (size.value - rows - 1) // 2
-    offsets = np.frombuffer(raw, dtype=np.uint32, count=rows + 1)
-    indices = np.frombuffer(raw, dtype=np.uint32, count=terms, offset=offsets.nbytes)
-    weights = np.frombuffer(raw, dtype=np.float32, offset=offsets.nbytes + indices.nbytes)
-    full = RecipeRows(rows, offsets, indices, weights)
-    return full._slice(0, len(before_rows)), full._slice(len(before_rows), rows), full
+    return history_from_raw(first, data, size.value, len(before_rows), len(after_rows), retained)

@@ -3,7 +3,7 @@
 use super::{frame::Frame, rows::Rows};
 
 #[derive(Default)]
-pub(super) struct Observed {
+pub(crate) struct Observed {
     // [absolute row, transition-local section slot, position within section]
     pub before: Vec<[u32; 3]>,
     pub after: Vec<[u32; 3]>,

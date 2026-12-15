@@ -7,6 +7,10 @@ edition = "2021"
 name = "spire_native"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+python = ["dep:pyo3", "dep:numpy"]
+
 [dependencies]
 spire-campaign = { path = "../campaign" }
 sts2-core = { path = "../crates/sts2-core" }
@@ -16,3 +20,10 @@ serde_json.workspace = true
 ahash.workspace = true
 xxhash-rust.workspace = true
 mimalloc.workspace = true
+parking_lot.workspace = true
+crossbeam-channel.workspace = true
+pyo3 = { workspace = true, optional = true }
+numpy = { workspace = true, optional = true }
+
+[build-dependencies]
+pyo3-build-config.workspace = true

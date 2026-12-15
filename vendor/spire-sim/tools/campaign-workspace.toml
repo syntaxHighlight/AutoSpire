@@ -19,4 +19,9 @@ arc-swap = "1.7"
 xxhash-rust = { version = "0.8.19", default-features = false, features = ["xxh64"] }
 ahash = { version = "0.8", default-features = false, features = ["std"] }
 mimalloc = { version = "0.1", default-features = false, features = ["local_dynamic_tls"] }
+parking_lot = "0.13"
+crossbeam-channel = "0.5"
+pyo3 = { version = "0.30", features = ["extension-module"] }
+pyo3-build-config = "0.30"
+numpy = "0.30"
 sts2-core = { path = "crates/sts2-core", version = "0.0.1" }

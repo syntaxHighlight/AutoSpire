@@ -210,13 +210,25 @@ class NativeScene:
         )
 
 
-def native_layout(frame: BorrowedFrame, depth: int) -> SceneLayout:
-    view = _View(arena=frame.view.owner if frame.owner is not None else None)
-    lib = frame._lib
-    address = lib.training_scene(frame.view.owner, SYMBOLS, depth, view)
-    if not address:
-        raise RecipeError(lib.training_error().decode())
-    storage = frame if view.arena else _Storage(lib, address)
+def scene_encoding_from_raw(
+    frame: BorrowedFrame, storage_ptr: int, view: _View, total_rows: int,
+) -> SceneEncoding:
+    storage: object = frame if view.arena else _Storage(frame._lib, storage_ptr)
+    reader = _Reader(storage, view)
+    inputs, input_arr = reader.rows_with_array()
+    outputs = reader.rows()
+    reader.graph(True)
+    reader.check_end()
+    return SceneEncoding(
+        total_rows if inputs is None else len(inputs), inputs, outputs, reader.folds, reader.relations,
+        reader.tags, reader.map_edges, reader.hops, reader.compiled, input_arr,
+    )
+
+
+def scene_layout_from_raw(
+    frame: BorrowedFrame, storage_ptr: int, view: _View, depth: int,
+) -> SceneLayout:
+    storage: object = frame if view.arena else _Storage(frame._lib, storage_ptr)
     reader = _Reader(storage, view)
     retained, positions, actions = reader.rows(), reader.rows(), reader.rows()
     assert positions is not None and actions is not None
@@ -238,3 +250,12 @@ def native_layout(frame: BorrowedFrame, depth: int) -> SceneLayout:
         count, retained, positions, layout_folds, layout_relations, layout_tags, layout_map_edges,
         layout_hops, frozenset(actions), depth, NativeScene(frame, storage, view, count, actor_encoding),
     )
+
+
+def native_layout(frame: BorrowedFrame, depth: int) -> SceneLayout:
+    view = _View(arena=frame.view.owner if frame.owner is not None else None)
+    lib = frame._lib
+    address = lib.training_scene(frame.view.owner, SYMBOLS, depth, view)
+    if not address:
+        raise RecipeError(lib.training_error().decode())
+    return scene_layout_from_raw(frame, address, view, depth)

@@ -7,7 +7,8 @@ use session::View;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use parking_lot::{Condvar, Mutex};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -103,7 +104,7 @@ impl Budget {
         if bytes > self.limit {
             return None;
         }
-        let mut usage = self.usage.lock().unwrap();
+        let mut usage = self.usage.lock();
         if bytes > self.limit - usage.live {
             let started = Instant::now();
             while bytes > self.limit - usage.live {
@@ -113,7 +114,7 @@ impl Budget {
                 }
                 // A single request can be cancelled without stopping the pool.
                 let poll = remaining.min(Duration::from_millis(10));
-                usage = self.released.wait_timeout(usage, poll).unwrap().0;
+                self.released.wait_for(&mut usage, poll);
             }
         }
         usage.live += bytes;
@@ -130,7 +131,7 @@ impl Drop for Charge {
         if self.budget.retired.load(Ordering::Relaxed) {
             return;
         }
-        let mut usage = self.budget.usage.lock().unwrap();
+        let mut usage = self.budget.usage.lock();
         usage.live -= self.bytes;
         self.budget.released.notify_all();
     }
@@ -138,12 +139,12 @@ impl Drop for Charge {
 
 #[no_mangle]
 pub unsafe extern "C" fn training_pool_peak_bytes(pool: *const Pool) -> usize {
-    (&*pool).queue.budget.usage.lock().unwrap().peak
+    (&*pool).queue.budget.usage.lock().peak
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn training_pool_live_bytes(pool: *const Pool) -> usize {
-    (&*pool).queue.budget.usage.lock().unwrap().live
+    (&*pool).queue.budget.usage.lock().live
 }
 
 impl Job {
@@ -213,6 +214,8 @@ impl Job {
 struct State {
     stopped: bool,
     rollout_failure: bool,
+    active_limit: usize,
+    running: usize,
     jobs: HashMap<usize, Job>,
     pending: VecDeque<usize>,
     ready: VecDeque<(usize, bool)>,
@@ -229,23 +232,36 @@ struct Queue {
 impl Queue {
     fn work(&self) {
         loop {
-            let mut state = self.state.lock().unwrap();
-            while state.pending.is_empty() && !state.stopped {
-                state = self.work.wait(state).unwrap();
+            let mut state = self.state.lock();
+            while !state.stopped
+                && (state.pending.is_empty() || state.running >= state.active_limit)
+            {
+                self.work.wait(&mut state);
+            }
+            if state.stopped && state.pending.is_empty() {
+                return;
             }
             let Some(id) = state.pending.pop_front() else {
                 return;
             };
+            state.running += 1;
             let job = state.jobs[&id];
             drop(state);
             let ok = unsafe { job.run(&self.budget) };
-            self.state.lock().unwrap().ready.push_back((id, ok));
+            {
+                let mut state = self.state.lock();
+                state.running -= 1;
+                state.ready.push_back((id, ok));
+                if !state.pending.is_empty() && state.running < state.active_limit {
+                    self.work.notify_one();
+                }
+            }
             self.results.notify_one();
         }
     }
 
     fn stop(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         state.stopped = true;
         for job in state.jobs.values() {
             unsafe { training_cancel(job.cancel) };
@@ -263,13 +279,24 @@ pub struct Pool {
     threads: Vec<JoinHandle<()>>,
 }
 
+impl Pool {
+    pub(super) fn set_active_limit(&self, limit: usize) {
+        let clamped = limit.clamp(1, self.threads.len().max(1));
+        let mut state = self.queue.state.lock();
+        if state.active_limit != clamped {
+            state.active_limit = clamped;
+            self.queue.work.notify_all();
+        }
+    }
+}
+
 impl Drop for Pool {
     fn drop(&mut self) {
         self.queue.stop();
         for worker in self.threads.drain(..) {
             worker.join().unwrap();
         }
-        let state = self.queue.state.lock().unwrap();
+        let state = self.queue.state.lock();
         for &(id, ok) in &state.ready {
             if ok {
                 unsafe { session::training_drop_frame(state.jobs[&id].out) };
@@ -289,6 +316,10 @@ pub extern "C" fn training_pool_new(workers: usize, capacity: usize, budget: usi
             budget: Arc::new(Budget {
                 limit: budget,
                 ..Budget::default()
+            }),
+            state: Mutex::new(State {
+                active_limit: workers,
+                ..State::default()
             }),
             ..Queue::default()
         }),
@@ -315,7 +346,7 @@ pub unsafe extern "C" fn training_pool_submit(
     count: usize,
 ) -> bool {
     let pool = &*pool;
-    let mut state = pool.queue.state.lock().unwrap();
+    let mut state = pool.queue.state.lock();
     if state.stopped {
         fail("Training pool stopped".into());
         return false;
@@ -375,7 +406,7 @@ pub(super) unsafe fn take(
     wait: Option<Duration>,
 ) -> usize {
     let queue = &pool.queue;
-    let mut state = queue.state.lock().unwrap();
+    let mut state = queue.state.lock();
     let start = Instant::now();
     while capacity != 0
         && state.ready.is_empty()
@@ -387,9 +418,9 @@ pub(super) unsafe fn take(
             if remaining.is_zero() {
                 break;
             }
-            state = queue.results.wait_timeout(state, remaining).unwrap().0;
+            queue.results.wait_for(&mut state, remaining);
         } else {
-            state = queue.results.wait(state).unwrap();
+            queue.results.wait(&mut state);
         }
     }
     let n = capacity.min(state.ready.len());
@@ -499,7 +530,11 @@ mod tests {
         // Also cover notification just before entering the wait.
         wait();
         pool.set_rollout_failure(false);
-        assert_eq!(pool.queue.state.lock().unwrap().jobs.len(), 1);
+        assert_eq!(pool.queue.state.lock().jobs.len(), 1);
+        pool.set_active_limit(1);
+        assert_eq!(pool.queue.state.lock().active_limit, 1);
+        pool.set_active_limit(8);
+        assert_eq!(pool.queue.state.lock().active_limit, pool.threads.len().max(1));
     }
 
     #[test]
@@ -565,7 +600,7 @@ impl Pool {
     // Some failures finish synchronously in the scheduler. Check this flag
     // under the results mutex so a notification before take cannot be lost.
     pub(super) fn set_rollout_failure(&self, pending: bool) {
-        self.queue.state.lock().unwrap().rollout_failure = pending;
+        self.queue.state.lock().rollout_failure = pending;
         if pending {
             self.queue.results.notify_all();
         }
@@ -600,9 +635,9 @@ mod pressure_tests {
             let mut next = waiter.join().unwrap().unwrap();
             let shared = next.split(20);
             drop(next);
-            assert_eq!(pool.usage.lock().unwrap().live, 20);
+            assert_eq!(pool.usage.lock().live, 20);
             drop(shared);
-            assert_eq!(pool.usage.lock().unwrap().live, 0);
+            assert_eq!(pool.usage.lock().live, 0);
         });
     }
 }

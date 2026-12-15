@@ -35,24 +35,24 @@ fn event_heap(value: &Value) -> usize {
     }
 }
 
-pub(super) struct Published {
-    pub(super) frame: Frame,
+pub(crate) struct Published {
+    pub(crate) frame: Frame,
     selection_root: Option<Arc<Published>>,
-    observed: Observed,
+    pub(crate) observed: Observed,
     episode: String,
     version: u64,
-    pairs: Vec<[u32; 2]>,
+    pub(crate) pairs: Vec<[u32; 2]>,
     commands: Vec<ForcedCommand>,
     events: Vec<(u64, Value)>,
-    removed: Vec<u32>,
-    retained: std::sync::Mutex<Vec<Box<dyn std::any::Any + Send>>>,
+    pub(crate) removed: Vec<u32>,
+    retained: parking_lot::Mutex<Vec<Box<dyn std::any::Any + Send>>>,
     _charge: Option<Charge>,
 }
 
 impl Published {
     // Derived immutable layouts share their publication's lifetime. Moving
     // the Box when the collection grows never invalidates a borrowed layout.
-    pub(super) fn retain<T: Send + Sync + 'static>(
+    pub(crate) fn retain<T: Send + Sync + 'static>(
         &self,
         value: T,
         heap_bytes: usize,
@@ -65,7 +65,7 @@ impl Published {
         };
         let value = Box::new((value, charge));
         let ptr = std::ptr::from_ref(&value.0);
-        self.retained.lock().unwrap().push(value);
+        self.retained.lock().push(value);
         Some(ptr)
     }
 

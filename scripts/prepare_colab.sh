@@ -46,8 +46,8 @@ if ! command -v uv >/dev/null 2>&1 || (
         UV_INSTALL_DIR="$runtime/uv" UV_UNMANAGED_INSTALL="$runtime/uv" sh
 fi
 
-env -u PYTHON_GIL python3 vendor/spire-sim/tools/build_campaign.py
 uv sync --locked --no-dev --python "$python_spec"
+PYO3_PYTHON="$PWD/.venv/bin/python" env -u PYTHON_GIL "$PWD/.venv/bin/python" vendor/spire-sim/tools/build_campaign.py
 uv run --no-sync autospire model-info
 if [[ $mode == cuda ]]; then
     uv run --no-sync python - <<'PY'

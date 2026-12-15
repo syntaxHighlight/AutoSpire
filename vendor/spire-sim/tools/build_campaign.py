@@ -129,6 +129,8 @@ def prepare(source, build):
     if (ROOT / "spire_native/Cargo.toml").is_file():
         for path in sorted((ROOT / "spire_native/src").rglob("*.rs")):
             stage(path.relative_to(ROOT), path.read_bytes())
+        if (ROOT / "spire_native/build.rs").is_file():
+            stage(Path("spire_native/build.rs"), (ROOT / "spire_native/build.rs").read_bytes())
         stage(Path("spire_native/Cargo.toml"), (ROOT / "spire_native/Cargo.toml").read_bytes())
     stage(Path("Cargo.toml"), (ROOT / "tools/campaign-workspace.toml").read_bytes())
     stage(Path("Cargo.lock"), (ROOT / "campaign/Cargo.lock").read_bytes())
@@ -142,6 +144,8 @@ if __name__ == "__main__":
     parser.add_argument("--target-dir", type=Path, default=ROOT / "target/campaign",
                         help="Cargo output directory for a separate build of the candidate")
     parser.add_argument("--test", action="store_true", help="Run cargo test instead of cargo build")
+    parser.add_argument("--python", type=Path, help="Python 3.14t interpreter for PyO3 extension-module build")
+    parser.add_argument("--no-python", action="store_true", help="Build spire-native without the PyO3 python feature")
     args = parser.parse_args()
     cache = ROOT / "target" / "campaign-upstream"
     source = args.source or cache
@@ -152,11 +156,20 @@ if __name__ == "__main__":
     build = ROOT / "target" / "campaign-build" / REV
     ruleset = prepare(source, build)
     subcmd = "test" if args.test else "build"
+    enable_python = not args.test and not args.no_python
     command = ["cargo", subcmd, "--release", "-p", "spire-campaign", "-p", "spire-native",
                "--manifest-path", build / "Cargo.toml", "--target-dir", args.target_dir]
+    if enable_python:
+        command.extend(["--features", "spire-native/python"])
     if args.offline:
         command.append("--offline")
     environment = dict(os.environ, SPIRE_RULESET_SHA256=ruleset)
+    if enable_python:
+        repo_venv = ROOT.parents[1] / ".venv" / "bin" / "python"
+        py_bin = args.python or (Path(environment["PYO3_PYTHON"]) if environment.get("PYO3_PYTHON") else None)
+        if py_bin is None:
+            py_bin = repo_venv if repo_venv.is_file() else Path(os.sys.executable)
+        environment["PYO3_PYTHON"] = str(py_bin)
     local_tools = ROOT / "target/build-tools"
     compiler_bin = local_tools / "rust/bin"
     if shutil.which("cargo") is None and (compiler_bin / "cargo").is_file():
@@ -164,3 +177,12 @@ if __name__ == "__main__":
     if args.offline and (local_tools / "cargo/registry").is_dir():
         environment.setdefault("CARGO_HOME", str(local_tools / "cargo"))
     run(*command, env=environment)
+    if enable_python:
+        release_dir = args.target_dir / "release"
+        lib_name = "libspire_native.dylib" if os.uname().sysname == "Darwin" else "libspire_native.so"
+        src_lib = release_dir / lib_name
+        dst_ext = release_dir / "_spire_native.so"
+        if src_lib.is_file():
+            if dst_ext.exists() or dst_ext.is_symlink():
+                dst_ext.unlink()
+            dst_ext.symlink_to(lib_name)

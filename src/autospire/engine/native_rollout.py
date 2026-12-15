@@ -90,6 +90,8 @@ def install(lib: ct.CDLL) -> None:
     lib.training_rollout_prefix.restype = ct.c_ssize_t
     lib.training_rollout_stats.argtypes = [ptr]
     lib.training_rollout_stats.restype = _Stats
+    lib.training_rollout_set_active_workers.argtypes = [ptr, _Size]
+    lib.training_rollout_set_active_workers.restype = None
     lib.training_rollout_close.argtypes = [ptr]
     lib.training_rollout_close.restype = None
     name = "training_rollout_drop"
@@ -307,6 +309,10 @@ class NativeRollout:
         stats = self.lib.training_rollout_stats(self._ptr)
         return dict(workers=self.workers, capacity=self.capacity, frame_budget_bytes=self.budget,
                     jobs=stats.boundaries + stats.prefixes, **{name: getattr(stats, name) for name, *_ in _Stats._fields_})
+
+    def set_active_workers(self, limit: int) -> None:
+        if not self._closed:
+            self.lib.training_rollout_set_active_workers(self._ptr, max(1, int(limit)))
 
     def close(self) -> None:
         with self._lifetime:

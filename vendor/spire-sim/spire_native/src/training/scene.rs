@@ -1,15 +1,15 @@
 //! Scene planning operates on immutable frame rows. All output addresses except
 //! positions and action rows are local to the corresponding encoding.
-mod ffi;
+pub(crate) mod ffi;
 use super::frame::Frame;
 use std::{collections::VecDeque, ops::Range};
 
 #[repr(C)]
-pub(super) struct Symbols {
+pub(crate) struct Symbols {
     combat: u32,
     deck: u32,
     map_nodes: u32,
-    preview: i32,
+    pub(crate) preview: i32,
     origin: i32,
     child: i32,
     preview_target: i32,
@@ -23,27 +23,27 @@ type Edge = [i32; 4];
 type Pair = [i64; 2];
 
 #[derive(Default)]
-pub(super) struct Graph {
-    pub(super) folds: Vec<Vec<Edge>>,
-    pub(super) relations: Vec<Edge>,
-    pub(super) tags: Vec<Pair>,
-    pub(super) map: Vec<Pair>,
-    pub(super) hops: usize,
+pub(crate) struct Graph {
+    pub(crate) folds: Vec<Vec<Edge>>,
+    pub(crate) relations: Vec<Edge>,
+    pub(crate) tags: Vec<Pair>,
+    pub(crate) map: Vec<Pair>,
+    pub(crate) hops: usize,
 }
 
-pub(super) struct Layout {
-    pub(super) positions: Vec<i64>,
-    pub(super) actor_inputs: Option<Vec<i64>>,
-    pub(super) retained: Option<Vec<i64>>,
-    pub(super) actions: Vec<i64>,
-    pub(super) graph: Graph,
-    pub(super) fold_ids: [i32; 11],
+pub(crate) struct Layout {
+    pub(crate) positions: Vec<i64>,
+    pub(crate) actor_inputs: Option<Vec<i64>>,
+    pub(crate) retained: Option<Vec<i64>>,
+    pub(crate) actions: Vec<i64>,
+    pub(crate) graph: Graph,
+    pub(crate) fold_ids: [i32; 11],
 }
 
-pub(super) struct Encoding {
-    pub(super) inputs: Option<Vec<i64>>,
-    pub(super) outputs: Option<Vec<i64>>,
-    pub(super) graph: Graph,
+pub(crate) struct Encoding {
+    pub(crate) inputs: Option<Vec<i64>>,
+    pub(crate) outputs: Option<Vec<i64>>,
+    pub(crate) graph: Graph,
 }
 
 fn selected(mask: &[bool]) -> Vec<i64> {

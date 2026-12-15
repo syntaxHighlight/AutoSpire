@@ -1,7 +1,9 @@
 pub mod enc;
 pub mod pool;
+#[cfg(feature = "python")]
+mod py_ext;
 pub mod sim;
-mod training;
+pub(crate) mod training;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;

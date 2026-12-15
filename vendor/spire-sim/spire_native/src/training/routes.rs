@@ -137,7 +137,7 @@ pub(super) unsafe extern "C" fn training_action_routes(
 
 // A single allocation owns both spans: offsets, indices, then f32 coefficients.
 // Compute the exact term count first so repeated picks never overrun the buffer.
-fn compact(spans: [(&Rows, &[u32]); 2]) -> Option<Box<[u32]>> {
+pub(crate) fn compact(spans: [(&Rows, &[u32]); 2]) -> Option<Box<[u32]>> {
     let mut total = 0u32;
     for (rows, selected) in spans {
         for &index in selected {
@@ -208,7 +208,7 @@ pub(super) unsafe extern "C" fn training_drop_history(data: *mut u32, size: usiz
     )));
 }
 
-fn select_i64(rows: &Rows, selected: &[i64]) -> Option<Box<[u32]>> {
+pub(crate) fn select_i64(rows: &Rows, selected: &[i64]) -> Option<Box<[u32]>> {
     let row_count = rows.offsets.len().checked_sub(1)?;
     let mut total = 0u32;
     for &index in selected {

@@ -6,23 +6,23 @@ use std::{ptr, slice};
 
 #[repr(C)]
 pub struct View {
-    layout: *const Layout,
-    data: *const i64,
-    len: usize,
-    modulation: *const f32,
-    count: usize,
-    arena: *const Published,
+    pub(crate) layout: *const Layout,
+    pub(crate) data: *const i64,
+    pub(crate) len: usize,
+    pub(crate) modulation: *const f32,
+    pub(crate) count: usize,
+    pub(crate) arena: *const Published,
 }
 
 #[derive(Default)]
 pub struct Storage {
-    layout: Option<Layout>,
-    data: Vec<i64>,
-    modulation: Vec<f32>,
+    pub(crate) layout: Option<Layout>,
+    pub(crate) data: Vec<i64>,
+    pub(crate) modulation: Vec<f32>,
 }
 
 impl Storage {
-    fn rows(&mut self, rows: Option<&[i64]>) {
+    pub(crate) fn rows(&mut self, rows: Option<&[i64]>) {
         self.data.push(rows.map_or(-1, |r| r.len() as i64));
         self.data.extend_from_slice(rows.unwrap_or_default());
     }
@@ -47,7 +47,7 @@ impl Storage {
         }
     }
 
-    fn graph(&mut self, graph: &Graph, compile: Option<&[i32; 11]>) {
+    pub(crate) fn graph(&mut self, graph: &Graph, compile: Option<&[i32; 11]>) {
         self.data.push(graph.folds.len() as i64);
         for level in &graph.folds {
             self.edges(level, compile, compile.is_some());
@@ -84,7 +84,7 @@ impl Storage {
             + bytes(&graph.map)
     }
 
-    unsafe fn publish(self, out: &mut View) -> *const Self {
+    pub(crate) unsafe fn publish(self, out: &mut View) -> *const Self {
         let ptr = match out.arena.as_ref() {
             Some(frame) => {
                 let size = self.heap_bytes();
