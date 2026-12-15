@@ -441,7 +441,7 @@ async def train_configured_online(
                 # budget includes the full lookahead allocation from round one.
                 visible_ring: list[VisibleRound] = []
                 if learner.stream is not None and options.critic_value_weight:
-                    ring_size = 4 if streaming else 1
+                    ring_size = min(max_policy_lag + 2, 4) if streaming else 1
                     for _ in range(ring_size):
                         visible_ring.append(await actor.run(lambda: VisibleRound(
                             model.device, model.entities.width, model.history.slots, planned_runs * 4096,

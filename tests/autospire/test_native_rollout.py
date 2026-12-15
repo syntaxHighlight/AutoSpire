@@ -427,12 +427,16 @@ def test_stream_pool_refills_during_fence_and_commits_every_opening_once(
                 free()
             done(plan, RecipeGroupResult({}, (), (), (1., 2.)))
 
+    run_calls = 0
+
     async def run(work):
+        nonlocal run_calls
+        run_calls += 1
         return work()
 
     async def exercise():
         # Over-provisioned concurrency (6 slots = 3 groups > groupsPerRound=2) with soft-lag backpressure,
-        # aging-priority microbatch selection, and sliding-window VisibleRound (ring=4, window=2).
+        # aging-priority microbatch selection, and sliding-window VisibleRound (ring=4, window=min(lag+1, 3)).
         config = TrainingConfig.from_json({
             **json.loads((ROOT / "tests/autospire/fixtures/rloo.json").read_text()),
             "groupsPerRound": 2, "groupSize": 2, "rolloutConcurrency": 6, "maxPolicyLag": lag,
@@ -515,20 +519,30 @@ def test_stream_pool_refills_during_fence_and_commits_every_opening_once(
                     assert [g.plan.start.seed for g in r1] == [g4, g5]
                     await commit(r1)
 
-                    # Advance to version 2: sliding window evicts version 0 (recycling ring[0]), keeping {1, 2}.
+                    # Advance to version 2: window=3 keeps {0, 1, 2} (ring[2]) so lag-2 straggler stays cached.
                     await start(2)
-                    assert shared_actor.visible_round is ring[0]
-                    assert sorted(pool._visible_by_version) == [1, 2]
+                    assert shared_actor.visible_round is ring[2]
+                    assert sorted(pool._visible_by_version) == [0, 1, 2]
                     g6 = await admit()
                     # Finish both g6 and the long straggler `oldest`: aging-priority picks `oldest` FIRST!
                     collector.finish(g6)
                     collector.finish(oldest)
                     r2 = await pool.take(2)
                     assert [g.plan.start.seed for g in r2] == [oldest, g6]
-                    await commit(r2)
+                    before_snapshot_calls = run_calls
+                    batch_r2 = await pool.snapshot(r2)
+                    # Snapshot all 3 active versions in one atomic actor.run call.
+                    assert run_calls - before_snapshot_calls == 1
+                    assert batch_r2 is not None and len(batch_r2._snapshots) == 3
+                    batch_r2.release()
+                    committed.extend(g.plan.start.seed for g in r2)
+                    pool.release_groups(r2)
+                    await pool.advance(run)
 
-                    # Final round 3 drains remaining openings cleanly.
+                    # All pending groups drained on r2, so pool.advance cleared the window; start(3) starts fresh.
                     await start(3)
+                    assert shared_actor.visible_round is ring[0]
+                    assert sorted(pool._visible_by_version) == [3]
                     g7 = await admit()
                     g8 = await admit()
                     collector.finish(g7)
@@ -542,6 +556,59 @@ def test_stream_pool_refills_during_fence_and_commits_every_opening_once(
                 assert shared_actor.visible_round is None
         finally:
             await pool.close()
+
+    asyncio.run(exercise())
+
+
+def test_stream_pool_visible_window_evicts_after_three_and_uses_spare_buffer_when_reader_busy(
+    vocabulary: InstalledVocabulary,
+) -> None:
+    import asyncio
+    import json
+    from unittest.mock import Mock
+
+    import torch
+
+    from autospire.config import TrainingConfig
+    from autospire.recipes import RecipeVocabulary
+    from autospire.torch_model.visible_round import VisibleRound
+    from autospire.training.online import _PolicyVersion
+    from autospire.training.streaming import GroupPool
+
+    async def run(work):
+        return work()
+
+    async def exercise():
+        config = TrainingConfig.from_json({
+            **json.loads((ROOT / "tests/autospire/fixtures/rloo.json").read_text()),
+            "groupsPerRound": 2, "groupSize": 2, "rolloutConcurrency": 6, "maxPolicyLag": 4,
+            "rolloutSchedule": "streaming", "ppoClipEpsilon": 0.2,
+        })
+        # Use opened == limit so start() exercises VisibleRound rotation without launching stream workers.
+        pool = GroupPool(Mock(), RecipeVocabulary(vocabulary, vocabulary.plan.table_size), config, False, 2, 2, 6, 10, 0)
+        actor = Mock(run=run, visible_round=None)
+        ring = [VisibleRound(torch.device("cpu"), 16, 1, 8, dtype=torch.bfloat16) for _ in range(4)]
+
+        await pool.start(_PolicyVersion(0, 0, "0"), actor, ring, lambda: None, 0)
+        await pool.start(_PolicyVersion(1, 1, "1"), actor, ring, lambda: None, 0)
+        await pool.start(_PolicyVersion(2, 2, "2"), actor, ring, lambda: None, 0)
+        assert sorted(pool._visible_by_version) == [0, 1, 2]
+        assert actor.visible_round is ring[2]
+
+        # Hold an active reader on ring[0] (the soon-to-be-evicted version 0):
+        # version 3 evicts version 0 and seamlessly selects spare ring[3] instead of stalling.
+        pinned = VisibleRound.batch((ring[0].snapshot(),))
+        try:
+            await pool.start(_PolicyVersion(3, 3, "3"), actor, ring, lambda: None, 0)
+            assert sorted(pool._visible_by_version) == [1, 2, 3]
+            assert actor.visible_round is ring[3]
+        finally:
+            pinned.release()
+
+        # Once ring[0] has no readers, version 4 evicts version 1 and recycles ring[0].
+        await pool.start(_PolicyVersion(4, 4, "4"), actor, ring, lambda: None, 0)
+        assert sorted(pool._visible_by_version) == [2, 3, 4]
+        assert actor.visible_round is ring[0]
 
     asyncio.run(exercise())
 

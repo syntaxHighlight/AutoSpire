@@ -20,7 +20,7 @@ from autospire.training.curriculum import CurriculumState
 if TYPE_CHECKING:
     from autospire.training.online import _PolicyVersion
 
-_VISIBLE_WINDOW = 2
+_VISIBLE_WINDOW = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,8 +89,10 @@ class GroupPool:
         self._actor = actor
         key = version.optimizer_updates
         if visible is not None and key not in self._visible_by_version:
-            # Keep only the newest (_VISIBLE_WINDOW - 1) versions before activating the new one.
-            while len(self._visible_by_version) >= _VISIBLE_WINDOW:
+            capacity = 1 if isinstance(visible, VisibleRound) else len(visible)
+            window = min(self.config.max_policy_lag + 1, _VISIBLE_WINDOW, capacity)
+            # Keep at most (window - 1) prior versions before activating the new one.
+            while len(self._visible_by_version) >= max(1, window):
                 oldest_ver = min(self._visible_by_version)
                 del self._visible_by_version[oldest_ver]
             if isinstance(visible, VisibleRound):
@@ -208,12 +210,14 @@ class GroupPool:
         if not self._visible_by_version or self._actor is None or not selected:
             return None
         min_start = min(g.version.optimizer_updates for g in selected)
-        snapshots = [
-            await self._actor.run(visible.snapshot)
-            for ver, visible in self._visible_by_version.items()
+        targets = tuple(
+            visible for ver, visible in self._visible_by_version.items()
             if ver >= min_start
-        ]
-        return VisibleRound.batch(snapshots) if snapshots else None
+        )
+        if not targets:
+            return None
+        snapshots = await self._actor.run(lambda: tuple(visible.snapshot() for visible in targets))
+        return VisibleRound.batch(snapshots)
 
     def _bind_release_runs(self, fn: Callable[[Sequence[str]], None]) -> None:
         self._release_runs = fn
