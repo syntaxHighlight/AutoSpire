@@ -2,13 +2,46 @@
 
 Colab（或其他 Mac / Linux+NVIDIA 机器）上的进程内 Rust 模拟器（`vendor/spire-sim`，STS2 v0.114.0）、PyTorch 策略与 RLOO 更新在同一台主机运行，不再需要 `.NET 9` 运行时或原版 `sts2.dll`。 [部署决定](adr/0009-colab-colocated-online-training.md)
 
-用 Colab CLI 分配会话时执行 `colab start -s autospire-gpu --gpu L4`（或 `--gpu A100`）。用 `colab upload` 传入源码压缩包，再用 `colab exec` 在该会话运行准备与训练命令。
+用 Colab CLI 分配会话时执行 `colab new -s autospire-l4 --gpu L4`（或 `--gpu A100`），挂载 Google Drive 后通过 `colab ssh`（配合 `rsync` 增量同步）或 `scripts/colab_bench.py` 完成环境准备、测试与基准运行。
 
-## 准备源码与环境
+## 准备源码与环境（支持 Google Drive 缓存）
 
-在 macOS 上打包源码时使用 `COPYFILE_DISABLE=1 tar --exclude='vendor/spire-sim/target' --exclude='._*'`，避免 AppleDouble `._*` 元数据文件混入 `vendor/spire-sim/versions/` 影响构建。
+以下命令从 VM 本地的仓库根目录（建议固定为 `/content/autospire`）运行。`scripts/prepare_colab.sh` 支持以下参数：
 
-以下命令从 VM 本地的仓库根目录运行。准备脚本在缺少工具链时自动安装 Rust（`rustup` minimal）和 `uv`，编译 `vendor/spire-sim/target/campaign/release/libspire_native.so`，并同步锁定的 CPython 3.14t + PyTorch CUDA 环境，生成 `.local/runtime/colab-env.sh`。每个新 shell 都要先加载这份文件。
+```sh
+bash scripts/prepare_colab.sh {cpu|cuda} [--with-dev] [--cache-dir DIR | --no-cache]
+```
+
+- 挂载 `/content/drive` 后，脚本默认将缓存目录设为 `/content/drive/MyDrive/AutoSpire/colab-cache`（也可用 `--cache-dir` 或 `AUTOSPIRE_COLAB_CACHE` 指定，或用 `--no-cache` 关闭）。
+- **分层缓存**：
+  - Python 运行环境（`.venv` + `UV_PYTHON_INSTALL_DIR` 内的 CPython 3.14t + `uv`）按路径、架构、`mode`、`--with-dev` 与 `.python-version`/`pyproject.toml`/`uv.lock` 哈希缓存；命中时顺序解压到本地 SSD，跳过 PyTorch 下载与 `uv sync`。
+  - Rust 原生库（`libspire_native.so` + `_spire_native.so`）按 `vendor/spire-sim` 源码与 Python ABI 哈希缓存；仅修改 Python 代码时直接命中，跳过 `rustup` 安装与整套 Rust 编译。
+  - 在同一台已准备好的 VM 上重跑时，通过本地哈希标记自动跳过未变更步骤。
+- 每个新 shell 都应先加载生成的 `.local/runtime/colab-env.sh`。
+- 手动在 macOS 上打包源码时使用 `COPYFILE_DISABLE=1 tar --exclude='vendor/spire-sim/target' --exclude='._*'`，避免 AppleDouble `._*` 元数据文件混入 `vendor/spire-sim/versions/` 影响构建。
+
+## 一键 L4 测试与迭代流程
+
+推荐使用 [colab_bench.py](../scripts/colab_bench.py) 驱动远程验证：默认通过 `colab ssh --proxy-mode` + `rsync` 做秒级增量同步（保留远端 `.venv` 与 Rust 编译产物），自动挂载 `/content/drive` 复用缓存，并把 `benchmark.json`、`gpu-summary.json`、`setup.json` 与日志同时下载到本地 `.local/colab/bench/` 和镜像到 `/content/drive/MyDrive/AutoSpire/bench/`。
+
+```sh
+# 1. 首次创建 L4 会话、写入 Drive 缓存、跑 CUDA 关键单测 + 10 轮流式基准，并保留会话供连续迭代
+python3 scripts/colab_bench.py L4 --session autospire-l4 --suite smoke --keep
+
+# 2. 修改本地 Python 代码后复用热会话（仅同步改动文件，跳过环境与 Rust 重建）
+python3 scripts/colab_bench.py L4 --session autospire-l4 --suite smoke --keep
+
+# 3. 同一台 L4 上做配对 A/B 吞吐对照（自动校验 opening_sha256 一致）
+python3 scripts/colab_bench.py L4 --session autospire-l4 --suite ab --base-ref origin/main
+
+# 4. 运行 50 轮标准 L4 基准并在完成后停止会话
+python3 scripts/colab_bench.py L4 --session autospire-l4 --suite medium --stop
+
+# 5. 如需通过本机 gdrive CLI 经 Google Drive 中转源码（替代 SSH rsync）
+python3 scripts/colab_bench.py L4 --session autospire-l4 --sync drive --suite smoke --keep
+```
+
+使用 `--keep` 保留的会话在测试结束后务必执行 `colab stop -s autospire-l4` 释放算力配额。
 
 ## CPU 冒烟验收
 
@@ -44,7 +77,7 @@ uv run --no-sync autospire train /content/runs/colab-smoke \
 
 ### L4 固定开局推荐配置
 
-在 12 vCPU L4 上使用 [20M BF16 的 50 轮配置](../configs/training/rloo-l4-50.yaml)，每轮 16×4，streaming、lag 上限 2，并发与在途上限 64，批宽 32。使用新目录并加载准备脚本生成的环境。
+在 12 vCPU L4 上使用 [20M BF16 的 50 轮配置](../configs/training/rloo-l4-50.yaml)：每轮 16×4，streaming、`maxPolicyLag: 4`、`streamMicrobatchGroups: 4`、并发与在途上限 96、批宽 32、`policyObjective: cispo` 与 V-trace（`vtraceMinLag: 2`）。使用新目录并加载准备脚本生成的环境。
 
 ```sh
 source .local/runtime/colab-env.sh
