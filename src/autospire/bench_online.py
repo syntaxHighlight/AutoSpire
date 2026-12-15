@@ -309,3 +309,91 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
             "Trusted successors count settled steps. Native pool steps include prefixes and are cumulative per pool.",
         ],
     }
+
+
+def format_run_summary(label: str, bench: Row, gpu_summary: Row | None = None, setup: Row | None = None) -> str:
+    """Format one completed online benchmark run into a compact multi-line report."""
+    env = (setup or {}).get("environment") or bench.get("environment") or {}
+    mem = bench.get("memory") or {}
+    vis = bench.get("critic_visible")
+    win = (gpu_summary or {}).get("window") or {}
+    upd_gpu = (gpu_summary or {}).get("updates") or {}
+    gib = 1024**3
+    lines = [
+        f"=== {label} ===",
+        f"  GPU: {env.get('accelerator', 'unknown')} | rounds={bench.get('measured_rounds')} "
+        f"(warmup={bench.get('warmup_rounds')}, drain={bench.get('drain_rounds')}) | "
+        f"opening={str(bench.get('opening_sha256', ''))[:12]}",
+        f"  Throughput: {bench['committed_policy_decisions_per_second']:.1f} dec/s "
+        f"(update={bench['update_decisions_per_second']:.1f}/s, capture={bench['capture_decisions_per_second']:.1f}/s)",
+        f"  Timing (sum): interval={bench['commit_interval_seconds']:.2f}s "
+        f"capture={bench['capture_seconds']:.2f}s update={bench['update_seconds']:.2f}s "
+        f"overlap={bench['capture_update_overlap_seconds']:.2f}s",
+    ]
+    if "mean_group_lag" in bench:
+        lines.append(
+            f"  Streaming: mean_lag={bench['mean_group_lag']:.2f} max_lag={bench['max_group_lag']} "
+            f"vtrace_eps={bench.get('vtrace_episodes', 0)}"
+        )
+    if isinstance(vis, dict):
+        lines.append(
+            f"  VisibleRound: reused_rows={vis.get('reused_rows', 0)} "
+            f"max_stored={vis.get('max_stored_rows', 0)} rounds_with_reuse={vis.get('rounds_with_reuse', 0)}"
+        )
+    if win:
+        parts = []
+        if win.get("utilization.gpu") is not None:
+            parts.append(f"window_gpu={win['utilization.gpu']:.1f}%")
+        if upd_gpu.get("utilization.gpu") is not None:
+            parts.append(f"update_gpu={upd_gpu['utilization.gpu']:.1f}%")
+        if win.get("power.draw") is not None:
+            parts.append(f"power={win['power.draw']:.1f}W")
+        if win.get("memory.used") is not None:
+            parts.append(f"vram={win['memory.used']:.0f}MiB")
+        if parts:
+            lines.append("  Telemetry: " + " ".join(parts))
+    lines.append(
+        f"  Memory: peak_vram_alloc={mem.get('round_peak_active_bytes', 0) / gib:.2f}GiB "
+        f"peak_rss={bench.get('process_peak_rss_bytes', 0) / gib:.2f}GiB"
+    )
+    return "\n".join(lines)
+
+
+def format_ab_summary(
+    base_label: str,
+    base_bench: Row,
+    cand_label: str,
+    cand_bench: Row,
+    base_gpu: Row | None = None,
+    cand_gpu: Row | None = None,
+) -> str:
+    """Format a paired same-VM A/B comparison after checking identical opening sequences."""
+    if base_bench.get("opening_sha256") != cand_bench.get("opening_sha256"):
+        raise ValueError(
+            f"A/B opening mismatch: base={base_bench.get('opening_sha256')} != cand={cand_bench.get('opening_sha256')}"
+        )
+
+    def pct(old: float, new: float) -> str:
+        return f"{((new - old) / old) * 100:+.1f}%" if old else "n/a"
+
+    rows = [
+        ("dec/s (committed)", base_bench["committed_policy_decisions_per_second"], cand_bench["committed_policy_decisions_per_second"]),
+        ("dec/s (update)", base_bench["update_decisions_per_second"], cand_bench["update_decisions_per_second"]),
+        ("dec/s (capture)", base_bench["capture_decisions_per_second"], cand_bench["capture_decisions_per_second"]),
+        ("interval_s (sum)", base_bench["commit_interval_seconds"], cand_bench["commit_interval_seconds"]),
+        ("update_s (sum)", base_bench["update_seconds"], cand_bench["update_seconds"]),
+        ("capture_s (sum)", base_bench["capture_seconds"], cand_bench["capture_seconds"]),
+        ("overlap_s (sum)", base_bench["capture_update_overlap_seconds"], cand_bench["capture_update_overlap_seconds"]),
+    ]
+    b_gpu = ((base_gpu or {}).get("window") or {}).get("utilization.gpu")
+    c_gpu = ((cand_gpu or {}).get("window") or {}).get("utilization.gpu")
+    if b_gpu is not None and c_gpu is not None:
+        rows.append(("gpu_util % (window)", float(b_gpu), float(c_gpu)))
+
+    lines = [
+        f"=== A/B Comparison ({base_label} -> {cand_label}) | opening={str(cand_bench['opening_sha256'])[:12]} ===",
+        f"  {'Metric':<22} {'Base':>10} {'Cand':>10} {'Delta':>9}",
+    ]
+    for name, b_val, c_val in rows:
+        lines.append(f"  {name:<22} {b_val:>10.2f} {c_val:>10.2f} {pct(b_val, c_val):>9}")
+    return "\n".join(lines)
