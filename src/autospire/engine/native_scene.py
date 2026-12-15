@@ -90,6 +90,31 @@ class _Edges(Sequence[RecipeRelation]):
         return hash(tuple(self))
 
 
+class _Pairs(Sequence[tuple[int, int]]):
+    """Expose diagnostic index pairs lazily. Training reads only the compiled columns."""
+
+    def __init__(self, columns: NDArray[np.int64]) -> None:
+        self.columns = columns
+
+    def __len__(self) -> int:
+        return self.columns.shape[1]
+
+    @overload
+    def __getitem__(self, index: int) -> tuple[int, int]: ...
+    @overload
+    def __getitem__(self, index: slice) -> tuple[tuple[int, int], ...]: ...
+    def __getitem__(self, index: int | slice) -> tuple[int, int] | tuple[tuple[int, int], ...]:
+        if isinstance(index, slice):
+            return tuple(self[i] for i in range(*index.indices(len(self))))
+        return int(self.columns[0, index]), int(self.columns[1, index])
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Sequence) and tuple(self) == tuple(other)
+
+    def __hash__(self) -> int:
+        return hash(tuple(self))
+
+
 class _Reader:
     def __init__(self, storage: object, view: _View) -> None:
         self.data = _array(storage, view.data, view.length, np.int64)
@@ -107,6 +132,14 @@ class _Reader:
             return None
         self.offset += length
         return tuple(self.data[self.offset-length:self.offset].tolist())
+
+    def rows_with_array(self) -> tuple[tuple[int, ...] | None, NDArray[np.int64] | None]:
+        length = self.scalar()
+        if length < 0:
+            return None, None
+        self.offset += length
+        arr = self.data[self.offset-length:self.offset]
+        return tuple(arr.tolist()), arr
 
     def columns(self, width: int) -> np.ndarray:
         length = self.scalar()
@@ -126,8 +159,8 @@ class _Reader:
         max_tag = self.scalar()
         self.hops = self.scalar()
         tags, edges = self.columns(2), self.columns(2)
-        self.tags = tuple(zip(tags[0].tolist(), tags[1].tolist(), strict=True))
-        self.map_edges = tuple(zip(edges[0].tolist(), edges[1].tolist(), strict=True))
+        self.tags: Sequence[tuple[int, int]] = _Pairs(tags)
+        self.map_edges: Sequence[tuple[int, int]] = _Pairs(edges)
         if compile_edges:
             self.compiled = _CompiledSceneEdges(
                 _RELATION_IDS,
@@ -137,16 +170,23 @@ class _Reader:
                 relations[0] if relations.size else None, relations[1] if relations.size else None,
                 relations[2] if relations.size else None, self.modulation(relations.shape[1]) if relations.size else None,
             )
+
+    def check_end(self) -> None:
         assert self.offset == self.data.size and self.start == self.pos.size
 
 
 class NativeScene:
-    def __init__(self, frame: BorrowedFrame, storage: object, view: _View, count: int) -> None:
+    def __init__(
+        self, frame: BorrowedFrame, storage: object, view: _View, count: int,
+        actor_encoding: SceneEncoding | None = None,
+    ) -> None:
         self.lib = frame._lib
         self.arena = view.arena
         self.storage = storage
         self.ptr = view.layout
         self.count = count
+        if actor_encoding is not None:
+            self.__dict__["actor"] = actor_encoding
 
     @cached_property
     def actor(self) -> SceneEncoding:
@@ -160,11 +200,13 @@ class NativeScene:
         if not address:
             raise RecipeError(lib.training_error().decode())
         reader = _Reader(self.storage if self.arena else _Storage(lib, address), view)
-        inputs, outputs = reader.rows(), reader.rows()
+        inputs, input_arr = reader.rows_with_array()
+        outputs = reader.rows()
         reader.graph(True)
+        reader.check_end()
         return SceneEncoding(
             self.count if inputs is None else len(inputs), inputs, outputs, reader.folds, reader.relations,
-            reader.tags, reader.map_edges, reader.hops, reader.compiled,
+            reader.tags, reader.map_edges, reader.hops, reader.compiled, input_arr,
         )
 
 
@@ -179,7 +221,20 @@ def native_layout(frame: BorrowedFrame, depth: int) -> SceneLayout:
     retained, positions, actions = reader.rows(), reader.rows(), reader.rows()
     assert positions is not None and actions is not None
     reader.graph(False)
+    layout_folds, layout_relations = reader.folds, reader.relations
+    layout_tags, layout_map_edges, layout_hops = reader.tags, reader.map_edges, reader.hops
+    # Fused compiled actor encoding immediately follows layout.graph in the same Storage.
+    actor_inputs, actor_input_arr = reader.rows_with_array()
+    actor_outputs = reader.rows()
+    reader.graph(True)
+    reader.check_end()
+    count = len(positions)
+    actor_encoding = SceneEncoding(
+        count if actor_inputs is None else len(actor_inputs), actor_inputs, actor_outputs,
+        reader.folds, reader.relations, reader.tags, reader.map_edges, reader.hops,
+        reader.compiled, actor_input_arr,
+    )
     return SceneLayout(
-        len(positions), retained, positions, reader.folds, reader.relations, reader.tags, reader.map_edges,
-        reader.hops, frozenset(actions), depth, NativeScene(frame, storage, view, len(positions)),
+        count, retained, positions, layout_folds, layout_relations, layout_tags, layout_map_edges,
+        layout_hops, frozenset(actions), depth, NativeScene(frame, storage, view, count, actor_encoding),
     )

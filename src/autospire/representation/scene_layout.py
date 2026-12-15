@@ -70,10 +70,11 @@ class SceneEncoding:
     output_rows: tuple[int, ...] | None
     folds: tuple[Sequence[RecipeRelation], ...]
     relations: Sequence[RecipeRelation]
-    owner_tags: tuple[tuple[int, int], ...] = ()
-    map_edges: tuple[tuple[int, int], ...] = ()
+    owner_tags: Sequence[tuple[int, int]] = ()
+    map_edges: Sequence[tuple[int, int]] = ()
     map_hops: int = 0
     _compiled_edges: _CompiledSceneEdges | None = field(default=None, repr=False, compare=False, hash=False)
+    _input_arr: NDArray[np.int64] | None = field(default=None, repr=False, compare=False, hash=False)
 
     def input_position(self, row: int) -> int:
         return row if self.input_rows is None else bisect_left(self.input_rows, row)
@@ -94,8 +95,8 @@ class SceneLayout:
     positions: tuple[int, ...]
     folds: tuple[Sequence[RecipeRelation], ...]
     relations: Sequence[RecipeRelation]
-    owner_tags: tuple[tuple[int, int], ...] = ()
-    map_edges: tuple[tuple[int, int], ...] = ()
+    owner_tags: Sequence[tuple[int, int]] = ()
+    map_edges: Sequence[tuple[int, int]] = ()
     map_hops: int = 0
     action_rows: frozenset[int] = frozenset()
     noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH

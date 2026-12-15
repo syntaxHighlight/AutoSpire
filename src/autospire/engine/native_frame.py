@@ -107,9 +107,11 @@ class _Actions(_Records[RecipeAction]):
         if (selected := self._selected) is not None and selected.command_ordinal == index:
             return selected
         op = OPERATIONS[self.frame.column(5)[index]]
+        table = self.frame.column(6, 4, np.int32)
+        matched = table[table[:, 0] == index] if len(table) else table
         operands = tuple(
             RecipeOperand(ROLES[role], "scalar" if scalar else "row", value)
-            for ordinal, role, scalar, value in self.frame.column(6, 4, np.int32).tolist() if ordinal == index
+            for _, role, scalar, value in matched.tolist()
         )
         selected = RecipeAction(op, index, operands, None)
         self._selected = selected
@@ -168,14 +170,18 @@ class BorrowedFrame:
 
     def continuity(self, previous: str, revision: str) -> RecipeContinuity:
         return RecipeContinuity(
-            previous, revision, tuple((a, b) for a, b in self.column(9, 2).tolist()), tuple(self.column(10).tolist())
+            previous, revision, tuple((a, b) for a, b in self.column(9, 2).tolist()), tuple(self.column(10).tolist()),
         )
 
     def critic(self, revision: str) -> CriticInputs:
         values = self.column(7, 3)
-        draw, normal, elite, moves = (values[values[:, 0] == i] for i in range(4))
-        for part in (draw, normal, elite, moves):
-            part.flags.writeable = False
+        if not len(values):
+            return CriticInputs(revision, None, None, None, None, None)
+        b0, b1, b2, b3, b4 = np.searchsorted(values[:, 0], (0, 1, 2, 3, 4)).tolist()
+        draw = values[b0:b1]
+        normal = values[b1:b2]
+        elite = values[b2:b3]
+        moves = values[b3:b4]
         return CriticInputs(
             revision,
             CriticDrawOrder(draw[:, 1], draw[:, 2]) if len(draw) else None,

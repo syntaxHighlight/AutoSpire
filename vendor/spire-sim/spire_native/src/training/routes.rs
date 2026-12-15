@@ -208,6 +208,69 @@ pub(super) unsafe extern "C" fn training_drop_history(data: *mut u32, size: usiz
     )));
 }
 
+fn select_i64(rows: &Rows, selected: &[i64]) -> Option<Box<[u32]>> {
+    let row_count = rows.offsets.len().checked_sub(1)?;
+    let mut total = 0u32;
+    for &index in selected {
+        let i = usize::try_from(index).ok()?;
+        if i >= row_count {
+            return None;
+        }
+        total = total.checked_add(rows.offsets[i + 1] - rows.offsets[i])?;
+    }
+    let offset_count = selected.len() + 1;
+    let mut data = vec![0u32; offset_count + 2 * total as usize].into_boxed_slice();
+    let (offsets, terms) = data.split_at_mut(offset_count);
+    let (ids, weights) = terms.split_at_mut(total as usize);
+    let mut ends = offsets[1..].iter_mut();
+    let mut cursor = 0usize;
+    for &index in selected {
+        let i = index as usize;
+        let source = rows.offsets[i] as usize..rows.offsets[i + 1] as usize;
+        let end = cursor + source.len();
+        ids[cursor..end].copy_from_slice(&rows.indices[source.clone()]);
+        for (dst, weight) in weights[cursor..end].iter_mut().zip(&rows.weights[source]) {
+            *dst = weight.to_bits();
+        }
+        *ends.next()? = end as u32;
+        cursor = end;
+    }
+    Some(data)
+}
+
+// Safety: frame and rows slice live through this call.
+#[no_mangle]
+pub(super) unsafe extern "C" fn training_select_rows(
+    frame: &Published,
+    rows: *const i64,
+    count: usize,
+    size: &mut usize,
+    retain: bool,
+) -> *mut u32 {
+    let selected = if count == 0 {
+        &[]
+    } else if rows.is_null() {
+        return std::ptr::null_mut();
+    } else {
+        slice::from_raw_parts(rows, count)
+    };
+    let Some(data) = select_i64(&frame.frame.rows, selected) else {
+        return std::ptr::null_mut();
+    };
+    *size = data.len();
+    if retain {
+        let ptr = data.as_ptr();
+        let bytes = std::mem::size_of_val(&*data);
+        if frame.retain(data, bytes).is_none() {
+            *size = 0;
+            return std::ptr::null_mut();
+        }
+        ptr.cast_mut()
+    } else {
+        Box::into_raw(data).cast()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

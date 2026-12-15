@@ -79,7 +79,7 @@ pub struct Stats {
 struct RoundArena {
     // Give each path a stable allocation: the learner may read a terminal
     // trajectory while the scheduler mutates another slot in this vector.
-    paths: Vec<Arc<Trajectory>>,
+    paths: Vec<Option<Arc<Trajectory>>>,
     retired: Vec<Arc<Trajectory>>,
 }
 
@@ -105,7 +105,7 @@ pub extern "C" fn training_rollout_reclaim_stats() -> ReclaimStats {
 impl RoundArena {
     fn active(&mut self, id: usize) -> &mut Trajectory {
         // Only an active slot is writable. Terminal slots never re-enter the pool.
-        Arc::get_mut(&mut self.paths[id]).unwrap()
+        Arc::get_mut(self.paths[id].as_mut().expect("active trajectory slot")).unwrap()
     }
 
     fn reclaim(self) {
@@ -371,7 +371,7 @@ impl RolloutState {
             let id = self.slots.len();
             let handle = sim_create(1);
             self.ids.insert(handle as usize, id);
-            self.arena.paths.push(Arc::default());
+            self.arena.paths.push(Some(Arc::default()));
             self.slots.push(Box::new(Slot {
                 handle,
                 character: CStr::from_ptr(start.character).to_owned(),
@@ -437,9 +437,9 @@ impl RolloutState {
         slot.picks.clear();
         slot.flight.before = None;
         slot.root = None;
-        self.arena
-            .retired
-            .push(std::mem::take(&mut self.arena.paths[id]));
+        if let Some(old) = self.arena.paths[id].replace(Arc::default()) {
+            self.arena.retired.push(old);
+        }
         jobs.push(slot.job(self.vocab, &self.config, true));
     }
 
@@ -490,7 +490,7 @@ impl RolloutState {
                 trajectory: if slot.leased || slot.failure.is_some() {
                     ptr::null()
                 } else {
-                    Arc::as_ptr(&self.arena.paths[id])
+                    self.arena.paths[id].as_ref().map_or(ptr::null(), Arc::as_ptr)
                 },
                 failure: slot.failure.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
                 retry_reason: slot
@@ -798,6 +798,43 @@ pub unsafe extern "C" fn training_rollout_extend(
             fail(e);
             false
         }
+    }
+}
+
+/// Release committed terminal trajectories so a long-lived streaming pool keeps
+/// its Rust frame budget bounded across arbitrarily many rounds.
+#[no_mangle]
+pub unsafe extern "C" fn training_rollout_release_slots(
+    run: &Rollout,
+    slots: *const usize,
+    count: usize,
+) {
+    if count == 0 || slots.is_null() {
+        return;
+    }
+    let reclaimed = {
+        let mut state = run.state.lock().unwrap();
+        let ids = std::slice::from_raw_parts(slots, count);
+        let mut drop_list = Vec::with_capacity(ids.len() + state.arena.retired.len());
+        for &id in ids {
+            if id < state.arena.paths.len() {
+                if let Some(path) = state.arena.paths[id].take() {
+                    drop_list.push(path);
+                }
+                if id < state.slots.len() {
+                    state.slots[id].root = None;
+                }
+            }
+        }
+        drop_list.extend(state.arena.retired.drain(..));
+        drop_list
+    };
+    if !reclaimed.is_empty() {
+        RoundArena {
+            paths: Vec::new(),
+            retired: reclaimed,
+        }
+        .release();
     }
 }
 

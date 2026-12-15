@@ -78,6 +78,8 @@ def install(lib: ct.CDLL) -> None:
     lib.training_rollout_new.restype = ptr
     lib.training_rollout_extend.argtypes = [ptr, ct.POINTER(_Start), _Size]
     lib.training_rollout_extend.restype = ct.c_bool
+    lib.training_rollout_release_slots.argtypes = [ptr, ct.POINTER(_Size), _Size]
+    lib.training_rollout_release_slots.restype = None
     lib.training_rollout_stream_ready.argtypes = [_Size, _Size, _Size, ct.POINTER(_Size), ct.POINTER(ct.c_bool), _Size]
     lib.training_rollout_stream_ready.restype = ct.c_int
     lib.training_rollout_take.argtypes = [ptr, ct.POINTER(_Output), _Size, ct.c_uint64, ct.c_bool]
@@ -248,6 +250,23 @@ class NativeRollout:
                 raise EngineError(self.lib.training_error().decode())
             with self._lifetime:
                 self._remaining += len(items)
+
+    def release_slots(self, slots: Sequence[int]) -> None:
+        """Release committed terminal trajectories back to the Rust frame budget."""
+        if not slots:
+            return
+        ids = (_Size * len(slots))(*slots)
+        with self._lifetime:
+            if self._closed:
+                return
+            self._active += 1
+        try:
+            self.lib.training_rollout_release_slots(self._ptr, ids, len(slots))
+        finally:
+            with self._lifetime:
+                self._active -= 1
+                if self._closed and not self._active:
+                    self._lifetime.notify_all()
 
     def take(self, width: int, wait_ms: float = 0., *, wait_for_first: bool = False) -> list[Root]:
         if width <= 0 or wait_ms < 0:

@@ -341,19 +341,36 @@ class RecipeStep:
         scene = self.prepared.scene if self.prepared is not None else scene_layout(self.decision)
         encoding = self.prepared.encoding if self.prepared is not None else scene.actor_encoding()
         after_scene = scene_layout(self.after, noncombat_map_depth=scene.noncombat_map_depth)
-        visible_pairs = tuple(
-            (before_row, target_row)
-            for before_row, target_row in zip(self.targets.before_rows, self.targets.target_rows, strict=True)
-            if scene.row_position(before_row) >= 0 and after_scene.row_position(target_row) >= 0
-        )
-        visible_before_rows = tuple(before_row for before_row, _ in visible_pairs)
-        visible_target_rows = tuple(target_row for _, target_row in visible_pairs)
-        visible_removed_rows = tuple(row for row in self.targets.removed_rows if scene.row_position(row) >= 0)
+        b_full = scene.retained is None
+        a_full = after_scene.retained is None
+        b_pos = scene.positions
+        a_pos = after_scene.positions
+        if b_full and a_full:
+            visible_before_rows = self.targets.before_rows
+            visible_target_rows = self.targets.target_rows
+            visible_removed_rows = self.targets.removed_rows
+        else:
+            visible_pairs = tuple(
+                (before_row, target_row)
+                for before_row, target_row in zip(self.targets.before_rows, self.targets.target_rows, strict=True)
+                if (b_full or b_pos[before_row] >= 0) and (a_full or a_pos[target_row] >= 0)
+            )
+            visible_before_rows = tuple(before_row for before_row, _ in visible_pairs)
+            visible_target_rows = tuple(target_row for _, target_row in visible_pairs)
+            visible_removed_rows = (
+                self.targets.removed_rows if b_full
+                else tuple(row for row in self.targets.removed_rows if b_pos[row] >= 0)
+            )
         target_encoding = None
         target_recipes = None
         if visible_target_rows:
             target_encoding = after_scene.target_encoding(visible_target_rows)
-            target_recipes = scene_recipe_rows(self.after.entities, target_encoding)
+            if target_encoding._input_arr is not None:
+                from autospire.engine.native_routes import select_rows as native_select_rows
+
+                target_recipes = native_select_rows(self.after, target_encoding._input_arr)
+            if target_recipes is None:
+                target_recipes = scene_recipe_rows(self.after.entities, target_encoding)
         object.__setattr__(self, "scene", scene)
         object.__setattr__(self, "encoding", encoding)
         object.__setattr__(self, "after_scene", after_scene)

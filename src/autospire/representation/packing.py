@@ -235,7 +235,15 @@ def prepare_decision(
         operation_ids=operation_ids, role_ids=role_ids, category_ids=category_ids,
         scene=scene, encoding=encoding,
     )
-    entities = prepare_recipe_batch((scene_recipe_rows(decision.entities, encoding),))
+    if encoding.input_rows is None and isinstance(decision.entities, RecipeRows) and decision.entities.coefficient_positions is None:
+        rows = decision.entities
+        entities = PreparedRecipeBatch((rows.row_count,), rows.indices, rows.offsets, rows.coefficients)
+    elif encoding._input_arr is not None and (selected := native_routes.select_rows(decision, encoding._input_arr)) is not None:
+        entities = PreparedRecipeBatch(
+            (selected.row_count,), selected.indices, selected.offsets, selected.coefficients,
+        )
+    else:
+        entities = prepare_recipe_batch((scene_recipe_rows(decision.entities, encoding),))
     symbols = operation_ids, role_ids, category_ids
     return PreparedRecipeDecision(decision, entities, actions, choices, scene, encoding, symbols, character)
 

@@ -121,11 +121,15 @@ pub unsafe extern "C" fn training_scene(
     out: &mut View,
 ) -> *const Storage {
     let layout = Layout::new(&frame.frame, symbols, depth);
+    let actor = layout.actor();
     let mut storage = Storage::default();
     storage.rows(layout.retained.as_deref());
     storage.rows(Some(&layout.positions));
     storage.rows(Some(&layout.actions));
     storage.graph(&layout.graph, None);
+    storage.rows(actor.inputs.as_deref());
+    storage.rows(actor.outputs.as_deref());
+    storage.graph(&actor.graph, Some(&layout.fold_ids));
     storage.layout = Some(layout);
     storage.publish(out)
 }

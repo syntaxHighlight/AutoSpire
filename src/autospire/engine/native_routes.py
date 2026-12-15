@@ -34,6 +34,10 @@ def install(lib: ct.CDLL) -> None:
         ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.POINTER(ct.c_size_t), ct.c_bool,
     ]
     lib.training_compact_history.restype = ct.c_void_p
+    lib.training_select_rows.argtypes = [
+        ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.POINTER(ct.c_size_t), ct.c_bool,
+    ]
+    lib.training_select_rows.restype = ct.c_void_p
     name = "training_drop_history"
     setattr(lib, name, ct.PYFUNCTYPE(None, ct.c_void_p, ct.c_size_t)((name, lib)))
 
@@ -83,6 +87,29 @@ def action_routes(
 
     row, scalar, position, preview = map(group, buffer[:4].tolist())
     return ActionRoutes(buffer[4:4 + count], row, scalar, empty, position, preview)
+
+
+def select_rows(decision: DecisionRecipes, rows: np.ndarray) -> RecipeRows | None:
+    """Select an int64 row array from a native frame into one contiguous CSR buffer in Rust."""
+    frame = decision.native_frame
+    if frame is None or not frame.view.owner:
+        return None
+    size = ct.c_size_t()
+    count = int(rows.size)
+    data = frame._lib.training_select_rows(
+        frame.view.owner, rows.ctypes.data if count else 0, count, size, frame.owner is not None,
+    )
+    if not data:
+        raise RecipeError("Invalid native selected rows")
+    owner = frame if frame.owner is not None else _History(frame._lib, data, size.value)
+    buffer: Any = (ct.c_uint32 * size.value).from_address(data)
+    buffer.owner = owner
+    raw = memoryview(buffer).toreadonly()
+    terms = (size.value - count - 1) // 2
+    offsets = np.frombuffer(raw, dtype=np.uint32, count=count + 1)
+    indices = np.frombuffer(raw, dtype=np.uint32, count=terms, offset=offsets.nbytes)
+    weights = np.frombuffer(raw, dtype=np.float32, offset=offsets.nbytes + indices.nbytes)
+    return RecipeRows(count, offsets, indices, weights)
 
 
 class _History:
