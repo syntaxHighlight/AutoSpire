@@ -53,12 +53,18 @@ def run():
         raise SystemExit("usage: bench_gpu.py {online|learner} OUTPUT --seed SEED [options] (no profiler or timeline)")
     path = Path(sys.argv[2])
     step = online.train_rloo
+    acc_cls = online.StreamingRLOOAccumulator
+    acc_begin = acc_cls.begin_round
+    acc_microbatch = acc_cls.accumulate_microbatch
+    acc_finalize = acc_cls.finalize_round
+    acc_abort = acc_cls.abort_round
     graph = _CudaGraphCache.get
     updates = []
     rounds = []
     keys = []
     batches = []
     memory = []
+    streaming_update_start: float | None = None
 
     def observe(cache, key):
         keys.append((key[0], key[1]))
@@ -70,9 +76,40 @@ def run():
         updates.append([start, perf_counter()])
         return result
 
+    def wrapped_begin(self, *args, **kwargs):
+        nonlocal streaming_update_start
+        streaming_update_start = None
+        return acc_begin(self, *args, **kwargs)
+
+    def wrapped_microbatch(self, *args, **kwargs):
+        nonlocal streaming_update_start
+        if streaming_update_start is None:
+            streaming_update_start = perf_counter()
+        return acc_microbatch(self, *args, **kwargs)
+
+    def wrapped_finalize(self, *args, **kwargs):
+        nonlocal streaming_update_start
+        start = perf_counter() if streaming_update_start is None else streaming_update_start
+        streaming_update_start = None
+        result = acc_finalize(self, *args, **kwargs)
+        updates.append([start, perf_counter()])
+        return result
+
+    def wrapped_abort(self, *args, **kwargs):
+        nonlocal streaming_update_start
+        streaming_update_start = None
+        return acc_abort(self, *args, **kwargs)
+
     @contextmanager
     def diagnostics():
-        with patch.object(online, "train_rloo", update), patch.object(_CudaGraphCache, "get", observe):
+        with (
+            patch.object(online, "train_rloo", update),
+            patch.object(acc_cls, "begin_round", wrapped_begin),
+            patch.object(acc_cls, "accumulate_microbatch", wrapped_microbatch),
+            patch.object(acc_cls, "finalize_round", wrapped_finalize),
+            patch.object(acc_cls, "abort_round", wrapped_abort),
+            patch.object(_CudaGraphCache, "get", observe),
+        ):
             yield
 
     def event(row):

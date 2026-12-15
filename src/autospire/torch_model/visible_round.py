@@ -167,14 +167,24 @@ class VisibleRound:
         self._audit.append(torch.stack((error.abs().amax(), error.square().sum(), expected_f.square().sum())))
         self.compared_rows += len(actual)
 
+    def capacity(self) -> int:
+        return sum(s.capacity for s in self._snapshots) or len(self.rows)
+
+    def audit_summary(self) -> tuple[float, float, float] | None:
+        if not self._audit:
+            return None
+        errors = torch.stack(self._audit)
+        peak, squared, norm = torch.stack((errors[:, 0].amax(), errors[:, 1].sum(), errors[:, 2].sum())).tolist()
+        return float(peak), float(squared), float(norm)
+
     def metrics(self) -> JSONObject:
         result: JSONObject = {
-            "stored_rows": self.used, "capacity": sum(s.capacity for s in self._snapshots) or len(self.rows),
+            "stored_rows": self.used, "capacity": self.capacity(),
             "reused_rows": self.reused_rows, "compared_rows": self.compared_rows,
         }
-        if self._audit:
-            errors = torch.stack(self._audit)
-            peak, squared, norm = torch.stack((errors[:, 0].amax(), errors[:, 1].sum(), errors[:, 2].sum())).tolist()
+        audit = self.audit_summary()
+        if audit is not None:
+            peak, squared, norm = audit
             result.update(max_abs_error=peak, relative_l2=sqrt(squared / norm) if norm else sqrt(squared))
         return result
 

@@ -625,7 +625,8 @@ async def train_configured_online(
                     )
                     selected = await pool.take(current.optimizer_updates)
                     versions = tuple(g.version for g in selected)
-                    attempt = _attempt_directory(evidence, round_index, versions[0])
+                    oldest = min(versions, key=lambda v: v.optimizer_updates)
+                    attempt = _attempt_directory(evidence, round_index, oldest)
                     plans = []
                     results = []
                     for index, group in enumerate(selected, 1):
@@ -643,7 +644,7 @@ async def train_configured_online(
                     )
                     compiled = await actor.run(actor.model.scene_compile_metrics)
                     return _OnlineBatch(
-                        versions[0], versions, attempt, since, perf_counter(), memory_peak(),
+                        oldest, versions, attempt, since, perf_counter(), memory_peak(),
                         groups, auxiliary, sources, summary, stats, compiled, observations, visible,
                     )
 
@@ -820,7 +821,7 @@ async def train_configured_online(
                     all_results: list[RecipeGroupResult] = []
                     all_groups: list[list[Rollout[RecipeStep]]] = []
                     all_lags: list[int] = []
-                    update_start = perf_counter()
+                    update_start: float | None = None
                     learner_task: asyncio.Task[None] | None = None
                     prev_selected: list[StreamGroup] = []
                     consumed = 0
@@ -865,6 +866,8 @@ async def train_configured_online(
                                 await learner_task
                                 pool.release_groups(prev_selected)
                                 prev_selected = []
+                            if update_start is None:
+                                update_start = perf_counter()
                             learner_task = asyncio.create_task(run_learner(partial(
                                 accumulator.accumulate_microbatch,
                                 mb_groups, auxiliary=mb_aux, group_lags=mb_lags, visible_round=mb_visible,
@@ -896,20 +899,26 @@ async def train_configured_online(
                     if curriculum_enabled:
                         curriculum = curriculum.observe(observations)
 
-                    def finish() -> tuple[RLOOMetrics, float, JSONObject, JSONObject, WeightSnapshot]:
+                    def finish() -> tuple[RLOOMetrics, JSONObject | None, float, JSONObject, JSONObject, WeightSnapshot]:
+                        visible_metrics = accumulator.visible_metrics()
                         metrics = accumulator.finalize_round()
                         update_end = perf_counter()
                         rates = optimizer_learning_rates(optimizer) if scheduled and metrics.did_update else {}
                         weights = freeze_weights() if metrics.did_update else snapshot.weights
-                        return metrics, update_end, model.scene_compile_metrics(), rates, weights
+                        return metrics, visible_metrics, update_end, model.scene_compile_metrics(), rates, weights
 
-                    metrics, update_end, update_compile, rates, weights = await run_learner(finish)
+                    if update_start is None:
+                        update_start = perf_counter()
+                    metrics, visible_metrics, update_end, update_compile, rates, weights = await run_learner(finish)
+                    if visible_metrics is not None:
+                        summary["critic_visible"] = visible_metrics
                     capture_seconds = capture_ready - since
                     update_seconds = update_end - update_start
                     overlap = max(0.0, capture_ready - update_start)
                     previous_update = update_start, update_end
                     versions = tuple(g.version for g in all_selected)
-                    policy_lag = current.optimizer_updates - versions[0].optimizer_updates
+                    oldest = min(versions, key=lambda v: v.optimizer_updates)
+                    policy_lag = current.optimizer_updates - oldest.optimizer_updates
                     summary.update({
                         "capture_seconds": capture_seconds, "update_seconds": update_seconds,
                         "did_update": metrics.did_update, "tied_groups": metrics.tied_group_count,
@@ -949,8 +958,8 @@ async def train_configured_online(
                     summary.update(rates)
                     metrics_path = attempt / "metrics.json"
                     write_evidence(metrics_path, {
-                        "round": round_index, "behaviorPolicyID": versions[0].policy_id, "eligibleGroups": len(all_groups),
-                        "behaviorOptimizerUpdates": versions[0].optimizer_updates,
+                        "round": round_index, "behaviorPolicyID": oldest.policy_id, "eligibleGroups": len(all_groups),
+                        "behaviorOptimizerUpdates": oldest.optimizer_updates,
                         "groupBehaviorOptimizerUpdates": [v.optimizer_updates for v in versions],
                         "learnerOptimizerUpdatesBefore": current.optimizer_updates, "policyLag": policy_lag,
                         "captureAndQualificationWallSeconds": capture_seconds, "updateWallSeconds": update_seconds,
@@ -983,7 +992,7 @@ async def train_configured_online(
                     emit({
                         "type": "rloo_round_committed", "round": round_index, "checkpoint": str(saved) if saved else None,
                         "policy_id": updated.version.policy_id, "eligible_groups": len(all_groups),
-                        "behavior_policy_id": versions[0].policy_id, "behavior_optimizer_updates": versions[0].optimizer_updates,
+                        "behavior_policy_id": oldest.policy_id, "behavior_optimizer_updates": oldest.optimizer_updates,
                         "optimizer_updates": updates, "policy_lag": policy_lag,
                         "capture_update_overlap_seconds": overlap, "commit_interval_seconds": interval,
                         "committed_policy_decisions": decisions,

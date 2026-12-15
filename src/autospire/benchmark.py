@@ -161,15 +161,31 @@ def main(*, emit: Emit = lambda _: None, diagnostics: AbstractContextManager[Non
             summary = row.get("summary")
             cap_s = summary.get("capture_seconds", 0.0) if isinstance(summary, dict) else 0.0
             upd_s = summary.get("update_seconds", 0.0) if isinstance(summary, dict) else 0.0
+            ovl_s = row.get("capture_update_overlap_seconds", 0.0)
             rate = row.get("committed_policy_decisions_per_second", 0.0)
             decs = row.get("committed_policy_decisions", 0)
             interval = row.get("commit_interval_seconds", 0.0)
             elapsed = row.get("elapsed_seconds", 0.0)
             rss_mib = peak_rss_bytes() / 2**20
+            extras: list[str] = []
+            if ovl_s:
+                extras.append(f"ovl={ovl_s:.2f}s")
+            if isinstance(summary, dict):
+                mean_lag = summary.get("mean_group_lag")
+                max_lag = summary.get("max_group_lag")
+                if mean_lag is not None and max_lag is not None:
+                    extras.append(f"lag={mean_lag:.1f}/{max_lag}")
+                vt = summary.get("vtrace_episodes")
+                if vt:
+                    extras.append(f"vt={vt}")
+                vis = summary.get("critic_visible")
+                if isinstance(vis, dict) and vis.get("stored_rows"):
+                    extras.append(f"vis={vis.get('reused_rows', 0)}/{vis['stored_rows']}")
+            suffix = (" " + " ".join(extras)) if extras else ""
             print(
                 f"[bench] round {row['round']}/{args.rounds} "
                 f"dec={decs} rate={rate:.1f}/s int={interval:.2f}s "
-                f"cap={cap_s:.2f}s upd={upd_s:.2f}s "
+                f"cap={cap_s:.2f}s upd={upd_s:.2f}s{suffix} "
                 f"elapsed={elapsed:.1f}s peak_rss={rss_mib:.0f}MiB",
                 file=sys.stderr, flush=True,
             )

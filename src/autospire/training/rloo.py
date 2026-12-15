@@ -1744,6 +1744,14 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
         self._raw_between_adv_sq: list[float] = []
         self._round_policy_combat = 0
         self._round_policy_between = 0
+        self._visible_seen = False
+        self._visible_stored_rows = 0
+        self._visible_capacity = 0
+        self._visible_reused_rows = 0
+        self._visible_compared_rows = 0
+        self._visible_max_abs_error: float | None = None
+        self._visible_sq_error = 0.0
+        self._visible_norm_sq = 0.0
 
     def begin_round(
         self, options: RLOOOptions, *, target_groups: int, running_norm: RunningNormalization,
@@ -1915,10 +1923,43 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
             self._episode_advantages.extend(ep.advantage for ep in episodes[:qualified])
             if group_lags is not None:
                 self._group_lags.extend(group_lags)
+            if visible_round is not None:
+                self._visible_seen = True
+                self._visible_stored_rows = max(self._visible_stored_rows, visible_round.used)
+                self._visible_capacity = max(self._visible_capacity, visible_round.capacity())
+                self._visible_reused_rows += visible_round.reused_rows
+                self._visible_compared_rows += visible_round.compared_rows
+                audit = visible_round.audit_summary()
+                if audit is not None:
+                    peak, squared, norm = audit
+                    self._visible_max_abs_error = (
+                        peak if self._visible_max_abs_error is None else max(self._visible_max_abs_error, peak)
+                    )
+                    self._visible_sq_error += squared
+                    self._visible_norm_sq += norm
         finally:
             cached_critic_batches.clear()
             if visible_round is not None:
                 visible_round.release()
+
+    def visible_metrics(self) -> JSONObject | None:
+        if not self._visible_seen:
+            return None
+        result: JSONObject = {
+            "stored_rows": self._visible_stored_rows,
+            "capacity": self._visible_capacity,
+            "reused_rows": self._visible_reused_rows,
+            "compared_rows": self._visible_compared_rows,
+        }
+        if self._visible_max_abs_error is not None:
+            result.update(
+                max_abs_error=self._visible_max_abs_error,
+                relative_l2=(
+                    sqrt(self._visible_sq_error / self._visible_norm_sq)
+                    if self._visible_norm_sq else sqrt(self._visible_sq_error)
+                ),
+            )
+        return result
 
     def abort_round(self) -> None:
         if self._active:

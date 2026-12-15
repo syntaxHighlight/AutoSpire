@@ -145,13 +145,23 @@ def _round(
     capture = real(summary, "capture_seconds")
     update = real(summary, "update_seconds")
     overlap = real(event, "capture_update_overlap_seconds")
-    if (not interval or not capture or not update or overlap > capture
+    microbatch_count = integer(summary, "microbatch_count", minimum=1) if "microbatch_count" in summary else 1
+    metric_microbatch = integer(metric, "microbatchCount", minimum=1) if "microbatchCount" in metric else 1
+    if "microbatch_count" in summary and microbatch_count != metric_microbatch:
+        raise ValueError(f"Inconsistent microbatch count in {path}")
+    if (not interval or not capture or not update or overlap > capture + 1e-6
+            or (microbatch_count > 1 and overlap > update + 1e-6)
             or overlap != data["captureUpdateOverlapSeconds"] or capture != data["captureAndQualificationWallSeconds"]
             or update != data["updateWallSeconds"]):
         raise ValueError(f"Inconsistent timing in {path}")
+    group_lags = [before - v for v in versions]
     return {
         "round": index, "policy_lag": lag, "did_update": updated, "slots": slots,
-        "group_lags": [before - v for v in versions], "actor_roots": roots,
+        "group_lags": group_lags, "actor_roots": roots,
+        "microbatch_count": microbatch_count,
+        "vtrace_episodes": integer(summary, "vtrace_episodes", minimum=0) if "vtrace_episodes" in summary else 0,
+        "mean_group_lag": summary.get("mean_group_lag", sum(group_lags) / len(group_lags)),
+        "max_group_lag": summary.get("max_group_lag", max(group_lags)),
         "committed_policy_decisions_per_second": decisions / interval,
         "trusted_successors": sum(s["steps"] for s in slots),
         "substantive_decisions": substantive,
@@ -225,8 +235,12 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
             interval = row["commit_interval_seconds"]
             wall = real(event, "round_wall_seconds")
             rate = real(event, "committed_policy_decisions_per_second")
-            if (wall < row["capture_seconds"] + row["update_seconds"] - 1e-6
-                    or interval > elapsed or interval < row["update_seconds"]
+            within_round_overlap = row["microbatch_count"] > 1
+            min_wall = row["capture_seconds"] + row["update_seconds"] - (
+                row["capture_update_overlap_seconds"] if within_round_overlap else 0.0
+            )
+            if (wall < min_wall - 1e-6
+                    or interval > elapsed + 1e-6 or interval < row["update_seconds"] - 1e-6
                     or (previous_elapsed is not None and not isclose(elapsed - previous_elapsed, interval, abs_tol=1e-6))
                     or not isclose(rate, row["committed_policy_decisions"] / interval)):
                 raise ValueError("Inconsistent commit clock or decision throughput")
@@ -235,9 +249,10 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
                 policies.append(string(event, "policy_id"))
             elif event["policy_id"] != policies[-1]:
                 raise ValueError("Policy changed without an update")
-            previous = rows[-1]["update_seconds"] if rows and config["max_policy_lag"] else 0
-            if row["capture_update_overlap_seconds"] > previous:
-                raise ValueError("Capture overlap exceeds previous update")
+            if not within_round_overlap:
+                previous = rows[-1]["update_seconds"] if rows and config["max_policy_lag"] else 0
+                if row["capture_update_overlap_seconds"] > previous:
+                    raise ValueError("Capture overlap exceeds previous update")
             rows.append(row)
         # Streaming windows can contain samples that commit later. Validate across the full drain.
         if sum(r["actor_roots"] for r in rows) != sum(r["substantive_decisions"] for r in rows):
@@ -256,11 +271,27 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
     )}
     decisions = totals["committed_policy_decisions"]
     updates = sum(row["did_update"] for row in measured)
+    measured_lags = [lag for row in measured for lag in row["group_lags"]]
+    visible_rows = [row["critic_visible"] for row in measured if isinstance(row.get("critic_visible"), dict)]
+    critic_visible_summary = (
+        {
+            "reused_rows": sum(int(v["reused_rows"]) for v in visible_rows),
+            "compared_rows": sum(int(v["compared_rows"]) for v in visible_rows),
+            "max_stored_rows": max(int(v["stored_rows"]) for v in visible_rows),
+            "max_capacity": max(int(v["capacity"]) for v in visible_rows),
+            "rounds_with_reuse": sum(int(v["reused_rows"]) > 0 for v in visible_rows),
+        }
+        if visible_rows else None
+    )
     return {
         "opening_sha256": hashlib.sha256(json.dumps(ordered).encode()).hexdigest(),
         "verification": {"terminal_runs": len(seen), "failures": 0, "retries": 0, "truncated": 0, "dropped": 0},
         "configuration": config, "warmup_rounds": warmup, "drain_rounds": drain, "rounds": rows, "measured_rounds": len(measured),
         "updates": updates, "no_update_rounds": len(measured) - updates, **totals,
+        "vtrace_episodes": sum(row["vtrace_episodes"] for row in measured),
+        "mean_group_lag": sum(measured_lags) / len(measured_lags),
+        "max_group_lag": max(measured_lags),
+        "critic_visible": critic_visible_summary,
         "committed_policy_decisions_per_second": decisions / totals["commit_interval_seconds"],
         "update_decisions_per_second": decisions / totals["update_seconds"],
         "capture_decisions_per_second": totals["substantive_decisions"] / totals["capture_seconds"],

@@ -272,3 +272,46 @@ def test_visible_round_partial_hit_stitches_cached_and_recomputed_steps() -> Non
     hybrid = model._prepare_critic_inputs((step_hit, step_miss), critic_inputs, readouts, visible_round=visible)
     assert visible.reused_rows == len(hit_rows)
     assert torch.allclose(hybrid.packed_visible.float(), full.packed_visible.float(), atol=1e-5, rtol=1e-5)
+
+
+def test_streaming_accumulator_aggregates_visible_metrics_before_release() -> None:
+    from autospire.training.rloo import StreamingRLOOAccumulator
+    from autospire.training.rloo_math import RunningNormalization
+
+    model = _model()
+    model.requires_grad_(False)
+    model.critic.requires_grad_(True)
+    optimizer = torch.optim.AdamW(model.critic.parameters(), lr=0.01)
+    acc = StreamingRLOOAccumulator(model, optimizer, training_memory_budget_bytes=256 << 20)
+    options = RLOOOptions(
+        ppo_clip_epsilon=0.2, critic_value_weight=1.0, combat_credit_weight=0.5, between_combat_credit_weight=0.5,
+        difference_weight=0.0,
+    )
+    acc.begin_round(options, target_groups=2, running_norm=RunningNormalization(), debug_validation=False)
+    expected_reused = 0
+    for _ in range(2):
+        visible = VisibleRound(model.device, 8, model.history.slots, 16)
+        visible.begin()
+        group = []
+        for reward in (0.7, 0.3):
+            step = _step(model, combat=True)
+            assert step.prepared is not None
+            decision, = model.decisions((step.prepared,), (None,))
+            rows = torch.cat((decision.context_tokens[:1], decision.context_tokens[model._entity_offset:]))
+            visible.append((step.prepared,), rows)
+            expected_reused += len(rows)
+            group.append(Rollout(
+                (step,), reward, (0.0,), critic_inputs=(CriticInputs("decision", None, None, None, None, None),),
+                critic_credit=(CriticCreditStep(0.0, True, 1),),
+            ))
+        visible.seal()
+        acc.accumulate_microbatch([group], group_lags=(1,), visible_round=visible)
+        assert not visible._spans
+
+    vis = acc.visible_metrics()
+    assert vis is not None
+    assert vis["reused_rows"] == expected_reused
+    assert vis["stored_rows"] == expected_reused // 2
+    assert vis["capacity"] == 16
+    assert vis["compared_rows"] == 0
+    acc.finalize_round()

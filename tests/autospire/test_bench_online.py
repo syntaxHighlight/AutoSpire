@@ -291,3 +291,69 @@ def test_l4_preset_matches_measured_streaming_run(tmp_path: Path, monkeypatch: p
     ])
     with pytest.raises(Configured):
         benchmark.main()
+
+
+def test_streaming_microbatch_within_round_overlap_and_visible_summary(tmp_path: Path) -> None:
+    events = _run(tmp_path, 1)
+    events[0].update(rollout_schedule="streaming", max_policy_lag=4, stream_microbatch_groups=1)
+    elapsed = 1.0
+    for event in (e for e in events if e["type"] == "rloo_round_committed"):
+        n = event["round"]
+        path = Path(event["metrics"])
+        data = json.loads(path.read_text())
+        if n == 1:
+            capture, update, overlap, wall, mb = 2.0, 1.0, 0.0, 3.0, 1
+        else:
+            # Within-round overlap (1.8s) exceeds round 1's update (1.0s), and wall < capture + update.
+            capture, update, overlap, wall, mb = 3.0, 2.5, 1.8, 3.7, 4
+        interval = wall + 0.1
+        elapsed += interval
+        vis = {"stored_rows": 40 * n, "capacity": 100, "reused_rows": 30 * n, "compared_rows": 0}
+        event["summary"].update(
+            capture_seconds=capture, update_seconds=update, microbatch_count=mb,
+            vtrace_episodes=2 if n > 1 else 0, mean_group_lag=float(n - 1), max_group_lag=n - 1,
+            critic_visible=vis,
+        )
+        event.update(
+            capture_update_overlap_seconds=overlap, round_wall_seconds=wall,
+            commit_interval_seconds=interval, elapsed_seconds=elapsed,
+            committed_policy_decisions_per_second=event["committed_policy_decisions"] / interval,
+        )
+        data.update(
+            captureAndQualificationWallSeconds=capture, updateWallSeconds=update,
+            captureUpdateOverlapSeconds=overlap, summary=event["summary"],
+        )
+        if mb > 1:
+            data["metrics"][0]["microbatchCount"] = mb
+        path.write_text(json.dumps(data))
+    _write(tmp_path, events)
+
+    result = summarize_online(tmp_path, 1)
+    assert result["vtrace_episodes"] == 4
+    assert result["capture_update_overlap_seconds"] == pytest.approx(3.6)
+    assert result["critic_visible"] == {
+        "reused_rows": 150, "compared_rows": 0, "max_stored_rows": 120, "max_capacity": 100, "rounds_with_reuse": 2,
+    }
+    assert result["rounds"][1]["microbatch_count"] == 4
+
+    # Wall smaller than capture + update - overlap must still fail.
+    bad_events = json.loads(json.dumps(events))
+    for event in bad_events:
+        if event.get("type") == "rloo_round_committed" and event["round"] == 2:
+            event["round_wall_seconds"] = 3.5
+    _write(tmp_path, bad_events)
+    with pytest.raises(ValueError, match="commit clock"):
+        summarize_online(tmp_path, 1)
+
+    # Overlap exceeding current update in microbatch mode must fail.
+    bad_overlap = json.loads(json.dumps(events))
+    for event in bad_overlap:
+        if event.get("type") == "rloo_round_committed" and event["round"] == 2:
+            event["capture_update_overlap_seconds"] = 2.6
+            path = Path(event["metrics"])
+            data = json.loads(path.read_text())
+            data["captureUpdateOverlapSeconds"] = 2.6
+            path.write_text(json.dumps(data))
+    _write(tmp_path, bad_overlap)
+    with pytest.raises(ValueError, match="timing"):
+        summarize_online(tmp_path, 1)
