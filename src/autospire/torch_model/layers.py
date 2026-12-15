@@ -7,7 +7,7 @@ import os
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from itertools import accumulate, pairwise
+from itertools import accumulate
 from typing import Any, Self
 
 import numpy as np
@@ -17,7 +17,7 @@ from numpy.typing import NDArray
 from torch import nn
 
 from kernels.actor import use_scene_kernels
-from kernels.torch_device import copy_from_host_, cuda_graph_capture, to_device
+from kernels.torch_device import to_device
 from kernels.torch_scene_attention import PackedAttention
 
 from .frozen_weights import FrozenLinear
@@ -80,6 +80,7 @@ def pack_static_scene_tiles(
     bucket_len: int,
     block: int = _ATTN_TILE_BLOCK,
     max_scenes: int | None = None,
+    out: tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32]] | None = None,
 ) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32], int]:
     """Build padded (offsets, tile_scene, tile_start) arrays with dummy trailing tiles pointing to an empty scene."""
     dummy_scene = (bucket_len if max_scenes is None else max_scenes) + 1
@@ -87,13 +88,8 @@ def pack_static_scene_tiles(
     starts_arr = np.asarray(starts, dtype=np.int32)
     lengths = np.diff(starts_arr)
     nonempty = lengths > 0
-    offsets = np.zeros(offsets_cap, dtype=np.int32)
     ne_lengths = lengths[nonempty]
     ne_starts = starts_arr[:-1][nonempty]
-    offsets[:ne_lengths.size] = ne_starts
-    if ne_lengths.size:
-        offsets[ne_lengths.size] = starts_arr[-1]
-    # Sentinel empty scene at dummy_scene has offsets[dummy_scene] == offsets[dummy_scene + 1] == 0.
 
     tiles_per_scene = (ne_lengths + (block - 1)) // block
     total_tiles = int(tiles_per_scene.sum())
@@ -104,8 +100,21 @@ def pack_static_scene_tiles(
         # tiles cost at least one full block, regardless of fragmentation.
         tile_cap = max_scenes + (bucket_len - max_scenes) // block
 
-    tile_scene = np.full(tile_cap, dummy_scene, dtype=np.int32)
-    tile_start = np.zeros(tile_cap, dtype=np.int32)
+    if out is None:
+        offsets = np.zeros(offsets_cap, dtype=np.int32)
+        tile_scene = np.full(tile_cap, dummy_scene, dtype=np.int32)
+        tile_start = np.zeros(tile_cap, dtype=np.int32)
+    else:
+        offsets, tile_scene, tile_start = out
+        offsets.fill(0)
+        tile_scene.fill(dummy_scene)
+        tile_start.fill(0)
+
+    offsets[:ne_lengths.size] = ne_starts
+    if ne_lengths.size:
+        offsets[ne_lengths.size] = starts_arr[-1]
+    # Sentinel empty scene at dummy_scene has offsets[dummy_scene] == offsets[dummy_scene + 1] == 0.
+
     active_scene = np.repeat(np.arange(ne_lengths.size, dtype=np.int32), tiles_per_scene)
     tile_base = np.repeat(np.cumsum(tiles_per_scene, dtype=np.int32) - tiles_per_scene, tiles_per_scene)
     local_tile = np.arange(total_tiles, dtype=np.int32) - tile_base
@@ -119,35 +128,21 @@ def pack_static_grouped_slices(
     char_index: Mapping[str, int],
     *,
     bucket_len: int,
+    out: tuple[NDArray[np.int32], NDArray[np.int32]] | None = None,
 ) -> tuple[NDArray[np.int32], NDArray[np.int32]]:
     """Map rows to dense, ordered groups and groups to the fixed expert weight table."""
-    group_ids = np.empty(bucket_len, dtype=np.int32)
-    expert_ids = np.zeros(len(char_index), dtype=np.int32)
+    if out is None:
+        group_ids = np.empty(bucket_len, dtype=np.int32)
+        expert_ids = np.zeros(len(char_index), dtype=np.int32)
+    else:
+        group_ids, expert_ids = out
+        expert_ids.fill(0)
     # plan_scene_gather emits one contiguous slice per distinct character.
     for group, (name, start, stop) in enumerate(character_slices):
         group_ids[start:stop] = group
         expert_ids[group] = char_index[name]
     group_ids[character_slices[-1][2]:] = len(character_slices) - 1
     return group_ids, expert_ids
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class PreparedGraph:
-    indices: NDArray[np.int32]
-    offsets_cap: int
-    tile_cap: int
-
-
-def prepare_graph(
-    starts: tuple[int, ...], bucket_len: int, character_slices: Sequence[tuple[str, int, int]] | None,
-    char_index: Mapping[str, int] | None,
-) -> PreparedGraph:
-    offsets, scenes, tiles, tile_cap = pack_static_scene_tiles(starts, bucket_len=bucket_len)
-    indices = [offsets, scenes, tiles]
-    if char_index is not None:
-        assert character_slices
-        indices.extend(pack_static_grouped_slices(character_slices, char_index, bucket_len=bucket_len))
-    return PreparedGraph(np.concatenate(indices), offsets.size, tile_cap)
 
 
 def cuda_graph_key(
@@ -160,14 +155,6 @@ def cuda_graph_key(
 ) -> CudaGraphKey:
     """Build the cache key for a captured CUDA Graph."""
     return (bucket_len, tile_cap, layer_order, normalize, device_index)
-
-
-@dataclass(slots=True)
-class _CudaGraphEntry:
-    graph: Any
-    static_tokens: torch.Tensor
-    static_i32: torch.Tensor
-    static_output: torch.Tensor
 
 
 class _CudaGraphCache:
@@ -787,7 +774,6 @@ class TransformerStack(nn.Module):
         self._head_width = width // heads
         self.allow_cuda_graphs = True
         self._cuda_graphs = _CudaGraphCache()
-        self._cuda_graph_pool: Any = None
 
     def begin_graph_warmup(self) -> None:
         self._cuda_graphs.begin_warmup()
@@ -802,7 +788,6 @@ class TransformerStack(nn.Module):
 
     def clear_cuda_graphs(self) -> None:
         self._cuda_graphs.clear()
-        self._cuda_graph_pool = None
 
     def cuda_graph_stats(self) -> dict[str, int]:
         return self._cuda_graphs.stats()
@@ -811,51 +796,6 @@ class TransformerStack(nn.Module):
         result = super()._apply(fn, recurse=recurse)
         self.clear_cuda_graphs()
         return result
-
-    def can_use_cuda_graph(
-        self,
-        tokens: torch.Tensor,
-        starts: tuple[int, ...],
-        *,
-        compute_dtype: torch.dtype,
-        layer_order: Sequence[int] | None = None,
-        readout: PackedReadout | None = None,
-        character_slices: Sequence[tuple[str, int, int]] | None = None,
-        cached_qkv: Sequence[torch.Tensor] | None = None,
-        cached_split_ffn: Sequence[CachedSplitFFN | None] | None = None,
-    ) -> bool:
-        if (
-            readout is not None
-            or not self.allow_cuda_graphs
-            or not cuda_graph_enabled()
-            or tokens.device.type != "cuda"
-            or not torch.cuda.is_available()
-            or compute_dtype != torch.bfloat16
-            or not (torch.is_inference_mode_enabled() or not torch.is_grad_enabled())
-            or len(tokens) == 0
-            or len(starts) < 2
-            or starts[-1] <= 0
-            or cached_qkv is None
-            or not (1 <= self._head_width <= _MAX_TRITON_HEAD_DIM)
-        ):
-            return False
-        order = tuple(range(len(self.blocks))) if layer_order is None else tuple(layer_order)
-        has_experts = any(
-            isinstance(self.blocks[i], TransformerLayer) and self.blocks[i].has_character_experts
-            for i in order
-        )
-        if not has_experts:
-            return True
-        return (
-            _cuda_grouped_mm_enabled()
-            and cached_split_ffn is not None
-            and character_slices is not None
-            and len(character_slices) > 0
-            and character_slices[0][1] == 0
-            and character_slices[-1][2] == starts[-1]
-            and all(stop > start for _, start, stop in character_slices)
-            and all(left[2] == right[1] for left, right in pairwise(character_slices))
-        )
 
     def packed_static(
         self,
@@ -885,101 +825,6 @@ class TransformerStack(nn.Module):
                 grouped_slice_meta=grouped_meta,
             )
         return policy_norm(self.final_norm, x) if normalize else x
-
-    def packed_cuda_graph(
-        self,
-        tokens: torch.Tensor,
-        starts: tuple[int, ...],
-        *,
-        prepared: PreparedGraph | None = None,
-        compute_dtype: torch.dtype,
-        normalize: bool = True,
-        layer_order: Sequence[int] | None = None,
-        character_slices: Sequence[tuple[str, int, int]] | None = None,
-        cached_qkv: Sequence[torch.Tensor] | None = None,
-        cached_split_ffn: Sequence[CachedSplitFFN | None] | None = None,
-    ) -> torch.Tensor | None:
-        """Return None for eager execution when this miss cannot be captured."""
-        assert cached_qkv is not None
-        device = tokens.device
-        bucket_len = int(tokens.shape[0])
-        order = tuple(range(len(self.blocks))) if layer_order is None else tuple(layer_order)
-        has_experts = any(
-            isinstance(self.blocks[i], TransformerLayer) and self.blocks[i].has_character_experts
-            for i in order
-        )
-
-        prepacked = prepared is not None
-        if prepared is None:
-            char_index = None
-            if has_experts:
-                assert cached_split_ffn is not None
-                char_index = next(split[2][0] for i in order if (split := cached_split_ffn[i]) is not None)
-            prepared = prepare_graph(starts, bucket_len, character_slices, char_index)
-        i32_np, offsets_cap, tile_cap = prepared.indices, prepared.offsets_cap, prepared.tile_cap
-
-        device_index = 0 if device.index is None else int(device.index)
-        key = cuda_graph_key(
-            bucket_len=bucket_len,
-            tile_cap=tile_cap,
-            layer_order=order,
-            normalize=normalize,
-            device_index=device_index,
-        )
-        tokens_f32 = tokens.float()
-        entry: _CudaGraphEntry | None = self._cuda_graphs.get(key)
-        if entry is None:
-            capture = self._cuda_graphs.admit(key)
-            if not capture and not prepacked:
-                return None
-            with torch.inference_mode(False), torch.no_grad():
-                static_tokens = tokens_f32.clone() if capture else tokens_f32
-                static_i32 = torch.empty(i32_np.size, dtype=torch.int32, device=device)
-                copy_from_host_(static_i32, i32_np)
-                sizes = [offsets_cap, tile_cap, tile_cap]
-                if has_experts:
-                    sizes.extend((bucket_len, static_i32.numel() - sum(sizes) - bucket_len))
-                columns = static_i32.split(sizes)
-
-                def run_body() -> torch.Tensor:
-                    return self.packed_static(
-                        static_tokens, columns, compute_dtype=compute_dtype, normalize=normalize,
-                        layer_order=order, cached_qkv=cached_qkv, cached_split_ffn=cached_split_ffn,
-                    )
-
-                if not capture:
-                    # An uncaptured bucket after sealing can still reuse the Actor's
-                    # tile and expert routing tables in a single eager invocation.
-                    return run_body()
-
-                side_stream = torch.cuda.Stream(device=device)
-                side_stream.wait_stream(torch.cuda.current_stream(device=device))
-                with torch.cuda.stream(side_stream):
-                    for _ in range(2):
-                        _ = run_body()
-                torch.cuda.current_stream(device=device).wait_stream(side_stream)
-
-                if self._cuda_graph_pool is None:
-                    self._cuda_graph_pool = torch.cuda.graph_pool_handle()
-                graph = torch.cuda.CUDAGraph()
-                with cuda_graph_capture(), torch.cuda.graph(graph, pool=self._cuda_graph_pool, stream=side_stream):
-                    static_output = run_body()
-
-                entry = _CudaGraphEntry(
-                    graph=graph,
-                    static_tokens=static_tokens,
-                    static_i32=static_i32,
-                    static_output=static_output,
-                )
-                entry.graph.replay()
-                # Publish only after capture and the first replay have succeeded.
-                self._cuda_graphs.put(key, entry)
-            return entry.static_output.clone()
-
-        entry.static_tokens.copy_(tokens_f32)
-        copy_from_host_(entry.static_i32, i32_np)
-        entry.graph.replay()
-        return entry.static_output.clone()
 
     def packed(
         self,

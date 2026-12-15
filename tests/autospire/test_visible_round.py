@@ -218,3 +218,31 @@ def test_streaming_visible_snapshots_join_two_actor_streams_before_reuse() -> No
             snapshot.source.rows.fill_(42)
     learner.synchronize()
     torch.testing.assert_close(rows[:, 0].cpu(), torch.tensor([0.0] * 4 + [1.0] * 4))
+
+
+def test_bf16_visible_round_append_batch_gather_and_fp32_compare() -> None:
+    model = _model()
+    first, second = _step(model, combat=True), _step(model, combat=False)
+    assert first.prepared and second.prepared
+    ring = [VisibleRound(model.device, 8, model.history.slots, 4, dtype=torch.bfloat16) for _ in range(2)]
+    ring[0].begin()
+    ring[1].begin()
+    # Append FP32 rows into BF16 storage (including growth beyond initial capacity 4).
+    ring[0].append((first.prepared,), torch.full((4, 8), 1.5, dtype=torch.float32))
+    ring[1].append((second.prepared,), torch.full((5, 8), 2.25, dtype=torch.float32))
+    assert ring[0].rows.dtype is torch.bfloat16 and ring[1].rows.dtype is torch.bfloat16
+    batch = VisibleRound.batch((ring[0].snapshot(), ring[1].snapshot()))
+    assert batch.rows.dtype is torch.bfloat16
+    batch.wait()
+    indices = torch.tensor([0, 1, 2, 3, 0, 1, 2, 3, 4], dtype=torch.long)
+    gathered = batch.gather((first, second), (0, 4, 9), indices)
+    assert gathered.dtype is torch.bfloat16
+    torch.testing.assert_close(gathered[:, 0].float(), torch.tensor([1.5] * 4 + [2.25] * 5))
+    # compare() casts BF16 actual and FP32 expected to FP32.
+    batch.compare(gathered, gathered.float() + 0.5)
+    assert batch.compared_rows == 9
+    assert batch.metrics()["max_abs_error"] == pytest.approx(0.5, abs=1e-4)
+    batch.release()
+    for buf in ring:
+        buf.release()
+        buf.begin()

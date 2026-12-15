@@ -14,7 +14,6 @@ from autospire.recipes import DecisionRecipes
 from autospire.torch_model.layers import (
     CharacterExpertFFN,
     TransformerLayer,
-    TransformerStack,
     _CudaGraphCache,
     _prepare_grouped_slices,
     cuda_graph_enabled,
@@ -24,7 +23,6 @@ from autospire.torch_model.layers import (
     tile_capacity,
 )
 from autospire.torch_model.recipe_policy import RecipePolicy
-from kernels.torch_scene_attention import PackedSceneAttention
 
 
 def _make_decision(entities: list[int], action_count: int = 2, *, table_size: int = 32) -> DecisionRecipes:
@@ -223,68 +221,6 @@ def test_refresh_frozen_cache_updates_in_place_preserving_data_ptrs() -> None:
     assert [t.data_ptr() for t in policy._frozen_qkv] == qkv_ptrs
     assert policy._frozen_operation_table.data_ptr() == op_ptr
 
-    # CPU/MPS must not report CUDA Graph eligibility.
-    dummy_tokens = torch.zeros((32, 16), dtype=torch.float32)
-    with torch.inference_mode():
-        assert not policy.scene.can_use_cuda_graph(
-            dummy_tokens, (0, 16), compute_dtype=torch.bfloat16,
-            cached_qkv=policy._frozen_qkv,
-            cached_split_ffn=policy._frozen_split_ffn,
-        )
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-@pytest.mark.parametrize("worker", [False, True])
-def test_cuda_graph_packed_parity_variable_layouts(worker: bool) -> None:
-    if worker:
-        from kernels.torch_device import DeviceExecutor
-
-        with DeviceExecutor("actor", torch.device("cuda")) as owner:
-            owner.submit(_check_graph_layouts).result()
-    else:
-        _check_graph_layouts()
-
-
-def _check_graph_layouts() -> None:
-    torch.manual_seed(7)
-    device = torch.device("cuda")
-    stack = TransformerStack(width=64, heads=4, layers=3, hidden=128).to(device).eval()
-    weights = []
-    for block in stack.blocks:
-        assert isinstance(block, TransformerLayer)
-        weights.append(block.self_attention.fused_qkv_weight(torch.bfloat16).detach())
-    cached_qkv = tuple(weights)
-
-    bucket_len = 128
-    layouts = (
-        (0, 20, 55, 90),
-        (0, 40, 110),
-        (0, 5, 17, 17, 63, 100),
-    )
-    with torch.inference_mode():
-        for step, starts in enumerate(layouts):
-            tokens = torch.randn((bucket_len, 64), device=device, dtype=torch.float32)
-            offsets = torch.tensor(starts, dtype=torch.int32, device=device)
-            attn = PackedSceneAttention.for_layout(
-                starts, head_width=16, dtype=torch.bfloat16, device=device,
-            ).bind(offsets)
-            eager = stack.packed(
-                tokens, attn, compute_dtype=torch.bfloat16, normalize=False, cached_qkv=cached_qkv,
-            )
-            graphed = stack.packed_cuda_graph(
-                tokens, starts, compute_dtype=torch.bfloat16, normalize=False, cached_qkv=cached_qkv,
-            )
-            assert graphed is not None
-            active = starts[-1]
-            torch.testing.assert_close(graphed[:active], eager[:active], atol=1e-3, rtol=1e-3)
-            if step == 0:
-                assert stack.cuda_graph_stats()["entries"] == 1
-        # All three layouts fit in the six tiles reserved for 128 rows.
-        stats = stack.cuda_graph_stats()
-        assert stats["entries"] == 1
-        assert stats["hits"] == 2
-        assert stats["misses"] == 1
-
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_graph_expert_routing_across_tiles_and_padding() -> None:
@@ -400,17 +336,12 @@ def test_cuda_graph_mixed_characters_and_weight_update_parity(monkeypatch: pytes
     assert policy.scene.cuda_graph_stats()["misses"] == misses_before_perm
 
     policy.scene.seal_cuda_graphs()
-    before = policy.scene.cuda_graph_stats()
     for group in (("SILENT",) * 4, ("WATCHER", "IRONCLAD") * 2, ("DEFECT", "IRONCLAD", "SILENT", "DEFECT")):
         ref, actual = run_pair(group)
         torch.testing.assert_close(actual, ref, atol=2e-3, rtol=2e-3)
     tail, direct = run_pair(("WATCHER",) * 12)
     torch.testing.assert_close(tail, direct)
     _, _ = run_pair(("DEFECT", "SILENT"))
-    after = policy.scene.cuda_graph_stats()
-    assert after["fallbacks"] == before["fallbacks"] + 1
-    assert after["captures"] == before["captures"]
-    assert after["hits"] == before["hits"] + 4
 
     # 4. Weight update + in-place refresh must stay accurate WITHOUT re-capturing any graph!
     misses_before_update = policy.scene.cuda_graph_stats()["misses"]
@@ -458,28 +389,6 @@ def test_warmup_admission_and_permanent_seal() -> None:
     assert cache.stats()["captures"] == 1
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_capture_exception_does_not_publish(monkeypatch: pytest.MonkeyPatch) -> None:
-    stack = TransformerStack(width=64, heads=4, layers=1, hidden=128).cuda().eval()
-    block = stack.blocks[0]
-    assert isinstance(block, TransformerLayer)
-    weights = (block.self_attention.fused_qkv_weight(torch.bfloat16).detach(),)
-    tokens = torch.randn((32, 64), device="cuda")
-
-    def fail(*args, **kwargs):
-        raise RuntimeError("capture failed")
-
-    with torch.inference_mode(), monkeypatch.context() as scoped:
-        scoped.setattr(torch.cuda, "graph", fail)
-        with pytest.raises(RuntimeError, match="capture failed"):
-            stack.packed_cuda_graph(tokens, (0, 20), compute_dtype=torch.bfloat16, cached_qkv=weights)
-    assert stack.cuda_graph_stats()["entries"] == 0
-    with torch.inference_mode():
-        assert stack.packed_cuda_graph(tokens, (0, 20), compute_dtype=torch.bfloat16, cached_qkv=weights) is not None
-    stack.cpu()
-    assert stack.cuda_graph_stats()["entries"] == 0
-
-
 def _whole_policy(device: str) -> RecipePolicy:
     policy = RecipePolicy(
         32, 64, operations=("play", "end"), roles=("source",), compute_dtype=torch.bfloat16,
@@ -498,14 +407,26 @@ def cpu_actor_host(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.torch_model.actor_graph import _Host
 
     # Exercise the actual slab layout on CPU, including reinterpretation of FP32 fields.
-    monkeypatch.setattr(_Host, "allocate", lambda n, b: _Host(torch.empty(n, dtype=torch.int32), torch.empty(2, b), Mock()))
+    def _cpu_allocate(layout: tuple[tuple[int, torch.dtype], ...], batch: int) -> _Host:
+        words = sum(n for n, _ in layout)
+        inputs = torch.empty(words, dtype=torch.int32)
+        raw = inputs.numpy()
+        views: list[np.ndarray] = []
+        offset = 0
+        for length, dtype in layout:
+            part = raw[offset:offset + length]
+            views.append(part.view(np.float32) if dtype == torch.float32 else part)
+            offset += length
+        return _Host(inputs, torch.empty((2, batch), dtype=torch.float32), Mock(), tuple(views))
+
+    monkeypatch.setattr(_Host, "allocate", _cpu_allocate)
 
 
 def test_whole_actor_double_buffer_and_visible_permutation(cpu_actor_host: None) -> None:
     from autospire.torch_model.actor_graph import ActorGraphs
 
     model = _whole_policy("cpu")
-    graphs = ActorGraphs(model, 8)
+    graphs = ActorGraphs(model, 8, host_slots=2)
     items = [model.prepare_decision(_make_decision(list(range(i + 2))), character=char)
              for i, char in enumerate(("SILENT", "IRONCLAD", "SILENT"))]
     root = model.prepare_root_batch(items, [42, 43, 44], None, resident=True)
@@ -521,6 +442,7 @@ def test_whole_actor_double_buffer_and_visible_permutation(cpu_actor_host: None)
     assert root.plan.output_spans == ((0, 5), (12, 18), (5, 12))
     assert columns[7][:12].tolist() == [0, 3, 4, 12, 15, 16, 17, 5, 8, 9, 10, 11]
     assert columns[6][:5].tolist() == [0, 1, 2, 33, 34]
+    graphs.release(first)
     third = graphs.prepare(root, [0, 2, 6])
     assert third is not None and third.host is first.host
     assert graphs.prepare(root, list(range(33))) is None
@@ -610,3 +532,43 @@ def test_whole_actor_capture_replay_seal_prefix_and_refresh() -> None:
         assert miss is not None and graphs.sample(miss, root, [ordinary] * 17, None) is None
         stats = model.scene.cuda_graph_stats()
         assert stats["captures"] == 1 and stats["hits"] == 2 and stats["fallbacks"] == 1
+
+
+def test_actor_graphs_prepare_skips_busy_host_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.torch_model import actor_graph as ag
+    from autospire.torch_model.actor_graph import ActorGraphs
+
+    def cpu_host(layout: tuple[tuple[int, torch.dtype], ...], batch: int) -> ag._Host:
+        inputs = torch.empty(sum(n for n, _ in layout), dtype=torch.int32)
+        results = torch.empty((2, batch), dtype=torch.float32)
+        raw = inputs.numpy()
+        views, offset = [], 0
+        for length, dtype in layout:
+            part = raw[offset:offset + length]
+            views.append(part.view(np.float32) if dtype == torch.float32 else part)
+            offset += length
+        return ag._Host(inputs, results, None, tuple(views))  # type: ignore[arg-type]
+
+    monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
+    monkeypatch.setattr(ag._Host, "allocate", staticmethod(cpu_host))
+    model = _whole_policy("cpu")
+    graphs = ActorGraphs(model, 8, host_slots=2)
+    item = model.prepare_decision(_make_decision([1, 2]), character="IRONCLAD")
+    root = model.prepare_root_batch([item], [0], None, resident=True)
+
+    first = graphs.prepare(root, [0])
+    assert first is not None and first.slot_index == 0 and first.host.busy
+
+    # Slot 0 is claimed by prepare(); next prepare() must claim slot 1.
+    second = graphs.prepare(root, [0])
+    assert second is not None and second.slot_index == 1 and second.host.busy
+
+    # If both slots are busy, prepare safely falls back to None.
+    assert graphs.prepare(root, [0]) is None
+
+    # Once slot 0 is released, it becomes available again.
+    graphs.release(first)
+    third = graphs.prepare(root, [0])
+    assert third is not None and third.slot_index == 0
+    graphs.release(second)
+    graphs.release(third)

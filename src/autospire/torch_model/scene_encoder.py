@@ -148,7 +148,10 @@ def _scene_bucket(rows: int) -> PreparedScene:
     return PreparedScene((0, rows), None, lengths, None, sizes, folds, owner, maps, relations)
 
 
-def pad_scene(scene: PreparedScene, rows: int) -> PreparedScene | None:
+def pad_scene(
+    scene: PreparedScene, rows: int,
+    *, out: tuple[NDArray[np.int32], NDArray[np.float32]] | None = None,
+) -> PreparedScene | None:
     """Pad relocated scene columns for replay. Return None on any bucket miss.
 
     Only the encoded rows are used by the static actor. Original per-scene
@@ -172,8 +175,13 @@ def pad_scene(scene: PreparedScene, rows: int) -> PreparedScene | None:
 
     # All padded messages have zero degree weight. Owner tags are the sole
     # unweighted updates, so direct their padding to a private sentinel row.
-    indices = np.zeros(sum(shape.lengths), dtype=np.int32)
-    weights = np.zeros(sum(shape.sizes), dtype=np.float32)
+    if out is None:
+        indices = np.zeros(sum(shape.lengths), dtype=np.int32)
+        weights = np.zeros(sum(shape.sizes), dtype=np.float32)
+    else:
+        indices, weights = out
+        indices.fill(0)
+        weights.fill(0)
     src_i = tuple(accumulate(scene.lengths, initial=0))
     src_f = tuple(accumulate(scene.sizes, initial=0))
     dst_i = tuple(accumulate(shape.lengths, initial=0))

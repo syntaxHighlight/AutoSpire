@@ -200,7 +200,6 @@ class Replay:
 
 async def run(path: Path, seed: int) -> None:
     loop = asyncio.get_running_loop()
-    empty = loop.create_future()
     batches: list[list[_Request]] = []
     histories = []
     sample = RecipeActor._sample
@@ -214,7 +213,7 @@ async def run(path: Path, seed: int) -> None:
         actor = owner
         count += 1
         if count in range(16, 96, 10):
-            roots = [replace(batch[i], inputs=root, result=empty) for i, root, _, _ in packed.roots]
+            roots = [replace(batch[i], inputs=root, on_result=lambda _r: None) for i, root, _, _ in packed.roots]
             if roots:
                 if owner.graphs is not None:
                     pool = owner.graphs.pool

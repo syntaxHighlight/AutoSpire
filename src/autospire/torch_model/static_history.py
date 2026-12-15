@@ -16,9 +16,28 @@ if TYPE_CHECKING:
     from .recipe_policy import RecipePolicy
 
 
+def static_history_layout(batch: int) -> tuple[tuple[int, torch.dtype], ...]:
+    side = 28 * batch
+    rows, terms, operand_count = 56 * batch, 640 * batch, 8 * batch
+    return (
+        (terms, torch.int32),
+        (rows + 1, torch.int32),
+        (terms, torch.float32),
+        (side, torch.int32),
+        (side, torch.int32),
+        (batch * 8, torch.int32),
+        (3 * operand_count, torch.int32),
+        (side * 4, torch.int32),
+        (4 * side, torch.float32),
+        (batch + 1, torch.int32),
+        (batch, torch.int32),
+    )
+
+
 def prepare_static_history(
     settled: tuple[list[int], list[int], PackedSettledBatch] | None, batch: int,
     *, records: HistoryRecords | None = None,
+    out: tuple[np.ndarray, ...] | None = None,
 ) -> tuple[np.ndarray, ...] | None:
     """Bound totals, not individual spans. Oversize or multi-step roots take the eager path."""
     # Dense combat batches reached 25 changes per side per decision on L4.
@@ -35,18 +54,42 @@ def prepare_static_history(
         if (max(n_before, n_after) > side or n_operands > 3 * operand_count
                 or recipes.row_count > rows or recipes.indices.size > terms):
             return None
+        before, after, action, operand, change = np.split(records.indices, np.cumsum(records.sizes[:-1]))
+        # Scalars in historical action operands come from a signed 64-bit column.
+        if operand.min(initial=0) < -(2**31) or operand.max(initial=0) >= 2**31:
+            return None
 
-    indices = np.zeros(terms, np.int32)
-    offsets = np.zeros(rows + 1, np.int32)
-    coefficients = np.ones(terms, np.float32)
-    source = np.zeros(side, np.int32)
-    target = np.zeros(side, np.int32)
-    actions = np.zeros((batch, 8), np.int32)
-    operands = np.zeros(3 * operand_count, np.int32)
-    changes = np.zeros((side * 2, 2), np.int32)
-    positions = np.zeros(4 * side, np.float32)
-    starts = np.zeros(batch + 1, np.int32)
-    advance = np.zeros(batch, np.int32)
+    if out is None:
+        indices = np.zeros(terms, np.int32)
+        offsets = np.zeros(rows + 1, np.int32)
+        coefficients = np.ones(terms, np.float32)
+        source = np.zeros(side, np.int32)
+        target = np.zeros(side, np.int32)
+        actions = np.zeros((batch, 8), np.int32)
+        operands = np.zeros(3 * operand_count, np.int32)
+        changes = np.zeros((side * 2, 2), np.int32)
+        positions = np.zeros(4 * side, np.float32)
+        starts = np.zeros(batch + 1, np.int32)
+        advance = np.zeros(batch, np.int32)
+    else:
+        (
+            indices, offsets, coefficients, source, target, actions_flat, operands,
+            changes_flat, positions, starts, advance,
+        ) = out
+        indices.fill(0)
+        offsets.fill(0)
+        coefficients.fill(1.0)
+        source.fill(0)
+        target.fill(0)
+        actions = actions_flat.reshape(batch, 8)
+        actions.fill(0)
+        operands.fill(0)
+        changes = changes_flat.reshape(side * 2, 2)
+        changes.fill(0)
+        positions.fill(0)
+        starts.fill(0)
+        advance.fill(0)
+
     columns = (
         indices, offsets, coefficients, source, target, actions.ravel(), operands,
         changes.ravel(), positions, starts, advance,
@@ -58,11 +101,6 @@ def prepare_static_history(
     if settled is None:
         return columns
 
-    assert records is not None
-    before, after, action, operand, change = np.split(records.indices, np.cumsum(records.sizes[:-1]))
-    # Scalars in historical action operands come from a signed 64-bit column.
-    if operand.min(initial=0) < -(2**31) or operand.max(initial=0) >= 2**31:
-        return None
     source[:n_before] = before
     target[:n_after] = after
     actions[:len(active)] = action.reshape(-1, 8)

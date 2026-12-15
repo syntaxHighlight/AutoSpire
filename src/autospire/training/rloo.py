@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -126,7 +127,7 @@ class _PreparedHistoryModel[Step: RLOOStep](Protocol):
 @runtime_checkable
 class _DetachedTargetsModel[Step: RLOOStep](Protocol):
     def detached_successor_targets(
-        self, requests: Sequence[TrainingLossRequest[Step]],
+        self, requests: Sequence[TrainingLossRequest[Step]], *, prepared: object | None = None,
     ) -> AbstractContextManager[None]: ...
 
 
@@ -150,6 +151,13 @@ class _PCGradModel[Step: RLOOStep](Protocol):
         pcgrad_cap: float | None = None, pcgrad_stats_sink: list[torch.Tensor] | None = None,
         pcgrad_stops: tuple[int, ...] = (),
     ) -> _ModelLosses: ...
+
+
+@runtime_checkable
+class _PrefetchTrainingModel[Step: RLOOStep](Protocol):
+    def prepare_training_batch(
+        self, requests: Sequence[TrainingLossRequest[Step]], *, pcgrad_stops: tuple[int, ...] = (),
+    ) -> object: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -792,12 +800,19 @@ class _CohortAdjoint[Step: RLOOStep]:
             readouts = self.model.encode_prepared_history(self.prepared_history)
         else:
             readouts = self.model.training_history_readouts(self.queries)
-        terms = [
-            torch.sum(readout.float() * cotangent)
-            for readout, cotangent in zip(readouts, self.cotangents, strict=True)
-            if cotangent is not None
-        ]
-        contraction = torch.sum(torch.stack(terms))
+        active_readouts: list[torch.Tensor] = []
+        active_cotangents: list[torch.Tensor] = []
+        for readout, cotangent in zip(readouts, self.cotangents, strict=True):
+            if cotangent is not None:
+                active_readouts.append(readout)
+                active_cotangents.append(cotangent)
+        if len(active_readouts) == 1:
+            packed_readouts = active_readouts[0]
+            packed_cotangents = active_cotangents[0]
+        else:
+            packed_readouts = torch.cat(active_readouts, dim=0)
+            packed_cotangents = torch.cat(active_cotangents, dim=0)
+        contraction = torch.sum(packed_readouts.float() * packed_cotangents)
         if not contraction.requires_grad:
             return None
         contraction.backward()
@@ -960,6 +975,7 @@ def _differentiate_device_batch[Step: RLOOStep](
     difference_scale: float, options: RLOOOptions, adjoint: _CohortAdjoint[Step],
     *, pcgrad_stops: tuple[int, ...], debug_validation: bool, audit_behavior: bool, train_history: bool,
     advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales, device: torch.device,
+    prepared_batch: object | None = None,
 ) -> tuple[torch.Tensor, bool, float | None, torch.Tensor | None]:
     positions = pack_indices_to_device([block.positions for block in blocks], device)
     requests = tuple(block.request for block in blocks)
@@ -977,14 +993,15 @@ def _differentiate_device_batch[Step: RLOOStep](
     def report(
         readouts: Sequence[torch.Tensor], stats_sink: list[torch.Tensor] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        extra = {"prepared": prepared_batch} if prepared_batch is not None else {}
         if stats_sink is not None and pcgrad_model is not None:
             losses = pcgrad_model.training_batch_losses(
                 requests, readout_rows=readouts,
                 pcgrad_cap=options.difference_grad_cap, pcgrad_stats_sink=stats_sink,
-                pcgrad_stops=pcgrad_stops,
+                pcgrad_stops=pcgrad_stops, **extra,
             )
         else:
-            losses = model.training_batch_losses(requests, readout_rows=readouts)
+            losses = model.training_batch_losses(requests, readout_rows=readouts, **extra)
         return _batch_report(
             blocks, losses, difference_scale, options,
             debug_validation=debug_validation, audit_behavior=audit_behavior,
@@ -997,10 +1014,13 @@ def _differentiate_device_batch[Step: RLOOStep](
     total_finite = True
     cotangents_finite = True
     actor_signal = any(block.has_actor_signal for block in blocks)
-    target_scope = (
-        model.detached_successor_targets(requests)
-        if isinstance(model, _DetachedTargetsModel) and has_diff_request else nullcontext()
-    )
+    if isinstance(model, _DetachedTargetsModel) and has_diff_request:
+        if prepared_batch is not None:
+            target_scope = model.detached_successor_targets(requests, prepared=prepared_batch)
+        else:
+            target_scope = model.detached_successor_targets(requests)
+    else:
+        target_scope = nullcontext()
     with target_scope:
         if not actor_signal:
             with torch.no_grad():
@@ -1204,62 +1224,92 @@ def _compute_update[Step: RLOOStep](
     pcgrad_batches: list[torch.Tensor] = []
     max_error: float | None = None
     device_batches = critic_device_batches = multi_episode_batches = max_width = adjoint_cohorts = 0
-    for cohort_index, cohort in enumerate(memory_plan.cohorts):
-        if cohort_index == 0 and reused_adjoint is not None:
-            adjoint = reused_adjoint
-        else:
-            with nullcontext() if cohort.retain_history else _frozen_forward(model, history_only=True):
-                adjoint = _CohortAdjoint.prepare(
-                    model, cohort, debug_validation=debug_validation, retain_graph=cohort.retain_history,
+    prefetch_model = model if isinstance(model, _PrefetchTrainingModel) else None
+    has_overlap = prefetch_model is not None and any(
+        len(cohort.batches) > 1 or (critic_model is not None and bool(cohort.critic_batches) and bool(cohort.batches))
+        for cohort in memory_plan.cohorts
+    )
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rloo-prefetch") if has_overlap else None
+    pending_future: Future[object] | None = None
+    try:
+        for cohort_index, cohort in enumerate(memory_plan.cohorts):
+            if cohort_index == 0 and reused_adjoint is not None:
+                adjoint = reused_adjoint
+            else:
+                with nullcontext() if cohort.retain_history else _frozen_forward(model, history_only=True):
+                    adjoint = _CohortAdjoint.prepare(
+                        model, cohort, debug_validation=debug_validation, retain_graph=cohort.retain_history,
+                    )
+            if executor is not None and prefetch_model is not None and cohort.batches:
+                first_batch = cohort.batches[0]
+                first_requests = tuple(block.request for block in first_batch.blocks)
+                pending_future = executor.submit(
+                    prefetch_model.prepare_training_batch, first_requests, pcgrad_stops=first_batch.pcgrad_stops,
                 )
-        if critic_model is not None and cohort.critic_batches:
-            value_reports, did_bwd = _cohort_critic_backward(
-                critic_model, cohort, adjoint, options, critic_scales, td_targets,
-                debug_validation=debug_validation, device=device, train_history=train_history,
-                cohort_index=cohort_index, cached_critic_batches=cached_critic_batches, visible_round=visible_round,
-            )
-            has_signal_grad = has_signal_grad or did_bwd
-            critic_batches.extend(value_reports)
-            critic_device_batches += len(cohort.critic_batches)
-        for block in cohort.episodes:
-            episode = block.episode
-            if episode.policy_signal:
-                weights = advantages_by_episode.get(episode.index)
-                for position, choice in enumerate(episode.choices):
-                    if choice and (
-                        (weights is not None and weights[position] != 0)
-                        or (weights is None and episode.advantage != 0)
-                        or options.entropy_enabled
-                    ):
-                        policy_objective_decisions += 1
-                        policy_and_difference += episode.covered[position]
-        for batch in cohort.batches:
-            blocks, stops = batch.blocks, batch.pcgrad_stops
-            device_batches += 1
-            width = len({block.episode.index for block in blocks}) if stops else len(blocks)
-            multi_episode_batches += width > 1
-            max_width = max(max_width, width)
-            values, did_bwd, batch_error, batch_pcgrad = _differentiate_device_batch(
-                blocks, difference_scale, options, adjoint, pcgrad_stops=stops,
-                debug_validation=debug_validation, train_history=train_history,
-                audit_behavior=audit_behavior and any(block.episode.lag == 0 for block in blocks),
-                advantages_by_episode=advantages_by_episode,
-                policy_scales=policy_scales, device=device,
-            )
-            has_signal_grad = has_signal_grad or did_bwd
-            metrics_batches.append(values)
-            if batch_pcgrad is not None:
-                pcgrad_batches.append(batch_pcgrad)
-            if batch_error is not None:
-                max_error = batch_error if max_error is None else max(max_error, batch_error)
+            if critic_model is not None and cohort.critic_batches:
+                value_reports, did_bwd = _cohort_critic_backward(
+                    critic_model, cohort, adjoint, options, critic_scales, td_targets,
+                    debug_validation=debug_validation, device=device, train_history=train_history,
+                    cohort_index=cohort_index, cached_critic_batches=cached_critic_batches, visible_round=visible_round,
+                )
+                has_signal_grad = has_signal_grad or did_bwd
+                critic_batches.extend(value_reports)
+                critic_device_batches += len(cohort.critic_batches)
+            for block in cohort.episodes:
+                episode = block.episode
+                if episode.policy_signal:
+                    weights = advantages_by_episode.get(episode.index)
+                    for position, choice in enumerate(episode.choices):
+                        if choice and (
+                            (weights is not None and weights[position] != 0)
+                            or (weights is None and episode.advantage != 0)
+                            or options.entropy_enabled
+                        ):
+                            policy_objective_decisions += 1
+                            policy_and_difference += episode.covered[position]
+            for batch_index, batch in enumerate(cohort.batches):
+                blocks, stops = batch.blocks, batch.pcgrad_stops
+                prepared_batch = None
+                if pending_future is not None:
+                    prepared_batch = pending_future.result()
+                    pending_future = None
+                if executor is not None and prefetch_model is not None and batch_index + 1 < len(cohort.batches):
+                    next_batch = cohort.batches[batch_index + 1]
+                    next_requests = tuple(block.request for block in next_batch.blocks)
+                    pending_future = executor.submit(
+                        prefetch_model.prepare_training_batch, next_requests, pcgrad_stops=next_batch.pcgrad_stops,
+                    )
+                device_batches += 1
+                width = len({block.episode.index for block in blocks}) if stops else len(blocks)
+                multi_episode_batches += width > 1
+                max_width = max(max_width, width)
+                values, did_bwd, batch_error, batch_pcgrad = _differentiate_device_batch(
+                    blocks, difference_scale, options, adjoint, pcgrad_stops=stops,
+                    debug_validation=debug_validation, train_history=train_history,
+                    audit_behavior=audit_behavior and any(block.episode.lag == 0 for block in blocks),
+                    advantages_by_episode=advantages_by_episode,
+                    policy_scales=policy_scales, device=device,
+                    prepared_batch=prepared_batch,
+                )
+                has_signal_grad = has_signal_grad or did_bwd
+                metrics_batches.append(values)
+                if batch_pcgrad is not None:
+                    pcgrad_batches.append(batch_pcgrad)
+                if batch_error is not None:
+                    max_error = batch_error if max_error is None else max(max_error, batch_error)
 
-        contraction = adjoint.backward_history() if train_history else None
-        if contraction is not None:
-            if debug_validation and not isfinite(float(contraction.item())):
-                raise RLOOError("Nonfinite RLOO history gradient")
-            adjoint_cohorts += 1
-            memory_active()
-        del adjoint
+            contraction = adjoint.backward_history() if train_history else None
+            if contraction is not None:
+                if debug_validation and not isfinite(float(contraction.item())):
+                    raise RLOOError("Nonfinite RLOO history gradient")
+                adjoint_cohorts += 1
+                memory_active()
+            del adjoint
+    finally:
+        if pending_future is not None:
+            pending_future.cancel()
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
 
     policy_loss = difference_loss = 0.0
     combat_ent_sum = between_ent_sum = combat_prob_sum = between_prob_sum = 0.0

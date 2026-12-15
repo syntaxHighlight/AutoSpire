@@ -2172,3 +2172,69 @@ def test_cuda_root_sampler_matches_strict_cdf_and_roundoff_fallback(counts: tupl
         expected = torch.minimum((cdf <= uniforms[:, None]).sum(1), starts.diff() - 1)
         assert indices.tolist() == expected.tolist()
         assert values.tolist() == logp[starts[:-1] + expected].tolist()
+
+
+def test_prepare_training_batch_matches_direct_losses_and_gradients() -> None:
+    torch.manual_seed(314)
+    model = RecipePolicy(
+        8, 8, operations=("end", "use"), roles=("source",), categories=("card",),
+        relation_kinds=("preview_target",),
+    )
+    model.advance_scene_ema(0.5)
+    routes = wire.RecipeRouteDomain(
+        actions=[
+            wire.RecipeActionRoute(operation="end", command_ordinal=0),
+            wire.RecipeActionRoute(
+                operation="use",
+                command_ordinal=1,
+                operands=[wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=0))],
+                choice=wire.RecipeChoiceRoute(command_ordinal=1, rows=[0, 1, 2], minimum=1, maximum=2, ordered=True),
+            ),
+        ],
+    )
+    frame = _decode(_rows(1, 2, 3), routes)
+    targets = RecipeTargets((0, 1), frame.entities, (1, 2), (2,))
+    step_choice = RecipeStep(
+        frame, 1, (0,), targets, after=frame,
+        choice_prefixes=(
+            ((), (0, 1, 2, "cancel"), 0),
+            ((0,), (1, 2, "submit", "cancel"), "submit"),
+        ),
+    )
+    step_plain = RecipeStep(frame, 0, None, targets, after=frame)
+    steps = (step_choice, step_plain)
+    requests = ((steps, (0, 1), (True, True), True),)
+
+    def run_once(*, use_prepared: bool) -> tuple[tuple[torch.Tensor, ...], dict[str, torch.Tensor]]:
+        model.zero_grad(set_to_none=True)
+        stats_sink: list[torch.Tensor] = []
+        if use_prepared:
+            prepared = model.prepare_training_batch(requests)
+            with model.detached_successor_targets(requests, prepared=prepared):
+                losses = model.training_batch_losses(
+                    requests, pcgrad_cap=0.5, pcgrad_stats_sink=stats_sink, prepared=prepared,
+                )
+        else:
+            with model.detached_successor_targets(requests):
+                losses = model.training_batch_losses(
+                    requests, pcgrad_cap=0.5, pcgrad_stats_sink=stats_sink,
+                )
+        log_probs, differences, entropies = losses
+        total = log_probs.sum() + differences.sum() + entropies.sum()
+        total.backward()
+        grads = {name: p.grad.detach().clone() for name, p in model.named_parameters() if p.grad is not None}
+        outputs = (
+            log_probs.detach().clone(),
+            differences.detach().clone(),
+            entropies.detach().clone(),
+            torch.stack(stats_sink).detach().clone(),
+        )
+        return outputs, grads
+
+    direct_out, direct_grads = run_once(use_prepared=False)
+    prep_out, prep_grads = run_once(use_prepared=True)
+    for actual, expected in zip(prep_out, direct_out, strict=True):
+        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+    assert set(prep_grads) == set(direct_grads)
+    for name in direct_grads:
+        torch.testing.assert_close(prep_grads[name], direct_grads[name], rtol=1e-5, atol=1e-6)

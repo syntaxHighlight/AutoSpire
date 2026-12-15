@@ -1052,3 +1052,137 @@ def test_policy_lags_must_match_groups(lags: tuple[int, ...]) -> None:
             model, Adam(model.parameters()), ((run, run),), group_lags=lags, options=RLOOOptions(),
             training_memory_budget_bytes=_LARGE_BUDGET,
         )
+
+
+def test_prefetch_training_pipeline_matches_direct_gradients_and_metrics() -> None:
+    import threading
+
+    class PrefetchModel(_HistoryModel):
+        def __init__(self) -> None:
+            super().__init__()
+            self.prepared_threads: list[int] = []
+            self.consumed_prepared = 0
+
+        def prepare_training_batch(
+            self, requests: Sequence[TrainingLossRequest[_Step]], *, pcgrad_stops: tuple[int, ...] = (),
+        ) -> tuple[int, tuple[int, ...]]:
+            self.prepared_threads.append(threading.get_ident())
+            return (len(requests), pcgrad_stops)
+
+        def training_batch_losses(
+            self, requests: Sequence[TrainingLossRequest[_Step]], *, readout_rows: Sequence[torch.Tensor],
+            prepared: object | None = None,
+        ) -> TrainingBatchLosses[torch.Tensor]:
+            if prepared is not None:
+                self.consumed_prepared += 1
+            return super().training_batch_losses(requests, readout_rows=readout_rows)
+
+    baseline = _HistoryModel()
+    prefetched = PrefetchModel()
+    prefetched.load_state_dict(baseline.state_dict())
+    # Force multiple device batches so the prefetcher overlaps CPU packing with GPU work.
+    steps_a = (_Step(True, 2, root_score_bytes=20 << 20), _Step(True, 3, root_score_bytes=20 << 20))
+    steps_b = (_Step(True, 1, root_score_bytes=20 << 20), _Step(True, 4, root_score_bytes=20 << 20))
+    groups = ((Rollout(steps_a, 1.0, (-2.0, -3.0)), Rollout(steps_b, 0.0, (-1.0, -4.0))),)
+    options = RLOOOptions(difference_weight=0.0, ppo_clip_epsilon=0.2)
+    base_opt = Adam(baseline.parameters(), lr=0.01)
+    pref_opt = Adam(prefetched.parameters(), lr=0.01)
+
+    base_metrics = train_rloo(
+        baseline, base_opt, groups, options=options, training_memory_budget_bytes=120 << 20,
+    )
+    pref_metrics = train_rloo(
+        prefetched, pref_opt, groups, options=options, training_memory_budget_bytes=120 << 20,
+    )
+
+    assert pref_metrics.device_batch_count >= 2
+    assert prefetched.consumed_prepared == pref_metrics.device_batch_count
+    assert any(tid != threading.get_ident() for tid in prefetched.prepared_threads)
+    assert pref_metrics.loss == pytest.approx(base_metrics.loss, rel=1e-5, abs=1e-6)
+    assert pref_metrics.policy_loss == pytest.approx(base_metrics.policy_loss, rel=1e-5, abs=1e-6)
+    torch.testing.assert_close(prefetched.state_dict(), baseline.state_dict(), rtol=1e-5, atol=1e-6)
+    torch.testing.assert_close(pref_opt.state_dict(), base_opt.state_dict(), rtol=1e-5, atol=1e-6)
+
+
+def test_prefetch_training_pipeline_cleans_up_on_exception() -> None:
+    import threading
+
+    started_second = threading.Event()
+
+    class FailingPrefetchModel(_HistoryModel):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        def prepare_training_batch(
+            self, requests: Sequence[TrainingLossRequest[_Step]], *, pcgrad_stops: tuple[int, ...] = (),
+        ) -> object:
+            self.calls += 1
+            if self.calls == 2:
+                started_second.set()
+            return (len(requests), pcgrad_stops)
+
+        def training_batch_losses(
+            self, requests: Sequence[TrainingLossRequest[_Step]], *, readout_rows: Sequence[torch.Tensor],
+            prepared: object | None = None,
+        ) -> TrainingBatchLosses[torch.Tensor]:
+            del prepared
+            return super().training_batch_losses(requests, readout_rows=readout_rows)
+
+    model = FailingPrefetchModel()
+    steps_a = (_Step(True, 2, root_score_bytes=20 << 20), _Step(True, 3, root_score_bytes=20 << 20))
+    steps_b = (_Step(True, 1, root_score_bytes=20 << 20), _Step(True, 4, root_score_bytes=20 << 20))
+    # Intentionally mismatch behavior logp on first step so microbatch 0 raises RLOOBehaviorAuditError.
+    groups = ((Rollout(steps_a, 1.0, (0.0, -3.0)), Rollout(steps_b, 0.0, (-1.0, -4.0))),)
+    options = RLOOOptions(difference_weight=0.0, behavior_log_probability_tolerance=0.001)
+    optimizer = Adam(model.parameters(), lr=0.01)
+
+    with pytest.raises(RLOOBehaviorAuditError):
+        train_rloo(
+            model, optimizer, groups, options=options,
+            training_memory_budget_bytes=120 << 20, debug_validation=True,
+        )
+    assert started_second.is_set()
+    assert _adam_step(optimizer, model.weight) == 0
+
+
+def test_vectorized_backward_history_matches_per_episode_contraction() -> None:
+    from autospire.training.rloo import _CohortAdjoint
+
+    torch.manual_seed(271)
+    weights = torch.randn(4, 3, requires_grad=True)
+    ref_weights = weights.detach().clone().requires_grad_(True)
+    inputs = [torch.randn(length, 2, 4) for length in (3, 5, 2, 4)]
+    cotangents: list[torch.Tensor | None] = [
+        torch.randn(3, 2, 3),
+        None,
+        torch.randn(2, 2, 3),
+        torch.randn(4, 2, 3),
+    ]
+
+    # Reference per-episode sum
+    ref_readouts = [x @ ref_weights for x in inputs]
+    ref_terms = [
+        torch.sum(r.float() * c)
+        for r, c in zip(ref_readouts, cotangents, strict=True)
+        if c is not None
+    ]
+    ref_contraction = torch.sum(torch.stack(ref_terms))
+    ref_contraction.backward()
+
+    # Vectorized _CohortAdjoint.backward_history
+    readouts = [x @ weights for x in inputs]
+    adjoint: _CohortAdjoint[_Step] = _CohortAdjoint(
+        model=_Model(),
+        queries=(),
+        episode_indices={},
+        readouts=[r.detach() for r in readouts],
+        cotangents=cotangents,
+        prepared_history=None,
+        graph_readouts=readouts,
+    )
+    actual_contraction = adjoint.backward_history()
+    assert actual_contraction is not None
+    torch.testing.assert_close(actual_contraction, ref_contraction.detach(), rtol=1e-5, atol=1e-6)
+    assert weights.grad is not None and ref_weights.grad is not None
+    torch.testing.assert_close(weights.grad, ref_weights.grad, rtol=1e-5, atol=1e-6)

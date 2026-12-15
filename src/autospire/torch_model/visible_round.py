@@ -31,10 +31,10 @@ class VisibleRound:
     expert order, run IDs reused by retries or the Learner's batch partition.
     """
 
-    def __init__(self, device: torch.device, width: int, history_slots: int, capacity: int) -> None:
-        # final_norm and the Critic projection both use FP32, including for
-        # BF16 Transformers. Preserve that precision across the stream boundary.
-        self.rows = torch.empty((capacity, width), dtype=torch.float32, device=device)
+    def __init__(
+        self, device: torch.device, width: int, history_slots: int, capacity: int, *, dtype: torch.dtype = torch.float32,
+    ) -> None:
+        self.rows = torch.empty((capacity, width), dtype=dtype, device=device)
         self.history_slots = history_slots
         self._spans: dict[PreparedRecipeDecision, tuple[int, int]] = {}
         self._snapshots: tuple[VisibleSnapshot, ...] = ()
@@ -97,7 +97,7 @@ class VisibleRound:
     def batch(cls, snapshots: Sequence[VisibleSnapshot]) -> VisibleRound:
         """Join version-local indexes without concatenating or cloning H."""
         first = snapshots[0]
-        result = cls(first.rows.device, first.rows.size(1), first.source.history_slots, 0)
+        result = cls(first.rows.device, first.rows.size(1), first.source.history_slots, 0, dtype=first.rows.dtype)
         result._snapshots = tuple(dict.fromkeys(snapshots))
         for snapshot in result._snapshots:
             result._owners.update(dict.fromkeys(snapshot.spans, snapshot))
@@ -151,8 +151,10 @@ class VisibleRound:
         return output
 
     def compare(self, actual: torch.Tensor, expected: torch.Tensor) -> None:
-        error = actual - expected
-        self._audit.append(torch.stack((error.abs().amax(), error.square().sum(), expected.square().sum())))
+        actual_f = actual.float()
+        expected_f = expected.float()
+        error = actual_f - expected_f
+        self._audit.append(torch.stack((error.abs().amax(), error.square().sum(), expected_f.square().sum())))
         self.compared_rows += len(actual)
 
     def metrics(self) -> JSONObject:

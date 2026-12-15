@@ -149,7 +149,7 @@ class ProbeActor(RecipeActor):
             [root.prepared for root, *_ in samples], [root.history for root, *_ in samples],
         )
         return [
-            _Request(_PrefixInputs(state, ordinal, prefix), key, 1, 0, unused)
+            _Request(_PrefixInputs(state, ordinal, prefix), key, 1, 0, lambda _: None, lambda _: None, lambda: False)
             for state, (_, ordinal, prefix, key) in zip(states, samples, strict=True)
         ]
 
@@ -184,7 +184,10 @@ class ProbeActor(RecipeActor):
             if prefix:
                 batch = self._rebuild_prefixes(self.prefixes[start:start + width], unused)
             else:
-                batch = [_Request(inputs, key, 1, 0, unused) for inputs, key in self.samples[start:start + width]]
+                batch = [
+                    _Request(inputs, key, 1, 0, lambda _: None, lambda _: None, lambda: False)
+                    for inputs, key in self.samples[start:start + width]
+                ]
             began = perf_counter()
             packed = self._prepare_executor.submit(self._prepare_batch, batch).result()
             elapsed = perf_counter() - began

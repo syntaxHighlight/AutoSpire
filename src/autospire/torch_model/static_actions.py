@@ -16,7 +16,20 @@ if TYPE_CHECKING:
 _MAX_CHOICES = 64
 
 
-def prepare_actions(root: PreparedRootBatch, batch: int) -> tuple[np.ndarray, ...] | None:
+def static_actions_layout(batch: int) -> tuple[tuple[int, torch.dtype], ...]:
+    capacity = batch * 16
+    return (
+        (capacity * 4, torch.int32),
+        (batch * 48 * 3, torch.int32),
+        (batch + 1, torch.int32),
+        (batch, torch.float32),
+    )
+
+
+def prepare_actions(
+    root: PreparedRootBatch, batch: int,
+    *, out: tuple[np.ndarray, ...] | None = None,
+) -> tuple[np.ndarray, ...] | None:
     """Group each action's operands stably in the same order as _encode_action_routes."""
     plan = root.actions
     routes = plan.routes
@@ -29,20 +42,29 @@ def prepare_actions(root: PreparedRootBatch, batch: int) -> tuple[np.ndarray, ..
     # One forced dummy action per unused scene keeps every CDF segment nonempty.
     if count > batch or actions + batch - count > capacity or operands > batch * 48 or root.sampling.width > _MAX_CHOICES:
         return None
-    starts = np.empty(batch + 1, dtype=np.int32)
-    starts[:count + 1] = plan.root_starts
-    starts[count + 1:] = np.arange(actions + 1, actions + 1 + batch - count, dtype=np.int32)
-    draws = np.zeros(batch, dtype=np.float32)
-    draws[:count] = root.sampling.uniforms
-
-    pairs = np.zeros((capacity, 4), dtype=np.int32)
-    pairs[:actions, 0] = routes.operations
-    pairs[:actions, 1] = plan.output_starts[plan.root_owners]
-    arguments = np.zeros((batch * 48, 3), dtype=np.int32)
     if operands:
         values, owners, roles = packed[actions:].reshape(3, operands)
         if values.min(initial=0) < -(2**31) or values.max(initial=0) >= 2**31:
             return None
+    if out is None:
+        pairs = np.zeros((capacity, 4), dtype=np.int32)
+        arguments = np.zeros((batch * 48, 3), dtype=np.int32)
+        starts = np.empty(batch + 1, dtype=np.int32)
+        draws = np.zeros(batch, dtype=np.float32)
+    else:
+        pairs_flat, arguments_flat, starts, draws = out
+        pairs = pairs_flat.reshape(capacity, 4)
+        pairs.fill(0)
+        arguments = arguments_flat.reshape(batch * 48, 3)
+        arguments.fill(0)
+        draws.fill(0)
+    starts[:count + 1] = plan.root_starts
+    starts[count + 1:] = np.arange(actions + 1, actions + 1 + batch - count, dtype=np.int32)
+    draws[:count] = root.sampling.uniforms
+
+    pairs[:actions, 0] = routes.operations
+    pairs[:actions, 1] = plan.output_starts[plan.root_owners]
+    if operands:
         order = np.argsort(owners, stable=True)
         sizes = [len(r.values) for r in (routes.row, routes.preview, routes.scalar, routes.category, routes.position)]
         kinds = np.repeat(np.arange(5, dtype=np.int32), sizes)
