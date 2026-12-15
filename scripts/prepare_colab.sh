@@ -90,31 +90,28 @@ extract_cache_archive() {
 publish_cache_archive() {
     local base=$1
     shift
-    local ext="tar.gz"
-    local tmp
-    if command -v zstd >/dev/null 2>&1; then
-        ext="tar.zst"
-    fi
-    local target="${base}.${ext}"
-    if [[ -f "$target" ]]; then
+    if [[ -f "${base}.tar.zst" || -f "${base}.tar.gz" ]]; then
         return 0
     fi
+    local ext="tar.gz"
+    local compressor="gzip -1"
+    if command -v zstd >/dev/null 2>&1; then
+        ext="tar.zst"
+        compressor="zstd -T0 -3"
+    elif command -v pigz >/dev/null 2>&1; then
+        compressor="pigz -1"
+    fi
+    local target="${base}.${ext}"
+    local tmp
     tmp="$(dirname "$base")/.$(basename "$base").tmp.$$.${ext}"
-    printf '[prepare] Publishing cache %s\n' "$target"
-    if [[ $ext == "tar.zst" ]]; then
-        if tar -I 'zstd -T0 -3' -cf "$tmp" -C "$PWD" "$@"; then
-            mv -f "$tmp" "$target"
-        else
-            rm -f "$tmp"
-            printf '[prepare] Warning: failed to write cache %s\n' "$target" >&2
-        fi
+    printf '[prepare] Publishing cache %s (%s)...\n' "$target" "$compressor"
+    local t0=$SECONDS
+    if tar -I "$compressor" -cf "$tmp" -C "$PWD" "$@"; then
+        mv -f "$tmp" "$target"
+        printf '[prepare] Published %s (%s in %ds)\n' "$target" "$(du -h "$target" | awk '{print $1}')" "$((SECONDS - t0))"
     else
-        if GZIP=-1 tar -czf "$tmp" -C "$PWD" "$@"; then
-            mv -f "$tmp" "$target"
-        else
-            rm -f "$tmp"
-            printf '[prepare] Warning: failed to write cache %s\n' "$target" >&2
-        fi
+        rm -f "$tmp"
+        printf '[prepare] Warning: failed to write cache %s\n' "$target" >&2
     fi
 }
 
@@ -186,14 +183,15 @@ if [[ $env_ready -eq 0 ]]; then
         uv sync --locked --no-dev --python "$python_spec"
     fi
     printf '%s\n' "$env_hash" > "$env_stamp"
-    if [[ -n $cache_dir ]]; then
-        env_cache_base="$cache_dir/env-${arch_tag}-${mode}-dev${with_dev}-${env_hash}"
-        env_paths=(".venv" ".local/runtime/python")
-        if [[ -d "$runtime/uv" ]]; then
-            env_paths+=(".local/runtime/uv")
-        fi
-        publish_cache_archive "$env_cache_base" "${env_paths[@]}"
+fi
+
+if [[ -n $cache_dir ]]; then
+    env_cache_base="$cache_dir/env-${arch_tag}-${mode}-dev${with_dev}-${env_hash}"
+    env_paths=(".venv" ".local/runtime/python")
+    if [[ -d "$runtime/uv" ]]; then
+        env_paths+=(".local/runtime/uv")
     fi
+    publish_cache_archive "$env_cache_base" "${env_paths[@]}"
 fi
 
 # Compute deterministic hash of Rust simulator sources + Python ABI for native extension caching.
@@ -230,16 +228,16 @@ native_stamp="$PWD/$release_dir/.autospire-native-hash"
 
 verify_native() {
     [[ -f "$PWD/$release_dir/$lib_name" && -e "$PWD/$release_dir/_spire_native.so" ]] || return 1
-    uv run --no-sync python -c "from autospire.engine.native_ext import load_native_ext; load_native_ext()" >/dev/null 2>&1
+    uv run --no-sync python -c "from autospire.engine.native_ext import load_native_extension; load_native_extension()"
 }
 
 native_ready=0
-if [[ -f "$native_stamp" && "$(cat "$native_stamp")" == "$native_hash" ]] && verify_native; then
+if [[ -f "$native_stamp" && "$(cat "$native_stamp")" == "$native_hash" ]] && verify_native >/dev/null 2>&1; then
     printf '[prepare] Local %s matches %s; skipping Rust build\n' "$lib_name" "$native_hash"
     native_ready=1
 elif [[ -n $cache_dir ]]; then
     native_cache_base="$cache_dir/spire-native-${arch_tag}-${native_hash}"
-    if extract_cache_archive "$native_cache_base" && verify_native; then
+    if extract_cache_archive "$native_cache_base" && verify_native >/dev/null 2>&1; then
         printf '%s\n' "$native_hash" > "$native_stamp"
         printf '[prepare] Restored %s from Drive cache (%s); skipped Rust compile\n' "$lib_name" "$native_hash"
         native_ready=1
@@ -261,12 +259,13 @@ if [[ $native_ready -eq 0 ]]; then
     PYO3_PYTHON="$PWD/.venv/bin/python" env -u PYTHON_GIL "$PWD/.venv/bin/python" vendor/spire-sim/tools/build_campaign.py
     verify_native
     printf '%s\n' "$native_hash" > "$native_stamp"
-    if [[ -n $cache_dir ]]; then
-        publish_cache_archive "$cache_dir/spire-native-${arch_tag}-${native_hash}" \
-            "$release_dir/$lib_name" "$release_dir/_spire_native.so"
-        if [[ -d "$PWD/vendor/spire-sim/target/campaign-upstream/.git" ]]; then
-            publish_cache_archive "$cache_dir/spire-upstream" "vendor/spire-sim/target/campaign-upstream"
-        fi
+fi
+
+if [[ -n $cache_dir ]]; then
+    publish_cache_archive "$cache_dir/spire-native-${arch_tag}-${native_hash}" \
+        "$release_dir/$lib_name" "$release_dir/_spire_native.so"
+    if [[ -d "$PWD/vendor/spire-sim/target/campaign-upstream/.git" ]]; then
+        publish_cache_archive "$cache_dir/spire-upstream" "vendor/spire-sim/target/campaign-upstream"
     fi
 fi
 

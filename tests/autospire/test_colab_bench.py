@@ -151,6 +151,30 @@ def test_ssh_exec_retries_transient_eof_255(monkeypatch: pytest.MonkeyPatch) -> 
     assert attempts == 2
 
 
+def test_run_detached_remote_uses_close_fds_spawner_and_streams_log(monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _load_colab_bench()
+    commands: list[str] = []
+
+    class _Res:
+        def __init__(self, out: str) -> None:
+            self.returncode = 0
+            self.stdout = out
+            self.stderr = ""
+
+    def fake_ssh(session: str, bash_cmd: str, **kw: Any) -> Any:
+        commands.append(bash_cmd)
+        if len(commands) == 1:
+            assert "start_new_session=True, close_fds=True" in bash_cmd
+            assert "nohup setsid" not in bash_cmd
+            return _Res("4321\n")
+        return _Res("__META__ alive=0 rc=0 size=6\nhello\n")
+
+    monkeypatch.setattr(mod, "ssh_exec", fake_ssh)
+    rc, log = mod.run_detached_remote("autospire-l4", "job-1", "echo hello", poll_interval=0)
+    assert rc == 0
+    assert log == "hello\n"
+
+
 def test_format_ab_summary_computes_deltas_and_rejects_mismatched_openings() -> None:
     mod = _load_colab_bench()
     base = {

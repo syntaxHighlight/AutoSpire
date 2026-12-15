@@ -373,14 +373,30 @@ def run_detached_remote(
         f"printf '%s\\n' \"$status\" > {shlex.quote(rc_path)}\n"
         "exit \"$status\"\n"
     )
+    py_spawn = (
+        "import os, pathlib, subprocess\n"
+        f"pid_file = pathlib.Path({pid_path!r})\n"
+        f"rc_file = pathlib.Path({rc_path!r})\n"
+        "if pid_file.is_file():\n"
+        "    try:\n"
+        "        existing = int(pid_file.read_text().strip())\n"
+        "        os.kill(existing, 0)\n"
+        "        print(existing)\n"
+        "        raise SystemExit(0)\n"
+        "    except (OSError, ValueError):\n"
+        "        pass\n"
+        "rc_file.unlink(missing_ok=True)\n"
+        f"with open({log_path!r}, 'wb') as log:\n"
+        f"    proc = subprocess.Popen(['bash', {script_path!r}], stdin=subprocess.DEVNULL, "
+        "stdout=log, stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)\n"
+        "pid_file.write_text(f'{proc.pid}\\n')\n"
+        "print(proc.pid)\n"
+    )
     launch = (
         f"mkdir -p {shlex.quote(job_dir)} && "
-        f"rm -f {shlex.quote(rc_path)} {shlex.quote(pid_path)} && "
-        f": > {shlex.quote(log_path)} && "
         f"cat <<'__AUTOSPIRE_JOB_EOF__' > {shlex.quote(script_path)}\n{wrapped}__AUTOSPIRE_JOB_EOF__\n"
         f"chmod +x {shlex.quote(script_path)} && "
-        f"nohup setsid bash {shlex.quote(script_path)} > {shlex.quote(log_path)} 2>&1 < /dev/null & "
-        f"echo $! > {shlex.quote(pid_path)} && cat {shlex.quote(pid_path)}"
+        f"python3 -c {shlex.quote(py_spawn)}"
     )
     started = ssh_exec(session, launch, timeout=60)
     pid = started.stdout.strip().splitlines()[-1]
