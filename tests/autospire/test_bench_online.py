@@ -357,3 +357,30 @@ def test_streaming_microbatch_within_round_overlap_and_visible_summary(tmp_path:
     _write(tmp_path, bad_overlap)
     with pytest.raises(ValueError, match="timing"):
         summarize_online(tmp_path, 1)
+
+
+def test_actor_summary_handles_zero_batches_in_measured_window(tmp_path: Path) -> None:
+    events = _run(tmp_path, 1)
+    # Round 1 absorbs all actor dispatches; measured rounds 2..3 have zero new actor batches.
+    total_roots = 0
+    for event in (e for e in events if e["type"] == "rloo_round_committed"):
+        path = Path(event["metrics"])
+        data = json.loads(path.read_text())
+        if event["round"] == 1:
+            total_roots = sum(10 * n for n in (1, 2, 3))
+            data["onlineRecipeBatching"].update(
+                requests=total_roots, batches=10, batch_widths={str(total_roots // 10): 10},
+                batch_triggers={"full_width": 10, "wait_timeout": 0},
+            )
+        else:
+            data["onlineRecipeBatching"].update(
+                requests=0, batches=0, batch_widths={}, batch_triggers={},
+                prefix_requests=0, forced_prefixes=0, mean_queue_wait_ms=0.0,
+            )
+        path.write_text(json.dumps(data))
+    _write(tmp_path, events)
+    result = summarize_online(tmp_path, 1)
+    assert result["actor"]["batches"] == 0
+    assert result["actor"]["mean_batch_width"] == 0.0
+    assert result["actor"]["mean_queue_wait_ms"] == 0.0
+    assert result["actor"]["width_le_4_fraction"] == 0.0

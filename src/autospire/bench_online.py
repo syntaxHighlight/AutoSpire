@@ -198,11 +198,13 @@ def _actor(rows: list[Row]) -> Row:
         widths.update(histogram)
         wait += real(actor, "mean_queue_wait_ms") * requests
     total = sum(int(w) * n for w, n in widths.items())
+    batches = widths.total()
     return {
-        "requests": total, "batches": widths.total(), "batch_widths": dict(widths),
+        "requests": total, "batches": batches, "batch_widths": dict(widths),
         "batch_triggers": dict(triggers),
-        "mean_batch_width": total / widths.total(), "mean_queue_wait_ms": wait / total,
-        "width_le_4_fraction": sum(n for w, n in widths.items() if int(w) <= 4) / widths.total(),
+        "mean_batch_width": total / batches if batches else 0.0,
+        "mean_queue_wait_ms": wait / total if total else 0.0,
+        "width_le_4_fraction": sum(n for w, n in widths.items() if int(w) <= 4) / batches if batches else 0.0,
         **{key: sum(real(r["actor"], key) for r in rows) for key in _SERVICE_MS},
     }
 

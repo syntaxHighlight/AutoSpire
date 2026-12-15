@@ -147,12 +147,15 @@ class GroupPool:
             if free_groups <= 0:
                 await self._vacancy.wait()
                 continue
+            max_pending = max(self.size, self.concurrency // self.group_size)
             oldest_lag = max(
                 (version.optimizer_updates - v.optimizer_updates for v in self.pending.values()),
                 default=0,
             )
             if oldest_lag < self.config.max_policy_lag:
-                allowed = free_groups
+                # Cap total unconsumed groups (in-flight + ready) to one concurrency window
+                # so a fast Actor cannot drain future rounds onto stale policy weights.
+                allowed = min(free_groups, max(0, max_pending - len(self.pending)))
             else:
                 # Soft-lag backpressure: pause over-provisioning while guaranteeing enough
                 # live groups to finish the current round without deadlock.

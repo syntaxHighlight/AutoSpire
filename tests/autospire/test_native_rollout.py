@@ -613,6 +613,88 @@ def test_stream_pool_visible_window_evicts_after_three_and_uses_spare_buffer_whe
     asyncio.run(exercise())
 
 
+def test_stream_pool_caps_unconsumed_ready_groups_to_concurrency_window(
+    vocabulary: InstalledVocabulary,
+) -> None:
+    import asyncio
+    import json
+    from unittest.mock import Mock
+
+    from autospire.config import TrainingConfig
+    from autospire.engine.session import EffectiveStart
+    from autospire.recipes import RecipeVocabulary
+    from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
+    from autospire.rollouts.qualification import GrpoGroupPlan
+    from autospire.rollouts.recipe_collection import RecipeGroupResult
+    from autospire.training.online import _PolicyVersion
+    from autospire.training.streaming import GroupPool
+
+    class FastCollector:
+        def __init__(self) -> None:
+            self.admitted: asyncio.Queue[str] = asyncio.Queue()
+            self.live: dict[str, tuple[GrpoGroupPlan, object, object]] = {}
+
+        async def prepare_grpo_round(self, openings, group_size, *, policy_id, policy_seed):
+            return [
+                GrpoGroupPlan.create(
+                    EffectiveStart(
+                        seed, "IRONCLAD", 0, "standard_unlocked",
+                        rng_mode=EXACT_RNG_MODE, rng_implementation=NATIVE_RNG_IMPLEMENTATION,
+                    ),
+                    group_size=group_size, policy_id=policy_id, policy_seed=policy_seed,
+                )
+                for seed, _ in openings
+            ]
+
+        async def stream(self, queue, *, on_group_ready, on_slot_finished, policy_id=None, **kwargs):
+            while (plan := await queue.get()) is not None:
+                self.live[plan.start.seed] = plan, on_group_ready, on_slot_finished
+                self.admitted.put_nowait(plan.start.seed)
+            return {}
+
+        def finish(self, name: str) -> None:
+            plan, done, free = self.live.pop(name)
+            for _ in plan.slots:
+                free()
+            done(plan, RecipeGroupResult({}, (), (), (1., 2.)))
+
+    async def exercise() -> None:
+        config = TrainingConfig.from_json({
+            **json.loads((ROOT / "tests/autospire/fixtures/rloo.json").read_text()),
+            "groupsPerRound": 2, "groupSize": 2, "rolloutConcurrency": 6, "maxPolicyLag": 4,
+            "rolloutSchedule": "streaming", "ppoClipEpsilon": 0.2,
+        })
+        collector = FastCollector()
+        pool = GroupPool(collector, RecipeVocabulary(vocabulary, vocabulary.plan.table_size), config, False, 2, 2, 6, 10, 0)
+        actor = Mock(visible_round=None)
+        try:
+            async with asyncio.timeout(5):
+                # Through=10 allows 20 total groups, but max_pending = max(2, 6//2) = 3.
+                await pool.start(_PolicyVersion(0, 0, "policy:0"), actor, None, lambda: None, 10)
+                first_three = [await collector.admitted.get() for _ in range(3)]
+                # Complete all three while Learner is still busy (simulating slow Round 1 JIT):
+                # even though all 6 rollout slots are free, _feed must pause at 3 unconsumed groups.
+                for name in first_three:
+                    collector.finish(name)
+                await asyncio.sleep(0.05)
+                assert pool.opened == 3
+                assert len(pool.ready) == 3 and len(pool.pending) == 3
+                assert collector.admitted.empty()
+
+                # Once Learner advances to policy:1 and consumes one group, _feed admits on policy:1.
+                await pool.start(_PolicyVersion(1, 1, "policy:1"), actor, None, lambda: None, 10)
+                consumed = await pool.take_microbatch(1)
+                assert consumed[0].version.optimizer_updates == 0
+                fourth = await collector.admitted.get()
+                fourth_plan, _, _ = collector.live[fourth]
+                assert pool.pending[fourth_plan.slots[0].run_id].optimizer_updates == 1
+                assert pool.opened == 4
+        finally:
+            await pool.close()
+
+    asyncio.run(exercise())
+
+
 def test_capture_uses_direct_submit_roots_off_event_loop(
     vocabulary: InstalledVocabulary, tmp_path: Path,
 ) -> None:
