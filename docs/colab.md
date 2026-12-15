@@ -2,33 +2,40 @@
 
 Colab（或其他 Mac / Linux+NVIDIA 机器）上的进程内 Rust 模拟器（`vendor/spire-sim`，STS2 v0.114.0）、PyTorch 策略与 RLOO 更新在同一台主机运行，不再需要 `.NET 9` 运行时或原版 `sts2.dll`。 [部署决定](adr/0009-colab-colocated-online-training.md)
 
-## 推荐工作流：Colab Notebook + `git pull` + Drive 缓存
+## 本地 Colab CLI 一键运行（推荐）
 
-推荐使用 [colab_l4.ipynb](../notebooks/colab_l4.ipynb) 在浏览器 Colab UI 直接运行 L4 验证、基准和长程训练（全部都在 Google 机房内执行，无需维护本地 SSH/WebSocket 隧道）：
+基准入口已收口至 `autospire bench`（自动继承 `--training` YAML 的并发、批宽、延迟、microbatch 与目标默认值，内置 `--gpu-telemetry`、`--diagnostics`、`--archive` 与 `summarize-ab`）。本地驱动脚本 [colab.py](../scripts/colab.py) 仅调用原生 `colab` CLI（零第三方依赖、零 SSH 隧道），保留 GPU 超售指数退避重试，并在远端 VM 内直接从公开 GitHub 仓库 `git fetch` 拉取代码。
 
-1. **上传/更新 Notebook 到 Google Drive**（保留同一文件 ID 与 Colab 链接）：
-   ```sh
-   python3 scripts/colab_drive.py push-notebook
-   ```
-2. **在 Colab 打开 `MyDrive/AutoSpire/colab_l4.ipynb`**，将运行时设为 **L4 GPU**，按需运行对应单元格：
-   - **Cell 1**：挂载 `/content/drive` 并从公开 GitHub 仓库 `git fetch` + `git checkout --force <分支或提交>`（默认 `main`，也支持切换为 `drive_tarball` 测未推送的本地改动；保留 `.venv/`、`.local/` 与 `vendor/spire-sim/target/`）。
-   - **Cell 2**：运行 `bash scripts/prepare_colab.sh cuda --with-dev`，自动复用 `/content/drive/MyDrive/AutoSpire/colab-cache` 中的 `.venv` 与 `libspire_native.so`（冷启动 ~35–45 秒，热机切代码 ~2 秒）。
-   - **Cell 3（可选）**：运行 CUDA 核心单测。
-   - **Cell 4（基准）**：运行 `smoke`（10 轮）/ `medium`（50 轮）/ `custom`，实时流式输出并把 `benchmark.json`、`gpu-summary.json`、`setup.json`、`run.log`、`summary.txt` 自动归档至 `/content/drive/MyDrive/AutoSpire/bench/<run-id>/`。
-   - **Cell 5（同机 A/B）**：在同一台 L4 上用 `git checkout` 依次跑 `BASE_REF` 与 `CAND_REF`，校验 `opening_sha256` 一致并输出对照表。
-   - **Cell 6（长程训练）**：配合 `--checkpoint-store /content/drive/MyDrive/AutoSpire/<exp>/checkpoints` 自动断点续训。
-   - **Cell 7（可选自动释放）**：勾选 `AUTO_UNASSIGN` 后配合 `Run all` 实现无人值守并跑完自动释放 GPU。
-3. **本机离线查看或拉取 Drive 结果**（无需开着 Colab GPU）：
-   ```sh
-   python3 scripts/colab_drive.py list-runs
-   python3 scripts/colab_drive.py pull-run <run-id>
-   # 可选：测试未推送的本地改动时上传 1.9 MiB 源码包到 Drive
-   python3 scripts/colab_drive.py push-src
-   ```
+```sh
+# 1. 申请 L4（超售自动重试）、挂 Drive 复用缓存、跑 CUDA 核心单测 + 10 轮基准，并保留热机供连续迭代
+python3 scripts/colab.py smoke -s autospire-l4 --keep
+
+# 2. 推送新提交后复用热机复测（跳过已挂载 Drive 与未变更环境/Rust 构建）
+python3 scripts/colab.py smoke -s autospire-l4 --no-pytest --keep
+
+# 3. 同一台 L4 上用 git 切版本做配对 A/B 吞吐对照（校验 opening_sha256 一致）
+python3 scripts/colab.py ab --base 88717486 --ref main -s autospire-l4 --diagnostics --keep
+
+# 4. 跑 50 轮标准 L4 基准并在完成后释放 GPU
+python3 scripts/colab.py medium -s autospire-l4 --stop
+
+# 5. 在已准备好的环境里运行任意远端命令
+python3 scripts/colab.py exec -s autospire-l4 --cmd "uv run --no-sync autospire model-info"
+```
+
+- 默认未传 `--keep` 且新建会话时，脚本在 `finally` 中自动执行 `colab stop` 并打印 `colab usage`。
+- 挂载 Drive 后，所有基准结果（`benchmark.json`、`gpu-summary.json`、`setup.json`、`summary.txt`）自动归档至 `/content/drive/MyDrive/AutoSpire/bench/<run-id>/`。
+- 也可在任意 CUDA 机器上直接调用主 CLI 基准：
+  ```sh
+  source .local/runtime/colab-env.sh
+  AUTOSPIRE_DEVICE=cuda OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+    uv run --no-sync autospire bench online /content/runs/l4-smoke \
+    --training configs/training/rloo-l4-50.yaml --rounds 10 --fixed-openings --gpu-telemetry
+  ```
 
 ## 准备源码与环境（Google Drive 分层缓存）
 
-以下命令从 VM 本地的仓库根目录（建议固定为 `/content/autospire`）运行。`scripts/prepare_colab.sh` 支持以下参数：
+以下命令从 VM 本地的仓库根目录（默认 `/content/autospire`）运行。`scripts/prepare_colab.sh` 支持以下参数：
 
 ```sh
 bash scripts/prepare_colab.sh {cpu|cuda} [--with-dev] [--cache-dir DIR | --no-cache]
@@ -40,7 +47,6 @@ bash scripts/prepare_colab.sh {cpu|cuda} [--with-dev] [--cache-dir DIR | --no-ca
   - Rust 原生库（`libspire_native.so` + `_spire_native.so`）按 `vendor/spire-sim` 源码与 Python ABI 哈希缓存；仅修改 Python 代码时直接命中，跳过 `rustup` 安装与整套 Rust 编译。
   - 在同一台已准备好的 VM 上重跑时，通过本地哈希标记自动跳过未变更步骤。
 - 每个新 shell 都应先加载生成的 `.local/runtime/colab-env.sh`。
-- 手动在 macOS 上打包源码时使用 `COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --exclude='vendor/spire-sim/target' --exclude='._*'`，避免 AppleDouble `._*` 与扩展属性混入。
 
 ## CPU 冒烟验收
 
@@ -53,26 +59,6 @@ uv run --no-sync autospire collect colab-cpu-preflight COLAB-CPU-01 --budget 120
 ## CUDA 训练
 
 在支持原生 BF16（SM 8.0+，如 L4 / A100 / H100）的 NVIDIA GPU 会话中准备运行环境。`--no-sync` 复用准备脚本已安装的 CUDA 依赖。CUDA 在线推理默认启用 Triton 融合场景注意力、Triton 分组专家线性层与固定分桶 CUDA Graph（可通过 `AUTOSPIRE_CUDA_GRAPH=0` 关闭以做对照）。
-
-```sh
-bash scripts/prepare_colab.sh cuda
-source .local/runtime/colab-env.sh
-uv run --no-sync python - <<'PY'
-import json
-from pathlib import Path
-
-from autospire.config import read_config
-
-config = read_config(Path("configs/training/rloo-all-characters.yaml"))
-config.update(rounds=2, groupsPerRound=8, groupSize=4, trainingSeed=20261212,
-              rolloutConcurrency=32, rolloutBatchSize=32, onlineMaximumInFlight=32,
-              maxPolicyLag=0, trainingMemoryBudgetMiB=18432)
-Path("/content/colab-smoke.json").write_text(json.dumps(config))
-PY
-uv run --no-sync autospire train /content/runs/colab-smoke \
-  --model configs/models/scene-52m-mingru-critic.yaml \
-  --training /content/colab-smoke.json --debug-validation
-```
 
 ### L4 固定开局推荐配置
 
@@ -88,7 +74,7 @@ AUTOSPIRE_DEVICE=cuda OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run --no-sync autos
 
 ## 持久化与跨机续训
 
-使用 Notebook 时运行 `from google.colab import drive; drive.mount('/content/drive')`（或 CLI 执行 `colab drivemount -s SESSION /content/drive`）。一个实验使用一个持久目录和一个写入会话。
+使用 Colab CLI 时，先执行 `colab drivemount -s SESSION /content/drive`；一个实验使用一个持久目录和一个写入会话。
 
 ```sh
 source .local/runtime/colab-env.sh
