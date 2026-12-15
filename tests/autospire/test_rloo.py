@@ -1258,3 +1258,139 @@ def test_running_normalization_gives_identical_scales_across_short_and_long_micr
         difference_count=3840, combat_adv_sq_mean=0.25, between_adv_sq_mean=0.04,
     )
     assert norm.policy_combat_per_group == pytest.approx(0.9 * 100.0 + 0.1 * 200.0)
+
+
+def test_vtrace_pass1_filters_to_combat_choices_prefetches_and_matches_fallback() -> None:
+    import threading
+
+    class _VtraceSpyModel(_CriticModel):
+        def __init__(self) -> None:
+            super().__init__()
+            self.vtrace_positions: list[tuple[int, ...]] = []
+            self.prepared_threads: list[int] = []
+            self.consumed_prepared = 0
+
+        def prepare_training_batch(
+            self, requests: Sequence[TrainingLossRequest[_Step]], *, pcgrad_stops: tuple[int, ...] = (),
+        ) -> tuple[int, tuple[int, ...]]:
+            self.prepared_threads.append(threading.get_ident())
+            return (len(requests), pcgrad_stops)
+
+        def training_batch_losses(
+            self, requests: Sequence[TrainingLossRequest[_Step]], *, readout_rows: Sequence[torch.Tensor],
+            prepared: object | None = None,
+        ) -> TrainingBatchLosses[torch.Tensor]:
+            del prepared
+            return super().training_batch_losses(requests, readout_rows=readout_rows)
+
+        def training_policy_log_probs(
+            self, requests: Sequence[TrainingLossRequest[_Step]], *, readout_rows: Sequence[torch.Tensor],
+            prepared: object | None = None,
+        ) -> torch.Tensor:
+            if prepared is not None:
+                self.consumed_prepared += 1
+            for _, positions, choices, include_diff in requests:
+                assert not include_diff and all(choices)
+                self.vtrace_positions.append(tuple(positions))
+            return super().training_batch_losses(requests, readout_rows=readout_rows).log_probs
+
+    # Steps: 0=combat choice, 1=combat forced(no choice), 2=noncombat choice, 3=combat choice.
+    # Use root_score_bytes to split into multiple actor batches so Pass 1 exercises multi-batch V-trace prefetch.
+    steps_a = (
+        _Step(True, -1.0, root_score_bytes=20 << 20),
+        _Step(False, -0.5),
+        _Step(True, -2.0, root_score_bytes=20 << 20),
+        _Step(True, -1.5, root_score_bytes=20 << 20),
+    )
+    steps_b = (
+        _Step(True, -1.2, root_score_bytes=20 << 20),
+        _Step(False, -0.6),
+        _Step(True, -1.8, root_score_bytes=20 << 20),
+        _Step(True, -1.1, root_score_bytes=20 << 20),
+    )
+    credit = (
+        CriticCreditStep(0.0, True, battle=1),
+        CriticCreditStep(0.05, True, battle=1),
+        CriticCreditStep(0.15, False, battle=1),
+        CriticCreditStep(0.20, True, battle=2),
+    )
+    private = (CriticInputs("decision", None, None, None, None, None),) * 4
+    group = (
+        Rollout(steps_a, 0.8, (-2.5, 0.0, -0.4, -3.0), critic_inputs=private, critic_credit=credit),
+        Rollout(steps_b, 0.3, (-0.8, 0.0, -3.5, -0.7), critic_inputs=private, critic_credit=credit),
+    )
+    opts = RLOOOptions(
+        difference_weight=0.0, critic_value_weight=0.5, critic_credit_weight=0.5,
+        policy_objective="cispo", cispo_clip_high=0.28, vtrace_rho_bar=1.0, vtrace_c_bar=1.0, vtrace_min_lag=2,
+    )
+    spy = _VtraceSpyModel()
+    ref = _CriticModel()
+    ref.load_state_dict(spy.state_dict())
+
+    main_thread = threading.get_ident()
+    spy_metrics = train_rloo(
+        spy, Adam(spy.parameters(), lr=0.01), (group,), options=opts,
+        training_memory_budget_bytes=120 << 20, group_lags=(2,),
+    )
+    ref_metrics = train_rloo(
+        ref, Adam(ref.parameters(), lr=0.01), (group,), options=opts,
+        training_memory_budget_bytes=120 << 20, group_lags=(2,),
+    )
+
+    assert spy_metrics.vtrace_episodes == 2
+    # Only combat choice positions (0 and 3) are evaluated in Pass 1; step 1 (forced) and step 2 (non-combat) skipped.
+    flat_vtrace = sorted(pos for group_pos in spy.vtrace_positions for pos in group_pos)
+    assert flat_vtrace == [0, 0, 3, 3]
+    assert spy.consumed_prepared >= 2
+    assert any(tid != main_thread for tid in spy.prepared_threads)
+    torch.testing.assert_close(spy.weight, ref.weight, rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(spy.value_weight, ref.value_weight, rtol=1e-6, atol=1e-6)
+    assert spy_metrics.policy_loss == pytest.approx(ref_metrics.policy_loss, rel=1e-6, abs=1e-6)
+    assert spy_metrics.critic_value_loss == pytest.approx(ref_metrics.critic_value_loss, rel=1e-6, abs=1e-6)
+
+
+def test_recipe_policy_training_policy_log_probs_matches_training_batch_losses() -> None:
+    from test_recipe_critic import _decode, _rows
+
+    from autospire import public_decision_pb as wire
+    from autospire.config import CriticConfig
+    from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep, RecipeTargets
+
+    torch.manual_seed(314)
+    model = RecipePolicy(8, 8, operations=("end", "play"), roles=(), critic=CriticConfig(layers=1), critic_move_count=2)
+    root_frame = _decode(
+        _rows(0, 1, 2),
+        wire.RecipeRouteDomain(actions=[
+            wire.RecipeActionRoute(operation="end"),
+            wire.RecipeActionRoute(operation="play", command_ordinal=1),
+        ]),
+        sections=(("context", 1), ("combat", 1), ("enemies", 1)),
+    )
+    choice_frame = _decode(
+        _rows(0, 1, 2),
+        wire.RecipeRouteDomain(actions=[
+            wire.RecipeActionRoute(operation="end"),
+            wire.RecipeActionRoute(
+                operation="play", command_ordinal=1,
+                choice=wire.RecipeChoiceRoute(command_ordinal=1, rows=[1, 2], maximum=2, cancelable=True),
+            ),
+        ]),
+        sections=(("context", 1), ("combat", 1), ("enemies", 1)),
+    )
+    root_step = RecipeStep(
+        root_frame, 1, None, RecipeTargets((), root_frame.entities, ()),
+        model.prepare_decision(root_frame), after=root_frame,
+    )
+    choice_step = RecipeStep(
+        choice_frame, 1, (0,), RecipeTargets((), choice_frame.entities, ()),
+        model.prepare_decision(choice_frame), after=choice_frame,
+        choice_prefixes=(((), (0, 1, "cancel"), 0), ((0,), (1, "submit", "cancel"), "submit")),
+    )
+    readout = model.history.empty_history(torch.float32)[None].repeat((2, 1, 1))
+    request = ((root_step, choice_step), (0, 1), (True, True), False)
+
+    with torch.no_grad():
+        full = model.training_batch_losses((request,), readout_rows=(readout,))
+        prepared = model.prepare_training_batch((request,))
+        fast = model.training_policy_log_probs((request,), readout_rows=(readout,), prepared=prepared)
+    torch.testing.assert_close(fast, full.log_probs, rtol=0.0, atol=0.0)

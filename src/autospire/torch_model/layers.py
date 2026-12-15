@@ -479,7 +479,7 @@ class _Projection:
     copies: _Tensors
 
     def bind(self) -> _Tensors:
-        return _ProjectionCopy.apply(self.copies, *self.masters)
+        return _ProjectionCopy.apply(self.copies, *self.masters) if torch.is_grad_enabled() else self.copies
 
 
 @dataclass(frozen=True, slots=True)
@@ -648,7 +648,12 @@ class TransformerLayer(nn.Module):
         fused_norm: bool = False,
     ) -> torch.Tensor:
         normalized = _projection_norm(self.self_norm, tokens, compute_dtype, fused=fused_norm)
-        if rows is None and self.training_weights is not None and torch.is_grad_enabled() and compute_dtype == torch.bfloat16:
+        if (
+            rows is None
+            and self.training_weights is not None
+            and compute_dtype == torch.bfloat16
+            and (torch.is_grad_enabled() or (cached_qkv is None and not self._use_critic_qkv))
+        ):
             tokens, delta = self.training_residual(
                 tokens, attention, normalized, character, character_slices, fused_norm=fused_norm,
             )
@@ -864,21 +869,22 @@ class TransformerStack(nn.Module):
         # online Actor continues to use the same path inside and outside capture.
         fused_norm = ((frozen_critic or torch.is_grad_enabled()) and compute_dtype == torch.bfloat16
                       and use_scene_kernels(tokens.device))
-        if body and torch.is_grad_enabled() and compute_dtype == torch.bfloat16:
+        if body and compute_dtype == torch.bfloat16 and (torch.is_grad_enabled() or cached_qkv is None):
             first = self.blocks[body[0]]
             assert isinstance(first, TransformerLayer)
-            if first.training_weights is not None:
-                normalized = _projection_norm(first.self_norm, tokens, compute_dtype, fused=fused_norm)
+            if first.training_weights is not None and (torch.is_grad_enabled() or not first._use_critic_qkv):
+                stack_fused_norm = use_scene_kernels(tokens.device)
+                normalized = _projection_norm(first.self_norm, tokens, compute_dtype, fused=stack_fused_norm)
                 for pos, index in enumerate(body):
                     block = self.blocks[index]
                     assert isinstance(block, TransformerLayer)
                     tokens, delta = block.training_residual(
-                        tokens, attention, normalized, character, character_slices, fused_norm=fused_norm,
+                        tokens, attention, normalized, character, character_slices, fused_norm=stack_fused_norm,
                     )
                     if pos + 1 < len(body):
                         following = self.blocks[body[pos + 1]]
                         assert isinstance(following, TransformerLayer)
-                        tokens, normalized = _residual_norm(tokens, delta, following.self_norm, fused=fused_norm)
+                        tokens, normalized = _residual_norm(tokens, delta, following.self_norm, fused=stack_fused_norm)
                     else:
                         tokens = tokens + delta
                 body = ()

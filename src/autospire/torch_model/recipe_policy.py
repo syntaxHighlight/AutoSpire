@@ -2326,6 +2326,7 @@ class RecipePolicy(nn.Module):
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[torch.Tensor] | None = None,
         pcgrad_cap: float | None = None, pcgrad_stats_sink: list[torch.Tensor] | None = None,
         pcgrad_stops: tuple[int, ...] = (), prepared: PreparedTrainingBatch | None = None,
+        compute_entropy: bool = True,
     ) -> TrainingBatchLosses[torch.Tensor]:
         device = self.device
         batch = self.prepare_training_batch(requests, pcgrad_stops=pcgrad_stops) if prepared is None else prepared
@@ -2378,7 +2379,7 @@ class RecipePolicy(nn.Module):
             policy_states = self._score_decisions(
                 batch.policy_items, packed_keys=encoded_entities, key_spans=batch.policy_key_spans,
                 packed_output=policy_packed_output, output_spans=batch.policy_output_spans,
-                compute_entropy=True, packed_actions=batch.actions, uploaded=uploaded,
+                compute_entropy=compute_entropy, packed_actions=batch.actions, uploaded=uploaded,
             )
 
             if successor:
@@ -2413,9 +2414,10 @@ class RecipePolicy(nn.Module):
         if policy_states:
             assert batch.root_indices is not None
             roots = policy_states[0]
-            entropy = roots._packed_root_entropies
-            assert entropy is not None
             selected_lp = roots._packed_log_probs.index_select(0, to_device(batch.root_indices, device, dtype=torch.long))
+            if compute_entropy:
+                assert roots._packed_root_entropies is not None
+                entropy = roots._packed_root_entropies
             if batch.prefixes is not None:
                 pref = batch.prefixes
                 parents = [(policy_states[policy_pos], ordinal) for policy_pos, ordinal in pref.parent_specs]
@@ -2425,14 +2427,28 @@ class RecipePolicy(nn.Module):
                     prepared=pref.prefixes,
                     transfer=pref.prefix_transfer,
                 )
-                chosen, job_owners, token_owners = pack_indices_to_device(
-                    (pref.chosen, pref.job_owners, pref.token_owners), device,
-                )
-                probs = packed_lp.exp()
-                contributions = -torch.where(probs > 0, probs * packed_lp, 0.0)
-                selected_lp = selected_lp.index_add(0, job_owners, packed_lp.index_select(0, chosen))
-                entropy = entropy.index_add(0, token_owners, contributions)
+                if compute_entropy:
+                    chosen, job_owners, token_owners = pack_indices_to_device(
+                        (pref.chosen, pref.job_owners, pref.token_owners), device,
+                    )
+                    selected_lp = selected_lp.index_add(0, job_owners, packed_lp.index_select(0, chosen))
+                    probs = packed_lp.exp()
+                    contributions = -torch.where(probs > 0, probs * packed_lp, 0.0)
+                    entropy = entropy.index_add(0, token_owners, contributions)
+                else:
+                    chosen, job_owners = pack_indices_to_device((pref.chosen, pref.job_owners), device)
+                    selected_lp = selected_lp.index_add(0, job_owners, packed_lp.index_select(0, chosen))
         return TrainingBatchLosses(selected_lp, difference_values, entropy)
+
+    def training_policy_log_probs(
+        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[torch.Tensor],
+        prepared: object | None = None,
+    ) -> torch.Tensor:
+        """Compute only selected-action log probabilities (used by no-grad V-trace)."""
+        assert prepared is None or isinstance(prepared, PreparedTrainingBatch)
+        return self.training_batch_losses(
+            requests, readout_rows=readout_rows, prepared=prepared, compute_entropy=False,
+        ).log_probs
 
     def training_critic_values(
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[torch.Tensor],

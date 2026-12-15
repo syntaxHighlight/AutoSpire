@@ -229,3 +229,30 @@ def test_training_weights_avoid_microbatch_projection_casts_and_concatenations(d
         run()
     assert not training.casts
     assert not training.concatenated
+
+    # No-grad Learner passes (e.g. V-trace Pass 1 / Critic fallback under single_pass)
+    # must also reuse training_weights without re-casting or concatenating experts.
+    with torch.no_grad(), _WeightCasts(stack) as no_grad_cached:
+        cached_out = stack.packed(
+            x, lambda q, k, v: q + k + v, compute_dtype=torch.bfloat16, normalize=False,
+            character_slices=(("A", 0, 22), ("B", 22, 45)), layer_order=(0, 1, 0),
+        )
+    assert not no_grad_cached.casts
+    assert not no_grad_cached.concatenated
+    # Explicit frozen cache (cached_qkv) must still take precedence over training_weights in no-grad mode.
+    zero_qkv = [torch.zeros_like(b.self_attention.qkv_proj.weight, dtype=torch.bfloat16) for b in stack.blocks]
+    with torch.no_grad():
+        frozen_out = stack.packed(
+            x, lambda q, k, v: q + k + v, compute_dtype=torch.bfloat16, normalize=False,
+            character_slices=(("A", 0, 22), ("B", 22, 45)), layer_order=(0, 1, 0), cached_qkv=zero_qkv,
+        )
+    assert not torch.allclose(frozen_out, cached_out)
+    for layer in stack.blocks:
+        assert isinstance(layer, TransformerLayer)
+        layer.training_weights = None
+    with torch.no_grad():
+        eager_out = stack.packed(
+            x, lambda q, k, v: q + k + v, compute_dtype=torch.bfloat16, normalize=False,
+            character_slices=(("A", 0, 22), ("B", 22, 45)), layer_order=(0, 1, 0),
+        )
+    torch.testing.assert_close(cached_out, eager_out, rtol=1e-2, atol=1e-2)

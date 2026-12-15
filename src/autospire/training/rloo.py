@@ -161,6 +161,14 @@ class _PrefetchTrainingModel[Step: RLOOStep](Protocol):
     ) -> object: ...
 
 
+@runtime_checkable
+class _PolicyLogProbsModel[Step: RLOOStep](Protocol):
+    def training_policy_log_probs(
+        self, requests: Sequence[TrainingLossRequest[Step]], *, readout_rows: Sequence[torch.Tensor],
+        prepared: object | None = None,
+    ) -> torch.Tensor: ...
+
+
 @dataclass(frozen=True, slots=True)
 class _Block[Step: RLOOStep]:
     episode: _Episode[Step]
@@ -859,19 +867,22 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
     reused_adjoint: _CohortAdjoint[Step] | None = None
     cached_batches: _CriticCache = {}
     caching_model = model if isinstance(model, _CachingCriticRLOOModel) else None
+    vtrace_log_probs_model = model if isinstance(model, _PolicyLogProbsModel) else None
+    prefetch_model = (
+        model if vtrace_log_probs_model is not None and isinstance(model, _PrefetchTrainingModel) else None
+    )
     predictions: list[torch.Tensor] = []
     spans: list[tuple[int, int]] = []
+    vtrace_logps: list[torch.Tensor] = []
+    vtrace_spans: list[tuple[_Episode[Step], tuple[int, ...]]] = []
     single_cohort = len(memory_plan.cohorts) == 1
     single_pass = _single_pass_critic(memory_plan, options)
     train_history = single_pass and (not isinstance(model, _HistoryGradModel) or model.history_requires_grad())
     use_vtrace = options.vtrace_rho_bar is not None
-    with torch.enable_grad() if single_pass else _frozen_forward(model):
-        for cohort_index, cohort in enumerate(memory_plan.cohorts):
-            if not cohort.critic_batches:
-                continue
-            adjoint = _CohortAdjoint.prepare(
-                model, cohort, debug_validation=debug_validation, retain_graph=single_cohort and cohort.retain_history,
-            )
+    cohort_vtrace_jobs: list[list[tuple[tuple[_Block[Step], ...], tuple[TrainingLossRequest[Step], ...]]]] = []
+    for cohort in memory_plan.cohorts:
+        jobs: list[tuple[tuple[_Block[Step], ...], tuple[TrainingLossRequest[Step], ...]]] = []
+        if cohort.critic_batches:
             cohort_vtrace_eps: set[int] = set()
             for block in cohort.episodes:
                 if block.episode.critic is not None:
@@ -880,67 +891,122 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
                         episode_ratios[block.episode.index] = [1.0] * len(block.episode.steps)
                         cohort_vtrace_eps.add(block.episode.index)
             if cohort_vtrace_eps:
-                with torch.no_grad():
-                    for actor_batch in cohort.batches:
-                        vtrace_blocks = tuple(
-                            b for b in actor_batch.blocks
-                            if b.episode.index in cohort_vtrace_eps and any(b.episode.choices[p] for p in b.positions)
-                        )
-                        if not vtrace_blocks:
+                for actor_batch in cohort.batches:
+                    batch_blocks: list[_Block[Step]] = []
+                    batch_requests: list[TrainingLossRequest[Step]] = []
+                    for block in actor_batch.blocks:
+                        episode = block.episode
+                        if episode.index not in cohort_vtrace_eps:
                             continue
-                        vtrace_pos = pack_indices_to_device([b.positions for b in vtrace_blocks], device)
-                        vtrace_readouts = adjoint.select(vtrace_blocks, vtrace_pos, requires_grad=False)
-                        vtrace_requests = tuple(
-                            (b.episode.steps, b.positions, tuple(b.episode.choices[p] for p in b.positions), False)
-                            for b in vtrace_blocks
+                        data = episode.critic
+                        assert data is not None
+                        # V-trace only consumes ratios inside combat spans (critic_credit.py).
+                        combat_positions = tuple(
+                            pos for pos in block.positions if episode.choices[pos] and data.credit[pos].in_combat
                         )
-                        vtrace_losses = model.training_batch_losses(vtrace_requests, readout_rows=vtrace_readouts)
-                        logps = cast(list[float], vtrace_losses.log_probs.detach().float().cpu().tolist())
-                        lp_iter = iter(logps)
-                        for b in vtrace_blocks:
-                            ep = b.episode
-                            target_ratios = episode_ratios[ep.index]
-                            for p in b.positions:
-                                if ep.choices[p]:
-                                    diff = max(-_MAX_PPO_LOG_RATIO, min(_MAX_PPO_LOG_RATIO, next(lp_iter) - ep.behavior_logs[p]))
-                                    target_ratios[p] = exp(diff)
-            for batch_index, blocks in enumerate(cohort.critic_batches):
-                entries = tuple((block, data) for block in blocks if (data := block.episode.critic) is not None)
-                assert len(entries) == len(blocks)
-                positions = pack_indices_to_device([block.positions for block in blocks], device)
-                selected = adjoint.select(blocks, positions, requires_grad=train_history)
-                requests = tuple(block.request for block in blocks)
-                private = tuple(data.inputs[position] for block, data in entries for position in block.positions)
-                if caching_model is not None:
-                    logits, cached = caching_model.training_critic_values_and_cache(
-                        requests, readout_rows=selected, critic_inputs=private,
-                        visible_round=visible_round, compare_visible=debug_validation,
-                    )
-                    if not single_pass:
-                        cached_batches[(cohort_index, batch_index)] = cached, positions
-                else:
-                    logits = model.training_critic_values(requests, readout_rows=selected, critic_inputs=private)
-                if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] < 2:
-                    raise RLOOError("Invalid frozen critic predictions")
-                prediction = hl_gauss_expected_value(logits.detach())
-                if single_pass:
-                    cached_batches[(cohort_index, batch_index)] = _CriticForward(logits, prediction, selected), positions
-                predictions.append(prediction)
-                spans.extend((block.episode.index, len(block.positions)) for block in blocks)
-            if single_cohort:
-                reused_adjoint = adjoint
-            else:
-                del adjoint
+                        if not combat_positions:
+                            continue
+                        batch_blocks.append(_Block(episode, combat_positions))
+                        batch_requests.append(
+                            (episode.steps, combat_positions, (True,) * len(combat_positions), False)
+                        )
+                    if batch_blocks:
+                        jobs.append((tuple(batch_blocks), tuple(batch_requests)))
+        cohort_vtrace_jobs.append(jobs)
 
-    if predictions:
-        packed = predictions[0] if len(predictions) == 1 else torch.cat(predictions)
+    has_vtrace_prefetch = prefetch_model is not None and any(cohort_vtrace_jobs)
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rloo-vtrace") if has_vtrace_prefetch else None
+    pending_vtrace: Future[object] | None = None
+    try:
+        with torch.enable_grad() if single_pass else _frozen_forward(model):
+            for cohort_index, (cohort, vtrace_jobs) in enumerate(
+                zip(memory_plan.cohorts, cohort_vtrace_jobs, strict=True),
+            ):
+                if not cohort.critic_batches:
+                    continue
+                if executor is not None and prefetch_model is not None and vtrace_jobs:
+                    pending_vtrace = executor.submit(prefetch_model.prepare_training_batch, vtrace_jobs[0][1])
+                adjoint = _CohortAdjoint.prepare(
+                    model, cohort, debug_validation=debug_validation, retain_graph=single_cohort and cohort.retain_history,
+                )
+                if vtrace_jobs:
+                    with torch.no_grad():
+                        for job_index, (vtrace_blocks, vtrace_requests) in enumerate(vtrace_jobs):
+                            prepared_vtrace = None
+                            if pending_vtrace is not None:
+                                prepared_vtrace = pending_vtrace.result()
+                                pending_vtrace = None
+                            if executor is not None and prefetch_model is not None and job_index + 1 < len(vtrace_jobs):
+                                pending_vtrace = executor.submit(
+                                    prefetch_model.prepare_training_batch, vtrace_jobs[job_index + 1][1],
+                                )
+                            vtrace_pos = pack_indices_to_device([b.positions for b in vtrace_blocks], device)
+                            vtrace_readouts = adjoint.select(vtrace_blocks, vtrace_pos, requires_grad=False)
+                            if vtrace_log_probs_model is not None:
+                                logps = vtrace_log_probs_model.training_policy_log_probs(
+                                    vtrace_requests, readout_rows=vtrace_readouts, prepared=prepared_vtrace,
+                                )
+                            else:
+                                logps = model.training_batch_losses(
+                                    vtrace_requests, readout_rows=vtrace_readouts,
+                                ).log_probs
+                            expected_count = sum(len(b.positions) for b in vtrace_blocks)
+                            if logps.shape != (expected_count,):
+                                raise RLOOError("Invalid frozen vtrace log probabilities")
+                            vtrace_logps.append(logps.detach().float())
+                            vtrace_spans.extend((b.episode, b.positions) for b in vtrace_blocks)
+                for batch_index, blocks in enumerate(cohort.critic_batches):
+                    entries = tuple((block, data) for block in blocks if (data := block.episode.critic) is not None)
+                    assert len(entries) == len(blocks)
+                    positions = pack_indices_to_device([block.positions for block in blocks], device)
+                    selected = adjoint.select(blocks, positions, requires_grad=train_history)
+                    requests = tuple(block.request for block in blocks)
+                    private = tuple(data.inputs[position] for block, data in entries for position in block.positions)
+                    if caching_model is not None:
+                        logits, cached = caching_model.training_critic_values_and_cache(
+                            requests, readout_rows=selected, critic_inputs=private,
+                            visible_round=visible_round, compare_visible=debug_validation,
+                        )
+                        if not single_pass:
+                            cached_batches[(cohort_index, batch_index)] = cached, positions
+                    else:
+                        logits = model.training_critic_values(requests, readout_rows=selected, critic_inputs=private)
+                    if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] < 2:
+                        raise RLOOError("Invalid frozen critic predictions")
+                    prediction = hl_gauss_expected_value(logits.detach())
+                    if single_pass:
+                        cached_batches[(cohort_index, batch_index)] = _CriticForward(logits, prediction, selected), positions
+                    predictions.append(prediction)
+                    spans.extend((block.episode.index, len(block.positions)) for block in blocks)
+                if single_cohort:
+                    reused_adjoint = adjoint
+                else:
+                    del adjoint
+    finally:
+        if pending_vtrace is not None:
+            pending_vtrace.cancel()
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
+
+    if predictions or vtrace_logps:
+        combined = [*predictions, *vtrace_logps]
+        packed = combined[0] if len(combined) == 1 else torch.cat(combined)
         ordered = cast(list[float], packed.cpu().tolist())
-        if not all(map(isfinite, ordered)):
+        pred_count = sum(count for _, count in spans)
+        if not all(map(isfinite, ordered[:pred_count])):
             raise RLOOError("Invalid frozen critic predictions")
+        if not all(map(isfinite, ordered[pred_count:])):
+            raise RLOOError("Invalid frozen vtrace log probabilities")
         offset = 0
         for index, count in spans:
             values[index].extend(ordered[offset:offset + count])
             offset += count
+        for ep, combat_positions in vtrace_spans:
+            target_ratios = episode_ratios[ep.index]
+            for pos, lp in zip(combat_positions, ordered[offset:offset + len(combat_positions)], strict=True):
+                diff = max(-_MAX_PPO_LOG_RATIO, min(_MAX_PPO_LOG_RATIO, lp - ep.behavior_logs[pos]))
+                target_ratios[pos] = exp(diff)
+            offset += len(combat_positions)
 
     raw_advantages: dict[int, tuple[float, ...]] = {}
     td_targets: dict[int, tuple[float, ...]] = {}
