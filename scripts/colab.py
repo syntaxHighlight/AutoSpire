@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import deque
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -106,15 +107,94 @@ def acquire_session(
     raise RuntimeError(f"Failed to acquire {gpu} after {max_retries} attempts")
 
 
+_TRANSIENT_EXEC_MARKERS = (
+    "UNEXPECTED_EOF_WHILE_READING",
+    "SSLError",
+    "SSLEOFError",
+    "MaxRetryError",
+    "ConnectionError",
+    "Connection was lost",
+    "Connection reset",
+)
+
+
 def mount_drive(session: str) -> None:
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if not interactive:
+        print(f"[colab] Non-TTY run: skipping interactive drivemount on {session} (use --mount-drive to force).", flush=True)
+        return
     print(f"[colab] Mounting Google Drive on {session}...", flush=True)
-    try:
-        proc = subprocess.run(["colab", "drivemount", "-s", session, "/content/drive"], timeout=300 if interactive else 120)
-        if proc.returncode != 0:
-            print(f"[colab] Warning: drivemount exited {proc.returncode}; continuing without Drive", flush=True)
-    except subprocess.TimeoutExpired:
-        print("[colab] Warning: drivemount timed out; continuing without Drive", flush=True)
+    for attempt in range(1, 4):
+        try:
+            proc = subprocess.run(["colab", "drivemount", "-s", session, "/content/drive"], timeout=300)
+            if proc.returncode == 0:
+                return
+            print(f"[colab] Warning: drivemount exited {proc.returncode} (attempt {attempt}/3)", flush=True)
+        except subprocess.TimeoutExpired:
+            print(f"[colab] Warning: drivemount timed out (attempt {attempt}/3)", flush=True)
+        if attempt < 3:
+            time.sleep(3 * attempt)
+    print("[colab] Continuing without Drive mount.", flush=True)
+
+
+def run_colab_exec(session: str, script_path: Path, *, retries: int = 5) -> int:
+    """Run `colab exec --timeout 0 -f <script>` streaming live, retrying transient proxy TLS/EOF drops."""
+    for attempt in range(1, retries + 1):
+        tail: deque[str] = deque(maxlen=60)
+        proc = subprocess.Popen(
+            ["colab", "exec", "-s", session, "--timeout", "0", "-f", str(script_path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            tail.append(line)
+        rc = proc.wait()
+        if rc == 0:
+            return 0
+        tail_text = "".join(tail)
+        if attempt < retries and any(m in tail_text for m in _TRANSIENT_EXEC_MARKERS):
+            delay = 3 * attempt
+            print(f"[colab] Transient exec transport error (attempt {attempt}/{retries}); retrying in {delay}s...", flush=True)
+            time.sleep(delay)
+            continue
+        return rc
+    return 1
+
+
+def download_artifacts(session: str, run_id: str, mode: str) -> None:
+    local_dir = REPO / ".local" / "colab" / "bench" / run_id
+    local_dir.mkdir(parents=True, exist_ok=True)
+    names = ("benchmark.json", "gpu-summary.json", "setup.json", "summary.txt")
+    pairs: list[tuple[str, Path]] = []
+    if mode == "ab":
+        for side in ("base", "cand"):
+            for name in names:
+                pairs.append((f"/content/runs/{run_id}/{side}/{name}", local_dir / side / name))
+    elif mode in ("smoke", "medium"):
+        for name in names:
+            pairs.append((f"/content/runs/{run_id}/{name}", local_dir / name))
+    saved = 0
+    for remote, dest in pairs:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        for attempt in range(1, 4):
+            proc = subprocess.run(
+                ["colab", "download", "-s", session, remote, str(dest)],
+                capture_output=True, text=True, timeout=90,
+            )
+            if proc.returncode == 0:
+                saved += 1
+                break
+            if attempt < 3 and any(m in (proc.stdout + proc.stderr) for m in _TRANSIENT_EXEC_MARKERS):
+                time.sleep(2 * attempt)
+                continue
+            break
+    if saved:
+        print(f"[colab] Downloaded {saved} artifact(s) -> {local_dir}", flush=True)
 
 
 def warn_if_local_ahead(ref: str) -> None:
@@ -129,11 +209,12 @@ def warn_if_local_ahead(ref: str) -> None:
         print(f"[colab] Note: local workspace has {', '.join(notes)}; Colab will checkout GitHub {ref!r}.", flush=True)
 
 
-def build_remote_script(args: argparse.Namespace) -> str:
+def build_remote_script(args: argparse.Namespace, *, run_id: str | None = None) -> str:
     """Render the self-contained remote Python payload executed by `colab exec --timeout 0`."""
-    run_id = f"{args.gpu.lower()}-{args.mode}-{time.strftime('%Y%m%d-%H%M%S')}"
-    if args.tag:
-        run_id += f"-{args.tag}"
+    if run_id is None:
+        run_id = f"{args.gpu.lower()}-{args.mode}-{time.strftime('%Y%m%d-%H%M%S')}"
+        if args.tag:
+            run_id += f"-{args.tag}"
     rounds = args.rounds or (50 if args.mode == "medium" else 10)
     # Always share the single Drive `.venv` cache key (`--with-dev`) across all modes.
     needs_dev = True
@@ -172,6 +253,7 @@ def build_remote_script(args: argparse.Namespace) -> str:
         "custom_cmd": getattr(args, "cmd", ""),
     }
     return f"""import os, shlex, shutil, subprocess, sys
+from collections import deque
 from pathlib import Path
 
 CFG = {cfg!r}
@@ -330,7 +412,10 @@ def main(argv: list[str] | None = None) -> None:
     )
     should_stop = args.stop or (created_new and not args.keep)
 
-    payload = build_remote_script(args)
+    run_id = f"{args.gpu.lower()}-{args.mode}-{time.strftime('%Y%m%d-%H%M%S')}"
+    if args.tag:
+        run_id += f"-{args.tag}"
+    payload = build_remote_script(args, run_id=run_id)
     try:
         if not args.no_drive and (created_new or args.mount_drive):
             mount_drive(session)
@@ -338,11 +423,13 @@ def main(argv: list[str] | None = None) -> None:
             tf.write(payload)
             script_path = Path(tf.name)
         try:
-            proc = subprocess.run(["colab", "exec", "-s", session, "--timeout", "0", "-f", str(script_path)])
-            if proc.returncode != 0:
-                raise SystemExit(proc.returncode)
+            rc = run_colab_exec(session, script_path)
+            if rc != 0:
+                raise SystemExit(rc)
         finally:
             script_path.unlink(missing_ok=True)
+        if args.mode in ("smoke", "medium", "ab"):
+            download_artifacts(session, run_id, args.mode)
         if not should_stop:
             print(f"\n[colab] Session {session!r} kept alive. Stop when done: colab stop -s {session}", flush=True)
     finally:

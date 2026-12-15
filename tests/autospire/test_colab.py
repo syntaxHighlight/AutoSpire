@@ -93,14 +93,12 @@ def test_main_lifecycle_mounts_on_new_and_stops_unless_keep(monkeypatch: pytest.
             self.returncode = rc
 
     def fake_run(cmd: list[str], **kw: Any) -> Any:
-        if cmd[:2] == ["colab", "exec"]:
-            assert "--timeout" in cmd and cmd[cmd.index("--timeout") + 1] == "0"
-            return _Res(1)
         if cmd[:2] == ["colab", "stop"]:
             stopped.append(cmd[3])
         return _Res(0)
 
     monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(mod, "run_colab_exec", lambda session, path: 1)
     monkeypatch.setattr(mod, "acquire_session", lambda *a, **kw: ("new-l4", True))
 
     with pytest.raises(SystemExit):
@@ -115,3 +113,30 @@ def test_main_lifecycle_mounts_on_new_and_stops_unless_keep(monkeypatch: pytest.
         mod.main(["pytest", "-s", "warm-l4"])
     assert mounted == []
     assert stopped == []
+
+
+def test_run_colab_exec_retries_transient_ssl_eof(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _load_colab()
+    script = tmp_path / "run.py"
+    script.write_text("print('ok')\n")
+    attempts = 0
+
+    class _FakeProc:
+        def __init__(self, lines: list[str], rc: int) -> None:
+            self.stdout = iter(lines)
+            self._rc = rc
+
+        def wait(self) -> int:
+            return self._rc
+
+    def fake_popen(cmd: list[str], **kw: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return _FakeProc(["SSLEOFError: [SSL: UNEXPECTED_EOF_WHILE_READING]\n"], 1)
+        return _FakeProc(["done\n"], 0)
+
+    monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(mod.time, "sleep", lambda _: None)
+    assert mod.run_colab_exec("sess", script) == 0
+    assert attempts == 2
