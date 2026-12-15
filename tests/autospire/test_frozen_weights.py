@@ -178,19 +178,23 @@ def test_cuda_actor_replay_and_critic_do_not_recast_parameters(monkeypatch: pyte
     policy.scene_ema_parameters()
 
     async def exercise() -> None:
-        async with RecipeActor(policy, width=1, wait_seconds=0, work_limit=128) as actor:
-            root = _RootInputs(policy.prepare_decision(step.decision), None, (step,))
-            requests = [_Request(root, 42, 1, 0, asyncio.get_running_loop().create_future())]
-            prepared = actor._prepare_batch(requests)
+        async with RecipeActor(policy, width=1, wait_seconds=0, work_limit=128, concurrency=1) as actor:
+            root = _RootInputs(policy.prepare_decision(step.decision), None, (), slot=0)
+            requests = [_Request(root, 42, 1, 0, lambda _: None, lambda _: None, lambda: False)]
+            prepared_capture = actor._prepare_batch(requests)
+            assert prepared_capture.static is not None
 
             def profile() -> None:
+                policy.scene.begin_graph_warmup()
                 with _WeightCasts(policy) as capture:
-                    reference, = actor._sample(requests, prepared)
+                    reference, = actor._sample(requests, prepared_capture)
                 assert not capture.casts
                 policy.scene.seal_cuda_graphs()
+                actor._reset_slot(0)
+                prepared_replay = actor._prepare_batch(requests)
                 hits = policy.scene.cuda_graph_stats()["hits"]
                 with torch.no_grad(), torch.profiler.profile() as profiler, _WeightCasts(policy) as replay:
-                    sample, = actor._sample(requests, prepared)
+                    sample, = actor._sample(requests, prepared_replay)
                     _forwards(policy, step)
                 assert any(e.device_type == torch.autograd.DeviceType.CUDA for e in profiler.events())
                 assert policy.scene.cuda_graph_stats()["hits"] > hits

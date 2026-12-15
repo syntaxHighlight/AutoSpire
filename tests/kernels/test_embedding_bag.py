@@ -78,10 +78,10 @@ def test_embedding_graph_refreshes_terms_boundaries_and_frozen_weight() -> None:
     coefficients.mul_(0.5)
     offsets.copy_(torch.tensor([0, 0, 2, 4], device="cuda"))
     graph.replay()
-    expected = F.embedding_bag(
+    expected = model._project(F.embedding_bag(
         indices, model.embedding.weight.bfloat16(), offsets,
         mode="sum", include_last_offset=True, per_sample_weights=coefficients.bfloat16(),
-    )
+    ))
     torch.testing.assert_close(actual, expected)
     offsets.zero_()
     graph.replay()
