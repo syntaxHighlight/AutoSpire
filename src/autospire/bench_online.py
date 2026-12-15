@@ -211,7 +211,8 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
         if drain < 0 or not 0 <= warmup < len(commits) - drain:
             raise ValueError("Require at least one round after warmup and drain")
         schedule = config["rollout_schedule"]
-        if config["max_policy_lag"] not in {"round": (0, 1), "streaming": (1, 2)}[schedule]:
+        max_lag = config["max_policy_lag"]
+        if (schedule == "round" and max_lag not in (0, 1)) or (schedule == "streaming" and max_lag < 1):
             raise ValueError("Inconsistent lag for rollout schedule")
         rows: list[Row] = []
         policies = [string(config, "policy_id")]
