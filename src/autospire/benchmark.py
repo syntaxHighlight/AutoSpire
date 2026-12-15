@@ -145,6 +145,26 @@ def main(*, emit: Emit = lambda _: None, diagnostics: AbstractContextManager[Non
         "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
     })
     start = perf_counter()
+
+    def progress_emit(row: Any) -> None:
+        emit(row)
+        if isinstance(row, dict) and row.get("type") == "rloo_round_committed":
+            summary = row.get("summary")
+            cap_s = summary.get("capture_seconds", 0.0) if isinstance(summary, dict) else 0.0
+            upd_s = summary.get("update_seconds", 0.0) if isinstance(summary, dict) else 0.0
+            rate = row.get("committed_policy_decisions_per_second", 0.0)
+            decs = row.get("committed_policy_decisions", 0)
+            interval = row.get("commit_interval_seconds", 0.0)
+            elapsed = row.get("elapsed_seconds", 0.0)
+            rss_mib = peak_rss_bytes() / 2**20
+            print(
+                f"[bench] round {row['round']}/{args.rounds} "
+                f"dec={decs} rate={rate:.1f}/s int={interval:.2f}s "
+                f"cap={cap_s:.2f}s upd={upd_s:.2f}s "
+                f"elapsed={elapsed:.1f}s peak_rss={rss_mib:.0f}MiB",
+                file=sys.stderr, flush=True,
+            )
+
     if args.mode == "online":
         from autospire.bench_timeline import timeline
         with (
@@ -152,7 +172,7 @@ def main(*, emit: Emit = lambda _: None, diagnostics: AbstractContextManager[Non
             profile_update(root, args.warmup) if args.profile_update else nullcontext(),
             timeline() if args.timeline else nullcontext() as trace,
         ):
-            asyncio.run(online.train_configured_online(model, config, root, emit=emit))
+            asyncio.run(online.train_configured_online(model, config, root, emit=progress_emit))
         from autospire.bench_online import _summarize
         result = _summarize(root, args.warmup, args.drain)
         if trace is not None:
@@ -161,7 +181,18 @@ def main(*, emit: Emit = lambda _: None, diagnostics: AbstractContextManager[Non
             return
     else:
         from autospire.bench_frozen import measure_frozen
+        print(
+            f"[bench] frozen start games={args.games} concurrency={args.concurrency} "
+            f"batch={args.batch} widths={args.widths}",
+            file=sys.stderr, flush=True,
+        )
         result = asyncio.run(measure_frozen(model, config, args.games, args.widths, args.repeats))
+        steady = result.get("phases", {}).get("steady", {}) if isinstance(result, dict) else {}
+        print(
+            f"[bench] frozen done steady_dec_s={steady.get('decisions_per_second') or 0.0:.1f}/s "
+            f"elapsed={perf_counter() - start:.1f}s peak_rss={peak_rss_bytes() / 2**20:.0f}MiB",
+            file=sys.stderr, flush=True,
+        )
     result.update(process_peak_rss_bytes=peak_rss_bytes(), elapsed_seconds=perf_counter() - start)
     save(root / "benchmark.json", result)
     print(root / "benchmark.json")
