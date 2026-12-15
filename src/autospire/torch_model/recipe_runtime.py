@@ -174,6 +174,9 @@ def _never_cancelled() -> bool:
     return False
 
 
+_MIN_HOST_RING_SLOTS = 4
+
+
 class RecipeActor:
     """Worker threads prepare numeric batches in parallel while a single device thread executes PyTorch inference."""
 
@@ -228,7 +231,7 @@ class RecipeActor:
                 self.model = await self.run(build)
             concurrency = self._concurrency
             if concurrency is not None and self.model.device.type == "cuda":
-                slots = max(4, self._prepare_workers + 2)
+                slots = max(_MIN_HOST_RING_SLOTS, self._prepare_workers + 2)
                 self.graphs = await self.run(lambda: ActorGraphs(self.model, concurrency, host_slots=slots))
         except BaseException:
             try:
@@ -716,6 +719,10 @@ class RecipeActor:
             self._producers = width
             self._event_gen += 1
             self._cond.notify_all()
+
+    @property
+    def ready_count(self) -> int:
+        return len(self._pending)
 
     def set_producers(self, producers: int) -> None:
         with self._cond:

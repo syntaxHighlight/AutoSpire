@@ -108,6 +108,7 @@ class RecipeTargets:
     after: RecipeRowGroup
     target_rows: tuple[int, ...]
     removed_rows: tuple[int, ...] = ()
+    _from_native: bool = field(default=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if len(self.before_rows) != len(self.target_rows) or any(
@@ -330,16 +331,59 @@ class RecipeStep:
     def __post_init__(self) -> None:
         routes = self.decision.routes
         assert routes is not None
+        if self.character is None and self.prepared is not None and self.prepared.character is not None:
+            object.__setattr__(self, "character", self.prepared.character)
+        scene = self.prepared.scene if self.prepared is not None else scene_layout(self.decision)
+        encoding = self.prepared.encoding if self.prepared is not None else scene.actor_encoding()
+        native_obs = self.after.native_observed
+        has_root_choice = routes.choice is not None
+        if (
+            self.targets._from_native
+            and native_obs is not None
+            and native_obs[0] == self.decision.revision
+            and scene._native is not None
+        ):
+            from autospire.engine.native_settle import settle_step as native_settle_step
+
+            choice = routes.choice
+            if choice is None and self.command_ordinal < len(routes.actions):
+                # Native action routes never attach a choice on _Actions; check choice only for non-native.
+                choice = None
+            settled = self.settled_selection
+            picks = tuple(choice.rows[pick] for pick in settled) if settled and choice is not None else ()
+            ordered_multi = choice is not None and choice.ordered and choice.maximum > 1
+            control = -1 if choice is None else CANCEL_CONTROL if self.selection is None else SUBMIT_CONTROL
+            fused = native_settle_step(
+                self, scene, encoding, picks, has_root_choice, choice is not None, ordered_multi, control,
+            )
+            if fused is not None:
+                (
+                    after_scene, target_encoding, target_recipes,
+                    visible_before_rows, visible_target_rows, visible_removed_rows,
+                    before_rows, after_rows, history_csr, history_record, planning,
+                ) = fused
+                object.__setattr__(self, "scene", scene)
+                object.__setattr__(self, "encoding", encoding)
+                object.__setattr__(self, "after_scene", after_scene)
+                object.__setattr__(self, "target_encoding", target_encoding)
+                object.__setattr__(self, "target_recipes", target_recipes)
+                object.__setattr__(self, "visible_before_rows", visible_before_rows)
+                object.__setattr__(self, "visible_target_rows", visible_target_rows)
+                object.__setattr__(self, "visible_removed_rows", visible_removed_rows)
+                object.__setattr__(self, "history_csr", history_csr)
+                object.__setattr__(self, "observed", native_obs[1])
+                object.__setattr__(self, "history_after", after_rows)
+                object.__setattr__(self, "history_before", before_rows)
+                object.__setattr__(self, "history_record", history_record)
+                object.__setattr__(self, "planning", planning)
+                return
+
         action = self.action
         operands = (() if action is None else
                     tuple(int(operand.value) for operand in action.operands if operand.kind == "row"))
         choice = routes.choice if action is None else action.choice
         settled = self.settled_selection
         picks = tuple(choice.rows[pick] for pick in settled) if settled and choice is not None else ()
-        if self.character is None and self.prepared is not None and self.prepared.character is not None:
-            object.__setattr__(self, "character", self.prepared.character)
-        scene = self.prepared.scene if self.prepared is not None else scene_layout(self.decision)
-        encoding = self.prepared.encoding if self.prepared is not None else scene.actor_encoding()
         after_scene = scene_layout(self.after, noncombat_map_depth=scene.noncombat_map_depth)
         b_full = scene.retained is None
         a_full = after_scene.retained is None

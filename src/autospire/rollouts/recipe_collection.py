@@ -271,6 +271,7 @@ class _Ledger:
         targets = RecipeTargets(
             tuple(i for i, _ in pairs), self.current.entities, tuple(j for _, j in pairs),
             proof.removed_rows if proof is not None else (),
+            _from_native=self.current.native_frame is not None and decision.native_frame is not None,
         )
         ordinal, selected, probability = sample[:3]
         prepared = sample[3] if len(sample) == 4 else None

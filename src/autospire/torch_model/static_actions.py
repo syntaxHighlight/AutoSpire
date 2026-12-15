@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from autospire.engine.native_ext import load_native_extension
+
 from .layers import policy_linear
 
 if TYPE_CHECKING:
@@ -35,6 +37,26 @@ def prepare_actions(
     routes = plan.routes
     packed = routes.packed
     assert packed is not None
+    if out is not None:
+        try:
+            ext = load_native_extension()
+        except FileNotFoundError:
+            ext = None
+        if ext is not None and packed.dtype == np.int64 and packed.flags.c_contiguous:
+            root_starts = np.ascontiguousarray(plan.root_starts, dtype=np.int64)
+            root_owners = np.ascontiguousarray(plan.root_owners, dtype=np.int64)
+            output_starts = np.ascontiguousarray(plan.output_starts, dtype=np.int64)
+            uniforms = np.ascontiguousarray(root.sampling.uniforms, dtype=np.float32)
+            kind_sizes = (
+                len(routes.row.values), len(routes.preview.values), len(routes.scalar.values),
+                len(routes.category.values), len(routes.position.values),
+            )
+            ok = ext.pack_static_actions_into(
+                packed, root_starts, root_owners, output_starts, uniforms,
+                kind_sizes, batch, root.sampling.width, _MAX_CHOICES,
+                out[0], out[1], out[2], out[3],
+            )
+            return out if ok else None
     count = len(plan.output_starts)
     actions = plan.root_starts[-1]
     operands = (len(packed) - actions) // 3

@@ -79,6 +79,42 @@ def main() -> None:
                 results[name] = measure(fn)
             except RuntimeError as exc:
                 results[name] = {"error": str(exc)}
+    try:
+        from torch.nn.attention.flex_attention import create_block_mask, flex_attention
+
+        doc_ids = torch.repeat_interleave(
+            torch.arange(len(lengths), device=device, dtype=torch.int32),
+            torch.tensor(lengths, device=device, dtype=torch.int32),
+        )
+        total_tokens = starts[-1]
+
+        def doc_mask(_b: torch.Tensor, _h: torch.Tensor, q_idx: torch.Tensor, kv_idx: torch.Tensor) -> torch.Tensor:
+            return doc_ids[q_idx] == doc_ids[kv_idx]
+
+        block_mask = create_block_mask(doc_mask, B=1, H=None, Q_LEN=total_tokens, KV_LEN=total_tokens, device=device)
+        compiled_flex = torch.compile(flex_attention)
+
+        def flex_steady(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+            qb = q.transpose(0, 1).unsqueeze(0)
+            kb = k.transpose(0, 1).unsqueeze(0)
+            vb = v.transpose(0, 1).unsqueeze(0)
+            out = compiled_flex(qb, kb, vb, block_mask=block_mask)
+            assert isinstance(out, torch.Tensor)
+            return out.squeeze(0).transpose(0, 1)
+
+        def flex_with_mask(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+            bm = create_block_mask(doc_mask, B=1, H=None, Q_LEN=total_tokens, KV_LEN=total_tokens, device=device)
+            qb = q.transpose(0, 1).unsqueeze(0)
+            kb = k.transpose(0, 1).unsqueeze(0)
+            vb = v.transpose(0, 1).unsqueeze(0)
+            out = compiled_flex(qb, kb, vb, block_mask=bm)
+            assert isinstance(out, torch.Tensor)
+            return out.squeeze(0).transpose(0, 1)
+
+        results["flex_compiled_steady"] = measure(flex_steady)
+        results["flex_compiled_with_mask"] = measure(flex_with_mask)
+    except Exception as exc:  # noqa: BLE001
+        results["flex_compiled"] = {"error": str(exc)}
     print(json.dumps({"tokens": starts[-1], "scenes": len(lengths), "results": results}, allow_nan=False))
 
 

@@ -83,6 +83,19 @@ def pack_static_scene_tiles(
     out: tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32]] | None = None,
 ) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32], int]:
     """Build padded (offsets, tile_scene, tile_start) arrays with dummy trailing tiles pointing to an empty scene."""
+    if out is not None and max_scenes is not None:
+        from autospire.engine.native_ext import load_native_extension
+
+        try:
+            ext = load_native_extension()
+        except FileNotFoundError:
+            ext = None
+        if ext is not None:
+            tile_cap = max_scenes + (bucket_len - max_scenes) // block
+            starts_arr = np.asarray(starts, dtype=np.int32)
+            ext.pack_static_scene_tiles_into(starts_arr, bucket_len, block, max_scenes, out[0], out[1], out[2])
+            return out[0], out[1], out[2], tile_cap
+
     dummy_scene = (bucket_len if max_scenes is None else max_scenes) + 1
     offsets_cap = dummy_scene + 2
     starts_arr = np.asarray(starts, dtype=np.int32)

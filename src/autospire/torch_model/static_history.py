@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from autospire.engine.native_ext import load_native_extension
 from autospire.representation.packing import HistoryRecords, PackedSettledBatch, history_records
 from autospire.representation.symbols import ADD_TARGET_CONTROL
 
@@ -50,6 +51,37 @@ def prepare_static_history(
         recipes = previous.batch
         if records is None:
             records = history_records(previous)
+        if (
+            out is not None
+            and recipes.indices.dtype == np.uint32
+            and recipes.offsets.dtype == np.uint32
+            and recipes.indices.flags.c_contiguous
+            and recipes.offsets.flags.c_contiguous
+            and records.indices.dtype == np.int64
+            and records.indices.flags.c_contiguous
+        ):
+            try:
+                ext = load_native_extension()
+            except FileNotFoundError:
+                ext = None
+            if ext is not None:
+                active_arr = np.asarray(active, dtype=np.int64)
+                bounds_arr = np.ascontiguousarray(previous.boundaries, dtype=np.int64)
+                coeffs = (
+                    None if recipes.coefficients is None
+                    else np.ascontiguousarray(recipes.coefficients, dtype=np.float32)
+                )
+                pos = (
+                    None if previous.position_values is None
+                    else np.ascontiguousarray(previous.position_values.ravel(), dtype=np.float32)
+                )
+                ok = ext.pack_static_history_into(
+                    records.indices, records.sizes, active_arr, bounds_arr,
+                    recipes.indices, recipes.offsets, coeffs, pos, batch,
+                    out[0], out[1], out[2], out[3], out[4], out[5],
+                    out[6], out[7], out[8], out[9], out[10],
+                )
+                return out if ok else None
         n_before, n_after, _, n_operands, _ = records.sizes
         if (max(n_before, n_after) > side or n_operands > 3 * operand_count
                 or recipes.row_count > rows or recipes.indices.size > terms):

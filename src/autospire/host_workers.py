@@ -13,14 +13,11 @@ class HostWorkers:
 
 def host_workers() -> HostWorkers:
     cpus = os.process_cpu_count() or 1
-    if cpus == 12:
-        # Unified single-pool budget on 12-vCPU L4 host (5 rust + 4 settle + 2 prepare).
-        rust, settle, prepare = 5, 4, 2
-    else:
-        available = max(3, (cpus - 2) // 2)
-        settle = min(2, max(1, available // 2))
-        prepare = min(4, max(1, available // 5))
-        rust = min(8, max(1, available - settle - prepare))
+    # General CPU-scaled ceilings: Rust active concurrency is dynamically throttled
+    # by downstream queue-depth backpressure in native_round.py / pool.rs.
+    rust = min(8, max(2, cpus - 4)) if cpus >= 6 else max(1, cpus - 1)
+    settle = min(4, max(1, cpus // 3))
+    prepare = min(4, max(2, cpus // 5)) if cpus >= 8 else 1
     # Explicit overrides allow controlled sweeps, including oversubscription.
     workers = HostWorkers(
         int(os.environ.get("AUTOSPIRE_RUST_WORKERS", rust)),
