@@ -110,7 +110,7 @@ def mount_drive(session: str) -> None:
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     print(f"[colab] Mounting Google Drive on {session}...", flush=True)
     try:
-        proc = subprocess.run(["colab", "drivemount", "-s", session, "/content/drive"], timeout=300 if interactive else 60)
+        proc = subprocess.run(["colab", "drivemount", "-s", session, "/content/drive"], timeout=300 if interactive else 120)
         if proc.returncode != 0:
             print(f"[colab] Warning: drivemount exited {proc.returncode}; continuing without Drive", flush=True)
     except subprocess.TimeoutExpired:
@@ -135,7 +135,8 @@ def build_remote_script(args: argparse.Namespace) -> str:
     if args.tag:
         run_id += f"-{args.tag}"
     rounds = args.rounds or (50 if args.mode == "medium" else 10)
-    needs_dev = args.mode == "pytest" or (args.mode == "smoke" and not args.no_pytest)
+    # Always share the single Drive `.venv` cache key (`--with-dev`) across all modes.
+    needs_dev = True
     pytest_cmd = "uv run --no-sync python -m pytest -q " + " ".join(DEFAULT_PYTEST_TARGETS)
     if args.pytest_args:
         pytest_cmd += f" {args.pytest_args}"
@@ -147,6 +148,8 @@ def build_remote_script(args: argparse.Namespace) -> str:
         "--fixed-openings",
         "--gpu-telemetry",
     ]
+    if args.model:
+        bench_flags.extend(["--model", args.model])
     if args.seed is not None:
         bench_flags.extend(["--seed", str(args.seed)])
     if args.diagnostics:
@@ -288,6 +291,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ref", default="main", help="Git branch/tag/SHA to checkout (default: main)")
     parser.add_argument("--base", default="", help="Baseline git ref for `ab` mode")
     parser.add_argument("--repo-url", default=REPO_URL, help=f"Git repo URL (default: {REPO_URL})")
+    parser.add_argument("--model", default="", help="Optional model YAML override")
     parser.add_argument("--training", default=DEFAULT_TRAINING, help=f"Training YAML (default: {DEFAULT_TRAINING})")
     parser.add_argument("--rounds", type=int, default=0, help="Override rounds (default: 10 smoke/ab, 50 medium)")
     parser.add_argument("--seed", type=int, default=None, help="Override trainingSeed from YAML")
