@@ -49,19 +49,39 @@ DEFAULT_CUDA_PYTEST_TARGETS = (
     "tests/autospire/test_static_packing.py",
 )
 
+SYNC_PATHS = (
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+    "README.md",
+    "src",
+    "tests",
+    "configs",
+    "data",
+    "scripts",
+    "vendor/spire-sim",
+)
+
 SYNC_EXCLUDES = (
-    ".git/",
-    ".venv/",
-    ".local/",
-    ".agents/",
+    "vendor/spire-sim/target/",
+    "__pycache__/",
     ".pytest_cache/",
     ".ruff_cache/",
     ".mypy_cache/",
-    "__pycache__/",
     "*.pyc",
     "._*",
     ".DS_Store",
-    "vendor/spire-sim/target/",
+)
+
+_TRANSIENT_SSH_MARKERS = (
+    "429",
+    "UNEXPECTED_EOF_WHILE_READING",
+    "Connection was lost",
+    "Connection reset",
+    "Connection closed",
+    "Broken pipe",
+    "closed by remote host",
+    "WebSocket connection failed",
 )
 
 
@@ -105,22 +125,46 @@ def build_ssh_base_args(session: str, *, force: bool = False) -> list[str]:
     ]
 
 
+def _existing_sync_paths(src: Path, paths: tuple[str, ...] = SYNC_PATHS) -> list[str]:
+    selected = [rel for rel in paths if (src / rel).exists()]
+    if not selected:
+        raise ValueError(f"No sync paths found under {src}")
+    return selected
+
+
+def _tar_create_cmd(
+    src: Path,
+    dest: str,
+    *,
+    paths: tuple[str, ...] = SYNC_PATHS,
+    excludes: tuple[str, ...] = SYNC_EXCLUDES,
+) -> list[str]:
+    cmd = ["tar"]
+    if sys.platform == "darwin":
+        cmd.extend(["--no-xattrs", "--no-mac-metadata"])
+    for pattern in excludes:
+        cmd.append(f"--exclude={pattern.rstrip('/')}")
+    cmd.extend(["-czf", dest, *_existing_sync_paths(src, paths)])
+    return cmd
+
+
 def build_rsync_command(
     session: str,
     src: Path,
     remote_dest: str,
     *,
     delete: bool = True,
+    paths: tuple[str, ...] = SYNC_PATHS,
     excludes: tuple[str, ...] = SYNC_EXCLUDES,
     force: bool = False,
 ) -> list[str]:
     ssh_cmd = shlex.join(build_ssh_base_args(session, force=force))
-    cmd = ["rsync", "-rlptz"]
+    cmd = ["rsync", "-rlptzR"]
     if delete:
         cmd.append("--delete")
     for pattern in excludes:
         cmd.extend(["--exclude", pattern])
-    cmd.extend(["-e", ssh_cmd, f"{src.as_posix().rstrip('/')}/", f"{REMOTE_HOST}:{remote_dest.rstrip('/')}/"])
+    cmd.extend(["-e", ssh_cmd, *_existing_sync_paths(src, paths), f"{REMOTE_HOST}:{remote_dest.rstrip('/')}/"])
     return cmd
 
 
@@ -250,6 +294,10 @@ def acquire_session(
     raise RuntimeError(f"Failed to acquire {gpu} after {max_retries} attempts")
 
 
+def _is_transient_ssh_error(returncode: int, text: str) -> bool:
+    return returncode == 255 or any(marker in text for marker in _TRANSIENT_SSH_MARKERS)
+
+
 def ssh_exec(
     session: str,
     bash_cmd: str,
@@ -257,30 +305,47 @@ def ssh_exec(
     timeout: int = 120,
     check: bool = True,
     stream: bool = False,
+    retries: int = 4,
 ) -> subprocess.CompletedProcess[str]:
-    """Execute a bash command on the Colab session over SSH."""
+    """Execute a bash command on the Colab session over SSH with transient retries."""
     last_proc: subprocess.CompletedProcess[str] | None = None
+    last_err = ""
     remote_cmd = f"bash -lc {shlex.quote(bash_cmd)}"
-    for attempt in range(2):
-        cmd = [*build_ssh_base_args(session, force=attempt > 0), REMOTE_HOST, remote_cmd]
-        if stream:
-            proc = subprocess.run(cmd, timeout=timeout, text=True)
-            if proc.returncode == 0 or attempt == 1:
-                if check and proc.returncode != 0:
+    force_next = False
+    for attempt in range(1, retries + 1):
+        cmd = [*build_ssh_base_args(session, force=force_next), REMOTE_HOST, remote_cmd]
+        try:
+            if stream:
+                proc = subprocess.run(cmd, timeout=timeout, text=True)
+                last_proc = proc
+                if proc.returncode == 0:
+                    return proc
+                if attempt < retries and proc.returncode == 255:
+                    time.sleep(2 * attempt)
+                    continue
+                if check:
                     raise RuntimeError(f"Remote command failed (rc={proc.returncode}): {bash_cmd}")
                 return proc
-            time.sleep(2)
-            continue
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            last_err = f"timeout after {timeout}s"
+            if attempt < retries:
+                time.sleep(2 * attempt)
+                continue
+            if check:
+                raise RuntimeError(f"Remote command timed out after {retries} attempts: {bash_cmd}") from exc
+            return subprocess.CompletedProcess(cmd, 124, "", last_err)
         last_proc = proc
         if proc.returncode == 0:
             return proc
-        if "429" in proc.stderr and attempt == 0:
-            time.sleep(2)
+        combined = proc.stdout + "\n" + proc.stderr
+        last_err = combined.strip()[-600:]
+        if attempt < retries and _is_transient_ssh_error(proc.returncode, combined):
+            force_next = "429" in combined
+            time.sleep(2 * attempt)
             continue
         if check:
-            tail = (proc.stdout + "\n" + proc.stderr).strip()[-600:]
-            raise RuntimeError(f"Remote command failed (rc={proc.returncode}): {tail}")
+            raise RuntimeError(f"Remote command failed (rc={proc.returncode}): {last_err}")
         return proc
     assert last_proc is not None
     return last_proc
@@ -402,11 +467,7 @@ def build_source_tarball(src: Path, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env["COPYFILE_DISABLE"] = "1"
-    cmd = ["tar"]
-    for pattern in SYNC_EXCLUDES:
-        cmd.append(f"--exclude={pattern.rstrip('/')}")
-    cmd.extend(["-czf", str(dest), "."])
-    subprocess.run(cmd, cwd=str(src), env=env, check=True)
+    subprocess.run(_tar_create_cmd(src, str(dest)), cwd=str(src), env=env, check=True)
     return dest
 
 
@@ -468,45 +529,66 @@ def sync_via_drive(session: str, src: Path, remote_dest: str) -> None:
 
 
 def sync_via_ssh(session: str, src: Path, remote_dest: str) -> None:
-    """Incrementally sync local source to Colab over SSH ProxyCommand."""
+    """Incrementally sync allowlisted local source paths to Colab over SSH ProxyCommand."""
     ssh_exec(session, f"mkdir -p {shlex.quote(remote_dest)}", timeout=45)
     t0 = time.perf_counter()
     if shutil.which("rsync"):
-        for attempt in range(2):
-            cmd = build_rsync_command(session, src, remote_dest, force=attempt > 0)
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+        force_next = False
+        for attempt in range(1, 4):
+            cmd = build_rsync_command(session, src, remote_dest, force=force_next)
+            proc = subprocess.run(cmd, cwd=str(src), capture_output=True, text=True, timeout=240)
             if proc.returncode == 0:
-                print(f"[colab-bench] Synced {src.name} -> {remote_dest} via rsync in {time.perf_counter() - t0:.1f}s", flush=True)
+                print(
+                    f"[colab-bench] Synced {src.name} -> {remote_dest} via rsync in {time.perf_counter() - t0:.1f}s",
+                    flush=True,
+                )
                 return
             if proc.returncode == 127 or "rsync: command not found" in proc.stderr:
                 break
-            if "429" in proc.stderr and attempt == 0:
-                time.sleep(2)
+            err_tail = (proc.stderr or proc.stdout).strip()[-240:]
+            if attempt < 3 and _is_transient_ssh_error(proc.returncode, proc.stderr):
+                force_next = "429" in proc.stderr
+                print(
+                    f"[colab-bench] Transient rsync error (rc={proc.returncode}, attempt {attempt}/3): {err_tail}",
+                    flush=True,
+                )
+                time.sleep(2 * attempt)
                 continue
-            print(f"[colab-bench] rsync failed (rc={proc.returncode}), falling back to SSH tar stream", flush=True)
+            print(
+                f"[colab-bench] rsync failed (rc={proc.returncode}: {err_tail}), falling back to SSH tar stream",
+                flush=True,
+            )
             break
 
-    # Fallback: stream compressed tar directly over SSH without writing a remote tarball.
+    # Fallback: stream compressed tar of allowlisted paths directly over SSH.
     env = os.environ.copy()
     env["COPYFILE_DISABLE"] = "1"
-    tar_cmd = ["tar"]
-    for pattern in SYNC_EXCLUDES:
-        tar_cmd.append(f"--exclude={pattern.rstrip('/')}")
-    tar_cmd.extend(["-czf", "-", "."])
+    tar_cmd = _tar_create_cmd(src, "-")
     remote_unpack = f"mkdir -p {shlex.quote(remote_dest)} && tar -xzf - -C {shlex.quote(remote_dest)}"
-    ssh_cmd = [
-        *build_ssh_base_args(session),
-        REMOTE_HOST,
-        f"bash -lc {shlex.quote(remote_unpack)}",
-    ]
-    with subprocess.Popen(tar_cmd, cwd=str(src), env=env, stdout=subprocess.PIPE) as producer:
-        assert producer.stdout is not None
-        consumer = subprocess.run(ssh_cmd, stdin=producer.stdout, capture_output=True, text=True, timeout=240)
-        producer.stdout.close()
-        rc_tar = producer.wait()
-        if rc_tar != 0 or consumer.returncode != 0:
-            raise RuntimeError(f"SSH tar sync failed (tar={rc_tar}, ssh={consumer.returncode}): {consumer.stderr[-300:]}")
-    print(f"[colab-bench] Synced {src.name} -> {remote_dest} via SSH tar in {time.perf_counter() - t0:.1f}s", flush=True)
+    last_err = ""
+    for attempt in range(1, 4):
+        ssh_cmd = [
+            *build_ssh_base_args(session, force=attempt > 1),
+            REMOTE_HOST,
+            f"bash -lc {shlex.quote(remote_unpack)}",
+        ]
+        with subprocess.Popen(tar_cmd, cwd=str(src), env=env, stdout=subprocess.PIPE) as producer:
+            assert producer.stdout is not None
+            consumer = subprocess.run(ssh_cmd, stdin=producer.stdout, capture_output=True, text=True, timeout=240)
+            producer.stdout.close()
+            rc_tar = producer.wait()
+            if rc_tar == 0 and consumer.returncode == 0:
+                print(
+                    f"[colab-bench] Synced {src.name} -> {remote_dest} via SSH tar in {time.perf_counter() - t0:.1f}s",
+                    flush=True,
+                )
+                return
+            last_err = f"tar={rc_tar}, ssh={consumer.returncode}: {consumer.stderr.strip()[-300:]}"
+            if attempt < 3 and _is_transient_ssh_error(consumer.returncode, consumer.stderr):
+                time.sleep(2 * attempt)
+                continue
+            break
+    raise RuntimeError(f"SSH tar sync failed ({last_err})")
 
 
 def sync_via_upload(session: str, src: Path, remote_dest: str) -> None:

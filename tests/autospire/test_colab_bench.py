@@ -23,13 +23,19 @@ def _load_colab_bench() -> Any:
 
 def test_build_rsync_preserves_remote_venv_and_native_target(tmp_path: Path) -> None:
     mod = _load_colab_bench()
+    (tmp_path / "src").mkdir()
+    (tmp_path / "vendor" / "spire-sim").mkdir(parents=True)
+    (tmp_path / "vendor" / "sts2-cli").mkdir(parents=True)
+    (tmp_path / "pyproject.toml").write_text("")
     cmd = mod.build_rsync_command("l4-dev", tmp_path, "/content/autospire")
     assert cmd[0] == "rsync"
+    assert "-rlptzR" in cmd
     assert "--delete" in cmd
-    assert "--exclude" in cmd
     excluded = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--exclude"]
-    for preserved in (".venv/", ".local/", "vendor/spire-sim/target/", ".git/", ".agents/"):
-        assert preserved in excluded
+    assert "vendor/spire-sim/target/" in excluded
+    # Explicit allowlist excludes unrelated large directories like vendor/sts2-cli, .venv, .local, .git.
+    assert "src" in cmd and "vendor/spire-sim" in cmd and "pyproject.toml" in cmd
+    assert "vendor/sts2-cli" not in cmd
     ssh_idx = cmd.index("-e") + 1
     assert "ProxyCommand=" in cmd[ssh_idx]
     assert "ssh --proxy-mode -s l4-dev" in cmd[ssh_idx]
@@ -119,6 +125,30 @@ def test_ssh_exec_quotes_bash_command_as_single_remote_argument(monkeypatch: pyt
     assert seen[0][-2] == "root@colab-runtime"
     assert seen[0][-1].startswith("bash -lc ")
     assert "'mkdir -p " in seen[0][-1]
+
+
+def test_ssh_exec_retries_transient_eof_255(monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _load_colab_bench()
+    attempts = 0
+
+    class _Res:
+        def __init__(self, rc: int, out: str = "", err: str = "") -> None:
+            self.returncode = rc
+            self.stdout = out
+            self.stderr = err
+
+    def fake_run(cmd: list[str], **kw: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return _Res(255, "", "SSL: UNEXPECTED_EOF_WHILE_READING")
+        return _Res(0, "OK\n", "")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(mod.time, "sleep", lambda _: None)
+    res = mod.ssh_exec("autospire-l4", "echo OK")
+    assert res.stdout == "OK\n"
+    assert attempts == 2
 
 
 def test_format_ab_summary_computes_deltas_and_rejects_mismatched_openings() -> None:
