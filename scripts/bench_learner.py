@@ -13,7 +13,7 @@ from unittest.mock import patch
 import torch
 
 from autospire.bench_online import _summarize
-from autospire.benchmark import environment, save
+from autospire.benchmark import environment, save, use_round_schedule
 from autospire.config import ModelConfig, TrainingConfig, read_config
 from autospire.torch_model.recipe_runtime import RecipeActor
 from autospire.training import online, rloo
@@ -77,7 +77,6 @@ class StageTimer:
             ("_differentiate_device_batch", "actor"),
             ("_read_metrics", "read_metrics"),
             ("_validate_and_publish", "publish"),
-            ("trim_device_cache", "trim"),
         ):
             self.wrap(stack, rloo, method, label)
         self.wrap(stack, rloo._CohortAdjoint, "prepare", "history")
@@ -97,13 +96,7 @@ class StageTimer:
 
 def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path, factors, fusion, sync_stages):
     cuda = model.device.type == "cuda"
-    if cuda:
-        sync = torch.cuda.current_stream().synchronize
-    elif model.device.type == "mps":
-        sync = torch.mps.synchronize
-    else:
-        def sync():
-            pass
+    sync = torch.cuda.current_stream(model.device).synchronize if cuda else None
 
     weights = cpu_copy(model.state_dict())
     ema = cpu_copy(model.scene_ema_parameters())
@@ -175,8 +168,8 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
                 stack.enter_context(patch.object(RecipeTrainingMemory, "plan_scenes", scenes))
             stack.enter_context(patch.object(model, "training_memory", lambda *_: current))
             timer.instrument(stack, model, optimizer)
-            sync()
-            if cuda:
+            if sync is not None:
+                sync()
                 reset_memory_peak()
             future = None
             try:
@@ -189,8 +182,9 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
                 options["debug_validation"] = audit
                 options["calibrator"] = None
                 result = rloo.train_rloo(model, optimizer, groups, **options)
-                with timer.stage("drain"):
-                    sync()
+                if sync is not None:
+                    with timer.stage("drain"):
+                        sync()
                 end = perf_counter()
             finally:
                 stop.set()
@@ -246,7 +240,7 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
     try:
         for scale in factors:
             row = trial(scale, False)
-            if cuda and row["peak"] * 2 > torch.cuda.get_device_properties(0).total_memory * 0.8:
+            if cuda and row["peak"] * 2 > torch.cuda.get_device_properties(model.device).total_memory * 0.8:
                 break
             if not fusion and len(cases) > 1 and row["batches"] == cases[-2]["batches"]:
                 break
@@ -368,11 +362,11 @@ async def run(path, seed, groups, factors, fusion, sync_stages):
         return train(model, optimizer, episodes, **kwargs)
 
     fields = read_config(Path("configs/training/rloo-all-characters.yaml"))
+    use_round_schedule(fields)
     fields.update(
         trainingSeed=seed,
         rounds=2,
         groupsPerRound=groups,
-        maxPolicyLag=0,
         criticWarmupRounds=0,
         rolloutConcurrency=64,
         onlineMaximumInFlight=64,

@@ -17,6 +17,7 @@ import torch
 
 from autospire.config import ModelConfig
 from autospire.engine.native_batch import ready_queue
+from autospire.engine.native_ext import load_native_extension
 from autospire.engine.transport import EngineError
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject
@@ -59,7 +60,6 @@ def recipe_policy(
     table_size: int, config: ModelConfig, *, critic_move_count: int = 0,
     device: torch.device | str | None = None,
 ) -> RecipePolicy:
-    target_device = default_device() if device is None else torch.device(device)
     model = RecipePolicy(
         table_size, config.width, operations=OPERATIONS, roles=ROLES, categories=CATEGORIES,
         relation_kinds=RELATIONS, compute_dtype=config.precision, heads=config.heads, schedule=config.scene_schedule,
@@ -69,7 +69,7 @@ def recipe_policy(
         embedding_width=config.embedding_width, embedding_precision=config.embedding_precision,
         history_width=config.history_width, history_heads=config.history_heads, noncombat_map_depth=config.noncombat_map_depth,
         logit_softcap=config.logit_softcap,
-    ).to(target_device)
+    ).to(default_device() if device is None else device)
     model.configuration = config
     return model
 
@@ -193,7 +193,7 @@ class RecipeActor:
         self._producers = width
         self._wait_seconds = wait_seconds
         self._work_limit = work_limit
-        device = next(model.parameters()).device if isinstance(model, RecipePolicy) else default_device()
+        device = model.device if isinstance(model, RecipePolicy) else default_device()
         self._executor = DeviceExecutor("autospire-torch", device, priority=-1)
         self._prepare_workers = host_workers().prepare
         self._prepare_executor = ThreadPoolExecutor(
@@ -215,6 +215,9 @@ class RecipeActor:
 
     async def __aenter__(self) -> Self:
         try:
+            # Initialize the native allocator on the owner thread. A standalone
+            # actor may start without an engine session, and its workers are transient.
+            load_native_extension()
             source = self._model_source
             if isinstance(source, RecipePolicy):
                 self.model = source
@@ -270,9 +273,6 @@ class RecipeActor:
                     self._prefix_executor.shutdown()
                 finally:
                     self._prepare_executor.shutdown()
-
-    def run_sync[Result](self, work: Callable[[], Result]) -> Result:
-        return self._executor.submit(work).result()
 
     async def run[Result](self, work: Callable[[], Result]) -> Result:
         return await asyncio.get_running_loop().run_in_executor(self._executor, work)
@@ -374,31 +374,29 @@ class RecipeActor:
             raise outcome
         return outcome
 
-    def _complete_native_prefix_sync(self, item: BatchItem, root: _Draw) -> Choice | str:
+    def _complete_native_prefix_sync(self, item: BatchItem, root: _Draw, ordinal: int) -> Choice | str:
         name, _, steps, _, publish, _ = item
-        ordinal, probability, state = root.token, root.logp, root.state
-        assert isinstance(ordinal, int)
+        probability, state = root.logp, root.state
         selection: RecipeSelection = None
         try:
-            if state.choices[ordinal] is not None:
-                key = root.next_key
-                prefix = publish((), None)
-                while True:
-                    if len(prefix.legal) == 1:
-                        with self._lock:
-                            self._forced_prefixes += 1
-                        key, _ = split_rng_key(key)
-                        token: RecipeChoiceToken = prefix.legal[0]
-                    else:
-                        draw = self._draw_sync(_PrefixInputs(state, ordinal, prefix), key, 1)
-                        probability += draw.logp
-                        key, token = draw.next_key, draw.token
-                    if token == "submit":
-                        selection = prefix.selection
-                        break
-                    if token == "cancel":
-                        break
-                    prefix = publish(prefix.selection, token)
+            key = root.next_key
+            prefix = publish((), None)
+            while True:
+                if len(prefix.legal) == 1:
+                    with self._lock:
+                        self._forced_prefixes += 1
+                    key, _ = split_rng_key(key)
+                    token: RecipeChoiceToken = prefix.legal[0]
+                else:
+                    draw = self._draw_sync(_PrefixInputs(state, ordinal, prefix), key, 1)
+                    probability += draw.logp
+                    key, token = draw.next_key, draw.token
+                if token == "submit":
+                    selection = prefix.selection
+                    break
+                if token == "cancel":
+                    break
+                prefix = publish(prefix.selection, token)
         except (EngineError, RecipeError) as error:
             return str(error)
         with self._lock:
@@ -408,89 +406,61 @@ class RecipeActor:
     def submit_roots(
         self,
         items: Sequence[BatchItem],
-        prepared: Sequence[PreparedRoot] | None = None,
+        prepared: Sequence[PreparedRoot],
         *,
         on_roots: Callable[[list[tuple[int, Choice | str]]], None],
         on_prefixes_done: Callable[[list[tuple[int, Choice | str]]], None],
-        on_error: Callable[[Exception], None] | None = None,
+        on_error: Callable[[Exception], None],
     ) -> None:
-        """Thread-safe, zero-asyncio hot-path entry for native rollout workers."""
-        total = len(items)
-        if total == 0:
-            on_prefixes_done([])
-            return
-
+        """Deliver plain roots immediately and finish once every item has settled."""
         state_lock = threading.Lock()
-        remaining_roots = total
-        pending_prefixes = 0
+        remaining = len(items)
         prefix_results: list[tuple[int, Choice | str]] = []
-        prefixes_notified = False
-        immediate_ready: list[tuple[int, Choice | str]] = []
 
-        def maybe_finish_prefixes() -> None:
-            nonlocal prefixes_notified
-            results_to_send: list[tuple[int, Choice | str]] | None = None
+        def complete(prefix: tuple[int, Choice | str] | None = None) -> None:
+            nonlocal remaining
             with state_lock:
-                if not prefixes_notified and remaining_roots == 0 and pending_prefixes == 0:
-                    prefixes_notified = True
-                    results_to_send = list(prefix_results)
-            if results_to_send is not None:
-                on_prefixes_done(results_to_send)
+                if prefix is not None:
+                    prefix_results.append(prefix)
+                remaining -= 1
+                done = remaining == 0
+            if done:
+                on_prefixes_done(prefix_results)
 
-        def run_prefix(index: int, root: _Draw) -> None:
-            nonlocal pending_prefixes
+        def run_prefix(index: int, root: _Draw, ordinal: int) -> None:
             try:
-                choice = self._complete_native_prefix_sync(items[index], root)
-                with state_lock:
-                    prefix_results.append((index, choice))
-                    pending_prefixes -= 1
-                maybe_finish_prefixes()
-            except Exception as error:  # noqa: BLE001
-                with state_lock:
-                    pending_prefixes -= 1
-                if on_error is not None:
-                    on_error(error)
-                maybe_finish_prefixes()
+                choice = self._complete_native_prefix_sync(items[index], root, ordinal)
+            except Exception as error:  # noqa: BLE001 - Report the failure to the collector.
+                on_error(error)
+                complete()
+            else:
+                complete((index, choice))
 
         def handle_root_result(index: int, root: _Draw) -> None:
-            nonlocal remaining_roots, pending_prefixes
             ordinal = root.token
             assert isinstance(ordinal, int)
             if root.state.choices[ordinal] is not None:
-                with state_lock:
-                    remaining_roots -= 1
-                    pending_prefixes += 1
-                self._prefix_executor.submit(run_prefix, index, root)
+                self._prefix_executor.submit(run_prefix, index, root, ordinal)
                 return
             name, _, steps, *_ = items[index]
             with self._lock:
                 self._histories[name] = len(steps), root.state.history
-            choice: Choice = (ordinal, None, root.logp, root.state.prepared)
-            with state_lock:
-                remaining_roots -= 1
-            on_roots([(index, choice)])
-            maybe_finish_prefixes()
+            on_roots([(index, (ordinal, None, root.logp, root.state.prepared))])
+            complete()
 
         def handle_root_error(index: int, error: Exception) -> None:
-            nonlocal remaining_roots
             if isinstance(error, (EngineError, RecipeError)):
-                with state_lock:
-                    remaining_roots -= 1
                 on_roots([(index, str(error))])
-                maybe_finish_prefixes()
             else:
-                with state_lock:
-                    remaining_roots -= 1
-                if on_error is not None:
-                    on_error(error)
-                maybe_finish_prefixes()
+                on_error(error)
+            complete()
 
         requests: list[_Request] = []
-        for i, (name, decision, steps, seed, _, character) in enumerate(items):
+        immediate_ready: list[tuple[int, Choice | str]] = []
+        for i, ((name, decision, steps, seed, _, character), prep) in enumerate(zip(items, prepared, strict=True)):
             try:
-                prep = prepared[i] if prepared is not None else None
                 slot = None
-                if self.graphs is not None and prep is not None:
+                if self.graphs is not None:
                     with self._lock:
                         if name not in self._slots:
                             self._slots[name] = self._free.pop()
@@ -503,22 +473,22 @@ class RecipeActor:
                     _never_cancelled,
                 ))
             except (EngineError, RecipeError) as error:
-                with state_lock:
-                    remaining_roots -= 1
                 immediate_ready.append((i, str(error)))
 
-        if requests:
-            with self._cond:
-                for task in requests:
-                    self._pending[id(task)] = task
-                    if self._ready is not None:
-                        self._ready.push(id(task), task.work, task.queued)
-                self._peak_ready = max(self._peak_ready, len(self._pending))
-                self._event_gen += 1
-                self._cond.notify_all()
         if immediate_ready:
             on_roots(immediate_ready)
-        maybe_finish_prefixes()
+            remaining -= len(immediate_ready)
+        if not requests:
+            on_prefixes_done([])
+            return
+        with self._cond:
+            for task in requests:
+                self._pending[id(task)] = task
+                if self._ready is not None:
+                    self._ready.push(id(task), task.work, task.queued)
+            self._peak_ready = max(self._peak_ready, len(self._pending))
+            self._event_gen += 1
+            self._cond.notify_all()
 
     async def _native_choice(self, item: BatchItem, root: _Draw) -> Choice | str:
         name, _, steps, _, publish, _ = item
@@ -718,10 +688,6 @@ class RecipeActor:
             self._event_gen += 1
             self._cond.notify_all()
 
-    @property
-    def ready_count(self) -> int:
-        return len(self._pending)
-
     def set_producers(self, producers: int) -> None:
         with self._cond:
             self._producers = producers
@@ -774,11 +740,8 @@ class RecipeActor:
                 slots = [item.slot for _, item, _, _ in roots if item.slot is not None]
                 assert len(slots) == len(roots)
                 static = self.graphs.prepare(root_plan, slots)
-                if static is None:
-                    # Keep capacity misses on the packing worker too.
-                    settled = (active, lengths, self.model.prepare_settled_steps(flat_steps)) if active else None
-                    root_plan = self.model.prepare_root_batch(root_items, root_draws, settled, resident=False)
-            else:
+            if static is None:
+                # Keep capacity misses on the packing worker too.
                 settled = (active, lengths, self.model.prepare_settled_steps(flat_steps)) if active else None
                 root_plan = self.model.prepare_root_batch(root_items, root_draws, settled, resident=False)
         if prefixes:
@@ -854,7 +817,7 @@ class RecipeActor:
                 if mark is not None:
                     mark("root_sample")
                 # One device fence. Float32 represents every integer through 2**24.
-                if ordinals_arr.device.type != "cpu" and all(len(d.choices) <= 2**24 for d in decisions):
+                if ordinals_arr.is_cuda and packed.sampling.width <= 2**24:
                     ordinal_values, logp_values = torch.stack((ordinals_arr.float(), root_logps)).cpu().tolist()
                 else:
                     ordinal_values = ordinals_arr.cpu().tolist()
@@ -872,16 +835,9 @@ class RecipeActor:
             if prepared.prefix_error is not None:
                 raise prepared.prefix_error
             prefix_requests = tuple(request for _, _, request in prefixes)
-            if "sample_prefixes" in self.model.__dict__:
-                raw_samples = self.model.sample_prefixes(prefix_requests, prepared=prepared.prefix_plan)
-                if mark is not None:
-                    mark("prefix_sample_with_probability_readback")
-                raw_logps = torch.stack([logp for _, logp in raw_samples]).cpu().tolist()
-                prefix_samples = [(token, float(lp)) for (token, _), lp in zip(raw_samples, raw_logps, strict=True)]
-            else:
-                prefix_samples = self.model.sample_prefixes_host(prefix_requests, prepared=prepared.prefix_plan)
-                if mark is not None:
-                    mark("prefix_sample_with_probability_readback")
+            prefix_samples = self.model.sample_prefixes_host(prefix_requests, prepared=prepared.prefix_plan)
+            if mark is not None:
+                mark("prefix_sample_with_probability_readback")
             for (index, next_key, request), (token, logp_val) in zip(prefixes, prefix_samples, strict=True):
                 results[index] = _Draw(token, logp_val, next_key, request[0])
         return [results[index] for index in range(len(batch))]

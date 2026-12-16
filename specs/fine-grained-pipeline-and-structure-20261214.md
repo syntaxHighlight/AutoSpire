@@ -22,7 +22,7 @@
 1. **单共享 Actor 与单共享 Rust 池（`perf-069`）**：流式模式收拢为 1 个共享 `RecipeActor` + 1 个共享 `NativeRollout` 池，更新后在 GPU 线程原地刷新权重；`VisibleRound` 支持按计算精度（BF16）存储并按窗口快照轮转回收；`native_round.py` 热路径改为无 `asyncio` 的纯线程流水线。
 2. **真 2-Deep 设备流水线与原地直写 Slab（`perf-070`）**：`ActorGraphs` 为每档维护 A/B 两套静态 GPU 缓冲与两套锁页 `_Host`，`RecipeActor` 改用纯线程调度器在等待 Batch A 的 `done` 事件前先把 Batch B 的 `H2D → Replay → VisibleRound D2D → D2H` 入队到同一 CUDA 流；`actor_graph.prepare()` 预切分 `_Host.inputs` 视图原地写入，消除 30+ 临时 NumPy 分配与 `np.concatenate`；移除废弃的仅主干 CUDA Graph 路径。
 3. **Learner 微批 CPU↔GPU 预取流水线（`perf-071`）**：在 `RecipePolicy` 抽出纯 CPU 的 `prepare_training_batch(requests)`，在 `rloo.py` 用单后台线程于 Critic 前向/反向期间预打包策略微批 0、于策略微批 `k` 的 GPU 前向/反向期间预打包微批 `k+1`，并向量化 `_CohortAdjoint.backward_history`。
-4. **集成、本地/Metal 回归与单台 L4 同机对照（`perf-072`）**：验证数值一致性、本地/Metal 全回归及单台 Colab L4 对比 `4ec25592` 的实测收益。
+4. **集成、本地 回归与单台 L4 同机对照（`perf-072`）**：验证数值一致性、本地 全回归及单台 Colab L4 对比 `4ec25592` 的实测收益。
 
 ## 调用场景
 
@@ -44,7 +44,7 @@
       *,
       on_roots: Callable[[list[tuple[int, Choice | str]]], None],
       on_prefixes_done: Callable[[list[tuple[int, Choice | str]]], None],
-      on_error: Callable[[Exception], None] | None = None,
+      on_error: Callable[[Exception], None],
   ) -> None
   ```
   `RecipeActor` 内部由纯后台线程（`threading.Condition` + 有界队列）驱动打包与 2-Deep GPU 执行；保留 `async def sample_batch(...)` 与 `async def __call__(...)` 作为薄封装供离线评估与单测调用。`actor.run(work)` 在执行权重原址刷新、`visible.snapshot` 或 `seal` 前排空在途 2-Deep GPU 槽位。
@@ -54,11 +54,11 @@
 ### 契约 B：`layers.py` ↔ `recipe_policy.py` ↔ `rloo.py`
 
 - **移除废弃仅主干 CUDA Graph**：从 `layers.py` 与 `recipe_policy.py` 删除 `PreparedGraph`、`prepare_graph`、`_CudaGraphEntry` 及 `TransformerStack.forward_packed` 内的正键图捕获分支；保留 `_CudaGraphCache`（`begin_graph_warmup`、`seal_cuda_graphs`、`graph_replay_only`、`clear_cuda_graphs`、`cuda_graph_stats`）与 `TransformerStack.packed_static(...)` 供 `ActorGraphs` 使用。
-- **Learner 纯 CPU 预打包**：`RecipePolicy.prepare_training_batch(requests, *, pcgrad_stops=()) -> PreparedTrainingBatch` 仅操作 CPU 数据与锁页打包，不访问模型权重或 GPU 张量；`RecipePolicy.training_batch_losses(..., prepared=None)` 消费预打包结果；`rloo.py` 用单后台线程预取下一微批并在异常时安全回收。
+- **Learner 纯 CPU 预打包**：`RecipePolicy.prepare_training_batch(requests) -> PreparedTrainingBatch` 仅操作 CPU 数据与锁页打包，不访问模型权重或 GPU 张量；`RecipePolicy.training_batch_losses(..., prepared=None)` 消费预打包结果；`rloo.py` 用单后台线程预取下一微批并在异常时安全回收。
 
 ## 测试与验收
 
-- [ ] 本地 `ruff check`、`ty check`、`pytest -q tests/kernels tests/autospire` 全通过；Metal 两进程续训、五角色评估与 `scripts/check_batch_restore.py` 全通过。
+- [ ] 本地 `ruff check`、`ty check`、`pytest -q tests/kernels tests/autospire` 全通过；两进程续训、五角色评估与 `scripts/check_batch_restore.py` 全通过。
 - [ ] Learner 预取路径与直接路径梯度相对差 `≤ 1e-5`；向量化 `backward_history` 与原实现数值一致。
 - [ ] 单台 Colab L4 同机对照（对比 `4ec25592`，20M BF16）：
   - 独立热态 Learner 回放从 `1.253 s` 降至 **`≤ 1.0 s`**。

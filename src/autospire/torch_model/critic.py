@@ -28,7 +28,7 @@ from kernels.torch_scene_attention import (
     packed_scene_readout_attention,
 )
 
-from .layers import PackedReadout, TransformerLayer, TransformerStack
+from .layers import PackedReadout, TransformerStack
 
 DEFAULT_HL_GAUSS_SIGMA_RATIO = 0.75
 
@@ -86,7 +86,7 @@ class PreparedCriticBatch:
     owners: torch.Tensor
     kinds: torch.Tensor
     counts: torch.Tensor
-    attention: PackedAttention
+    attention: PackedAttention | None
     readout: PackedReadout
 
 
@@ -151,7 +151,8 @@ class CriticHead(nn.Module):
         device = self.query.device
         packed = pack_critic_batch(visible_starts, history_count_per_decision, inputs)
         counts = packed.private_counts
-        slots: list[NDArray[np.int32]] = [packed.starts[:-1], packed.starts[:-1] + 1]
+        query_rows = packed.starts[:-1]
+        slots: list[NDArray[np.int32]] = [query_rows, query_rows + 1]
         if packed.public_slots is not None:
             slots.append(packed.public_slots)
         if packed.history_slots is not None:
@@ -165,7 +166,7 @@ class CriticHead(nn.Module):
             packed.enemy_local_rows, packed.enemy_moves, packed.room_local_rows, packed.room_kinds,
         )
         integers = (
-            gather, packed.starts, np.repeat(np.arange(counts.size, dtype=np.int64), counts),
+            gather, query_rows, np.repeat(np.arange(counts.size, dtype=np.int64), counts),
             packed.private_kinds, counts,
             *(col if col is not None else () for col in columns),
         )
@@ -177,16 +178,17 @@ class CriticHead(nn.Module):
             uploaded = slab.transfer.bind(device)
             transferred = tuple(uploaded[col] for col in integers)
             availability = uploaded[packed.availability].view(packed.availability.shape)
-        gather_t, starts, owners, kinds, counts_t, *indices = transferred
+        gather_t, query_rows_t, owners, kinds, counts_t, *indices = transferred
         bounds = tuple(packed.starts.tolist())
-        first = self.transformer.blocks[0]
-        assert isinstance(first, TransformerLayer)
-        attention = PackedSceneAttention.for_layout(
-            bounds, head_width=self.query.shape[1] // first.self_attention.num_heads,
-            dtype=self._compute_dtype, device=device,
-        ).bind(starts.to(torch.int32))
+        attention = None
+        if len(self.transformer.blocks) > 1:
+            first = self.transformer.blocks[0]
+            attention = PackedSceneAttention.for_layout(
+                bounds, head_width=self.query.shape[1] // first.self_attention.num_heads,
+                dtype=self._compute_dtype, device=device,
+            ).bind()
         readout = PackedReadout(
-            starts[:-1], packed_scene_readout_attention(bounds, tuple(range(len(bounds))), device=device),
+            query_rows_t, packed_scene_readout_attention(bounds, tuple(range(len(bounds))), device=device),
         )
         return PreparedCriticBatch(
             packed, availability, gather_t,

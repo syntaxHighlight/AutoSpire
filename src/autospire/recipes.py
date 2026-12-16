@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -11,7 +10,6 @@ import numpy as np
 from numpy.typing import NDArray
 
 from . import public_decision_pb as wire
-from .json_types import JSONValue
 
 if TYPE_CHECKING:
     from autospire.engine.native_frame import BorrowedFrame
@@ -20,7 +18,6 @@ if TYPE_CHECKING:
     from .public_decision_pb import DecisionRecipes as WireDecisionRecipes
     from .public_decision_pb import RecipeRows as WireRecipeRows
     from .representation.recipe_steps import ObservedSectionRows
-    from .representation.vocabulary import EntityVocabulary
 
 
 class RecipeError(ValueError):
@@ -31,36 +28,6 @@ class RecipeError(ValueError):
 class RecipeVocabulary:
     message: wire.RecipeVocabulary | InstalledVocabulary
     table_size: int
-
-    @classmethod
-    def from_entities(
-        cls, vocabulary: EntityVocabulary, canonical_parameters: dict[str, JSONValue] | None = None,
-    ) -> RecipeVocabulary:
-        definitions = vocabulary.definitions
-        categories = sorted(vocabulary.categories, key=vocabulary.categories.__getitem__)
-        if canonical_parameters is not None:
-            metadata: set[str] = set()
-            for declaration in canonical_parameters.values():
-                values = declaration.get("value") if isinstance(declaration, dict) else None
-                if isinstance(values, list):
-                    for field in values:
-                        if isinstance(field, dict):
-                            for name in ("native_name", "native_type", "producer"):
-                                value = field.get(name)
-                                if isinstance(value, str):
-                                    metadata.add("text:" + value)
-            categories.extend(sorted(metadata - vocabulary.categories.keys()))
-        tags = vocabulary.mechanism_tag_names
-        plan = wire.RecipeVocabulary(
-            definitions=sorted(definitions, key=definitions.__getitem__),
-            categories=categories,
-            mechanism_tags=list(tags),
-            definition_tags=[wire.RecipeDefinitionTags(definition=definitions[key] - 1,
-                                                       tags=[tag - 1 for tag in keys])
-                             for key, keys in sorted(vocabulary.tag_ids_by_definition.items()) if keys],
-        )
-        plan.vocabulary_id = hashlib.sha256(b"autospire-recipe-v1\0" + plan.to_binary()).hexdigest()
-        return cls(plan, 4096 + 3 + len(definitions) + len(categories) + len(tags))
 
 
 type RecipeUnsignedColumn = NDArray[np.uint16] | NDArray[np.uint32]

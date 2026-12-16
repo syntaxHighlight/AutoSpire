@@ -23,7 +23,7 @@ onlineMaximumInFlight: 96
 rolloutSchedule: streaming
 maxPolicyLag: 4
 streamMicrobatchGroups: 4
-# trainingMemoryBudgetMiB: 8192  # 省略时 CUDA 使用总显存的 70%，上限 16 GiB
+# trainingMemoryBudgetMiB: 8192  # 省略时 CUDA 使用总显存的 85%，CPU 使用 12288 MiB
 behaviorLogProbabilityTolerance: 0.005
 
 optimizer: muon

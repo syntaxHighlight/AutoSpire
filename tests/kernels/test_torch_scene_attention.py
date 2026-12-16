@@ -75,24 +75,21 @@ def _reference_self_attention(
     return torch.cat([*outputs, tail], dim=0)
 
 
-@pytest.mark.parametrize("device,width,expected_layouts", [
-    (torch.device("cpu"), 32, 3),
-    pytest.param(torch.device("cuda"), 32, 3, marks=_GPU_MARKS),
+@pytest.mark.parametrize("device", [
+    torch.device("cpu"),
+    pytest.param(torch.device("cuda"), marks=_GPU_MARKS),
 ])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_packed_scene_self_attention_matches_independent_scenes_and_vjp(
-    device: torch.device, width: int, expected_layouts: int, dtype: torch.dtype,
+    device: torch.device, dtype: torch.dtype,
 ) -> None:
-    capacity, heads = 73, 2
+    capacity, heads, width = 73, 2, 32
     shape = (capacity, heads, width)
-    seen_layouts: set[PackedSceneAttention] = set()
     q, k, v, cotangent = (_pattern(shape, step, device=device, dtype=dtype) for step in (7, 41, 83, 23))
     tolerance = 2e-6 if dtype == torch.float32 else 0.004
     for starts in ((0, 33, 33, 38, 38), (0, 0, 5, 40, 73), (0, 0, 0, 0, 0)):
         layout = PackedSceneAttention.for_layout(starts, head_width=width, dtype=dtype, device=device)
-        seen_layouts.add(layout)
-        offsets = torch.tensor(starts, dtype=torch.int32, device=device)
-        output, gradients = _vjp3(layout.bind(offsets), q, k, v, cotangent)
+        output, gradients = _vjp3(layout.bind(), q, k, v, cotangent)
         expected, expected_gradients = _vjp3(
             partial(_reference_self_attention, starts=starts), q, k, v, cotangent,
         )
@@ -100,7 +97,6 @@ def test_packed_scene_self_attention_matches_independent_scenes_and_vjp(
             assert actual.dtype == dtype
             _assert_close(actual, target, atol=tolerance)
             assert torch.all(actual[starts[-1]:] == 0).item()
-    assert len(seen_layouts) == expected_layouts
 
 
 @pytest.mark.parametrize("device", [
@@ -142,6 +138,8 @@ def test_cuda_scene_self_attention_batches_variable_lengths_and_preserves_vjp(
 def test_cuda_triton_scene_self_attention_matches_reference_and_vjp(
     dtype: torch.dtype, head_width: int, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+
     def reject_sdpa(*args: object, **kwargs: object) -> torch.Tensor:
         pytest.fail("CUDA Triton varlen self-attention must not fall back to padded SDPA")
 
@@ -152,8 +150,7 @@ def test_cuda_triton_scene_self_attention_matches_reference_and_vjp(
     shape = (starts[-1] + 13, 4, head_width)
     q, k, v, seed = (_pattern(shape, step, device=device, dtype=dtype) for step in (7, 41, 83, 23))
     layout = PackedSceneAttention.for_layout(starts, head_width=head_width, dtype=dtype, device=device)
-    assert layout._use_triton
-    attend = layout.bind(torch.tensor(starts, dtype=torch.int32, device=device))
+    attend = layout.bind()
     output, gradients = _vjp3(attend, q, k, v, seed)
     expected, expected_gradients = _vjp3(partial(_reference_self_attention, starts=starts), q, k, v, seed)
     tolerance = 2e-5 if dtype == torch.float32 else 0.008
@@ -165,14 +162,15 @@ def test_cuda_triton_scene_self_attention_matches_reference_and_vjp(
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
-def test_triton_self_attention_preserves_chunk_views_and_vjp(dtype: torch.dtype) -> None:
+def test_triton_self_attention_preserves_chunk_views_and_vjp(dtype: torch.dtype, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
     device = torch.device("cuda")
     starts = (0, 1, 68, 68, 77)
     packed = _pattern((80, 3 * 2 * 32), 13, device=device, dtype=dtype).requires_grad_()
     q, k, v = (chunk.view(80, 2, 32) for chunk in packed.chunk(3, dim=-1))
     seed = _pattern((80, 2, 64), 19, device=device, dtype=dtype)[..., :32]
     layout = PackedSceneAttention.for_layout(starts, head_width=32, dtype=dtype, device=device)
-    attend = layout.bind(torch.tensor(starts, dtype=torch.int32, device=device))
+    attend = layout.bind()
     saved: set[int] = set()
 
     def record(tensor: torch.Tensor) -> torch.Tensor:
@@ -190,11 +188,10 @@ def test_triton_self_attention_preserves_chunk_views_and_vjp(dtype: torch.dtype)
 
 def test_cuda_readout_padding_depends_on_triton_availability(monkeypatch: pytest.MonkeyPatch) -> None:
     device = torch.device("cuda")
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
-    assert not packed_scene_readout_uses_padding(57, device=device)
+    assert not packed_scene_readout_uses_padding(device=device)
     monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "0")
-    assert packed_scene_readout_uses_padding(57, device=device)
+    assert packed_scene_readout_uses_padding(device=device)
 
 
 @pytest.mark.parametrize("device", [
@@ -218,17 +215,17 @@ def test_packed_scene_readout_matches_dense_rows_and_vjp(
 ) -> None:
     key_starts = tuple(accumulate(lengths, initial=0))
     query_starts = tuple(accumulate(map(len, selections), initial=0))
-    max_queries = max(map(len, selections))
     uses_direct_kernel = device.type == "cuda" and torch.cuda.is_available()
     if uses_direct_kernel:
-        assert not packed_scene_readout_uses_padding(max_queries, device=device)
+        monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+        assert not packed_scene_readout_uses_padding(device=device)
 
         def reject_padded_attention(*args: object, **kwargs: object) -> torch.Tensor:
             pytest.fail("Direct GPU readout kernel must attend directly to packed K/V without padded SDPA")
 
         monkeypatch.setattr(torch_scene_attention.F, "scaled_dot_product_attention", reject_padded_attention)
     else:
-        assert packed_scene_readout_uses_padding(max_queries, device=device)
+        assert packed_scene_readout_uses_padding(device=device)
 
     selected = torch.tensor(
         [start + row for start, rows in zip(key_starts[:-1], selections, strict=True) for row in rows],

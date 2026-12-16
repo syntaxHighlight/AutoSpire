@@ -23,7 +23,7 @@
 
 ### 第 1 轮（Phase 1：`perf-061`、`perf-062`）— Rust 原生场景表示、Rollout Engine、`RoundArena` 与 Direct-to-Pinned-Slab
 1. **Rust 表示下沉与事件循环解阻塞（`perf-061`）**：将 `scene_layout`（可见域过滤、`_leaf_folds`、`_owner_tags`、地图传播）、`actor_encoding`/`target_encoding` 边重映射与边编译数组、`build_action_routes`、每步紧凑历史 CSR 全部下沉至 `vendor/spire-sim/spire_native/src/training/`，与 Python 参考实现逐字段零误差对拍；移除事件循环上的同步 `frame.decision/continuity/critic`；给 Actor `DeviceExecutor` 设置高优先级 CUDA Stream（`priority=-1`）；修正 `_schedule` 窄批正反馈（消除 `first.queued < deadline` 瞬发宽 1 批）；把 `ColumnTransfer` 的多数组拼接与 dtype 转换移出 Actor GPU 线程。
-2. **Rust 原生 Rollout Engine、`RoundArena` 与 Direct-to-Pinned-Slab（`perf-062`）**：在 `spire_native/src/training/` 实现多线程原生 Rollout 状态机、`RoundArena`（整轮帧驻留单一 Rust Arena，轮末单次 `drop` < 1 ms 释放）与 Direct-to-Pinned-Slab 零拷贝打包器（借鉴 `vendor/spire-sim/spire_native/src/pool/batcher.rs` 的 `SlabWriters` 模式，同时产出设备无关主机缓冲视图以服务 CPU/Metal/CUDA 的 Actor 根批与 Learner 微批）；撤掉采集热路径的逐决策 Python `asyncio` 协程与百万对象；向量化 `_plan_recipe_update`（178 ms → < 10 ms）；批量开局初始化并异步后台写非关键轮末 JSON（checkpoint 保持同步落盘）。
+2. **Rust 原生 Rollout Engine、`RoundArena` 与 Direct-to-Pinned-Slab（`perf-062`）**：在 `spire_native/src/training/` 实现多线程原生 Rollout 状态机、`RoundArena`（整轮帧驻留单一 Rust Arena，轮末单次 `drop` < 1 ms 释放）与 Direct-to-Pinned-Slab 零拷贝打包器（借鉴 `vendor/spire-sim/spire_native/src/pool/batcher.rs` 的 `SlabWriters` 模式，同时产出设备无关主机缓冲视图以服务 CPU 与 CUDA 的 Actor 根批与 Learner 微批）；撤掉采集热路径的逐决策 Python `asyncio` 协程与百万对象；向量化 `_plan_recipe_update`（178 ms → < 10 ms）；批量开局初始化并异步后台写非关键轮末 JSON（checkpoint 保持同步落盘）。
 
 ### 第 2 轮（Phase 2：`perf-063`、`perf-064`）— Whole-Actor Single CUDA Graph 与主线 B2 GPU 驻留 `H` 复用
 1. **Whole-Actor Single CUDA Graph + 槽位常驻 GPU History + Ping-Pong 双缓冲（`perf-063`）**：Actor 预分配 `[concurrency, layers, slots, width]` 槽位常驻 GPU History 状态池；新增定长分桶 Triton 加权 `embedding_bag`；将 `History + EntityEncoder + SceneEncoder + 8 层 TransformerStack + final_norm + ActionHead + sample_roots` 整条根前向收进单张静态分桶 CUDA Graph，消除 `static_tokens.copy_()`、`static_output.clone()`、独立 H2D 与 `CUDACachingAllocator` 锁争用；配合 Ping-Pong A/B 双缓冲锁页 Slab 实现 `1 H2D → 1 Graph Replay → 1 D2H`。
@@ -43,7 +43,7 @@
 2. **US-2（单图低发射 Actor 与跨流零抢占）**：作为 CUDA Actor，我希望整条根前向在单张静态 CUDA Graph 上以高优先级 Stream 和 Ping-Pong 双缓冲重放，并将可见表征 `H` 零开销留驻 GPU 供 Critic 复用。
 3. **US-3（低发射高利用率 Learner）**：作为 RLOO Learner，我希望在 L4 23 GiB 显存上以单遍 Critic、轮级 BF16 权重、合并 QKV/FFN、融合 Residual/RMSNorm/PCGrad 与 2–4 个大微批完成每轮更新，使 GPU 活动率显著抬升。
 4. **US-4（可选流式去尾局与规模档位）**：作为训练研究者，我希望通过配置开关自由切换 `round` / `streaming`（`lag=1/2`）与轮规模档位，在不丢弃长局的前提下消除轮末尾局并对照收敛等价性。
-5. **US-5（跨后端与算法不变式）**：作为项目维护者，我希望全部改造保持 RLOO/PPO/HL-Gauss/PCGrad 逻辑边界、原子回滚、行为审计（`lag == 0`）、Metal 完整训练/评估与检查点恢复能力。
+5. **US-5（跨后端与算法不变式）**：作为项目维护者，我希望全部改造保持 RLOO/PPO/HL-Gauss/PCGrad 逻辑边界、原子回滚、行为审计（`lag == 0`）、训练、评估与检查点恢复能力。
 
 ## 实现决策
 
@@ -52,7 +52,7 @@
   - **B2 语义边界**：Lag 0 下复用 Actor `context_packed` 切片与重算 `H` 数学严格等价；Lag 1 下 Critic 消费 `H(\theta_{t-1})`（与行为策略同版本），Critic 自身 3 层参数与 HistoryEncoder 仍用最新 $\theta_t$ 训练，且保留离线/调试重算对照路径。
   - **B1 语义边界**：同组 4 局严格使用同一策略版本；`streaming` 模式必须通过 `lag == maxPolicyLag` 旧组软栅栏保证零丢局、零长度偏差；不取消 16 组更新（不降为 4 组）。
 - **契约与兼容策略**：遵循 [AGENTS.md](../AGENTS.md#开发阶段的兼容策略)，物理合并 QKV/FFN 权重与新 Rust Slab ABI 直接采用现行契约，同步更新检查点读写、调用方与测试，不保留旧布局兼容分支。
-- **跨后端隔离**：Rust `RoundArena` 与 Slab 输出设备无关主机数组，CPU/Metal/CUDA 共用；Whole-Actor CUDA Graph、高优先级 CUDA Stream 与 Triton/cuDNN 融合核隔离在 CUDA 设备分支内，Metal 保持完整训练、评估与检查点恢复回归。
+- **跨后端隔离**：Rust `RoundArena` 与 Slab 输出设备无关主机数组，CPU 与 CUDA 共用；Whole-Actor CUDA Graph、高优先级 CUDA Stream 与 Triton/cuDNN 融合核隔离在 CUDA 设备分支内。
 - **默认值收敛**：每轮经 L4 正式多种子基准验证有效的线程配比、显存预算、融合上限或开关，须同步更新代码默认值并补对应单元测试。
 
 ## 测试与验收
@@ -60,7 +60,7 @@
 ### 公共验证入口
 - Rust 原生测试与构建：`python3 vendor/spire-sim/tools/build_campaign.py --offline --test` 及 release 重建
 - 本地静态与单测：`uv run --project . --locked ruff check`、`uv run --project . --locked ty check`、`uv run --project . --locked python -m pytest -q tests/kernels tests/autospire`
-- 本地 Metal 回归与恢复：小模型两进程续训 + 5 角色评估 + `scripts/check_batch_restore.py`
+- 本地回归用小模型验证两进程续训、5 角色评估与 `scripts/check_batch_restore.py`。
 - CUDA L4 专项与端到端基准（无探针、20M BF16、16×4、3 预热 + 6 计量 + 1 排空、Lag 0/1 各 ≥ 3 独立种子）：`scripts/bench_gpu.py online`、`scripts/bench_gpu.py learner --fusion --sync-stages`、`scripts/bench_root.py`
 
 ### 验收清单（端到端主指标为硬门禁，局部子指标为诊断参考）
@@ -68,11 +68,11 @@
 [第 1 轮实测报告](../reports/native-rollout-round1-20261214.md) · [逐轮摘要](../reports/native-rollout-round1-20261214.json)。2026-12-14 已通过 perf-061。perf-062 最终版 Lag 1 / Lag 0 为 803.0 / 607.5 决策/s，未过硬门槛，10 轮 RSS 稳定性与 Arena 实际释放耗时也未证实。Metal 恢复通过，L4 已释放并核实无活动会话。
 
 - [x] **US-1 / `perf-061`**：Rust 场景布局、边编译、动作路由与紧凑历史 CSR 与 Python 参考逐字段零误差对拍通过（覆盖 6 角色、战斗/非战斗/地图/多选/强制步）；事件循环移除同步 `NativeFrame` 解码；Actor 启用高优先级 CUDA Stream（`priority=-1`）；`_schedule` 消除宽 1 瞬发坍缩；`ColumnTransfer` 拼接移出 GPU 线程；本地静态检查、Rust 与 Python 单测全通过。
-- [ ] **US-1 / `perf-062`**：Rust 原生 Rollout Engine、`RoundArena` 与 Direct-to-Pinned-Slab 落地并接入 Actor 与 Learner；`_plan_recipe_update` 向量化；轮末非关键 JSON 异步落盘；L4 无探针多种子验收达成 **Lag 1 有效提交 ≥ 1,400 决策/s**（冲刺 1,800+）、**Lag 0 ≥ 900 决策/s**，零失败/重试/递归异常，RSS 稳定；Metal 回归与恢复通过；产出 `reports/native-rollout-round1-20261214.md` 与 `.json`。
-- [ ] **US-2 / `perf-063`**：槽位常驻 GPU History 池 + 定长 Triton `embedding_bag` + Whole-Actor Single CUDA Graph + Ping-Pong 双缓冲落地；固定根批动作完全一致、最大 logP 误差 ≤ 0.005；Metal/CPU 参考路径完整通过。
-- [ ] **US-2 / `perf-064`**：主线接入 Actor GPU 驻留 `H` 缓冲供 Critic 直接复用（含隐藏房间编码与调试重算回退）；L4 无探针多种子验收达成 **Lag 1 有效提交 ≥ 2,200 决策/s**（冲刺 2,800+），Lag 0 `H` 数值严格等价、Lag 1 `critic_explained_variance` 正常；诊断参考 `bench_root.py` 热态整批 ≤ 2.5 ms；Metal 回归与恢复通过；产出 `reports/native-rollout-round2-20261214.md` 与 `.json`。
+- [ ] **US-1 / `perf-062`**：Rust 原生 Rollout Engine、`RoundArena` 与 Direct-to-Pinned-Slab 落地并接入 Actor 与 Learner；`_plan_recipe_update` 向量化；轮末非关键 JSON 异步落盘；L4 无探针多种子验收达成 **Lag 1 有效提交 ≥ 1,400 决策/s**（冲刺 1,800+）、**Lag 0 ≥ 900 决策/s**，零失败/重试/递归异常，RSS 稳定；本地回归与恢复通过；产出 `reports/native-rollout-round1-20261214.md` 与 `.json`。
+- [ ] **US-2 / `perf-063`**：槽位常驻 GPU History 池 + 定长 Triton `embedding_bag` + Whole-Actor Single CUDA Graph + Ping-Pong 双缓冲落地；固定根批动作完全一致、最大 logP 误差 ≤ 0.005；CPU 参考路径完整通过。
+- [ ] **US-2 / `perf-064`**：主线接入 Actor GPU 驻留 `H` 缓冲供 Critic 直接复用（含隐藏房间编码与调试重算回退）；L4 无探针多种子验收达成 **Lag 1 有效提交 ≥ 2,200 决策/s**（冲刺 2,800+），Lag 0 `H` 数值严格等价、Lag 1 `critic_explained_variance` 正常；诊断参考 `bench_root.py` 热态整批 ≤ 2.5 ms；本地回归与恢复通过；产出 `reports/native-rollout-round2-20261214.md` 与 `.json`。
 - [ ] **US-3 / `perf-065`**：`updateEpochs == 1` 合并 Critic 单遍前向反传（零数学误差）；物理合并 QKV `(3W, W)`（保持 Muon 分矩阵 NS5 等价）与轮级 BF16 计算权重副本 + FP32 优化器主副本；检查点与单测同步更新通过。
-- [ ] **US-3 / `perf-066`**：Triton 融合 `Residual+RMSNorm` 与 `_PCGradSplit.backward`、Varlen 注意力升级/调优及高显存预算（L4 15–16 GiB）微批扩容落地；L4 无探针多种子验收达成 **Lag 1 有效提交 ≥ 3,200 决策/s**（冲刺 4,000+）、固定 Learner 回放 ≤ 1.0 s；裁剪前梯度相对差 ≤ 0.05%、余弦 ≥ 0.99999；行为审计与 Metal 恢复全通过；产出 `reports/native-rollout-round3-20261214.md` 与 `.json`。
+- [ ] **US-3 / `perf-066`**：Triton 融合 `Residual+RMSNorm` 与 `_PCGradSplit.backward`、Varlen 注意力升级/调优及高显存预算（L4 15–16 GiB）微批扩容落地；L4 无探针多种子验收达成 **Lag 1 有效提交 ≥ 3,200 决策/s**（冲刺 4,000+）、固定 Learner 回放 ≤ 1.0 s；裁剪前梯度相对差 ≤ 0.05%、余弦 ≥ 0.99999；行为审计与检查点恢复全通过；产出 `reports/native-rollout-round3-20261214.md` 与 `.json`。
 [第 4 轮报告](../reports/native-rollout-round4-20261214.md) · [本地与 L4 逐轮证据](../reports/native-rollout-round4-20261214.json)。重新授权后完成 CUDA 专项、15 个短程点及三档 50 轮对照。L4 固定开局推荐 16×4 streaming/2，通用默认保留 round。短程最高 1,863.0 决策/s，未达目标，前置工单仍未关闭。
 
 - [x] **US-4 / `perf-067`**：策略版本与滞后校验下沉至 Group 粒度；Rust Rollout Engine 新增可选开关 `rolloutSchedule: "round" | "streaming"` 及 `lag == maxPolicyLag` 旧组软栅栏（零丢局、零长度偏差），支持 `maxPolicyLag = 1` 与 `2`，单测覆盖全通过。

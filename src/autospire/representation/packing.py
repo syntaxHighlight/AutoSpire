@@ -50,13 +50,6 @@ def scene_capacity(rows: int) -> int:
     return (rows + q_mask) & ~q_mask
 
 
-def padded_segment_offsets(starts: Sequence[int], segment_count: int) -> NDArray[np.int32]:
-    """Pad scene boundary offsets to a power-of-two segment count for stable graph shapes."""
-    total_rows = starts[-1]
-    segments = 1 << (segment_count - 1).bit_length()
-    return np.asarray((*starts, *((total_rows,) * (segments - segment_count))), dtype=np.int32)
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class PreparedRecipeBatch:
     row_counts: tuple[int, ...]
@@ -265,7 +258,6 @@ def settled_action(prepared: PreparedRecipeDecision, ordinal: int) -> ActionRout
 class PackedScenePlan:
     gather: NDArray[np.int32]
     starts: tuple[int, ...]
-    offsets: NDArray[np.int32]
     capacity: int
     output_spans: tuple[tuple[int, int], ...]
     character_slices: tuple[tuple[str, int, int], ...]
@@ -314,7 +306,6 @@ def plan_scene_gather(
     return PackedScenePlan(
         gather=native_batch.scene_gather(spans, slot_count, rows),
         starts=tuple(starts),
-        offsets=padded_segment_offsets(starts, len(layouts)),
         capacity=scene_capacity(rows),
         output_spans=tuple(output_spans),
         character_slices=tuple(character_slices),
@@ -403,9 +394,7 @@ class PackedSuccessorPlan:
     pick_ordered_positions: tuple[int, ...]
     max_ordered: int
     starts: tuple[int, ...]
-    offsets: NDArray[np.int32]
     gather: NDArray[np.int32]
-    capacity: int
 
 
 def plan_successor_pack(
@@ -506,8 +495,7 @@ def plan_successor_pack(
             cursor += length
     zero_idx = cursor
 
-    capacity = scene_capacity(total_rows)
-    gather = np.full(capacity, zero_idx, dtype=np.int32)
+    gather = np.full(scene_capacity(total_rows), zero_idx, dtype=np.int32)
     out_cursor = 0
     for lo, hi, extras in per_dec_specs:
         n_base = hi - lo
@@ -530,9 +518,7 @@ def plan_successor_pack(
         pick_ordered_positions=tuple(pick_ordered_pos),
         max_ordered=max_ordered,
         starts=tuple(succ_starts),
-        offsets=padded_segment_offsets(succ_starts, len(successor_indices)),
         gather=gather,
-        capacity=capacity,
     )
 
 

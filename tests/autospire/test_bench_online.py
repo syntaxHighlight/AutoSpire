@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from autospire.bench_online import summarize_online
+from autospire.bench_online import format_run_summary, summarize_online
 
 pytestmark = pytest.mark.slow
 
@@ -126,6 +126,15 @@ def test_commit_intervals_include_skips_and_exclude_warmup(tmp_path: Path, lag: 
     assert result["actor"]["device_service_ms"] == 12
     assert result["actor"]["settled_prepare_overlap_ms"] == 2
     assert summarize_online(tmp_path, 2)["committed_policy_decisions_per_second"] == 0
+
+
+def test_summary_reports_device_and_only_shows_vram_for_cuda(tmp_path: Path) -> None:
+    _run(tmp_path, 0)
+    result = summarize_online(tmp_path, 1)
+    cpu = format_run_summary("run", result, setup={"environment": {"device": "cpu", "accelerator": "arm"}})
+    assert "cpu" in cpu and "peak_rss" in cpu and "vram" not in cpu
+    gpu = format_run_summary("run", result, setup={"environment": {"device": "cuda:1", "accelerator": "L4"}})
+    assert "cuda:1" in gpu and "L4" in gpu and "peak_vram_alloc" in gpu
 
 
 def test_streaming_validates_published_versions_and_roots_across_windows(tmp_path: Path) -> None:

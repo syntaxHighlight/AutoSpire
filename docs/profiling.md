@@ -4,7 +4,7 @@
 
 ## 在线 RLOO 吞吐
 
-在线吞吐直接由 `autospire train` 的事件日志和轮次 `metrics.json` 观察：每轮记录采集与更新墙钟、有效局数、参与策略损失的决策数、重叠时长、实际滞后和 MLX 活跃内存峰值。需要做短窗口对照时，派生一个仅跑少量 `rounds`（并按需关闭 `evaluation`）的临时训练配置，用 `autospire train` 启动并对比稳态轮次。
+从 `autospire train` 的事件日志和轮次 `metrics.json` 读取采集与更新墙钟、有效局数、参与策略损失的决策数、重叠时长和实际滞后。CUDA 的提交事件用 `round_peak_device_active_bytes` 和 `peak_device_active_bytes` 分别记录本轮和进程的显存分配峰值。CPU 上这两个字段为 0。需要做短窗口对照时，派生一个仅跑少量 `rounds`（并按需关闭 `evaluation`）的临时训练配置，用 `autospire train` 启动并对比稳态轮次。
 
 单算子性能对照使用 `tests/kernels/` 中的真实分段形状测前向及反向。速度结论须区分局部算子耗时与端到端实局整轮吞吐。 [历史测量与口径](../reports/local-experiment-conclusions-20261201.md)
 
@@ -24,9 +24,9 @@ uv run --project . --locked --group profiling vizviewer "$out/python.json"
 
 分析真实训练短跑时，可将采集目标替换为 `-- .venv/bin/autospire train <临时目录> --training <短跑配置>`。 [VizTracer 并发文档](https://viztracer.readthedocs.io/en/latest/concurrency.html)
 
-## C# 引擎
+## C# 对拍引擎
 
-从运行的训练进程用 `pgrep -P "$training_pid" dotnet` 查找引擎 PID，选一台正在采集的引擎。训练进程若设置了 `TMPDIR`，采样工具使用同一值。以下命令采集 6 秒并生成独占栈报告。
+仅在运行 C# 引擎时，用 `pgrep -P "$training_pid" dotnet` 查找引擎 PID，选一台正在采集的引擎。训练进程若设置了 `TMPDIR`，采样工具使用同一值。以下命令采集 6 秒并生成独占栈报告。
 
 ```sh
 dotnet tool restore
@@ -38,16 +38,13 @@ dotnet tool run dotnet-trace report "$out/engine.nettrace" topN --number 20
 
 如需查看单条命令的分段墙钟，可给训练进程设置 `AUTOSPIRE_COMMAND_TIMING=1` 或运行 `autospire train --debug-validation` / `autospire collect --debug-validation`。 [.NET EventPipe 采集文档](https://learn.microsoft.com/en-us/dotnet/core/diagnostics/dotnet-trace)
 
-## Metal 设备时间线
+## PyTorch 更新耗时
 
-在能使用 Metal 的本地 Apple Silicon 会话运行。用 `xcrun xctrace list templates` 确认 `Metal System Trace` 可用。准备好训练进程的 PID，选择几秒的推理或更新窗口。数秒的 trace 也可能在采集时临时占用数 GB。
+用 `--schedule round --profile-update` 剖析最后一次预热更新。以下命令运行三轮，每轮一个开局组，排除首轮预热和末轮排空。输出目录须尚未创建。
 
 ```sh
-xcrun xctrace record --template 'Metal System Trace' \
-  --attach "$training_pid" --time-limit 3s --output "$out/metal.trace"
-xcrun xctrace export --input "$out/metal.trace" --toc --output "$out/metal-toc.xml"
-xcrun xctrace export --input "$out/metal.trace" --output "$out/gpu.xml" \
-  --xpath "/trace-toc/run[@number='1']/data/table[@schema='metal-gpu-intervals']"
+uv run --project . --locked autospire bench online .local/runs/profile/update \
+  --schedule round --groups 1 --rounds 3 --warmup 1 --drain 1 --profile-update
 ```
 
-在 Instruments 中按训练进程查看命令缓冲区提交、GPU 执行区间和等待。计算覆盖率时合并重叠的活跃区间，再除以录制窗口长度。 [Apple Metal 性能工具](https://developer.apple.com/metal/tools/)
+在输出目录查看 `self_cpu_time_total.txt`。CUDA 上还会生成 `self_device_time_total.txt`。两个表分别按主机和设备上的算子自身耗时排序，整轮吞吐以 `benchmark.json` 中的稳态测量为准。

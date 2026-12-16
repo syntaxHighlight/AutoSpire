@@ -12,7 +12,6 @@ from autospire import public_decision_pb as wire
 from autospire.config import CharacterExpertsConfig
 from autospire.recipes import DecisionRecipes
 from autospire.torch_model.layers import (
-    CharacterExpertFFN,
     TransformerLayer,
     _CudaGraphCache,
     _prepare_grouped_slices,
@@ -282,7 +281,6 @@ def test_cuda_graph_mixed_characters_and_weight_update_parity(monkeypatch: pytes
             if isinstance(block, TransformerLayer) and block.has_character_experts:
                 for j, name in enumerate(chars):
                     expert = block.character_experts[name]
-                    assert isinstance(expert, CharacterExpertFFN)
                     expert.feed_forward_out.bias[j] = 0.25
     policy.enable_frozen_cache()
 

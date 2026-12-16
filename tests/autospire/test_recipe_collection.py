@@ -537,7 +537,7 @@ def test_forced_chunks_do_not_spend_policy_budget_or_shift_rng(monkeypatch: pyte
 
 @pytest.mark.parametrize("terminal", [False, True])
 def test_collector_prepares_only_next_policy_root_on_settlement_worker(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal: bool,
+    record_workers, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal: bool,
 ) -> None:
     from threading import current_thread
 
@@ -553,11 +553,11 @@ def test_collector_prepares_only_next_policy_root_on_settlement_worker(
 
     def observe(decision, **kwargs):
         root = prepare(decision, **kwargs)
-        prepared.append((root, current_thread().name))
+        prepared.append((root, current_thread()))
         return root
 
     def compile_edges(encoding):
-        compiled.append(current_thread().name)
+        compiled.append(current_thread())
         precompile(encoding)
 
     async def send(self, revision, route, picks, *, max_steps):
@@ -577,14 +577,19 @@ def test_collector_prepares_only_next_policy_root_on_settlement_worker(
         async with RecipeCollector(EngineOptions(tmp_path), 1) as collector, RecipeActor(
             model, width=1, wait_seconds=0, work_limit=32,
         ) as actor:
-            return await _play(
+            prepare_jobs = record_workers(actor._prepare_executor)
+            settlement_jobs = record_workers(collector._host_executor)
+            result = await _play(
                 session, ledger, vocabulary, "run", 2, actor, lambda i: i,
                 host_executor=collector._host_executor, character=ledger.character,
             )
 
+            assert prepared[0][1] in prepare_jobs
+            assert prepared[1][1] in settlement_jobs
+            return result
+
     assert asyncio.run(run()) == ("terminal" if terminal else "budget", None)
     (first, opening_worker), (second, successor_worker) = prepared
-    assert opening_worker.startswith("autospire-prepare") and successor_worker.startswith("autospire-rollout")
     assert compiled == [opening_worker, successor_worker]
     assert ledger.steps[0].prepared is first and ledger.steps[1].prepared is second
     assert second.scene is ledger.steps[0].after_scene and second.character == ledger.character

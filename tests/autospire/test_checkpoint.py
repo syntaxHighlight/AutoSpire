@@ -333,7 +333,7 @@ def test_torch_checkpoint_resumes_moonlight_muon_update_exactly(tmp_path: Path) 
 def test_muon_qkv_checkpoint_restores_fp32_masters_without_training_copies(tmp_path: Path) -> None:
     import torch
 
-    from autospire.torch_model.layers import TransformerLayer, refresh_training_weights
+    from autospire.torch_model.layers import refresh_training_weights
     from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.training.optimizing import make_optimizer
 
@@ -361,7 +361,7 @@ def test_muon_qkv_checkpoint_restores_fp32_masters_without_training_copies(tmp_p
     refresh_training_weights(restored)
     restored.load_weights(loaded.weights)
     block = restored.scene.blocks[0]
-    assert isinstance(block, TransformerLayer) and block.training_weights is None
+    assert block.training_weights is None
     resumed = make_optimizer(restored, config)
     resumed.load_state_tensors(loaded.optimizer_state)
     torch.testing.assert_close(restored.state_dict(), model.state_dict(), rtol=0, atol=0)

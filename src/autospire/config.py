@@ -17,7 +17,6 @@ from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng
 
 type Precision = Literal["float32", "bfloat16"]
 
-RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-visible-scene-v9"
 MOONLIGHT_MUON_KIND = "moonlight-muon"
 DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
 MIN_ADAM_EPSILON = float.fromhex("0x1p-126")
@@ -116,7 +115,7 @@ def flag(fields: JSONObject, key: str, default: bool | None = False) -> bool:
     if value is None:
         value = default
     if not isinstance(value, bool):
-        raise ValueError(f"{key} must be a boolean")  # noqa: TRY004
+        raise ValueError(f"{key} must be a boolean")
     return value
 
 
@@ -341,8 +340,6 @@ class ModelConfig:
         if noncombat_map_depth > 2**31 - 1:
             raise ValueError("noncombatMapDepth must fit int32")
         logit_softcap = real(fields, "logitSoftcap") if fields.get("logitSoftcap") is not None else None
-        if logit_softcap is not None and logit_softcap <= 0:
-            raise ValueError("logitSoftcap must be a positive finite number")
         return cls(
             width, heads, history_slots, integer(fields, "historyLayers"), string(fields, "sceneLayers"),
             precision,
@@ -394,7 +391,7 @@ def _optimizer_configuration(fields: JSONObject) -> JSONObject:
     else:
         betas = []
         for value in raw_betas:
-            if type(value) not in (int, float) or not isinstance(value, (int, float)) or not 0 <= value < 1:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < 1:
                 raise ValueError("adamBetas must contain two numbers in [0, 1)")
             betas.append(value)
     epsilon = real(fields, "adamEpsilon", 1e-8)

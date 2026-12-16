@@ -191,8 +191,7 @@ class PackedSceneAttention:
 
     @staticmethod
     def uses_triton(*, head_width: int, dtype: torch.dtype, device: torch.device) -> bool:
-        return (device.type == "cuda" and torch.cuda.is_available()
-                and 1 <= head_width <= 64 and dtype in (torch.bfloat16, torch.float32)
+        return (device.type == "cuda" and 1 <= head_width <= 64 and dtype in (torch.bfloat16, torch.float32)
                 and _cuda_triton_enabled())
 
     @classmethod
@@ -219,7 +218,7 @@ class PackedSceneAttention:
             prepare_tiled_attention(self._static_starts, self._static_starts, device=self._device),
         )
 
-    def bind(self, _offsets: torch.Tensor) -> PackedAttention:
+    def bind(self) -> PackedAttention:
         if self._prepared is not None:
             return self._prepared()
         if self._device.type == "cuda":
@@ -230,29 +229,31 @@ class PackedSceneAttention:
         return partial(_native_scene_attention, starts=self._static_starts)
 
 
-def packed_scene_readout_uses_padding(_max_queries: int, *, device: torch.device | None = None) -> bool:
-    if device is None:
-        return True
-    return not (device.type == "cuda" and torch.cuda.is_available() and _cuda_triton_enabled())
+def packed_scene_readout_uses_padding(*, device: torch.device) -> bool:
+    return not (device.type == "cuda" and _cuda_triton_enabled())
 
 
 def prepare_readout_attention(
     key_starts: tuple[int, ...], query_starts: tuple[int, ...], *, device: torch.device,
 ) -> Callable[[], PackedAttention]:
-    if device.type == "cuda" and torch.cuda.is_available() and _cuda_triton_enabled():
+    if not packed_scene_readout_uses_padding(device=device):
         from kernels._triton_cuda import prepare_segmented_readout
         return prepare_segmented_readout(key_starts, query_starts, device=device)
-    return partial(packed_scene_readout_attention, key_starts, query_starts, device=device)
+    return partial(_padded_readout, key_starts, query_starts, device=device)
 
 
 def packed_scene_readout_attention(
     key_starts: tuple[int, ...], query_starts: tuple[int, ...], *, device: torch.device,
 ) -> PackedAttention:
     """Attend from selected packed rows to each scene's full key/value span."""
-    longest_query = max(stop - start for start, stop in pairwise(query_starts))
-    if packed_scene_readout_uses_padding(longest_query, device=device):
-        buckets = _readout_buckets(key_starts, query_starts, longest_query, device=device)
-        if buckets is not None:
-            return _bucketed_scene_attention(key_starts, query_starts, buckets, device=device)
-        return _padded_scene_attention(key_starts, query_starts, longest_query, device=device)
     return prepare_readout_attention(key_starts, query_starts, device=device)()
+
+
+def _padded_readout(
+    key_starts: tuple[int, ...], query_starts: tuple[int, ...], *, device: torch.device,
+) -> PackedAttention:
+    longest_query = max(stop - start for start, stop in pairwise(query_starts))
+    buckets = _readout_buckets(key_starts, query_starts, longest_query, device=device)
+    if buckets is not None:
+        return _bucketed_scene_attention(key_starts, query_starts, buckets, device=device)
+    return _padded_scene_attention(key_starts, query_starts, longest_query, device=device)

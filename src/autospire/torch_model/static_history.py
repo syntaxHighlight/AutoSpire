@@ -20,14 +20,11 @@ if TYPE_CHECKING:
     from .recipe_policy import RecipePolicy
 
 _EMPTY_I64 = np.empty(0, dtype=np.int64)
-_EMPTY_U32_2D = np.empty((0, 2), dtype=np.uint32)
 
 
 def _i64_col(col: Sequence[int] | np.ndarray) -> np.ndarray:
     if not len(col):
         return _EMPTY_I64
-    if isinstance(col, np.ndarray) and col.dtype == np.int64 and col.flags.c_contiguous:
-        return col
     return np.ascontiguousarray(col, dtype=np.int64)
 
 
@@ -168,13 +165,11 @@ def prepare_static_history(
 
 def prepare_static_history_direct(
     raw_settled: tuple[list[int], list[int], Sequence[RecipeStep]], batch: int,
-    *, out: tuple[np.ndarray, ...] | None = None,
+    *, out: tuple[np.ndarray, ...],
 ) -> tuple[np.ndarray, ...] | None:
     """Single-pass Rust direct pack of settled RecipeSteps into pinned _Host history views."""
-    if out is None:
-        return None
     active, lengths, steps = raw_settled
-    if any(n != 1 for n in lengths) or active != sorted(active) or active[-1] >= batch:
+    if any(n != 1 for n in lengths):
         return None
     try:
         ext = load_native_extension()
@@ -191,20 +186,8 @@ def prepare_static_history_direct(
             or csr.indices.dtype != np.uint32
             or not csr.offsets.flags.c_contiguous
             or not csr.indices.flags.c_contiguous
-            or csr.offsets[0] != 0
         ):
             return None
-        coeffs = (
-            None if csr.coefficients is None
-            else (csr.coefficients if csr.coefficients.dtype == np.float32 and csr.coefficients.flags.c_contiguous
-                  else np.ascontiguousarray(csr.coefficients, dtype=np.float32))
-        )
-        before_pos = step.observed.before_positions
-        after_pos = step.observed.after_positions
-        if before_pos.dtype != np.uint32 or before_pos.ndim != 2 or before_pos.shape[1] != 2:
-            before_pos = np.asarray(before_pos, dtype=np.uint32).reshape(-1, 2) if before_pos.size else _EMPTY_U32_2D
-        if after_pos.dtype != np.uint32 or after_pos.ndim != 2 or after_pos.shape[1] != 2:
-            after_pos = np.asarray(after_pos, dtype=np.uint32).reshape(-1, 2) if after_pos.size else _EMPTY_U32_2D
         step_args.append((
             step.history_record,
             int(action.operations[0]),
@@ -215,9 +198,9 @@ def prepare_static_history_direct(
             _i64_col(action.category.values),
             csr.offsets,
             csr.indices,
-            coeffs,
-            before_pos,
-            after_pos,
+            None if csr.coefficients is None else np.ascontiguousarray(csr.coefficients, dtype=np.float32),
+            step.observed.before_positions,
+            step.observed.after_positions,
         ))
     active_arr = np.asarray(active, dtype=np.int64)
     ok = ext.pack_settled_steps_direct_into(

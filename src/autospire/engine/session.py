@@ -128,7 +128,6 @@ class EnginePool:
             raise ValueError("engine pool max_reuses must be a nonnegative integer or None")
         self.options = options
         self._max_reuses = max_reuses
-        self._configure = asyncio.Lock()
         self._capacity = capacity
         self._native: NativePool | None = None
         self._slots = asyncio.BoundedSemaphore(capacity)
@@ -181,12 +180,9 @@ class EnginePool:
 
         if not is_rust_sim_fork(fork):
             raise EngineError(f"Engine fork must be a Rust spire-sim checkout: {fork}")
-        async with self._configure:
-            if self._closed:
-                raise EngineError("engine pool closed during launch")
-            if self._native is None:
-                self._native = await RustEngineSession.create_pool(self.options, self._capacity)
-            return await RustEngineSession.launch(self.options, pool=self._native)
+        if self._native is None:
+            self._native = RustEngineSession.create_pool(self.options, self._capacity)
+        return await RustEngineSession.launch(self.options, pool=self._native)
 
     def _free_slot(self) -> None:
         self._occupied -= 1

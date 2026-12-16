@@ -36,8 +36,7 @@ def settle_step(
     scene: SceneLayout,
     encoding: SceneEncoding,
     picks: tuple[int, ...],
-    has_root_choice: bool,
-    has_action_choice: bool,
+    has_choice: bool,
     ordered_multi: bool,
     control: int,
 ) -> tuple[
@@ -54,8 +53,6 @@ def settle_step(
     bytes,
 ] | None:
     """Fuse after_scene, visible filtering, target_encoding/recipes, history CSR, and planning in one PyO3 call."""
-    if not step.targets._from_native:
-        return None
     before_frame = step.decision.native_frame
     after_frame = step.after.native_frame
     native_scene = scene._native
@@ -99,8 +96,9 @@ def settle_step(
             _SYMBOLS_I32,
             scene.noncombat_map_depth,
             step.command_ordinal,
-            has_root_choice,
-            has_action_choice,
+            # Native selections are always rooted at the decision.
+            has_choice,
+            has_choice,
             picks_arr,
             ordered_multi,
             control,

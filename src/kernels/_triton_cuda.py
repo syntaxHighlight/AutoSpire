@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -18,11 +17,6 @@ type PackedAttention = Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torc
 _ATTN_BLOCK_M = 32
 _ATTN_BLOCK_N = 32
 _READOUT_BLOCK_K = 32
-_MAX_TRITON_HEAD_DIM = 64
-
-
-def triton_kernels_enabled() -> bool:
-    return os.environ.get("AUTOSPIRE_CUDA_TRITON_KERNELS", "1") != "0"
 
 
 @triton.jit
@@ -193,9 +187,7 @@ class _TritonAffineScan(torch.autograd.Function):
 
 
 def triton_affine_scan(gate: torch.Tensor, candidate: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
-    result = _TritonAffineScan.apply(gate, candidate, state)
-    assert isinstance(result, torch.Tensor)
-    return result
+    return _TritonAffineScan.apply(gate, candidate, state)
 
 
 # ---------------------------------------------------------------------------
@@ -551,11 +543,9 @@ def prepare_tiled_attention(
         k_offsets, k_scene, k_start = parts[:3] if shared else parts[3:]
 
         def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-            result = _TritonSceneAttentionFn.apply(
+            return _TritonSceneAttentionFn.apply(
                 q, k, v, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start, query_starts[-1], key_starts[-1], tile,
             )
-            assert isinstance(result, torch.Tensor)
-            return result
 
         return attend
 
@@ -874,11 +864,9 @@ def prepare_segmented_readout(
         key_off, query_off, scenes, tile_scene, tile_start = pack_indices_to_device(indices, device, dtype=torch.int32)
 
         def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-            result = _TritonSegmentedReadoutFn.apply(
+            return _TritonSegmentedReadoutFn.apply(
                 q, k, v, key_off, query_off, scenes, tile_scene, tile_start, active_keys, len(tile_scene),
             )
-            assert isinstance(result, torch.Tensor)
-            return result
 
         return attend
 

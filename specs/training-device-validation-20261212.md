@@ -2,6 +2,8 @@
 
 2026-12-12 · [训练批次主规格](rust-training-batches-20261212.md)的配套规格，沿用 [ADR-0012](../docs/adr/0012-rust-training-batches.md)。验收归属为 [D8](../issues/batch-008.md)、[D9](../issues/batch-009.md)。
 
+> 2026-12-16 起，主线[仅支持 CUDA 和 CPU](../docs/adr/0012-rust-training-batches.md#设备支持)。下文保留 D8 验收时的设备矩阵和恢复方向，后续无需复测 Metal。
+
 ## 问题与目标
 
 [现行计时](../src/autospire/torch_model/recipe_runtime.py) 将请求准备和已结算历史准备累加，推理服务时间包含主机等待和结果回传。重叠任务的累计时长不能从墙钟中相减求模拟器占比。设备优化还需要与[检查点的结构及词表核对](../src/autospire/training/checkpoint.py) 分离，确保本地验证覆盖正式训练语义。

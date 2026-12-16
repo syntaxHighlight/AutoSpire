@@ -79,7 +79,6 @@ def test_packed_history_discards_padded_readouts() -> None:
     device = default_device()
     model = HistoryEncoder(width=1, heads=1, layers=1, slots=1, output_width=2).to(device)
     layer = model.mingru.layers[0]
-    assert isinstance(layer, nn.Linear)
     with torch.no_grad():
         layer.weight.copy_(torch.tensor([[0.0], [1.0]], dtype=torch.float32, device=device))
         layer.bias.zero_()

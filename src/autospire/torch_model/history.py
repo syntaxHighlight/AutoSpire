@@ -22,7 +22,7 @@ from kernels.torch_device import DeviceColumns, to_device
 from kernels.torch_scene_attention import PackedAttention, prepare_readout_attention
 
 from .frozen_weights import refresh_copy
-from .layers import pad_tokens, policy_linear, policy_norm
+from .layers import module_list, pad_tokens, policy_linear, policy_norm
 from .recipe_embedding import split_packed_rows
 
 
@@ -43,11 +43,10 @@ class HistoryMinGRU(nn.Module):
 
     def __init__(self, width: int, layers: int) -> None:
         super().__init__()
-        self.layers = nn.ModuleList([nn.Linear(width, 2 * width) for _ in range(layers)])
+        self.layers = module_list(nn.Linear(width, 2 * width) for _ in range(layers))
 
     @staticmethod
-    def _project(layer: nn.Module, inputs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        assert isinstance(layer, nn.Linear)
+    def _project(layer: nn.Linear, inputs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         gate, candidate = policy_linear(layer, inputs.float()).chunk(2, dim=-1)
         return gate, candidate
 
@@ -82,7 +81,6 @@ class HistoryMinGRU(nn.Module):
             from kernels._triton_cuda import advance_interleaved
 
             for index, layer in enumerate(self.layers):
-                assert isinstance(layer, nn.Linear)
                 sequence = advance_interleaved(policy_linear(layer, sequence.float()), states[index])
                 # Keep only the last step alive in the online cache.
                 states[index] = sequence[:, -1].clone() if steps > 1 else sequence[:, 0]
@@ -363,7 +361,6 @@ class HistoryEncoder(nn.Module):
         states = []
         layers = self.mingru.layers
         for index, layer in enumerate(layers):
-            assert isinstance(layer, nn.Linear)
             carry = None if initial is None else initial[index]
             norm = self.readout_norm if index == len(layers) - 1 else None
             state, rows = advance_step(layer(rows), carry, norm)

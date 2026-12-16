@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -16,7 +19,7 @@ from autospire.engine.rust_session import (
     _load_rust_library,
     is_rust_sim_fork,
 )
-from autospire.engine.session import EngineOptions, EnginePool, EngineSession
+from autospire.engine.session import EngineOptions, EngineSession
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.engine.transport import EngineError
 from autospire.recipes import RecipeError, RecipeVocabulary
@@ -156,13 +159,24 @@ def test_rust_session_lifecycle_all_characters_and_critic(rust_vocab: RecipeVoca
 
 
 @pytest.mark.skipif(not _rust_library_ready(), reason="compiled libspire_native not present")
-def test_engine_pool_auto_dispatches_rust_session() -> None:
-    async def _run() -> None:
-        opts = EngineOptions(fork=Path("vendor/spire-sim"), repository=REPO_ROOT)
-        async with EnginePool(opts, 2) as pool, await pool.acquire() as lease:
-            assert isinstance(lease.session, RustEngineSession)
+def test_native_catalog_survives_restarting_the_event_loop() -> None:
+    # A previous test loading the allocator on the main thread would hide a cold-start crash.
+    script = dedent("""
+        import asyncio
+        from pathlib import Path
+        from autospire.engine.session import EngineOptions, EnginePool
 
-    asyncio.run(_run())
+        async def load():
+            opts = EngineOptions(fork=Path("vendor/spire-sim"), repository=Path.cwd())
+            async with EnginePool(opts, 1) as pool, await pool.acquire() as lease:
+                catalog = await lease.session.load_catalog()
+                return catalog.plan.table_size
+
+        first = asyncio.run(load())
+        second = asyncio.run(load())
+        assert first == second > 0
+    """)
+    subprocess.run([sys.executable, "-X", "faulthandler", "-c", script], cwd=REPO_ROOT, check=True)
 
 
 def test_published_buffers_and_execution_authority(rust_vocab: RecipeVocabulary) -> None:

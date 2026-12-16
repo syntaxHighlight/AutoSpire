@@ -42,4 +42,4 @@
 ## 范围之外
 
 - 不引入通用 RL 框架（Ray RLlib / TorchRL / Sample Factory / EnvPool）或多进程 IPC。
-- 不替换单进程 `PYTHON_GIL=0` + 共享 Rust arena、流式 `GroupPool`、显式 `ActorGraphs`（不盲目替换为 `torch.compile(mode="reduce-overhead")`）及领域特化 Triton/Metal kernel（`settled_records`、`root_pairs`、`sample_roots`、`SceneAttention*.metal`）。
+- 不替换单进程 `PYTHON_GIL=0` + 共享 Rust arena、流式 `GroupPool`、显式 `ActorGraphs`（不盲目替换为 `torch.compile(mode="reduce-overhead")`）及领域特化 Triton 内核（`settled_records`、`root_pairs`、`sample_roots`）。

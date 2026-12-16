@@ -1,13 +1,38 @@
-
+import asyncio
 from contextlib import ExitStack
 from pathlib import Path
 from runpy import run_path
 
 import pytest
 
+from autospire import benchmark
+
 pytestmark = pytest.mark.slow
 
-StageTimer = run_path(str(Path(__file__).resolve().parents[2] / "scripts/bench_learner.py"))["StageTimer"]
+ROOT = Path(__file__).resolve().parents[2]
+learner = run_path(str(ROOT / "scripts/bench_learner.py"))
+StageTimer = learner["StageTimer"]
+
+
+@pytest.mark.parametrize("command", ["profile-update", "replay"])
+def test_learner_benchmarks_can_use_round_schedule_with_streaming_preset(tmp_path, monkeypatch, command):
+    class Configured(Exception):
+        pass
+
+    async def inspect(model, config, root, *, emit):
+        assert config.rollout_schedule == "round"
+        assert config.max_policy_lag == 0
+        assert config.stream_microbatch_groups is None
+        raise Configured
+
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setattr(benchmark.online, "train_configured_online", inspect)
+    output = tmp_path / "bench"
+    with pytest.raises(Configured):
+        if command == "profile-update":
+            benchmark.main(["online", str(output), "--schedule", "round", "--profile-update"])
+        else:
+            asyncio.run(learner["run"](output, seed=7, groups=1, factors=[1], fusion=False, sync_stages=False))
 
 
 def test_nested_stage_accounting_and_classmethod(monkeypatch):

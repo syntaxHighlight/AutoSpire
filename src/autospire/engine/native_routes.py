@@ -18,28 +18,15 @@ if TYPE_CHECKING:
     from autospire.representation.scene_layout import SceneEncoding, SceneLayout
 
 
-class _Symbols(ct.Structure):
-    _fields_ = [("travel", ct.c_uint32), ("row", ct.c_int32), ("col", ct.c_int32), ("choice", ct.c_uint32)]
-
-
 _OPERATIONS = validate_symbols(OPERATIONS)
 _ROLES = validate_symbols(ROLES)
-_SYMBOLS = _Symbols(_OPERATIONS["travel"], _ROLES["row"], _ROLES["col"], len(OPERATIONS))
 
 
 def install(lib: ct.CDLL) -> None:
-    lib.training_action_routes.argtypes = [
-        ct.c_void_p, ct.c_void_p, ct.POINTER(_Symbols), ct.c_int64, ct.c_bool, ct.c_void_p, ct.c_size_t,
-    ]
-    lib.training_action_routes.restype = ct.c_bool
     lib.training_compact_history.argtypes = [
         ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.POINTER(ct.c_size_t), ct.c_bool,
     ]
     lib.training_compact_history.restype = ct.c_void_p
-    lib.training_select_rows.argtypes = [
-        ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.POINTER(ct.c_size_t), ct.c_bool,
-    ]
-    lib.training_select_rows.restype = ct.c_void_p
     name = "training_drop_history"
     setattr(lib, name, ct.PYFUNCTYPE(None, ct.c_void_p, ct.c_size_t)((name, lib)))
 

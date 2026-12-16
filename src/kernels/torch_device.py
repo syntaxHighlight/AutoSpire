@@ -135,26 +135,22 @@ def host_slab(size: int, device: torch.device) -> torch.Tensor | _PinnedSlab:
     return torch.empty(size, dtype=torch.uint8, device="cpu")
 
 
-_INT_NP_DTYPE = {
+_NP_DTYPE = {
     torch.int32: np.int32,
     torch.int64: np.int64,
+    torch.float32: np.float32,
 }
 
 
 def default_device() -> torch.device:
-    """Select the active compute device, honoring AUTOSPIRE_DEVICE when set."""
-    override = os.environ.get("AUTOSPIRE_DEVICE")
-    if override:
+    """Honor AUTOSPIRE_DEVICE, otherwise prefer CUDA when available."""
+    if override := os.environ.get("AUTOSPIRE_DEVICE"):
         return torch.device(override)
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    return torch.device("cpu")
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def cuda_active(device: torch.device | None = None) -> bool:
-    """Return True when the target (or default) device executes on NVIDIA CUDA."""
-    target = default_device() if device is None else device
-    return target.type == "cuda" and torch.cuda.is_available()
+def cuda_active() -> bool:
+    return default_device().type == "cuda"
 
 
 class DeviceExecutor(ThreadPoolExecutor):
@@ -272,17 +268,6 @@ class ColumnTransfer:
         return DeviceColumns(self.columns, indices + values)
 
 
-def _pack_cuda(parts: list[NDArray[np.generic]], device: torch.device, dtype: torch.dtype) -> tuple[torch.Tensor, ...]:
-    lengths = [part.size for part in parts]
-    result = torch.empty(sum(lengths), device=device, dtype=dtype)
-    if result.numel():
-        host, done = _pinned.acquire(result)
-        np.concatenate(parts, out=host.numpy(), casting="unsafe")
-        result.copy_(host, non_blocking=True)
-        done.record(torch.cuda.current_stream(device))
-    return result.split(lengths)
-
-
 def to_device(
     data: NDArray[np.generic] | Sequence[int] | Sequence[float],
     device: torch.device,
@@ -303,23 +288,12 @@ def to_device(
         copy_from_host_(result, array)
         return result
     if isinstance(data, np.ndarray):
-        arr = data
-        if dtype is not None:
-            target_np = _INT_NP_DTYPE.get(dtype)
-            if target_np is None and dtype == torch.float32:
-                target_np = np.float32
-            if target_np is not None and arr.dtype != target_np:
-                arr = arr.astype(target_np, copy=False)
-        if not arr.flags.writeable:
-            arr = np.array(arr, copy=True, order="C")
-        elif not arr.flags.c_contiguous:
-            arr = np.ascontiguousarray(arr)
-        tensor = torch.from_numpy(arr)
-        if dtype is not None and tensor.dtype != dtype:
-            tensor = tensor.to(dtype=dtype)
-        return tensor if device.type == "cpu" else tensor.to(device=device, non_blocking=True)
-    tensor = torch.tensor(data, dtype=dtype)
-    return tensor if device.type == "cpu" else tensor.to(device=device, non_blocking=True)
+        arr = np.asarray(data, dtype=_NP_DTYPE.get(dtype) if dtype is not None else None, order="C")
+        # NumPy may still mark a reversed singleton dimension as C-contiguous.
+        if not arr.flags.writeable or any(stride < 0 for stride in arr.strides):
+            arr = arr.copy()
+        return torch.as_tensor(arr, dtype=dtype, device=device)
+    return torch.tensor(data, dtype=dtype, device=device)
 
 
 def pack_indices_to_device(
@@ -328,44 +302,17 @@ def pack_indices_to_device(
     *,
     dtype: torch.dtype = torch.long,
 ) -> tuple[torch.Tensor, ...]:
-    """Transfer multiple small 1-D index arrays in a single non-blocking host-to-device copy."""
+    """Return flat index tensors, combining CUDA transfers into a single pinned copy."""
     if not arrays:
         return ()
-    if device.type == "cuda":
-        return _pack_cuda([np.asarray(item).reshape(-1) for item in arrays], device, dtype)
-    np_dtype = _INT_NP_DTYPE[dtype]
-    parts = [np.asarray(item, dtype=np_dtype).reshape(-1) for item in arrays]
-    if len(parts) == 1:
-        return (to_device(parts[0], device, dtype=dtype),)
-    packed = to_device(np.concatenate(parts), device, dtype=dtype)
-    out: list[torch.Tensor] = []
-    cursor = 0
-    for part in parts:
-        stop = cursor + part.size
-        out.append(packed[cursor:stop])
-        cursor = stop
-    return tuple(out)
-
-
-def pack_floats_to_device(
-    arrays: Sequence[NDArray[np.floating]],
-    device: torch.device,
-    *,
-    dtype: torch.dtype = torch.float32,
-) -> tuple[torch.Tensor, ...]:
-    """Transfer multiple small 1-D float arrays in a single non-blocking host-to-device copy."""
-    if not arrays:
-        return ()
-    if device.type == "cuda":
-        return _pack_cuda([np.asarray(item).reshape(-1) for item in arrays], device, dtype)
-    parts = [np.asarray(item, dtype=np.float32).reshape(-1) for item in arrays]
-    if len(parts) == 1:
-        return (to_device(parts[0], device, dtype=dtype),)
-    packed = to_device(np.concatenate(parts), device, dtype=dtype)
-    out: list[torch.Tensor] = []
-    cursor = 0
-    for part in parts:
-        stop = cursor + part.size
-        out.append(packed[cursor:stop])
-        cursor = stop
-    return tuple(out)
+    parts = [np.asarray(item).reshape(-1) for item in arrays]
+    if device.type == "cpu":
+        return tuple(to_device(part, device, dtype=dtype) for part in parts)
+    lengths = [part.size for part in parts]
+    result = torch.empty(sum(lengths), device=device, dtype=dtype)
+    if result.numel():
+        host, done = _pinned.acquire(result)
+        np.concatenate(parts, out=host.numpy(), casting="unsafe")
+        result.copy_(host, non_blocking=True)
+        done.record(torch.cuda.current_stream(device))
+    return result.split(lengths)

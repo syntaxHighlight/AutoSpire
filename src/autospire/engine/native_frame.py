@@ -158,15 +158,17 @@ class BorrowedFrame:
         rows = RecipeRows(len(offsets) - 1, offsets, self.column(1), self.column(2, dtype=np.float32))
         sections = tuple((SECTIONS[k], n) for k, n in self.column(3, 2).tolist())
         edges = _Relations(self, self.view.columns[4].size // 16)
-        actions = _Actions(self, self.view.columns[5].size // 4)
-        routes = RecipeRoutes(actions, None)
         context = self.column(8).tolist()
+        # Selection roots inspect the full domain. Decode their operands in one pass.
+        actions = self.actions() if context else _Actions(self, self.view.columns[5].size // 4)
         if context and actions and all(a.operation in ("select_one", "finish_selection", "cancel") for a in actions):
             minimum, maximum, cancel, _, count, *_ = context
             options = tuple(int(a.operands[0].value) for a in actions if a.operation == "select_one")
             if count or len(set(options)) != len(options):
                 raise EngineError("Ambiguous selection root")
             routes = RecipeRoutes((), RecipeChoice(options, minimum, maximum, True, False, bool(cancel), 0, ()))
+        else:
+            routes = RecipeRoutes(actions, None)
         observed = (previous, self._observed()) if previous is not None else None
         return DecisionRecipes(revision, rows, sections, edges, routes, native_observed=observed, native_frame=self)
 

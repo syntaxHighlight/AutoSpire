@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from math import ceil
 from threading import Condition, Thread
 from time import perf_counter
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from autospire.engine.native_rollout import NativeRollout, Root
 from autospire.engine.session import RecipeChoicePrefix
@@ -261,8 +261,6 @@ async def capture(
                 active.append(root)
         return active, prepared, ended, failed
 
-    use_direct_submit = hasattr(actor, "submit_roots") and "sample_batch" not in getattr(actor, "__dict__", {})
-
     def process_sync(batch: list[Root]) -> None:
         handed_off = False
         try:
@@ -294,44 +292,21 @@ async def capture(
                 engine.submit(selected, feedback)
                 release(len(selected))
 
-            items = [lanes[r.slot].request(r) for r in roots]
-            if use_direct_submit:
-                def on_roots(results: list[tuple[int, Choice | str]]) -> None:
-                    try:
-                        submit(results)
-                    except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
-                        record_error(exc)
-
-                def on_prefixes_done(results: list[tuple[int, Choice | str]]) -> None:
-                    try:
-                        submit(results)
-                    except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
-                        record_error(exc)
-                    finally:
-                        complete_in_flight()
-
-                def on_error(exc: Exception) -> None:
+            def on_roots(results: list[tuple[int, Choice | str]]) -> None:
+                try:
+                    submit(results)
+                except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
                     record_error(exc)
-                    complete_in_flight()
 
-                handed_off = True
-                actor.submit_roots(
-                    items, prepared, on_roots=on_roots, on_prefixes_done=on_prefixes_done, on_error=on_error,
-                )
-            else:
-                def on_sample_done(fut: Future[Any]) -> None:
-                    try:
-                        exc = fut.exception()
-                        if exc is not None:
-                            record_error(exc)
-                    except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
-                        record_error(exc)
-                    finally:
-                        complete_in_flight()
+            def on_prefixes_done(results: list[tuple[int, Choice | str]]) -> None:
+                on_roots(results)
+                complete_in_flight()
 
-                handed_off = True
-                fut = asyncio.run_coroutine_threadsafe(actor.sample_batch(items, prepared, submit=submit), loop)
-                fut.add_done_callback(on_sample_done)
+            actor.submit_roots(
+                [lanes[r.slot].request(r) for r in roots], prepared,
+                on_roots=on_roots, on_prefixes_done=on_prefixes_done, on_error=record_error,
+            )
+            handed_off = True
         except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
             record_error(exc)
         finally:
@@ -381,10 +356,7 @@ async def capture(
                         drain_producers = remaining
                         shrink_to = remaining
                 if shrink_to is not None:
-                    if use_direct_submit:
-                        actor.set_producers(shrink_to)
-                    else:
-                        loop.call_soon_threadsafe(actor.set_producers, shrink_to)
+                    actor.set_producers(shrink_to)
                     if on_producers is not None:
                         loop.call_soon_threadsafe(on_producers, shrink_to)
                 # Split settlement across available workers so large batches settle

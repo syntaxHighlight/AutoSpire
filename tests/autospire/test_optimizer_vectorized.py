@@ -11,7 +11,6 @@ from autospire.training.rloo import RLOOError, _all_finite, _gradient_norm, _pub
 @pytest.fixture(params=[
     "cpu",
     pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
-    pytest.param("mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires Metal")),
 ])
 def device(request: pytest.FixtureRequest) -> str:
     return request.param
@@ -170,7 +169,7 @@ def test_training_weights_reuse_storage_accumulate_fp32_and_skip_absent_experts(
 ) -> None:
     from copy import deepcopy
 
-    from autospire.torch_model.layers import TransformerLayer, TransformerStack, refresh_training_weights
+    from autospire.torch_model.layers import TransformerStack, refresh_training_weights
 
     # Isolate the weight layout from the separately tested residual reduction kernels.
     monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "0")
@@ -179,7 +178,6 @@ def test_training_weights_reuse_storage_accumulate_fp32_and_skip_absent_experts(
         32, 4, 2, 64, expert_layers=(0,), shared_hidden=16, expert_hidden=32, characters=("A", "B", "C"),
     ).to(device)
     first = stack.blocks[0]
-    assert isinstance(first, TransformerLayer)
     with torch.no_grad():
         for name, p in first.named_parameters():
             if "character_experts" in name:

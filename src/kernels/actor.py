@@ -1,4 +1,4 @@
-"""Dispatch CUDA scene and inference kernels without importing Triton on CPU or Metal."""
+"""Dispatch CUDA scene and inference kernels without importing Triton on CPU."""
 
 import os
 

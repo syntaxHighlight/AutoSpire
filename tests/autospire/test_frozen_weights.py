@@ -11,7 +11,7 @@ from autospire import public_decision_pb as wire
 from autospire.config import CriticConfig
 from autospire.critic_inputs import CriticInputs
 from autospire.recipes import DecisionRecipes
-from autospire.torch_model.layers import TransformerLayer, TransformerStack, refresh_training_weights
+from autospire.torch_model.layers import TransformerStack, refresh_training_weights
 from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep, RecipeTargets
 
 
@@ -65,7 +65,7 @@ def _forwards(policy: RecipePolicy, step: RecipeStep) -> tuple[torch.Tensor, ...
         (((step,), (0,), (False,), False),), readout_rows=[history[0]],
         critic_inputs=(CriticInputs(step.decision.revision, None, None, None, None, None),),
     )
-    targets, _ = policy._successor_targets_packed((step,))
+    targets = policy._successor_targets_from_prepared(policy._prepare_teacher_targets((step,)))
     return decision.root_log_probs, history, logits, cached.packed_visible, targets
 
 
@@ -82,7 +82,6 @@ def test_frozen_forwards_reuse_compute_weights_after_update() -> None:
     assert not policy._frozen_cache_valid
     assert set(policy.state_dict()) == keys
     block = policy.scene.blocks[0]
-    assert isinstance(block, TransformerLayer)
     layers = (block.self_attention.out_proj, block.feed_forward_in, block.feed_forward_out)
     copies = [layer.frozen_weight for layer in layers]
     embedding = policy.entities._frozen_embedding
@@ -123,7 +122,6 @@ def test_migration_rebuilds_active_cache_on_destination() -> None:
     new = policy.entities._frozen_embedding
     assert new is not None and new is not old and new.device == policy.device
     block = policy.scene.blocks[0]
-    assert isinstance(block, TransformerLayer)
     projection = block.self_attention.out_proj.frozen_weight
     assert projection is not None and projection.device == policy.device
 
@@ -135,17 +133,18 @@ def test_ema_refreshes_and_restores_embedding_in_place() -> None:
     assert teacher is not None
     cache = teacher.entities._frozen_embedding
     assert cache is not None
-    before, _ = policy._successor_targets_packed((step,))
+    prepared = policy._prepare_teacher_targets((step,))
+    before = policy._successor_targets_from_prepared(prepared)
     with torch.no_grad():
         policy.entities.embedding.weight.add_(1)
     policy.advance_scene_ema(0.5)
     assert teacher.entities._frozen_embedding is cache
     torch.testing.assert_close(cache, (snapshot["entities.embedding.weight"] + 0.5).bfloat16())
-    after, _ = policy._successor_targets_packed((step,))
+    after = policy._successor_targets_from_prepared(prepared)
     assert not torch.equal(before, after)
     policy.load_scene_ema_parameters(snapshot)
     assert teacher.entities._frozen_embedding is cache
-    restored, _ = policy._successor_targets_packed((step,))
+    restored = policy._successor_targets_from_prepared(prepared)
     torch.testing.assert_close(restored, before)
 
 
@@ -252,7 +251,6 @@ def test_training_weights_avoid_microbatch_projection_casts_and_concatenations(d
         )
     assert not torch.allclose(frozen_out, cached_out)
     for layer in stack.blocks:
-        assert isinstance(layer, TransformerLayer)
         layer.training_weights = None
     with torch.no_grad():
         eager_out = stack.packed(

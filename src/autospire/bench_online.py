@@ -315,6 +315,9 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
 def format_run_summary(label: str, bench: Row, gpu_summary: Row | None = None, setup: Row | None = None) -> str:
     """Format one completed online benchmark run into a compact multi-line report."""
     env = (setup or {}).get("environment") or bench.get("environment") or {}
+    device = env.get("device", "unknown")
+    hardware = env.get("accelerator") or env.get("architecture")
+    description = f"{device} ({hardware})" if hardware else device
     mem = bench.get("memory") or {}
     vis = bench.get("critic_visible")
     win = (gpu_summary or {}).get("window") or {}
@@ -322,7 +325,7 @@ def format_run_summary(label: str, bench: Row, gpu_summary: Row | None = None, s
     gib = 1024**3
     lines = [
         f"=== {label} ===",
-        f"  GPU: {env.get('accelerator', 'unknown')} | rounds={bench.get('measured_rounds')} "
+        f"  Device: {description} | rounds={bench.get('measured_rounds')} "
         f"(warmup={bench.get('warmup_rounds')}, drain={bench.get('drain_rounds')}) | "
         f"opening={str(bench.get('opening_sha256', ''))[:12]}",
         f"  Throughput: {bench['committed_policy_decisions_per_second']:.1f} dec/s "
@@ -331,7 +334,7 @@ def format_run_summary(label: str, bench: Row, gpu_summary: Row | None = None, s
         f"capture={bench['capture_seconds']:.2f}s update={bench['update_seconds']:.2f}s "
         f"overlap={bench['capture_update_overlap_seconds']:.2f}s",
     ]
-    if "mean_group_lag" in bench:
+    if bench.get("configuration", {}).get("rollout_schedule") == "streaming":
         lines.append(
             f"  Streaming: mean_lag={bench['mean_group_lag']:.2f} max_lag={bench['max_group_lag']} "
             f"vtrace_eps={bench.get('vtrace_episodes', 0)}"
@@ -353,10 +356,10 @@ def format_run_summary(label: str, bench: Row, gpu_summary: Row | None = None, s
             parts.append(f"vram={win['memory.used']:.0f}MiB")
         if parts:
             lines.append("  Telemetry: " + " ".join(parts))
-    lines.append(
-        f"  Memory: peak_vram_alloc={mem.get('round_peak_active_bytes', 0) / gib:.2f}GiB "
-        f"peak_rss={bench.get('process_peak_rss_bytes', 0) / gib:.2f}GiB"
-    )
+    memory = [f"peak_rss={bench.get('process_peak_rss_bytes', 0) / gib:.2f}GiB"]
+    if device.partition(":")[0] == "cuda" and "round_peak_active_bytes" in mem:
+        memory.append(f"peak_vram_alloc={mem['round_peak_active_bytes'] / gib:.2f}GiB")
+    lines.append("  Memory: " + " ".join(memory))
     return "\n".join(lines)
 
 

@@ -33,7 +33,7 @@ from autospire.torch_model.critic import (
     hl_gauss_expected_value,
     hl_gauss_targets,
 )
-from autospire.torch_model.layers import TransformerLayer, policy_norm
+from autospire.torch_model.layers import policy_norm
 from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep, RecipeTargets
 from autospire.training._support import memory_active
 from autospire.training.critic_credit import CriticCreditStep
@@ -213,7 +213,6 @@ def test_critic_has_independent_definition_transformer_and_readout_widths(readou
                           _moves((1,), (0,)), _rooms((1,), (1,)))
 
     block = model.transformer.blocks[0]
-    assert isinstance(block, TransformerLayer)
     assert block.feed_forward_in.weight.shape == (2 * 28, 16)
     assert block.feed_forward_out.weight.shape == (16, 28)
     assert isinstance(model.definition_projection, nn.Linear)

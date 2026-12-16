@@ -9,8 +9,6 @@ from numpy.typing import NDArray
 
 from kernels.torch_affine_scan import affine_scan
 
-_DEVICES = (torch.device("cpu"),)
-
 
 def _oracle(
     gate: torch.Tensor, candidate: torch.Tensor, state: torch.Tensor, cotangent: torch.Tensor,
@@ -67,36 +65,34 @@ def _assert_oracle(
         np.testing.assert_allclose(actual_np, reference, atol=3e-5, rtol=5e-4)
 
 
-@pytest.mark.parametrize("device", _DEVICES)
 @pytest.mark.parametrize("length", [1, 2, 7, 64, 65, 129, 1025])
 @pytest.mark.parametrize("final_only", [False, True])
 def test_hidden_and_all_three_vjps_match_independent_oracle(
-    device: torch.device, length: int, final_only: bool,
+    length: int, final_only: bool,
 ) -> None:
     shape = (2, length, 8)
-    gate = torch.tensor([-1000.0, -40.0, -8.0, 0.0, 8.0, 40.0, 1000.0, 1.0], dtype=torch.float32, device=device).expand(shape)
+    gate = torch.tensor([-1000.0, -40.0, -8.0, 0.0, 8.0, 40.0, 1000.0, 1.0], dtype=torch.float32).expand(shape)
     candidate = torch.tensor(
-        [-1000.0, -10.0, -0.001, 0.0, 0.001, 1.0, 1e4, 1.0], dtype=torch.float32, device=device,
+        [-1000.0, -10.0, -0.001, 0.0, 0.001, 1.0, 1e4, 1.0], dtype=torch.float32,
     ).expand(shape)
-    state = torch.tensor([[1.0, -0.5, 0.25, 1.5, -1.0, 0.5, 0.75, 2.0]] * 2, dtype=torch.float32, device=device)
+    state = torch.tensor([[1.0, -0.5, 0.25, 1.5, -1.0, 0.5, 0.75, 2.0]] * 2, dtype=torch.float32)
     rng = np.random.default_rng(802 + length)
-    cotangent = torch.from_numpy(rng.normal(size=shape).astype(np.float32)).to(device)
+    cotangent = torch.from_numpy(rng.normal(size=shape).astype(np.float32))
     if final_only:
-        mask = torch.arange(length, device=device)[None, :, None] == length - 1
+        mask = torch.arange(length)[None, :, None] == length - 1
         cotangent = torch.where(mask, cotangent, torch.zeros_like(cotangent))
     _assert_oracle(gate, candidate, state, cotangent)
 
 
-@pytest.mark.parametrize("device", _DEVICES)
-def test_large_steady_candidate_roundoff_is_bounded_in_input_scale(device: torch.device) -> None:
+def test_large_steady_candidate_roundoff_is_bounded_in_input_scale() -> None:
     # FP32 hidden at scale 1e4 has an ulp near 1e-3. Its use in p-previous
     # can give tiny gate VJPs that absolute 3e-5 cannot resolve. Compare all
     # outputs and analytic VJPs in units of the candidate's scale instead.
     shape = (2, 129, 1)
-    gate = torch.ones(shape, dtype=torch.float32, device=device)
-    candidate = torch.full(shape, 1e4, dtype=torch.float32, device=device)
-    state = torch.ones((2, 1), dtype=torch.float32, device=device)
-    cotangent = torch.from_numpy(np.random.default_rng(86).normal(size=shape).astype(np.float32)).to(device)
+    gate = torch.ones(shape, dtype=torch.float32)
+    candidate = torch.full(shape, 1e4, dtype=torch.float32)
+    state = torch.ones((2, 1), dtype=torch.float32)
+    cotangent = torch.from_numpy(np.random.default_rng(86).normal(size=shape).astype(np.float32))
     expected = _oracle(gate, candidate, state, cotangent)
     output, gradients = _scan_with_vjp(gate, candidate, state, cotangent)
     for actual, reference in zip((output, *gradients), expected, strict=True):
@@ -105,26 +101,24 @@ def test_large_steady_candidate_roundoff_is_bounded_in_input_scale(device: torch
         )
 
 
-@pytest.mark.parametrize("device", _DEVICES)
-def test_saturated_gate_gradient_does_not_cancel_to_zero(device: torch.device) -> None:
-    gate = torch.tensor([[[40.0, -40.0]]], dtype=torch.float32, device=device, requires_grad=True)
+def test_saturated_gate_gradient_does_not_cancel_to_zero() -> None:
+    gate = torch.tensor([[[40.0, -40.0]]], dtype=torch.float32, requires_grad=True)
     candidate = torch.ones_like(gate)
-    state = torch.zeros((1, 2), dtype=torch.float32, device=device)
+    state = torch.zeros((1, 2), dtype=torch.float32)
     (gradient,) = torch.autograd.grad(affine_scan(gate, candidate, state).sum(), (gate,))
     # Allclose's absolute tolerance would otherwise allow an incorrect zero VJP.
     reference = 1.5 * np.exp(-40.0) / (1.0 + np.exp(-40.0)) ** 2
     np.testing.assert_allclose(gradient.detach().cpu().numpy(), reference, atol=0.0, rtol=5e-5)
 
 
-@pytest.mark.parametrize("device", _DEVICES)
-def test_noncontiguous_primals_and_cotangent_match_oracle(device: torch.device) -> None:
+def test_noncontiguous_primals_and_cotangent_match_oracle() -> None:
     rng = np.random.default_rng(84)
     gate, candidate = (
-        torch.from_numpy(rng.normal(size=(2, 14, 16)).astype(np.float32)).to(device)[:, ::2, ::2]
+        torch.from_numpy(rng.normal(size=(2, 14, 16)).astype(np.float32))[:, ::2, ::2]
         for _ in range(2)
     )
-    state = torch.from_numpy(rng.normal(size=(2, 16)).astype(np.float32)).to(device)[:, ::2]
-    cotangent = torch.from_numpy(rng.normal(size=(7, 2, 8)).astype(np.float32)).to(device).transpose(0, 1)
+    state = torch.from_numpy(rng.normal(size=(2, 16)).astype(np.float32))[:, ::2]
+    cotangent = torch.from_numpy(rng.normal(size=(7, 2, 8)).astype(np.float32)).transpose(0, 1)
     assert not gate.is_contiguous()
     assert not candidate.is_contiguous()
     assert not state.is_contiguous()
@@ -132,14 +126,13 @@ def test_noncontiguous_primals_and_cotangent_match_oracle(device: torch.device) 
     _assert_oracle(gate, candidate, state, cotangent)
 
 
-@pytest.mark.parametrize("device", _DEVICES)
-def test_repeated_scan_and_vjp_keep_initial_state_live(device: torch.device) -> None:
+def test_repeated_scan_and_vjp_keep_initial_state_live() -> None:
     rng = np.random.default_rng(85)
     gate, candidate, cotangent = (
-        torch.from_numpy(rng.normal(size=(2, 9, 5)).astype(np.float32)).to(device)
+        torch.from_numpy(rng.normal(size=(2, 9, 5)).astype(np.float32))
         for _ in range(3)
     )
-    state = torch.from_numpy(rng.normal(size=(2, 5)).astype(np.float32)).to(device)
+    state = torch.from_numpy(rng.normal(size=(2, 5)).astype(np.float32))
     for shift in (3.0, 6.0):
         initial = state + shift
         _assert_oracle(gate, candidate, initial, cotangent)

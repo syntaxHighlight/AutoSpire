@@ -14,9 +14,9 @@ python3 vendor/spire-sim/tools/build_campaign.py
 
 [原生模块](../vendor/spire-sim/spire_native/src/training/) 从分段公开帧生成稀疏记录、关系、候选和特权列。地图和牌组按模拟器版本缓存。[原生 Rollout](../vendor/spire-sim/spire_native/src/training/rollout.rs) 按并发上限批量开局，在 Rust 工作线程中执行动作、强制步骤和失败重试。每个槽位同时只借出一个决策，反馈绑定原生帧和槽位。等待工作池、执行多选前缀时释放调度状态锁。Actor 按设备读回顺序交还普通根与失败根，多选槽位各自推进合法前缀，只有完整提交才追加训练步。Python 保留组计划、采样键、策略版本和设备调度，按批交接，检查训练步与原生执行路径和联合概率的一致性。诊断采集和独立会话继续使用[采集池](../src/autospire/engine/native_pool.py)。
 
-[原生帧](../src/autospire/engine/native_frame.py)按需暴露关系和动作。Rust 计算可见域、叶子折叠、归属、地图传播和边地址，给策略、后继监督和价值路径提供同源列。整轮的帧、布局、编码和紧凑历史 CSR 由 RoundArena 持有。最后一个借用视图释放后，后台线程回收整轮，队列最多额外容纳一轮。32 槽及以上分四路析构，`reclaim_stats` 记录从开始回收到所有分片释放完毕的耗时，不计排队。[Slab 打包器](../src/autospire/engine/native_slab.py)将整数列和权重写入 PyTorch 分配的连续主机内存，CPU 和 Metal 使用普通主机内存。CUDA 按设备和 2 的幂容量复用锁页槽，传输对象和主机视图均已释放且最后一次异步拷贝的事件已完成才可覆盖。CUDA Graph 捕获与锁页分配、池内事件查询互斥。设备线程只绑定已准备好的列，Actor 的 CUDA 流优先级为 -1，Learner 为 0。
+[原生帧](../src/autospire/engine/native_frame.py)按需暴露关系和动作。Rust 计算可见域、叶子折叠、归属、地图传播和边地址，给策略、后继监督和价值路径提供同源列。整轮的帧、布局、编码和紧凑历史 CSR 由 RoundArena 持有。最后一个借用视图释放后，后台线程回收整轮，队列最多额外容纳一轮。32 槽及以上分四路析构，`reclaim_stats` 记录从开始回收到所有分片释放完毕的耗时，不计排队。[Slab 打包器](../src/autospire/engine/native_slab.py)将整数列和权重写入 PyTorch 分配的连续主机内存，CPU 使用普通主机内存。CUDA 按设备和 2 的幂容量复用锁页槽，传输对象和主机视图均已释放且最后一次异步拷贝的事件已完成才可覆盖。CUDA Graph 捕获与锁页分配、池内事件查询互斥。设备线程只绑定已准备好的列，Actor 的 CUDA 流优先级为 -1，Learner 为 0。
 
-CUDA 原生训练按并发数预留 FP32 MinGRU 状态和读出，重试和终局回收槽位。BF16 [Actor 整图](../src/autospire/torch_model/actor_graph.py)按 16、32 个根决策分桶，每桶两套锁页输入与结果缓冲。打包线程可在设备重放上一批时写下一批。图内使用定长 CSR、最多三级折叠和三跳地图传播。超出容量或并行封存后未命中的批次通过同一状态池直接执行。仅需继续多选的决策复制上下文与实体键。独立评估、CPU 和 Metal 仍按局持有历史。
+CUDA 原生训练按并发数预留 FP32 MinGRU 状态和读出，重试和终局回收槽位。BF16 [Actor 整图](../src/autospire/torch_model/actor_graph.py)按 16、32 个根决策分桶，每桶两套锁页输入与结果缓冲。打包线程可在设备重放上一批时写下一批。图内使用定长 CSR、最多三级折叠和三跳地图传播。超出容量或并行封存后未命中的批次通过同一状态池直接执行。仅需继续多选的决策复制上下文与实体键。独立评估和 CPU 训练按局持有历史。
 
 更新原生库后按上方命令重新构建。当前训练 ABI 和规则指纹已变化，旧检查点不能续训。强制步骤不占策略预算，超时或取消在步骤之间检查，失败的局不能作为终局。在线训练的组摘要和轮末指标由单个后台线程按顺序写入，提交事件可能早于文件可读，退出训练前排空。检查点仍同步落盘。
 
@@ -84,11 +84,13 @@ C# 对拍引擎声明 `ready.run_reuse_version=2`、`ready.automatic_advance_ver
 
 ## 整局 RLOO 训练
 
+训练和评估[仅维护 CUDA 与 CPU](adr/0012-rust-training-batches.md#设备支持)。不设置 `AUTOSPIRE_DEVICE` 时优先使用 CUDA，CUDA 不可用时使用 CPU。显式设备名由 PyTorch 解析，例如 `cpu`、`cuda` 或 `cuda:1`。
+
 主线在线采样和训练重算共用 Rust 生成的数值记录。模型在启动时绑定原生定义目录和配方词表（`install_recipe_vocabulary` 一次握手确认），并按 `trainingSeed` 初始化第 0 轮检查点。内存中保留正在更新的一轮轨迹，启用流水线时额外保留至多一轮待更新轨迹。训练落盘轮次指标、事件流与检查点。 [当前配方契约](../specs/rust-training-batches-20261212.md)
 
 `autospire model-info` 只读显示模型面板，包括精度、模型结构及各模块的参数量和占比。添加 `--vocabulary-from <检查点目录>` 可从权重文件头读取词表大小，计算完整参数量。
 
-`autospire preview` 从 YAML 或 JSON 导出 Netron 可读的模块结构图，默认保存到 `.local/previews/<模型名>-training.netron`。用 `--view sampling` 查看在线采样路径，加 `--extra preview` 和 `--open` 在浏览器打开本机 Netron，导出可独立于引擎和 MLX 完成。 [Netron](https://github.com/lutzroeder/netron)
+`autospire preview` 从 YAML 或 JSON 导出 Netron 可读的模块结构图，默认保存到 `.local/previews/<模型名>-training.netron`。用 `--view sampling` 查看在线采样路径，加 `--extra preview` 和 `--open` 在浏览器打开本机 Netron，导出无需启动引擎或加载模型权重。 [Netron](https://github.com/lutzroeder/netron)
 
 ```sh
 uv run --project . --locked --extra preview autospire preview --open
@@ -132,7 +134,7 @@ CUDA 在线训练将行为策略的摘要和可见实体按决策顺序写入[�
 | 训练 | `rolloutSchedule` | 默认 `round`。可选 `streaming` 要求 lag 上限为 1 或 2，并发为组大小的整数倍且不超过每次更新的总局数。 |
 | 训练 | `maxPolicyLag` | 已提交优化器更新数的滞后上限，默认 0，设为 1 启用下一轮预取；正值时须配置 `ppoClipEpsilon`。 |
 | 训练 | `rolloutBatchSize`、`rolloutBatchWorkLimit`、`rolloutBatchWaitMilliseconds` | 就绪决策的目标批宽、工作量上限和凑批等待。 |
-| 训练 | `trainingMemoryBudgetMiB` | RLOO 更新的设备活跃内存估算上限（CUDA 默认取显存的 70%，上限 16384 MiB，CPU 默认 12288 MiB）。 |
+| 训练 | `trainingMemoryBudgetMiB` | RLOO 更新的设备活跃内存估算上限（CUDA 默认取设备总显存的 85%，CPU 默认 12288 MiB）。 |
 | 训练 | `optimizer`、`learningRate`、`weightDecay`、`maxGradNorm` | 统一使用 Moonlight Muon + 伴随 AdamW，共用基础学习率、解耦权重衰减（默认 0.01）、学习率调度与全局梯度裁剪。 |
 | 训练 | `ppoClipEpsilon`、`updateEpochs` | 双向 PPO 比率裁剪 $\epsilon$ 与同轮更新 Epoch 数（默认 `1`；`updateEpochs > 1` 须启用 `ppoClipEpsilon`）。 |
 | 训练 | `policyReduction`、`advantageNormFloor`、`combatEntropyWeight`、`betweenCombatEntropyWeight` | 策略损失规约（默认 `balancedByPhase`）、按阶段保底 RMS 优势缩放下限与分域精确熵权重。 |
@@ -143,11 +145,27 @@ CUDA 在线训练将行为策略的摘要和可见实体按决策顺序写入[�
 
 ### 训练面板、调试与检查点恢复
 
-交互终端在 stderr 显示中文训练面板，历次训练和评估事件写入实验目录下的 `events.jsonl`。运行内置零依赖本地 Web 面板（按偏移量增量直读 `events.jsonl`）：
+交互终端在 stderr 显示中文训练面板，历次训练和评估事件写入实验目录下的 `events.jsonl`。本地 Web 面板按偏移量增量直读 `events.jsonl`，浏览器通过 CDN 加载 ECharts。
 
 ```sh
 uv run --project . --locked autospire dashboard --host 127.0.0.1 --port 7860
 ```
+
+面板还可以用 `--dir` 指向单个实验或包含多个实验的目录。独立评估从持久目录读取最新完整检查点和训练配置，默认使用训练角色、进阶 0、每角色相同的 32 个留出种子和固定动作采样种子 0。结果写入新目录的 `summary.json`、`events.jsonl` 和分角色评估证据，检查点与课程状态保持不变。
+
+```sh
+uv run --project . --locked autospire eval "$store" held-out --count 32 --ascension 0 --character Ironclad --character Silent
+```
+
+#### 如何读取训练诊断
+
+轮次提交事件和 `rollouts/attempt-*/metrics.json` 的 `summary` 共用以下字段。统计覆盖整轮，按样本累积，跨微批合并。多 epoch 只统计首次更新前的模型。没有样本、分母为零或相关系数无定义时，对应统计为 `null`。
+
+- `credit_diagnostics.combat` 和 `credit_diagnostics.between_combat` 记录战斗和非战斗。优势取 RMS 归一化前的值，保留平局，排除强制步骤与纯辅助轨迹。Critic 预测、偏差、MAE 和标准差覆盖全部价值训练步骤，目标为最终得分减去当前步前的得分。标准差按总体计算。
+- 先看 `rloo_gae_rms_ratio` 比较整局与局部优势强度，再看 `mixed_gae_conflict_fraction` 和 `gae_reversed_mass_fraction`。前者只在混合优势与局部优势均非零时统计异号比例，后者以全部局部优势绝对值之和为分母。局部优势直接取自 GAE 或 V-trace 策略递推。预热时仍记录它，实际混合权重为零。
+- `by_progress` 按决策前原生进度分数的 5%、15%、50% 分界统计 Critic EV，边界归入较高桶。`by_length` 按整条轨迹的已结算步数分为 1–128、129–256、257–512、513 以上，按有效选择统计四种优势 RMS。两者都在 `credit_diagnostics` 内，合并战斗与非战斗。
+- `policy_lag_diagnostics` 使用实际优化器更新差作为键，仅记录有 CISPO 策略决策的桶。截断率和假设使用 PPO 时的舍弃率只以非零优势决策为分母，ESS 比例使用截断后权重和全部桶内策略决策。未配置 PPO ε 时舍弃率为 `null`。这些统计不能直接衡量梯度贡献或算法优劣。
+- Colab 正式训练和续训用 `AUTOSPIRE_GPU_TELEMETRY=1` 启用 NVIDIA 采样。`summary.gpu` 覆盖上一次采样汇总至本轮提交之间的时间，首轮包含初始化。`gpu-summary.json` 汇总整个训练进程的样本。基准的 GPU 均值沿用其测量窗口。
 
 `train --debug-validation` 会在同版轮次按训练批次重算完整动作的 logP 并与在线采样记录比较（默认容差 `0.005`）。正常训练在更新前验证归约目标、累积梯度和候选优化器状态的有限性。
 

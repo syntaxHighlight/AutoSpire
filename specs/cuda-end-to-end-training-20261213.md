@@ -49,7 +49,7 @@
 1. **US-1（Lag 1 并行零阻塞）**：作为 CUDA 在线训练执行器，我希望 Actor 采样与 Learner 更新在独立 CUDA Stream 与锁页 H2D 上真正并行，不再因默认流串行导致 Learner 减速 ~20% 或 Actor 回读长尾。
 2. **US-2（Learner 低发射高吞吐）**：作为 RLOO Learner，我希望单轮更新（~3,700 决策）在 8 GiB 显存预算内以更少物理微批（Critic ≤ 4 批、策略 ≤ 8 批）、零冗余权重重铸和向量化算子完成 Critic 目标准备、Critic 反向、策略反向与参数发布。
 3. **US-3（Actor 满流水线供给）**：作为在线采集与调度器，我希望事件循环不被同步结算阻塞、下一批全部 CPU 打包与上一批 GPU 采样充分重叠、设备线程只执行轻量 GPU 发射与回读。
-4. **US-4（算法与跨后端不变式）**：作为训练维护者，我希望全部优化开启后，RLOO/PPO/HL-Gauss/PCGrad/Lag≤1 语义、非有限更新原子回滚、行为 logP 审计、检查点恢复及 Metal/CPU 完整路径保持不变。
+4. **US-4（算法与跨后端不变式）**：作为训练维护者，我希望全部优化开启后，RLOO/PPO/HL-Gauss/PCGrad/Lag≤1 语义、非有限更新原子回滚、行为 logP 审计、检查点恢复及 CPU 参考路径保持不变。
 5. **US-5（可复现端到端验收）**：作为项目维护者，我希望获得无探针多种子 L4 实测报告与清晰的目标机（G4/A100）外推边界，以量化验证端到端有效提交吞吐与 GPU 利用率提升。
 
 ## 实现决策
@@ -58,7 +58,7 @@
 - **训练算法语义**：整局 RLOO、PPO 裁剪、分域熵正则、双时间尺度 HL-Gauss Critic、非对称 PCGrad 的原始逻辑批边界（`pcgrad_stops`）、EMA 场景教师更新频率、Moonlight Muon + Companion AdamW 数学、行为版本滞后上限 `maxPolicyLag <= 1`、固定组号/开局/随机流、完整在线局与终局校验均不得改变。
 - **后继读出精度**：后继末层读出保持 FP32 精度语义（沿用 [ADR-0008](../docs/adr/0008-recipe-action-and-successor-passes.md) 与 [ADR-0010](../docs/adr/0010-shared-mlx-training-backends.md)），Triton 2D 分块读出核须支持 FP32 计算与归约。
 - **事务回滚与错误拒绝**：`_publish_update` 遇到非有限参数/优化器状态或步进异常时必须原子恢复参数与优化器状态（`tests/autospire/test_rloo.py` 回归覆盖）；在线基准继续拒绝任何失败、重试、截断或日志不一致样本。
-- **跨后端与检查点契约**：不改变训练词表指纹与检查点格式；Metal 与 CPU 路径保留完整训练与评估能力；CUDA 专用核与缓冲策略隔离在设备分支内。
+- **跨后端与检查点契约**：不改变训练词表指纹与检查点格式；[CUDA 和 CPU](../docs/adr/0012-rust-training-batches.md#设备支持) 共享训练与评估语义；CUDA 专用核与缓冲策略隔离在设备分支内。
 
 ### 关键工程约束
 - **并发流与图捕获边界**：Actor 与 Learner 各自在独立非默认 CUDA Stream 执行；Lag 1 仍维持首轮预热、首次更新前封存 CUDA Graph 的规则（并行期间只重放不捕获）；权重发布（`freeze_weights` / `load_weights` / `_refresh_frozen_cache`）通过 `torch.cuda.Event` 建立流间先后关系，不调用全局 `torch.cuda.synchronize()` 阻塞另一线程。
@@ -92,10 +92,10 @@
 - [ ] **US-1 & US-3 / `perf-054`**：`_observed_sections` CSR 差分下沉至 `vendor/spire-sim` Rust 原生层并实施 12 vCPU 主机线程预算；L4 Lag 1 相对 Lag 0 的更新墙钟退化从 +41% 压至 ≤ +12%，Lag 1 未覆盖等待降幅 ≥ 50%。
 - [x] **US-2 / `perf-055`**：`scripts/bench_learner.py` 补齐全阶段无漏计拆解（未计占比 < 5%）；缓存 `PreparedHistory` 并优化 Learner 历史编码与 Critic Pass 1（8 层 `no_grad` 主干与打包），L4 固定轨迹独立更新从 4.559 s 压至 ≤ 2.8 s，峰值显存 ≤ 8 GiB。
 - [ ] **US-2 & US-3 / `perf-056`**：`SceneEncoder` Triton 核补齐反向并接入训练路径，单策略微批 Kineto CUDA 活动 ≤ 1,500；Actor `_encode_settled_vectors` + `encode_steps` + `extend_recurrent_packed` 融合/向量化，`bench_root.py` 历史推进 ≤ 1.5 ms、非主干合计 ≤ 4.5 ms。
-- [ ] **US-4 & US-5 / `perf-052`**：L4 20M BF16 无探针多种子（≥ 3 种子）验收通过，Lag 1 有效提交吞吐目标 ≥ 900 决策/s（Lag 0 ≥ 500 决策/s），Lag 1 相对 Lag 0 更新退化 ≤ 12%，GPU 活动率显著抬升；Metal 短轮、5 角色评估与检查点恢复全通过；完整报告写入 `reports/`。
+- [ ] **US-4 & US-5 / `perf-052`**：L4 20M BF16 无探针多种子（≥ 3 种子）验收通过，Lag 1 有效提交吞吐目标 ≥ 900 决策/s（Lag 0 ≥ 500 决策/s），Lag 1 相对 Lag 0 更新退化 ≤ 12%，GPU 活动率显著抬升；短轮训练、5 角色评估与检查点恢复全通过；完整报告写入 `reports/`。
 - [x] **US-1 & US-4 / `perf-057`**：以幂等 `__del__` 替代 `NativeFrame`/`NativeTrajectory` 的 `weakref.finalize` 并落地受控 GC 策略；L4 Lag 1 更新期 GC 交集降至 ≤ 0.2 s，并发 48 日志中 `weakref.finalize` `RecursionError` 为 0，10 轮 RSS 稳定。
 - [ ] **US-3 / `perf-058`**：消除 `RecipeActor` 每决策 `_prepare_root` 往返与 `_prepare_executor` 队头阻塞，改用流水线感知补齐截止时间并合并根批 H2D；L4 Lag 1 6 轮批次数降至 ≤ 1,550（均宽 ≥ 15）、采集吞吐 ≥ 880 决策/s，`bench_root.py` 非主干 ≤ 4.8 ms。
-- [ ] **US-4 & US-5 / `perf-059`**：L4 同机多种子对照与并发 48 复验全通过，Lag 1 目标 ≥ 850–900 决策/s、Lag 0 ≥ 600 决策/s，Metal 回归与恢复通过，远程实例已释放并写入最终验收报告。
+- [ ] **US-4 & US-5 / `perf-059`**：L4 同机多种子对照与并发 48 复验全通过，Lag 1 目标 ≥ 850–900 决策/s、Lag 0 ≥ 600 决策/s，本地回归与恢复通过，远程实例已释放并写入最终验收报告。
 - [ ] **US-1 & US-3 / `perf-060`**：将 `batch` 释放卸载到空闲 `learner` 线程并消除 Lag 1 采集期每轮 ~700 ms STW `gc.collect()` 停顿；将 `_prepare_root` 并入 `_settle_reply` 并修正 `_schedule` 宽 1 瞬发，使 L4 Lag 1 `dev - sample` ≤ 1.5 s、`pack_svc` ≤ 3.8 ms、批数 ≤ 1,650（均宽 ≥ 14.5）、采集 ≥ 880 决策/s、有效提交 ≥ 860–900+ 决策/s。
 
 ## 第二轮收敛规格（2026-12-13 审查与深度归因）
@@ -133,7 +133,7 @@
    - 第二轮将 `prepare_workers` 收紧至 1 后，`RecipeActor.__call__`（`recipe_runtime.py:208-210`）仍提交 ~23,000 次/6 轮单决策 `_prepare_root` 到与关键路径 `_prepare_batch`（`L475`）共用的单线程 FIFO 队列，叠加固定 `refill = 0.5 * sample_time` 与 2 ms 等待窗，使批次数从 ~1,650 暴增至 **2,055–2,158（+31%）**、均宽仅 **10.7**、小批（1–4）占 **34%**。
    - 将 `_prepare_root` 从 `_prepare_executor` 拆离（并入结算阶段或 `_prepare_batch` 批量执行），使 `_prepare_executor` 专用于批打包；`_schedule` 改为基于滚动 `sample_time - pack_time` 的流水线感知补齐截止时间；并将 `prepare_root_batch` → `_sample` 中的 10–12 次零散 H2D 合并为 ≤ 3 次整包传输，精简 `sample_roots_arrays` 发射。
 3. **第三轮 L4 同机多种子验收与工程收口（`perf-059`）**：
-   - 在 L4 上同机对照 Round 2 vs Round 3（Lag 0/1 各 ≥ 3 种子），专项复验并发 48 确认 `weakref` 异常为 0 与 RSS 稳定，完成 Metal 回归与恢复验证，释放远程实例并输出 `reports/cuda-end-to-end-training-round3-20261213.md` / `.json`。
+   - 在 L4 上同机对照 Round 2 vs Round 3（Lag 0/1 各 ≥ 3 种子），专项复验并发 48 确认 `weakref` 异常为 0 与 RSS 稳定，完成本地回归与恢复验证，释放远程实例并输出 `reports/cuda-end-to-end-training-round3-20261213.md` / `.json`。
 
 ## 第四轮精准收口规格（消除 Lag 1 轮边界 700 ms STW 停顿与打包回流归零）
 
@@ -150,7 +150,7 @@
 
 - 不放宽 `maxPolicyLag > 1`、不引入多机分布式或跨轮混版本策略。
 - 不改变 20M 模型结构规模（53M/80M 属 Phase 4）或机制标签提取（属 Phase 5）。
-- 不牺牲检查点可恢复性、行为审计、终局校验或 Metal/CPU 完整路径。
+- 不牺牲检查点可恢复性、行为审计、终局校验或 CPU 参考路径。
 
 ## 补充说明
 

@@ -336,7 +336,6 @@ class RecipeStep:
         scene = self.prepared.scene if self.prepared is not None else scene_layout(self.decision)
         encoding = self.prepared.encoding if self.prepared is not None else scene.actor_encoding()
         native_obs = self.after.native_observed
-        has_root_choice = routes.choice is not None
         if (
             self.targets._from_native
             and native_obs is not None
@@ -346,15 +345,12 @@ class RecipeStep:
             from autospire.engine.native_settle import settle_step as native_settle_step
 
             choice = routes.choice
-            if choice is None and self.command_ordinal < len(routes.actions):
-                # Native action routes never attach a choice on _Actions; check choice only for non-native.
-                choice = None
             settled = self.settled_selection
             picks = tuple(choice.rows[pick] for pick in settled) if settled and choice is not None else ()
             ordered_multi = choice is not None and choice.ordered and choice.maximum > 1
             control = -1 if choice is None else CANCEL_CONTROL if self.selection is None else SUBMIT_CONTROL
             fused = native_settle_step(
-                self, scene, encoding, picks, has_root_choice, choice is not None, ordered_multi, control,
+                self, scene, encoding, picks, choice is not None, ordered_multi, control,
             )
             if fused is not None:
                 (

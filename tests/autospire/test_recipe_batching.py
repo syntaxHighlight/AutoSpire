@@ -363,7 +363,7 @@ def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_bounda
 
 
 def test_successor_scene_estimate_matches_finite_nested_and_top_level_routes() -> None:
-    import torch
+    from itertools import pairwise
 
     from autospire.torch_model.recipe_policy import RecipePolicy
     from kernels.torch_device import default_device
@@ -388,14 +388,10 @@ def test_successor_scene_estimate_matches_finite_nested_and_top_level_routes() -
     steps = tuple(_synthetic_step(decision, i, selection, targets, prepared)
                   for i, selection in enumerate((None, None, None, (), (0, 1), None)))
     policies = (False,) * len(steps)
-    base_pack, _, _ = model._scene_pack_encoded(
-        (prepared,), model._encoded_entities((prepared,)), model.history.empty_history(torch.float32),
-    )
-    base = model._scene_forward_packed(base_pack, count=1, online=False)
-    rows = tuple(
-        model._successor_pack_packed(base, base_pack.output_spans, (0,), (0,), {0: prepared}, ((step, False, True),)).starts[-1]
-        for step in steps
-    )
+    requests = ((steps, tuple(range(len(steps))), policies, True),)
+    batch = model.prepare_training_batch(requests)
+    assert batch.successor_batch is not None
+    rows = tuple(stop - start for start, stop in pairwise(batch.successor_batch.plan.starts))
     estimated = model.training_memory_work(steps, include_policy=policies, include_difference=(True,) * len(steps))
     assert tuple(shape.scene_rows for shape in estimated) == (30,) * 6
     assert rows == tuple(shape.successor_rows for shape in estimated) == (31, 32, 34, 32, 37, 32)

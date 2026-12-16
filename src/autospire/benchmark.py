@@ -21,6 +21,7 @@ import torch
 
 from autospire.config import ModelConfig, TrainingConfig, integer, read_config
 from autospire.host_workers import host_workers
+from autospire.json_types import JSONObject
 from autospire.training import online
 from autospire.training._support import Emit
 from kernels.torch_device import default_device
@@ -60,6 +61,12 @@ def positive(value: str) -> int:
     if n < 1:
         raise argparse.ArgumentTypeError("expected a positive integer")
     return n
+
+
+def use_round_schedule(fields: JSONObject) -> None:
+    """Drop streaming-only settings when reusing a training preset for a non-streaming benchmark."""
+    fields.update(rolloutSchedule="round", maxPolicyLag=0)
+    fields.pop("streamMicrobatchGroups", None)
 
 
 def profile_update(root: Path, target: int):
@@ -202,13 +209,16 @@ def main(
 
     fields.update(trainingSeed=args.seed, rolloutConcurrency=args.concurrency,
                   rolloutBatchSize=args.batch, onlineMaximumInFlight=args.concurrency)
+    if args.mode == "frozen" or args.schedule == "round":
+        use_round_schedule(fields)
+    else:
+        fields.update(rolloutSchedule=args.schedule, maxPolicyLag=args.lag)
     if args.mode == "online":
         if isinstance(evaluation := fields.get("evaluation"), dict):
             evaluation["everyRounds"] = args.rounds + 1
         if args.fixed_openings and isinstance(curriculum := fields.get("curriculum"), dict):
             curriculum.pop("roleSampling", None)
-        fields.update(rounds=args.rounds, groupsPerRound=args.groups, rolloutSchedule=args.schedule,
-                      maxPolicyLag=args.lag, criticWarmupRounds=0)
+        fields.update(rounds=args.rounds, groupsPerRound=args.groups, criticWarmupRounds=0)
         if args.microbatch is not None:
             fields["streamMicrobatchGroups"] = args.microbatch
         if args.objective is not None:

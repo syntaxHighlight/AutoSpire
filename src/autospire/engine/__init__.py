@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 
-GAME_BUILD = "24724944"
 STANDARD_ACT_POOL = "standard_unlocked"
 
 

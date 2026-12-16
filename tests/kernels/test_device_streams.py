@@ -5,7 +5,17 @@ import pytest
 import torch
 
 from kernels import torch_device
-from kernels.torch_device import DeviceExecutor, _pinned, pack_floats_to_device, pack_indices_to_device, to_device
+from kernels.torch_device import DeviceExecutor, _pinned, pack_indices_to_device, to_device
+
+
+def test_default_device_prefers_cuda_and_honors_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AUTOSPIRE_DEVICE", raising=False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert torch_device.default_device() == torch.device("cpu")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert torch_device.default_device() == torch.device("cuda")
+    monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
+    assert torch_device.default_device() == torch.device("cpu")
 
 
 def test_cpu_executor_does_not_initialize_cuda() -> None:
@@ -21,6 +31,16 @@ def test_boolean_sequence_transfer(backend: str) -> None:
     values = [True, False]
     torch.testing.assert_close(to_device(values, device).cpu(), torch.tensor(values))
     torch.testing.assert_close(to_device(values, device, dtype=torch.long).cpu(), torch.tensor([1, 0]))
+
+
+def test_cpu_index_columns_preserve_empty_and_strided_inputs() -> None:
+    values = np.arange(12, dtype=np.int32)[::-2]
+    values.flags.writeable = False
+    singleton = np.array([4], dtype=np.int64)[::-1]
+    first, empty, last = pack_indices_to_device((values, (), singleton), torch.device("cpu"))
+    torch.testing.assert_close(first, torch.tensor([11, 9, 7, 5, 3, 1]))
+    torch.testing.assert_close(empty, torch.empty(0, dtype=torch.long))
+    torch.testing.assert_close(last, torch.tensor([4]))
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
@@ -61,8 +81,8 @@ def test_concurrent_snapshot_and_pinned_ring() -> None:
             for i in range(80):
                 values = np.arange(i, i + 64, dtype=np.int32)[::2]
                 values.flags.writeable = False
-                a, b = pack_indices_to_device([values[:10], values[10:]], device)
-                x, empty = pack_floats_to_device([values, values[:0]], device)
+                a, empty, b = pack_indices_to_device([values[:10], values[:0], values[10:]], device)
+                x = to_device(values, device, dtype=torch.float32)
                 assert not empty.numel()
                 rows.append((torch.cat((a, b)) + x + to_device(values, device)) @ snapshot)
             assert all(len(slots) <= 16 and all(buf.is_pinned() for buf, _ in slots) for slots in _pinned.slots.values())

@@ -64,7 +64,7 @@ def _load_rust_library(lib_path: str) -> ctypes.CDLL:
     native_frame.install(lib)
     native_pool.install(lib)
     native_rollout.install(lib)
-    # Warm up mimalloc main-thread heap once on library load.
+    # Initialize mimalloc on the owner thread before starting short-lived workers.
     warmup = lib.sim_create(1)
     if warmup:
         lib.sim_destroy(warmup)
@@ -106,7 +106,7 @@ class RustEngineSession:
         self._lock = asyncio.Lock()
 
     @classmethod
-    async def create_pool(cls, options: EngineOptions, capacity: int) -> NativePool:
+    def create_pool(cls, options: EngineOptions, capacity: int) -> NativePool:
         repository = options.repository.resolve(strict=True)
         fork = (repository / options.fork).resolve(strict=True)
         lib_path = fork / "target" / "campaign" / "release" / _library_filename()
@@ -115,14 +115,13 @@ class RustEngineSession:
                 f"missing compiled Rust simulator library: {lib_path} "
                 f"(build with: python3 {fork / 'tools' / 'build_campaign.py'})"
             )
-        lib = await asyncio.to_thread(_load_rust_library, str(lib_path))
-        return NativePool(lib, capacity)
+        return NativePool(_load_rust_library(str(lib_path)), capacity)
 
     @classmethod
     async def launch(cls, options: EngineOptions, *, pool: NativePool | None = None) -> Self:
         repository = options.repository.resolve(strict=True)
         fork = (repository / options.fork).resolve(strict=True)
-        return cls(options, repository, fork, pool or await cls.create_pool(options, 1), owns_pool=pool is None)
+        return cls(options, repository, fork, pool or cls.create_pool(options, 1), owns_pool=pool is None)
 
     def release_run(self) -> None:
         self._trajectory = None

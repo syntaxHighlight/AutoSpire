@@ -23,8 +23,6 @@ from autospire.representation.scene_layout import SceneEncoding
 from autospire.representation.symbols import RELATIONS, validate_symbols
 from autospire.torch_model.actor_graph import _ACTOR_GRAPH_BUCKETS
 from autospire.torch_model.layers import (
-    CharacterExpertFFN,
-    TransformerLayer,
     pack_static_scene_tiles,
     policy_norm,
 )
@@ -279,11 +277,9 @@ def test_static_tiles_bound_fragmentation_and_route_active_rows() -> None:
 def test_static_backbone_replay_reroutes_after_weight_refresh() -> None:
     model = _backbone_model().cuda()
     block = model.scene.blocks[1]
-    assert isinstance(block, TransformerLayer)
     block.feed_forward_out.weight.zero_()
     block.feed_forward_out.bias.zero_()
     expert = block.character_experts["B"]
-    assert isinstance(expert, CharacterExpertFFN)
     expert.feed_forward_out.bias[0] = 1
     model.enable_frozen_cache()
     tokens = torch.randn((128, 64), device="cuda")
@@ -313,7 +309,7 @@ def test_static_backbone_replay_reroutes_after_weight_refresh() -> None:
         layout = PackedSceneAttention.for_layout(
             plan.starts, head_width=16, dtype=torch.bfloat16, device=tokens.device,
         )
-        attention = layout.bind(torch.tensor(plan.starts, dtype=torch.int32, device=tokens.device))
+        attention = layout.bind()
         expected = model.scene.packed(
             tokens, attention, compute_dtype=torch.bfloat16, character_slices=plan.character_slices,
             cached_qkv=model._frozen_qkv, cached_ffn=model._frozen_ffn, cached_split_ffn=model._frozen_split_ffn,

@@ -84,9 +84,7 @@ def residual_norm(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Retain the FP32 sum for the skip connection, emitting BF16 only for the projection."""
     eps = torch.finfo(torch.float32).eps if layer.eps is None else layer.eps
-    result = _ResidualNorm.apply(x.contiguous(), branch.contiguous(), layer.weight, eps)
-    assert isinstance(result, tuple)
-    return result[0], result[1]
+    return _ResidualNorm.apply(x.contiguous(), branch.contiguous(), layer.weight, eps)
 
 
 @triton.jit

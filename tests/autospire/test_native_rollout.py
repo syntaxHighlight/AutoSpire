@@ -202,7 +202,7 @@ def test_online_actor_can_receive_all_slots_before_any_feedback(
     vocabulary: InstalledVocabulary, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncio
-    from threading import get_ident
+    from threading import Lock, get_ident
 
     from autospire.config import ModelConfig
     from autospire.engine.session import EngineOptions
@@ -215,7 +215,8 @@ def test_online_actor_can_receive_all_slots_before_any_feedback(
         vocab = RecipeVocabulary(vocabulary, vocabulary.plan.table_size)
         model = recipe_policy(vocab.table_size, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
         loop_thread = get_ident()
-        ready = asyncio.Event()
+        lock = Lock()
+        pending = []
         waiting = set()
         async with (
             asyncio.timeout(10),
@@ -223,29 +224,33 @@ def test_online_actor_can_receive_all_slots_before_any_feedback(
             RecipeActor(model, width=2, wait_seconds=.01, work_limit=65536) as actor,
         ):
             prepare = actor.prepare_root
-            sample = actor.sample_batch
+            submit = actor.submit_roots
 
             def prepare_off_loop(*args):
                 assert get_ident() != loop_thread
                 return prepare(*args)
 
-            async def hold_feedback(items, prepared_roots=None, *, submit):
-                assert prepared_roots and len(prepared_roots) == len(items)
-                if not ready.is_set():
+            def hold_feedback(items, prepared, **callbacks):
+                assert get_ident() != loop_thread
+                assert len(prepared) == len(items)
+                with lock:
                     waiting.update(item[0] for item in items)
-                    if len(waiting) == 4:
-                        ready.set()
-                    await ready.wait()
-                return await sample(items, prepared_roots, submit=submit)
+                    pending.append((items, prepared, callbacks))
+                    if len(waiting) < 4:
+                        return
+                    batches = pending.copy()
+                    pending.clear()
+                for batch, roots, handlers in batches:
+                    submit(batch, roots, **handlers)
 
             monkeypatch.setattr(actor, "prepare_root", prepare_off_loop)
-            monkeypatch.setattr(actor, "sample_batch", hold_feedback)
+            monkeypatch.setattr(actor, "submit_roots", hold_feedback)
             plan = await collector.prepare_grpo("native-pipeline", 4, policy_id="test")
             group, = await collector.collect_recipe_round(
                 [(tmp_path / "pipeline", plan)], vocabulary=vocab, decision_budget=1,
                 policy_id="test", choose=actor, finish=actor.finish,
             )
-            assert ready.is_set() and len(group.reports) == 4
+            assert len(waiting) == len(group.reports) == 4
             assert actor._producers == 0
 
     asyncio.run(exercise())
@@ -287,17 +292,17 @@ def test_replenishment_reuses_slot_before_terminal_settlement(
             # Drive the resident eager fallback on CPU with a single History slot.
             actor.graphs = ActorGraphs(model, 1)
             plan = await collector.prepare_grpo("refill", 2, policy_id="test")
-            sample = actor.sample_batch
+            submit = actor.submit_roots
 
-            async def observe(items, *args, **kwargs):
+            def observe(items, *args, **kwargs):
                 if items[0][0] == plan.slots[1].run_id:
                     try:
                         assert actor._free == [0]
                     finally:
                         refill.set()
-                return await sample(items, *args, **kwargs)
+                return submit(items, *args, **kwargs)
 
-            monkeypatch.setattr(actor, "sample_batch", observe)
+            monkeypatch.setattr(actor, "submit_roots", observe)
             group, = await collector.collect_recipe_round(
                 [(tmp_path / "refill", plan)], vocabulary=vocab, decision_budget=1,
                 policy_id="test", choose=actor, finish=actor.finish, rollout_concurrency=1,
@@ -720,77 +725,35 @@ def test_stream_pool_caps_unconsumed_ready_groups_to_concurrency_window(
     asyncio.run(exercise())
 
 
-def test_capture_uses_direct_submit_roots_off_event_loop(
-    vocabulary: InstalledVocabulary, tmp_path: Path,
+def test_capture_propagates_actor_failure(
+    vocabulary: InstalledVocabulary, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncio
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import get_ident
 
     from autospire.config import ModelConfig
     from autospire.engine.session import EngineOptions
     from autospire.recipes import RecipeVocabulary
-    from autospire.rollouts.native_round import capture
     from autospire.rollouts.recipe_collection import RecipeCollector
     from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 
+    def fail_sampling(*args, **kwargs):
+        raise RuntimeError("device failure")
+
     async def exercise() -> None:
-        loop_thread = get_ident()
         vocab = RecipeVocabulary(vocabulary, vocabulary.plan.table_size)
         model = recipe_policy(vocab.table_size, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
+        monkeypatch.setattr(model, "sample_roots_arrays", fail_sampling)
         options = EngineOptions(repository=ROOT, fork=FORK)
-        direct_calls = 0
-
-        class DirectActorProxy:
-            def __init__(self, inner: RecipeActor) -> None:
-                self._inner = inner
-                self.batch_width = inner.batch_width
-                self.batch_wait_seconds = inner.batch_wait_seconds
-
-            def set_producers(self, count: int) -> None:
-                self.producers = count
-
-            def release_slot(self, run_id: str) -> None:
-                self._inner.release_slot(run_id)
-
-            def finish(self, run_id: str) -> None:
-                self._inner.finish(run_id)
-
-            def prepare_root(self, decision, layout, character):
-                return self._inner.prepare_root(decision, layout, character)
-
-            async def sample_batch(self, *args, **kwargs):
-                raise AssertionError("sample_batch must not be called when submit_roots is available")
-
-            def submit_roots(self, items, prepared, *, on_roots, on_prefixes_done, on_error=None) -> None:
-                nonlocal direct_calls
-                assert get_ident() != loop_thread
-                direct_calls += 1
-                results = []
-                for idx, (_, decision, _, _, _, _) in enumerate(items):
-                    routes = decision.routes
-                    assert routes is not None
-                    if routes.actions:
-                        results.append((idx, (0, None, -0.1, prepared[idx][0])))
-                    else:
-                        results.append((idx, "no_action"))
-                on_roots(results)
-                on_prefixes_done([])
-
         async with (
-            asyncio.timeout(15),
+            asyncio.timeout(10),
             RecipeCollector(options, 2) as collector,
-            RecipeActor(model, width=2, concurrency=2, wait_seconds=.001, work_limit=65536) as actor,
+            RecipeActor(model, width=2, wait_seconds=.001, work_limit=65536) as actor,
         ):
-            plan = await collector.prepare_grpo("direct-submit", 2, policy_id="test")
-            proxy = DirectActorProxy(actor)
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                completed, stats = await capture(
-                    [plan], vocab, proxy, capacity=2, timeout=5.0, budget=2, critic=None,
-                    audit=False, executor=executor, on_finished=None, on_producers=None, finish=proxy.finish,
+            plan = await collector.prepare_grpo("actor-failure", 2, policy_id="test")
+            with pytest.raises(RuntimeError, match="device failure"):
+                await collector.collect_recipe_round(
+                    [(tmp_path / "failed", plan)], vocabulary=vocab, decision_budget=2,
+                    policy_id="test", choose=actor, finish=actor.finish,
                 )
-            assert direct_calls >= 2
-            assert len(completed) == 2
-            assert stats["boundaries"] >= 2
 
     asyncio.run(exercise())

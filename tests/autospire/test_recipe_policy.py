@@ -23,7 +23,7 @@ from autospire.representation.recipe_steps import (
 )
 from autospire.representation.scene_layout import SceneEncoding, scene_layout
 from autospire.torch_model.history import CausalCache
-from autospire.torch_model.layers import CharacterExpertFFN, TransformerLayer
+from autospire.torch_model.layers import TransformerLayer
 from autospire.torch_model.recipe_embedding import split_packed_rows
 from autospire.torch_model.recipe_policy import (
     RecipePolicy,
@@ -183,8 +183,8 @@ def _encode_scene_tokens(
 
 
 def _successor_targets(model: RecipePolicy, steps: Sequence[RecipeStep]) -> list[torch.Tensor]:
-    packed, bounds = model._successor_targets_packed(steps)
-    return split_packed_rows(packed, bounds)
+    teacher = model._prepare_teacher_targets(steps)
+    return split_packed_rows(model._successor_targets_from_prepared(teacher), teacher.bounds)
 
 
 def _synthetic_step(
@@ -757,7 +757,6 @@ def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_param
     np.testing.assert_allclose(batch_history[0].latest.tolist(), cache.latest.tolist(), atol=3e-6)
     np.testing.assert_allclose(batch_history[2].latest.tolist(), readouts[2].tolist(), atol=3e-6)
     first_block = model.scene.blocks[0]
-    assert isinstance(first_block, TransformerLayer)
     before = first_block.feed_forward_in.weight.detach().clone()
     group = (Rollout(steps, 1, observed), Rollout(steps[:1], 0, observed[:1]))
     optimizer = SGD(model.parameters(), lr=0.01)
@@ -796,7 +795,6 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     assert model.entities.embedding.weight.shape == (8, 12)
     assert isinstance(model.scene.final_norm, nn.RMSNorm)
     first_scene_block = model.scene.blocks[0]
-    assert isinstance(first_scene_block, TransformerLayer)
     assert first_scene_block.feed_forward_in.weight.shape == (60, 16)
     assert model.history.pooling_attention.key_proj.weight.shape == (history_width, 16)
     assert model.history.pooling_attention.num_heads == history_heads
@@ -805,7 +803,6 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     assert model.critic.definition_projection.weight.shape == (16, 12)
     assert model.critic.transformer is not None
     for layer in model.critic.transformer.blocks:
-        assert isinstance(layer, TransformerLayer)
         assert layer.feed_forward_in.weight.shape == first_scene_block.feed_forward_in.weight.shape
         assert layer.self_attention.num_heads == first_scene_block.self_attention.num_heads
         assert layer.feed_forward_in.weight is not first_scene_block.feed_forward_in.weight
@@ -1379,7 +1376,6 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: t
         expected = tokens.float()
         for index in (0, 1, 0):
             block = model.scene.blocks[index]
-            assert isinstance(block, TransformerLayer)
             assert isinstance(block.self_norm, nn.RMSNorm)
             assert isinstance(block.feed_forward_norm, nn.RMSNorm)
             assert block.self_norm.eps is not None and block.feed_forward_norm.eps is not None
@@ -1401,10 +1397,9 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: t
     ], dim=0).detach().requires_grad_(True)
     # Odd boundaries split SIMD tiles, and repeating the end leaves one unused segment.
     starts = (0, 9, 12, 28, 28)
-    offsets = torch.tensor(starts, dtype=torch.int32)
     attention = PackedSceneAttention.for_layout(
         starts, head_width=8, dtype=dtype, device=packed_tokens.device,
-    ).bind(offsets)
+    ).bind()
     model.zero_grad(set_to_none=True)
     actual = model.scene.packed(packed_tokens, attention, compute_dtype=dtype, normalize=False, layer_order=(0, 1, 0))
     cotangent = (torch.arange(32) < sum(lengths))[:, None].expand_as(actual).float()
@@ -1417,7 +1412,6 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: t
     assert torch.linalg.vector_norm(token_gradient[:sum(lengths)].float()).item() > 0
     assert actual.dtype == torch.float32
     for block in model.scene.blocks:
-        assert isinstance(block, TransformerLayer)
         weight_grad = block.self_attention.qkv_proj.weight.grad
         assert weight_grad is not None and weight_grad.dtype == torch.float32
         assert all(torch.linalg.vector_norm(grad).item() > 0 for grad in weight_grad.chunk(3))
@@ -1461,9 +1455,10 @@ def test_frozen_cache_matches_uncached_decisions_and_refreshes_on_load_weights()
     assert bool(torch.any(grads["operation_embeddings.weight"] != 0).item())
 
 
-def test_independent_successor_block_isolates_final_norm_from_difference_loss() -> None:
+@pytest.mark.parametrize("schedule", ["AB | C", "AB | CD"])
+def test_independent_successor_block_isolates_final_norm_from_difference_loss(schedule: str) -> None:
     torch.manual_seed(811)
-    model = RecipePolicy(8, 16, operations=("move", "wait"), roles=("source",), heads=2, schedule="AB | C")
+    model = RecipePolicy(8, 16, operations=("move", "wait"), roles=("source",), heads=2, schedule=schedule)
     frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
         wire.RecipeActionRoute(operation="wait"),
         wire.RecipeActionRoute(operation="move", command_ordinal=1, operands=[
@@ -1482,7 +1477,9 @@ def test_independent_successor_block_isolates_final_norm_from_difference_loss() 
     assert bool(torch.isfinite(loss).item())
     # scene.final_norm belongs exclusively to policy heads; difference loss must never touch it.
     assert bool(torch.all(grads["scene.final_norm.weight"] == 0).item())
-    assert bool(torch.any(grads["successor_blocks.0.self_attention.qkv_proj.weight"].chunk(3)[0] != 0).item())
+    for index in range(len(model.successor_blocks)):
+        query_grad = grads[f"successor_blocks.{index}.self_attention.qkv_proj.weight"].chunk(3)[0]
+        assert bool(torch.any(query_grad != 0).item())
     assert bool(torch.any(grads["successor_norm.weight"] != 0).item())
     assert bool(torch.any(grads["successor_out.weight"] != 0).item())
     # Shared trunk blocks A and B still receive gradients through the successor input path.
@@ -1794,13 +1791,10 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
     with torch.no_grad():
         for block_idx in (2, 3):
             block = model.scene.blocks[block_idx]
-            assert isinstance(block, TransformerLayer)
             iron = block.character_experts["Ironclad"]
-            assert isinstance(iron, CharacterExpertFFN)
             iron.feed_forward_out.weight.fill_(0.25)
             iron.feed_forward_out.bias.fill_(0.1)
             defect = block.character_experts["Defect"]
-            assert isinstance(defect, CharacterExpertFFN)
             defect.feed_forward_out.weight.fill_(-0.2)
 
     model.enable_frozen_cache()
@@ -1850,10 +1844,8 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     with torch.no_grad():
         for block_idx in (2, 3):
             block = model.scene.blocks[block_idx]
-            assert isinstance(block, TransformerLayer)
             for char in ("Ironclad", "Silent", "Defect"):
                 branch = block.character_experts[char]
-                assert isinstance(branch, CharacterExpertFFN)
                 branch.feed_forward_out.weight.fill_(0.2)
                 branch.feed_forward_out.bias.fill_(0.05)
 
@@ -1992,7 +1984,6 @@ def test_fused_character_expert_ffn_matches_unfused_two_branch_reference_forward
     torch.manual_seed(1234)
     layer = TransformerLayer(32, 4, 16, expert_hidden=24, characters=("Ironclad", "Silent"))
     expert = layer.character_experts["Ironclad"]
-    assert isinstance(expert, CharacterExpertFFN)
     with torch.no_grad():
         expert.feed_forward_out.weight.copy_(torch.randn_like(expert.feed_forward_out.weight) * 0.1)
         expert.feed_forward_out.bias.copy_(torch.randn_like(expert.feed_forward_out.bias) * 0.05)
@@ -2010,7 +2001,6 @@ def test_fused_character_expert_ffn_matches_unfused_two_branch_reference_forward
             _swiglu(_run_affine((layer.feed_forward_in.weight, layer.feed_forward_in.bias), x)),
         )
         branch = layer.character_experts["Ironclad"]
-        assert isinstance(branch, CharacterExpertFFN)
         expert_out = _run_affine(
             (branch.feed_forward_out.weight, branch.feed_forward_out.bias),
             _swiglu(_run_affine((branch.feed_forward_in.weight, branch.feed_forward_in.bias), x)),
@@ -2155,17 +2145,10 @@ def test_prepare_training_batch_matches_direct_losses_and_gradients() -> None:
     def run_once(*, use_prepared: bool) -> tuple[tuple[torch.Tensor, ...], dict[str, torch.Tensor]]:
         model.zero_grad(set_to_none=True)
         stats_sink: list[torch.Tensor] = []
-        if use_prepared:
-            prepared = model.prepare_training_batch(requests)
-            with model.detached_successor_targets(requests, prepared=prepared):
-                losses = model.training_batch_losses(
-                    requests, pcgrad_cap=0.5, pcgrad_stats_sink=stats_sink, prepared=prepared,
-                )
-        else:
-            with model.detached_successor_targets(requests):
-                losses = model.training_batch_losses(
-                    requests, pcgrad_cap=0.5, pcgrad_stats_sink=stats_sink,
-                )
+        prepared = model.prepare_training_batch(requests) if use_prepared else None
+        losses = model.training_batch_losses(
+            requests, pcgrad_cap=0.5, pcgrad_stats_sink=stats_sink, prepared=prepared,
+        )
         log_probs, differences, entropies = losses
         total = log_probs.sum() + differences.sum() + entropies.sum()
         total.backward()

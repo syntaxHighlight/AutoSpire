@@ -27,7 +27,7 @@ from autospire.torch_model.recipe_runtime import (
     _RootInputs,
     recipe_policy,
 )
-from autospire.training._support import materialize, memory_peak, reset_memory_peak, seed_device
+from autospire.training._support import materialize, memory_peak, reset_memory_peak
 
 
 def distribution(values: Sequence[float]) -> dict[str, float]:
@@ -249,7 +249,7 @@ async def measure_frozen(
         _, move_count = await collector.bind_critic_vocabulary(vocab)
 
         def build():
-            seed_device(seed)
+            torch.manual_seed(seed)
             return recipe_policy(vocab.table_size, model, critic_move_count=move_count)
 
         async with ProbeActor(build, width=min(integer(fields, "rolloutBatchSize"), lanes),
