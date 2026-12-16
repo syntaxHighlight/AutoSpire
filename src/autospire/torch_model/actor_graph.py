@@ -28,6 +28,7 @@ from .static_history import (
 )
 
 if TYPE_CHECKING:
+    from autospire.representation.packing import PreparedRecipeBatch
     from autospire.representation.recipe_steps import PreparedRecipeDecision
 
     from .visible_round import VisibleRound
@@ -128,7 +129,14 @@ def _gathers(
     return gather, visible
 
 
-_ACTOR_GRAPH_BUCKETS = (16, 24, 32, 48, 64)
+_ACTOR_GRAPH_BUCKETS = (4, 8, 16, 24, 32, 48, 64)
+
+
+class _BucketOverflow:
+    pass
+
+
+_BUCKET_OVERFLOW = _BucketOverflow()
 
 
 class ActorGraphs:
@@ -171,20 +179,38 @@ class ActorGraphs:
         self._layouts[batch] = spec
         return spec
 
+    def _graph_key(self, batch: int) -> tuple[int, int, tuple[int, ...], bool, int]:
+        return (-batch, 0, tuple(self.model._actor_order), True, self.pool.latest.data_ptr())
+
     def prepare(self, root: PreparedRootBatch, slots: Sequence[int], *, dedicated: bool = False) -> StaticRoot | None:
         model = self.model
         if (not model.scene.allow_cuda_graphs or not cuda_graph_enabled() or model._head_width > 64
                 or model.entities.compute_dtype != torch.bfloat16):
             return None
-        batch = next((b for b in _ACTOR_GRAPH_BUCKETS if len(slots) <= b), None)
-        if batch is None:
-            return None
-        rows, terms = batch * 96, batch * 1536
-        # Dedicated reference replays can also supply one pre-packed slab.
         parts = root.entities if isinstance(root.entities, tuple) else (root.entities,)
         size = sum(part.indices.size for part in parts)
-        if size > terms or root.plan.starts[-1] > batch * 64:
-            return None
+        total_rows = sum(part.row_count for part in parts)
+        span = root.plan.starts[-1]
+        replay_only = model.scene.graph_replay_only
+        cache = model.scene._cuda_graphs
+        for batch in _ACTOR_GRAPH_BUCKETS:
+            if len(slots) > batch or size > batch * 1536 or total_rows >= batch * 96 or span > batch * 64:
+                continue
+            if replay_only and cache.get(self._graph_key(batch)) is None:
+                continue
+            prepared = self._prepare_bucket(root, slots, parts, size, batch, dedicated=dedicated)
+            if isinstance(prepared, _BucketOverflow):
+                continue
+            return prepared
+        return None
+
+    def _prepare_bucket(
+        self, root: PreparedRootBatch, slots: Sequence[int], parts: Sequence[PreparedRecipeBatch],
+        size: int, batch: int, *, dedicated: bool,
+    ) -> StaticRoot | _BucketOverflow | None:
+        model = self.model
+        rows = batch * 96
+        # Dedicated reference replays can also supply one pre-packed slab.
         spec = self._bucket_layout(batch)
         if spec is None:
             return None
@@ -226,7 +252,7 @@ class ActorGraphs:
                 if not dedicated:
                     with self._slot_lock:
                         host.busy = False
-                return None
+                return _BUCKET_OVERFLOW
             assert scene.indices is not None and scene.weights is not None
             if root.raw_action_items is not None:
                 actions = prepare_actions_direct(
@@ -240,13 +266,13 @@ class ActorGraphs:
                 if not dedicated:
                     with self._slot_lock:
                         host.busy = False
-                return None
+                return _BUCKET_OVERFLOW
             backbone = prepare_backbone(model, root.plan, batch, batch * 64, out=views[history_end:backbone_end])
             if backbone is None:
                 if not dedicated:
                     with self._slot_lock:
                         host.busy = False
-                return None
+                return _BUCKET_OVERFLOW
             if root.raw_settled is not None:
                 history = prepare_static_history_direct(root.raw_settled, batch, out=views[8:history_end])
             else:
@@ -256,7 +282,7 @@ class ActorGraphs:
                 if not dedicated:
                     with self._slot_lock:
                         host.busy = False
-                return None
+                return _BUCKET_OVERFLOW
             packed_entities_and_gathers = False
             ext = load_native_extension()
             if all(
@@ -320,7 +346,7 @@ class ActorGraphs:
     ) -> _InFlight | None:
         model = self.model
         cache = model.scene._cuda_graphs
-        key = (-plan.batch, 0, tuple(model._actor_order), True, self.pool.latest.data_ptr())
+        key = self._graph_key(plan.batch)
         host = plan.host
         entry: _Captured | None = cache.get(key)
         if entry is None:

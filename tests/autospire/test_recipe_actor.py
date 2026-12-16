@@ -293,16 +293,16 @@ def test_actor_queues_only_one_prepare_job_per_batch(monkeypatch: pytest.MonkeyP
             ))
             assert [choice[3].decision for choice in choices] == decisions
             assert actor.metrics()["batch_widths"] == {"2": 2}
-            # Two producers remain during sampling, so the second batch also fills the available width.
-            assert actor.metrics()["batch_triggers"] == {"work_limit": 1, "full_width": 1}
+            # Both halves stop on work_limit without shrinking target width to remaining producers.
+            assert actor.metrics()["batch_triggers"] == {"work_limit": 2}
             assert submitted == 2
             assert len(workers) == 4 and all(name.startswith("autospire-prepare") for name in workers)
 
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("wake", ["deadline", "completion", "full", "timeout", "late", "slow_pack", "narrow"])
-def test_actor_refills_until_pack_deadline_or_earlier_wakeup(monkeypatch: pytest.MonkeyPatch, wake: str) -> None:
+@pytest.mark.parametrize("wake", ["full", "timeout", "busy_timeout_ignored", "high_inflight_no_shrink"])
+def test_actor_single_anchor_batching_and_no_inflight_shrink(monkeypatch: pytest.MonkeyPatch, wake: str) -> None:
     model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
     decision = _decision("test", 8, "first", 1)
     now = 0.0
@@ -313,8 +313,10 @@ def test_actor_refills_until_pack_deadline_or_earlier_wakeup(monkeypatch: pytest
         started, waiting, packed = asyncio.Event(), asyncio.Event(), asyncio.Event()
         release = Event()
         loop = asyncio.get_running_loop()
+        # producers=6 with 4 in-flight leaves only 2 idle producers; scheduler must NOT shrink min_batch to 2.
+        producers = 6 if wake == "high_inflight_no_shrink" else 8
         async with asyncio.timeout(5), RecipeActor(model, width=4, wait_seconds=30, work_limit=100) as actor:
-            actor.set_producers(8)
+            actor.set_producers(producers)
             sample, take, prepare = actor._sample, actor._take, actor._prepare_batch
 
             def block_first(batch, plan):
@@ -344,65 +346,137 @@ def test_actor_refills_until_pack_deadline_or_earlier_wakeup(monkeypatch: pytest
             first = [request(i) for i in range(4)]
             try:
                 await started.wait()
-                # Select CUDA scheduling on an already initialized CPU executor.
-                with monkeypatch.context() as patch:
-                    patch.setattr(actor._executor, "stream", object())
-                    actor._sample_time, actor._pack_time = 10.0, 2.0
-                    if wake == "slow_pack":
-                        actor._pack_time = 11.0
-                    now = 9.0 if wake == "late" else 6.0
-                    narrow = wake in ("completion", "late", "slow_pack", "narrow")
-                    tail = [request(4)] if narrow else [request(i) for i in range(4, 7)]
+                now = 6.0
+                tail = [request(4), request(5)]
+                await waiting.wait()
+                assert not packed.is_set()
+                if wake == "busy_timeout_ignored":
+                    # Even past wait_seconds while GPU is busy, a sub-quorum batch stays open.
+                    waiting.clear()
+                    now = 100.0
+                    with actor._cond:
+                        actor._event_gen += 1
+                        actor._cond.notify_all()
                     await waiting.wait()
                     assert not packed.is_set()
-                    if wake == "deadline":
-                        now = 8.0
-                        with actor._cond:
-                            actor._event_gen += 1
-                            actor._cond.notify_all()
-                    elif wake in ("late", "slow_pack", "narrow"):
-                        if wake == "narrow":
-                            # A singleton arrived before the refill deadline. Crossing
-                            # it must not turn that singleton into the next device job.
-                            waiting.clear()
-                            now = 8.0
-                            with actor._cond:
-                                actor._event_gen += 1
-                                actor._cond.notify_all()
-                            await waiting.wait()
-                            assert not packed.is_set()
-                        with actor._cond:
-                            tail.extend(request(i) for i in range(5, 8))
-                            await asyncio.sleep(0)
-                    elif wake in ("completion", "timeout"):
-                        release.set()
-                        await asyncio.gather(*first)
-                        assert len(actor._pending) == len(tail) and not packed.is_set()
-                        if wake == "timeout":
-                            now = 36.0
-                            with actor._cond:
-                                actor._event_gen += 1
-                                actor._cond.notify_all()
-                        else:
-                            with actor._cond:
-                                tail.extend(request(i) for i in range(5, 8))
-                                await asyncio.sleep(0)
-                    else:
-                        tail.append(request(7))
-                    await packed.wait()
+                    tail.extend([request(6), request(7)])
+                elif wake in ("full", "high_inflight_no_shrink"):
+                    # In high_inflight_no_shrink, 2 pending with 4 in-flight & 6 producers must NOT dispatch early.
+                    assert len(actor._pending) == 2 and not packed.is_set()
+                    tail.extend([request(6), request(7)])
+                else:
+                    # Once GPU finishes (idle), crossing the head-of-queue absolute deadline flushes partial batch.
+                    release.set()
+                    await asyncio.gather(*first)
+                    assert len(actor._pending) == 2 and not packed.is_set()
+                    now = 36.0
+                    with actor._cond:
+                        actor._event_gen += 1
+                        actor._cond.notify_all()
+                await packed.wait()
             finally:
                 release.set()
             await asyncio.gather(*first, *tail)
             stats = actor.metrics()
             assert stats["batches"] == 2
-            if narrow or wake == "full":
+            if wake == "timeout":
+                assert stats["batch_widths"] == {"2": 1, "4": 1}
+                assert stats["batch_triggers"] == {"full_width": 1, "wait_timeout": 1}
+            else:
                 assert stats["batch_widths"] == {"4": 2}
                 assert stats["batch_triggers"] == {"full_width": 2}
-            else:
-                reason = "refill_deadline" if wake == "deadline" else "wait_timeout"
-                assert stats["batch_triggers"] == {"full_width": 1, reason: 1}
 
     asyncio.run(exercise())
+
+
+def test_actor_pause_suspends_dispatch_without_blocking_control_work() -> None:
+    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
+    decision = _decision("test", 8, "first", 1)
+
+    async def exercise() -> None:
+        async with asyncio.timeout(5), RecipeActor(model, width=4, wait_seconds=0.01, work_limit=100) as actor:
+            actor.set_paused(True)
+            tasks = [asyncio.create_task(actor(str(i), decision, (), i, _unexpected_prefix)) for i in range(4)]
+            await asyncio.sleep(0.05)
+            # Requests coalesce in _pending without dispatching while paused.
+            assert actor.metrics()["batches"] == 0
+            assert len(actor._pending) == 4
+            # Control work (weight reload / VisibleRound swap) runs unhindered while paused.
+            assert await actor.run(lambda: 42) == 42
+            # Unpausing immediately flushes all 4 requests as one full batch.
+            actor.set_paused(False)
+            await asyncio.gather(*tasks)
+            stats = actor.metrics()
+            assert stats["batches"] == 1
+            assert stats["batch_widths"] == {"4": 1}
+            assert stats["batch_triggers"] == {"full_width": 1}
+
+    asyncio.run(exercise())
+
+
+def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.torch_model.actor_graph import _ACTOR_GRAPH_BUCKETS, _BUCKET_OVERFLOW, ActorGraphs
+
+    assert _ACTOR_GRAPH_BUCKETS[:4] == (4, 8, 16, 24)
+    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
+    model.entities.compute_dtype = torch.bfloat16
+    graphs = ActorGraphs(model, concurrency=16, host_slots=2)
+    monkeypatch.setattr("autospire.torch_model.actor_graph.cuda_graph_enabled", lambda: True)
+    seen_buckets: list[int] = []
+
+    def fake_layout(batch: int):
+        seen_buckets.append(batch)
+        return None  # Stop after bucket selection without touching CUDA buffers.
+
+    monkeypatch.setattr(graphs, "_bucket_layout", fake_layout)
+
+    class _FakeEntities:
+        def __init__(self, size: int, row_count: int = 32) -> None:
+            self.indices = type("_Idx", (), {"size": size})()
+            self.row_count = row_count
+
+    class _FakePlan:
+        def __init__(self, span: int) -> None:
+            self.starts = (0, span)
+
+    class _FakeRoot:
+        def __init__(self, size: int, span: int, row_count: int = 32) -> None:
+            self.entities = _FakeEntities(size, row_count)
+            self.plan = _FakePlan(span)
+
+    # Verify bucket selection stops at first valid bucket when _prepare_bucket succeeds.
+    sentinel = object()
+    monkeypatch.setattr(graphs, "_prepare_bucket", lambda root, slots, parts, size, batch, *, dedicated: (
+        seen_buckets.append(batch) or sentinel  # type: ignore[func-returns-value]
+    ))
+
+    # Small normal batch picks bucket 4 instead of 16.
+    assert graphs.prepare(_FakeRoot(size=500, span=64, row_count=64), slots=[0, 1, 2]) is sentinel
+    # Dense 3-slot batch exceeding bucket 4 span (4*64=256) promotes cleanly to bucket 8.
+    assert graphs.prepare(_FakeRoot(size=500, span=300, row_count=64), slots=[0, 1, 2]) is sentinel
+    # Dense 5-slot batch exceeding bucket 8 terms (8*1536=12288) promotes to bucket 16.
+    assert graphs.prepare(_FakeRoot(size=13_000, span=100, row_count=64), slots=[0, 1, 2, 3, 4]) is sentinel
+    # Folded entities exceeding bucket 4 rows (4*96=384) with tiny span promote to bucket 8.
+    assert graphs.prepare(_FakeRoot(size=500, span=16, row_count=400), slots=[0, 1, 2, 3]) is sentinel
+    # If a small bucket fails internal packing (e.g. >4*16 actions), prepare() promotes to the next bucket.
+    tried: list[int] = []
+
+    def fail_bucket_4(root, slots, parts, size, batch, *, dedicated):
+        tried.append(batch)
+        return _BUCKET_OVERFLOW if batch == 4 else sentinel
+
+    monkeypatch.setattr(graphs, "_prepare_bucket", fail_bucket_4)
+    assert graphs.prepare(_FakeRoot(size=500, span=64, row_count=64), slots=[0, 1, 2]) is sentinel
+    assert tried == [4, 8]
+
+    # When graph_replay_only is sealed with only bucket 16 captured, small batch skips uncaptured 4 & 8 and hits 16.
+    monkeypatch.setattr(graphs, "_prepare_bucket", lambda root, slots, parts, size, batch, *, dedicated: (
+        seen_buckets.append(batch) or sentinel  # type: ignore[func-returns-value]
+    ))
+    model.scene._cuda_graphs.put(graphs._graph_key(16), object())
+    model.scene.seal_cuda_graphs()
+    assert graphs.prepare(_FakeRoot(size=500, span=64, row_count=64), slots=[0, 1, 2]) is sentinel
+    assert seen_buckets == [4, 8, 16, 8, 16]
 
 
 def test_actor_prepares_only_one_batch_ahead_and_drains_cancelled_work(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -556,7 +630,7 @@ def test_actor_isolates_batch_failure_and_drains_tail(monkeypatch: pytest.Monkey
 
         monkeypatch.setattr(model, "prepare_settled_steps", prepare)
         monkeypatch.setattr(model, "sample_roots_arrays", draw)
-        async with asyncio.timeout(5), RecipeActor(model, width=2, wait_seconds=1, work_limit=128) as actor:
+        async with asyncio.timeout(5), RecipeActor(model, width=2, min_batch=1, wait_seconds=1, work_limit=128) as actor:
             actor.set_producers(3)
             first = [asyncio.create_task(actor._draw(inputs, key, 1)) for key in (1, 2)]
             try:
@@ -626,7 +700,7 @@ def test_actor_submits_ready_partial_batch_before_delivery(monkeypatch: pytest.M
         loop = asyncio.get_running_loop()
         entered, ready = asyncio.Event(), asyncio.Event()
         release = Event()
-        async with asyncio.timeout(5), RecipeActor(model, width=4, wait_seconds=30, work_limit=128) as actor:
+        async with asyncio.timeout(5), RecipeActor(model, width=4, min_batch=3, wait_seconds=30, work_limit=128) as actor:
             actor.set_producers(8)
             order = []
             submit, sample, deliver = actor._submit, actor._sample, actor._deliver

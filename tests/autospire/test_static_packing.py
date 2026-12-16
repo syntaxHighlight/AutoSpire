@@ -401,7 +401,7 @@ def test_pack_static_history_native_matches_numpy() -> None:
 
 
 def test_actor_graph_dense_buckets() -> None:
-    assert _ACTOR_GRAPH_BUCKETS == (16, 24, 32, 48, 64)
+    assert _ACTOR_GRAPH_BUCKETS == (4, 8, 16, 24, 32, 48, 64)
 
 
 def test_pack_static_scene_direct_matches_prepare_and_pad() -> None:

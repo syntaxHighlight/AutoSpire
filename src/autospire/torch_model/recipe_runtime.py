@@ -155,10 +155,6 @@ class _Job[T]:
     future: Future[tuple[T, float]]
 
 
-def _rolling_time(previous: float, elapsed: float) -> float:
-    return 0.875 * previous + 0.125 * elapsed if previous else elapsed
-
-
 def _set_future_result(future: asyncio.Future[_Draw], draw: _Draw) -> None:
     if not future.done():
         future.set_result(draw)
@@ -174,6 +170,7 @@ def _never_cancelled() -> bool:
 
 
 _MIN_HOST_RING_SLOTS = 4
+_DEFAULT_MIN_BATCH = 16
 
 
 class RecipeActor:
@@ -181,7 +178,7 @@ class RecipeActor:
 
     def __init__(
         self, model: RecipePolicy | Callable[[], RecipePolicy], *, width: int, wait_seconds: float, work_limit: int,
-        concurrency: int | None = None,
+        concurrency: int | None = None, min_batch: int | None = None,
     ) -> None:
         self.visible_round: VisibleRound | None = None
         self.graphs: ActorGraphs | None = None
@@ -192,6 +189,7 @@ class RecipeActor:
         self.model: RecipePolicy
         self._restore_uncached = False
         self._width = width
+        self._min_batch = max(1, min(width, _DEFAULT_MIN_BATCH if min_batch is None else min_batch))
         self._producers = width
         self._wait_seconds = wait_seconds
         self._work_limit = work_limit
@@ -207,11 +205,11 @@ class RecipeActor:
         self._ready = ready_queue()
         self._pending: dict[int, _Request] = {}
         self._stopping = False
+        self._paused = False
         self._event_gen = 0
         self._histories: dict[str, tuple[int, CausalCache | None]] = {}
         self._batches: Counter[int] = Counter()
         self._triggers: Counter[str] = Counter()
-        self._sample_time = self._pack_time = 0.0
         self.reset_metrics()
         self._scheduler_thread: threading.Thread | None = None
 
@@ -715,6 +713,7 @@ class RecipeActor:
     def set_width(self, width: int) -> None:
         with self._cond:
             self._width = width
+            self._min_batch = max(1, min(width, _DEFAULT_MIN_BATCH))
             self._producers = width
             self._event_gen += 1
             self._cond.notify_all()
@@ -726,6 +725,15 @@ class RecipeActor:
     def set_producers(self, producers: int) -> None:
         with self._cond:
             self._producers = producers
+            self._event_gen += 1
+            self._cond.notify_all()
+
+    def set_paused(self, paused: bool) -> None:
+        """Suspend or resume inference dispatch without blocking actor.run() control work."""
+        with self._cond:
+            if self._paused == paused:
+                return
+            self._paused = paused
             self._event_gen += 1
             self._cond.notify_all()
 
@@ -903,7 +911,6 @@ class RecipeActor:
             results, service = job.future.result()
             with self._lock:
                 self._sample_service += service
-                self._sample_time = _rolling_time(self._sample_time, service)
             for item, result in zip(job.batch, results, strict=True):
                 item.deliver(result)
         except Exception as error:  # noqa: BLE001 - Propagate device failures to the originating requests.
@@ -927,12 +934,15 @@ class RecipeActor:
         sampling: _Job[list[_Draw]] | None = None
         packing: list[tuple[_Job[_PreparedBatch], str]] = []
         ready: deque[tuple[list[_Request], _PreparedBatch, str]] = deque()
-        max_packing = max(1, self._prepare_workers)
-        max_buffered = max_packing + 1
+        # Allow at most one prefetched batch ahead of the active GPU job so incoming
+        # requests coalesce in _pending instead of fracturing across small packs.
+        max_buffered = 1
 
         while True:
             with self._cond:
                 gen = self._event_gen
+                paused = self._paused
+                stopping = self._stopping
             now = perf_counter()
             completed = sampling if sampling and sampling.future.done() else None
             if completed:
@@ -953,7 +963,6 @@ class RecipeActor:
                         with self._lock:
                             self._root_service += packed.root_seconds
                             self._settled_service += service
-                            self._pack_time = _rolling_time(self._pack_time, service)
                             self._settled_await += now - job.started
                             if sampling is not None:
                                 self._settled_overlap += now - max(sampling.started, job.started)
@@ -963,7 +972,7 @@ class RecipeActor:
                         self._fail_batch(job.batch, error)
                 del job
                 packing = still_packing
-            if ready and sampling is None:
+            if ready and sampling is None and (not paused or stopping):
                 batch, packed, trig = ready.popleft()
                 if all(item.cancelled() for item in batch):
                     if packed.static is not None and self.graphs is not None:
@@ -982,6 +991,7 @@ class RecipeActor:
             with self._cond:
                 has_pending = bool(self._pending)
                 stopping = self._stopping
+                paused = self._paused
                 if not (has_pending or sampling or packing or ready):
                     if stopping:
                         return
@@ -989,73 +999,54 @@ class RecipeActor:
                         self._cond.wait()
                     continue
 
-                if len(packing) >= max_packing or len(packing) + len(ready) >= max_buffered or not has_pending:
+                if (paused and not stopping) or len(packing) + len(ready) >= max_buffered or not has_pending:
                     if not (stopping and not (packing or ready or sampling)) and self._event_gen == gen:
                         self._cond.wait()
                     continue
 
+                max_width = max(1, min(self._width, self._producers))
+                min_batch = min(max_width, self._min_batch)
                 first = next(iter(self._pending.values()))
-                width = max(1, min(self._width, self._producers))
-                trigger = "wait_timeout"
                 deadline = first.queued + self._wait_seconds
-                in_flight_reqs = (
-                    (len(sampling.batch) if sampling is not None else 0)
-                    + sum(len(job.batch) for job, _ in packing)
-                    + sum(len(b) for b, _, _ in ready)
-                )
-                if in_flight_reqs > 0:
-                    available = self._producers - in_flight_reqs
-                    if available > 0:
-                        width = min(width, available)
-                    near_full = len(self._pending) * 4 >= width * 3
-                    if ready:
-                        # GPU already has a packed batch queued; wait for fuller width.
-                        if not stopping and len(self._pending) * 2 < width and width >= 8:
-                            if self._event_gen == gen:
-                                self._cond.wait()
-                            continue
-                    elif sampling is not None and not packing and self._executor.stream is not None and self._wait_seconds:
-                        # Align packing start so the next batch lands right as GPU finishes.
-                        refill = self._sample_time - self._pack_time - 0.0003
-                        pack_by = sampling.started + refill
-                        if refill > 0 and now >= pack_by and (near_full or (width >= 16 and len(self._pending) >= max(8, width // 2))):
-                            deadline = pack_by
-                            trigger = "refill_deadline"
-                        elif not stopping and len(self._pending) * 2 < width and width >= 8:
-                            if self._event_gen == gen:
-                                self._cond.wait()
-                            continue
-                        elif refill > 0 and (near_full or pack_by > deadline):
-                            deadline = pack_by
-                            trigger = "refill_deadline"
-                    else:
-                        if not stopping and len(self._pending) * 2 < width and width >= 8:
-                            if self._event_gen == gen:
-                                self._cond.wait()
-                            continue
-                        if near_full:
-                            deadline = now
-                            trigger = "refill_deadline"
-                else:
-                    # GPU is completely idle: dispatch promptly on dense bucket boundary (online width >= 16).
-                    if width >= 16 and len(self._pending) >= 16:
-                        deadline = now
-                        trigger = "bucket_ready"
                 del first
-                remaining = deadline - perf_counter()
-                cutoff = float("inf") if stopping or remaining <= 0 else float("-inf")
-                ids = self._take(width, cutoff)
-                if not ids:
-                    if remaining > 0 and self._event_gen == gen:
-                        self._cond.wait(timeout=remaining)
-                    continue
-                job, trigger = self._pack_pending_locked(ids, width, trigger)
+
+                if sampling is not None and not stopping:
+                    # GPU is busy: only prefetch once enough requests have coalesced
+                    # for a healthy batch (or work_limit is hit). Never fire a narrow
+                    # timeout batch while the GPU is occupied.
+                    if len(self._pending) >= min_batch:
+                        ids = self._take(max_width, float("inf"))
+                        trigger = "full_width"
+                    else:
+                        ids = self._take(max_width, float("-inf"))
+                        trigger = "work_limit"
+                    if not ids:
+                        if self._event_gen == gen:
+                            self._cond.wait()
+                        continue
+                else:
+                    # GPU is idle: single-anchor (N_min, T_max) policy.
+                    remaining = deadline - perf_counter()
+                    if len(self._pending) >= min_batch:
+                        ids = self._take(max_width, float("inf"))
+                        trigger = "full_width"
+                    elif stopping or remaining <= 0:
+                        ids = self._take(max_width, float("inf"))
+                        trigger = "wait_timeout"
+                    else:
+                        ids = self._take(max_width, float("-inf"))
+                        trigger = "work_limit"
+                        if not ids:
+                            if self._event_gen == gen:
+                                self._cond.wait(timeout=remaining)
+                            continue
+                job, trigger = self._pack_pending_locked(ids, min_batch, trigger)
                 if job is not None:
                     packing.append((job, trigger))
 
-    def _pack_pending_locked(self, ids: list[int], width: int, trigger: str) -> tuple[_Job[_PreparedBatch] | None, str]:
+    def _pack_pending_locked(self, ids: list[int], min_batch: int, trigger: str) -> tuple[_Job[_PreparedBatch] | None, str]:
         batch = [self._pending.pop(key) for key in ids]
-        if len(batch) == width:
+        if len(batch) >= min_batch:
             trigger = "full_width"
         elif self._pending or sum(item.work for item in batch) >= self._work_limit:
             trigger = "work_limit"

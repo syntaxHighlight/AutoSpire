@@ -441,7 +441,7 @@ def test_whole_actor_double_buffer_and_visible_permutation(cpu_actor_host: None)
     np.testing.assert_array_equal(columns[-1].view(torch.float32)[:3].numpy(), root.sampling.uniforms)
     assert root.plan.output_spans == ((0, 5), (12, 18), (5, 12))
     assert columns[7][:12].tolist() == [0, 3, 4, 12, 15, 16, 17, 5, 8, 9, 10, 11]
-    assert columns[6][:5].tolist() == [0, 1, 2, 33, 34]
+    assert columns[6][:5].tolist() == [0, 1, 2, 9, 10]
     graphs.release(first)
     third = graphs.prepare(root, [0, 2, 6])
     assert third is not None and third.host is first.host
