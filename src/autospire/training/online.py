@@ -620,6 +620,7 @@ async def train_configured_online(
                     selected = await pool.take(current.optimizer_updates)
                     versions = tuple(g.version for g in selected)
                     oldest = min(versions, key=lambda v: v.optimizer_updates)
+                    eligible_versions = tuple(g.version for g in selected if g.result.scores is not None)
                     attempt = _attempt_directory(evidence, round_index, oldest)
                     plans = []
                     results = []
@@ -637,7 +638,7 @@ async def train_configured_online(
                     )
                     compiled = await actor.run(actor.model.scene_compile_metrics)
                     return _OnlineBatch(
-                        oldest, versions, attempt, since, perf_counter(), summary, stats, compiled,
+                        oldest, eligible_versions, attempt, since, perf_counter(), summary, stats, compiled,
                         groups, auxiliary, sources, observations, visible,
                     )
 
@@ -827,7 +828,8 @@ async def train_configured_online(
                         running_norm=running_norm, debug_validation=debug_validation,
                     ))
 
-                    versions: list[_PolicyVersion] = []
+                    all_versions: list[_PolicyVersion] = []
+                    eligible_versions: list[_PolicyVersion] = []
                     outcomes: list[_GroupOutcome] = []
                     lengths: list[tuple[int, int]] = []
                     update_start: float | None = None
@@ -836,38 +838,51 @@ async def train_configured_online(
                     consumed = 0
 
                     async def prepare_microbatch(selected: list[StreamGroup]) -> tuple[
-                        list[list[Rollout[RecipeStep]]], list[tuple[RecipeStep, ...]], tuple[int, ...], VisibleRound | None,
+                        list[list[Rollout[RecipeStep]]], list[tuple[RecipeStep, ...]], tuple[int, ...], VisibleRound | None, bool,
                     ]:
                         mb_groups: list[list[Rollout[RecipeStep]]] = []
                         mb_aux: list[tuple[RecipeStep, ...]] = []
-                        mb_lags = tuple(current.optimizer_updates - g.version.optimizer_updates for g in selected)
-                        if any(lag < 0 for lag in mb_lags):
-                            raise ValueError(f"Round {round_index} behavior lag is negative")
+                        mb_lags_list: list[int] = []
                         for group in selected:
+                            lag = current.optimizer_updates - group.version.optimizer_updates
+                            if lag < 0:
+                                raise ValueError(f"Round {round_index} behavior lag is negative")
                             directory = attempt / f"group-{len(outcomes) + 1}"
                             directory.mkdir()
                             write_evidence(directory / "summary.json", group.result.manifest)
-                            versions.append(group.version)
-                            mb_groups.append(_group_objectives(directory, group.plan, group.result, outcomes, mb_aux))
+                            all_versions.append(group.version)
+                            rollouts = _group_objectives(directory, group.plan, group.result, outcomes, mb_aux)
+                            if group.result.scores is not None:
+                                eligible_versions.append(group.version)
+                                mb_groups.append(rollouts)
+                                mb_lags_list.append(lag)
+                        mb_lags = tuple(mb_lags_list)
                         lengths.extend(_episode_lengths(mb_groups, mb_lags))
-                        return mb_groups, mb_aux, mb_lags, await pool.snapshot(selected)
+                        has_work = bool(mb_groups) or (
+                            round_options.difference_enabled
+                            and any(step.has_visible_targets for steps in mb_aux for step in steps)
+                        )
+                        return mb_groups, mb_aux, mb_lags, (await pool.snapshot(selected) if has_work else None), has_work
 
                     try:
                         while consumed < groups_per_round:
                             want = min(microbatch_groups, groups_per_round - consumed)
                             selected = await pool.take_microbatch(want)
-                            mb_groups, mb_aux, mb_lags, mb_visible = await prepare_microbatch(selected)
-                            if learner_task is not None:
-                                await learner_task
-                                pool.release_groups(prev_selected)
-                                prev_selected = []
-                            if update_start is None:
-                                update_start = perf_counter()
-                            learner_task = asyncio.create_task(run_learner(partial(
-                                accumulator.accumulate_microbatch,
-                                mb_groups, auxiliary=mb_aux, group_lags=mb_lags, visible_round=mb_visible,
-                            )))
-                            prev_selected = selected
+                            mb_groups, mb_aux, mb_lags, mb_visible, has_work = await prepare_microbatch(selected)
+                            if has_work:
+                                if learner_task is not None:
+                                    await learner_task
+                                    pool.release_groups(prev_selected)
+                                    prev_selected = []
+                                if update_start is None:
+                                    update_start = perf_counter()
+                                learner_task = asyncio.create_task(run_learner(partial(
+                                    accumulator.accumulate_microbatch,
+                                    mb_groups, auxiliary=mb_aux, group_lags=mb_lags, visible_round=mb_visible,
+                                )))
+                                prev_selected = selected
+                            else:
+                                pool.release_groups(selected)
                             consumed += len(selected)
                         capture_ready = perf_counter()
                         if learner_task is not None:
@@ -875,6 +890,8 @@ async def train_configured_online(
                             pool.release_groups(prev_selected)
                             prev_selected = []
                             learner_task = None
+                        if update_start is None:
+                            raise ValueError("No eligible RLOO group or usable successor targets")
                     except BaseException:
                         if learner_task is not None:
                             await asyncio.gather(learner_task, return_exceptions=True)
@@ -902,15 +919,13 @@ async def train_configured_online(
                         weights = freeze_weights() if metrics.did_update else snapshot.weights
                         return metrics, visible_metrics, update_end, model.scene_compile_metrics(), rates, weights
 
-                    if update_start is None:
-                        update_start = perf_counter()
                     metrics, visible_metrics, update_end, update_compile, rates, weights = await run_learner(finish)
                     if visible_metrics is not None:
                         summary["critic_visible"] = visible_metrics
                     previous_update = update_start, update_end
-                    oldest = min(versions, key=lambda v: v.optimizer_updates)
+                    oldest = min(all_versions, key=lambda v: v.optimizer_updates)
                     capture = _RoundCapture(
-                        oldest, tuple(versions), attempt, since, capture_ready, summary, stats, compiled,
+                        oldest, tuple(eligible_versions), attempt, since, capture_ready, summary, stats, compiled,
                     )
                     return await record_update(
                         round_index, capture, metrics, update_end - update_start, max(0.0, capture_ready - update_start),

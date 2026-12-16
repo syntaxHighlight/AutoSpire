@@ -725,6 +725,52 @@ def test_stream_pool_caps_unconsumed_ready_groups_to_concurrency_window(
     asyncio.run(exercise())
 
 
+def test_stream_pool_accepts_partial_and_ineligible_groups_without_failing(
+    vocabulary: InstalledVocabulary,
+) -> None:
+    import asyncio
+    import json
+    from unittest.mock import Mock
+
+    from autospire.config import TrainingConfig
+    from autospire.engine.session import EffectiveStart
+    from autospire.recipes import RecipeVocabulary
+    from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
+    from autospire.rollouts.qualification import GrpoGroupPlan
+    from autospire.rollouts.recipe_collection import RecipeGroupResult
+    from autospire.training.online import _PolicyVersion
+    from autospire.training.streaming import GroupPool
+
+    config = TrainingConfig.from_json({
+        **json.loads((ROOT / "tests/autospire/fixtures/rloo.json").read_text()),
+        "groupsPerRound": 2, "groupSize": 4, "rolloutConcurrency": 8, "maxPolicyLag": 4,
+        "rolloutSchedule": "streaming", "ppoClipEpsilon": 0.2,
+    })
+    pool = GroupPool(Mock(), RecipeVocabulary(vocabulary, vocabulary.plan.table_size), config, False, 2, 4, 8, 10, 0)
+    version = _PolicyVersion(0, 0, "policy:0")
+
+    def make_plan(seed: str) -> GrpoGroupPlan:
+        return GrpoGroupPlan.create(
+            EffectiveStart(
+                seed, "IRONCLAD", 0, "standard_unlocked",
+                rng_mode=EXACT_RNG_MODE, rng_implementation=NATIVE_RNG_IMPLEMENTATION,
+            ),
+            group_size=4, policy_id="policy:0", policy_seed=10,
+        )
+
+    partial_plan = make_plan("PARTIAL-1")
+    ineligible_plan = make_plan("INELIGIBLE-1")
+    pool.pending[partial_plan.slots[0].run_id] = version
+    pool.pending[ineligible_plan.slots[0].run_id] = version
+
+    # 3/4 valid slots (e.g. 1 slot hit decisionBudget) and 0-1/4 ineligible group both enqueue cleanly.
+    pool._complete(partial_plan, RecipeGroupResult({"grpo": {"valid_slots": 3}}, (), (), (0.1, 0.2, 0.3)))
+    pool._complete(ineligible_plan, RecipeGroupResult({"grpo": {"valid_slots": 1}}, (), (), None))
+
+    taken = asyncio.run(pool.take_microbatch(2))
+    assert [group.result.scores for group in taken] == [(0.1, 0.2, 0.3), None]
+
+
 def test_capture_propagates_actor_failure(
     vocabulary: InstalledVocabulary, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

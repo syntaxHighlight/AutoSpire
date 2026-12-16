@@ -11,7 +11,7 @@ from autospire.config import TrainingConfig, integer
 from autospire.json_types import JSONObject
 from autospire.recipes import RecipeVocabulary
 from autospire.rollouts.qualification import GrpoGroupPlan
-from autospire.rollouts.recipe_collection import CollectionError, RecipeCollector, RecipeGroupResult
+from autospire.rollouts.recipe_collection import RecipeCollector, RecipeGroupResult
 from autospire.torch_model.recipe_runtime import RecipeActor
 from autospire.torch_model.visible_round import VisibleRound
 from autospire.training.curriculum import CurriculumState
@@ -98,8 +98,6 @@ class GroupPool:
 
     def _complete(self, plan: GrpoGroupPlan, result: RecipeGroupResult) -> None:
         key = plan.slots[0].run_id
-        if result.scores is None or len(result.scores) != self.group_size:
-            raise CollectionError(f"Incomplete streaming group {plan.start.seed}: {result.manifest['grpo']}")
         self.ready[key] = StreamGroup(self.pending[key], plan, result)
         self._sync_pause()
         self._changed.set()
