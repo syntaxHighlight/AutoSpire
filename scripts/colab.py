@@ -380,8 +380,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--diagnostics", action="store_true", help="Enable bench --diagnostics instrumentation")
     parser.add_argument("--extra-bench-args", default="", help="Extra flags forwarded to `autospire bench`")
     parser.add_argument("--tag", default="", help="Optional suffix for run ID")
-    parser.add_argument("--no-drive", action="store_true", help="Disable Drive mount, cache, and result archiving")
-    parser.add_argument("--mount-drive", action="store_true", help="Run drivemount even when reusing an existing session")
+    parser.add_argument("--no-drive", action="store_true", help="Disable Drive cache and result archiving")
+    parser.add_argument("--mount-drive", action="store_true", help="Run interactive `colab drivemount` (requires browser OAuth)")
     parser.add_argument("--skip-prepare", action="store_true", help="Skip prepare_colab.sh on an already prepared session")
     parser.add_argument("--no-pytest", action="store_true", help="Skip CUDA pytest in smoke mode")
     parser.add_argument("--pytest-args", default="", help="Extra flags forwarded to pytest")
@@ -417,7 +417,7 @@ def main(argv: list[str] | None = None) -> None:
         run_id += f"-{args.tag}"
     payload = build_remote_script(args, run_id=run_id)
     try:
-        if not args.no_drive and (created_new or args.mount_drive):
+        if not args.no_drive and args.mount_drive:
             mount_drive(session)
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as tf:
             tf.write(payload)
