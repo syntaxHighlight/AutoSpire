@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes as ct
-import os
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from itertools import count
@@ -12,6 +11,7 @@ from typing import TYPE_CHECKING
 from weakref import finalize
 
 from autospire.engine.native_frame import BorrowedFrame, BorrowedTrajectory, View
+from autospire.engine.native_pool import rust_frame_budget_bytes
 from autospire.engine.rust_session import _progress, _source
 from autospire.engine.session import RecipeChoicePrefix
 from autospire.engine.transport import EngineError
@@ -197,7 +197,7 @@ class NativeRollout:
         self.privileged = privileged
         self.capacity = capacity
         self.workers = min(workers, self.capacity)
-        self.budget = int(os.environ.get("AUTOSPIRE_RUST_FRAME_MIB", 2048)) << 20
+        self.budget = rust_frame_budget_bytes()
         if min(self.workers, self.budget, max_steps, timeout_ms) <= 0 or retries < 0:
             raise ValueError("Invalid rollout budgets or concurrency")
         cfg = _Config(self.workers, self.capacity, self.budget, timeout_ms, max_steps, retries, privileged)

@@ -147,6 +147,28 @@ def test_retained_frame_budget_releases_with_last_array(vocabulary: RecipeVocabu
     asyncio.run(exercise())
 
 
+def test_default_rust_frame_budget_scales_with_host_ram_and_respects_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from autospire.engine.native_pool import default_rust_frame_mib, rust_frame_budget_bytes
+
+    monkeypatch.delenv("AUTOSPIRE_RUST_FRAME_MIB", raising=False)
+
+    def fake_sysconf(total_gib: int):
+        return lambda name: (total_gib << 18) if name == "SC_PHYS_PAGES" else 4096
+
+    monkeypatch.setattr(os, "sysconf", fake_sysconf(8))
+    assert default_rust_frame_mib() == 2048
+    monkeypatch.setattr(os, "sysconf", fake_sysconf(16))
+    assert default_rust_frame_mib() == 4096
+    monkeypatch.setattr(os, "sysconf", fake_sysconf(52))
+    assert default_rust_frame_mib() == 8192
+    assert rust_frame_budget_bytes() == 8192 << 20
+
+    monkeypatch.setenv("AUTOSPIRE_RUST_FRAME_MIB", "1536")
+    assert rust_frame_budget_bytes() == 1536 << 20
+
+
 def test_shutdown_drains_a_cancelled_borrow(vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch) -> None:
     """Cancel every task, including a submitter already awaiting a worker reply."""
     from threading import Event

@@ -59,6 +59,27 @@ class _Request:
     start: float
 
 
+def default_rust_frame_mib() -> int:
+    """Scale default native frame budget up to 8 GiB on high-RAM hosts for deep streaming runs."""
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):
+        return 2048
+    if pages <= 0 or page_size <= 0:
+        return 2048
+    total_mib = (pages * page_size) >> 20
+    return min(8192, max(2048, total_mib // 4))
+
+
+def rust_frame_budget_bytes() -> int:
+    raw = os.environ.get("AUTOSPIRE_RUST_FRAME_MIB")
+    mib = int(raw) if raw is not None else default_rust_frame_mib()
+    if mib < 1:
+        raise ValueError("Native worker and frame budgets must be positive")
+    return mib << 20
+
+
 class NativePool:
     """One request per leased handle. No Python callback runs on a simulator thread."""
 
@@ -66,7 +87,7 @@ class NativePool:
         self.lib = lib
         self.capacity = capacity
         self.workers = min(capacity, host_workers().rust)
-        self.budget = int(os.environ.get("AUTOSPIRE_RUST_FRAME_MIB", 2048)) << 20
+        self.budget = rust_frame_budget_bytes()
         if self.workers < 1 or self.budget < 1:
             raise ValueError("Native worker and frame budgets must be positive")
         self.ptr = lib.training_pool_new(self.workers, capacity, self.budget)

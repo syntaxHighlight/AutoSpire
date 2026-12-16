@@ -227,6 +227,8 @@ async def capture(
                     on_finished(len(completed))
                 if stream is not None:
                     lane.ledger = None
+                    lane.sample = None
+                    lane.prefixes.clear()
                     plan = lane.plan
                     if all(slot.run_id in completed for slot in plan.slots):
                         stream.on_sealed(plan, [completed.pop(slot.run_id) for slot in plan.slots])
