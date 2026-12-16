@@ -18,6 +18,7 @@ class CriticCreditStep:
 class CriticCreditResult:
     advantages: tuple[float, ...]
     value_targets: tuple[float, ...]
+    gae: tuple[float, ...]
 
 
 def critic_credit_and_targets(
@@ -32,7 +33,7 @@ def critic_credit_and_targets(
     if ratios is not None:
         assert len(ratios) == count
     if not count:
-        return CriticCreditResult((), ())
+        return CriticCreditResult((), (), ())
     combat_weight = credit_weight if combat_credit_weight is None else combat_credit_weight
     between_weight = credit_weight if between_combat_credit_weight is None else between_combat_credit_weight
 
@@ -47,6 +48,7 @@ def critic_credit_and_targets(
 
     advantages = [group_advantage] * count
     value_targets = [0.0] * count
+    gae = [0.0] * count
     outer_score, outer_value, outer_gae = score, 0.0, 0.0
     for start, end in reversed(spans):
         anchor = steps[start]
@@ -68,6 +70,7 @@ def critic_credit_and_targets(
                     # IMPALA Eq. 1: V-trace value target recursion.
                     combat_vtrace = rho * delta + combat_lambda * c * combat_vtrace
                 value_targets[i] = min(1.0, max(0.0, value + combat_vtrace))
+                gae[i] = adv_step
                 if combat_weight:
                     advantages[i] = (1.0 - combat_weight) * group_advantage + combat_weight * adv_step
                 next_score, next_value = before, value
@@ -78,8 +81,9 @@ def critic_credit_and_targets(
                 before, value = steps[i].score_before, values[i]
                 span_gae = next_score - before + next_value - value + between_combat_lambda * span_gae
                 value_targets[i] = min(1.0, max(0.0, value + span_gae))
+                gae[i] = span_gae
                 if between_weight:
                     advantages[i] = (1.0 - between_weight) * group_advantage + between_weight * span_gae
                 next_score, next_value = before, value
             outer_score, outer_value, outer_gae = steps[start].score_before, values[start], span_gae
-    return CriticCreditResult(tuple(advantages), tuple(value_targets))
+    return CriticCreditResult(tuple(advantages), tuple(value_targets), tuple(gae))

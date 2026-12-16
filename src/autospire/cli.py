@@ -102,6 +102,13 @@ def main(arguments: Sequence[str] | None = None) -> int:
     restore.add_argument("store", type=Path, help="persistent checkpoint store")
     restore.add_argument("experiment", type=partial(_run_directory, "train"),
                          help="new local experiment path or name under .local/runs/train")
+    evaluate = commands.add_parser("eval", help="evaluate the newest complete stored checkpoint on fixed openings")
+    evaluate.add_argument("store", type=Path, help="persistent checkpoint store with training.json")
+    evaluate.add_argument("output", type=partial(_run_directory, "train"), help="new results directory or experiment name")
+    evaluate.add_argument("--character", action="append", help="repeat for multiple characters (default: training roster)")
+    evaluate.add_argument("--ascension", type=int, choices=range(11), default=0)
+    evaluate.add_argument("--seed-prefix", default="AUTOSPIRE-EVAL-", help="held-out seed prefix (default: AUTOSPIRE-EVAL-)")
+    evaluate.add_argument("--count", type=int, default=32, help="seeds per character (default: 32)")
     bench = commands.add_parser("bench", add_help=False, help="run or summarize online/frozen benchmarks")
     bench.add_argument("bench_args", nargs=argparse.REMAINDER)
     for command in (model_info, preview):
@@ -160,6 +167,14 @@ def main(arguments: Sequence[str] | None = None) -> int:
         require_free_threaded_runtime()
         if args.command == "collect":
             return _collect(args)
+        if args.command == "eval":
+            from autospire.training.evaluate import evaluate_checkpoint
+
+            asyncio.run(evaluate_checkpoint(
+                args.store, args.output, characters=args.character, ascension=args.ascension,
+                seed_prefix=args.seed_prefix, count=args.count, emit=emit,
+            ))
+            return 0
         if args.command == "restore-checkpoint":
             from autospire.training.checkpoint_store import restore_checkpoint
 

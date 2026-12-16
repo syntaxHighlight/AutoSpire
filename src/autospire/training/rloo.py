@@ -29,7 +29,6 @@ from autospire.training._support import (
     memory_alloc_retries,
     memory_device_total,
     sample_memory_peak,
-    trim_device_cache,
 )
 from autospire.training.batch_planning import BatchCandidate, plan_batches
 from autospire.training.batching import (
@@ -39,7 +38,9 @@ from autospire.training.batching import (
     RecipeTrainingMemory,
     work_columns,
 )
+from autospire.training.credit_diagnostics import CreditDiagnostics
 from autospire.training.critic_credit import critic_credit_and_targets
+from autospire.training.lag_diagnostics import LagDiagnostics
 from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_math import (
     CriticEpisodeData as _CriticEpisode,
@@ -88,6 +89,8 @@ type AnyOptimizer = MoonlightOptimizer | Optimizer
 
 
 class RLOOModel[Step: RLOOStep](Protocol):
+    def parameters(self) -> Iterator[nn.Parameter]: ...
+
     def training_history_readouts(self, episodes: Sequence[tuple[Sequence[Step], int]]) -> list[torch.Tensor]: ...
 
     def training_batch_losses(
@@ -139,13 +142,6 @@ class _PreparedHistoryModel[Step: RLOOStep](Protocol):
 
 
 @runtime_checkable
-class _DetachedTargetsModel[Step: RLOOStep](Protocol):
-    def detached_successor_targets(
-        self, requests: Sequence[TrainingLossRequest[Step]], *, prepared: object | None = None,
-    ) -> AbstractContextManager[None]: ...
-
-
-@runtime_checkable
 class _CharacterExpertModel(Protocol):
     @property
     def has_character_experts(self) -> bool: ...
@@ -170,7 +166,7 @@ class _PCGradModel[Step: RLOOStep](Protocol):
 @runtime_checkable
 class _PrefetchTrainingModel[Step: RLOOStep](Protocol):
     def prepare_training_batch(
-        self, requests: Sequence[TrainingLossRequest[Step]], *, pcgrad_stops: tuple[int, ...] = (),
+        self, requests: Sequence[TrainingLossRequest[Step]],
     ) -> object: ...
 
 
@@ -604,6 +600,7 @@ def _batch_report[Step: RLOOStep](
     blocks: tuple[_Block[Step], ...], losses: _ModelLosses, difference_scale: float, options: RLOOOptions,
     *, debug_validation: bool, audit_behavior: bool,
     advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales, device: torch.device,
+    lag_diagnostics: LagDiagnostics | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     # Only the audit needs original block boundaries. The optimizer and metrics
     # consume sums, with episode and phase normalizations applied per choice.
@@ -625,7 +622,7 @@ def _batch_report[Step: RLOOStep](
                 float(combat), episode.advantage if adv is None else adv[pos],
                 episode.behavior_logs[pos] if need_logs else 0.0,
                 float(episode.policy_signal), scale if episode.policy_signal else 0.0,
-                entropy_scale if episode.policy_signal else 0.0,
+                entropy_scale if episode.policy_signal else 0.0, float(episode.lag),
             ))
 
     current, differences, ent = (column.float() for column in losses)
@@ -643,7 +640,7 @@ def _batch_report[Step: RLOOStep](
     difference_loss = differences.sum() * difference_scale if differences.numel() else zero
     if columns:
         metadata = to_device(np.asarray(columns, dtype=np.float32).T, device)
-        combat_mask, adv, behavior, signal, p_scale, ent_scale = metadata.unbind(0)
+        combat_mask, adv, behavior, signal, p_scale, ent_scale, lag = metadata.unbind(0)
         between_mask = 1.0 - combat_mask
         probs = current.detach().clamp_max(0.0).exp()
         combat_choice_count = combat_mask.sum()
@@ -660,6 +657,11 @@ def _batch_report[Step: RLOOStep](
                 ratio = log_ratio.exp()
                 # Strict MiniMax-M1 / ScaleRL CISPO: lower bound 0 prevents negative-advantage over-penalization.
                 weight = ratio.detach().clamp(0.0, 1.0 + eps_high)
+                if lag_diagnostics is not None:
+                    lag_diagnostics.add(
+                        lag, signal, adv, log_ratio, ratio, weight,
+                        {block.episode.lag for block in blocks if block.episode.policy_signal},
+                    )
                 per_step_policy = -weight * adv * current
                 delta = ratio.detach() - 1.0
                 kl_sum = ((delta - log_ratio.detach()) * signal).sum()
@@ -829,7 +831,7 @@ def _single_pass_critic(plan: _RecipeMemoryPlan, options: RLOOOptions) -> bool:
 
 def _collect_critic_credit_and_targets[Step: RLOOStep](
     model: _CriticRLOOModel[Step], memory_plan: _RecipeMemoryPlan[Step], options: RLOOOptions,
-    *, debug_validation: bool, device: torch.device, visible_round: VisibleRound | None = None,
+    *, diagnostics: CreditDiagnostics, debug_validation: bool, device: torch.device, visible_round: VisibleRound | None = None,
     calibrator: MemoryCalibrator | None = None,
 ) -> tuple[dict[int, tuple[float, ...]], dict[int, tuple[float, ...]], _CohortAdjoint[Step] | None, _CriticCache, int]:
     """Compute frozen Critic values once per round to derive two-timescale GAE/V-trace and TD(lambda) targets."""
@@ -1018,6 +1020,7 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
                     vtrace_rho_bar=rho_bar,
                     vtrace_c_bar=c_bar,
                 )
+                diagnostics.add(episode, values[episode.index], plan, options)
                 raw_advantages[episode.index] = plan.advantages
                 td_targets[episode.index] = plan.value_targets
     return raw_advantages, td_targets, reused_adjoint, cached_batches, len(episode_ratios)
@@ -1091,8 +1094,6 @@ def _cohort_critic_backward[Step: RLOOStep](
                     retries_delta=memory_alloc_retries() - c_retries0,
                     total_vram_bytes=total_vram,
                 )
-            else:
-                memory_active()
             reports.append(stats)
         finally:
             del cached
@@ -1104,6 +1105,7 @@ def _differentiate_device_batch[Step: RLOOStep](
     difference_scale: float, options: RLOOOptions, adjoint: _CohortAdjoint[Step],
     *, pcgrad_stops: tuple[int, ...], debug_validation: bool, audit_behavior: bool, train_history: bool,
     advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales, device: torch.device,
+    lag_diagnostics: LagDiagnostics | None,
     prepared_batch: object | None = None,
 ) -> tuple[torch.Tensor, bool, float | None, torch.Tensor | None]:
     positions = pack_indices_to_device([block.positions for block in blocks], device)
@@ -1135,7 +1137,7 @@ def _differentiate_device_batch[Step: RLOOStep](
             blocks, losses, difference_scale, options,
             debug_validation=debug_validation, audit_behavior=audit_behavior,
             advantages_by_episode=advantages_by_episode,
-            policy_scales=policy_scales, device=device,
+            policy_scales=policy_scales, device=device, lag_diagnostics=lag_diagnostics,
         )
 
     did_backward = False
@@ -1143,32 +1145,23 @@ def _differentiate_device_batch[Step: RLOOStep](
     total_finite = True
     cotangents_finite = True
     actor_signal = any(block.has_actor_signal for block in blocks)
-    if isinstance(model, _DetachedTargetsModel) and has_diff_request:
-        if prepared_batch is not None:
-            target_scope = model.detached_successor_targets(requests, prepared=prepared_batch)
-        else:
-            target_scope = model.detached_successor_targets(requests)
+    if not actor_signal:
+        with torch.no_grad():
+            _, values, audit_errors = report(adjoint.select(blocks, positions, requires_grad=False))
     else:
-        target_scope = nullcontext()
-    with target_scope:
-        if not actor_signal:
-            with torch.no_grad():
-                _, values, audit_errors = report(adjoint.select(blocks, positions, requires_grad=False))
-        else:
-            leaves = adjoint.select(blocks, positions, requires_grad=train_history)
-            stats_sink: list[torch.Tensor] | None = [] if use_pcgrad else None
-            total, values, audit_errors = report(leaves, stats_sink)
+        leaves = adjoint.select(blocks, positions, requires_grad=train_history)
+        stats_sink: list[torch.Tensor] | None = [] if use_pcgrad else None
+        total, values, audit_errors = report(leaves, stats_sink)
+        if debug_validation:
+            total_finite = bool(torch.isfinite(total).item())
+        if total.requires_grad and total_finite:
+            total.backward()
+            did_backward = True
+            cotangents = adjoint.accumulate(blocks, positions, leaves)
             if debug_validation:
-                total_finite = bool(torch.isfinite(total).item())
-            if total.requires_grad and total_finite:
-                total.backward()
-                did_backward = True
-                cotangents = adjoint.accumulate(blocks, positions, leaves)
-                if debug_validation:
-                    cotangents_finite = all(bool(torch.all(torch.isfinite(c)).item()) for c in cotangents)
-            if stats_sink:
-                pcgrad_stats = torch.sum(torch.stack(stats_sink), dim=0)
-            memory_active()
+                cotangents_finite = all(bool(torch.all(torch.isfinite(c)).item()) for c in cotangents)
+        if stats_sink:
+            pcgrad_stats = torch.sum(torch.stack(stats_sink), dim=0)
 
     max_error: float | None = None
     if audit_errors is not None:
@@ -1326,11 +1319,11 @@ def _compute_update[Step: RLOOStep](
     cached_critic_batches: _CriticCache | None = None, visible_round: VisibleRound | None = None,
     fixed_critic_scales: tuple[float, float] | None = None,
     fixed_difference_scale: float | None = None,
+    lag_diagnostics: LagDiagnostics | None,
     stats_out: dict[str, object] | None = None,
     calibrator: MemoryCalibrator | None = None,
 ) -> tuple[RLOOMetrics, bool]:
     """Accumulate gradients over all device batches at the frozen learner weights."""
-    assert isinstance(model, nn.Module)
     audit_behavior = debug_validation and first_epoch and policy_decisions > 0
     policy_objective_decisions = 0
     difference_decisions = sum(sum(episode.covered) for episode in episodes)
@@ -1385,9 +1378,7 @@ def _compute_update[Step: RLOOStep](
             if executor is not None and prefetch_model is not None and cohort.batches:
                 first_batch = cohort.batches[0]
                 first_requests = tuple(block.request for block in first_batch.blocks)
-                pending_future = executor.submit(
-                    prefetch_model.prepare_training_batch, first_requests, pcgrad_stops=first_batch.pcgrad_stops,
-                )
+                pending_future = executor.submit(prefetch_model.prepare_training_batch, first_requests)
             if critic_model is not None and cohort.critic_batches:
                 value_reports, did_bwd = _cohort_critic_backward(
                     critic_model, cohort, adjoint, options, critic_scales, td_targets,
@@ -1419,9 +1410,7 @@ def _compute_update[Step: RLOOStep](
                 if executor is not None and prefetch_model is not None and batch_index + 1 < len(cohort.batches):
                     next_batch = cohort.batches[batch_index + 1]
                     next_requests = tuple(block.request for block in next_batch.blocks)
-                    pending_future = executor.submit(
-                        prefetch_model.prepare_training_batch, next_requests, pcgrad_stops=next_batch.pcgrad_stops,
-                    )
+                    pending_future = executor.submit(prefetch_model.prepare_training_batch, next_requests)
                 device_batches += 1
                 width = len({block.episode.index for block in blocks}) if stops else len(blocks)
                 multi_episode_batches += width > 1
@@ -1437,7 +1426,7 @@ def _compute_update[Step: RLOOStep](
                     audit_behavior=audit_behavior and any(block.episode.lag == 0 for block in blocks),
                     advantages_by_episode=advantages_by_episode,
                     policy_scales=policy_scales, device=device,
-                    prepared_batch=prepared_batch,
+                    prepared_batch=prepared_batch, lag_diagnostics=lag_diagnostics,
                 )
                 if track_mem and calibrator is not None:
                     calibrator.observe(
@@ -1476,8 +1465,6 @@ def _compute_update[Step: RLOOStep](
                         retries_delta=adjoint.prepare_retries + (memory_alloc_retries() - h_retries0),
                         total_vram_bytes=total_vram,
                     )
-                else:
-                    memory_active()
             del adjoint
     finally:
         if pending_future is not None:
@@ -1620,6 +1607,16 @@ def _validate_and_publish(
     return norm, clip_scale
 
 
+def _critic_for_update[Step: RLOOStep](
+    model: RLOOModel[Step], options: RLOOOptions,
+) -> _CriticRLOOModel[Step] | None:
+    if not options.critic_value_weight:
+        return None
+    if not isinstance(model, _CriticRLOOModel):
+        raise RLOOError("Critic updates require a model with a value head")
+    return model
+
+
 def train_rloo[Step: RLOOStep](
     model: RLOOModel[Step], optimizer: AnyOptimizer, groups: Sequence[Sequence[Rollout[Step]]], *,
     options: RLOOOptions, training_memory_budget_bytes: int, auxiliary: Sequence[Sequence[Step]] = (),
@@ -1631,11 +1628,7 @@ def train_rloo[Step: RLOOStep](
         raise TypeError("RLOO model must be a PyTorch nn.Module")
     if type(training_memory_budget_bytes) is not int or training_memory_budget_bytes <= 0:
         raise RLOOError("Training memory planning requires a positive byte budget")
-    critic_model = None
-    if options.critic_value_weight:
-        if not isinstance(model, _CriticRLOOModel):
-            raise RLOOError("Critic updates require a model with a value head")
-        critic_model = model
+    critic_model = _critic_for_update(model, options)
     episodes, tied_groups, policy_decisions = _prepare(
         groups, auxiliary, options, debug_validation=debug_validation, group_lags=group_lags,
     )
@@ -1656,11 +1649,14 @@ def train_rloo[Step: RLOOStep](
     raw_advantages: dict[int, tuple[float, ...]] = {}
     td_targets: dict[int, tuple[float, ...]] = {}
     vtrace_episodes = 0
+    credit_diagnostics = CreditDiagnostics()
+    lag_diagnostics = LagDiagnostics(options)
     if visible_round is not None:
         visible_round.wait()
     if critic_model is not None:
         raw_advantages, td_targets, reused_adjoint, cached_critic_batches, vtrace_episodes = _collect_critic_credit_and_targets(
             critic_model, memory_plan, options, debug_validation=debug_validation, device=device,
+            diagnostics=credit_diagnostics,
             # Only Lag 0 admits a numerical comparison at identical weights.
             visible_round=None if debug_validation and any(e.lag for e in episodes) else visible_round,
             calibrator=calibrator,
@@ -1674,14 +1670,15 @@ def train_rloo[Step: RLOOStep](
     gradient_clip_scale: float | None = None
     any_did_update = False
 
-    try:
-        for epoch in range(options.update_epochs):
-            _zero_all_grads(model, optimizer)
+    _zero_all_grads(model, optimizer)
+    for epoch in range(options.update_epochs):
+        try:
             metrics, has_grads = _compute_update(
                 model, episodes, group_count=len(groups), tied_groups=tied_groups,
                 policy_decisions=policy_decisions, options=options,
                 debug_validation=debug_validation, memory_plan=memory_plan,
                 critic_model=critic_model, first_epoch=epoch == 0,
+                lag_diagnostics=lag_diagnostics if epoch == 0 else None,
                 advantages_by_episode=advantages_by_episode,
                 td_targets=td_targets,
                 policy_scales=policy_scales,
@@ -1693,24 +1690,20 @@ def train_rloo[Step: RLOOStep](
             )
             if epoch == 0:
                 reused_adjoint = None
-                cached_critic_batches.clear()
                 first_max_error = metrics.max_behavior_log_probability_error
             gradient_norm, gradient_clip_scale = _validate_and_publish(
                 model, optimizer, has_grads,
                 max_grad_norm=options.max_grad_norm, debug_validation=debug_validation,
             )
+        finally:
             _zero_all_grads(model, optimizer)
-            if metrics.did_update:
-                any_did_update = True
-                if encoder_ema is not None and options.difference_enabled:
-                    encoder_ema.advance_scene_ema(options.scene_encoder_ema_decay)
-            final_metrics = metrics
-            if not metrics.did_update:
-                break
-    finally:
-        _zero_all_grads(model, optimizer)
-        cached_critic_batches.clear()
-        trim_device_cache(training_memory_budget_bytes)
+            cached_critic_batches.clear()
+        final_metrics = metrics
+        if not metrics.did_update:
+            break
+        any_did_update = True
+        if encoder_ema is not None and options.difference_enabled:
+            encoder_ema.advance_scene_ema(options.scene_encoder_ema_decay)
 
     assert final_metrics is not None
     qualified = sum(map(len, groups))
@@ -1720,6 +1713,7 @@ def train_rloo[Step: RLOOStep](
     return replace(
         final_metrics,
         did_update=any_did_update,
+        credit_diagnostics=credit_diagnostics.summary(), policy_lag_diagnostics=lag_diagnostics.summary(),
         max_behavior_log_probability_error=first_max_error,
         mean_abs_advantage=fsum(map(abs, advantages)) / qualified if qualified else None,
         nonzero_advantage_fraction=sum(value != 0 for value in advantages) / qualified if qualified else None,
@@ -1743,16 +1737,8 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
         self.budget_bytes = training_memory_budget_bytes
         self.device = _model_device(model)
         self._calibrator: MemoryCalibrator | None = None
-        self._active = False
-        self._options: RLOOOptions | None = None
-        self._target_groups = 0
-        self._running_norm: RunningNormalization | None = None
-        self._debug_validation = False
-        self._round_policy_scales: _PolicyScales | None = None
-        self._round_critic_scales: tuple[float, float] | None = None
-        self._round_difference_scale: float | None = None
-        self._round_adv_scales: tuple[float, float] | None = None
-        self._reset_counters()
+        self._round: tuple[RLOOOptions, RunningNormalization] | None = None
+        self._visible_seen = False
 
     def _reset_counters(self) -> None:
         self._has_grads = False
@@ -1812,35 +1798,32 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
         self, options: RLOOOptions, *, target_groups: int, running_norm: RunningNormalization,
         debug_validation: bool = False,
     ) -> None:
-        assert isinstance(self.model, nn.Module)
-        if options.critic_value_weight and not isinstance(self.model, _CriticRLOOModel):
-            raise RLOOError("Critic updates require a model with a value head")
-        self._options = options
+        self._critic_model = _critic_for_update(self.model, options)
+        self._gradient_bytes = 4 * sum(p.numel() for p in self.model.parameters() if p.requires_grad)
         self._target_groups = target_groups
-        self._running_norm = running_norm
         self._debug_validation = debug_validation
-        self._round_policy_scales = None
-        self._round_critic_scales = None
-        self._round_difference_scale = None
-        self._round_adv_scales = None
+        self._round_policy_scales: _PolicyScales | None = None
+        self._round_critic_scales: tuple[float, float] | None = None
+        self._round_difference_scale: float | None = None
+        self._round_adv_scales: tuple[float, float] | None = None
+        self._credit_diagnostics = CreditDiagnostics()
+        self._lag_diagnostics = LagDiagnostics(options)
         self._reset_counters()
         _zero_all_grads(self.model, self.optimizer)
         _refresh_training_weights(self.model)
-        self._active = True
+        self._round = options, running_norm
 
     def accumulate_microbatch(
         self, groups: Sequence[Sequence[Rollout[Step]]], *, auxiliary: Sequence[Sequence[Step]] = (),
         group_lags: Sequence[int] | None = None, visible_round: VisibleRound | None = None,
     ) -> None:
-        assert self._active and self._options is not None and self._running_norm is not None
-        assert isinstance(self.model, nn.Module)
-        options = self._options
-        critic_model = self.model if options.critic_value_weight and isinstance(self.model, _CriticRLOOModel) else None
+        assert self._round is not None, "Call begin_round before updating"
+        options, running_norm = self._round
+        critic_model = self._critic_model
         episodes, tied_groups, policy_decisions = _prepare(
             groups, auxiliary, options, debug_validation=self._debug_validation, group_lags=group_lags,
         )
-        gradients_bytes = 4 * sum(param.numel() for param in self.model.parameters() if param.requires_grad)
-        memory = self.model.training_memory(memory_active(), gradients_bytes)
+        memory = self.model.training_memory(memory_active(), self._gradient_bytes)
         if self.device.type == "cuda":
             if self._calibrator is None:
                 self._calibrator = memory.make_calibrator()
@@ -1861,6 +1844,7 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
                 raw_advantages, td_targets, reused_adjoint, cached_critic_batches, vtrace_eps = (
                     _collect_critic_credit_and_targets(
                         critic_model, memory_plan, options, debug_validation=self._debug_validation,
+                        diagnostics=self._credit_diagnostics,
                         device=self.device,
                         visible_round=None if self._debug_validation and any(e.lag for e in episodes) else visible_round,
                         calibrator=self._calibrator,
@@ -1895,7 +1879,7 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
             self._raw_between_adv_sq.extend(mb_between_sq)
 
             if self._round_policy_scales is None:
-                self._running_norm.bootstrap_if_needed(
+                running_norm.bootstrap_if_needed(
                     max(1, len(groups)),
                     policy_combat=mb_policy_combat,
                     policy_between=mb_policy_between,
@@ -1905,11 +1889,11 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
                     combat_adv_sq_mean=fsum(mb_combat_sq) / len(mb_combat_sq) if mb_combat_sq else None,
                     between_adv_sq_mean=fsum(mb_between_sq) / len(mb_between_sq) if mb_between_sq else None,
                 )
-                self._round_policy_scales = self._running_norm.policy_scales(self._target_groups, options)
-                self._round_critic_scales = self._running_norm.critic_scales(self._target_groups, options)
-                self._round_difference_scale = self._running_norm.difference_scale(self._target_groups)
+                self._round_policy_scales = running_norm.policy_scales(self._target_groups, options)
+                self._round_critic_scales = running_norm.critic_scales(self._target_groups, options)
+                self._round_difference_scale = running_norm.difference_scale(self._target_groups)
                 if options.advantage_norm_floor is not None:
-                    self._round_adv_scales = self._running_norm.advantage_scales(options.advantage_norm_floor)
+                    self._round_adv_scales = running_norm.advantage_scales(options.advantage_norm_floor)
 
             advantages_by_episode = build_policy_advantages(
                 episodes, raw_advantages, options, fixed_scales=self._round_adv_scales,
@@ -1929,7 +1913,7 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
                 visible_round=None if self._debug_validation else visible_round,
                 fixed_critic_scales=self._round_critic_scales,
                 fixed_difference_scale=self._round_difference_scale,
-                stats_out=stats,
+                stats_out=stats, lag_diagnostics=self._lag_diagnostics,
                 calibrator=self._calibrator,
             )
             reused_adjoint = None
@@ -2023,18 +2007,16 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
         return result
 
     def abort_round(self) -> None:
-        if self._active:
-            assert isinstance(self.model, nn.Module)
+        if self._round is not None:
             _zero_all_grads(self.model, self.optimizer)
-            self._active = False
+            self._round = None
 
     def finalize_round(self) -> RLOOMetrics:
-        assert self._active and self._options is not None and self._running_norm is not None
-        assert isinstance(self.model, nn.Module)
-        options = self._options
+        assert self._round is not None, "Call begin_round before updating"
+        options, running_norm = self._round
         encoder_ema = self.model if isinstance(self.model, SceneEncoderEMA) else None
         try:
-            self._running_norm.update(
+            running_norm.update(
                 self._group_count,
                 policy_combat=self._round_policy_combat,
                 policy_between=self._round_policy_between,
@@ -2054,13 +2036,11 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
                 self.model, self.optimizer, self._has_grads,
                 max_grad_norm=options.max_grad_norm, debug_validation=self._debug_validation,
             )
-            _zero_all_grads(self.model, self.optimizer)
-            if self._has_grads and encoder_ema is not None and options.difference_enabled:
-                encoder_ema.advance_scene_ema(options.scene_encoder_ema_decay)
         finally:
             _zero_all_grads(self.model, self.optimizer)
-            trim_device_cache(self.budget_bytes)
-            self._active = False
+            self._round = None
+        if self._has_grads and encoder_ema is not None and options.difference_enabled:
+            encoder_ema.advance_scene_ema(options.scene_encoder_ema_decay)
 
         combat_count = len(self._combat_mc_targets)
         between_count = len(self._between_mc_targets)
@@ -2086,6 +2066,8 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
             self._has_grads, self._device_batches, self._multi_episode_batches, self._max_width,
             self._adjoint_cohorts,
             estimated_peak_active_bytes=self._peak_bytes,
+            credit_diagnostics=self._credit_diagnostics.summary(),
+            policy_lag_diagnostics=self._lag_diagnostics.summary(),
             mean_abs_advantage=fsum(map(abs, self._episode_advantages)) / qualified if qualified else None,
             nonzero_advantage_fraction=sum(v != 0 for v in self._episode_advantages) / qualified if qualified else None,
             critic_value_loss=self._value_loss if critic_decisions else None,

@@ -93,34 +93,40 @@ class CheckpointStore:
         return True
 
 
-def restore_checkpoint(store: Path, experiment: Path) -> CheckpointMetadata:
-    """Copy the newest complete round-N/ from store into a fresh local experiment directory."""
-    _require_distinct(store, experiment)
-    if os.path.lexists(experiment):
-        raise CheckpointError(f"Restore destination already exists: {experiment}")
+def latest_complete_checkpoint(store: Path) -> CheckpointMetadata:
+    """Ignore unfinished uploads, as in cross-session restore."""
     try:
         rounds = sorted(_checkpoint_rounds(store), reverse=True)
     except FileNotFoundError:
         rounds = []
     for completed_rounds in rounds:
         metadata = _valid_round(store, completed_rounds)
-        if metadata is None:
-            continue
-        experiment.parent.mkdir(parents=True, exist_ok=True)
-        stage = Path(tempfile.mkdtemp(prefix=".restore-checkpoint-", dir=experiment.parent))
-        try:
-            target = _round_directory(stage / "checkpoints", completed_rounds)
-            target.mkdir(parents=True)
-            for name in (_WEIGHTS, _OPTIMIZER, _MANIFEST):
-                _copy_durable(metadata.directory / name, target / name)
-            for config_name in ("model.json", "training.json"):
-                source = store / config_name
-                if source.is_file():
-                    _copy_durable(source, stage / config_name)
-            os.replace(stage, experiment)
-        finally:
-            if stage.exists():
-                shutil.rmtree(stage)
-        _sync_directory(experiment.parent)
-        return replace(metadata, directory=_round_directory(experiment / "checkpoints", completed_rounds))
+        if metadata is not None:
+            return metadata
     raise CheckpointError(f"No complete checkpoint in {store}")
+
+
+def restore_checkpoint(store: Path, experiment: Path) -> CheckpointMetadata:
+    """Copy the newest complete round-N/ from store into a fresh local experiment directory."""
+    _require_distinct(store, experiment)
+    if os.path.lexists(experiment):
+        raise CheckpointError(f"Restore destination already exists: {experiment}")
+    metadata = latest_complete_checkpoint(store)
+    completed_rounds = metadata.completed_rounds
+    experiment.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=".restore-checkpoint-", dir=experiment.parent))
+    try:
+        target = _round_directory(stage / "checkpoints", completed_rounds)
+        target.mkdir(parents=True)
+        for name in (_WEIGHTS, _OPTIMIZER, _MANIFEST):
+            _copy_durable(metadata.directory / name, target / name)
+        for config_name in ("model.json", "training.json"):
+            source = store / config_name
+            if source.is_file():
+                _copy_durable(source, stage / config_name)
+        os.replace(stage, experiment)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+    _sync_directory(experiment.parent)
+    return replace(metadata, directory=_round_directory(experiment / "checkpoints", completed_rounds))

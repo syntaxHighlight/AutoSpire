@@ -10,7 +10,7 @@ from dataclasses import replace
 from math import inf
 from pathlib import Path
 from struct import pack
-from threading import Event, current_thread, get_ident
+from threading import Event, Thread, current_thread, get_ident
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
@@ -610,38 +610,33 @@ def test_online_training_preserves_lr_schedule_across_resume(
     assert resumed.metadata.optimizer_configuration["decayUpdates"] == 3
 
 
-@pytest.mark.parametrize(("lag", "expected_scans"), [(0, [(1, 1), (2, 2)])])
 def test_online_training_releases_trajectories_on_learner_and_scans_only_between_captures(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lag: int, expected_scans: list[tuple[int, int]],
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import gc
 
     from autospire.training import online
 
-    fields = _base_fields(rounds=3, maxPolicyLag=lag, ppoClipEpsilon=0.2)
+    fields = _base_fields(rounds=3, maxPolicyLag=0, ppoClipEpsilon=0.2)
     model, training, _ = _write_configs(tmp_path, fields)
     experiment = tmp_path / "experiment"
-    resume_capture = asyncio.Event()
-    loop: asyncio.AbstractEventLoop
-    released: list[str] = []
+    learned: list[Thread] = []
+    released: list[Thread] = []
     scans: list[tuple[int, int]] = []
     captured = 0
     release = online._OnlineBatch.release
 
-    async def delay_lookahead(round_index: int, group_index: int, _plan: GrpoGroupPlan) -> None:
-        nonlocal loop
-        loop = asyncio.get_running_loop()
-        if lag and round_index == 3 and group_index == 1:
-            # Keep capture in flight across the periodic collection boundary.
-            await asyncio.wait_for(resume_capture.wait(), timeout=5)
+    train = online.train_rloo
+
+    def observe_train(*args, **kwargs):
+        learned.append(current_thread())
+        return train(*args, **kwargs)
 
     def observe_release(batch: online._OnlineBatch) -> None:
         assert batch.groups and batch.auxiliary
         release(batch)
         assert not batch.groups and not batch.auxiliary
-        released.append(current_thread().name)
-        if lag and len(released) == 2:
-            loop.call_soon_threadsafe(resume_capture.set)
+        released.append(current_thread())
 
     def observe_event(event: JSONValue) -> None:
         nonlocal captured
@@ -653,51 +648,35 @@ def test_online_training_releases_trajectories_on_learner_and_scans_only_between
             scans.append((len(released), captured))
         return gc.collect()
 
-    _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints", before_group=delay_lookahead)
+    _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints")
+    monkeypatch.setattr(online, "train_rloo", observe_train)
     monkeypatch.setattr(online, "gc", Mock(wraps=gc, collect=collect))
-    monkeypatch.setattr(online, "_PIPELINED_GC_INTERVAL", 2)
     monkeypatch.setattr(online._OnlineBatch, "release", observe_release)
     asyncio.run(online.train_online(model, training, experiment, emit=observe_event))
-    assert len(released) == 3 and all(name.startswith("autospire-learner") for name in released)
-    assert scans == expected_scans
+    assert len(released) == 3 and released == learned
+    assert current_thread() not in released
+    assert scans == [(1, 1), (2, 2)]
 
 
-@pytest.mark.parametrize("pipelined", [False])
 def test_online_training_saves_interrupt_checkpoint_after_committed_round(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pipelined: bool,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from autospire.training.online import train_online
 
-    overrides: JSONObject = {"rounds": 3, "differenceWeight": 0}
-    if pipelined:
-        overrides.update(maxPolicyLag=1, ppoClipEpsilon=0.2)
-    model_path, training_path, _ = _write_configs(tmp_path, _base_fields(**overrides))
+    model_path, training_path, _ = _write_configs(tmp_path, _base_fields(rounds=3, differenceWeight=0))
     experiment = tmp_path / "experiment"
     checkpoints = experiment / "checkpoints"
-    prefetch_drained = False
     operation_task: asyncio.Task[object] | None = None
 
     async def interrupt_round_2(round_index: int, _group_index: int, _plan: GrpoGroupPlan) -> None:
-        nonlocal prefetch_drained
         if round_index != 2:
             return
         assert operation_task is not None
-        if not pipelined:
-            assert [path.name for path in checkpoints.iterdir()] == ["round-0"]
-            operation_task.cancel()
-            await asyncio.sleep(0)
-            return
+        assert [path.name for path in checkpoints.iterdir()] == ["round-0"]
         operation_task.cancel()
-        try:
-            await asyncio.Future[None]()
-        finally:
-            prefetch_drained = True
+        await asyncio.sleep(0)
 
-    _install_stub_collector(
-        monkeypatch, checkpoints=checkpoints,
-        no_update_rounds={1} if pipelined else set(),
-        before_group=interrupt_round_2,
-    )
+    _install_stub_collector(monkeypatch, checkpoints=checkpoints, before_group=interrupt_round_2)
     events: list[JSONValue] = []
 
     async def operation() -> None:
@@ -710,7 +689,6 @@ def test_online_training_saves_interrupt_checkpoint_after_committed_round(
 
     journal = _assert_journal_matches(experiment, events)
     assert len(_events_of_type(journal, "rloo_stopping")) == 1
-    assert prefetch_drained == pipelined
     published = _events_of_type(journal, "rloo_round_committed")
     assert [event["round"] for event in published] == [1]
     assert published[0]["checkpoint"] is None
@@ -720,9 +698,8 @@ def test_online_training_saves_interrupt_checkpoint_after_committed_round(
     assert sorted(item.name for item in checkpoints.iterdir()) == ["round-1"]
     saved = load_checkpoint(checkpoints, 1)
     assert saved.metadata.online_policy_id == published[0]["policy_id"]
-    assert saved.metadata.optimizer_updates == int(not pipelined)
-    if not pipelined:
-        assert saved.optimizer_state["optimizer.step"].item() == 1
+    assert saved.metadata.optimizer_updates == 1
+    assert saved.optimizer_state["optimizer.step"].item() == 1
     assert [read_config(path)["round"] for path in sorted(experiment.glob("rollouts/attempt-*/attempt.json"))] == [1, 2]
 
 
@@ -1352,3 +1329,32 @@ def test_round_gc_respects_existing_freeze() -> None:
             gc.unfreeze()
 
     asyncio.run(exercise())
+
+
+def test_online_round_diagnostics_reach_journal_and_metrics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+
+    from autospire import bench_gpu
+    from autospire.training.online import train_online
+
+    samples = {"fields": ["utilization.gpu", "memory.used"], "samples": [[1, 25, 100], [2, 75, None]]}
+    monkeypatch.setenv("AUTOSPIRE_GPU_TELEMETRY", "1")
+    monkeypatch.setattr(bench_gpu, "monitor_gpu", lambda: nullcontext(samples))
+    fields = _base_fields(ppoClipEpsilon=0.2, policyObjective="cispo", cispoClipHigh=0.28, criticValueWeight=1.0)
+    model, training, _ = _write_configs(tmp_path, fields)
+    experiment = tmp_path / "experiment"
+    _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints")
+    events = []
+    asyncio.run(train_online(model, training, experiment, emit=events.append))
+    journal = _assert_journal_matches(experiment, events)
+    event, = _events_of_type(journal, "rloo_round_committed")
+    report, = experiment.glob("rollouts/attempt-*/metrics.json")
+    data = json.loads(report.read_bytes())
+    summary = data["summary"]
+    assert summary == event["summary"]
+    assert summary["gpu"] == {"samples": 2, "utilization.gpu": 50, "memory.used": 100}
+    assert json.loads((experiment / "gpu-summary.json").read_bytes())["window"] == summary["gpu"]
+    assert summary["credit_diagnostics"]["combat"]["decision_count"] == 2
+    assert summary["policy_lag_diagnostics"]["0"]["decision_count"] == 2
+    assert data["metrics"][0]["creditDiagnostics"] == summary["credit_diagnostics"]
+    assert data["metrics"][0]["policyLagDiagnostics"] == summary["policy_lag_diagnostics"]

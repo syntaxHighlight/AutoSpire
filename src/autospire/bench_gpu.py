@@ -208,3 +208,33 @@ def analyze(data: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     elif warmup:
         out["coverage"] = coverage(data, warmup, drain)
     return out
+
+
+@contextmanager
+def training_gpu(path: Path) -> Any:
+    """Consume each sample once, keeping running totals for long training sessions."""
+    totals: Counter[str] = Counter()
+    counts: Counter[str] = Counter()
+    count = 0
+    with monitor_gpu() as telemetry:
+        def snapshot() -> dict[str, Any]:
+            nonlocal count
+            samples = telemetry["samples"]
+            # A reader thread may append between the copy and deletion.
+            rows = samples[:]
+            del samples[:len(rows)]
+            count += len(rows)
+            result: dict[str, Any] = {"samples": len(rows)}
+            for index, name in enumerate(telemetry["fields"], 1):
+                values = [row[index] for row in rows if row[index] is not None]
+                totals[name] += sum(values)
+                counts[name] += len(values)
+                result[name] = fmean(values) if values else None
+            return result
+
+        try:
+            yield snapshot
+        finally:
+            snapshot()
+            window = {name: totals[name] / n if n else None for name, n in counts.items()}
+            (path / "gpu-summary.json").write_text(json.dumps({"window": {"samples": count, **window}}) + "\n")

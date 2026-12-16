@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence, Sized
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from math import fsum, isfinite, sqrt
 from typing import Literal, NamedTuple, Protocol
 
@@ -57,15 +57,6 @@ class RLOOStep(Protocol):
 
     @property
     def targets(self) -> Sized: ...
-
-
-@dataclass(frozen=True, slots=True)
-class TrainingParameterGroups[Tree]:
-    """Trainable parameters used by each objective at the same learner weights."""
-
-    actor: Tree
-    critic: Tree
-    history: Tree
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,6 +282,8 @@ class RLOOMetrics:
     mean_group_lag: float | None = None
     vtrace_episodes: int = 0
     microbatch_count: int = 1
+    policy_lag_diagnostics: JSONObject = field(default_factory=dict)
+    credit_diagnostics: JSONObject = field(default_factory=dict)
 
     def to_json(self) -> JSONObject:
         result: JSONObject = {
@@ -346,6 +339,10 @@ class RLOOMetrics:
             result["vtraceEpisodes"] = self.vtrace_episodes
         if self.microbatch_count > 1:
             result["microbatchCount"] = self.microbatch_count
+        if self.policy_lag_diagnostics:
+            result["policyLagDiagnostics"] = self.policy_lag_diagnostics
+        if self.credit_diagnostics:
+            result["creditDiagnostics"] = self.credit_diagnostics
         return result
 
 
@@ -387,6 +384,7 @@ class PreparedEpisode[Step: RLOOStep]:
     policy_signal: bool
     critic: CriticEpisodeData | None = None
     lag: int = 0
+    tied_group: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -538,7 +536,8 @@ def prepare_episodes[Step: RLOOStep](
         raise RLOOError("Stale behavior rollouts require ppoClipEpsilon")
     for group, lag in zip(groups, group_lags, strict=True):
         advantages = group_advantages([run.reward for run in group])
-        tied_groups += not any(advantages)
+        tied_group = not any(advantages)
+        tied_groups += tied_group
         scale = 1 / (group_count * len(group))
         for run, advantage in zip(group, advantages, strict=True):
             choices = tuple(step.has_choice for step in run.steps)
@@ -563,7 +562,7 @@ def prepare_episodes[Step: RLOOStep](
             episodes.append(PreparedEpisode(
                 len(episodes), run.steps, choices,
                 tuple(use_difference and has_difference_targets(step) for step in run.steps),
-                run.behavior_log_probabilities, advantage, scale, policy_signal, critic, lag,
+                run.behavior_log_probabilities, advantage, scale, policy_signal, critic, lag, tied_group,
             ))
     if use_difference:
         for steps in auxiliary:

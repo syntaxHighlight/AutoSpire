@@ -3,10 +3,11 @@
 import asyncio
 import gc
 import json
+import os
 from collections import Counter, defaultdict, deque
-from collections.abc import AsyncGenerator, Callable, Generator, Sequence
+from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -31,7 +32,7 @@ from autospire.config import (
     string,
 )
 from autospire.engine import RunTarget
-from autospire.engine.session import EngineOptions
+from autospire.engine.session import EffectiveStart, EngineOptions
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.recipes import RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep
@@ -56,7 +57,6 @@ from autospire.training._support import (
     memory_cache,
     memory_peak,
     reset_memory_peak,
-    seed_device,
 )
 from autospire.training.batching import MemoryCalibrator
 from autospire.training.checkpoint import (
@@ -177,25 +177,28 @@ class _PolicySnapshot:
 
 
 @dataclass(slots=True)
-class _OnlineBatch:
+class _RoundCapture:
     behavior: _PolicyVersion
     group_versions: tuple[_PolicyVersion, ...]
     attempt: Path
     started: float
     ready: float
-    peak: int
-    groups: list[list[Rollout[RecipeStep]]]
-    auxiliary: list[tuple[RecipeStep, ...]]
-    sources: list[str]
     summary: JSONObject
     batching: JSONObject
     scene_compile: JSONObject
-    curriculum_observations: list[CurriculumObservation]
-    visible_round: VisibleRound | None = None
 
     @property
     def capture_seconds(self) -> float:
         return self.ready - self.started
+
+
+@dataclass(slots=True)
+class _OnlineBatch(_RoundCapture):
+    groups: list[list[Rollout[RecipeStep]]]
+    auxiliary: list[tuple[RecipeStep, ...]]
+    sources: list[str]
+    curriculum_observations: list[CurriculumObservation]
+    visible_round: VisibleRound | None = None
 
     def release(self) -> None:
         # Drop the trajectory owners explicitly. The capture task may still
@@ -204,28 +207,6 @@ class _OnlineBatch:
             self.visible_round.release()
         self.groups.clear()
         self.auxiliary.clear()
-
-
-def _stream_metrics(actors: Sequence[RecipeActor]) -> JSONObject:
-    """Count dispatches once, even when their groups span several commits."""
-    widths: Counter[str] = Counter()
-    triggers: Counter[str] = Counter()
-    totals: JSONObject = {}
-    for actor in actors:
-        stats = actor.take_metrics()
-        widths.update(cast(dict[str, int], stats.pop("batch_widths")))
-        triggers.update(cast(dict[str, int], stats.pop("batch_triggers")))
-        for key, value in stats.items():
-            assert isinstance(value, (float, int))
-            previous = cast(float, totals.get(key, 0))
-            if key in ("peak_ready_requests", "maximum_batch_width"):
-                totals[key] = max(previous, value)
-            elif key == "mean_queue_wait_ms":
-                totals[key] = previous + value * cast(int, stats["requests"])
-            else:
-                totals[key] = previous + value
-    totals["mean_queue_wait_ms"] = cast(float, totals["mean_queue_wait_ms"]) / max(1, cast(int, totals["requests"]))
-    return {**totals, "batch_widths": dict(widths), "batch_triggers": dict(triggers)}
 
 
 async def train_online(
@@ -282,11 +263,17 @@ async def train_configured_online(
     curriculum_enabled = configuration.curriculum is not None
     scheduled_openings = curriculum_enabled or configuration.rollout_characters != (engine_character,)
     store = CheckpointStore(checkpoint_store, experiment, fields) if checkpoint_store is not None else None
-    _configure_memory(configuration)
+    _configure_memory()
 
+    telemetry = nullcontext()
+    if os.getenv("AUTOSPIRE_GPU_TELEMETRY") == "1":
+        from autospire.bench_gpu import training_gpu
+
+        telemetry = training_gpu(experiment)
     notify = emit
     with (
         ExperimentLock(experiment),
+        telemetry as gpu_snapshot,
         _round_json_writer(groups_per_round) as write_evidence,
         (experiment / "events.jsonl").open("ab", buffering=0) as events,
         DeviceExecutor("autospire-learner", default_device()) as learner,
@@ -334,7 +321,7 @@ async def train_configured_online(
 
             def make_model() -> RecipePolicy:
                 # Each owner starts construction with a local key graph. Sampling has per-slot keys.
-                seed_device(training_seed)
+                torch.manual_seed(training_seed)
                 return recipe_policy(vocabulary.table_size, model_config, critic_move_count=critic_move_count)
 
             def freeze_weights() -> WeightSnapshot:
@@ -349,7 +336,7 @@ async def train_configured_online(
                 model = make_model()
                 if checkpoint is None:
                     optimizer = make_optimizer(model, optimizer_config)
-                    materialize(model.parameters())
+                    materialize()
                     return _PolicyVersion(0, 0, policy_id(0)), freeze_weights()
                 metadata = checkpoint.metadata
                 model.load_weights(list(checkpoint.weights.items()), strict=True)
@@ -608,14 +595,13 @@ async def train_configured_online(
                     batch_stats = actor.metrics()
                     batch_stats["native_pool_cumulative"] = collector.native_stats()
                     capture_compile = await actor.run(actor.model.scene_compile_metrics)
-                    capture_peak = memory_peak()
                     groups, auxiliary, sources, summary, observations = _round_objectives(
                         collections, round_plans,
                         round_index=round_index, batching=batch_stats, emit=emit, track_curriculum=curriculum_enabled,
                     )
                     return _OnlineBatch(
-                        behavior.version, (behavior.version,) * len(groups), attempt, capture_start, perf_counter(), capture_peak,
-                        groups, auxiliary, sources, summary, batch_stats, capture_compile, observations, visible,
+                        behavior.version, (behavior.version,) * len(groups), attempt, capture_start, perf_counter(),
+                        summary, batch_stats, capture_compile, groups, auxiliary, sources, observations, visible,
                     )
 
                 async def stream_batch(round_index: int, since: float) -> _OnlineBatch:
@@ -642,26 +628,124 @@ async def train_configured_online(
                         directory.mkdir()
                         plans.append((directory, group.plan))
                         result = group.result
-                        assert result is not None
                         write_evidence(directory / "summary.json", result.manifest)
                         results.append(result)
                     visible = await pool.snapshot(selected)
-                    stats = _stream_metrics((actor,))
+                    stats = actor.take_metrics()
                     groups, auxiliary, sources, summary, observations = _round_objectives(
                         results, plans, round_index=round_index, batching=stats, emit=emit, track_curriculum=curriculum_enabled,
                     )
                     compiled = await actor.run(actor.model.scene_compile_metrics)
                     return _OnlineBatch(
-                        oldest, versions, attempt, since, perf_counter(), memory_peak(),
-                        groups, auxiliary, sources, summary, stats, compiled, observations, visible,
+                        oldest, versions, attempt, since, perf_counter(), summary, stats, compiled,
+                        groups, auxiliary, sources, observations, visible,
                     )
 
                 last_commit = perf_counter()
                 previous_update = (last_commit, last_commit)
                 reset_memory_peak()
 
+                async def record_update(
+                    round_index: int, batch: _RoundCapture, metrics: RLOOMetrics, update_seconds: float, overlap: float,
+                    update_compile: JSONObject, rates: JSONObject, weights: WeightSnapshot, lengths: Iterable[tuple[int, int]],
+                ) -> _PolicySnapshot:
+                    nonlocal last_commit, process_peak
+                    current = snapshot.version
+                    policy_lag = current.optimizer_updates - batch.behavior.optimizer_updates
+                    summary = batch.summary
+                    summary.update({
+                        "capture_seconds": batch.capture_seconds, "update_seconds": update_seconds,
+                        "did_update": metrics.did_update, "tied_groups": metrics.tied_group_count,
+                        "mean_abs_advantage": metrics.mean_abs_advantage,
+                        "nonzero_advantage_fraction": metrics.nonzero_advantage_fraction,
+                        "policy_active_decision_fraction": (
+                            metrics.policy_objective_decision_count / metrics.policy_decision_count
+                            if metrics.policy_decision_count else None
+                        ),
+                        "policy_loss": metrics.policy_loss, "difference_loss": metrics.difference_loss,
+                        "difference_grad_cos": metrics.difference_grad_cos,
+                        "difference_grad_conflict_fraction": metrics.difference_grad_conflict_fraction,
+                        "difference_grad_raw_ratio": metrics.difference_grad_raw_ratio,
+                        "difference_grad_effective_ratio": metrics.difference_grad_effective_ratio,
+                        "combat_entropy": metrics.combat_entropy,
+                        "between_combat_entropy": metrics.between_combat_entropy,
+                        "combat_mean_prob": metrics.combat_mean_prob,
+                        "between_combat_mean_prob": metrics.between_combat_mean_prob,
+                        "ppo_clip_fraction": metrics.ppo_clip_fraction,
+                        "approx_kl": metrics.approx_kl,
+                        "max_group_lag": metrics.max_group_lag,
+                        "mean_group_lag": metrics.mean_group_lag,
+                        "vtrace_episodes": metrics.vtrace_episodes,
+                        "credit_diagnostics": metrics.credit_diagnostics,
+                        "policy_lag_diagnostics": metrics.policy_lag_diagnostics,
+                        "microbatch_count": metrics.microbatch_count,
+                        "length_buckets": _length_buckets(lengths),
+                        "gradient_norm": metrics.gradient_norm, "clip_scale": metrics.gradient_clip_scale,
+                        "critic_value_loss": metrics.critic_value_loss,
+                        "critic_explained_variance": metrics.critic_explained_variance,
+                        "critic_decisions": metrics.critic_decisions,
+                        "critic_combat_value_loss": metrics.critic_combat_value_loss,
+                        "critic_combat_explained_variance": metrics.critic_combat_explained_variance,
+                        "critic_combat_decisions": metrics.critic_combat_decisions,
+                        "critic_between_combat_value_loss": metrics.critic_between_combat_value_loss,
+                        "critic_between_combat_explained_variance": metrics.critic_between_combat_explained_variance,
+                        "critic_between_combat_decisions": metrics.critic_between_combat_decisions,
+                        **({"memory_calibrator": memory_calibrator.summary()} if memory_calibrator is not None else {}),
+                    })
+                    if gpu_snapshot is not None:
+                        summary["gpu"] = gpu_snapshot()
+                    summary.update(rates)
+                    metrics_path = batch.attempt / "metrics.json"
+                    write_evidence(metrics_path, {
+                        "round": round_index, "behaviorPolicyID": batch.behavior.policy_id, "eligibleGroups": len(batch.group_versions),
+                        "behaviorOptimizerUpdates": batch.behavior.optimizer_updates,
+                        "groupBehaviorOptimizerUpdates": [v.optimizer_updates for v in batch.group_versions],
+                        "learnerOptimizerUpdatesBefore": current.optimizer_updates, "policyLag": policy_lag,
+                        "captureAndQualificationWallSeconds": batch.capture_seconds, "updateWallSeconds": update_seconds,
+                        "captureUpdateOverlapSeconds": overlap,
+                        "onlineRecipeBatching": batch.batching, "trainingMemoryBudgetMiB": memory_budget_mib,
+                        "sceneCompile": batch.scene_compile,
+                        "learnerSceneCompile": update_compile,
+                        "metrics": [metrics.to_json()],
+                        "summary": summary,
+                    })
+                    updates = current.optimizer_updates + int(metrics.did_update)
+                    updated = _PolicySnapshot(
+                        _PolicyVersion(round_index, updates, policy_id(updates) if metrics.did_update else current.policy_id),
+                        weights, curriculum, learner.ready(),
+                    )
+                    saved, checkpoint_seconds = None, 0.0
+                    if not (curriculum_enabled and _evaluation_due(configuration, round_index)):
+                        if round_index == rounds:
+                            saved, checkpoint_seconds = await publish(updated, "final")
+                        elif perf_counter() - last_saved_at >= _CHECKPOINT_INTERVAL_SECONDS:
+                            saved, checkpoint_seconds = await publish(updated, "periodic")
+                    decisions = metrics.policy_objective_decision_count if metrics.did_update else 0
+                    committed = perf_counter()
+                    elapsed = committed - batch.started
+                    interval = committed - last_commit
+                    last_commit = committed
+                    round_peak = memory_peak()
+                    process_peak = max(process_peak, round_peak)
+                    reset_memory_peak()
+                    emit({
+                        "type": "rloo_round_committed", "round": round_index, "checkpoint": str(saved) if saved else None,
+                        "policy_id": updated.version.policy_id, "eligible_groups": len(batch.group_versions),
+                        "behavior_policy_id": batch.behavior.policy_id, "behavior_optimizer_updates": batch.behavior.optimizer_updates,
+                        "optimizer_updates": updates, "policy_lag": policy_lag,
+                        "capture_update_overlap_seconds": overlap, "commit_interval_seconds": interval,
+                        "committed_policy_decisions": decisions,
+                        "committed_policy_decisions_per_second": decisions / interval,
+                        "round_wall_seconds": elapsed, "checkpoint_wall_seconds": checkpoint_seconds,
+                        "elapsed_seconds": committed - started, "round_peak_device_active_bytes": round_peak,
+                        "peak_device_active_bytes": process_peak,
+                        "device_active_bytes": memory_active(), "device_cache_bytes": memory_cache(),
+                        "metrics": str(metrics_path), "summary": summary,
+                    })
+                    return updated
+
                 async def commit(round_index: int, batch: _OnlineBatch) -> _PolicySnapshot:
-                    nonlocal last_commit, previous_update, process_peak, curriculum
+                    nonlocal previous_update, curriculum
                     current = snapshot.version
                     lags = tuple(current.optimizer_updates - v.optimizer_updates for v in batch.group_versions)
                     policy_lag = current.optimizer_updates - batch.behavior.optimizer_updates
@@ -713,100 +797,17 @@ async def train_configured_online(
                     overlap = max(0.0, min(batch.ready, previous_update[1]) - max(batch.started, previous_update[0]))
                     previous_update = update_start, update_end
                     update_seconds = update_end - update_start
-                    summary.update({
-                        "capture_seconds": batch.capture_seconds, "update_seconds": update_seconds,
-                        "did_update": metrics.did_update, "tied_groups": metrics.tied_group_count,
-                        "mean_abs_advantage": metrics.mean_abs_advantage,
-                        "nonzero_advantage_fraction": metrics.nonzero_advantage_fraction,
-                        "policy_active_decision_fraction": (
-                            metrics.policy_objective_decision_count / metrics.policy_decision_count
-                            if metrics.policy_decision_count else None
-                        ),
-                        "policy_loss": metrics.policy_loss, "difference_loss": metrics.difference_loss,
-                        "difference_grad_cos": metrics.difference_grad_cos,
-                        "difference_grad_conflict_fraction": metrics.difference_grad_conflict_fraction,
-                        "difference_grad_raw_ratio": metrics.difference_grad_raw_ratio,
-                        "difference_grad_effective_ratio": metrics.difference_grad_effective_ratio,
-                        "combat_entropy": metrics.combat_entropy,
-                        "between_combat_entropy": metrics.between_combat_entropy,
-                        "combat_mean_prob": metrics.combat_mean_prob,
-                        "between_combat_mean_prob": metrics.between_combat_mean_prob,
-                        "ppo_clip_fraction": metrics.ppo_clip_fraction,
-                        "approx_kl": metrics.approx_kl,
-                        "max_group_lag": metrics.max_group_lag,
-                        "mean_group_lag": metrics.mean_group_lag,
-                        "vtrace_episodes": metrics.vtrace_episodes,
-                        "microbatch_count": metrics.microbatch_count,
-                        "length_buckets": _length_buckets(groups, lags),
-                        "gradient_norm": metrics.gradient_norm, "clip_scale": metrics.gradient_clip_scale,
-                        "critic_value_loss": metrics.critic_value_loss,
-                        "critic_explained_variance": metrics.critic_explained_variance,
-                        "critic_decisions": metrics.critic_decisions,
-                        "critic_combat_value_loss": metrics.critic_combat_value_loss,
-                        "critic_combat_explained_variance": metrics.critic_combat_explained_variance,
-                        "critic_combat_decisions": metrics.critic_combat_decisions,
-                        "critic_between_combat_value_loss": metrics.critic_between_combat_value_loss,
-                        "critic_between_combat_explained_variance": metrics.critic_between_combat_explained_variance,
-                        "critic_between_combat_decisions": metrics.critic_between_combat_decisions,
-                        **({"memory_calibrator": memory_calibrator.summary()} if memory_calibrator is not None else {}),
-                    })
-                    summary.update(rates)
-                    metrics_path = batch.attempt / "metrics.json"
-                    write_evidence(metrics_path, {
-                        "round": round_index, "behaviorPolicyID": batch.behavior.policy_id, "eligibleGroups": len(groups),
-                        "behaviorOptimizerUpdates": batch.behavior.optimizer_updates,
-                        "groupBehaviorOptimizerUpdates": [v.optimizer_updates for v in batch.group_versions],
-                        "learnerOptimizerUpdatesBefore": current.optimizer_updates, "policyLag": policy_lag,
-                        "captureAndQualificationWallSeconds": batch.capture_seconds, "updateWallSeconds": update_seconds,
-                        "captureUpdateOverlapSeconds": overlap,
-                        "onlineRecipeBatching": batch.batching, "trainingMemoryBudgetMiB": memory_budget_mib,
-                        "sceneCompile": batch.scene_compile,
-                        "learnerSceneCompile": update_compile,
-                        "metrics": [metrics.to_json()],
-                        "summary": summary,
-                    })
-                    updates = current.optimizer_updates + int(metrics.did_update)
-                    updated = _PolicySnapshot(
-                        _PolicyVersion(round_index, updates, policy_id(updates) if metrics.did_update else current.policy_id),
-                        weights, curriculum, learner.ready(),
+                    updated = await record_update(
+                        round_index, batch, metrics, update_seconds, overlap, update_compile, rates, weights,
+                        _episode_lengths(groups, lags),
                     )
-                    saved, checkpoint_seconds = None, 0.0
-                    if not (curriculum_enabled and _evaluation_due(configuration, round_index)):
-                        if round_index == rounds:
-                            saved, checkpoint_seconds = await publish(updated, "final")
-                        elif perf_counter() - last_saved_at >= _CHECKPOINT_INTERVAL_SECONDS:
-                            saved, checkpoint_seconds = await publish(updated, "periodic")
-                    decisions = metrics.policy_objective_decision_count if metrics.did_update else 0
-                    committed = perf_counter()
-                    elapsed = committed - batch.started
-                    interval = committed - last_commit
-                    last_commit = committed
-                    round_peak = memory_peak()
-                    if max_policy_lag == 0:
-                        round_peak = max(batch.peak, round_peak)
-                    process_peak = max(process_peak, round_peak)
-                    reset_memory_peak()
-                    emit({
-                        "type": "rloo_round_committed", "round": round_index, "checkpoint": str(saved) if saved else None,
-                        "policy_id": updated.version.policy_id, "eligible_groups": len(groups),
-                        "behavior_policy_id": batch.behavior.policy_id, "behavior_optimizer_updates": batch.behavior.optimizer_updates,
-                        "optimizer_updates": updates, "policy_lag": policy_lag,
-                        "capture_update_overlap_seconds": overlap, "commit_interval_seconds": interval,
-                        "committed_policy_decisions": decisions,
-                        "committed_policy_decisions_per_second": decisions / interval,
-                        "round_wall_seconds": elapsed, "checkpoint_wall_seconds": checkpoint_seconds,
-                        "elapsed_seconds": committed - started, "round_peak_device_active_bytes": round_peak,
-                        "peak_device_active_bytes": process_peak,
-                        "device_active_bytes": memory_active(), "device_cache_bytes": memory_cache(),
-                        "metrics": str(metrics_path), "summary": summary,
-                    })
                     # Keep retirement inside the shielded commit, including on cancellation.
                     await run_learner(batch.release)
                     return updated
 
                 async def commit_streaming_round(round_index: int, since: float) -> _PolicySnapshot:
                     """Pipeline microbatch rollout collection with concurrent Learner gradient accumulation."""
-                    nonlocal last_commit, previous_update, process_peak, curriculum
+                    nonlocal previous_update, curriculum
                     assert pool is not None and accumulator is not None
                     current = snapshot.version
                     await install(snapshot, actor)
@@ -826,46 +827,30 @@ async def train_configured_online(
                         running_norm=running_norm, debug_validation=debug_validation,
                     ))
 
-                    all_selected: list[StreamGroup] = []
-                    all_plans: list[tuple[Path, GrpoGroupPlan]] = []
-                    all_results: list[RecipeGroupResult] = []
-                    all_groups: list[list[Rollout[RecipeStep]]] = []
-                    all_lags: list[int] = []
+                    versions: list[_PolicyVersion] = []
+                    outcomes: list[_GroupOutcome] = []
+                    lengths: list[tuple[int, int]] = []
                     update_start: float | None = None
                     learner_task: asyncio.Task[None] | None = None
                     prev_selected: list[StreamGroup] = []
                     consumed = 0
-                    group_ordinal = 0
 
                     async def prepare_microbatch(selected: list[StreamGroup]) -> tuple[
                         list[list[Rollout[RecipeStep]]], list[tuple[RecipeStep, ...]], tuple[int, ...], VisibleRound | None,
                     ]:
-                        nonlocal group_ordinal
-                        mb_plans: list[tuple[Path, GrpoGroupPlan]] = []
-                        mb_results: list[RecipeGroupResult] = []
+                        mb_groups: list[list[Rollout[RecipeStep]]] = []
+                        mb_aux: list[tuple[RecipeStep, ...]] = []
                         mb_lags = tuple(current.optimizer_updates - g.version.optimizer_updates for g in selected)
                         if any(lag < 0 for lag in mb_lags):
                             raise ValueError(f"Round {round_index} behavior lag is negative")
                         for group in selected:
-                            group_ordinal += 1
-                            directory = attempt / f"group-{group_ordinal}"
+                            directory = attempt / f"group-{len(outcomes) + 1}"
                             directory.mkdir()
-                            mb_plans.append((directory, group.plan))
-                            result = group.result
-                            assert result is not None
-                            write_evidence(directory / "summary.json", result.manifest)
-                            mb_results.append(result)
-                        visible = await pool.snapshot(selected)
-                        all_selected.extend(selected)
-                        all_plans.extend(mb_plans)
-                        all_results.extend(mb_results)
-                        mb_groups, mb_aux, _, _, _ = _round_objectives(
-                            mb_results, mb_plans, round_index=round_index, batching={}, emit=lambda _: None,
-                            track_curriculum=False,
-                        )
-                        all_groups.extend(mb_groups)
-                        all_lags.extend(mb_lags[:len(mb_groups)])
-                        return mb_groups, mb_aux, mb_lags[:len(mb_groups)], visible
+                            write_evidence(directory / "summary.json", group.result.manifest)
+                            versions.append(group.version)
+                            mb_groups.append(_group_objectives(directory, group.plan, group.result, outcomes, mb_aux))
+                        lengths.extend(_episode_lengths(mb_groups, mb_lags))
+                        return mb_groups, mb_aux, mb_lags, await pool.snapshot(selected)
 
                     try:
                         while consumed < groups_per_round:
@@ -898,10 +883,10 @@ async def train_configured_online(
                         await run_learner(accumulator.abort_round)
                         raise
 
-                    stats = _stream_metrics((actor,))
+                    stats = actor.take_metrics()
                     compiled = await actor.run(actor.model.scene_compile_metrics)
-                    _, _, _, summary, observations = _round_objectives(
-                        all_results, all_plans, round_index=round_index, batching=stats, emit=emit,
+                    summary, observations = _round_summary(
+                        outcomes, round_index=round_index, batching=stats, emit=emit,
                         track_curriculum=curriculum_enabled,
                     )
                     emit({"type": "rloo_update_started", "round": round_index,
@@ -922,99 +907,15 @@ async def train_configured_online(
                     metrics, visible_metrics, update_end, update_compile, rates, weights = await run_learner(finish)
                     if visible_metrics is not None:
                         summary["critic_visible"] = visible_metrics
-                    capture_seconds = capture_ready - since
-                    update_seconds = update_end - update_start
-                    overlap = max(0.0, capture_ready - update_start)
                     previous_update = update_start, update_end
-                    versions = tuple(g.version for g in all_selected)
                     oldest = min(versions, key=lambda v: v.optimizer_updates)
-                    policy_lag = current.optimizer_updates - oldest.optimizer_updates
-                    summary.update({
-                        "capture_seconds": capture_seconds, "update_seconds": update_seconds,
-                        "did_update": metrics.did_update, "tied_groups": metrics.tied_group_count,
-                        "mean_abs_advantage": metrics.mean_abs_advantage,
-                        "nonzero_advantage_fraction": metrics.nonzero_advantage_fraction,
-                        "policy_active_decision_fraction": (
-                            metrics.policy_objective_decision_count / metrics.policy_decision_count
-                            if metrics.policy_decision_count else None
-                        ),
-                        "policy_loss": metrics.policy_loss, "difference_loss": metrics.difference_loss,
-                        "difference_grad_cos": metrics.difference_grad_cos,
-                        "difference_grad_conflict_fraction": metrics.difference_grad_conflict_fraction,
-                        "difference_grad_raw_ratio": metrics.difference_grad_raw_ratio,
-                        "difference_grad_effective_ratio": metrics.difference_grad_effective_ratio,
-                        "combat_entropy": metrics.combat_entropy,
-                        "between_combat_entropy": metrics.between_combat_entropy,
-                        "combat_mean_prob": metrics.combat_mean_prob,
-                        "between_combat_mean_prob": metrics.between_combat_mean_prob,
-                        "ppo_clip_fraction": metrics.ppo_clip_fraction,
-                        "approx_kl": metrics.approx_kl,
-                        "max_group_lag": metrics.max_group_lag,
-                        "mean_group_lag": metrics.mean_group_lag,
-                        "vtrace_episodes": metrics.vtrace_episodes,
-                        "microbatch_count": metrics.microbatch_count,
-                        "length_buckets": _length_buckets(all_groups, all_lags),
-                        "gradient_norm": metrics.gradient_norm, "clip_scale": metrics.gradient_clip_scale,
-                        "critic_value_loss": metrics.critic_value_loss,
-                        "critic_explained_variance": metrics.critic_explained_variance,
-                        "critic_decisions": metrics.critic_decisions,
-                        "critic_combat_value_loss": metrics.critic_combat_value_loss,
-                        "critic_combat_explained_variance": metrics.critic_combat_explained_variance,
-                        "critic_combat_decisions": metrics.critic_combat_decisions,
-                        "critic_between_combat_value_loss": metrics.critic_between_combat_value_loss,
-                        "critic_between_combat_explained_variance": metrics.critic_between_combat_explained_variance,
-                        "critic_between_combat_decisions": metrics.critic_between_combat_decisions,
-                        **({"memory_calibrator": memory_calibrator.summary()} if memory_calibrator is not None else {}),
-                    })
-                    summary.update(rates)
-                    metrics_path = attempt / "metrics.json"
-                    write_evidence(metrics_path, {
-                        "round": round_index, "behaviorPolicyID": oldest.policy_id, "eligibleGroups": len(all_groups),
-                        "behaviorOptimizerUpdates": oldest.optimizer_updates,
-                        "groupBehaviorOptimizerUpdates": [v.optimizer_updates for v in versions],
-                        "learnerOptimizerUpdatesBefore": current.optimizer_updates, "policyLag": policy_lag,
-                        "captureAndQualificationWallSeconds": capture_seconds, "updateWallSeconds": update_seconds,
-                        "captureUpdateOverlapSeconds": overlap,
-                        "onlineRecipeBatching": stats, "trainingMemoryBudgetMiB": memory_budget_mib,
-                        "sceneCompile": compiled,
-                        "learnerSceneCompile": update_compile,
-                        "metrics": [metrics.to_json()],
-                        "summary": summary,
-                    })
-                    updates = current.optimizer_updates + int(metrics.did_update)
-                    updated = _PolicySnapshot(
-                        _PolicyVersion(round_index, updates, policy_id(updates) if metrics.did_update else current.policy_id),
-                        weights, curriculum, learner.ready(),
+                    capture = _RoundCapture(
+                        oldest, tuple(versions), attempt, since, capture_ready, summary, stats, compiled,
                     )
-                    saved, checkpoint_seconds = None, 0.0
-                    if not (curriculum_enabled and _evaluation_due(configuration, round_index)):
-                        if round_index == rounds:
-                            saved, checkpoint_seconds = await publish(updated, "final")
-                        elif perf_counter() - last_saved_at >= _CHECKPOINT_INTERVAL_SECONDS:
-                            saved, checkpoint_seconds = await publish(updated, "periodic")
-                    decisions = metrics.policy_objective_decision_count if metrics.did_update else 0
-                    committed = perf_counter()
-                    elapsed = committed - since
-                    interval = committed - last_commit
-                    last_commit = committed
-                    round_peak = memory_peak()
-                    process_peak = max(process_peak, round_peak)
-                    reset_memory_peak()
-                    emit({
-                        "type": "rloo_round_committed", "round": round_index, "checkpoint": str(saved) if saved else None,
-                        "policy_id": updated.version.policy_id, "eligible_groups": len(all_groups),
-                        "behavior_policy_id": oldest.policy_id, "behavior_optimizer_updates": oldest.optimizer_updates,
-                        "optimizer_updates": updates, "policy_lag": policy_lag,
-                        "capture_update_overlap_seconds": overlap, "commit_interval_seconds": interval,
-                        "committed_policy_decisions": decisions,
-                        "committed_policy_decisions_per_second": decisions / interval,
-                        "round_wall_seconds": elapsed, "checkpoint_wall_seconds": checkpoint_seconds,
-                        "elapsed_seconds": committed - started, "round_peak_device_active_bytes": round_peak,
-                        "peak_device_active_bytes": process_peak,
-                        "device_active_bytes": memory_active(), "device_cache_bytes": memory_cache(),
-                        "metrics": str(metrics_path), "summary": summary,
-                    })
-                    return updated
+                    return await record_update(
+                        round_index, capture, metrics, update_end - update_start, max(0.0, capture_ready - update_start),
+                        update_compile, rates, weights, lengths,
+                    )
 
                 async def seal_graphs() -> None:
                     def seal() -> torch.cuda.Event | None:
@@ -1078,15 +979,17 @@ async def train_configured_online(
                     raise
 
 
-def _length_buckets(
+def _episode_lengths(
     groups: Sequence[Sequence[Rollout[RecipeStep]]], group_lags: Sequence[int],
-) -> JSONObject:
+) -> Iterable[tuple[int, int]]:
+    return ((len(episode.steps), lag) for group, lag in zip(groups, group_lags, strict=True) for episode in group)
+
+
+def _length_buckets(lengths: Iterable[tuple[int, int]]) -> JSONObject:
     buckets: dict[str, list[tuple[int, int]]] = {"short": [], "medium": [], "long": []}
-    for group, lag in zip(groups, group_lags, strict=False):
-        for rollout in group:
-            decs = len(rollout.steps)
-            name = "short" if decs < 100 else "medium" if decs < 300 else "long"
-            buckets[name].append((decs, lag))
+    for decs, lag in lengths:
+        name = "short" if decs < 100 else "medium" if decs < 300 else "long"
+        buckets[name].append((decs, lag))
     result: JSONObject = {}
     for name, entries in buckets.items():
         if entries:
@@ -1135,6 +1038,20 @@ class _OpeningOutcomes:
     floors: _FloorStats = field(default_factory=_FloorStats)
 
 
+@dataclass(slots=True)
+class _GroupOutcome:
+    """Round reporting needs only these values once a microbatch has been consumed."""
+
+    directory: Path
+    start: EffectiveStart
+    planned_runs: int
+    eligible: bool
+    scores: list[float]
+    wins: int
+    act1_boss_wins: int
+    floors: _FloorStats
+
+
 def _round_objectives(
     collections: Sequence[RecipeGroupResult], plans: Sequence[tuple[Path, GrpoGroupPlan]], *,
     round_index: int, batching: JSONObject, emit: Emit, track_curriculum: bool,
@@ -1142,42 +1059,71 @@ def _round_objectives(
     groups: list[list[Rollout[RecipeStep]]] = []
     auxiliary: list[tuple[RecipeStep, ...]] = []
     sources: list[str] = []
+    outcomes: list[_GroupOutcome] = []
+    for (directory, plan), collection in zip(plans, collections, strict=True):
+        group = _group_objectives(directory, plan, collection, outcomes, auxiliary, sources)
+        if collection.scores is not None:
+            groups.append(group)
+    summary, observations = _round_summary(
+        outcomes, round_index=round_index, batching=batching, emit=emit, track_curriculum=track_curriculum,
+    )
+    return groups, auxiliary, sources, summary, observations
+
+
+def _group_objectives(
+    directory: Path, plan: GrpoGroupPlan, collection: RecipeGroupResult, outcomes: list[_GroupOutcome],
+    auxiliary: list[tuple[RecipeStep, ...]], sources: list[str] | None = None,
+) -> list[Rollout[RecipeStep]]:
+    scores = []
+    group_floors = _FloorStats()
+    group_wins = group_act1_boss_wins = 0
+    group = []
+    eligible = collection.scores is not None
+    for report, episode in zip(collection.reports, collection.episodes, strict=True):
+        if report.failure_code is not None or report.score is None:
+            if episode is not None:
+                auxiliary.append(episode.steps)
+            continue
+        assert episode is not None and episode.progress is not None
+        scores.append(report.score)
+        group_wins += episode.outcome.victory_score
+        group_act1_boss_wins += int(episode.progress.bosses_by_act[0] > 0)
+        group_floors.add(sum(episode.progress.floors_by_act))
+        if eligible:
+            group.append(Rollout(
+                episode.steps, report.score, episode.behavior_logps,
+                critic_inputs=episode.critic_inputs, critic_credit=episode.critic_credit,
+            ))
+            if sources is not None:
+                sources.append(episode.run_id)
+        else:
+            auxiliary.append(episode.steps)
+    outcomes.append(_GroupOutcome(
+        directory, plan.start, len(collection.reports), eligible, scores, group_wins, group_act1_boss_wins, group_floors,
+    ))
+    return group
+
+
+def _round_summary(
+    outcomes: Sequence[_GroupOutcome], *, round_index: int, batching: JSONObject, emit: Emit, track_curriculum: bool,
+) -> tuple[JSONObject, list[CurriculumObservation]]:
+    eligible_sizes: list[int] = []
     all_scores: list[float] = []
     eligible_sds: list[float] = []
     observations: list[CurriculumObservation] = []
     floors = _FloorStats()
     by_opening: defaultdict[tuple[str, int], _OpeningOutcomes] = defaultdict(_OpeningOutcomes)
     planned_runs = wins = act1_boss_wins = 0
-    for index, ((directory, plan), collection) in enumerate(zip(plans, collections, strict=True), 1):
-        opening = by_opening[plan.start.character, plan.start.ascension]
-        scores = []
-        group_floors = _FloorStats()
-        group_wins = group_act1_boss_wins = 0
-        group = []
-        eligible = collection.scores is not None
-        for report, episode in zip(collection.reports, collection.episodes, strict=True):
-            if report.failure_code is not None or report.score is None:
-                if episode is not None:
-                    auxiliary.append(episode.steps)
-                continue
-            assert episode is not None and episode.progress is not None
-            scores.append(report.score)
-            group_wins += episode.outcome.victory_score
-            group_act1_boss_wins += int(episode.progress.bosses_by_act[0] > 0)
-            group_floors.add(sum(episode.progress.floors_by_act))
-            if eligible:
-                group.append(Rollout(
-                    episode.steps, report.score, episode.behavior_logps,
-                    critic_inputs=episode.critic_inputs, critic_credit=episode.critic_credit,
-                ))
-                sources.append(episode.run_id)
-            else:
-                auxiliary.append(episode.steps)
+    for index, result in enumerate(outcomes, 1):
+        directory, start, eligible = result.directory, result.start, result.eligible
+        scores, group_floors = result.scores, result.floors
+        group_wins, group_act1_boss_wins = result.wins, result.act1_boss_wins
+        opening = by_opening[start.character, start.ascension]
         group_sd = pstdev(scores) if len(scores) > 1 else None
-        planned_runs += len(collection.reports)
+        planned_runs += result.planned_runs
         wins += group_wins
         act1_boss_wins += group_act1_boss_wins
-        opening.planned_runs += len(collection.reports)
+        opening.planned_runs += result.planned_runs
         opening.valid_runs += len(scores)
         opening.wins += group_wins
         opening.act1_boss_wins += group_act1_boss_wins
@@ -1186,19 +1132,19 @@ def _round_objectives(
         all_scores.extend(scores)
         emit({
             "type": "rloo_group", "round": round_index, "group": index, "eligible": eligible,
-            "path": str(directory), "game_seed": plan.start.seed, "batching": batching,
-            "character": plan.start.character, "ascension": plan.start.ascension,
-            "planned_runs": len(collection.reports), "valid_runs": len(scores), "wins": group_wins,
+            "path": str(directory), "game_seed": start.seed, "batching": batching,
+            "character": start.character, "ascension": start.ascension,
+            "planned_runs": result.planned_runs, "valid_runs": len(scores), "wins": group_wins,
             "act1_boss_wins": group_act1_boss_wins, "mean_progress": sum(scores) / len(scores) if scores else None,
             "score_sd": group_sd, **group_floors.to_json(),
         })
         if eligible:
             assert group_sd is not None
-            groups.append(group)
+            eligible_sizes.append(len(scores))
             eligible_sds.append(group_sd)
         if track_curriculum:
             observations.append(CurriculumObservation(
-                RunTarget(plan.start.character, plan.start.ascension), group_wins, len(scores), group_floors.mean,
+                RunTarget(start.character, start.ascension), group_wins, len(scores), group_floors.mean,
             ))
     summary: JSONObject = {
         "planned_runs": planned_runs, "valid_runs": len(all_scores), "wins": wins, "act1_boss_wins": act1_boss_wins,
@@ -1210,10 +1156,10 @@ def _round_objectives(
             for (character, ascension), opening in by_opening.items()
         ],
         "mean_progress": sum(all_scores) / len(all_scores) if all_scores else None,
-        "eligible_groups": len(groups), "min_valid_group_size": min(map(len, groups), default=None),
+        "eligible_groups": len(eligible_sizes), "min_valid_group_size": min(eligible_sizes, default=None),
         "mean_within_group_score_sd": sum(eligible_sds) / len(eligible_sds) if eligible_sds else None,
     }
-    return groups, auxiliary, sources, summary, observations
+    return summary, observations
 
 
 def _resume_curriculum(metadata: CheckpointMetadata, configuration: TrainingConfig) -> CurriculumState:

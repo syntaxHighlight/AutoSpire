@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from autospire.config import TrainingConfig, integer
-from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.json_types import JSONObject
 from autospire.recipes import RecipeVocabulary
 from autospire.rollouts.qualification import GrpoGroupPlan
@@ -38,8 +37,6 @@ class GroupPool:
         size: int, group_size: int, concurrency: int, seed: int, opened: int, *,
         microbatch_groups: int | None = None,
     ) -> None:
-        assert isinstance(vocabulary.message, InstalledVocabulary)
-        self.lib = vocabulary.message.lib
         self.collector = collector
         self.vocabulary = vocabulary
         self.config = config

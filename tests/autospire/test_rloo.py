@@ -1068,10 +1068,10 @@ def test_prefetch_training_pipeline_matches_direct_gradients_and_metrics() -> No
             self.consumed_prepared = 0
 
         def prepare_training_batch(
-            self, requests: Sequence[TrainingLossRequest[_Step]], *, pcgrad_stops: tuple[int, ...] = (),
-        ) -> tuple[int, tuple[int, ...]]:
+            self, requests: Sequence[TrainingLossRequest[_Step]],
+        ) -> int:
             self.prepared_threads.append(threading.get_ident())
-            return (len(requests), pcgrad_stops)
+            return len(requests)
 
         def training_batch_losses(
             self, requests: Sequence[TrainingLossRequest[_Step]], *, readout_rows: Sequence[torch.Tensor],
@@ -1119,12 +1119,12 @@ def test_prefetch_training_pipeline_cleans_up_on_exception() -> None:
             self.calls = 0
 
         def prepare_training_batch(
-            self, requests: Sequence[TrainingLossRequest[_Step]], *, pcgrad_stops: tuple[int, ...] = (),
+            self, requests: Sequence[TrainingLossRequest[_Step]],
         ) -> object:
             self.calls += 1
             if self.calls == 2:
                 started_second.set()
-            return (len(requests), pcgrad_stops)
+            return len(requests)
 
         def training_batch_losses(
             self, requests: Sequence[TrainingLossRequest[_Step]], *, readout_rows: Sequence[torch.Tensor],
@@ -1274,10 +1274,10 @@ def test_vtrace_pass1_filters_to_combat_choices_prefetches_and_matches_fallback(
             self.consumed_prepared = 0
 
         def prepare_training_batch(
-            self, requests: Sequence[TrainingLossRequest[_Step]], *, pcgrad_stops: tuple[int, ...] = (),
-        ) -> tuple[int, tuple[int, ...]]:
+            self, requests: Sequence[TrainingLossRequest[_Step]],
+        ) -> int:
             self.prepared_threads.append(threading.get_ident())
-            return (len(requests), pcgrad_stops)
+            return len(requests)
 
         def training_batch_losses(
             self, requests: Sequence[TrainingLossRequest[_Step]], *, readout_rows: Sequence[torch.Tensor],
@@ -1397,3 +1397,51 @@ def test_recipe_policy_training_policy_log_probs_matches_training_batch_losses()
         prepared = model.prepare_training_batch((request,))
         fast = model.training_policy_log_probs((request,), readout_rows=(readout,), prepared=prepared)
     torch.testing.assert_close(fast, full.log_probs, rtol=0.0, atol=0.0)
+
+
+def test_round_diagnostics_preserve_optimizer_and_streaming_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.training.credit_diagnostics import CreditDiagnostics
+    from autospire.training.lag_diagnostics import LagDiagnostics
+    from autospire.training.rloo import StreamingRLOOAccumulator
+    from autospire.training.rloo_math import RunningNormalization
+
+    episode = Rollout(
+        (_Step(True, 1),), 0.3, (-2.0,),
+        critic_inputs=(CriticInputs("only", None, None, None, None, None),),
+        critic_credit=(CriticCreditStep(0.1, True, 1),),
+    )
+    pair = (episode, replace(episode, reward=0.9))
+    groups = (pair, (episode, episode), pair)
+    options = RLOOOptions(
+        difference_weight=0, critic_value_weight=0.5, critic_credit_weight=0.5,
+        ppo_clip_epsilon=0.2, cispo_clip_high=0.28,
+    )
+
+    def update():
+        model = _CriticModel()
+        opt = Adam(model.parameters(), lr=0.001)
+        metrics = train_rloo(
+            model, opt, groups, group_lags=(0, 1, 1), training_memory_budget_bytes=_LARGE_BUDGET,
+            options=replace(options, update_epochs=2),
+        )
+        return metrics, model, opt
+
+    batch, model, opt = update()
+    assert batch.policy_lag_diagnostics["1"]["decision_count"] == 4
+    assert batch.credit_diagnostics["combat"]["decision_count"] == 6
+    assert batch.to_json()["creditDiagnostics"] == batch.credit_diagnostics
+    streaming = _CriticModel()
+    acc = StreamingRLOOAccumulator(streaming, Adam(streaming.parameters(), lr=0.001), training_memory_budget_bytes=_LARGE_BUDGET)
+    acc.begin_round(options, target_groups=3, running_norm=RunningNormalization())
+    acc.accumulate_microbatch(groups[:1], group_lags=(0,))
+    acc.accumulate_microbatch(groups[1:], group_lags=(1, 1))
+    combined = acc.finalize_round()
+    assert combined.credit_diagnostics == batch.credit_diagnostics
+    assert combined.policy_lag_diagnostics == batch.policy_lag_diagnostics
+    monkeypatch.setattr(CreditDiagnostics, "add", lambda *args: None)
+    monkeypatch.setattr(LagDiagnostics, "add", lambda *args: None)
+    baseline, reference, ref_opt = update()
+    assert baseline == replace(batch, credit_diagnostics={}, policy_lag_diagnostics={})
+    assert reference._critic_decisions == model._critic_decisions
+    torch.testing.assert_close(model.state_dict(), reference.state_dict(), rtol=0, atol=0)
+    torch.testing.assert_close(opt.state_dict(), ref_opt.state_dict(), rtol=0, atol=0)

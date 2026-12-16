@@ -12,7 +12,6 @@ from typing import Protocol, runtime_checkable
 import torch
 from torch import nn
 
-from autospire.config import TrainingConfig
 from autospire.json_types import JSONObject, JSONValue
 from autospire.training.checkpoint import _sync_directory
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
@@ -24,13 +23,7 @@ type Emit = Callable[[JSONValue], None]
 type WeightSnapshot = tuple[tuple[str, torch.Tensor], ...]
 
 
-def seed_device(seed: int) -> None:
-    torch.manual_seed(seed)
-    if cuda_active():
-        torch.cuda.manual_seed_all(seed)
-
-
-def materialize(*_items: object) -> None:
+def materialize() -> None:
     if cuda_active():
         torch.cuda.current_stream().synchronize()
 
@@ -133,10 +126,6 @@ def _optimizer(
     return optimizer
 
 
-def trim_device_cache(_limit_bytes: int) -> None:
-    """No-op on CUDA/CPU; PyTorch caching allocator manages CUDA pools directly."""
-
-
-def _configure_memory(_configuration: TrainingConfig) -> None:
+def _configure_memory() -> None:
     if cuda_active():
         torch.cuda.empty_cache()
