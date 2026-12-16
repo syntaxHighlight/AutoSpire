@@ -326,6 +326,10 @@ class RecipeActor:
         return self._width
 
     @property
+    def producers(self) -> int:
+        return self._producers
+
+    @property
     def batch_wait_seconds(self) -> float:
         return self._wait_seconds
 

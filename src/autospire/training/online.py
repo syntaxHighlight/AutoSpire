@@ -1251,6 +1251,8 @@ async def _evaluate_recipes(
     seeds = [normalize_seed(seed) for seed in cast(list[str], settings["seeds"])]
     remaining = len(pending) * len(seeds)
     producers = min(eval_concurrency, remaining)
+    previous_width = actor.batch_width
+    previous_producers = actor.producers
     actor.set_width(min(_target_batch_width(configuration.fields, rollout_concurrency), eval_concurrency))
     actor.set_producers(producers)
     credits = asyncio.Semaphore(eval_concurrency)
@@ -1262,14 +1264,18 @@ async def _evaluate_recipes(
             producers = remaining
             actor.set_producers(producers)
 
-    async with asyncio.TaskGroup() as tasks:
-        running = [
-            (index, tasks.create_task(_evaluate_panel(
-                experiment, version, actor, vocabulary, configuration, emit, target, collector,
-                rollout_concurrency=eval_concurrency, credits=credits, on_run_completed=on_run_completed,
-            )))
-            for index, target in pending
-        ]
+    try:
+        async with asyncio.TaskGroup() as tasks:
+            running = [
+                (index, tasks.create_task(_evaluate_panel(
+                    experiment, version, actor, vocabulary, configuration, emit, target, collector,
+                    rollout_concurrency=eval_concurrency, credits=credits, on_run_completed=on_run_completed,
+                )))
+                for index, target in pending
+            ]
+    finally:
+        actor.set_width(previous_width)
+        actor.set_producers(previous_producers)
     for index, task in running:
         reports[index] = task.result()
     return [report for report in reports if report is not None]
@@ -1301,7 +1307,9 @@ async def _evaluate_panel(
     attempts = len(seeds)
     emit({"type": "rloo_evaluation_started", "round": completed, "attempts": attempts, **target_fields})
 
+    previous_producers: int | None = None
     if on_run_completed is None:
+        previous_producers = actor.producers
         panel_concurrency = (
             integer(configuration.fields, "rolloutConcurrency")
             if rollout_concurrency is None else rollout_concurrency
@@ -1324,12 +1332,16 @@ async def _evaluate_panel(
               "attempts": attempts, **target_fields})
         advance_producers()
 
-    evaluation = await collector.collect_recipes(
-        directory, seeds, vocabulary=vocabulary, decision_budget=integer(configuration.engine, "decisionBudget"),
-        policy_id=version.policy_id, choose=actor, finish=actor.finish,
-        policy_seed=integer(configuration.fields, "trainingSeed", minimum=0), on_run_finished=report_progress,
-        target=target, rollout_concurrency=rollout_concurrency, credits=credits,
-    )
+    try:
+        evaluation = await collector.collect_recipes(
+            directory, seeds, vocabulary=vocabulary, decision_budget=integer(configuration.engine, "decisionBudget"),
+            policy_id=version.policy_id, choose=actor, finish=actor.finish,
+            policy_seed=integer(configuration.fields, "trainingSeed", minimum=0), on_run_finished=report_progress,
+            target=target, rollout_concurrency=rollout_concurrency, credits=credits,
+        )
+    finally:
+        if previous_producers is not None:
+            actor.set_producers(previous_producers)
     _verify_evaluation_seeds(evaluation, seeds)
     completed_runs = [episode for episode in evaluation.episodes if episode is not None]
     floors = _FloorStats()

@@ -1061,6 +1061,71 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
     ]
 
 
+def test_evaluate_recipes_restores_actor_width_and_producers_after_drain(tmp_path: Path) -> None:
+    from autospire.training.online import _evaluate_recipes, _PolicyVersion
+
+    configuration = TrainingConfig.from_json({
+        **read_config(_FIXTURE_RLOO),
+        "rolloutConcurrency": 6,
+        "rolloutBatchSize": 3,
+        "rolloutCharacters": ["Ironclad", "Silent"],
+        "evaluation": {"everyRounds": 2, "seeds": ["EVAL01", "EVAL02"]},
+    })
+    version = _PolicyVersion(2, 2, "session:2")
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    targets = (RunTarget("Ironclad", 0), RunTarget("Silent", 0))
+
+    class TrackingActor:
+        def __init__(self, width: int, producers: int) -> None:
+            self._width = width
+            self._producers = producers
+            self.producer_history: list[int] = []
+
+        @property
+        def batch_width(self) -> int:
+            return self._width
+
+        @property
+        def producers(self) -> int:
+            return self._producers
+
+        def set_width(self, width: int) -> None:
+            self._width = width
+            self._producers = width
+
+        def set_producers(self, producers: int) -> None:
+            self._producers = producers
+            self.producer_history.append(producers)
+
+        def finish(self, run_id: str) -> None:
+            del run_id
+
+    class StubCollector(RecipeCollector):
+        def __init__(self) -> None:
+            super().__init__(EngineOptions.from_config(configuration.engine), concurrency=6)
+            self._catalog = _EMPTY_CATALOG
+
+        async def _capture_recipe(
+            self, *, seed: str, run_id: str, policy_id: str,
+            target: RunTarget | None = None, **kwargs: object,
+        ) -> _Attempt:
+            del kwargs
+            ascension = 0 if target is None or target.ascension is None else target.ascension
+            episode = RecipeEpisode(run_id, (), (), _DEFEAT, NativeMilestones((3, 0, 0), (0, 0, 0)), ascension, policy_id)
+            return _Attempt({"seed": seed, "stop": "terminal"}, episode)
+
+    actor = TrackingActor(width=32, producers=96)
+    asyncio.run(_evaluate_recipes(
+        tmp_path, version, actor, vocabulary, configuration, lambda _event: None,  # type: ignore[arg-type]
+        targets=targets, collector=StubCollector(), concurrency=4,
+    ))
+
+    # Evaluation drains producers down to 0 as runs finish, then restores the caller's streaming batch state.
+    assert 0 in actor.producer_history
+    assert actor.batch_width == 32
+    assert actor.producers == 96
+
+
 def test_round_floor_metrics_weight_valid_runs_and_split_opening_ascensions(tmp_path: Path) -> None:
     from autospire.training.online import _round_objectives
 
