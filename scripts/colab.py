@@ -16,6 +16,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shlex
 import subprocess
@@ -74,36 +75,56 @@ def acquire_session(
     max_wait: int,
     start_timeout: int,
 ) -> tuple[str, bool]:
-    """Reuse an active session or allocate a new GPU VM with exponential backoff."""
+    """Reuse an active session or allocate a new GPU VM.
+
+    Slow server-side timeouts (>= 30s) already naturally pace requests and retry
+    after a short fixed pause (`retry_wait`). Only fast rejections (< 30s, such
+    as rate limits or immediate quota refusals) back off exponentially up to
+    `max_wait`.
+    """
     if session and session in list_active_sessions():
         print(f"[colab] Reusing active session: {session}", flush=True)
         return session, False
 
-    wait = retry_wait
+    req_timeout = max(30, start_timeout - 15)
+    env = {
+        **os.environ,
+        "COLAB_CLI_REQUEST_TIMEOUT": str(req_timeout),
+        "COLAB_CLI_ASSIGN_RETRIES": "0",
+    }
+    fast_wait = max(15, retry_wait)
     for attempt in range(1, max_retries + 1):
         name = session or f"autospire-{gpu.lower()}-{time.strftime('%H%M%S')}"
         print(f"[colab] [{attempt}/{max_retries}] Requesting {gpu} session {name}...", flush=True)
+        started = time.monotonic()
         try:
             proc = subprocess.run(
                 ["colab", "new", "-s", name, "--gpu", gpu],
                 capture_output=True,
                 text=True,
                 timeout=start_timeout,
+                env=env,
             )
             if proc.returncode == 0:
                 if proc.stdout.strip():
                     print(proc.stdout.strip(), flush=True)
                 return name, True
             tail = " | ".join((proc.stdout + "\n" + proc.stderr).strip().splitlines()[-3:])
-            print(f"[colab] Allocation failed (rc={proc.returncode}): {tail}", flush=True)
+            print(f"[colab] Allocation failed (rc={proc.returncode}, {time.monotonic() - started:.0f}s): {tail}", flush=True)
         except subprocess.TimeoutExpired:
             print(f"[colab] Allocation timed out after {start_timeout}s", flush=True)
             subprocess.run(["colab", "stop", "-s", name], check=False, capture_output=True, timeout=30)
 
+        elapsed = time.monotonic() - started
         if attempt < max_retries:
-            print(f"[colab] Backing off {wait}s before retry {attempt + 1}/{max_retries}...", flush=True)
-            time.sleep(wait)
-            wait = min(max_wait, int(wait * 1.5))
+            if elapsed >= 30:
+                delay = retry_wait
+                fast_wait = max(15, retry_wait)
+            else:
+                delay = fast_wait
+                fast_wait = min(max_wait, int(fast_wait * 1.5))
+            print(f"[colab] Waiting {delay}s before retry {attempt + 1}/{max_retries}...", flush=True)
+            time.sleep(delay)
     raise RuntimeError(f"Failed to acquire {gpu} after {max_retries} attempts")
 
 
@@ -387,9 +408,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pytest-args", default="", help="Extra flags forwarded to pytest")
     parser.add_argument("--cmd", default="", help="Remote bash command for `exec` mode")
     parser.add_argument("--max-retries", type=int, default=15, help="Max GPU allocation retries (default: 15)")
-    parser.add_argument("--retry-wait", type=int, default=30, help="Initial allocation backoff seconds (default: 30)")
-    parser.add_argument("--max-wait", type=int, default=180, help="Max allocation backoff seconds (default: 180)")
-    parser.add_argument("--start-timeout", type=int, default=120, help="Per-attempt `colab new` timeout (default: 120)")
+    parser.add_argument("--retry-wait", type=int, default=5, help="Fixed wait seconds after slow timeouts (default: 5)")
+    parser.add_argument("--max-wait", type=int, default=60, help="Max backoff seconds on fast rejections (default: 60)")
+    parser.add_argument("--start-timeout", type=int, default=195, help="Per-attempt `colab new` timeout (default: 195)")
     return parser
 
 
