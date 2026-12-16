@@ -165,3 +165,75 @@ def test_dashboard_http_routes_serve_ui_and_json_api(tmp_path: Path) -> None:
 
     status, _, _ = dispatch_get(store, "/api/unknown")
     assert status is HTTPStatus.NOT_FOUND
+
+
+def test_diagnostics_follow_sparse_lag_buckets_and_checkpoint_sync(tmp_path: Path) -> None:
+    events = tmp_path / "train" / "events.jsonl"
+    _write_events(events, [
+        {"type": "rloo_checkpoint_synced", "round": 0},
+        {"type": "rloo_round_committed", "round": 1, "summary": {
+            "gpu": {"utilization.gpu": 63.2, "memory.used": 13780, "power.draw": 62.5},
+            "credit_diagnostics": {
+                "by_progress": {"5-15%": {"critic_explained_variance": -0.25}},
+                "by_length": {"129-256": {"mixed_rms": 0.4}},
+                "combat": {"rloo_gae_rms_ratio": 1.2, "mixed_gae_conflict_fraction": None},
+                "between_combat": {"critic_bias": -0.4, "gae_reversed_mass_fraction": 0.25},
+            },
+            "policy_lag_diagnostics": {"0": {"ess_fraction": 1.0}},
+        }},
+    ])
+    store = RunStore(tmp_path)
+    assert store.list_runs()[0]["synced_round"] == 0
+    _write_events(events, [
+        {"type": "rloo_round_committed", "round": 2, "summary": {
+            "policy_lag_diagnostics": {"4": {"ess_fraction": 0.8}},
+        }},
+        {"type": "rloo_checkpoint_synced", "round": 2},
+    ], append=True)
+    assert store.list_runs()[0]["synced_round"] == 2
+    metrics = store.get_series(["train"])["train"]["round_metrics"]
+    assert metrics["sys/utilization.gpu"] == [63.2, None]
+    assert metrics["sys/memory.used"] == [13780, None]
+    assert metrics["sys/power.draw"] == [62.5, None]
+    assert metrics["credit/combat/rloo_gae_rms_ratio"] == [1.2, None]
+    assert metrics["credit/combat/mixed_gae_conflict_fraction"] == [None, None]
+    assert metrics["credit/between_combat/critic_bias"] == [-0.4, None]
+    assert metrics["credit/between_combat/gae_reversed_mass_fraction"] == [0.25, None]
+    assert metrics["by_progress/5-15%/critic_explained_variance"] == [-0.25, None]
+    assert metrics["by_length/129-256/mixed_rms"] == [0.4, None]
+    assert metrics["lag/0/ess_fraction"] == [1.0, None]
+    assert metrics["lag/4/ess_fraction"] == [None, 0.8]
+
+
+def test_archived_ab_comparison_with_and_without_events(tmp_path: Path) -> None:
+    for side in ("base", "cand"):
+        root = tmp_path / "ab" / side
+        root.mkdir(parents=True)
+        (root / "benchmark.json").write_text(json.dumps({
+            "configuration": {"rounds": 1},
+            "rounds": [{"round": 1, "round_peak_active_bytes": 3 * 1024**3, "mean_progress": 0.3}],
+            "measured_rounds": 1, "capture_decisions_per_second": 1200,
+        }))
+    _write_events(tmp_path / "ab/cand/events.jsonl", [_sample_round(1)])
+    store = RunStore(tmp_path)
+    runs = {r["id"]: r for r in store.list_runs()}
+    assert set(runs) == {"ab/base", "ab/cand"}
+    assert not runs["ab/base"]["active"]
+    assert runs["ab/cand"]["benchmark"]["capture_decisions_per_second"] == 1200
+    (tmp_path / "ab/base/gpu-summary.json").write_text('{"window":{"utilization.gpu":84.2}}')
+    assert next(r for r in store.list_runs() if r["id"] == "ab/base")["gpu"]["utilization.gpu"] == 84.2
+    series = store.get_series(list(runs))
+    assert series["ab/base"]["round_metrics"]["sys/gpu_peak_gib"] == [3.0]
+    assert series["ab/cand"]["round_metrics"]["sys/gpu_peak_gib"] == [4.0]
+    assert series["ab/cand"]["round_steps"] == [1]
+
+
+def test_standalone_eval_uses_checkpoint_round(tmp_path: Path) -> None:
+    _write_events(tmp_path / "events.jsonl", [{
+        "type": "rloo_evaluation", "round": 32, "character": "Ironclad",
+        "verified_terminal_runs": 4, "wins": 1,
+    }])
+    row = RunStore(tmp_path).list_runs()[0]
+    assert row["latest_round"] == 32
+    assert row["round_count"] == 0
+    assert row["latest_eval_by_char"]["铁甲战士"]["win_rate"] == 0.25

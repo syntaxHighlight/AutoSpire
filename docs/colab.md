@@ -8,7 +8,7 @@ Colab（或其他 Mac / Linux+NVIDIA 机器）上的进程内 Rust 模拟器（`
 
 ```sh
 # 1. 申请 L4（超售自动重试）、挂 Drive 复用缓存、跑 CUDA 核心单测 + 10 轮基准，并保留热机供连续迭代
-python3 scripts/colab.py smoke -s autospire-l4 --keep
+python3 scripts/colab.py smoke -s autospire-l4 --mount-drive --keep
 
 # 2. 推送新提交后复用热机复测（跳过已挂载 Drive 与未变更环境/Rust 构建）
 python3 scripts/colab.py smoke -s autospire-l4 --no-pytest --keep
@@ -24,7 +24,7 @@ python3 scripts/colab.py exec -s autospire-l4 --cmd "uv run --no-sync autospire 
 ```
 
 - 默认未传 `--keep` 且新建会话时，脚本在 `finally` 中自动执行 `colab stop` 并打印 `colab usage`。
-- 挂载 Drive 后，所有基准结果（`benchmark.json`、`gpu-summary.json`、`setup.json`、`summary.txt`）自动归档至 `/content/drive/MyDrive/AutoSpire/bench/<run-id>/`。
+- 挂载 Drive 后，基准结果（`benchmark.json`、`gpu-summary.json`、`setup.json`、`summary.txt`）及 `events.jsonl`、`version.json` 自动归档至 `/content/drive/MyDrive/AutoSpire/bench/<run-id>/`。A/B 两侧分别放在 `base/` 与 `cand/`，另存 `ab-summary.txt`。
 - 也可在任意 CUDA 机器上直接调用主 CLI 基准：
   ```sh
   source .local/runtime/colab-env.sh
@@ -32,6 +32,29 @@ python3 scripts/colab.py exec -s autospire-l4 --cmd "uv run --no-sync autospire 
     uv run --no-sync autospire bench online /content/runs/l4-smoke \
     --training configs/training/rloo-l4-50.yaml --rounds 10 --fixed-openings --gpu-telemetry
   ```
+
+## 正式训练、续训与留出评估
+
+`train`、`resume`、`eval` 共用 `--run` 指定的 Drive 实验目录。新会话加 `--mount-drive` 完成授权，已有挂载的会话可省略。三种模式都会先确认 Drive 已挂载。一个实验同时只运行一个写入会话。远端默认拉取 GitHub 的 `main`，本地未推送的改动不会生效。需要复现实验时用 `--ref` 指定已推送的提交。
+
+```sh
+# 正式训练使用项目默认的五角色课程配置。可用 --training、--model 指定仓库内的配置文件。
+python3 scripts/colab.py train --run first-colab --mount-drive --dashboard
+
+# 中断后从最近完整检查点继续，自动采用持久化的模型和训练配置。
+python3 scripts/colab.py resume --run first-colab --mount-drive --dashboard
+
+# 从最新完整检查点做独立评估。每个角色使用相同的 32 个留出种子。
+python3 scripts/colab.py eval --run first-colab --mount-drive --dashboard \
+  --seed-prefix AUTOSPIRE-EVAL- --count 32 --ascension 0 --character Ironclad --character Silent
+
+# 仅在本机浏览已下载的实验，无需申请 GPU。
+python3 scripts/colab.py dashboard
+```
+
+- `train` 遇到已有检查点目录会拒绝覆盖。`resume` 按原始总轮数继续。`eval` 省略 `--character` 时评估配置中的全部角色，独立保存 `summary.json`，不推进课程。各次对照应保持角色、种子前缀、数量、进阶等级一致。
+- 持久检查点位于 `/content/drive/MyDrive/AutoSpire/<实验名>/checkpoints/`。每次执行在同级 `runs/<run-id>/` 记录实际 Git 提交，退出时归档事件、相关配置或评估摘要。若虚拟机被强制回收，最后一次归档可能来不及完成。连接中断后这些模式不会自动重发执行请求，先确认原会话已停止写入再续训。
+- `smoke`、`medium` 和 `ab` 同样支持 `--dashboard`。基准关闭周期评估，适合比吞吐。实时面板复用本机 `.venv/bin/autospire`，通过执行输出增量接收事件，不开放远端端口。命令结束时实时服务退出，成功执行后会下载完整事件和摘要到 `.local/colab/bench/<run-id>/`，可用 `dashboard` 重新打开。仅有历史基准摘要的实验无法还原全部训练指标。
 
 ## 准备源码与环境（Google Drive 分层缓存）
 

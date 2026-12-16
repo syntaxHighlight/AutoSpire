@@ -1,4 +1,4 @@
-"""Lightweight zero-dependency local web dashboard backed directly by events.jsonl."""
+"""Lightweight zero-dependency local web dashboard for live events and archived benchmarks."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 from autospire.training._labels import character_label
 
+_GPU_FIELDS = ("utilization.gpu", "memory.used", "power.draw")
 _GIB = float(1024**3)
 _DEFAULT_ROOT = Path(".local/runs/train")
 _ACTIVE_WINDOW_SECONDS = 120.0
@@ -36,6 +37,7 @@ _INTERESTING_EVENT_MARKERS = (
     b'"rloo_started"',
     b'"rloo_round_committed"',
     b'"rloo_evaluation"',
+    b'"rloo_checkpoint_synced"',
 )
 
 _OPTIMIZATION_FIELDS = (
@@ -128,10 +130,16 @@ class _RunCache:
     latest_eval_by_char: dict[str, dict[str, Any]] = field(default_factory=dict)
     latest_kpi: dict[str, Any] = field(default_factory=dict)
 
+    synced_round: int | None = None
+    benchmark: dict[str, Any] = field(default_factory=dict)
+    gpu: dict[str, float | None] = field(default_factory=dict)
+    archive_stats: dict[str, tuple[int, int, int]] = field(default_factory=dict)
+
     def reset(self, dev: int, ino: int) -> None:
         self.dev = dev
         self.ino = ino
         self.offset = 0
+        self.synced_round = None
         self.config.clear()
         self.round_steps.clear()
         self.round_metrics.clear()
@@ -146,6 +154,48 @@ class _RunCache:
         self.latest_eval_by_char.clear()
         self.latest_kpi.clear()
 
+    def _refresh_archive(self, name: str) -> None:
+        path = self.path.with_name(name)
+        try:
+            stat = path.stat()
+            stamp = stat.st_ino, stat.st_size, stat.st_mtime_ns
+            if self.archive_stats.get(name) == stamp:
+                return
+            data = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        self.archive_stats[name] = stamp
+        if name == "gpu-summary.json":
+            window = data.get("window")
+            if isinstance(window, dict):
+                self.gpu = {k: _finite(window.get(k)) for k in _GPU_FIELDS}
+            return
+
+        self.benchmark = {
+            k: _finite(data.get(k)) for k in (
+                "measured_rounds", "committed_policy_decisions_per_second",
+                "capture_decisions_per_second", "update_decisions_per_second",
+            )
+        }
+        self.benchmark["opening_sha256"] = data.get("opening_sha256")
+        # Online events are richer and authoritative when both files are present.
+        if self.path.name == "benchmark.json":
+            self.reset(stat.st_dev, stat.st_ino)
+            if isinstance(data.get("configuration"), dict):
+                self._ingest_started(data["configuration"])
+            rows = data.get("rounds")
+            if isinstance(rows, list):
+                for row in rows:
+                    if isinstance(row, dict):
+                        self._ingest_round({**row, "summary": row, "round_peak_device_active_bytes": row.get("round_peak_active_bytes")})
+            evaluations = data.get("evaluations")
+            if isinstance(evaluations, list):
+                for event in evaluations:
+                    if isinstance(event, dict):
+                        self._ingest_evaluation(event)
+
     def refresh(self) -> bool:
         try:
             info = self.path.stat()
@@ -153,6 +203,10 @@ class _RunCache:
             return False
         self.mtime = info.st_mtime
         self.size = info.st_size
+        self._refresh_archive("gpu-summary.json")
+        self._refresh_archive("benchmark.json")
+        if self.path.name == "benchmark.json":
+            return bool(self.benchmark)
         if info.st_dev != self.dev or info.st_ino != self.ino or info.st_size < self.offset:
             self.reset(info.st_dev, info.st_ino)
         if info.st_size == self.offset:
@@ -180,6 +234,8 @@ class _RunCache:
             self._ingest_started(event)
         elif kind == "rloo_round_committed":
             self._ingest_round(event)
+        elif kind == "rloo_checkpoint_synced" and type(event.get("round")) is int:
+            self.synced_round = event["round"]
         elif kind == "rloo_evaluation":
             self._ingest_evaluation(event)
 
@@ -231,7 +287,19 @@ class _RunCache:
         for src, dst in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS):
             values[dst] = _finite(summary.get(src))
 
-        eligible = _finite(summary.get("eligible_groups"))
+        for source, prefix in (("credit_diagnostics", "credit"), ("policy_lag_diagnostics", "lag")):
+            buckets = summary.get(source)
+            if isinstance(buckets, dict):
+                for bucket, metrics in buckets.items():
+                    if isinstance(metrics, dict):
+                        for name, metric in metrics.items():
+                            if isinstance(metric, dict):
+                                for field_name, value in metric.items():
+                                    values[f"{bucket}/{name}/{field_name}"] = _finite(value)
+                            else:
+                                values[f"{prefix}/{bucket}/{name}"] = _finite(metric)
+
+        eligible = _finite(event.get("eligible_groups", summary.get("eligible_groups")))
         tied = _finite(summary.get("tied_groups"))
         if eligible is not None and eligible > 0 and tied is not None:
             values["signal/tied_groups"] = tied / eligible
@@ -240,6 +308,12 @@ class _RunCache:
         values["sys/round_interval_s"] = _finite(event.get("commit_interval_seconds"))
         values["sys/capture_s"] = _finite(summary.get("capture_seconds"))
         values["sys/update_s"] = _finite(summary.get("update_seconds"))
+        values["sys/mean_group_lag"] = _finite(summary.get("mean_group_lag"))
+        values["sys/max_group_lag"] = _finite(summary.get("max_group_lag"))
+        gpu = summary.get("gpu")
+        if isinstance(gpu, dict):
+            for field_name in _GPU_FIELDS:
+                values[f"sys/{field_name}"] = _finite(gpu.get(field_name))
         peak_b = _finite(event.get("round_peak_device_active_bytes"))
         active_b = _finite(event.get("device_active_bytes"))
         values["sys/gpu_peak_gib"] = peak_b / _GIB if peak_b is not None else None
@@ -404,11 +478,14 @@ class _RunCache:
             "id": self.run_id,
             "name": self.run_id,
             "path": str(self.path.parent),
-            "latest_round": self.round_steps[-1] if self.round_steps else 0,
+            "latest_round": self.round_steps[-1] if self.round_steps else (self.eval_steps[-1] if self.eval_steps else 0),
+            "synced_round": self.synced_round,
+            "benchmark": self.benchmark,
+            "gpu": self.gpu,
             "round_count": len(self.round_steps),
             "eval_count": len(self.eval_steps),
             "target_rounds": self.config.get("rounds"),
-            "active": (now - self.mtime) <= _ACTIVE_WINDOW_SECONDS,
+            "active": not self.benchmark and (now - self.mtime) <= _ACTIVE_WINDOW_SECONDS,
             "updated_at": self.mtime,
             "file_bytes": self.size,
             "config": self.config,
@@ -468,22 +545,25 @@ class RunStore:
 
     def _discover(self) -> dict[str, Path]:
         discovered: dict[str, Path] = {}
-        direct = self.root / "events.jsonl"
-        if direct.is_file():
-            discovered[self.root.name] = direct
-            return discovered
-        if not self.root.is_dir():
+
+        def add(directory: Path, run_id: str) -> bool:
+            for name in ("events.jsonl", "benchmark.json"):
+                source = directory / name
+                if source.is_file():
+                    discovered[run_id] = source
+                    return True
+            return False
+
+        if add(self.root, self.root.name):
             return discovered
         try:
             entries = sorted(self.root.iterdir())
         except OSError:
             return discovered
         for entry in entries:
-            if not entry.is_dir():
-                continue
-            events = entry / "events.jsonl"
-            if events.is_file():
-                discovered[entry.name] = events
+            if entry.is_dir() and not add(entry, entry.name):
+                for side in ("base", "cand"):
+                    add(entry / side, f"{entry.name}/{side}")
         return discovered
 
     def list_runs(self) -> list[dict[str, Any]]:
