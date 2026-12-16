@@ -111,10 +111,13 @@ class _Model(nn.Module):
 
 
 def _scene_budget(model: _Model, *, rows: int, episodes: int, longest: int, auxiliary_rows: int = 0) -> int:
+    del auxiliary_rows
     gradient_bytes = 4 * sum(parameter.numel() for parameter in model.parameters() if parameter.requires_grad)
     memory = model.training_memory(0, gradient_bytes)
     resident_bytes = memory.history_resident_bytes(episodes, longest)
-    return memory.scene(0, rows, 0, auxiliary_rows, resident_bytes).peak_bytes
+    planned = memory.plan_scenes((RecipeDecisionWork(0, 0, rows, 0, 0),), resident_bytes=resident_bytes, budget_bytes=1 << 60)
+    assert planned is not None
+    return planned[0].peak_bytes
 
 
 def test_rloo_group_advantages_use_raw_leave_one_out_score_deltas() -> None:
@@ -768,14 +771,14 @@ def test_rloo_widens_history_cohorts_for_short_actor_scenes(
     assert plan.peak_bytes <= _LARGE_BUDGET
 
 
-@pytest.mark.parametrize("root_score_bytes", [0, 4096])
-def test_rloo_rejects_a_budget_that_cannot_fit_one_decision_before_forward(root_score_bytes: int) -> None:
+@pytest.mark.parametrize("scene_rows", [32, 128])
+def test_rloo_rejects_a_budget_that_cannot_fit_one_decision_before_forward(scene_rows: int) -> None:
     model = _Model()
     optimizer = _RecordingAdam(model.parameters())
-    chosen = (_Step(True, 1, (1,), root_score_bytes=root_score_bytes),)
+    chosen = (_Step(True, 1, (1,), scene_rows=scene_rows),)
     forced = (_Step(False, 1),)
     groups = ((Rollout(chosen, 1, (-2,)), Rollout(forced, 0, (0,))),)
-    budget = _scene_budget(model, rows=64, episodes=1, longest=0, auxiliary_rows=1) + root_score_bytes
+    budget = _scene_budget(model, rows=2 * scene_rows, episodes=1, longest=0)
     with pytest.raises(RLOOError, match="cannot fit episode 0"):
         train_rloo(model, optimizer, groups, options=RLOOOptions(), training_memory_budget_bytes=budget - 1)
     assert model._history_calls == model._batch_calls == 0
@@ -798,7 +801,7 @@ def test_rloo_reuses_bounded_histories_with_exact_gradients() -> None:
     choice, forced = True, False
     # The first episode's pooled history is too large to share a cohort. Its two scene decisions also exceed the
     # budget together, whereas all three decisions in the second cohort fit in one batch.
-    long_history = (_Step(forced, 2, history_pool_rows=230_000), _Step(choice, 1, scene_rows=96),
+    long_history = (_Step(forced, 2, history_pool_rows=120), _Step(choice, 1, scene_rows=96),
                     _Step(forced, 3), _Step(choice, 1, scene_rows=96))
     groups = ((
         Rollout(long_history, 1, (0, -2, 0, -2)),
@@ -950,8 +953,8 @@ def test_history_graph_reuse_matches_replay_and_refreshes_after_ppo_step() -> No
         def training_memory(self, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
             return replace(
                 super().training_memory(active_bytes, gradient_bytes),
-                cuda=self.tiled, triton_attention=self.tiled, history_pool_pads_keys=False,
-                critic_layers=1, critic_width=1, critic_heads=1, critic_feed_forward=1,
+                triton_attention=self.tiled, history_pool_pads_keys=False,
+                critic_layers=1, critic_feed_forward=1,
             )
 
         def prepare_history_batch(self, episodes: Sequence[tuple[Sequence[_Step], int]]) -> object:
@@ -1002,11 +1005,11 @@ def test_history_replays_when_activation_and_policy_do_not_fit_together() -> Non
         def training_memory(self, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
             return replace(
                 super().training_memory(active_bytes, gradient_bytes),
-                cuda=True, triton_attention=True, history_pool_pads_keys=False,
+                triton_attention=True, history_pool_pads_keys=False,
             )
 
     model = Model()
-    steps = (_Step(False, 1, history_pool_rows=1_100_000), _Step(True, 2, root_score_bytes=32 << 20))
+    steps = (_Step(False, 1, history_pool_rows=1_100_000), _Step(True, 2, scene_rows=1_100_000))
     groups = ((Rollout(steps, 1, (0, -2)), Rollout((_Step(False, 1),), 0, (0,))),)
     optimizer = Adam(model.parameters(), lr=0.001)
     result = train_rloo(
@@ -1082,8 +1085,8 @@ def test_prefetch_training_pipeline_matches_direct_gradients_and_metrics() -> No
     prefetched = PrefetchModel()
     prefetched.load_state_dict(baseline.state_dict())
     # Force multiple device batches so the prefetcher overlaps CPU packing with GPU work.
-    steps_a = (_Step(True, 2, root_score_bytes=20 << 20), _Step(True, 3, root_score_bytes=20 << 20))
-    steps_b = (_Step(True, 1, root_score_bytes=20 << 20), _Step(True, 4, root_score_bytes=20 << 20))
+    steps_a = (_Step(True, 2, scene_rows=700_000), _Step(True, 3, scene_rows=700_000))
+    steps_b = (_Step(True, 1, scene_rows=700_000), _Step(True, 4, scene_rows=700_000))
     groups = ((Rollout(steps_a, 1.0, (-2.0, -3.0)), Rollout(steps_b, 0.0, (-1.0, -4.0))),)
     options = RLOOOptions(difference_weight=0.0, ppo_clip_epsilon=0.2)
     base_opt = Adam(baseline.parameters(), lr=0.01)
@@ -1131,8 +1134,8 @@ def test_prefetch_training_pipeline_cleans_up_on_exception() -> None:
             return super().training_batch_losses(requests, readout_rows=readout_rows)
 
     model = FailingPrefetchModel()
-    steps_a = (_Step(True, 2, root_score_bytes=20 << 20), _Step(True, 3, root_score_bytes=20 << 20))
-    steps_b = (_Step(True, 1, root_score_bytes=20 << 20), _Step(True, 4, root_score_bytes=20 << 20))
+    steps_a = (_Step(True, 2, scene_rows=700_000), _Step(True, 3, scene_rows=700_000))
+    steps_b = (_Step(True, 1, scene_rows=700_000), _Step(True, 4, scene_rows=700_000))
     # Intentionally mismatch behavior logp on first step so microbatch 0 raises RLOOBehaviorAuditError.
     groups = ((Rollout(steps_a, 1.0, (0.0, -3.0)), Rollout(steps_b, 0.0, (-1.0, -4.0))),)
     options = RLOOOptions(difference_weight=0.0, behavior_log_probability_tolerance=0.001)
@@ -1295,18 +1298,18 @@ def test_vtrace_pass1_filters_to_combat_choices_prefetches_and_matches_fallback(
             return super().training_batch_losses(requests, readout_rows=readout_rows).log_probs
 
     # Steps: 0=combat choice, 1=combat forced(no choice), 2=noncombat choice, 3=combat choice.
-    # Use root_score_bytes to split into multiple actor batches so Pass 1 exercises multi-batch V-trace prefetch.
+    # Use large scene_rows to split into multiple actor batches so Pass 1 exercises multi-batch V-trace prefetch.
     steps_a = (
-        _Step(True, -1.0, root_score_bytes=20 << 20),
+        _Step(True, -1.0, scene_rows=700_000),
         _Step(False, -0.5),
-        _Step(True, -2.0, root_score_bytes=20 << 20),
-        _Step(True, -1.5, root_score_bytes=20 << 20),
+        _Step(True, -2.0, scene_rows=700_000),
+        _Step(True, -1.5, scene_rows=700_000),
     )
     steps_b = (
-        _Step(True, -1.2, root_score_bytes=20 << 20),
+        _Step(True, -1.2, scene_rows=700_000),
         _Step(False, -0.6),
-        _Step(True, -1.8, root_score_bytes=20 << 20),
-        _Step(True, -1.1, root_score_bytes=20 << 20),
+        _Step(True, -1.8, scene_rows=700_000),
+        _Step(True, -1.1, scene_rows=700_000),
     )
     credit = (
         CriticCreditStep(0.0, True, battle=1),

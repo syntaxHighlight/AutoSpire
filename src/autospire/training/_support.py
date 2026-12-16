@@ -39,6 +39,9 @@ def flatten_parameters(model: nn.Module) -> WeightSnapshot:
     return tuple((name, value.detach().clone()) for name, value in model.state_dict().items())
 
 
+_round_peak_bytes = 0
+
+
 def memory_active() -> int:
     return int(torch.cuda.memory_allocated()) if cuda_active() else 0
 
@@ -48,12 +51,40 @@ def memory_cache() -> int:
 
 
 def memory_peak() -> int:
-    return int(torch.cuda.max_memory_allocated()) if cuda_active() else 0
+    if not cuda_active():
+        return 0
+    return max(_round_peak_bytes, int(torch.cuda.max_memory_allocated()))
 
 
 def reset_memory_peak() -> None:
+    global _round_peak_bytes
+    _round_peak_bytes = 0
     if cuda_active():
         torch.cuda.reset_peak_memory_stats()
+
+
+def sample_memory_peak() -> int:
+    """Return current CUDA peak bytes, preserve round-wide peak, and reset peak stats."""
+    global _round_peak_bytes
+    if not cuda_active():
+        return 0
+    peak = int(torch.cuda.max_memory_allocated())
+    if peak > _round_peak_bytes:
+        _round_peak_bytes = peak
+    torch.cuda.reset_peak_memory_stats()
+    return peak
+
+
+def memory_alloc_retries() -> int:
+    if not cuda_active():
+        return 0
+    return int(torch.cuda.memory_stats().get("num_alloc_retries", 0))
+
+
+def memory_device_total() -> int:
+    if not cuda_active():
+        return 0
+    return int(torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory)
 
 
 @runtime_checkable

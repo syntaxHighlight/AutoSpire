@@ -38,18 +38,27 @@ def test_pcgrad_physical_pack_preserves_logical_projections(device: str) -> None
     torch.testing.assert_close(torch.stack(stats).sum(0), torch.stack(reference_stats).sum(0))
 
 
-def test_physical_memory_retains_successor_readout_and_padding_costs() -> None:
-    m = RecipeTrainingMemory(1 << 20, 1 << 20, 256, 8, 8, 672, 2, 4, 2, False, cuda=True)
-    s = RecipeDecisionWork(10, 10, 50, 4096, 10, successor_rows=60, successor_pairs=4096, successor_readout_rows=3)
-    peak = m.fused_scene_peak([s] * 100, 0)
-    assert m.fused_scene_peak([s] * 100, 1024) == peak + 1024
-    assert m.fused_scene_peak([s] * 99 + [replace(s, successor_readout_rows=40)], 0) > peak
-    assert (
-        m.fused_scene_peak([s] * 100, 0)
-        < m.scene(
-            100, 5000, 409600, 1000, 0, successor_rows=6000, successor_pairs=409600, successor_readout=(100, 60, 3)
-        ).peak_bytes
-    )
+def test_memory_calibrator_adapts_weights_and_brakes_on_alloc_retries() -> None:
+    m = RecipeTrainingMemory(1 << 20, 1 << 20, 256, 8, 8, 672, 2, 4, 2, False, triton_attention=True)
+    cal = m.make_calibrator()
+    s = RecipeDecisionWork(10, 10, 500, 0, 10, successor_rows=600)
+    before = m.plan_scenes([s] * 100, resident_bytes=0, budget_bytes=1 << 60)
+    assert before is not None and len(before) == 1
+    prior_ws = before[0].peak_bytes - (m.active_bytes + 2 * m.gradient_bytes)
+
+    # Simulate true CUDA allocations running at 65% of the analytical prior.
+    for _ in range(8):
+        cal.observe("actor", (50_000.0, 60_000.0, 0.0), base_bytes=0, peak_bytes=int(prior_ws * 0.65))
+    calibrated = replace(m, calibrator=cal)
+    after = calibrated.plan_scenes([s] * 100, resident_bytes=0, budget_bytes=1 << 60)
+    assert after is not None and after[0].peak_bytes < before[0].peak_bytes
+    assert after[0].peak_bytes >= int(prior_ws * 0.65)
+
+    # Allocator retry pressure immediately brakes safety margins across all stages.
+    margin_before = cal.actor.margin
+    cal.observe("actor", (50_000.0, 60_000.0, 0.0), base_bytes=0, peak_bytes=int(prior_ws * 0.65), retries_delta=1)
+    assert cal.alloc_retries == 1 and cal.pressure_events == 1
+    assert cal.actor.margin > margin_before
 
 
 @pytest.mark.parametrize(

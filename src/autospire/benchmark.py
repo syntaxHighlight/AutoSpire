@@ -15,6 +15,8 @@ from time import perf_counter
 from typing import Any
 from unittest.mock import patch
 
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
 import torch
 
 from autospire.config import ModelConfig, TrainingConfig, integer, read_config
@@ -42,7 +44,7 @@ def environment() -> dict[str, Any]:
         "rust_frame_mib": os.environ.get("AUTOSPIRE_RUST_FRAME_MIB"),
         "cuda_overrides": {k: v for k, v in os.environ.items() if k in (
             "AUTOSPIRE_CUDA_GRAPH", "AUTOSPIRE_CUDA_TRITON_KERNELS", "AUTOSPIRE_CUDA_GROUPED_MM",
-            "AUTOSPIRE_CUDA_GRAPH_MAX_ENTRIES", "AUTOSPIRE_CUDA_SCENE_FUSION",
+            "AUTOSPIRE_CUDA_GRAPH_MAX_ENTRIES", "PYTORCH_CUDA_ALLOC_CONF",
         )},
     }
 

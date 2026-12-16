@@ -88,9 +88,9 @@ def _training_budget_mib(fields: JSONObject) -> int:
     device = default_device()
     if device.type != "cuda":
         return DEFAULT_TRAINING_MEMORY_BUDGET_MIB
-    # Leave headroom for CUDA graphs, the overlapping Actor and allocator fragmentation.
+    # Leave headroom for CUDA context, overlapping Actor graphs, and allocator segments.
     total_mib = cuda.get_device_properties(device).total_memory >> 20
-    return min(16_384, total_mib * 7 // 10)
+    return total_mib * 85 // 100
 
 
 def real(fields: JSONObject, key: str, default: float | None = None, *, minimum: float = 0) -> float:

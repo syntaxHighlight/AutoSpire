@@ -2026,59 +2026,6 @@ def test_fused_character_expert_ffn_matches_unfused_two_branch_reference_forward
         np.testing.assert_allclose(_np(value), _np(grad_unfused[key]), rtol=1e-5, atol=1e-5, err_msg=key)
 
 
-def test_scene_fusion_preserves_update_and_counts_unique_episodes(monkeypatch: pytest.MonkeyPatch) -> None:
-    from torch.optim import SGD
-
-    from autospire.training._support import memory_active
-    from autospire.training.batch_planning import BatchCandidate
-    from autospire.training.batching import RecipeTrainingMemory
-    from autospire.training.rloo import RLOOOptions, Rollout, train_rloo
-
-    torch.manual_seed(812)
-    model = RecipePolicy(8, 16, operations=("wait", "move"), roles=(), heads=2, schedule="AB | C")
-    frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="wait"),
-        wire.RecipeActionRoute(operation="move", command_ordinal=1),
-    ]))
-    after_frame = _decode(_rows(4, 5, 6), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")]))
-    step0 = RecipeStep(frame, 0, None, RecipeTargets((1,), after_frame.entities, (1,)), after=after_frame)
-    step1 = RecipeStep(frame, 1, None, RecipeTargets((1,), after_frame.entities, (1,)), after=after_frame)
-    group = (Rollout((step0, step1), 1.0, (0., 0.)), Rollout((step1, step0), 0.0, (0., 0.)))
-    initial = {k: v.clone() for k, v in model.state_dict().items()}
-    ema = {k: v.clone() for k, v in model.scene_ema_parameters().items()}
-    memory = model.training_memory
-    monkeypatch.setattr(
-        RecipeTrainingMemory, "plan_scenes",
-        lambda self, shapes, **kw: tuple(BatchCandidate(i+1, 0, 0) for i in range(len(shapes))),
-    )
-
-    def run(limit: int):
-        model.load_state_dict(initial)
-        model.load_scene_ema_parameters(ema)
-        monkeypatch.setattr(model, "training_memory", lambda *a: replace(memory(*a), scene_fusion=limit))
-        metrics = train_rloo(
-            model, SGD(model.parameters(), lr=0.01), (group,),
-            options=RLOOOptions(difference_weight=1.0, difference_grad_cap=0.2),
-            training_memory_budget_bytes=memory_active() + (128 << 20),
-        )
-        assert metrics.did_update
-        return metrics, {k: v.clone() for k, v in model.state_dict().items()}
-
-    reference, expected = run(1)
-    assert reference.device_batch_count == 4
-    for limit in (2, 4):
-        metrics, actual = run(limit)
-        assert metrics.device_batch_count == 4 // limit
-        assert metrics.max_episode_batch_width == limit // 2
-        assert metrics.multi_episode_batch_count == int(limit == 4)
-        assert metrics.loss == pytest.approx(reference.loss, abs=1e-5)
-        assert metrics.difference_grad_cos == pytest.approx(reference.difference_grad_cos, abs=1e-5)
-        torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-5)
-    monkeypatch.setattr(RecipeTrainingMemory, "fused_scene_peak", lambda *a: 1 << 60)
-    limited, _ = run(4)
-    assert limited.device_batch_count == 4
-
-
 @pytest.mark.parametrize("backend", ["cpu", "cuda"])
 @torch.inference_mode()
 def test_root_batch_shares_one_column_upload_and_rebinds_on_replay(backend: str, monkeypatch: pytest.MonkeyPatch) -> None:

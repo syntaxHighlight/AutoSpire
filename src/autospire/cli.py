@@ -71,6 +71,7 @@ def _collect(args: argparse.Namespace) -> int:
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     parser = argparse.ArgumentParser(prog="autospire")
     parser.add_argument("--config", type=Path, default=_PROJECT_CONFIG,
                         help=f"project defaults file (default: {_PROJECT_CONFIG})")

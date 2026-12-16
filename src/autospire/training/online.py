@@ -58,6 +58,7 @@ from autospire.training._support import (
     reset_memory_peak,
     seed_device,
 )
+from autospire.training.batching import MemoryCalibrator
 from autospire.training.checkpoint import (
     CheckpointMetadata,
     ExperimentLock,
@@ -430,11 +431,16 @@ async def train_configured_online(
                 )
 
             async with make_actor() as actor, AsyncExitStack() as stack, _round_gc() as collect_between_rounds:
+                microbatch_groups = (
+                    (configuration.stream_microbatch_groups or min(groups_per_round, max(4, groups_per_round // 4)))
+                    if streaming and options.update_epochs == 1 else groups_per_round
+                )
                 pool = None
                 if streaming:
                     pool = GroupPool(
                         collector, vocabulary, configuration, debug_validation, groups_per_round,
                         group_size, concurrency, training_seed, version.completed_rounds * groups_per_round,
+                        microbatch_groups=microbatch_groups,
                     )
                     stack.push_async_callback(pool.close)
                 # Reserve every version slot before any planning so the memory
@@ -447,15 +453,17 @@ async def train_configured_online(
                             model.device, model.entities.width, model.history.slots, planned_runs * 4096,
                             dtype=model.entities.compute_dtype,
                         )))
-                microbatch_groups = (
-                    (configuration.stream_microbatch_groups or min(groups_per_round, max(4, groups_per_round // 4)))
-                    if streaming and options.update_epochs == 1 else groups_per_round
-                )
                 running_norm = RunningNormalization()
+                memory_calibrator: MemoryCalibrator | None = None
+                if model.device.type == "cuda":
+                    grad_bytes = 4 * sum(p.numel() for p in model.parameters() if p.requires_grad)
+                    memory_calibrator = model.training_memory(0, grad_bytes).make_calibrator()
                 accumulator = (
                     StreamingRLOOAccumulator(model, optimizer, training_memory_budget_bytes=memory_budget_mib * _MIB)
                     if streaming and microbatch_groups < groups_per_round else None
                 )
+                if accumulator is not None and memory_calibrator is not None:
+                    accumulator._calibrator = memory_calibrator
                 if max_policy_lag:
                     await actor.run(actor.model.scene.begin_graph_warmup)
                 emit({
@@ -681,6 +689,7 @@ async def train_configured_online(
                             model, optimizer, groups, options=round_options, auxiliary=auxiliary,
                             debug_validation=debug_validation, training_memory_budget_bytes=memory_budget_mib * _MIB,
                             group_lags=lags, visible_round=batch.visible_round,
+                            calibrator=memory_calibrator,
                         )
                         if batch.visible_round is not None:
                             summary["critic_visible"] = batch.visible_round.metrics()
@@ -739,6 +748,7 @@ async def train_configured_online(
                         "critic_between_combat_value_loss": metrics.critic_between_combat_value_loss,
                         "critic_between_combat_explained_variance": metrics.critic_between_combat_explained_variance,
                         "critic_between_combat_decisions": metrics.critic_between_combat_decisions,
+                        **({"memory_calibrator": memory_calibrator.summary()} if memory_calibrator is not None else {}),
                     })
                     summary.update(rates)
                     metrics_path = batch.attempt / "metrics.json"
@@ -954,6 +964,7 @@ async def train_configured_online(
                         "critic_between_combat_value_loss": metrics.critic_between_combat_value_loss,
                         "critic_between_combat_explained_variance": metrics.critic_between_combat_explained_variance,
                         "critic_between_combat_decisions": metrics.critic_between_combat_decisions,
+                        **({"memory_calibrator": memory_calibrator.summary()} if memory_calibrator is not None else {}),
                     })
                     summary.update(rates)
                     metrics_path = attempt / "metrics.json"

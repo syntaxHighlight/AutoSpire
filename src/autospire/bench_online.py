@@ -177,6 +177,7 @@ def _round(
             "critic_explained_variance", "policy_loss", "critic_value_loss", "mean_progress", "ppo_clip_fraction", "approx_kl",
         )},
         "critic_visible": summary.get("critic_visible"),
+        **({"memory_calibrator": summary["memory_calibrator"]} if "memory_calibrator" in summary else {}),
     }
 
 

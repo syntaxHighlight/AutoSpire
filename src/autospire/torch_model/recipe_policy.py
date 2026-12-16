@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Generator, Mapping, Sequence
@@ -2498,30 +2497,20 @@ class RecipePolicy(nn.Module):
             *(block.active_feed_forward_width for block in self.scene.blocks if isinstance(block, TransformerLayer)),
         )
         critic = self._critic_configuration
-        fusion = 1
         triton_attention = PackedSceneAttention.uses_triton(
             head_width=self._head_width, dtype=self.entities.compute_dtype, device=self.device,
         )
-        if triton_attention:
-            fusion = int(os.environ.get("AUTOSPIRE_CUDA_SCENE_FUSION", "32"))
-            if fusion not in (1, 2, 4, 8, 16, 32):
-                raise ValueError("AUTOSPIRE_CUDA_SCENE_FUSION must be 1, 2, 4, 8, 16 or 32")
         return RecipeTrainingMemory(
-            scene_fusion=fusion, triton_attention=triton_attention,
             active_bytes=active_bytes, gradient_bytes=gradient_bytes, width=self.entities.width,
             heads=heads, scene_layers=len(self._actor_order),
             successor_layers=len(self._successor_order),
             scene_hidden=scene_hidden, scene_compute_bytes=self.entities.compute_dtype.itemsize,
             history_slots=history.slots, history_layers=len(history.mingru.layers),
             history_pool_pads_keys=packed_scene_readout_uses_padding(history.slots, device=self.device),
-            critic_width=self.entities.width,
-            critic_heads=heads,
             critic_layers=critic.layers,
             critic_feed_forward=base_hidden,
-            critic_readout=(critic.readout_hidden_width or base_hidden) * critic.readout_layers,
-            history_width=history.width, history_heads=history.pooling_attention.num_heads,
-            embedding_width=self.entities.embedding_width,
-            cuda=self.device.type == "cuda",
+            history_width=history.width,
+            triton_attention=triton_attention,
         )
 
     def training_memory_columns(

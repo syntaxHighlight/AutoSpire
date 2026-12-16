@@ -80,7 +80,7 @@ def test_training_budget_uses_selected_device_and_honors_overrides(monkeypatch: 
         return props
 
     monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
-    for total_mib, expected in ((8192, 5734), (23034, 16123), (40960, 16384)):
+    for total_mib, expected in ((8192, 6963), (23034, 19578), (40960, 34816)):
         props.total_memory = total_mib << 20
         assert TrainingConfig.from_json(fields).training_memory_budget_mib == expected
     fields["trainingMemoryBudgetMiB"] = 6144

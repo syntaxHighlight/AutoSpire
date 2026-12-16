@@ -17,6 +17,7 @@ from autospire.benchmark import environment, save
 from autospire.config import ModelConfig, TrainingConfig, read_config
 from autospire.torch_model.recipe_runtime import RecipeActor
 from autospire.training import online, rloo
+from autospire.training._support import memory_peak, reset_memory_peak
 from autospire.training.batching import RecipeTrainingMemory
 
 
@@ -167,7 +168,7 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
                 stack.enter_context(patch("autospire.torch_model.layers.use_scene_kernels", return_value=False))
                 stack.enter_context(patch("autospire.torch_model.scene_encoder.use_scene_kernels", return_value=False))
                 stack.enter_context(patch("autospire.torch_model.history.use_actor_kernels", return_value=False))
-            current = replace(memory, scene_fusion=scale if fusion else 1)
+            current = memory
             if fusion:
                 stack.enter_context(patch.object(rloo, "_validate_and_publish", record_gradients))
             else:
@@ -176,7 +177,7 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
             timer.instrument(stack, model, optimizer)
             sync()
             if cuda:
-                torch.cuda.reset_peak_memory_stats()
+                reset_memory_peak()
             future = None
             try:
                 if joint:
@@ -186,6 +187,7 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
                 start = perf_counter()
                 options = kwargs.copy()
                 options["debug_validation"] = audit
+                options["calibrator"] = None
                 result = rloo.train_rloo(model, optimizer, groups, **options)
                 with timer.stage("drain"):
                     sync()
@@ -196,7 +198,7 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
                     future.result()
         if not result.did_update:
             raise ValueError("Expected a real update")
-        peak = torch.cuda.max_memory_allocated() if cuda else None
+        peak = memory_peak() if cuda else None
         delta = torch.cat([(p.detach().cpu() - weights[name]).flatten() for name, p in model.named_parameters()]).double()
         if reference is None:
             reference = delta
@@ -254,7 +256,7 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
         if fusion:
             # Always measure contention at the production setting even if a different
             # factor wins a single exploratory run.
-            best = memory.scene_fusion
+            best = 1
         if best != 1:
             # The memory cutoff may skip the production shape in the sweep.
             # Separate its first use (including compilation) from warm replays.
