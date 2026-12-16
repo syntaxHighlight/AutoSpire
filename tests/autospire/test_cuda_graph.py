@@ -505,7 +505,7 @@ def test_whole_actor_capture_replay_seal_prefix_and_refresh() -> None:
         ordinary = model.prepare_decision(_make_decision([2, 5, 7]), character="IRONCLAD")
         visible = VisibleRound(model.device, 64, 2, 128)
         model.scene.begin_graph_warmup()
-        for i, items in enumerate(([choice], [ordinary, choice, ordinary], [ordinary] * 16)):
+        for i, items in enumerate(([choice], [ordinary, choice, ordinary], [ordinary] * 4)):
             keys = list(range(len(items)))
             root = model.prepare_root_batch(items, keys, None, resident=True)
             static = graphs.prepare(root, keys)
@@ -527,9 +527,8 @@ def test_whole_actor_capture_replay_seal_prefix_and_refresh() -> None:
             else:
                 torch.testing.assert_close(retained.context_tokens, tokens)
                 torch.testing.assert_close(retained.entity_keys, preview)
-        root = model.prepare_root_batch([ordinary] * 17, list(range(17)), None, resident=True)
-        miss = graphs.prepare(root, list(range(17)))
-        assert miss is not None and graphs.sample(miss, root, [ordinary] * 17, None) is None
+        root = model.prepare_root_batch([ordinary] * 5, list(range(5)), None, resident=True)
+        assert graphs.prepare(root, list(range(5))) is None
         stats = model.scene.cuda_graph_stats()
         assert stats["captures"] == 1 and stats["hits"] == 2 and stats["fallbacks"] == 1
 

@@ -193,15 +193,19 @@ class ActorGraphs:
         span = root.plan.starts[-1]
         replay_only = model.scene.graph_replay_only
         cache = model.scene._cuda_graphs
+        skipped_uncaptured = False
         for batch in _ACTOR_GRAPH_BUCKETS:
             if len(slots) > batch or size > batch * 1536 or total_rows >= batch * 96 or span > batch * 64:
                 continue
             if replay_only and cache.get(self._graph_key(batch)) is None:
+                skipped_uncaptured = True
                 continue
             prepared = self._prepare_bucket(root, slots, parts, size, batch, dedicated=dedicated)
             if isinstance(prepared, _BucketOverflow):
                 continue
             return prepared
+        if skipped_uncaptured:
+            cache.fallbacks += 1
         return None
 
     def _prepare_bucket(
