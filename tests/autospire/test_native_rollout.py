@@ -665,32 +665,57 @@ def test_stream_pool_caps_unconsumed_ready_groups_to_concurrency_window(
             "rolloutSchedule": "streaming", "ppoClipEpsilon": 0.2,
         })
         collector = FastCollector()
-        pool = GroupPool(collector, RecipeVocabulary(vocabulary, vocabulary.plan.table_size), config, False, 2, 2, 6, 10, 0)
+        pool = GroupPool(
+            collector, RecipeVocabulary(vocabulary, vocabulary.plan.table_size), config, False,
+            2, 2, 6, 10, 0, microbatch_groups=1,
+        )
+        assert (pool.low_water, pool.high_water) == (1, 2)
+        paused_events: list[bool] = []
         actor = Mock(visible_round=None)
+        actor.set_paused.side_effect = paused_events.append
         try:
             async with asyncio.timeout(5):
-                # Through=10 allows 20 total groups, but max_pending = max(2, 6//2) = 3.
+                # WIP concurrency = 6//2 = 3 groups; high_water = 2 pauses Actor & feeder cleanly.
                 await pool.start(_PolicyVersion(0, 0, "policy:0"), actor, None, lambda: None, 10)
                 first_three = [await collector.admitted.get() for _ in range(3)]
-                # Complete all three while Learner is still busy (simulating slow Round 1 JIT):
-                # even though all 6 rollout slots are free, _feed must pause at 3 unconsumed groups.
-                for name in first_three:
-                    collector.finish(name)
+                # Completing 1 group keeps WIP full (admits #4), completing 2 reaches high_water=2 and pauses.
+                collector.finish(first_three[0])
+                fourth = await collector.admitted.get()
+                assert paused_events == []
+                collector.finish(first_three[1])
+                assert paused_events == [True]
+                # Even if an in-flight group finishes while paused, feeder stays paused and opens no new groups.
+                collector.finish(first_three[2])
                 await asyncio.sleep(0.05)
-                assert pool.opened == 3
-                assert len(pool.ready) == 3 and len(pool.pending) == 3
+                assert pool.opened == 4
+                assert len(pool.ready) == 3
                 assert collector.admitted.empty()
 
-                # Once Learner advances to policy:1 and consumes one group, _feed admits on policy:1.
+                # Advance to policy:1 and consume down to low_water=1: Actor unpauses and feeder admits on policy:1.
                 await pool.start(_PolicyVersion(1, 1, "policy:1"), actor, None, lambda: None, 10)
-                consumed = await pool.take_microbatch(1)
-                assert consumed[0].version.optimizer_updates == 0
-                fourth = await collector.admitted.get()
-                fourth_plan, _, _ = collector.live[fourth]
-                assert pool.pending[fourth_plan.slots[0].run_id].optimizer_updates == 1
-                assert pool.opened == 4
+                first_batch = await pool.take_microbatch(1)
+                assert first_batch[0].version.optimizer_updates == 0
+                assert paused_events == [True]  # ready=2 > low_water=1, stays paused
+                second_batch = await pool.take_microbatch(1)
+                assert second_batch[0].version.optimizer_updates == 0
+                assert paused_events == [True, False]  # ready=1 <= low_water=1, resumes cleanly
+                fifth = await collector.admitted.get()
+                fifth_plan, _, _ = collector.live[fifth]
+                assert pool.pending[fifth_plan.slots[0].run_id].optimizer_updates == 1
+                assert fourth in collector.live
+
+                # Requesting more than currently ready must always unpause (deadlock prevention).
+                collector.finish(fourth)
+                assert paused_events == [True, False, True]  # ready=2 >= high_water=2
+                take_task = asyncio.create_task(pool.take_microbatch(3))
+                await asyncio.sleep(0.02)
+                assert paused_events[-1] is False
+                collector.finish(fifth)
+                drained = await take_task
+                assert len(drained) == 3
         finally:
             await pool.close()
+        assert paused_events[-1] is False
 
     asyncio.run(exercise())
 

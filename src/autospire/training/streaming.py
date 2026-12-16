@@ -35,7 +35,8 @@ class GroupPool:
 
     def __init__(
         self, collector: RecipeCollector, vocabulary: RecipeVocabulary, config: TrainingConfig, debug: bool,
-        size: int, group_size: int, concurrency: int, seed: int, opened: int,
+        size: int, group_size: int, concurrency: int, seed: int, opened: int, *,
+        microbatch_groups: int | None = None,
     ) -> None:
         assert isinstance(vocabulary.message, InstalledVocabulary)
         self.lib = vocabulary.message.lib
@@ -48,6 +49,9 @@ class GroupPool:
         self.concurrency = concurrency
         self.seed = seed
         self.opened = opened
+        step = microbatch_groups if microbatch_groups is not None else min(size, max(1, size // 4))
+        self.high_water = min(size, 2 * step) if step < size else size
+        self.low_water = step if step < size else max(0, size - 1)
         self._actor: RecipeActor | None = None
         self._queue: asyncio.Queue[GrpoGroupPlan | None] | None = None
         self._task: asyncio.Task[JSONObject] | None = None
@@ -57,6 +61,8 @@ class GroupPool:
         self.pending: dict[str, _PolicyVersion] = {}
         self.ready: dict[str, StreamGroup] = {}
         self._free = concurrency
+        self._paused = False
+        self._waiting_want = 0
         self._vacancy = asyncio.Event()
         self._changed = asyncio.Event()
         self._feeder: asyncio.Task[None] | None = None
@@ -66,6 +72,27 @@ class GroupPool:
         self._limit = opened
         self._release_runs: Callable[[Sequence[str]], None] | None = None
         self._committed_run_ids: list[str] = []
+
+    def _set_paused(self, paused: bool) -> None:
+        if self._paused == paused:
+            return
+        self._paused = paused
+        if self._actor is not None:
+            self._actor.set_paused(paused)
+        if not paused:
+            self._vacancy.set()
+
+    def _sync_pause(self) -> None:
+        if self._stopping:
+            self._set_paused(False)
+            return
+        ready = len(self.ready)
+        if self._waiting_want > ready:
+            self._set_paused(False)
+        elif not self._paused and ready >= max(self.high_water, self._waiting_want):
+            self._set_paused(True)
+        elif self._paused and ready <= self.low_water:
+            self._set_paused(False)
 
     def _finish(self) -> None:
         self._free += 1
@@ -77,6 +104,7 @@ class GroupPool:
         if result.scores is None or len(result.scores) != self.group_size:
             raise CollectionError(f"Incomplete streaming group {plan.start.seed}: {result.manifest['grpo']}")
         self.ready[key] = StreamGroup(self.pending[key], plan, result)
+        self._sync_pause()
         self._changed.set()
 
     async def start(
@@ -143,19 +171,23 @@ class GroupPool:
             if remaining <= 0:
                 await self._vacancy.wait()
                 continue
+            if self._paused:
+                await self._vacancy.wait()
+                continue
             free_groups = self._free // self.group_size
             if free_groups <= 0:
                 await self._vacancy.wait()
                 continue
-            max_pending = max(self.size, self.concurrency // self.group_size)
+            wip_cap = max(self.size, self.concurrency // self.group_size)
+            credit_cap = wip_cap + self.high_water
             oldest_lag = max(
                 (version.optimizer_updates - v.optimizer_updates for v in self.pending.values()),
                 default=0,
             )
             if oldest_lag < self.config.max_policy_lag:
-                # Cap total unconsumed groups (in-flight + ready) to one concurrency window
-                # so a fast Actor cannot drain future rounds onto stale policy weights.
-                allowed = min(free_groups, max(0, max_pending - len(self.pending)))
+                # Decouple active WIP from ready buffer: keep full slot concurrency open
+                # while bounded by WIP + high_water ready headroom and hysteresis pause.
+                allowed = min(free_groups, max(0, credit_cap - len(self.pending)))
             else:
                 # Soft-lag backpressure: pause over-provisioning while guaranteeing enough
                 # live groups to finish the current round without deadlock.
@@ -186,17 +218,24 @@ class GroupPool:
 
     async def take_microbatch(self, count: int) -> list[StreamGroup]:
         """Select up to `count` completed groups in aging-priority (oldest start version first)."""
-        while True:
-            self._changed.clear()
-            self._check_tasks()
-            if len(self.ready) >= count:
-                selected = [key for key in self.pending if key in self.ready][:count]
-                for key in selected:
-                    del self.pending[key]
-                groups = [self.ready.pop(key) for key in selected]
-                self._vacancy.set()
-                return groups
-            await self._changed.wait()
+        self._waiting_want = count
+        try:
+            while True:
+                self._changed.clear()
+                self._check_tasks()
+                if len(self.ready) >= count:
+                    selected = [key for key in self.pending if key in self.ready][:count]
+                    for key in selected:
+                        del self.pending[key]
+                    groups = [self.ready.pop(key) for key in selected]
+                    self._waiting_want = 0
+                    self._sync_pause()
+                    self._vacancy.set()
+                    return groups
+                self._sync_pause()
+                await self._changed.wait()
+        finally:
+            self._waiting_want = 0
 
     async def take(self, current: int = 0) -> list[StreamGroup]:
         del current
@@ -247,6 +286,7 @@ class GroupPool:
 
     async def close(self) -> None:
         self._stopping = True
+        self._set_paused(False)
         self._vacancy.set()
         tasks: list[asyncio.Task[JSONObject] | asyncio.Task[None]] = []
         if self._task is not None:

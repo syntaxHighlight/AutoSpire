@@ -146,36 +146,13 @@ async def capture(
     # direct OS threads (take -> settle -> actor -> engine.submit) and only wakes
     # asyncio when a slot/group completes, the round ends, or an error occurs.
     cond = Condition()
-    leased = finished = in_flight = in_settle = 0
-    max_rust_workers = workers.rust
-    last_active_workers = max_rust_workers
+    leased = finished = in_flight = 0
     accepting = stream is not None
+    drain_producers = min(capacity, len(lanes))
     error: BaseException | None = None
     stop_requested = False
     done_future: asyncio.Future[None] = loop.create_future()
-    actor.set_producers(min(capacity, len(lanes)))
-
-    def update_backpressure() -> None:
-        nonlocal last_active_workers
-        if max_rust_workers <= 1:
-            return
-        with cond:
-            ready = int(getattr(actor, "ready_count", 0))
-            width = max(1, actor.batch_width)
-            # Keep 1-2 full batches in Actor as healthy GPU inventory; only throttle
-            # on real settle backlog or excess Actor queue beyond 2*width.
-            min_rust = min(max_rust_workers, max(3, max_rust_workers // 2))
-            overload = in_settle + max(0, ready - 2 * width)
-            if overload >= width:
-                target = max(min_rust, last_active_workers - 1)
-            elif in_settle == 0 and ready < width:
-                target = min(max_rust_workers, last_active_workers + 1)
-            else:
-                return
-            if target == last_active_workers:
-                return
-            last_active_workers = target
-        engine.set_active_workers(target)
+    actor.set_producers(drain_producers)
 
     def _set_done(exc: BaseException | None = None) -> None:
         if not done_future.done():
@@ -205,23 +182,35 @@ async def capture(
             cond.notify_all()
 
     async def refill(source: Stream) -> None:
-        nonlocal accepting
+        nonlocal accepting, drain_producers
         try:
             async for new_plans in source.refills:
                 added = [_Lane(plan, slot) for plan in new_plans for slot in plan.slots]
                 with cond:
                     engine.extend(_starts(added))
                     lanes.extend(added)
-                    remaining = len(lanes) - finished
+                    target = min(capacity, len(lanes) - finished)
+                    raise_to = target if target > drain_producers else None
+                    if raise_to is not None:
+                        drain_producers = raise_to
                     cond.notify_all()
-                actor.set_producers(min(capacity, remaining))
+                if raise_to is not None:
+                    actor.set_producers(raise_to)
         except BaseException as exc:
             record_error(exc)
             raise
         finally:
             with cond:
                 accepting = False
+                target = min(capacity, len(lanes) - finished)
+                shrink_to = target if target < drain_producers else None
+                if shrink_to is not None:
+                    drain_producers = shrink_to
                 cond.notify_all()
+            if shrink_to is not None:
+                actor.set_producers(shrink_to)
+                if on_producers is not None:
+                    on_producers(shrink_to)
 
     def handle_ended(ended: list[tuple[Root, _Attempt]]) -> None:
         try:
@@ -275,15 +264,9 @@ async def capture(
     use_direct_submit = hasattr(actor, "submit_roots") and "sample_batch" not in getattr(actor, "__dict__", {})
 
     def process_sync(batch: list[Root]) -> None:
-        nonlocal in_settle
         handed_off = False
         try:
-            try:
-                roots, prepared, ended, failures = settle(batch)
-            finally:
-                with cond:
-                    in_settle -= len(batch)
-                update_backpressure()
+            roots, prepared, ended, failures = settle(batch)
             if failures:
                 engine.submit([r for r, _ in failures], [reason for _, reason in failures])
                 release(len(failures))
@@ -310,7 +293,6 @@ async def capture(
                         feedback.append(choice[:3])
                 engine.submit(selected, feedback)
                 release(len(selected))
-                update_backpressure()
 
             items = [lanes[r.slot].request(r) for r in roots]
             if use_direct_submit:
@@ -357,7 +339,7 @@ async def capture(
                 complete_in_flight()
 
     def take_loop() -> None:
-        nonlocal leased, finished, in_flight, in_settle
+        nonlocal leased, finished, in_flight, drain_producers
         try:
             while True:
                 with cond:
@@ -394,13 +376,17 @@ async def capture(
                     leased += len(batch) - terminal
                     finished += terminal
                     remaining = len(lanes) - finished
-                if terminal and remaining < capacity:
+                    shrink_to: int | None = None
+                    if terminal and not accepting and remaining < drain_producers:
+                        drain_producers = remaining
+                        shrink_to = remaining
+                if shrink_to is not None:
                     if use_direct_submit:
-                        actor.set_producers(remaining)
+                        actor.set_producers(shrink_to)
                     else:
-                        loop.call_soon_threadsafe(actor.set_producers, remaining)
+                        loop.call_soon_threadsafe(actor.set_producers, shrink_to)
                     if on_producers is not None:
-                        loop.call_soon_threadsafe(on_producers, remaining)
+                        loop.call_soon_threadsafe(on_producers, shrink_to)
                 # Split settlement across available workers so large batches settle
                 # and prepare_root() in parallel instead of serially on one thread.
                 stride = max(2, ceil(len(batch) / workers.settle)) if workers.settle > 1 and len(batch) >= 4 else len(batch)
@@ -408,9 +394,7 @@ async def capture(
                     sub = batch[start:start + stride]
                     with cond:
                         in_flight += 1
-                        in_settle += len(sub)
                     executor.submit(process_sync, sub)
-                update_backpressure()
         except BaseException as exc:  # noqa: BLE001 - Propagate take thread error to capture().
             if not stop_requested:
                 record_error(exc)
