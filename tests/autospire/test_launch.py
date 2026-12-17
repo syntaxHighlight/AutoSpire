@@ -21,7 +21,7 @@ with pytest.MonkeyPatch.context() as imports:
 @pytest.fixture
 def controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(launch, "ROOT", tmp_path)
-    monkeypatch.setattr(launch.time, "sleep", lambda _: None)
+    monkeypatch.setattr(launch, "sleep", lambda _: None)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("COLAB_CLI_REQUEST_TIMEOUT", "8")
     executable = tmp_path / "colab"
@@ -165,6 +165,28 @@ def test_process_deadline_is_per_request_and_failed_lookup_stops(monkeypatch: py
     assert run.call_count == 2 and run.call_args_list[0].kwargs["timeout"] == 27
 
 
+def test_retry_delay_waits_only_between_full_rounds(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(launch, "sleep", sleeps.append)
+    monkeypatch.setenv("GRANT", "5")
+    assert launch.main(["--gpu", "G4,A100,L4", "--retry-delay", "2.5", "--", "train", "R"]) == 0
+    assert sleeps == [2.5]
+
+    sleeps.clear()
+    (controller / "commands").unlink()
+    assert launch.main(["--gpu", "G4,A100,L4", "--retry-delay", "0", "--", "train", "R"]) == 0
+    assert sleeps == []
+
+
+def test_timeout_skips_round_end_retry_delay(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(launch, "sleep", sleeps.append)
+    monkeypatch.setenv("TIMEOUT", "empty")
+    monkeypatch.setenv("GRANT", "2")
+    assert launch.main(["--gpu", "G4", "--retry-delay", "5", "--", "train", "R"]) == 0
+    assert sleeps == []
+
+
 def test_exhausted_gpu_requests_exit_without_starting_locally(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GRANT", "10")
     local = Mock(return_value=0)
@@ -180,7 +202,7 @@ def test_exhausted_gpu_requests_exit_without_starting_locally(controller: Path, 
     ["--gpu", "T4"], ["--gpu", "L4,L4"], ["--gpu", "local:high-mem"],
     ["--gpu", "A100:bad"], ["--gpu", "L4:high-mem"], ["--session", "s", "--gpu", "L4"], ["--session", ""],
     ["--session", "s", "--keep-session"], ["--gpu", "local", "--keep-session"],
-    ["--request-timeout", "nan"], ["--max-retries", "0"],
+    ["--request-timeout", "nan"], ["--max-retries", "0"], ["--retry-delay", "-1"], ["--retry-delay", "nan"],
 ])
 def test_invalid_allocations_never_touch_colab(controller: Path, args: list[str]) -> None:
     with pytest.raises(SystemExit):

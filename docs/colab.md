@@ -32,7 +32,7 @@ uv run launch.py --gpu L4 -- --config configs/autospire.yaml train R3 --model co
 ```
 
 - 本机训练须单独指定 `--gpu local`。`local` 与 Colab 显卡混用时，启动器会在发出请求前报错。
-- Colab 按 `--gpu` 给定的顺序循环申请，`--max-retries` 是所有候选合计的申请次数，默认 15 次。缺少 `colab` 命令或用尽申请次数时直接退出。
+- Colab 按 `--gpu` 给定的顺序循环申请，`--max-retries` 是所有候选合计的申请次数，默认 15 次。同一轮内切换不同显卡不等待，整轮全部失败后等待 `--retry-delay` 秒（默认 5 秒，刚超时不额外等待，设 `0` 关闭等待）。缺少 `colab` 命令或用尽申请次数时直接退出。
 - 支持 L4、A100、G4、H100。除 L4 外可加 `:high-mem` 请求更多主机 RAM，显存由显卡决定。可用规格取决于账号与服务端。常规 CUDA 训练要求原生 BF16（SM 8.0+）。[机器规格](https://github.com/googlecolab/google-colab-cli#usage-notes)
 - `--request-timeout` 覆盖 `COLAB_CLI_REQUEST_TIMEOUT`，默认 180 秒，控制单次分配 HTTP 请求。每个 `colab new` 进程额外预留 15 秒。超时后用 `colab sessions` 核对分配结果，只接管本次请求的唯一会话名。若发现无名分配 `[?]` 且找不到本次会话，或无法确认状态，启动器会退出并保留现场。训练执行不使用分配超时。
 - 只有申请设备阶段可以重试。挂载、准备或训练失败后不会重发任务。连接中断或停止会话失败时用 `colab sessions` 确认状态，必要时运行 `colab stop -s 会话名`。

@@ -28,6 +28,7 @@ import time
 from contextlib import ExitStack
 from itertools import cycle
 from pathlib import Path
+from time import sleep
 from typing import Never
 from uuid import uuid4
 
@@ -60,7 +61,7 @@ def allocated(name: str) -> bool:
     raise SystemExit(f"Cannot confirm allocation of {name}. Check 'colab sessions' before retrying.")
 
 
-def acquire(devices: tuple[str, ...], attempts: int, timeout: float) -> str:
+def acquire(devices: tuple[str, ...], attempts: int, timeout: float, retry_delay: float = 5.0) -> str:
     """Retry only GPU allocation. Never replay a job."""
     if not shutil.which("colab"):
         raise SystemExit("Install with 'uv tool install google-colab-cli==0.8.1' and sign in with 'colab sessions'.")
@@ -74,16 +75,20 @@ def acquire(devices: tuple[str, ...], attempts: int, timeout: float) -> str:
         if high_mem:
             command.append("--high-mem")
         print(f"[{attempt}/{attempts}] {target} → {name} ({timeout:g}s)", file=sys.stderr, flush=True)
+        timed_out = False
         try:
             result = subprocess.run(command, env=env, timeout=timeout + 15, stdin=subprocess.DEVNULL, capture_output=True, text=True)
             if result.returncode == 0:
                 return name
             failure = (result.stdout + result.stderr).strip()
             print(failure, file=sys.stderr)
-            if "authorization code" in failure.lower():
+            lowered = failure.lower()
+            if "authorization code" in lowered:
                 raise SystemExit("Sign in with 'colab sessions' before requesting a GPU.")
-            uncertain = any(marker in failure.lower() for marker in ("timed out", "http 502", "http 503", "http 504"))
+            timed_out = "timed out" in lowered
+            uncertain = timed_out or any(marker in lowered for marker in ("http 502", "http 503", "http 504"))
         except subprocess.TimeoutExpired:
+            timed_out = True
             uncertain = True
         except KeyboardInterrupt:
             if allocated(name):
@@ -91,8 +96,8 @@ def acquire(devices: tuple[str, ...], attempts: int, timeout: float) -> str:
             raise
         if uncertain and allocated(name):
             return name
-        if attempt < attempts:
-            time.sleep(5 if uncertain else min(60, 5 * attempt))
+        if attempt < attempts and attempt % len(devices) == 0 and retry_delay > 0 and not timed_out:
+            sleep(retry_delay)
     raise SystemExit(f"No GPU available after {attempts} requests.")
 
 
@@ -144,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ref", default="main", help="pushed Git ref for Colab, default main")
     parser.add_argument("--keep-session", action="store_true", help="keep the newly allocated Colab session running after exit")
     parser.add_argument("--max-retries", type=int, default=15, help="total GPU request limit, default 15")
+    parser.add_argument("--retry-delay", type=float, default=5.0, help="seconds to wait after a full GPU round fails, default 5")
     parser.add_argument("--request-timeout", type=float, help="seconds per allocation request, default COLAB_CLI_REQUEST_TIMEOUT or 180")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- followed by the autospire command and all its arguments")
     args = parser.parse_args(argv)
@@ -166,7 +172,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("COLAB_CLI_REQUEST_TIMEOUT must be numeric")
     if args.max_retries < 1 or not math.isfinite(timeout) or timeout <= 0:
         parser.error("request count and timeout must be positive and finite")
-    session = acquire(args.gpu, args.max_retries, timeout)
+    if not math.isfinite(args.retry_delay) or args.retry_delay < 0:
+        parser.error("retry delay must be non-negative and finite")
+    session = acquire(args.gpu, args.max_retries, timeout, args.retry_delay)
     mounted = False
     try:
         subprocess.run(["colab", "drivemount", "-s", session, "/content/drive"], check=True)
