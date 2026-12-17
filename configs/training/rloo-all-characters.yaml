@@ -43,7 +43,7 @@ vtraceMinLag: 2
 updateEpochs: 1
 policyReduction: balancedByPhase
 advantageNormFloor: 0.02
-combatEntropyWeight: 0.005
+combatEntropyWeight: 0.0025
 betweenCombatEntropyWeight: 0.004
 
 criticValueWeight: 1.0
@@ -70,4 +70,5 @@ engine:
 # 只测每个角色当前最高进阶，每次共 160 局。
 evaluation:
   everyRounds: 64
+  greedy: true
   seeds: {prefix: rloo-all-characters, count: 32}
