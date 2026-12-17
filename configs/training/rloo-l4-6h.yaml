@@ -29,7 +29,8 @@ streamMicrobatchGroups: 4
 behaviorLogProbabilityTolerance: 0.005
 
 optimizer: muon
-learningRate: 0.0003
+learningRate: 0.00045
+criticLearningRateMultiplier: 2.0
 weightDecay: 0.01
 maxGradNorm: 3.0
 learningRateSchedule: constant
@@ -45,7 +46,7 @@ updateEpochs: 1
 policyReduction: balancedByPhase
 advantageNormFloor: 0.02
 combatEntropyWeight: 0.005
-betweenCombatEntropyWeight: 0.008
+betweenCombatEntropyWeight: 0.004
 
 criticValueWeight: 1.0
 criticValueReduction: balancedByPhase
@@ -70,5 +71,5 @@ engine:
 
 # 只测每个角色当前最高进阶，每次共 160 局。
 evaluation:
-  everyRounds: 32
+  everyRounds: 64
   seeds: {prefix: rloo-all-characters, count: 32}
