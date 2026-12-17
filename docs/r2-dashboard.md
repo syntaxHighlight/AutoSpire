@@ -14,7 +14,7 @@ export RCLONE_CONFIG_R2_PROVIDER="Cloudflare"
 export RCLONE_CONFIG_R2_ACCESS_KEY_ID="<你的 Access Key ID>"
 export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="<你的 Secret Access Key>"
 export RCLONE_CONFIG_R2_ENDPOINT="https://<你的 Account ID>.r2.cloudflarestorage.com"
-export RCLONE_CONFIG_R2_ACL="private"
+export RCLONE_CONFIG_R2_NO_CHECK_BUCKET="true"
 ```
 
 ## 2. 各平台运行命令

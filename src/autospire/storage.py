@@ -103,8 +103,11 @@ class RcloneBackend:
     def _run(self, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
         if shutil.which(self.executable) is None:
             raise RcloneError(f"'{self.executable}' not found in PATH. Install rclone to use remote storage.")
+        env = {**os.environ}
+        env.setdefault("RCLONE_S3_NO_CHECK_BUCKET", "true")
         result = subprocess.run(
             [self.executable, *args],
+            env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
