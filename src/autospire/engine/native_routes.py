@@ -24,11 +24,9 @@ _ROLES = validate_symbols(ROLES)
 
 def install(lib: ct.CDLL) -> None:
     lib.training_compact_history.argtypes = [
-        ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.POINTER(ct.c_size_t), ct.c_bool,
+        ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.POINTER(ct.c_size_t),
     ]
     lib.training_compact_history.restype = ct.c_void_p
-    name = "training_drop_history"
-    setattr(lib, name, ct.PYFUNCTYPE(None, ct.c_void_p, ct.c_size_t)((name, lib)))
 
 
 def action_routes(
@@ -60,7 +58,7 @@ def action_routes(
     assert decision.routes is not None
     choice = decision.routes.choice is not None
     count = 1 if choice or ordinal is not None else len(decision.routes.actions)
-    ext = load_native_extension()
+    ext = load_native_extension(frame._lib._name)
     try:
         buffer = ext.action_routes(
             int(frame.view.owner), int(layout or 0),
@@ -86,11 +84,10 @@ def action_routes(
 
 
 def selected_rows_from_raw(
-    frame: BorrowedFrame, data: int, size: int, count: int, retained: bool,
+    frame: BorrowedFrame, data: int, size: int, count: int,
 ) -> RecipeRows:
-    owner = frame if retained else _History(frame._lib, data, size)
     buffer: Any = (ct.c_uint32 * size).from_address(data)
-    buffer.owner = owner
+    buffer.owner = frame
     raw = memoryview(buffer).toreadonly()
     terms = (size - count - 1) // 2
     offsets = np.frombuffer(raw, dtype=np.uint32, count=count + 1)
@@ -105,43 +102,23 @@ def select_rows(decision: DecisionRecipes, rows: np.ndarray) -> RecipeRows | Non
     if frame is None or not frame.view.owner:
         return None
     count = int(rows.size)
-    retained = frame.owner is not None
-    ext = load_native_extension()
+    ext = load_native_extension(frame._lib._name)
     rows_i64 = (
         rows if rows.dtype == np.int64 and rows.flags.c_contiguous
         else np.ascontiguousarray(rows, dtype=np.int64)
     )
     try:
-        data, size_val = ext.select_rows(int(frame.view.owner), rows_i64, retained)
+        data, size_val = ext.select_rows(int(frame.view.owner), rows_i64)
     except ValueError as exc:
         raise RecipeError(str(exc)) from exc
-    return selected_rows_from_raw(frame, data, size_val, count, retained)
-
-
-class _History:
-    def __init__(self, lib: ct.CDLL, data: int, size: int) -> None:
-        self.lib = lib
-        self.data = data
-        self.size = size
-
-    def __del__(self) -> None:
-        if data := self.__dict__.pop("data", None):
-            self.lib.training_drop_history(data, self.size)
+    return selected_rows_from_raw(frame, data, size_val, count)
 
 
 def history_from_raw(
-    first: BorrowedFrame, data: int, size: int, before_count: int, after_count: int, retained: bool,
+    first: BorrowedFrame, data: int, size: int, before_count: int, after_count: int,
 ) -> tuple[RecipeRows, RecipeRows, RecipeRows]:
-    owner = first if retained else _History(first._lib, data, size)
-    buffer: Any = (ct.c_uint32 * size).from_address(data)
-    buffer.owner = owner
-    raw = memoryview(buffer).toreadonly()
     rows = before_count + after_count
-    terms = (size - rows - 1) // 2
-    offsets = np.frombuffer(raw, dtype=np.uint32, count=rows + 1)
-    indices = np.frombuffer(raw, dtype=np.uint32, count=terms, offset=offsets.nbytes)
-    weights = np.frombuffer(raw, dtype=np.float32, offset=offsets.nbytes + indices.nbytes)
-    full = RecipeRows(rows, offsets, indices, weights)
+    full = selected_rows_from_raw(first, data, size, rows)
     return full._slice(0, before_count), full._slice(before_count, rows), full
 
 
@@ -157,11 +134,9 @@ def compact_history(
     old = np.asarray(before_rows, dtype=np.uint32)
     new = np.asarray(after_rows, dtype=np.uint32)
     size = ct.c_size_t()
-    retained = first.owner is not None
     data = first._lib.training_compact_history(
         first.view.owner, old.ctypes.data, old.size, last.view.owner, new.ctypes.data, new.size, size,
-        retained,
     )
     if not data:
         raise RecipeError("Invalid native history rows")
-    return history_from_raw(first, data, size.value, len(before_rows), len(after_rows), retained)
+    return history_from_raw(first, data, size.value, len(before_rows), len(after_rows))

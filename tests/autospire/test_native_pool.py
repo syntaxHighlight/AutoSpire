@@ -1,15 +1,19 @@
 """Exercise the production lease, worker and borrowed-frame lifetimes together."""
 
 import asyncio
+import gc
 from pathlib import Path
 
+import numpy as np
 import pytest
 
+from autospire.engine.native_routes import compact_history, select_rows
 from autospire.engine.rust_session import _library_filename, _load_rust_library
 from autospire.engine.session import EngineOptions, EnginePool, StartedRecipeRun
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.engine.transport import EngineError
 from autospire.recipes import DecisionRecipes, RecipeVocabulary
+from autospire.representation.scene_layout import scene_layout
 
 ROOT = Path(__file__).resolve().parents[2]
 FORK = ROOT / "vendor" / "spire-sim"
@@ -118,6 +122,46 @@ def test_cancellation_and_shutdown_drain_busy_sessions(vocabulary: RecipeVocabul
                     assert "cancel" in str(outcome).lower() or "stop" in str(outcome).lower()
             for view, snapshot in retained:
                 assert (view == snapshot).all()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")
+@pytest.mark.parametrize("kind", ["scene", "selected", "history"])
+def test_pool_reclaims_derived_columns_after_cross_thread_release(vocabulary: RecipeVocabulary, kind: str) -> None:
+    def column(decision: DecisionRecipes) -> np.ndarray:
+        if kind == "scene":
+            edges = scene_layout(decision).actor_encoding()._compiled_edges
+            assert edges is not None
+            return next(c for c in (edges.rel_src, edges.map_src, edges.tag_rows) if c is not None)[:1]
+        if kind == "selected":
+            selected = select_rows(decision, np.array([0], dtype=np.int64))
+            assert selected is not None
+            return selected.offsets[:2]
+        history = compact_history(decision, decision, (0,), (0,))
+        assert history is not None
+        return history[1].offsets[:2]
+
+    async def exercise() -> None:
+        async with EnginePool(OPTIONS, 1) as pool:
+            async with await pool.acquire() as lease:
+                decision = _root(await lease.start_recipe_run(f"frame-views-{kind}", vocabulary), vocabulary)
+                initial = pool.native_stats()["live_frame_bytes"]
+                # Keep just one slice. A sibling view must not hide a missing owner.
+                retained = [column(decision)]
+                expected = retained[0].copy()
+                live = pool.native_stats()["live_frame_bytes"]
+                assert live > initial
+                del decision
+                await lease.release(reuse=True)
+            await asyncio.sleep(0)
+            gc.collect()
+            assert pool.native_stats()["live_frame_bytes"] == live
+            assert not retained[0].flags.writeable
+            np.testing.assert_array_equal(retained[0], expected)
+            await asyncio.to_thread(retained.clear)
+            gc.collect()
+            assert pool.native_stats()["live_frame_bytes"] == 0
 
     asyncio.run(exercise())
 

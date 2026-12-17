@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 from time import perf_counter
 
+from autospire.engine.native_ext import load_native_extension
 from autospire.engine.native_frame import NativeFrame, NativeTrajectory, View
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.engine.transport import EngineError
@@ -85,6 +86,7 @@ class NativePool:
 
     def __init__(self, lib: ct.CDLL, capacity: int) -> None:
         self.lib = lib
+        self._take_frame = load_native_extension(lib._name).take_frame
         self.capacity = capacity
         self.workers = min(capacity, host_workers().rust)
         self.budget = rust_frame_budget_bytes()
@@ -181,7 +183,8 @@ class NativePool:
             else:
                 self.prefixes += 1
             elapsed = (perf_counter() - request.start) * 1000 if request.start else 0.
-            request.result.set_result(NativeFrame(self.lib, request.view, elapsed))
+            owner = self._take_frame(request.view.owner)
+            request.result.set_result(NativeFrame(self.lib, request.view, owner, elapsed))
         if len(self._requests) > len(self._queued):
             self._listen()
 

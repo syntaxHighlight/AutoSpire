@@ -36,27 +36,15 @@ SYMBOLS = (ct.c_int32 * 25)(
 class _View(ct.Structure):
     _fields_ = [
         ("layout", ct.c_void_p), ("data", ct.c_void_p), ("length", ct.c_size_t),
-        ("modulation", ct.c_void_p), ("count", ct.c_size_t), ("arena", ct.c_void_p),
+        ("modulation", ct.c_void_p), ("count", ct.c_size_t),
     ]
 
 
 def install(lib: ct.CDLL) -> None:
     lib.training_scene.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.POINTER(_View)]
-    lib.training_scene.restype = ct.c_void_p
-    lib.training_scene_encode.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.POINTER(_View)]
-    lib.training_scene_encode.restype = ct.c_void_p
-    drop = "training_scene_drop"
-    setattr(lib, drop, ct.PYFUNCTYPE(None, ct.c_void_p)((drop, lib)))
-
-
-class _Storage:
-    def __init__(self, lib: ct.CDLL, address: int) -> None:
-        self.lib = lib
-        self.address = address
-
-    def __del__(self) -> None:
-        if (address := self.__dict__.pop("address", None)) is not None:
-            self.lib.training_scene_drop(address)
+    lib.training_scene.restype = ct.c_bool
+    lib.training_scene_encode.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.POINTER(_View)]
+    lib.training_scene_encode.restype = ct.c_bool
 
 
 def _array(owner: object, ptr: int, size: int, dtype: Any) -> np.ndarray:
@@ -248,12 +236,10 @@ class _Reader:
 
 class NativeScene:
     def __init__(
-        self, frame: BorrowedFrame, storage: object, view: _View, count: int,
+        self, frame: BorrowedFrame, view: _View, count: int,
         actor_encoding: SceneEncoding | None = None,
     ) -> None:
-        self.lib = frame._lib
-        self.arena = view.arena
-        self.storage = storage
+        self.frame = frame
         self.ptr = view.layout
         self.count = count
         if actor_encoding is not None:
@@ -264,28 +250,18 @@ class NativeScene:
         return self.encode(None)
 
     def encode(self, rows: tuple[int, ...] | None) -> SceneEncoding:
-        view = _View(arena=self.arena)
-        lib = self.lib
+        view = _View()
+        lib = self.frame._lib
         targets = None if rows is None else (ct.c_int64 * len(rows))(*rows)
-        address = lib.training_scene_encode(self.ptr, targets, len(rows or ()), view)
-        if not address:
+        if not lib.training_scene_encode(self.frame.view.owner, self.ptr, targets, len(rows or ()), view):
             raise RecipeError(lib.training_error().decode())
-        reader = _Reader(self.storage if self.arena else _Storage(lib, address), view)
-        inputs, input_arr = reader.rows_with_array()
-        outputs = reader.rows()
-        reader.graph(True)
-        reader.check_end()
-        return SceneEncoding(
-            self.count if inputs is None else len(inputs), inputs, outputs, reader.folds, reader.relations,
-            reader.tags, reader.map_edges, reader.hops, reader.compiled, input_arr,
-        )
+        return scene_encoding_from_raw(self.frame, view, self.count)
 
 
 def scene_encoding_from_raw(
-    frame: BorrowedFrame, storage_ptr: int, view: _View, total_rows: int,
+    frame: BorrowedFrame, view: _View, total_rows: int,
 ) -> SceneEncoding:
-    storage: object = frame if view.arena else _Storage(frame._lib, storage_ptr)
-    reader = _Reader(storage, view)
+    reader = _Reader(frame, view)
     inputs, input_arr = reader.rows_with_array()
     outputs = reader.rows()
     reader.graph(True)
@@ -297,10 +273,9 @@ def scene_encoding_from_raw(
 
 
 def scene_layout_from_raw(
-    frame: BorrowedFrame, storage_ptr: int, view: _View, depth: int,
+    frame: BorrowedFrame, view: _View, depth: int,
 ) -> SceneLayout:
-    storage: object = frame if view.arena else _Storage(frame._lib, storage_ptr)
-    reader = _Reader(storage, view)
+    reader = _Reader(frame, view)
     retained, positions, actions = reader.rows(), reader.rows(), reader.rows()
     assert positions is not None and actions is not None
     reader.graph(False)
@@ -319,14 +294,13 @@ def scene_layout_from_raw(
     )
     return SceneLayout(
         count, retained, positions, layout_folds, layout_relations, layout_tags, layout_map_edges,
-        layout_hops, _IntSet(actions.array), depth, NativeScene(frame, storage, view, count, actor_encoding),
+        layout_hops, _IntSet(actions.array), depth, NativeScene(frame, view, count, actor_encoding),
     )
 
 
 def native_layout(frame: BorrowedFrame, depth: int) -> SceneLayout:
-    view = _View(arena=frame.view.owner if frame.owner is not None else None)
+    view = _View()
     lib = frame._lib
-    address = lib.training_scene(frame.view.owner, SYMBOLS, depth, view)
-    if not address:
+    if not lib.training_scene(frame.view.owner, SYMBOLS, depth, view):
         raise RecipeError(lib.training_error().decode())
-    return scene_layout_from_raw(frame, address, view, depth)
+    return scene_layout_from_raw(frame, view, depth)

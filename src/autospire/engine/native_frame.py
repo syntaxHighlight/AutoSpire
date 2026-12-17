@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, overload
 import numpy as np
 
 from autospire.critic_inputs import CriticDrawOrder, CriticEnemyMoves, CriticInputs
+from autospire.engine.native_ext import load_native_extension
 from autospire.engine.training_vocabulary import SECTIONS
 from autospire.engine.transport import EngineError
 from autospire.json_types import JSONObject
@@ -55,13 +56,6 @@ def install(lib: ct.CDLL) -> None:
 
     native_routes.install(lib)
     native_scene.install(lib)
-    ptr = ct.POINTER(View)
-    lib.training_trajectory_new.argtypes = []
-    lib.training_trajectory_new.restype = ct.c_void_p
-    # Keep the thread attached during both drops. Reattaching after a CDLL
-    # call can drain deferred decrefs inside the current finalizer on 3.14t.
-    for name, arg in (("training_trajectory_drop", ct.c_void_p), ("training_drop_frame", ptr)):
-        setattr(lib, name, ct.PYFUNCTYPE(None, arg)((name, lib)))
     lib.training_trajectory_logps.argtypes = [
         ct.c_void_p, ct.POINTER(ct.c_double), ct.c_size_t, ct.POINTER(ct.c_int32), ct.c_size_t,
         ct.c_uint32, ct.c_uint32, ct.c_uint32,
@@ -197,19 +191,13 @@ class BorrowedFrame:
 
 
 class NativeFrame(BorrowedFrame):
-    def __init__(self, lib: ct.CDLL, view: View, service_ms: float) -> None:
-        super().__init__(lib, view, None)
+    def __init__(self, lib: ct.CDLL, view: View, owner: object, service_ms: float) -> None:
+        super().__init__(lib, view, owner)
         self.timings = (
             {"recipe_ffi_ms": service_ms, "recipe_advance_ms": view.advance_ns / 1e6, "recipe_encode_ms": view.encode_ns / 1e6}
             if service_ms
             else None
         )
-
-    def __del__(self) -> None:
-        # Claim the sole drop before entering Rust. The installed POINTER(View)
-        # signature implicitly borrows the view by reference, even at shutdown.
-        if (lib := self.__dict__.pop("_lib", None)) is not None:
-            lib.training_drop_frame(self.view)
 
 
 class BorrowedTrajectory:
@@ -244,8 +232,5 @@ class NativeTrajectory(BorrowedTrajectory):
     """Own the submitted native paths, including intermediate selection domains."""
 
     def __init__(self, lib: ct.CDLL, opening: DecisionRecipes) -> None:
-        super().__init__(lib, lib.training_trajectory_new(), None, [opening])
-
-    def __del__(self) -> None:
-        if (lib := self.__dict__.pop("_lib", None)) is not None:
-            lib.training_trajectory_drop(self.ptr)
+        ptr, owner = load_native_extension(lib._name).new_trajectory()
+        super().__init__(lib, ptr, owner, [opening])

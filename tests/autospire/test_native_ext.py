@@ -7,11 +7,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from autospire.engine.native_ext import load_native_extension
+from autospire.engine.native_ext import default_extension_path, load_native_extension
 
 
 def test_native_extension_loads_without_enabling_gil() -> None:
     ext = load_native_extension()
+    assert load_native_extension(default_extension_path().resolve()) is ext
     tag, gil_disabled = ext.abi_info()
     assert tag.startswith("spire-native-pyo3-")
     assert gil_disabled is True

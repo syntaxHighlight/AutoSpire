@@ -20,16 +20,6 @@ pub(super) unsafe fn retain(view: &View) -> Arc<Published> {
     Arc::from_raw(view.owner)
 }
 
-#[no_mangle]
-pub extern "C" fn training_trajectory_new() -> *mut Trajectory {
-    Box::into_raw(Box::<Trajectory>::default())
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn training_trajectory_drop(ptr: *mut Trajectory) {
-    drop(Box::from_raw(ptr))
-}
-
 impl Trajectory {
     pub(super) fn accepts(&self, before: &View, complete: bool, logp: f64) -> bool {
         self.boundary

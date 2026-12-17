@@ -26,11 +26,6 @@ _SYMBOLS_I32 = np.asarray(SYMBOLS, dtype=np.int32)
 _EMPTY_I64 = np.empty(0, dtype=np.int64)
 
 
-def _raw_to_view(raw: tuple[int, int, int, int, int, int, int]) -> tuple[_View, int]:
-    layout, data, length, modulation, count, arena, storage = raw
-    return _View(layout, data, length, modulation, count, arena), storage
-
-
 def settle_step(
     step: RecipeStep,
     scene: SceneLayout,
@@ -65,7 +60,7 @@ def settle_step(
         or not native_scene.ptr
     ):
         return None
-    ext = load_native_extension()
+    ext = load_native_extension(before_frame._lib._name)
 
     prefix_rows = sum(
         len(p) + len(legal) for p, legal, _ in step.choice_prefixes if len(legal) > 1
@@ -85,8 +80,6 @@ def settle_step(
         messages + len(encoding.owner_tags),
     )
     picks_arr = np.asarray(picks, dtype=np.int64) if picks else _EMPTY_I64
-    retain_before = before_frame.owner is not None
-    retain_after = after_frame.owner is not None
 
     try:
         settled = ext.settle_step(
@@ -104,14 +97,11 @@ def settle_step(
             control,
             prefix_rows,
             before_stats,
-            retain_before,
-            retain_after,
         )
     except ValueError as exc:
         raise RecipeError(str(exc)) from exc
 
-    after_view, after_storage = _raw_to_view(settled.after_view)
-    after_scene = scene_layout_from_raw(after_frame, after_storage, after_view, scene.noncombat_map_depth)
+    after_scene = scene_layout_from_raw(after_frame, _View(*settled.after_view), scene.noncombat_map_depth)
 
     visible_before = _IntSeq(settled.visible_before_rows)
     visible_target = _IntSeq(settled.visible_target_rows)
@@ -120,19 +110,18 @@ def settle_step(
     target_encoding: SceneEncoding | None = None
     target_recipes: RecipeRowGroup | None = None
     if settled.has_target:
-        target_view, target_storage = _raw_to_view(settled.target_view)
         target_encoding = scene_encoding_from_raw(
-            after_frame, target_storage, target_view, settled.after_row_count,
+            after_frame, _View(*settled.target_view), settled.after_row_count,
         )
         t_ptr, t_len, t_count, t_full = settled.target_csr
         if t_full:
             target_recipes = step.after.entities
         else:
-            target_recipes = selected_rows_from_raw(after_frame, t_ptr, t_len, t_count, retain_after)
+            target_recipes = selected_rows_from_raw(after_frame, t_ptr, t_len, t_count)
 
     h_ptr, h_len, h_before_count, h_after_count = settled.history_csr
     history_before, history_after, history_csr = history_from_raw(
-        before_frame, h_ptr, h_len, h_before_count, h_after_count, retain_before,
+        before_frame, h_ptr, h_len, h_before_count, h_after_count,
     )
     return (
         after_scene,

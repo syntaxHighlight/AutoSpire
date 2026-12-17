@@ -9,7 +9,6 @@ import pytest
 from test_native_scene import check_native_scene
 
 from autospire.engine import RunTarget
-from autospire.engine.native_frame import BorrowedFrame
 from autospire.engine.rust_session import RustEngineSession, _library_filename, _load_rust_library
 from autospire.engine.session import EngineOptions
 from autospire.engine.training_vocabulary import InstalledVocabulary
@@ -85,13 +84,7 @@ def _ordered_prefix(decision: DecisionRecipes, after: DecisionRecipes, targets: 
     assert decision.routes is not None and decision.routes.choice is not None
     choice = decision.routes.choice
     assert len(choice.rows) >= 2
-    frame = decision.native_frame
-    assert frame is not None
-    # Also exercise arena ownership, borrowing the standalone frame as the lifetime anchor.
-    root = replace(
-        decision, routes=RecipeRoutes((), replace(choice, minimum=2, maximum=2)),
-        native_frame=BorrowedFrame(frame._lib, frame.view, frame),
-    )
+    root = replace(decision, routes=RecipeRoutes((), replace(choice, minimum=2, maximum=2)))
     prefixes = bind_choice_prefixes((1, 0), ((0, 1), (0,), ("submit",)))
     step = replace(_check_step(root, after, targets, (1, 0)), choice_prefixes=prefixes)
     assert step.history.ordered and step.history.picks == 2

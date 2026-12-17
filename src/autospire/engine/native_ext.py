@@ -21,6 +21,13 @@ def load_native_extension(path: str | Path | None = None) -> ModuleType:
     so_path = Path(path) if path is not None else default_extension_path()
     if not so_path.is_file():
         raise FileNotFoundError(f"PyO3 native extension not found: {so_path}")
+    # ctypes uses libspire_native directly, while Python usually sees its
+    # _spire_native.so symlink. Use the same module for the same allocator.
+    return _load_module(so_path.resolve())
+
+
+@cache
+def _load_module(so_path: Path) -> ModuleType:
     loader = importlib.machinery.ExtensionFileLoader("_spire_native", str(so_path))
     spec = importlib.util.spec_from_file_location("_spire_native", str(so_path), loader=loader)
     if spec is None or spec.loader is None:

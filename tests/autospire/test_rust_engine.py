@@ -327,7 +327,7 @@ def test_buffered_selection_consumes_only_the_published_path(
             owners.append(arr)
             v.columns[i].data = arr.ctypes.data
             v.columns[i].size = arr.nbytes
-        result = NativeFrame(Mock(spec=ct.CDLL, training_drop_frame=Mock()), v, 1.0)
+        result = NativeFrame(Mock(spec=ct.CDLL), v, owners, 1.0)
         sizes.append(result.nbytes)
         return result
 

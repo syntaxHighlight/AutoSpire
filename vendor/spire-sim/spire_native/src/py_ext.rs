@@ -19,15 +19,37 @@ use crate::training::{
         pack_static_scene_tiles_into as rust_pack_static_scene_tiles_into,
         scene_gather_vec as rust_scene_gather_vec, DirectActionItem, DirectSettledStep, PosPairs,
     },
+    trajectory::Trajectory,
 };
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyReadwriteArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyCapsule, PyCapsuleMethods};
+use std::sync::Arc;
 
 #[pyfunction]
 fn abi_info() -> (&'static str, bool) {
     ("spire-native-pyo3-0.30", cfg!(Py_GIL_DISABLED))
+}
+
+/// Take the pool's one Arc::into_raw reference. All derived columns borrow
+/// this publication, so their final release must not call back into Python.
+#[pyfunction]
+fn take_frame(py: Python<'_>, owner: usize) -> PyResult<Bound<'_, PyCapsule>> {
+    if owner == 0 {
+        return Err(PyValueError::new_err("Null native frame pointer"));
+    }
+    // SAFETY: only a successful pool completion hands off its owner, once.
+    // Rollout frames are borrowed from a round and never enter this path.
+    let frame = unsafe { Arc::from_raw(owner as *const Published) };
+    PyCapsule::new_with_value(py, frame, c"spire.frame")
+}
+
+#[pyfunction]
+fn new_trajectory(py: Python<'_>) -> PyResult<(usize, Bound<'_, PyCapsule>)> {
+    let owner = PyCapsule::new_with_value(py, Trajectory::default(), c"spire.trajectory")?;
+    let ptr = owner.pointer_checked(Some(c"spire.trajectory"))?;
+    Ok((ptr.as_ptr() as usize, owner))
 }
 
 /// In-place zero-copy write probe: writes `value + index` into a caller-owned
@@ -67,9 +89,9 @@ struct PySettledStep {
 #[pymethods]
 impl PySettledStep {
     #[getter]
-    fn after_view(&self) -> (usize, usize, usize, usize, usize, usize, usize) {
+    fn after_view(&self) -> (usize, usize, usize, usize, usize) {
         let v = &self.inner.after_view;
-        (v.layout, v.data, v.len, v.modulation, v.count, v.arena, v.storage)
+        (v.layout, v.data, v.len, v.modulation, v.count)
     }
 
     #[getter]
@@ -98,9 +120,9 @@ impl PySettledStep {
     }
 
     #[getter]
-    fn target_view(&self) -> (usize, usize, usize, usize, usize, usize, usize) {
+    fn target_view(&self) -> (usize, usize, usize, usize, usize) {
         let v = &self.inner.target_view;
-        (v.layout, v.data, v.len, v.modulation, v.count, v.arena, v.storage)
+        (v.layout, v.data, v.len, v.modulation, v.count)
     }
 
     #[getter]
@@ -151,8 +173,6 @@ fn settle_step<'py>(
     control: i64,
     prefix_rows: u32,
     before_encoding_stats: [u32; 5],
-    retain_before: bool,
-    retain_after: bool,
 ) -> PyResult<PySettledStep> {
     if before_frame_ptr == 0 || after_frame_ptr == 0 || before_layout_ptr == 0 {
         return Err(PyValueError::new_err("Null native frame or layout pointer"));
@@ -185,8 +205,6 @@ fn settle_step<'py>(
             control,
             prefix_rows,
             before_encoding_stats,
-            retain_before,
-            retain_after,
         )
     });
     settled
@@ -644,7 +662,6 @@ fn action_routes<'py>(
 fn select_rows<'py>(
     frame_ptr: usize,
     rows: PyReadonlyArray1<'py, i64>,
-    retain: bool,
 ) -> PyResult<(usize, usize)> {
     if frame_ptr == 0 {
         return Err(PyValueError::new_err("Null native frame pointer"));
@@ -652,7 +669,7 @@ fn select_rows<'py>(
     let selected = rows.as_slice()?;
     let result = unsafe {
         let frame = &*(frame_ptr as *const Published);
-        select_rows_raw(frame, selected, retain)
+        select_rows_raw(frame, selected)
     };
     result.ok_or_else(|| PyValueError::new_err("Invalid native selected rows"))
 }
@@ -686,6 +703,8 @@ fn scene_gather<'py>(
 fn _spire_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySettledStep>()?;
     m.add_function(wrap_pyfunction!(abi_info, m)?)?;
+    m.add_function(wrap_pyfunction!(take_frame, m)?)?;
+    m.add_function(wrap_pyfunction!(new_trajectory, m)?)?;
     m.add_function(wrap_pyfunction!(fill_i32_into, m)?)?;
     m.add_function(wrap_pyfunction!(prefix_sum_i32, m)?)?;
     m.add_function(wrap_pyfunction!(settle_step, m)?)?;

@@ -197,7 +197,6 @@ pub(super) unsafe extern "C" fn training_compact_history(
     new: *const u32,
     new_count: usize,
     size: &mut usize,
-    retain: bool,
 ) -> *mut u32 {
     let Some(data) = compact([
         (&before.frame.rows, slice::from_raw_parts(old, old_count)),
@@ -205,27 +204,20 @@ pub(super) unsafe extern "C" fn training_compact_history(
     ]) else {
         return std::ptr::null_mut();
     };
-    *size = data.len();
-    if retain {
-        // The arena owns the frame until its last borrowed array is released.
-        let ptr = data.as_ptr();
-        let bytes = std::mem::size_of_val(&*data);
-        if before.retain(data, bytes).is_none() {
-            *size = 0;
-            return std::ptr::null_mut();
-        }
-        ptr.cast_mut()
-    } else {
-        Box::into_raw(data).cast()
-    }
+    let Some((ptr, len)) = retain_csr(before, data) else {
+        *size = 0;
+        return std::ptr::null_mut();
+    };
+    *size = len;
+    ptr as *mut u32
 }
 
-// Safety: drop only standalone histories, once with the returned size.
-#[no_mangle]
-pub(super) unsafe extern "C" fn training_drop_history(data: *mut u32, size: usize) {
-    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-        data, size,
-    )));
+// All CSR views, including the two history slices, borrow one publication.
+pub(crate) fn retain_csr(frame: &Published, data: Box<[u32]>) -> Option<(usize, usize)> {
+    let view = (data.as_ptr() as usize, data.len());
+    let bytes = std::mem::size_of_val(&*data);
+    frame.retain(data, bytes)?;
+    Some(view)
 }
 
 pub(crate) fn select_i64(rows: &Rows, selected: &[i64]) -> Option<Box<[u32]>> {
@@ -258,54 +250,8 @@ pub(crate) fn select_i64(rows: &Rows, selected: &[i64]) -> Option<Box<[u32]>> {
     Some(data)
 }
 
-pub(crate) fn select_rows_raw(
-    frame: &Published,
-    selected: &[i64],
-    retain: bool,
-) -> Option<(usize, usize)> {
-    let data = select_i64(&frame.frame.rows, selected)?;
-    let len = data.len();
-    if retain {
-        let ptr = data.as_ptr();
-        let bytes = std::mem::size_of_val(&*data);
-        frame.retain(data, bytes)?;
-        Some((ptr as usize, len))
-    } else {
-        Some((Box::into_raw(data).cast::<u32>() as usize, len))
-    }
-}
-
-// Safety: frame and rows slice live through this call.
-#[no_mangle]
-pub(super) unsafe extern "C" fn training_select_rows(
-    frame: &Published,
-    rows: *const i64,
-    count: usize,
-    size: &mut usize,
-    retain: bool,
-) -> *mut u32 {
-    let selected = if count == 0 {
-        &[]
-    } else if rows.is_null() {
-        return std::ptr::null_mut();
-    } else {
-        slice::from_raw_parts(rows, count)
-    };
-    let Some(data) = select_i64(&frame.frame.rows, selected) else {
-        return std::ptr::null_mut();
-    };
-    *size = data.len();
-    if retain {
-        let ptr = data.as_ptr();
-        let bytes = std::mem::size_of_val(&*data);
-        if frame.retain(data, bytes).is_none() {
-            *size = 0;
-            return std::ptr::null_mut();
-        }
-        ptr.cast_mut()
-    } else {
-        Box::into_raw(data).cast()
-    }
+pub(crate) fn select_rows_raw(frame: &Published, selected: &[i64]) -> Option<(usize, usize)> {
+    retain_csr(frame, select_i64(&frame.frame.rows, selected)?)
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ pub(crate) mod session;
 pub(crate) mod settle;
 pub(crate) mod static_pack;
 mod slab;
-mod trajectory;
+pub(crate) mod trajectory;
 
 use crate::sim::{catalogs, ADAPTER, GAME};
 use serde::Deserialize;

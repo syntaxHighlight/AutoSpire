@@ -1,4 +1,4 @@
-//! Rollout storage lives in the published frame. Standalone calls own a box.
+//! Scene layouts and encoded columns live in their published frame.
 //! Store raw metadata for diagnostics alongside contiguous training columns.
 use super::{Edge, Graph, Layout, Symbols};
 use crate::training::session::Published;
@@ -11,7 +11,6 @@ pub struct View {
     pub(crate) len: usize,
     pub(crate) modulation: *const f32,
     pub(crate) count: usize,
-    pub(crate) arena: *const Published,
 }
 
 #[derive(Default)]
@@ -84,42 +83,37 @@ impl Storage {
             + bytes(&graph.map)
     }
 
-    pub(crate) unsafe fn publish(self, out: &mut View) -> *const Self {
-        let ptr = match out.arena.as_ref() {
-            Some(frame) => {
-                let size = self.heap_bytes();
-                let Some(ptr) = frame.retain(self, size) else {
-                    crate::training::fail(
-                        "Native frame budget exceeded by scene allocation".into(),
-                    );
-                    return ptr::null();
-                };
-                ptr
-            }
-            None => Box::into_raw(Box::new(self)).cast_const(),
-        };
-        let storage = &*ptr;
-        *out = View {
+    pub(crate) fn publish(self, frame: &Published) -> Option<View> {
+        let size = self.heap_bytes();
+        // SAFETY: retained storage stays boxed for the lifetime of frame.
+        let storage = unsafe { &*frame.retain(self, size)? };
+        Some(View {
             layout: storage.layout.as_ref().map_or(ptr::null(), ptr::from_ref),
             data: storage.data.as_ptr(),
             len: storage.data.len(),
             modulation: storage.modulation.as_ptr(),
             count: storage.modulation.len(),
-            arena: out.arena,
+        })
+    }
+
+    fn export(self, frame: &Published, out: &mut View) -> bool {
+        let Some(view) = self.publish(frame) else {
+            crate::training::fail("Native frame budget exceeded by scene allocation".into());
+            return false;
         };
-        ptr
+        *out = view;
+        true
     }
 }
 
-// Safety: input borrows are valid for the duration of the call. Exported
-// addresses live until arena release or training_scene_drop for standalone calls.
+// The caller retains the frame through the last exported array.
 #[no_mangle]
-pub unsafe extern "C" fn training_scene(
+pub extern "C" fn training_scene(
     frame: &Published,
     symbols: &Symbols,
     depth: usize,
     out: &mut View,
-) -> *const Storage {
+) -> bool {
     let layout = Layout::new(&frame.frame, symbols, depth);
     let actor = layout.actor();
     let mut storage = Storage::default();
@@ -131,17 +125,18 @@ pub unsafe extern "C" fn training_scene(
     storage.rows(actor.outputs.as_deref());
     storage.graph(&actor.graph, Some(&layout.fold_ids));
     storage.layout = Some(layout);
-    storage.publish(out)
+    storage.export(frame, out)
 }
 
 // Null rows requests the actor. A non-null empty slice is a valid target.
 #[no_mangle]
 pub unsafe extern "C" fn training_scene_encode(
+    frame: &Published,
     layout: &Layout,
     rows: *const i64,
     count: usize,
     out: &mut View,
-) -> *const Storage {
+) -> bool {
     let encoding = if rows.is_null() {
         layout.actor()
     } else {
@@ -151,7 +146,7 @@ pub unsafe extern "C" fn training_scene_encode(
             .any(|&r| !matches!(layout.positions.get(r as usize),Some(&p) if p >= 0))
         {
             crate::training::fail("Scene target must be visible".into());
-            return ptr::null();
+            return false;
         }
         layout.target(targets)
     };
@@ -159,10 +154,5 @@ pub unsafe extern "C" fn training_scene_encode(
     storage.rows(encoding.inputs.as_deref());
     storage.rows(encoding.outputs.as_deref());
     storage.graph(&encoding.graph, Some(&layout.fold_ids));
-    storage.publish(out)
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn training_scene_drop(storage: *mut Storage) {
-    drop(Box::from_raw(storage));
+    storage.export(frame, out)
 }

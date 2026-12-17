@@ -12,9 +12,14 @@ python3 vendor/spire-sim/tools/build_campaign.py
 
 [编译器](../src/autospire/engine/training_vocabulary.py) 合并原生注册表、公开模板、版本快照与[审核效果](../data/static/v114-mechanisms.json)。词表由采集器安装一次，会话共享同一份不可变分配。定义索引从 1 开始，0 供特权列未知定义占位。规则、字段变换、有效绑定、操作和角色进入检查点身份。仅切换设备、并发数或批宽可沿用同一词表。
 
-[原生模块](../vendor/spire-sim/spire_native/src/training/) 从分段公开帧生成稀疏记录、关系、候选和特权列。地图和牌组按模拟器版本缓存。[原生 Rollout](../vendor/spire-sim/spire_native/src/training/rollout.rs) 按并发上限批量开局，在 Rust 工作线程中执行动作、强制步骤和失败重试。每个槽位同时只借出一个决策，反馈绑定原生帧和槽位。等待工作池、执行多选前缀时释放调度状态锁。Actor 按设备读回顺序交还普通根与失败根，多选槽位各自推进合法前缀，只有完整提交才追加训练步。Python 保留组计划、采样键、策略版本和设备调度，按批交接，检查训练步与原生执行路径和联合概率的一致性。诊断采集和独立会话继续使用[采集池](../src/autospire/engine/native_pool.py)。
+[原生模块](../vendor/spire-sim/spire_native/src/training/) 从分段公开帧生成稀疏记录、关系、候选和特权列。地图和牌组按模拟器版本缓存。[原生 Rollout](../vendor/spire-sim/spire_native/src/training/rollout.rs) 按并发上限批量开局，在 Rust 工作线程中执行动作、强制步骤和失败重试。每个槽位同时只借出一个决策，反馈绑定原生帧和槽位。等待工作池、执行多选前缀时释放调度状态锁。Actor 按设备读回顺序交还普通根与失败根，多选槽位各自推进合法前缀，只有完整提交才追加训练步。Python 保留组计划、采样键、策略版本和设备调度，按批交接，检查训练步与原生执行路径和联合概率的一致性。GAE 分段、诊断采集和独立会话使用[采集池](../src/autospire/engine/native_pool.py)。
 
-[原生帧](../src/autospire/engine/native_frame.py)按需暴露关系和动作。Rust 计算可见域、叶子折叠、归属、地图传播和边地址，给策略、后继监督和价值路径提供同源列。整轮的帧、布局、编码和紧凑历史 CSR 由 RoundArena 持有。最后一个借用视图释放后，后台线程回收整轮，队列最多额外容纳一轮。32 槽及以上分四路析构，`reclaim_stats` 记录从开始回收到所有分片释放完毕的耗时，不计排队。[Slab 打包器](../src/autospire/engine/native_slab.py)将整数列和权重写入 PyTorch 分配的连续主机内存，CPU 使用普通主机内存。CUDA 按设备和 2 的幂容量复用锁页槽，传输对象和主机视图均已释放且最后一次异步拷贝的事件已完成才可覆盖。CUDA Graph 捕获与锁页分配、池内事件查询互斥。设备线程只绑定已准备好的列，Actor 的 CUDA 流优先级为 -1，Learner 为 0。
+[原生帧](../src/autospire/engine/native_frame.py)按需暴露关系和动作。Rust 计算可见域、叶子折叠、归属、地图传播和边地址，给策略、后继监督和价值路径提供同源列。每个已发布帧持有派生的场景布局、编码和紧凑历史 CSR。这些分配都计入原生帧的主机内存预算，NumPy 切片通过底层缓冲区保留所属帧。
+
+- GAE 需要跨轮保留部分对局。采集池把每帧的 Rust 引用交给 PyCapsule，轨迹也由独立的 PyCapsule 持有。最后一个引用释放时由 Rust 回收，避免跨线程批量销毁时逐项执行 Python 析构函数。
+- RLOO 用 `RoundArena` 持有整轮帧。最后一个借用视图释放后，后台线程回收整轮，队列最多额外容纳一轮。32 槽及以上分四路析构，`reclaim_stats` 记录从开始回收到所有分片释放完毕的耗时，不计排队。
+
+[Slab 打包器](../src/autospire/engine/native_slab.py)将整数列和权重写入 PyTorch 分配的连续主机内存，CPU 使用普通主机内存。CUDA 按设备和 2 的幂容量复用锁页槽，传输对象和主机视图均已释放且最后一次异步拷贝的事件已完成才可覆盖。CUDA Graph 捕获与锁页分配、池内事件查询互斥。设备线程只绑定已准备好的列，Actor 的 CUDA 流优先级为 -1，Learner 为 0。
 
 CUDA 原生训练按并发数预留 FP32 MinGRU 状态和读出，重试、终局和片段结束时回收槽位。BF16 [Actor 整图](../src/autospire/torch_model/actor_graph.py)按 16、32 个根决策分桶，每桶两套锁页输入与结果缓冲。打包线程可在设备重放上一批时写下一批。图内使用定长 CSR、最多三级折叠和三跳地图传播。超出容量或需要重建多步历史的批次通过同一状态池直接执行。仅需继续多选的决策复制上下文与实体键。独立评估和 CPU 训练按局持有历史。
 

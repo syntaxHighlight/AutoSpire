@@ -4,47 +4,31 @@
 //! and planning_record into a single Rust pass.
 
 use super::{
-    routes::{compact, select_i64},
+    routes::{compact, retain_csr, select_i64},
     scene::{
         ffi::{Storage, View},
         Layout, Symbols,
     },
     session::Published,
 };
-use std::ptr;
 
+#[derive(Default)]
 pub(crate) struct RawView {
     pub(crate) layout: usize,
     pub(crate) data: usize,
     pub(crate) len: usize,
     pub(crate) modulation: usize,
     pub(crate) count: usize,
-    pub(crate) arena: usize,
-    pub(crate) storage: usize,
 }
 
 impl RawView {
-    fn empty() -> Self {
-        Self {
-            layout: 0,
-            data: 0,
-            len: 0,
-            modulation: 0,
-            count: 0,
-            arena: 0,
-            storage: 0,
-        }
-    }
-
-    fn from_view(view: View, storage: *const Storage) -> Self {
+    fn from_view(view: View) -> Self {
         Self {
             layout: view.layout as usize,
             data: view.data as usize,
             len: view.len,
             modulation: view.modulation as usize,
             count: view.count,
-            arena: view.arena as usize,
-            storage: storage as usize,
         }
     }
 }
@@ -69,25 +53,6 @@ pub(crate) struct SettledNative {
     pub(crate) planning_record: [u8; 52],
 }
 
-fn retain_or_box_u32(
-    frame: &Published,
-    data: Box<[u32]>,
-    retain: bool,
-) -> Result<(usize, usize), String> {
-    let len = data.len();
-    if retain {
-        let ptr = data.as_ptr() as usize;
-        let bytes = std::mem::size_of_val(&*data);
-        if frame.retain(data, bytes).is_none() {
-            return Err("Native frame budget exceeded by settled CSR allocation".into());
-        }
-        Ok((ptr, len))
-    } else {
-        let ptr = Box::into_raw(data).cast::<u32>() as usize;
-        Ok((ptr, len))
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn settle_native_step(
     before: &Published,
@@ -103,8 +68,6 @@ pub(crate) unsafe fn settle_native_step(
     control: i64,
     prefix_rows: u32,
     before_encoding_stats: [u32; 5],
-    retain_before: bool,
-    retain_after: bool,
 ) -> Result<SettledNative, String> {
     // 1. Build after_scene + fused actor encoding and publish once into after's arena.
     let after_layout = Layout::new(&after.frame, symbols, depth);
@@ -120,22 +83,9 @@ pub(crate) unsafe fn settle_native_step(
     after_storage.graph(&actor.graph, Some(&after_layout.fold_ids));
     after_storage.layout = Some(after_layout);
 
-    let mut after_view = View {
-        layout: ptr::null(),
-        data: ptr::null(),
-        len: 0,
-        modulation: ptr::null(),
-        count: 0,
-        arena: if retain_after {
-            ptr::from_ref(after)
-        } else {
-            ptr::null()
-        },
-    };
-    let after_storage_ptr = after_storage.publish(&mut after_view);
-    if after_storage_ptr.is_null() {
-        return Err("Native frame budget exceeded by after_scene allocation".into());
-    }
+    let after_view = after_storage
+        .publish(after)
+        .ok_or("Native frame budget exceeded by after_scene allocation")?;
     let published_after_layout = &*after_view.layout;
 
     // 2. Filter visible target & removed rows.
@@ -162,7 +112,7 @@ pub(crate) unsafe fn settle_native_step(
 
     // 3. Target encoding + target_recipes CSR (only when visible targets exist).
     let mut has_target = false;
-    let mut target_raw = RawView::empty();
+    let mut target_raw = RawView::default();
     let mut target_csr_ptr = 0usize;
     let mut target_csr_len = 0usize;
     let mut target_csr_count = 0usize;
@@ -187,7 +137,8 @@ pub(crate) unsafe fn settle_native_step(
             let selected = select_i64(&after.frame.rows, inputs)
                 .ok_or_else(|| "Target recipe row index out of range".to_string())?;
             target_csr_count = inputs.len();
-            let (p, l) = retain_or_box_u32(after, selected, retain_after)?;
+            let (p, l) = retain_csr(after, selected)
+                .ok_or("Native frame budget exceeded by target CSR allocation")?;
             target_csr_ptr = p;
             target_csr_len = l;
         } else {
@@ -198,23 +149,10 @@ pub(crate) unsafe fn settle_native_step(
         target_storage.rows(target_enc.inputs.as_deref());
         target_storage.rows(target_enc.outputs.as_deref());
         target_storage.graph(&target_enc.graph, Some(&published_after_layout.fold_ids));
-        let mut target_view = View {
-            layout: ptr::null(),
-            data: ptr::null(),
-            len: 0,
-            modulation: ptr::null(),
-            count: 0,
-            arena: if retain_after {
-                ptr::from_ref(after)
-            } else {
-                ptr::null()
-            },
-        };
-        let target_storage_ptr = target_storage.publish(&mut target_view);
-        if target_storage_ptr.is_null() {
-            return Err("Native frame budget exceeded by target_encoding allocation".into());
-        }
-        target_raw = RawView::from_view(target_view, target_storage_ptr);
+        let target_view = target_storage
+            .publish(after)
+            .ok_or("Native frame budget exceeded by target_encoding allocation")?;
+        target_raw = RawView::from_view(target_view);
     }
 
     // 4. Extract row operands and counts directly from before.frame.operands (no Python _Actions._read).
@@ -276,7 +214,8 @@ pub(crate) unsafe fn settle_native_step(
         (&after.frame.rows, &after_hist),
     ])
     .ok_or_else(|| "Failed to compact native history CSR".to_string())?;
-    let (history_csr_ptr, history_csr_len) = retain_or_box_u32(before, hist_data, retain_before)?;
+    let (history_csr_ptr, history_csr_len) = retain_csr(before, hist_data)
+        .ok_or("Native frame budget exceeded by history CSR allocation")?;
 
     // 6. Pack history_record (=7q, 56 bytes little-endian).
     let history_vals: [i64; 7] = [
@@ -330,7 +269,7 @@ pub(crate) unsafe fn settle_native_step(
     }
 
     Ok(SettledNative {
-        after_view: RawView::from_view(after_view, after_storage_ptr),
+        after_view: RawView::from_view(after_view),
         after_row_count,
         visible_before_rows,
         visible_target_rows,
