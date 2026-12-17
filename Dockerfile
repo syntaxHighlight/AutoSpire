@@ -21,6 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     git \
     patch \
+    zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
@@ -92,6 +93,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libc6-dev \
     openssh-server \
     tmux \
+    zlib1g \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/run/sshd \
     && (grep -q '^PermitRootLogin' /etc/ssh/sshd_config \
