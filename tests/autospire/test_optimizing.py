@@ -223,3 +223,61 @@ def test_resume_constant_learning_rate_applies_updated_config_rate() -> None:
     updated_params, old_params = restored_model.state_dict(), model.state_dict()
     assert updated_params.keys() == old_params.keys()
     assert any(not torch.equal(updated_params[key], old_params[key]) for key in updated_params)
+
+
+def test_critic_learning_rate_multiplier_scales_critic_groups_and_resumes_cleanly() -> None:
+    from autospire.training._support import _optimizer
+    from autospire.training.optimizing import optimizer_learning_rates
+
+    class _CriticBranch(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.hidden = nn.Linear(4, 4)
+            self.readout = nn.Linear(4, 5)
+
+    class _ActorCritic(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.scene = nn.Linear(4, 4)
+            self.critic = _CriticBranch()
+
+    model = _ActorCritic()
+    base_cfg = _optimizer_settings({"learningRate": 0.01, "learningRateSchedule": "constant"})
+    assert "criticLearningRateMultiplier" not in base_cfg
+    base_opt = make_optimizer(model, base_cfg)
+    _assign_ones_grads(model)
+    base_opt.step()
+    saved = base_opt.state_tensors()
+    assert optimizer_learning_rates(base_opt) == {"learning_rate": 0.01, "adamw_learning_rate": 0.01}
+
+    boosted_model = _ActorCritic()
+    boosted_model.load_state_dict(model.state_dict())
+    boosted_cfg = _optimizer_settings({
+        "learningRate": 0.02, "criticLearningRateMultiplier": 2.5,
+        "learningRateSchedule": "constant", "warmupUpdates": 4,
+    })
+    assert boosted_cfg["criticLearningRateMultiplier"] == 2.5
+    boosted = _optimizer(boosted_model, boosted_cfg, saved)
+    assert isinstance(boosted, MoonlightOptimizer)
+    assert boosted.muon is not None and boosted.adamw is not None
+    assert len(boosted.muon.param_groups) == 2
+    assert len(boosted.adamw.param_groups) == 2
+    # Resumed after 1 step -> next step is step index 1 -> warmup ratio (1 + 1) / 4 = 0.5 -> base lr 0.01, critic 0.025.
+    _assign_ones_grads(boosted_model)
+    boosted.step()
+    assert boosted.learning_rate == pytest.approx(0.01)
+    assert boosted.critic_learning_rate == pytest.approx(0.025)
+    assert [g["lr"] for g in boosted.muon.param_groups] == pytest.approx([0.01, 0.025])
+    assert [g["lr"] for g in boosted.adamw.param_groups] == pytest.approx([0.01, 0.025])
+    assert optimizer_learning_rates(boosted) == {
+        "learning_rate": pytest.approx(0.01),
+        "adamw_learning_rate": pytest.approx(0.01),
+        "critic_learning_rate": pytest.approx(0.025),
+    }
+    # Critic parameters received a larger update than identically-initialized actor parameters.
+    actor_delta = (boosted_model.scene.weight - model.scene.weight).abs().mean().item()
+    critic_delta = (boosted_model.critic.hidden.weight - model.critic.hidden.weight).abs().mean().item()
+    assert critic_delta > 2.0 * actor_delta
+
+    with pytest.raises(ValueError, match="criticLearningRateMultiplier"):
+        _optimizer_settings({"criticLearningRateMultiplier": 0.0})

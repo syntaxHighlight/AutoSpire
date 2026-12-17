@@ -21,6 +21,25 @@ class CriticCreditResult:
     gae: tuple[float, ...]
 
 
+def blend_credit_advantages(
+    steps: Sequence[CriticCreditStep], group_advantage: float, gae: Sequence[float],
+    *, combat_weight: float, between_combat_weight: float,
+    combat_gae_factor: float = 1.0, between_combat_gae_factor: float = 1.0,
+) -> tuple[float, ...]:
+    """Blend whole-run RLOO and per-decision GAE with phase-matched GAE scaling."""
+    assert len(steps) == len(gae)
+    return tuple(
+        (
+            (1.0 - combat_weight) * group_advantage + combat_weight * adv * combat_gae_factor
+            if combat_weight else group_advantage
+        ) if step.in_combat else (
+            (1.0 - between_combat_weight) * group_advantage + between_combat_weight * adv * between_combat_gae_factor
+            if between_combat_weight else group_advantage
+        )
+        for step, adv in zip(steps, gae, strict=True)
+    )
+
+
 def critic_credit_and_targets(
     steps: Sequence[CriticCreditStep], values: Sequence[float], *, score: float, group_advantage: float,
     combat_lambda: float, between_combat_lambda: float, credit_weight: float,

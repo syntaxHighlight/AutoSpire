@@ -39,7 +39,7 @@ from autospire.training.batching import (
     work_columns,
 )
 from autospire.training.credit_diagnostics import CreditDiagnostics
-from autospire.training.critic_credit import critic_credit_and_targets
+from autospire.training.critic_credit import CriticCreditResult, blend_credit_advantages, critic_credit_and_targets
 from autospire.training.lag_diagnostics import LagDiagnostics
 from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_math import (
@@ -63,9 +63,11 @@ from autospire.training.rloo_math import (
     TrainingLossRequest,
     build_policy_advantages,
     checked_objective,
+    compute_credit_gae_factors,
     compute_policy_scales,
     critic_explained_variance,
     group_advantages,
+    phase_rloo_gae_sq,
 )
 from autospire.training.rloo_math import (
     prepare_episodes as _prepare,
@@ -831,9 +833,11 @@ def _single_pass_critic(plan: _RecipeMemoryPlan, options: RLOOOptions) -> bool:
 
 def _collect_critic_credit_and_targets[Step: RLOOStep](
     model: _CriticRLOOModel[Step], memory_plan: _RecipeMemoryPlan[Step], options: RLOOOptions,
-    *, diagnostics: CreditDiagnostics, debug_validation: bool, device: torch.device, visible_round: VisibleRound | None = None,
+    *, debug_validation: bool, device: torch.device, visible_round: VisibleRound | None = None,
     calibrator: MemoryCalibrator | None = None,
-) -> tuple[dict[int, tuple[float, ...]], dict[int, tuple[float, ...]], _CohortAdjoint[Step] | None, _CriticCache, int]:
+) -> tuple[
+    dict[int, list[float]], dict[int, CriticCreditResult], _CohortAdjoint[Step] | None, _CriticCache, int,
+]:
     """Compute frozen Critic values once per round to derive two-timescale GAE/V-trace and TD(lambda) targets."""
     values: dict[int, list[float]] = {}
     episode_ratios: dict[int, list[float]] = {}
@@ -1002,15 +1006,14 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
                 target_ratios[pos] = exp(diff)
             offset += len(combat_positions)
 
-    raw_advantages: dict[int, tuple[float, ...]] = {}
-    td_targets: dict[int, tuple[float, ...]] = {}
+    plans: dict[int, CriticCreditResult] = {}
     rho_bar = options.vtrace_rho_bar if options.vtrace_rho_bar is not None else 1.0
     c_bar = options.effective_vtrace_c_bar if options.effective_vtrace_c_bar is not None else rho_bar
     for cohort in memory_plan.cohorts:
         for block in cohort.episodes:
             episode = block.episode
             if (data := episode.critic) is not None:
-                plan = critic_credit_and_targets(
+                plans[episode.index] = critic_credit_and_targets(
                     data.credit, values[episode.index], score=data.score, group_advantage=episode.advantage,
                     combat_lambda=options.combat_lambda, between_combat_lambda=options.between_combat_lambda,
                     credit_weight=options.critic_credit_weight,
@@ -1020,10 +1023,40 @@ def _collect_critic_credit_and_targets[Step: RLOOStep](
                     vtrace_rho_bar=rho_bar,
                     vtrace_c_bar=c_bar,
                 )
-                diagnostics.add(episode, values[episode.index], plan, options)
-                raw_advantages[episode.index] = plan.advantages
-                td_targets[episode.index] = plan.value_targets
-    return raw_advantages, td_targets, reused_adjoint, cached_batches, len(episode_ratios)
+    return values, plans, reused_adjoint, cached_batches, len(episode_ratios)
+
+
+def _finalize_critic_credit[Step: RLOOStep](
+    memory_plan: _RecipeMemoryPlan[Step],
+    values: Mapping[int, Sequence[float]],
+    plans: Mapping[int, CriticCreditResult],
+    options: RLOOOptions,
+    *,
+    diagnostics: CreditDiagnostics,
+    gae_factors: tuple[float, float] = (1.0, 1.0),
+) -> tuple[dict[int, tuple[float, ...]], dict[int, tuple[float, ...]]]:
+    combat_weight, between_weight = options.critic_credit_weights
+    combat_factor, between_factor = gae_factors
+    rescale = (combat_factor != 1.0 and combat_weight != 0.0) or (between_factor != 1.0 and between_weight != 0.0)
+    raw_advantages: dict[int, tuple[float, ...]] = {}
+    td_targets: dict[int, tuple[float, ...]] = {}
+    for cohort in memory_plan.cohorts:
+        for block in cohort.episodes:
+            episode = block.episode
+            if (data := episode.critic) is None:
+                continue
+            plan = plans[episode.index]
+            if rescale:
+                blended = blend_credit_advantages(
+                    data.credit, episode.advantage, plan.gae,
+                    combat_weight=combat_weight, between_combat_weight=between_weight,
+                    combat_gae_factor=combat_factor, between_combat_gae_factor=between_factor,
+                )
+                plan = replace(plan, advantages=blended)
+            diagnostics.add(episode, values[episode.index], plan, options)
+            raw_advantages[episode.index] = plan.advantages
+            td_targets[episode.index] = plan.value_targets
+    return raw_advantages, td_targets
 
 
 def _cohort_critic_backward[Step: RLOOStep](
@@ -1654,12 +1687,22 @@ def train_rloo[Step: RLOOStep](
     if visible_round is not None:
         visible_round.wait()
     if critic_model is not None:
-        raw_advantages, td_targets, reused_adjoint, cached_critic_batches, vtrace_episodes = _collect_critic_credit_and_targets(
-            critic_model, memory_plan, options, debug_validation=debug_validation, device=device,
-            diagnostics=credit_diagnostics,
-            # Only Lag 0 admits a numerical comparison at identical weights.
-            visible_round=None if debug_validation and any(e.lag for e in episodes) else visible_round,
-            calibrator=calibrator,
+        critic_values, critic_plans, reused_adjoint, cached_critic_batches, vtrace_episodes = (
+            _collect_critic_credit_and_targets(
+                critic_model, memory_plan, options, debug_validation=debug_validation, device=device,
+                # Only Lag 0 admits a numerical comparison at identical weights.
+                visible_round=None if debug_validation and any(e.lag for e in episodes) else visible_round,
+                calibrator=calibrator,
+            )
+        )
+        gae_factors = (
+            compute_credit_gae_factors(episodes, critic_plans, options.advantage_norm_floor)
+            if options.advantage_norm_floor is not None and any(options.critic_credit_weights)
+            else (1.0, 1.0)
+        )
+        raw_advantages, td_targets = _finalize_critic_credit(
+            memory_plan, critic_values, critic_plans, options,
+            diagnostics=credit_diagnostics, gae_factors=gae_factors,
         )
     advantages_by_episode = build_policy_advantages(episodes, raw_advantages, options)
     policy_scales = compute_policy_scales(episodes, options)
@@ -1783,6 +1826,10 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
         self._group_lags: list[int] = []
         self._raw_combat_adv_sq: list[float] = []
         self._raw_between_adv_sq: list[float] = []
+        self._raw_combat_rloo_sq: list[float] = []
+        self._raw_between_rloo_sq: list[float] = []
+        self._raw_combat_gae_sq: list[float] = []
+        self._raw_between_gae_sq: list[float] = []
         self._round_policy_combat = 0
         self._round_policy_between = 0
         self._visible_seen = False
@@ -1806,6 +1853,7 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
         self._round_critic_scales: tuple[float, float] | None = None
         self._round_difference_scale: float | None = None
         self._round_adv_scales: tuple[float, float] | None = None
+        self._round_credit_gae_factors: tuple[float, float] = (1.0, 1.0)
         self._credit_diagnostics = CreditDiagnostics()
         self._lag_diagnostics = LagDiagnostics(options)
         self._reset_counters()
@@ -1841,14 +1889,34 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
             visible_round.wait()
         try:
             if critic_model is not None:
-                raw_advantages, td_targets, reused_adjoint, cached_critic_batches, vtrace_eps = (
+                critic_values, critic_plans, reused_adjoint, cached_critic_batches, vtrace_eps = (
                     _collect_critic_credit_and_targets(
                         critic_model, memory_plan, options, debug_validation=self._debug_validation,
-                        diagnostics=self._credit_diagnostics,
                         device=self.device,
                         visible_round=None if self._debug_validation and any(e.lag for e in episodes) else visible_round,
                         calibrator=self._calibrator,
                     )
+                )
+                mb_c_rloo, mb_b_rloo, mb_c_gae, mb_b_gae = phase_rloo_gae_sq(episodes, critic_plans)
+                self._raw_combat_rloo_sq.extend(mb_c_rloo)
+                self._raw_between_rloo_sq.extend(mb_b_rloo)
+                self._raw_combat_gae_sq.extend(mb_c_gae)
+                self._raw_between_gae_sq.extend(mb_b_gae)
+                if self._round_policy_scales is None:
+                    running_norm.bootstrap_credit_if_needed(
+                        combat_rloo_sq_mean=fsum(mb_c_rloo) / len(mb_c_rloo) if mb_c_rloo else None,
+                        between_rloo_sq_mean=fsum(mb_b_rloo) / len(mb_b_rloo) if mb_b_rloo else None,
+                        combat_gae_sq_mean=fsum(mb_c_gae) / len(mb_c_gae) if mb_c_gae else None,
+                        between_gae_sq_mean=fsum(mb_b_gae) / len(mb_b_gae) if mb_b_gae else None,
+                    )
+                    self._round_credit_gae_factors = (
+                        running_norm.credit_gae_factors(options.advantage_norm_floor)
+                        if options.advantage_norm_floor is not None and any(options.critic_credit_weights)
+                        else (1.0, 1.0)
+                    )
+                raw_advantages, td_targets = _finalize_critic_credit(
+                    memory_plan, critic_values, critic_plans, options,
+                    diagnostics=self._credit_diagnostics, gae_factors=self._round_credit_gae_factors,
                 )
             mb_policy_combat = mb_policy_between = mb_critic_combat = mb_critic_between = 0
             mb_diff = sum(sum(ep.covered) for ep in episodes)
@@ -2030,6 +2098,22 @@ class StreamingRLOOAccumulator[Step: RLOOStep]:
                 between_adv_sq_mean=(
                     fsum(self._raw_between_adv_sq) / len(self._raw_between_adv_sq)
                     if self._raw_between_adv_sq else None
+                ),
+                combat_rloo_sq_mean=(
+                    fsum(self._raw_combat_rloo_sq) / len(self._raw_combat_rloo_sq)
+                    if self._raw_combat_rloo_sq else None
+                ),
+                between_rloo_sq_mean=(
+                    fsum(self._raw_between_rloo_sq) / len(self._raw_between_rloo_sq)
+                    if self._raw_between_rloo_sq else None
+                ),
+                combat_gae_sq_mean=(
+                    fsum(self._raw_combat_gae_sq) / len(self._raw_combat_gae_sq)
+                    if self._raw_combat_gae_sq else None
+                ),
+                between_gae_sq_mean=(
+                    fsum(self._raw_between_gae_sq) / len(self._raw_between_gae_sq)
+                    if self._raw_between_gae_sq else None
                 ),
             )
             gradient_norm, gradient_clip_scale = _validate_and_publish(

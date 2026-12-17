@@ -1445,3 +1445,60 @@ def test_round_diagnostics_preserve_optimizer_and_streaming_counts(monkeypatch: 
     assert reference._critic_decisions == model._critic_decisions
     torch.testing.assert_close(model.state_dict(), reference.state_dict(), rtol=0, atol=0)
     torch.testing.assert_close(opt.state_dict(), ref_opt.state_dict(), rtol=0, atol=0)
+
+
+def test_scale_matched_credit_blending_balances_rloo_and_gae_in_batch_and_streaming() -> None:
+    from autospire.training.rloo import StreamingRLOOAccumulator
+    from autospire.training.rloo_math import RunningNormalization
+
+    # Construct a 5:1 scale mismatch: RLOO advantage is +-0.50 while combat GAE is +0.10 (with constant v=0.5).
+    # Without scale matching, ep_b blends 0.5*(-0.50) + 0.5*(+0.10) = -0.20, reversing 50% of GAE mass.
+    # With advantage_norm_floor=0.02, combat_gae_factor=5.0 balances both terms 50/50 -> 0% reversed GAE mass.
+    credit = (CriticCreditStep(0.0, True, battle=1), CriticCreditStep(0.10, False, battle=1))
+    private = (CriticInputs("c", None, None, None, None, None), CriticInputs("b", None, None, None, None, None))
+    ep_a = Rollout(
+        (_Step(True, 0.0), _Step(True, 0.0)), 0.65, (-1.0, -1.0),
+        critic_inputs=private, critic_credit=credit,
+    )
+    ep_b = Rollout(
+        (_Step(True, 0.0), _Step(True, 0.0)), 0.15, (-1.0, -1.0),
+        critic_inputs=private, critic_credit=credit,
+    )
+
+    unscaled_opts = RLOOOptions(
+        difference_weight=0.0, critic_value_weight=0.5, critic_credit_weight=0.5,
+        combat_lambda=0.0, between_combat_lambda=0.0, advantage_norm_floor=None,
+    )
+    m_unscaled = _CriticModel()
+    unscaled_metrics = train_rloo(
+        m_unscaled, Adam(m_unscaled.parameters(), lr=0.001), ((ep_a, ep_b),),
+        options=unscaled_opts, training_memory_budget_bytes=_LARGE_BUDGET,
+    )
+    unscaled_combat = unscaled_metrics.credit_diagnostics["combat"]
+    assert isinstance(unscaled_combat, dict)
+    assert unscaled_combat["rloo_gae_rms_ratio"] == pytest.approx(5.0, rel=1e-4)
+    assert unscaled_combat["gae_reversed_mass_fraction"] == pytest.approx(0.5, abs=1e-6)
+
+    scaled_opts = replace(unscaled_opts, advantage_norm_floor=0.02)
+    m_batch = _CriticModel()
+    batch_metrics = train_rloo(
+        m_batch, Adam(m_batch.parameters(), lr=0.001), ((ep_a, ep_b),),
+        options=scaled_opts, training_memory_budget_bytes=_LARGE_BUDGET,
+    )
+    combat_diag = batch_metrics.credit_diagnostics["combat"]
+    assert isinstance(combat_diag, dict)
+    assert combat_diag["rloo_gae_rms_ratio"] == pytest.approx(5.0, rel=1e-4)
+    assert combat_diag["gae_reversed_mass_fraction"] == pytest.approx(0.0, abs=1e-6)
+
+    # Streaming accumulator with RunningNormalization must match on bootstrap and record the 5:1 factor in EMA.
+    m_stream = _CriticModel()
+    m_stream.load_state_dict(m_batch.state_dict())
+    norm = RunningNormalization(decay=0.9)
+    acc = StreamingRLOOAccumulator(m_stream, Adam(m_stream.parameters(), lr=0.001), training_memory_budget_bytes=_LARGE_BUDGET)
+    acc.begin_round(scaled_opts, target_groups=1, running_norm=norm)
+    acc.accumulate_microbatch(((ep_a, ep_b),))
+    stream_metrics = acc.finalize_round()
+    stream_combat = stream_metrics.credit_diagnostics["combat"]
+    assert isinstance(stream_combat, dict)
+    assert stream_combat["gae_reversed_mass_fraction"] == pytest.approx(0.0, abs=1e-6)
+    assert norm.credit_gae_factors(0.02)[0] == pytest.approx(5.0, rel=1e-4)

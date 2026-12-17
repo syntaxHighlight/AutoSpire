@@ -4,6 +4,7 @@ import pytest
 
 from autospire.training.critic_credit import (
     CriticCreditStep,
+    blend_credit_advantages,
     critic_credit_and_targets,
 )
 
@@ -178,3 +179,24 @@ def test_within_combat_vtrace_matches_gae_on_policy_and_truncates_off_policy() -
     # Between-combat span is untouched by V-trace ratios.
     assert off_policy.value_targets[2] == baseline.value_targets[2]
     assert off_policy.advantages[2] == baseline.advantages[2]
+
+
+def test_blend_credit_advantages_applies_phase_gae_scale_factors() -> None:
+    steps = (
+        CriticCreditStep(0.0, True, battle=1),
+        CriticCreditStep(0.1, False, battle=1),
+    )
+    blended = blend_credit_advantages(
+        steps, group_advantage=0.2, gae=(-0.04, 0.05),
+        combat_weight=0.5, between_combat_weight=0.5,
+        combat_gae_factor=5.0, between_combat_gae_factor=2.0,
+    )
+    # Combat: 0.5 * 0.2 + 0.5 * (-0.04 * 5.0) = 0.0 (balanced sign cancellation despite 5:1 raw scale mismatch).
+    # Between: 0.5 * 0.2 + 0.5 * (0.05 * 2.0) = 0.15.
+    assert blended == pytest.approx((0.0, 0.15))
+    # Zero credit weight keeps raw group_advantage untouched regardless of scale factors.
+    assert blend_credit_advantages(
+        steps, group_advantage=0.2, gae=(-0.04, 0.05),
+        combat_weight=0.0, between_combat_weight=0.5,
+        combat_gae_factor=5.0, between_combat_gae_factor=2.0,
+    ) == pytest.approx((0.2, 0.15))

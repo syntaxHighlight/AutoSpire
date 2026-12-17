@@ -54,7 +54,7 @@ class MoonlightMuon(Optimizer):
 
     def __init__(
         self,
-        params: Iterable[torch.nn.Parameter],
+        params: Iterable[torch.nn.Parameter] | Iterable[dict[str, Any]],
         lr: float = 1e-3,
         *,
         momentum: float = 0.95,
@@ -143,7 +143,7 @@ class CompanionAdamW(Optimizer):
 
     def __init__(
         self,
-        params: Iterable[torch.nn.Parameter],
+        params: Iterable[torch.nn.Parameter] | Iterable[dict[str, Any]],
         lr: float = 1e-3,
         *,
         betas: tuple[float, float] = (0.9, 0.999),
@@ -280,6 +280,19 @@ def _schedule_ratio(config: JSONObject) -> _Schedule | None:
     return ratio
 
 
+def _optimizer_param_groups(
+    base_params: list[nn.Parameter], critic_params: list[nn.Parameter], critic_lr_multiplier: float,
+) -> list[dict[str, Any]]:
+    if critic_lr_multiplier == 1.0 or not critic_params:
+        combined = [*base_params, *critic_params]
+        return [{"params": combined, "lr_scale": 1.0}] if combined else []
+    groups: list[dict[str, Any]] = []
+    if base_params:
+        groups.append({"params": base_params, "lr_scale": 1.0})
+    groups.append({"params": critic_params, "lr_scale": critic_lr_multiplier})
+    return groups
+
+
 class MoonlightOptimizer:
     """Composite scheduled Moonlight Muon + companion AdamW optimizer with name-keyed state persistence."""
 
@@ -297,14 +310,18 @@ class MoonlightOptimizer:
         betas: tuple[float, float],
         eps: float,
         bias_correction: bool,
+        critic_lr_multiplier: float = 1.0,
     ) -> None:
         self._base_lr = float(base_lr)
+        self._critic_lr_multiplier = float(critic_lr_multiplier)
         self._ratio = ratio
         self.step_count = 0
         self._last_lr = self._scheduled_lr(0)
 
-        muon_params: list[nn.Parameter] = []
-        adamw_params: list[nn.Parameter] = []
+        base_muon_params: list[nn.Parameter] = []
+        critic_muon_params: list[nn.Parameter] = []
+        base_adamw_params: list[nn.Parameter] = []
+        critic_adamw_params: list[nn.Parameter] = []
         self._param_to_name: dict[int, str] = {}
         self._name_to_param: dict[str, nn.Parameter] = {}
         for name, param in model.named_parameters():
@@ -312,27 +329,31 @@ class MoonlightOptimizer:
                 continue
             self._param_to_name[id(param)] = name
             self._name_to_param[name] = param
+            is_critic = name == "critic" or name.startswith("critic.")
             if name in muon_names:
-                muon_params.append(param)
+                (critic_muon_params if is_critic else base_muon_params).append(param)
             else:
-                adamw_params.append(param)
+                (critic_adamw_params if is_critic else base_adamw_params).append(param)
 
+        muon_groups = _optimizer_param_groups(base_muon_params, critic_muon_params, self._critic_lr_multiplier)
+        adamw_groups = _optimizer_param_groups(base_adamw_params, critic_adamw_params, self._critic_lr_multiplier)
         self.muon = (
             MoonlightMuon(
-                muon_params, lr=self._last_lr, momentum=momentum, weight_decay=weight_decay,
+                muon_groups, lr=self._last_lr, momentum=momentum, weight_decay=weight_decay,
                 nesterov=nesterov, ns_steps=ns_steps,
                 qkv_params=(p for name, p in self._name_to_param.items()
                             if name == "qkv_proj.weight" or name.endswith(".qkv_proj.weight")),
             )
-            if muon_params else None
+            if muon_groups else None
         )
         self.adamw = (
             CompanionAdamW(
-                adamw_params, lr=self._last_lr, betas=betas, eps=eps, weight_decay=weight_decay,
+                adamw_groups, lr=self._last_lr, betas=betas, eps=eps, weight_decay=weight_decay,
                 bias_correction=bias_correction,
             )
-            if adamw_params else None
+            if adamw_groups else None
         )
+        self._apply_lr(self._last_lr)
 
     def _scheduled_lr(self, completed_updates: int) -> float:
         return self._base_lr if self._ratio is None else self._base_lr * self._ratio(completed_updates)
@@ -342,11 +363,15 @@ class MoonlightOptimizer:
         for sub in (self.muon, self.adamw):
             if sub is not None:
                 for group in sub.param_groups:
-                    group["lr"] = lr
+                    group["lr"] = lr * float(group.get("lr_scale", 1.0))
 
     @property
     def learning_rate(self) -> float:
         return self._last_lr
+
+    @property
+    def critic_learning_rate(self) -> float:
+        return self._last_lr * self._critic_lr_multiplier
 
     def zero_grad(self, *, set_to_none: bool = True) -> None:
         for sub in (self.muon, self.adamw):
@@ -435,6 +460,12 @@ def make_optimizer(model: nn.Module, config: JSONObject) -> MoonlightOptimizer:
     ratio = _schedule_ratio(config)
     weight_decay = real(config, "weightDecay")
     momentum = real(config, "momentum")
+    critic_lr_multiplier = real(config, "criticLearningRateMultiplier", 1.0)
+    if (
+        not 0 < critic_lr_multiplier <= _FLOAT32_MAX
+        or learning_rate * critic_lr_multiplier > _FLOAT32_MAX
+    ):
+        raise OptimizerConfigError("Expected positive FP32 criticLearningRateMultiplier")
     if weight_decay > _FLOAT32_MAX or momentum >= 1:
         raise OptimizerConfigError("Invalid RLOO Moonlight Muon or companion AdamW settings")
     names = muon_parameter_names(model)
@@ -450,11 +481,15 @@ def make_optimizer(model: nn.Module, config: JSONObject) -> MoonlightOptimizer:
         betas=(beta1, beta2),
         eps=epsilon,
         bias_correction=bias_correction,
+        critic_lr_multiplier=critic_lr_multiplier,
     )
 
 
 def optimizer_learning_rates(optimizer: MoonlightOptimizer | Optimizer) -> JSONObject:
     """Read the effective rates stored with the latest optimizer update."""
     if isinstance(optimizer, MoonlightOptimizer):
-        return {"learning_rate": optimizer.learning_rate, "adamw_learning_rate": optimizer.learning_rate}
+        rates: JSONObject = {"learning_rate": optimizer.learning_rate, "adamw_learning_rate": optimizer.learning_rate}
+        if optimizer.critic_learning_rate != optimizer.learning_rate:
+            rates["critic_learning_rate"] = optimizer.critic_learning_rate
+        return rates
     return {"learning_rate": float(optimizer.param_groups[0]["lr"])}

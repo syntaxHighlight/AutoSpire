@@ -10,7 +10,7 @@ from typing import Literal, NamedTuple, Protocol
 from autospire.config import integer, real, string
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
-from autospire.training.critic_credit import CriticCreditStep
+from autospire.training.critic_credit import CriticCreditResult, CriticCreditStep
 
 _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 type TrainingLossRequest[Step] = tuple[Sequence[Step], tuple[int, ...], tuple[bool, ...], bool]
@@ -407,11 +407,32 @@ class RunningNormalization:
     difference_per_group: float | None = None
     combat_adv_sq: float | None = None
     between_adv_sq: float | None = None
+    combat_rloo_sq: float | None = None
+    between_rloo_sq: float | None = None
+    combat_gae_sq: float | None = None
+    between_gae_sq: float | None = None
 
     def _blend(self, current: float | None, observed: float) -> float:
         if current is None:
             return observed
         return self.decay * current + (1.0 - self.decay) * observed
+
+    def bootstrap_credit_if_needed(
+        self,
+        *,
+        combat_rloo_sq_mean: float | None = None,
+        between_rloo_sq_mean: float | None = None,
+        combat_gae_sq_mean: float | None = None,
+        between_gae_sq_mean: float | None = None,
+    ) -> None:
+        if self.combat_rloo_sq is None and combat_rloo_sq_mean is not None:
+            self.combat_rloo_sq = combat_rloo_sq_mean
+        if self.between_rloo_sq is None and between_rloo_sq_mean is not None:
+            self.between_rloo_sq = between_rloo_sq_mean
+        if self.combat_gae_sq is None and combat_gae_sq_mean is not None:
+            self.combat_gae_sq = combat_gae_sq_mean
+        if self.between_gae_sq is None and between_gae_sq_mean is not None:
+            self.between_gae_sq = between_gae_sq_mean
 
     def bootstrap_if_needed(
         self,
@@ -424,6 +445,10 @@ class RunningNormalization:
         difference_count: int,
         combat_adv_sq_mean: float | None = None,
         between_adv_sq_mean: float | None = None,
+        combat_rloo_sq_mean: float | None = None,
+        between_rloo_sq_mean: float | None = None,
+        combat_gae_sq_mean: float | None = None,
+        between_gae_sq_mean: float | None = None,
     ) -> None:
         if group_count <= 0:
             return
@@ -441,6 +466,12 @@ class RunningNormalization:
             self.combat_adv_sq = combat_adv_sq_mean
         if self.between_adv_sq is None and between_adv_sq_mean is not None:
             self.between_adv_sq = between_adv_sq_mean
+        self.bootstrap_credit_if_needed(
+            combat_rloo_sq_mean=combat_rloo_sq_mean,
+            between_rloo_sq_mean=between_rloo_sq_mean,
+            combat_gae_sq_mean=combat_gae_sq_mean,
+            between_gae_sq_mean=between_gae_sq_mean,
+        )
 
     def update(
         self,
@@ -453,6 +484,10 @@ class RunningNormalization:
         difference_count: int,
         combat_adv_sq_mean: float | None = None,
         between_adv_sq_mean: float | None = None,
+        combat_rloo_sq_mean: float | None = None,
+        between_rloo_sq_mean: float | None = None,
+        combat_gae_sq_mean: float | None = None,
+        between_gae_sq_mean: float | None = None,
     ) -> None:
         if group_count <= 0:
             return
@@ -470,6 +505,14 @@ class RunningNormalization:
             self.combat_adv_sq = self._blend(self.combat_adv_sq, combat_adv_sq_mean)
         if between_adv_sq_mean is not None:
             self.between_adv_sq = self._blend(self.between_adv_sq, between_adv_sq_mean)
+        if combat_rloo_sq_mean is not None:
+            self.combat_rloo_sq = self._blend(self.combat_rloo_sq, combat_rloo_sq_mean)
+        if between_rloo_sq_mean is not None:
+            self.between_rloo_sq = self._blend(self.between_rloo_sq, between_rloo_sq_mean)
+        if combat_gae_sq_mean is not None:
+            self.combat_gae_sq = self._blend(self.combat_gae_sq, combat_gae_sq_mean)
+        if between_gae_sq_mean is not None:
+            self.between_gae_sq = self._blend(self.between_gae_sq, between_gae_sq_mean)
 
     def policy_scales(self, target_groups: int, options: RLOOOptions) -> PolicyScales:
         combat = (self.policy_combat_per_group or 0.0) * target_groups
@@ -503,6 +546,51 @@ class RunningNormalization:
         combat_scale = max(sqrt(self.combat_adv_sq), floor) if self.combat_adv_sq is not None else 1.0
         between_scale = max(sqrt(self.between_adv_sq), floor) if self.between_adv_sq is not None else 1.0
         return (combat_scale, between_scale)
+
+    def credit_gae_factors(self, floor: float) -> tuple[float, float]:
+        combat_rloo = max(sqrt(self.combat_rloo_sq), floor) if self.combat_rloo_sq is not None else 1.0
+        combat_gae = max(sqrt(self.combat_gae_sq), floor) if self.combat_gae_sq is not None else 1.0
+        between_rloo = max(sqrt(self.between_rloo_sq), floor) if self.between_rloo_sq is not None else 1.0
+        between_gae = max(sqrt(self.between_gae_sq), floor) if self.between_gae_sq is not None else 1.0
+        return (combat_rloo / combat_gae, between_rloo / between_gae)
+
+
+def phase_rloo_gae_sq[Step: RLOOStep](
+    episodes: Sequence[PreparedEpisode[Step]], plans: Mapping[int, CriticCreditResult],
+) -> tuple[list[float], list[float], list[float], list[float]]:
+    combat_rloo_sq: list[float] = []
+    between_rloo_sq: list[float] = []
+    combat_gae_sq: list[float] = []
+    between_gae_sq: list[float] = []
+    for episode in episodes:
+        if not episode.policy_signal or episode.critic is None:
+            continue
+        plan = plans.get(episode.index)
+        if plan is None:
+            continue
+        rloo_sq = episode.advantage * episode.advantage
+        for pos, chosen in enumerate(episode.choices):
+            if not chosen:
+                continue
+            gae_sq = plan.gae[pos] * plan.gae[pos]
+            if episode.critic.credit[pos].in_combat:
+                combat_rloo_sq.append(rloo_sq)
+                combat_gae_sq.append(gae_sq)
+            else:
+                between_rloo_sq.append(rloo_sq)
+                between_gae_sq.append(gae_sq)
+    return combat_rloo_sq, between_rloo_sq, combat_gae_sq, between_gae_sq
+
+
+def compute_credit_gae_factors[Step: RLOOStep](
+    episodes: Sequence[PreparedEpisode[Step]], plans: Mapping[int, CriticCreditResult], floor: float,
+) -> tuple[float, float]:
+    combat_rloo, between_rloo, combat_gae, between_gae = phase_rloo_gae_sq(episodes, plans)
+    c_rloo = max(sqrt(fsum(combat_rloo) / len(combat_rloo)), floor) if combat_rloo else 1.0
+    c_gae = max(sqrt(fsum(combat_gae) / len(combat_gae)), floor) if combat_gae else 1.0
+    b_rloo = max(sqrt(fsum(between_rloo) / len(between_rloo)), floor) if between_rloo else 1.0
+    b_gae = max(sqrt(fsum(between_gae) / len(between_gae)), floor) if between_gae else 1.0
+    return (c_rloo / c_gae, b_rloo / b_gae)
 
 
 def valid_behavior_logs(logs: Sequence[float], choices: tuple[bool, ...]) -> bool:

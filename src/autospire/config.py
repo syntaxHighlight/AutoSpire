@@ -402,6 +402,9 @@ def _optimizer_configuration(fields: JSONObject) -> JSONObject:
     momentum = real(fields, "muonMomentum", 0.95)
     if momentum >= 1:
         raise ValueError("muonMomentum must be in [0, 1)")
+    critic_lr_multiplier = real(fields, "criticLearningRateMultiplier", 1.0)
+    if not critic_lr_multiplier:
+        raise ValueError("criticLearningRateMultiplier must be positive")
     result: JSONObject = {
         "kind": MOONLIGHT_MUON_KIND, "learningRate": rate, "beta1": betas[0], "beta2": betas[1],
         "epsilon": epsilon, "biasCorrection": flag(fields, "adamBiasCorrection"),
@@ -409,6 +412,8 @@ def _optimizer_configuration(fields: JSONObject) -> JSONObject:
         "momentum": momentum, "nesterov": flag(fields, "muonNesterov", True),
         "nsSteps": integer(fields, "muonNsSteps", 5),
     }
+    if critic_lr_multiplier != 1.0:
+        result["criticLearningRateMultiplier"] = critic_lr_multiplier
 
     schedule = string(fields, "learningRateSchedule", "constant")
     warmup = integer(fields, "warmupUpdates", 0, minimum=0)
