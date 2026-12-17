@@ -1079,7 +1079,9 @@ def test_evaluate_recipes_restores_actor_width_and_producers_after_drain(tmp_pat
         def __init__(self, width: int, producers: int) -> None:
             self._width = width
             self._producers = producers
+            self._greedy = False
             self.producer_history: list[int] = []
+            self.greedy_history: list[bool] = []
 
         @property
         def batch_width(self) -> int:
@@ -1089,6 +1091,10 @@ def test_evaluate_recipes_restores_actor_width_and_producers_after_drain(tmp_pat
         def producers(self) -> int:
             return self._producers
 
+        @property
+        def greedy(self) -> bool:
+            return self._greedy
+
         def set_width(self, width: int) -> None:
             self._width = width
             self._producers = width
@@ -1096,6 +1102,10 @@ def test_evaluate_recipes_restores_actor_width_and_producers_after_drain(tmp_pat
         def set_producers(self, producers: int) -> None:
             self._producers = producers
             self.producer_history.append(producers)
+
+        def set_greedy(self, greedy: bool) -> None:
+            self._greedy = greedy
+            self.greedy_history.append(greedy)
 
         def finish(self, run_id: str) -> None:
             del run_id
@@ -1115,15 +1125,34 @@ def test_evaluate_recipes_restores_actor_width_and_producers_after_drain(tmp_pat
             return _Attempt({"seed": seed, "stop": "terminal"}, episode)
 
     actor = TrackingActor(width=32, producers=96)
-    asyncio.run(_evaluate_recipes(
+    reports = asyncio.run(_evaluate_recipes(
         tmp_path, version, actor, vocabulary, configuration, lambda _event: None,  # type: ignore[arg-type]
         targets=targets, collector=StubCollector(), concurrency=4,
     ))
 
-    # Evaluation drains producers down to 0 as runs finish, then restores the caller's streaming batch state.
+    # Evaluation drains producers down to 0 and enables greedy argmax, then restores caller's streaming actor state.
     assert 0 in actor.producer_history
+    assert actor.greedy_history == [True, False]
+    assert actor.greedy is False
     assert actor.batch_width == 32
     assert actor.producers == 96
+    assert all(report["greedy"] is True for report in reports)
+
+    stochastic_cfg = TrainingConfig.from_json({
+        **read_config(_FIXTURE_RLOO),
+        "rolloutConcurrency": 6,
+        "rolloutBatchSize": 3,
+        "rolloutCharacters": ["Ironclad", "Silent"],
+        "evaluation": {"everyRounds": 2, "greedy": False, "seeds": ["EVAL01", "EVAL02"]},
+    })
+    stochastic_dir = tmp_path / "stochastic"
+    stochastic_dir.mkdir()
+    stochastic_reports = asyncio.run(_evaluate_recipes(
+        stochastic_dir, version, actor, vocabulary, stochastic_cfg, lambda _event: None,  # type: ignore[arg-type]
+        targets=targets, collector=StubCollector(), concurrency=4,
+    ))
+    assert actor.greedy_history == [True, False, False, False]
+    assert all(report["greedy"] is False for report in stochastic_reports)
 
 
 def test_round_floor_metrics_weight_valid_runs_and_split_opening_ascensions(tmp_path: Path) -> None:

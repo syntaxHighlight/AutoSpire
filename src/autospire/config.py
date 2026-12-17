@@ -602,6 +602,7 @@ class TrainingConfig:
         if evaluation is not None:
             evaluation_object = json_object(evaluation, "evaluation")
             integer(evaluation_object, "everyRounds")
+            flag(evaluation_object, "greedy", True)
             seeds: JSONValue = evaluation_object.get("seeds")
             if isinstance(seeds, dict):
                 prefix = string(seeds, "prefix")

@@ -72,7 +72,7 @@ async def evaluate_checkpoint(
 
                 reports = await _evaluate_recipes(
                     output, version, actor, vocabulary, config, record, targets=targets, collector=collector,
-                    concurrency=concurrency,
+                    concurrency=concurrency, greedy=greedy,
                 )
     summary: JSONObject = {
         "checkpoint": str(metadata.directory), "round": version.completed_rounds, "policy_id": version.policy_id,

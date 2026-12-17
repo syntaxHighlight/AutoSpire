@@ -331,6 +331,10 @@ class RecipeActor:
         return self._producers
 
     @property
+    def greedy(self) -> bool:
+        return self._greedy
+
+    @property
     def batch_wait_seconds(self) -> float:
         return self._wait_seconds
 
@@ -699,6 +703,10 @@ class RecipeActor:
             self._event_gen += 1
             self._cond.notify_all()
 
+    def set_greedy(self, greedy: bool) -> None:
+        with self._cond:
+            self._greedy = bool(greedy)
+
     def set_paused(self, paused: bool) -> None:
         """Suspend or resume inference dispatch without blocking actor.run() control work."""
         with self._cond:
@@ -736,7 +744,7 @@ class RecipeActor:
             resident = roots[0][1].slot is not None
             root_items = [item.prepared for _, item, _, _ in roots]
             root_draws = [draw for _, _, _, draw in roots]
-            if resident:
+            if resident and not self._greedy:
                 raw_settled = (active, lengths, flat_steps) if active else None
                 root_plan = self.model.prepare_root_batch(
                     root_items, root_draws, None, resident=True, raw_settled=raw_settled,
@@ -775,7 +783,7 @@ class RecipeActor:
             assert packed is not None
             items = tuple(item.prepared for _, item, _, _ in roots)
             samples = None
-            if prepared.static is not None:
+            if not self._greedy and prepared.static is not None:
                 assert self.graphs is not None
                 samples = self.graphs.sample(prepared.static, packed, items, self.visible_round)
             if samples is not None:

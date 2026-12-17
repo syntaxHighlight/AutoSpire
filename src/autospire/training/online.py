@@ -24,6 +24,7 @@ import torch
 from autospire.config import (
     ModelConfig,
     TrainingConfig,
+    flag,
     integer,
     normalize_character_name,
     normalize_seed,
@@ -1236,10 +1237,11 @@ def _verify_evaluation_seeds(evaluation: RecipeEvaluation, seeds: Sequence[str])
 async def _evaluate_recipes(
     experiment: Path, version: _PolicyVersion, actor: RecipeActor, vocabulary: RecipeVocabulary,
     configuration: TrainingConfig, emit: Emit, *, targets: Sequence[RunTarget | None] = (None,),
-    collector: RecipeCollector, concurrency: int | None = None,
+    collector: RecipeCollector, concurrency: int | None = None, greedy: bool | None = None,
 ) -> list[JSONObject]:
     settings = configuration.evaluation
     assert settings is not None
+    use_greedy = flag(settings, "greedy", True) if greedy is None else greedy
     completed = version.completed_rounds
     parent = experiment / "evaluation"
     durable = configuration.curriculum is not None
@@ -1268,8 +1270,10 @@ async def _evaluate_recipes(
     producers = min(eval_concurrency, remaining)
     previous_width = actor.batch_width
     previous_producers = actor.producers
+    previous_greedy = actor.greedy
     actor.set_width(min(_target_batch_width(configuration.fields, rollout_concurrency), eval_concurrency))
     actor.set_producers(producers)
+    actor.set_greedy(use_greedy)
     credits = asyncio.Semaphore(eval_concurrency)
 
     def on_run_completed() -> None:
@@ -1285,10 +1289,12 @@ async def _evaluate_recipes(
                 (index, tasks.create_task(_evaluate_panel(
                     experiment, version, actor, vocabulary, configuration, emit, target, collector,
                     rollout_concurrency=eval_concurrency, credits=credits, on_run_completed=on_run_completed,
+                    greedy=use_greedy,
                 )))
                 for index, target in pending
             ]
     finally:
+        actor.set_greedy(previous_greedy)
         actor.set_width(previous_width)
         actor.set_producers(previous_producers)
     for index, task in running:
@@ -1301,11 +1307,12 @@ async def _evaluate_panel(
     configuration: TrainingConfig, emit: Emit, target: RunTarget | None,
     collector: RecipeCollector, *,
     rollout_concurrency: int | None = None, credits: asyncio.Semaphore | None = None,
-    on_run_completed: Callable[[], None] | None = None,
+    on_run_completed: Callable[[], None] | None = None, greedy: bool | None = None,
 ) -> JSONObject:
     settings = configuration.evaluation
     completed = version.completed_rounds
     assert settings is not None
+    use_greedy = flag(settings, "greedy", True) if greedy is None else greedy
     parent = experiment / "evaluation"
     durable = configuration.curriculum is not None
     if not parent.exists():
@@ -1323,8 +1330,10 @@ async def _evaluate_panel(
     emit({"type": "rloo_evaluation_started", "round": completed, "attempts": attempts, **target_fields})
 
     previous_producers: int | None = None
+    previous_greedy: bool | None = None
     if on_run_completed is None:
         previous_producers = actor.producers
+        previous_greedy = actor.greedy
         panel_concurrency = (
             integer(configuration.fields, "rolloutConcurrency")
             if rollout_concurrency is None else rollout_concurrency
@@ -1332,6 +1341,7 @@ async def _evaluate_panel(
         remaining = attempts
         producers = min(panel_concurrency, remaining)
         actor.set_producers(producers)
+        actor.set_greedy(use_greedy)
 
         def advance_producers() -> None:
             nonlocal remaining, producers
@@ -1355,6 +1365,8 @@ async def _evaluate_panel(
             target=target, rollout_concurrency=rollout_concurrency, credits=credits,
         )
     finally:
+        if previous_greedy is not None:
+            actor.set_greedy(previous_greedy)
         if previous_producers is not None:
             actor.set_producers(previous_producers)
     _verify_evaluation_seeds(evaluation, seeds)
@@ -1373,6 +1385,7 @@ async def _evaluate_panel(
         "type": "rloo_evaluation", "round": completed, "policy_id": version.policy_id,
         "status": "completed", "attempts": attempts, "directory": str(directory),
         "rng_mode": EXACT_RNG_MODE, "rng_implementation": NATIVE_RNG_IMPLEMENTATION,
+        "greedy": use_greedy,
         "wins": wins, "act1_boss_wins": act1_boss_wins,
         "verified_terminal_runs": len(completed_runs), "known_scores": len(scores),
         "mean_remaining_progress": sum(scores) / len(scores) if scores else None,
