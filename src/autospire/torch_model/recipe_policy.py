@@ -1468,7 +1468,7 @@ class RecipePolicy(nn.Module):
 
     def sample_roots_arrays(
         self, states: Sequence[RecipePolicyDecision], keys: Sequence[int],
-        *, prepared: RootSampling | None = None,
+        *, prepared: RootSampling | None = None, greedy: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Vectorized batch-width-invariant root sampling without host synchronization."""
         device = self.device
@@ -1489,7 +1489,7 @@ class RecipePolicy(nn.Module):
                 packed = torch.cat([state.root_log_probs for state in states], dim=0)
                 starts = list(accumulate(counts[:-1], initial=0))
             prepared = _root_sampling(counts, starts, len(packed), keys)
-        if prepared.draws is not None:
+        if prepared.draws is not None and not greedy:
             from kernels._triton_actor import sample_roots
 
             return sample_roots(packed, *prepared.draws, prepared.width)
@@ -1514,6 +1514,9 @@ class RecipePolicy(nn.Module):
             padded = buf[gather_flat.reshape(n_items, max_len)]
         if max_len == 1:
             return torch.zeros((n_items,), dtype=torch.int32, device=device), padded[:, 0]
+        if greedy:
+            indices = padded.argmax(dim=-1)
+            return indices.to(torch.int32), padded.gather(1, indices[:, None]).squeeze(1)
         cdf = torch.cumsum(torch.exp(padded), dim=-1)
         uniforms = uploaded[prepared.uniforms] if uploaded else to_device(prepared.uniforms, device, dtype=torch.float32)
         u = uniforms[:, None]
@@ -1557,6 +1560,7 @@ class RecipePolicy(nn.Module):
 
     def sample_prefixes_host(
         self, requests: Sequence[RecipePrefixRequest], *, prepared: PreparedPrefixes | None = None,
+        greedy: bool = False,
     ) -> list[tuple[RecipeChoiceToken, float]]:
         """Sample prefixes with a single host readback of log-probs (no second CUDA sync)."""
         from math import exp
@@ -1577,14 +1581,17 @@ class RecipePolicy(nn.Module):
             lp_cpu = packed_lp.cpu().tolist()
             for idx, (legal, key) in enumerate(meta):
                 s = starts[idx]
-                u = uniform_from_key(key)
-                acc = 0.0
-                chosen = len(legal) - 1
-                for local_i in range(len(legal)):
-                    acc += exp(float(lp_cpu[s + local_i]))
-                    if acc > u:
-                        chosen = local_i
-                        break
+                if greedy:
+                    chosen = max(range(len(legal)), key=lambda local_i: float(lp_cpu[s + local_i]))
+                else:
+                    u = uniform_from_key(key)
+                    acc = 0.0
+                    chosen = len(legal) - 1
+                    for local_i in range(len(legal)):
+                        acc += exp(float(lp_cpu[s + local_i]))
+                        if acc > u:
+                            chosen = local_i
+                            break
                 sampled_list.append((legal[chosen], float(lp_cpu[s + chosen])))
         sampled = iter(sampled_list)
         return [(forced[i], 0.0) if i in forced else next(sampled) for i in range(len(requests))]

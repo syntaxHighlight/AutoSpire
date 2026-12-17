@@ -109,6 +109,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     evaluate.add_argument("--ascension", type=int, choices=range(11), default=0)
     evaluate.add_argument("--seed-prefix", default="AUTOSPIRE-EVAL-", help="held-out seed prefix (default: AUTOSPIRE-EVAL-)")
     evaluate.add_argument("--count", type=int, default=32, help="seeds per character (default: 32)")
+    evaluate.add_argument("--greedy", action="store_true", help="select argmax root and prefix actions instead of sampling")
     bench = commands.add_parser("bench", add_help=False, help="run or summarize online/frozen benchmarks")
     bench.add_argument("bench_args", nargs=argparse.REMAINDER)
     for command in (model_info, preview):
@@ -172,7 +173,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
 
             asyncio.run(evaluate_checkpoint(
                 args.store, args.output, characters=args.character, ascension=args.ascension,
-                seed_prefix=args.seed_prefix, count=args.count, emit=emit,
+                seed_prefix=args.seed_prefix, count=args.count, emit=emit, greedy=args.greedy,
             ))
             return 0
         if args.command == "restore-checkpoint":

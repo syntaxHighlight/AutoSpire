@@ -178,11 +178,12 @@ class RecipeActor:
 
     def __init__(
         self, model: RecipePolicy | Callable[[], RecipePolicy], *, width: int, wait_seconds: float, work_limit: int,
-        concurrency: int | None = None, min_batch: int | None = None,
+        concurrency: int | None = None, min_batch: int | None = None, greedy: bool = False,
     ) -> None:
         self.visible_round: VisibleRound | None = None
         self.graphs: ActorGraphs | None = None
         self._concurrency = concurrency
+        self._greedy = greedy
         self._slots: dict[str, int] = {}
         self._free = list(reversed(range(concurrency or 0)))
         self._model_source = model
@@ -230,7 +231,7 @@ class RecipeActor:
                     return model
                 self.model = await self.run(build)
             concurrency = self._concurrency
-            if concurrency is not None and self.model.device.type == "cuda":
+            if concurrency is not None and self.model.device.type == "cuda" and not self._greedy:
                 slots = max(_MIN_HOST_RING_SLOTS, self._prepare_workers + 2)
                 self.graphs = await self.run(lambda: ActorGraphs(self.model, concurrency, host_slots=slots))
         except BaseException:
@@ -816,7 +817,7 @@ class RecipeActor:
                 if mark is not None:
                     mark("root")
                 ordinals_arr, root_logps = self.model.sample_roots_arrays(
-                    decisions, tuple(draw for _, _, _, draw in roots), prepared=packed.sampling,
+                    decisions, tuple(draw for _, _, _, draw in roots), prepared=packed.sampling, greedy=self._greedy,
                 )
                 if mark is not None:
                     mark("root_sample")
@@ -839,7 +840,9 @@ class RecipeActor:
             if prepared.prefix_error is not None:
                 raise prepared.prefix_error
             prefix_requests = tuple(request for _, _, request in prefixes)
-            prefix_samples = self.model.sample_prefixes_host(prefix_requests, prepared=prepared.prefix_plan)
+            prefix_samples = self.model.sample_prefixes_host(
+                prefix_requests, prepared=prepared.prefix_plan, greedy=self._greedy,
+            )
             if mark is not None:
                 mark("prefix_sample_with_probability_readback")
             for (index, next_key, request), (token, logp_val) in zip(prefixes, prefix_samples, strict=True):

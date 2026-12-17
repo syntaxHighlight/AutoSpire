@@ -53,3 +53,48 @@ def test_eval_checkpoint_uses_fixed_panels_and_leaves_store_unchanged(
     assert main(args) == 1  # An existing result cannot be overwritten.
     assert {file: file.stat().st_mtime_ns for file in store.rglob("*")} == before
     assert len(calls) == 4
+
+    greedy_out = tmp_path / "eval-greedy"
+    assert main([*args[:2], str(greedy_out), *args[3:], "--greedy"]) == 0
+    greedy_summary = json.loads((greedy_out / "summary.json").read_text())
+    assert summary["greedy"] is False
+    assert greedy_summary["greedy"] is True
+
+
+def test_greedy_root_and_prefix_sampling_picks_argmax() -> None:
+    import torch
+    from test_recipe_critic import _decode, _rows
+
+    from autospire import public_decision_pb as wire
+    from autospire.torch_model.recipe_policy import RecipePolicy
+
+    torch.manual_seed(7)
+    model = RecipePolicy(8, 8, operations=("end", "play"), roles=())
+    frame = _decode(
+        _rows(0, 1, 2),
+        wire.RecipeRouteDomain(actions=[
+            wire.RecipeActionRoute(operation="end"),
+            wire.RecipeActionRoute(
+                operation="play", command_ordinal=1,
+                choice=wire.RecipeChoiceRoute(command_ordinal=1, rows=[1, 2], maximum=2, cancelable=True),
+            ),
+        ]),
+        sections=(("context", 1), ("combat", 1), ("enemies", 1)),
+    )
+    prepared = model.prepare_decision(frame)
+    decision = model.decisions((prepared,), (None,))[0]
+    expected_root = int(decision.root_log_probs.argmax().item())
+    # Greedy must ignore RNG key and always return the argmax action with exact log-prob.
+    for key in (0, 1, 999_999):
+        ordinals, logps = model.sample_roots_arrays((decision,), (key,), greedy=True)
+        assert int(ordinals[0].item()) == expected_root
+        assert float(logps[0].item()) == pytest.approx(float(decision.root_log_probs[expected_root].item()))
+
+    legal = (0, 1, "cancel")
+    ctx = model._choice_context(decision, 1)
+    prefix_lps = model._prefix_log_probs(ctx, (), legal)
+    expected_prefix = legal[int(prefix_lps.argmax().item())]
+    for key in (0, 42, 123_456):
+        token, lp = model.sample_prefixes_host(((decision, 1, (), legal, key),), greedy=True)[0]
+        assert token == expected_prefix
+        assert lp == pytest.approx(float(prefix_lps[legal.index(expected_prefix)].item()))

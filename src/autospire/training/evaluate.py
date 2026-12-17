@@ -21,7 +21,7 @@ from autospire.training.online import _evaluate_recipes, _PolicyVersion, _target
 
 async def evaluate_checkpoint(
     store: Path, output: Path, *, characters: list[str] | None, ascension: int,
-    seed_prefix: str, count: int, emit: Emit,
+    seed_prefix: str, count: int, emit: Emit, greedy: bool = False,
 ) -> None:
     from autospire.rollouts.recipe_collection import RecipeCollector
 
@@ -61,7 +61,7 @@ async def evaluate_checkpoint(
         async with RecipeActor(
             load_policy, width=min(_target_batch_width(fields, concurrency), concurrency), concurrency=concurrency,
             wait_seconds=integer(fields, "rolloutBatchWaitMilliseconds", 2, minimum=0) / 1000,
-            work_limit=integer(fields, "rolloutBatchWorkLimit", 65_536),
+            work_limit=integer(fields, "rolloutBatchWorkLimit", 65_536), greedy=greedy,
         ) as actor:
             with (output / "events.jsonl").open("x", buffering=1) as journal:
                 def record(event: JSONValue) -> None:
@@ -76,6 +76,6 @@ async def evaluate_checkpoint(
                 )
     summary: JSONObject = {
         "checkpoint": str(metadata.directory), "round": version.completed_rounds, "policy_id": version.policy_id,
-        "policy_seed": 0, "seeds": list(seeds), "ascension": ascension, "reports": list(reports),
+        "policy_seed": 0, "greedy": greedy, "seeds": list(seeds), "ascension": ascension, "reports": list(reports),
     }
     _write_json(output / "summary.json", summary)
