@@ -84,6 +84,12 @@ elif cmd == "lsjson":
             continue
         items.append({"Name": entry.name, "IsDir": entry.is_dir()})
     print(json.dumps(items))
+elif cmd == "deletefile":
+    target = resolve_remote(args[-1])
+    if not target.is_file():
+        print("file not found", file=sys.stderr)
+        sys.exit(3)
+    target.unlink()
 elif cmd == "purge":
     target = resolve_remote(args[-1])
     if target.exists():
@@ -225,3 +231,44 @@ def test_dashboard_publisher_and_archive_to_r2(tmp_path: Path, fake_rclone: tupl
     bench_key = dashboard_run_key("bench", "trial-01")
     assert (r2_root / f"r2/autospire/dashboard/meta/{bench_key}.json").is_file()
     assert (r2_root / f"r2/autospire/dashboard/runs/{bench_key}.json.gz").is_file()
+
+
+def test_storage_cli_lists_and_removes_remote_entries(
+    tmp_path: Path, fake_rclone: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from autospire.cli import main as cli_main
+
+    r2_root, _ = fake_rclone
+    monkeypatch.setenv("AUTOSPIRE_STORAGE", "r2:autospire")
+    # Seed one experiment checkpoint, one benchmark, and panel entries.
+    (r2_root / "r2/autospire/experiments/R1/checkpoints/round-2").mkdir(parents=True)
+    for fname in (_WEIGHTS, _OPTIMIZER, _MANIFEST):
+        (r2_root / f"r2/autospire/experiments/R1/checkpoints/round-2/{fname}").write_bytes(b"x")
+    (r2_root / "r2/autospire/bench/b1").mkdir(parents=True)
+    (r2_root / "r2/autospire/dashboard/meta").mkdir(parents=True)
+    (r2_root / "r2/autospire/dashboard/runs").mkdir(parents=True)
+    for key in ("R1--train-01", "bench--b1", "solo--01"):
+        (r2_root / f"r2/autospire/dashboard/meta/{key}.json").write_text("{}")
+        (r2_root / f"r2/autospire/dashboard/runs/{key}.json.gz").write_bytes(b"gz")
+
+    assert cli_main(["storage", "ls", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["experiments"] == [{"name": "R1", "latest_round": 2}]
+    assert listed["benchmarks"] == ["b1"]
+    assert listed["panel"] == ["R1--train-01", "bench--b1", "solo--01"]
+
+    # rm without --yes must fail safely.
+    assert cli_main(["storage", "rm", "R1"]) == 1
+    assert "without --yes" in capsys.readouterr().err
+
+    assert cli_main(["storage", "rm-panel", "solo--01"]) == 0
+    assert not (r2_root / "r2/autospire/dashboard/meta/solo--01.json").exists()
+    assert not (r2_root / "r2/autospire/dashboard/runs/solo--01.json.gz").exists()
+
+    assert cli_main(["storage", "rm-bench", "b1", "--yes"]) == 0
+    assert not (r2_root / "r2/autospire/bench/b1").exists()
+    assert not (r2_root / "r2/autospire/dashboard/meta/bench--b1.json").exists()
+
+    assert cli_main(["storage", "rm", "R1", "--yes"]) == 0
+    assert not (r2_root / "r2/autospire/experiments/R1").exists()
+    assert not (r2_root / "r2/autospire/dashboard/meta/R1--train-01.json").exists()

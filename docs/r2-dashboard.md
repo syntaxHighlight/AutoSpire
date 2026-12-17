@@ -33,6 +33,21 @@ export RCLONE_CONFIG_R2_NO_CHECK_BUCKET="true"
   ```
 - **本机**：安装 `rclone` 后同样可直接用 `--storage r2:autospire`（或显式前缀 `--storage rclone:r2:autospire`）参与续训和评估。
 
+- **管理存储与清理面板**（统一通过 `autospire storage`，自动读取 `.env`）：
+  ```sh
+  # 列出所有实验、基准与面板条目
+  uv run --project . --locked autospire storage ls
+
+  # 仅从在线面板移除某条曲线（保留检查点）
+  uv run --project . --locked autospire storage rm-panel <panel-key>
+
+  # 彻底删除整个实验（检查点、日志、评估及对应面板条目）
+  uv run --project . --locked autospire storage rm <实验名> --yes
+
+  # 删除某次基准归档及面板条目
+  uv run --project . --locked autospire storage rm-bench <输出名> --yes
+  ```
+
 ### R2 目录布局
 
 | 前缀 | 内容 |

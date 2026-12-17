@@ -169,6 +169,13 @@ class RcloneBackend:
         local_dir.mkdir(parents=True, exist_ok=True)
         self._run(["copy", self.target(relpath), str(local_dir)])
 
+    def delete_file(self, relpath: str) -> None:
+        result = self._run(["deletefile", self.target(relpath)], check=False)
+        if result.returncode != 0:
+            lowered = result.stderr.lower()
+            if "not found" not in lowered and result.returncode != 3:
+                raise RcloneError(f"rclone deletefile failed ({result.returncode}): {result.stderr.strip()}")
+
     def purge(self, relpath: str) -> None:
         result = self._run(["purge", self.target(relpath)], check=False)
         if result.returncode != 0:
@@ -412,3 +419,103 @@ class DashboardPublisher:
         self.backend.upload_json(series, f"dashboard/runs/{self.key}.json.gz", gzip_compress=True)
         self.backend.upload_json(summary, f"dashboard/meta/{self.key}.json")
         self._last_publish = time.monotonic()
+
+
+def list_storage(location: StorageLocation) -> dict[str, Any]:
+    """List experiments, benchmarks, and dashboard panel entries in local or remote storage."""
+    if not location.is_remote:
+        assert location.path is not None
+        root = location.path
+        experiments: list[dict[str, Any]] = []
+        benchmarks: list[str] = []
+        if root.is_dir():
+            for entry in sorted(root.iterdir()):
+                if not entry.is_dir():
+                    continue
+                if entry.name == "bench":
+                    benchmarks = sorted(p.name for p in entry.iterdir() if p.is_dir())
+                    continue
+                if entry.name in ("colab-cache", "dashboard"):
+                    continue
+                ckpts = entry / "checkpoints"
+                rounds: list[int] = []
+                if ckpts.is_dir():
+                    for sub in ckpts.iterdir():
+                        m = _ROUND_DIR_RE.fullmatch(sub.name)
+                        if m and sub.is_dir() and (sub / _MANIFEST).is_file():
+                            rounds.append(int(m.group(1)))
+                experiments.append({"name": entry.name, "latest_round": max(rounds) if rounds else None})
+        return {"storage": location.display(), "experiments": experiments, "benchmarks": benchmarks, "panel": []}
+
+    backend = RcloneBackend(location)
+    experiments = []
+    for entry in backend.lsjson("experiments", dirs_only=True):
+        exp_name = str(entry.get("Name", "")).strip("/")
+        if not exp_name:
+            continue
+        rounds = _remote_round_numbers(backend, _remote_checkpoint_prefix(exp_name))
+        latest = next((r for r in rounds if _remote_round_complete(backend, _remote_checkpoint_prefix(exp_name), r)), None)
+        experiments.append({"name": exp_name, "latest_round": latest})
+    benchmarks = sorted(
+        str(entry.get("Name", "")).strip("/")
+        for entry in backend.lsjson("bench", dirs_only=True)
+        if str(entry.get("Name", "")).strip("/")
+    )
+    panel = sorted(
+        str(entry.get("Name", "")).removesuffix(".json")
+        for entry in backend.lsjson("dashboard/meta", files_only=True)
+        if str(entry.get("Name", "")).endswith(".json")
+    )
+    return {"storage": location.display(), "experiments": experiments, "benchmarks": benchmarks, "panel": panel}
+
+
+def remove_panel_entry(location: StorageLocation, key: str) -> None:
+    if not location.is_remote:
+        raise ValueError("rm-panel is only applicable to remote storage (e.g. r2:autospire)")
+    cleaned = key.removesuffix(".json").strip()
+    if not cleaned or "/" in cleaned or "\\" in cleaned:
+        raise ValueError(f"Invalid panel key: {key!r}")
+    backend = RcloneBackend(location)
+    backend.delete_file(f"dashboard/meta/{cleaned}.json")
+    backend.delete_file(f"dashboard/runs/{cleaned}.json.gz")
+    backend.delete_file(f"dashboard/runs/{cleaned}.json")
+
+
+def remove_experiment(location: StorageLocation, experiment: str) -> list[str]:
+    cleaned = experiment.strip()
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", cleaned) or cleaned in ("bench", "colab-cache", "dashboard"):
+        raise ValueError(f"Invalid experiment name: {experiment!r}")
+    if not location.is_remote:
+        assert location.path is not None
+        target = location.path / cleaned
+        if target.exists():
+            shutil.rmtree(target)
+        return [str(target)]
+    backend = RcloneBackend(location)
+    removed = [backend.target(f"experiments/{cleaned}")]
+    backend.purge(f"experiments/{cleaned}")
+    prefix = f"{cleaned}--"
+    for entry in backend.lsjson("dashboard/meta", files_only=True):
+        name = str(entry.get("Name", ""))
+        if name.startswith(prefix) and name.endswith(".json"):
+            key = name.removesuffix(".json")
+            remove_panel_entry(location, key)
+            removed.append(f"panel:{key}")
+    return removed
+
+
+def remove_benchmark(location: StorageLocation, name: str) -> list[str]:
+    cleaned = name.strip()
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", cleaned):
+        raise ValueError(f"Invalid benchmark name: {name!r}")
+    if not location.is_remote:
+        assert location.path is not None
+        target = location.path / "bench" / cleaned
+        if target.exists():
+            shutil.rmtree(target)
+        return [str(target)]
+    backend = RcloneBackend(location)
+    backend.purge(f"bench/{cleaned}")
+    key = dashboard_run_key("bench", cleaned)
+    remove_panel_entry(location, key)
+    return [backend.target(f"bench/{cleaned}"), f"panel:{key}"]

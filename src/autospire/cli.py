@@ -257,6 +257,61 @@ def _load_dotenv(path: Path) -> None:
             os.environ.setdefault(key, value)
 
 
+def _storage_command(args: argparse.Namespace) -> int:
+    from autospire.storage import (
+        list_storage,
+        parse_storage,
+        remove_benchmark,
+        remove_experiment,
+        remove_panel_entry,
+    )
+
+    location = parse_storage(args.storage)
+    if location is None:
+        raise ValueError("Specify --storage or set AUTOSPIRE_STORAGE (e.g. r2:autospire)")
+    action = args.storage_action
+    if action == "ls":
+        summary = list_storage(location)
+        if args.json:
+            emit(summary)
+            return 0
+        print(f"Storage: {summary['storage']}")
+        exps = summary["experiments"]
+        print(f"Experiments ({len(exps)}):")
+        for item in exps:
+            rnd = f"round-{item['latest_round']}" if item["latest_round"] is not None else "no complete checkpoint"
+            print(f"  - {item['name']} ({rnd})")
+        benches = summary["benchmarks"]
+        print(f"Benchmarks ({len(benches)}):")
+        for name in benches:
+            print(f"  - {name}")
+        panel = summary["panel"]
+        if location.is_remote:
+            print(f"Dashboard panel ({len(panel)}):")
+            for key in panel:
+                print(f"  - {key}")
+        return 0
+    if action == "rm-panel":
+        remove_panel_entry(location, args.target)
+        print(f"Removed panel entry: {args.target}")
+        return 0
+    if action == "rm":
+        if not args.yes:
+            raise ValueError(f"Refusing to delete experiment {args.target!r} without --yes")
+        removed = remove_experiment(location, args.target)
+        for item in removed:
+            print(f"Removed: {item}")
+        return 0
+    if action == "rm-bench":
+        if not args.yes:
+            raise ValueError(f"Refusing to delete benchmark {args.target!r} without --yes")
+        removed = remove_benchmark(location, args.target)
+        for item in removed:
+            print(f"Removed: {item}")
+        return 0
+    raise ValueError(f"Unknown storage action: {action}")
+
+
 def main(arguments: Sequence[str] | None = None) -> int:
     _load_dotenv(Path(".env"))
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -286,6 +341,18 @@ def main(arguments: Sequence[str] | None = None) -> int:
     dashboard.add_argument("--host", default="127.0.0.1", help="bind address (default: 127.0.0.1)")
     dashboard.add_argument("--port", type=int, default=7860, help="TCP port (default: 7860)")
     dashboard.add_argument("--open", action="store_true", dest="open_browser", help="open the dashboard in a browser")
+    storage_cmd = commands.add_parser("storage", help="list or remove experiments, benchmarks, and panel entries")
+    storage_sub = storage_cmd.add_subparsers(dest="storage_action", required=True)
+    storage_ls = storage_sub.add_parser("ls", help="list stored experiments, benchmarks, and dashboard panel entries")
+    storage_ls.add_argument("--json", action="store_true", help="output machine-readable JSON")
+    storage_rm_panel = storage_sub.add_parser("rm-panel", help="remove one entry from the remote dashboard panel only")
+    storage_rm_panel.add_argument("target", help="panel entry key shown by 'autospire storage ls'")
+    storage_rm = storage_sub.add_parser("rm", help="permanently remove an experiment and its panel entries")
+    storage_rm.add_argument("target", help="experiment name")
+    storage_rm.add_argument("--yes", action="store_true", help="confirm permanent deletion")
+    storage_rm_bench = storage_sub.add_parser("rm-bench", help="permanently remove a benchmark archive and its panel entry")
+    storage_rm_bench.add_argument("target", help="benchmark output name")
+    storage_rm_bench.add_argument("--yes", action="store_true", help="confirm permanent deletion")
     train = commands.add_parser("train", help="start a new online training experiment")
     resume = commands.add_parser("resume", help="continue the latest checkpoint with its saved configuration")
     evaluate = commands.add_parser("eval", help="evaluate the latest complete checkpoint on fixed openings")
@@ -366,6 +433,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
 
             serve_dashboard(args.dir, host=args.host, port=args.port, open_browser=args.open_browser)
             return 0
+        if args.command == "storage":
+            return _storage_command(args)
         require_free_threaded_runtime()
         if args.command == "collect":
             return _collect(args)
