@@ -22,6 +22,7 @@ with pytest.MonkeyPatch.context() as imports:
 def controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(launch, "ROOT", tmp_path)
     monkeypatch.setattr(launch, "sleep", lambda _: None)
+    monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("COLAB_CLI_REQUEST_TIMEOUT", "8")
     executable = tmp_path / "colab"
@@ -141,6 +142,26 @@ def test_remote_storage_skips_drivemount_and_forwards_rclone_env(
     assert "RCLONE_CONFIG_R2_PROVIDER=Cloudflare" in exec_call
 
 
+def test_dotenv_loaded_without_overriding_existing_env(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (controller / ".env").write_text(
+        '# comment\nAUTOSPIRE_STORAGE=r2:autospire\nexport RCLONE_CONFIG_R2_TYPE="s3"\nRCLONE_CONFIG_R2_ACL=private\n',
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
+    monkeypatch.delenv("RCLONE_CONFIG_R2_TYPE", raising=False)
+    monkeypatch.setenv("RCLONE_CONFIG_R2_ACL", "custom")
+    try:
+        assert launch.main(["--gpu", "L4", "--", "resume", "R1"]) == 0
+        calls = commands(controller)
+        assert [c[0] for c in calls] == ["new", "exec", "stop"]
+        assert "AUTOSPIRE_STORAGE=r2:autospire" in calls[1]
+        assert "RCLONE_CONFIG_R2_TYPE=s3" in calls[1]
+        assert "RCLONE_CONFIG_R2_ACL=custom" in calls[1]
+    finally:
+        os.environ.pop("AUTOSPIRE_STORAGE", None)
+        os.environ.pop("RCLONE_CONFIG_R2_TYPE", None)
+
+
 def test_timeout_checks_only_the_requested_session(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TIMEOUT", "yes")
     assert launch.main(["--gpu", "G4,L4", "--", "train", "R"]) == 0
@@ -236,6 +257,7 @@ def test_missing_colab_exits_without_starting_locally(monkeypatch: pytest.Monkey
 def test_local_cli_takes_over_after_one_setup(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(controller)
     monkeypatch.setenv("COLAB_CLI_REQUEST_TIMEOUT", "unused")
+    monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
     run = Mock()
     execute = Mock(side_effect=SystemExit(0))
     monkeypatch.setattr(launch.subprocess, "run", run)
@@ -250,6 +272,7 @@ def test_local_cli_takes_over_after_one_setup(controller: Path, monkeypatch: pyt
 def test_vm_requires_drive_and_uses_checked_out_cli_without_shell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
+    monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
     run = Mock()
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "f00\n")

@@ -35,6 +35,26 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parent
 
 
+def load_dotenv(path: Path) -> None:
+    if not path.is_file():
+        return
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key and value:
+            os.environ.setdefault(key, value)
+
+
 def targets(value: str) -> tuple[str, ...]:
     items = tuple(item.strip().lower() for item in value.split(","))
     if "local" in items:
@@ -156,6 +176,7 @@ def execute(session: str, ref: str, command: list[str], *, storage: str | None =
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_dotenv(ROOT / ".env")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     device = parser.add_mutually_exclusive_group()
     device.add_argument("--gpu", type=targets, default=("l4",), help="local or an ordered list of Colab GPUs, default L4")

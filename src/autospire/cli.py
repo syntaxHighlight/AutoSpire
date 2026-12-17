@@ -238,7 +238,27 @@ def _train(model: Path, training: Path, directory: Path, mirror: object, debug: 
         ))
 
 
+def _load_dotenv(path: Path) -> None:
+    if not path.is_file():
+        return
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key and value:
+            os.environ.setdefault(key, value)
+
+
 def main(arguments: Sequence[str] | None = None) -> int:
+    _load_dotenv(Path(".env"))
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     parser = argparse.ArgumentParser(prog="autospire", allow_abbrev=False)
     parser.add_argument(
