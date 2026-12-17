@@ -13,11 +13,15 @@ from datetime import UTC, datetime
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from autospire.json_types import JSONValue
 from autospire.presets import PROJECT_CONFIG, preset_paths
 from autospire.runtime import require_free_threaded_runtime
+
+if TYPE_CHECKING:
+    from autospire.storage import DashboardPublisher
 
 
 def emit(event: JSONValue) -> None:
@@ -211,7 +215,9 @@ def _experiment(args: argparse.Namespace) -> None:
                         shutil.copyfile(directory / filename, archive / filename)
 
 
-def _train(model: Path, training: Path, directory: Path, mirror: object, debug: bool, *, publisher: object = None) -> None:
+def _train(
+    model: Path, training: Path, directory: Path, mirror: object, debug: bool, *, publisher: DashboardPublisher | None = None,
+) -> None:
     from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
     from autospire.training.console import TrainingConsole
     from autospire.training.online import train_online
@@ -230,7 +236,7 @@ def _train(model: Path, training: Path, directory: Path, mirror: object, debug: 
                 if publisher is not None and kind in (
                     "rloo_started", "rloo_round_committed", "rloo_evaluation", "rloo_checkpoint_synced",
                 ):
-                    publisher.notify(force=kind in ("rloo_started", "rloo_evaluation", "rloo_checkpoint_synced"))  # type: ignore[attr-defined]
+                    publisher.notify(force=kind in ("rloo_started", "rloo_evaluation", "rloo_checkpoint_synced"))
 
         asyncio.run(train_online(
             model, training, directory, emit=report, debug_validation=debug,

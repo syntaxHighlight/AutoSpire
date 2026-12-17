@@ -113,6 +113,7 @@ pub(crate) fn routes(
     Some(())
 }
 
+#[cfg(feature = "python")]
 pub(crate) fn routes_vec(
     frame: &Frame,
     layout: Option<&Layout>,
@@ -250,6 +251,7 @@ pub(crate) fn select_i64(rows: &Rows, selected: &[i64]) -> Option<Box<[u32]>> {
     Some(data)
 }
 
+#[cfg(feature = "python")]
 pub(crate) fn select_rows_raw(frame: &Published, selected: &[i64]) -> Option<(usize, usize)> {
     retain_csr(frame, select_i64(&frame.frame.rows, selected)?)
 }
