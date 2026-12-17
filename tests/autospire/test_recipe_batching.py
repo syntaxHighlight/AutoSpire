@@ -458,6 +458,7 @@ def test_mingru_history_budget_admits_heavy_prefix_and_rejects_larger_one() -> N
 def test_single_pass_planner_packs_character_experts_and_scales_with_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     import torch
 
+    from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS
     from autospire.critic_inputs import CriticInputs
     from autospire.torch_model.recipe_policy import RecipePolicy
     from autospire.training.rloo import _CriticEpisode, _Episode, _plan_recipe_update
@@ -467,7 +468,7 @@ def test_single_pass_planner_packs_character_experts_and_scales_with_budget(monk
     monkeypatch.setattr(PackedSceneAttention, "uses_triton", staticmethod(lambda **kwargs: True))
     memory = replace(
         model.training_memory(512 << 20, 80 << 20), width=256, heads=8,
-        scene_layers=8, scene_hidden=672, scene_compute_bytes=torch.bfloat16.itemsize,
+        scene_layers=12, scene_hidden=672, scene_compute_bytes=torch.bfloat16.itemsize,
         successor_layers=1, critic_layers=3, critic_feed_forward=672,
         history_layers=2, history_width=256, history_pool_pads_keys=False,
     )
@@ -479,8 +480,9 @@ def test_single_pass_planner_packs_character_experts_and_scales_with_budget(monk
     targets = RecipeTargets(tuple(range(52)), frame.entities, tuple(range(52)))
     private = CriticInputs(frame.revision, None, None, None, None, None)
     episodes = []
+    characters = DEFAULT_CHARACTER_EXPERT_CHARACTERS
     for index in range(64):
-        character = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder")[index // 12 % 5]
+        character = characters[index // 12 % len(characters)]
         step = RecipeStep(frame, 0, None, targets, after=frame, character=character)
         length = 160 if index == 0 else 56
         episodes.append(_Episode(

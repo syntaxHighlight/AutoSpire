@@ -1,4 +1,4 @@
-# 五角色共用一个策略。RLOO 每轮 16 个开局各采 4 局。GAE 每槽采集 192 个实质决策。
+# 六角色共用一个策略。RLOO 每轮 16 个开局各采 4 局。GAE 每槽采集 192 个实质决策。
 rounds: 2560
 # 前 32 轮用 RLOO，之后每 8 轮的最后一轮用 RLOO，其余用 GAE。
 bootstrapRounds: 32
@@ -8,7 +8,7 @@ groupsPerRound: 16
 groupSize: 4
 trainingSeed: 20261205
 
-rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder]
+rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
 curriculum:
   maxAscension: 10
   promotionWinRate: 0.5
@@ -56,8 +56,7 @@ engine:
   decisionBudget: 1500
   timeoutSeconds: 120
 
-# 只测每个角色当前最高进阶，每次共 160 局。
 evaluation:
-  everyRounds: 64
+  everyRounds: 128
   greedy: true
-  seeds: {prefix: rloo-all-characters, count: 32}
+  seeds: {prefix: rloo-all-characters, count: 64}

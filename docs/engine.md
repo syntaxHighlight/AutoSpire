@@ -88,7 +88,9 @@ C# 对拍引擎声明 `ready.run_reuse_version=2`、`ready.automatic_advance_ver
 
 主线在线采样和训练重算共用 Rust 生成的数值记录。模型在启动时绑定原生定义目录和配方词表（`install_recipe_vocabulary` 一次握手确认），并按 `trainingSeed` 初始化第 0 轮检查点。每轮用一个冻结版本采样，收齐后根据整批统计量分批累积梯度，最多推进一次优化器。训练落盘轮次指标、事件流与检查点。 [当前配方契约](../specs/rust-training-batches-20261212.md)
 
-`autospire model-info` 只读显示模型面板，包括精度、模型结构及各模块的参数量和占比。添加 `--vocabulary-from <检查点目录>` 可从权重文件头读取词表大小，计算完整参数量。
+`autospire model-info` 只读显示模型面板，包括精度、模型结构及各模块的参数量和占比。添加 `--vocabulary-from <检查点目录>` 可从权重文件头读取词表大小，计算完整参数量。未提供词表时，面板只统计形状已知的参数。
+
+默认模型 [scene-l12-d256](../configs/models/scene-l12-d256.yaml) 的策略主干有 12 层，宽度 256，8 个注意力头。前六层共享，后六层的前馈网络各有宽度 224 的共享分支和宽度 448 的角色分支。六个角色各有一套专家，每个样本只激活对应角色。独立后继块、2 层 MinGRU 和 3 层 Critic 均单独计数。按 3,723 行实体词表和 330 项敌招词表计算，训练模型共 26,355,029 个参数，单角色激活 15,998,549 个。
 
 `autospire preview` 从 YAML 或 JSON 导出 Netron 可读的模块结构图，默认保存到 `.local/previews/<模型名>-training.netron`。用 `--view sampling` 查看在线采样路径，加 `--extra preview` 和 `--open` 在浏览器打开本机 Netron，导出无需启动引擎或加载模型权重。 [Netron](https://github.com/lutzroeder/netron)
 
@@ -96,19 +98,19 @@ C# 对拍引擎声明 `ready.run_reuse_version=2`、`ready.automatic_advance_ver
 uv run --project . --locked --extra preview autospire preview --open
 ```
 
-`autospire train` 接收实验名或目录，可加 `--model`、`--training`、`--debug-validation` 和 `--checkpoint-store`。默认使用五角色配置：
+`autospire train` 接收实验名或目录，可加 `--model`、`--training`、`--debug-validation` 和 `--checkpoint-store`。默认使用六角色配置：
 
 ```sh
-uv run --project . --locked autospire train rloo-all-characters-adaptive
+uv run --project . --locked autospire train scene-l12-d256
 ```
 
-[五角色模板](../configs/training/rloo-all-characters.yaml)先完成 32 轮 RLOO，再重复 7 轮 GAE 和 1 轮 RLOO。第 33–39 轮用 GAE，第 40 轮用 RLOO。调度按已提交轮号推进，与每轮实际决策数无关。两条路径共用模型和优化器。训练期间每 64 轮用相同的 32 个留出种子对每个角色做贪心评估，共 160 局。 [行为规格](../specs/synchronous-rloo-gae-20261217.md)
+[六角色模板](../configs/training/rloo-all-characters.yaml)先完成 32 轮 RLOO，再重复 7 轮 GAE 和 1 轮 RLOO。第 33–39 轮用 GAE，第 40 轮用 RLOO。调度按已提交轮号推进，与每轮实际决策数无关。两条路径共用模型和优化器。训练期间每 128 轮用相同的 64 个留出种子对每个角色做贪心评估，共 384 局。 [行为规格](../specs/synchronous-rloo-gae-20261217.md)
 
 **RLOO** 每组共享开局、角色和进阶，各槽使用独立动作随机流。至少两局合格才参与策略更新。优势为自己的终局进度分数减去同组其他合格局的均分，平局为零。Critic 直接拟合各步到终局的真实剩余进度。组内明细保存在 `rollouts/attempt-*/group-*/summary.json`。遇到整局预算耗尽时，单独计入 `budget_exhausted`，该局不参与组内对照。
 
 **GAE** 在独立的 Rust 会话池中为每个并发槽收集固定数量的实质决策。终局用零剩余价值，余量用新局补足。普通截断保存游戏，到下一个 GAE 轮次才继续。评估、RLOO 和更新均不会替它走步。片段末尾用当前冻结模型评估下一个真实决策，按最近 32 个已结算动作重建历史。新版本重新编码同一段历史，前缀不重复计入策略或价值目标。达到整局 `decisionBudget` 仍未结束时在该状态自举并退役，异常中断不作终局。
 
-默认训练铁甲战士、静默猎手、故障机器人、储君和亡灵契约师。两种模式共享课程信息。`roleSampling` 开启时根据学习进度和距上次分配的间隔抽样，每轮各角色名额可以不同。关闭时，RLOO 按整局组序号轮换，GAE 按实际开局序号轮换。跨轮继续的游戏保留开局角色和进阶，检查点记录 GAE 已开局数。
+默认训练铁甲战士、静默猎手、故障机器人、储君、亡灵契约师和愚者（`Fool`）。两种模式共享课程信息。`roleSampling` 开启时根据学习进度和距上次分配的间隔抽样，每轮各角色名额可以不同。关闭时，RLOO 按整局组序号轮换，GAE 按实际开局序号轮换。跨轮继续的游戏保留开局角色和进阶，检查点记录 GAE 已开局数。
 
 战斗优势在本场内递推，非战斗优势跨过战斗，使用下一次非战斗决策作为宏观后继。片段截断同时结束两条递推。Critic 拟合截到 [0, 1] 的 TD(λ) 剩余进度。每个批次仅用一种优势，以完整动作的负对数概率乘停止梯度的优势，另加分阶段熵正则和价值损失。启用调试时核对行为概率。
 

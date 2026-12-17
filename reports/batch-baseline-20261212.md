@@ -33,7 +33,7 @@
 | L4 53M 32×4 Graph ON | 32 / 2075 | 7.65 / 3.22 / 10.88 | 4.18 / 9.94 / 2.94 | 1.98 / 5.25 | 237 / 8.8 |
 | L4 53M 64×4 Graph ON | 64 / 4044 | 13.01 / 6.13 / 19.15 | 4.92 / 10.44 / 3.34 | 4.63 / 8.25 | 264 / 15.3 |
 
-[本地联调脚本](../scripts/colab_bench_remote.py) 与[模型配置](../configs/models/scene-52m-mingru-critic.yaml) 给出的 L4 复测起点为 BF16，训练 seed 20261212，Ironclad、Silent、Defect、Regent、Necrobinder，8 或 16 组，每组 4 局，并发、批宽上限和 in-flight 同为 32 或 64，等待 2 ms，工作量上限 262144，策略滞后上限 0。Graph OFF 共两轮，R2 含末轮保存约 2.1 s。Graph ON 共三轮，R2 未到末轮。故整轮差异混入保存开销。
+[本地联调脚本](https://github.com/syntaxHighlight/AutoSpire/blob/45a5ddae4ce0745c066eceb839aaf85788b5bc4b/scripts/colab_bench_remote.py) 与[模型配置](https://github.com/syntaxHighlight/AutoSpire/blob/45a5ddae4ce0745c066eceb839aaf85788b5bc4b/configs/models/scene-52m-mingru-critic.yaml) 给出的 L4 复测起点为 BF16，训练 seed 20261212，Ironclad、Silent、Defect、Regent、Necrobinder，8 或 16 组，每组 4 局，并发、批宽上限和 in-flight 同为 32 或 64，等待 2 ms，工作量上限 262144，策略滞后上限 0。Graph OFF 共两轮，R2 含末轮保存约 2.1 s。Graph ON 共三轮，R2 未到末轮。故整轮差异混入保存开销。
 
 脚本只能说明预定配置。历史报告未给出逐轮策略权重身份、实际角色分布、热身区间、完整动作和前缀请求明细、楼层及失败分布。MPS 其余参数未知。没有重复样本可做显著性检验。旧 C# 选择拆步，不能按决策率与 Rust 展平动作直接比较。
 

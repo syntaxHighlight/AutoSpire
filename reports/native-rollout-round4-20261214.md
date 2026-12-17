@@ -2,7 +2,7 @@
 
 [逐轮数据](native-rollout-round4-20261214.json) · [规格](../specs/native-rollout-and-fused-training-20261214.md) · [第 3 轮](native-rollout-round3-20261214.md) · [perf-067](../issues/perf-067.md) · [perf-068](../issues/perf-068.md)
 
-**L4 固定开局训练推荐 16×4、streaming/2、并发与在途上限 64、批宽 32。** [50 轮配置](../configs/training/rloo-l4-50.yaml)实测 1,543.2 决策/s，比同规模 round/1 快 21.9%。32×4 短程最高 1,863.0 决策/s，未达到 4,500–5,500+ 目标，也未做 32×4 中程对照。通用五角色配置保留 round/1。此次没有测默认并发 28、批宽 16 或长期自适应课程。
+**L4 固定开局训练推荐 16×4、streaming/2、并发与在途上限 64、批宽 32。** [50 轮配置](https://github.com/syntaxHighlight/AutoSpire/blob/4ec255925f5b664cce55b2e12692b130e76bf69a/configs/training/rloo-l4-50.yaml)实测 1,543.2 决策/s，比同规模 round/1 快 21.9%。32×4 短程最高 1,863.0 决策/s，未达到 4,500–5,500+ 目标，也未做 32×4 中程对照。通用五角色配置保留 round/1。此次没有测默认并发 28、批宽 16 或长期自适应课程。
 
 ## L4 实机验收
 

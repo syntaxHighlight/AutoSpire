@@ -1,4 +1,4 @@
-"""Compare CUDA attention forward + VJP on the same synthetic packed 20M policy inputs."""
+"""Compare CUDA attention forward + VJP on the same synthetic packed policy inputs."""
 
 from __future__ import annotations
 

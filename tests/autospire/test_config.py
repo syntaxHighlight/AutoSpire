@@ -20,6 +20,7 @@ _MODEL_FIELDS: JSONObject = {
     "sceneLayers": "AB | C", "precision": "bfloat16", "critic": {"layers": 1},
 }
 _DEFAULT_V8_FIELDS: JSONObject = {"noncombatMapDepth": 2}
+_ALL_CHARACTERS = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
 
 
 def test_omitted_v8_defaults_match_explicit_values_in_json() -> None:
@@ -129,17 +130,25 @@ def test_read_config_reports_invalid_yaml_with_its_path(tmp_path: Path, contents
         read_config(path)
 
 
-def test_retained_presets_round_trip(tmp_path: Path) -> None:
-    model_fields = read_config(_CONFIGS / "models/scene-20m-mingru-critic.yaml")
+def test_project_model_has_twelve_layers_and_six_character_experts() -> None:
+    path = preset_paths(_CONFIGS / "autospire.yaml", model=None)["model"]
+    model_fields = read_config(path)
     model = ModelConfig.from_json(model_fields)
+    assert (model.width, model.heads) == (256, 8)
+    assert model.actor_scene_layers == "ABCDEFGHIJKL"
+    assert model.successor_scene_layers == "M"
     expected_model = {
         **model_fields,
         "sceneLayers": f"{model.actor_scene_layers} | {model.successor_scene_layers}",
     }
-    if model.character_experts is not None:
-        expected_model["characterExperts"] = model.character_experts.to_json()
+    assert model.character_experts is not None
+    assert model.character_experts.layers == "GHIJKL"
+    assert model.character_experts.characters == _ALL_CHARACTERS
+    expected_model["characterExperts"] = model.character_experts.to_json()
     assert model.to_json() == expected_model
 
+
+def test_training_preset_round_trip(tmp_path: Path) -> None:
     training_fields = read_config(_CONFIGS / "training/rloo-all-characters.yaml")
     yaml_cfg = TrainingConfig.from_json(training_fields)
     path = tmp_path / "rloo.json"
@@ -382,6 +391,10 @@ def test_default_credit_schedule_is_pure_rloo() -> None:
 def test_project_preset_trains_both_modes_without_auxiliary_loss() -> None:
     fields = read_config(preset_paths(_CONFIGS / "autospire.yaml", training=None)["training"])
     config = TrainingConfig.from_json(fields)
+    assert config.rollout_characters == _ALL_CHARACTERS
+    assert config.evaluation is not None
+    assert config.evaluation["everyRounds"] == 128
+    assert len(config.evaluation["seeds"]) == 64
     assert config.gae_horizon == 192
     assert config.credit_mode(1) == config.credit_mode(32) == "rloo"
     assert config.credit_mode(33) == config.credit_mode(39) == "gae"
@@ -467,19 +480,19 @@ def test_model_config_validates_and_round_trips_character_experts() -> None:
     assert cfg.character_experts.layers == "CD"
     assert cfg.character_experts.shared_width == 64
     assert cfg.character_experts.expert_width == 32
-    assert cfg.character_experts.characters == ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder")
+    assert cfg.character_experts.characters == _ALL_CHARACTERS
     assert cfg.to_json()["characterExperts"] == {
         "layers": "CD", "sharedWidth": 64, "expertWidth": 32,
-        "characters": ["Ironclad", "Silent", "Defect", "Regent", "Necrobinder"],
+        "characters": list(_ALL_CHARACTERS),
     }
 
-    six_chars = ["Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "SixthHero"]
+    custom_characters = ["Fool", "Ironclad"]
     dynamic = ModelConfig.from_json({
         **base,
-        "characterExperts": {"layers": "D", "sharedWidth": 48, "expertWidth": 48, "characters": six_chars},
+        "characterExperts": {"layers": "D", "sharedWidth": 48, "expertWidth": 48, "characters": custom_characters},
     })
     assert dynamic.character_experts is not None
-    assert dynamic.character_experts.characters == tuple(six_chars)
+    assert dynamic.character_experts.characters == tuple(custom_characters)
 
     for bad, error in (
         ({"layers": "E", "sharedWidth": 32, "expertWidth": 32}, "subset of actor"),

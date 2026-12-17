@@ -18,8 +18,8 @@ parent: null
   - 从 `RecipeDecisionWork`、`RecipeTrainingMemory`、`plan_scenes` 与 `plan_critic` 中移除 `CompressionWork`、`compression_cost`、`scene_compression`、`teacher_compression`、`critic_map_rows` 等压缩旧项。
   - 更新 `training_memory` 与 `training_memory_work`：准确计入新上下文交互动作头、独立 1 层薄后继头（`differenceWeight == 0` 时工作量为 0）及轻量可见场景 Critic 的激活与显存峰值。
 - **默认配置更新**：
-  - 更新 [configs/models/scene-20m-mingru-critic.yaml](../configs/models/scene-20m-mingru-critic.yaml)：移除 `compression`，更新 `sceneLayers: "[A-L] | M"`，设置 `embeddingNormalization: rmsnorm` 与 `noncombatMapDepth: 2`。
-  - 更新 [configs/training/rloo-all-characters.yaml](../configs/training/rloo-all-characters.yaml)：配置 `differenceGradCap: 0.2`（配合 PCGrad），核实 24 GiB Mac 下并发/批宽/内存预算安全水位。
+  - 更新 [configs/models/scene-20m-mingru-critic.yaml](https://github.com/syntaxHighlight/AutoSpire/blob/2223a121bbebad2a0bc199330b74196a654d73ac/configs/models/scene-20m-mingru-critic.yaml)：移除 `compression`，更新 `sceneLayers: "[A-L] | M"`，设置 `embeddingNormalization: rmsnorm` 与 `noncombatMapDepth: 2`。
+  - 更新 [configs/training/rloo-all-characters.yaml](https://github.com/syntaxHighlight/AutoSpire/blob/2223a121bbebad2a0bc199330b74196a654d73ac/configs/training/rloo-all-characters.yaml)：配置 `differenceGradCap: 0.2`（配合 PCGrad），核实 24 GiB Mac 下并发/批宽/内存预算安全水位。
 - **实机验证与诊断复核**：
   - 全量 `uv run --project . --locked python -m pytest -q tests/autospire` 与 `tests/kernels` 回归通过。
   - 在 24 GiB Mac 上运行实机 `autospire train --debug-validation` 短期试训（全 5 角色），核实在线与训练重算行为 logP 误差 `< 0.005`、峰值内存与吞吐健康。

@@ -6,6 +6,7 @@ _CHARACTERS = {
     "DEFECT": "故障机器人",
     "REGENT": "储君",
     "NECROBINDER": "亡灵契约师",
+    "FOOL": "愚者",
 }
 
 

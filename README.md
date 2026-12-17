@@ -24,18 +24,18 @@ Rust 原生测试使用 `python3 vendor/spire-sim/tools/build_campaign.py --test
 
 ## PyTorch 训练
 
-构建 Rust 模拟器后，在仓库根目录运行以下命令。训练从 [configs/autospire.yaml](configs/autospire.yaml) 读取默认配置（[scene-20m-mingru-critic.yaml](configs/models/scene-20m-mingru-critic.yaml) 与 [rloo-all-characters.yaml](configs/training/rloo-all-characters.yaml)）。 [Rust 训练边界](docs/engine.md#rust-训练边界) · [CLI 配置](docs/engine.md#命令配置)
+构建 Rust 模拟器后，在仓库根目录运行以下命令。训练与基准共用 [项目默认配置](configs/autospire.yaml)。[scene-l12-d256](configs/models/scene-l12-d256.yaml) 是宽度 256 的 12 层六角色模型，当前词表下总参数约 26.36M，单角色激活约 16.00M。 [Rust 训练边界](docs/engine.md#rust-训练边界) · [CLI 配置](docs/engine.md#命令配置)
 
 ```sh
 uv sync --locked
 uv run --project . --locked autospire model-info
 uv run --project . --locked --extra preview autospire preview --open
-uv run --project . --locked autospire train py-rloo-all-characters
+uv run --project . --locked autospire train scene-l12-d256
 ```
 
-项目锁定 CPython 3.14.10t。默认示例写入 `.local/runs/train/py-rloo-all-characters`。首次运行 RLOO 时使用独立实验目录，从新的优化器状态开始。用兼容的模型结构、优化器与词表重跑同一实验目录可从最近完整检查点恢复。 [运行目录](docs/engine.md#运行目录)
+项目锁定 CPython 3.14.10t。默认示例写入 `.local/runs/train/scene-l12-d256`。首次运行 RLOO 时使用独立实验目录，从新的优化器状态开始。用兼容的模型结构、优化器与词表重跑同一实验目录可从最近完整检查点恢复。 [运行目录](docs/engine.md#运行目录)
 
-[五角色训练配置](configs/training/rloo-all-characters.yaml)前 32 轮用 RLOO，之后每 7 轮 GAE 接 1 轮 RLOO。RLOO 采集 16 个开局各 4 局，GAE 让 96 个槽各采 192 个实质决策。默认按课程自适应分配角色，每 64 轮用相同的 32 个留出种子评估五个角色，共 160 局。Rich 终端显示轮次和进度，实验目录下的 `events.jsonl` 是权威事件日志，本地零依赖 Web 面板通过 `autospire dashboard` 增量直读。 [训练配置和本地面板](docs/engine.md#同步-rloo-与-gae-训练)
+[六角色训练配置](configs/training/rloo-all-characters.yaml)前 32 轮用 RLOO，之后每 7 轮 GAE 接 1 轮 RLOO。RLOO 采集 16 个开局各 4 局，GAE 让 96 个槽各采 192 个实质决策。默认按课程自适应分配角色，每 128 轮用相同的 64 个留出种子评估六个角色，共 384 局。Rich 终端显示轮次和进度，实验目录下的 `events.jsonl` 是权威事件日志，本地零依赖 Web 面板通过 `autospire dashboard` 增量直读。 [训练配置和本地面板](docs/engine.md#同步-rloo-与-gae-训练)
 
 Rust 模拟器提供[设备无关的训练批次](specs/rust-training-batches-20261212.md)。在线采样与训练重算共享轨迹中的数值输入。PyTorch 根据 `trainingMemoryBudgetMiB` 规划历史批和场景批。 [训练配置](docs/engine.md#同步-rloo-与-gae-训练)
 

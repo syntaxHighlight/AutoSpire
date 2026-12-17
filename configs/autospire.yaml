@@ -1,2 +1,2 @@
-model: models/scene-20m-mingru-critic.yaml
+model: models/scene-l12-d256.yaml
 training: training/rloo-all-characters.yaml

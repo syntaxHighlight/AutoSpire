@@ -1740,15 +1740,14 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
     from autospire.training.optimizing import muon_parameter_names
 
     torch.manual_seed(4242)
-    characters = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "SixthHero")
-    experts = CharacterExpertsConfig(layers="[C-D]", shared_width=16, expert_width=16, characters=characters)
+    experts = CharacterExpertsConfig(layers="[C-D]", shared_width=16, expert_width=16)
     model = RecipePolicy(
         16, 32, operations=("wait", "move", "use"), roles=(), heads=4, schedule="[A-D] | E",
         compute_dtype=precision, character_experts=experts,
     )
     muon_names = muon_parameter_names(model)
     for block_idx in (2, 3):
-        for char in characters:
+        for char in experts.characters:
             assert f"scene.blocks.{block_idx}.character_experts.{char}.feed_forward_in.weight" in muon_names
             assert f"scene.blocks.{block_idx}.character_experts.{char}.feed_forward_out.weight" in muon_names
             assert f"scene.blocks.{block_idx}.character_experts.{char}.feed_forward_in.bias" not in muon_names
@@ -1782,10 +1781,10 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
     # Round 0 zero-init: all characters share identical initial logits.
     p_iron_0 = model.prepare_decision(frames[0], character="CHARACTER.IRONCLAD")
     p_silent_0 = model.prepare_decision(frames[0], character="Silent")
-    p_sixth_0 = model.prepare_decision(frames[0], character="SixthHero")
-    s_iron_0, s_silent_0, s_sixth_0 = model.decisions((p_iron_0, p_silent_0, p_sixth_0), (None, None, None))
+    p_fool_0 = model.prepare_decision(frames[0], character="CHARACTER.FOOL")
+    s_iron_0, s_silent_0, s_fool_0 = model.decisions((p_iron_0, p_silent_0, p_fool_0), (None, None, None))
     np.testing.assert_allclose(s_iron_0.root_log_probs.tolist(), s_silent_0.root_log_probs.tolist(), atol=1e-6)
-    np.testing.assert_allclose(s_iron_0.root_log_probs.tolist(), s_sixth_0.root_log_probs.tolist(), atol=1e-6)
+    np.testing.assert_allclose(s_iron_0.root_log_probs.tolist(), s_fool_0.root_log_probs.tolist(), atol=1e-6)
 
     # Perturb Ironclad and Defect experts while leaving Silent untouched -> strict character isolation.
     with torch.no_grad():
@@ -1798,7 +1797,7 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
             defect.feed_forward_out.weight.fill_(-0.2)
 
     model.enable_frozen_cache()
-    batch_chars = ("CHARACTER.SILENT", "CHARACTER.IRONCLAD", "CHARACTER.DEFECT", "Silent")
+    batch_chars = ("CHARACTER.SILENT", "CHARACTER.IRONCLAD", "CHARACTER.DEFECT", "Fool")
     prepared = [
         model.prepare_decision(frame, character=char)
         for frame, char in zip(frames, batch_chars, strict=True)

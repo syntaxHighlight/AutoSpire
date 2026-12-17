@@ -26,7 +26,8 @@ def test_hybrid_benchmark_options_reach_training(
         assert config.fields["rolloutConcurrency"] == config.fields["onlineMaximumInFlight"] == groups * 4
         assert config.fields["groupsPerRound"] == groups and config.fields["rolloutBatchSize"] == 32
         assert config.curriculum is not None and config.curriculum.role_sampling is None
-        assert len(config.rollout_characters) == 5
+        assert len(config.rollout_characters) == 6 and "Fool" in config.rollout_characters
+        assert model.character_experts is not None and model.character_experts.characters == config.rollout_characters
         assert config.evaluation is not None and config.evaluation["everyRounds"] == 51
         raise Configured
 

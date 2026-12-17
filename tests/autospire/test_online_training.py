@@ -1522,6 +1522,53 @@ def test_native_mixed_rounds_pause_for_evaluation_and_resume_at_committed_phase(
     assert Path(str(commits[-1]["metrics"])).parent.name == "attempt-8"
 
 
+def test_native_six_character_experts_train_and_evaluate_with_fool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.config import CharacterExpertsConfig
+    from autospire.engine.rust_session import _library_filename
+    from autospire.training.dashboard import RunStore
+    from autospire.training.online import train_configured_online
+
+    repo = Path(__file__).resolve().parents[2]
+    if not (repo / "vendor/spire-sim/target/campaign/release" / _library_filename()).is_file():
+        pytest.skip("compiled Rust simulator not present")
+    monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
+    fields = read_config(repo / "configs/training/rloo-all-characters.yaml")
+    # Use fixed rotation to exercise every expert in both rounds, independent of the sampling seed.
+    fields.update(
+        rounds=2, trainingSeed=61782786, groupsPerRound=6, groupSize=2, rolloutConcurrency=6, rolloutBatchSize=6,
+        bootstrapRounds=1, rlooEveryRounds=2, gaeHorizon=8,
+        curriculum={**json_object(fields["curriculum"], "curriculum"), "roleSampling": None},
+        evaluation={"everyRounds": 2, "seeds": ["TEST6PANEL"], "greedy": True},
+    )
+    config = TrainingConfig.from_json(fields)
+    model = replace(
+        _default_model_config(feed_forward_width=48),
+        character_experts=CharacterExpertsConfig(layers="A", shared_width=16, expert_width=32),
+    )
+    experiment = tmp_path / "six"
+    events: list[JSONValue] = []
+    asyncio.run(train_configured_online(model, config, experiment, emit=events.append, debug_validation=True))
+
+    commits = _events_of_type(events, "rloo_round_committed")
+    assert [event["credit_mode"] for event in commits] == ["rloo", "gae"]
+    for event in commits:
+        openings = json_object(event["summary"], "summary")["by_opening"]
+        assert isinstance(openings, list)
+        assert {json_object(row, "opening")["character"] for row in openings} == {
+            f"CHARACTER.{name.upper()}" for name in config.rollout_characters
+        }
+    panels = _events_of_type(events, "rloo_evaluation")
+    assert {panel["character"] for panel in panels if panel["verified_terminal_runs"] == 1} == set(config.rollout_characters)
+    checkpoint = load_checkpoint(experiment / "checkpoints", 2)
+    assert checkpoint.metadata.optimizer_updates == 2
+    assert checkpoint.weights["scene.blocks.0.character_experts.Fool.feed_forward_out.weight"].count_nonzero().item() > 0
+    series = RunStore(experiment).get_series(["six"])["six"]
+    assert "愚者" in series["train_chars"]["floors"]
+    assert series["eval_chars"]["愚者"]["steps"] == [2]
+
+
 def test_native_gae_rotates_only_on_new_games_and_bounds_bootstrap_batches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

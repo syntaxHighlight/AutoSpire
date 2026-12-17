@@ -16,7 +16,7 @@ python3 scripts/bench_native.py --seed 202612120300 --threads 1 2 4 8 --games 64
 .venv/bin/python -m autospire.benchmark online .local/phase1/profile --seed 346005 --rounds 2 --profile-update
 ```
 
-默认使用 [20M BF16](../configs/models/scene-20m-mingru-critic.yaml) 和[五角色配置](../configs/training/rloo-all-characters.yaml)。online 保留课程配置，将评估排在实验窗口外并关闭只训练 Critic 的预热。每组 4 局。setup.json 记录环境和有效参数，benchmark.json 仅在成功后写入。采集失败、截断、重试、轮次缺失或日志互相矛盾时不报告成功吞吐。在线基准会保存真实检查点。P0 遇到失败或截断会输出不完整报告并非零退出。仅分析已完成数据时保留 events.jsonl 和 rollouts 目录。
+默认使用 [20M BF16](https://github.com/syntaxHighlight/AutoSpire/blob/45a5ddae4ce0745c066eceb839aaf85788b5bc4b/configs/models/scene-20m-mingru-critic.yaml) 和[五角色配置](https://github.com/syntaxHighlight/AutoSpire/blob/45a5ddae4ce0745c066eceb839aaf85788b5bc4b/configs/training/rloo-all-characters.yaml)。online 保留课程配置，将评估排在实验窗口外并关闭只训练 Critic 的预热。每组 4 局。setup.json 记录环境和有效参数，benchmark.json 仅在成功后写入。采集失败、截断、重试、轮次缺失或日志互相矛盾时不报告成功吞吐。在线基准会保存真实检查点。P0 遇到失败或截断会输出不完整报告并非零退出。仅分析已完成数据时保留 events.jsonl 和 rollouts 目录。
 
 ## 本机结果
 

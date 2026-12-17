@@ -35,7 +35,7 @@
 ### 1. 保留的最小 CLI 与配置契约
 - **保留子命令**：`train`、`dashboard`、`model-info`、`preview`、`restore-checkpoint`、`collect`（仅诊断随机策略冒烟，去除 `--checkpoint`、`--rng-mode` 和原生归档写出）。
 - **删除子命令**：`inspect-frame`、`profile`、`record`、`replay`。
-- **配置文件**：仅保留 [autospire.yaml](../configs/autospire.yaml)、[scene-20m-mingru-critic.yaml](../configs/models/scene-20m-mingru-critic.yaml) 与 [rloo-all-characters.yaml](../configs/training/rloo-all-characters.yaml)；删除 `rloo-critic.yaml`、`rloo-local-256.yaml` 与 `configs/.DS_Store`。
+- **配置文件**：仅保留 [autospire.yaml](https://github.com/syntaxHighlight/AutoSpire/blob/f55ab44a3523cbe9bbbba9379bb3ae2c27f9defd/configs/autospire.yaml)、[scene-20m-mingru-critic.yaml](https://github.com/syntaxHighlight/AutoSpire/blob/f55ab44a3523cbe9bbbba9379bb3ae2c27f9defd/configs/models/scene-20m-mingru-critic.yaml) 与 [rloo-all-characters.yaml](https://github.com/syntaxHighlight/AutoSpire/blob/f55ab44a3523cbe9bbbba9379bb3ae2c27f9defd/configs/training/rloo-all-characters.yaml)；删除 `rloo-critic.yaml`、`rloo-local-256.yaml` 与 `configs/.DS_Store`。
 - **配置强契约与默认值**：
   - `ModelConfig.critic` 为必填配置，移除 `critic: None` 与 `critic.layers == 0` 池化分支；`sceneLayers` 竖线右侧独立后继块不再允许复用左侧主干块；保留 `precision: bfloat16 | float32`。
   - 训练优化器统一为 Moonlight Muon（隐藏线性层用 Muon，其余参数用伴随 AdamW），移除纯 `adam` 分支；默认 `policyReduction: balancedByPhase`、`criticValueReduction: balancedByPhase`；启用 `maxPolicyLag > 0` 或 `updateEpochs > 1` 时必须配置正的 `ppoClipEpsilon`，彻底删除 RL v1 单侧 detached 截断。

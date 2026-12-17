@@ -4,7 +4,7 @@
 
 ## 1. 问题陈述
 
-在 Apple M4 Pro（14 核 CPU / 24 GiB 统一内存）上使用现行 26M 参数五角色默认配置（[scene-20m-mingru-critic.yaml](../configs/models/scene-20m-mingru-critic.yaml) 与 [rloo-all-characters.yaml](../configs/training/rloo-all-characters.yaml)）运行整局 RLOO 训练时，268 轮累计墙钟 8,632.2 s（2.40 h），其中更新阶段占 **84.6%**（7,305.1 s，近 50 轮中位 34.35 s/轮），每 32 轮一次的 160 局留出评估占 **12.9%**（1,116.7 s，第 256 轮已涨至 187.8 s）。
+在 Apple M4 Pro（14 核 CPU / 24 GiB 统一内存）上使用当时的 26M 参数五角色默认配置（[scene-20m-mingru-critic.yaml](https://github.com/syntaxHighlight/AutoSpire/blob/9d774ddb30e677c8ea03d972eae872ef3fdd78be/configs/models/scene-20m-mingru-critic.yaml) 与 [rloo-all-characters.yaml](https://github.com/syntaxHighlight/AutoSpire/blob/9d774ddb30e677c8ea03d972eae872ef3fdd78be/configs/training/rloo-all-characters.yaml)）运行整局 RLOO 训练时，268 轮累计墙钟 8,632.2 s（2.40 h），其中更新阶段占 **84.6%**（7,305.1 s，近 50 轮中位 34.35 s/轮），每 32 轮一次的 160 局留出评估占 **12.9%**（1,116.7 s，第 256 轮已涨至 187.8 s）。
 
 基于第 267 轮检查点的本地同步剖析（8 组 × 4 局、5,802 决策）证实了四类明确的性能瓶颈：
 
