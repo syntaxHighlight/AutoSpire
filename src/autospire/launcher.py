@@ -1,19 +1,10 @@
-# /// script
-# requires-python = ">=3.12"
-# dependencies = []
-# ///
-"""Run one AutoSpire command locally or on Colab.
+"""Device selection and remote Colab execution for the unified `autospire` CLI.
 
-    uv run launch.py --gpu local -- train R1
-    uv run launch.py --gpu A100:high-mem,A100,L4 --max-retries 6 -- train R1
-    uv run launch.py --session my-vm -- resume R1
-    uv run launch.py --gpu L4 -- bench online sample --rounds 10
-    uv run launch.py --gpu G4 --keep-session -- bench online sample --rounds 10
-
-Install the official CLI and sign in once with 'colab sessions'. New sessions
-mount Drive and are released on exit unless --keep-session is passed. An explicit
-session stays under your control.
+Uses only the Python standard library so controller-only installs (`uv run --no-default-groups`)
+can dispatch Colab jobs without installing PyTorch or building the Rust simulator.
 """
+
+from __future__ import annotations
 
 import argparse
 import fcntl
@@ -32,7 +23,7 @@ from time import sleep
 from typing import Never
 from uuid import uuid4
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def load_dotenv(path: Path) -> None:
@@ -47,15 +38,14 @@ def load_dotenv(path: Path) -> None:
         if "=" not in line:
             continue
         key, _, value = line.partition("=")
-        key = key.strip()
-        value = value.strip()
+        key, value = key.strip(), value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
             value = value[1:-1]
         if key and value:
             os.environ.setdefault(key, value)
 
 
-def targets(value: str) -> tuple[str, ...]:
+def parse_gpu_targets(value: str) -> tuple[str, ...]:
     items = tuple(item.strip().lower() for item in value.split(","))
     if "local" in items:
         if len(items) != 1:
@@ -63,10 +53,19 @@ def targets(value: str) -> tuple[str, ...]:
         return items
     for item in items:
         if not re.fullmatch(r"l4|(?:a100|h100|g4)(?::high-mem)?", item):
-            raise argparse.ArgumentTypeError(f"invalid GPU {item!r}, use L4, A100[:high-mem], H100 or G4")
+            raise argparse.ArgumentTypeError(f"invalid GPU {item!r}, use local, L4, A100[:high-mem], H100 or G4")
     if len(set(items)) != len(items):
         raise argparse.ArgumentTypeError("use distinct GPUs")
     return items
+
+
+def is_remote_storage(value: str | None) -> bool:
+    if not value:
+        return False
+    raw = value.strip()
+    if raw.startswith("rclone:"):
+        return True
+    return not raw.startswith(("/", ".", "~")) and bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{1,}:.*", raw))
 
 
 def allocated(name: str) -> bool:
@@ -130,7 +129,7 @@ def release(session: str) -> None:
     print(f"Check GPU release manually: colab stop -s {session}", file=sys.stderr)
 
 
-def local(command: list[str]) -> Never:
+def run_local(command: list[str]) -> Never:
     # Serialize shared builds, then give the trainer direct ownership of Ctrl+C.
     lock = ROOT / ".local/runtime/prepare.lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
@@ -141,16 +140,7 @@ def local(command: list[str]) -> Never:
     os.execv(".venv/bin/autospire", ["autospire", *command])
 
 
-def _is_remote_storage(value: str | None) -> bool:
-    if not value:
-        return False
-    raw = value.strip()
-    if raw.startswith("rclone:"):
-        return True
-    return not raw.startswith(("/", ".", "~")) and bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{1,}:.*", raw))
-
-
-def execute(session: str, ref: str, command: list[str], *, storage: str | None = None) -> int:
+def execute_colab(session: str, ref: str, command: list[str], *, storage: str | None = None) -> int:
     # The CLI transports data as JSON. No shell interpolation or generated program.
     job = json.dumps([ref, command])
     argv = ["colab", "exec", "-s", session, "--timeout", "0", "--env", f"AUTOSPIRE_JOB={job}"]
@@ -175,72 +165,57 @@ def execute(session: str, ref: str, command: list[str], *, storage: str | None =
         return process.wait()
 
 
-def main(argv: list[str] | None = None) -> int:
-    load_dotenv(ROOT / ".env")
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
-    device = parser.add_mutually_exclusive_group()
-    device.add_argument("--gpu", type=targets, default=("l4",), help="local or an ordered list of Colab GPUs, default L4")
-    device.add_argument("-s", "--session", help="use an existing session with Drive mounted, without stopping it")
-    parser.add_argument("--ref", default="main", help="pushed Git ref for Colab, default main")
-    parser.add_argument(
-        "--storage",
-        default=os.environ.get("AUTOSPIRE_STORAGE") or None,
-        help="remote storage target for Colab (e.g. r2:autospire); skips Google Drive mount when set",
-    )
-    parser.add_argument("--keep-session", action="store_true", help="keep the newly allocated Colab session running after exit")
-    parser.add_argument("--max-retries", type=int, default=15, help="total GPU request limit, default 15")
-    parser.add_argument("--retry-delay", type=float, default=5.0, help="seconds to wait after a full GPU round fails, default 5")
-    parser.add_argument("--request-timeout", type=float, help="seconds per allocation request, default COLAB_CLI_REQUEST_TIMEOUT or 180")
-    parser.add_argument("command", nargs=argparse.REMAINDER, help="-- followed by the autospire command and all its arguments")
-    args = parser.parse_args(argv)
-    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+def dispatch(
+    *,
+    gpu: tuple[str, ...] | None,
+    session: str | None,
+    keep_session: bool,
+    ref: str,
+    max_retries: int,
+    retry_delay: float,
+    request_timeout: float | None,
+    storage: str | None,
+    command: list[str],
+) -> int:
     if not command:
-        parser.error("expected -- COMMAND [ARGS...]")
-    remote_storage = args.storage if _is_remote_storage(args.storage) else None
-    if args.session is not None:
-        if args.keep_session:
-            parser.error("--keep-session cannot be used with --session")
-        if not args.session.strip():
-            parser.error("expected a non-empty session name")
-        return execute(args.session, args.ref, command, storage=remote_storage)
-    if args.gpu == ("local",):
-        if args.keep_session:
-            parser.error("--keep-session requires a Colab GPU")
-        return local(command)
+        raise ValueError("expected a command to run (e.g. train, resume, eval, bench)")
+    remote_storage = storage if is_remote_storage(storage) else None
+    if session is not None:
+        if gpu is not None:
+            raise ValueError("--session cannot be used with --gpu")
+        if keep_session:
+            raise ValueError("--keep-session cannot be used with --session")
+        if not session.strip():
+            raise ValueError("expected a non-empty session name")
+        return execute_colab(session, ref, command, storage=remote_storage)
+    assert gpu is not None
+    if gpu == ("local",):
+        if keep_session:
+            raise ValueError("--keep-session requires a Colab GPU")
+        return run_local(command)
     try:
-        timeout = args.request_timeout if args.request_timeout is not None else float(os.getenv("COLAB_CLI_REQUEST_TIMEOUT") or 180)
-    except ValueError:
-        parser.error("COLAB_CLI_REQUEST_TIMEOUT must be numeric")
-    if args.max_retries < 1 or not math.isfinite(timeout) or timeout <= 0:
-        parser.error("request count and timeout must be positive and finite")
-    if not math.isfinite(args.retry_delay) or args.retry_delay < 0:
-        parser.error("retry delay must be non-negative and finite")
-    session = acquire(args.gpu, args.max_retries, timeout, args.retry_delay)
+        timeout = request_timeout if request_timeout is not None else float(os.getenv("COLAB_CLI_REQUEST_TIMEOUT") or 180)
+    except ValueError as error:
+        raise ValueError("COLAB_CLI_REQUEST_TIMEOUT must be numeric") from error
+    if max_retries < 1 or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("request count and timeout must be positive and finite")
+    if not math.isfinite(retry_delay) or retry_delay < 0:
+        raise ValueError("retry delay must be non-negative and finite")
+    allocated_session = acquire(gpu, max_retries, timeout, retry_delay)
     ready = False
     try:
         if remote_storage is None:
-            subprocess.run(["colab", "drivemount", "-s", session, "/content/drive"], check=True)
+            subprocess.run(["colab", "drivemount", "-s", allocated_session, "/content/drive"], check=True)
         ready = True
-        return execute(session, args.ref, command, storage=remote_storage)
+        return execute_colab(allocated_session, ref, command, storage=remote_storage)
     finally:
-        if args.keep_session and ready:
+        if keep_session and ready:
             print(
-                f"Keeping session {session}.\n"
-                f"Reuse:   uv run launch.py --session {session} -- <command>\n"
-                f"Release: colab stop -s {session}",
+                f"Keeping session {allocated_session}.\n"
+                f"Reuse:   autospire --session {allocated_session} <command>\n"
+                f"Release: colab stop -s {allocated_session}",
                 file=sys.stderr,
                 flush=True,
             )
         else:
-            release(session)
-
-
-if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except KeyboardInterrupt:
-        sys.exit(130)
-    except subprocess.CalledProcessError as error:
-        sys.exit(error.returncode)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        sys.exit(str(error))
+            release(allocated_session)

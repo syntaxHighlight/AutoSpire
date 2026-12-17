@@ -6,13 +6,7 @@ requires-python = "==3.14.*"
 name = "autospire"
 version = "0.1.0"
 source = { editable = "." }
-dependencies = [
-    { name = "numpy" },
-    { name = "protobuf-py" },
-    { name = "rich" },
-    { name = "ruamel-yaml" },
-    { name = "torch" },
-]
+default-groups = ["dev", "train"]
 
 [package.optional-dependencies]
 preview = [
@@ -31,16 +25,16 @@ planning-oracle = [
 profiling = [
     { name = "viztracer" },
 ]
+train = [
+    { name = "numpy" },
+    { name = "protobuf-py" },
+    { name = "rich" },
+    { name = "ruamel-yaml" },
+    { name = "torch" },
+]
 
 [package.metadata]
-requires-dist = [
-    { name = "netron", marker = "extra == 'preview'", specifier = "==9.3.8" },
-    { name = "numpy", specifier = "==2.5.5" },
-    { name = "protobuf-py", specifier = "==0.7.0" },
-    { name = "rich", specifier = "==15.0.0" },
-    { name = "ruamel-yaml", specifier = "==0.19.1" },
-    { name = "torch", specifier = "==2.15.0" },
-]
+requires-dist = [{ name = "netron", marker = "extra == 'preview'", specifier = "==9.3.8" }]
 provides-extras = ["preview"]
 
 [package.metadata.requires-dev]
@@ -51,6 +45,13 @@ dev = [
 ]
 planning-oracle = [{ name = "z3-solver", specifier = "==5.4.1.0" }]
 profiling = [{ name = "viztracer", specifier = "==1.1.1" }]
+train = [
+    { name = "numpy", specifier = "==2.5.5" },
+    { name = "protobuf-py", specifier = "==0.7.0" },
+    { name = "rich", specifier = "==15.0.0" },
+    { name = "ruamel-yaml", specifier = "==0.19.1" },
+    { name = "torch", specifier = "==2.15.0" },
+]
 
 [[package]]
 name = "colorama"

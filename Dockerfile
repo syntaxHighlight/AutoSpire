@@ -50,7 +50,6 @@ RUN --mount=type=cache,target=/opt/cargo/registry \
 COPY src src
 COPY configs configs
 COPY scripts scripts
-COPY launch.py ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --project . --locked --no-dev --python "$(cat .python-version)"
 
@@ -108,7 +107,7 @@ COPY --from=builder /workspace/AutoSpire/.venv /workspace/AutoSpire/.venv
 COPY --from=builder /workspace/AutoSpire/src /workspace/AutoSpire/src
 COPY --from=builder /workspace/AutoSpire/configs /workspace/AutoSpire/configs
 COPY --from=builder /workspace/AutoSpire/scripts /workspace/AutoSpire/scripts
-COPY --from=builder /workspace/AutoSpire/launch.py /workspace/AutoSpire/pyproject.toml /workspace/AutoSpire/uv.lock /workspace/AutoSpire/.python-version /workspace/AutoSpire/
+COPY --from=builder /workspace/AutoSpire/pyproject.toml /workspace/AutoSpire/uv.lock /workspace/AutoSpire/.python-version /workspace/AutoSpire/
 COPY --from=builder /opt/native/ /workspace/AutoSpire/vendor/spire-sim/target/campaign/release/
 
 WORKDIR /workspace/AutoSpire

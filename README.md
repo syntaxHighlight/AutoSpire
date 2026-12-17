@@ -11,19 +11,22 @@
 
 ## 一条命令启动训练
 
-安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 后从仓库根目录运行。首次本地启动会准备 Python、PyTorch 和 Rust 模拟器，需要联网以及 Git、Bash、`curl`、`patch` 和系统编译工具。
+安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 后从仓库根目录统一通过 `autospire` 执行所有操作。纯控制端可加 `--no-default-groups` 跳过 PyTorch 与开发依赖。
 
 ```sh
-uv run launch.py --gpu local -- train R1
+# 本机准备环境并训练
+uv run autospire --gpu local train R1
+
+# 按顺序申请 Colab 显卡（配置 .env 后自动走 R2 并跳过 Drive 授权）
+uv run --no-default-groups autospire --gpu G4,A100,L4 --max-retries 6 --request-timeout 60 train R1
+
+# 续训、评估、基准、面板与存储管理均共用同一入口
+uv run --no-default-groups autospire --gpu L4 resume R1
+uv run --no-default-groups autospire storage ls
+uv run --no-default-groups autospire dashboard --open
 ```
 
-Colab 首次使用时运行 `uv tool install google-colab-cli==0.8.1`，再运行 `colab sessions` 登录。之后可以按顺序申请高内存 A100、普通 A100、L4，获分配后按提示授权挂载 Drive。
-
-```sh
-uv run launch.py --gpu A100:high-mem,A100,L4 --max-retries 6 --request-timeout 60 -- train R1
-```
-
-[启动器](launch.py)只负责选择设备和准备环境，`--` 后统一接 `autospire` 业务命令（`train`、`resume`、`eval`、`bench`、`dashboard`、`storage`）。本机训练须单独指定 `--gpu local`；配置 `.env` 后可直接用 R2 统一存储并跳过 Colab Drive 授权。 [设备选择与 Colab](docs/colab.md#选择训练设备) · [Docker 与 AutoDL](docs/docker.md) · [R2 存储与在线面板](docs/r2-dashboard.md)
+Colab 首次使用时运行 `uv tool install google-colab-cli==0.8.1`，再运行 `colab sessions` 登录。[设备选择与 Colab](docs/colab.md#选择训练设备) · [Docker 与 AutoDL](docs/docker.md) · [R2 存储与在线面板](docs/r2-dashboard.md)
 
 在线训练使用 `autospire train`，按轮交替使用同种子整局 RLOO 与固定长度双时间尺度 GAE。两者共享策略、特权 Critic 和优化器。模型形状和训练参数分别配置。 [训练与恢复](docs/engine.md#同步-rloo-与-gae-训练)
 

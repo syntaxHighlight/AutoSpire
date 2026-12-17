@@ -238,23 +238,70 @@ def _train(model: Path, training: Path, directory: Path, mirror: object, debug: 
         ))
 
 
-def _load_dotenv(path: Path) -> None:
-    if not path.is_file():
-        return
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
+def _try_launcher(argv: list[str]) -> int | None:
+    """Handle top-level --gpu / --session dispatch before importing any training modules."""
+    from autospire.launcher import dispatch, parse_gpu_targets
+
+    launcher_flags = {"--gpu", "-s", "--session", "--keep-session", "--ref", "--max-retries", "--retry-delay", "--request-timeout"}
+    if not any(tok == flag or tok.startswith(flag + "=") for tok in argv for flag in launcher_flags):
+        return None
+    if argv and argv[0] in ("-h", "--help"):
+        return None
+
+    # Split leading launcher options from the forwarded autospire command (optional '--' separator).
+    prefix: list[str] = []
+    command: list[str] = []
+    i = 0
+    takes_value = {"--gpu", "-s", "--session", "--ref", "--max-retries", "--retry-delay", "--request-timeout", "--storage"}
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            command = argv[i + 1:]
+            break
+        if tok in takes_value:
+            prefix.append(tok)
+            if i + 1 < len(argv):
+                prefix.append(argv[i + 1])
+                i += 2
+                continue
+            i += 1
             continue
-        if line.startswith("export "):
-            line = line[7:].strip()
-        if "=" not in line:
+        if any(tok.startswith(f + "=") for f in takes_value) or tok == "--keep-session":
+            prefix.append(tok)
+            i += 1
             continue
-        key, _, value = line.partition("=")
-        key, value = key.strip(), value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        if key and value:
-            os.environ.setdefault(key, value)
+        command = argv[i:]
+        break
+
+    lp = argparse.ArgumentParser(prog="autospire", add_help=False, allow_abbrev=False)
+    device = lp.add_mutually_exclusive_group()
+    device.add_argument("--gpu", type=parse_gpu_targets)
+    device.add_argument("-s", "--session")
+    lp.add_argument("--keep-session", action="store_true")
+    lp.add_argument("--ref", default="main")
+    lp.add_argument("--max-retries", type=int, default=15)
+    lp.add_argument("--retry-delay", type=float, default=5.0)
+    lp.add_argument("--request-timeout", type=float)
+    lp.add_argument("--storage", default=os.environ.get("AUTOSPIRE_STORAGE") or None)
+    largs = lp.parse_args(prefix)
+    if largs.gpu is None and largs.session is None:
+        lp.error("launcher options (--keep-session, --ref, --max-retries, --retry-delay, --request-timeout) require --gpu or --session")
+    if largs.gpu == ("local",) and largs.storage and "--storage" not in command:
+        command = ["--storage", largs.storage, *command]
+    try:
+        return dispatch(
+            gpu=largs.gpu,
+            session=largs.session,
+            keep_session=largs.keep_session,
+            ref=largs.ref,
+            max_retries=largs.max_retries,
+            retry_delay=largs.retry_delay,
+            request_timeout=largs.request_timeout,
+            storage=largs.storage,
+            command=command,
+        )
+    except ValueError as error:
+        lp.error(str(error))
 
 
 def _storage_command(args: argparse.Namespace) -> int:
@@ -313,9 +360,22 @@ def _storage_command(args: argparse.Namespace) -> int:
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    _load_dotenv(Path(".env"))
+    from autospire.launcher import load_dotenv
+
+    load_dotenv(Path(".env"))
+    raw_argv = list(sys.argv[1:] if arguments is None else arguments)
+    if (dispatched := _try_launcher(raw_argv)) is not None:
+        return dispatched
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     parser = argparse.ArgumentParser(prog="autospire", allow_abbrev=False)
+    device_group = parser.add_argument_group("device dispatch (optional, place before subcommand)")
+    device_group.add_argument("--gpu", help="local or ordered Colab GPUs (e.g. G4,A100,L4)")
+    device_group.add_argument("-s", "--session", help="reuse an existing Colab session without stopping it")
+    device_group.add_argument("--keep-session", action="store_true", help="keep a newly allocated Colab session running")
+    device_group.add_argument("--ref", default="main", help="pushed Git ref for Colab (default: main)")
+    device_group.add_argument("--max-retries", type=int, default=15, help="total Colab GPU request limit (default: 15)")
+    device_group.add_argument("--retry-delay", type=float, default=5.0, help="seconds between failed GPU rounds (default: 5)")
+    device_group.add_argument("--request-timeout", type=float, help="seconds per Colab allocation request (default: 180)")
     parser.add_argument(
         "--storage",
         default=os.environ.get("AUTOSPIRE_STORAGE") or None,
@@ -375,7 +435,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         command.add_argument("--model", type=Path, help="override the project model configuration")
     for command in (collect, train):
         command.add_argument("--training", type=Path, help="override the project training configuration")
-    args, remaining = parser.parse_known_args(arguments)
+    args, remaining = parser.parse_known_args(raw_argv)
     if args.command == "bench":
         from autospire import benchmark
         from autospire.storage import RcloneBackend, parse_storage

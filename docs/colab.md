@@ -1,6 +1,6 @@
 # 本机与 Colab 训练
 
-在仓库根目录用 [launch.py](../launch.py) 选择设备。分隔符 `--` 前面是启动选项，后面是完整的 `autospire` 命令。模型、课程、恢复和评估参数只由训练 CLI 解析。Rust 模拟器、PyTorch 采样和训练更新在选中的同一台机器上运行。[部署决定](adr/0009-colab-colocated-online-training.md)
+在仓库根目录统一通过 `autospire` 选择设备并运行训练、续训、评估、基准和存储管理（设备调度由 [launcher.py](../src/autospire/launcher.py) 独立承担）。纯控制端使用 `uv run --no-default-groups autospire ...` 即可零 PyTorch 依赖启动。Rust 模拟器、PyTorch 采样和训练更新在选中的同一台机器上运行。[部署决定](adr/0009-colab-colocated-online-training.md)
 
 ## 首次准备
 
@@ -19,16 +19,16 @@ colab sessions
 
 ```sh
 # 只用本机，自动选 CUDA 或 CPU，也可设置 AUTOSPIRE_DEVICE
-uv run launch.py --gpu local -- train local-demo
+uv run autospire --gpu local train local-demo
 
-# 默认申请 L4。新会话按终端提示授权 Drive，命令结束自动释放
-uv run launch.py -- train R1
+# 申请 L4（未配置 R2 时按终端提示授权 Drive，命令结束自动释放）
+uv run --no-default-groups autospire --gpu L4 train R1
 
 # 高内存 A100、普通 A100、L4，最多循环两轮。六次申请均失败时退出
-uv run launch.py --gpu A100:high-mem,A100,L4 --max-retries 6 --request-timeout 60 -- train R2
+uv run --no-default-groups autospire --gpu A100:high-mem,A100,L4 --max-retries 6 --request-timeout 60 train R2
 
 # 保留主 CLI 的项目配置和单项覆盖
-uv run launch.py --gpu L4 -- --config configs/autospire.yaml train R3 --model configs/models/scene-l12-d256.yaml
+uv run --no-default-groups autospire --gpu L4 -- --config configs/autospire.yaml train R3 --model configs/models/scene-l12-d256.yaml
 ```
 
 - 本机训练须单独指定 `--gpu local`。`local` 与 Colab 显卡混用时，启动器会在发出请求前报错。
@@ -41,9 +41,9 @@ uv run launch.py --gpu L4 -- --config configs/autospire.yaml train R3 --model co
 ## 持久化与跨机续训
 
 ```sh
-uv run launch.py --gpu local -- resume local-demo
-uv run launch.py --gpu A100,L4 -- resume R1
-uv run launch.py --gpu L4 -- eval R1 --count 32 --character Ironclad --character Silent --greedy
+uv run autospire --gpu local resume local-demo
+uv run --no-default-groups autospire --gpu A100,L4 resume R1
+uv run --no-default-groups autospire --gpu L4 eval R1 --count 32 --character Ironclad --character Silent --greedy
 ```
 
 | 存储位置 | 检查点 | 事件和评估 |
@@ -56,7 +56,7 @@ uv run launch.py --gpu L4 -- eval R1 --count 32 --character Ironclad --character
 本机和 Drive 的同名实验默认独立。跨机续训时确保只有一个写入会话，且上一台机器已经完成同步。本机已挂载 Drive 时可以显式指定持久化根目录。
 
 ```sh
-uv run launch.py --gpu local -- --storage "/mnt/drive/MyDrive/AutoSpire" resume R1
+uv run autospire --gpu local --storage "/mnt/drive/MyDrive/AutoSpire" resume R1
 ```
 
 单独指定某个检查点目录时可改用 `autospire resume R1 --checkpoint-store PATH`，该选项与 `--storage` 互斥。详细的检查点和训练配置约定见[引擎文档](engine.md#训练面板调试与检查点恢复)。
@@ -67,10 +67,10 @@ uv run launch.py --gpu local -- --storage "/mnt/drive/MyDrive/AutoSpire" resume 
 
 ```sh
 # 纯控制端无需同步训练依赖
-PYTHONPATH=src uv run --no-project python -m autospire.cli dashboard --open
+uv run --no-default-groups autospire dashboard --open
 
-# 标准基准参数直接传给 autospire bench，摘要归档到 Drive 的 AutoSpire/bench/<输出名>/
-uv run launch.py --gpu L4 -- bench online trial-01 --rounds 10 --fixed-openings --gpu-telemetry
+# 标准基准参数直接传给 autospire bench，摘要归档到 Drive 或 R2 的 bench/<输出名>/
+uv run --no-default-groups autospire --gpu L4 bench online trial-01 --rounds 10 --fixed-openings --gpu-telemetry
 ```
 
 在线基准、冻结策略基准和时间线诊断都按输出目录名归档。每次使用新名称，已有同名归档时会在测量前退出。归档包含配置、测量结果、事件以及按需生成的 GPU 摘要和性能分析表。权重和逐轮原始数据留在执行机。
@@ -79,10 +79,10 @@ uv run launch.py --gpu L4 -- bench online trial-01 --rounds 10 --fixed-openings 
 
 ```sh
 # 轮询申请并在基准结束后保留会话
-uv run launch.py --gpu G4,A100 --keep-session -- bench online trial-02 --rounds 10 --fixed-openings --gpu-telemetry
+uv run --no-default-groups autospire --gpu G4,A100 --keep-session bench online trial-02 --rounds 10 --fixed-openings --gpu-telemetry
 
 # 使用终端打印的会话名继续复用，用完后手动释放
-uv run launch.py --session <会话名> -- train R1
+uv run --no-default-groups autospire --session <会话名> train R1
 colab stop -s <会话名>
 ```
 
@@ -91,7 +91,7 @@ colab stop -s <会话名>
 ```sh
 colab new -s lab --gpu L4
 colab drivemount -s lab /content/drive
-uv run launch.py --session lab -- bench online trial-02 --rounds 10
+uv run --no-default-groups autospire --session lab bench online trial-02 --rounds 10
 colab download -s lab /content/autospire/trial-02/benchmark.json ./trial-02.json
 colab stop -s lab
 ```

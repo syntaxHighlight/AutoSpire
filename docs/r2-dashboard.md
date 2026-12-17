@@ -27,9 +27,9 @@ export RCLONE_CONFIG_R2_NO_CHECK_BUCKET="true"
   autospire --storage r2:autospire bench online autodl-gae-01 --rounds 10 --bootstrap-rounds 0 --rloo-every-rounds 0 --fixed-openings --gpu-telemetry
   ```
 - **Colab（跳过 Google Drive 授权，全自动无人值守）**：
-  只要本机已设置上述 `AUTOSPIRE_STORAGE` 和 `RCLONE_CONFIG_R2_*` 环境变量（或显式传 `--storage r2:autospire`），[launch.py](../launch.py) 会自动跳过 `colab drivemount` 并将 `RCLONE_CONFIG_*` 透传到 VM：
+  只要本机已设置上述 `AUTOSPIRE_STORAGE` 和 `RCLONE_CONFIG_R2_*`（可直接写入 `.env`）或显式传 `--storage r2:autospire`，`autospire` 会自动跳过 `colab drivemount` 并将 `RCLONE_CONFIG_*` 透传到 VM：
   ```sh
-  uv run launch.py --gpu G4,A100,L4 --storage r2:autospire -- resume R1
+  uv run --no-default-groups autospire --gpu G4,A100,L4 --storage r2:autospire resume R1
   ```
 - **本机**：安装 `rclone` 后同样可直接用 `--storage r2:autospire`（或显式前缀 `--storage rclone:r2:autospire`）参与续训和评估。
 

@@ -10,18 +10,19 @@ from unittest.mock import Mock
 
 import pytest
 
+from autospire import cli, launcher
 from autospire.training.dashboard import RunStore
 
 with pytest.MonkeyPatch.context() as imports:
     imports.syspath_prepend(Path(__file__).resolve().parents[2])
-    import launch
     from scripts.colab_vm import run_vm
 
 
 @pytest.fixture
 def controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(launch, "ROOT", tmp_path)
-    monkeypatch.setattr(launch, "sleep", lambda _: None)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(launcher, "ROOT", tmp_path)
+    monkeypatch.setattr(launcher, "sleep", lambda _: None)
     monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("COLAB_CLI_REQUEST_TIMEOUT", "8")
@@ -65,7 +66,7 @@ def test_gpu_cycle_forwards_argv_once_and_releases(controller: Path, monkeypatch
     monkeypatch.setenv("GRANT", "5")
     monkeypatch.setenv("EXPECTED_TIMEOUT", "7.5")
     cmd = ["--config", "space file.yaml", "eval", "R1", "--character", "Fool", "--character", "Silent", "--greedy"]
-    assert launch.main(["--gpu", "L4,A100:high-mem,A100", "--request-timeout", "7.5", "--ref", "x", "--", *cmd]) == 0
+    assert cli.main(["--gpu", "L4,A100:high-mem,A100", "--request-timeout", "7.5", "--ref", "x", "--", *cmd]) == 0
     calls = commands(controller)
     assert [c[0] for c in calls] == ["new"] * 5 + ["drivemount", "exec", "stop"]
     assert [c[3:] for c in calls[:5]] == [
@@ -89,17 +90,17 @@ def test_failure_after_allocation_never_replays_the_command(
 ) -> None:
     monkeypatch.setenv("FAIL", action)
     if action == "exec":
-        assert launch.main(["--gpu", "L4,A100", "--", "resume", "R1"]) == 4
+        assert cli.main(["--gpu", "L4,A100", "resume", "R1"]) == 4
     else:
         with pytest.raises(subprocess.CalledProcessError):
-            launch.main(["--gpu", "L4,A100", "--", "resume", "R1"])
+            cli.main(["--gpu", "L4,A100", "resume", "R1"])
     steps = [c[0] for c in commands(controller)]
     assert steps == ["new", "drivemount"] + (["exec"] if action == "exec" else []) + ["stop"]
 
 
 def test_borrowed_session_is_never_stopped(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NO_EVENTS", "1")
-    assert launch.main(["-s", "mine", "--", "model-info"]) == 0
+    assert cli.main(["-s", "mine", "model-info"]) == 0
     command, = commands(controller)
     assert command[:3] == ["exec", "-s", "mine"]
     assert not (controller / ".local/runs/train").exists()
@@ -111,7 +112,7 @@ def test_keep_session_skips_release_after_mount(
 ) -> None:
     if fail_exec:
         monkeypatch.setenv("FAIL", "exec")
-    code = launch.main(["--gpu", "G4", "--keep-session", "--", "bench", "online", "trial-01", "--rounds", "10"])
+    code = cli.main(["--gpu", "G4", "--keep-session", "bench", "online", "trial-01", "--rounds", "10"])
     assert code == (4 if fail_exec else 0)
     calls = commands(controller)
     assert [c[0] for c in calls] == ["new", "drivemount", "exec"]
@@ -124,7 +125,7 @@ def test_keep_session_skips_release_after_mount(
 def test_keep_session_still_releases_if_drivemount_fails(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FAIL", "drivemount")
     with pytest.raises(subprocess.CalledProcessError):
-        launch.main(["--gpu", "G4", "--keep-session", "--", "bench", "online", "trial-01"])
+        cli.main(["--gpu", "G4", "--keep-session", "bench", "online", "trial-01"])
     assert [c[0] for c in commands(controller)] == ["new", "drivemount", "stop"]
 
 
@@ -133,7 +134,7 @@ def test_remote_storage_skips_drivemount_and_forwards_rclone_env(
 ) -> None:
     monkeypatch.setenv("RCLONE_CONFIG_R2_TYPE", "s3")
     monkeypatch.setenv("RCLONE_CONFIG_R2_PROVIDER", "Cloudflare")
-    assert launch.main(["--gpu", "L4", "--storage", "r2:autospire", "--", "resume", "R1"]) == 0
+    assert cli.main(["--gpu", "L4", "--storage", "r2:autospire", "resume", "R1"]) == 0
     calls = commands(controller)
     assert [c[0] for c in calls] == ["new", "exec", "stop"]
     exec_call = calls[1]
@@ -143,6 +144,7 @@ def test_remote_storage_skips_drivemount_and_forwards_rclone_env(
 
 
 def test_dotenv_loaded_without_overriding_existing_env(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(controller)
     (controller / ".env").write_text(
         '# comment\nAUTOSPIRE_STORAGE=r2:autospire\nexport RCLONE_CONFIG_R2_TYPE="s3"\nRCLONE_CONFIG_R2_ACL=private\n',
         encoding="utf-8",
@@ -151,7 +153,7 @@ def test_dotenv_loaded_without_overriding_existing_env(controller: Path, monkeyp
     monkeypatch.delenv("RCLONE_CONFIG_R2_TYPE", raising=False)
     monkeypatch.setenv("RCLONE_CONFIG_R2_ACL", "custom")
     try:
-        assert launch.main(["--gpu", "L4", "--", "resume", "R1"]) == 0
+        assert cli.main(["--gpu", "L4", "resume", "R1"]) == 0
         calls = commands(controller)
         assert [c[0] for c in calls] == ["new", "exec", "stop"]
         assert "AUTOSPIRE_STORAGE=r2:autospire" in calls[1]
@@ -164,7 +166,7 @@ def test_dotenv_loaded_without_overriding_existing_env(controller: Path, monkeyp
 
 def test_timeout_checks_only_the_requested_session(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TIMEOUT", "yes")
-    assert launch.main(["--gpu", "G4,L4", "--", "train", "R"]) == 0
+    assert cli.main(["--gpu", "G4,L4", "train", "R"]) == 0
     calls = commands(controller)
     assert [c[0] for c in calls] == ["new", "sessions", "drivemount", "exec", "stop"]
     assert {c[2] for c in calls[2:]} == {calls[0][2]}
@@ -176,7 +178,7 @@ def test_unnamed_assignment_never_starts_another_job(controller: Path, monkeypat
     monkeypatch.setenv("FAILURE", failure)
     monkeypatch.setenv("SESSION", "?")
     with pytest.raises(SystemExit, match="Cannot confirm"):
-        launch.main(["--gpu", "G4,L4", "--", "train", "R"])
+        cli.main(["--gpu", "G4,L4", "train", "R"])
     assert [c[0] for c in commands(controller)] == ["new", "sessions"]
 
 
@@ -184,7 +186,7 @@ def test_unnamed_assignment_never_starts_another_job(controller: Path, monkeypat
 def test_timeout_without_our_session_rotates_safely(controller: Path, monkeypatch: pytest.MonkeyPatch, status: str) -> None:
     monkeypatch.setenv("TIMEOUT", status)
     monkeypatch.setenv("SESSION", "someone-else")
-    assert launch.main(["--gpu", "G4,L4", "--", "train", "R"]) == 0
+    assert cli.main(["--gpu", "G4,L4", "train", "R"]) == 0
     calls = commands(controller)
     assert [c[0] for c in calls] == ["new", "sessions", "new", "drivemount", "exec", "stop"]
     assert [calls[0][-1], calls[2][-1]] == ["G4", "L4"]
@@ -194,40 +196,40 @@ def test_timeout_without_our_session_rotates_safely(controller: Path, monkeypatc
 def test_process_deadline_is_per_request_and_failed_lookup_stops(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda _: "colab")
     run = Mock(side_effect=[subprocess.TimeoutExpired("new", 27), subprocess.CompletedProcess([], 1, "", "unreachable")])
-    monkeypatch.setattr(launch.subprocess, "run", run)
+    monkeypatch.setattr(launcher.subprocess, "run", run)
     with pytest.raises(SystemExit, match="Cannot confirm"):
-        launch.main(["--gpu", "A100", "--request-timeout", "12", "--", "train", "demo"])
+        cli.main(["--gpu", "A100", "--request-timeout", "12", "train", "demo"])
     assert run.call_count == 2 and run.call_args_list[0].kwargs["timeout"] == 27
 
 
 def test_retry_delay_waits_only_between_full_rounds(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sleeps: list[float] = []
-    monkeypatch.setattr(launch, "sleep", sleeps.append)
+    monkeypatch.setattr(launcher, "sleep", sleeps.append)
     monkeypatch.setenv("GRANT", "5")
-    assert launch.main(["--gpu", "G4,A100,L4", "--retry-delay", "2.5", "--", "train", "R"]) == 0
+    assert cli.main(["--gpu", "G4,A100,L4", "--retry-delay", "2.5", "train", "R"]) == 0
     assert sleeps == [2.5]
 
     sleeps.clear()
     (controller / "commands").unlink()
-    assert launch.main(["--gpu", "G4,A100,L4", "--retry-delay", "0", "--", "train", "R"]) == 0
+    assert cli.main(["--gpu", "G4,A100,L4", "--retry-delay", "0", "train", "R"]) == 0
     assert sleeps == []
 
 
 def test_timeout_skips_round_end_retry_delay(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sleeps: list[float] = []
-    monkeypatch.setattr(launch, "sleep", sleeps.append)
+    monkeypatch.setattr(launcher, "sleep", sleeps.append)
     monkeypatch.setenv("TIMEOUT", "empty")
     monkeypatch.setenv("GRANT", "2")
-    assert launch.main(["--gpu", "G4", "--retry-delay", "5", "--", "train", "R"]) == 0
+    assert cli.main(["--gpu", "G4", "--retry-delay", "5", "train", "R"]) == 0
     assert sleeps == []
 
 
 def test_exhausted_gpu_requests_exit_without_starting_locally(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GRANT", "10")
     local = Mock(return_value=0)
-    monkeypatch.setattr(launch, "local", local)
+    monkeypatch.setattr(launcher, "run_local", local)
     with pytest.raises(SystemExit, match="3 requests"):
-        launch.main(["--gpu", "A100,L4", "--max-retries", "3", "--", "train", "R"])
+        cli.main(["--gpu", "A100,L4", "--max-retries", "3", "train", "R"])
     local.assert_not_called()
     assert [c[-1] for c in commands(controller)] == ["A100", "L4", "A100"]
 
@@ -241,16 +243,16 @@ def test_exhausted_gpu_requests_exit_without_starting_locally(controller: Path, 
 ])
 def test_invalid_allocations_never_touch_colab(controller: Path, args: list[str]) -> None:
     with pytest.raises(SystemExit):
-        launch.main([*args, "--", "train", "R"])
+        cli.main([*args, "train", "R"])
     assert not (controller / "commands").exists()
 
 
 def test_missing_colab_exits_without_starting_locally(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda _: None)
     local = Mock(return_value=0)
-    monkeypatch.setattr(launch, "local", local)
+    monkeypatch.setattr(launcher, "run_local", local)
     with pytest.raises(SystemExit, match="uv tool install"):
-        launch.main(["--", "train", "R"])
+        cli.main(["--gpu", "L4", "train", "R"])
     local.assert_not_called()
 
 
@@ -260,10 +262,10 @@ def test_local_cli_takes_over_after_one_setup(controller: Path, monkeypatch: pyt
     monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
     run = Mock()
     execute = Mock(side_effect=SystemExit(0))
-    monkeypatch.setattr(launch.subprocess, "run", run)
-    monkeypatch.setattr(launch.os, "execv", execute)
+    monkeypatch.setattr(launcher.subprocess, "run", run)
+    monkeypatch.setattr(launcher.os, "execv", execute)
     with pytest.raises(SystemExit) as result:
-        launch.main(["--gpu", "local", "--", "resume", "R"])
+        cli.main(["--gpu", "local", "resume", "R"])
     assert result.value.code == 0
     run.assert_called_once_with(["bash", "scripts/prepare_colab.sh", "local"], cwd=controller, check=True)
     execute.assert_called_once_with(".venv/bin/autospire", ["autospire", "resume", "R"])
@@ -302,18 +304,19 @@ def test_vm_requires_drive_and_uses_checked_out_cli_without_shell(
     assert commit == "f00" and device == "cuda"
 
 
-def test_uv_launcher_does_not_install_the_training_project_for_help(tmp_path: Path) -> None:
-    uv = shutil.which("uv")
-    if not uv:
-        pytest.skip("uv is not installed")
-    shutil.copyfile(launch.__file__, tmp_path / "launch.py")
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "test-launcher"\nversion = "0"\ndependencies = ["unavailable-training-package"]\n'
+def test_controller_cli_runs_without_torch_installed() -> None:
+    repo = Path(__file__).resolve().parents[2]
+    code = (
+        "import sys; sys.modules['torch'] = None; "
+        "from autospire.cli import main; "
+        "raise SystemExit(main(['--help']))"
     )
     result = subprocess.run(
-        [uv, "run", "--offline", "launch.py", "--help"], cwd=tmp_path, text=True, capture_output=True,
-        env={"HOME": str(tmp_path), "PATH": os.defpath, "UV_CACHE_DIR": str(tmp_path / "cache"), "UV_PYTHON": sys.executable},
+        [sys.executable, "-c", code],
+        cwd=repo,
+        env={**os.environ, "PYTHONPATH": str(repo / "src")},
+        text=True,
+        capture_output=True,
     )
     assert result.returncode == 0, result.stderr
-    assert "--gpu" in result.stdout
-    assert not (tmp_path / ".venv").exists() and not (tmp_path / "uv.lock").exists()
+    assert "--gpu" in result.stdout and "storage" in result.stdout
