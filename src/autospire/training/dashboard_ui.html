@@ -7,34 +7,87 @@
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"></script>
 <style>
 :root {
-  --bg: #0b0f17;
-  --bg-elev: #111827;
-  --bg-card: #141c2b;
-  --bg-hover: #1b2538;
-  --border: #233047;
-  --text: #e6edf7;
-  --muted: #8b9bb4;
-  --accent: #38bdf8;
-  --green: #22c55e;
-  --grid: rgba(148, 163, 184, 0.14);
-  --axis: #8293ac;
-  --tooltip-bg: rgba(15, 23, 42, 0.96);
+  color-scheme: dark;
+  --bg: oklch(0.145 0.012 255);
+  --bg-elev: oklch(0.175 0.013 255);
+  --bg-card: oklch(0.205 0.014 255);
+  --bg-hover: oklch(0.245 0.016 255);
+  --border: oklch(0.295 0.016 255);
+  --border-subtle: oklch(0.25 0.014 255);
+  --text: oklch(0.935 0.008 255);
+  --muted: oklch(0.68 0.018 255);
+  --accent: oklch(0.74 0.14 235);
+  --accent-soft: oklch(0.74 0.14 235 / 0.14);
+  --accent-border: oklch(0.74 0.14 235 / 0.38);
+  --green: oklch(0.74 0.15 148);
+  --green-soft: oklch(0.74 0.15 148 / 0.16);
+  --warn-soft: oklch(0.76 0.14 82 / 0.15);
+  --warn-border: oklch(0.76 0.14 82 / 0.42);
+  --grid: oklch(0.70 0.015 255 / 0.13);
+  --axis: oklch(0.66 0.018 255);
+  --tooltip-bg: oklch(0.17 0.014 255 / 0.96);
+  --backdrop: oklch(0.08 0.01 255 / 0.62);
+  --shadow: 0 12px 32px oklch(0.05 0.01 255 / 0.45);
+
+  /* Perceptually uniform OKLCH data palette (dark: L=0.74, C=0.14) */
+  --c-run-0: oklch(0.74 0.14 235);
+  --c-run-1: oklch(0.75 0.14 78);
+  --c-run-2: oklch(0.74 0.14 148);
+  --c-run-3: oklch(0.73 0.15 22);
+  --c-run-4: oklch(0.74 0.14 302);
+  --c-run-5: oklch(0.74 0.13 188);
+  --c-run-6: oklch(0.74 0.14 345);
+  --c-run-7: oklch(0.76 0.13 112);
+
+  --c-char-ironclad: oklch(0.73 0.15 25);
+  --c-char-silent: oklch(0.74 0.14 148);
+  --c-char-defect: oklch(0.74 0.14 235);
+  --c-char-regent: oklch(0.76 0.14 82);
+  --c-char-necrobinder: oklch(0.74 0.14 302);
+  --c-char-fool: oklch(0.74 0.13 188);
+
   --sidebar-w: 296px;
   --chart-h: 250px;
 }
 [data-theme="light"] {
-  --bg: #f4f6fa;
-  --bg-elev: #ffffff;
-  --bg-card: #ffffff;
-  --bg-hover: #eef2f8;
-  --border: #dce3ee;
-  --text: #0f172a;
-  --muted: #64748b;
-  --accent: #0284c7;
-  --green: #16a34a;
-  --grid: rgba(15, 23, 42, 0.08);
-  --axis: #64748b;
-  --tooltip-bg: rgba(255, 255, 255, 0.98);
+  color-scheme: light;
+  --bg: oklch(0.97 0.005 255);
+  --bg-elev: oklch(0.995 0.002 255);
+  --bg-card: oklch(1.0 0 0);
+  --bg-hover: oklch(0.945 0.008 255);
+  --border: oklch(0.885 0.01 255);
+  --border-subtle: oklch(0.92 0.008 255);
+  --text: oklch(0.21 0.02 255);
+  --muted: oklch(0.50 0.02 255);
+  --accent: oklch(0.54 0.16 238);
+  --accent-soft: oklch(0.54 0.16 238 / 0.11);
+  --accent-border: oklch(0.54 0.16 238 / 0.34);
+  --green: oklch(0.52 0.16 148);
+  --green-soft: oklch(0.52 0.16 148 / 0.14);
+  --warn-soft: oklch(0.72 0.15 82 / 0.16);
+  --warn-border: oklch(0.62 0.15 82 / 0.42);
+  --grid: oklch(0.25 0.02 255 / 0.08);
+  --axis: oklch(0.50 0.02 255);
+  --tooltip-bg: oklch(1.0 0 0 / 0.97);
+  --backdrop: oklch(0.18 0.015 255 / 0.38);
+  --shadow: 0 10px 28px oklch(0.20 0.02 255 / 0.14);
+
+  /* Perceptually uniform OKLCH data palette (light: L=0.54, C=0.16) */
+  --c-run-0: oklch(0.54 0.16 238);
+  --c-run-1: oklch(0.57 0.15 72);
+  --c-run-2: oklch(0.53 0.15 148);
+  --c-run-3: oklch(0.54 0.17 24);
+  --c-run-4: oklch(0.54 0.16 302);
+  --c-run-5: oklch(0.53 0.13 190);
+  --c-run-6: oklch(0.55 0.16 346);
+  --c-run-7: oklch(0.55 0.14 114);
+
+  --c-char-ironclad: oklch(0.54 0.17 25);
+  --c-char-silent: oklch(0.53 0.15 148);
+  --c-char-defect: oklch(0.54 0.16 238);
+  --c-char-regent: oklch(0.57 0.15 76);
+  --c-char-necrobinder: oklch(0.54 0.16 302);
+  --c-char-fool: oklch(0.53 0.13 190);
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body {
@@ -108,14 +161,23 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.search-box { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.search-box { padding: 10px 12px; border-bottom: 1px solid var(--border); position: relative; }
+.search-box .search-icon {
+  position: absolute;
+  left: 20px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+  display: inline-flex;
+}
 .search-box input {
   width: 100%;
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 9px;
+  border-radius: 7px;
+  padding: 6px 9px 6px 28px;
   font-size: 12px;
   outline: none;
 }
@@ -160,8 +222,8 @@ html, body {
   white-space: nowrap;
 }
 .badge { font-size: 10px; padding: 1px 6px; border-radius: 99px; font-weight: 600; flex-shrink: 0; }
-.badge.live { background: rgba(34, 197, 94, 0.16); color: var(--green); }
-.badge.idle { background: rgba(148, 163, 184, 0.15); color: var(--muted); }
+.badge.live { background: var(--green-soft); color: var(--green); }
+.badge.idle { background: var(--bg-hover); color: var(--muted); }
 .run-meta {
   margin-top: 6px;
   display: flex;
@@ -203,53 +265,111 @@ html, body {
 .topbar {
   background: var(--bg-elev);
   border-bottom: 1px solid var(--border);
-  padding: 9px 14px;
+  padding: 8px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 8px;
+  position: relative;
+  z-index: 20;
 }
-.top-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.top-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding: 1px 0;
+}
+.tabs::-webkit-scrollbar { display: none; }
 .tab {
   background: transparent;
   color: var(--muted);
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 7px;
   padding: 5px 10px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s, color 0.12s;
 }
 .tab:hover { color: var(--text); background: var(--bg-hover); }
 .tab.active {
   color: var(--accent);
-  background: rgba(56, 189, 248, 0.12);
-  border-color: rgba(56, 189, 248, 0.35);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
 }
-.controls {
+.top-actions {
   display: flex;
   align-items: center;
-  gap: 9px;
-  font-size: 12px;
-  color: var(--muted);
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
 }
-.ctrl { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
-.ctrl input[type="range"] { width: 78px; accent-color: var(--accent); }
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 7px;
+  background: var(--bg-card);
+  color: var(--text);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.icon-btn:hover { background: var(--bg-hover); border-color: var(--accent-border); }
+.icon-btn.active { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+.icon-btn.warn { border-color: var(--accent); color: var(--accent); }
+.icon-btn svg, .svg-ico { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.icon-btn.spinning svg { animation: spin 0.75s linear infinite; }
+.status-pill { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.settings-wrap { position: relative; }
+.settings-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  width: 248px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  box-shadow: var(--shadow);
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 40;
+}
+.settings-popover.open { display: flex; }
+.ctrl { display: flex; align-items: center; justify-content: space-between; gap: 8px; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.ctrl-right { display: flex; align-items: center; gap: 6px; }
+.ctrl input[type="range"] { width: 92px; accent-color: var(--accent); }
 .ctrl select, .btn {
   background: var(--bg-card);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 7px;
   padding: 4px 8px;
   font-size: 12px;
   cursor: pointer;
 }
 .btn:hover { background: var(--bg-hover); }
 .btn.warn { border-color: var(--accent); color: var(--accent); }
-.val-num { font-variant-numeric: tabular-nums; min-width: 30px; color: var(--text); font-weight: 600; }
+.val-num { font-variant-numeric: tabular-nums; min-width: 30px; text-align: right; color: var(--text); font-weight: 600; }
+.drawer-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: var(--backdrop);
+  z-index: 30;
+}
+.mobile-close-btn { display: none; }
 
 .content {
   flex: 1;
@@ -281,8 +401,8 @@ html, body {
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .section-title { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .eval-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
-.eval-table th, .eval-table td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-.eval-table th:first-child, .eval-table td:first-child { text-align: left; }
+.eval-table th, .eval-table td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--border-subtle); white-space: nowrap; }
+.eval-table th:first-child, .eval-table td:first-child { text-align: left; position: sticky; left: 0; background: var(--bg-card); z-index: 1; }
 .eval-table th { color: var(--muted); font-weight: 600; font-size: 11px; }
 .eval-table tr:last-child td { border-bottom: none; }
 .char-pill { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
@@ -308,30 +428,59 @@ html, body {
 .echart-box { width: 100%; height: var(--chart-h); }
 .empty { text-align: center; padding: 48px 20px; color: var(--muted); }
 .cdn-warn {
-  background: rgba(245, 158, 11, 0.14);
-  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
   color: var(--text);
   border-radius: 8px;
   padding: 10px 12px;
   font-size: 12px;
 }
 @media (max-width: 900px) {
-  .app { flex-direction: column; }
-  .sidebar { width: 100% !important; max-width: none; max-height: 240px; border-right: none; border-bottom: 1px solid var(--border); }
+  .app { height: 100dvh; }
+  .sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: min(84vw, 320px) !important;
+    max-width: none;
+    z-index: 35;
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+    box-shadow: var(--shadow);
+  }
+  .app.drawer-open .sidebar { transform: translateX(0); }
+  .app.drawer-open .drawer-backdrop { display: block; }
+  .app.collapsed .sidebar { display: flex; }
+  .mobile-close-btn { display: inline-flex; }
   .resizer { display: none; }
-  .charts-grid, .charts-grid.cols-2, .charts-grid.cols-3 { grid-template-columns: 1fr; }
+  .status-pill { display: none; }
+  .content { padding: 10px 10px 24px; gap: 10px; }
+  .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .kpi-value { font-size: 17px; }
+  .charts-grid, .charts-grid.cols-2, .charts-grid.cols-3 { grid-template-columns: 1fr; gap: 10px; }
+  .chart-card { padding: 9px 10px 6px; }
 }
 </style>
 </head>
 <body>
 <div class="app" id="appRoot">
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
   <aside class="sidebar" id="sidebar">
     <div class="brand">
       <h1><span class="dot-logo"></span>AutoSpire 面板</h1>
-      <button class="btn" id="themeBtn" title="切换明暗主题">亮/暗</button>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button class="icon-btn" id="themeBtn" title="切换深浅色模式" aria-label="切换深浅色模式"></button>
+        <button class="icon-btn mobile-close-btn" id="closeDrawerBtn" title="关闭实验列表" aria-label="关闭实验列表">
+          <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
     </div>
     <div class="root-hint" id="rootHint" title="">加载目录中...</div>
-    <div class="search-box"><input id="runSearch" type="text" placeholder="筛选实验名称..."></div>
+    <div class="search-box">
+      <span class="search-icon"><svg class="svg-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></span>
+      <input id="runSearch" type="text" placeholder="筛选实验名称...">
+    </div>
     <div class="run-list" id="runList"></div>
     <div class="cfg-panel" id="cfgPanel" style="display:none">
       <div class="cfg-title">当前实验配置</div>
@@ -343,36 +492,52 @@ html, body {
   <main class="main">
     <header class="topbar">
       <div class="top-left">
-        <button class="btn" id="toggleSidebarBtn" title="收起或展开侧栏">侧栏</button>
+        <button class="icon-btn" id="toggleSidebarBtn" title="展开或收起实验列表" aria-label="展开或收起实验列表">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
         <nav class="tabs" id="tabs"></nav>
       </div>
-      <div class="controls">
-        <label class="ctrl">平滑 <input id="smoothSlider" type="range" min="0" max="0.95" step="0.05" value="0.60"><span class="val-num" id="smoothVal">0.60</span></label>
-        <label class="ctrl">布局
-          <select id="colsSelect" title="每行图表列数">
-            <option value="auto" selected>自动</option>
-            <option value="1">1列</option>
-            <option value="2">2列</option>
-            <option value="3">3列</option>
-          </select>
-        </label>
-        <label class="ctrl">高度
-          <select id="heightSelect" title="单图高度">
-            <option value="210">紧凑</option>
-            <option value="250" selected>标准</option>
-            <option value="330">宽大</option>
-          </select>
-        </label>
-        <label class="ctrl">刷新
-          <select id="pollSelect">
-            <option value="5000" selected>5s</option>
-            <option value="15000">15s</option>
-            <option value="0">暂停</option>
-          </select>
-        </label>
-        <button class="btn" id="refreshBtn">刷新</button>
-        <button class="btn warn" id="resetZoomBtn" style="display:none">重置缩放</button>
-        <span id="statusText" style="font-size:11px"></span>
+      <div class="top-actions">
+        <span id="statusText" class="status-pill"></span>
+        <button class="icon-btn warn" id="resetZoomBtn" style="display:none" title="重置图表缩放" aria-label="重置图表缩放">
+          <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+        </button>
+        <button class="icon-btn" id="refreshBtn" title="立即刷新" aria-label="立即刷新">
+          <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        </button>
+        <div class="settings-wrap">
+          <button class="icon-btn" id="settingsBtn" title="显示与平滑设置" aria-label="显示与平滑设置">
+            <svg viewBox="0 0 24 24"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
+          </button>
+          <div class="settings-popover" id="settingsPopover">
+            <label class="ctrl">平滑
+              <span class="ctrl-right"><input id="smoothSlider" type="range" min="0" max="0.95" step="0.05" value="0.60"><span class="val-num" id="smoothVal">0.60</span></span>
+            </label>
+            <label class="ctrl">列数
+              <select id="colsSelect" title="每行图表列数">
+                <option value="auto" selected>自动</option>
+                <option value="1">1列</option>
+                <option value="2">2列</option>
+                <option value="3">3列</option>
+              </select>
+            </label>
+            <label class="ctrl">高度
+              <select id="heightSelect" title="单图高度">
+                <option value="210">紧凑</option>
+                <option value="250" selected>标准</option>
+                <option value="330">宽大</option>
+              </select>
+            </label>
+            <label class="ctrl">自动刷新
+              <select id="pollSelect">
+                <option value="5000" selected>5s</option>
+                <option value="15000">15s</option>
+                <option value="30000">30s</option>
+                <option value="0">暂停</option>
+              </select>
+            </label>
+          </div>
+        </div>
       </div>
     </header>
     <div class="content" id="content">
@@ -385,16 +550,83 @@ html, body {
 </div>
 
 <script>
-const RUN_COLORS = ['#38bdf8', '#f59e0b', '#22c55e', '#f43f5e', '#a855f7', '#14b8a6', '#fb7185', '#eab308'];
-const CHAR_COLORS = {
-  '铁甲战士': '#ef4444',
-  '静默猎手': '#22c55e',
-  '故障机器人': '#38bdf8',
-  '储君': '#f59e0b',
-  '亡灵契约师': '#a855f7',
-  '愚者': '#14b8a6',
+const RUN_COLOR_VARS = [
+  '--c-run-0', '--c-run-1', '--c-run-2', '--c-run-3',
+  '--c-run-4', '--c-run-5', '--c-run-6', '--c-run-7',
+];
+const CHAR_COLOR_VARS = {
+  '铁甲战士': '--c-char-ironclad',
+  '静默猎手': '--c-char-silent',
+  '故障机器人': '--c-char-defect',
+  '储君': '--c-char-regent',
+  '亡灵契约师': '--c-char-necrobinder',
+  '愚者': '--c-char-fool',
 };
-const CHAR_ORDER = Object.keys(CHAR_COLORS);
+const CHAR_ORDER = Object.keys(CHAR_COLOR_VARS);
+const _colorProbe = document.createElement('span');
+_colorProbe.style.display = 'none';
+document.body.appendChild(_colorProbe);
+
+function resolveCssColor(varOrColor) {
+  const value = varOrColor.startsWith('--')
+    ? getComputedStyle(document.documentElement).getPropertyValue(varOrColor).trim()
+    : varOrColor;
+  _colorProbe.style.color = '';
+  _colorProbe.style.color = value;
+  return getComputedStyle(_colorProbe).color || value;
+}
+
+const RUN_COLORS = RUN_COLOR_VARS.map(v => `var(${v})`);
+const CHAR_COLORS = Object.fromEntries(Object.entries(CHAR_COLOR_VARS).map(([k, v]) => [k, `var(${v})`]));
+
+const ICON_SUN = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+const ICON_MOON = '<svg viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+
+function syncThemeIcon() {
+  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+  document.getElementById('themeBtn').innerHTML = isLight ? ICON_MOON : ICON_SUN;
+}
+
+function lttbDownsample(xs, ys, maxPoints) {
+  if (!maxPoints || xs.length <= maxPoints) return { xs, ys };
+  const finite = [];
+  for (let i = 0; i < xs.length; i++) {
+    if (ys[i] != null && Number.isFinite(ys[i])) finite.push(i);
+  }
+  if (finite.length <= maxPoints) return { xs, ys };
+  const outX = [xs[finite[0]]];
+  const outY = [ys[finite[0]]];
+  const bucketSize = (finite.length - 2) / (maxPoints - 2);
+  let aIdx = finite[0];
+  for (let b = 0; b < maxPoints - 2; b++) {
+    const start = Math.floor(b * bucketSize) + 1;
+    const end = Math.min(Math.floor((b + 1) * bucketSize) + 1, finite.length - 1);
+    const nStart = end;
+    const nEnd = Math.min(Math.floor((b + 2) * bucketSize) + 1, finite.length);
+    let avgX = 0, avgY = 0;
+    const count = Math.max(1, nEnd - nStart);
+    for (let k = nStart; k < nEnd; k++) {
+      avgX += xs[finite[k]];
+      avgY += ys[finite[k]];
+    }
+    avgX /= count;
+    avgY /= count;
+    const ax = xs[aIdx], ay = ys[aIdx];
+    let bestArea = -1, bestIdx = finite[start];
+    for (let k = start; k < end; k++) {
+      const i = finite[k];
+      const area = Math.abs((ax - avgX) * (ys[i] - ay) - (ax - xs[i]) * (avgY - ay));
+      if (area > bestArea) { bestArea = area; bestIdx = i; }
+    }
+    outX.push(xs[bestIdx]);
+    outY.push(ys[bestIdx]);
+    aIdx = bestIdx;
+  }
+  const last = finite[finite.length - 1];
+  outX.push(xs[last]);
+  outY.push(ys[last]);
+  return { xs: outX, ys: outY };
+}
 
 const TABS = [
   { id: 'overview', label: '总览' },
@@ -797,27 +1029,39 @@ function disposeCharts() {
 }
 
 function makeEChartOption(spec, series) {
-  const cs = getComputedStyle(document.documentElement);
-  const textCol = cs.getPropertyValue('--text').trim();
-  const mutedCol = cs.getPropertyValue('--muted').trim();
-  const gridCol = cs.getPropertyValue('--grid').trim();
-  const borderCol = cs.getPropertyValue('--border').trim();
-  const tipBg = cs.getPropertyValue('--tooltip-bg').trim();
+  const isMobile = window.matchMedia('(max-width: 900px)').matches;
+  const targetPoints = isMobile ? 280 : 720;
+  const textCol = resolveCssColor('--text');
+  const mutedCol = resolveCssColor('--muted');
+  const gridCol = resolveCssColor('--grid');
+  const borderCol = resolveCssColor('--border');
+  const tipBg = resolveCssColor('--tooltip-bg');
   const alpha = spec.smoothable === false ? 0 : state.smoothing;
 
   const ecSeries = [];
   const legendNames = [];
   for (const s of series) {
-    const sm = ema(s.ys, alpha);
+    const color = resolveCssColor(s.color.replace(/^var\((.+)\)$/, '$1'));
+    const reduced = lttbDownsample(s.xs, s.ys, targetPoints);
+    const sm = ema(reduced.ys, alpha);
     const smoothPairs = [];
     const rawPairs = [];
-    for (let i = 0; i < s.xs.length; i++) {
-      const x = s.xs[i];
-      const y = s.ys[i];
+    let validCount = 0;
+    let hasIsolatedPoint = false;
+    for (let i = 0; i < reduced.xs.length; i++) {
+      const x = reduced.xs[i];
+      const y = reduced.ys[i];
       const sy = sm[i];
+      if (y != null && Number.isFinite(y)) {
+        validCount++;
+        const prevNull = i === 0 || reduced.ys[i - 1] == null;
+        const nextNull = i === reduced.xs.length - 1 || reduced.ys[i + 1] == null;
+        if (prevNull && nextNull) hasIsolatedPoint = true;
+      }
       rawPairs.push([x, y]);
       smoothPairs.push([x, sy]);
     }
+    const sparse = validCount <= 40;
     if (alpha > 0) {
       ecSeries.push({
         name: s.label + ' (原始)',
@@ -825,9 +1069,10 @@ function makeEChartOption(spec, series) {
         data: rawPairs,
         showSymbol: false,
         silent: true,
+        large: true,
         animation: false,
-        lineStyle: { width: 1, color: s.color, opacity: 0.22 },
-        itemStyle: { color: s.color },
+        lineStyle: { width: 1, color, opacity: 0.22 },
+        itemStyle: { color },
         tooltip: { show: false },
       });
     }
@@ -836,11 +1081,12 @@ function makeEChartOption(spec, series) {
       name: s.label,
       type: 'line',
       data: alpha > 0 ? smoothPairs : rawPairs,
-      showSymbol: Boolean(s.points) || s.ys.some(v => v == null) || rawPairs.length === 1,
-      symbolSize: s.points ? 5 : 4,
+      showSymbol: (Boolean(s.points) && sparse) || validCount === 1 || (hasIsolatedPoint && sparse),
+      symbolSize: sparse ? 5 : 4,
+      large: true,
       animation: false,
-      lineStyle: { width: 2, color: s.color },
-      itemStyle: { color: s.color },
+      lineStyle: { width: 1.85, color },
+      itemStyle: { color },
       emphasis: { focus: 'series' },
     });
   }
@@ -915,7 +1161,7 @@ function makeEChartOption(spec, series) {
       axisLabel: { color: mutedCol, fontSize: 10, formatter: v => fmtVal(v, spec.fmt) },
       splitLine: { lineStyle: { color: gridCol } },
     },
-    dataZoom: [
+    dataZoom: isMobile ? [] : [
       {
         type: 'inside',
         xAxisIndex: 0,
@@ -1004,13 +1250,16 @@ function renderMain() {
 async function fetchSeriesAndRender() {
   if (!state.selected.length) { renderMain(); return; }
   const q = encodeURIComponent(state.selected.join(','));
-  const res = await fetch(`/api/series?runs=${q}&max_points=1500`, { cache: 'no-store' });
+  const maxPts = window.matchMedia('(max-width: 900px)').matches ? 480 : 1200;
+  const res = await fetch(`/api/series?runs=${q}&max_points=${maxPts}`, { cache: 'no-store' });
   const data = await res.json();
   state.seriesByRun = data.series || {};
   renderMain();
 }
 
 async function refreshAll() {
+  const refreshBtn = document.getElementById('refreshBtn');
+  refreshBtn.classList.add('spinning');
   try {
     const res = await fetch('/api/runs', { cache: 'no-store' });
     const data = await res.json();
@@ -1026,9 +1275,11 @@ async function refreshAll() {
     renderSidebar();
     await fetchSeriesAndRender();
     const now = new Date();
-    document.getElementById('statusText').textContent = `更新于 ${now.toTimeString().slice(0, 8)}`;
+    document.getElementById('statusText').textContent = now.toTimeString().slice(0, 8);
   } catch (err) {
     document.getElementById('statusText').textContent = '刷新失败';
+  } finally {
+    refreshBtn.classList.remove('spinning');
   }
 }
 
@@ -1074,10 +1325,34 @@ const gridResizeObserver = new ResizeObserver(() => {
 gridResizeObserver.observe(document.getElementById('content'));
 
 document.getElementById('toggleSidebarBtn').addEventListener('click', () => {
-  document.getElementById('appRoot').classList.toggle('collapsed');
-  requestAnimationFrame(() => {
-    for (const inst of state.chartInstances) inst.resize();
-  });
+  const root = document.getElementById('appRoot');
+  if (window.matchMedia('(max-width: 900px)').matches) {
+    root.classList.toggle('drawer-open');
+  } else {
+    root.classList.toggle('collapsed');
+    requestAnimationFrame(() => {
+      for (const inst of state.chartInstances) inst.resize();
+    });
+  }
+});
+document.getElementById('closeDrawerBtn').addEventListener('click', () => {
+  document.getElementById('appRoot').classList.remove('drawer-open');
+});
+document.getElementById('drawerBackdrop').addEventListener('click', () => {
+  document.getElementById('appRoot').classList.remove('drawer-open');
+});
+const settingsBtn = document.getElementById('settingsBtn');
+const settingsPopover = document.getElementById('settingsPopover');
+settingsBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const open = settingsPopover.classList.toggle('open');
+  settingsBtn.classList.toggle('active', open);
+});
+document.addEventListener('click', (e) => {
+  if (!settingsPopover.contains(e.target) && e.target !== settingsBtn) {
+    settingsPopover.classList.remove('open');
+    settingsBtn.classList.remove('active');
+  }
 });
 document.getElementById('runSearch').addEventListener('input', (e) => {
   state.search = e.target.value;
@@ -1119,10 +1394,12 @@ document.getElementById('themeBtn').addEventListener('click', () => {
   const next = cur === 'light' ? 'dark' : 'light';
   document.documentElement.setAttribute('data-theme', next);
   localStorage.setItem('autospire.theme', next);
+  syncThemeIcon();
   renderCharts();
 });
 const savedTheme = localStorage.getItem('autospire.theme');
 if (savedTheme === 'light') document.documentElement.setAttribute('data-theme', 'light');
+syncThemeIcon();
 
 renderTabs();
 refreshAll();

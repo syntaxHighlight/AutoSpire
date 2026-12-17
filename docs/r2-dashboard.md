@@ -1,0 +1,59 @@
+# Cloudflare R2 统一存储与在线训练面板
+
+通过 `rclone` 与 Cloudflare R2，可以把 **AutoDL、Colab 与本机** 的检查点、日志归档、评估、基准测试和实时面板统一到同一个私有对象存储桶中，并由单文件 Cloudflare Worker 提供随时可访问的在线训练面板。
+
+## 1. 准备 R2 存储桶与环境变量
+
+1. 在 Cloudflare 控制台创建一个 R2 存储桶（例如 `autospire`），并生成具备该存储桶读写权限的 **R2 API Token**（Access Key ID 与 Secret Access Key）。
+2. 在运行机器（AutoDL、本机或发起 Colab 的控制端）注入以下环境变量（**切勿写入镜像或提交到 Git**）：
+
+```sh
+export AUTOSPIRE_STORAGE="r2:autospire"
+export RCLONE_CONFIG_R2_TYPE="s3"
+export RCLONE_CONFIG_R2_PROVIDER="Cloudflare"
+export RCLONE_CONFIG_R2_ACCESS_KEY_ID="<你的 Access Key ID>"
+export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="<你的 Secret Access Key>"
+export RCLONE_CONFIG_R2_ENDPOINT="https://<你的 Account ID>.r2.cloudflarestorage.com"
+export RCLONE_CONFIG_R2_ACL="private"
+```
+
+## 2. 各平台运行命令
+
+- **AutoDL 容器（镜像已预装 `rclone`）**：
+  ```sh
+  autospire --storage r2:autospire train R1
+  autospire --storage r2:autospire resume R1
+  autospire --storage r2:autospire eval R1 --count 32 --greedy
+  autospire --storage r2:autospire bench online autodl-gae-01 --rounds 10 --bootstrap-rounds 0 --rloo-every-rounds 0 --fixed-openings --gpu-telemetry
+  ```
+- **Colab（跳过 Google Drive 授权，全自动无人值守）**：
+  只要本机已设置上述 `AUTOSPIRE_STORAGE` 和 `RCLONE_CONFIG_R2_*` 环境变量（或显式传 `--storage r2:autospire`），[launch.py](../launch.py) 会自动跳过 `colab drivemount` 并将 `RCLONE_CONFIG_*` 透传到 VM：
+  ```sh
+  uv run launch.py --gpu G4,A100,L4 --storage r2:autospire -- resume R1
+  ```
+- **本机**：安装 `rclone` 后同样可直接用 `--storage r2:autospire`（或显式前缀 `--storage rclone:r2:autospire`）参与续训和评估。
+
+### R2 目录布局
+
+| 前缀 | 内容 |
+|---|---|
+| `experiments/<exp>/checkpoints/round-<N>/` | 完整检查点（先传 `weights.pt` / `optimizer.pt`，最后传 `checkpoint.json`，保留最近 2 份） |
+| `experiments/<exp>/runs/<run_id>/` | 结束时归档的 `events.jsonl.gz`、`gpu-summary.json`、`version.json` |
+| `experiments/<exp>/eval/<run_id>/` | 留出评估结果 |
+| `bench/<name>/` | 基准摘要与遥测 |
+| `dashboard/meta/<run_key>.json` | 面板列表页单条元数据（~1–2 KB，各实验独立写入无竞态） |
+| `dashboard/runs/<run_key>.json.gz` | 面板列式数值快照（2560 轮约 100–250 KB，训练期后台节流更新） |
+
+## 3. 部署 Cloudflare Worker 在线面板
+
+[deploy/dashboard-worker](../deploy/dashboard-worker/) 与本地 `autospire dashboard` 共用同一份 [dashboard_ui.html](../src/autospire/training/dashboard_ui.html)。
+
+```sh
+cd deploy/dashboard-worker
+./sync-ui.sh
+# 使用 Cloudflare CLI (cf) 或 Wrangler 部署（先确保 wrangler.jsonc 中 bucket_name 与你的 R2 桶名一致）
+npx wrangler deploy
+```
+
+- 建议在 Cloudflare Zero Trust 中为该 Worker 域名配置 **Cloudflare Access**（邮箱验证码或 GitHub 登录），即可在手机和电脑浏览器免密安全查看所有实验。
+- 每次修改 `src/autospire/training/dashboard_ui.html` 后，运行 `./sync-ui.sh` 再重新部署即可同步前端。

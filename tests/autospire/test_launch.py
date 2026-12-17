@@ -127,6 +127,20 @@ def test_keep_session_still_releases_if_drivemount_fails(controller: Path, monke
     assert [c[0] for c in commands(controller)] == ["new", "drivemount", "stop"]
 
 
+def test_remote_storage_skips_drivemount_and_forwards_rclone_env(
+    controller: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RCLONE_CONFIG_R2_TYPE", "s3")
+    monkeypatch.setenv("RCLONE_CONFIG_R2_PROVIDER", "Cloudflare")
+    assert launch.main(["--gpu", "L4", "--storage", "r2:autospire", "--", "resume", "R1"]) == 0
+    calls = commands(controller)
+    assert [c[0] for c in calls] == ["new", "exec", "stop"]
+    exec_call = calls[1]
+    assert "AUTOSPIRE_STORAGE=r2:autospire" in exec_call
+    assert "RCLONE_CONFIG_R2_TYPE=s3" in exec_call
+    assert "RCLONE_CONFIG_R2_PROVIDER=Cloudflare" in exec_call
+
+
 def test_timeout_checks_only_the_requested_session(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TIMEOUT", "yes")
     assert launch.main(["--gpu", "G4,L4", "--", "train", "R"]) == 0

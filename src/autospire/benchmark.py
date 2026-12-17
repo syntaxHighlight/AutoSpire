@@ -93,6 +93,7 @@ def main(
     project_config: Path = PROJECT_CONFIG,
     emit: Emit = lambda _: None,
     archive_root: Path | None = None,
+    archive_remote: Any = None,
     diagnostics: AbstractContextManager[None] | None = None,
 ) -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
@@ -203,15 +204,27 @@ def main(
     archive = args.archive / root.name if args.archive and args.archive.resolve() != root.resolve().parent else None
     if archive and archive.exists():
         parser.error(f"archive already exists: {archive}. Choose a new output name.")
+    if archive_remote is not None and archive_remote.exists(f"bench/{root.name}"):
+        parser.error(f"remote archive already exists: {archive_remote.target(f'bench/{root.name}')}. Choose a new output name.")
 
     def finish(filename: str) -> None:
+        summary_files = (filename, "setup.json", "summary.txt", "gpu-summary.json", "events.jsonl",
+                         "self_cpu_time_total.txt", "self_device_time_total.txt")
         if archive:
             archive.mkdir(parents=True)
-            for name in (filename, "setup.json", "summary.txt", "gpu-summary.json", "events.jsonl",
-                         "self_cpu_time_total.txt", "self_device_time_total.txt"):
+            for name in summary_files:
                 if (root / name).is_file():
                     shutil.copyfile(root / name, archive / name)
             print(f"[bench] archived -> {archive}", file=sys.stderr, flush=True)
+        if archive_remote is not None:
+            from autospire.storage import publish_benchmark_snapshot
+
+            remote_dir = f"bench/{root.name}"
+            for name in summary_files:
+                if (root / name).is_file():
+                    archive_remote.upload_file(root / name, f"{remote_dir}/{name}")
+            publish_benchmark_snapshot(archive_remote, root.name, root)
+            print(f"[bench] archived -> {archive_remote.target(remote_dir)}", file=sys.stderr, flush=True)
         print(root / filename)
 
     root.mkdir(parents=True)

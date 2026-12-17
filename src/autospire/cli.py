@@ -75,6 +75,16 @@ def _live_event(event: JSONValue) -> None:
 
 
 def _experiment(args: argparse.Namespace) -> None:
+    from autospire.config import read_config
+    from autospire.storage import (
+        DashboardPublisher,
+        RcloneBackend,
+        RcloneCheckpointStore,
+        archive_run_to_remote,
+        parse_storage,
+        remote_experiment_exists,
+        restore_remote_checkpoint,
+    )
     from autospire.training.checkpoint import ExperimentLock
     from autospire.training.checkpoint_store import latest_complete_checkpoint, restore_checkpoint
 
@@ -82,20 +92,46 @@ def _experiment(args: argparse.Namespace) -> None:
     directory = _run_directory("train", name)
     mirror: Path | None = args.checkpoint_store
     run_id = f"{args.command}-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
-    archive = None
-    if args.storage:
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name) or name in ("bench", "colab-cache"):
+    archive: Path | None = None
+    storage = parse_storage(args.storage)
+    remote: RcloneBackend | None = None
+
+    if storage is not None:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name) or name in ("bench", "colab-cache", "dashboard"):
             raise ValueError("Use a simple experiment name with --storage")
         if mirror is not None:
             raise ValueError("--storage already provides a checkpoint store")
-        base = args.storage / name
-        mirror = base / "checkpoints"
-        archive = base / "runs" / run_id
         directory = directory.with_name(f"{name}-{run_id}")
-    store = mirror or directory / "checkpoints"
+        if storage.is_remote:
+            remote = RcloneBackend(storage)
+        else:
+            assert storage.path is not None
+            base = storage.path / name
+            mirror = base / "checkpoints"
+            archive = base / "runs" / run_id
+
     if args.command == "eval":
         from autospire.training.evaluate import evaluate_checkpoint
 
+        if remote is not None:
+            restored_dir = directory.with_name(f"{directory.name}-ckpt")
+            restored = restore_remote_checkpoint(remote, name, restored_dir)
+            print(f"Restored round {restored.completed_rounds} from {remote.target(f'experiments/{name}/checkpoints')}", file=sys.stderr)
+            eval_store = restored_dir / "checkpoints"
+            output = args.output or directory
+            print(f"Evaluation: {remote.target(f'experiments/{name}/eval/{run_id}')}", file=sys.stderr)
+            try:
+                asyncio.run(evaluate_checkpoint(
+                    eval_store, output, characters=args.character, ascension=args.ascension,
+                    seed_prefix=args.seed_prefix, count=args.count, emit=emit, greedy=args.greedy,
+                ))
+                remote.upload_dir(output, f"experiments/{name}/eval/{run_id}")
+            finally:
+                if restored_dir.exists():
+                    shutil.rmtree(restored_dir)
+            return
+
+        store = mirror or directory / "checkpoints"
         # Panel writers use local hard links and directory fsync. Publish ordinary
         # files to mounted storage only once the evaluation is complete.
         output = args.output or (directory if archive else directory / "eval" / run_id)
@@ -108,6 +144,38 @@ def _experiment(args: argparse.Namespace) -> None:
             shutil.copytree(output, archive, copy_function=shutil.copyfile)
         return
 
+    if remote is not None:
+        key = sha256(remote.target(f"experiments/{name}/checkpoints").encode("utf-8")).hexdigest()
+        lock = ExperimentLock(Path(".local/runtime/locks") / key)
+        with lock:
+            if args.command == "train":
+                if remote_experiment_exists(remote, name) or (directory / "checkpoints").exists():
+                    raise ValueError(f"Experiment already exists. Use resume {name} or choose a new name.")
+                paths = preset_paths(args.config, model=args.model, training=args.training)
+                model, training = paths["model"], paths["training"]
+            else:
+                if directory.exists():
+                    directory = directory.with_name(f"{directory.name}-{run_id}")
+                restored = restore_remote_checkpoint(remote, name, directory)
+                print(
+                    f"Restored round {restored.completed_rounds} from {remote.target(f'experiments/{name}/checkpoints')}",
+                    file=sys.stderr,
+                )
+                model, training = directory / "model.json", directory / "training.json"
+            directory.mkdir(parents=True, exist_ok=True)
+            version = {"commit": os.environ.get("AUTOSPIRE_REVISION"), "mode": args.command, "run": name, "run_id": run_id}
+            (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
+            remote_store = RcloneCheckpointStore(remote, name, read_config(training))
+            publisher = DashboardPublisher(remote, name, run_id, directory)
+            publisher.start()
+            try:
+                _train(model, training, directory, remote_store, args.debug_validation, publisher=publisher)
+            finally:
+                publisher.close()
+                archive_run_to_remote(remote, name, run_id, directory)
+        return
+
+    store = mirror or directory / "checkpoints"
     # Separate working directories may still refer to the same persistent store.
     lock = nullcontext()
     if mirror is not None:
@@ -143,7 +211,7 @@ def _experiment(args: argparse.Namespace) -> None:
                         shutil.copyfile(directory / filename, archive / filename)
 
 
-def _train(model: Path, training: Path, directory: Path, mirror: Path | None, debug: bool) -> None:
+def _train(model: Path, training: Path, directory: Path, mirror: object, debug: bool, *, publisher: object = None) -> None:
     from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
     from autospire.training.console import TrainingConsole
     from autospire.training.online import train_online
@@ -155,8 +223,14 @@ def _train(model: Path, training: Path, directory: Path, mirror: Path | None, de
     with TrainingConsole() as console:
         def report(event: JSONValue) -> None:
             console.handle(event)
-            if json_stdout and isinstance(event, dict) and event.get("type") not in TRANSIENT_TRAINING_EVENT_TYPES:
-                send(event)
+            if isinstance(event, dict):
+                kind = event.get("type")
+                if json_stdout and kind not in TRANSIENT_TRAINING_EVENT_TYPES:
+                    send(event)
+                if publisher is not None and kind in (
+                    "rloo_started", "rloo_round_committed", "rloo_evaluation", "rloo_checkpoint_synced",
+                ):
+                    publisher.notify(force=kind in ("rloo_started", "rloo_evaluation", "rloo_checkpoint_synced"))  # type: ignore[attr-defined]
 
         asyncio.run(train_online(
             model, training, directory, emit=report, debug_validation=debug,
@@ -167,7 +241,11 @@ def _train(model: Path, training: Path, directory: Path, mirror: Path | None, de
 def main(arguments: Sequence[str] | None = None) -> int:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     parser = argparse.ArgumentParser(prog="autospire", allow_abbrev=False)
-    parser.add_argument("--storage", type=Path, help="persistent root for named experiments and benchmark summaries")
+    parser.add_argument(
+        "--storage",
+        default=os.environ.get("AUTOSPIRE_STORAGE") or None,
+        help="persistent local directory or rclone remote (e.g. r2:autospire)",
+    )
     parser.add_argument("--config", type=Path, default=PROJECT_CONFIG,
                         help=f"project defaults file (default: {PROJECT_CONFIG})")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -213,13 +291,21 @@ def main(arguments: Sequence[str] | None = None) -> int:
     args, remaining = parser.parse_known_args(arguments)
     if args.command == "bench":
         from autospire import benchmark
+        from autospire.storage import RcloneBackend, parse_storage
 
         if not {"-h", "--help"}.intersection(remaining):
             require_free_threaded_runtime()
-        if args.storage:
-            benchmark.main(remaining, project_config=args.config, emit=_live_event, archive_root=args.storage / "bench")
-        else:
+        storage = parse_storage(args.storage)
+        if storage is None:
             benchmark.main(remaining, project_config=args.config)
+        elif storage.is_remote:
+            benchmark.main(
+                remaining, project_config=args.config, emit=_live_event,
+                archive_remote=RcloneBackend(storage),
+            )
+        else:
+            assert storage.path is not None
+            benchmark.main(remaining, project_config=args.config, emit=_live_event, archive_root=storage.path / "bench")
         return 0
     if remaining:
         parser.error(f"unrecognized arguments: {' '.join(remaining)}")

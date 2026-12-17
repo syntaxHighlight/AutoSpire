@@ -168,6 +168,17 @@ def test_dashboard_http_routes_serve_ui_and_json_api(tmp_path: Path) -> None:
     assert status is HTTPStatus.NOT_FOUND
 
 
+def test_lttb_downsampling_preserves_endpoints_and_spike(tmp_path: Path) -> None:
+    events = [_sample_round(i, floors=(50.0 if i == 120 else 10.0)) for i in range(1, 301)]
+    _write_events(tmp_path / "spike" / "events.jsonl", events)
+    store = RunStore(tmp_path)
+    series = store.get_series(["spike"], max_points=60)["spike"]
+    assert series["round_steps"][0] == 1
+    assert series["round_steps"][-1] == 300
+    assert len(series["round_steps"]) <= 60
+    assert 50.0 in series["round_metrics"]["core/mean_floors"]
+
+
 def test_diagnostics_follow_sparse_credit_modes_and_checkpoint_sync(tmp_path: Path) -> None:
     events = tmp_path / "train" / "events.jsonl"
     _write_events(events, [

@@ -17,7 +17,7 @@ from pathlib import Path
 from statistics import pstdev
 from threading import Lock
 from time import perf_counter
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 import torch
@@ -203,7 +203,7 @@ class _OnlineBatch:
 
 async def train_online(
     model_path: Path, training_path: Path, experiment: Path, *, emit: Emit, debug_validation: bool = False,
-    checkpoint_store: Path | None = None,
+    checkpoint_store: Any = None,
 ) -> None:
     await train_configured_online(
         ModelConfig.from_json(read_config(model_path)), TrainingConfig.from_json(read_config(training_path)),
@@ -213,7 +213,7 @@ async def train_online(
 
 async def train_configured_online(
     model_config: ModelConfig, configuration: TrainingConfig, experiment: Path,
-    *, emit: Emit, debug_validation: bool = False, checkpoint_store: Path | None = None,
+    *, emit: Emit, debug_validation: bool = False, checkpoint_store: Any = None,
 ) -> None:
     from autospire.rollouts.recipe_collection import RecipeCollector
 
@@ -252,7 +252,11 @@ async def train_configured_online(
             )
     curriculum_enabled = configuration.curriculum is not None
     scheduled_openings = curriculum_enabled or configuration.rollout_characters != (engine_character,)
-    store = CheckpointStore(checkpoint_store, experiment, fields) if checkpoint_store is not None else None
+    store = (
+        CheckpointStore(checkpoint_store, experiment, fields)
+        if isinstance(checkpoint_store, Path)
+        else checkpoint_store
+    )
     _configure_memory()
 
     telemetry = nullcontext()
