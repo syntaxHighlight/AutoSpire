@@ -121,11 +121,25 @@ def local(command: list[str]) -> Never:
     os.execv(".venv/bin/autospire", ["autospire", *command])
 
 
-def execute(session: str, ref: str, command: list[str]) -> int:
+def _is_remote_storage(value: str | None) -> bool:
+    if not value:
+        return False
+    raw = value.strip()
+    if raw.startswith("rclone:"):
+        return True
+    return not raw.startswith(("/", ".", "~")) and bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{1,}:.*", raw))
+
+
+def execute(session: str, ref: str, command: list[str], *, storage: str | None = None) -> int:
     # The CLI transports data as JSON. No shell interpolation or generated program.
     job = json.dumps([ref, command])
-    argv = ["colab", "exec", "-s", session, "--timeout", "0", "--env", f"AUTOSPIRE_JOB={job}",
-            "-f", str(ROOT / "scripts/colab_vm.py")]
+    argv = ["colab", "exec", "-s", session, "--timeout", "0", "--env", f"AUTOSPIRE_JOB={job}"]
+    if storage:
+        argv.extend(["--env", f"AUTOSPIRE_STORAGE={storage}"])
+        for key, value in sorted(os.environ.items()):
+            if key.startswith("RCLONE_CONFIG_"):
+                argv.extend(["--env", f"{key}={value}"])
+    argv.extend(["-f", str(ROOT / "scripts/colab_vm.py")])
     directory = ROOT / ".local/runs/train" / f"colab-{time.strftime('%Y%m%d-%H%M%S')}-{uuid4().hex[:6]}"
     with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True) as process, ExitStack() as files:
         assert process.stdout is not None
@@ -147,6 +161,11 @@ def main(argv: list[str] | None = None) -> int:
     device.add_argument("--gpu", type=targets, default=("l4",), help="local or an ordered list of Colab GPUs, default L4")
     device.add_argument("-s", "--session", help="use an existing session with Drive mounted, without stopping it")
     parser.add_argument("--ref", default="main", help="pushed Git ref for Colab, default main")
+    parser.add_argument(
+        "--storage",
+        default=os.environ.get("AUTOSPIRE_STORAGE") or None,
+        help="remote storage target for Colab (e.g. r2:autospire); skips Google Drive mount when set",
+    )
     parser.add_argument("--keep-session", action="store_true", help="keep the newly allocated Colab session running after exit")
     parser.add_argument("--max-retries", type=int, default=15, help="total GPU request limit, default 15")
     parser.add_argument("--retry-delay", type=float, default=5.0, help="seconds to wait after a full GPU round fails, default 5")
@@ -156,12 +175,13 @@ def main(argv: list[str] | None = None) -> int:
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("expected -- COMMAND [ARGS...]")
+    remote_storage = args.storage if _is_remote_storage(args.storage) else None
     if args.session is not None:
         if args.keep_session:
             parser.error("--keep-session cannot be used with --session")
         if not args.session.strip():
             parser.error("expected a non-empty session name")
-        return execute(args.session, args.ref, command)
+        return execute(args.session, args.ref, command, storage=remote_storage)
     if args.gpu == ("local",):
         if args.keep_session:
             parser.error("--keep-session requires a Colab GPU")
@@ -175,13 +195,14 @@ def main(argv: list[str] | None = None) -> int:
     if not math.isfinite(args.retry_delay) or args.retry_delay < 0:
         parser.error("retry delay must be non-negative and finite")
     session = acquire(args.gpu, args.max_retries, timeout, args.retry_delay)
-    mounted = False
+    ready = False
     try:
-        subprocess.run(["colab", "drivemount", "-s", session, "/content/drive"], check=True)
-        mounted = True
-        return execute(session, args.ref, command)
+        if remote_storage is None:
+            subprocess.run(["colab", "drivemount", "-s", session, "/content/drive"], check=True)
+        ready = True
+        return execute(session, args.ref, command, storage=remote_storage)
     finally:
-        if args.keep_session and mounted:
+        if args.keep_session and ready:
             print(
                 f"Keeping session {session}.\n"
                 f"Reuse:   uv run launch.py --session {session} -- <command>\n"
