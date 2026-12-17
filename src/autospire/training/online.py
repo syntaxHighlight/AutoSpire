@@ -69,7 +69,7 @@ from autospire.training.checkpoint import (
     save_checkpoint,
     verify_checkpoint_compatibility,
 )
-from autospire.training.checkpoint_store import CheckpointStore
+from autospire.training.checkpoint_store import CheckpointStore, save_configuration
 from autospire.training.curriculum import CurriculumObservation, CurriculumState
 from autospire.training.optimizing import (
     LEARNING_RATE_SCHEDULE_FIELDS,
@@ -349,6 +349,8 @@ async def train_configured_online(
 
             def save(current: _TrainingState, current_evaluated_round: int, overwrite: bool) -> CheckpointMetadata:
                 state = _training_optimizer_state(model, optimizer)
+                if store is None and current.version.completed_rounds == 0:
+                    save_configuration(checkpoints, model_configuration, fields)
                 saved = save_checkpoint(
                     checkpoints, current.version.completed_rounds,
                     model_configuration=model_configuration,

@@ -9,11 +9,27 @@
 | [场景与动作 schema](specs/scene-action-schema-20261117/schema.md) | 场景观察、动作与在线轨迹定义。 [领域术语](GLOSSARY.md) |
 | [实验结论](reports/rebuild-evidence.md) | 原生行为、失败反例和历史测量的适用范围。 |
 
-先运行 `python3 vendor/spire-sim/tools/build_campaign.py` 构建主线模拟器。更新模拟器或版本资料后重新构建。已有完整构建缓存时可加 `--offline`。本次词表和动作语义改变，旧检查点需要重新训练。[设备验收与性能](reports/training-batch-validation-20261212.md)
+## 一条命令启动训练
+
+安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 后从仓库根目录运行。首次本地启动会准备 Python、PyTorch 和 Rust 模拟器，需要联网以及 Git、Bash、`curl`、`patch` 和系统编译工具。
+
+```sh
+uv run launch.py --gpu local -- train R1
+```
+
+Colab 首次使用时运行 `uv tool install google-colab-cli==0.8.1`，再运行 `colab sessions` 登录。之后可以按顺序申请高内存 A100、普通 A100、L4，获分配后按提示授权挂载 Drive。
+
+```sh
+uv run launch.py --gpu A100:high-mem,A100,L4 --max-retries 6 --request-timeout 60 -- train R1
+```
+
+[启动器](launch.py)只负责选择设备和准备环境，`--` 后是 `autospire` 命令。使用 `resume R1` 续训，`eval R1 --character Fool --count 8` 评估。本机训练须单独指定 `--gpu local`。Colab 申请次数用尽后直接退出。本机与 Drive 的同名实验默认独立，Colab 读取 GitHub 已推送版本。 [轮询、超时与跨机续训](docs/colab.md#选择训练设备)
 
 在线训练使用 `autospire train`，按轮交替使用同种子整局 RLOO 与固定长度双时间尺度 GAE。两者共享策略、特权 Critic 和优化器。模型形状和训练参数分别配置。 [训练与恢复](docs/engine.md#同步-rloo-与-gae-训练)
 
-在 Colab 或其他机器部署时，先运行诊断采集核实原生引擎，随后启用 GPU 训练与跨会话检查点。 [Colab 与跨机训练](docs/colab.md)
+## 开发与验证
+
+直接调用底层 CLI 前可用 `bash scripts/prepare_colab.sh local` 准备本机环境。单独重建模拟器时运行 `python3 vendor/spire-sim/tools/build_campaign.py`，已有完整构建缓存时可加 `--offline`。部署时先运行诊断采集核实原生引擎。 [设备验收与性能](reports/training-batch-validation-20261212.md)
 
 从仓库根目录运行 `uv run --project . --locked python -m pytest -q tests/autospire tests/kernels`。训练与评估默认优先使用 CUDA，未检测到 CUDA 时使用 CPU。可将 `AUTOSPIRE_DEVICE` 设为 `cpu`、`cuda` 或带编号的设备（如 `cuda:1`）。
 
@@ -33,7 +49,7 @@ uv run --project . --locked --extra preview autospire preview --open
 uv run --project . --locked autospire train scene-l12-d256
 ```
 
-项目锁定 CPython 3.14.10t。默认示例写入 `.local/runs/train/scene-l12-d256`。首次运行 RLOO 时使用独立实验目录，从新的优化器状态开始。用兼容的模型结构、优化器与词表重跑同一实验目录可从最近完整检查点恢复。 [运行目录](docs/engine.md#运行目录)
+项目锁定 CPython 3.14.10t。默认示例写入 `.local/runs/train/scene-l12-d256`。新训会保护已有检查点。续训请用 `uv run --locked autospire resume scene-l12-d256`，自动读取原实验的配置。 [运行目录](docs/engine.md#运行目录)
 
 [六角色训练配置](configs/training/rloo-all-characters.yaml)前 32 轮用 RLOO，之后每 7 轮 GAE 接 1 轮 RLOO。RLOO 采集 16 个开局各 4 局，GAE 让 96 个槽各采 192 个实质决策。默认按课程自适应分配角色，每 128 轮用相同的 64 个留出种子评估六个角色，共 384 局。Rich 终端显示轮次和进度，实验目录下的 `events.jsonl` 是权威事件日志，本地零依赖 Web 面板通过 `autospire dashboard` 增量直读。 [训练配置和本地面板](docs/engine.md#同步-rloo-与-gae-训练)
 

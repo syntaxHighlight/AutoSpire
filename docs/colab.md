@@ -1,77 +1,104 @@
-# Colab 与跨机在线训练
+# 本机与 Colab 训练
 
-Colab（或其他 Mac / Linux+NVIDIA 机器）上的进程内 Rust 模拟器（`vendor/spire-sim`，STS2 v0.114.0）、PyTorch 策略与 RLOO 更新在同一台主机运行，不再需要 `.NET 9` 运行时或原版 `sts2.dll`。 [部署决定](adr/0009-colab-colocated-online-training.md)
+在仓库根目录用 [launch.py](../launch.py) 选择设备。分隔符 `--` 前面是启动选项，后面是完整的 `autospire` 命令。模型、课程、恢复和评估参数只由训练 CLI 解析。Rust 模拟器、PyTorch 采样和训练更新在选中的同一台机器上运行。[部署决定](adr/0009-colab-colocated-online-training.md)
 
-## 本地 Colab CLI 一键运行（推荐）
+## 首次准备
 
-基准入口已收口至 `autospire bench`（自动继承 `--training` YAML 的并发、批宽、延迟、microbatch 与目标默认值，内置 `--gpu-telemetry`、`--diagnostics`、`--archive` 与 `summarize-ab`）。本地驱动脚本 [colab.py](../scripts/colab.py) 仅调用原生 `colab` CLI（零第三方依赖、零 SSH 隧道），保留 GPU 超售指数退避重试，并在远端 VM 内直接从公开 GitHub 仓库 `git fetch` 拉取代码。
-
-```sh
-# 1. 申请 L4（超售自动重试）、挂 Drive 复用缓存、跑 CUDA 核心单测 + 10 轮基准，并保留热机供连续迭代
-python3 scripts/colab.py smoke -s autospire-l4 --mount-drive --keep
-
-# 2. 推送新提交后复用热机复测（跳过已挂载 Drive 与未变更环境/Rust 构建）
-python3 scripts/colab.py smoke -s autospire-l4 --no-pytest --keep
-
-# 3. 同一台 L4 上用 git 切版本做配对 A/B 吞吐对照（校验 opening_sha256 一致）
-python3 scripts/colab.py ab --base 88717486 --ref main -s autospire-l4 --diagnostics --keep
-
-# 4. 跑 50 轮标准 L4 基准并在完成后释放 GPU
-python3 scripts/colab.py medium -s autospire-l4 --stop
-
-# 5. 在已准备好的环境里运行任意远端命令
-python3 scripts/colab.py exec -s autospire-l4 --cmd "uv run --no-sync autospire model-info"
-```
-
-- 默认未传 `--keep` 且新建会话时，脚本在 `finally` 中自动执行 `colab stop` 并打印 `colab usage`。
-- 挂载 Drive 后，基准结果（`benchmark.json`、`gpu-summary.json`、`setup.json`、`summary.txt`）及 `events.jsonl`、`version.json` 自动归档至 `/content/drive/MyDrive/AutoSpire/bench/<run-id>/`。A/B 两侧分别放在 `base/` 与 `cand/`，另存 `ab-summary.txt`。
-- 也可在任意 CUDA 机器上直接调用主 CLI 基准：
-  ```sh
-  source .local/runtime/colab-env.sh
-  AUTOSPIRE_DEVICE=cuda OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
-    uv run --no-sync autospire bench online /content/runs/l4-smoke \
-    --training configs/training/rloo-l4-50.yaml --rounds 10 --fixed-openings --gpu-telemetry
-  ```
-
-## 正式训练、续训与留出评估
-
-`train`、`resume`、`eval` 共用 `--run` 指定的 Drive 实验目录。新会话加 `--mount-drive` 完成授权，已有挂载的会话可省略。三种模式都会先确认 Drive 已挂载。一个实验同时只运行一个写入会话。远端默认拉取 GitHub 的 `main`，本地未推送的改动不会生效。需要复现实验时用 `--ref` 指定已推送的提交。
+- 本机安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)。云端控制端只运行[独立 Python 脚本](https://docs.astral.sh/uv/guides/scripts/#declaring-script-dependencies)，本机无需安装 PyTorch。
+- 要在本机训练，还需要 Bash、Git、`curl`、`patch` 和系统编译工具。macOS 可安装 Xcode Command Line Tools。首次启动自动同步锁定依赖和构建 Rust 模拟器。找不到 Cargo 时，工具链只安装到仓库的 `.local/runtime/`。
+- 要使用 Colab，在交互终端安装 [Google 官方 CLI](https://pypi.org/project/google-colab-cli/0.8.1/) 并按提示登录。后续需要重新授权时也可运行 `colab sessions`。
 
 ```sh
-# 正式训练使用项目默认的五角色课程配置。可用 --training、--model 指定仓库内的配置文件。
-python3 scripts/colab.py train --run first-colab --mount-drive --dashboard
-
-# 中断后从最近完整检查点继续，自动采用持久化的模型和训练配置。
-python3 scripts/colab.py resume --run first-colab --mount-drive --dashboard
-
-# 从最新完整检查点做独立评估。每个角色使用相同的 32 个留出种子。
-python3 scripts/colab.py eval --run first-colab --mount-drive --dashboard \
-  --seed-prefix AUTOSPIRE-EVAL- --count 32 --ascension 0 --character Ironclad --character Silent
-
-# 仅在本机浏览已下载的实验，无需申请 GPU。
-python3 scripts/colab.py dashboard
+uv tool install google-colab-cli==0.8.1
+colab sessions
 ```
 
-- `train` 遇到已有检查点目录会拒绝覆盖。`resume` 按原始总轮数继续。`eval` 省略 `--character` 时评估配置中的全部角色，独立保存 `summary.json`，不推进课程。各次对照应保持角色、种子前缀、数量、进阶等级一致。
-- 持久检查点位于 `/content/drive/MyDrive/AutoSpire/<实验名>/checkpoints/`。每次执行在同级 `runs/<run-id>/` 记录实际 Git 提交，退出时归档事件、相关配置或评估摘要。若虚拟机被强制回收，最后一次归档可能来不及完成。连接中断后这些模式不会自动重发执行请求，先确认原会话已停止写入再续训。
-- `smoke`、`medium` 和 `ab` 同样支持 `--dashboard`。基准关闭周期评估，适合比吞吐。实时面板复用本机 `.venv/bin/autospire`，通过执行输出增量接收事件，不开放远端端口。命令结束时实时服务退出，成功执行后会下载完整事件和摘要到 `.local/colab/bench/<run-id>/`，可用 `dashboard` 重新打开。仅有历史基准摘要的实验无法还原全部训练指标。
+## 选择训练设备
 
-## 准备源码与环境（Google Drive 分层缓存）
-
-以下命令从 VM 本地的仓库根目录（默认 `/content/autospire`）运行。`scripts/prepare_colab.sh` 支持以下参数：
+以下是独立示例。每条 `train` 都会启动正式训练并拒绝覆盖同名检查点。
 
 ```sh
-bash scripts/prepare_colab.sh {cpu|cuda} [--with-dev] [--cache-dir DIR | --no-cache]
+# 只用本机，自动选 CUDA 或 CPU，也可设置 AUTOSPIRE_DEVICE
+uv run launch.py --gpu local -- train local-demo
+
+# 默认申请 L4。新会话按终端提示授权 Drive，命令结束自动释放
+uv run launch.py -- train R1
+
+# 高内存 A100、普通 A100、L4，最多循环两轮。六次申请均失败时退出
+uv run launch.py --gpu A100:high-mem,A100,L4 --max-retries 6 --request-timeout 60 -- train R2
+
+# 保留主 CLI 的项目配置和单项覆盖
+uv run launch.py --gpu L4 -- --config configs/autospire.yaml train R3 --model configs/models/scene-l12-d256.yaml
 ```
 
-- 挂载 `/content/drive` 后，脚本默认将缓存目录设为 `/content/drive/MyDrive/AutoSpire/colab-cache`（也可用 `--cache-dir` 或 `AUTOSPIRE_COLAB_CACHE` 指定，或用 `--no-cache` 关闭）。
-- **分层缓存**：
-  - Python 运行环境（`.venv` + `UV_PYTHON_INSTALL_DIR` 内的 CPython 3.14t + `uv`）按路径、架构、`mode`、`--with-dev` 与 `.python-version`/`pyproject.toml`/`uv.lock` 哈希缓存；命中时顺序解压到本地 SSD，跳过 PyTorch 下载与 `uv sync`。
-  - Rust 原生库（`libspire_native.so` + `_spire_native.so`）按 `vendor/spire-sim` 源码与 Python ABI 哈希缓存；仅修改 Python 代码时直接命中，跳过 `rustup` 安装与整套 Rust 编译。
-  - 在同一台已准备好的 VM 上重跑时，通过本地哈希标记自动跳过未变更步骤。
-- 每个新 shell 都应先加载生成的 `.local/runtime/colab-env.sh`。
+- 本机训练须单独指定 `--gpu local`。`local` 与 Colab 显卡混用时，启动器会在发出请求前报错。
+- Colab 按 `--gpu` 给定的顺序循环申请，`--max-retries` 是所有候选合计的申请次数，默认 15 次。缺少 `colab` 命令或用尽申请次数时直接退出。
+- 支持 L4、A100、G4、H100。除 L4 外可加 `:high-mem` 请求更多主机 RAM，显存由显卡决定。可用规格取决于账号与服务端。常规 CUDA 训练要求原生 BF16（SM 8.0+）。[机器规格](https://github.com/googlecolab/google-colab-cli#usage-notes)
+- `--request-timeout` 覆盖 `COLAB_CLI_REQUEST_TIMEOUT`，默认 180 秒，控制单次分配 HTTP 请求。每个 `colab new` 进程额外预留 15 秒。超时后用 `colab sessions` 核对分配结果，只接管本次请求的唯一会话名。若发现无名分配 `[?]` 且找不到本次会话，或无法确认状态，启动器会退出并保留现场。训练执行不使用分配超时。
+- 只有申请设备阶段可以重试。挂载、准备或训练失败后不会重发任务。连接中断或停止会话失败时用 `colab sessions` 确认状态，必要时运行 `colab stop -s 会话名`。
+- 远端从 GitHub 拉取已推送的 `main`，本地未推送的改动不会生效。可在分隔符前传 `--ref` 指定分支、标签或可拉取的提交。远端版本需支持当前 CLI 的 `--storage` 参数。
 
-## CPU 冒烟验收
+## 持久化与跨机续训
+
+```sh
+uv run launch.py --gpu local -- resume local-demo
+uv run launch.py --gpu A100,L4 -- resume R1
+uv run launch.py --gpu L4 -- eval R1 --count 32 --character Ironclad --character Silent --greedy
+```
+
+| 存储位置 | 检查点 | 事件和评估 |
+|---|---|---|
+| 本机默认 | `.local/runs/train/<实验名>/checkpoints/` | 实验目录的 `events.jsonl` 和 `eval/` |
+| Colab | `MyDrive/AutoSpire/<实验名>/checkpoints/` | `MyDrive/AutoSpire/<实验名>/runs/<运行编号>/` |
+
+本地续训原地加载最新检查点。Colab 使用 VM 本地磁盘训练，发布检查点时单向同步到 Drive，最后写入 `checkpoint.json`，保留最近两份完整副本。续训复制最新完整副本到新工作目录，自动加载保存的模型和训练配置。评估完成后整份结果复制到独立目录，不推进课程。训练事件结束时归档，强制回收 VM 可能丢失最后一段日志和最近一次检查点之后的进度。
+
+本机和 Drive 的同名实验默认独立。跨机续训时确保只有一个写入会话，且上一台机器已经完成同步。本机已挂载 Drive 时可以显式指定持久化根目录。
+
+```sh
+uv run launch.py --gpu local -- --storage "/mnt/drive/MyDrive/AutoSpire" resume R1
+```
+
+单独指定某个检查点目录时可改用 `autospire resume R1 --checkpoint-store PATH`，该选项与 `--storage` 互斥。详细的检查点和训练配置约定见[引擎文档](engine.md#训练面板调试与检查点恢复)。
+
+## 面板与临时实验
+
+在另一个终端运行面板。远端训练和在线基准的主要事件通过官方 CLI 的输出流写入 `.local/runs/train/colab-*/events.jsonl`，面板也会发现本地训练日志。完整日志在实验所在机器或 Drive，启动器不批量下载文件。
+
+```sh
+# 纯控制端无需同步训练依赖
+PYTHONPATH=src uv run --no-project python -m autospire.cli dashboard --open
+
+# 标准基准参数直接传给 autospire bench，摘要归档到 Drive 的 AutoSpire/bench/<输出名>/
+uv run launch.py --gpu L4 -- bench online trial-01 --rounds 10 --fixed-openings --gpu-telemetry
+```
+
+在线基准、冻结策略基准和时间线诊断都按输出目录名归档。每次使用新名称，已有同名归档时会在测量前退出。归档包含配置、测量结果、事件以及按需生成的 GPU 摘要和性能分析表。权重和逐轮原始数据留在执行机。
+
+需要连续运行多条命令（例如抢到难申请的机型先跑基准，确认吞吐后再直接开训）时，可以给新申请的会话加上 `--keep-session`。挂载 Drive 并执行完命令后，启动器不会自动释放该会话，并会打印用于复用和手动释放的命令；如果挂载 Drive 失败则仍会自动释放。用完后记得执行 `colab stop -s <会话名>`，避免空耗算力单元。
+
+```sh
+# 轮询申请并在基准结束后保留会话
+uv run launch.py --gpu G4,A100 --keep-session -- bench online trial-02 --rounds 10 --fixed-openings --gpu-telemetry
+
+# 使用终端打印的会话名继续复用，用完后手动释放
+uv run launch.py --session <会话名> -- train R1
+colab stop -s <会话名>
+```
+
+也可以直接用官方 CLI 手动管理长期会话。启动器只借用 `--session` 指定的会话，不申请替代实例，也不替你释放它。每次执行都会检出指定的 Git 版本。测试、任意命令和文件下载直接用 [Colab CLI](https://github.com/googlecolab/google-colab-cli#commands)。
+
+```sh
+colab new -s lab --gpu L4
+colab drivemount -s lab /content/drive
+uv run launch.py --session lab -- bench online trial-02 --rounds 10
+colab download -s lab /content/autospire/trial-02/benchmark.json ./trial-02.json
+colab stop -s lab
+```
+
+## 环境与缓存
+
+[准备脚本](../scripts/prepare_colab.sh)可独立运行。`local` 只准备本机，`cpu` 和 `cuda` 用于 VM，并生成可供后续 shell 加载的 `.local/runtime/colab-env.sh`。正常启动时无需手工运行。
 
 ```sh
 bash scripts/prepare_colab.sh cpu
@@ -79,42 +106,4 @@ source .local/runtime/colab-env.sh
 uv run --no-sync autospire collect colab-cpu-preflight COLAB-CPU-01 --budget 120
 ```
 
-## CUDA 训练
-
-在支持原生 BF16（SM 8.0+，如 L4 / A100 / H100）的 NVIDIA GPU 会话中准备运行环境。`--no-sync` 复用准备脚本已安装的 CUDA 依赖。CUDA 在线推理默认启用 Triton 融合场景注意力、Triton 分组专家线性层与固定分桶 CUDA Graph（可通过 `AUTOSPIRE_CUDA_GRAPH=0` 关闭以做对照）。
-
-### L4 固定开局推荐配置
-
-在 12 vCPU L4 上使用 [20M BF16 的 50 轮配置](../configs/training/rloo-l4-50.yaml)：每轮 16×4，streaming、`maxPolicyLag: 4`、`streamMicrobatchGroups: 4`、并发与在途上限 96、批宽 32、`policyObjective: cispo` 与 V-trace（`vtraceMinLag: 2`）。使用新目录并加载准备脚本生成的环境。
-
-```sh
-source .local/runtime/colab-env.sh
-AUTOSPIRE_DEVICE=cuda OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run --no-sync autospire train /content/runs/l4-50 \
-  --model configs/models/scene-20m-mingru-critic.yaml --training configs/training/rloo-l4-50.yaml
-```
-
-该配置固定种子 76314850，关闭自适应角色采样和 Critic 预热，50 轮内不评估。需要长期课程训练时保留通用五角色配置。32×4 仅有短程吞吐证据。[同机吞吐与收敛对照](../reports/native-rollout-round4-20261214.md)
-
-## 持久化与跨机续训
-
-使用 Colab CLI 时，先执行 `colab drivemount -s SESSION /content/drive`；一个实验使用一个持久目录和一个写入会话。
-
-```sh
-source .local/runtime/colab-env.sh
-run=/content/runs/first-colab
-store=/content/drive/MyDrive/AutoSpire/first-colab/checkpoints
-uv run --no-sync autospire train "$run" --checkpoint-store "$store"
-```
-
-每次本地检查点发布（起始、结束、运行中每满 10 分钟或评估触发课程晋升）后，训练将当前 `round-N/` 单向镜像到 `store/round-N/`（先写 `.safetensors`、最后写 `checkpoint.json`，同步成功后保留最近 2 份有效 `round-*`，忽略目录中的 `.DS_Store` 等无关文件），并在上传成功时发出 `rloo_checkpoint_synced`。
-
-换会话或换电脑后，只需准备同版本源码，再从持久目录恢复或直接复制 `round-N/` 即可续训：
-
-```sh
-source .local/runtime/colab-env.sh
-run=/content/runs/resumed-colab
-store=/content/drive/MyDrive/AutoSpire/first-colab/checkpoints
-uv run --no-sync autospire restore-checkpoint "$store" "$run"
-uv run --no-sync autospire train "$run" --model "$run/model.json" \
-  --training "$run/training.json" --checkpoint-store "$store"
-```
+挂载 Drive 后，VM 在 `MyDrive/AutoSpire/colab-cache/` 缓存 Python 环境、Rust 扩展与固定版本的引擎源码。可用 `AUTOSPIRE_COLAB_CACHE` 指定其他缓存目录，设为空字符串关闭。uv 每次按锁文件检查依赖，Rust 扩展按源码、资料和 Python ABI 校验并复用。CUDA 模式另做 BF16 运算检查。

@@ -43,14 +43,15 @@ def _save(experiment: Path, completed_rounds: int) -> CheckpointMetadata:
     )
 
 
-def test_restore_checkpoints_cli_requires_a_complete_copy(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+def test_resume_cli_requires_a_complete_copy(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.chdir(tmp_path)
     store = tmp_path / "store"
     store.mkdir()
     experiment = tmp_path / "local"
 
-    assert main(["restore-checkpoint", str(store), str(experiment)]) == 1
+    assert main(["resume", str(experiment), "--checkpoint-store", str(store)]) == 1
     assert "No complete checkpoint" in capsys.readouterr().err
     assert not experiment.exists()
     assert not list(store.iterdir())
@@ -168,11 +169,12 @@ def test_store_rejects_overlapping_store_and_experiment_directories(tmp_path: Pa
         restore_checkpoint(local, local)
 
 
-def test_restore_cli_recovers_safetensors_and_curriculum(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+def test_resume_cli_recovers_safetensors_and_curriculum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import torch
 
+    monkeypatch.chdir(tmp_path)
     local, durable, recovered = (tmp_path / name for name in ("local", "store", "recovered"))
     store = CheckpointStore(durable, local, _TRAINING)
     curriculum: JSONObject = {"progress": {"Ironclad": 1}}
@@ -195,10 +197,16 @@ def test_restore_cli_recovers_safetensors_and_curriculum(
     # Simulate an incomplete round-2 missing checkpoint.json -> falls back to round-1.
     (durable / "round-2" / "checkpoint.json").unlink()
 
-    assert main(["restore-checkpoint", str(durable), str(recovered)]) == 0
-    output = json.loads(capsys.readouterr().out)
-    assert output["round"] == output["optimizer_updates"] == 1
-    assert output["optimizer_kind"] == MOONLIGHT_MUON_KIND
+    calls: list[Path] = []
+
+    def train(model: Path, training: Path, directory: Path, mirror: Path | None, debug: bool) -> None:
+        assert (model, training) == (recovered / "model.json", recovered / "training.json")
+        assert mirror == durable and not debug
+        calls.append(directory)
+
+    monkeypatch.setattr("autospire.cli._train", train)
+    assert main(["resume", str(recovered), "--checkpoint-store", str(durable)]) == 0
+    assert calls == [recovered]
     restored = checkpoint.load_checkpoint(
         recovered / "checkpoints", 1,
         model_configuration={"width": 16},
@@ -206,6 +214,8 @@ def test_restore_cli_recovers_safetensors_and_curriculum(
         vocabulary=_VOCAB,
     )
     assert restored.weights["weight"].tolist() == [1.0]
+    assert restored.metadata.completed_rounds == restored.metadata.optimizer_updates == 1
+    assert restored.metadata.optimizer_kind == MOONLIGHT_MUON_KIND
     assert restored.optimizer_state["step"].item() == 1
     assert restored.optimizer_state["scene_encoder_ema.weight"].tolist() == [0.5]
     assert restored.metadata.curriculum_state == curriculum
@@ -216,6 +226,7 @@ def test_restore_cli_recovers_safetensors_and_curriculum(
 
 @pytest.mark.usefixtures("stub_tensor_io")
 def test_train_cli_routes_explicit_checkpoint_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
     local, durable = tmp_path / "local", tmp_path / "store"
 
     async def train_online(
@@ -231,3 +242,97 @@ def test_train_cli_routes_explicit_checkpoint_store(tmp_path: Path, monkeypatch:
     assert main(["train", str(local), "--model", "model.yaml", "--training", "training.yaml",
                  "--checkpoint-store", str(durable)]) == 0
     assert restore_checkpoint(durable, tmp_path / "recovered").completed_rounds == 0
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_named_experiment_reuses_local_weights_and_saved_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    experiment = Path(".local/runs/train/R1")
+    store = experiment / "checkpoints"
+    calls: list[tuple[Path, Path]] = []
+
+    def train(model: Path, training: Path, directory: Path, mirror: Path | None, debug: bool) -> None:
+        assert directory == experiment and mirror is None
+        calls.append((model, training))
+        if len(calls) == 1:
+            checkpoint_store.save_configuration(store, {"width": 16}, _TRAINING)
+            _save(directory, 1)
+
+    monkeypatch.setattr("autospire.cli._train", train)
+    fresh = ["train", "R1", "--model", "model.yaml", "--training", "train.yaml"]
+    assert main(fresh) == 0
+    assert main(fresh) == 1 and "already exists" in capsys.readouterr().err
+    assert main(["--config", "missing.yaml", "resume", "R1"]) == 0
+    assert calls == [(Path("model.yaml"), Path("train.yaml")), (store / "model.json", store / "training.json")]
+    assert main(["resume", "absent"]) == 1
+    assert len(calls) == 2 and not (experiment.parent / "absent").exists()
+    assert list(tmp_path.rglob("model.safetensors")) == [tmp_path / store / "round-1/model.safetensors"]
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_named_external_experiment_restores_with_one_writer_and_archives_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AUTOSPIRE_REVISION", "f00")
+    root = tmp_path / "drive"
+    store = root / "R1/checkpoints"
+    options = ["--storage", str(root)]
+    runs: list[Path] = []
+
+    def train(model: Path, training: Path, directory: Path, mirror: Path | None, debug: bool) -> None:
+        assert mirror == store
+        runs.append(directory)
+        if len(runs) == 1:
+            CheckpointStore(store, directory, _TRAINING).sync(_save(directory, 1))
+            assert main([*options, "resume", "R1"]) == 1
+            assert "Another trainer" in capsys.readouterr().err
+        else:
+            assert json.loads(training.read_bytes()) == _TRAINING
+            assert (directory / "checkpoints/round-1/checkpoint.json").is_file()
+        (directory / "events.jsonl").write_text('{"type":"rloo_started"}\n')
+
+    monkeypatch.setattr("autospire.cli._train", train)
+    assert main([*options, "train", "R1", "--model", "m.yaml", "--training", "t.yaml"]) == 0
+    assert main([*options, "train", "R1"]) == 1
+    assert main([*options, "resume", "R1"]) == 0
+    assert len(set(runs)) == len(runs) == 2
+    archived = list((root / "R1/runs").iterdir())
+    assert len(archived) == 2
+    for path in archived:
+        assert json.loads((path / "version.json").read_text())["commit"] == "f00"
+        assert json.loads((path / "events.jsonl").read_text())["type"] == "rloo_started"
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_evaluation_uses_named_store_without_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, external: bool,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    args = ["--storage", "drive"] if external else []
+    base = Path("drive/R1") if external else Path(".local/runs/train/R1")
+    calls: list[Path] = []
+
+    async def evaluate(store: Path, output: Path, **options: object) -> None:
+        assert store == base / "checkpoints"
+        assert output.parent == (Path(".local/runs/train") if external else base / "eval")
+        assert options["characters"] == ["Fool", "Silent"] and options["greedy"] and options["count"] == 1
+        calls.append(output)
+        (output / "evaluation").mkdir(parents=True)
+        (output / "evaluation/metrics.json").write_text('{"wins":1}')
+        (output / "summary.json").write_text('{"round":1}')
+
+    monkeypatch.setattr("autospire.training.evaluate.evaluate_checkpoint", evaluate)
+    assert main([*args, "eval", "R1", "--character", "Fool", "--character", "Silent", "--count", "1", "--greedy"]) == 0
+    assert len(calls) == 1 and not (base / "checkpoints").exists()
+    result, = (base / ("runs" if external else "eval")).iterdir()
+    assert (result / "evaluation/metrics.json").read_text() == '{"wins":1}'
+    assert (result / "summary.json").read_text() == '{"round":1}'
+
+
+@pytest.mark.parametrize("name", ["../outside", "a/b", ".", "colab-cache", "bench"])
+def test_managed_experiment_requires_a_unique_simple_name(name: str, tmp_path: Path) -> None:
+    assert main(["--storage", str(tmp_path), "train", name]) == 1
+    assert not list(tmp_path.iterdir())

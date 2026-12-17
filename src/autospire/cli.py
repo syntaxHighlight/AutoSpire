@@ -4,10 +4,16 @@ import argparse
 import asyncio
 import json
 import os
+import re
+import shutil
 import sys
 from collections.abc import Sequence
+from contextlib import nullcontext
+from datetime import UTC, datetime
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
+from uuid import uuid4
 
 from autospire.json_types import JSONValue
 from autospire.presets import PROJECT_CONFIG, preset_paths
@@ -61,9 +67,107 @@ def _collect(args: argparse.Namespace) -> int:
     return int(output.get("failed_episodes", 0) != 0)
 
 
+def _live_event(event: JSONValue) -> None:
+    if isinstance(event, dict) and event.get("type") in (
+        "rloo_started", "rloo_round_committed", "rloo_evaluation", "rloo_checkpoint_synced",
+    ):
+        emit(event)
+
+
+def _experiment(args: argparse.Namespace) -> None:
+    from autospire.training.checkpoint import ExperimentLock
+    from autospire.training.checkpoint_store import latest_complete_checkpoint, restore_checkpoint
+
+    name: str = args.experiment
+    directory = _run_directory("train", name)
+    mirror: Path | None = args.checkpoint_store
+    run_id = f"{args.command}-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
+    archive = None
+    if args.storage:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name) or name in ("bench", "colab-cache"):
+            raise ValueError("Use a simple experiment name with --storage")
+        if mirror is not None:
+            raise ValueError("--storage already provides a checkpoint store")
+        base = args.storage / name
+        mirror = base / "checkpoints"
+        archive = base / "runs" / run_id
+        directory = directory.with_name(f"{name}-{run_id}")
+    store = mirror or directory / "checkpoints"
+    if args.command == "eval":
+        from autospire.training.evaluate import evaluate_checkpoint
+
+        # Panel writers use local hard links and directory fsync. Publish ordinary
+        # files to mounted storage only once the evaluation is complete.
+        output = args.output or (directory if archive else directory / "eval" / run_id)
+        print(f"Evaluation: {archive or output}", file=sys.stderr)
+        asyncio.run(evaluate_checkpoint(
+            store, output, characters=args.character, ascension=args.ascension,
+            seed_prefix=args.seed_prefix, count=args.count, emit=emit, greedy=args.greedy,
+        ))
+        if archive:
+            shutil.copytree(output, archive, copy_function=shutil.copyfile)
+        return
+
+    # Separate working directories may still refer to the same persistent store.
+    lock = nullcontext()
+    if mirror is not None:
+        key = sha256(os.fsencode(store.resolve())).hexdigest()
+        lock = ExperimentLock(Path(".local/runtime/locks") / key)
+    with lock:
+        if args.command == "train":
+            if store.exists() or (directory / "checkpoints").exists():
+                raise ValueError(f"Experiment already exists. Use resume {name} or choose a new name.")
+            paths = preset_paths(args.config, model=args.model, training=args.training)
+            model, training = paths["model"], paths["training"]
+        else:
+            if mirror is not None:
+                if directory.exists():
+                    directory = directory.with_name(f"{directory.name}-{run_id}")
+                restored = restore_checkpoint(store, directory)
+                print(f"Restored round {restored.completed_rounds} from {store}", file=sys.stderr)
+                saved = directory
+            else:
+                latest_complete_checkpoint(store)
+                saved = store
+            model, training = saved / "model.json", saved / "training.json"
+        if archive:
+            archive.mkdir(parents=True)
+            version = {"commit": os.environ.get("AUTOSPIRE_REVISION"), "mode": args.command, "run": name, "run_id": run_id}
+            (archive / "version.json").write_text(json.dumps(version), encoding="utf-8")
+        try:
+            _train(model, training, directory, mirror, args.debug_validation)
+        finally:
+            if archive:
+                for filename in ("events.jsonl", "gpu-summary.json"):
+                    if (directory / filename).is_file():
+                        shutil.copyfile(directory / filename, archive / filename)
+
+
+def _train(model: Path, training: Path, directory: Path, mirror: Path | None, debug: bool) -> None:
+    from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
+    from autospire.training.console import TrainingConsole
+    from autospire.training.online import train_online
+
+    json_stdout = not (sys.stdout.isatty() and sys.stderr.isatty())
+    if os.environ.get("AUTOSPIRE_REVISION") and os.environ.get("AUTOSPIRE_DEVICE") == "cuda":
+        os.environ.setdefault("AUTOSPIRE_GPU_TELEMETRY", "1")
+    send = _live_event if os.environ.get("AUTOSPIRE_REVISION") else emit
+    with TrainingConsole() as console:
+        def report(event: JSONValue) -> None:
+            console.handle(event)
+            if json_stdout and isinstance(event, dict) and event.get("type") not in TRANSIENT_TRAINING_EVENT_TYPES:
+                send(event)
+
+        asyncio.run(train_online(
+            model, training, directory, emit=report, debug_validation=debug,
+            **({"checkpoint_store": mirror} if mirror is not None else {}),
+        ))
+
+
 def main(arguments: Sequence[str] | None = None) -> int:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     parser = argparse.ArgumentParser(prog="autospire", allow_abbrev=False)
+    parser.add_argument("--storage", type=Path, help="persistent root for named experiments and benchmark summaries")
     parser.add_argument("--config", type=Path, default=PROJECT_CONFIG,
                         help=f"project defaults file (default: {PROJECT_CONFIG})")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -84,18 +188,15 @@ def main(arguments: Sequence[str] | None = None) -> int:
     dashboard.add_argument("--host", default="127.0.0.1", help="bind address (default: 127.0.0.1)")
     dashboard.add_argument("--port", type=int, default=7860, help="TCP port (default: 7860)")
     dashboard.add_argument("--open", action="store_true", dest="open_browser", help="open the dashboard in a browser")
-    train = commands.add_parser("train", help="train online with whole-run RLOO")
-    train.add_argument("experiment", type=partial(_run_directory, "train"),
-                       help="experiment path or name under .local/runs/train")
-    train.add_argument("--debug-validation", action="store_true", help="enable deep consistency and behavior logP checks")
-    train.add_argument("--checkpoint-store", type=Path, help="sync checkpoints to a persistent directory")
-    restore = commands.add_parser("restore-checkpoint", help="restore the newest checkpoint into a new local experiment")
-    restore.add_argument("store", type=Path, help="persistent checkpoint store")
-    restore.add_argument("experiment", type=partial(_run_directory, "train"),
-                         help="new local experiment path or name under .local/runs/train")
-    evaluate = commands.add_parser("eval", help="evaluate the newest complete stored checkpoint on fixed openings")
-    evaluate.add_argument("store", type=Path, help="persistent checkpoint store with training.json")
-    evaluate.add_argument("output", type=partial(_run_directory, "train"), help="new results directory or experiment name")
+    train = commands.add_parser("train", help="start a new online training experiment")
+    resume = commands.add_parser("resume", help="continue the latest checkpoint with its saved configuration")
+    evaluate = commands.add_parser("eval", help="evaluate the latest complete checkpoint on fixed openings")
+    for subcommand in (train, resume, evaluate):
+        subcommand.add_argument("experiment", help="experiment name or local directory")
+        subcommand.add_argument("--checkpoint-store", type=Path, help="external checkpoint directory for cross-machine runs")
+    for subcommand in (train, resume):
+        subcommand.add_argument("--debug-validation", action="store_true", help="enable deep consistency and behavior logP checks")
+    evaluate.add_argument("--output", type=Path, help="new results directory, defaults to a fresh evaluation run")
     evaluate.add_argument("--character", action="append", help="repeat for multiple characters (default: training roster)")
     evaluate.add_argument("--ascension", type=int, choices=range(11), default=0)
     evaluate.add_argument("--seed-prefix", default="AUTOSPIRE-EVAL-", help="held-out seed prefix (default: AUTOSPIRE-EVAL-)")
@@ -115,7 +216,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
 
         if not {"-h", "--help"}.intersection(remaining):
             require_free_threaded_runtime()
-        benchmark.main(remaining, project_config=args.config)
+        if args.storage:
+            benchmark.main(remaining, project_config=args.config, emit=_live_event, archive_root=args.storage / "bench")
+        else:
+            benchmark.main(remaining, project_config=args.config)
         return 0
     if remaining:
         parser.error(f"unrecognized arguments: {' '.join(remaining)}")
@@ -159,46 +263,16 @@ def main(arguments: Sequence[str] | None = None) -> int:
         require_free_threaded_runtime()
         if args.command == "collect":
             return _collect(args)
-        if args.command == "eval":
-            from autospire.training.evaluate import evaluate_checkpoint
-
-            asyncio.run(evaluate_checkpoint(
-                args.store, args.output, characters=args.character, ascension=args.ascension,
-                seed_prefix=args.seed_prefix, count=args.count, emit=emit, greedy=args.greedy,
-            ))
-            return 0
-        if args.command == "restore-checkpoint":
-            from autospire.training.checkpoint_store import restore_checkpoint
-
-            checkpoint = restore_checkpoint(args.store, args.experiment)
-            emit({
-                "type": "rloo_checkpoint_restored", "checkpoint": str(checkpoint.directory),
-                "round": checkpoint.completed_rounds, "optimizer_updates": checkpoint.optimizer_updates,
-                "optimizer_kind": checkpoint.optimizer_kind,
-            })
-            return 0
-        from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
-        from autospire.training.console import TrainingConsole
-        from autospire.training.online import train_online
-
-        paths = preset_paths(args.config, model=args.model, training=args.training)
-        json_stdout = not (sys.stdout.isatty() and sys.stderr.isatty())
-        with TrainingConsole() as console:
-            def report(event: JSONValue) -> None:
-                console.handle(event)
-                if json_stdout and isinstance(event, dict) and event.get("type") not in TRANSIENT_TRAINING_EVENT_TYPES:
-                    emit(event)
-
-            asyncio.run(train_online(
-                paths["model"], paths["training"], args.experiment, emit=report,
-                debug_validation=args.debug_validation,
-                **({"checkpoint_store": args.checkpoint_store} if args.checkpoint_store is not None else {}),
-            ))
+        _experiment(args)
         return 0
     except (OSError, ValueError, RuntimeError) as error:
         print(f"autospire: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        if args.command == "train":
+        if args.command in ("train", "resume"):
             print("autospire: training interrupted", file=sys.stderr)
         return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

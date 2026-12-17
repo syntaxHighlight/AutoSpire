@@ -45,3 +45,6 @@ obj/
 *.swp
 *.swo
 *~
+
+# Agents
+.agents/*

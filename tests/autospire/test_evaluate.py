@@ -36,9 +36,9 @@ def test_eval_checkpoint_uses_fixed_panels_and_leaves_store_unchanged(
     ))
     (store / "round-2").mkdir()  # Unfinished upload.
     before = {file: file.stat().st_mtime_ns for file in store.rglob("*")}
-    args = ["eval", str(store), str(output), "--ascension", "3", "--seed-prefix", "test-", "--count", "2",
+    args = ["eval", "R1", "--checkpoint-store", str(store), "--ascension", "3", "--seed-prefix", "test-", "--count", "2",
             "--character", "Silent", "--character", "Ironclad"]
-    assert main(args) == 0
+    assert main([*args, "--output", str(output)]) == 0
     summary = json.loads((output / "summary.json").read_text())
     assert summary["round"] == 1
     assert summary["policy_seed"] == 0
@@ -50,12 +50,12 @@ def test_eval_checkpoint_uses_fixed_panels_and_leaves_store_unchanged(
     events = [json.loads(line) for line in (output / "events.jsonl").read_text().splitlines()]
     assert [event["wins"] for event in events if event["type"] == "rloo_evaluation"] == [2, 2]
     assert RunStore(output).list_runs()[0]["eval_count"] == 1
-    assert main(args) == 1  # An existing result cannot be overwritten.
+    assert main([*args, "--output", str(output)]) == 1  # An existing result cannot be overwritten.
     assert {file: file.stat().st_mtime_ns for file in store.rglob("*")} == before
     assert len(calls) == 4
 
     greedy_out = tmp_path / "eval-greedy"
-    assert main([*args[:2], str(greedy_out), *args[3:], "--greedy"]) == 0
+    assert main([*args, "--output", str(greedy_out), "--greedy"]) == 0
     greedy_summary = json.loads((greedy_out / "summary.json").read_text())
     assert summary["greedy"] is False
     assert greedy_summary["greedy"] is True

@@ -123,6 +123,11 @@ def _write_configs(
     return model_path, training_path, config
 
 
+def _assert_local_checkpoint(directory: Path, current: int) -> None:
+    assert sorted(path.name for path in directory.iterdir()) == ["model.json", f"round-{current}", "training.json"]
+    assert (directory / f"round-{current}" / "checkpoint.json").is_file()
+
+
 def _assert_journal_matches(experiment: Path, events: Sequence[JSONValue]) -> list[JSONObject]:
     journal = [json_object(json.loads(line), "journal event")
                for line in (experiment / "events.jsonl").read_text().splitlines()]
@@ -338,7 +343,9 @@ def test_online_training_commits_qualified_round_and_runs_evaluation(
     assert [(e["round"], e["reason"]) for e in _events_of_type(journal, "rloo_checkpoint_saved")] == [
         (0, "initial"), (1, "final"),
     ]
-    assert sorted(item.name for item in checkpoints.iterdir()) == ["round-1"]
+    _assert_local_checkpoint(checkpoints, 1)
+    assert read_config(checkpoints / "model.json") == model_config.to_json()
+    assert read_config(checkpoints / "training.json") == TrainingConfig.from_json(fields).fields
     updated = load_checkpoint(checkpoints, 1)
     assert updated.metadata.online_policy_id == published[0]["policy_id"] != started[0]["policy_id"]
     assert updated.optimizer_state["optimizer.step"].item() == 1
@@ -380,7 +387,7 @@ def test_online_training_commits_auxiliary_only_round_and_rejects_ineligible_rou
     aux_journal = _assert_journal_matches(aux_experiment, aux_events)
     published = _events_of_type(aux_journal, "rloo_round_committed")
     assert len(published) == 1
-    assert sorted(item.name for item in (aux_experiment / "checkpoints").iterdir()) == ["round-1"]
+    _assert_local_checkpoint(aux_experiment / "checkpoints", 1)
     report, = aux_experiment.glob("rollouts/attempt-*/metrics.json")
     metrics = read_config(report)["metrics"]
     assert isinstance(metrics, list) and len(metrics) == 1
@@ -405,7 +412,7 @@ def test_online_training_commits_auxiliary_only_round_and_rejects_ineligible_rou
     assert [(e["round"], e["reason"]) for e in _events_of_type(ineligible_journal, "rloo_checkpoint_saved")] == [
         (0, "initial"),
     ]
-    assert sorted(item.name for item in (ineligible_experiment / "checkpoints").iterdir()) == ["round-0"]
+    _assert_local_checkpoint(ineligible_experiment / "checkpoints", 0)
     assert load_checkpoint(ineligible_experiment / "checkpoints", 0).metadata.optimizer_updates == 0
     assert not list(ineligible_experiment.glob("rollouts/attempt-*/metrics.json"))
 
@@ -434,7 +441,7 @@ def test_online_training_cancellation_during_collection_keeps_initial_checkpoint
     assert len(_events_of_type(journal, "rloo_stopping")) == 1
     assert not _events_of_type(journal, "rloo_round_committed")
     assert [(e["round"], e["reason"]) for e in _events_of_type(journal, "rloo_checkpoint_saved")] == [(0, "initial")]
-    assert sorted(item.name for item in checkpoints.iterdir()) == ["round-0"]
+    _assert_local_checkpoint(checkpoints, 0)
     assert load_checkpoint(checkpoints, 0).metadata.optimizer_updates == 0
     assert (experiment / "rollouts/attempt-1/group-1/summary.json").is_file()
     assert not list(experiment.glob("rollouts/attempt-*/metrics.json"))
@@ -492,7 +499,7 @@ def test_online_training_writes_behavior_audit_report_on_mismatch(
         assert report["absolute_logp_error"] is None
     else:
         assert report["absolute_logp_error"] == pytest.approx(1)
-    assert sorted(item.name for item in checkpoints.iterdir()) == ["round-0"]
+    _assert_local_checkpoint(checkpoints, 0)
 
 
 def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resume(
@@ -572,7 +579,7 @@ def test_online_training_preserves_lr_schedule_across_resume(
 
     async def check_periodic_checkpoint(round_index: int, _group_index: int, _plan: GrpoGroupPlan) -> None:
         if round_index == 2:
-            assert [path.name for path in checkpoints.iterdir()] == ["round-1"]
+            _assert_local_checkpoint(checkpoints, 1)
 
     _install_stub_collector(
         monkeypatch, checkpoints=checkpoints, no_update_rounds={1}, before_group=check_periodic_checkpoint,
@@ -670,7 +677,7 @@ def test_online_training_saves_interrupt_checkpoint_after_committed_round(
         if round_index != 2:
             return
         assert operation_task is not None
-        assert [path.name for path in checkpoints.iterdir()] == ["round-0"]
+        _assert_local_checkpoint(checkpoints, 0)
         operation_task.cancel()
         await asyncio.sleep(0)
 
@@ -693,7 +700,7 @@ def test_online_training_saves_interrupt_checkpoint_after_committed_round(
     assert [(e["round"], e["reason"]) for e in _events_of_type(journal, "rloo_checkpoint_saved")] == [
         (0, "initial"), (1, "interrupt"),
     ]
-    assert sorted(item.name for item in checkpoints.iterdir()) == ["round-1"]
+    _assert_local_checkpoint(checkpoints, 1)
     saved = load_checkpoint(checkpoints, 1)
     assert saved.metadata.online_policy_id == published[0]["policy_id"]
     assert saved.metadata.optimizer_updates == 1

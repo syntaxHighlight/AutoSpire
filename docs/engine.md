@@ -67,7 +67,8 @@ C# 对拍引擎采用 Protobuf 协议，由 Python 会话传入 `--protobuf --pu
 | 命令 | 运行名对应的目录 |
 |---|---|
 | `autospire train <运行名>` | `.local/runs/train/<运行名>` |
-| `autospire restore-checkpoint <持久目录> <运行名>` | `.local/runs/train/<运行名>` |
+| `autospire resume <运行名>` | 复用 `.local/runs/train/<运行名>` 的最新完整检查点和原配置 |
+| `autospire eval <运行名>` | 新建 `.local/runs/train/<运行名>/eval/<评估编号>/`，可用 `--output` 覆盖 |
 | `autospire collect <运行名> <种子>…` | `.local/runs/collect/<运行名>` |
 
 ## 在线策略与采集
@@ -98,7 +99,7 @@ C# 对拍引擎声明 `ready.run_reuse_version=2`、`ready.automatic_advance_ver
 uv run --project . --locked --extra preview autospire preview --open
 ```
 
-`autospire train` 接收实验名或目录，可加 `--model`、`--training`、`--debug-validation` 和 `--checkpoint-store`。默认使用六角色配置：
+`autospire train` 接收实验名或目录，可加 `--model`、`--training`、`--debug-validation` 和 `--checkpoint-store`。默认使用六角色配置。新训拒绝覆盖已有检查点。续训用 `autospire resume <实验名>`，加载保存的模型和训练配置，不再传入 `--model` 或 `--training`。
 
 ```sh
 uv run --project . --locked autospire train scene-l12-d256
@@ -155,10 +156,10 @@ CUDA 在线训练将行为策略的摘要和可见实体写入[单轮缓冲](../
 uv run --project . --locked autospire dashboard --host 127.0.0.1 --port 7860
 ```
 
-面板还可以用 `--dir` 指向单个实验或包含多个实验的目录。独立评估从持久目录读取最新完整检查点和训练配置，默认使用训练角色、进阶 0、每角色相同的 32 个留出种子和固定动作采样种子 0。结果写入新目录的 `summary.json`、`events.jsonl` 和分角色评估证据，检查点与课程状态保持不变。
+面板还可以用 `--dir` 指向单个实验或包含多个实验的目录。独立评估从实验的检查点目录读取最新完整检查点和训练配置，默认使用训练角色、进阶 0、每角色相同的 32 个留出种子和固定动作采样种子 0。六角色完整评估共 192 局。结果写入新目录的 `summary.json`、`events.jsonl` 和分角色评估证据，检查点与课程状态保持不变。
 
 ```sh
-uv run --project . --locked autospire eval "$store" held-out --count 32 --ascension 0 --character Ironclad --character Silent
+uv run --project . --locked autospire eval scene-l12-d256 --output held-out --count 32 --ascension 0 --character Ironclad --character Silent
 ```
 
 #### 如何读取训练诊断
@@ -181,7 +182,7 @@ uv run --project . --locked autospire eval "$store" held-out --count 32 --ascens
 
 `checkpoint.json` 以明文记录模型结构、优化器类型与词表身份。续训时核对模型结构、优化器类型、实体词表与 Critic 招式词表一致性（`model.load_weights(..., strict=True)`），不匹配时直接指出具体差异字段；恢复从下一轮重新计算模式，沿用当前课程状态。未完成游戏不写入检查点，恢复后 GAE 从新种子开始。调整模型形状应使用新实验目录。使用 `--checkpoint-store <持久目录>` 时，每次本地发布后单向镜像 `round-N/` 到持久目录（保留最近 2 份有效目录，忽略 `.DS_Store` 等无关文件），新会话通过 `autospire resume <运行名> --checkpoint-store <持久目录>` 在新工作目录恢复。本地原地续训直接使用 `checkpoints/` 中的检查点及 `model.json`、`training.json`，无需复制权重。
 
-`checkpoint.json` 以明文记录模型结构、优化器类型与词表身份。续训时核对模型结构、优化器类型、实体词表与 Critic 招式词表一致性（`model.load_weights(..., strict=True)`），不匹配时直接指出具体差异字段；调整 `engine.dotnet` 路径、`rounds` 或学习率等非结构项不会阻断续训。使用 `--checkpoint-store <持久目录>` 时，每次本地发布后单向镜像 `round-N/` 到持久目录（保留最近 2 份有效目录，忽略 `.DS_Store` 等无关文件），新会话通过 `autospire restore-checkpoint <持久目录> <新实验>` 恢复。
+若要管理多个跨机实验，可在子命令前指定 `--storage <根目录>`，为每个实验使用 `<根目录>/<实验名>/checkpoints/` 和独立的 `runs/`。Colab 启动器会自动传入 Drive 上的根目录。 [存储与跨机恢复](colab.md#持久化与跨机续训)
 
 离线校验批次切点可运行 `uv run --project . --locked --group planning-oracle python -m pytest -q tests/autospire/test_batch_planning_z3.py`。
 

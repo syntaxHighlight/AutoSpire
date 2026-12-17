@@ -1,7 +1,9 @@
 import json
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -43,6 +45,43 @@ def test_hybrid_benchmark_options_reach_training(
 
 def _write(path: Path, events: list[dict[str, Any]]) -> None:
     (path / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+
+
+@pytest.mark.parametrize("mode", ["online", "frozen", "timeline"])
+def test_benchmark_storage_keeps_results_across_fresh_workspaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    from autospire import bench_frozen, bench_timeline, benchmark
+    from autospire.cli import main
+
+    monkeypatch.chdir(Path(__file__).resolve().parents[2])
+    root, drive = tmp_path / "trial", tmp_path / "drive"
+
+    async def collect(*args, **kwargs):
+        _run(root)
+        (root / "self_cpu_time_total.txt").write_text("profile")
+
+    run = AsyncMock(side_effect=collect) if mode != "frozen" else AsyncMock(return_value={"games": 1})
+    monkeypatch.setattr(benchmark.online, "train_configured_online", run)
+    monkeypatch.setattr(bench_frozen, "measure_frozen", run)
+    monkeypatch.setattr(bench_timeline, "timeline", lambda: nullcontext([{"name": "span"}]))
+    args = ["--storage", str(drive), "bench", "frozen" if mode == "frozen" else "online"]
+    options = ["--timeline"] if mode == "timeline" else []
+    assert main([*args, str(root), "--rounds", "3", "--warmup", "1", *options]) == 0
+    archived = drive / "bench/trial"
+    result = "timeline.json" if mode == "timeline" else "benchmark.json"
+    expected = {result, "setup.json"}
+    if mode != "frozen":
+        expected.update({"events.jsonl", "self_cpu_time_total.txt"})
+    if mode == "online":
+        expected.add("summary.txt")
+    assert {entry.name for entry in archived.iterdir()} == expected
+    for name in expected:
+        assert (archived / name).read_bytes() == (root / name).read_bytes()
+    with pytest.raises(SystemExit, match="2"):
+        main([*args, str(tmp_path / "fresh/trial"), *options])
+    run.assert_awaited_once()
+    assert not (tmp_path / "fresh").exists()
 
 
 def _run(path: Path) -> list[dict[str, Any]]:

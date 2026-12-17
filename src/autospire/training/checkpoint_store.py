@@ -38,10 +38,19 @@ def _copy_durable(source: Path, destination: Path) -> None:
 
 def _write_json(path: Path, value: JSONObject) -> None:
     data = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
-    with path.open("wb") as stream:
+    pending = path.with_name(f".{path.name}.tmp")
+    with pending.open("wb") as stream:
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
+    os.replace(pending, path)
+
+
+def save_configuration(directory: Path, model: JSONObject, training: JSONObject) -> None:
+    """Both in-place runs and remote mirrors can be evaluated and resumed by name."""
+    directory.mkdir(parents=True, exist_ok=True)
+    _write_json(directory / "model.json", model)
+    _write_json(directory / "training.json", training)
 
 
 def _valid_round(store: Path, completed_rounds: int) -> CheckpointMetadata | None:
@@ -85,10 +94,11 @@ class CheckpointStore:
             shutil.rmtree(destination)
         destination.mkdir()
         # Copy tensors first and write checkpoint.json last so partial copies are ignored on restore.
-        for name in (_WEIGHTS, _OPTIMIZER, _MANIFEST):
+        for name in (_WEIGHTS, _OPTIMIZER):
             _copy_durable(checkpoint.directory / name, destination / name)
-        _write_json(self.directory / "model.json", checkpoint.model_configuration)
-        _write_json(self.directory / "training.json", self.training)
+        if not all((self.directory / name).is_file() for name in ("model.json", "training.json")):
+            save_configuration(self.directory, checkpoint.model_configuration, self.training)
+        _copy_durable(checkpoint.directory / _MANIFEST, destination / _MANIFEST)
         _prune_older(self.directory, checkpoint.completed_rounds)
         return True
 

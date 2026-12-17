@@ -35,6 +35,7 @@ def environment() -> dict[str, Any]:
     device = default_device()
     workers = host_workers()
     return {
+        "commit": os.getenv("AUTOSPIRE_REVISION"),
         "system": platform.platform(), "architecture": platform.machine(), "cpus": os.process_cpu_count(),
         "python": platform.python_version(), "torch": str(torch.__version__), "device": str(device),
         "torch_threads": torch.get_num_threads(),
@@ -86,21 +87,12 @@ def profile_update(root: Path, target: int):
     return patch.object(online, "train_rloo", wrapped)
 
 
-def _archive_outputs(root: Path, archive_root: Path) -> Path:
-    dest = archive_root / root.name
-    dest.mkdir(parents=True, exist_ok=True)
-    for name in ("benchmark.json", "gpu-summary.json", "setup.json", "summary.txt"):
-        src = root / name
-        if src.is_file():
-            shutil.copy2(src, dest / name)
-    return dest
-
-
 def main(
     argv: Sequence[str] | None = None,
     *,
     project_config: Path = PROJECT_CONFIG,
     emit: Emit = lambda _: None,
+    archive_root: Path | None = None,
     diagnostics: AbstractContextManager[None] | None = None,
 ) -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
@@ -118,7 +110,7 @@ def main(
     parser.add_argument("--warmup", type=int, default=3, help="initial online rounds to exclude")
     parser.add_argument("--drain", type=int, default=1, help="final online rounds to validate but exclude")
     parser.add_argument("--gpu-telemetry", action="store_true", help="sample nvidia-smi GPU telemetry into gpu-summary.json")
-    parser.add_argument("--archive", type=Path, help="mirror summary artifacts into ARCHIVE/<output.name>/")
+    parser.add_argument("--archive", type=Path, default=archive_root, help="mirror summary artifacts into ARCHIVE/<output.name>/")
     parser.add_argument("--label", default="", help="optional display label for summary output")
     parser.add_argument("--base-label", default="base", help="baseline label for summarize-ab")
     parser.add_argument("--cand-label", default="cand", help="candidate label for summarize-ab")
@@ -208,6 +200,20 @@ def main(
     config = TrainingConfig.from_json(fields)
     fields["trainingMemoryBudgetMiB"] = config.training_memory_budget_mib
     model = ModelConfig.from_json(read_config(args.model))
+    archive = args.archive / root.name if args.archive and args.archive.resolve() != root.resolve().parent else None
+    if archive and archive.exists():
+        parser.error(f"archive already exists: {archive}. Choose a new output name.")
+
+    def finish(filename: str) -> None:
+        if archive:
+            archive.mkdir(parents=True)
+            for name in (filename, "setup.json", "summary.txt", "gpu-summary.json", "events.jsonl",
+                         "self_cpu_time_total.txt", "self_device_time_total.txt"):
+                if (root / name).is_file():
+                    shutil.copyfile(root / name, archive / name)
+            print(f"[bench] archived -> {archive}", file=sys.stderr, flush=True)
+        print(root / filename)
+
     root.mkdir(parents=True)
     setup_payload = {
         "environment": environment(), "model": model.to_json(), "training": fields,
@@ -270,7 +276,7 @@ def main(
         result = _summarize(root, args.warmup, args.drain)
         if trace is not None:
             save(root / "timeline.json", {"spans": trace})
-            print(root / "timeline.json")
+            finish("timeline.json")
             return
         result.update(process_peak_rss_bytes=peak_rss_bytes(), elapsed_seconds=perf_counter() - start)
         save(root / "benchmark.json", result)
@@ -280,10 +286,7 @@ def main(
         summary_text = format_run_summary(label, result, gpu_summary, setup_payload)
         (root / "summary.txt").write_text(summary_text + "\n", encoding="utf-8")
         print("\n" + summary_text, file=sys.stderr, flush=True)
-        if args.archive is not None:
-            archived = _archive_outputs(root, args.archive)
-            print(f"[bench] archived -> {archived}", file=sys.stderr, flush=True)
-        print(root / "benchmark.json")
+        finish("benchmark.json")
         return
     else:
         from autospire.bench_frozen import measure_frozen
@@ -301,7 +304,7 @@ def main(
         )
     result.update(process_peak_rss_bytes=peak_rss_bytes(), elapsed_seconds=perf_counter() - start)
     save(root / "benchmark.json", result)
-    print(root / "benchmark.json")
+    finish("benchmark.json")
 
 
 if __name__ == "__main__":

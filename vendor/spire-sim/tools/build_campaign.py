@@ -45,7 +45,7 @@ def checkout(cache):
         cache.mkdir(parents=True, exist_ok=True)
         run("git", "init", "-q", cache)
         run("git", "remote", "add", "origin", UPSTREAM, cwd=cache)
-    if subprocess.run(["git", "cat-file", "-e", REV + "^{commit}"], cwd=cache).returncode:
+    if subprocess.run(["git", "cat-file", "-e", REV + "^{commit}"], cwd=cache, stderr=subprocess.DEVNULL).returncode:
         run("git", "fetch", "--depth=1", "--filter=blob:none", "origin", REV, cwd=cache)
     run("git", "sparse-checkout", "init", "--cone", cwd=cache)
     run("git", "sparse-checkout", "set", *["sts2-rs/crates/" + c for c in CRATES], cwd=cache)
