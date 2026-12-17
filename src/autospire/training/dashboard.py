@@ -76,9 +76,39 @@ def _finite(value: object) -> float | None:
     return None
 
 
-def _downsample_indices(length: int, max_points: int | None) -> list[int]:
+def _downsample_indices(length: int, max_points: int | None, values: list[float | None] | None = None) -> list[int]:
     if max_points is None or max_points < 2 or length <= max_points:
         return list(range(length))
+    if values is not None and len(values) == length:
+        finite_pts = [(i, v) for i, v in enumerate(values) if v is not None]
+        if len(finite_pts) > max_points:
+            # Largest-Triangle-Three-Buckets (LTTB) preserves peaks and trend shape.
+            selected: list[int] = [0]
+            bucket_size = (len(finite_pts) - 2) / (max_points - 2)
+            a_idx, a_val = finite_pts[0]
+            for bucket in range(max_points - 2):
+                start = int(bucket * bucket_size) + 1
+                end = min(int((bucket + 1) * bucket_size) + 1, len(finite_pts) - 1)
+                next_start = end
+                next_end = min(int((bucket + 2) * bucket_size) + 1, len(finite_pts))
+                if next_start < next_end:
+                    avg_x = sum(p[0] for p in finite_pts[next_start:next_end]) / (next_end - next_start)
+                    avg_y = sum(p[1] for p in finite_pts[next_start:next_end]) / (next_end - next_start)
+                else:
+                    avg_x, avg_y = finite_pts[-1]
+                best_area = -1.0
+                best_i, best_v = finite_pts[start]
+                for idx, val in finite_pts[start:end]:
+                    area = abs((a_idx - avg_x) * (val - a_val) - (a_idx - idx) * (avg_y - a_val))
+                    if area > best_area:
+                        best_area = area
+                        best_i, best_v = idx, val
+                if best_i != selected[-1]:
+                    selected.append(best_i)
+                a_idx, a_val = best_i, best_v
+            if selected[-1] != length - 1:
+                selected.append(length - 1)
+            return selected
     step = (length - 1) / (max_points - 1)
     indices = [round(i * step) for i in range(max_points - 1)]
     indices.append(length - 1)
@@ -500,7 +530,8 @@ class _RunCache:
         }
 
     def series_payload(self, *, max_points: int | None = 1500) -> dict[str, Any]:
-        r_idx = _downsample_indices(len(self.round_steps), max_points)
+        guide = self.round_metrics.get("core/mean_floors")
+        r_idx = _downsample_indices(len(self.round_steps), max_points, guide)
         r_steps = [self.round_steps[i] for i in r_idx]
         r_metrics = {
             key: [vals[i] for i in r_idx]
