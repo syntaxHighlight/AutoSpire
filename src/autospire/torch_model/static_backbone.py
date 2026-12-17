@@ -30,9 +30,9 @@ def static_backbone_layout(
         return base
     if not _cuda_grouped_mm_enabled() or not model._frozen_cache_valid:
         return None
-    cache = model._frozen_split_ffn
+    cache = model._frozen_ffn
     assert cache is not None
-    char_index = next(split[2][0] for i in model._actor_order if (split := cache[i]) is not None)
+    char_index = next(entry.char_index for entry in cache if entry is not None)
     return (*base, (capacity, torch.int32), (len(char_index), torch.int32))
 
 
@@ -51,9 +51,9 @@ def prepare_backbone(
     )
     if not model.has_character_experts:
         return offsets, scenes, starts
-    cache = model._frozen_split_ffn
+    cache = model._frozen_ffn
     assert cache is not None
-    char_index = next(split[2][0] for i in model._actor_order if (split := cache[i]) is not None)
+    char_index = next(entry.char_index for entry in cache if entry is not None)
     group_out = None if out is None else (out[3], out[4])
     groups, experts = pack_static_grouped_slices(
         plan.character_slices, char_index, bucket_len=capacity, out=group_out,
@@ -66,5 +66,5 @@ def run_backbone(model: RecipePolicy, tokens: torch.Tensor, columns: tuple[torch
     assert model._frozen_qkv is not None
     return model.scene.packed_static(
         tokens, columns, compute_dtype=model.entities.compute_dtype, normalize=True,
-        layer_order=model._actor_order, cached_qkv=model._frozen_qkv, cached_split_ffn=model._frozen_split_ffn,
+        layer_order=model._actor_order, cached_qkv=model._frozen_qkv, cached_ffn=model._frozen_ffn,
     )

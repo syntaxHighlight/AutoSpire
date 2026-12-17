@@ -410,12 +410,23 @@ def _draw_roots(CDF, Uniforms, Starts, LogP, Ordinals, Selected, width, BLOCK: t
     start = tl.load(Starts + row)
     stop = tl.load(Starts + row + 1)
     u = tl.load(Uniforms + row)
-    count = 0
-    for base in range(0, width, BLOCK):
-        col = base + tl.arange(0, BLOCK)
-        cdf = tl.load(CDF + row * width + col, col < width, float("inf"))
-        count += tl.sum((cdf <= u).to(tl.int32), axis=0)
-    index = tl.minimum(count, stop - start - 1)
+    if u < 0.0:
+        # A negative draw selects the first maximum, including ties across tiles.
+        best = -float("inf")
+        index = 0
+        for base in range(0, width, BLOCK):
+            col = base + tl.arange(0, BLOCK)
+            scores = tl.load(LogP + start + col, col < stop - start, -float("inf"))
+            value, offset = tl.max(scores, axis=0, return_indices=True, return_indices_tie_break_left=True)
+            index = tl.where(value > best, base + offset, index)
+            best = tl.maximum(best, value)
+    else:
+        count = 0
+        for base in range(0, width, BLOCK):
+            col = base + tl.arange(0, BLOCK)
+            cdf = tl.load(CDF + row * width + col, col < width, float("inf"))
+            count += tl.sum((cdf <= u).to(tl.int32), axis=0)
+        index = tl.minimum(count, stop - start - 1).to(tl.int32)
     tl.store(Ordinals + row, index)
     tl.store(Selected + row, tl.load(LogP + start + index))
 

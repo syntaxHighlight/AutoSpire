@@ -14,9 +14,6 @@ from autospire.bench_frozen import ProbeActor
 from autospire.benchmark import main, save
 from autospire.torch_model.layers import (
     _GraphExperts,
-    _prepare_grouped_slices,
-    _run_affine,
-    _swiglu,
     pack_static_grouped_slices,
     pack_static_scene_tiles,
 )
@@ -86,23 +83,21 @@ def compare(fn, inputs, result):
 def diagnose(model, packs, path):
     from kernels._triton_cuda import triton_scene_attention_static
 
-    index = next(i for i in model._actor_order if model._frozen_split_ffn[i] is not None)
-    shared, _, stacked = model._frozen_split_ffn[index]
+    stacked = next(layer for layer in model._frozen_ffn if layer is not None)
     inputs = []
     for p in packs:
         n = len(p.tokens)
         offsets, scene, starts, _ = pack_static_scene_tiles(p.starts, bucket_len=n)
-        ids, order = pack_static_grouped_slices(p.character_slices, stacked[0], bucket_len=n)
+        ids, order = pack_static_grouped_slices(p.character_slices, stacked.char_index, bucket_len=n)
         inputs.append((p.tokens.float(), *(torch.as_tensor(x, device="cuda") for x in (offsets, scene, starts, ids, order))))
 
     # Padded rows belong to the final expert only. Attention retains real offsets.
     slices = packs[0].character_slices
     first_slices = (*slices[:-1], (*slices[-1][:2], len(packs[0].tokens)))
-    eager_meta = _prepare_grouped_slices(first_slices, model.device, stacked[0])
 
     def body(tokens, offsets, scene, starts, ids, order, safe=True):
         attn = triton_scene_attention_static(offsets, scene, starts, len(scene))
-        meta = _GraphExperts(ids, order) if safe else eager_meta
+        meta = _GraphExperts(ids, order) if safe else None
         for i in model._actor_order:
             tokens = model.scene.blocks[i].forward_packed(
                 tokens,
@@ -110,13 +105,14 @@ def diagnose(model, packs, path):
                 compute_dtype=torch.bfloat16,
                 character_slices=None if safe else first_slices,
                 cached_qkv=model._frozen_qkv[i],
-                cached_split_ffn=model._frozen_split_ffn[i],
+                cached_ffn=model._frozen_ffn[i],
+                fused_norm=True,
                 grouped_slice_meta=meta,
             )
         return tokens
 
-    def ffn(x):
-        return _run_affine(shared[1], _swiglu(_run_affine(shared[0], x)))
+    def ffn(x, ids, order):
+        return stacked.grouped(x, _GraphExperts(ids, order))
 
     report: dict[str, object] = dict(
         shapes=[(len(p.tokens), len(x[2]), p.starts[-1], len(p.character_slices)) for p, x in zip(packs, inputs, strict=True)]
@@ -128,13 +124,14 @@ def diagnose(model, packs, path):
         valid = body(*x)[: p.starts[-1]]
         error = valid - production[: p.starts[-1]]
         diffs.append((error.abs().max().item(), (error.norm() / valid.norm()).item()))
-    for name, fn, examples in [("body", body, inputs), ("shared", ffn, [(x[0].bfloat16(),) for x in inputs])]:
+    ffn_inputs = [(x[0].bfloat16(), x[-2], x[-1]) for x in inputs]
+    for name, fn, examples in [("body", body, inputs), ("expert_ffn", ffn, ffn_inputs)]:
         result = {}
         report[name] = result
         try:
             if name == "body":
                 ref = body(*inputs[0]).clone()
-                result["grouped_mm"] = measure(body, (*inputs[0], False), ref)
+                result["per_character"] = measure(body, (*inputs[0], False), ref)
             compare(fn, examples, result)
         except Exception as exc:  # noqa: BLE001 - record failed compiler variants independently
             result["error"] = f"{type(exc).__name__}: {exc}"[:1000]

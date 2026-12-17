@@ -40,6 +40,7 @@ from autospire.torch_model.static_history import (
     prepare_static_history_direct,
     static_history_layout,
 )
+from autospire.torch_model.visible_round import VisibleRound
 from kernels.torch_device import DeviceColumns, cuda_graph_capture
 from kernels.torch_scene_attention import PackedSceneAttention
 
@@ -274,6 +275,49 @@ def test_static_tiles_bound_fragmentation_and_route_active_rows() -> None:
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @torch.no_grad()
+def test_static_backbone_visible_rows_match_learner_after_expert_permutation() -> None:
+    from autospire.torch_model.actor_graph import _gathers
+
+    torch.manual_seed(754)
+    model = _backbone_model().cuda()
+    block = model.scene.blocks[1]
+    for expert in block.character_experts.values():
+        expert.feed_forward_out.weight.normal_(std=0.08)
+        expert.feed_forward_out.bias.normal_(std=0.03)
+    model.enable_frozen_cache()
+    model.refresh_training_weights()
+    items = []
+    for i, (name, n) in enumerate((("B", 11), ("A", 9), ("B", 12))):
+        rows = RecipeRows(n, np.arange(n + 1, dtype=np.uint32), np.arange(n, dtype=np.uint32), None)
+        routes = RecipeRoutes((RecipeAction("end", 0, (), None),), None)
+        items.append(model.prepare_decision(DecisionRecipes(str(i), rows, (), (), routes), character=name))
+    root = model.prepare_root_batch(items, [4, 7, 8], None, resident=True)
+    plan = root.plan
+    assert plan.output_spans[1][0] > plan.output_spans[2][0]
+    columns = prepare_backbone(model, plan, 4, 256)
+    assert columns is not None
+    tokens = torch.randn((256, 64), device=model.device)
+    context = run_backbone(model, tokens, tuple(torch.as_tensor(c, device=model.device) for c in columns))
+    _, visible_ids = _gathers(root, model.history.slots, 4)
+    actual = VisibleRound(model.device, 64, model.history.slots, 256)
+    actual.append(items, context.index_select(0, torch.as_tensor(visible_ids, device=model.device)))
+
+    # Recompute with the learner's per-character linear projections, without
+    # the frozen weight table, static tile grid or actor gather indices.
+    layout = PackedSceneAttention.for_layout(
+        plan.starts, head_width=16, dtype=torch.bfloat16, device=model.device,
+    )
+    expected_context = model.scene.packed(
+        tokens, layout.bind(), compute_dtype=torch.bfloat16, character_slices=plan.character_slices,
+    )
+    expected = VisibleRound(model.device, 64, model.history.slots, 256)
+    expected.append_context(items, expected_context, plan.output_spans)
+    assert actual.used == expected.used == plan.starts[-1] - len(items) * model.history.slots
+    torch.testing.assert_close(actual.rows[:actual.used], expected.rows[:expected.used], atol=1e-3, rtol=1e-3)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.no_grad()
 def test_static_backbone_replay_reroutes_after_weight_refresh() -> None:
     model = _backbone_model().cuda()
     block = model.scene.blocks[1]
@@ -312,7 +356,7 @@ def test_static_backbone_replay_reroutes_after_weight_refresh() -> None:
         attention = layout.bind()
         expected = model.scene.packed(
             tokens, attention, compute_dtype=torch.bfloat16, character_slices=plan.character_slices,
-            cached_qkv=model._frozen_qkv, cached_ffn=model._frozen_ffn, cached_split_ffn=model._frozen_split_ffn,
+            cached_qkv=model._frozen_qkv, cached_ffn=model._frozen_ffn,
         )
         assert output.dtype == torch.float32
         n = plan.starts[-1]

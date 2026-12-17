@@ -20,10 +20,12 @@ _READOUT_BLOCK_K = 32
 
 
 @triton.jit
-def _swiglu_kernel(X, Y, DX, N, D: tl.constexpr, BLOCK: tl.constexpr):
-    idx = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    mask = idx < N
-    src = idx + idx // D * D
+def _swiglu_kernel(X, Y, DX, M, D: tl.constexpr, ROWS: tl.constexpr, COLS: tl.constexpr):
+    rows = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+    cols = tl.program_id(1) * COLS + tl.arange(0, COLS)
+    mask = (rows[:, None] < M) & (cols[None, :] < D)
+    src = rows[:, None] * (2 * D) + cols[None, :]
+    idx = rows[:, None] * D + cols[None, :]
     gate = tl.load(X + src, mask, 0.).to(tl.float32)
     up = tl.load(X + src + D, mask, 0.).to(tl.float32)
     sig = tl.sigmoid(gate)
@@ -38,13 +40,32 @@ def _swiglu_kernel(X, Y, DX, N, D: tl.constexpr, BLOCK: tl.constexpr):
         tl.store(DX + src + D, dy * silu, mask)
 
 
+def _swiglu_config(width: int, *, backward: bool) -> tuple[int, int, int]:
+    # On L4, keep both halves of a 672-wide row in the same CTA. Splitting
+    # the row across three CTAs revisits the same cache lines much later.
+    if width > 256:
+        return (1 if backward else 2), 1024, 8
+    cols = triton.next_power_of_2(width)
+    return 1024 // cols, cols, 4
+
+
+def _launch_swiglu(x: torch.Tensor, y: torch.Tensor, dx: torch.Tensor | None) -> None:
+    if not y.numel():
+        return
+    width = y.shape[-1]
+    count = y.numel() // width
+    rows, cols, warps = _swiglu_config(width, backward=dx is not None)
+    grid = (triton.cdiv(count, rows), triton.cdiv(width, cols))
+    _swiglu_kernel[grid](x, y, dx, count, width, rows, cols, num_warps=warps)
+
+
 class _SwiGLU(torch.autograd.Function):
     @staticmethod
     def forward(ctx: Any, x: torch.Tensor) -> torch.Tensor:
-        ctx.save_for_backward(x)
+        if ctx is not None:
+            ctx.save_for_backward(x)
         result = x.new_empty((*x.shape[:-1], x.shape[-1] // 2))
-        if result.numel():
-            _swiglu_kernel[(triton.cdiv(result.numel(), 256),)](x, result, None, result.numel(), result.shape[-1], 256)
+        _launch_swiglu(x, result, None)
         return result
 
     @staticmethod
@@ -52,15 +73,15 @@ class _SwiGLU(torch.autograd.Function):
         (x,) = ctx.saved_tensors
         (dy,) = grad_outputs
         dx = torch.empty_like(x)
-        if dy.numel():
-            _swiglu_kernel[(triton.cdiv(dy.numel(), 256),)](x, dy.contiguous(), dx, dy.numel(), dy.shape[-1], 256)
+        _launch_swiglu(x, dy.contiguous(), dx)
         return dx
 
 
 def swiglu(projected: torch.Tensor) -> torch.Tensor:
     if projected.dtype != torch.bfloat16 or projected.shape[-1] % 2:
         raise ValueError("SwiGLU requires concatenated BF16 gate and up projections")
-    return _SwiGLU.apply(projected.contiguous())
+    x = projected.contiguous()
+    return _SwiGLU.apply(x) if torch.is_grad_enabled() else _SwiGLU.forward(None, x)
 
 
 def _next_pow2_ge16(value: int) -> int:
@@ -874,74 +895,66 @@ def prepare_segmented_readout(
 
 
 @triton.jit
+def _grouped_linear_tile(
+    X, W, BIAS, expert, offs_m, offs_n, m_mask,
+    K: tl.constexpr, N: tl.constexpr,
+    stride_xm, stride_xk, stride_wg, stride_wk, stride_wn, stride_bg, stride_bn,
+    BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
+):
+    acc = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
+    w_base = W + expert * stride_wg
+    for k_start in range(0, K, BLOCK_K):
+        offs_k = k_start + tl.arange(0, BLOCK_K)
+        a = tl.load(
+            X + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xk,
+            mask=m_mask[:, None] & (offs_k[None, :] < K), other=0.0,
+        )
+        b = tl.load(
+            w_base + offs_k[:, None] * stride_wk + offs_n[None, :] * stride_wn,
+            mask=(offs_k[:, None] < K) & (offs_n[None, :] < N), other=0.0,
+        )
+        acc = tl.dot(a, b, acc)
+    bias = tl.load(BIAS + expert * stride_bg + offs_n * stride_bn, mask=offs_n < N, other=0.0)
+    return acc + bias[None, :]
+
+
+@triton.jit
 def _triton_grouped_linear_fwd(
     X, W, BIAS, GROUP_IDS, EXPERT_IDS, OUT,
-    M, K, N,
-    stride_xm, stride_xk,
-    stride_wg, stride_wk, stride_wn,
-    stride_bg, stride_bn,
-    stride_om, stride_on,
-    BLOCK_M: tl.constexpr,
-    BLOCK_N: tl.constexpr,
-    BLOCK_K: tl.constexpr,
+    M, K: tl.constexpr, N: tl.constexpr,
+    stride_xm, stride_xk, stride_wg, stride_wk, stride_wn, stride_bg, stride_bn,
+    BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
 ):
-    pid_m = tl.program_id(0)
-    pid_n = tl.program_id(1)
-    m_start = pid_m * BLOCK_M
+    m_start = tl.program_id(0) * BLOCK_M
     offs_m = m_start + tl.arange(0, BLOCK_M)
-    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+    offs_n = tl.program_id(1) * BLOCK_N + tl.arange(0, BLOCK_N)
     m_mask = offs_m < M
-    n_mask = offs_n < N
+    first = tl.load(GROUP_IDS + m_start)
+    last = tl.load(GROUP_IDS + tl.minimum(m_start + BLOCK_M, M) - 1)
 
-    g_first = tl.load(GROUP_IDS + m_start)
-    last_m = tl.minimum(m_start + BLOCK_M, M) - 1
-    g_last = tl.load(GROUP_IDS + last_m)
-
-    if g_first == g_last:
-        acc = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
-        expert = tl.load(EXPERT_IDS + g_first)
-        w_base = W + expert * stride_wg
-        for k_start in range(0, K, BLOCK_K):
-            offs_k = k_start + tl.arange(0, BLOCK_K)
-            k_mask = offs_k < K
-            a = tl.load(
-                X + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xk,
-                mask=m_mask[:, None] & k_mask[None, :], other=0.0,
-            )
-            b = tl.load(
-                w_base + offs_k[:, None] * stride_wk + offs_n[None, :] * stride_wn,
-                mask=k_mask[:, None] & n_mask[None, :], other=0.0,
-            )
-            acc += tl.dot(a, b)
-        b_vec = tl.load(BIAS + expert * stride_bg + offs_n * stride_bn, mask=n_mask, other=0.0)
-        out = acc + b_vec[None, :]
-    else:
-        row_g = tl.load(GROUP_IDS + offs_m, mask=m_mask, other=-1)
-        out = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
-        for g in range(g_first, g_last + 1):
-            acc = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
-            expert = tl.load(EXPERT_IDS + g)
-            w_base = W + expert * stride_wg
-            for k_start in range(0, K, BLOCK_K):
-                offs_k = k_start + tl.arange(0, BLOCK_K)
-                k_mask = offs_k < K
-                a = tl.load(
-                    X + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xk,
-                    mask=m_mask[:, None] & k_mask[None, :], other=0.0,
-                )
-                b = tl.load(
-                    w_base + offs_k[:, None] * stride_wk + offs_n[None, :] * stride_wn,
-                    mask=k_mask[:, None] & n_mask[None, :], other=0.0,
-                )
-                acc += tl.dot(a, b)
-            b_vec = tl.load(BIAS + expert * stride_bg + offs_n * stride_bn, mask=n_mask, other=0.0)
-            out = tl.where((row_g == g)[:, None], acc + b_vec[None, :], out)
-
-    tl.store(
-        OUT + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
-        out.to(OUT.dtype.element_ty),
-        mask=m_mask[:, None] & n_mask[None, :],
+    # Only tiles crossing a character boundary need additional products.
+    out = _grouped_linear_tile(
+        X, W, BIAS, tl.load(EXPERT_IDS + first), offs_m, offs_n, m_mask,
+        K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn, stride_bg, stride_bn,
+        BLOCK_M, BLOCK_N, BLOCK_K,
     )
+    if first != last:
+        row_g = tl.load(GROUP_IDS + offs_m, mask=m_mask, other=-1)
+        for g in range(first + 1, last + 1):
+            tile = _grouped_linear_tile(
+                X, W, BIAS, tl.load(EXPERT_IDS + g), offs_m, offs_n, m_mask,
+                K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn, stride_bg, stride_bn,
+                BLOCK_M, BLOCK_N, BLOCK_K,
+            )
+            out = tl.where((row_g == g)[:, None], tile, out)
+    tl.store(OUT + offs_m[:, None] * N + offs_n[None, :], out, mask=m_mask[:, None] & (offs_n[None, :] < N))
+
+
+def _grouped_linear_config(m: int, k: int, n: int) -> tuple[int, int, int]:
+    # L4 BF16 Actor buckets, measured with both one and six active experts.
+    if n > k:
+        return 64, 128, 32
+    return 64, 64, 64 if m < 2048 else 32
 
 
 def triton_grouped_linear(
@@ -954,24 +967,19 @@ def triton_grouped_linear(
     """Select the frozen weight and bias at expert_ids[group_ids[m]] for each row m.
 
     Assumes ``group_ids`` is monotonically non-decreasing (rows sorted by character).
+    Pass strides through so the frozen [expert, output, input] storage can be
+    transposed as a view without materializing another weight table at replay.
     """
-    xc = x.contiguous()
-    wc = w_t.contiguous()
-    bc = bias.contiguous()
-    m_dim, k_dim = xc.shape
-    n_dim = wc.shape[2]
-    out = torch.empty((m_dim, n_dim), dtype=xc.dtype, device=xc.device)
+    m_dim, k_dim = x.shape
+    n_dim = w_t.shape[2]
+    out = x.new_empty((m_dim, n_dim))
     if m_dim == 0 or n_dim == 0:
         return out
-    block_m, block_n, block_k = 32, 64, 64
+    block_m, block_n, block_k = _grouped_linear_config(m_dim, k_dim, n_dim)
     grid = (triton.cdiv(m_dim, block_m), triton.cdiv(n_dim, block_n))
     _triton_grouped_linear_fwd[grid](
-        xc, wc, bc, group_ids, expert_ids, out,
-        m_dim, k_dim, n_dim,
-        xc.stride(0), xc.stride(1),
-        wc.stride(0), wc.stride(1), wc.stride(2),
-        bc.stride(0), bc.stride(1),
-        out.stride(0), out.stride(1),
+        x, w_t, bias, group_ids, expert_ids, out,
+        m_dim, k_dim, n_dim, *x.stride(), *w_t.stride(), *bias.stride(),
         BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k,
     )
     return out

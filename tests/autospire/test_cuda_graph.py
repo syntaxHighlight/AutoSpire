@@ -158,32 +158,47 @@ def test_refresh_frozen_cache_updates_in_place_preserving_data_ptrs() -> None:
         ),
     )
 
+    block = policy.scene.blocks[1]
+    # Rounding each bias separately would lose the residual before cancellation.
+    with torch.no_grad():
+        block.feed_forward_out.bias.fill_(1.003)
+        block.character_experts[chars[0]].feed_forward_out.bias.fill_(-1.)
+
     # Enable inside inference_mode to ensure frozen tensors are never inference tensors.
     with torch.inference_mode():
         policy.enable_frozen_cache()
 
     assert policy._frozen_qkv is not None
     assert policy._frozen_ffn is not None
-    assert policy._frozen_split_ffn is not None
     assert policy._frozen_operation_table is not None
 
     qkv_ptrs = [t.data_ptr() for t in policy._frozen_qkv]
     op_ptr = policy._frozen_operation_table.data_ptr()
-    expert_ffn = policy._frozen_ffn[1]
-    expert_split = policy._frozen_split_ffn[1]
-    assert expert_ffn is not None and expert_split is not None
-    ffn_ptrs = {
-        name: (pair[0][0].data_ptr(), pair[0][1].data_ptr(), pair[1][0].data_ptr(), pair[1][1].data_ptr())
-        for name, pair in expert_ffn.items()
-    }
-    (sh_in, sh_out), exp_only, (_, in_w_t, in_b, out_w_t, out_b) = expert_split
-    split_ptrs = (
-        sh_in[0].data_ptr(), sh_in[1].data_ptr(), sh_out[0].data_ptr(), sh_out[1].data_ptr(),
-        in_w_t.data_ptr(), in_b.data_ptr(), out_w_t.data_ptr(), out_b.data_ptr(),
-        *(exp_only[c][0][0].data_ptr() for c in chars),
-    )
+
+    def check_ffn() -> tuple[int, ...]:
+        assert policy._frozen_ffn is not None
+        table = policy._frozen_ffn[1]
+        assert table is not None
+        stacked = (*table.inputs, *table.outputs)
+        assert all(t.is_contiguous() and not t.is_inference() for t in stacked)
+        assert table.char_index == {name: i for i, name in enumerate(chars)}
+        ptrs = [t.data_ptr() for t in stacked]
+        for i, name in enumerate(chars):
+            inputs, outputs = table.for_character(name)
+            expected_in, expected_out = block.fused_ffn_parameters(name)
+            bias = block.feed_forward_out.bias + block.character_experts[name].feed_forward_out.bias
+            assert torch.equal(outputs[1], bias.bfloat16())
+            for actual, rows, expected in zip((*inputs, *outputs), stacked, (*expected_in, *expected_out), strict=True):
+                assert actual.data_ptr() == rows[i].data_ptr()
+                ptrs.append(actual.data_ptr())
+                torch.testing.assert_close(actual, expected.bfloat16(), atol=0, rtol=0)
+        return tuple(ptrs)
+
+    ffn_ptrs = check_ffn()
     old_qkv_clone = policy._frozen_qkv[0].clone()
-    old_stacked_clone = in_w_t.clone()
+    expert_ffn = policy._frozen_ffn[1]
+    assert expert_ffn is not None
+    old_stacked_clone = expert_ffn.inputs[0].clone()
 
     # Simulate round boundary: disable_frozen_cache -> weight update -> enable_frozen_cache.
     policy.disable_frozen_cache()
@@ -196,27 +211,14 @@ def test_refresh_frozen_cache_updates_in_place_preserving_data_ptrs() -> None:
 
     assert [t.data_ptr() for t in policy._frozen_qkv] == qkv_ptrs
     assert policy._frozen_operation_table.data_ptr() == op_ptr
-    expert_ffn_after = policy._frozen_ffn[1]
-    expert_split_after = policy._frozen_split_ffn[1]
-    assert expert_ffn_after is not None and expert_split_after is not None
-    assert {
-        name: (pair[0][0].data_ptr(), pair[0][1].data_ptr(), pair[1][0].data_ptr(), pair[1][1].data_ptr())
-        for name, pair in expert_ffn_after.items()
-    } == ffn_ptrs
-    (sh_in2, sh_out2), exp_only2, (_, in_w_t2, in_b2, out_w_t2, out_b2) = expert_split_after
-    assert (
-        sh_in2[0].data_ptr(), sh_in2[1].data_ptr(), sh_out2[0].data_ptr(), sh_out2[1].data_ptr(),
-        in_w_t2.data_ptr(), in_b2.data_ptr(), out_w_t2.data_ptr(), out_b2.data_ptr(),
-        *(exp_only2[c][0][0].data_ptr() for c in chars),
-    ) == split_ptrs
-
-    # Values must have actually updated in place.
+    assert check_ffn() == ffn_ptrs
     assert not torch.equal(old_qkv_clone, policy._frozen_qkv[0])
-    assert not torch.equal(old_stacked_clone, in_w_t2)
+    assert not torch.equal(old_stacked_clone, expert_ffn.inputs[0])
 
     # Also verify load_weights() refreshes in-place while preserving pointers.
     updated_state = {name: val.detach().clone() * 0.25 for name, val in policy.state_dict().items()}
     policy.load_weights(updated_state, strict=True)
+    assert check_ffn() == ffn_ptrs
     assert [t.data_ptr() for t in policy._frozen_qkv] == qkv_ptrs
     assert policy._frozen_operation_table.data_ptr() == op_ptr
 
@@ -358,14 +360,12 @@ def test_cuda_graph_mixed_characters_and_weight_update_parity(monkeypatch: pytes
 @pytest.mark.parametrize("order", [(1, 2), (2, 0), (2, 0, 1)])
 def test_frozen_expert_selection_preserves_active_order(order: tuple[int, ...]) -> None:
     slices = [(str(i), j*j, (j+1)**2) for j, i in enumerate(order)]
-    plan = _prepare_grouped_slices(slices, torch.device("cpu"), {str(i): i for i in range(3)})
-    assert plan.offsets.tolist() == [stop for _, _, stop in slices]
-    table = torch.arange(3)
-    assert plan.selection is not None
-    assert table[plan.selection][plan.group_ids].tolist() == [
+    rows = slices[-1][2]
+    plan = _prepare_grouped_slices(slices, torch.device("cpu"), {str(i): i for i in range(3)}, rows + 5)
+    assert plan.expert_ids[plan.group_ids].tolist() == [
         int(name) for name, start, stop in slices for _ in range(start, stop)
-    ]
-    assert isinstance(plan.selection, slice) == (order == (1, 2))
+    ] + [order[-1]] * 5
+    assert plan.group_ids.untyped_storage().data_ptr() == plan.expert_ids.untyped_storage().data_ptr()
 
 
 def test_warmup_admission_and_permanent_seal() -> None:
@@ -530,6 +530,26 @@ def test_whole_actor_capture_replay_seal_prefix_and_refresh() -> None:
         stats = model.scene.cuda_graph_stats()
         assert stats["captures"] == 1 and stats["hits"] == 2 and stats["fallbacks"] == 1
 
+        # The second replay writes the same graph's context and key buffers
+        # before the first draw has been read back by the host.
+        first = model.prepare_root_batch([choice], [0], None, resident=True)
+        second = model.prepare_root_batch([ordinary], [1], None, resident=True)
+        a = graphs.prepare(first, [0])
+        b = graphs.prepare(second, [1])
+        assert a is not None and b is not None and a.host is not b.host
+        first_flight = graphs.launch(a, first, [choice], visible)
+        assert first_flight is not None
+        _, context, keys_out, _ = first_flight.entry.outputs
+        expected_context = context[:first.plan.output_spans[0][1]].clone()
+        expected_keys = keys_out[:first.scene.starts[1]].clone()
+        second_flight = graphs.launch(b, second, [ordinary], visible)
+        assert second_flight is not None and second_flight.entry is first_flight.entry
+        saved = graphs.finish(first_flight)[0][2]
+        graphs.finish(second_flight)
+        torch.testing.assert_close(saved.context_tokens, expected_context)
+        torch.testing.assert_close(saved.entity_keys, expected_keys)
+        assert not a.host.busy and not b.host.busy
+
 
 def test_actor_graphs_prepare_skips_busy_host_slot(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.torch_model import actor_graph as ag
@@ -569,3 +589,32 @@ def test_actor_graphs_prepare_skips_busy_host_slot(monkeypatch: pytest.MonkeyPat
     assert third is not None and third.slot_index == 0
     graphs.release(second)
     graphs.release(third)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
+def test_greedy_ragged_eager_and_graph_share_first_max_and_replay() -> None:
+    from autospire.torch_model.actor_graph import ActorGraphs
+
+    with torch.cuda.stream(torch.cuda.Stream()):
+        model = _whole_policy("cuda")
+        graphs = ActorGraphs(model, 4)
+        items = [model.prepare_decision(_make_decision([i, i + 1], i + 1), character="IRONCLAD") for i in range(3)]
+        slots = [0, 1, 2]
+        eager = model.prepare_root_batch(items, slots, None).bind(model.device)
+        states = model.decisions(items, (None,) * 3, root=eager)
+        indices, logps = model.sample_roots_arrays(states, slots, prepared=eager.sampling, greedy=True)
+        assert indices.tolist() == [int(state.root_log_probs.argmax()) for state in states]
+        root = model.prepare_root_batch(items, slots, None, resident=True)
+        sampled = graphs.prepare(root, slots)
+        assert sampled is not None
+        assert graphs.sample(sampled, root, items, None) is not None
+        model.scene.seal_cuda_graphs()
+        root.sampling.uniforms.fill(-1)
+        greedy = graphs.prepare(root, slots)
+        assert greedy is not None
+        result = graphs.sample(greedy, root, items, None)
+        assert result is not None
+        assert [ordinal for ordinal, _, _ in result] == indices.tolist()
+        torch.testing.assert_close(torch.tensor([p for _, p, _ in result]), logps.cpu(), atol=0.005, rtol=0)
+        assert model.scene.cuda_graph_stats()["captures"] == 1

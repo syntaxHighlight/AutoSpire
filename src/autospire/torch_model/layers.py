@@ -22,12 +22,6 @@ from kernels.torch_scene_attention import PackedAttention
 from .frozen_weights import FrozenLinear
 
 type AffineTensors = tuple[torch.Tensor, torch.Tensor]
-type StackedExperts = tuple[dict[str, int], torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
-type CachedSplitFFN = tuple[
-    tuple[AffineTensors, AffineTensors],
-    dict[str, tuple[AffineTensors, AffineTensors]],
-    StackedExperts,
-]
 type CudaGraphKey = tuple[int, int, tuple[int, ...], bool, int]
 
 _ATTN_TILE_BLOCK = 32
@@ -216,6 +210,9 @@ class _CudaGraphCache:
     def __len__(self) -> int:
         return len(self._entries)
 
+    def __contains__(self, key: CudaGraphKey) -> bool:
+        return key in self._entries
+
     def get(self, key: CudaGraphKey) -> Any | None:
         entry = self._entries.get(key)
         if entry is None:
@@ -252,13 +249,6 @@ class _CudaGraphCache:
 
 
 @dataclass(frozen=True, slots=True)
-class _GroupedSlices:
-    offsets: torch.Tensor
-    group_ids: torch.Tensor
-    selection: slice | torch.Tensor | None
-
-
-@dataclass(frozen=True, slots=True)
 class _GraphExperts:
     group_ids: torch.Tensor
     expert_ids: torch.Tensor
@@ -266,47 +256,15 @@ class _GraphExperts:
 
 def _prepare_grouped_slices(
     character_slices: Sequence[tuple[str, int, int]], device: torch.device,
-    char_index: Mapping[str, int] | None = None,
-) -> _GroupedSlices:
-    offs_np = np.fromiter((stop for _, _, stop in character_slices), dtype=np.int32, count=len(character_slices))
-    lengths_np = np.fromiter(
-        (stop - start for _, start, stop in character_slices), dtype=np.int64, count=len(character_slices),
+    char_index: Mapping[str, int], bucket_len: int,
+) -> _GraphExperts:
+    """Upload one routing table for the entire frozen eager stack, including padding."""
+    packed = np.empty(bucket_len + len(char_index), dtype=np.int32)
+    pack_static_grouped_slices(
+        character_slices, char_index, bucket_len=bucket_len, out=(packed[:bucket_len], packed[bucket_len:]),
     )
-    group_ids_np = np.repeat(np.arange(len(character_slices), dtype=np.int64), lengths_np)
-    offsets = to_device(offs_np, device, dtype=torch.int32)
-    selection: slice | torch.Tensor | None = None
-    if char_index is not None:
-        # All frozen expert layers use the same character order. Transfer one
-        # permutation with the group IDs instead of synchronizing in each layer.
-        order = [char_index[name] for name, _, _ in character_slices]
-        stop = order[0] + len(order)
-        if order == list(range(order[0], stop)):
-            selection = slice(order[0], stop)
-        else:
-            packed = np.concatenate((group_ids_np, np.asarray(order, dtype=np.int64)))
-            groups, indices = to_device(packed, device, dtype=torch.long).split((len(group_ids_np), len(order)))
-            return _GroupedSlices(offsets, groups, indices)
-    return _GroupedSlices(offsets, to_device(group_ids_np, device, dtype=torch.long), selection)
-
-
-def _grouped_expert_ffn_cuda(
-    ffn_in_tokens: torch.Tensor,
-    active_rows: int,
-    offs: torch.Tensor,
-    group_ids: torch.Tensor,
-    exp_in_w_t: torch.Tensor,
-    exp_in_b: torch.Tensor,
-    exp_out_w_t: torch.Tensor,
-    exp_out_b: torch.Tensor,
-) -> torch.Tensor:
-    """Run the active character experts in eager mode."""
-    x = ffn_in_tokens if active_rows == ffn_in_tokens.shape[0] else ffn_in_tokens[:active_rows]
-    x = x.contiguous()
-    # torch._grouped_mm expects (M, K) @ (G, K, N).
-    proj = torch._grouped_mm(x, exp_in_w_t, offs=offs) + exp_in_b.index_select(0, group_ids)
-    gate, up = proj.chunk(2, dim=-1)
-    activated = (F.silu(gate) * up).contiguous()
-    return torch._grouped_mm(activated, exp_out_w_t, offs=offs) + exp_out_b.index_select(0, group_ids)
+    columns = to_device(packed, device, dtype=torch.int32)
+    return _GraphExperts(columns[:bucket_len], columns[bucket_len:])
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,7 +305,7 @@ def _projection_norm(layer: nn.RMSNorm, tokens: torch.Tensor, dtype: torch.dtype
 def _residual_norm(
     tokens: torch.Tensor, delta: torch.Tensor, layer: nn.RMSNorm, *, fused: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    if fused and torch.is_grad_enabled():
+    if fused and delta.dtype == torch.bfloat16:
         from kernels._triton_learner import residual_norm
 
         return residual_norm(tokens, delta, layer)
@@ -372,7 +330,7 @@ def pad_tokens(tokens: torch.Tensor, length: int) -> torch.Tensor:
 
 
 def _swiglu(projected: torch.Tensor) -> torch.Tensor:
-    if projected.dtype == torch.bfloat16 and torch.is_grad_enabled() and use_scene_kernels(projected.device):
+    if projected.dtype == torch.bfloat16 and use_scene_kernels(projected.device):
         from kernels._triton_cuda import swiglu
 
         return swiglu(projected)
@@ -437,6 +395,30 @@ def _run_affine(params: AffineTensors, inputs: torch.Tensor) -> torch.Tensor:
     w = weight if weight.dtype == inputs.dtype else weight.to(inputs.dtype)
     b = bias if bias.dtype == inputs.dtype else bias.to(inputs.dtype)
     return F.linear(inputs, w, b)
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenFFN:
+    """One contiguous [expert, output, input] table per projection, shared by eager and graph inference."""
+
+    char_index: dict[str, int]
+    inputs: AffineTensors
+    outputs: AffineTensors
+
+    def for_character(self, name: str) -> tuple[AffineTensors, AffineTensors]:
+        i = self.char_index[name]
+        wi, bi = self.inputs
+        wo, bo = self.outputs
+        return (wi[i], bi[i]), (wo[i], bo[i])
+
+    def grouped(self, inputs: torch.Tensor, routing: _GraphExperts) -> torch.Tensor:
+        from kernels._triton_cuda import triton_grouped_linear
+
+        wi, bi = self.inputs
+        wo, bo = self.outputs
+        groups, experts = routing.group_ids, routing.expert_ids
+        projected = triton_grouped_linear(inputs, wi.mT, bi, groups, experts)
+        return triton_grouped_linear(_swiglu(projected), wo.mT, bo, groups, experts)
 
 
 type _Tensors = tuple[torch.Tensor, ...]
@@ -590,6 +572,29 @@ class TransformerLayer(nn.Module):
             expert,
         )
 
+    def refresh_frozen_ffn(self, dtype: torch.dtype, out: FrozenFFN | None) -> FrozenFFN:
+        if out is None:
+            char_index = {name: i for i, name in enumerate(self.character_experts)}
+            size = len(char_index)
+            weight = self.feed_forward_in.weight
+            width = weight.shape[1]
+            hidden = self.active_feed_forward_width
+            out = FrozenFFN(
+                char_index,
+                (weight.new_empty((size, 2 * hidden, width), dtype=dtype), weight.new_empty((size, 2 * hidden), dtype=dtype)),
+                (weight.new_empty((size, width, hidden), dtype=dtype), weight.new_empty((size, width), dtype=dtype)),
+            )
+        # Match the learner's gate/up order and add the output biases before
+        # rounding to BF16. Captured graphs keep these addresses across updates.
+        for name in self.character_experts:
+            (wi, bi), (wo, bo) = self.fused_ffn_parameters(name)
+            (dst_wi, dst_bi), (dst_wo, dst_bo) = out.for_character(name)
+            dst_wi.copy_(wi)
+            dst_bi.copy_(bi)
+            dst_wo.copy_(wo)
+            dst_bo.copy_(bo)
+        return out
+
     def _attention(
         self, normalized: torch.Tensor, attention: PackedAttention, weight: torch.Tensor, rows: torch.Tensor | None,
     ) -> torch.Tensor:
@@ -636,9 +641,8 @@ class TransformerLayer(nn.Module):
         character: str | None = None,
         character_slices: Sequence[tuple[str, int, int]] | None = None,
         cached_qkv: torch.Tensor | None = None,
-        cached_ffn_by_character: dict[str, tuple[AffineTensors, AffineTensors]] | None = None,
-        cached_split_ffn: CachedSplitFFN | None = None,
-        grouped_slice_meta: _GroupedSlices | _GraphExperts | None = None,
+        cached_ffn: FrozenFFN | None = None,
+        grouped_slice_meta: _GraphExperts | None = None,
         fused_norm: bool = False,
     ) -> torch.Tensor:
         normalized = _projection_norm(self.self_norm, tokens, compute_dtype, fused=fused_norm)
@@ -669,81 +673,22 @@ class TransformerLayer(nn.Module):
             projected = policy_linear(self.feed_forward_in, ffn_in_tokens)
             return tokens + policy_linear(self.feed_forward_out, _swiglu(projected))
 
-        if isinstance(grouped_slice_meta, _GraphExperts):
-            from kernels._triton_cuda import triton_grouped_linear
+        if grouped_slice_meta is not None:
+            assert cached_ffn is not None
+            return tokens + cached_ffn.grouped(ffn_in_tokens, grouped_slice_meta)
 
-            # Even a single character uses the same graph. Only the routing buffer
-            # changes between replays, never the captured expert weight addresses.
-            assert cached_split_ffn is not None
-            (sh_in, sh_out), _, (_, w_in, b_in, w_out, b_out) = cached_split_ffn
-            shared = _run_affine(sh_out, _swiglu(_run_affine(sh_in, ffn_in_tokens)))
-            groups, experts = grouped_slice_meta.group_ids, grouped_slice_meta.expert_ids
-            projected = triton_grouped_linear(ffn_in_tokens, w_in, b_in, groups, experts)
-            expert_out = triton_grouped_linear(_swiglu(projected), w_out, b_out, groups, experts)
-            return tokens + shared + expert_out
+        def character_ffn(name: str, inputs: torch.Tensor) -> torch.Tensor:
+            ffn_in, ffn_out = cached_ffn.for_character(name) if cached_ffn is not None else self.fused_ffn_parameters(name)
+            return _run_affine(ffn_out, _swiglu(_run_affine(ffn_in, inputs)))
 
         if character_slices is not None and len(character_slices) > 1:
-            # Run shared FFN once across the full batch and only slice compact per-character experts.
-            if cached_split_ffn is not None:
-                (sh_in, sh_out), exp_map, stacked_exp = cached_split_ffn
-                shared_out = _run_affine(sh_out, _swiglu(_run_affine(sh_in, ffn_in_tokens)))
-            else:
-                shared_out = policy_linear(
-                    self.feed_forward_out, _swiglu(policy_linear(self.feed_forward_in, ffn_in_tokens)),
-                )
-                exp_map = None
-                stacked_exp = None
-
-            if grouped_slice_meta is not None:
-                if stacked_exp is not None:
-                    _, all_in_w_t, all_in_b, all_out_w_t, all_out_b = stacked_exp
-                    sel = grouped_slice_meta.selection
-                    if isinstance(sel, slice):
-                        exp_in_w_t, exp_in_b = all_in_w_t[sel], all_in_b[sel]
-                        exp_out_w_t, exp_out_b = all_out_w_t[sel], all_out_b[sel]
-                    else:
-                        assert sel is not None
-                        exp_in_w_t = all_in_w_t.index_select(0, sel)
-                        exp_in_b = all_in_b.index_select(0, sel)
-                        exp_out_w_t = all_out_w_t.index_select(0, sel)
-                        exp_out_b = all_out_b.index_select(0, sel)
-                else:
-                    experts = [self.character_experts[name] for name, _, _ in character_slices]
-                    exp_in_w_t = torch.stack([e.feed_forward_in.weight.to(compute_dtype) for e in experts], dim=0).transpose(-1, -2)
-                    exp_in_b = torch.stack([e.feed_forward_in.bias.to(compute_dtype) for e in experts], dim=0)
-                    exp_out_w_t = torch.stack([e.feed_forward_out.weight.to(compute_dtype) for e in experts], dim=0).transpose(-1, -2)
-                    exp_out_b = torch.stack([e.feed_forward_out.bias.to(compute_dtype) for e in experts], dim=0)
-                expert_out = _grouped_expert_ffn_cuda(
-                    ffn_in_tokens, character_slices[-1][2], grouped_slice_meta.offsets, grouped_slice_meta.group_ids,
-                    exp_in_w_t, exp_in_b, exp_out_w_t, exp_out_b,
-                )
-            elif exp_map is not None:
-                parts = [
-                    _run_affine(exp_map[name][1], _swiglu(_run_affine(exp_map[name][0], ffn_in_tokens[start:stop])))
-                    for name, start, stop in character_slices
-                ]
-                expert_out = torch.cat(parts, dim=0)
-            else:
-                parts = []
-                for name, start, stop in character_slices:
-                    expert = self.character_experts[name]
-                    parts.append(policy_linear(
-                        expert.feed_forward_out, _swiglu(policy_linear(expert.feed_forward_in, ffn_in_tokens[start:stop])),
-                    ))
-                expert_out = torch.cat(parts, dim=0)
-            if len(expert_out) < len(tokens):
-                expert_out = pad_tokens(expert_out, len(tokens))
-            return tokens + shared_out + expert_out
+            parts = [character_ffn(name, ffn_in_tokens[start:stop]) for name, start, stop in character_slices]
+            return tokens + pad_tokens(torch.cat(parts), len(tokens))
 
         active_character = character if character is not None else (character_slices[0][0] if character_slices else None)
         if active_character is None:
             raise ValueError("Character expert layer requires an active character")
-        ffn_in, ffn_out = (
-            cached_ffn_by_character[active_character]
-            if cached_ffn_by_character is not None
-            else self.fused_ffn_parameters(active_character)
-        )
-        return tokens + _run_affine(ffn_out, _swiglu(_run_affine(ffn_in, ffn_in_tokens)))
+        return tokens + character_ffn(active_character, ffn_in_tokens)
 
 
 class TransformerStack(nn.Module):
@@ -801,7 +746,7 @@ class TransformerStack(nn.Module):
         normalize: bool,
         layer_order: Sequence[int],
         cached_qkv: Sequence[torch.Tensor],
-        cached_split_ffn: Sequence[CachedSplitFFN | None] | None,
+        cached_ffn: Sequence[FrozenFFN | None] | None,
     ) -> torch.Tensor:
         """Run the graph body directly on resident tensors, including expert routing."""
         from kernels._triton_cuda import triton_scene_attention_static
@@ -815,8 +760,8 @@ class TransformerStack(nn.Module):
             x = block.forward_packed(
                 x, attention, compute_dtype=compute_dtype,
                 cached_qkv=cached_qkv[idx],
-                cached_split_ffn=None if cached_split_ffn is None else cached_split_ffn[idx],
-                grouped_slice_meta=grouped_meta,
+                cached_ffn=None if cached_ffn is None else cached_ffn[idx],
+                grouped_slice_meta=grouped_meta, fused_norm=True,
             )
         return policy_norm(self.final_norm, x) if normalize else x
 
@@ -833,8 +778,7 @@ class TransformerStack(nn.Module):
         character: str | None = None,
         character_slices: Sequence[tuple[str, int, int]] | None = None,
         cached_qkv: Sequence[torch.Tensor] | None = None,
-        cached_ffn: Sequence[dict[str, tuple[AffineTensors, AffineTensors]] | None] | None = None,
-        cached_split_ffn: Sequence[CachedSplitFFN | None] | None = None,
+        cached_ffn: Sequence[FrozenFFN | None] | None = None,
     ) -> torch.Tensor:
         tokens = tokens.float()
         if not len(tokens):
@@ -865,35 +809,23 @@ class TransformerStack(nn.Module):
             else:
                 # Keep online Actor normalization identical inside and outside capture.
                 fused_norm = (
-                    (frozen_critic or grad_enabled) and compute_dtype == torch.bfloat16
-                    and use_scene_kernels(tokens.device)
+                    (frozen_critic or grad_enabled or cached_qkv is not None)
+                    and compute_dtype == torch.bfloat16 and use_scene_kernels(tokens.device)
                 )
-                grouped_meta: _GroupedSlices | None = None
+                grouped_meta = None
                 if (
-                    tokens.device.type == "cuda"
-                    and compute_dtype == torch.bfloat16
-                    and _cuda_grouped_mm_enabled()
-                    and character_slices is not None
-                    and len(character_slices) > 1
-                    and character_slices[0][1] == 0
-                    and all(
-                        character_slices[i][2] == character_slices[i + 1][1]
-                        for i in range(len(character_slices) - 1)
-                    )
-                    and any(self.blocks[i].has_character_experts for i in body)
+                    cached_ffn is not None and character_slices and fused_norm
+                    and not grad_enabled and _cuda_grouped_mm_enabled()
                 ):
-                    char_index = None
-                    if cached_split_ffn is not None:
-                        char_index = next((entry[2][0] for entry in cached_split_ffn if entry is not None), None)
-                    grouped_meta = _prepare_grouped_slices(character_slices, tokens.device, char_index)
+                    char_index = next(entry.char_index for entry in cached_ffn if entry is not None)
+                    grouped_meta = _prepare_grouped_slices(character_slices, tokens.device, char_index, len(tokens))
                 for index in body:
                     block = self.blocks[index]
                     tokens = block.forward_packed(
                         tokens, attention, compute_dtype=compute_dtype,
                         character=character, character_slices=character_slices,
                         cached_qkv=None if cached_qkv is None else cached_qkv[index],
-                        cached_ffn_by_character=None if cached_ffn is None else cached_ffn[index],
-                        cached_split_ffn=None if cached_split_ffn is None else cached_split_ffn[index],
+                        cached_ffn=None if cached_ffn is None else cached_ffn[index],
                         grouped_slice_meta=grouped_meta, fused_norm=fused_norm,
                     )
         if readout is not None:
@@ -904,7 +836,6 @@ class TransformerStack(nn.Module):
                 tokens, readout.attention, compute_dtype=torch.float32, rows=readout.rows,
                 character=character, character_slices=character_slices,
                 cached_qkv=None if cached_qkv is None else cached_qkv[index],
-                cached_ffn_by_character=None if cached_ffn is None else cached_ffn[index],
-                cached_split_ffn=None if cached_split_ffn is None else cached_split_ffn[index],
+                cached_ffn=None if cached_ffn is None else cached_ffn[index],
             )
         return policy_norm(self.final_norm, tokens) if normalize else tokens
