@@ -200,76 +200,103 @@ def add_owner_tags_(
     )
 
 
-@triton.jit
+# The six columns are views into two packed buffers. Their offsets change in
+# every microbatch and must not create a cache entry per alignment combination.
+@triton.jit(
+    do_not_specialize=["N"],
+    do_not_specialize_on_alignment=["Src", "Tgt", "Kinds", "Positions", "SrcScale", "TgtScale"],
+)
 def _relations(
     Source, Target, Src, Tgt, Kinds, Positions, SrcScale, TgtScale,
-    Embedding, PositionWeight, Reverse, Out, D: tl.constexpr, BLOCK: tl.constexpr,
+    Embedding, PositionWeight, Reverse, Out, N, D: tl.constexpr, BLOCK: tl.constexpr, EDGES: tl.constexpr,
     DSource=None, DTarget=None, DPos=None, DS=None, DT=None, DEmbedding=None, DWeight=None, DReverse=None,
 ):
-    edge = tl.program_id(0)
+    start = tl.program_id(0) * EDGES
+    edge = start + tl.arange(0, EDGES)
     d = tl.arange(0, BLOCK)
-    src = tl.load(Src + edge) * D + d
-    tgt = tl.load(Tgt + edge) * D + d
-    kind = tl.load(Kinds + edge)
-    bias = tl.load(Embedding + kind * D + d, d < D, 0.).to(tl.float32)
-    bias += tl.load(Positions + edge) * tl.load(PositionWeight + d, d < D, 0.).to(tl.float32)
-    fwd = tl.load(Source + src, d < D, 0.) + tl.load(Target + tgt, d < D, 0.)
-    bwd = tl.load(Source + tgt, d < D, 0.) + tl.load(Target + src, d < D, 0.)
+    valid = edge < N
+    mask = valid[:, None] & (d[None, :] < D)
+    src = tl.load(Src + edge, valid, 0)[:, None] * D + d[None, :]
+    tgt = tl.load(Tgt + edge, valid, 0)[:, None] * D + d[None, :]
+    kind = tl.load(Kinds + edge, valid, 0)
+    offsets = kind[:, None] * D + d[None, :]
+    pos = tl.load(Positions + edge, valid, 0.)
+    w = tl.load(PositionWeight + d, d < D, 0.).to(tl.float32)
+    bias = tl.load(Embedding + offsets, mask, 0.).to(tl.float32) + pos[:, None] * w[None, :]
+    fwd = tl.load(Source + src, mask, 0.) + tl.load(Target + tgt, mask, 0.)
+    bwd = tl.load(Source + tgt, mask, 0.) + tl.load(Target + src, mask, 0.)
     rev = tl.load(Reverse + d, d < D, 0.).to(tl.float32)
     a = libdevice.tanh(fwd + bias)
-    b = libdevice.tanh(bwd + bias + rev)
-    ss = tl.load(SrcScale + edge)
-    ts = tl.load(TgtScale + edge)
+    b = libdevice.tanh(bwd + bias + rev[None, :])
+    ss = tl.load(SrcScale + edge, valid, 0.)[:, None]
+    ts = tl.load(TgtScale + edge, valid, 0.)[:, None]
     if DSource is None:
-        tl.atomic_add(Out + src, a * ss, mask=(d < D) & (ss != 0), sem="relaxed")
-        tl.atomic_add(Out + tgt, b * ts, mask=(d < D) & (ts != 0), sem="relaxed")
+        tl.atomic_add(Out + src, a * ss, mask=mask & (ss != 0), sem="relaxed")
+        tl.atomic_add(Out + tgt, b * ts, mask=mask & (ts != 0), sem="relaxed")
     else:
-        ga = tl.load(Out + src, d < D, 0.)
-        gb = tl.load(Out + tgt, d < D, 0.)
+        ga = tl.load(Out + src, mask, 0.)
+        gb = tl.load(Out + tgt, mask, 0.)
         da = ga * ss * (1. - a * a)
         db = gb * ts * (1. - b * b)
         # Edges may share either endpoint, including self loops.
-        tl.atomic_add(DSource + src, da, mask=d < D, sem="relaxed")
-        tl.atomic_add(DSource + tgt, db, mask=d < D, sem="relaxed")
-        tl.atomic_add(DTarget + tgt, da, mask=d < D, sem="relaxed")
-        tl.atomic_add(DTarget + src, db, mask=d < D, sem="relaxed")
-        tl.atomic_add(DEmbedding + kind * D + d, da + db, mask=d < D, sem="relaxed")
-        tl.atomic_add(DWeight + d, (da + db) * tl.load(Positions + edge), mask=d < D, sem="relaxed")
-        tl.atomic_add(DReverse + d, db, mask=d < D, sem="relaxed")
+        tl.atomic_add(DSource + src, da, mask=mask, sem="relaxed")
+        tl.atomic_add(DSource + tgt, db, mask=mask, sem="relaxed")
+        tl.atomic_add(DTarget + tgt, da, mask=mask, sem="relaxed")
+        tl.atomic_add(DTarget + src, db, mask=mask, sem="relaxed")
+        delta = da + db
+        tl.atomic_add(DWeight + d, tl.sum(delta * pos[:, None], axis=0), mask=d < D, sem="relaxed")
+        tl.atomic_add(DReverse + d, tl.sum(db, axis=0), mask=d < D, sem="relaxed")
+        # Fold matches of the tile's first kind into one write. Other kinds
+        # still scatter directly, so no sorting or per-kind scratch is needed.
+        first = tl.load(Kinds + start)
+        same = kind[:, None] == first
+        total = tl.sum(tl.where(same, delta, 0.), axis=0)
+        tl.atomic_add(DEmbedding + first * D + d, total, mask=d < D, sem="relaxed")
+        tl.atomic_add(DEmbedding + offsets, delta, mask=mask & ~same, sem="relaxed")
         if DPos is not None:
-            w = tl.load(PositionWeight + d, d < D, 0.).to(tl.float32)
-            tl.store(DPos + edge, tl.sum((da + db) * w, axis=0))
+            tl.store(DPos + edge, tl.sum(delta * w[None, :], axis=1), valid)
         if DS is not None:
-            tl.store(DS + edge, tl.sum(ga * a, axis=0))
+            tl.store(DS + edge, tl.sum(ga * a, axis=1), valid)
         if DT is not None:
-            tl.store(DT + edge, tl.sum(gb * b, axis=0))
+            tl.store(DT + edge, tl.sum(gb * b, axis=1), valid)
 
 
 class _Relations(torch.autograd.Function):
     @staticmethod
     def forward(ctx: Any, *inputs):
         source, _, src = inputs[:3]
+        n, width = src.numel(), source.shape[1]
+        block = triton.next_power_of_2(max(1, width))
+        tile = max(1, min(8, 1024 // block))
+        grid = (triton.cdiv(n, tile),)
         if ctx is not None:
             ctx.save_for_backward(*inputs)
+            ctx.launch = grid, n, width, block, tile
         update = torch.zeros_like(source)
-        width = source.shape[1]
-        if len(src) and update.numel():
-            _relations[(len(src),)](*inputs, update, width, triton.next_power_of_2(width))
+        if n and update.numel():
+            _relations[grid](*inputs, update, n, width, block, tile)
         return update
 
     @staticmethod
     def backward(ctx: Any, *grad_outputs: Any):
         (grad,) = grad_outputs
         inputs = ctx.saved_tensors
-        source, target, src, _, _, positions, ss, ts, embedding, weight, reverse = inputs
-        dx, dy = _accumulator(source), _accumulator(target)
-        de, dw, dr = _accumulator(embedding), _accumulator(weight), _accumulator(reverse)
+        grid, n, width, block, tile = ctx.launch
+        source, target, _, _, _, positions, ss, ts, embedding, _, _ = inputs
+        # Two zero fills instead of five. Parameter gradients must not retain
+        # the much larger endpoint buffer when autograd adopts their storage.
+        rows = len(source), len(target)
+        dx, dy = source.new_zeros((sum(rows), width)).split(rows)
+        params = source.new_zeros((len(embedding) + 2, width))
+        de, dw, dr = params[:-2], params[-2], params[-1]
         dp, ds, dt = _edge_grad(ctx, 5, positions), _edge_grad(ctx, 6, ss), _edge_grad(ctx, 7, ts)
-        width = source.shape[1]
-        if len(src) and grad.numel():
-            _relations[(len(src),)](
-                *inputs, grad.contiguous(), width, triton.next_power_of_2(width), dx, dy, dp, ds, dt, de, dw, dr,
-            )
+        if n and grad.numel():
+            _relations[grid](*inputs, grad.contiguous(), n, width, block, tile, dx, dy, dp, ds, dt, de, dw, dr)
+        elif n:
+            # With no feature columns, each per-edge dot product is zero.
+            for edge_grad in (dp, ds, dt):
+                if edge_grad is not None:
+                    edge_grad.zero_()
         return dx, dy, None, None, None, dp, ds, dt, de, dw, dr
 
 

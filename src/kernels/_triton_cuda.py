@@ -11,11 +11,8 @@ import triton  # type: ignore
 import triton.language as tl  # type: ignore
 
 from kernels.torch_device import pack_indices_to_device
+from kernels.torch_scene_attention import PackedAttention, PackedSelfAttention
 
-type PackedAttention = Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]
-
-_ATTN_BLOCK_M = 32
-_ATTN_BLOCK_N = 32
 _READOUT_BLOCK_K = 32
 
 
@@ -437,89 +434,118 @@ class AttentionTile(NamedTuple):
 _LEARNER_TILE = AttentionTile()
 
 
+def _tiled_forward(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
+    q_offsets: torch.Tensor, k_offsets: torch.Tensor, q_scene: torch.Tensor, q_start: torch.Tensor,
+    tile: AttentionTile, *, tile_count: int, padded: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    total_rows, heads, head_dim = q.shape
+    out = torch.zeros_like(q) if padded else torch.empty_like(q)
+    lse = torch.empty((total_rows, heads), dtype=torch.float32, device=q.device)
+    if tile_count:
+        _triton_scene_attn_fwd[(tile_count, heads)](
+            q, k, v, out, lse, q_offsets, k_offsets, q_scene, q_start,
+            *q.stride(), *k.stride(), *v.stride(), *out.stride(), *lse.stride(),
+            head_dim ** -0.5,
+            HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
+            num_warps=tile.warps, num_stages=tile.stages,
+            BLOCK_D=_next_pow2_ge16(head_dim), IS_FP32=q.dtype == torch.float32,
+        )
+    return out, lse
+
+
+def _tiled_backward(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, grad_output: torch.Tensor,
+    out: torch.Tensor, lse: torch.Tensor, dq: torch.Tensor, dk: torch.Tensor, dv: torch.Tensor,
+    q_offsets: torch.Tensor, k_offsets: torch.Tensor,
+    q_scene: torch.Tensor, q_start: torch.Tensor, k_scene: torch.Tensor, k_start: torch.Tensor,
+    tile: AttentionTile,
+) -> None:
+    do = _unit_inner_stride(grad_output.to(q.dtype))
+    _, heads, head_dim = q.shape
+    delta = torch.empty_like(lse)
+    block_d = _next_pow2_ge16(head_dim)
+    is_fp32 = q.dtype == torch.float32
+    sm_scale = head_dim ** -0.5
+    strides = (*q.stride(), *k.stride(), *v.stride(), *do.stride())
+    if q_scene.numel():
+        _triton_scene_attn_bwd_dq[(q_scene.numel(), heads)](
+            q, k, v, do, out, lse, delta, dq, q_offsets, k_offsets, q_scene, q_start,
+            *strides, *out.stride(), *lse.stride(), *dq.stride(), sm_scale,
+            HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
+            num_warps=tile.warps, num_stages=tile.stages,
+            BLOCK_D=block_d, IS_FP32=is_fp32,
+        )
+    if k_scene.numel():
+        _triton_scene_attn_bwd_dkv[(k_scene.numel(), heads)](
+            q, k, v, do, lse, delta, dk, dv, q_offsets, k_offsets, k_scene, k_start,
+            *strides, *lse.stride(), *dk.stride(), *dv.stride(), sm_scale,
+            HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
+            num_warps=tile.warps, num_stages=tile.stages,
+            BLOCK_D=block_d, IS_FP32=is_fp32,
+        )
+
+
 class _TritonSceneAttentionFn(torch.autograd.Function):
     @staticmethod
     def forward(
-        ctx: Any,
-        q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
+        ctx: Any, qkv: torch.Tensor, offsets: torch.Tensor,
+        q_scene: torch.Tensor, q_start: torch.Tensor, k_scene: torch.Tensor, k_start: torch.Tensor,
+        active: int, tile: AttentionTile,
+    ) -> torch.Tensor:
+        ctx.padded = qkv.shape[0] > active
+        ctx.tile = tile
+        out, lse = _tiled_forward(
+            *qkv.unbind(1), offsets, offsets, q_scene, q_start, tile, tile_count=q_scene.numel(), padded=ctx.padded,
+        )
+        ctx.save_for_backward(qkv, out, lse, offsets, q_scene, q_start, k_scene, k_start)
+        return out
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor, None, None, None, None, None, None, None]:
+        (grad_output,) = grad_outputs
+        qkv, out, lse, offsets, q_scene, q_start, k_scene, k_start = ctx.saved_tensors
+        # The two launches own disjoint columns of each projected row. Keep the
+        # views inside this autograd node so the linear VJP receives one buffer.
+        dqkv = torch.zeros_like(qkv) if ctx.padded else torch.empty_like(qkv)
+        _tiled_backward(
+            *qkv.unbind(1), grad_output, out, lse, *dqkv.unbind(1),
+            offsets, offsets, q_scene, q_start, k_scene, k_start, ctx.tile,
+        )
+        return dqkv, None, None, None, None, None, None, None
+
+
+class _TritonTiledReadoutFn(torch.autograd.Function):
+    """Readout can query a different number of rows from the key/value span."""
+
+    @staticmethod
+    def forward(
+        ctx: Any, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
         q_offsets: torch.Tensor, k_offsets: torch.Tensor,
-        q_scene: torch.Tensor, q_start: torch.Tensor,
-        k_scene: torch.Tensor, k_start: torch.Tensor,
+        q_scene: torch.Tensor, q_start: torch.Tensor, k_scene: torch.Tensor, k_start: torch.Tensor,
         active_queries: int, active_keys: int, tile: AttentionTile,
     ) -> torch.Tensor:
-        qc, kc, vc = _unit_inner_stride(q), _unit_inner_stride(k), _unit_inner_stride(v)
-        total_rows, heads, head_dim = qc.shape
-        out = torch.zeros_like(qc) if total_rows > active_queries else torch.empty_like(qc)
-        lse = torch.empty((total_rows, heads), dtype=torch.float32, device=qc.device)
-        block_d = _next_pow2_ge16(head_dim)
-        is_fp32 = qc.dtype == torch.float32
-        if q_scene.numel() > 0:
-            _triton_scene_attn_fwd[(q_scene.numel(), heads)](
-                qc, kc, vc, out, lse, q_offsets, k_offsets, q_scene, q_start,
-                qc.stride(0), qc.stride(1), qc.stride(2),
-                kc.stride(0), kc.stride(1), kc.stride(2),
-                vc.stride(0), vc.stride(1), vc.stride(2),
-                out.stride(0), out.stride(1), out.stride(2),
-                lse.stride(0), lse.stride(1),
-                head_dim ** -0.5,
-                HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
-                num_warps=tile.warps, num_stages=tile.stages,
-                BLOCK_D=block_d, IS_FP32=is_fp32,
-            )
-        ctx.save_for_backward(qc, kc, vc, out, lse, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start)
+        q, k, v = _unit_inner_stride(q), _unit_inner_stride(k), _unit_inner_stride(v)
+        ctx.padded_queries = q.shape[0] > active_queries
+        ctx.padded_keys = k.shape[0] > active_keys
         ctx.tile = tile
-        ctx.active_queries = active_queries
-        ctx.active_keys = active_keys
+        out, lse = _tiled_forward(
+            q, k, v, q_offsets, k_offsets, q_scene, q_start, tile, tile_count=q_scene.numel(), padded=ctx.padded_queries,
+        )
+        ctx.save_for_backward(q, k, v, out, lse, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start)
         return out
 
     @staticmethod
     def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, None, None, None, None, None, None, None, None, None]:
         (grad_output,) = grad_outputs
-        qc, kc, vc, out, lse, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start = ctx.saved_tensors
-        do = _unit_inner_stride(grad_output.to(qc.dtype))
-        total_rows, heads, head_dim = qc.shape
-        dq = torch.zeros_like(qc) if total_rows > ctx.active_queries else torch.empty_like(qc)
-        if kc.shape[0] > ctx.active_keys:
-            dk = torch.zeros_like(kc)
-            dv = torch.zeros_like(vc)
-        else:
-            dk = torch.empty_like(kc)
-            dv = torch.empty_like(vc)
-        tile = ctx.tile
-        delta = torch.empty_like(lse)
-        block_d = _next_pow2_ge16(head_dim)
-        is_fp32 = qc.dtype == torch.float32
-        sm_scale = head_dim ** -0.5
-        if q_scene.numel() > 0:
-            _triton_scene_attn_bwd_dq[(q_scene.numel(), heads)](
-                qc, kc, vc, do, out, lse, delta, dq, q_offsets, k_offsets, q_scene, q_start,
-                qc.stride(0), qc.stride(1), qc.stride(2),
-                kc.stride(0), kc.stride(1), kc.stride(2),
-                vc.stride(0), vc.stride(1), vc.stride(2),
-                do.stride(0), do.stride(1), do.stride(2),
-                out.stride(0), out.stride(1), out.stride(2),
-                lse.stride(0), lse.stride(1),
-                dq.stride(0), dq.stride(1), dq.stride(2),
-                sm_scale,
-                HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
-                num_warps=tile.warps, num_stages=tile.stages,
-                BLOCK_D=block_d, IS_FP32=is_fp32,
-            )
-        if k_scene.numel() > 0:
-            _triton_scene_attn_bwd_dkv[(k_scene.numel(), heads)](
-                qc, kc, vc, do, lse, delta, dk, dv, q_offsets, k_offsets, k_scene, k_start,
-                qc.stride(0), qc.stride(1), qc.stride(2),
-                kc.stride(0), kc.stride(1), kc.stride(2),
-                vc.stride(0), vc.stride(1), vc.stride(2),
-                do.stride(0), do.stride(1), do.stride(2),
-                lse.stride(0), lse.stride(1),
-                dk.stride(0), dk.stride(1), dk.stride(2),
-                dv.stride(0), dv.stride(1), dv.stride(2),
-                sm_scale,
-                HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
-                num_warps=tile.warps, num_stages=tile.stages,
-                BLOCK_D=block_d, IS_FP32=is_fp32,
-            )
+        q, k, v, out, lse, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start = ctx.saved_tensors
+        dq = torch.zeros_like(q) if ctx.padded_queries else torch.empty_like(q)
+        dk = torch.zeros_like(k) if ctx.padded_keys else torch.empty_like(k)
+        dv = torch.zeros_like(v) if ctx.padded_keys else torch.empty_like(v)
+        _tiled_backward(
+            q, k, v, grad_output, out, lse, dq, dk, dv,
+            q_offsets, k_offsets, q_scene, q_start, k_scene, k_start, ctx.tile,
+        )
         return dq, dk, dv, None, None, None, None, None, None, None, None, None
 
 
@@ -541,11 +567,25 @@ def _build_tile_table(starts: tuple[int, ...], block: int) -> tuple[NDArray_i32,
 type NDArray_i32 = np.ndarray[Any, np.dtype[np.int32]]
 
 
-def triton_scene_attention(starts: tuple[int, ...], *, device: torch.device) -> PackedAttention:
-    """Build single-kernel CUDA varlen self-attention reusing one tile table across all layers."""
-    if starts[-1] == 0:
-        return lambda q, k, v: torch.zeros_like(q)
-    return prepare_tiled_attention(starts, starts, device=device)()
+def prepare_tiled_self_attention(
+    starts: tuple[int, ...], *, device: torch.device, tile: AttentionTile = _LEARNER_TILE,
+) -> Callable[[], PackedSelfAttention]:
+    """Share offsets and, for square tiles, tile indices across all QKV projections."""
+    indices = (np.asarray(starts, dtype=np.int32), *_build_tile_table(starts, tile.rows))
+    if tile.rows != tile.columns:
+        indices = (*indices, *_build_tile_table(starts, tile.columns))
+
+    def bind() -> PackedSelfAttention:
+        parts = pack_indices_to_device(indices, device, dtype=torch.int32)
+        offsets, q_scene, q_start = parts[:3]
+        k_scene, k_start = (q_scene, q_start) if tile.rows == tile.columns else parts[3:]
+
+        def attend(qkv: torch.Tensor) -> torch.Tensor:
+            return _TritonSceneAttentionFn.apply(qkv, offsets, q_scene, q_start, k_scene, k_start, starts[-1], tile)
+
+        return attend
+
+    return bind
 
 
 def prepare_tiled_attention(
@@ -564,7 +604,7 @@ def prepare_tiled_attention(
         k_offsets, k_scene, k_start = parts[:3] if shared else parts[3:]
 
         def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-            return _TritonSceneAttentionFn.apply(
+            return _TritonTiledReadoutFn.apply(
                 q, k, v, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start, query_starts[-1], key_starts[-1], tile,
             )
 
@@ -578,26 +618,12 @@ def triton_scene_attention_static(
     tile_scene: torch.Tensor,
     tile_start: torch.Tensor,
     tile_cap: int,
-) -> PackedAttention:
-    """Build a CUDA Graph-safe inference Triton varlen self-attention closure over static index buffers."""
+) -> PackedSelfAttention:
+    """CUDA Graph inference over fixed-capacity index buffers, including padding."""
 
-    def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-        qc, kc, vc = _unit_inner_stride(q), _unit_inner_stride(k), _unit_inner_stride(v)
-        total_rows, heads, head_dim = qc.shape
-        out = torch.zeros_like(qc)
-        lse = torch.empty((total_rows, heads), dtype=torch.float32, device=qc.device)
-        block_d = _next_pow2_ge16(head_dim)
-        is_fp32 = qc.dtype == torch.float32
-        _triton_scene_attn_fwd[(tile_cap, heads)](
-            qc, kc, vc, out, lse, offsets, offsets, tile_scene, tile_start,
-            qc.stride(0), qc.stride(1), qc.stride(2),
-            kc.stride(0), kc.stride(1), kc.stride(2),
-            vc.stride(0), vc.stride(1), vc.stride(2),
-            out.stride(0), out.stride(1), out.stride(2),
-            lse.stride(0), lse.stride(1),
-            head_dim ** -0.5,
-            HEAD_DIM=head_dim, BLOCK_M=_ATTN_BLOCK_M, BLOCK_N=_ATTN_BLOCK_N,
-            BLOCK_D=block_d, IS_FP32=is_fp32,
+    def attend(qkv: torch.Tensor) -> torch.Tensor:
+        out, _ = _tiled_forward(
+            *qkv.unbind(1), offsets, offsets, tile_scene, tile_start, _LEARNER_TILE, tile_count=tile_cap, padded=True,
         )
         return out
 

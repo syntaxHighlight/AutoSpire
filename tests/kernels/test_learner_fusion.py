@@ -34,6 +34,27 @@ def test_triton_residual_rmsnorm_preserves_skip_and_both_gradients(n: int, width
             torch.testing.assert_close(got, want, rtol=3e-5, atol=3e-5)
 
 
+def test_long_residual_norm_weight_gradient_against_fp64_sum() -> None:
+    """All programs must revisit multiple tiles, including a final partial row block."""
+    from kernels._triton_learner import residual_norm
+
+    torch.manual_seed(714)
+    n, width = 8197, 256
+    norm = torch.nn.RMSNorm(width, eps=1e-5, device="cuda")
+    with torch.no_grad():
+        norm.weight.normal_()
+    residual = torch.randn(width, n, device="cuda").T
+    branch = torch.randn(width, n, device="cuda", dtype=torch.bfloat16).T
+    skip, output = residual_norm(residual, branch, norm)
+    dr, dn = torch.randn_like(residual), torch.randn_like(branch)
+    dw, = torch.autograd.grad((skip, output), norm.weight, (dr, dn))
+    # Weight gradients can nearly cancel across thousands of terms. Use
+    # an independent, high-precision reference for the column reduction.
+    x = (residual + branch).double()
+    y = x * torch.rsqrt(x.square().mean(-1, keepdim=True) + 1e-5)
+    torch.testing.assert_close(dw.double(), (dn * y).sum(0), rtol=3e-5, atol=3e-5)
+
+
 @pytest.mark.parametrize("cap", [0., 0.2, 4.])
 def test_cuda_pcgrad_projection_and_stats_match_unfused(monkeypatch: pytest.MonkeyPatch, cap: float) -> None:
     torch.manual_seed(197)

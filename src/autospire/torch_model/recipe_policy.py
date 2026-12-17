@@ -38,6 +38,7 @@ from autospire.recipes import DecisionRecipes, RecipeChoice, RecipeError
 from autospire.representation.packing import (
     PackedActionBatch,
     PackedCriticAnchors,
+    PackedCriticBatch,
     PackedScenePlan,
     PackedSettledBatch,
     PackedSuccessorPlan,
@@ -45,6 +46,7 @@ from autospire.representation.packing import (
     build_action_routes,
     concat_prepared_recipe_batches,
     history_records,
+    pack_critic_batch,
     pack_decision_actions,
     pack_settled_steps,
     plan_critic_anchors,
@@ -78,12 +80,14 @@ from kernels.torch_scene_attention import (
     PackedSceneAttention,
     packed_scene_readout_attention,
     packed_scene_readout_uses_padding,
+    training_scene_spans,
 )
 
 from .critic import CriticHead, PreparedCriticBatch, hl_gauss_expected_value
 from .history import CausalCache, HistoryEncoder, PreparedEpisodes, PreparedHistory
 from .layers import (
     FrozenFFN,
+    PackedReadout,
     TransformerLayer,
     TransformerStack,
     clear_training_weights,
@@ -325,6 +329,13 @@ class PreparedCriticInputs:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class _VisibleCriticPlan:
+    visible: VisibleRound
+    anchors: PackedCriticAnchors
+    packed: PackedCriticBatch
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class _PreparedHistoryBatch:
     lengths: tuple[int, ...]
     settled: PackedSettledBatch | None
@@ -372,7 +383,7 @@ class PreparedTrainingBatch:
     scene: PreparedScene | None
     plan: PackedScenePlan | None
     entities: PreparedRecipeBatch | None
-    attention: PackedSceneAttention | None
+    attention_tiles: tuple[tuple[int, PackedSceneAttention], ...]
     policy_items: tuple[PreparedRecipeDecision, ...]
     policy_key_spans: tuple[tuple[int, int], ...]
     policy_output_spans: tuple[tuple[int, int], ...]
@@ -1021,16 +1032,20 @@ class RecipePolicy(nn.Module):
             assert entities is not None
         encoded_entities, key_starts = self.scene_encoder.encode_prepared(scene, entities, uploaded)
         attention = None if root is None else root.attention
-        pack = self._gather_scene(plan, packed_readouts, encoded_entities, uploaded, attention)
+        pack = self._gather_scene(plan, packed_readouts, encoded_entities, uploaded, attention, pad=True)
         return pack, encoded_entities, key_starts
 
     def _gather_scene(
         self, plan: PackedScenePlan, readouts: torch.Tensor, entities: torch.Tensor,
-        uploaded: DeviceColumns | None, attention: PackedSceneAttention | None,
+        uploaded: DeviceColumns | None, attention: PackedSceneAttention | None, *, pad: bool,
     ) -> _ScenePack:
         gather = uploaded[plan.gather] if uploaded is not None else to_device(plan.gather, self.device, dtype=torch.int32)
         pool = torch.cat((self.scene_summary.float(), readouts.float(), entities.float()), dim=0)
-        tokens = pad_tokens(select_rows(pool, gather), plan.capacity)
+        tokens = select_rows(pool, gather)
+        # Only the Actor needs static capacity. Exact training lengths also let
+        # attention write out and dqkv without first zeroing the entire buffer.
+        if pad:
+            tokens = pad_tokens(tokens, plan.capacity)
         return _ScenePack(tokens, plan.starts, plan.output_spans, plan.character_slices, attention)
 
     def _scene_forward_packed(
@@ -1119,7 +1134,7 @@ class RecipePolicy(nn.Module):
                 block = self.successor_blocks[index]
                 tokens = block.forward_packed(tokens, attention, compute_dtype=self.entities.compute_dtype)
         last_block = self.successor_blocks[order[-1]]
-        output = last_block.forward_packed(tokens, readout, compute_dtype=torch.float32, rows=positions)
+        output = last_block.forward_packed(tokens, PackedReadout(positions, readout), compute_dtype=torch.float32)
         projected = policy_linear(self.successor_out, policy_norm(self.successor_norm, output))
         diff = projected - targets
         row_mse = torch.mean(diff * diff, dim=-1)
@@ -1850,9 +1865,19 @@ class RecipePolicy(nn.Module):
             anchors = plan_critic_anchors(steps, critic_inputs, step_spans, entity_offset=1)
             return self._bind_critic_inputs(anchors, critic_inputs, stitched_visible)
 
+    def _pack_visible_critic(
+        self, steps: Sequence[RecipeStep], inputs: Sequence[CriticInputs], visible: VisibleRound,
+    ) -> _VisibleCriticPlan | None:
+        """Precompute only CPU indices for a fully captured GAE cohort."""
+        if not all(visible.has_step(step) for step in steps):
+            return None
+        anchors = plan_critic_anchors(steps, inputs, visible.spans(steps), entity_offset=1)
+        packed = pack_critic_batch(anchors.visible_starts, self.history.slots, inputs)
+        return _VisibleCriticPlan(visible, anchors, packed)
+
     def _bind_critic_inputs(
         self, anchors: PackedCriticAnchors, critic_inputs: Sequence[CriticInputs],
-        source: torch.Tensor | VisibleRound, *, normalize: bool = False,
+        source: torch.Tensor | VisibleRound, *, normalize: bool = False, packed: PackedCriticBatch | None = None,
     ) -> PreparedCriticInputs:
         device = self.device
         columns = (anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order)
@@ -1884,7 +1909,10 @@ class RecipePolicy(nn.Module):
 
         return PreparedCriticInputs(
             packed_visible=packed_visible,
-            batch=self.critic.prepare_batch(anchors.visible_starts, self.history.slots, critic_inputs),
+            batch=(
+                self.critic.prepare_batch(anchors.visible_starts, self.history.slots, critic_inputs)
+                if packed is None else self.critic._bind_batch(packed)
+            ),
             packed_enemy_anchors=packed_enemy_anchors,
             packed_room_anchors=packed_room_anchors,
         )
@@ -1990,6 +2018,17 @@ class RecipePolicy(nn.Module):
             tuple((parent_index, picks, legal) for _, parent_index, picks, legal, _ in prefix_jobs),
         )
 
+    def _training_attention(self, plan: PackedScenePlan) -> tuple[tuple[int, PackedSceneAttention], ...]:
+        # A mixed expert batch keeps its original character slices.
+        device, dtype = self.device, self.entities.compute_dtype
+        spans = (plan.starts,) if len(plan.character_slices) > 1 else training_scene_spans(
+            plan.starts, width=self.entities.width, head_width=self._head_width, dtype=dtype, device=device,
+        )
+        return tuple(
+            (s[-1], PackedSceneAttention.for_layout(s, head_width=self._head_width, dtype=dtype, device=device).prepare())
+            for s in spans
+        )
+
     def prepare_training_batch(self, requests: Sequence[TrainingLossRequest[RecipeStep]]) -> PreparedTrainingBatch:
         """Pure-CPU microbatch packing for training_batch_losses (safe to run on a background thread)."""
         device = self.device
@@ -1998,7 +2037,7 @@ class RecipePolicy(nn.Module):
         actor = tuple(i for i, (_, policy, difference) in enumerate(metadata) if policy or difference)
         if not actor:
             return PreparedTrainingBatch(
-                (), None, None, None, None, None, (), (), (), None, None, None, None, None,
+                (), None, None, None, None, (), (), (), (), None, None, None, None, None,
             )
 
         prepared_decisions: dict[int, PreparedRecipeDecision] = {}
@@ -2020,9 +2059,7 @@ class RecipePolicy(nn.Module):
         scene = self.scene_encoder.prepare(layouts)
         characters = [self.resolve_character(item.character) for item in actor_items] if self.has_character_experts else None
         plan = plan_scene_gather(layouts, scene.starts, slot_count, characters=characters)
-        attention = PackedSceneAttention.for_layout(
-            plan.starts, head_width=self._head_width, dtype=self.entities.compute_dtype, device=device,
-        ).prepare()
+        attention = self._training_attention(plan)
 
         policy_items_list: list[PreparedRecipeDecision] = []
         policy_key_spans_list: list[tuple[int, int]] = []
@@ -2165,8 +2202,20 @@ class RecipePolicy(nn.Module):
         uploaded = None if batch.transfer is None else batch.transfer.bind(device)
         entities = self.entities.encode_prepared(batch.entities, uploaded)
         encoded_entities, _ = self.scene_encoder.encode_prepared(batch.scene, entities, uploaded)
-        pack = self._gather_scene(batch.plan, actor_readouts, encoded_entities, uploaded, batch.attention)
-        packed_output = self._scene_forward_packed(pack, count=len(actor), online=False)
+        tiles = batch.attention_tiles
+        pack = self._gather_scene(batch.plan, actor_readouts, encoded_entities, uploaded, tiles[0][1], pad=False)
+        if len(tiles) == 1:
+            packed_output = self._scene_forward_packed(pack, count=len(actor), online=False)
+        else:
+            character = pack.character_slices[0][0] if pack.character_slices else None
+            parts = pack.tokens.split([size for size, _ in tiles])
+            packed_output = torch.cat([
+                self.scene.packed(
+                    part, layout.bind(), compute_dtype=self.entities.compute_dtype, normalize=False,
+                    layer_order=self._actor_order, character=character,
+                )
+                for part, (_, layout) in zip(parts, tiles, strict=True)
+            ])
 
         if successor is not None and pcgrad_cap is not None and pcgrad_stats_sink is not None:
             # Physical batches concatenate whole character runs. The gather
@@ -2266,7 +2315,10 @@ class RecipePolicy(nn.Module):
         self, cached: object, requests: Sequence[TrainingLossRequest[RecipeStep]], *,
         readout_rows: Sequence[torch.Tensor], critic_inputs: Sequence[CriticInputs],
     ) -> torch.Tensor:
-        """Compute Critic logits reusing frozen Actor trunk output H and anchors from Pass 1."""
+        """Bind a prefetched host plan or reuse detached inputs from the frozen pass."""
+        if isinstance(cached, _VisibleCriticPlan):
+            with torch.no_grad():
+                cached = self._bind_critic_inputs(cached.anchors, critic_inputs, cached.visible, packed=cached.packed)
         assert isinstance(cached, PreparedCriticInputs)
         if not critic_inputs:
             return torch.zeros((0, self.critic.bins), dtype=torch.float32, device=self.device)

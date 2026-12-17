@@ -6,11 +6,13 @@ from collections.abc import Callable
 from functools import partial
 from itertools import accumulate, pairwise
 from math import prod
+from typing import Any
 
 import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from kernels import torch_scene_attention
 from kernels.torch_scene_attention import (
@@ -23,6 +25,19 @@ from kernels.torch_scene_attention import (
 
 _GPU_MARKS = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
 _GPU_DEVICE = torch.device("cuda")
+
+
+def test_training_scene_spans_keep_whole_scenes_and_merge_short_tail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (8, 9))
+    spans = partial(
+        torch_scene_attention.training_scene_spans, width=256, head_width=32, dtype=torch.bfloat16, device=_GPU_DEVICE,
+    )
+    starts = (0, 9000, 14335, 14337, 20000, 30000, 31000)
+    assert spans(starts) == ((0, 9000, 14335, 14337), (0, 5663, 15663, 16663))
+    assert spans((0, 20000, 20001)) == ((0, 20000), (0, 1))
+    assert spans(starts, dtype=torch.float32) == (starts,)
+    assert spans(starts, device=torch.device("cpu")) == (starts,)
 
 
 def _pattern(
@@ -59,6 +74,16 @@ def _vjp3(
     return out, grads
 
 
+def _packed_vjp(
+    fn: Callable[[torch.Tensor], torch.Tensor],
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cotangent: torch.Tensor,
+) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
+    qkv = torch.stack((q, k, v), dim=1).requires_grad_()
+    out = fn(qkv)
+    dqkv, = torch.autograd.grad(out, qkv, grad_outputs=cotangent)
+    return out, dqkv.unbind(1)
+
+
 def _reference_self_attention(
     q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, *, starts: tuple[int, ...],
 ) -> torch.Tensor:
@@ -89,7 +114,7 @@ def test_packed_scene_self_attention_matches_independent_scenes_and_vjp(
     tolerance = 2e-6 if dtype == torch.float32 else 0.004
     for starts in ((0, 33, 33, 38, 38), (0, 0, 5, 40, 73), (0, 0, 0, 0, 0)):
         layout = PackedSceneAttention.for_layout(starts, head_width=width, dtype=dtype, device=device)
-        output, gradients = _vjp3(layout.bind(), q, k, v, cotangent)
+        output, gradients = _packed_vjp(layout.bind(), q, k, v, cotangent)
         expected, expected_gradients = _vjp3(
             partial(_reference_self_attention, starts=starts), q, k, v, cotangent,
         )
@@ -132,6 +157,14 @@ def test_cuda_scene_self_attention_batches_variable_lengths_and_preserves_vjp(
     assert sorted(rectangles) == [(1, 4), (1, 129), (2, 6), (2, 128)]
 
 
+def test_empty_bucketed_self_attention_keeps_zero_projection_gradient() -> None:
+    qkv = torch.randn(5, 3, 2, 32, requires_grad=True)
+    attend = _bucketed_self_attention((0, 0, 0), device=qkv.device)
+    output = attend(*qkv.unbind(1))
+    gradient, = torch.autograd.grad(output.sum(), qkv)
+    assert torch.count_nonzero(output) == torch.count_nonzero(gradient) == 0
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("head_width", [12, 32, 64])
@@ -150,8 +183,7 @@ def test_cuda_triton_scene_self_attention_matches_reference_and_vjp(
     shape = (starts[-1] + 13, 4, head_width)
     q, k, v, seed = (_pattern(shape, step, device=device, dtype=dtype) for step in (7, 41, 83, 23))
     layout = PackedSceneAttention.for_layout(starts, head_width=head_width, dtype=dtype, device=device)
-    attend = layout.bind()
-    output, gradients = _vjp3(attend, q, k, v, seed)
+    output, gradients = _packed_vjp(layout.bind(), q, k, v, seed)
     expected, expected_gradients = _vjp3(partial(_reference_self_attention, starts=starts), q, k, v, seed)
     tolerance = 2e-5 if dtype == torch.float32 else 0.008
     for actual, target in zip((output, *gradients), (expected, *expected_gradients), strict=True):
@@ -160,27 +192,37 @@ def test_cuda_triton_scene_self_attention_matches_reference_and_vjp(
         assert torch.all(actual[starts[-1]:] == 0).item()
 
 
+class _RejectGradientJoin(TorchDispatchMode):
+    def __torch_dispatch__(self, func: Any, types: Any, args: Any = (), kwargs: Any = None) -> Any:
+        assert func not in (torch.ops.aten.cat.default, torch.ops.aten.stack.default)
+        return func(*args, **(kwargs or {}))
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
-def test_triton_self_attention_preserves_chunk_views_and_vjp(dtype: torch.dtype, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_triton_self_attention_saves_projection_and_writes_packed_vjp(dtype: torch.dtype, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
     device = torch.device("cuda")
     starts = (0, 1, 68, 68, 77)
     packed = _pattern((80, 3 * 2 * 32), 13, device=device, dtype=dtype).requires_grad_()
-    q, k, v = (chunk.view(80, 2, 32) for chunk in packed.chunk(3, dim=-1))
+    qkv = packed.view(80, 3, 2, 32)
     seed = _pattern((80, 2, 64), 19, device=device, dtype=dtype)[..., :32]
     layout = PackedSceneAttention.for_layout(starts, head_width=32, dtype=dtype, device=device)
     attend = layout.bind()
-    saved: set[int] = set()
+    saved: set[tuple[int, torch.Size]] = set()
 
     def record(tensor: torch.Tensor) -> torch.Tensor:
-        saved.add(tensor.data_ptr())
+        saved.add((tensor.data_ptr(), tensor.shape))
         return tensor
 
     with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
-        output = attend(q, k, v)
-    assert {q.data_ptr(), k.data_ptr(), v.data_ptr()} <= saved
-    gradients = torch.autograd.grad(output, (q, k, v), grad_outputs=seed)
+        output = attend(qkv)
+    assert (packed.data_ptr(), qkv.shape) in saved
+    with _RejectGradientJoin():
+        gradient, = torch.autograd.grad(output, packed, grad_outputs=seed)
+    assert gradient.is_contiguous()
+    gradients = gradient.view_as(qkv).unbind(1)
+    q, k, v = qkv.unbind(1)
     expected, expected_gradients = _vjp3(partial(_reference_self_attention, starts=starts), q, k, v, seed)
     for actual, target in zip((output, *gradients), (expected, *expected_gradients), strict=True):
         _assert_close(actual, target, atol=2e-5 if dtype == torch.float32 else 0.008)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from numpy.typing import NDArray
 from kernels.torch_device import to_device
 
 type PackedAttention = Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]
+type PackedSelfAttention = Callable[[torch.Tensor], torch.Tensor]
 
 
 def _cuda_triton_enabled() -> bool:
@@ -24,8 +26,9 @@ def _cuda_triton_enabled() -> bool:
 
 
 def _native_scene_attention(
-    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, *, starts: tuple[int, ...],
+    qkv: torch.Tensor, *, starts: tuple[int, ...],
 ) -> torch.Tensor:
+    q, k, v = qkv.unbind(1)
     outputs = []
     scale = q.shape[-1] ** -0.5
     for start, stop in pairwise(starts):
@@ -133,7 +136,7 @@ def _bucketed_self_attention(starts: tuple[int, ...], *, device: torch.device) -
         if length:
             groups[(length - 1).bit_length()].append(scene)
     if not groups:
-        return lambda q, k, v: torch.zeros_like(q)
+        return lambda q, k, v: F.pad(q[:0], (0, 0, 0, 0, 0, len(q)))
     buckets = tuple(tuple(members) for members in groups.values())
     attention = _bucketed_scene_attention(starts, starts, buckets, device=device)
 
@@ -182,12 +185,12 @@ def _readout_buckets(
 
 @dataclass(frozen=True, slots=True)
 class PackedSceneAttention:
-    """Attend independently within each packed scene over matching [T, H, D] Q/K/V."""
+    """Attend independently within each scene of a [T, 3, H, D] projection."""
 
     _static_starts: tuple[int, ...]
     _device: torch.device
     _use_triton: bool = False
-    _prepared: Callable[[], PackedAttention] | None = None
+    _prepared: Callable[[], PackedSelfAttention] | None = None
 
     @staticmethod
     def uses_triton(*, head_width: int, dtype: torch.dtype, device: torch.device) -> bool:
@@ -201,10 +204,10 @@ class PackedSceneAttention:
         if cls.uses_triton(head_width=head_width, dtype=dtype, device=device):
             if (head_width == 32 and dtype == torch.bfloat16 and starts[-1]
                     and torch.cuda.get_device_capability(device) == (8, 9)):
-                from kernels._triton_cuda import AttentionTile, prepare_tiled_attention
+                from kernels._triton_cuda import AttentionTile, prepare_tiled_self_attention
 
                 # L4 forward + VJP sweep. Keep the 32-key reduction order.
-                prepared = prepare_tiled_attention(starts, starts, device=device, tile=AttentionTile(64, 32, 2, 2))
+                prepared = prepare_tiled_self_attention(starts, device=device, tile=AttentionTile(64, 32, 2, 2))
                 return cls(starts, device, _use_triton=True, _prepared=prepared)
             return cls(starts, device, _use_triton=True)
         return cls(starts, device)
@@ -212,21 +215,46 @@ class PackedSceneAttention:
     def prepare(self) -> PackedSceneAttention:
         if not self._use_triton or self._prepared is not None:
             return self
-        from kernels._triton_cuda import prepare_tiled_attention
+        from kernels._triton_cuda import prepare_tiled_self_attention
         return PackedSceneAttention(
             self._static_starts, self._device, True,
-            prepare_tiled_attention(self._static_starts, self._static_starts, device=self._device),
+            prepare_tiled_self_attention(self._static_starts, device=self._device),
         )
 
-    def bind(self) -> PackedAttention:
+    def bind(self) -> PackedSelfAttention:
         if self._prepared is not None:
             return self._prepared()
         if self._device.type == "cuda":
             if self._use_triton:
-                from kernels._triton_cuda import triton_scene_attention
-                return triton_scene_attention(self._static_starts, device=self._device)
-            return _bucketed_self_attention(self._static_starts, device=self._device)
+                from kernels._triton_cuda import prepare_tiled_self_attention
+                return prepare_tiled_self_attention(self._static_starts, device=self._device)()
+            attend = _bucketed_self_attention(self._static_starts, device=self._device)
+            return lambda qkv: attend(*qkv.unbind(1))
         return partial(_native_scene_attention, starts=self._static_starts)
+
+
+def training_scene_spans(
+    starts: tuple[int, ...], *, width: int, head_width: int, dtype: torch.dtype, device: torch.device,
+) -> tuple[tuple[int, ...], ...]:
+    """Rebase complete scenes for the L4 trunk without subdividing loss or optimizer batches."""
+    # At width 256, the L4 sweep favored ~14k rows over processing ~100k
+    # rows at once. Keep a short tail together with the previous tile.
+    tile = 14 * 1024
+    if (
+        starts[-1] <= tile + tile // 4 or width != 256 or head_width != 32 or dtype != torch.bfloat16
+        or not PackedSceneAttention.uses_triton(head_width=head_width, dtype=dtype, device=device)
+        or torch.cuda.get_device_capability(device) != (8, 9)
+    ):
+        return (starts,)
+    spans = []
+    first = 0
+    while first < len(starts) - 1:
+        last = len(starts) - 1
+        if starts[-1] - starts[first] > tile + tile // 4:
+            last = bisect_left(starts, starts[first] + tile)
+        spans.append(tuple(s - starts[first] for s in starts[first:last + 1]))
+        first = last
+    return tuple(spans)
 
 
 def packed_scene_readout_uses_padding(*, device: torch.device) -> bool:

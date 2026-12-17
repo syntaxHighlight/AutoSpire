@@ -23,9 +23,10 @@ from autospire.representation.packing import (
 )
 from kernels.torch_device import pack_indices_to_device, to_device
 from kernels.torch_scene_attention import (
-    PackedAttention,
     PackedSceneAttention,
+    PackedSelfAttention,
     packed_scene_readout_attention,
+    training_scene_spans,
 )
 
 from .layers import PackedReadout, TransformerStack
@@ -86,8 +87,7 @@ class PreparedCriticBatch:
     owners: torch.Tensor
     kinds: torch.Tensor
     counts: torch.Tensor
-    attention: PackedAttention | None
-    readout: PackedReadout
+    tiles: tuple[tuple[int, PackedSelfAttention | None, PackedReadout], ...]
 
 
 class CriticHead(nn.Module):
@@ -148,8 +148,10 @@ class CriticHead(nn.Module):
     def prepare_batch(
         self, visible_starts: Sequence[int], history_count_per_decision: int, inputs: Sequence[CriticInputs],
     ) -> PreparedCriticBatch:
+        return self._bind_batch(pack_critic_batch(visible_starts, history_count_per_decision, inputs))
+
+    def _bind_batch(self, packed: PackedCriticBatch) -> PreparedCriticBatch:
         device = self.query.device
-        packed = pack_critic_batch(visible_starts, history_count_per_decision, inputs)
         counts = packed.private_counts
         query_rows = packed.starts[:-1]
         slots: list[NDArray[np.int32]] = [query_rows, query_rows + 1]
@@ -179,20 +181,31 @@ class CriticHead(nn.Module):
             transferred = tuple(uploaded[col] for col in integers)
             availability = uploaded[packed.availability].view(packed.availability.shape)
         gather_t, query_rows_t, owners, kinds, counts_t, *indices = transferred
-        bounds = tuple(packed.starts.tolist())
-        attention = None
-        if len(self.transformer.blocks) > 1:
-            first = self.transformer.blocks[0]
-            attention = PackedSceneAttention.for_layout(
-                bounds, head_width=self.query.shape[1] // first.self_attention.num_heads,
-                dtype=self._compute_dtype, device=device,
-            ).bind()
-        readout = PackedReadout(
-            query_rows_t, packed_scene_readout_attention(bounds, tuple(range(len(bounds))), device=device),
+        width = self.query.shape[1]
+        head_width = width // self.transformer.blocks[0].self_attention.num_heads
+        spans = training_scene_spans(
+            tuple(packed.starts.tolist()), width=width, head_width=head_width, dtype=self._compute_dtype, device=device,
         )
+        tiles = []
+        start = offset = 0
+        for bounds in spans:
+            attention = None
+            if len(self.transformer.blocks) > 1:
+                attention = PackedSceneAttention.for_layout(
+                    bounds, head_width=head_width, dtype=self._compute_dtype, device=device,
+                ).bind()
+            stop = start + len(bounds) - 1
+            rows = query_rows_t[start:stop]
+            readout = PackedReadout(
+                rows - offset if offset else rows,
+                packed_scene_readout_attention(bounds, tuple(range(len(bounds))), device=device),
+            )
+            tiles.append((bounds[-1], attention, readout))
+            start = stop
+            offset += bounds[-1]
         return PreparedCriticBatch(
             packed, availability, gather_t,
-            tuple(indices), owners, kinds, counts_t.float()[:, None], attention, readout,
+            tuple(indices), owners, kinds, counts_t.float()[:, None], tuple(tiles),
         )
 
     def forward_packed(
@@ -248,10 +261,13 @@ class CriticHead(nn.Module):
             pooled.index_add_(0, batch.owners, features)
             values.append(pooled / batch.counts + self.token_kind(batch.kinds))
 
-        context = self.transformer.packed(
-            torch.cat(values, dim=0)[batch.gather], batch.attention,
-            compute_dtype=self._compute_dtype, readout=batch.readout,
-        )
+        tokens = torch.cat(values, dim=0)[batch.gather]
+        parts = tokens.split([size for size, _, _ in batch.tiles]) if len(batch.tiles) > 1 else (tokens,)
+        outputs = [
+            self.transformer.packed(part, attention, compute_dtype=self._compute_dtype, readout=readout)
+            for part, (_, attention, readout) in zip(parts, batch.tiles, strict=True)
+        ]
+        context = outputs[0] if len(outputs) == 1 else torch.cat(outputs)
         if self.readout_hidden is not None:
             context = F.gelu(self.readout_hidden(context))
         return self.readout(context).float()

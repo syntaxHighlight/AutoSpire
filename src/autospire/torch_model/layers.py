@@ -17,7 +17,7 @@ from torch import nn
 
 from kernels.actor import use_scene_kernels
 from kernels.torch_device import to_device
-from kernels.torch_scene_attention import PackedAttention
+from kernels.torch_scene_attention import PackedAttention, PackedSelfAttention
 
 from .frozen_weights import FrozenLinear
 
@@ -596,29 +596,29 @@ class TransformerLayer(nn.Module):
         return out
 
     def _attention(
-        self, normalized: torch.Tensor, attention: PackedAttention, weight: torch.Tensor, rows: torch.Tensor | None,
+        self, normalized: torch.Tensor, attention: PackedSelfAttention | PackedReadout, weight: torch.Tensor,
     ) -> torch.Tensor:
         length, width = normalized.shape
         heads = self.self_attention.num_heads
-        if rows is None:
-            q, k, v = F.linear(normalized, weight).chunk(3, dim=-1)
-        else:
-            q = F.linear(select_rows(normalized, rows), weight[:width])
-            k, v = F.linear(normalized, weight[width:]).chunk(2, dim=-1)
-        return attention(
+        if not isinstance(attention, PackedReadout):
+            qkv = F.linear(normalized, weight).view(length, 3, heads, width // heads)
+            return attention(qkv).reshape(length, width)
+        q = F.linear(select_rows(normalized, attention.rows), weight[:width])
+        k, v = F.linear(normalized, weight[width:]).chunk(2, dim=-1)
+        return attention.attention(
             q.reshape(len(q), heads, -1),
             k.reshape(length, heads, -1),
             v.reshape(length, heads, -1),
         ).reshape(len(q), width)
 
     def training_residual(
-        self, tokens: torch.Tensor, attention: PackedAttention, normalized: torch.Tensor,
+        self, tokens: torch.Tensor, attention: PackedSelfAttention, normalized: torch.Tensor,
         character: str | None, character_slices: Sequence[tuple[str, int, int]] | None, *, fused_norm: bool,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         weights = self.training_weights
         assert weights is not None
         qkv, output = weights.attention.bind()
-        delta = F.linear(self._attention(normalized, attention, qkv, None), output)
+        delta = F.linear(self._attention(normalized, attention, qkv), output)
         tokens, inputs = _residual_norm(tokens, delta, self.feed_forward_norm, fused=fused_norm)
         if not self.has_character_experts:
             return tokens, weights.ffn(None, inputs)
@@ -634,10 +634,9 @@ class TransformerLayer(nn.Module):
     def forward_packed(
         self,
         tokens: torch.Tensor,
-        attention: PackedAttention,
+        attention: PackedSelfAttention | PackedReadout,
         *,
         compute_dtype: torch.dtype,
-        rows: torch.Tensor | None = None,
         character: str | None = None,
         character_slices: Sequence[tuple[str, int, int]] | None = None,
         cached_qkv: torch.Tensor | None = None,
@@ -647,7 +646,7 @@ class TransformerLayer(nn.Module):
     ) -> torch.Tensor:
         normalized = _projection_norm(self.self_norm, tokens, compute_dtype, fused=fused_norm)
         if (
-            rows is None
+            not isinstance(attention, PackedReadout)
             and self.training_weights is not None
             and compute_dtype == torch.bfloat16
             and (torch.is_grad_enabled() or (cached_qkv is None and not self._use_critic_qkv))
@@ -663,9 +662,9 @@ class TransformerLayer(nn.Module):
             if cached_qkv is None
             else (cached_qkv if cached_qkv.dtype == compute_dtype else cached_qkv.to(compute_dtype))
         )
-        attended = self._attention(normalized, attention, qkv_w, rows)
-        if rows is not None:
-            tokens = select_rows(tokens, rows)
+        attended = self._attention(normalized, attention, qkv_w)
+        if isinstance(attention, PackedReadout):
+            tokens = select_rows(tokens, attention.rows)
         delta = policy_linear(self.self_attention.out_proj, attended)
         tokens, ffn_in_tokens = _residual_norm(tokens, delta, self.feed_forward_norm, fused=fused_norm)
 
@@ -768,7 +767,7 @@ class TransformerStack(nn.Module):
     def packed(
         self,
         tokens: torch.Tensor,
-        attention: PackedAttention | None,
+        attention: PackedSelfAttention | None,
         *,
         compute_dtype: torch.dtype,
         normalize: bool = True,
@@ -833,7 +832,7 @@ class TransformerStack(nn.Module):
             block = self.blocks[index]
             # Keep thin query / dense K,V readout GEMMs in FP32 across batch shapes.
             tokens = block.forward_packed(
-                tokens, readout.attention, compute_dtype=torch.float32, rows=readout.rows,
+                tokens, readout, compute_dtype=torch.float32,
                 character=character, character_slices=character_slices,
                 cached_qkv=None if cached_qkv is None else cached_qkv[index],
                 cached_ffn=None if cached_ffn is None else cached_ffn[index],

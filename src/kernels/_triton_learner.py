@@ -13,37 +13,45 @@ from .torch_device import to_device
 
 
 @triton.jit
-def _add_norm(X, Branch, Weight, Residual, Norm, Eps, D: tl.constexpr, BLOCK: tl.constexpr):
+def _add_norm(
+    X, Branch, Weight, Residual, Norm, Eps, N, D: tl.constexpr, BLOCK: tl.constexpr, ROWS: tl.constexpr,
+):
+    row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
     col = tl.arange(0, BLOCK)
-    idx = tl.program_id(0) * D + col
-    x = tl.load(X + idx, col < D, 0.).to(tl.float32)
-    x += tl.load(Branch + idx, col < D, 0.).to(tl.float32)
-    tl.store(Residual + idx, x, col < D)
-    scale = tl.rsqrt(tl.sum(x * x, axis=0) / D + Eps)
+    idx = row[:, None] * D + col[None, :]
+    mask = (row[:, None] < N) & (col[None, :] < D)
+    x = tl.load(X + idx, mask, 0.).to(tl.float32)
+    x += tl.load(Branch + idx, mask, 0.).to(tl.float32)
+    tl.store(Residual + idx, x, mask)
+    scale = tl.rsqrt(tl.sum(x * x, axis=1) / D + Eps)
     w = tl.load(Weight + col, col < D, 0.).to(tl.float32)
-    tl.store(Norm + idx, x * scale * w, col < D)
+    tl.store(Norm + idx, x * scale[:, None] * w[None, :], mask)
 
 
 @triton.jit
 def _add_norm_bwd(
     Residual, Weight, DR, DN, DX, DB, DW, Eps, N, D: tl.constexpr, BLOCK: tl.constexpr, ROWS: tl.constexpr,
 ):
-    row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
     col = tl.arange(0, BLOCK)
-    idx = row[:, None] * D + col[None, :]
-    mask = (row[:, None] < N) & (col[None, :] < D)
-    x = tl.load(Residual + idx, mask, 0.)
-    scale = tl.rsqrt(tl.sum(x * x, axis=1) / D + Eps)
-    y = x * scale[:, None]
     w = tl.load(Weight + col, col < D, 0.).to(tl.float32)
-    grad = tl.load(DN + idx, mask, 0.).to(tl.float32)
-    weighted = grad * w[None, :]
-    dot = tl.sum(weighted * y, axis=1) / D
-    dx = tl.load(DR + idx, mask, 0.) + scale[:, None] * (weighted - y * dot[:, None])
-    tl.store(DX + idx, dx, mask)
-    tl.store(DB + idx, dx, mask)
-    # Reduce rows locally before a deterministic second reduction across blocks.
-    tl.store(DW + tl.program_id(0) * D + col, tl.sum(grad * y, axis=0), col < D)
+    # Keep one accumulator per lane across tiles. Only the final reduction
+    # crosses warps, and the workspace is independent of long sequence lengths.
+    dw = tl.full((ROWS, BLOCK), 0., tl.float32)
+    for first in range(tl.program_id(0) * ROWS, N, tl.num_programs(0) * ROWS):
+        row = first + tl.arange(0, ROWS)
+        idx = row[:, None] * D + col[None, :]
+        mask = (row[:, None] < N) & (col[None, :] < D)
+        x = tl.load(Residual + idx, mask, 0.)
+        scale = tl.rsqrt(tl.sum(x * x, axis=1) / D + Eps)
+        y = x * scale[:, None]
+        grad = tl.load(DN + idx, mask, 0.).to(tl.float32)
+        weighted = grad * w[None, :]
+        dot = tl.sum(weighted * y, axis=1) / D
+        dx = tl.load(DR + idx, mask, 0.) + scale[:, None] * (weighted - y * dot[:, None])
+        tl.store(DX + idx, dx, mask)
+        tl.store(DB + idx, dx, mask)
+        dw += grad * y
+    tl.store(DW + tl.program_id(0) * D + col, tl.sum(dw, axis=0), col < D)
 
 
 class _ResidualNorm(torch.autograd.Function):
@@ -51,12 +59,15 @@ class _ResidualNorm(torch.autograd.Function):
     def forward(ctx: Any, x, branch, weight, eps):
         residual = torch.empty_like(x, dtype=torch.float32)
         norm = torch.empty_like(x, dtype=torch.bfloat16)
-        width = x.shape[1]
-        if len(x):
-            _add_norm[(len(x),)](
-                x, branch, weight, residual, norm, eps, width, triton.next_power_of_2(width),
+        n, width = x.shape
+        block = triton.next_power_of_2(width)
+        rows = max(1, min(16, 512 // block))
+        if n:
+            _add_norm[(triton.cdiv(n, rows),)](
+                x, branch, weight, residual, norm, eps, n, width, block, rows, num_warps=2,
             )
         ctx.save_for_backward(residual, weight)
+        ctx.tile = block, rows
         ctx.branch_dtype = branch.dtype
         ctx.eps = eps
         return residual, norm
@@ -66,15 +77,14 @@ class _ResidualNorm(torch.autograd.Function):
         dr, dn = grad_outputs
         residual, weight = ctx.saved_tensors
         n, width = residual.shape
-        block = triton.next_power_of_2(width)
-        rows = max(1, min(16, 2048 // block))
-        programs = triton.cdiv(n, rows)
+        block, rows = ctx.tile
+        programs = min(triton.cdiv(n, rows), 256)
         dx = torch.empty_like(residual)
         db = torch.empty_like(residual, dtype=ctx.branch_dtype)
         dw = residual.new_empty((programs, width))
         if n:
             _add_norm_bwd[(programs,)](
-                residual, weight, dr.contiguous(), dn.contiguous(), dx, db, dw, ctx.eps, n, width, block, rows,
+                residual, weight, dr.contiguous(), dn.contiguous(), dx, db, dw, ctx.eps, n, width, block, rows, num_warps=2,
             )
         return dx, db, dw.sum(0), None
 
