@@ -1,0 +1,94 @@
+name: Build CUDA Docker Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      torch_cuda:
+        description: "PyTorch CUDA build (cu132 for driver >= 580 / CUDA 13.0+; cu126 for CUDA 12.x)"
+        type: choice
+        default: cu132
+        options:
+          - cu132
+          - cu126
+  push:
+    branches:
+      - main
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".github/workflows/docker.yml"
+      - ".python-version"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "src/**"
+      - "configs/**"
+      - "vendor/spire-sim/**"
+
+concurrency:
+  group: docker-${{ github.ref }}-${{ inputs.torch_cuda || 'cu132' }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Free disk space on runner
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve image tags
+        id: meta
+        env:
+          REPOSITORY: ${{ github.repository }}
+          TORCH_CUDA: ${{ inputs.torch_cuda || 'cu132' }}
+          SHA: ${{ github.sha }}
+        run: |
+          image="ghcr.io/$(echo "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          short_sha="${SHA:0:8}"
+          echo "torch_cuda=${TORCH_CUDA}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "${image}:${TORCH_CUDA}"
+            echo "${image}:${TORCH_CUDA}-${short_sha}"
+            if [ "${TORCH_CUDA}" = "cu132" ]; then
+              echo "${image}:latest"
+              echo "${image}:sha-${short_sha}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            TORCH_CUDA=${{ steps.meta.outputs.torch_cuda }}
+            AUTOSPIRE_REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=autospire-${{ steps.meta.outputs.torch_cuda }}
+          cache-to: type=gha,mode=max,scope=autospire-${{ steps.meta.outputs.torch_cuda }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
