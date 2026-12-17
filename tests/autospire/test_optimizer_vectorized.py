@@ -191,7 +191,8 @@ def test_training_weights_reuse_storage_accumulate_fp32_and_skip_absent_experts(
     assert set(stack.state_dict()) == set(reference.state_dict())
     assert cache.attention.copies[0].dtype == torch.bfloat16
 
-    def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+    def attend(qkv: torch.Tensor) -> torch.Tensor:
+        q, k, v = qkv.unbind(1)
         return (q + k + v) / 3
 
     for character in ("A", "B", "A"):

@@ -215,9 +215,13 @@ def test_training_weights_avoid_microbatch_projection_casts_and_concatenations(d
     ).to(device)
     x = torch.randn(45, 32, device=device)
 
+    def attend(qkv: torch.Tensor) -> torch.Tensor:
+        q, k, v = qkv.unbind(1)
+        return q + k + v
+
     def run() -> None:
         stack.packed(
-            x, lambda q, k, v: q + k + v, compute_dtype=torch.bfloat16, normalize=False,
+            x, attend, compute_dtype=torch.bfloat16, normalize=False,
             character_slices=(("A", 0, 22), ("B", 22, 45)), layer_order=(0, 1, 0),
         ).sum().backward()
 
@@ -237,7 +241,7 @@ def test_training_weights_avoid_microbatch_projection_casts_and_concatenations(d
     # must also reuse training_weights without re-casting or concatenating experts.
     with torch.no_grad(), _WeightCasts(stack) as no_grad_cached:
         cached_out = stack.packed(
-            x, lambda q, k, v: q + k + v, compute_dtype=torch.bfloat16, normalize=False,
+            x, attend, compute_dtype=torch.bfloat16, normalize=False,
             character_slices=(("A", 0, 22), ("B", 22, 45)), layer_order=(0, 1, 0),
         )
     assert not no_grad_cached.casts
@@ -246,7 +250,7 @@ def test_training_weights_avoid_microbatch_projection_casts_and_concatenations(d
     zero_qkv = [torch.zeros_like(b.self_attention.qkv_proj.weight, dtype=torch.bfloat16) for b in stack.blocks]
     with torch.no_grad():
         frozen_out = stack.packed(
-            x, lambda q, k, v: q + k + v, compute_dtype=torch.bfloat16, normalize=False,
+            x, attend, compute_dtype=torch.bfloat16, normalize=False,
             character_slices=(("A", 0, 22), ("B", 22, 45)), layer_order=(0, 1, 0), cached_qkv=zero_qkv,
         )
     assert not torch.allclose(frozen_out, cached_out)
@@ -254,7 +258,7 @@ def test_training_weights_avoid_microbatch_projection_casts_and_concatenations(d
         layer.training_weights = None
     with torch.no_grad():
         eager_out = stack.packed(
-            x, lambda q, k, v: q + k + v, compute_dtype=torch.bfloat16, normalize=False,
+            x, attend, compute_dtype=torch.bfloat16, normalize=False,
             character_slices=(("A", 0, 22), ("B", 22, 45)), layer_order=(0, 1, 0),
         )
     torch.testing.assert_close(cached_out, eager_out, rtol=1e-2, atol=1e-2)

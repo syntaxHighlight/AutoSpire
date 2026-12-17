@@ -5,6 +5,7 @@ import asyncio
 from collections import Counter, defaultdict
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from threading import get_ident
 from time import perf_counter, thread_time
 from unittest.mock import patch
 
@@ -55,8 +56,13 @@ class StageTimer:
 
     def wrap(self, stack, owner, method, name):
         fn = getattr(owner, method)
+        owner_thread = get_ident()
 
         def call(*args, **kwargs):
+            # Prefetch runs concurrently. It cannot enter the learner's
+            # exclusive stage stack or synchronize the learner CUDA stream.
+            if get_ident() != owner_thread:
+                return fn(*args, **kwargs)
             with self.stage(name):
                 return fn(*args, **kwargs)
 

@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 from runpy import run_path
@@ -63,3 +64,20 @@ def test_failure_closes_timing_scope():
     with timer.stage("drain"):
         pass
     assert set(timer.stages) == {"actor", "drain"}
+
+
+def test_learner_timer_excludes_concurrent_host_packing() -> None:
+    class Model:
+        @staticmethod
+        def prepare() -> str:
+            return "packed"
+
+    barriers: list[int] = []
+    timer = StageTimer(lambda: barriers.append(1))
+    with ExitStack() as stack, ThreadPoolExecutor(max_workers=1) as executor:
+        timer.wrap(stack, Model, "prepare", "pack")
+        with timer.stage("learner"):
+            assert executor.submit(Model.prepare).result() == "packed"
+            assert Model.prepare() == "packed"
+    assert len(barriers) == 4
+    assert set(timer.stages) == {"learner", "learner.pack"}
