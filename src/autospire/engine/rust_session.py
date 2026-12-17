@@ -6,7 +6,9 @@ import asyncio
 import ctypes
 import hashlib
 import platform
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from functools import cache
 from itertools import count
 from pathlib import Path
@@ -41,6 +43,21 @@ from autospire.representation.recipe_steps import RecipeChoiceToken, forced_reci
 from autospire.rng import NATIVE_RNG_IMPLEMENTATION
 
 _revisions = count()
+
+
+async def run_recipe_work[T](executor: ThreadPoolExecutor | None, work: Callable[[], T]) -> T:
+    """Keep the session and ledger leased until their worker has actually stopped."""
+    pending = asyncio.get_running_loop().run_in_executor(executor, work)
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        # A second cancellation must not let cleanup race the running writer.
+        while not pending.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait((pending,))
+        if not pending.cancelled():
+            pending.exception()
+        raise
 
 
 def is_rust_sim_fork(fork: Path) -> bool:
@@ -137,8 +154,8 @@ class RustEngineSession:
         self._behavior = logp
 
     def take_trajectory(self) -> NativeTrajectory:
-        if self._flight is not None:
-            raise EngineError("Cannot read a trajectory during native execution")
+        if self._flight is not None or not self._confirmed_run:
+            raise EngineError("Cannot read a trajectory without a confirmed native boundary")
         result, self._trajectory = self._trajectory, None
         assert result is not None
         return result
@@ -415,6 +432,13 @@ class RustEngineSession:
         max_steps: int | None = None,
     ) -> EngineReply:
         _ = max_steps
+        return await self.consume_recipe_action(revision, route, selection, lambda reply: reply, executor=None)
+
+    async def consume_recipe_action[T](
+        self, revision: str, route: int, selection: Sequence[int] | None,
+        consume: Callable[[EngineReply], T], *, executor: ThreadPoolExecutor | None,
+    ) -> T:
+        """Decode and consume one native receipt on the same worker before publishing its boundary."""
         async with self._lock:
             started = perf_counter()
             current = self._current
@@ -457,34 +481,40 @@ class RustEngineSession:
             self._prefix = None
             self._picks = ()
             self._step_seq += 1
-            decision, reply = await asyncio.to_thread(
-                self._decode_action, frame, current, f"rust:{next(_revisions)}", selection_override, prefix_count,
-            )
+            next_revision = f"rust:{next(_revisions)}"
+
+            def finish() -> tuple[DecisionRecipes, T]:
+                decision, reply = self._decode_action(
+                    frame, current, next_revision, selection_override, prefix_count,
+                )
+                # Explicit picks already have their own prefix trace.
+                timings = frame.timings
+                if implicit_picks and timings is not None:
+                    timings = timings.copy()
+                    for prefix in implicit_picks:
+                        assert prefix.timings is not None
+                        for key, elapsed in prefix.timings.items():
+                            base = timings[key]
+                            assert isinstance(elapsed, float) and isinstance(base, float)
+                            timings[key] = base + elapsed
+                trace = CommandTrace(
+                    command="action",
+                    sequence=self._step_seq,
+                    response_type=reply.response_type,
+                    response_bytes=frame.nbytes + sum(f.nbytes for f in implicit_picks),
+                    round_trip_ms=(perf_counter() - started) * 1000.0,
+                    response_decode_ms=0.0,
+                    request_encode_ms=0.0,
+                    native=timings,
+                )
+                return decision, consume(EngineReply(reply, b"", trace))
+
+            decision, result = await run_recipe_work(executor, finish)
             if self._trajectory is not None:
                 self._trajectory.boundaries.append(decision)
             self._current = decision
             self._confirmed_run = True
-            # Explicit picks already have their own prefix trace.
-            timings = self._frame.timings
-            if implicit_picks and timings is not None:
-                timings = timings.copy()
-                for prefix in implicit_picks:
-                    assert prefix.timings is not None
-                    for key, elapsed in prefix.timings.items():
-                        base = timings[key]
-                        assert isinstance(elapsed, float) and isinstance(base, float)
-                        timings[key] = base + elapsed
-            trace = CommandTrace(
-                command="action",
-                sequence=self._step_seq,
-                response_type=reply.response_type,
-                response_bytes=frame.nbytes + sum(f.nbytes for f in implicit_picks),
-                round_trip_ms=(perf_counter() - started) * 1000.0,
-                response_decode_ms=0.0,
-                request_encode_ms=0.0,
-                native=timings,
-            )
-            return EngineReply(reply, b"", trace)
+            return result
 
     def _decode_action(
         self, frame: NativeFrame, current: DecisionRecipes, revision: str,

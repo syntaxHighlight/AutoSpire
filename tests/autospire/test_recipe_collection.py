@@ -608,6 +608,12 @@ def test_forced_opening_timeout_does_not_request_policy(monkeypatch: pytest.Monk
     assert not ledger.steps and ledger.substantive == ledger.count == 0
 
 
+class _NativeActionSession:
+    async def consume_recipe_action(self, revision, route, picks, consume, *, executor):
+        reply = await self.send_recipe_action(revision, route, picks)
+        return await recipe_collection.run_recipe_work(executor, lambda: consume(reply))
+
+
 @pytest.mark.parametrize("ending", ["opening", "terminal", "budget", "interrupted", "mismatch"])
 def test_native_settlement_publishes_only_confirmed_boundaries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str,
@@ -647,7 +653,7 @@ def test_native_settlement_publishes_only_confirmed_boundaries(
 
     trajectory = Trajectory()
 
-    class Session:
+    class Session(_NativeActionSession):
         native_settlement = is_primed = can_reuse = True
         critic_move_vocabulary_id = "moves"
         critic_move_count = 1
@@ -744,7 +750,7 @@ def test_native_settlement_drains_worker_before_cancellation(monkeypatch: pytest
     ledger = _Ledger(current, native_opening=opening.successors[0])
     body = RecipeWireReply.read(wire.RecipeReply(successors=[_frame("r1", source="r0", commands=0)]))
 
-    class Session:
+    class Session(_NativeActionSession):
         critic_move_count = 0
 
         def record_behavior(self, logp):
@@ -798,7 +804,7 @@ def test_gae_slot_keeps_absolute_progress_refills_and_releases_after_failure(
     terminal_at = HISTORY_PREFIX + 3
     entered = asyncio.Event()
 
-    class Session:
+    class Session(_NativeActionSession):
         critic_move_vocabulary_id = "moves"
         critic_move_count = 1
         can_reuse = True

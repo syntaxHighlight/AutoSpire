@@ -239,6 +239,86 @@ def test_published_buffers_and_execution_authority(rust_vocab: RecipeVocabulary)
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("ending", ["success", "failure", "cancel", "cancel_failure"])
+def test_native_action_waits_for_consumer_before_publishing_or_retiring(
+    rust_vocab: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch, ending: str,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, get_ident
+
+    async def exercise() -> None:
+        options = EngineOptions(fork=RUST_FORK, repository=REPO_ROOT)
+        loop = asyncio.get_running_loop()
+        entered, release = asyncio.Event(), Event()
+        calls = []
+        async with await RustEngineSession.launch(options) as session:
+            await session.install_recipe_vocabulary(rust_vocab.message)
+            start = await session.start_recipe_run("batch009-1212-fixed", target=RunTarget("Ironclad", 0))
+            assert not isinstance(start.body, dict)
+            root, = start.body.bind(rust_vocab)
+            session.begin_trajectory()
+            session.record_behavior(-0.125)
+            decode = session._decode_action
+
+            def observe_decode(*args):
+                calls.append(("decode", get_ident()))
+                return decode(*args)
+
+            def consume(reply):
+                calls.append(("consume", get_ident()))
+                loop.call_soon_threadsafe(entered.set)
+                assert release.wait(5)
+                if ending.endswith("failure"):
+                    raise RecipeError("failed settlement")
+                after, = reply.body.bind(rust_vocab, root)
+                return after
+
+            monkeypatch.setattr(session, "_decode_action", observe_decode)
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                worker = executor.submit(get_ident).result()
+                task = asyncio.create_task(session.consume_recipe_action(
+                    root.revision, 0, None, consume, executor=executor,
+                ))
+                try:
+                    await asyncio.wait_for(entered.wait(), 3)
+                    assert calls == [("decode", worker), ("consume", worker)]
+                    assert not session.can_reuse
+                    with pytest.raises(EngineError, match="confirmed"):
+                        session.take_trajectory()
+                    if ending.startswith("cancel"):
+                        for _ in range(2):
+                            task.cancel()
+                            await asyncio.sleep(0)
+                            assert not task.done()
+                        retiring = asyncio.create_task(session.retire())
+                        await asyncio.sleep(0)
+                        assert session.is_running and not retiring.done()
+                finally:
+                    release.set()
+                if ending.startswith("cancel"):
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                    await retiring
+                    assert not session.is_running
+                elif ending == "failure":
+                    with pytest.raises(RecipeError, match="failed settlement"):
+                        await task
+                    assert not session.can_reuse
+                    with pytest.raises(EngineError, match="confirmed"):
+                        session.take_trajectory()
+                    with pytest.raises(EngineError, match="revision"):
+                        await session.send_recipe_action(root.revision, 0)
+                else:
+                    after = await task
+                    assert session.can_reuse
+                    trajectory = session.take_trajectory()
+                    assert trajectory.boundaries == [root, after]
+                    step = RecipeStep(root, 0, None, RecipeTargets((), after.entities, ()), after=after)
+                    assert trajectory.logps([step]) == (-0.125,)
+
+    asyncio.run(exercise())
+
+
 def test_unconfirmed_step_cannot_be_retried_or_delivered_to_a_peer(
     rust_vocab: RecipeVocabulary,
     monkeypatch: pytest.MonkeyPatch,

@@ -21,7 +21,7 @@ from uuid import uuid4
 from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import RunTarget
-from autospire.engine.rust_session import RustEngineSession
+from autospire.engine.rust_session import RustEngineSession, run_recipe_work
 from autospire.engine.session import (
     EngineOptions,
     EnginePool,
@@ -29,7 +29,7 @@ from autospire.engine.session import (
     StartedRecipeRun,
 )
 from autospire.engine.training_vocabulary import InstalledVocabulary
-from autospire.engine.transport import CommandTrace, EngineError
+from autospire.engine.transport import CommandTrace, EngineError, EngineReply
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject, JSONValue
 from autospire.recipe_wire import (
@@ -420,6 +420,27 @@ async def _play(
     prepare_root = preparing.prepare_root if preparing is not None else None
     prepared = None
     continuation = 32
+
+    def settle(reply: EngineReply) -> tuple[float, tuple[str, str | None] | None, PreparedRoot | None]:
+        ledger.trace(reply.trace)
+        body = reply.body
+        if isinstance(body, dict):
+            if body == {"type": "abandon_result", "outcome": "abandoned"}:
+                return 0.0, ("abandoned", None), None
+            if body.get("type") == "error":
+                stop = "rejected" if body.get("error_kind") == "rejection" else "interrupted"
+                return 0.0, (stop, str(body.get("message", "native action failed"))), None
+        if not isinstance(body, RecipeWireReply) or body.kind not in (
+            wire.RecipeReply.Kind.DECISION, wire.RecipeReply.Kind.ACTION_ADVANCE,
+        ):
+            raise RecipeError("Expected native action recipe receipt")
+        if len(body.successors) - 1 > continuation:
+            raise RecipeError("Native recipe continuation exceeds the requested budget")
+        return _settle_reply(
+            body, vocabulary, ledger, sample, reply.trace.sequence, choice_prefixes,
+            session.critic_move_count, budget, prepare_root,
+        )
+
     deadline = perf_counter() + settlement_timeout
     while ledger.substantive < budget or ledger.forced is not None:
         sample = None
@@ -464,37 +485,12 @@ async def _play(
         if native_session is not None:
             assert sample is not None
             native_session.record_behavior(sample[2])
-            reply = await native_session.send_recipe_action(ledger.current.revision, route, selection)
+            elapsed, stop, prepared = await native_session.consume_recipe_action(
+                ledger.current.revision, route, selection, settle, executor=host_executor,
+            )
         else:
             reply = await session.send_recipe_action(ledger.current.revision, route, selection, max_steps=continuation)
-        ledger.trace(reply.trace)
-        body = reply.body
-        if isinstance(body, dict):
-            if body == {"type": "abandon_result", "outcome": "abandoned"}:
-                return "abandoned", None
-            if body.get("type") == "error":
-                stop = "rejected" if body.get("error_kind") == "rejection" else "interrupted"
-                return stop, str(body.get("message", "native action failed"))
-        if not isinstance(body, RecipeWireReply) or body.kind not in (
-            wire.RecipeReply.Kind.DECISION, wire.RecipeReply.Kind.ACTION_ADVANCE,
-        ):
-            raise RecipeError("Expected native action recipe receipt")
-        if len(body.successors) - 1 > continuation:
-            raise RecipeError("Native recipe continuation exceeds the requested budget")
-        work = asyncio.get_running_loop().run_in_executor(
-            host_executor, _settle_reply, body, vocabulary, ledger, sample,
-            reply.trace.sequence, choice_prefixes, session.critic_move_count, budget, prepare_root,
-        )
-        try:
-            elapsed, stop, prepared = await asyncio.shield(work)
-        except asyncio.CancelledError:
-            # Cleanup reads this ledger. Even repeated cancellation must drain the writer first.
-            while not work.done():
-                try:
-                    await asyncio.shield(asyncio.gather(work, return_exceptions=True))
-                except asyncio.CancelledError:
-                    continue
-            raise
+            elapsed, stop, prepared = await run_recipe_work(host_executor, partial(settle, reply))
         ledger.timings["recipe_binding_and_settlement_ms"] += elapsed
         if stop is not None:
             return stop
