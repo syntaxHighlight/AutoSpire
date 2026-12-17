@@ -275,13 +275,10 @@ async def capture(
                     if available <= 0:
                         cond.wait()
                         continue
-                    cur_leased = leased
                 width = min(actor.batch_width, available)
-                # Block only until the first completion with other work in flight.
-                # Keep both settlement workers available while Rust is advancing.
-                batch = engine.take(
-                    width, 0 if cur_leased else actor.batch_wait_seconds * 1000, wait_for_first=True,
-                )
+                # Let the Actor own the single batching deadline. A second
+                # wait in the engine delays settlement when producers drain.
+                batch = engine.take(width, wait_for_first=True)
                 if not batch:
                     continue
                 # Rust refills terminal lanes immediately. Reclaim Actor slots

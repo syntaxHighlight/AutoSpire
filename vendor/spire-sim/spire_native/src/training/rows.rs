@@ -357,7 +357,8 @@ mod tests {
         ]);
         v.categories = ["source", "destination", "order_matters"]
             .map(String::from)
-            .into();
+            .into_iter()
+            .collect();
         let e = json!({"entity_type":"selection","source":"hand","destination":"hand","order_matters":true,"known_masks":{"order_matters":false}});
         let mut rows = Rows::default();
         rows.entity(&v, e.as_object().unwrap()).unwrap();

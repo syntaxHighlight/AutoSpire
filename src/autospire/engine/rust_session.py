@@ -7,7 +7,7 @@ import ctypes
 import hashlib
 import platform
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from functools import cache
 from itertools import count
@@ -22,7 +22,7 @@ from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import RunTarget, native_frame, native_pool
 from autospire.engine.native_frame import NativeFrame, NativeTrajectory, View
-from autospire.engine.native_pool import NativePool
+from autospire.engine.native_pool import NativeLane, NativePool
 from autospire.engine.session import (
     EffectiveStart,
     EngineOptions,
@@ -45,12 +45,28 @@ from autospire.rng import NATIVE_RNG_IMPLEMENTATION
 _revisions = count()
 
 
-async def run_recipe_work[T](executor: ThreadPoolExecutor | None, work: Callable[[], T]) -> T:
+async def run_recipe_work[T](
+    executor: ThreadPoolExecutor | None, work: Callable[[], T], *, cancel: Callable[[], None] | None = None,
+) -> T:
     """Keep the session and ledger leased until their worker has actually stopped."""
-    pending = asyncio.get_running_loop().run_in_executor(executor, work)
+    loop = asyncio.get_running_loop()
+    if cancel is None:
+        pending = loop.run_in_executor(executor, work)
+    else:
+        # ThreadPoolExecutor can enqueue work and then fail to start a thread.
+        # Do not lend the native handle until we have a completion to drain.
+        accepted: Future[Callable[[], T]] = Future()
+        try:
+            pending = loop.run_in_executor(executor, lambda: accepted.result()())
+        except BaseException:
+            accepted.cancel()
+            raise
+        accepted.set_result(work)
     try:
         return await asyncio.shield(pending)
     except asyncio.CancelledError:
+        if cancel is not None:
+            cancel()
         # A second cancellation must not let cleanup race the running writer.
         while not pending.done():
             with suppress(asyncio.CancelledError):
@@ -376,19 +392,38 @@ class RustEngineSession:
                 raise EngineError("Unexpected buffered selection action")
         return legal
 
-    async def _pick(self, choice: RecipeChoice, target: int) -> None:
+    def _pick_route(self, choice: RecipeChoice, target: int) -> int:
         legal = self._legal(choice)
         if type(target) is not int or target not in legal:
             raise EngineError("Illegal selection target")
+        return legal[target]
+
+    def _accept_pick(self, choice: RecipeChoice, target: int, prefix: NativeFrame) -> None:
+        self._prefix = prefix
+        self._picks += (target,)
+        if prefix.column(8).tolist()[5:] != [choice.rows[i] for i in self._picks]:
+            raise EngineError("Native selection did not acknowledge prefix")
+
+    async def _pick(self, choice: RecipeChoice, target: int) -> None:
+        route = self._pick_route(choice, target)
         current = self._current
         self._current = None
         self._confirmed_run = False
-        self._prefix = await self._advance(legal[target], settle=False)
-        self._picks += (target,)
-        if self._prefix.column(8).tolist()[5:] != [choice.rows[i] for i in self._picks]:
-            raise EngineError("Native selection did not acknowledge prefix")
+        self._accept_pick(choice, target, await self._advance(route, settle=False))
         self._current = current
         self._confirmed_run = True
+
+    def _prefix_choice(self, decision: DecisionRecipes, route: int, picks: tuple[int, ...]) -> RecipeChoice:
+        if (
+            decision is not self._current
+            or type(route) is not int
+            or route != 0
+            or picks != self._picks
+            or decision.routes is None
+            or decision.routes.choice is None
+        ):
+            raise EngineError("Stale or invalid selection prefix")
+        return decision.routes.choice
 
     async def publish_recipe_prefix(
         self,
@@ -399,16 +434,7 @@ class RustEngineSession:
     ) -> tuple[RecipeChoicePrefix, CommandTrace]:
         async with self._lock:
             started = perf_counter()
-            if (
-                decision is not self._current
-                or type(route) is not int
-                or route != 0
-                or picks != self._picks
-                or decision.routes is None
-                or decision.routes.choice is None
-            ):
-                raise EngineError("Stale or invalid selection prefix")
-            choice = decision.routes.choice
+            choice = self._prefix_choice(decision, route, picks)
             if target is not None:
                 await self._pick(choice, target)
             prefix = RecipeChoicePrefix(self._picks, tuple(self._legal(choice)))
@@ -434,6 +460,88 @@ class RustEngineSession:
         _ = max_steps
         return await self.consume_recipe_action(revision, route, selection, lambda reply: reply, executor=None)
 
+    def _action(
+        self, revision: str, route: int, selection: Sequence[int] | None,
+    ) -> tuple[DecisionRecipes, RecipeChoice | None, tuple[int, ...] | None]:
+        current = self._current
+        if self._vocab is None or current is None or revision != current.revision or current.routes is None:
+            raise EngineError("Stale or foreign revision")
+        routes = current.routes
+        if type(route) is not int or not 0 <= route < len(routes.actions) + int(routes.choice is not None):
+            raise EngineError("Illegal native route")
+        if routes.choice is None and selection is not None:
+            raise EngineError("Unexpected selection")
+        picks = None if selection is None else tuple(selection)
+        if picks is not None and any(type(i) is not int for i in picks):
+            raise EngineError("Invalid selection index")
+        return current, routes.choice, picks
+
+    def _complete_selection(
+        self, choice: RecipeChoice, picks: tuple[int, ...] | None,
+    ) -> tuple[int, tuple[int, ...] | None]:
+        if (picks or ()) != self._picks:
+            raise EngineError("Mismatched selection prefix")
+        legal = self._legal(choice)
+        control = "cancel" if picks is None else "submit"
+        if control not in legal:
+            raise EngineError("Illegal selection completion")
+        # Campaign::confirm_deck settles the entire offer in native order
+        # when the root allows immediate confirmation despite requiring all rows.
+        override = None
+        if picks is not None and len(picks) < choice.minimum == len(choice.rows):
+            assert self._frame is not None
+            if self._frame.column(8)[3]:
+                override = tuple(range(len(choice.rows)))
+        return legal[control], override
+
+    async def run_segment(
+        self, executor: ThreadPoolExecutor, steps: int, play: Callable[[NativeLane], None],
+    ) -> None:
+        """Keep the lease exclusive until the segment's last actor and Rust writes have drained."""
+        async with self._lock:
+            if self._handle is None or self._vocab is None or not self._confirmed_run or not self._collect_critic:
+                raise EngineError("GAE needs an open native game with critic inputs")
+            self.begin_trajectory()
+            assert self._trajectory is not None
+            lane = NativeLane(
+                self._pool, self._handle, self._vocab, self._trajectory, steps=steps,
+                timeout_ms=max(1, int(self.options.timeout * 1000)), timing=self.options.command_timing,
+            )
+            self._confirmed_run = False
+            with self._pool.borrow(lane):
+                await run_recipe_work(executor, lambda: play(lane), cancel=lane.cancel)
+            self._confirmed_run = True
+
+    def segment_prefix(
+        self, lane: NativeLane, decision: DecisionRecipes, picks: tuple[int, ...], target: int | None,
+    ) -> RecipeChoicePrefix:
+        choice = self._prefix_choice(decision, 0, picks)
+        if target is not None:
+            before = self._prefix or self._frame
+            assert before is not None
+            route = self._pick_route(choice, target)
+            self._accept_pick(choice, target, lane.advance(before, route, None))
+        return RecipeChoicePrefix(self._picks, tuple(self._legal(choice)))
+
+    def segment_action(
+        self, lane: NativeLane, revision: str, route: int, selection: Sequence[int] | None, logp: float,
+    ) -> tuple[RecipeWireReply, int]:
+        current, choice, picks = self._action(revision, route, selection)
+        override = None
+        if choice is not None:
+            route, override = self._complete_selection(choice, picks)
+        before = self._prefix or self._frame
+        assert before is not None and self._trajectory is not None
+        self._frame = lane.advance(before, route, logp)
+        self._current, reply = self._decode_action(
+            self._frame, current, f"rust:{next(_revisions)}", override, len(self._picks),
+        )
+        self._prefix = None
+        self._picks = ()
+        self._step_seq += 1
+        self._trajectory.boundaries.append(self._current)
+        return reply, self._step_seq
+
     async def consume_recipe_action[T](
         self, revision: str, route: int, selection: Sequence[int] | None,
         consume: Callable[[EngineReply], T], *, executor: ThreadPoolExecutor | None,
@@ -441,39 +549,16 @@ class RustEngineSession:
         """Decode and consume one native receipt on the same worker before publishing its boundary."""
         async with self._lock:
             started = perf_counter()
-            current = self._current
-            if self._vocab is None or current is None or revision != current.revision or current.routes is None:
-                raise EngineError("Stale or foreign revision")
-            routes = current.routes
-            if type(route) is not int or not 0 <= route < len(routes.actions) + int(routes.choice is not None):
-                raise EngineError("Illegal native route")
+            current, choice, picks = self._action(revision, route, selection)
             implicit_picks: tuple[NativeFrame, ...] = ()
             selection_override = None
-            if routes.choice is not None:
-                picks = None if selection is None else tuple(selection)
-                if picks is not None and any(type(i) is not int for i in picks):
-                    raise EngineError("Invalid selection index")
+            if choice is not None:
                 if not self._picks and picks and forced_recipe_action(current) == (route, picks):
                     for target in picks:
-                        await self._pick(routes.choice, target)
+                        await self._pick(choice, target)
                         assert self._prefix is not None
                         implicit_picks += (self._prefix,)
-                if (picks or ()) != self._picks:
-                    raise EngineError("Mismatched selection prefix")
-                legal = self._legal(routes.choice)
-                control = "cancel" if picks is None else "submit"
-                if control not in legal:
-                    raise EngineError("Illegal selection completion")
-                # Campaign::confirm_deck settles the entire offer in native order
-                # when the root allows immediate confirmation despite requiring all rows.
-                choice = routes.choice
-                if picks is not None and len(picks) < choice.minimum == len(choice.rows):
-                    assert self._frame is not None
-                    if self._frame.column(8)[3]:
-                        selection_override = tuple(range(len(choice.rows)))
-                route = legal[control]
-            elif selection is not None:
-                raise EngineError("Unexpected selection")
+                route, selection_override = self._complete_selection(choice, picks)
             self._current = None
             self._confirmed_run = False
             prefix_count = len(self._picks)

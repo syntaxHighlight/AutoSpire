@@ -21,6 +21,7 @@ from uuid import uuid4
 from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import RunTarget
+from autospire.engine.native_pool import NativeLane
 from autospire.engine.rust_session import RustEngineSession, run_recipe_work
 from autospire.engine.session import (
     EngineOptions,
@@ -396,6 +397,85 @@ def _settle_reply(
     return elapsed, None, prepared
 
 
+def _validate_sample(
+    decision: DecisionRecipes, sample: RecipeSample, published_prefixes: list[tuple[int, RecipeChoicePrefix]],
+) -> tuple[ScoredChoicePrefix, ...]:
+    route, selection, logp = sample[:3]
+    routes = decision.routes
+    assert routes is not None
+    if len(sample) == 4:
+        if sample[3].decision is not decision:
+            raise RecipeError("Prepared recipe action belongs to another decision")
+        # Native actions are lazy. Reuse the prepared choice domain without
+        # decoding a second copy of the operation and its operands.
+        choice = sample[3].choices[route]
+    else:
+        choice = routes.actions[route].choice if route < len(routes.actions) else routes.choice
+    choice_prefixes = ()
+    if choice is not None:
+        choice_prefixes = bind_choice_prefixes(selection, [view.legal for _, view in published_prefixes])
+    if len(choice_prefixes) != len(published_prefixes) or any(
+        issued_route != route or view.selection != picks
+        for (issued_route, view), (picks, _, _) in zip(published_prefixes, choice_prefixes, strict=True)
+    ):
+        raise RecipeError("Policy selection disagrees with the published choice path")
+    if isinstance(logp, bool) or not isfinite(logp) or logp > 0:
+        raise RecipeError("Invalid behavior log probability")
+    return choice_prefixes
+
+
+class _NativeChooser(Protocol):
+    def choose_sync(
+        self, run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
+        publish_prefix: Callable[[tuple[int, ...], int | None], RecipeChoicePrefix], *, character: str,
+    ) -> RecipeSample: ...
+
+
+async def _play_native(
+    session: RustEngineSession, ledger: _Ledger, vocabulary: RecipeVocabulary, run_id: str,
+    budget: int, choose: _NativeChooser, seed_for: Callable[[int], int], *, character: str, executor: ThreadPoolExecutor,
+) -> tuple[str, str | None]:
+    """Run through consecutive native boundaries on an exclusively leased session."""
+    stop: tuple[str, str | None] = ("budget", None)
+
+    def play(lane: NativeLane) -> None:
+        nonlocal stop
+        published: list[tuple[int, RecipeChoicePrefix]] = []
+
+        def publish(picks: tuple[int, ...], target: int | None) -> RecipeChoicePrefix:
+            view = session.segment_prefix(lane, ledger.current, picks, target)
+            published.append((0, view))
+            return view
+
+        # Rust settles all forced actions before returning each boundary.
+        while ledger.substantive < budget:
+            published.clear()
+            started = perf_counter()
+            try:
+                sample = choose.choose_sync(
+                    run_id, ledger.current, ledger.steps, seed_for(ledger.substantive), publish, character=character,
+                )
+                prefixes = _validate_sample(ledger.current, sample, published)
+            except (EngineError, PolicyResourceError):
+                raise
+            except Exception as error:  # noqa: BLE001 - Isolate per-slot policy failures, as in _play.
+                stop = "policy_failure", str(error) or type(error).__name__
+                return
+            finally:
+                ledger.timings["policy_ms"] += _milliseconds(started)
+            body, sequence = session.segment_action(lane, ledger.current.revision, *sample[:3])
+            elapsed, reason, _ = _settle_reply(
+                body, vocabulary, ledger, sample, sequence, prefixes, session.critic_move_count, budget, None,
+            )
+            ledger.timings["recipe_binding_and_settlement_ms"] += elapsed
+            if reason is not None:
+                stop = reason
+                break
+
+    await session.run_segment(executor, budget - ledger.substantive, play)
+    return stop
+
+
 async def _play(
     session: RustEngineSession, ledger: _Ledger, vocabulary: RecipeVocabulary, run_id: str,
     budget: int, choose: RecipeChooser, seed_for: Callable[[int], int],
@@ -456,21 +536,8 @@ async def _play(
                     )
                 else:
                     sample = await choose(run_id, ledger.current, ledger.steps, seed, publish_prefix, character=character)
-                route, selection, logp = sample[:3]
-                routes = ledger.current.routes
-                assert routes is not None
-                choice = routes.actions[route].choice if route < len(routes.actions) else routes.choice
-                if choice is not None:
-                    choice_prefixes = bind_choice_prefixes(selection, [view.legal for _, view in published_prefixes])
-                if len(choice_prefixes) != len(published_prefixes) or any(
-                    issued_route != route or view.selection != picks
-                    for (issued_route, view), (picks, _, _) in zip(published_prefixes, choice_prefixes, strict=True)
-                ):
-                    raise RecipeError("Policy selection disagrees with the published choice path")
-                if isinstance(logp, bool) or not isfinite(logp) or logp > 0:
-                    raise RecipeError("Invalid behavior log probability")
-                if len(sample) == 4 and sample[3].decision is not ledger.current:
-                    raise RecipeError("Prepared recipe action belongs to another decision")
+                route, selection = sample[:2]
+                choice_prefixes = _validate_sample(ledger.current, sample, published_prefixes)
             except (EngineError, PolicyResourceError):
                 raise
             except Exception as error:  # noqa: BLE001 - a caller policy failure applies only to its slot
@@ -556,6 +623,8 @@ class RecipeCollector:
         self._collect_critic_inputs = critic_inputs
         self._critic_move_vocabulary: tuple[str, int] | None = None
         workers = host_workers().settle
+        # One waiting lane per live game. Rust independently bounds active work.
+        self._lanes = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="autospire-lane")
         self._host_executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="autospire-rollout")
 
     def native_stats(self) -> JSONObject:
@@ -570,6 +639,7 @@ class RecipeCollector:
         try:
             await self._pool.close()
         finally:
+            self._lanes.shutdown()
             self._host_executor.shutdown()
 
     async def load_catalog(self) -> InstalledVocabulary:
@@ -652,6 +722,8 @@ class RecipeCollector:
         diagnostic: bool = False, target: RunTarget | None = None,
     ) -> _Attempt:
         started = perf_counter()
+        from autospire.torch_model.recipe_runtime import RecipeActor
+
         row: JSONObject = {"run_id": run_id, "seed": seed}
         result = _Attempt(row)
         retained = False
@@ -688,6 +760,12 @@ class RecipeCollector:
                     )
                     if initial.collection_issues:
                         stop, detail = "policy_failure", ", ".join(initial.collection_issues)
+                    elif (native_session is not None and not diagnostic and self._collect_critic_inputs
+                          and isinstance(choose, RecipeActor) and choose.greedy and ledger.outcome is None):
+                        stop, detail = await _play_native(
+                            native_session, ledger, vocabulary, run_id, budget, choose, seed_for,
+                            character=effective.character, executor=self._lanes,
+                        )
                     else:
                         if native_session is not None and not diagnostic:
                             native_session.begin_trajectory()

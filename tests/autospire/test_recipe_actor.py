@@ -913,19 +913,22 @@ def test_queued_cancellation_cannot_fill_a_batch(monkeypatch: pytest.MonkeyPatch
         async with asyncio.timeout(5), RecipeActor(model, width=2, wait_seconds=30, work_limit=32) as actor:
             loop = asyncio.get_running_loop()
             observed = asyncio.Event()
-            take = actor._take
+            pack_pending = actor._pack_pending_locked
 
-            def observe(width, cutoff):
-                loop.call_soon_threadsafe(observed.set)
-                return take(width, cutoff)
+            def observe(*args):
+                result = pack_pending(*args)
+                if result[0] is None:
+                    loop.call_soon_threadsafe(observed.set)
+                return result
 
-            monkeypatch.setattr(actor, "_take", observe)
+            monkeypatch.setattr(actor, "_pack_pending_locked", observe)
             first = actor._enqueue(inputs, 1, 1)
             cancelled = loop.create_future()
             cancelled.cancel()
             actor._enqueue_callback(inputs, 2, 1, lambda _: None, lambda _: None, cancelled.cancelled)
             await observed.wait()
-            assert len(actor._pending) == 1
+            with actor._lock:
+                assert len(actor._pending) == 1
             second = actor._enqueue(inputs, 3, 1)
             draws = await asyncio.gather(first, second)
             assert [draw.next_key for draw in draws] == [split_rng_key(i)[0] for i in (1, 3)]
@@ -1212,13 +1215,15 @@ def test_segment_rebuilds_history_once_then_reuses_its_slot(monkeypatch: pytest.
                 return None  # Exercise the resident fallback on CPU.
 
             monkeypatch.setattr(graphs, "prepare", probe)
+            await actor.prime_histories([("run", steps[:32])])
+            assert actor._histories["run"] == (32, None)
             await actor("run", frames[32], steps[:32], 7, _unexpected_prefix)
             torch.testing.assert_close(graphs.pool.latest[0], expected[32], atol=1e-5, rtol=1e-5)
-            assert not static_slots
+            assert static_slots == [[0]]
             prepared = actor.prepare_root(frames[33], None, None)
             await actor("run", frames[33], steps, 8, _unexpected_prefix, prepared=prepared)
             torch.testing.assert_close(graphs.pool.latest[0], expected[33], atol=1e-5, rtol=1e-5)
-            assert static_slots == [[0]]
+            assert static_slots == [[0], [0]]
             actor.finish("run")
 
             # A fresh game on the same slot must see only its opening.
@@ -1227,7 +1232,7 @@ def test_segment_rebuilds_history_once_then_reuses_its_slot(monkeypatch: pytest.
             assert not graphs.pool.latest.count_nonzero()
             scores = model.decisions((model.prepare_decision(frames[0]),), (None,))[0].root_log_probs
             assert ordinal == int(scores.argmax()) and logp == pytest.approx(float(scores.detach().max()), abs=1e-6)
-            assert static_slots == [[0]]
+            assert static_slots == [[0], [0], [0]]
             actor.finish("next")
 
     asyncio.run(exercise())
@@ -1328,7 +1333,7 @@ def test_recipe_actor_submit_roots_pure_thread_and_prefixes(fail_prefix: bool) -
     asyncio.run(exercise())
 
 
-def test_recipe_actor_immediate_sample_and_run_ordering(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_recipe_actor_submits_second_replay_before_first_readback_and_drains_before_run(monkeypatch: pytest.MonkeyPatch) -> None:
     model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
     d1 = _decision("test", 8, "d1", 1)
     d2 = _decision("test", 8, "d2", 2)
@@ -1345,9 +1350,14 @@ def test_recipe_actor_immediate_sample_and_run_ordering(monkeypatch: pytest.Monk
             self.turn = 1 - self.turn
             return (slot, len(slots))
 
-        def sample(self, plan, packed, items, visible_round):
+        def launch(self, plan, packed, items, visible_round):
             tag = "A" if plan[0] == 0 else "B"
-            events.append(f"sample:{tag}")
+            events.append(f"launch:{tag}")
+            return tag, items
+
+        def finish(self, flight):
+            tag, items = flight
+            events.append(f"finish:{tag}")
             return [
                 (0, -0.5, model.decisions((item,), (None,))[0])
                 for item in items
@@ -1359,13 +1369,72 @@ def test_recipe_actor_immediate_sample_and_run_ordering(monkeypatch: pytest.Monk
             p1 = actor.prepare_root(d1, None, None)
             p2 = actor.prepare_root(d2, None, None)
 
-            f1 = actor._enqueue_root("r1", d1, (), 1, None, p1)
-            f2 = actor._enqueue_root("r2", d2, (), 2, None, p2)
+            # Both roots are ready but cannot share the width-one slab.
+            queued = Event()
+            original = actor._prepare_batch
+            def prepare(batch):
+                assert queued.wait(3)
+                return original(batch)
+            monkeypatch.setattr(actor, "_prepare_batch", prepare)
+            submit = actor._pack_pending_locked
+            def pack(ids, minimum, trigger):
+                if not actor._pending.keys() - set(ids):
+                    queued.set()
+                return submit(ids, minimum, trigger)
+            monkeypatch.setattr(actor, "_pack_pending_locked", pack)
+            with actor._lock:
+                f1 = actor._enqueue_root("r1", d1, (), 1, None, p1)
+                f2 = actor._enqueue_root("r2", d2, (), 2, None, p2)
             await asyncio.gather(f1, f2)
             await actor.run(lambda: events.append("run_work"))
 
-        assert "sample:A" in events and "sample:B" in events
-        assert events.index("sample:A") < events.index("run_work")
-        assert events.index("sample:B") < events.index("run_work")
+        assert set(events[:2]) == {"launch:A", "launch:B"}
+        assert set(events[2:4]) == {"finish:A", "finish:B"}
+        assert events[4:] == ["run_work"]
+
+    asyncio.run(exercise())
+
+
+def test_high_concurrency_coalesces_full_batches_after_width_changes() -> None:
+    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
+
+    async def exercise() -> None:
+        async with RecipeActor(model, width=32, concurrency=96, wait_seconds=1, work_limit=65536) as actor:
+            actor.set_width(16)
+            actor.set_width(32)
+            actor.set_producers(96)
+            frame = _decision("test", 8, "opening", 1)
+            pending = [actor._enqueue_root(str(i), frame, (), i, None, None) for i in range(16)]
+            await asyncio.sleep(0.02)
+            assert not any(item.done() for item in pending)
+            pending += [actor._enqueue_root(str(i), frame, (), i, None, None) for i in range(16, 32)]
+            await asyncio.gather(*pending)
+            assert actor.metrics()["batch_widths"] == {"32": 1}
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_packed_prefix_does_not_strand_ready_root() -> None:
+    from collections import deque
+    from time import perf_counter
+
+    from autospire.torch_model.recipe_runtime import _PrefixInputs, _Request, _RootInputs
+
+    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
+
+    async def exercise() -> None:
+        async with RecipeActor(model, width=1, wait_seconds=0, work_limit=65536) as actor:
+            state = await actor._enqueue_root("choice", _native_choice(), (), 1, None)
+            prefix = _PrefixInputs(state.state, 0, RecipeChoicePrefix((), (0, 1)))
+            decision = _decision("test", 8, "plain", 1)
+            root = _RootInputs(model.prepare_decision(decision), None, ())
+            delivered = []
+            batch = [_Request(prefix, 2, 1, perf_counter(), delivered.append, pytest.fail, lambda: True)]
+            live = [_Request(root, 3, 1, perf_counter(), delivered.append, pytest.fail, lambda: False)]
+            ready = deque((requests, actor._prepare_batch(requests), "full_width") for requests in (batch, live))
+            job = actor._dispatch_ready(ready, packing=False)
+            assert job is not None and not ready
+            actor._deliver(job)
+            assert len(delivered) == 1 and delivered[0].state.prepared.decision is decision
 
     asyncio.run(exercise())

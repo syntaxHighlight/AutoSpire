@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{c_char, CStr, CString};
 use std::sync::OnceLock;
 
+type SymbolHasher = std::hash::BuildHasherDefault<ahash::AHasher>;
+
 #[derive(Default, Deserialize)]
 pub struct Vocabulary {
     #[serde(skip)]
@@ -28,9 +30,9 @@ pub struct Vocabulary {
     pub game: String,
     pub adapter: String,
     pub rules: String,
-    pub ids: HashMap<String, u32>,
-    pub transforms: HashMap<String, String>,
-    pub categories: HashSet<String>,
+    pub ids: HashMap<String, u32, SymbolHasher>,
+    pub transforms: HashMap<String, String, SymbolHasher>,
+    pub categories: HashSet<String, SymbolHasher>,
     pub effects: HashMap<String, Vec<BTreeMap<String, String>>>,
     pub sections: HashMap<String, u32>,
     pub roles: HashMap<String, u32>,

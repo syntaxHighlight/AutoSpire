@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
+from queue import SimpleQueue
 from time import perf_counter
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Self, cast
@@ -31,7 +32,7 @@ from autospire.representation.recipe_steps import (
 from autospire.representation.symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
 from kernels.torch_device import DeviceExecutor, default_device
 
-from .actor_graph import ActorGraphs, StaticRoot
+from .actor_graph import ActorGraphs, InFlight, StaticRoot
 from .history import CausalCache
 from .recipe_policy import (
     PreparedPrefixes,
@@ -147,6 +148,8 @@ class _PreparedBatch:
     root_seconds: float
     prefix_error: EngineError | RecipeError | None = None
     static: StaticRoot | None = None
+    launched: Future[tuple[InFlight | None, float]] | None = None
+    launch_started: float | None = None
 
 
 @dataclass(slots=True)
@@ -171,7 +174,7 @@ def _never_cancelled() -> bool:
 
 
 _MIN_HOST_RING_SLOTS = 4
-_DEFAULT_MIN_BATCH = 16
+_DEFAULT_MIN_BATCH = 32
 
 
 class RecipeActor:
@@ -191,7 +194,7 @@ class RecipeActor:
         self.model: RecipePolicy
         self._restore_uncached = False
         self._width = width
-        self._min_batch = max(1, min(width, _DEFAULT_MIN_BATCH if min_batch is None else min_batch))
+        self._min_batch = max(1, _DEFAULT_MIN_BATCH if min_batch is None else min_batch)
         self._producers = width
         self._wait_seconds = wait_seconds
         self._work_limit = work_limit
@@ -231,7 +234,7 @@ class RecipeActor:
                     return model
                 self.model = await self.run(build)
             concurrency = self._concurrency
-            if concurrency is not None and self.model.device.type == "cuda" and not self._greedy:
+            if concurrency is not None and self.model.device.type == "cuda":
                 slots = max(_MIN_HOST_RING_SLOTS, self._prepare_workers + 2)
                 self.graphs = await self.run(lambda: ActorGraphs(self.model, concurrency, host_slots=slots))
         except BaseException:
@@ -351,6 +354,33 @@ class RecipeActor:
     def batch_wait_seconds(self) -> float:
         return self._wait_seconds
 
+    async def prime_histories(self, histories: Sequence[tuple[str, Sequence[RecipeStep]]]) -> None:
+        """Rebuild paused games with this round's frozen weights before accepting roots."""
+        graphs = self.graphs
+        if graphs is None or not histories:
+            return
+        names, prefixes = zip(*histories, strict=True)
+        with self._lock:
+            slots = [self._free.pop() for _ in names]
+            self._slots.update(zip(names, slots, strict=True))
+
+        @torch.inference_mode()
+        def prime() -> None:
+            vectors = self.model._settled_vectors([step for prefix in prefixes for step in prefix])
+            caches = self.model.history.extend_recurrent_packed(
+                [None] * len(slots), vectors, [len(prefix) for prefix in prefixes],
+            )
+            graphs.pool.prime(slots, caches)
+
+        try:
+            await self.run(prime)
+        except BaseException:
+            for name in names:
+                self.finish(name)
+            raise
+        with self._lock:
+            self._histories.update((name, (len(prefix), None)) for name, prefix in histories)
+
     def _build_root_inputs(
         self, run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep],
         character: str | None, prepared: PreparedRoot | None = None,
@@ -383,29 +413,31 @@ class RecipeActor:
         return self._enqueue(inputs, seed, work)
 
     def _draw_sync(self, inputs: _PendingRoot | _RootInputs | _PrefixInputs, key: int, work: int) -> _Draw:
-        done = threading.Event()
-        holder: list[_Draw | Exception] = []
-
-        def on_res(draw: _Draw) -> None:
-            holder.append(draw)
-            done.set()
-
-        def on_err(error: Exception) -> None:
-            holder.append(error)
-            done.set()
-
-        self._enqueue_callback(inputs, key, work, on_res, on_err)
-        done.wait()
-        outcome = holder[0]
+        completed: SimpleQueue[_Draw | Exception] = SimpleQueue()
+        self._enqueue_callback(inputs, key, work, completed.put, completed.put)
+        outcome = completed.get()
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
 
-    def _complete_native_prefix_sync(self, item: BatchItem, root: _Draw, ordinal: int) -> Choice | str:
+    def choose_sync(
+        self, run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
+        publish_prefix: Callable[[tuple[int, ...], int | None], RecipeChoicePrefix], *, character: str,
+    ) -> Choice:
+        """The native lane owns preparation, prefix publication and settlement on its worker."""
+        layout = steps[-1].after_scene if steps and steps[-1].after is decision else None
+        prepared = self.prepare_root(decision, layout, character)
+        inputs, work = self._build_root_inputs(run_id, decision, steps, character, prepared)
+        root = self._draw_sync(inputs, seed, work)
+        ordinal = root.token
+        assert isinstance(ordinal, int)
+        return self._complete_native_sync((run_id, decision, steps, seed, publish_prefix, character), root, ordinal)
+
+    def _complete_native_sync(self, item: BatchItem, root: _Draw, ordinal: int) -> Choice:
         name, _, steps, _, publish, _ = item
         probability, state = root.logp, root.state
         selection: RecipeSelection = None
-        try:
+        if state.choices[ordinal] is not None:
             key = root.next_key
             prefix = publish((), None)
             while True:
@@ -424,8 +456,6 @@ class RecipeActor:
                 if token == "cancel":
                     break
                 prefix = publish(prefix.selection, token)
-        except (EngineError, RecipeError) as error:
-            return str(error)
         with self._lock:
             self._histories[name] = len(steps), state.history
         return ordinal, selection, probability, state.prepared
@@ -456,7 +486,9 @@ class RecipeActor:
 
         def run_prefix(index: int, root: _Draw, ordinal: int) -> None:
             try:
-                choice = self._complete_native_prefix_sync(items[index], root, ordinal)
+                choice: Choice | str = self._complete_native_sync(items[index], root, ordinal)
+            except (EngineError, RecipeError) as error:
+                complete((index, str(error)))
             except Exception as error:  # noqa: BLE001 - Report the failure to the collector.
                 on_error(error)
                 complete()
@@ -607,7 +639,6 @@ class RecipeActor:
     def set_width(self, width: int) -> None:
         with self._cond:
             self._width = width
-            self._min_batch = max(1, min(width, _DEFAULT_MIN_BATCH))
             self._producers = width
             self._event_gen += 1
             self._cond.notify_all()
@@ -652,7 +683,7 @@ class RecipeActor:
             root_draws = [draw for _, _, _, draw in roots]
             # The static history kernel accepts at most one new step per slot.
             # A resumed GAE segment carries its whole conditioning prefix.
-            if resident and not self._greedy and max(lengths, default=0) <= 1:
+            if resident and max(lengths, default=0) <= 1:
                 raw_settled = (active, lengths, flat_steps) if active else None
                 root_plan = self.model.prepare_root_batch(
                     root_items, root_draws, None, resident=True, raw_settled=raw_settled,
@@ -660,6 +691,8 @@ class RecipeActor:
                 assert self.graphs is not None
                 slots = [item.slot for _, item, _, _ in roots if item.slot is not None]
                 assert len(slots) == len(roots)
+                if self._greedy:
+                    root_plan.sampling.uniforms.fill(-1.0)
                 static = self.graphs.prepare(root_plan, slots)
             if static is None:
                 # Keep capacity misses on the packing worker too.
@@ -691,7 +724,14 @@ class RecipeActor:
             assert packed is not None
             items = tuple(item.prepared for _, item, _, _ in roots)
             samples = None
-            if not self._greedy and prepared.static is not None:
+            if prepared.launched is not None:
+                assert self.graphs is not None
+                flight, service = prepared.launched.result()
+                with self._lock:
+                    self._sample_service += service
+                if flight is not None:
+                    samples = self.graphs.finish(flight)
+            elif prepared.static is not None:
                 assert self.graphs is not None
                 samples = self.graphs.sample(prepared.static, packed, items, self.visible_round)
             if samples is not None:
@@ -809,13 +849,43 @@ class RecipeActor:
         future.add_done_callback(self._notify)
         return _Job(batch, started, future)
 
+    def _dispatch_ready(
+        self, ready: deque[tuple[list[_Request], _PreparedBatch, str]], *, packing: bool,
+    ) -> _Job[list[_Draw]] | None:
+        # Submit both replays on the owner stream before synchronizing either
+        # slab. Wait only for a pack already in progress, never for new work.
+        for _, packed, _trigger in ready:
+            if packed.static is not None and packed.launched is None:
+                assert self.graphs is not None and packed.root_plan is not None
+                packed.launch_started = perf_counter()
+                packed.launched = self._executor.submit(
+                    _timed, self.graphs.launch, packed.static, packed.root_plan,
+                    tuple(item.prepared for _, item, _, _ in packed.roots), self.visible_round,
+                )
+        while ready:
+            batch, packed, trigger = ready[0]
+            if packed.launched is not None and len(ready) == 1 and packing:
+                return None
+            ready.popleft()
+            # Cancelled prefixes must not strand the next ready batch. Once
+            # launched, a resident batch always drains to release its slab.
+            if packed.launched is None and all(item.cancelled() for item in batch):
+                continue
+            with self._lock:
+                self._batches[len(batch)] += 1
+                self._triggers[trigger] += 1
+                self._prefix_requests += sum(isinstance(item.inputs, _PrefixInputs) for item in batch)
+            job = self._submit(self._executor, batch, self._sample, packed)
+            if packed.launch_started is not None:
+                job.started = packed.launch_started
+            return job
+        return None
+
     def _schedule_loop(self) -> None:
         sampling: _Job[list[_Draw]] | None = None
         packing: list[tuple[_Job[_PreparedBatch], str]] = []
         ready: deque[tuple[list[_Request], _PreparedBatch, str]] = deque()
-        # Allow at most one prefetched batch ahead of the active GPU job so incoming
-        # requests coalesce in _pending instead of fracturing across small packs.
-        max_buffered = 1
+        device_end = 0.0
 
         while True:
             with self._cond:
@@ -824,10 +894,14 @@ class RecipeActor:
             completed = sampling if sampling and sampling.future.done() else None
             if completed:
                 with self._lock:
-                    self._device_total += now - completed.started
+                    # A pair of launches shares the interval up to the first
+                    # readback. Count that interval once in host wall time.
+                    start = max(completed.started, device_end)
+                    self._device_total += now - start
+                    device_end = now
                     if packing:
                         earliest = min(job.started for job, _ in packing)
-                        self._settled_overlap += now - max(completed.started, earliest)
+                        self._settled_overlap += now - max(start, earliest)
                 sampling = None
             if packing:
                 still_packing: list[tuple[_Job[_PreparedBatch], str]] = []
@@ -849,18 +923,8 @@ class RecipeActor:
                         self._fail_batch(job.batch, error)
                 del job
                 packing = still_packing
-            if ready and sampling is None:
-                batch, packed, trig = ready.popleft()
-                if all(item.cancelled() for item in batch):
-                    if packed.static is not None and self.graphs is not None:
-                        self.graphs.release(packed.static)
-                else:
-                    with self._lock:
-                        self._batches[len(batch)] += 1
-                        self._triggers[trig] += 1
-                        self._prefix_requests += sum(isinstance(item.inputs, _PrefixInputs) for item in batch)
-                    sampling = self._submit(self._executor, batch, self._sample, packed)
-                del batch, packed
+            if sampling is None and ready:
+                sampling = self._dispatch_ready(ready, packing=bool(packing))
             if completed:
                 self._deliver(completed)
                 del completed
@@ -875,6 +939,7 @@ class RecipeActor:
                         self._cond.wait()
                     continue
 
+                max_buffered = 2 if self.graphs is not None else 1
                 if len(packing) + len(ready) >= max_buffered or not has_pending:
                     if not (stopping and not (packing or ready or sampling)) and self._event_gen == gen:
                         self._cond.wait()
@@ -886,7 +951,7 @@ class RecipeActor:
                 deadline = first.queued + self._wait_seconds
                 del first
 
-                if sampling is not None and not stopping:
+                if (sampling is not None or ready or packing) and not stopping:
                     # GPU is busy: only prefetch once enough requests have coalesced
                     # for a healthy batch (or work_limit is hit). Never fire a narrow
                     # timeout batch while the GPU is occupied.

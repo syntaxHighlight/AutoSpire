@@ -15,7 +15,9 @@ impl Campaign {
             return Err("Unknown observation format".into());
         }
         let notices = milestones::events(&self.game)?;
-        let mut packet = json!({"core":frame,"events":notices});
+        let mut packet = json!({});
+        packet["core"] = frame;
+        packet["events"] = Value::Array(notices);
         if self.game.phase() == sts2_core::Phase::RunOver {
             return Ok(packet);
         }
@@ -45,9 +47,9 @@ impl Campaign {
                 let future = cache.future(&self.game.run_state);
                 packet["versions"]["future"] = json!(future);
                 if known["future"].as_u64() != Some(future) {
-                    packet["future"] = json!(privileged::future_rows(&self.game));
+                    packet["future"] = Value::Array(privileged::future_rows(&self.game));
                 }
-                packet["privileged"] = json!(privileged::combat_rows(&self.game)?);
+                packet["privileged"] = Value::Array(privileged::combat_rows(&self.game)?);
             }
         } else {
             packet["deck"] = deck();

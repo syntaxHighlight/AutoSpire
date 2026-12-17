@@ -95,10 +95,10 @@ class _Captured:
 
 
 @dataclass(slots=True)
-class _InFlight:
+class InFlight:
     host: _Host
     entry: _Captured
-    packed: PreparedRootBatch
+    continuations: dict[int, tuple[torch.Tensor, torch.Tensor]]
     items: Sequence[PreparedRecipeDecision]
 
 
@@ -197,7 +197,7 @@ class ActorGraphs:
         for batch in _ACTOR_GRAPH_BUCKETS:
             if len(slots) > batch or size > batch * 1536 or total_rows >= batch * 96 or span > batch * 64:
                 continue
-            if replay_only and cache.get(self._graph_key(batch)) is None:
+            if replay_only and self._graph_key(batch) not in cache:
                 skipped_uncaptured = True
                 continue
             prepared = self._prepare_bucket(root, slots, parts, size, batch, dedicated=dedicated)
@@ -344,10 +344,11 @@ class ActorGraphs:
             outputs = root.forward(self.model, self.pool, inputs)
         return _Captured(graph, inputs, outputs, self.pool)
 
+    @torch.inference_mode()
     def launch(
         self, plan: StaticRoot, packed: PreparedRootBatch, items: Sequence[PreparedRecipeDecision],
         visible_round: VisibleRound | None,
-    ) -> _InFlight | None:
+    ) -> InFlight | None:
         model = self.model
         cache = model.scene._cuda_graphs
         key = self._graph_key(plan.batch)
@@ -369,7 +370,15 @@ class ActorGraphs:
         try:
             entry.inputs.copy_(host.inputs, non_blocking=True)
             entry.graph.replay()
-            draws, _, _, visible = entry.outputs
+            draws, context, keys, visible = entry.outputs
+            # Another replay can overwrite this bucket before the host knows
+            # the selected ordinal. Preserve only scenes that can need a prefix.
+            continuations = {}
+            for i, item in enumerate(items):
+                if any(item.choices):
+                    start, stop = packed.plan.output_spans[i]
+                    lo, hi = packed.scene.starts[i:i + 2]
+                    continuations[i] = (context[start:stop].clone(), keys[lo:hi].clone())
             if visible_round is not None:
                 visible_round.append(items, visible)
             host.results.copy_(draws, non_blocking=True)
@@ -378,26 +387,20 @@ class ActorGraphs:
             with self._slot_lock:
                 host.busy = False
             raise
-        return _InFlight(host=host, entry=entry, packed=packed, items=items)
+        return InFlight(host=host, entry=entry, continuations=continuations, items=items)
 
-    def finish(self, in_flight: _InFlight) -> list[tuple[int, float, RecipePolicyDecision]]:
+    def finish(self, in_flight: InFlight) -> list[tuple[int, float, RecipePolicyDecision]]:
         try:
             in_flight.host.done.synchronize()
             items = in_flight.items
-            packed = in_flight.packed
             ordinals, logps = in_flight.host.results[:, :len(items)].tolist()
             draws, context, keys, _ = in_flight.entry.outputs
             samples = []
             empty_tokens, empty_keys, empty_scores = context[:0], keys[:0], draws[1, :0]
             for i, item in enumerate(items):
                 ordinal = int(ordinals[i])
-                start, stop = packed.plan.output_spans[i]
-                lo, hi = packed.scene.starts[i:i + 2]
-                # Only a selected multi-pick continues to use these tensors after
-                # replay. Never let that continuation alias the next graph output.
                 if item.choices[ordinal] is not None:
-                    tokens = context[start:stop].clone()
-                    preview = keys[lo:hi].clone()
+                    tokens, preview = in_flight.continuations[i]
                 else:
                     tokens, preview = empty_tokens, empty_keys
                 state = RecipePolicyDecision(

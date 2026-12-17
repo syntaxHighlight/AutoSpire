@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 type Entity = Map<String, Value>;
-type Refs<'a> = HashMap<&'a str, u32>;
+type Refs<'a> = ahash::AHashMap<&'a str, u32>;
 
 // Keep transformed rows only, never the engine's snapshots or dynamic records.
 // Weak identity survives address recycling and follows the engine version gate.
@@ -390,6 +390,17 @@ impl Frame {
     }
 }
 
+const ENCOUNTER_HORIZON: usize = 3;
+
+/// Project only the cached encounter queues. Draw and move rows arrive
+/// separately on every decision. Positions are never renumbered here.
+pub(crate) fn critic_future(rows: &[Value]) -> impl Iterator<Item = &Value> {
+    rows.iter().filter(|row| {
+        matches!(row["kind"].as_str(), Some("normal" | "elite"))
+            && row["order"].as_u64().is_some_and(|i| i < ENCOUNTER_HORIZON as u64)
+    })
+}
+
 fn critic_rows(v: &Vocabulary, items: &[Value], enemies: usize) -> Vec<[u32; 3]> {
     // Native order resets per act. Flatten each queue in act order, preserving
     // missing symbols as zero slots before applying the Critic's horizon.
@@ -418,7 +429,7 @@ fn critic_rows(v: &Vocabulary, items: &[Value], enemies: usize) -> Vec<[u32; 3]>
             }
             _ => continue,
         };
-        let limit = if kind == 0 { 8 } else { 3 };
+        let limit = if kind == 0 { 8 } else { ENCOUNTER_HORIZON };
         let queue = &mut queues[kind];
         let act = item["act"].as_u64().unwrap_or(0);
         let (last, base) = &mut act_offsets[kind];
@@ -713,8 +724,8 @@ pub(super) mod tests {
                 "num:damage",
                 "def:CARD.A",
                 "kind:map_node",
-            ]),
-            transforms: HashMap::from([("damage".into(), "linear".into())]),
+            ]).into_iter().collect(),
+            transforms: [("damage".into(), "linear".into())].into_iter().collect(),
             verbs: table(&[
                 "PLAY_CARD",
                 "FINISH_SELECTION",
@@ -886,6 +897,24 @@ pub(super) mod tests {
         s.frame["public"]["selection_context"]["selected_count"] = json!(0);
         s.frame["public"]["selection_context"]["selected_refs"] = json!([]);
         assert_eq!(encode(&s, &v).unwrap().selection, [0, 2, 1, 1, 0]);
+    }
+
+    #[test]
+    fn projecting_future_encounters_keeps_cross_act_gaps_and_missing_symbols() {
+        let future = json!([
+            {"kind":"event","act":0,"order":0},
+            {"kind":"normal","act":0,"order":0,"symbol":"CARD.A"},
+            {"kind":"normal","act":0,"order":1,"symbol":"CARD.UNKNOWN"},
+            {"kind":"elite","act":0,"order":1,"symbol":"CARD.A"},
+            {"kind":"normal","act":1,"order":0,"symbol":"CARD.A"},
+            {"kind":"normal","act":1,"order":4,"symbol":"CARD.A"},
+            {"kind":"elite","act":1,"order":0,"symbol":"CARD.A"},
+            {"kind":"boss","act":1,"order":0}
+        ]);
+        let all = future.as_array().unwrap();
+        let projected = critic_future(all).cloned().collect::<Vec<_>>();
+        assert_eq!(projected.len(), 5);
+        assert_eq!(critic_rows(&vocab(), &projected, 0), critic_rows(&vocab(), all, 0));
     }
 
     #[test]

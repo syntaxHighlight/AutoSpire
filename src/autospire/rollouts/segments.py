@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from types import TracebackType
@@ -20,19 +20,21 @@ from autospire.training.critic_credit import CriticCreditStep
 from .qualification import online_policy_seed
 from .recipe_collection import (
     CollectionError,
-    RecipeChooser,
     RecipeCollector,
     _identifier,
     _Ledger,
+    _NativeChooser,
     _opening_ledger,
-    _play,
+    _play_native,
 )
 from .trajectory import ArchiveOutcome, NativeMilestones, native_progress_score
 
 HISTORY_PREFIX = 32
 
 
-class _Actor(RecipeChooser, Protocol):
+class _Actor(_NativeChooser, Protocol):
+    async def prime_histories(self, histories: Sequence[tuple[str, Sequence[RecipeStep]]]) -> None: ...
+
     def finish(self, run_id: str) -> None: ...
 
 
@@ -89,6 +91,9 @@ class SegmentCollector:
     async def __aexit__(
         self, exc_type: type[BaseException] | None, error: BaseException | None, traceback: TracebackType | None,
     ) -> None:
+        await self._release_games()
+
+    async def _release_games(self) -> None:
         async with asyncio.TaskGroup() as tasks:
             for slot, game in enumerate(self._games):
                 if game is not None:
@@ -100,11 +105,25 @@ class SegmentCollector:
     ) -> tuple[Segment, ...]:
         if horizon < 1 or round_index < 1:
             raise CollectionError("GAE requires a positive round and horizon")
-        async with asyncio.TaskGroup() as tasks:
-            lanes = [
-                tasks.create_task(self._lane(actor, slot, round_index, horizon, targets))
-                for slot in range(len(self._games))
-            ]
+        histories = [(game.run_id, tuple(game.ledger.steps)) for game in self._games if game is not None]
+        primed: dict[int, str] = {}
+
+        async def run(slot: int) -> list[Segment]:
+            primed.pop(slot, None)  # This lane now owns finish(), including on cancellation.
+            return await self._lane(actor, slot, round_index, horizon, targets)
+
+        try:
+            if histories:
+                await actor.prime_histories(histories)
+                primed = {slot: game.run_id for slot, game in enumerate(self._games) if game is not None}
+            async with asyncio.TaskGroup() as tasks:
+                lanes = [tasks.create_task(run(slot)) for slot in range(len(self._games))]
+        except BaseException:
+            # A partial round has no valid continuation under the next policy.
+            for run_id in primed.values():
+                actor.finish(run_id)
+            await self._release_games()
+            raise
         return tuple(piece for lane in lanes for piece in lane.result())
 
     async def _open(self, seed: str, target: RunTarget | None) -> _Game:
@@ -159,17 +178,16 @@ class SegmentCollector:
         ledger, session, start = game.ledger, game.lease.session, game.start
         prefix = tuple(ledger.steps)
         limit = min(self._budget, ledger.substantive + remaining)
-        session.begin_trajectory()
-        stop, detail = await _play(
+
+        stop, detail = await _play_native(
             session, ledger, self._vocabulary, game.run_id, limit, actor,
             partial(online_policy_seed, self._seed, slot, 0, start.seed),
-            host_executor=self._collector._host_executor, character=start.character,
-            settlement_timeout=self._collector.options.timeout,
+            character=start.character, executor=self._collector._lanes,
         )
         if stop not in ("terminal", "budget"):
             raise CollectionError(f"GAE {start.seed} stopped at {stop}: {detail}")
         steps = tuple(ledger.steps[len(prefix):])
-        if not steps or ledger.pending is not None or (stop == "budget" and ledger.substantive != limit):
+        if not steps or ledger.pending is not None or (ledger.outcome is None and ledger.substantive != limit):
             raise CollectionError("Incomplete GAE decision boundary")
         behavior = session.take_trajectory().logps(steps)
         if self._audit:

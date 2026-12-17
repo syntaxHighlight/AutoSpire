@@ -148,6 +148,16 @@ pub unsafe extern "C" fn training_pool_live_bytes(pool: *const Pool) -> usize {
 }
 
 impl Job {
+    fn invalid(&self) -> bool {
+        self.handle.is_null()
+            || self.v.is_null()
+            || self.cancel.is_null()
+            || self.out.is_null()
+            || self.error.is_null()
+            || self.error_capacity == 0
+            || (self.before.is_null() && (self.character.is_null() || self.seed.is_null()))
+    }
+
     pub(super) unsafe fn run(self, budget: &Arc<Budget>) -> bool {
         let ok = if !self.trajectory.is_null()
             && (self.before.is_null()
@@ -226,6 +236,7 @@ struct Queue {
     budget: Arc<Budget>,
     state: Mutex<State>,
     work: Condvar,
+    available: Condvar,
     results: Condvar,
 }
 
@@ -251,6 +262,7 @@ impl Queue {
             {
                 let mut state = self.state.lock();
                 state.running -= 1;
+                self.available.notify_one();
                 state.ready.push_back((id, ok));
                 if !state.pending.is_empty() && state.running < state.active_limit {
                     self.work.notify_one();
@@ -268,6 +280,7 @@ impl Queue {
         }
         // Workers still publish a completion for every cancelled job.
         self.work.notify_all();
+        self.available.notify_all();
         self.results.notify_all();
         self.budget.released.notify_all();
     }
@@ -286,6 +299,7 @@ impl Pool {
         if state.active_limit != clamped {
             state.active_limit = clamped;
             self.queue.work.notify_all();
+            self.queue.available.notify_all();
         }
     }
 }
@@ -339,6 +353,38 @@ pub extern "C" fn training_pool_new(workers: usize, capacity: usize, budget: usi
     Box::into_raw(pool)
 }
 
+/// A GAE lane already owns an OS thread. Borrow one running credit and
+/// execute there, sharing the pool's cancellation and frame accounting.
+/// The caller keeps the pool and all job pointers live until return.
+#[no_mangle]
+pub unsafe extern "C" fn training_pool_run(pool: *const Pool, job: *const Job) -> bool {
+    let pool = &*pool;
+    let queue = &pool.queue;
+    let job = *job;
+    let id = job.handle as usize;
+    let mut state = queue.state.lock();
+    if state.stopped || state.jobs.len() >= pool.capacity || job.invalid() || state.jobs.contains_key(&id) {
+        fail("Training pool closed, saturated or invalid job".into());
+        return false;
+    }
+    state.jobs.insert(id, job);
+    while !state.stopped && state.running >= state.active_limit {
+        queue.available.wait(&mut state);
+    }
+    state.running += 1;
+    drop(state);
+    // A concurrent stop has marked every registered job cancelled.
+    let ok = job.run(&queue.budget);
+    let mut state = queue.state.lock();
+    state.running -= 1;
+    state.jobs.remove(&id);
+    queue.available.notify_one();
+    if !state.pending.is_empty() {
+        queue.work.notify_one();
+    }
+    ok
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn training_pool_submit(
     pool: *const Pool,
@@ -361,13 +407,7 @@ pub unsafe extern "C" fn training_pool_submit(
     let batch = std::slice::from_raw_parts(jobs, count);
     for (i, job) in batch.iter().enumerate() {
         let id = job.handle as usize;
-        if job.handle.is_null()
-            || job.v.is_null()
-            || job.cancel.is_null()
-            || job.out.is_null()
-            || job.error.is_null()
-            || job.error_capacity == 0
-            || (job.before.is_null() && (job.character.is_null() || job.seed.is_null()))
+        if job.invalid()
             || state.jobs.contains_key(&id)
         {
             for prior in &batch[..i] {

@@ -793,6 +793,8 @@ def test_native_settlement_drains_worker_before_cancellation(monkeypatch: pytest
 def test_gae_slot_keeps_absolute_progress_refills_and_releases_after_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str,
 ) -> None:
+    from threading import Event
+
     from autospire.rollouts.segments import HISTORY_PREFIX, SegmentCollector
 
     options = EngineOptions(tmp_path)
@@ -801,10 +803,11 @@ def test_gae_slot_keeps_absolute_progress_refills_and_releases_after_failure(
     released = []
     finished = []
     histories = []
+    primed = []
     terminal_at = HISTORY_PREFIX + 3
     entered = asyncio.Event()
 
-    class Session(_NativeActionSession):
+    class Session:
         critic_move_vocabulary_id = "moves"
         critic_move_count = 1
         can_reuse = True
@@ -827,11 +830,11 @@ def test_gae_slot_keeps_absolute_progress_refills_and_releases_after_failure(
                 body, successors=(replace(body.successors[0], execution_progress=progress),), _critic_inputs=credit,
             )
 
-        def begin_trajectory(self):
+        async def run_segment(self, executor, steps, play):
             self.log = []
-
-        def record_behavior(self, logp):
-            self.log.append(logp)
+            self.loop = asyncio.get_running_loop()
+            self.stop = Event()
+            await recipe_collection.run_recipe_work(executor, lambda: play(None), cancel=self.stop.set)
 
         def take_trajectory(self):
             return self
@@ -840,16 +843,18 @@ def test_gae_slot_keeps_absolute_progress_refills_and_releases_after_failure(
             assert len(steps) == len(self.log)
             return tuple(self.log)
 
-        async def send_recipe_action(self, revision, route, selection):
+        def segment_action(self, lane, revision, route, selection, logp):
             assert revision == f"r{self.index}" and route == 1 and selection is None
+            self.log.append(logp)
             self.index += 1
             if self.index == terminal_at:
                 if ending == "cancelled":
-                    entered.set()
-                    await asyncio.Future()
+                    self.loop.call_soon_threadsafe(entered.set)
+                    assert self.stop.wait(5)
+                    raise recipe_collection.EngineError("cancelled")
                 if ending == "interrupted":
                     raise recipe_collection.EngineError("lost simulator")
-            return EngineReply(self.frame(), b"", CommandTrace("action", self.index, "decision", 1, 0, 0, 0, None))
+            return self.frame(), self.index
 
     class Lease:
         def __init__(self):
@@ -869,7 +874,10 @@ def test_gae_slot_keeps_absolute_progress_refills_and_releases_after_failure(
         return Lease()
 
     class Actor:
-        async def __call__(self, run_id, decision, steps, seed, publish_prefix, **kwargs):
+        async def prime_histories(self, histories):
+            primed.append(histories)
+
+        def choose_sync(self, run_id, decision, steps, seed, publish_prefix, **kwargs):
             histories.append(len(steps))
             return 1, None, -0.25
 
@@ -882,10 +890,12 @@ def test_gae_slot_keeps_absolute_progress_refills_and_releases_after_failure(
         ) as segments:
             first, = await segments.collect(Actor(), round_index=1, horizon=terminal_at - 1, targets=iter([None]))
             assert first.next_decision is first.steps[-1].after
+            assert first.next_critic_inputs is not None and first.next_decision is not None
             assert first.next_critic_inputs.revision == first.next_decision.revision
             assert first.score == terminal_at / 191
             end, refill = await segments.collect(Actor(), round_index=4, horizon=3, targets=iter([None]))
             assert end.history_prefix == first.steps[-HISTORY_PREFIX:]
+            assert primed == [[(first.run_id, end.history_prefix)]]
             assert first.next_decision is end.steps[0].decision
             assert end.critic_credit[0].score_before == first.score
             assert end.outcome == ArchiveOutcome("defeat", "run_ended_defeat")

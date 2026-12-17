@@ -426,6 +426,14 @@ class HistoryPool:
                 (concurrency, encoder.slots, encoder.output_width), device=device, dtype=torch.float32,
             )
 
+    def prime(self, slots: Sequence[int], caches: Sequence[CausalCache]) -> None:
+        """Install fresh prefix carries and their readouts together, before any root runs."""
+        ids = torch.tensor(slots, device=self.latest.device)
+        for layer in range(self.recurrent.size(1)):
+            states = torch.stack([cache.recurrent[layer] for cache in caches])
+            self.recurrent[:, layer].index_copy_(0, ids, states)
+        self.latest.index_copy_(0, ids, torch.stack([cache.latest for cache in caches]))
+
     def reset(self, slot: int | None = None) -> None:
         for buffer in (self.recurrent, self.latest):
             (buffer if slot is None else buffer[slot]).zero_()

@@ -343,7 +343,7 @@ impl NativeTrainingEngine {
         Value::Object(m)
     }
 
-    fn request_packet(&mut self, mut req: Value) -> Result<Value, String> {
+    fn request_packet(&mut self, mut req: Value, project_critic: bool) -> Result<Value, String> {
         self.activate();
         if let Some(obj) = req.as_object_mut() {
             obj.insert("observation".into(), json!("training"));
@@ -396,7 +396,13 @@ impl NativeTrainingEngine {
                     packet.get_mut("privileged").and_then(|v| v.as_array_mut()),
                     self.future_cache.as_ref(),
                 ) {
-                    priv_arr.extend(fut.iter().cloned());
+                    if project_critic {
+                        // Only the training column encoder uses this projection.
+                        // Retain the original per-act offsets, including gaps.
+                        priv_arr.extend(crate::training::frame::critic_future(fut).cloned());
+                    } else {
+                        priv_arr.extend(fut.iter().cloned());
+                    }
                 }
             }
         } else {
@@ -593,11 +599,10 @@ impl NativeTrainingEngine {
 
     fn build_split_public_and_legal(
         &self,
-        packet: &Value,
+        packet: &mut Value,
         completed_map: bool,
     ) -> Result<(Value, Value, usize, usize, usize), String> {
         let core = &packet["core"];
-        let actors = packet["actors"].as_array().ok_or("Missing actors")?;
         let deck_snap = self.deck_cache.as_ref().ok_or("Missing deck snapshot")?;
         let bindings = &packet["actions"];
         let hand_bindings = bindings
@@ -628,13 +633,16 @@ impl NativeTrainingEngine {
 
         let t_cl = Instant::now();
         let owned = owned_items(&packet["items"]);
+        let phase = core["phase"].clone();
+        let actors = packet["actors"].as_array_mut().ok_or("Missing actors")?;
         let mut entities = Vec::with_capacity(
             actors.len() + piles.entities.len() + owned.len() + phase_out.entities.len(),
         );
-        entities.push(actors[0].clone());
+        let mut actors = std::mem::take(actors).into_iter();
+        entities.push(actors.next().ok_or("Missing player")?);
         let deck_insert_pos = entities.len(); // 1 (right after player)
         entities.extend(piles.entities);
-        entities.extend(actors[1..].iter().cloned());
+        entities.extend(actors);
         entities.extend(owned);
         let map_insert_pos = entities.len(); // right before phase_out
         entities.extend(phase_out.entities);
@@ -649,14 +657,16 @@ impl NativeTrainingEngine {
         SIM_PROF_CLONE_NS.fetch_add(t_cl.elapsed().as_nanos() as u64, Ordering::Relaxed);
 
         let mut public = Map::new();
-        public.insert("phase".into(), core["phase"].clone());
+        public.insert("phase".into(), phase);
         public.insert("entities".into(), Value::Array(entities));
         public.insert("relations".into(), Value::Array(relations));
         public.insert("memory".into(), Value::Array(mem.memory));
         let legal = if let Some(sec) = choices {
             public.insert("decoder_bank".into(), sec.decoder_bank);
             public.insert("selection_context".into(), sec.selection_context);
-            json!({"candidates": sec.candidates})
+            let mut legal = Map::new();
+            legal.insert("candidates".into(), Value::Array(sec.candidates));
+            Value::Object(legal)
         } else {
             json!({"candidates": []})
         };
@@ -669,7 +679,7 @@ impl NativeTrainingEngine {
         ))
     }
 
-    fn assemble_split(&mut self, packet: &Value, executed: Option<Value>) -> Result<SplitFrame, String> {
+    fn assemble_split(&mut self, mut packet: Value, executed: Option<Value>) -> Result<SplitFrame, String> {
         let core = &packet["core"];
         let terminal = core["phase"].as_str() == Some("terminal");
         let (public, legal, deck_pos, map_pos, map_rel_pos, deck_arc, map_arc) = if terminal {
@@ -683,7 +693,7 @@ impl NativeTrainingEngine {
                 None,
             )
         } else {
-            let (p, l, dp, mp, mrp) = self.build_split_public_and_legal(packet, false)?;
+            let (p, l, dp, mp, mrp) = self.build_split_public_and_legal(&mut packet, false)?;
             (p, l, dp, mp, mrp, self.deck_static.clone(), self.map_static.clone())
         };
 
@@ -753,8 +763,8 @@ impl NativeTrainingEngine {
         frame.insert("public".into(), public);
         frame.insert("legal".into(), legal);
         if !terminal {
-            if let Some(priv_v) = packet.get("privileged").filter(|v| !v.is_null()) {
-                frame.insert("privileged".into(), priv_v.clone());
+            if let Some(priv_v) = packet.get_mut("privileged").filter(|v| !v.is_null()) {
+                frame.insert("privileged".into(), priv_v.take());
             }
         }
         frame.insert("events".into(), Value::Array(events));
@@ -799,12 +809,20 @@ impl NativeTrainingEngine {
             "ascension": ascension,
             "value_boundaries": self.record_value_boundaries
         });
-        let packet = self.request_packet(req)?;
+        let packet = self.request_packet(req, false)?;
         self.new_episode(None, ascension);
-        self.assemble_split(&packet, None)
+        self.assemble_split(packet, None)
     }
 
     pub fn step_index_split(&mut self, index: usize) -> Result<SplitFrame, String> {
+        self.step_split(index, false)
+    }
+
+    pub(crate) fn step_training(&mut self, index: usize) -> Result<SplitFrame, String> {
+        self.step_split(index, true)
+    }
+
+    fn step_split(&mut self, index: usize, project_critic: bool) -> Result<SplitFrame, String> {
         let executed = if let (Some(dec_id), Some(cands)) =
             (self.last_decision_id.as_deref(), self.last_candidates.as_deref())
         {
@@ -821,11 +839,11 @@ impl NativeTrainingEngine {
         } else {
             return Err("No active decision frame".into());
         };
-        let packet = self.request_packet(json!({"cmd": "step", "index": index}))?;
+        let packet = self.request_packet(json!({"cmd": "step", "index": index}), project_critic)?;
         self.version += 1;
         self.last_decision_id = None;
         self.last_candidates = None;
-        self.assemble_split(&packet, executed)
+        self.assemble_split(packet, executed)
     }
 
     pub fn resume_packet_split(
@@ -890,7 +908,7 @@ impl NativeTrainingEngine {
             "act-resume-v1"
         };
         self.new_episode(Some(init.into()), asc);
-        self.assemble_split(&packet, None)
+        self.assemble_split(packet, None)
     }
 
     pub fn reset(&mut self, character: &str, seed: &str, ascension: u8) -> Result<Value, String> {
@@ -907,7 +925,7 @@ impl NativeTrainingEngine {
             "ascension": ascension,
             "value_boundaries": self.record_value_boundaries
         });
-        let packet = self.request_packet(req)?;
+        let packet = self.request_packet(req, false)?;
         self.new_episode(None, ascension);
         self.assemble(&packet, None)
     }
@@ -929,7 +947,7 @@ impl NativeTrainingEngine {
         } else {
             return Err("No active decision frame".into());
         };
-        let packet = self.request_packet(json!({"cmd": "step", "index": index}))?;
+        let packet = self.request_packet(json!({"cmd": "step", "index": index}), false)?;
         self.version += 1;
         self.last_decision_id = None;
         self.last_candidates = None;

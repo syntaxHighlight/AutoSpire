@@ -1356,6 +1356,7 @@ def test_cancel_during_serial_warmup_drains_before_seal(tmp_path: Path, monkeypa
     experiment = tmp_path / "experiment"
     _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints")
     order = []
+    resident = False
     release = Event()
     sample = RecipeActor._sample
     seal = TransformerStack.seal_cuda_graphs
@@ -1365,6 +1366,8 @@ def test_cancel_during_serial_warmup_drains_before_seal(tmp_path: Path, monkeypa
         started = asyncio.Event()
 
         def blocked(actor, *args, **kwargs):
+            nonlocal resident
+            resident = actor.graphs is not None
             loop.call_soon_threadsafe(started.set)
             assert release.wait(5)
             value = sample(actor, *args, **kwargs)
@@ -1385,11 +1388,17 @@ def test_cancel_during_serial_warmup_drains_before_seal(tmp_path: Path, monkeypa
         task = asyncio.create_task(train_online(model, training, experiment, emit=emit))
         await asyncio.wait_for(started.wait(), timeout=5)
         task.cancel()
+        # A resident actor must finish writing the slot before cancellation
+        # reaches train_online. Do not wait on the stop event to unblock it.
+        if resident:
+            await asyncio.sleep(0)
+            assert not order and not task.done()
+            release.set()
         with pytest.raises(asyncio.CancelledError):
             await task
 
     asyncio.run(exercise())
-    assert order == ["stop", "sample", "sealed"]
+    assert order == (["sample", "stop", "sealed"] if resident else ["stop", "sample", "sealed"])
     assert load_checkpoint(experiment / "checkpoints", 0).metadata.optimizer_updates == 0
 
 
@@ -1466,6 +1475,21 @@ def test_online_round_diagnostics_reach_journal_and_metrics(tmp_path: Path, monk
     assert summary["credit_mode"] == data["credit_mode"] == "rloo"
     assert data["metrics"][0]["mode"] == "rloo"
     assert "policyLagDiagnostics" not in data["metrics"][0]
+
+
+def test_retired_segment_owners_are_drained_even_if_the_next_update_fails() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from autospire.training.online import _release_segments
+    from autospire.training.rloo import Rollout
+
+    owners: list[list[Rollout[RecipeStep]]] = [[Mock()] for _ in range(17)]
+    retired = owners.copy()
+    with ThreadPoolExecutor(max_workers=2) as lanes:
+        with pytest.raises(RuntimeError, match="update failed"), _release_segments(retired, Mock(_lanes=lanes)):
+            assert not retired
+            raise RuntimeError("update failed")
+        assert not any(owners)
 
 
 def test_native_mixed_rounds_pause_for_evaluation_and_resume_at_committed_phase(
@@ -1598,9 +1622,10 @@ def test_native_gae_rotates_only_on_new_games_and_bounds_bootstrap_batches(
     widths = []
     predict = RecipePolicy.bootstrap_values
 
-    def capture_width(self, boundaries):
+    def capture_width(self, boundaries, *, executor):
+        assert self._frozen_cache_valid and executor is not None
         widths.append(len(boundaries))
-        return predict(self, boundaries)
+        return predict(self, boundaries, executor=executor)
 
     monkeypatch.setattr(RecipePolicy, "bootstrap_values", capture_width)
     for rounds, horizon in [(2, 1), (3, 5)]:

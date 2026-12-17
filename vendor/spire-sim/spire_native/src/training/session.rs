@@ -504,7 +504,7 @@ pub unsafe extern "C" fn training_reset(
                     engine.privileged = privileged;
                     engine.reset_split(character, seed, ascension)
                 }
-                Some(i) => engine.step_index_split(i),
+                Some(i) => engine.step_training(i),
             })
             .map_err(|e| format!("Reset after {} native steps: {e}", chain.native_steps))?;
         Ok(chain.publish(frame, engine))
@@ -545,7 +545,7 @@ pub unsafe extern "C" fn training_advance(
     }
     let result = chain
         .run(&*v, Some(route), settle, |index| {
-            engine.step_index_split(index.unwrap()).inspect_err(|_| {
+            engine.step_training(index.unwrap()).inspect_err(|_| {
                 // A failed simulator request may have mutated the campaign
                 // without incrementing its revision. Never retry that command.
                 engine.last_candidates = None;

@@ -2,13 +2,14 @@
 
 import asyncio
 from pathlib import Path
+from threading import get_ident
 
 import pytest
 
 from autospire.engine import RunTarget
 from autospire.engine.rust_session import _library_filename
 from autospire.engine.session import EngineOptions
-from autospire.rollouts.recipe_collection import RecipeCollector, _uniform_recipe, recipe_vocabulary
+from autospire.rollouts.recipe_collection import RecipeCollector, recipe_vocabulary
 from autospire.rollouts.segments import HISTORY_PREFIX, SegmentCollector
 
 
@@ -18,14 +19,27 @@ def test_native_gae_segments_hold_game_but_rebuild_actor_history() -> None:
     if not (repository / fork / "target/campaign/release" / _library_filename()).is_file():
         pytest.skip("compiled libspire_native not present")
 
+    event_thread = get_ident()
+
     class Actor:
         def __init__(self) -> None:
             self.observations = {}
             self.finished = []
+            self.primed = []
 
-        async def __call__(self, run_id, decision, steps, seed, publish_prefix, *, character=None):
+        async def prime_histories(self, histories):
+            assert not self.observations
+            self.primed.append(histories)
+
+        def choose_sync(self, run_id, decision, steps, seed, publish_prefix, *, character):
+            assert get_ident() != event_thread
             self.observations.setdefault(run_id, []).append((decision, len(steps), seed))
-            return await _uniform_recipe(run_id, decision, steps, seed, publish_prefix, character=character)
+            if decision.routes.choice is None:
+                return 0, None, 0.
+            prefix = publish_prefix((), None)
+            while isinstance(token := prefix.legal[0], int):
+                prefix = publish_prefix(prefix.selection, token)
+            return 0, prefix.selection if token == "submit" else None, 0.
 
         def finish(self, run_id):
             self.finished.append(run_id)
@@ -45,6 +59,8 @@ def test_native_gae_segments_hold_game_but_rebuild_actor_history() -> None:
                     actors[1], round_index=3, horizon=6, targets=iter([RunTarget("Ironclad", 0)] * 2),
                 )
                 assert len(first) == 2 and len(second) == 4
+                assert not actors[0].primed
+                assert actors[1].primed == [[(part.run_id, part.steps) for part in first]]
                 for slot, part in enumerate(first):
                     end, more = second[2 * slot:2 * slot + 2]
                     assert part.run_id == end.run_id != more.run_id

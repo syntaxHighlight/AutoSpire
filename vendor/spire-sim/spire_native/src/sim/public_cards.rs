@@ -282,14 +282,33 @@ pub fn describe(instance: &Value) -> Result<(Map<String, Value>, &'static [Strin
     Ok((face, template.stats_key_order.as_slice()))
 }
 
+type PileCard = (usize, Map<String, Value>, &'static [String]);
+
+fn order_pile(cards: &mut [PileCard]) {
+    // These two fields are the leading fields of every card sort key.
+    // Serialize the full face only to break ties within an identical prefix.
+    if cards.len() < 2 {
+        return;
+    }
+    cards.sort_by_cached_key(|(_, face, _)| {
+        serde_json::to_vec(&(&face["entity_type"], &face["content_id"])).unwrap()
+    });
+    for group in cards.chunk_by_mut(|(_, a, _), (_, b, _)| {
+        a["entity_type"] == b["entity_type"] && a["content_id"] == b["content_id"]
+    }) {
+        if group.len() > 1 {
+            group.sort_by_cached_key(|(_, face, stats)| pile_sort_key(face, stats));
+        }
+    }
+}
+
 pub fn build_pile(
     instances: &[Value],
     zone: &str,
     offset: usize,
 ) -> Result<(Vec<Value>, Vec<String>), String> {
     let ordered = matches!(zone, "hand" | "play");
-    let mut described: Vec<(Option<Vec<u8>>, usize, Map<String, Value>)> =
-        Vec::with_capacity(instances.len());
+    let mut described = Vec::with_capacity(instances.len());
     for (position, instance) in instances.iter().enumerate() {
         let (mut face, stats_order) = describe(instance)?;
         if let Some(live) = instance.get("live").and_then(|v| v.as_object()) {
@@ -418,19 +437,14 @@ pub fn build_pile(
                 face.insert("resolving_post_play".into(), json!(false));
             }
         }
-        let sort_key = if ordered {
-            None
-        } else {
-            Some(pile_sort_key(&face, stats_order))
-        };
-        described.push((sort_key, position, face));
+        described.push((position, face, stats_order));
     }
     if !ordered {
-        described.sort_by(|a, b| a.0.cmp(&b.0));
+        order_pile(&mut described);
     }
     let mut refs = vec![String::new(); instances.len()];
     let mut entities = Vec::with_capacity(instances.len() + 1);
-    for (index, (_, position, mut face)) in described.into_iter().enumerate() {
+    for (index, (position, mut face, _)) in described.into_iter().enumerate() {
         let reference = format!("card:{}", offset + index);
         refs[position] = reference.clone();
         face.insert("ref".into(), json!(reference));
@@ -530,4 +544,23 @@ pub fn combat_piles(
         uid_refs,
         relations,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pile_prefix_sort_matches_full_keys_and_retains_equal_card_order() {
+        let mut cards: Vec<PileCard> = vec![
+            ("CARD.A_PLUS", 0), ("CARD.A", 2), ("CARD.B", 0), ("CARD.A", 1), ("CARD.A", 1),
+        ].into_iter().enumerate().map(|(i, (id, cost))| {
+            let row = json!({"entity_type":"card", "content_id":id, "cost":cost});
+            (i, row.as_object().unwrap().clone(), &[][..])
+        }).collect();
+        let mut reference = cards.clone();
+        reference.sort_by_cached_key(|(_, face, stats)| pile_sort_key(face, stats));
+        order_pile(&mut cards);
+        assert_eq!(cards, reference);
+    }
 }

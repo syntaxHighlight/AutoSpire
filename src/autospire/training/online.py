@@ -35,6 +35,7 @@ from autospire.config import (
 )
 from autospire.engine import RunTarget
 from autospire.engine.session import EffectiveStart, EngineOptions
+from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.recipes import RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep
@@ -199,6 +200,30 @@ class _OnlineBatch:
             self.visible_round.release()
         self.groups.clear()
         self.auxiliary.clear()
+
+
+def _clear_segments(groups: list[list[Rollout[RecipeStep]]]) -> None:
+    for group in groups:
+        group.clear()
+
+
+@contextmanager
+def _release_segments(
+    groups: list[list[Rollout[RecipeStep]]], collector: RecipeCollector | None,
+) -> Generator[None]:
+    """Retire CPU frame owners on idle segment lanes, with a bounded fan-out."""
+    if not groups:
+        yield
+        return
+    assert collector is not None
+    workers = min(host_workers().rust, len(groups))
+    futures = [collector._lanes.submit(_clear_segments, groups[i::workers]) for i in range(workers)]
+    groups.clear()
+    try:
+        yield
+    finally:
+        for future in futures:
+            future.result()
 
 
 async def train_online(
@@ -410,6 +435,7 @@ async def train_configured_online(
                 # Paused games keep their leases while the main collector runs full groups or evaluation.
                 segments: SegmentCollector | None = None
                 segment_pool: RecipeCollector | None = None
+                retired: list[list[Rollout[RecipeStep]]] = []
                 visible: VisibleRound | None = None
                 if learner.stream is not None and options.critic_value_weight:
                     visible = await actor.run(lambda: VisibleRound(
@@ -540,6 +566,7 @@ async def train_configured_online(
                             )
                             if await segment_pool.bind_critic_vocabulary(vocabulary) != (move_id, critic_move_count):
                                 raise ValueError("GAE collector uses a different critic vocabulary")
+                            stack.callback(retired.clear)
                             segments = await stack.enter_async_context(SegmentCollector(
                                 segment_pool, vocabulary, concurrency=concurrency,
                                 decision_budget=integer(configuration.engine, "decisionBudget"),
@@ -564,9 +591,12 @@ async def train_configured_online(
                         batch_stats = actor.metrics()
                         batch_stats["native_pool_cumulative"] = segment_pool.native_stats()
                         capture_compile = await actor.run(actor.model.scene_compile_metrics)
-                        groups, summary, observations, rows = await run_learner(
-                            partial(_segment_objectives, model, pieces, curriculum_enabled, min(target_width, concurrency))
+                        bootstrap_start = perf_counter()
+                        groups, summary, observations, rows = await actor.run(
+                            partial(_segment_objectives, actor.model, pieces, curriculum_enabled,
+                                    concurrency, segment_pool._host_executor)
                         )
+                        summary["bootstrap_seconds"] = perf_counter() - bootstrap_start
                         emit({"type": "rloo_segments", "round": round_index, "credit_mode": mode,
                               "batching": batch_stats, **summary})
                         return _OnlineBatch(
@@ -740,7 +770,8 @@ async def train_configured_online(
                         return metrics, update_start, update_end, model.scene_compile_metrics(), rates
 
                     try:
-                        metrics, update_start, update_end, update_compile, rates = await run_learner(learn)
+                        with _release_segments(retired, segment_pool):
+                            metrics, update_start, update_end, update_compile, rates = await run_learner(learn)
                     except RLOOBehaviorAuditError as error:
                         _write_json(batch.attempt / "behavior-audit.json", {
                             "round": round_index, "policy_id": current.policy_id, "episode_index": error.episode_index,
@@ -753,7 +784,18 @@ async def train_configured_online(
                     updated = await record_update(
                         round_index, batch, metrics, update_end - update_start, update_compile, rates,
                     )
+                    if round_options.mode == "gae":
+                        # Only CPU owners may outlive commit. RLOO has a separate
+                        # native pool, so its GPU update can hide their destruction.
+                        # Drain before any evaluation or reuse of the GAE pool.
+                        retired.extend(batch.groups)
                     await run_learner(batch.release)
+                    if retired and (
+                        round_index == rounds or _evaluation_due(configuration, round_index)
+                        or configuration.credit_mode(round_index + 1) == "gae"
+                    ):
+                        with _release_segments(retired, segment_pool):
+                            pass
                     return updated
 
                 async def seal_graphs() -> None:
@@ -844,6 +886,7 @@ class _GroupOutcome:
 
 def _segment_objectives(
     model: RecipePolicy, pieces: Sequence[Segment], track_curriculum: bool, batch_size: int,
+    executor: ThreadPoolExecutor,
 ) -> tuple[list[list[Rollout[RecipeStep]]], JSONObject, list[CurriculumObservation], list[JSONValue]]:
     boundaries = []
     for piece in pieces:
@@ -852,7 +895,11 @@ def _segment_objectives(
                 raise ValueError("Truncated GAE trajectory lacks a bootstrap state")
             history = (piece.history_prefix + piece.steps)[-HISTORY_PREFIX:]
             boundaries.append((piece.next_decision, piece.next_critic_inputs, piece.character, history))
-    values = [value for chunk in batched(boundaries, batch_size, strict=False) for value in model.bootstrap_values(chunk)]
+    # One cohort for the normal horizon. Budget retirements can add extra boundaries.
+    values = [
+        value for chunk in batched(boundaries, batch_size, strict=False)
+        for value in model.bootstrap_values(chunk, executor=executor)
+    ]
     if len(values) != len(boundaries) or not all(map(isfinite, values)):
         raise ValueError("Invalid GAE bootstrap values")
     predictions = iter(values)
