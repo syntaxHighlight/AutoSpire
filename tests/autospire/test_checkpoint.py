@@ -269,7 +269,6 @@ def test_torch_checkpoint_resumes_moonlight_muon_update_exactly(tmp_path: Path) 
     import torch
     from torch import nn
 
-    from autospire.training._support import flatten_parameters
     from autospire.training.optimizing import make_optimizer
 
     configuration = TrainingConfig.from_json({
@@ -293,7 +292,7 @@ def test_torch_checkpoint_resumes_moonlight_muon_update_exactly(tmp_path: Path) 
     def save_round(current: int) -> CheckpointMetadata:
         return save_checkpoint(
             tmp_path, current, model_configuration=MODEL, vocabulary=VOCABULARY,
-            optimizer_configuration=configuration, weights=dict(flatten_parameters(model)),
+            optimizer_configuration=configuration, weights=model.state_dict(),
             optimizer_state=optimizer.state_tensors(),
             optimizer_updates=current,
         )

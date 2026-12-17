@@ -21,7 +21,7 @@ import torch
 
 from autospire.config import ModelConfig, TrainingConfig, integer, read_config
 from autospire.host_workers import host_workers
-from autospire.json_types import JSONObject
+from autospire.presets import PROJECT_CONFIG, preset_paths
 from autospire.training import online
 from autospire.training._support import Emit
 from kernels.torch_device import default_device
@@ -63,12 +63,6 @@ def positive(value: str) -> int:
     return n
 
 
-def use_round_schedule(fields: JSONObject) -> None:
-    """Drop streaming-only settings when reusing a training preset for a non-streaming benchmark."""
-    fields.update(rolloutSchedule="round", maxPolicyLag=0)
-    fields.pop("streamMicrobatchGroups", None)
-
-
 def profile_update(root: Path, target: int):
     """Instrument only the last excluded warmup update on the learner thread."""
     train = online.train_rloo
@@ -105,6 +99,7 @@ def _archive_outputs(root: Path, archive_root: Path) -> Path:
 def main(
     argv: Sequence[str] | None = None,
     *,
+    project_config: Path = PROJECT_CONFIG,
     emit: Emit = lambda _: None,
     diagnostics: AbstractContextManager[None] | None = None,
 ) -> None:
@@ -113,8 +108,8 @@ def main(
     parser.add_argument("mode", choices=modes)
     parser.add_argument("output", type=Path)
     parser.add_argument("candidate", nargs="?", type=Path, help="candidate directory for summarize-ab")
-    parser.add_argument("--model", type=Path, default=Path("configs/models/scene-20m-mingru-critic.yaml"))
-    parser.add_argument("--training", type=Path, default=Path("configs/training/rloo-all-characters.yaml"))
+    parser.add_argument("--model", type=Path, help="override the project model configuration")
+    parser.add_argument("--training", type=Path, help="override the project training configuration")
     parser.add_argument("--seed", type=int, help="override trainingSeed from training config")
     parser.add_argument("--concurrency", type=positive, help="override rolloutConcurrency from training config")
     parser.add_argument("--batch", type=positive, help="override rolloutBatchSize from training config")
@@ -130,14 +125,13 @@ def main(
     parser.set_defaults(timeline=False, profile_update=False, diagnostics=False)
     if diagnostics is None:
         parser.add_argument("--timeline", action="store_true", help="trace a separate online run, excluded from throughput")
-        parser.add_argument("--profile-update", action="store_true", help="profile last Lag 0 warmup update")
+        parser.add_argument("--profile-update", action="store_true", help="profile last warmup update")
         parser.add_argument("--diagnostics", action="store_true", help="instrument graph keys and learner update windows")
     else:
         parser.add_argument("--diagnostics", action="store_true", help="instrument graph keys and learner update windows")
-    parser.add_argument("--schedule", choices=("round", "streaming"), help="override rolloutSchedule from training config")
-    parser.add_argument("--lag", type=int, help="override maxPolicyLag from training config")
-    parser.add_argument("--microbatch", type=positive, help="override streamMicrobatchGroups from training config")
-    parser.add_argument("--objective", choices=("ppo", "cispo"), help="override policyObjective from training config")
+    parser.add_argument("--bootstrap-rounds", type=int, help="initial full-episode RLOO updates")
+    parser.add_argument("--rloo-every-rounds", type=int, help="RLOO period after bootstrap (0 for GAE only)")
+    parser.add_argument("--gae-horizon", type=positive, help="decisions collected per GAE environment")
     parser.add_argument("--fixed-openings", action="store_true", help="rotate characters without adaptive role sampling")
     if diagnostics is None:
         parser.add_argument("--games", type=positive, default=8)
@@ -168,6 +162,8 @@ def main(
         )))
         return
 
+    paths = preset_paths(project_config, model=args.model, training=args.training)
+    args.model, args.training = paths["model"], paths["training"]
     fields = read_config(args.training)
     if args.seed is None and "trainingSeed" in fields:
         args.seed = integer(fields, "trainingSeed", minimum=0)
@@ -175,12 +171,6 @@ def main(
         parser.error("provide --seed in [0, 2**63) or set trainingSeed in --training")
 
     if args.mode == "online":
-        if args.schedule is None:
-            args.schedule = str(fields.get("rolloutSchedule", "round"))
-        if args.lag is None:
-            args.lag = 0 if args.schedule == "round" else (
-                integer(fields, "maxPolicyLag", minimum=0) if "maxPolicyLag" in fields else 1
-            )
         if args.concurrency is None:
             args.concurrency = integer(fields, "rolloutConcurrency") if "rolloutConcurrency" in fields else 4
         if args.batch is None:
@@ -188,17 +178,13 @@ def main(
         if args.rounds is None:
             args.rounds = integer(fields, "rounds") if "rounds" in fields else 10
         if args.groups is None:
-            args.groups = integer(fields, "groupsPerRound") if args.schedule == "streaming" else 1
+            args.groups = integer(fields, "groupsPerRound")
         if args.timeline and args.profile_update:
             parser.error("--timeline requires online mode without --profile-update")
-        if args.profile_update and (args.lag or args.warmup < 1):
-            parser.error("--profile-update requires online Lag 0 with warmup")
+        if args.profile_update and args.warmup < 1:
+            parser.error("--profile-update requires at least one warmup round")
         if args.drain < 0 or not 0 <= args.warmup < args.rounds - args.drain:
             parser.error("warmup and drain must leave at least one measured round")
-        if args.schedule == "round" and args.lag != 0:
-            parser.error("round requires --lag 0")
-        if args.schedule == "streaming" and args.lag < 1:
-            parser.error("streaming requires --lag >= 1")
     else:
         if args.timeline or args.profile_update:
             parser.error("--timeline and --profile-update require online mode")
@@ -209,20 +195,16 @@ def main(
 
     fields.update(trainingSeed=args.seed, rolloutConcurrency=args.concurrency,
                   rolloutBatchSize=args.batch, onlineMaximumInFlight=args.concurrency)
-    if args.mode == "frozen" or args.schedule == "round":
-        use_round_schedule(fields)
-    else:
-        fields.update(rolloutSchedule=args.schedule, maxPolicyLag=args.lag)
     if args.mode == "online":
         if isinstance(evaluation := fields.get("evaluation"), dict):
             evaluation["everyRounds"] = args.rounds + 1
         if args.fixed_openings and isinstance(curriculum := fields.get("curriculum"), dict):
             curriculum.pop("roleSampling", None)
-        fields.update(rounds=args.rounds, groupsPerRound=args.groups, criticWarmupRounds=0)
-        if args.microbatch is not None:
-            fields["streamMicrobatchGroups"] = args.microbatch
-        if args.objective is not None:
-            fields["policyObjective"] = args.objective
+        fields.update(rounds=args.rounds, groupsPerRound=args.groups)
+        for key, value in (("bootstrapRounds", args.bootstrap_rounds), ("rlooEveryRounds", args.rloo_every_rounds),
+                           ("gaeHorizon", args.gae_horizon)):
+            if value is not None:
+                fields[key] = value
     config = TrainingConfig.from_json(fields)
     fields["trainingMemoryBudgetMiB"] = config.training_memory_budget_mib
     model = ModelConfig.from_json(read_config(args.model))
@@ -247,29 +229,20 @@ def main(
             summary = row.get("summary")
             cap_s = summary.get("capture_seconds", 0.0) if isinstance(summary, dict) else 0.0
             upd_s = summary.get("update_seconds", 0.0) if isinstance(summary, dict) else 0.0
-            ovl_s = row.get("capture_update_overlap_seconds", 0.0)
             rate = row.get("committed_policy_decisions_per_second", 0.0)
             decs = row.get("committed_policy_decisions", 0)
             interval = row.get("commit_interval_seconds", 0.0)
             elapsed = row.get("elapsed_seconds", 0.0)
             rss_mib = peak_rss_bytes() / 2**20
             extras: list[str] = []
-            if ovl_s:
-                extras.append(f"ovl={ovl_s:.2f}s")
             if isinstance(summary, dict):
-                mean_lag = summary.get("mean_group_lag")
-                max_lag = summary.get("max_group_lag")
-                if mean_lag is not None and max_lag is not None:
-                    extras.append(f"lag={mean_lag:.1f}/{max_lag}")
-                vt = summary.get("vtrace_episodes")
-                if vt:
-                    extras.append(f"vt={vt}")
+                extras.append(f"terminal={summary['terminal_runs']}")
                 vis = summary.get("critic_visible")
                 if isinstance(vis, dict) and vis.get("stored_rows"):
                     extras.append(f"vis={vis.get('reused_rows', 0)}/{vis['stored_rows']}")
             suffix = (" " + " ".join(extras)) if extras else ""
             print(
-                f"[bench] round {row['round']}/{args.rounds} "
+                f"[bench] round {row['round']}/{args.rounds} {row['credit_mode'].upper()} "
                 f"dec={decs} rate={rate:.1f}/s int={interval:.2f}s "
                 f"cap={cap_s:.2f}s upd={upd_s:.2f}s{suffix} "
                 f"elapsed={elapsed:.1f}s peak_rss={rss_mib:.0f}MiB",

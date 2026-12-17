@@ -76,10 +76,6 @@ def install(lib: ct.CDLL) -> None:
     ptr = ct.c_void_p
     lib.training_rollout_new.argtypes = [ptr, ct.POINTER(_Start), _Size, _Config]
     lib.training_rollout_new.restype = ptr
-    lib.training_rollout_extend.argtypes = [ptr, ct.POINTER(_Start), _Size]
-    lib.training_rollout_extend.restype = ct.c_bool
-    lib.training_rollout_release_slots.argtypes = [ptr, ct.POINTER(_Size), _Size]
-    lib.training_rollout_release_slots.restype = None
     lib.training_rollout_take.argtypes = [ptr, ct.POINTER(_Output), _Size, ct.c_uint64, ct.c_bool]
     lib.training_rollout_take.restype = ct.c_ssize_t
     lib.training_rollout_submit.argtypes = [ptr, ct.POINTER(_Sample), _Size]
@@ -228,32 +224,6 @@ class NativeRollout:
     @property
     def done(self) -> bool:
         return self._remaining == 0
-
-    def extend(self, starts: Sequence[tuple[str, str, int]]) -> None:
-        """Append slots without changing a leased root or a sealed trajectory."""
-        items = _starts(starts)
-        with self._borrow() as ptr:
-            if not self.lib.training_rollout_extend(ptr, items, len(items)):
-                raise EngineError(self.lib.training_error().decode())
-            with self._lifetime:
-                self._remaining += len(items)
-
-    def release_slots(self, slots: Sequence[int]) -> None:
-        """Release committed terminal trajectories back to the Rust frame budget."""
-        if not slots:
-            return
-        ids = (_Size * len(slots))(*slots)
-        with self._lifetime:
-            if self._closed:
-                return
-            self._active += 1
-        try:
-            self.lib.training_rollout_release_slots(self._ptr, ids, len(slots))
-        finally:
-            with self._lifetime:
-                self._active -= 1
-                if self._closed and not self._active:
-                    self._lifetime.notify_all()
 
     def take(self, width: int, wait_ms: float = 0., *, wait_for_first: bool = False) -> list[Root]:
         if width <= 0 or wait_ms < 0:

@@ -4,18 +4,16 @@ import argparse
 import asyncio
 from collections import Counter, defaultdict
 from contextlib import ExitStack, contextmanager
-from dataclasses import replace
 from pathlib import Path
-from threading import Event
 from time import perf_counter, thread_time
 from unittest.mock import patch
 
 import torch
 
 from autospire.bench_online import _summarize
-from autospire.benchmark import environment, save, use_round_schedule
+from autospire.benchmark import environment, save
 from autospire.config import ModelConfig, TrainingConfig, read_config
-from autospire.torch_model.recipe_runtime import RecipeActor
+from autospire.presets import preset_paths
 from autospire.training import online, rloo
 from autospire.training._support import memory_peak, reset_memory_peak
 from autospire.training.batching import RecipeTrainingMemory
@@ -68,7 +66,7 @@ class StageTimer:
         for method, label in (
             ("_prepare", "prepare"),
             ("_plan_recipe_update", "plan"),
-            ("_collect_critic_credit_and_targets", "targets"),
+            ("_gae_credit", "targets"),
             ("build_policy_advantages", "advantages"),
             ("compute_policy_scales", "scales"),
             ("_zero_all_grads", "zero_grad"),
@@ -94,102 +92,47 @@ class StageTimer:
         self.wrap(stack, optimizer, "step", "optimizer")
 
 
-def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path, factors, fusion, sync_stages):
+def replay(model, optimizer, groups, kwargs, path, factors, sync_stages):
     cuda = model.device.type == "cuda"
     sync = torch.cuda.current_stream(model.device).synchronize if cuda else None
 
     weights = cpu_copy(model.state_dict())
-    ema = cpu_copy(model.scene_ema_parameters())
+    ema = cpu_copy(model.scene_ema_parameters()) if kwargs["options"].difference_enabled else None
     opt = cpu_copy(optimizer.state_tensors())
     gradient_bytes = 4 * sum(p.numel() for p in model.parameters() if p.requires_grad)
     memory = model.training_memory(rloo.memory_active(), gradient_bytes)
-    if fusion and not memory.triton_attention:
-        raise ValueError("--fusion requires CUDA with Triton scene attention")
     plan = RecipeTrainingMemory.plan_scenes
     reference = None
-    reference_grad = None
     cases = []
 
     def restore():
         model.load_weights(weights)
-        model.load_scene_ema_parameters(ema)
+        if ema is not None:
+            model.load_scene_ema_parameters(ema)
         optimizer.load_state_tensors(opt)
 
-    def trial(scale, joint, *, audit=False, synchronize=False, eager=False):
-        nonlocal reference, reference_grad
+    def trial(scale, *, audit=False, synchronize=False):
+        nonlocal reference
         restore()
         timer = StageTimer(sync if synchronize else None)
-        stop = Event()
-        ready = Event()
-        calls = []
-
-        @torch.inference_mode()
-        def concurrent():
-            actor.model.scene.seal_cuda_graphs()
-            ready.set()
-            while not stop.is_set():
-                batch, packed, history = batches[len(calls) % len(batches)]
-                if history is not None:
-                    ids, recurrent, latest = history
-                    pool = actor.graphs.pool
-                    pool.recurrent.index_copy_(0, ids, recurrent)
-                    pool.latest.index_copy_(0, ids, latest)
-                sample(actor, batch, packed)
-                calls.append(len(batch))
 
         def scenes(self, shapes, *, resident_bytes, budget_bytes):
             return plan(self, shapes, resident_bytes=resident_bytes, budget_bytes=budget_bytes * scale)
 
-        gradients = []
-        publish = rloo._validate_and_publish
-
-        def record_gradients(*args, **kw):
-            gradients.append(
-                torch.cat(
-                    [
-                        (p.grad.detach() if p.grad is not None else torch.zeros_like(p)).flatten()
-                        for p in model.parameters()
-                        if p.requires_grad
-                    ]
-                )
-            )
-            return publish(*args, **kw)
-
         with ExitStack() as stack:
-            if eager:
-                # Preserve the attention backend, memory budget and logical PCGrad groups.
-                stack.enter_context(patch("autospire.torch_model.layers.use_scene_kernels", return_value=False))
-                stack.enter_context(patch("autospire.torch_model.scene_encoder.use_scene_kernels", return_value=False))
-                stack.enter_context(patch("autospire.torch_model.history.use_actor_kernels", return_value=False))
-            current = memory
-            if fusion:
-                stack.enter_context(patch.object(rloo, "_validate_and_publish", record_gradients))
-            else:
-                stack.enter_context(patch.object(RecipeTrainingMemory, "plan_scenes", scenes))
-            stack.enter_context(patch.object(model, "training_memory", lambda *_: current))
+            stack.enter_context(patch.object(RecipeTrainingMemory, "plan_scenes", scenes))
+            stack.enter_context(patch.object(model, "training_memory", lambda *_: memory))
             timer.instrument(stack, model, optimizer)
             if sync is not None:
                 sync()
                 reset_memory_peak()
-            future = None
-            try:
-                if joint:
-                    future = asyncio.run_coroutine_threadsafe(actor.run(concurrent), loop)
-                    if not ready.wait(10):
-                        raise TimeoutError("Actor replay did not start")
-                start = perf_counter()
-                options = kwargs.copy()
-                options["debug_validation"] = audit
-                options["calibrator"] = None
-                result = rloo.train_rloo(model, optimizer, groups, **options)
-                if sync is not None:
-                    with timer.stage("drain"):
-                        sync()
-                end = perf_counter()
-            finally:
-                stop.set()
-                if future is not None:
-                    future.result()
+            start = perf_counter()
+            options = {**kwargs, "debug_validation": audit, "calibrator": None}
+            result = rloo.train_rloo(model, optimizer, groups, **options)
+            if sync is not None:
+                with timer.stage("drain"):
+                    sync()
+            end = perf_counter()
         if not result.did_update:
             raise ValueError("Expected a real update")
         peak = memory_peak() if cuda else None
@@ -198,12 +141,12 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
             reference = delta
         row = dict(
             scale=scale,
-            joint=joint,
+            credit_mode=result.mode,
             start=start,
             end=end,
             seconds=end - start,
             sync_stages=synchronize,
-            eager_scene=eager,
+            audit=result.max_behavior_log_probability_error,
             stages=dict(timer.stages),
             thread_cpu=dict(timer.cpu),
             unattributed_seconds=end - start - sum(timer.stages.values()),
@@ -214,69 +157,33 @@ def replay(model, optimizer, groups, kwargs, actor, batches, loop, sample, path,
             decisions=result.policy_objective_decision_count,
             predicted=result.estimated_peak_active_bytes,
             peak=peak,
-            actor_batches=len(calls),
-            actor_requests=sum(calls),
             delta_relative=((delta - reference).norm() / reference.norm()).item(),
             cosine=torch.nn.functional.cosine_similarity(delta, reference, dim=0).item(),
         )
         if (visible := kwargs.get("visible_round")) is not None:
             row["critic_visible"] = visible.metrics()
-        if fusion:
-            (grad,) = gradients
-            grad = grad.cpu().double()
-            if reference_grad is None:
-                reference_grad = grad
-            row.update(
-                grad_relative=((grad - reference_grad).norm() / reference_grad.norm()).item(),
-                grad_cosine=torch.nn.functional.cosine_similarity(grad, reference_grad, dim=0).item(),
-                loss=result.loss,
-                pcgrad_ratio=result.difference_grad_effective_ratio,
-                audit=result.max_behavior_log_probability_error,
-            )
         cases.append(row)
         save(path / f"trial-{len(cases):02}.json", row)
         return row
 
     try:
         for scale in factors:
-            row = trial(scale, False)
+            row = trial(scale)
             if cuda and row["peak"] * 2 > torch.cuda.get_device_properties(model.device).total_memory * 0.8:
                 break
-            if not fusion and len(cases) > 1 and row["batches"] == cases[-2]["batches"]:
+            if len(cases) > 1 and row["batches"] == cases[-2]["batches"]:
                 break
         best = min(cases, key=lambda r: r["seconds"])["scale"]
-        trial(1, True)
-        trial(1, False)
-        if fusion:
-            # Always measure contention at the production setting even if a different
-            # factor wins a single exploratory run.
-            best = 1
-        if best != 1:
-            # The memory cutoff may skip the production shape in the sweep.
-            # Separate its first use (including compilation) from warm replays.
-            trial(best, False)
-            if fusion:
-                for _ in range(3):
-                    trial(best, False)
-            trial(best, True)
-        if fusion:
-            trial(best, False, audit=True)
-            trial(1, False, audit=True)
+        # Measure a warm reference, then audit the chosen plan outside the timed sweep.
+        trial(1)
+        trial(best, audit=True)
         if sync_stages:
-            # Replay the identical update once more, keeping barriers out of the throughput trials.
-            trial(best, False, synchronize=True)
-            if fusion:
-                trial(1, False, audit=True, eager=True)
-                if best != 8:
-                    # Keep the historical eight-group Kineto point separate
-                    # from all timed production replays.
-                    with profile_batch(path, filename="profile-8.json"):
-                        trial(8, False)
+            trial(best, synchronize=True)
     finally:
         restore()
 
 
-def profile_batch(path, *, filename="profile.json"):
+def profile_batch(path):
     original = rloo._differentiate_device_batch
     index = 0
 
@@ -299,7 +206,7 @@ def profile_batch(path, *, filename="profile.json"):
             covered += max(0.0, b - max(a, end))
             end = max(end, b)
         save(
-            path / filename,
+            path / "profile.json",
             dict(
                 host=seconds,
                 activities=len(spans),
@@ -319,63 +226,36 @@ def profile_batch(path, *, filename="profile.json"):
     return patch.object(rloo, "_differentiate_device_batch", measured)
 
 
-async def run(path, seed, groups, factors, fusion, sync_stages):
-    loop = asyncio.get_running_loop()
+async def run(path, seed, groups, factors, sync_stages, mode="rloo"):
     train = online.train_rloo
-    sample = RecipeActor._sample
-    batches = []
-    owner = None
-    count = 0
     index = 0
 
-    def collect(actor, batch, packed):
-        nonlocal owner, count
-        owner = actor
-        count += 1
-        if index == 1 and count in range(10, 90, 5):
-            # Replays outlive the live A/B slab leases and the resident History
-            # advances. Keep both inputs private for these contention trials.
-            replay_batch = packed
-            history = None
-            if packed.roots and packed.roots[0][1].slot is not None:
-                pool = actor.graphs.pool
-                slots = [item.slot for _, item, _, _ in packed.roots]
-                ids = torch.tensor(slots, device=pool.latest.device, dtype=torch.long)
-                history = ids, pool.recurrent.index_select(0, ids), pool.latest.index_select(0, ids)
-                if packed.static is not None:
-                    static = actor.graphs.prepare(packed.root_plan, slots, dedicated=True)
-                    assert static is not None
-                    replay_batch = replace(packed, static=static)
-            batches.append((batch, replay_batch, history))
-        return sample(actor, batch, packed)
-
     def update(model, optimizer, episodes, **kwargs):
-        nonlocal index, count
+        nonlocal index
         index += 1
-        count = 0
         if index == 2:
-            assert batches and owner is not None
-            replay(model, optimizer, episodes, kwargs, owner, batches, loop, sample, path, factors, fusion, sync_stages)
+            replay(model, optimizer, episodes, kwargs, path, factors, sync_stages)
             if model.device.type == "cuda":
                 with profile_batch(path):
                     return train(model, optimizer, episodes, **kwargs)
         return train(model, optimizer, episodes, **kwargs)
 
-    fields = read_config(Path("configs/training/rloo-all-characters.yaml"))
-    use_round_schedule(fields)
+    paths = preset_paths(model=None, training=None)
+    fields = read_config(paths["training"])
     fields.update(
         trainingSeed=seed,
         rounds=2,
         groupsPerRound=groups,
-        criticWarmupRounds=0,
+        bootstrapRounds=0,
+        rlooEveryRounds=int(mode == "rloo"),
         rolloutConcurrency=64,
         onlineMaximumInFlight=64,
         rolloutBatchSize=32,
     )
-    model = ModelConfig.from_json(read_config(Path("configs/models/scene-20m-mingru-critic.yaml")))
+    model = ModelConfig.from_json(read_config(paths["model"]))
     path.mkdir(parents=True)
     save(path / "setup.json", dict(environment=environment(), args=dict(seed=seed, timeline=True), training=fields))
-    with patch.object(RecipeActor, "_sample", collect), patch.object(online, "train_rloo", update):
+    with patch.object(online, "train_rloo", update):
         await online.train_configured_online(model, TrainingConfig.from_json(fields), path, emit=lambda _: None)
     if _summarize(path, 0)["updates"] != 2:
         raise ValueError("Expected two committed updates")
@@ -387,9 +267,7 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--groups", type=int, default=16)
     parser.add_argument("--factors", type=int, nargs="+", default=[1, 2, 4, 8, 16])
-    parser.add_argument("--fusion", action="store_true", help="keep logical batches and physical memory budget fixed")
+    parser.add_argument("--mode", choices=("rloo", "gae"), default="rloo")
     parser.add_argument("--sync-stages", action="store_true", help="add a separate synchronized stage breakdown")
     args = parser.parse_args()
-    if args.fusion:
-        args.factors = [1, 2, 4, 8, 16, 32]
-    asyncio.run(run(args.output, args.seed, args.groups, args.factors, args.fusion, args.sync_stages))
+    asyncio.run(run(args.output, args.seed, args.groups, args.factors, args.sync_stages, args.mode))

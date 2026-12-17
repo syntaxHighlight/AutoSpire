@@ -1,8 +1,9 @@
-"""Deterministic RLOO run targets and per-character ascension progression."""
+"""Deterministic training targets and per-character ascension progression."""
 
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from itertools import count, islice
 from math import ceil, isfinite, sqrt
 from random import Random
 from statistics import fmean, variance
@@ -63,6 +64,7 @@ class CurriculumState:
     _evaluation_size: int
     _training_seed: int
     _characters: tuple[_CharacterProgress, ...]
+    _gae_openings: int = 0
 
     @classmethod
     def initial(cls, configuration: TrainingConfig) -> Self:
@@ -82,23 +84,30 @@ class CurriculumState:
 
     def targets(self, round_number: int, groups: int) -> tuple[RunTarget, ...]:
         """Assign targets to a round's fresh groups using one-based round numbers."""
-        start = (round_number - 1) * groups
+        return tuple(islice(self._targets(round_number, (round_number - 1) * groups), groups))
+
+    def segment_targets(self, round_number: int) -> Iterator[RunTarget]:
+        """Consume a target only when a new game opens, never when one resumes."""
+        return self._targets(round_number, self._gae_openings)
+
+    def _targets(self, round_number: int, start: int) -> Iterator[RunTarget]:
         role_count = len(self._characters)
         if self._settings is None:
-            return tuple(self._characters[index % role_count].target for index in range(start, start + groups))
+            for index in count(start):
+                yield self._characters[index % role_count].target
+            return
 
         retention = Fraction(str(self._settings.retention_fraction))
         frontier_share = Fraction(str(self._settings.frontier_min_fraction)) / (1 - retention)
         weights = tuple(progress.sampling_weights() for progress in self._characters)
-        targets: list[RunTarget] = []
         sampling = self._settings.role_sampling
         if sampling is None:
             assignments = (
                 (index, index // role_count, index % role_count)
-                for index in range(start, start + groups)
+                for index in count(start)
             )
         else:
-            assignments = self._adaptive_assignments(sampling, round_number, groups)
+            assignments = self._adaptive_assignments(sampling, round_number)
         for index, visit, role in assignments:
             target = self._characters[role].target
             assert target.ascension is not None
@@ -114,11 +123,10 @@ class CurriculumState:
                         rng = Random((self._training_seed << 64) + index)
                         level = rng.choices(range(earlier_levels + 1), weights=weights[role])[0]
                         target = RunTarget(target.character, self._initial_ascension + level)
-            targets.append(target)
-        return tuple(targets)
+            yield target
 
     def _adaptive_assignments(
-        self, sampling: RoleSamplingConfig, round_number: int, groups: int,
+        self, sampling: RoleSamplingConfig, round_number: int,
     ) -> Iterator[tuple[int, int, int]]:
         roles = range(len(self._characters))
         scores = [progress.progress_score(sampling.groups_per_window) for progress in self._characters]
@@ -129,7 +137,7 @@ class CurriculumState:
         start = sum(visits)
         rng = Random(f"curriculum-role:{self._training_seed}:{round_number}")
         exploration = sampling.exploration_fraction
-        for index in range(start, start + groups):
+        for index in count(start):
             ages = [index + 1 - last_group for last_group in last_groups]
             total_age = sum(ages)
             weights = [
@@ -145,7 +153,17 @@ class CurriculumState:
         return tuple(character.target for character in self._characters)
 
     def observe(self, groups: Iterable[CurriculumObservation]) -> Self:
-        """Record assignments and verified results in fresh-group order."""
+        """A complete RLOO group provides both an assignment and an outcome."""
+        return self._observe(groups, grouped=True)
+
+    def observe_segments(self, openings: list[RunTarget], completed: Iterable[CurriculumObservation]) -> Self:
+        """Starts and completions can be separated by arbitrarily many updates."""
+        assigned = self.observe(CurriculumObservation(target, 0, 0) for target in openings)
+        state = assigned._observe(completed, grouped=False)
+        return replace(state, _gae_openings=self._gae_openings + len(openings))
+
+    def _observe(self, groups: Iterable[CurriculumObservation], *, grouped: bool) -> Self:
+        minimum = 2 if grouped else 1
         settings = self._settings
         if settings is None:
             return self
@@ -158,7 +176,7 @@ class CurriculumState:
         group_number = sum(progress.assigned_groups for progress in characters)
         sampling = settings.role_sampling
         for group in groups:
-            if sampling is None and group.verified < 2:
+            if sampling is None and group.verified < minimum:
                 continue
             target = group.target
             role = roles[target.character.upper().removeprefix("CHARACTER.")]
@@ -167,22 +185,23 @@ class CurriculumState:
             level = target.ascension - self._initial_ascension
             assert 0 <= level < len(progress.outcomes) and 0 <= group.wins <= group.verified
             outcomes = progress.outcomes
-            if group.verified >= 2:
+            if group.verified >= minimum:
                 recent = (*outcomes[level], (group.wins, group.verified))[-_RECENT_GROUPS:]
                 outcomes = (*outcomes[:level], recent, *outcomes[level + 1:])
             if sampling is None:
                 characters[role] = replace(progress, outcomes=outcomes)
             else:
-                group_number += 1
+                group_number += int(grouped)
                 history = progress.floor_history
                 if (
-                    group.verified >= 2 and group.mean_floors is not None
+                    group.verified >= minimum and group.mean_floors is not None
                     and target.ascension == progress.target.ascension
                 ):
                     recent_floors = (*history[-1], group.mean_floors)[-2 * sampling.groups_per_window:]
                     history = (*history[:-1], recent_floors)
                 characters[role] = replace(
-                    progress, outcomes=outcomes, assigned_groups=progress.assigned_groups + 1, last_group=group_number,
+                    progress, outcomes=outcomes, assigned_groups=progress.assigned_groups + int(grouped),
+                    last_group=group_number if grouped else progress.last_group,
                     floor_history=history,
                 )
         return replace(self, _characters=tuple(characters))
@@ -222,8 +241,9 @@ class CurriculumState:
 
     def to_json(self) -> JSONObject:
         if self._settings is None:
-            return {}
+            return {"gaeOpenings": self._gae_openings}
         data: JSONObject = {
+            "gaeOpenings": self._gae_openings,
             "progress": self.progress_json(),
             "observations": {
                 progress.target.character: {
@@ -249,10 +269,10 @@ class CurriculumState:
 
     @classmethod
     def from_json(cls, configuration: TrainingConfig, data: JSONObject) -> Self:
-        state = cls.initial(configuration)
+        state = replace(cls.initial(configuration), _gae_openings=integer(data, "gaeOpenings", minimum=0))
         settings = state._settings
         if settings is None:
-            if data:
+            if data.keys() - {"gaeOpenings"}:
                 raise ValueError("Fixed training cannot restore curriculum progress")
             return state
         progress = json_object(data.get("progress"), "curriculum.progress")
@@ -284,7 +304,7 @@ class CurriculumState:
                 groups: list[tuple[int, int]] = []
                 for group in window:
                     counts = json_object(group, f"curriculum.observations.{character}.{level}")
-                    verified = integer(counts, "verified", minimum=2)
+                    verified = integer(counts, "verified", minimum=1)
                     wins = integer(counts, "wins", minimum=0)
                     if wins > verified:
                         raise ValueError(f"Checkpoint curriculum wins exceed verified runs for {character} ascension {level}")

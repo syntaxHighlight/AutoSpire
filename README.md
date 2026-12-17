@@ -11,7 +11,7 @@
 
 先运行 `python3 vendor/spire-sim/tools/build_campaign.py` 构建主线模拟器。更新模拟器或版本资料后重新构建。已有完整构建缓存时可加 `--offline`。本次词表和动作语义改变，旧检查点需要重新训练。[设备验收与性能](reports/training-batch-validation-20261212.md)
 
-在线训练使用 Python 的 `autospire train`，以原生终局和分幕进度做整局 RLOO（HL-Gauss 特权 Critic、双时间尺度逐决策信用、分域熵正则与 PPO 裁剪，Moonlight Muon + 伴随 AdamW）。模型形状和训练参数分别配置。 [训练与恢复](docs/engine.md#整局-rloo-训练)
+在线训练使用 `autospire train`，按轮交替使用同种子整局 RLOO 与固定长度双时间尺度 GAE。两者共享策略、特权 Critic 和优化器。模型形状和训练参数分别配置。 [训练与恢复](docs/engine.md#同步-rloo-与-gae-训练)
 
 在 Colab 或其他机器部署时，先运行诊断采集核实原生引擎，随后启用 GPU 训练与跨会话检查点。 [Colab 与跨机训练](docs/colab.md)
 
@@ -35,8 +35,8 @@ uv run --project . --locked autospire train py-rloo-all-characters
 
 项目锁定 CPython 3.14.10t。默认示例写入 `.local/runs/train/py-rloo-all-characters`。首次运行 RLOO 时使用独立实验目录，从新的优化器状态开始。用兼容的模型结构、优化器与词表重跑同一实验目录可从最近完整检查点恢复。 [运行目录](docs/engine.md#运行目录)
 
-[五角色训练配置](configs/training/rloo-all-characters.yaml)每轮采集 16 个开局，每个开局 4 局。Rich 终端显示轮次和进度，实验目录下的 `events.jsonl` 是权威事件日志，本地零依赖 Web 面板通过 `autospire dashboard` 增量直读。 [训练配置和本地面板](docs/engine.md#整局-rloo-训练)
+[五角色训练配置](configs/training/rloo-all-characters.yaml)前 32 轮用 RLOO，之后每 7 轮 GAE 接 1 轮 RLOO。RLOO 采集 16 个开局各 4 局，GAE 让 96 个槽各采 192 个实质决策。默认按课程自适应分配角色，每 64 轮用相同的 32 个留出种子评估五个角色，共 160 局。Rich 终端显示轮次和进度，实验目录下的 `events.jsonl` 是权威事件日志，本地零依赖 Web 面板通过 `autospire dashboard` 增量直读。 [训练配置和本地面板](docs/engine.md#同步-rloo-与-gae-训练)
 
-Rust 模拟器提供[设备无关的训练批次](specs/rust-training-batches-20261212.md)。在线采样与训练重算共享轨迹中的数值输入。PyTorch 根据 `trainingMemoryBudgetMiB` 规划历史批和场景批。 [训练配置](docs/engine.md#整局-rloo-训练)
+Rust 模拟器提供[设备无关的训练批次](specs/rust-training-batches-20261212.md)。在线采样与训练重算共享轨迹中的数值输入。PyTorch 根据 `trainingMemoryBudgetMiB` 规划历史批和场景批。 [训练配置](docs/engine.md#同步-rloo-与-gae-训练)
 
 旧实验的历史测量口径与迁移验收见 [迁移验收记录](reports/python-mlx-migration-20261123.md) 与 [本地实验历史结论](reports/local-experiment-conclusions-20261201.md)。

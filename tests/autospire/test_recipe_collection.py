@@ -781,3 +781,130 @@ def test_native_settlement_drains_worker_before_cancellation(monkeypatch: pytest
         assert ledger.current.revision == "r1" and len(ledger.steps) == 1
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("ending", ["terminal", "interrupted", "cancelled"])
+def test_gae_slot_keeps_absolute_progress_refills_and_releases_after_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str,
+) -> None:
+    from autospire.rollouts.segments import HISTORY_PREFIX, SegmentCollector
+
+    options = EngineOptions(tmp_path)
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    opening_seeds = []
+    released = []
+    finished = []
+    histories = []
+    terminal_at = HISTORY_PREFIX + 3
+    entered = asyncio.Event()
+
+    class Session:
+        critic_move_vocabulary_id = "moves"
+        critic_move_count = 1
+        can_reuse = True
+
+        def __init__(self):
+            self.index = 0
+
+        def frame(self):
+            terminal = self.index == terminal_at
+            revision = f"r{self.index}"
+            body = RecipeWireReply.read(wire.RecipeReply(successors=[_frame(
+                revision, commands=0 if terminal else 2, combat=not terminal,
+                source=f"r{self.index - 1}" if self.index else None,
+            )]))
+            credit = None if terminal else CriticInputs(revision, None, None, None, None, None)
+            progress = wire.ExecutionProgress(change=Oneof(
+                field="delta", value=wire.ProgressByAct(floors_by_act=[1, 0, 0], bosses_by_act=[0, 0, 0]),
+            ))
+            return replace(
+                body, successors=(replace(body.successors[0], execution_progress=progress),), _critic_inputs=credit,
+            )
+
+        def begin_trajectory(self):
+            self.log = []
+
+        def record_behavior(self, logp):
+            self.log.append(logp)
+
+        def take_trajectory(self):
+            return self
+
+        def logps(self, steps):
+            assert len(steps) == len(self.log)
+            return tuple(self.log)
+
+        async def send_recipe_action(self, revision, route, selection):
+            assert revision == f"r{self.index}" and route == 1 and selection is None
+            self.index += 1
+            if self.index == terminal_at:
+                if ending == "cancelled":
+                    entered.set()
+                    await asyncio.Future()
+                if ending == "interrupted":
+                    raise recipe_collection.EngineError("lost simulator")
+            return EngineReply(self.frame(), b"", CommandTrace("action", self.index, "decision", 1, 0, 0, 0, None))
+
+    class Lease:
+        def __init__(self):
+            self.session = Session()
+
+        async def start_recipe_run(self, seed, vocabulary, **kwargs):
+            opening_seeds.append(seed)
+            effective = EffectiveStart(seed, "CHARACTER.IRONCLAD", 0, options.act_pool, rng_mode=options.rng_mode,
+                                       rng_implementation=NATIVE_RNG_IMPLEMENTATION)
+            return StartedRecipeRun(self.session.frame(), b"", CommandTrace("start_run", 0, "decision", 1, 0, 0, 0, None),
+                                    effective, False)
+
+        async def release(self, *, reuse):
+            released.append(reuse)
+
+    async def acquire(_pool):
+        return Lease()
+
+    class Actor:
+        async def __call__(self, run_id, decision, steps, seed, publish_prefix, **kwargs):
+            histories.append(len(steps))
+            return 1, None, -0.25
+
+        def finish(self, run_id):
+            finished.append(run_id)
+
+    async def capture():
+        async with RecipeCollector(options, 1, critic_inputs=True) as collector, SegmentCollector(
+            collector, vocabulary, concurrency=1, decision_budget=100, training_seed=437, debug_validation=True,
+        ) as segments:
+            first, = await segments.collect(Actor(), round_index=1, horizon=terminal_at - 1, targets=iter([None]))
+            assert first.next_decision is first.steps[-1].after
+            assert first.next_critic_inputs.revision == first.next_decision.revision
+            assert first.score == terminal_at / 191
+            end, refill = await segments.collect(Actor(), round_index=4, horizon=3, targets=iter([None]))
+            assert end.history_prefix == first.steps[-HISTORY_PREFIX:]
+            assert first.next_decision is end.steps[0].decision
+            assert end.critic_credit[0].score_before == first.score
+            assert end.outcome == ArchiveOutcome("defeat", "run_ended_defeat")
+            assert end.next_decision is end.next_critic_inputs is None and not end.budget_exhausted
+            assert not refill.history_prefix and refill.critic_credit[0].score_before == 1 / 191
+            assert len(end.steps) == 1 and len(refill.steps) == 2
+            assert finished == [first.run_id, first.run_id, refill.run_id]
+
+    async def cancel():
+        async with asyncio.TaskGroup() as tasks:
+            task = tasks.create_task(capture())
+            await asyncio.wait_for(entered.wait(), timeout=3)
+            task.cancel()
+        assert task.cancelled()
+
+    monkeypatch.setattr(EnginePool, "acquire", acquire)
+    if ending == "cancelled":
+        asyncio.run(cancel())
+        assert released == [False] and len(finished) == 2
+    elif ending == "interrupted":
+        with pytest.raises(ExceptionGroup) as error:
+            asyncio.run(capture())
+        assert isinstance(error.value.exceptions[0], recipe_collection.EngineError)
+        assert released == [False] and len(finished) == 2
+    else:
+        asyncio.run(capture())
+        assert histories[-3:] == [HISTORY_PREFIX, 0, 1]
+        assert released == [True, False] and len(set(opening_seeds)) == 2

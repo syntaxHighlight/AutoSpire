@@ -1,4 +1,4 @@
-"""Shared setup for online RLOO training."""
+"""Shared setup for synchronous online training."""
 
 from __future__ import annotations
 
@@ -20,16 +20,11 @@ from kernels.torch_device import cuda_active
 _MIB = 1024 * 1024
 _EMA_PREFIX = "scene_encoder_ema."
 type Emit = Callable[[JSONValue], None]
-type WeightSnapshot = tuple[tuple[str, torch.Tensor], ...]
 
 
 def materialize() -> None:
     if cuda_active():
         torch.cuda.current_stream().synchronize()
-
-
-def flatten_parameters(model: nn.Module) -> WeightSnapshot:
-    return tuple((name, value.detach().clone()) for name, value in model.state_dict().items())
 
 
 _round_peak_bytes = 0

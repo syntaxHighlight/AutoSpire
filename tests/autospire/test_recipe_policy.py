@@ -761,7 +761,7 @@ def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_param
     group = (Rollout(steps, 1, observed), Rollout(steps[:1], 0, observed[:1]))
     optimizer = SGD(model.parameters(), lr=0.01)
     budget_bytes = memory_active() + (128 << 20)
-    metrics = train_rloo(model, optimizer, (group,), options=RLOOOptions(), debug_validation=True,
+    metrics = train_rloo(model, optimizer, (group,), options=RLOOOptions(difference_weight=1.0), debug_validation=True,
                          training_memory_budget_bytes=budget_bytes)
     assert metrics.did_update and metrics.difference_decision_count == 3
     assert metrics.policy_loss == pytest.approx(-observed[1] / 3, abs=1e-4)
@@ -1147,14 +1147,14 @@ def test_bf16_frozen_batches_match_single_scores_across_reordered_boundaries() -
     assert metrics["online_input_buckets"] == {"rows=3072,segments=32": 2, "rows=128,segments=1": 2}
 
 
-@pytest.mark.parametrize(("choice", "credit", "audit_tie"), [
-    (False, 0.0, False),
-    (True, 0.0, False),
-    (True, 0.6, False),
-    (True, 0.0, True),
+@pytest.mark.parametrize(("choice", "gae", "audit_tie"), [
+    (False, False, False),
+    (True, False, False),
+    (True, True, False),
+    (True, False, True),
 ])
-def test_rloo_updates_non_expert_parameters_with_clipping_and_audit_tie(
-    choice: bool, credit: float, audit_tie: bool,
+def test_policy_updates_non_expert_parameters_with_clipping_and_audit_tie(
+    choice: bool, gae: bool, audit_tie: bool,
 ) -> None:
     from torch.optim import AdamW
 
@@ -1184,7 +1184,7 @@ def test_rloo_updates_non_expert_parameters_with_clipping_and_audit_tie(
         critic_credit=(CriticCreditStep(0.0, False, 0),) * len(steps),
     ) for reward in ((0.7, 0.7) if audit_tie else (0.7, 0.3)))
     options = RLOOOptions(difference_weight=0.0 if audit_tie else 0.5, critic_value_weight=0.5,
-                          critic_credit_weight=credit, max_grad_norm=0.04)
+                          mode="gae" if gae else "rloo", max_grad_norm=0.04)
 
     optimizer = AdamW(model.parameters(), lr=0.01, weight_decay=0.1)
     # Seed momentum on every parameter without altering model weights so omitted branches still receive an update.
@@ -1200,7 +1200,7 @@ def test_rloo_updates_non_expert_parameters_with_clipping_and_audit_tie(
                 param.copy_(before[name])
 
     metrics = train_rloo(
-        model, optimizer, (episodes,), options=options, debug_validation=audit_tie,
+        model, optimizer, [(ep,) for ep in episodes] if gae else (episodes,), options=options, debug_validation=audit_tie,
         training_memory_budget_bytes=memory_active() + (128 << 20),
     )
     assert metrics.did_update
@@ -1826,7 +1826,7 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     from autospire.config import MOONLIGHT_MUON_KIND, CharacterExpertsConfig
     from autospire.critic_inputs import CriticInputs
     from autospire.json_types import JSONObject
-    from autospire.training._support import _optimizer, _training_optimizer_state, flatten_parameters
+    from autospire.training._support import _optimizer, _training_optimizer_state
     from autospire.training.checkpoint import load_latest_checkpoint, save_checkpoint
     from autospire.training.critic_credit import CriticCreditStep
     from autospire.training.optimizing import make_optimizer
@@ -1913,7 +1913,7 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     saved = save_checkpoint(
         tmp_path, 1, model_configuration={"test": True}, vocabulary={"id": "v"},
         optimizer_configuration=opt_config,
-        weights=dict(flatten_parameters(model)),
+        weights=model.state_dict(),
         optimizer_state=_training_optimizer_state(model, optimizer),
         optimizer_updates=1,
     )
@@ -1959,12 +1959,13 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
         for k in prev_s:
             np.testing.assert_array_equal(after_s[k], prev_s[k])
 
-    # Round 4: Multi-epoch PPO update (update_epochs=2) with absent Defect keeps Defect untouched across both epochs.
+    # Round 4: Switching to independent GAE segments must leave the absent Defect expert untouched.
     defect_before_r4, defect_state_before_r4 = snapshot_expert("Defect")
+    segments = make_group("CHARACTER.IRONCLAD", (1.0, 0.0)) + make_group("CHARACTER.SILENT", (0.2, 0.9))
     metrics4 = train_rloo(
-        model, optimizer, [make_group("CHARACTER.IRONCLAD", (1.0, 0.0)), make_group("CHARACTER.SILENT", (0.2, 0.9))],
+        model, optimizer, [(segment,) for segment in segments],
         options=RLOOOptions(
-            difference_weight=0.5, critic_value_weight=0.5, ppo_clip_epsilon=0.2, update_epochs=2,
+            difference_weight=0.5, critic_value_weight=0.5, mode="gae",
             behavior_log_probability_tolerance=5e-3,
         ),
         training_memory_budget_bytes=2 * 1024**3, debug_validation=True,
@@ -2071,7 +2072,7 @@ def test_root_batch_shares_one_column_upload_and_rebinds_on_replay(backend: str,
         assert root.history is not None and root.history.records is not None
         columns = root.uploaded
         assert columns is not None and columns is root.history.uploaded
-        assert root.sampling.draws is not None
+        assert root.actions is not None and root.sampling.draws is not None
         uniforms, starts = root.sampling.draws
         assert starts.tolist() == list(root.actions.root_starts)
         assert uniforms.tolist() == plan.sampling.uniforms.tolist()

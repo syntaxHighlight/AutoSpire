@@ -26,9 +26,9 @@ _UI_HTML_PATH = Path(__file__).with_name("dashboard_ui.html")
 _CONFIG_FIELDS = (
     "rounds", "groups_per_round", "group_size", "rollout_concurrency",
     "optimizer", "training_seed", "learning_rate", "character",
-    "ascension", "max_policy_lag", "rollout_characters", "critic_move_count", "critic_bins",
-    "critic_value_weight", "critic_credit_weight", "difference_weight", "difference_grad_cap",
-    "ppo_clip_epsilon", "update_epochs", "policy_reduction", "advantage_norm_floor",
+    "ascension", "rollout_characters", "critic_move_count", "critic_bins",
+    "critic_value_weight", "difference_weight", "difference_grad_cap",
+    "bootstrap_rounds", "rloo_every_rounds", "gae_horizon", "policy_reduction", "advantage_norm_floor",
     "combat_entropy_weight", "between_combat_entropy_weight", "logit_softcap",
 )
 
@@ -44,8 +44,7 @@ _OPTIMIZATION_FIELDS = (
     ("policy_loss", "opt/policy_loss"),
     ("difference_loss", "opt/difference_loss"),
     ("gradient_norm", "opt/gradient_norm"),
-    ("ppo_clip_fraction", "opt/ppo_clip_fraction"),
-    ("approx_kl", "opt/approx_kl"),
+    ("clip_scale", "opt/clip_scale"),
     ("difference_grad_cos", "opt/difference_grad_cos"),
     ("difference_grad_conflict_fraction", "opt/difference_grad_conflict"),
     ("difference_grad_raw_ratio", "opt/difference_grad_raw_ratio"),
@@ -66,8 +65,6 @@ _SIGNAL_FIELDS = (
     ("combat_mean_prob", "signal/combat_mean_prob"),
     ("between_combat_mean_prob", "signal/between_combat_mean_prob"),
     ("mean_within_group_score_sd", "signal/within_group_sd"),
-    ("mean_abs_advantage", "signal/mean_abs_advantage"),
-    ("nonzero_advantage_fraction", "signal/nonzero_advantage"),
 )
 
 
@@ -287,17 +284,26 @@ class _RunCache:
         for src, dst in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS):
             values[dst] = _finite(summary.get(src))
 
-        for source, prefix in (("credit_diagnostics", "credit"), ("policy_lag_diagnostics", "lag")):
-            buckets = summary.get(source)
-            if isinstance(buckets, dict):
-                for bucket, metrics in buckets.items():
-                    if isinstance(metrics, dict):
-                        for name, metric in metrics.items():
-                            if isinstance(metric, dict):
-                                for field_name, value in metric.items():
-                                    values[f"{bucket}/{name}/{field_name}"] = _finite(value)
-                            else:
-                                values[f"{prefix}/{bucket}/{name}"] = _finite(metric)
+        buckets = summary.get("credit_diagnostics")
+        if isinstance(buckets, dict):
+            for bucket, metrics in buckets.items():
+                if isinstance(metrics, dict):
+                    for name, metric in metrics.items():
+                        if isinstance(metric, dict):
+                            for field_name, value in metric.items():
+                                values[f"{bucket}/{name}/{field_name}"] = _finite(value)
+                        else:
+                            values[f"credit/{bucket}/{name}"] = _finite(metric)
+
+        mode = event.get("credit_mode")
+        if mode in ("rloo", "gae"):
+            values[f"mode/{mode}/decisions"] = _finite(event.get("committed_policy_decisions"))
+            values[f"mode/{mode}/throughput"] = _finite(event.get("committed_policy_decisions_per_second"))
+            # RLOO counts episodes, while GAE counts policy decisions.
+            for metric in ("mean_abs_advantage", "nonzero_advantage_fraction"):
+                values[f"mode/{mode}/{metric}"] = _finite(summary.get(metric))
+        for metric in ("terminal_runs", "truncated_segments", "budget_exhausted"):
+            values[f"sys/{metric}"] = _finite(summary.get(metric))
 
         eligible = _finite(event.get("eligible_groups", summary.get("eligible_groups")))
         tied = _finite(summary.get("tied_groups"))
@@ -308,8 +314,6 @@ class _RunCache:
         values["sys/round_interval_s"] = _finite(event.get("commit_interval_seconds"))
         values["sys/capture_s"] = _finite(summary.get("capture_seconds"))
         values["sys/update_s"] = _finite(summary.get("update_seconds"))
-        values["sys/mean_group_lag"] = _finite(summary.get("mean_group_lag"))
-        values["sys/max_group_lag"] = _finite(summary.get("max_group_lag"))
         gpu = summary.get("gpu")
         if isinstance(gpu, dict):
             for field_name in _GPU_FIELDS:
@@ -363,6 +367,8 @@ class _RunCache:
 
         self.latest_kpi = {
             "round": step,
+            "credit_mode": mode if mode in ("rloo", "gae") else None,
+            "terminal_runs": values.get("sys/terminal_runs"),
             "mean_floors": values.get("core/mean_floors"),
             "max_floors": values.get("core/max_floors"),
             "win_rate": values.get("core/win_rate"),

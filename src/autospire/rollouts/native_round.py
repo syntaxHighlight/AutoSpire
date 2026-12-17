@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from math import ceil
@@ -109,20 +109,11 @@ def _starts(lanes: Sequence[_Lane]) -> list[tuple[str, str, int]]:
     return [(lane.plan.start.character, lane.plan.start.seed, lane.plan.start.ascension) for lane in lanes]
 
 
-@dataclass(slots=True)
-class Stream:
-    refills: AsyncIterator[Sequence[GrpoGroupPlan]]
-    on_slot_finished: Callable[[], None]
-    on_sealed: Callable[[GrpoGroupPlan, list[tuple[_Attempt, str | None]]], None]
-    on_release_ready: Callable[[Callable[[Sequence[str]], None]], None] | None = None
-
-
 async def capture(
     plans: Sequence[GrpoGroupPlan], vocabulary: RecipeVocabulary, actor: RecipeActor, *,
     capacity: int, timeout: float, budget: int, critic: tuple[str, int] | None,
     audit: bool, executor: ThreadPoolExecutor, on_finished: Callable[[int], None] | None,
     on_producers: Callable[[int], None] | None, finish: Callable[[str], None] | None,
-    stream: Stream | None = None,
 ) -> tuple[dict[str, tuple[_Attempt, str | None]], JSONObject]:
     lanes = [_Lane(plan, slot) for plan in plans for slot in plan.slots]
     assert isinstance(vocabulary.message, InstalledVocabulary)
@@ -133,21 +124,11 @@ async def capture(
     )
     loop = asyncio.get_running_loop()
     completed: dict[str, tuple[_Attempt, str | None]] = {}
-    slot_by_run_id: dict[str, int] = {}
-    if stream is not None and stream.on_release_ready is not None:
-        def release_runs(run_ids: Sequence[str]) -> None:
-            slots = [slot_by_run_id.pop(rid) for rid in run_ids if rid in slot_by_run_id]
-            if slots:
-                engine.release_slots(slots)
-
-        stream.on_release_ready(release_runs)
-
     # Only leased nonterminal slots need feedback. The hot decision loop runs on
     # direct OS threads (take -> settle -> actor -> engine.submit) and only wakes
-    # asyncio when a slot/group completes, the round ends, or an error occurs.
+    # asyncio when a slot completes, the round ends, or an error occurs.
     cond = Condition()
     leased = finished = in_flight = 0
-    accepting = stream is not None
     drain_producers = min(capacity, len(lanes))
     error: BaseException | None = None
     stop_requested = False
@@ -181,57 +162,20 @@ async def capture(
             in_flight -= 1
             cond.notify_all()
 
-    async def refill(source: Stream) -> None:
-        nonlocal accepting, drain_producers
-        try:
-            async for new_plans in source.refills:
-                added = [_Lane(plan, slot) for plan in new_plans for slot in plan.slots]
-                with cond:
-                    engine.extend(_starts(added))
-                    lanes.extend(added)
-                    target = min(capacity, len(lanes) - finished)
-                    raise_to = target if target > drain_producers else None
-                    if raise_to is not None:
-                        drain_producers = raise_to
-                    cond.notify_all()
-                if raise_to is not None:
-                    actor.set_producers(raise_to)
-        except BaseException as exc:
-            record_error(exc)
-            raise
-        finally:
-            with cond:
-                accepting = False
-                target = min(capacity, len(lanes) - finished)
-                shrink_to = target if target < drain_producers else None
-                if shrink_to is not None:
-                    drain_producers = shrink_to
-                cond.notify_all()
-            if shrink_to is not None:
-                actor.set_producers(shrink_to)
-                if on_producers is not None:
-                    on_producers(shrink_to)
-
     def handle_ended(ended: list[tuple[Root, _Attempt]]) -> None:
         try:
             for root, result in ended:
                 lane = lanes[root.slot]
                 name = lane.slot.run_id
                 completed[name] = result, root.retry_reason
-                if stream is not None:
-                    slot_by_run_id[name] = root.slot
                 if finish is not None:
                     finish(name)
                 lane.finished = True
+                lane.ledger = None
+                lane.sample = None
+                lane.prefixes.clear()
                 if on_finished is not None:
                     on_finished(len(completed))
-                if stream is not None:
-                    lane.ledger = None
-                    lane.sample = None
-                    lane.prefixes.clear()
-                    plan = lane.plan
-                    if all(slot.run_id in completed for slot in plan.slots):
-                        stream.on_sealed(plan, [completed.pop(slot.run_id) for slot in plan.slots])
         except BaseException as exc:  # noqa: BLE001 - Propagate callback error to capture().
             record_error(exc)
 
@@ -322,7 +266,7 @@ async def capture(
                 with cond:
                     if error is not None or stop_requested:
                         break
-                    if not accepting and engine.done:
+                    if engine.done:
                         if in_flight == 0:
                             break
                         cond.wait()
@@ -347,14 +291,12 @@ async def capture(
                     if root.failure is not None or root.view.outcome:
                         actor.release_slot(lanes[root.slot].slot.run_id)
                         terminal += 1
-                        if stream is not None:
-                            loop.call_soon_threadsafe(stream.on_slot_finished)
                 with cond:
                     leased += len(batch) - terminal
                     finished += terminal
                     remaining = len(lanes) - finished
                     shrink_to: int | None = None
-                    if terminal and not accepting and remaining < drain_producers:
+                    if terminal and remaining < drain_producers:
                         drain_producers = remaining
                         shrink_to = remaining
                 if shrink_to is not None:
@@ -375,21 +317,13 @@ async def capture(
         finally:
             loop.call_soon_threadsafe(_set_done, error)
 
-    refill_task: asyncio.Task[None] | None = None
     take_thread = Thread(target=take_loop, name="autospire-take", daemon=True)
     take_thread.start()
     try:
-        if stream is not None:
-            refill_task = asyncio.create_task(refill(stream))
         await done_future
-        if refill_task is not None:
-            await refill_task
         await asyncio.to_thread(take_thread.join)
         return completed, dict(engine.stats())
     finally:
-        if refill_task is not None and not refill_task.done():
-            refill_task.cancel()
-            await asyncio.gather(refill_task, return_exceptions=True)
         with cond:
             stop_requested = True
             cond.notify_all()

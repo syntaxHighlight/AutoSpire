@@ -1,4 +1,4 @@
-"""Validation for the current scene-model and RLOO configuration."""
+"""Validation for scene-model and synchronous training configurations."""
 
 import os
 from dataclasses import dataclass
@@ -504,6 +504,31 @@ def _rollout_characters(value: JSONValue, default: str) -> tuple[str, ...]:
     return tuple(characters)
 
 
+_TRAINING_CONFIG_FIELDS = frozenset({
+    "rounds", "groupsPerRound", "groupSize", "trainingSeed", "bootstrapRounds", "rlooEveryRounds", "gaeHorizon",
+    "rolloutCharacters", "curriculum", "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWaitMilliseconds",
+    "rolloutBatchWorkLimit", "onlineMaximumInFlight", "trainingMemoryBudgetMiB", "behaviorLogProbabilityTolerance",
+    "optimizer", "learningRate", "criticLearningRateMultiplier", "adamBetas", "adamEpsilon", "adamBiasCorrection",
+    "muonMomentum", "muonNesterov", "muonNsSteps", "weightDecay", "maxGradNorm", "learningRateSchedule",
+    "warmupUpdates", "decayUpdates", "minLearningRateRatio", "policyReduction", "advantageNormFloor",
+    "combatEntropyWeight", "betweenCombatEntropyWeight", "criticValueWeight", "criticValueReduction",
+    "combatLambda", "betweenCombatLambda", "differenceWeight", "differenceGradCap", "sceneEncoderEmaDecay",
+    "engine", "evaluation",
+})
+
+
+def credit_mode(round_index: int, bootstrap_rounds: int, rloo_every_rounds: int) -> Literal["rloo", "gae"]:
+    """Select a batch from its one-based round number, including after a restart."""
+    if type(round_index) is not int or round_index < 1:
+        raise ValueError("round_index must be a positive integer")
+    if type(bootstrap_rounds) is not int or bootstrap_rounds < 0:
+        raise ValueError("bootstrapRounds must be a nonnegative integer")
+    if type(rloo_every_rounds) is not int or rloo_every_rounds < 0:
+        raise ValueError("rlooEveryRounds must be a nonnegative integer")
+    offset = round_index - bootstrap_rounds
+    return "rloo" if offset <= 0 or (rloo_every_rounds and offset % rloo_every_rounds == 0) else "gae"
+
+
 @dataclass(frozen=True, slots=True)
 class TrainingConfig:
     fields: JSONObject
@@ -512,9 +537,15 @@ class TrainingConfig:
     training_memory_budget_mib: int
     rollout_characters: tuple[str, ...]
     curriculum: CurriculumConfig | None
+    bootstrap_rounds: int
+    rloo_every_rounds: int
+    gae_horizon: int
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> TrainingConfig:
+        unknown = sorted(set(fields) - _TRAINING_CONFIG_FIELDS)
+        if unknown:
+            raise ValueError(f"Unknown training fields: {', '.join(unknown)}")
         engine = json_object(fields.get("engine"), "engine")
         mode = require_rng_mode(engine.get("rngMode", EXACT_RNG_MODE))
         if engine.get("rngImplementation", NATIVE_RNG_IMPLEMENTATION) != NATIVE_RNG_IMPLEMENTATION:
@@ -528,53 +559,14 @@ class TrainingConfig:
         }
         evaluation = fields.get("evaluation")
         integer(fields, "rounds")
-        groups = integer(fields, "groupsPerRound")
-        group_size = integer(fields, "groupSize", minimum=2)
-        concurrency = integer(fields, "rolloutConcurrency")
-        max_policy_lag = integer(fields, "maxPolicyLag", 0, minimum=0)
-        schedule = fields.get("rolloutSchedule", "round")
-        if schedule not in ("round", "streaming"):
-            raise ValueError("rolloutSchedule must be round or streaming")
-        if schedule == "round" and max_policy_lag != 0:
-            raise ValueError("round rolloutSchedule requires maxPolicyLag 0 (use streaming for async lag)")
-        if schedule == "streaming":
-            if max_policy_lag < 1:
-                raise ValueError("streaming requires maxPolicyLag of at least 1")
-            if concurrency % group_size or concurrency < group_size:
-                raise ValueError("streaming requires rolloutConcurrency to be a positive multiple of groupSize")
-        policy_objective = string(fields, "policyObjective", "cispo")
-        if policy_objective not in ("ppo", "cispo"):
-            raise ValueError("policyObjective must be ppo or cispo")
-        update_epochs = integer(fields, "updateEpochs", 1, minimum=1)
-        ppo_clip_epsilon = real(fields, "ppoClipEpsilon") if fields.get("ppoClipEpsilon") is not None else None
-        if ppo_clip_epsilon is not None and ppo_clip_epsilon <= 0:
-            raise ValueError("ppoClipEpsilon must be positive")
-        cispo_clip_high = real(fields, "cispoClipHigh") if fields.get("cispoClipHigh") is not None else None
-        if cispo_clip_high is not None and cispo_clip_high <= 0:
-            raise ValueError("cispoClipHigh must be positive")
-        has_clip_bound = (
-            ppo_clip_epsilon is not None
-            or (policy_objective == "cispo" and cispo_clip_high is not None)
-        )
-        if (max_policy_lag > 0 or update_epochs > 1) and not has_clip_bound:
-            raise ValueError("maxPolicyLag > 0 or updateEpochs > 1 requires a positive ppoClipEpsilon")
-        vtrace_rho_bar = real(fields, "vtraceRhoBar") if fields.get("vtraceRhoBar") is not None else None
-        if vtrace_rho_bar is not None and vtrace_rho_bar <= 0:
-            raise ValueError("vtraceRhoBar must be positive")
-        vtrace_c_bar = real(fields, "vtraceCBar") if fields.get("vtraceCBar") is not None else None
-        if vtrace_c_bar is not None:
-            if vtrace_c_bar <= 0:
-                raise ValueError("vtraceCBar must be positive")
-            if vtrace_rho_bar is None:
-                raise ValueError("vtraceCBar requires vtraceRhoBar")
-        if fields.get("vtraceMinLag") is not None:
-            integer(fields, "vtraceMinLag", minimum=0)
-        if fields.get("streamMicrobatchGroups") is not None:
-            if schedule != "streaming":
-                raise ValueError("streamMicrobatchGroups requires rolloutSchedule streaming")
-            microbatch = integer(fields, "streamMicrobatchGroups", minimum=1)
-            if microbatch > groups:
-                raise ValueError("streamMicrobatchGroups must not exceed groupsPerRound")
+        integer(fields, "groupsPerRound")
+        integer(fields, "groupSize", minimum=2)
+        integer(fields, "rolloutConcurrency")
+        bootstrap_rounds = integer(fields, "bootstrapRounds", 0, minimum=0)
+        rloo_every_rounds = integer(fields, "rlooEveryRounds", 1, minimum=0)
+        gae_horizon = integer(fields, "gaeHorizon", 192)
+        if not real(fields, "criticValueWeight", 0.5):
+            raise ValueError("criticValueWeight must be positive")
         if real(fields, "sceneEncoderEmaDecay", 0.98) >= 1:
             raise ValueError("sceneEncoderEmaDecay must be in [0, 1)")
         memory_budget_mib = _training_budget_mib(fields)
@@ -585,7 +577,7 @@ class TrainingConfig:
                 integer(fields, key)
         if fields.get("rolloutBatchWaitMilliseconds") is not None:
             integer(fields, "rolloutBatchWaitMilliseconds", minimum=0)
-        real(fields, "differenceWeight", 1.0)
+        real(fields, "differenceWeight", 0.0)
         real(fields, "differenceGradCap", 0.2)
         if not real(fields, "behaviorLogProbabilityTolerance"):
             raise ValueError("behaviorLogProbabilityTolerance must be positive")
@@ -612,7 +604,7 @@ class TrainingConfig:
             if not isinstance(seeds, list) or not seeds or not all(isinstance(seed, str) for seed in seeds):
                 raise ValueError("evaluation.seeds must be a nonempty seed list or an object with prefix and count")
             normalized = [normalize_seed(seed) for seed in cast(list[str], seeds)]
-            if len(normalized) != len(set(normalized)) or any(not seed or seed.startswith("GRP-") for seed in normalized):
+            if len(normalized) != len(set(normalized)) or any(not seed or seed.startswith(("GRP-", "GAE-")) for seed in normalized):
                 raise ValueError("evaluation.seeds need distinct nonempty held-out seeds")
         characters = _rollout_characters(fields.get("rolloutCharacters"), string(engine, "character"))
         curriculum = None
@@ -620,23 +612,17 @@ class TrainingConfig:
             if evaluation_object is None:
                 raise ValueError("curriculum requires a configured evaluation")
             curriculum = CurriculumConfig.from_json(json_object(curriculum_fields, "curriculum"), ascension or 0)
-        return cls(fields, engine, evaluation_object, memory_budget_mib, characters, curriculum)
+        return cls(
+            fields, engine, evaluation_object, memory_budget_mib, characters, curriculum,
+            bootstrap_rounds, rloo_every_rounds, gae_horizon,
+        )
 
     @property
     def engine_ascension(self) -> int | None:
         return _optional_integer(self.engine, "ascension", minimum=0)
 
-    @property
-    def max_policy_lag(self) -> int:
-        return integer(self.fields, "maxPolicyLag", 0, minimum=0)
-
-    @property
-    def rollout_schedule(self) -> str:
-        return string(self.fields, "rolloutSchedule", "round")
-
-    @property
-    def stream_microbatch_groups(self) -> int | None:
-        return _optional_integer(self.fields, "streamMicrobatchGroups", minimum=1)
+    def credit_mode(self, round_index: int) -> Literal["rloo", "gae"]:
+        return credit_mode(round_index, self.bootstrap_rounds, self.rloo_every_rounds)
 
     def optimizer_configuration(self) -> JSONObject:
         return _optimizer_configuration(self.fields)

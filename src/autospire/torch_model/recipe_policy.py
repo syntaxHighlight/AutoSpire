@@ -36,6 +36,7 @@ from autospire.json_types import JSONObject
 from autospire.recipes import DecisionRecipes, RecipeChoice, RecipeError
 from autospire.representation.packing import (
     PackedActionBatch,
+    PackedCriticAnchors,
     PackedScenePlan,
     PackedSettledBatch,
     PackedSuccessorPlan,
@@ -78,7 +79,7 @@ from kernels.torch_scene_attention import (
     packed_scene_readout_uses_padding,
 )
 
-from .critic import CriticHead, PreparedCriticBatch
+from .critic import CriticHead, PreparedCriticBatch, hl_gauss_expected_value
 from .history import CausalCache, HistoryEncoder, PreparedEpisodes, PreparedHistory
 from .layers import (
     AffineTensors,
@@ -1858,6 +1859,16 @@ class RecipePolicy(nn.Module):
         gathered = torch.cat(source_parts, dim=0)[gather_idx]
         return _unit_rms_norm(gathered)
 
+    def _critic_decision_inputs(
+        self, decisions: Sequence[PreparedRecipeDecision], critic_inputs: Sequence[CriticInputs],
+        packed_readouts: torch.Tensor,
+    ) -> PreparedCriticInputs:
+        """Encode a state without requiring an action or a successor."""
+        pack, _, _ = self._scene_pack_encoded(decisions, None, packed_readouts.detach())
+        output = self._scene_forward_packed(pack, count=len(decisions), online=False, frozen_critic=True)
+        anchors = plan_critic_anchors(decisions, critic_inputs, pack.output_spans, entity_offset=self._entity_offset)
+        return self._bind_critic_inputs(anchors, critic_inputs, output, normalize=True)
+
     @torch.no_grad()
     def _prepare_critic_inputs(
         self, steps: Sequence[RecipeStep], critic_inputs: Sequence[CriticInputs], packed_readouts: torch.Tensor,
@@ -1865,8 +1876,6 @@ class RecipePolicy(nn.Module):
     ) -> PreparedCriticInputs:
         """Gather stop-gradient H in training order. Offline and debug runs recompute it."""
         device = self.device
-        stitched_visible: torch.Tensor | None = None
-        packed_output: torch.Tensor | None = None
         hits = [] if visible_round is None or compare_visible else [visible_round.has_step(step) for step in steps]
         if visible_round is None or not any(hits):
             prepared = [
@@ -1875,24 +1884,23 @@ class RecipePolicy(nn.Module):
                 )
                 for step in steps
             ]
-            pack, _, _ = self._scene_pack_encoded(prepared, None, packed_readouts.detach())
-            packed_output = self._scene_forward_packed(pack, count=len(prepared), online=False, frozen_critic=True)
-            anchors = plan_critic_anchors(steps, critic_inputs, pack.output_spans, entity_offset=self._entity_offset)
-        elif all(hits):
+            result = self._critic_decision_inputs(prepared, critic_inputs, packed_readouts)
+            if compare_visible and visible_round is not None and all(visible_round.has_step(step) for step in steps):
+                check = plan_critic_anchors(steps, critic_inputs, visible_round.spans(steps), entity_offset=1)
+                indices, = pack_indices_to_device((check.visible_gather,), device)
+                visible_round.compare(visible_round.gather(indices), result.packed_visible)
+            return result
+        if all(hits):
             # The Actor already omitted the history slots and normalized each row.
             anchors = plan_critic_anchors(steps, critic_inputs, visible_round.spans(steps), entity_offset=1)
+            return self._bind_critic_inputs(anchors, critic_inputs, visible_round)
         else:
             hit_indices = [i for i, hit in enumerate(hits) if hit]
             miss_indices = [i for i, hit in enumerate(hits) if not hit]
             hit_steps = [steps[i] for i in hit_indices]
             hit_spans = visible_round.spans(hit_steps)
-            hit_starts: list[int] = []
-            hit_cursor = 0
-            for start, stop in hit_spans:
-                hit_starts.append(hit_cursor)
-                hit_cursor += stop - start
             hit_gather = np.concatenate([np.arange(start, stop, dtype=np.int64) for start, stop in hit_spans])
-            hit_visible = visible_round.gather(hit_steps, hit_starts, to_device(hit_gather, device, dtype=torch.long))
+            hit_visible = visible_round.gather(to_device(hit_gather, device, dtype=torch.long))
             visible_round.reused_rows += len(hit_visible)
 
             miss_steps = [steps[i] for i in miss_indices]
@@ -1937,6 +1945,13 @@ class RecipePolicy(nn.Module):
                 0, to_device(np.concatenate(miss_dst), device, dtype=torch.long), miss_visible.to(stitched_visible.dtype),
             )
             anchors = plan_critic_anchors(steps, critic_inputs, step_spans, entity_offset=1)
+            return self._bind_critic_inputs(anchors, critic_inputs, stitched_visible)
+
+    def _bind_critic_inputs(
+        self, anchors: PackedCriticAnchors, critic_inputs: Sequence[CriticInputs],
+        source: torch.Tensor | VisibleRound, *, normalize: bool = False,
+    ) -> PreparedCriticInputs:
+        device = self.device
         columns = (anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order)
         hidden_batch = anchors.room_hidden_batch
         slab = native_slab.pack(
@@ -1948,18 +1963,13 @@ class RecipePolicy(nn.Module):
             visible, enemies, rooms, order = (uploaded[col] for col in columns)
         else:
             visible, enemies, rooms, order = pack_indices_to_device(columns, device)
-        if packed_output is not None:
-            packed_visible = policy_norm(self.scene.final_norm, packed_output.index_select(0, visible))
-            if compare_visible and visible_round is not None and all(visible_round.has_step(step) for step in steps):
-                check = plan_critic_anchors(steps, critic_inputs, visible_round.spans(steps), entity_offset=1)
-                indices, = pack_indices_to_device((check.visible_gather,), device)
-                visible_round.compare(visible_round.gather(steps, check.visible_starts, indices), packed_visible)
-        elif stitched_visible is not None:
-            packed_visible = stitched_visible.index_select(0, visible)
+        if isinstance(source, VisibleRound):
+            packed_visible = source.gather(visible)
+            source.reused_rows += len(packed_visible)
         else:
-            assert visible_round is not None
-            packed_visible = visible_round.gather(steps, anchors.visible_starts, visible)
-            visible_round.reused_rows += len(packed_visible)
+            packed_visible = source.index_select(0, visible)
+            if normalize:
+                packed_visible = policy_norm(self.scene.final_norm, packed_visible)
         packed_enemy_anchors = packed_visible.index_select(0, enemies) if len(enemies) else None
         packed_room_anchors = packed_visible.index_select(0, rooms) if len(rooms) else None
         if hidden_batch is not None:
@@ -2232,7 +2242,6 @@ class RecipePolicy(nn.Module):
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[torch.Tensor] | None = None,
         pcgrad_cap: float | None = None, pcgrad_stats_sink: list[torch.Tensor] | None = None,
         pcgrad_stops: tuple[int, ...] = (), prepared: PreparedTrainingBatch | None = None,
-        compute_entropy: bool = True,
     ) -> TrainingBatchLosses[torch.Tensor]:
         device = self.device
         batch = self.prepare_training_batch(requests) if prepared is None else prepared
@@ -2270,7 +2279,7 @@ class RecipePolicy(nn.Module):
         policy_states = self._score_decisions(
             batch.policy_items, packed_keys=encoded_entities, key_spans=batch.policy_key_spans,
             packed_output=policy_packed_output, output_spans=batch.policy_output_spans,
-            compute_entropy=compute_entropy, packed_actions=batch.actions, uploaded=uploaded,
+            compute_entropy=True, packed_actions=batch.actions, uploaded=uploaded,
         )
 
         difference_values = (
@@ -2282,9 +2291,8 @@ class RecipePolicy(nn.Module):
             assert batch.root_indices is not None
             roots = policy_states[0]
             selected_lp = roots._packed_log_probs.index_select(0, to_device(batch.root_indices, device, dtype=torch.long))
-            if compute_entropy:
-                assert roots._packed_root_entropies is not None
-                entropy = roots._packed_root_entropies
+            assert roots._packed_root_entropies is not None
+            entropy = roots._packed_root_entropies
             if batch.prefixes is not None:
                 pref = batch.prefixes
                 parents = [(policy_states[policy_pos], ordinal) for policy_pos, ordinal in pref.parent_specs]
@@ -2294,28 +2302,35 @@ class RecipePolicy(nn.Module):
                     prepared=pref.prefixes,
                     transfer=pref.prefix_transfer,
                 )
-                if compute_entropy:
-                    chosen, job_owners, token_owners = pack_indices_to_device(
-                        (pref.chosen, pref.job_owners, pref.token_owners), device,
-                    )
-                    selected_lp = selected_lp.index_add(0, job_owners, packed_lp.index_select(0, chosen))
-                    probs = packed_lp.exp()
-                    contributions = -torch.where(probs > 0, probs * packed_lp, 0.0)
-                    entropy = entropy.index_add(0, token_owners, contributions)
-                else:
-                    chosen, job_owners = pack_indices_to_device((pref.chosen, pref.job_owners), device)
-                    selected_lp = selected_lp.index_add(0, job_owners, packed_lp.index_select(0, chosen))
+                chosen, job_owners, token_owners = pack_indices_to_device(
+                    (pref.chosen, pref.job_owners, pref.token_owners), device,
+                )
+                selected_lp = selected_lp.index_add(0, job_owners, packed_lp.index_select(0, chosen))
+                probs = packed_lp.exp()
+                contributions = -torch.where(probs > 0, probs * packed_lp, 0.0)
+                entropy = entropy.index_add(0, token_owners, contributions)
         return TrainingBatchLosses(selected_lp, difference_values, entropy)
 
-    def training_policy_log_probs(
-        self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[torch.Tensor],
-        prepared: object | None = None,
-    ) -> torch.Tensor:
-        """Compute only selected-action log probabilities (used by no-grad V-trace)."""
-        assert prepared is None or isinstance(prepared, PreparedTrainingBatch)
-        return self.training_batch_losses(
-            requests, readout_rows=readout_rows, prepared=prepared, compute_entropy=False,
-        ).log_probs
+    @torch.no_grad()
+    def bootstrap_values(
+        self, boundaries: Sequence[tuple[DecisionRecipes, CriticInputs, str, Sequence[RecipeStep]]],
+    ) -> list[float]:
+        """Estimate remaining progress at the next unplayed decision of each truncated segment."""
+        if not boundaries:
+            return []
+        decisions = []
+        inputs = []
+        histories = []
+        for decision, private, character, prefix in boundaries:
+            if private.revision != decision.revision:
+                raise RecipeError("Bootstrap Critic inputs must match the next decision revision")
+            decisions.append(self.prepare_decision(decision, character=character))
+            inputs.append(private)
+            histories.append((prefix, len(prefix)))
+        # Readout t includes exactly the t settled actions preceding the boundary.
+        readouts = torch.cat([rows[-1] for rows in self.training_history_readouts(histories)], dim=0)
+        prepared = self._critic_decision_inputs(decisions, inputs, readouts)
+        return hl_gauss_expected_value(self._critic_from_prepared(prepared, readouts)).cpu().tolist()
 
     def training_critic_values(
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, readout_rows: Sequence[torch.Tensor],

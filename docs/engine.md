@@ -16,7 +16,7 @@ python3 vendor/spire-sim/tools/build_campaign.py
 
 [原生帧](../src/autospire/engine/native_frame.py)按需暴露关系和动作。Rust 计算可见域、叶子折叠、归属、地图传播和边地址，给策略、后继监督和价值路径提供同源列。整轮的帧、布局、编码和紧凑历史 CSR 由 RoundArena 持有。最后一个借用视图释放后，后台线程回收整轮，队列最多额外容纳一轮。32 槽及以上分四路析构，`reclaim_stats` 记录从开始回收到所有分片释放完毕的耗时，不计排队。[Slab 打包器](../src/autospire/engine/native_slab.py)将整数列和权重写入 PyTorch 分配的连续主机内存，CPU 使用普通主机内存。CUDA 按设备和 2 的幂容量复用锁页槽，传输对象和主机视图均已释放且最后一次异步拷贝的事件已完成才可覆盖。CUDA Graph 捕获与锁页分配、池内事件查询互斥。设备线程只绑定已准备好的列，Actor 的 CUDA 流优先级为 -1，Learner 为 0。
 
-CUDA 原生训练按并发数预留 FP32 MinGRU 状态和读出，重试和终局回收槽位。BF16 [Actor 整图](../src/autospire/torch_model/actor_graph.py)按 16、32 个根决策分桶，每桶两套锁页输入与结果缓冲。打包线程可在设备重放上一批时写下一批。图内使用定长 CSR、最多三级折叠和三跳地图传播。超出容量或并行封存后未命中的批次通过同一状态池直接执行。仅需继续多选的决策复制上下文与实体键。独立评估和 CPU 训练按局持有历史。
+CUDA 原生训练按并发数预留 FP32 MinGRU 状态和读出，重试、终局和片段结束时回收槽位。BF16 [Actor 整图](../src/autospire/torch_model/actor_graph.py)按 16、32 个根决策分桶，每桶两套锁页输入与结果缓冲。打包线程可在设备重放上一批时写下一批。图内使用定长 CSR、最多三级折叠和三跳地图传播。超出容量或需要重建多步历史的批次通过同一状态池直接执行。仅需继续多选的决策复制上下文与实体键。独立评估和 CPU 训练按局持有历史。
 
 更新原生库后按上方命令重新构建。当前训练 ABI 和规则指纹已变化，旧检查点不能续训。强制步骤不占策略预算，超时或取消在步骤之间检查，失败的局不能作为终局。在线训练的组摘要和轮末指标由单个后台线程按顺序写入，提交事件可能早于文件可读，退出训练前排空。检查点仍同步落盘。
 
@@ -82,11 +82,11 @@ uv run --project . --locked autospire collect smoke-01 EXAMPLE-SEED --budget 120
 
 C# 对拍引擎声明 `ready.run_reuse_version=2`、`ready.automatic_advance_version=2` 与 `ready.run_progress_scope="per_run_v1"`。上一局停在已知原生命令边界时，下一局可以用 `start_run` 的 `reuse_process:true` 请求清场续开，沿用同一进程的静态目录与已安装配方词表。若暖启回执为 `reuse_unavailable` 且证明 `start_attempted:false`，采集器退役该进程并允许同一槽冷开一次。未确认动作、失联或启动结果不明会退役进程并保留原槽结果。 [结算与复用规格](../specs/grpo-engine-lifecycle-20261122.md)
 
-## 整局 RLOO 训练
+## 同步 RLOO 与 GAE 训练
 
 训练和评估[仅维护 CUDA 与 CPU](adr/0012-rust-training-batches.md#设备支持)。不设置 `AUTOSPIRE_DEVICE` 时优先使用 CUDA，CUDA 不可用时使用 CPU。显式设备名由 PyTorch 解析，例如 `cpu`、`cuda` 或 `cuda:1`。
 
-主线在线采样和训练重算共用 Rust 生成的数值记录。模型在启动时绑定原生定义目录和配方词表（`install_recipe_vocabulary` 一次握手确认），并按 `trainingSeed` 初始化第 0 轮检查点。内存中保留正在更新的一轮轨迹，启用流水线时额外保留至多一轮待更新轨迹。训练落盘轮次指标、事件流与检查点。 [当前配方契约](../specs/rust-training-batches-20261212.md)
+主线在线采样和训练重算共用 Rust 生成的数值记录。模型在启动时绑定原生定义目录和配方词表（`install_recipe_vocabulary` 一次握手确认），并按 `trainingSeed` 初始化第 0 轮检查点。每轮用一个冻结版本采样，收齐后根据整批统计量分批累积梯度，最多推进一次优化器。训练落盘轮次指标、事件流与检查点。 [当前配方契约](../specs/rust-training-batches-20261212.md)
 
 `autospire model-info` 只读显示模型面板，包括精度、模型结构及各模块的参数量和占比。添加 `--vocabulary-from <检查点目录>` 可从权重文件头读取词表大小，计算完整参数量。
 
@@ -102,13 +102,15 @@ uv run --project . --locked --extra preview autospire preview --open
 uv run --project . --locked autospire train rloo-all-characters-adaptive
 ```
 
-默认按轮冻结采样权重，同组各槽使用相同开局和独立策略随机流。未取得资格的槽使用原计划重试一次。封组后，每个合格槽用自己的 `remaining-progress-v1` 得分减去同组其他合格槽的平均得分。策略组至少需要两个合格槽。 [槽级资格](../specs/online-training-performance-20261126.md#b4-槽级资格一次重试与封组)
+[五角色模板](../configs/training/rloo-all-characters.yaml)先完成 32 轮 RLOO，再重复 7 轮 GAE 和 1 轮 RLOO。第 33–39 轮用 GAE，第 40 轮用 RLOO。调度按已提交轮号推进，与每轮实际决策数无关。两条路径共用模型和优化器。训练期间每 64 轮用相同的 32 个留出种子对每个角色做贪心评估，共 160 局。 [行为规格](../specs/synchronous-rloo-gae-20261217.md)
 
-可选的 `rolloutSchedule: streaming` 按组冻结策略。原生引擎每腾出一组槽位就按最新已发布版本和当前课程补开一组，未结束的组继续使用原版本。每次提交固定 `groupsPerRound` 个完整组，优先取最早开局的合格组。即将超出 `maxPolicyLag` 的组必须在本次提交中全部纳入。调度器为已开组预留期限内的更新名额，名额用尽、评估或最终排空时暂停补组。重试后仍缺槽则报错。各版本共用总并发上限，各自持有 Actor、History 和 Rust 采集池，设备内存和主机线程开销会随版本数增加。
+**RLOO** 每组共享开局、角色和进阶，各槽使用独立动作随机流。至少两局合格才参与策略更新。优势为自己的终局进度分数减去同组其他合格局的均分，平局为零。Critic 直接拟合各步到终局的真实剩余进度。组内明细保存在 `rollouts/attempt-*/group-*/summary.json`。遇到整局预算耗尽时，单独计入 `budget_exhausted`，该局不参与组内对照。
 
-流式的 `metrics.json` 按组记录 `groupBehaviorOptimizerUpdates`，轮级版本取最旧组，`policyLag` 取最大值。调试模式只审计首个 epoch 的 lag 0 组，PPO 按每步实际行为 logP 计算比率。流式批宽按相邻批次就绪窗口计数，窗口中的决策可能在后续轮次提交。基准在完整排空后核对总请求数与全部终局。详见[第 4 轮报告](../reports/native-rollout-round4-20261214.md)。
+**GAE** 在独立的 Rust 会话池中为每个并发槽收集固定数量的实质决策。终局用零剩余价值，余量用新局补足。普通截断保存游戏，到下一个 GAE 轮次才继续。评估、RLOO 和更新均不会替它走步。片段末尾用当前冻结模型评估下一个真实决策，按最近 32 个已结算动作重建历史。新版本重新编码同一段历史，前缀不重复计入策略或价值目标。达到整局 `decisionBudget` 仍未结束时在该状态自举并退役，异常中断不作终局。
 
-策略损失使用当前策略计算每个完整动作的 logP 与精确熵，并按 RL v2 契约结合双向 PPO 比率裁剪（`ppoClipEpsilon`）、分域策略规约（`policyReduction`，默认 `balancedByPhase`）、分域熵正则与无偏凸混合优势更新；`maxPolicyLag > 0` 或 `updateEpochs > 1` 时必须配置正的 `ppoClipEpsilon`。确立终局且有监督目标的轨迹继续供后继预测。每轮按设备批累积梯度，由 Moonlight Muon（隐藏线性矩阵）与伴随 AdamW（其余参数）更新，更新后的权重作为内存快照供在线采样与留出评估使用。 [RL 算法 v2 规格](../specs/rl-algorithm-v2-20261208.md) · [训练调度](../src/autospire/training/online.py)
+默认训练铁甲战士、静默猎手、故障机器人、储君和亡灵契约师。两种模式共享课程信息。`roleSampling` 开启时根据学习进度和距上次分配的间隔抽样，每轮各角色名额可以不同。关闭时，RLOO 按整局组序号轮换，GAE 按实际开局序号轮换。跨轮继续的游戏保留开局角色和进阶，检查点记录 GAE 已开局数。
+
+战斗优势在本场内递推，非战斗优势跨过战斗，使用下一次非战斗决策作为宏观后继。片段截断同时结束两条递推。Critic 拟合截到 [0, 1] 的 TD(λ) 剩余进度。每个批次仅用一种优势，以完整动作的负对数概率乘停止梯度的优势，另加分阶段熵正则和价值损失。启用调试时核对行为概率。
 
 Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前应用 RMSNorm，末层残差后再应用一次 RMSNorm。BF16 模式下，全场景矩阵乘法使用 BF16，按需读出的末层使用 FP32。每次设备调用把多个场景的有效 token 连续打包，由 `int32` 偏移标记场景边界并隔离注意力。 [模型实现](../src/autospire/torch_model/recipe_policy.py) · [注意力实现](../src/kernels/torch_scene_attention.py) · [现行架构决定](adr/0011-visible-scene-interactive-policy.md)
 
@@ -118,9 +120,9 @@ Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前�
 
 ### 特权 Critic 与主要配置
 
-模型必须启用特权 `critic`（`layers >= 1`）。独立的价值 Transformer 复用经 `stop_gradient` 截断的 Actor 主干归一化出口 `H`（含 `h_summary` 与可见场景实体表征）、MinGRU 历史和特权列（真实抽牌序列、遭遇前缀、敌招与合法问号房预览），读出层为 `[0, 1]` 区间上的 HL-Gauss 分类分布头（默认 `bins=51`，$\sigma=0.75\Delta$），以交叉熵拟合双时间尺度 $\text{TD}(\lambda)$ 剩余进度目标。 [模型配置](../configs/models/scene-20m-mingru-critic.yaml) · [训练配置](../configs/training/rloo-all-characters.yaml)
+模型必须启用特权 `critic`（`layers >= 1`）。独立的价值 Transformer 复用经 `stop_gradient` 截断的 Actor 主干归一化出口 `H`（含 `h_summary` 与可见场景实体表征）、MinGRU 历史和特权列（真实抽牌序列、遭遇前缀、敌招与合法问号房预览），读出层为 `[0, 1]` 区间上的 HL-Gauss 分类分布头（默认 `bins=51`，$\sigma=0.75\Delta$），以交叉熵拟合对应批次的剩余进度目标。 [模型配置](../configs/models/scene-l12-d256.yaml) · [训练配置](../configs/training/rloo-all-characters.yaml)
 
-CUDA 在线训练将行为策略的摘要和可见实体按决策顺序写入[轮级 H 缓冲](../src/autospire/torch_model/visible_round.py)。与归一化输出保持相同的 FP32 精度，按计划每局预留 4,096 行，超出时在 Actor 流扩容。流式按版本保留最多 `1 + maxPolicyLag` 个缓冲。Learner 使用每个来源的只读快照按决策定位行段，等最后一组更新完成并通过 CUDA 事件同步后才复用。Critic 继续用当前参数计算历史、隐藏房间和价值头，公开场景来自行为版本。离线和调试模式完整重算，调试模式仅在行为版本与当前版本相同时比较 H。在线摘要的 `critic_visible` 记录保存、复用、对拍行数和对拍误差。
+CUDA 在线训练将行为策略的摘要和可见实体写入[单轮缓冲](../src/autospire/torch_model/visible_round.py)，按模型计算精度存储，超出容量时在 Actor 流扩容。Learner 通过 CUDA 事件等待写入完成，按决策复用特征，批次退役后才能覆盖。在线摘要的 `critic_visible` 记录保存、复用与对拍行数。
 
 | 配置位置 | 字段 | 默认值与含义 |
 | --- | --- | --- |
@@ -130,17 +132,17 @@ CUDA 在线训练将行为策略的摘要和可见实体按决策顺序写入[�
 | 模型 | `embeddingWidth`、`embeddingPrecision`、`embeddingNormalization` | 词表宽度与加权聚合精度默认跟随场景，归一化默认 `rmsnorm`，也可设 `none`。 |
 | 模型 | `historySlots`、`historyLayers`、`historyWidth`、`historyHeads` | 各历史槽独立递推，共享 MinGRU 权重，出口经 `RMSNorm + Linear` 投影到场景宽度。 |
 | 模型 `critic` | `layers`、`bins`、`readoutHiddenWidth`、`readoutLayers` | 必填特权价值头：`layers >= 1`，HL-Gauss 桶数默认 `51`，读出默认 1 层隐藏层。 |
-| 训练 | `groupsPerRound`、`groupSize`、`rolloutConcurrency` | 每轮开局数、每组计划槽数、同时运行的模拟器会话数。 |
-| 训练 | `rolloutSchedule` | 默认 `round`。可选 `streaming` 要求 lag 上限为 1 或 2，并发为组大小的整数倍且不超过每次更新的总局数。 |
-| 训练 | `maxPolicyLag` | 已提交优化器更新数的滞后上限，默认 0，设为 1 启用下一轮预取；正值时须配置 `ppoClipEpsilon`。 |
+| 训练 | `groupsPerRound`、`groupSize`、`rolloutConcurrency` | RLOO 开局数、每组局数、采样并发上限。GAE 使用并发数作为持续环境槽数。 |
+| 训练 | `bootstrapRounds`、`rlooEveryRounds` | 从 1 起算的前多少轮全用 RLOO，之后每多少轮的最后一轮用 RLOO。省略时为 0、1。周期 0 表示冷启动后全 GAE，周期 1 表示全 RLOO。 |
+| 训练 | `gaeHorizon` | GAE 每槽每轮的实质决策数，默认 192。 |
 | 训练 | `rolloutBatchSize`、`rolloutBatchWorkLimit`、`rolloutBatchWaitMilliseconds` | 就绪决策的目标批宽、工作量上限和凑批等待。 |
-| 训练 | `trainingMemoryBudgetMiB` | RLOO 更新的设备活跃内存估算上限（CUDA 默认取设备总显存的 85%，CPU 默认 12288 MiB）。 |
+| 训练 | `trainingMemoryBudgetMiB` | 两类更新的设备活跃内存估算上限（CUDA 默认取设备总显存的 85%，CPU 默认 12288 MiB）。 |
 | 训练 | `optimizer`、`learningRate`、`weightDecay`、`maxGradNorm` | 统一使用 Moonlight Muon + 伴随 AdamW，共用基础学习率、解耦权重衰减（默认 0.01）、学习率调度与全局梯度裁剪。 |
-| 训练 | `ppoClipEpsilon`、`updateEpochs` | 双向 PPO 比率裁剪 $\epsilon$ 与同轮更新 Epoch 数（默认 `1`；`updateEpochs > 1` 须启用 `ppoClipEpsilon`）。 |
+| 训练 | `criticLearningRateMultiplier` | Critic 参数相对基础学习率的倍率，默认 1。 |
 | 训练 | `policyReduction`、`advantageNormFloor`、`combatEntropyWeight`、`betweenCombatEntropyWeight` | 策略损失规约（默认 `balancedByPhase`）、按阶段保底 RMS 优势缩放下限与分域精确熵权重。 |
-| 训练 | `criticValueWeight`、`criticValueReduction`、`criticWarmupRounds` | HL-Gauss 价值交叉熵权重（0.5）、价值规约（默认 `balancedByPhase`）与 Critic 预热轮数。 |
-| 训练 | `criticCreditWeight`、`combatCreditWeight`、`betweenCombatCreditWeight`、`combatLambda`、`betweenCombatLambda` | 无偏凸混合优势权重 `(1 - w) * A_RLOO + w * A_GAE` 与双时间尺度 $\text{TD}(\lambda)$ / GAE 系数（0.95、0.9）。 |
-| 训练 | `differenceWeight`、`differenceGradCap`、`sceneEncoderEmaDecay` | 后继预测损失权重（1.0）、主干出口非对称 PCGrad 截断上限（0.2）与目标编码器 EMA 衰减率（0.98）。 |
+| 训练 | `criticValueWeight`、`criticValueReduction` | HL-Gauss 价值交叉熵权重（默认 0.5）与价值规约（默认 `balancedByPhase`）。 |
+| 训练 | `combatLambda`、`betweenCombatLambda` | GAE 战斗和非战斗递推系数（默认 0.95、0.9）。 |
+| 训练 | `differenceWeight`、`differenceGradCap`、`sceneEncoderEmaDecay` | 后继预测损失权重（默认 0，关闭）、主干出口非对称 PCGrad 截断上限（0.2）与目标编码器 EMA 衰减率（0.98）。 |
 | 训练 | `rolloutCharacters`、`curriculum`、`evaluation` | 多角色轮转、按角色留出胜率逐级晋升进阶与角色自适应抽样配置。 |
 
 ### 训练面板、调试与检查点恢复
@@ -159,12 +161,12 @@ uv run --project . --locked autospire eval "$store" held-out --count 32 --ascens
 
 #### 如何读取训练诊断
 
-轮次提交事件和 `rollouts/attempt-*/metrics.json` 的 `summary` 共用以下字段。统计覆盖整轮，按样本累积，跨微批合并。多 epoch 只统计首次更新前的模型。没有样本、分母为零或相关系数无定义时，对应统计为 `null`。
+按提交事件的 `credit_mode` 区分两类批次。轮次事件和 `rollouts/attempt-*/metrics.json` 共用 `summary`。对比吞吐时按模式分别汇总决策数与墙钟时间。
 
-- `credit_diagnostics.combat` 和 `credit_diagnostics.between_combat` 记录战斗和非战斗。优势取 RMS 归一化前的值，保留平局，排除强制步骤与纯辅助轨迹。Critic 预测、偏差、MAE 和标准差覆盖全部价值训练步骤，目标为最终得分减去当前步前的得分。标准差按总体计算。
-- 先看 `rloo_gae_rms_ratio` 比较整局与局部优势强度，再看 `mixed_gae_conflict_fraction` 和 `gae_reversed_mass_fraction`。前者只在混合优势与局部优势均非零时统计异号比例，后者以全部局部优势绝对值之和为分母。局部优势直接取自 GAE 或 V-trace 策略递推。预热时仍记录它，实际混合权重为零。
-- `by_progress` 按决策前原生进度分数的 5%、15%、50% 分界统计 Critic EV，边界归入较高桶。`by_length` 按整条轨迹的已结算步数分为 1–128、129–256、257–512、513 以上，按有效选择统计四种优势 RMS。两者都在 `credit_diagnostics` 内，合并战斗与非战斗。
-- `policy_lag_diagnostics` 使用实际优化器更新差作为键，仅记录有 CISPO 策略决策的桶。截断率和假设使用 PPO 时的舍弃率只以非零优势决策为分母，ESS 比例使用截断后权重和全部桶内策略决策。未配置 PPO ε 时舍弃率为 `null`。这些统计不能直接衡量梯度贡献或算法优劣。
+- RLOO 保留 `rloo_group`，可比较同种子各局。GAE 的 `segments` 明细记录种子、局 ID、历史长度、片段长度、真实终局、预算耗尽和边界估值。
+- GAE 的 `terminal_runs`、胜率和平均楼层只使用真实终局。没有终局时均值为空。`truncated_segments` 包括触及整局预算的非终局片段，后者另计 `budget_exhausted`。
+- 只有 GAE 填充 `credit_diagnostics`，按战斗和非战斗记录归一化前的优势 RMS 和价值预测统计。`by_progress` 按决策前进度分桶。
+- RLOO 的价值解释方差参照完整剩余回报。GAE 截断片段的参照含边界估值，不宜直接与整局解释方差比较。
 - Colab 正式训练和续训用 `AUTOSPIRE_GPU_TELEMETRY=1` 启用 NVIDIA 采样。`summary.gpu` 覆盖上一次采样汇总至本轮提交之间的时间，首轮包含初始化。`gpu-summary.json` 汇总整个训练进程的样本。基准的 GPU 均值沿用其测量窗口。
 
 `train --debug-validation` 会在同版轮次按训练批次重算完整动作的 logP 并与在线采样记录比较（默认容差 `0.005`）。正常训练在更新前验证归约目标、累积梯度和候选优化器状态的有限性。
@@ -173,7 +175,9 @@ uv run --project . --locked autospire eval "$store" held-out --count 32 --ascens
 
 检查点格式为 `autospire-checkpoint-v3`。自注意力的 `qkv_proj.weight` 与 Muon 动量均按 Q、K、V 顺序存为 `(3W, W)`，Newton–Schulz 迭代和缩放仍逐个方阵计算。CUDA BF16 训练从 FP32 主参数生成投影和共享／角色合并的 FFN 副本，更新成功后刷新。副本不写入检查点。历史交叉注意力保留独立投影。
 
-`AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB` 优先于配置的 `trainingMemoryBudgetMiB`。CUDA Triton 路径按原逻辑组进行 PCGrad，将相邻组按显存余量合入物理批。`AUTOSPIRE_CUDA_SCENE_FUSION` 可设为 1、2、4、8、16 或 32，默认 32。只有单次更新、整轮 History 与 Critic 各一批时，才保留第一次 Critic 前向的激活，在策略反传前完成价值反传。其余情况分两遍计算。
+`AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB` 优先于配置的 `trainingMemoryBudgetMiB`。训练根据显存预算分别规划历史、策略和 Critic 的分批，累积梯度后统一裁剪。GAE 在历史和 Critic 都可整批计算时可保留冻结预测的计算图，否则分两遍计算。RLOO 直接使用终局目标。
+
+`checkpoint.json` 以明文记录模型结构、优化器类型与词表身份。续训时核对模型结构、优化器类型、实体词表与 Critic 招式词表一致性（`model.load_weights(..., strict=True)`），不匹配时直接指出具体差异字段；恢复从下一轮重新计算模式，沿用当前课程状态。未完成游戏不写入检查点，恢复后 GAE 从新种子开始。调整模型形状应使用新实验目录。使用 `--checkpoint-store <持久目录>` 时，每次本地发布后单向镜像 `round-N/` 到持久目录（保留最近 2 份有效目录，忽略 `.DS_Store` 等无关文件），新会话通过 `autospire resume <运行名> --checkpoint-store <持久目录>` 在新工作目录恢复。本地原地续训直接使用 `checkpoints/` 中的检查点及 `model.json`、`training.json`，无需复制权重。
 
 `checkpoint.json` 以明文记录模型结构、优化器类型与词表身份。续训时核对模型结构、优化器类型、实体词表与 Critic 招式词表一致性（`model.load_weights(..., strict=True)`），不匹配时直接指出具体差异字段；调整 `engine.dotnet` 路径、`rounds` 或学习率等非结构项不会阻断续训。使用 `--checkpoint-store <持久目录>` 时，每次本地发布后单向镜像 `round-N/` 到持久目录（保留最近 2 份有效目录，忽略 `.DS_Store` 等无关文件），新会话通过 `autospire restore-checkpoint <持久目录> <新实验>` 恢复。
 

@@ -17,8 +17,8 @@ import torch
 from autospire.bench_online import _summarize
 from autospire.benchmark import environment, save
 from autospire.config import ModelConfig, TrainingConfig, read_config
+from autospire.presets import preset_paths
 from autospire.torch_model.history import CausalCache
-from autospire.torch_model.layers import TransformerStack
 from autospire.torch_model.recipe_runtime import RecipeActor, _Request, _RootInputs
 from autospire.training import online
 
@@ -253,19 +253,9 @@ async def run(path: Path, seed: int) -> None:
         submit(lambda: replay.measure("plain", 3)).result()
         submit(lambda: replay.measure("blocked", 3, blocked=True)).result()
         submit(lambda: replay.measure("solo", 3, stages=True)).result()
-        # Include Critic work in the overlap window. Large policy packs
-        # leave too little time after the first policy forward begins.
-        def concurrent_samples():
-            replay.measure("joint", 1, stages=True)
-            replay.measure("joint_plain", 1)
-
         start = perf_counter()
-        parallel = submit(concurrent_samples)
         result = learn(*args, **kwargs)
         stop = perf_counter()
-        parallel.result()
-        if not all(start <= r["start"] < r["end"] <= stop for r in replay.output["joint"] + replay.output["joint_plain"]):
-            raise ValueError("Concurrent replay exceeded the actual update window")
         report.update(learner_thread=get_native_id(), update_seconds=stop-start)
         submit(lambda: replay.measure("after", 3)).result()
         submit(lambda: replay.measure("blocked_after", 3, blocked=True)).result()
@@ -282,19 +272,23 @@ async def run(path: Path, seed: int) -> None:
         report["measurements"] = replay.output
         return result
 
-    fields = read_config(Path("configs/training/rloo-all-characters.yaml"))
-    fields.update(trainingSeed=seed, rounds=1, groupsPerRound=16, maxPolicyLag=1, criticWarmupRounds=0,
+    paths = preset_paths(model=None, training=None)
+    fields = read_config(paths["training"])
+    fields.update(trainingSeed=seed, rounds=1, groupsPerRound=16, bootstrapRounds=0, rlooEveryRounds=1,
                   rolloutConcurrency=64, onlineMaximumInFlight=64, rolloutBatchSize=32)
-    model = ModelConfig.from_json(read_config(Path("configs/models/scene-20m-mingru-critic.yaml")))
+    model = ModelConfig.from_json(read_config(paths["model"]))
     path.mkdir(parents=True)
     save(path/"setup.json", dict(environment=environment(), args=dict(seed=seed, timeline=True), training=fields))
     # This diagnostic controls its own capture window after the learner has stopped.
-    def disable_graphs(scene):
-        scene.allow_cuda_graphs = False
+    enter = RecipeActor.__aenter__
+
+    async def enter_without_graphs(owner):
+        actor = await enter(owner)
+        actor.model.scene.allow_cuda_graphs = False
+        return actor
 
     with (
-        patch.object(TransformerStack, "begin_graph_warmup", disable_graphs),
-        patch.object(TransformerStack, "seal_cuda_graphs", disable_graphs),
+        patch.object(RecipeActor, "__aenter__", enter_without_graphs),
         patch.object(RecipeActor, "_sample", collect),
         patch.object(online, "train_rloo", update),
     ):

@@ -13,7 +13,7 @@ from autospire.engine.rust_session import RustEngineSession
 from autospire.engine.session import EngineOptions
 from autospire.rollouts.recipe_collection import recipe_vocabulary
 from autospire.torch_model.recipe_runtime import recipe_policy
-from autospire.training._support import _optimizer, _training_optimizer_state, flatten_parameters
+from autospire.training._support import _optimizer, _training_optimizer_state
 from autospire.training.checkpoint import load_checkpoint
 from kernels.torch_device import default_device
 
@@ -40,7 +40,7 @@ async def check(store: Path, number: int) -> None:
             model.load_weights(list(checkpoint.weights.items()), strict=True)
             optimizer = _optimizer(model, meta.optimizer_configuration, checkpoint.optimizer_state)
             for actual, expected in (
-                (dict(flatten_parameters(model)), checkpoint.weights),
+                (model.state_dict(), checkpoint.weights),
                 (_training_optimizer_state(model, optimizer), checkpoint.optimizer_state),
             ):
                 assert actual.keys() == expected.keys()

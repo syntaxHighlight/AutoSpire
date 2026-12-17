@@ -42,8 +42,8 @@ def test_single_pass_critic_matches_two_pass_gradients_and_credit(monkeypatch: p
         optimizer.register_step_pre_hook(record)
         with patch.object(model, "_critic_from_prepared", wraps=model._critic_from_prepared) as forward:
             metrics = rloo.train_rloo(
-                model, optimizer, (group,), training_memory_budget_bytes=memory_active() + (512 << 20),
-                options=rloo.RLOOOptions(difference_weight=0, critic_value_weight=0.5, critic_credit_weight=0.8),
+                model, optimizer, tuple((run,) for run in group), training_memory_budget_bytes=memory_active() + (512 << 20),
+                options=rloo.RLOOOptions(mode="gae", critic_value_weight=0.5),
             )
         assert all(not call.args[0].packed_visible.requires_grad for call in forward.call_args_list)
         assert forward.call_args.args[1].requires_grad
@@ -63,3 +63,42 @@ def test_single_pass_critic_matches_two_pass_gradients_and_credit(monkeypatch: p
     assert actual.critic_value_loss == pytest.approx(reference.critic_value_loss, abs=1e-6)
     assert actual.critic_explained_variance == pytest.approx(reference.critic_explained_variance, abs=1e-6)
     torch.testing.assert_close(gradients, two_pass, rtol=1e-5, atol=1e-6)
+
+
+def test_same_learner_alternates_complete_groups_and_fresh_segments_with_frozen_policy_audits() -> None:
+    torch.manual_seed(497)
+    model = RecipePolicy(
+        8, 16, operations=("end", "leave"), roles=(), heads=2, history_slots=2, critic=CriticConfig(layers=1),
+    )
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.0005)
+    frame = _decode(_rows(1, 2), wire.RecipeRouteDomain(actions=[
+        wire.RecipeActionRoute(operation="end"), wire.RecipeActionRoute(operation="leave", command_ordinal=1),
+    ]))
+    prepared = model.prepare_decision(frame)
+    private = CriticInputs(frame.revision, None, None, None, None, None)
+    steps = tuple(RecipeStep(frame, i, None, RecipeTargets((), frame.entities, ()), prepared, after=frame) for i in (0, 1))
+
+    @torch.no_grad()
+    def sample(action: int, score: float, prefix: tuple[RecipeStep, ...] = ()) -> rloo.Rollout[RecipeStep]:
+        cache, = model.advance_histories((None,), (prefix,))
+        decision, = model.decisions((prepared,), (cache,))
+        logp = model.action_logp_and_entropy(decision, action, None)[0].item()
+        return rloo.Rollout(
+            (steps[action],), score, (logp,), critic_inputs=(private,), critic_credit=(CriticCreditStep(0.0, True, 1),),
+            history_prefix=prefix, bootstrap_value=0.35 if prefix else None,
+        )
+
+    for index, expected in enumerate(("rloo", "gae", "rloo", "gae"), 1):
+        if expected == "rloo":
+            groups = ((sample(0, 0.8), sample(1, 0.1)),)
+        else:
+            groups = ((sample(1, 0.2, steps),), (sample(0, 0.3, steps[:1]),))
+        result = rloo.train_rloo(
+            model, optimizer, groups, options=rloo.RLOOOptions(mode=expected, critic_value_weight=0.5), debug_validation=True,
+            training_memory_budget_bytes=memory_active() + (128 << 20),
+        )
+        assert result.mode == expected and result.did_update
+        assert result.group_count == (1 if expected == "rloo" else 0)
+        assert result.max_behavior_log_probability_error == pytest.approx(0.0, abs=1e-5)
+        assert result.policy_objective_decision_count == result.critic_decisions == 2
+        assert int(optimizer.state[model.critic.readout.weight]["step"]) == index

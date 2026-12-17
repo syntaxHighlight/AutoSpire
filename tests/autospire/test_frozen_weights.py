@@ -233,7 +233,7 @@ def test_training_weights_avoid_microbatch_projection_casts_and_concatenations(d
     assert not training.casts
     assert not training.concatenated
 
-    # No-grad Learner passes (e.g. V-trace Pass 1 / Critic fallback under single_pass)
+    # No-grad Learner passes (e.g. GAE frozen Critic predictions)
     # must also reuse training_weights without re-casting or concatenating experts.
     with torch.no_grad(), _WeightCasts(stack) as no_grad_cached:
         cached_out = stack.packed(

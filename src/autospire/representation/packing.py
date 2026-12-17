@@ -820,7 +820,7 @@ class PackedCriticAnchors:
 
 
 def plan_critic_anchors(
-    steps: Sequence[RecipeStep],
+    steps: Sequence[RecipeStep | PreparedRecipeDecision],
     critic_inputs: Sequence[CriticInputs],
     output_spans: Sequence[tuple[int, int]],
     *,

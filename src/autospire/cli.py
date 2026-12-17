@@ -10,9 +10,8 @@ from functools import partial
 from pathlib import Path
 
 from autospire.json_types import JSONValue
+from autospire.presets import PROJECT_CONFIG, preset_paths
 from autospire.runtime import require_free_threaded_runtime
-
-_PROJECT_CONFIG = Path("configs/autospire.yaml")
 
 
 def emit(event: JSONValue) -> None:
@@ -39,21 +38,13 @@ def _run_directory(category: str, value: str) -> Path:
     return path
 
 
-def _preset_paths(project_config: Path, **overrides: Path | None) -> dict[str, Path]:
-    from autospire.config import read_config, string
-
-    defaults = read_config(project_config) if any(path is None for path in overrides.values()) else {}
-    return {name: path if path is not None else (project_config.parent / string(defaults, name)).resolve()
-            for name, path in overrides.items()}
-
-
 def _collect(args: argparse.Namespace) -> int:
     from autospire.config import TrainingConfig, integer, read_config
     from autospire.engine.session import EngineOptions
     from autospire.json_types import json_object
     from autospire.rollouts.recipe_collection import collect_recipe_diagnostic
 
-    path = _preset_paths(args.config, training=args.training)["training"]
+    path = preset_paths(args.config, training=args.training)["training"]
     engine = dict(TrainingConfig.from_json(read_config(path)).engine)
     if (character := os.environ.get("AUTOSPIRE_CHARACTER")) is not None:
         engine["character"] = character
@@ -72,9 +63,9 @@ def _collect(args: argparse.Namespace) -> int:
 
 def main(arguments: Sequence[str] | None = None) -> int:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    parser = argparse.ArgumentParser(prog="autospire")
-    parser.add_argument("--config", type=Path, default=_PROJECT_CONFIG,
-                        help=f"project defaults file (default: {_PROJECT_CONFIG})")
+    parser = argparse.ArgumentParser(prog="autospire", allow_abbrev=False)
+    parser.add_argument("--config", type=Path, default=PROJECT_CONFIG,
+                        help=f"project defaults file (default: {PROJECT_CONFIG})")
     commands = parser.add_subparsers(dest="command", required=True)
     collect = commands.add_parser("collect", help="run a diagnostic random-policy engine smoke collection")
     collect.add_argument("output", type=partial(_run_directory, "collect"),
@@ -110,8 +101,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     evaluate.add_argument("--seed-prefix", default="AUTOSPIRE-EVAL-", help="held-out seed prefix (default: AUTOSPIRE-EVAL-)")
     evaluate.add_argument("--count", type=int, default=32, help="seeds per character (default: 32)")
     evaluate.add_argument("--greedy", action="store_true", help="select argmax root and prefix actions instead of sampling")
-    bench = commands.add_parser("bench", add_help=False, help="run or summarize online/frozen benchmarks")
-    bench.add_argument("bench_args", nargs=argparse.REMAINDER)
+    commands.add_parser("bench", add_help=False, help="run or summarize online/frozen benchmarks")
     for command in (model_info, preview):
         command.add_argument("--vocabulary-from", type=Path, metavar="CHECKPOINT",
                              help="use vocabulary dimensions from a checkpoint directory for exact parameter counts")
@@ -119,20 +109,21 @@ def main(arguments: Sequence[str] | None = None) -> int:
         command.add_argument("--model", type=Path, help="override the project model configuration")
     for command in (collect, train):
         command.add_argument("--training", type=Path, help="override the project training configuration")
-    raw_args = list(sys.argv[1:] if arguments is None else arguments)
-    if raw_args and raw_args[0] == "bench":
+    args, remaining = parser.parse_known_args(arguments)
+    if args.command == "bench":
         from autospire import benchmark
 
-        if not {"-h", "--help"}.intersection(raw_args[1:]):
+        if not {"-h", "--help"}.intersection(remaining):
             require_free_threaded_runtime()
-        benchmark.main(raw_args[1:])
+        benchmark.main(remaining, project_config=args.config)
         return 0
-    args = parser.parse_args(raw_args)
+    if remaining:
+        parser.error(f"unrecognized arguments: {' '.join(remaining)}")
     try:
         if args.command == "model-info":
             from autospire.model_console import print_model_info
 
-            model = _preset_paths(args.config, model=args.model)["model"]
+            model = preset_paths(args.config, model=args.model)["model"]
             print_model_info(model, args.vocabulary_from)
             return 0
         if args.command == "preview":
@@ -143,7 +134,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 render_model_preview,
             )
 
-            model = _preset_paths(args.config, model=args.model)["model"]
+            model = preset_paths(args.config, model=args.model)["model"]
             output = (args.output or Path(".local/previews") / f"{model.stem}-{args.view}.netron").resolve()
             if output == model.resolve():
                 raise ValueError("Preview output must differ from the model configuration")
@@ -190,7 +181,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         from autospire.training.console import TrainingConsole
         from autospire.training.online import train_online
 
-        paths = _preset_paths(args.config, model=args.model, training=args.training)
+        paths = preset_paths(args.config, model=args.model, training=args.training)
         json_stdout = not (sys.stdout.isatty() and sys.stderr.isatty())
         with TrainingConsole() as console:
             def report(event: JSONValue) -> None:

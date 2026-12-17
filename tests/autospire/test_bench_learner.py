@@ -15,14 +15,13 @@ StageTimer = learner["StageTimer"]
 
 
 @pytest.mark.parametrize("command", ["profile-update", "replay"])
-def test_learner_benchmarks_can_use_round_schedule_with_streaming_preset(tmp_path, monkeypatch, command):
+@pytest.mark.parametrize("mode", ["rloo", "gae"])
+def test_learner_benchmarks_select_synchronous_updates(tmp_path, monkeypatch, command, mode):
     class Configured(Exception):
         pass
 
     async def inspect(model, config, root, *, emit):
-        assert config.rollout_schedule == "round"
-        assert config.max_policy_lag == 0
-        assert config.stream_microbatch_groups is None
+        assert config.credit_mode(1) == config.credit_mode(2) == mode
         raise Configured
 
     monkeypatch.chdir(ROOT)
@@ -30,9 +29,12 @@ def test_learner_benchmarks_can_use_round_schedule_with_streaming_preset(tmp_pat
     output = tmp_path / "bench"
     with pytest.raises(Configured):
         if command == "profile-update":
-            benchmark.main(["online", str(output), "--schedule", "round", "--profile-update"])
+            benchmark.main([
+                "online", str(output), "--bootstrap-rounds", "0", "--rloo-every-rounds", str(int(mode == "rloo")),
+                "--profile-update",
+            ])
         else:
-            asyncio.run(learner["run"](output, seed=7, groups=1, factors=[1], fusion=False, sync_stages=False))
+            asyncio.run(learner["run"](output, seed=7, groups=1, factors=[1], sync_stages=False, mode=mode))
 
 
 def test_nested_stage_accounting_and_classmethod(monkeypatch):

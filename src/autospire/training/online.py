@@ -1,16 +1,17 @@
-"""Run online whole-run RLOO training and held-out evaluation."""
+"""Synchronous training with whole-run RLOO and fixed-horizon GAE batches."""
 
 import asyncio
 import gc
 import json
 import os
 from collections import Counter, defaultdict, deque
-from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Sequence
+from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
+from itertools import batched, count
 from math import isfinite
 from pathlib import Path
 from statistics import pstdev
@@ -40,6 +41,7 @@ from autospire.representation.recipe_steps import RecipeStep
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts.qualification import GrpoGroupPlan
 from autospire.rollouts.recipe_collection import RecipeEvaluation, RecipeGroupResult, recipe_vocabulary
+from autospire.rollouts.segments import HISTORY_PREFIX, Segment, SegmentCollector
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.torch_model.visible_round import VisibleRound
@@ -47,12 +49,10 @@ from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 from autospire.training._support import (
     _MIB,
     Emit,
-    WeightSnapshot,
     _configure_memory,
     _optimizer,
     _training_optimizer_state,
     _write_json,
-    flatten_parameters,
     materialize,
     memory_active,
     memory_cache,
@@ -81,11 +81,8 @@ from autospire.training.rloo import (
     RLOOMetrics,
     RLOOOptions,
     Rollout,
-    RunningNormalization,
-    StreamingRLOOAccumulator,
     train_rloo,
 )
-from autospire.training.streaming import GroupPool, StreamGroup
 from kernels.torch_device import DeviceExecutor, default_device
 
 if TYPE_CHECKING:
@@ -93,7 +90,7 @@ if TYPE_CHECKING:
     from autospire.training.optimizing import MoonlightOptimizer as Optimizer
 
 _CHECKPOINT_INTERVAL_SECONDS = 600
-_PIPELINED_GC_INTERVAL = 16
+_GC_INTERVAL = 16
 _GC_OWNER = Lock()
 
 
@@ -147,19 +144,17 @@ def _new_directory(parent: Path, name: str) -> Path:
     return candidate
 
 
-def _attempt_directory(parent: Path, round_index: int, behavior: _PolicyVersion) -> Path:
+def _attempt_directories(parent: Path) -> Iterator[Path]:
+    """The experiment lock makes one scan sufficient, including after an interrupted capture."""
     parent.mkdir(exist_ok=True)
-    existing = [
+    existing = (
         int(path.name[8:]) for path in parent.iterdir()
         if path.name.startswith("attempt-") and path.name[8:].isascii() and path.name[8:].isdigit()
-    ]
-    result = parent / f"attempt-{max(existing, default=0) + 1}"
-    result.mkdir()
-    _write_json(result / "attempt.json", {
-        "round": round_index, "behavior_policy_id": behavior.policy_id,
-        "behavior_optimizer_updates": behavior.optimizer_updates,
-    })
-    return result
+    )
+    for index in count(max(existing, default=0) + 1):
+        result = parent / f"attempt-{index}"
+        result.mkdir()
+        yield result
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,36 +165,32 @@ class _PolicyVersion:
 
 
 @dataclass(frozen=True, slots=True)
-class _PolicySnapshot:
+class _TrainingState:
     version: _PolicyVersion
-    weights: WeightSnapshot
     curriculum: CurriculumState
     ready: torch.cuda.Event | None
 
 
 @dataclass(slots=True)
-class _RoundCapture:
+class _OnlineBatch:
     behavior: _PolicyVersion
-    group_versions: tuple[_PolicyVersion, ...]
     attempt: Path
     started: float
     ready: float
     summary: JSONObject
     batching: JSONObject
     scene_compile: JSONObject
-
-    @property
-    def capture_seconds(self) -> float:
-        return self.ready - self.started
-
-
-@dataclass(slots=True)
-class _OnlineBatch(_RoundCapture):
     groups: list[list[Rollout[RecipeStep]]]
     auxiliary: list[tuple[RecipeStep, ...]]
     sources: list[str]
     curriculum_observations: list[CurriculumObservation]
     visible_round: VisibleRound | None = None
+    openings: list[RunTarget] = field(default_factory=list)
+    segments: list[JSONValue] = field(default_factory=list)
+
+    @property
+    def capture_seconds(self) -> float:
+        return self.ready - self.started
 
     def release(self) -> None:
         # Drop the trajectory owners explicitly. The capture task may still
@@ -229,8 +220,6 @@ async def train_configured_online(
     fields = configuration.fields
     options = RLOOOptions.from_config(fields)
     memory_budget_mib = configuration.training_memory_budget_mib
-    max_policy_lag = configuration.max_policy_lag
-    streaming = configuration.rollout_schedule == "streaming"
     optimizer_config = configuration.optimizer_configuration()
     optimizer_kind = string(optimizer_config, "kind")
     scheduled = "learningRateSchedule" in optimizer_config
@@ -295,6 +284,7 @@ async def train_configured_online(
         ))
         if checkpoint is None and any(evidence.glob("attempt-*")):
             raise ValueError(f"Rollout attempts exist without a published checkpoint in {experiment}")
+        attempts = _attempt_directories(evidence)
 
         engine = EngineOptions.from_config(configuration.engine, command_timing=debug_validation)
         async with RecipeCollector(engine, concurrency=concurrency, critic_inputs=True) as collector:
@@ -310,12 +300,9 @@ async def train_configured_online(
             critic_settings: JSONObject = {
                 "critic_move_vocabulary_id": move_id, "critic_move_count": critic_move_count,
                 "critic_bins": model_config.critic.bins,
-                "critic_value_weight": options.critic_value_weight, "critic_credit_weight": options.critic_credit_weight,
+                "critic_value_weight": options.critic_value_weight,
                 "combat_lambda": options.combat_lambda, "between_combat_lambda": options.between_combat_lambda,
-                "critic_warmup_rounds": options.critic_warmup_rounds,
                 "critic_value_reduction": options.critic_value_reduction,
-                "combat_credit_weight": options.critic_credit_weights[0],
-                "between_combat_credit_weight": options.critic_credit_weights[1],
             }
             if checkpoint is not None:
                 verify_checkpoint_compatibility(checkpoint.metadata, vocabulary=checkpoint_vocabulary)
@@ -325,54 +312,49 @@ async def train_configured_online(
                 torch.manual_seed(training_seed)
                 return recipe_policy(vocabulary.table_size, model_config, critic_move_count=critic_move_count)
 
-            def freeze_weights() -> WeightSnapshot:
-                # Immutable snapshot so the next optimizer step can overlap inference.
-                return flatten_parameters(model)
-
             def policy_id(optimizer_updates: int) -> str:
                 return f"{learner_session}:{optimizer_updates}"
 
-            def initialize() -> tuple[_PolicyVersion, WeightSnapshot]:
+            def initialize() -> _PolicyVersion:
                 nonlocal model, optimizer
                 model = make_model()
                 if checkpoint is None:
                     optimizer = make_optimizer(model, optimizer_config)
                     materialize()
-                    return _PolicyVersion(0, 0, policy_id(0)), freeze_weights()
+                    return _PolicyVersion(0, 0, policy_id(0))
                 metadata = checkpoint.metadata
-                model.load_weights(list(checkpoint.weights.items()), strict=True)
+                model.load_weights(checkpoint.weights)
                 optimizer = _optimizer(model, optimizer_config, checkpoint.optimizer_state)
                 materialize()
                 return _PolicyVersion(
                     metadata.completed_rounds, metadata.optimizer_updates,
                     metadata.online_policy_id or policy_id(metadata.optimizer_updates),
-                ), tuple(checkpoint.weights.items())
+                )
 
             model: RecipePolicy
             optimizer: Optimizer
-            version, weights = await run_learner(initialize)
+            version = await run_learner(initialize)
             curriculum = (
                 CurriculumState.initial(configuration) if checkpoint is None
                 else _resume_curriculum(checkpoint.metadata, configuration)
             )
             evaluated_round = 0 if checkpoint is None else checkpoint.metadata.evaluated_round
-            snapshot = _PolicySnapshot(version, weights, curriculum, learner.ready())
+            training_state = _TrainingState(version, curriculum, learner.ready())
             last_saved_round = -1 if checkpoint is None else version.completed_rounds
             last_saved_evaluated_round = 0 if checkpoint is None else evaluated_round
             last_saved_at = perf_counter()
-            del weights
             if checkpoint is not None:
                 await run_learner(partial(prune_checkpoints, checkpoint.metadata))
             checkpoint = None
 
-            def save(current: _PolicySnapshot, current_evaluated_round: int, overwrite: bool) -> CheckpointMetadata:
+            def save(current: _TrainingState, current_evaluated_round: int, overwrite: bool) -> CheckpointMetadata:
                 state = _training_optimizer_state(model, optimizer)
                 saved = save_checkpoint(
                     checkpoints, current.version.completed_rounds,
                     model_configuration=model_configuration,
                     vocabulary=checkpoint_vocabulary, optimizer_configuration=optimizer_config,
-                    weights=dict(current.weights), optimizer_state=state, optimizer_updates=current.version.optimizer_updates,
-                    curriculum_state=current.curriculum.to_json() if curriculum_enabled else None,
+                    weights=model.state_dict(), optimizer_state=state, optimizer_updates=current.version.optimizer_updates,
+                    curriculum_state=current.curriculum.to_json() if scheduled_openings else None,
                     online_policy_id=current.version.policy_id,
                     evaluated_round=current_evaluated_round,
                     overwrite=overwrite,
@@ -380,7 +362,7 @@ async def train_configured_online(
                 prune_checkpoints(saved)
                 return saved
 
-            async def publish(current: _PolicySnapshot, reason: str) -> tuple[Path | None, float]:
+            async def publish(current: _TrainingState, reason: str) -> tuple[Path | None, float]:
                 nonlocal last_saved_round, last_saved_evaluated_round, last_saved_at
                 if (current.version.completed_rounds == last_saved_round
                         and evaluated_round == last_saved_evaluated_round):
@@ -408,7 +390,7 @@ async def train_configured_online(
                 return saved.directory, seconds
 
             if last_saved_round < 0:
-                await publish(snapshot, "initial")
+                await publish(training_state, "initial")
 
             target_width = _target_batch_width(fields, concurrency)
             def make_actor() -> RecipeActor:
@@ -419,41 +401,19 @@ async def train_configured_online(
                 )
 
             async with make_actor() as actor, AsyncExitStack() as stack, _round_gc() as collect_between_rounds:
-                microbatch_groups = (
-                    (configuration.stream_microbatch_groups or min(groups_per_round, max(4, groups_per_round // 4)))
-                    if streaming and options.update_epochs == 1 else groups_per_round
-                )
-                pool = None
-                if streaming:
-                    pool = GroupPool(
-                        collector, vocabulary, configuration, debug_validation, groups_per_round,
-                        group_size, concurrency, training_seed, version.completed_rounds * groups_per_round,
-                        microbatch_groups=microbatch_groups,
-                    )
-                    stack.push_async_callback(pool.close)
-                # Reserve every version slot before any planning so the memory
-                # budget includes the full lookahead allocation from round one.
-                visible_ring: list[VisibleRound] = []
+                # Paused games keep their leases while the main collector runs full groups or evaluation.
+                segments: SegmentCollector | None = None
+                segment_pool: RecipeCollector | None = None
+                visible: VisibleRound | None = None
                 if learner.stream is not None and options.critic_value_weight:
-                    ring_size = min(max_policy_lag + 2, 4) if streaming else 1
-                    for _ in range(ring_size):
-                        visible_ring.append(await actor.run(lambda: VisibleRound(
-                            model.device, model.entities.width, model.history.slots, planned_runs * 4096,
-                            dtype=model.entities.compute_dtype,
-                        )))
-                running_norm = RunningNormalization()
+                    visible = await actor.run(lambda: VisibleRound(
+                        model.device, model.entities.width, model.history.slots, planned_runs * 4096,
+                        dtype=model.entities.compute_dtype,
+                    ))
                 memory_calibrator: MemoryCalibrator | None = None
                 if model.device.type == "cuda":
                     grad_bytes = 4 * sum(p.numel() for p in model.parameters() if p.requires_grad)
                     memory_calibrator = model.training_memory(0, grad_bytes).make_calibrator()
-                accumulator = (
-                    StreamingRLOOAccumulator(model, optimizer, training_memory_budget_bytes=memory_budget_mib * _MIB)
-                    if streaming and microbatch_groups < groups_per_round else None
-                )
-                if accumulator is not None and memory_calibrator is not None:
-                    accumulator._calibrator = memory_calibrator
-                if max_policy_lag:
-                    await actor.run(actor.model.scene.begin_graph_warmup)
                 emit({
                     "type": "rloo_started", "policy_id": version.policy_id,
                     "experiment_dir": str(experiment.resolve()), "rounds": rounds,
@@ -467,49 +427,40 @@ async def train_configured_online(
                     "model_configuration": model_configuration,
                     "optimizer": optimizer_kind, "rollout_concurrency": concurrency,
                     "training_memory_budget_mib": memory_budget_mib,
-                    "rollout_schedule": configuration.rollout_schedule,
-                    "max_policy_lag": max_policy_lag, "optimizer_updates": version.optimizer_updates,
-                    "parameter_count": sum(value.numel() for _, value in snapshot.weights),
+                    "bootstrap_rounds": configuration.bootstrap_rounds,
+                    "rloo_every_rounds": configuration.rloo_every_rounds,
+                    "gae_horizon": configuration.gae_horizon, "optimizer_updates": version.optimizer_updates,
+                    "parameter_count": sum(value.numel() for value in model.parameters()),
                     **(
                         {"active_parameter_count": model.active_parameter_count()}
                         if model_config.character_experts is not None else {}
                     ),
                     "elapsed_seconds": perf_counter() - started,
                     "policy_reduction": options.policy_reduction,
-                    "policy_objective": options.policy_objective,
-                    "update_epochs": options.update_epochs,
                     "combat_entropy_weight": options.combat_entropy_weight,
                     "between_combat_entropy_weight": options.between_combat_entropy_weight,
-                    **({"ppo_clip_epsilon": options.ppo_clip_epsilon} if options.ppo_clip_epsilon is not None else {}),
-                    **({"cispo_clip_high": options.effective_cispo_clip_high}
-                       if options.policy_objective == "cispo" and options.effective_cispo_clip_high is not None else {}),
-                    **({"vtrace_rho_bar": options.vtrace_rho_bar, "vtrace_c_bar": options.effective_vtrace_c_bar,
-                        "vtrace_min_lag": options.vtrace_min_lag} if options.vtrace_rho_bar is not None else {}),
-                    **({"stream_microbatch_groups": microbatch_groups} if streaming else {}),
                     **({"advantage_norm_floor": options.advantage_norm_floor}
                        if options.advantage_norm_floor is not None else {}),
                     **({"logit_softcap": model_config.logit_softcap} if model_config.logit_softcap is not None else {}),
                     **optimizer_settings,
                     **critic_settings,
                 })
-                installed: dict[RecipeActor, str] = {}
+                installed: str | None = None
 
-                async def install(behavior: _PolicySnapshot, owner: RecipeActor = actor) -> None:
-                    if installed.get(owner) != behavior.version.policy_id:
+                async def install(behavior: _TrainingState) -> None:
+                    nonlocal installed
+                    if installed != behavior.version.policy_id:
                         def load() -> None:
+                            # No optimizer step can run during collection. Copy directly from the
+                            # idle Learner into the Actor's stable CUDA graph buffers.
                             if behavior.ready is not None:
-                                stream = torch.cuda.current_stream()
-                                stream.wait_event(behavior.ready)
-                                # The learner may retire this snapshot before the copies finish.
-                                for _, tensor in behavior.weights:
-                                    if tensor.is_cuda:
-                                        tensor.record_stream(stream)
-                            owner.model.load_weights(list(behavior.weights), strict=False)
+                                torch.cuda.current_stream().wait_event(behavior.ready)
+                            actor.model.load_weights(model.state_dict())
 
-                        await owner.run(load)
-                        installed[owner] = behavior.version.policy_id
+                        await actor.run(load)
+                        installed = behavior.version.policy_id
 
-                async def evaluate(current: _PolicySnapshot) -> _PolicySnapshot:
+                async def evaluate(current: _TrainingState) -> _TrainingState:
                     nonlocal curriculum, evaluated_round
                     completed = current.version.completed_rounds
                     if not _evaluation_due(configuration, completed) or completed == evaluated_round:
@@ -558,15 +509,71 @@ async def train_configured_online(
 
                 process_peak = memory_peak()
 
-                async def capture(round_index: int, behavior: _PolicySnapshot) -> _OnlineBatch:
+                async def capture(round_index: int, behavior: _TrainingState, round_options: RLOOOptions) -> _OnlineBatch:
+                    nonlocal segments, segment_pool
                     capture_start = perf_counter()
                     await install(behavior)
                     actor.reset_metrics()
                     actor.set_width(min(target_width, concurrency))
                     behavior_id = behavior.version.policy_id
-                    attempt = _attempt_directory(evidence, round_index, behavior.version)
-                    emit({"type": "rloo_round_started", "round": round_index, "planned_runs": planned_runs})
-                    targets = (curriculum.targets(round_index, groups_per_round)
+                    attempt = next(attempts)
+                    mode = round_options.mode
+                    _write_json(attempt / "attempt.json", {
+                        "round": round_index, "behavior_policy_id": behavior_id,
+                        "behavior_optimizer_updates": behavior.version.optimizer_updates, "credit_mode": mode,
+                    })
+                    emit({"type": "rloo_round_started", "round": round_index, "credit_mode": mode,
+                          "planned_runs": planned_runs if mode == "rloo" else concurrency})
+                    if visible is not None:
+                        await actor.run(visible.begin)
+                        actor.visible_round = visible
+                    if mode == "gae":
+                        if segments is None:
+                            segment_pool = await stack.enter_async_context(
+                                RecipeCollector(engine, concurrency=concurrency, critic_inputs=True)
+                            )
+                            if await segment_pool.bind_critic_vocabulary(vocabulary) != (move_id, critic_move_count):
+                                raise ValueError("GAE collector uses a different critic vocabulary")
+                            segments = await stack.enter_async_context(SegmentCollector(
+                                segment_pool, vocabulary, concurrency=concurrency,
+                                decision_budget=integer(configuration.engine, "decisionBudget"),
+                                training_seed=training_seed, debug_validation=debug_validation,
+                            ))
+                        assert segment_pool is not None
+                        actor.set_producers(concurrency)
+                        opened: list[RunTarget] = []
+
+                        def fresh_targets() -> Iterator[RunTarget]:
+                            for target in curriculum.segment_targets(round_index):
+                                opened.append(target)
+                                yield target
+
+                        pieces = await segments.collect(
+                            actor, round_index=round_index, horizon=configuration.gae_horizon,
+                            targets=fresh_targets(),
+                        )
+                        if visible is not None:
+                            await actor.run(visible.seal)
+                            actor.visible_round = None
+                        batch_stats = actor.metrics()
+                        batch_stats["native_pool_cumulative"] = segment_pool.native_stats()
+                        capture_compile = await actor.run(actor.model.scene_compile_metrics)
+                        groups, summary, observations, rows = await run_learner(
+                            partial(_segment_objectives, model, pieces, curriculum_enabled, min(target_width, concurrency))
+                        )
+                        emit({"type": "rloo_segments", "round": round_index, "credit_mode": mode,
+                              "batching": batch_stats, **summary})
+                        return _OnlineBatch(
+                            behavior.version, attempt, capture_start, perf_counter(), summary, batch_stats,
+                            capture_compile, groups, [], [piece.run_id for piece in pieces], observations, visible, opened, rows,
+                        )
+                    # Rotate full groups by their own ordinal even when the cadence shares factors with the role count.
+                    ordinal = round_index
+                    if round_index > configuration.bootstrap_rounds:
+                        ordinal = configuration.bootstrap_rounds + (
+                            (round_index - configuration.bootstrap_rounds) // configuration.rloo_every_rounds
+                        )
+                    targets = (curriculum.targets(ordinal, groups_per_round)
                                if scheduled_openings else (None,) * groups_per_round)
                     openings = [
                         (f"GRP-{training_seed:X}-{round_index}-{index}", target)
@@ -576,10 +583,6 @@ async def train_configured_online(
                         openings, group_size, policy_id=behavior_id, policy_seed=training_seed,
                     )
                     round_plans = [(attempt / f"group-{index}", plan) for index, plan in enumerate(plans, 1)]
-                    visible = visible_ring[round_index % len(visible_ring)] if visible_ring else None
-                    if visible is not None:
-                        await actor.run(visible.begin)
-                        actor.visible_round = visible
                     collections = await collector.collect_recipe_round(
                         round_plans, vocabulary=vocabulary, write_summary=write_evidence,
                         decision_budget=integer(configuration.engine, "decisionBudget"), policy_id=behavior_id,
@@ -601,59 +604,18 @@ async def train_configured_online(
                         round_index=round_index, batching=batch_stats, emit=emit, track_curriculum=curriculum_enabled,
                     )
                     return _OnlineBatch(
-                        behavior.version, (behavior.version,) * len(groups), attempt, capture_start, perf_counter(),
+                        behavior.version, attempt, capture_start, perf_counter(),
                         summary, batch_stats, capture_compile, groups, auxiliary, sources, observations, visible,
                     )
 
-                async def stream_batch(round_index: int, since: float) -> _OnlineBatch:
-                    assert pool is not None
-                    current = snapshot.version
-                    await install(snapshot, actor)
-                    through = rounds
-                    if configuration.evaluation is not None:
-                        every = integer(configuration.evaluation, "everyRounds")
-                        through = min(rounds, ((round_index - 1) // every + 1) * every)
-                    emit({"type": "rloo_round_started", "round": round_index, "planned_runs": planned_runs})
-                    await pool.start(
-                        current, actor, visible_ring or None,
-                        lambda: curriculum if scheduled_openings else None, through,
-                    )
-                    selected = await pool.take(current.optimizer_updates)
-                    versions = tuple(g.version for g in selected)
-                    oldest = min(versions, key=lambda v: v.optimizer_updates)
-                    eligible_versions = tuple(g.version for g in selected if g.result.scores is not None)
-                    attempt = _attempt_directory(evidence, round_index, oldest)
-                    plans = []
-                    results = []
-                    for index, group in enumerate(selected, 1):
-                        directory = attempt / f"group-{index}"
-                        directory.mkdir()
-                        plans.append((directory, group.plan))
-                        result = group.result
-                        write_evidence(directory / "summary.json", result.manifest)
-                        results.append(result)
-                    visible = await pool.snapshot(selected)
-                    stats = actor.take_metrics()
-                    groups, auxiliary, sources, summary, observations = _round_objectives(
-                        results, plans, round_index=round_index, batching=stats, emit=emit, track_curriculum=curriculum_enabled,
-                    )
-                    compiled = await actor.run(actor.model.scene_compile_metrics)
-                    return _OnlineBatch(
-                        oldest, eligible_versions, attempt, since, perf_counter(), summary, stats, compiled,
-                        groups, auxiliary, sources, observations, visible,
-                    )
-
                 last_commit = perf_counter()
-                previous_update = (last_commit, last_commit)
-                reset_memory_peak()
 
                 async def record_update(
-                    round_index: int, batch: _RoundCapture, metrics: RLOOMetrics, update_seconds: float, overlap: float,
-                    update_compile: JSONObject, rates: JSONObject, weights: WeightSnapshot, lengths: Iterable[tuple[int, int]],
-                ) -> _PolicySnapshot:
+                    round_index: int, batch: _OnlineBatch, metrics: RLOOMetrics, update_seconds: float,
+                    update_compile: JSONObject, rates: JSONObject,
+                ) -> _TrainingState:
                     nonlocal last_commit, process_peak
-                    current = snapshot.version
-                    policy_lag = current.optimizer_updates - batch.behavior.optimizer_updates
+                    current = training_state.version
                     summary = batch.summary
                     summary.update({
                         "capture_seconds": batch.capture_seconds, "update_seconds": update_seconds,
@@ -673,15 +635,7 @@ async def train_configured_online(
                         "between_combat_entropy": metrics.between_combat_entropy,
                         "combat_mean_prob": metrics.combat_mean_prob,
                         "between_combat_mean_prob": metrics.between_combat_mean_prob,
-                        "ppo_clip_fraction": metrics.ppo_clip_fraction,
-                        "approx_kl": metrics.approx_kl,
-                        "max_group_lag": metrics.max_group_lag,
-                        "mean_group_lag": metrics.mean_group_lag,
-                        "vtrace_episodes": metrics.vtrace_episodes,
                         "credit_diagnostics": metrics.credit_diagnostics,
-                        "policy_lag_diagnostics": metrics.policy_lag_diagnostics,
-                        "microbatch_count": metrics.microbatch_count,
-                        "length_buckets": _length_buckets(lengths),
                         "gradient_norm": metrics.gradient_norm, "clip_scale": metrics.gradient_clip_scale,
                         "critic_value_loss": metrics.critic_value_loss,
                         "critic_explained_variance": metrics.critic_explained_variance,
@@ -699,12 +653,11 @@ async def train_configured_online(
                     summary.update(rates)
                     metrics_path = batch.attempt / "metrics.json"
                     write_evidence(metrics_path, {
-                        "round": round_index, "behaviorPolicyID": batch.behavior.policy_id, "eligibleGroups": len(batch.group_versions),
+                        "round": round_index, "behaviorPolicyID": batch.behavior.policy_id, "eligibleGroups": summary["eligible_groups"],
                         "behaviorOptimizerUpdates": batch.behavior.optimizer_updates,
-                        "groupBehaviorOptimizerUpdates": [v.optimizer_updates for v in batch.group_versions],
-                        "learnerOptimizerUpdatesBefore": current.optimizer_updates, "policyLag": policy_lag,
+                        "learnerOptimizerUpdatesBefore": current.optimizer_updates,
+                        "credit_mode": summary["credit_mode"], "segments": batch.segments,
                         "captureAndQualificationWallSeconds": batch.capture_seconds, "updateWallSeconds": update_seconds,
-                        "captureUpdateOverlapSeconds": overlap,
                         "onlineRecipeBatching": batch.batching, "trainingMemoryBudgetMiB": memory_budget_mib,
                         "sceneCompile": batch.scene_compile,
                         "learnerSceneCompile": update_compile,
@@ -712,9 +665,9 @@ async def train_configured_online(
                         "summary": summary,
                     })
                     updates = current.optimizer_updates + int(metrics.did_update)
-                    updated = _PolicySnapshot(
+                    updated = _TrainingState(
                         _PolicyVersion(round_index, updates, policy_id(updates) if metrics.did_update else current.policy_id),
-                        weights, curriculum, learner.ready(),
+                        curriculum, learner.ready(),
                     )
                     saved, checkpoint_seconds = None, 0.0
                     if not (curriculum_enabled and _evaluation_due(configuration, round_index)):
@@ -732,10 +685,10 @@ async def train_configured_online(
                     reset_memory_peak()
                     emit({
                         "type": "rloo_round_committed", "round": round_index, "checkpoint": str(saved) if saved else None,
-                        "policy_id": updated.version.policy_id, "eligible_groups": len(batch.group_versions),
+                        "policy_id": updated.version.policy_id, "eligible_groups": summary["eligible_groups"],
                         "behavior_policy_id": batch.behavior.policy_id, "behavior_optimizer_updates": batch.behavior.optimizer_updates,
-                        "optimizer_updates": updates, "policy_lag": policy_lag,
-                        "capture_update_overlap_seconds": overlap, "commit_interval_seconds": interval,
+                        "optimizer_updates": updates, "credit_mode": summary["credit_mode"],
+                        "commit_interval_seconds": interval,
                         "committed_policy_decisions": decisions,
                         "committed_policy_decisions_per_second": decisions / interval,
                         "round_wall_seconds": elapsed, "checkpoint_wall_seconds": checkpoint_seconds,
@@ -746,49 +699,44 @@ async def train_configured_online(
                     })
                     return updated
 
-                async def commit(round_index: int, batch: _OnlineBatch) -> _PolicySnapshot:
-                    nonlocal previous_update, curriculum
-                    current = snapshot.version
-                    lags = tuple(current.optimizer_updates - v.optimizer_updates for v in batch.group_versions)
-                    policy_lag = current.optimizer_updates - batch.behavior.optimizer_updates
-                    if not streaming and (policy_lag != 0 or any(lag != 0 for lag in lags)):
-                        raise ValueError(f"Round {round_index} behavior lag {policy_lag} exceeds the configured bound")
-                    if policy_lag < 0 or any(lag < 0 for lag in lags):
-                        raise ValueError(f"Round {round_index} behavior lag {policy_lag} is negative")
+                async def commit(round_index: int, batch: _OnlineBatch, round_options: RLOOOptions) -> _TrainingState:
+                    nonlocal curriculum
+                    current = training_state.version
+                    if current != batch.behavior:
+                        raise ValueError("Training batch was captured by a different policy")
                     groups, auxiliary, sources, summary = batch.groups, batch.auxiliary, batch.sources, batch.summary
 
-                    round_options = options.for_round(round_index)
                     if not groups and (not round_options.difference_enabled or not any(
                         step.has_visible_targets for steps in auxiliary for step in steps
                     )):
                         raise ValueError("No eligible RLOO group or usable successor targets")
 
-                    emit({"type": "rloo_update_started", "round": round_index,
+                    emit({"type": "rloo_update_started", "round": round_index, "credit_mode": round_options.mode,
                           "valid_runs": summary["valid_runs"], "mean_progress": summary["mean_progress"]})
 
-                    if curriculum_enabled:
+                    if round_options.mode == "gae":
+                        curriculum = curriculum.observe_segments(batch.openings, batch.curriculum_observations)
+                    elif curriculum_enabled:
                         curriculum = curriculum.observe(batch.curriculum_observations)
 
-                    def learn() -> tuple[RLOOMetrics, float, float, JSONObject, JSONObject, WeightSnapshot]:
+                    def learn() -> tuple[RLOOMetrics, float, float, JSONObject, JSONObject]:
                         update_start = perf_counter()
                         metrics = train_rloo(
                             model, optimizer, groups, options=round_options, auxiliary=auxiliary,
                             debug_validation=debug_validation, training_memory_budget_bytes=memory_budget_mib * _MIB,
-                            group_lags=lags, visible_round=batch.visible_round,
+                            visible_round=batch.visible_round,
                             calibrator=memory_calibrator,
                         )
                         if batch.visible_round is not None:
                             summary["critic_visible"] = batch.visible_round.metrics()
                         update_end = perf_counter()
                         rates = optimizer_learning_rates(optimizer) if scheduled and metrics.did_update else {}
-                        weights = freeze_weights() if metrics.did_update else snapshot.weights
-                        return metrics, update_start, update_end, model.scene_compile_metrics(), rates, weights
+                        return metrics, update_start, update_end, model.scene_compile_metrics(), rates
 
                     try:
-                        metrics, update_start, update_end, update_compile, rates, weights = await run_learner(learn)
+                        metrics, update_start, update_end, update_compile, rates = await run_learner(learn)
                     except RLOOBehaviorAuditError as error:
                         _write_json(batch.attempt / "behavior-audit.json", {
-                            # Only fresh groups can trigger a strict audit, including in a mixed update.
                             "round": round_index, "policy_id": current.policy_id, "episode_index": error.episode_index,
                             "run_id": sources[error.episode_index], "settled_step": error.position,
                             "choice_index": error.choice_index,
@@ -796,142 +744,11 @@ async def train_configured_online(
                             "tolerance": error.tolerance, "batch_context": error.batch_context,
                         })
                         raise
-                    overlap = max(0.0, min(batch.ready, previous_update[1]) - max(batch.started, previous_update[0]))
-                    previous_update = update_start, update_end
-                    update_seconds = update_end - update_start
                     updated = await record_update(
-                        round_index, batch, metrics, update_seconds, overlap, update_compile, rates, weights,
-                        _episode_lengths(groups, lags),
+                        round_index, batch, metrics, update_end - update_start, update_compile, rates,
                     )
-                    # Keep retirement inside the shielded commit, including on cancellation.
                     await run_learner(batch.release)
                     return updated
-
-                async def commit_streaming_round(round_index: int, since: float) -> _PolicySnapshot:
-                    """Pipeline microbatch rollout collection with concurrent Learner gradient accumulation."""
-                    nonlocal previous_update, curriculum
-                    assert pool is not None and accumulator is not None
-                    current = snapshot.version
-                    await install(snapshot, actor)
-                    through = rounds
-                    if configuration.evaluation is not None:
-                        every = integer(configuration.evaluation, "everyRounds")
-                        through = min(rounds, ((round_index - 1) // every + 1) * every)
-                    emit({"type": "rloo_round_started", "round": round_index, "planned_runs": planned_runs})
-                    await pool.start(
-                        current, actor, visible_ring or None,
-                        lambda: curriculum if scheduled_openings else None, through,
-                    )
-                    round_options = options.for_round(round_index)
-                    attempt = _attempt_directory(evidence, round_index, current)
-                    await run_learner(partial(
-                        accumulator.begin_round, round_options, target_groups=groups_per_round,
-                        running_norm=running_norm, debug_validation=debug_validation,
-                    ))
-
-                    all_versions: list[_PolicyVersion] = []
-                    eligible_versions: list[_PolicyVersion] = []
-                    outcomes: list[_GroupOutcome] = []
-                    lengths: list[tuple[int, int]] = []
-                    update_start: float | None = None
-                    learner_task: asyncio.Task[None] | None = None
-                    prev_selected: list[StreamGroup] = []
-                    consumed = 0
-
-                    async def prepare_microbatch(selected: list[StreamGroup]) -> tuple[
-                        list[list[Rollout[RecipeStep]]], list[tuple[RecipeStep, ...]], tuple[int, ...], VisibleRound | None, bool,
-                    ]:
-                        mb_groups: list[list[Rollout[RecipeStep]]] = []
-                        mb_aux: list[tuple[RecipeStep, ...]] = []
-                        mb_lags_list: list[int] = []
-                        for group in selected:
-                            lag = current.optimizer_updates - group.version.optimizer_updates
-                            if lag < 0:
-                                raise ValueError(f"Round {round_index} behavior lag is negative")
-                            directory = attempt / f"group-{len(outcomes) + 1}"
-                            directory.mkdir()
-                            write_evidence(directory / "summary.json", group.result.manifest)
-                            all_versions.append(group.version)
-                            rollouts = _group_objectives(directory, group.plan, group.result, outcomes, mb_aux)
-                            if group.result.scores is not None:
-                                eligible_versions.append(group.version)
-                                mb_groups.append(rollouts)
-                                mb_lags_list.append(lag)
-                        mb_lags = tuple(mb_lags_list)
-                        lengths.extend(_episode_lengths(mb_groups, mb_lags))
-                        has_work = bool(mb_groups) or (
-                            round_options.difference_enabled
-                            and any(step.has_visible_targets for steps in mb_aux for step in steps)
-                        )
-                        return mb_groups, mb_aux, mb_lags, (await pool.snapshot(selected) if has_work else None), has_work
-
-                    try:
-                        while consumed < groups_per_round:
-                            want = min(microbatch_groups, groups_per_round - consumed)
-                            selected = await pool.take_microbatch(want)
-                            mb_groups, mb_aux, mb_lags, mb_visible, has_work = await prepare_microbatch(selected)
-                            if has_work:
-                                if learner_task is not None:
-                                    await learner_task
-                                    pool.release_groups(prev_selected)
-                                    prev_selected = []
-                                if update_start is None:
-                                    update_start = perf_counter()
-                                learner_task = asyncio.create_task(run_learner(partial(
-                                    accumulator.accumulate_microbatch,
-                                    mb_groups, auxiliary=mb_aux, group_lags=mb_lags, visible_round=mb_visible,
-                                )))
-                                prev_selected = selected
-                            else:
-                                pool.release_groups(selected)
-                            consumed += len(selected)
-                        capture_ready = perf_counter()
-                        if learner_task is not None:
-                            await learner_task
-                            pool.release_groups(prev_selected)
-                            prev_selected = []
-                            learner_task = None
-                        if update_start is None:
-                            raise ValueError("No eligible RLOO group or usable successor targets")
-                    except BaseException:
-                        if learner_task is not None:
-                            await asyncio.gather(learner_task, return_exceptions=True)
-                        if prev_selected:
-                            pool.release_groups(prev_selected)
-                        await run_learner(accumulator.abort_round)
-                        raise
-
-                    stats = actor.take_metrics()
-                    compiled = await actor.run(actor.model.scene_compile_metrics)
-                    summary, observations = _round_summary(
-                        outcomes, round_index=round_index, batching=stats, emit=emit,
-                        track_curriculum=curriculum_enabled,
-                    )
-                    emit({"type": "rloo_update_started", "round": round_index,
-                          "valid_runs": summary["valid_runs"], "mean_progress": summary["mean_progress"]})
-                    if curriculum_enabled:
-                        curriculum = curriculum.observe(observations)
-
-                    def finish() -> tuple[RLOOMetrics, JSONObject | None, float, JSONObject, JSONObject, WeightSnapshot]:
-                        visible_metrics = accumulator.visible_metrics()
-                        metrics = accumulator.finalize_round()
-                        update_end = perf_counter()
-                        rates = optimizer_learning_rates(optimizer) if scheduled and metrics.did_update else {}
-                        weights = freeze_weights() if metrics.did_update else snapshot.weights
-                        return metrics, visible_metrics, update_end, model.scene_compile_metrics(), rates, weights
-
-                    metrics, visible_metrics, update_end, update_compile, rates, weights = await run_learner(finish)
-                    if visible_metrics is not None:
-                        summary["critic_visible"] = visible_metrics
-                    previous_update = update_start, update_end
-                    oldest = min(all_versions, key=lambda v: v.optimizer_updates)
-                    capture = _RoundCapture(
-                        oldest, tuple(eligible_versions), attempt, since, capture_ready, summary, stats, compiled,
-                    )
-                    return await record_update(
-                        round_index, capture, metrics, update_end - update_start, max(0.0, capture_ready - update_start),
-                        update_compile, rates, weights, lengths,
-                    )
 
                 async def seal_graphs() -> None:
                     def seal() -> torch.cuda.Event | None:
@@ -943,79 +760,30 @@ async def train_configured_online(
                         assert learner.stream is not None
                         learner.stream.wait_event(sealed)
 
-                committing: asyncio.Task[_PolicySnapshot] | None = None
+                committing: asyncio.Task[_TrainingState] | None = None
                 try:
-                    snapshot = await evaluate(snapshot)
+                    training_state = await evaluate(training_state)
                     last_commit = perf_counter()
-                    previous_update = (last_commit, last_commit)
-                    warming = bool(max_policy_lag)
-                    if pool is not None:
-                        actor.reset_metrics()
-                    capture_since = last_commit
                     for round_index in range(version.completed_rounds + 1, rounds + 1):
-                        if pool is not None and accumulator is not None and not warming:
-                            committing = asyncio.create_task(commit_streaming_round(round_index, capture_since))
-                            snapshot = await asyncio.shield(committing)
-                            committing = None
-                            capture_since = perf_counter()
-                            await pool.advance(run_learner)
-                        else:
-                            if pool is not None:
-                                batch = await stream_batch(round_index, capture_since)
-                                capture_since = batch.ready
-                            else:
-                                reset_memory_peak()
-                                batch = await capture(round_index, snapshot)
-                            if warming:
-                                # Drain prior Actor work before starting ANY concurrent learner work.
-                                # A later cancellation, evaluation or refresh cannot reopen capture.
-                                await seal_graphs()
-                                warming = False
-                            committing = asyncio.create_task(commit(round_index, batch))
-                            del batch
-                            snapshot = await asyncio.shield(committing)
-                            committing = None
-                            if pool is not None:
-                                await pool.advance(run_learner)
-                        if (collect_between_rounds and round_index < rounds
-                                and (pool is None or round_index % _PIPELINED_GC_INTERVAL == 0)):
+                        reset_memory_peak()
+                        round_options = replace(options, mode=configuration.credit_mode(round_index))
+                        batch = await capture(round_index, training_state, round_options)
+                        committing = asyncio.create_task(commit(round_index, batch, round_options))
+                        del batch
+                        training_state = await asyncio.shield(committing)
+                        committing = None
+                        if collect_between_rounds and round_index < rounds and round_index % _GC_INTERVAL == 0:
                             gc.collect()
-                        snapshot = await evaluate(snapshot)
-                        if pool is not None and _evaluation_due(configuration, round_index):
-                            actor.reset_metrics()
-                            capture_since = perf_counter()
+                        training_state = await evaluate(training_state)
                 except asyncio.CancelledError:
                     emit({"type": "rloo_stopping"})
                     if committing is not None:
                         # A learner thread can still mutate the optimizer after cancellation.
-                        snapshot = await committing
+                        training_state = await committing
                     # Cancellation can leave a serial capture executing on the device thread.
                     await seal_graphs()
-                    await publish(snapshot, "interrupt")
+                    await publish(training_state, "interrupt")
                     raise
-
-
-def _episode_lengths(
-    groups: Sequence[Sequence[Rollout[RecipeStep]]], group_lags: Sequence[int],
-) -> Iterable[tuple[int, int]]:
-    return ((len(episode.steps), lag) for group, lag in zip(groups, group_lags, strict=True) for episode in group)
-
-
-def _length_buckets(lengths: Iterable[tuple[int, int]]) -> JSONObject:
-    buckets: dict[str, list[tuple[int, int]]] = {"short": [], "medium": [], "long": []}
-    for decs, lag in lengths:
-        name = "short" if decs < 100 else "medium" if decs < 300 else "long"
-        buckets[name].append((decs, lag))
-    result: JSONObject = {}
-    for name, entries in buckets.items():
-        if entries:
-            result[name] = {
-                "count": len(entries),
-                "mean_decisions": sum(d for d, _ in entries) / len(entries),
-                "mean_lag": sum(lag for _, lag in entries) / len(entries),
-                "max_lag": max(lag for _, lag in entries),
-            }
-    return result
 
 
 @dataclass(slots=True)
@@ -1056,7 +824,7 @@ class _OpeningOutcomes:
 
 @dataclass(slots=True)
 class _GroupOutcome:
-    """Round reporting needs only these values once a microbatch has been consumed."""
+    """Per-group results for reporting and curriculum updates."""
 
     directory: Path
     start: EffectiveStart
@@ -1066,6 +834,71 @@ class _GroupOutcome:
     wins: int
     act1_boss_wins: int
     floors: _FloorStats
+
+
+def _segment_objectives(
+    model: RecipePolicy, pieces: Sequence[Segment], track_curriculum: bool, batch_size: int,
+) -> tuple[list[list[Rollout[RecipeStep]]], JSONObject, list[CurriculumObservation], list[JSONValue]]:
+    boundaries = []
+    for piece in pieces:
+        if piece.outcome is None:
+            if piece.next_decision is None or piece.next_critic_inputs is None:
+                raise ValueError("Truncated GAE trajectory lacks a bootstrap state")
+            history = (piece.history_prefix + piece.steps)[-HISTORY_PREFIX:]
+            boundaries.append((piece.next_decision, piece.next_critic_inputs, piece.character, history))
+    values = [value for chunk in batched(boundaries, batch_size, strict=False) for value in model.bootstrap_values(chunk)]
+    if len(values) != len(boundaries) or not all(map(isfinite, values)):
+        raise ValueError("Invalid GAE bootstrap values")
+    predictions = iter(values)
+    groups: list[list[Rollout[RecipeStep]]] = []
+    rows: list[JSONValue] = []
+    openings: defaultdict[tuple[str, int], _OpeningOutcomes] = defaultdict(_OpeningOutcomes)
+    total = _OpeningOutcomes()
+    scores: list[float] = []
+    for piece in pieces:
+        terminal = piece.outcome is not None
+        bootstrap = None if terminal else next(predictions)
+        groups.append([Rollout(
+            piece.steps, piece.score, piece.behavior_logps, critic_inputs=piece.critic_inputs,
+            critic_credit=piece.critic_credit, bootstrap_value=bootstrap, history_prefix=piece.history_prefix,
+        )])
+        rows.append({
+            "run_id": piece.run_id, "seed": piece.seed, "character": piece.character, "ascension": piece.ascension,
+            "steps": len(piece.steps), "policy_decisions": sum(step.has_choice for step in piece.steps),
+            "terminal": terminal, "budget_exhausted": piece.budget_exhausted, "bootstrap_value": bootstrap,
+            "history_steps": len(piece.history_prefix), "progress": piece.score,
+        })
+        opening = openings[piece.character, piece.ascension]
+        if terminal:
+            scores.append(piece.score)
+        for stats in (opening, total):
+            stats.planned_runs += 1
+            if piece.outcome is not None:
+                stats.valid_runs += 1
+                stats.wins += piece.outcome.victory_score
+                stats.act1_boss_wins += int(piece.progress.bosses_by_act[0] > 0)
+                stats.floors.add(sum(piece.progress.floors_by_act))
+    observations = [
+        CurriculumObservation(
+            RunTarget(p.character, p.ascension), p.outcome.victory_score, 1, float(sum(p.progress.floors_by_act)),
+        )
+        for p in pieces if track_curriculum and p.outcome is not None
+    ]
+    summary: JSONObject = {
+        "credit_mode": "gae", "segment_count": len(pieces), "terminal_runs": total.valid_runs,
+        "truncated_segments": len(pieces) - total.valid_runs, "budget_exhausted": sum(p.budget_exhausted for p in pieces),
+        "planned_runs": total.planned_runs, "valid_runs": total.valid_runs, "wins": total.wins,
+        "act1_boss_wins": total.act1_boss_wins, **total.floors.to_json(),
+        "by_opening": [
+            {"character": character, "ascension": ascension, "planned_runs": stats.planned_runs,
+             "valid_runs": stats.valid_runs, "wins": stats.wins, "act1_boss_wins": stats.act1_boss_wins,
+             **stats.floors.to_json()}
+            for (character, ascension), stats in openings.items()
+        ],
+        "mean_progress": sum(scores) / len(scores) if scores else None,
+        "eligible_groups": 0, "min_valid_group_size": None, "mean_within_group_score_sd": None,
+    }
+    return groups, summary, observations, rows
 
 
 def _round_objectives(
@@ -1083,6 +916,11 @@ def _round_objectives(
     summary, observations = _round_summary(
         outcomes, round_index=round_index, batching=batching, emit=emit, track_curriculum=track_curriculum,
     )
+    summary.update({
+        "credit_mode": "rloo", "truncated_segments": 0,
+        "terminal_runs": sum(report.stop == "terminal" for group in collections for report in group.reports),
+        "budget_exhausted": sum(report.stop == "budget" for group in collections for report in group.reports),
+    })
     return groups, auxiliary, sources, summary, observations
 
 
@@ -1179,9 +1017,9 @@ def _round_summary(
 
 
 def _resume_curriculum(metadata: CheckpointMetadata, configuration: TrainingConfig) -> CurriculumState:
-    if configuration.curriculum is None:
-        return CurriculumState.initial(configuration)
     state = metadata.curriculum_state
+    if configuration.curriculum is None and state is None:
+        return CurriculumState.initial(configuration)
     if state is None:
         raise ValueError(f"Checkpoint is missing curriculum sampling state: {metadata.directory}")
     return CurriculumState.from_json(configuration, state)

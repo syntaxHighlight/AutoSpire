@@ -58,15 +58,9 @@ class GpuTelemetryRecorder:
         self.keys: list[tuple[Any, Any]] = []
         self.batches: list[int] = []
         self.memory: list[dict[str, Any]] = []
-        self._streaming_update_start: float | None = None
 
     def diagnostics(self) -> AbstractContextManager[None]:
         step = online.train_rloo
-        acc_cls = online.StreamingRLOOAccumulator
-        acc_begin = acc_cls.begin_round
-        acc_microbatch = acc_cls.accumulate_microbatch
-        acc_finalize = acc_cls.finalize_round
-        acc_abort = acc_cls.abort_round
         graph = _CudaGraphCache.get
 
         def observe(cache: Any, key: Any) -> Any:
@@ -79,34 +73,10 @@ class GpuTelemetryRecorder:
             self.updates.append([start, perf_counter()])
             return result
 
-        def wrapped_begin(acc_self: Any, *args: Any, **kwargs: Any) -> Any:
-            self._streaming_update_start = None
-            return acc_begin(acc_self, *args, **kwargs)
-
-        def wrapped_microbatch(acc_self: Any, *args: Any, **kwargs: Any) -> Any:
-            if self._streaming_update_start is None:
-                self._streaming_update_start = perf_counter()
-            return acc_microbatch(acc_self, *args, **kwargs)
-
-        def wrapped_finalize(acc_self: Any, *args: Any, **kwargs: Any) -> Any:
-            start = perf_counter() if self._streaming_update_start is None else self._streaming_update_start
-            self._streaming_update_start = None
-            result = acc_finalize(acc_self, *args, **kwargs)
-            self.updates.append([start, perf_counter()])
-            return result
-
-        def wrapped_abort(acc_self: Any, *args: Any, **kwargs: Any) -> Any:
-            self._streaming_update_start = None
-            return acc_abort(acc_self, *args, **kwargs)
-
         @contextmanager
         def _ctx() -> Any:
             with (
                 patch.object(online, "train_rloo", update),
-                patch.object(acc_cls, "begin_round", wrapped_begin),
-                patch.object(acc_cls, "accumulate_microbatch", wrapped_microbatch),
-                patch.object(acc_cls, "finalize_round", wrapped_finalize),
-                patch.object(acc_cls, "abort_round", wrapped_abort),
                 patch.object(_CudaGraphCache, "get", observe),
             ):
                 yield
@@ -190,7 +160,7 @@ def coverage(data: dict[str, Any], warmup: int, drain: int, capacity: int = 32) 
 
 
 def analyze(data: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
-    """Steady wall interval is bounded by commits. Incoming capture may start before this interval."""
+    """Measure collection and updates inside the steady window bounded by commits."""
     warmup = result["warmup_rounds"]
     drain = result["drain_rounds"]
     stop = len(result["rounds"]) - drain
@@ -202,10 +172,9 @@ def analyze(data: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
         return out
     updates = data["updates"][warmup:stop]
     out["updates"] = utilization(data["gpu"], updates)
-    if result["configuration"]["max_policy_lag"] == 0:
-        starts = [t for kind, _, t in data["rounds"] if kind == "rloo_round_started"]
-        out["collection"] = utilization(data["gpu"], [(t, a) for t, (a, _) in zip(starts[warmup:stop], updates, strict=True)])
-    elif warmup:
+    starts = [t for kind, _, t in data["rounds"] if kind == "rloo_round_started"]
+    out["collection"] = utilization(data["gpu"], [(t, a) for t, (a, _) in zip(starts[warmup:stop], updates, strict=True)])
+    if warmup and data.get("keys"):
         out["coverage"] = coverage(data, warmup, drain)
     return out
 

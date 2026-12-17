@@ -1,4 +1,4 @@
-"""Batch ready recipe decisions on a single device thread with 2-deep CUDA graph pipelining."""
+"""Batch ready recipe decisions on a single device thread with one prefetched batch."""
 
 from __future__ import annotations
 
@@ -81,6 +81,7 @@ class _PendingRoot:
     unsettled: tuple[RecipeStep, ...]
     layout: SceneLayout | None
     character: str | None
+    slot: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,7 +207,6 @@ class RecipeActor:
         self._ready = ready_queue()
         self._pending: dict[int, _Request] = {}
         self._stopping = False
-        self._paused = False
         self._event_gen = 0
         self._histories: dict[str, tuple[int, CausalCache | None]] = {}
         self._batches: Counter[int] = Counter()
@@ -289,7 +289,20 @@ class RecipeActor:
         self, run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
         publish_prefix: RecipePrefixPublisher, *, character: str | None = None, prepared: PreparedRoot | None = None,
     ) -> Choice:
-        root = await self._enqueue_root(run_id, decision, steps, seed, character, prepared)
+        pending = self._enqueue_root(run_id, decision, steps, seed, character, prepared)
+        if self.graphs is None:
+            root = await pending
+        else:
+            # Resident inference writes history. Drain it before cancellation
+            # can return the slot to a different game, even in a mixed batch.
+            try:
+                root = await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                while not pending.done():
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.shield(pending)
+                pending.result()
+                raise
         return await self._complete_choice(run_id, len(steps), root, publish_prefix)
 
     async def _complete_choice(
@@ -340,16 +353,21 @@ class RecipeActor:
 
     def _build_root_inputs(
         self, run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep],
-        character: str | None, prepared: PreparedRoot | None = None, *, slot: int | None = None,
+        character: str | None, prepared: PreparedRoot | None = None,
     ) -> tuple[_PendingRoot | _RootInputs, int]:
         with self._lock:
             position, history = self._histories.get(run_id, (0, None))
+            slot = None
+            if self.graphs is not None:
+                if run_id not in self._slots:
+                    self._slots[run_id] = self._free.pop()
+                slot = self._slots[run_id]
             if prepared is not None:
                 self._root_service += prepared[1]
         unsettled = tuple(steps[position:])
         if prepared is None:
             cached_layout = steps[-1].after_scene if steps and steps[-1].after is decision else None
-            inputs: _PendingRoot | _RootInputs = _PendingRoot(decision, history, unsettled, cached_layout, character)
+            inputs: _PendingRoot | _RootInputs = _PendingRoot(decision, history, unsettled, cached_layout, character, slot)
         else:
             inputs = _RootInputs(prepared[0], history, unsettled, slot)
         # Estimate from column lengths without materializing the visible scene on the caller thread.
@@ -359,9 +377,9 @@ class RecipeActor:
 
     def _enqueue_root(
         self, run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
-        character: str | None, prepared: PreparedRoot | None = None, *, slot: int | None = None,
+        character: str | None, prepared: PreparedRoot | None = None,
     ) -> asyncio.Future[_Draw]:
-        inputs, work = self._build_root_inputs(run_id, decision, steps, character, prepared, slot=slot)
+        inputs, work = self._build_root_inputs(run_id, decision, steps, character, prepared)
         return self._enqueue(inputs, seed, work)
 
     def _draw_sync(self, inputs: _PendingRoot | _RootInputs | _PrefixInputs, key: int, work: int) -> _Draw:
@@ -468,13 +486,7 @@ class RecipeActor:
         immediate_ready: list[tuple[int, Choice | str]] = []
         for i, ((name, decision, steps, seed, _, character), prep) in enumerate(zip(items, prepared, strict=True)):
             try:
-                slot = None
-                if self.graphs is not None:
-                    with self._lock:
-                        if name not in self._slots:
-                            self._slots[name] = self._free.pop()
-                        slot = self._slots[name]
-                inputs, work = self._build_root_inputs(name, decision, steps, character, prep, slot=slot)
+                inputs, work = self._build_root_inputs(name, decision, steps, character, prep)
                 requests.append(_Request(
                     inputs, seed, work, perf_counter(),
                     lambda draw, idx=i: handle_root_result(idx, draw),
@@ -498,96 +510,6 @@ class RecipeActor:
             self._peak_ready = max(self._peak_ready, len(self._pending))
             self._event_gen += 1
             self._cond.notify_all()
-
-    async def _native_choice(self, item: BatchItem, root: _Draw) -> Choice | str:
-        name, _, steps, _, publish, _ = item
-
-        async def prefix(_ordinal: int, picks: tuple[int, ...], target: int | None) -> RecipeChoicePrefix:
-            publishing = asyncio.get_running_loop().run_in_executor(self._prepare_executor, publish, picks, target)
-            try:
-                return await asyncio.shield(publishing)
-            except asyncio.CancelledError:
-                # Never release a native slot while a worker still uses it.
-                while not publishing.done():
-                    with suppress(asyncio.CancelledError):
-                        await asyncio.shield(publishing)
-                publishing.result()
-                raise
-
-        try:
-            return await self._complete_choice(name, len(steps), root, prefix)
-        except (EngineError, RecipeError) as error:
-            return str(error)
-
-    async def sample_batch(
-        self, items: Sequence[BatchItem], prepared_roots: Sequence[PreparedRoot] | None = None, *,
-        submit: Callable[[list[tuple[int, Choice | str]]], None] | None = None,
-    ) -> list[Choice | str]:
-        """Return roots in device completion waves and each multi-pick as soon as it finishes."""
-        loop = asyncio.get_running_loop()
-        roots: dict[asyncio.Future[_Draw], int] = {}
-        for i, (name, decision, steps, seed, _, character) in enumerate(items):
-            try:
-                prepared = prepared_roots[i] if prepared_roots is not None else None
-                slot = None
-                # Only the native rollout owns resident slots. Standalone
-                # evaluation may alternate pending and precompiled decisions.
-                if self.graphs is not None and prepared is not None:
-                    with self._lock:
-                        if name not in self._slots:
-                            self._slots[name] = self._free.pop()
-                        slot = self._slots[name]
-                future = self._enqueue_root(name, decision, steps, seed, character, prepared, slot=slot)
-            except (EngineError, RecipeError) as error:
-                future = loop.create_future()
-                future.set_exception(error)
-            roots[future] = i
-
-        choices: dict[int, Choice | str] = {}
-
-        async def complete(i: int, root: _Draw) -> None:
-            choice = await self._native_choice(items[i], root)
-            choices[i] = choice
-            if submit is not None:
-                submit([(i, choice)])
-
-        # A settlement batch can straddle several device batches. Don't make an
-        # earlier wave wait for the last root, or for any multi-pick continuation.
-        prefixes: list[asyncio.Task[None]] = []
-        try:
-            while roots:
-                await asyncio.wait(roots, return_when=asyncio.FIRST_COMPLETED)
-                ready = []
-                for future in [f for f in roots if f.done()]:
-                    i = roots.pop(future)
-                    try:
-                        root = future.result()
-                    except (EngineError, RecipeError) as error:
-                        choices[i] = str(error)
-                    else:
-                        ordinal = root.token
-                        assert isinstance(ordinal, int)
-                        if root.state.choices[ordinal] is not None:
-                            prefixes.append(asyncio.create_task(complete(i, root)))
-                            continue
-                        name, _, steps, *_ = items[i]
-                        with self._lock:
-                            self._histories[name] = len(steps), root.state.history
-                        choices[i] = ordinal, None, root.logp, root.state.prepared
-                    ready.append((i, choices[i]))
-                if ready and submit is not None:
-                    submit(ready)
-            if prefixes:
-                await asyncio.gather(*prefixes)
-        finally:
-            for future in roots:
-                if not future.cancelled() and not future.cancel():
-                    future.exception()
-            if any(not task.done() for task in prefixes):
-                for task in prefixes:
-                    task.cancel()
-                await asyncio.gather(*prefixes, return_exceptions=True)
-        return [choices[i] for i in range(len(items))]
 
     async def _draw(self, inputs: _PendingRoot | _RootInputs | _PrefixInputs, key: int, work: int) -> _Draw:
         return await self._enqueue(inputs, key, work)
@@ -682,13 +604,6 @@ class RecipeActor:
         with self._lock:
             self._reset_metrics_locked()
 
-    def take_metrics(self) -> JSONObject:
-        """Atomically snapshot and reset Actor metrics without losing concurrent dispatches."""
-        with self._lock:
-            stats = self._metrics_locked()
-            self._reset_metrics_locked()
-            return stats
-
     def set_width(self, width: int) -> None:
         with self._cond:
             self._width = width
@@ -707,15 +622,6 @@ class RecipeActor:
         with self._cond:
             self._greedy = bool(greedy)
 
-    def set_paused(self, paused: bool) -> None:
-        """Suspend or resume inference dispatch without blocking actor.run() control work."""
-        with self._cond:
-            if self._paused == paused:
-                return
-            self._paused = paused
-            self._event_gen += 1
-            self._cond.notify_all()
-
     def _prepare_batch(self, batch: Sequence[_Request]) -> _PreparedBatch:
         root_seconds = 0.0
         roots = []
@@ -727,7 +633,7 @@ class RecipeActor:
             inputs = item.inputs
             if isinstance(inputs, _PendingRoot):
                 prepared, elapsed = self.prepare_root(inputs.decision, inputs.layout, inputs.character)
-                inputs = _RootInputs(prepared, inputs.history, inputs.unsettled)
+                inputs = _RootInputs(prepared, inputs.history, inputs.unsettled, inputs.slot)
                 root_seconds += elapsed
             next_key, draw = split_rng_key(item.key)
             if isinstance(inputs, _RootInputs):
@@ -744,7 +650,9 @@ class RecipeActor:
             resident = roots[0][1].slot is not None
             root_items = [item.prepared for _, item, _, _ in roots]
             root_draws = [draw for _, _, _, draw in roots]
-            if resident and not self._greedy:
+            # The static history kernel accepts at most one new step per slot.
+            # A resumed GAE segment carries its whole conditioning prefix.
+            if resident and not self._greedy and max(lengths, default=0) <= 1:
                 raw_settled = (active, lengths, flat_steps) if active else None
                 root_plan = self.model.prepare_root_batch(
                     root_items, root_draws, None, resident=True, raw_settled=raw_settled,
@@ -912,8 +820,6 @@ class RecipeActor:
         while True:
             with self._cond:
                 gen = self._event_gen
-                paused = self._paused
-                stopping = self._stopping
             now = perf_counter()
             completed = sampling if sampling and sampling.future.done() else None
             if completed:
@@ -943,7 +849,7 @@ class RecipeActor:
                         self._fail_batch(job.batch, error)
                 del job
                 packing = still_packing
-            if ready and sampling is None and (not paused or stopping):
+            if ready and sampling is None:
                 batch, packed, trig = ready.popleft()
                 if all(item.cancelled() for item in batch):
                     if packed.static is not None and self.graphs is not None:
@@ -962,7 +868,6 @@ class RecipeActor:
             with self._cond:
                 has_pending = bool(self._pending)
                 stopping = self._stopping
-                paused = self._paused
                 if not (has_pending or sampling or packing or ready):
                     if stopping:
                         return
@@ -970,7 +875,7 @@ class RecipeActor:
                         self._cond.wait()
                     continue
 
-                if (paused and not stopping) or len(packing) + len(ready) >= max_buffered or not has_pending:
+                if len(packing) + len(ready) >= max_buffered or not has_pending:
                     if not (stopping and not (packing or ready or sampling)) and self._event_gen == gen:
                         self._cond.wait()
                     continue

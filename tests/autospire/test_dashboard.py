@@ -21,6 +21,8 @@ def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, wins: int =
     return {
         "type": "rloo_round_committed",
         "round": step,
+        "credit_mode": "rloo",
+        "committed_policy_decisions": 3520,
         "committed_policy_decisions_per_second": 550.0,
         "commit_interval_seconds": 6.4,
         "round_peak_device_active_bytes": 4 * 1024**3,
@@ -44,8 +46,7 @@ def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, wins: int =
             "between_combat_entropy": 0.58,
             "combat_mean_prob": 0.61,
             "between_combat_mean_prob": 0.68,
-            "ppo_clip_fraction": 0.04,
-            "approx_kl": 0.003,
+            "clip_scale": 0.76,
             "mean_within_group_score_sd": 0.01,
             "mean_abs_advantage": 0.015,
             "nonzero_advantage_fraction": 0.95,
@@ -118,8 +119,8 @@ def test_run_store_reads_incrementally_and_aggregates_per_character(tmp_path: Pa
     assert series["round_metrics"]["sys/gpu_peak_gib"] == [4.0, 4.0]
     assert series["round_metrics"]["signal/combat_entropy"] == [0.72, 0.72]
     assert series["round_metrics"]["signal/between_combat_entropy"] == [0.58, 0.58]
-    assert series["round_metrics"]["opt/ppo_clip_fraction"] == [0.04, 0.04]
-    assert series["round_metrics"]["opt/approx_kl"] == [0.003, 0.003]
+    assert series["round_metrics"]["opt/clip_scale"] == [0.76, 0.76]
+    assert series["round_metrics"]["mode/rloo/decisions"] == [3520, 3520]
     # Weighted Ironclad rollout across A0 (8 runs @ 12.0) and A1 (4 runs @ 6.0) -> 10.0
     assert series["train_chars"]["floors"]["铁甲战士"][0] == pytest.approx(10.0)
     assert series["train_chars"]["floors"]["故障机器人"][0] == pytest.approx(14.0)
@@ -167,27 +168,26 @@ def test_dashboard_http_routes_serve_ui_and_json_api(tmp_path: Path) -> None:
     assert status is HTTPStatus.NOT_FOUND
 
 
-def test_diagnostics_follow_sparse_lag_buckets_and_checkpoint_sync(tmp_path: Path) -> None:
+def test_diagnostics_follow_sparse_credit_modes_and_checkpoint_sync(tmp_path: Path) -> None:
     events = tmp_path / "train" / "events.jsonl"
     _write_events(events, [
         {"type": "rloo_checkpoint_synced", "round": 0},
-        {"type": "rloo_round_committed", "round": 1, "summary": {
+        {"type": "rloo_round_committed", "round": 1, "credit_mode": "gae", "committed_policy_decisions": 768, "summary": {
+            "terminal_runs": 0, "valid_runs": 0, "truncated_segments": 4, "budget_exhausted": 0,
+            "mean_abs_advantage": 0.33, "nonzero_advantage_fraction": 1,
             "gpu": {"utilization.gpu": 63.2, "memory.used": 13780, "power.draw": 62.5},
             "credit_diagnostics": {
                 "by_progress": {"5-15%": {"critic_explained_variance": -0.25}},
-                "by_length": {"129-256": {"mixed_rms": 0.4}},
-                "combat": {"rloo_gae_rms_ratio": 1.2, "mixed_gae_conflict_fraction": None},
-                "between_combat": {"critic_bias": -0.4, "gae_reversed_mass_fraction": 0.25},
+                "combat": {"gae_rms": 1.2},
+                "between_combat": {"critic_bias": -0.4},
             },
-            "policy_lag_diagnostics": {"0": {"ess_fraction": 1.0}},
         }},
     ])
     store = RunStore(tmp_path)
     assert store.list_runs()[0]["synced_round"] == 0
     _write_events(events, [
-        {"type": "rloo_round_committed", "round": 2, "summary": {
-            "policy_lag_diagnostics": {"4": {"ess_fraction": 0.8}},
-        }},
+        {"type": "rloo_round_committed", "round": 2, "credit_mode": "rloo", "committed_policy_decisions": 1024,
+         "summary": {"terminal_runs": 4, "valid_runs": 4, "wins": 1, "mean_abs_advantage": 0.15}},
         {"type": "rloo_checkpoint_synced", "round": 2},
     ], append=True)
     assert store.list_runs()[0]["synced_round"] == 2
@@ -195,14 +195,17 @@ def test_diagnostics_follow_sparse_lag_buckets_and_checkpoint_sync(tmp_path: Pat
     assert metrics["sys/utilization.gpu"] == [63.2, None]
     assert metrics["sys/memory.used"] == [13780, None]
     assert metrics["sys/power.draw"] == [62.5, None]
-    assert metrics["credit/combat/rloo_gae_rms_ratio"] == [1.2, None]
-    assert metrics["credit/combat/mixed_gae_conflict_fraction"] == [None, None]
+    assert metrics["credit/combat/gae_rms"] == [1.2, None]
     assert metrics["credit/between_combat/critic_bias"] == [-0.4, None]
-    assert metrics["credit/between_combat/gae_reversed_mass_fraction"] == [0.25, None]
     assert metrics["by_progress/5-15%/critic_explained_variance"] == [-0.25, None]
-    assert metrics["by_length/129-256/mixed_rms"] == [0.4, None]
-    assert metrics["lag/0/ess_fraction"] == [1.0, None]
-    assert metrics["lag/4/ess_fraction"] == [None, 0.8]
+    assert metrics["mode/gae/decisions"] == [768, None]
+    assert metrics["mode/rloo/decisions"] == [None, 1024]
+    assert metrics["mode/rloo/mean_abs_advantage"] == [None, 0.15]
+    assert metrics["mode/gae/mean_abs_advantage"] == [0.33, None]
+    assert metrics["mode/gae/nonzero_advantage_fraction"] == [1, None]
+    assert metrics["core/win_rate"] == [None, 0.25]
+    assert metrics["sys/truncated_segments"] == [4, None]
+    assert store.list_runs()[0]["kpi"]["credit_mode"] == "rloo"
 
 
 def test_archived_ab_comparison_with_and_without_events(tmp_path: Path) -> None:

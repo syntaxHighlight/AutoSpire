@@ -19,14 +19,13 @@ def test_steady_window_uses_commits_and_excludes_drain():
         updates=[(4, 8), (14, 18), (24, 28)],
         gpu=dict(fields=["busy"], samples=[[8, 90], [11, 15], [15, 60], [19, 10], [25, 80]]),
     )
-    stats = analyze(data, dict(warmup_rounds=1, drain_rounds=1, rounds=[1, 2, 3], configuration={"max_policy_lag": 0}))
+    stats = analyze(data, dict(warmup_rounds=1, drain_rounds=1, rounds=[1, 2, 3]))
     assert stats["window"]["busy"] == 37.5
     assert stats["collection"]["busy"] == 15
     assert stats["updates"]["busy"] == 60
     data["updates"] = []
-    for lag in (0, 1, 2):
-        plain = analyze(data, dict(warmup_rounds=1, drain_rounds=1, rounds=[1, 2, 3], configuration={"max_policy_lag": lag}))
-        assert plain == {"window": stats["window"]}
+    plain = analyze(data, dict(warmup_rounds=1, drain_rounds=1, rounds=[1, 2, 3]))
+    assert plain == {"window": stats["window"]}
 
 
 def test_promotion_cannot_use_measurement_or_drain_keys():

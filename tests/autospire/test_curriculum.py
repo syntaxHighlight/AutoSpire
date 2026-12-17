@@ -251,3 +251,18 @@ def test_role_sampling_rejects_invalid_group_order_in_checkpoints() -> None:
                 "Silent": {"assignedGroups": 1, "lastGroup": 2, "floorHistory": {}},
             },
         })
+
+
+def test_adaptive_segment_starts_and_delayed_completions_are_counted_separately() -> None:
+    config = _configuration(
+        rolloutCharacters=["Ironclad", "Silent"], curriculum={"promotionWinRate": 0.5, "roleSampling": {}},
+    )
+    state = CurriculumState.initial(config)
+    a, b = state.evaluation_targets()
+    paused = state.observe_segments([a, b, a], [])
+    after = paused.observe_segments([], [CurriculumObservation(a, 1, 1, 32)])
+    data = after.to_json()
+    assert data["gaeOpenings"] == 3
+    assert data["roleSampling"]["Ironclad"] == {"assignedGroups": 2, "lastGroup": 3, "floorHistory": {"0": [32]}}
+    assert data["observations"]["Ironclad"] == {"0": [{"wins": 1, "verified": 1}]}
+    assert CurriculumState.from_json(config, data) == after

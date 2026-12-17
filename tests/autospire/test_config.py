@@ -11,6 +11,7 @@ from autospire.config import (
     read_config,
 )
 from autospire.json_types import JSONObject, JSONValue, json_object
+from autospire.presets import preset_paths
 
 _CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 _TRAINING_FIXTURE = Path(__file__).with_name("fixtures") / "rloo.json"
@@ -350,48 +351,65 @@ def test_training_defaults_to_moonlight_muon() -> None:
     }
 
 
-def test_rollout_schedule_defaults_and_lag_bounds() -> None:
-    assert TrainingConfig.from_json(read_config(_TRAINING_FIXTURE)).rollout_schedule == "round"
-    fields = read_config(_CONFIGS / "training/rloo-all-characters.yaml")
-    assert TrainingConfig.from_json(fields).rollout_schedule == "streaming"
-    assert fields["groupsPerRound"] == 16 and fields["groupSize"] == 4 and fields["maxPolicyLag"] == 4
-    for invalid in ("other", False, None):
-        with pytest.raises(ValueError, match="rolloutSchedule"):
-            TrainingConfig.from_json({**fields, "rolloutSchedule": invalid})
-    with pytest.raises(ValueError, match="round rolloutSchedule"):
-        TrainingConfig.from_json({**read_config(_TRAINING_FIXTURE), "rolloutSchedule": "round", "maxPolicyLag": 1, "ppoClipEpsilon": 0.2})
-    fields["rolloutSchedule"] = "streaming"
-    for lag in (1, 2, 4, 8):
-        config = TrainingConfig.from_json({**fields, "maxPolicyLag": lag, "rolloutConcurrency": 64})
-        assert config.rollout_schedule == "streaming" and config.max_policy_lag == lag
-    # Over-provisioned concurrency (multiples of groupSize > groups * groupSize) is allowed.
-    over = TrainingConfig.from_json({
-        **fields, "maxPolicyLag": 4, "rolloutConcurrency": 96, "streamMicrobatchGroups": 4,
-        "policyObjective": "cispo", "cispoClipHigh": 0.28, "vtraceRhoBar": 1.0, "vtraceCBar": 1.0, "vtraceMinLag": 2,
-    })
-    assert over.stream_microbatch_groups == 4
-    with pytest.raises(ValueError, match="maxPolicyLag"):
-        TrainingConfig.from_json({**fields, "maxPolicyLag": 0})
-    for concurrency in (1, 27):
-        with pytest.raises(ValueError, match="rolloutConcurrency"):
-            TrainingConfig.from_json({**fields, "rolloutConcurrency": concurrency})
-    with pytest.raises(ValueError, match="streamMicrobatchGroups"):
-        TrainingConfig.from_json({**fields, "maxPolicyLag": 2, "rolloutConcurrency": 64, "streamMicrobatchGroups": 17})
-    with pytest.raises(ValueError, match="vtraceCBar"):
-        TrainingConfig.from_json({**fields, "maxPolicyLag": 2, "rolloutConcurrency": 64, "vtraceRhoBar": None, "vtraceCBar": 1.0})
+@pytest.mark.parametrize(("bootstrap", "period", "expected"), [
+    (0, 0, "GGGGGGGG"),
+    (0, 1, "RRRRRRRR"),
+    (2, 0, "RRGGGGGG"),
+    (2, 3, "RRGGRGGR"),
+    (0, 4, "GGGRGGGR"),
+])
+def test_credit_schedule_uses_absolute_round_after_resume(bootstrap: int, period: int, expected: str) -> None:
+    fields = {
+        **read_config(_TRAINING_FIXTURE), "rounds": 8, "bootstrapRounds": bootstrap,
+        "rlooEveryRounds": period, "gaeHorizon": 7, "rolloutConcurrency": 3,
+    }
+    config = TrainingConfig.from_json(fields)
+    assert config.gae_horizon == 7
+    modes = ["gae" if kind == "G" else "rloo" for kind in expected]
+    assert [config.credit_mode(n) for n in range(1, 9)] == modes
+    restored = TrainingConfig.from_json(json.loads(json.dumps(config.fields)))
+    assert [restored.credit_mode(n) for n in range(5, 9)] == modes[4:]
 
 
-def test_lagged_or_multi_epoch_training_requires_positive_ppo_clip_epsilon() -> None:
+def test_default_credit_schedule_is_pure_rloo() -> None:
+    config = TrainingConfig.from_json(read_config(_TRAINING_FIXTURE))
+    assert config.gae_horizon == 192
+    assert config.credit_mode(1) == config.credit_mode(4) == "rloo"
+    with pytest.raises(ValueError, match="round"):
+        config.credit_mode(0)
+
+
+def test_project_preset_trains_both_modes_without_auxiliary_loss() -> None:
+    fields = read_config(preset_paths(_CONFIGS / "autospire.yaml", training=None)["training"])
+    config = TrainingConfig.from_json(fields)
+    assert config.gae_horizon == 192
+    assert config.credit_mode(1) == config.credit_mode(32) == "rloo"
+    assert config.credit_mode(33) == config.credit_mode(39) == "gae"
+    assert config.credit_mode(40) == "rloo"
+    assert fields["groupsPerRound"] == 16 and fields["groupSize"] == 4
+    assert fields.get("differenceWeight", 0) == 0
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("bootstrapRounds", -1), ("bootstrapRounds", True),
+    ("rlooEveryRounds", -1), ("rlooEveryRounds", 1.5), ("rlooEveryRounds", False),
+    ("gaeHorizon", 0), ("gaeHorizon", -1), ("gaeHorizon", True),
+    ("criticValueWeight", 0), ("criticValueWeight", -0.1),
+    ("unknownField", 1),
+])
+def test_training_rejects_invalid_credit_settings(key: str, value: JSONValue) -> None:
+    fields = {**read_config(_TRAINING_FIXTURE), "rlooEveryRounds": 0, key: value}
+    with pytest.raises(ValueError, match=key):
+        TrainingConfig.from_json(fields)
+
+
+@pytest.mark.parametrize("prefix", ["grp-", "gae-"])
+def test_evaluation_avoids_both_training_seed_namespaces(prefix: str) -> None:
     fields = read_config(_TRAINING_FIXTURE)
-    streaming_fields = {**fields, "rolloutSchedule": "streaming", "rolloutConcurrency": 4}
-    with pytest.raises(ValueError, match="ppoClipEpsilon"):
-        TrainingConfig.from_json({**streaming_fields, "maxPolicyLag": 1})
-    with pytest.raises(ValueError, match="ppoClipEpsilon"):
-        TrainingConfig.from_json({**fields, "updateEpochs": 2})
-    with pytest.raises(ValueError, match="ppoClipEpsilon"):
-        TrainingConfig.from_json({**streaming_fields, "maxPolicyLag": 1, "ppoClipEpsilon": 0.0})
-    TrainingConfig.from_json({**streaming_fields, "maxPolicyLag": 1, "ppoClipEpsilon": 0.2})
-    TrainingConfig.from_json({**fields, "updateEpochs": 2, "ppoClipEpsilon": 0.2})
+    with pytest.raises(ValueError, match="held-out"):
+        TrainingConfig.from_json({
+            **fields, "evaluation": {"everyRounds": 2, "seeds": {"prefix": prefix, "count": 1}},
+        })
 
 
 @pytest.mark.parametrize(("override", "error"), [

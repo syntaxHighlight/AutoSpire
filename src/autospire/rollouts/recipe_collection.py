@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -15,7 +15,7 @@ from pathlib import Path
 from random import Random
 from time import perf_counter
 from types import TracebackType
-from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
+from typing import Protocol, Self, runtime_checkable
 from uuid import uuid4
 
 from autospire import public_decision_pb as wire
@@ -26,6 +26,7 @@ from autospire.engine.session import (
     EngineOptions,
     EnginePool,
     RecipeChoicePrefix,
+    StartedRecipeRun,
 )
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.engine.transport import CommandTrace, EngineError
@@ -66,9 +67,6 @@ from autospire.rollouts.trajectory import (
     native_score,
 )
 from autospire.training.critic_credit import CriticCreditStep
-
-if TYPE_CHECKING:
-    from autospire.torch_model.recipe_runtime import RecipeActor
 
 type RecipeSample = tuple[int, RecipeSelection, float] | tuple[int, RecipeSelection, float, PreparedRecipeDecision]
 type RecipePrefixPublisher = Callable[[int, tuple[int, ...], int | None], Awaitable[RecipeChoicePrefix]]
@@ -327,19 +325,36 @@ class _Ledger:
                 "completed": receipt.completed, "choice_domains": [list(domain) for _, domain, _ in choice_prefixes],
             })
 
-    def audit_behavior(self) -> None:
+    def audit_behavior(self, *, prefix: int = 0) -> None:
         """Independently compare folded training positions to the recorded native submissions."""
         assert self.evidence is not None
         recorded = [record for record in self.evidence if isinstance(record, dict) and record["behavior_logp"] is not None]
         # An interrupted final action can still await its forced suffix.
         if self.pending is not None:
             recorded = recorded[:-1]
-        for step, logp, record in zip(self.steps, self.logps, recorded, strict=True):
+        for step, logp, record in zip(self.steps[prefix:], self.logps, recorded, strict=True):
             if (record["before"] != step.decision.revision or record["route"] != step.command_ordinal
                     or record["selection"] != (list(step.selection) if step.selection is not None else None)
                     or record["choice_domains"] != [list(domain) for _, domain, _ in step.choice_prefixes]
                     or record["behavior_logp"] != logp):
                 raise RecipeError("Recorded recipe behavior disagrees with settled history")
+
+
+def _opening_ledger(
+    opening: StartedRecipeRun, vocabulary: RecipeVocabulary, *, native: bool, audit: bool,
+    critic_inputs: bool, record_steps: bool = True,
+) -> _Ledger:
+    assert isinstance(opening.body, RecipeWireReply)
+    (current, _), = opening.body.bind_with_continuity(vocabulary)
+    initial = opening.body.successors[0]
+    if initial.recovered_from is not None:
+        raise RecipeError("Native recipe start has recovered execution")
+    ledger = _Ledger(
+        current, audit=audit, collect_critic_inputs=critic_inputs, record_steps=record_steps,
+        character=opening.effective.character, native_opening=initial if native else None,
+    )
+    ledger.trace(opening.trace)
+    return ledger
 
 
 def _settle_reply(
@@ -664,22 +679,16 @@ class RecipeCollector:
                 if lease.warm_start_failure is not None:
                     row["cold_process_ready"] = True
                     row["warm_start_failure"] = str(lease.warm_start_failure)
-                assert isinstance(opening.body, RecipeWireReply)
-                (current, _), = opening.body.bind_with_continuity(vocabulary)
-                initial = opening.body.successors[0]
-                if initial.recovered_from is not None:
-                    raise RecipeError("Native recipe start has recovered execution")
                 native_session = session if getattr(session, "native_settlement", False) else None
-                ledger = _Ledger(
-                    current, audit=debug_validation,
-                    collect_critic_inputs=self._collect_critic_inputs, record_steps=not diagnostic or debug_validation,
-                    character=effective.character,
-                    native_opening=initial if native_session is not None else None,
+                ledger = _opening_ledger(
+                    opening, vocabulary, native=native_session is not None, audit=debug_validation,
+                    critic_inputs=self._collect_critic_inputs, record_steps=not diagnostic or debug_validation,
                 )
-                ledger.trace(opening.trace)
+                assert isinstance(opening.body, RecipeWireReply)
+                initial = opening.body.successors[0]
                 try:
                     ledger.current_critic_inputs = opening.body.bind_critic_inputs(
-                        vocabulary, current, requested=self._collect_critic_inputs, move_count=session.critic_move_count,
+                        vocabulary, ledger.current, requested=self._collect_critic_inputs, move_count=session.critic_move_count,
                     )
                     if initial.collection_issues:
                         stop, detail = "policy_failure", ", ".join(initial.collection_issues)
@@ -802,66 +811,10 @@ class RecipeCollector:
                 ordered[job.position] = result.run
         return RecipeEvaluation(manifest, tuple(ordered))
 
-    async def stream(
-        self, plans: asyncio.Queue[GrpoGroupPlan | None], *, vocabulary: RecipeVocabulary,
-        decision_budget: int, policy_id: str | None = None, choose: RecipeActor, rollout_concurrency: int,
-        on_group_ready: Callable[[GrpoGroupPlan, RecipeGroupResult], None],
-        on_slot_finished: Callable[[], None], debug_validation: bool = False,
-        on_release_ready: Callable[[Callable[[Sequence[str]], None]], None] | None = None,
-    ) -> JSONObject:
-        """Run a streaming group queue until its sentinel and all slots have drained."""
-        from .native_round import Stream, capture
-
-        started: dict[str, float] = {}
-        seen: set[str] = set()
-
-        async def refills() -> AsyncIterator[list[GrpoGroupPlan]]:
-            while True:
-                plan = await plans.get()
-                batch = []
-                while plan is not None:
-                    if (policy_id is not None and plan.policy_id != policy_id
-                            or plan.start.rng_mode != self.options.rng_mode
-                            or plan.start.rng_implementation != NATIVE_RNG_IMPLEMENTATION):
-                        raise CollectionError("Streaming group does not match the frozen policy")
-                    for slot in plan.slots:
-                        if slot.run_id in seen:
-                            raise CollectionError("Duplicate streaming slot")
-                        seen.add(slot.run_id)
-                    started[plan.slots[0].run_id] = perf_counter()
-                    batch.append(plan)
-                    if plans.empty():
-                        break
-                    plan = plans.get_nowait()
-                if batch:
-                    yield batch
-                if plan is None:
-                    return
-
-        def sealed(plan: GrpoGroupPlan, attempts: list[tuple[_Attempt, str | None]]) -> None:
-            results = [(_report(plan, slot, item), item, reason)
-                       for slot, (item, reason) in zip(plan.slots, attempts, strict=True)]
-            began = started.pop(plan.slots[0].run_id)
-            on_group_ready(plan, _group_result(plan, results, began, vocabulary, self.options.rng_mode))
-
-        batches = refills()
-        initial = await anext(batches, None)
-        if initial is None:
-            return {}
-        critic = await self.bind_critic_vocabulary(vocabulary) if self._collect_critic_inputs else None
-        _, stats = await capture(
-            initial, vocabulary, choose, capacity=min(rollout_concurrency, self.concurrency),
-            timeout=self.options.timeout, budget=decision_budget, critic=critic, audit=debug_validation,
-            executor=self._host_executor, on_finished=None, on_producers=None, finish=choose.finish,
-            stream=Stream(batches, on_slot_finished, sealed, on_release_ready),
-        )
-        return stats
-
     async def collect_recipe_round(
         self, outputs_and_plans: Sequence[tuple[Path, GrpoGroupPlan]], *, vocabulary: RecipeVocabulary,
         decision_budget: int, policy_id: str, choose: RecipeChooser, finish: Callable[[str], None] | None = None,
         rollout_concurrency: int | None = None, debug_validation: bool = False,
-        on_group_ready: Callable[[GrpoGroupPlan, RecipeGroupResult], Awaitable[None]] | None = None,
         on_producer_count: Callable[[int], None] | None = None,
         on_slot_finished: Callable[[int], None] | None = None,
         write_summary: Callable[[Path, JSONObject], None] = _write_json,
@@ -942,8 +895,6 @@ class RecipeCollector:
             results = [member.result() for member in members]
             result = _group_result(plan, results, started, vocabulary, self.options.rng_mode)
             write_summary(output / "summary.json", result.manifest)
-            if on_group_ready is not None:
-                await on_group_ready(plan, result)
             return result
 
         async with asyncio.TaskGroup() as tasks:

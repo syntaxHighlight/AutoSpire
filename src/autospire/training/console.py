@@ -1,4 +1,4 @@
-"""Render RLOO training events for an interactive stderr terminal."""
+"""Render synchronous training events for an interactive stderr terminal."""
 
 import sys
 from asyncio import CancelledError
@@ -75,10 +75,12 @@ class _Outcome:
     wins: str
     boss: str
     valid: str
+    segments: bool
 
     @classmethod
     def from_metrics(
         cls, metrics: JSONObject, opening: str, *, valid_key: str = "valid_runs", total_key: str = "planned_runs",
+        segments: bool = False,
     ) -> Self:
         valid = cast(int | None, metrics.get(valid_key))
         wins = cast(int | None, metrics.get("wins"))
@@ -90,19 +92,25 @@ class _Outcome:
             f"{_metric(wins, 'd')}/{_metric(valid, 'd')}",
             _metric(metrics.get("act1_boss_wins"), "d"),
             f"{_metric(valid, 'd')}/{_metric(metrics.get(total_key), 'd')}",
+            segments,
         )
 
     def compact(self) -> Group:
+        floors = (
+            f"平均 {self.mean} 最高 {self.maximum} 首幕首领 {self.boss}"
+            if self.opening == "整体" else f"{self.opening} 均 {self.mean} 高 {self.maximum} 首领 {self.boss}"
+        )
         return Group(
-            _line(f"平均 {self.mean} 最高 {self.maximum} 首幕首领 {self.boss}"),
-            _line(f"胜率 {self.win_rate} {self.wins} 有效 {self.valid}"),
+            _line(floors),
+            _line(f"胜率 {self.win_rate} {self.wins} {'终局/片段' if self.segments else '有效'} {self.valid}"),
         )
 
 
 def _outcomes_table(rows: tuple[_Outcome, ...]) -> Table:
     table = Table(box=None, expand=True, padding=(0, 1), pad_edge=False, header_style="dim")
     table.add_column("角色 / 进阶", ratio=1, no_wrap=True)
-    for label in ("平均楼层", "最高楼层", "胜率", "胜局/有效", "首幕首领", "有效/计划"):
+    wins, count = ("胜局/终局", "终局/片段") if rows[0].segments else ("胜局/有效", "有效/计划")
+    for label in ("平均楼层", "最高楼层", "胜率", wins, "首幕首领", count):
         table.add_column(label, justify="right", no_wrap=True)
     for row in rows:
         table.add_row(
@@ -135,15 +143,12 @@ class _Dashboard:
                 panels.append(self.training[0].compact())
                 room -= 2
             room -= 2
-            limit = max(1, room // 3)
+            limit = max(1, room // 2)
             title = self.evaluation_title
             if len(self.evaluations) > limit:
                 title = _line(f"{title.plain} · 最近 {limit} 组", "bold cyan")
             panels.append(title)
             for evaluation in self.evaluations[-limit:]:
-                if evaluation.opening != "整体":
-                    panels.append(_line(evaluation.opening))
-                    room -= 1
                 panels.append(evaluation.compact())
                 room -= 2
             context = [*self.promotions[-1:], self.model[0]]
@@ -183,7 +188,7 @@ class _Dashboard:
                 for stage in self.progress for task in stage.tasks
             ))
         yield Panel(
-            Group(progress, *panels), title="RLOO 训练", title_align="left", border_style="cyan",
+            Group(progress, *panels), title="RLOO / GAE 训练", title_align="left", border_style="cyan",
             subtitle=self.status, subtitle_align="right",
         )
 
@@ -278,12 +283,18 @@ class TrainingConsole:
 
     def _round_result(self, event: JSONObject) -> None:
         summary = json_object(event["summary"], "Round summary")
-        self._training_title = _line(f"训练成绩 · {self._round_label(event)}", "bold cyan")
+        gae = summary["credit_mode"] == "gae"
+        mode = (
+            f"GAE · 终局 {summary['terminal_runs']} · 截断 {summary['truncated_segments']}"
+            if gae else "RLOO"
+        )
+        self._training_title = _line(f"训练成绩 · {self._round_label(event)} · {mode}", "bold cyan")
         openings = cast(list[JSONObject] | None, summary.get("by_opening"))
         self._training = (
-            _Outcome.from_metrics(summary, "整体"),
-            *(_Outcome.from_metrics(row, _opening(cast(str, row["character"]), row["ascension"], short=True))
-              for row in openings or ()),
+            _Outcome.from_metrics(summary, "整体", segments=gae),
+            *(_Outcome.from_metrics(
+                row, _opening(cast(str, row["character"]), row["ascension"], short=True), segments=gae,
+            ) for row in openings or ()),
         )
         details = Table.grid(padding=(0, 1))
         details.add_column(style="dim", no_wrap=True)
@@ -291,7 +302,8 @@ class TrainingConsole:
         details.add_column(no_wrap=True)
         details.add_column(no_wrap=True)
         details.add_row(
-            "优势", f"组内标准差 {_metric(summary['mean_within_group_score_sd'])}",
+            "优势", (f"预算耗尽 {summary['budget_exhausted']}" if gae
+                   else f"组内标准差 {_metric(summary['mean_within_group_score_sd'])}"),
             f"平均绝对值 {_metric(summary['mean_abs_advantage'])}",
             f"非零比例 {_metric(summary['nonzero_advantage_fraction'], '.1%')}",
         )
@@ -302,13 +314,11 @@ class TrainingConsole:
         )
         c_ent = summary.get("combat_entropy")
         b_ent = summary.get("between_combat_entropy")
-        clip_frac = summary.get("ppo_clip_fraction")
-        if c_ent is not None or b_ent is not None or clip_frac is not None:
+        if c_ent is not None or b_ent is not None:
             details.add_row(
                 "熵",
                 f"战斗 {_metric(c_ent)}" if c_ent is not None else "",
                 f"非战斗 {_metric(b_ent)}" if b_ent is not None else "",
-                f"裁剪 {_metric(clip_frac, '.1%')}" if clip_frac is not None else "",
             )
         speed = event.get("committed_policy_decisions_per_second")
         details.add_row(
@@ -338,24 +348,26 @@ class TrainingConsole:
             case "rloo_started":
                 self._rounds = cast(int, event["rounds"])
                 self._model = _model_lines(event)
-                self._plan = _line(f"每轮 {event['groups_per_round']} 组 × {event['group_size']} 局"
-                                   f" · 初始并发 {event['rollout_concurrency']}", "dim")
+                self._plan = _line(f"RLOO {event['groups_per_round']} 组 × {event['group_size']} 局"
+                                   f" · GAE {event['rollout_concurrency']} 槽 × {event['gae_horizon']} 步", "dim")
                 self._overall = progress.add_task("训练进度", total=self._rounds,
                                                   completed=cast(int, event["completed_rounds"]))
                 live.update(self._dashboard())
                 live.start(refresh=True)
                 return
             case "rloo_round_started":
-                self._start_phase(rollout, f"采集对局 · {self._round_label(event)}", total=cast(int, event["planned_runs"]))
+                if event["credit_mode"] == "gae":
+                    self._start_phase(rollout, f"采集 GAE 片段 · {self._round_label(event)}")
+                else:
+                    self._start_phase(rollout, f"采集对局 · {self._round_label(event)}", total=cast(int, event["planned_runs"]))
             case "rloo_rollout_progress" | "rloo_evaluation_progress":
                 stage, task = self._phases[rollout if event["type"] == "rloo_rollout_progress" else evaluation]
                 stage.update(task, completed=cast(int, event["completed_runs"]))
                 return
             case "rloo_update_started":
                 self._end_phase(rollout)
-                self._start_phase(update,
-                    f"更新模型 · {self._round_label(event)} · 有效 {event['valid_runs']} 局",
-                )
+                mode = "GAE" if event["credit_mode"] == "gae" else "RLOO"
+                self._start_phase(update, f"更新模型 · {self._round_label(event)} · {mode}")
             case "rloo_round_committed":
                 self._end_phase(update)
                 self._end_phase(rollout)

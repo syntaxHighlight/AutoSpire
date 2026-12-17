@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from struct import pack
 from threading import Event, current_thread
 
@@ -22,7 +22,7 @@ from autospire.representation.recipe_steps import (
 )
 from autospire.torch_model.history import CausalCache
 from autospire.torch_model.recipe_policy import RecipePrefixRequest, split_rng_key
-from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
+from autospire.torch_model.recipe_runtime import BatchItem, Choice, RecipeActor, recipe_policy
 
 
 def _decision(vocabulary_id: str, table_size: int, revision: str, index: int) -> DecisionRecipes:
@@ -381,31 +381,6 @@ def test_actor_single_anchor_batching_and_no_inflight_shrink(monkeypatch: pytest
     asyncio.run(exercise())
 
 
-def test_actor_pause_suspends_dispatch_without_blocking_control_work() -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
-    decision = _decision("test", 8, "first", 1)
-
-    async def exercise() -> None:
-        async with asyncio.timeout(5), RecipeActor(model, width=4, wait_seconds=0.01, work_limit=100) as actor:
-            actor.set_paused(True)
-            tasks = [asyncio.create_task(actor(str(i), decision, (), i, _unexpected_prefix)) for i in range(4)]
-            await asyncio.sleep(0.05)
-            # Requests coalesce in _pending without dispatching while paused.
-            assert actor.metrics()["batches"] == 0
-            assert len(actor._pending) == 4
-            # Control work (weight reload / VisibleRound swap) runs unhindered while paused.
-            assert await actor.run(lambda: 42) == 42
-            # Unpausing immediately flushes all 4 requests as one full batch.
-            actor.set_paused(False)
-            await asyncio.gather(*tasks)
-            stats = actor.metrics()
-            assert stats["batches"] == 1
-            assert stats["batch_widths"] == {"4": 1}
-            assert stats["batch_triggers"] == {"full_width": 1}
-
-    asyncio.run(exercise())
-
-
 def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.torch_model.actor_graph import _ACTOR_GRAPH_BUCKETS, _BUCKET_OVERFLOW, ActorGraphs
 
@@ -422,19 +397,14 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(graphs, "_bucket_layout", fake_layout)
 
-    class _FakeEntities:
-        def __init__(self, size: int, row_count: int = 32) -> None:
-            self.indices = type("_Idx", (), {"size": size})()
-            self.row_count = row_count
+    def fake_root(size: int, span: int, row_count: int):
+        from unittest.mock import Mock
 
-    class _FakePlan:
-        def __init__(self, span: int) -> None:
-            self.starts = (0, span)
-
-    class _FakeRoot:
-        def __init__(self, size: int, span: int, row_count: int = 32) -> None:
-            self.entities = _FakeEntities(size, row_count)
-            self.plan = _FakePlan(span)
+        root = Mock()
+        root.entities.indices.size = size
+        root.entities.row_count = row_count
+        root.plan.starts = (0, span)
+        return root
 
     # Verify bucket selection stops at first valid bucket when _prepare_bucket succeeds.
     sentinel = object()
@@ -443,13 +413,13 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     ))
 
     # Small normal batch picks bucket 4 instead of 16.
-    assert graphs.prepare(_FakeRoot(size=500, span=64, row_count=64), slots=[0, 1, 2]) is sentinel
+    assert graphs.prepare(fake_root(size=500, span=64, row_count=64), slots=[0, 1, 2]) is sentinel
     # Dense 3-slot batch exceeding bucket 4 span (4*64=256) promotes cleanly to bucket 8.
-    assert graphs.prepare(_FakeRoot(size=500, span=300, row_count=64), slots=[0, 1, 2]) is sentinel
+    assert graphs.prepare(fake_root(size=500, span=300, row_count=64), slots=[0, 1, 2]) is sentinel
     # Dense 5-slot batch exceeding bucket 8 terms (8*1536=12288) promotes to bucket 16.
-    assert graphs.prepare(_FakeRoot(size=13_000, span=100, row_count=64), slots=[0, 1, 2, 3, 4]) is sentinel
+    assert graphs.prepare(fake_root(size=13_000, span=100, row_count=64), slots=[0, 1, 2, 3, 4]) is sentinel
     # Folded entities exceeding bucket 4 rows (4*96=384) with tiny span promote to bucket 8.
-    assert graphs.prepare(_FakeRoot(size=500, span=16, row_count=400), slots=[0, 1, 2, 3]) is sentinel
+    assert graphs.prepare(fake_root(size=500, span=16, row_count=400), slots=[0, 1, 2, 3]) is sentinel
     # If a small bucket fails internal packing (e.g. >4*16 actions), prepare() promotes to the next bucket.
     tried: list[int] = []
 
@@ -458,7 +428,7 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
         return _BUCKET_OVERFLOW if batch == 4 else sentinel
 
     monkeypatch.setattr(graphs, "_prepare_bucket", fail_bucket_4)
-    assert graphs.prepare(_FakeRoot(size=500, span=64, row_count=64), slots=[0, 1, 2]) is sentinel
+    assert graphs.prepare(fake_root(size=500, span=64, row_count=64), slots=[0, 1, 2]) is sentinel
     assert tried == [4, 8]
 
     # When graph_replay_only is sealed with only bucket 16 captured, small batch skips uncaptured 4 & 8 and hits 16.
@@ -467,7 +437,7 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     ))
     model.scene._cuda_graphs.put(graphs._graph_key(16), object())
     model.scene.seal_cuda_graphs()
-    assert graphs.prepare(_FakeRoot(size=500, span=64, row_count=64), slots=[0, 1, 2]) is sentinel
+    assert graphs.prepare(fake_root(size=500, span=64, row_count=64), slots=[0, 1, 2]) is sentinel
     assert seen_buckets == [4, 8, 16, 8, 16]
 
 
@@ -624,9 +594,8 @@ def test_actor_isolates_batch_failure_and_drains_tail(monkeypatch: pytest.Monkey
         monkeypatch.setattr(model, "sample_roots_arrays", draw)
         async with asyncio.timeout(5), RecipeActor(model, width=2, min_batch=1, wait_seconds=1, work_limit=128) as actor:
             actor.set_producers(3)
-            actor.set_paused(True)
-            first = [actor._enqueue(inputs, key, 1) for key in (1, 2)]
-            actor.set_paused(False)
+            with actor._cond:
+                first = [actor._enqueue(inputs, key, 1) for key in (1, 2)]
             try:
                 await entered.wait()
                 tail = asyncio.create_task(actor._draw(inputs, 3, 1))
@@ -721,9 +690,8 @@ def test_actor_submits_ready_partial_batch_before_delivery(record_workers, monke
             monkeypatch.setattr(actor, "_sample", block_first)
             monkeypatch.setattr(actor, "_deliver", publish)
             actor.set_producers(8)
-            actor.set_paused(True)
-            first = [actor._enqueue(inputs[i], i, 1) for i in range(4)]
-            actor.set_paused(False)
+            with actor._cond:
+                first = [actor._enqueue(inputs[i], i, 1) for i in range(4)]
             try:
                 await entered.wait()
                 tail = [asyncio.create_task(actor._draw(inputs[i], i, 1)) for i in range(4, 7)]
@@ -862,6 +830,34 @@ def _native_choice() -> DecisionRecipes:
     return DecisionRecipes.from_wire(frame, revision="choice", table_size=8)
 
 
+async def _submit_native(
+    actor: RecipeActor, items: Sequence[BatchItem],
+    *, submit: Callable[[list[tuple[int, Choice | str]]], None] | None = None,
+) -> list[Choice | str]:
+    """Wait for both callback stages of a native submission."""
+    results: dict[int, Choice | str] = {}
+    errors: list[Exception] = []
+    done = Event()
+
+    def receive(rows: list[tuple[int, Choice | str]]) -> None:
+        results.update(rows)
+        if submit is not None:
+            submit(rows)
+
+    def complete(rows: list[tuple[int, Choice | str]]) -> None:
+        receive(rows)
+        done.set()
+
+    actor.submit_roots(
+        items, [actor.prepare_root(d, None, c) for _, d, _, _, _, c in items],
+        on_roots=receive, on_prefixes_done=complete, on_error=errors.append,
+    )
+    assert await asyncio.to_thread(done.wait, 5)
+    if errors:
+        raise errors[0]
+    return [results[i] for i in range(len(items))]
+
+
 def test_actor_native_batch_matches_single_runs_with_forced_and_scored_prefixes(record_workers) -> None:
     model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
     finite = _decision("test", 8, "start", 0)
@@ -885,13 +881,13 @@ def test_actor_native_batch_matches_single_runs_with_forced_and_scored_prefixes(
 
     async def exercise() -> None:
         async with asyncio.timeout(5), RecipeActor(model, width=4, wait_seconds=0.05, work_limit=128) as actor:
-            prepare_jobs = record_workers(actor._prepare_executor)
-            items = [("a", choice, (settled,), 1, prefix, "ironclad"),
+            prefix_jobs = record_workers(actor._prefix_executor)
+            items: list[BatchItem] = [("a", choice, (settled,), 1, prefix, "ironclad"),
                      ("b", finite, (), 2, prefix, "ironclad"),
                      ("c", choice, (settled,), 3, prefix, "ironclad")]
-            first, second = await asyncio.gather(actor.sample_batch(items[:1]), actor.sample_batch(items[1:]))
+            first, second = await asyncio.gather(_submit_native(actor, items[:1]), _submit_native(actor, items[1:]))
             results = first + second
-            assert prefix_workers and set(prefix_workers) <= set(prepare_jobs)
+            assert prefix_workers and set(prefix_workers) <= set(prefix_jobs)
             actor.set_width(1)
             assert actor.metrics()["batch_widths"] == {"3": 1, "2": 1}
             forced = actor.metrics()["forced_prefixes"]
@@ -977,18 +973,16 @@ def test_native_batch_isolates_slot_errors_and_propagates_resource_failures(monk
 
     async def exercise() -> None:
         async with asyncio.timeout(5), RecipeActor(model, width=5, wait_seconds=0, work_limit=128) as actor:
-            enqueue = actor._enqueue_root
+            enqueue = actor._build_root_inputs
 
             def root(name, *args, **kwargs):
                 if name == "root":
-                    future = asyncio.get_running_loop().create_future()
-                    future.set_exception(EngineError("bad root"))
-                    return future
+                    raise EngineError("bad root")
                 return enqueue(name, *args, **kwargs)
 
-            monkeypatch.setattr(actor, "_enqueue_root", root)
+            monkeypatch.setattr(actor, "_build_root_inputs", root)
             monkeypatch.setattr(model, "prepare_prefixes", prepare)
-            result = await actor.sample_batch([
+            result = await _submit_native(actor, [
                 ("root", finite, (), 1, broken, "ironclad"),
                 ("publish", choice, (), 2, broken, "ironclad"),
                 ("score", choice, (), 3, score, "ironclad"),
@@ -998,12 +992,12 @@ def test_native_batch_isolates_slot_errors_and_propagates_resource_failures(monk
             assert not isinstance(result[3], str) and result[3][3].decision is finite
             assert list(actor._histories) == ["ok"]
             with pytest.raises(PolicyResourceError, match="limit"):
-                await actor.sample_batch([("fatal", choice, (), 5, fatal, "ironclad")])
+                await _submit_native(actor, [("fatal", choice, (), 5, fatal, "ironclad")])
 
     asyncio.run(exercise())
 
 
-def test_native_batch_cancellation_drains_publication() -> None:
+def test_native_submission_completes_only_after_prefix_publication() -> None:
     model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
     choice = _native_choice()
 
@@ -1019,18 +1013,15 @@ def test_native_batch_cancellation_drains_publication() -> None:
             return RecipeChoicePrefix((), ("cancel",))
 
         async with asyncio.timeout(5), RecipeActor(model, width=1, wait_seconds=0, work_limit=128) as actor:
-            task = asyncio.create_task(actor.sample_batch([("a", choice, (), 1, publish, "ironclad")]))
+            task = asyncio.create_task(_submit_native(actor, [("a", choice, (), 1, publish, "ironclad")]))
             try:
                 await entered.wait()
-                for _ in range(2):
-                    task.cancel()
-                    await asyncio.sleep(0)
-                    assert not task.done()
+                assert not task.done()
             finally:
                 release.set()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-            assert finished.is_set() and not actor._histories
+            result, = await task
+            assert not isinstance(result, str) and result[1] is None
+            assert finished.is_set() and "a" in actor._histories
 
     asyncio.run(exercise())
 
@@ -1066,7 +1057,7 @@ def test_native_batch_submits_plain_and_failed_roots_before_independent_choices(
 
     async def exercise() -> None:
         async with asyncio.timeout(5), RecipeActor(model, width=3, wait_seconds=0, work_limit=128) as actor:
-            enqueue = actor._enqueue_root
+            enqueue = actor._build_root_inputs
             submitted = []
 
             def root(name, *args, **kwargs):
@@ -1086,16 +1077,16 @@ def test_native_batch_submits_plain_and_failed_roots_before_independent_choices(
                 assert {0, 1}.issubset(i for batch in submitted for i in batch)
                 return RecipeChoicePrefix((), ("cancel",))
 
-            monkeypatch.setattr(actor, "_enqueue_root", root)
-            items = [
+            monkeypatch.setattr(actor, "_build_root_inputs", root)
+            items: list[BatchItem] = [
                 ("plain", finite, (), 1, publish, "ironclad"),
                 ("failure", finite, (), 2, publish, "ironclad"),
                 ("a", choice, (), 3, publish, "ironclad"),
                 ("b", choice, (), 4, publish, "ironclad"),
             ]
-            results = await actor.sample_batch(items, submit=submit)
+            results = await _submit_native(actor, items, submit=submit)
             assert results[1] == "bad root"
-            assert sorted(submitted[-2:]) == [[2], [3]]
+            assert sorted(submitted[-1]) == [2, 3]
             assert sorted(i for batch in submitted for i in batch) == [0, 1, 2, 3]
 
     asyncio.run(exercise())
@@ -1188,8 +1179,93 @@ def test_evaluation_keeps_per_run_history_with_precompiled_and_new_roots(reverse
             ]
             await asyncio.gather(*(calls[::-1] if reverse else calls))
             assert actor.metrics()["batch_widths"] == {"2": 1}
-            assert not actor._slots and actor._histories["continued"][1] is not None
-            assert actor._histories["opening"] == (0, None)
+            assert set(actor._slots) == {"continued", "opening"}
+            latest = actor.graphs.pool.latest
+            assert latest[actor._slots["continued"]].count_nonzero()
+            assert not latest[actor._slots["opening"]].count_nonzero()
+            actor.finish("continued")
+            actor.finish("opening")
+            assert not actor._slots
+
+    asyncio.run(exercise())
+
+
+def test_segment_rebuilds_history_once_then_reuses_its_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.torch_model.actor_graph import ActorGraphs
+
+    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
+    frames = [_decision("test", 8, str(i), i % 8) for i in range(34)]
+    steps = [
+        RecipeStep(before, i % 2, None, RecipeTargets((0,), after.entities, (0,)), after=after)
+        for i, (before, after) in enumerate(zip(frames[:-1], frames[1:], strict=True))
+    ]
+    expected = model.training_history_readouts([(steps, len(steps))])[0].detach()
+
+    async def exercise() -> None:
+        async with asyncio.timeout(5), RecipeActor(model, width=1, concurrency=1, wait_seconds=0, work_limit=128) as actor:
+            graphs = ActorGraphs(model, 1)
+            actor.graphs = graphs
+            static_slots = []
+
+            def probe(_plan, slots):
+                static_slots.append(slots)
+                return None  # Exercise the resident fallback on CPU.
+
+            monkeypatch.setattr(graphs, "prepare", probe)
+            await actor("run", frames[32], steps[:32], 7, _unexpected_prefix)
+            torch.testing.assert_close(graphs.pool.latest[0], expected[32], atol=1e-5, rtol=1e-5)
+            assert not static_slots
+            prepared = actor.prepare_root(frames[33], None, None)
+            await actor("run", frames[33], steps, 8, _unexpected_prefix, prepared=prepared)
+            torch.testing.assert_close(graphs.pool.latest[0], expected[33], atol=1e-5, rtol=1e-5)
+            assert static_slots == [[0]]
+            actor.finish("run")
+
+            # A fresh game on the same slot must see only its opening.
+            actor.set_greedy(True)
+            ordinal, _, logp, _ = await actor("next", frames[0], (), 9, _unexpected_prefix)
+            assert not graphs.pool.latest.count_nonzero()
+            scores = model.decisions((model.prepare_decision(frames[0]),), (None,))[0].root_log_probs
+            assert ordinal == int(scores.argmax()) and logp == pytest.approx(float(scores.detach().max()), abs=1e-6)
+            assert static_slots == [[0]]
+            actor.finish("next")
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_resident_segment_drains_before_slot_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.torch_model.actor_graph import ActorGraphs
+
+    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
+    before, after = (_decision("test", 8, str(i), i) for i in range(2))
+    step = RecipeStep(before, 0, None, RecipeTargets((0,), after.entities, (0,)), after=after)
+
+    async def exercise() -> None:
+        async with asyncio.timeout(5), RecipeActor(model, width=1, concurrency=1, wait_seconds=0, work_limit=128) as actor:
+            actor.graphs = ActorGraphs(model, 1)
+            loop, entered, release = asyncio.get_running_loop(), asyncio.Event(), Event()
+            pack = actor._prepare_batch
+
+            def blocked(batch):
+                loop.call_soon_threadsafe(entered.set)
+                assert release.wait(5)
+                return pack(batch)
+
+            monkeypatch.setattr(actor, "_prepare_batch", blocked)
+            pending = asyncio.create_task(actor("old", after, (step,), 5, _unexpected_prefix))
+            try:
+                await entered.wait()
+                pending.cancel()
+                await asyncio.sleep(0)
+                assert not pending.done()
+            finally:
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            actor.finish("old")
+            await actor("new", before, (), 6, _unexpected_prefix)
+            assert not actor.graphs.pool.latest.count_nonzero()
+            actor.finish("new")
 
     asyncio.run(exercise())
 
@@ -1215,8 +1291,8 @@ def test_recipe_actor_submit_roots_pure_thread_and_prefixes(fail_prefix: bool) -
         async with asyncio.timeout(5), RecipeActor(model, width=2, wait_seconds=0.02, work_limit=65536) as actor:
             roots_done = Event()
             prefixes_done = Event()
-            root_results: list[tuple[int, object]] = []
-            prefix_results: list[tuple[int, object]] = []
+            root_results: list[tuple[int, Choice | str]] = []
+            prefix_results: list[tuple[int, Choice | str]] = []
             errors: list[Exception] = []
 
             def on_roots(rows):
@@ -1244,13 +1320,15 @@ def test_recipe_actor_submit_roots_pure_thread_and_prefixes(fail_prefix: bool) -
                 return
             assert not errors
             assert len(prefix_results) == 1 and prefix_results[0][0] == 1
-            ordinal, selection, _, _ = prefix_results[0][1]
+            result = prefix_results[0][1]
+            assert not isinstance(result, str)
+            ordinal, selection, _, _ = result
             assert ordinal == 0 and selection in ((0,), (1,))
 
     asyncio.run(exercise())
 
 
-def test_recipe_actor_immediate_sample_and_run_ordering() -> None:
+def test_recipe_actor_immediate_sample_and_run_ordering(monkeypatch: pytest.MonkeyPatch) -> None:
     model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
     d1 = _decision("test", 8, "d1", 1)
     d2 = _decision("test", 8, "d2", 2)
@@ -1277,12 +1355,12 @@ def test_recipe_actor_immediate_sample_and_run_ordering() -> None:
 
     async def exercise() -> None:
         async with asyncio.timeout(5), RecipeActor(model, width=1, wait_seconds=0, work_limit=65536, concurrency=4) as actor:
-            actor.graphs = FakeGraphs()  # type: ignore[assignment]
+            monkeypatch.setattr(actor, "graphs", FakeGraphs())
             p1 = actor.prepare_root(d1, None, None)
             p2 = actor.prepare_root(d2, None, None)
 
-            f1 = actor._enqueue_root("r1", d1, (), 1, None, p1, slot=0)
-            f2 = actor._enqueue_root("r2", d2, (), 2, None, p2, slot=1)
+            f1 = actor._enqueue_root("r1", d1, (), 1, None, p1)
+            f2 = actor._enqueue_root("r2", d2, (), 2, None, p2)
             await asyncio.gather(f1, f2)
             await actor.run(lambda: events.append("run_work"))
 
