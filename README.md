@@ -23,7 +23,7 @@ Colab 首次使用时运行 `uv tool install google-colab-cli==0.8.1`，再运�
 uv run launch.py --gpu A100:high-mem,A100,L4 --max-retries 6 --request-timeout 60 -- train R1
 ```
 
-[启动器](launch.py)只负责选择设备和准备环境，`--` 后是 `autospire` 命令。使用 `resume R1` 续训，`eval R1 --character Fool --count 8` 评估。本机训练须单独指定 `--gpu local`。Colab 申请次数用尽后直接退出。本机与 Drive 的同名实验默认独立，Colab 读取 GitHub 已推送版本。 [轮询、超时与跨机续训](docs/colab.md#选择训练设备) · [Docker 与 AutoDL 镜像](docs/docker.md)
+[启动器](launch.py)只负责选择设备和准备环境，`--` 后是 `autospire` 命令。使用 `resume R1` 续训，`eval R1 --character Fool --count 8` 评估。本机训练须单独指定 `--gpu local`。Colab 申请次数用尽后直接退出。本机与 Drive 的同名实验默认独立，Colab 读取 GitHub 已推送版本。 [轮询、超时与跨机续训](docs/colab.md#选择训练设备) · [Docker 与 AutoDL 镜像](docs/docker.md) · [R2 统一存储与在线面板](docs/r2-dashboard.md)
 
 在线训练使用 `autospire train`，按轮交替使用同种子整局 RLOO 与固定长度双时间尺度 GAE。两者共享策略、特权 Critic 和优化器。模型形状和训练参数分别配置。 [训练与恢复](docs/engine.md#同步-rloo-与-gae-训练)
 
