@@ -1,6 +1,6 @@
 # 统一全流程 Route B、共享主干 Critic 与原生单步多选架构重构
 
-Phase 1A 已通过本地验收 · Phase 1B 待 L4 实机验证 · 2026-12-18
+Phase 1A 已通过本地验收 · Phase 1B 已完成 L4 实机验收 · 2026-12-18
 
 ## 问题与依据
 
@@ -50,7 +50,7 @@ Phase 1A 已通过本地验收 · Phase 1B 待 L4 实机验证 · 2026-12-18
 - [configs/models/scene-l12-d256.yaml](../configs/models/scene-l12-d256.yaml)：`critic.layers: 4`、`critic.hlGaussSigmaRatio: 1.25`；升级 `src/autospire/config.py` 中的 `RECIPE_MODEL_ARCHITECTURE`。
 - 全量本地验证通过：`cargo test`、`uv run ruff check .`、`uv run ty check`、`uv run pytest -q` 及本机 CPU 小规模 `autospire train --debug-validation`（含真实单步多选、行为 logP 审计、Critic 主干梯度、后继 PCGrad、检查点保存与恢复）。
 
-### A5. L4 实机 A/B 与 `boto3` R2 冒烟（[arch-005](../issues/arch-005.md)，留待 Phase 1B）
+### A5. L4 实机 A/B 与 `boto3` R2 冒烟（[arch-005](../issues/arch-005.md)，Phase 1B）
 - 在 Phase 1A diff 与本地测试复核通过后执行：L4 上跑 `--debug-validation`、128 轮 `differenceWeight: 1.0` vs `0.0` A/B 对照及 `boto3` R2 远端上传冒烟，产出 `reports/unified-route-b-ab-20261218.md` 与 JSON 摘要。
 
 ## 验收清单
@@ -59,7 +59,7 @@ Phase 1A 已通过本地验收 · Phase 1B 待 L4 实机验证 · 2026-12-18
 - [x] **A2（`arch-002`）**：`segments.py` 与双模式交替彻底删除，Route B 信用公式（含平局组战斗步保留、战斗出口截断、全流程 MC Critic）单测通过。
 - [x] **A3（`arch-003`）**：Critic 角色嵌入 + 4 层 + `sigma_ratio=1.25` + `VisibleRound` BF16 + 共享主干单遍联合反传 + 独立梯度裁剪 + 后继头与 shared-cohort 打包打通，梯度/数值单测通过。
 - [x] **A4（`arch-004`）**：默认配置与架构身份更新，`ruff check`、`ty check`、`pytest -q` 与本机 CPU `--debug-validation` 端到端冒烟全绿。
-- [ ] **A5（`arch-005`）**：L4 `--debug-validation`、128 轮 `differenceWeight` A/B 与 `boto3` R2 冒烟完成并回收实例（Phase 1B）。
+- [x] **A5（`arch-005`）**：L4 `--debug-validation`、128 轮 `differenceWeight` A/B、六角色留出与 `boto3` R2 冒烟完成，记录逐阶段基线并按用户要求保留 `autospire-test` 供 Phase 2 使用。
 
 ## Phase 1A 本地验收记录
 
@@ -67,4 +67,10 @@ Phase 1A 已通过本地验收 · Phase 1B 待 L4 实机验证 · 2026-12-18
 
 CPU 小规模新训和恢复均启用 `--debug-validation`，两轮 4 局共 210 个决策，含 12 次单选与 1 次主动确认。最大行为 logP 误差约 `1.19e-7`，9,731 行 BF16 可见数据全部复用并比对。两轮 Critic 主干梯度均非零，后继梯度有效范数比约为 `0.2`。运行参数和逐轮结果见 [arch-004](../issues/arch-004.md)，分批和梯度边界见 [ADR-0013](../docs/adr/0013-unified-route-b.md)。
 
-本地验收未使用云 GPU。CUDA Graph、Triton、L4 的显存与吞吐，以及远端上传仍待 Phase 1B 验证。
+本地验收未使用云 GPU。
+
+## Phase 1B 实机验收记录
+
+2026-12-18，提交 `5c9a04fc` 通过 L4 两轮 32×4 调试审计。原会话中断后，A 组保留原训第 1–71 轮，从 R2 完整恢复并在 `autospire-test` 续训第 72–128 轮。B 组在该实例从头训练 128 轮。两组种子均为 20261205，六角色留出各 384 局，第一幕 Boss 胜率分别为 28.39% 和 22.14%，均层 18.55 和 17.33。
+
+A 续训与 B 新训均正常退出，已核对 boto3 最终检查点、面板与事件归档。Phase 2 使用第 74–128 轮共同窗口，分阶段耗时和 GPU 遥测见[实机报告](../reports/unified-route-b-ab-20261218.md)与[逐轮数据](../reports/unified-route-b-ab-20261218.json)。按用户要求保留现有 `autospire-test`，由用户自行释放。
