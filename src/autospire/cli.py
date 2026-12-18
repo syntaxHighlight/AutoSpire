@@ -82,8 +82,8 @@ def _experiment(args: argparse.Namespace) -> None:
     from autospire.config import read_config
     from autospire.storage import (
         DashboardPublisher,
-        RcloneBackend,
-        RcloneCheckpointStore,
+        S3Backend,
+        S3CheckpointStore,
         archive_run_to_remote,
         parse_storage,
         remote_experiment_exists,
@@ -98,7 +98,7 @@ def _experiment(args: argparse.Namespace) -> None:
     run_id = f"{args.command}-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
     archive: Path | None = None
     storage = parse_storage(args.storage)
-    remote: RcloneBackend | None = None
+    remote: S3Backend | None = None
 
     if storage is not None:
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name) or name in ("bench", "colab-cache", "dashboard"):
@@ -107,7 +107,7 @@ def _experiment(args: argparse.Namespace) -> None:
             raise ValueError("--storage already provides a checkpoint store")
         directory = directory.with_name(f"{name}-{run_id}")
         if storage.is_remote:
-            remote = RcloneBackend(storage)
+            remote = S3Backend(storage)
         else:
             assert storage.path is not None
             base = storage.path / name
@@ -169,7 +169,7 @@ def _experiment(args: argparse.Namespace) -> None:
             directory.mkdir(parents=True, exist_ok=True)
             version = {"commit": os.environ.get("AUTOSPIRE_REVISION"), "mode": args.command, "run": name, "run_id": run_id}
             (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
-            remote_store = RcloneCheckpointStore(remote, name, read_config(training))
+            remote_store = S3CheckpointStore(remote, name, read_config(training))
             publisher = DashboardPublisher(remote, name, run_id, directory)
             publisher.start()
             try:
@@ -385,7 +385,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--storage",
         default=os.environ.get("AUTOSPIRE_STORAGE") or None,
-        help="persistent local directory or rclone remote (e.g. r2:autospire)",
+        help="persistent local directory or S3 URI (e.g. s3://autospire)",
     )
     parser.add_argument("--config", type=Path, default=PROJECT_CONFIG,
                         help=f"project defaults file (default: {PROJECT_CONFIG})")
@@ -444,7 +444,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     args, remaining = parser.parse_known_args(raw_argv)
     if args.command == "bench":
         from autospire import benchmark
-        from autospire.storage import RcloneBackend, parse_storage
+        from autospire.storage import S3Backend, parse_storage
 
         if not {"-h", "--help"}.intersection(remaining):
             require_free_threaded_runtime()
@@ -454,7 +454,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         elif storage.is_remote:
             benchmark.main(
                 remaining, project_config=args.config, emit=_live_event,
-                archive_remote=RcloneBackend(storage),
+                archive_remote=S3Backend(storage),
             )
         else:
             assert storage.path is not None

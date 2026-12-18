@@ -101,7 +101,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && sed -i 's@session\s*required\s*pam_loginuid.so@session optional pam_loginuid.so@g' /etc/pam.d/sshd
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
-COPY --from=rclone/rclone:latest /usr/local/bin/rclone /usr/local/bin/rclone
 COPY --from=builder /opt/python /opt/python
 COPY --from=builder /workspace/AutoSpire/.venv /workspace/AutoSpire/.venv
 COPY --from=builder /workspace/AutoSpire/src /workspace/AutoSpire/src

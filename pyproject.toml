@@ -7,7 +7,9 @@ name = "autospire"
 version = "0.1.0"
 description = "Slay the Spire 2 collection, replay and PyTorch training"
 requires-python = ">=3.14,<3.15"
-dependencies = []
+dependencies = [
+    "boto3>=1.45.3",
+]
 
 [project.optional-dependencies]
 preview = ["netron==9.3.8"]

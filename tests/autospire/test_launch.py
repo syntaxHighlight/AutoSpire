@@ -129,39 +129,39 @@ def test_keep_session_still_releases_if_drivemount_fails(controller: Path, monke
     assert [c[0] for c in commands(controller)] == ["new", "drivemount", "stop"]
 
 
-def test_remote_storage_skips_drivemount_and_forwards_rclone_env(
+def test_remote_storage_skips_drivemount_and_forwards_s3_env(
     controller: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RCLONE_CONFIG_R2_TYPE", "s3")
-    monkeypatch.setenv("RCLONE_CONFIG_R2_PROVIDER", "Cloudflare")
-    assert cli.main(["--gpu", "L4", "--storage", "r2:autospire", "resume", "R1"]) == 0
+    monkeypatch.setenv("AUTOSPIRE_S3_ENDPOINT", "https://example.r2.cloudflarestorage.com")
+    monkeypatch.setenv("AUTOSPIRE_S3_REGION", "auto")
+    assert cli.main(["--gpu", "L4", "--storage", "s3://autospire", "resume", "R1"]) == 0
     calls = commands(controller)
     assert [c[0] for c in calls] == ["new", "exec", "stop"]
     exec_call = calls[1]
-    assert "AUTOSPIRE_STORAGE=r2:autospire" in exec_call
-    assert "RCLONE_CONFIG_R2_TYPE=s3" in exec_call
-    assert "RCLONE_CONFIG_R2_PROVIDER=Cloudflare" in exec_call
+    assert "AUTOSPIRE_STORAGE=s3://autospire" in exec_call
+    assert "AUTOSPIRE_S3_ENDPOINT=https://example.r2.cloudflarestorage.com" in exec_call
+    assert "AUTOSPIRE_S3_REGION=auto" in exec_call
 
 
 def test_dotenv_loaded_without_overriding_existing_env(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(controller)
     (controller / ".env").write_text(
-        '# comment\nAUTOSPIRE_STORAGE=r2:autospire\nexport RCLONE_CONFIG_R2_TYPE="s3"\nRCLONE_CONFIG_R2_ACL=private\n',
+        '# comment\nAUTOSPIRE_STORAGE=s3://autospire\nexport AUTOSPIRE_S3_ENDPOINT="https://example.r2.cloudflarestorage.com"\nAUTOSPIRE_S3_REGION=auto\n',
         encoding="utf-8",
     )
     monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
-    monkeypatch.delenv("RCLONE_CONFIG_R2_TYPE", raising=False)
-    monkeypatch.setenv("RCLONE_CONFIG_R2_ACL", "custom")
+    monkeypatch.delenv("AUTOSPIRE_S3_ENDPOINT", raising=False)
+    monkeypatch.setenv("AUTOSPIRE_S3_REGION", "us-east-1")
     try:
         assert cli.main(["--gpu", "L4", "resume", "R1"]) == 0
         calls = commands(controller)
         assert [c[0] for c in calls] == ["new", "exec", "stop"]
-        assert "AUTOSPIRE_STORAGE=r2:autospire" in calls[1]
-        assert "RCLONE_CONFIG_R2_TYPE=s3" in calls[1]
-        assert "RCLONE_CONFIG_R2_ACL=custom" in calls[1]
+        assert "AUTOSPIRE_STORAGE=s3://autospire" in calls[1]
+        assert "AUTOSPIRE_S3_ENDPOINT=https://example.r2.cloudflarestorage.com" in calls[1]
+        assert "AUTOSPIRE_S3_REGION=us-east-1" in calls[1]
     finally:
         os.environ.pop("AUTOSPIRE_STORAGE", None)
-        os.environ.pop("RCLONE_CONFIG_R2_TYPE", None)
+        os.environ.pop("AUTOSPIRE_S3_ENDPOINT", None)
 
 
 def test_timeout_checks_only_the_requested_session(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:

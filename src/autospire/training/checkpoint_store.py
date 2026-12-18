@@ -87,7 +87,8 @@ class CheckpointStore:
         self.directory = store
         self.training = training
 
-    def sync(self, checkpoint: CheckpointMetadata) -> bool:
+    def sync(self, checkpoint: CheckpointMetadata, *, reason: str = "periodic") -> bool:
+        del reason
         self.directory.mkdir(parents=True, exist_ok=True)
         destination = _round_directory(self.directory, checkpoint.completed_rounds)
         if destination.exists():

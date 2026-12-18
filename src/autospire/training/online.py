@@ -412,7 +412,7 @@ async def train_configured_online(
                 })
                 if store is not None:
                     syncing = perf_counter()
-                    if await run_learner(partial(store.sync, saved)):
+                    if await run_learner(partial(store.sync, saved, reason=reason)):
                         emit({
                             "type": "rloo_checkpoint_synced", "round": saved.completed_rounds,
                             "checkpoint_store": str(store.directory),

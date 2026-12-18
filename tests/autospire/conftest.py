@@ -14,7 +14,7 @@ def _isolate_remote_storage_env(monkeypatch: pytest.MonkeyPatch, tmp_path_factor
     """Prevent a developer's real .env or shell R2 credentials from leaking into unit tests."""
     monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
     for key in list(os.environ):
-        if key.startswith("RCLONE_CONFIG_"):
+        if key.startswith("AUTOSPIRE_S3_"):
             monkeypatch.delenv(key, raising=False)
 
     load_dotenv = launcher.load_dotenv

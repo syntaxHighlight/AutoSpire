@@ -60,12 +60,7 @@ def parse_gpu_targets(value: str) -> tuple[str, ...]:
 
 
 def is_remote_storage(value: str | None) -> bool:
-    if not value:
-        return False
-    raw = value.strip()
-    if raw.startswith("rclone:"):
-        return True
-    return not raw.startswith(("/", ".", "~")) and bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{1,}:.*", raw))
+    return bool(value and value.strip().startswith("s3://"))
 
 
 def allocated(name: str) -> bool:
@@ -147,7 +142,7 @@ def execute_colab(session: str, ref: str, command: list[str], *, storage: str | 
     if storage:
         argv.extend(["--env", f"AUTOSPIRE_STORAGE={storage}"])
         for key, value in sorted(os.environ.items()):
-            if key.startswith("RCLONE_CONFIG_"):
+            if key.startswith("AUTOSPIRE_S3_"):
                 argv.extend(["--env", f"{key}={value}"])
     argv.extend(["-f", str(ROOT / "scripts/colab_vm.py")])
     directory = ROOT / ".local/runs/train" / f"colab-{time.strftime('%Y%m%d-%H%M%S')}-{uuid4().hex[:6]}"
