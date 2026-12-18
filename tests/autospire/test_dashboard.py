@@ -289,3 +289,76 @@ def test_standalone_eval_uses_checkpoint_round(tmp_path: Path) -> None:
     assert row["latest_round"] == 32
     assert row["round_count"] == 0
     assert row["latest_eval_by_char"]["铁甲战士"]["win_rate"] == 0.25
+
+
+def test_rollback_rounds_truncate_abandoned_branch(tmp_path: Path) -> None:
+    events_path = tmp_path / "rollback" / "events.jsonl"
+    _write_events(events_path, [
+        _sample_round(1, floors=5.0),
+        _sample_round(2, floors=10.0),
+        _sample_round(3, floors=15.0),
+        _sample_round(4, floors=20.0),
+        _sample_round(5, floors=25.0),
+        # Restart from round 0 -> round 1..3
+        _sample_round(1, floors=6.0),
+        _sample_round(2, floors=7.0),
+        _sample_round(3, floors=8.0),
+        # Continue to 5, then roll back to 3..4
+        _sample_round(4, floors=9.0),
+        _sample_round(5, floors=11.0),
+        _sample_round(3, floors=13.0),
+        _sample_round(4, floors=14.0),
+    ])
+    store = RunStore(tmp_path)
+    series = store.get_series(["rollback"])["rollback"]
+    assert series["round_steps"] == [1, 2, 3, 4]
+    assert series["round_metrics"]["core/mean_floors"] == [6.0, 7.0, 13.0, 14.0]
+    assert series["train_chars"]["floors"]["故障机器人"] == [10.0, 11.0, 17.0, 18.0]
+    assert series["kpi"]["round"] == 4
+    assert series["kpi"]["mean_floors"] == 14.0
+
+
+def test_rollback_started_and_repeated_eval_deduplicate_without_double_counting(tmp_path: Path) -> None:
+    events_path = tmp_path / "resume" / "events.jsonl"
+    _write_events(events_path, [
+        {"type": "rloo_started", "completed_rounds": 0, "rounds": 1000},
+        _sample_round(879, floors=20.0),
+        _sample_round(880, floors=21.0),
+        {
+            "type": "rloo_evaluation", "round": 896, "character": "Ironclad", "ascension": 0,
+            "verified_terminal_runs": 32, "known_scores": 32, "wins": 0, "act1_boss_wins": 4,
+            "mean_floors_reached": 12.0, "max_floors_reached": 20, "mean_remaining_progress": 0.6,
+        },
+        {
+            "type": "rloo_evaluation", "round": 896, "character": "Defect", "ascension": 0,
+            "verified_terminal_runs": 32, "known_scores": 32, "wins": 0, "act1_boss_wins": 4,
+            "mean_floors_reached": 16.0, "max_floors_reached": 24, "mean_remaining_progress": 0.5,
+        },
+        _sample_round(920, floors=23.0),
+        # Crash & resume from checkpoint 879
+        {"type": "rloo_started", "completed_rounds": 879, "rounds": 1000},
+        _sample_round(880, floors=27.0),
+        {
+            "type": "rloo_evaluation", "round": 896, "character": "Ironclad", "ascension": 0,
+            "verified_terminal_runs": 32, "known_scores": 32, "wins": 8, "act1_boss_wins": 16,
+            "mean_floors_reached": 30.0, "max_floors_reached": 50, "mean_remaining_progress": 0.2,
+        },
+        {
+            "type": "rloo_evaluation", "round": 896, "character": "Defect", "ascension": 0,
+            "verified_terminal_runs": 32, "known_scores": 32, "wins": 16, "act1_boss_wins": 24,
+            "mean_floors_reached": 40.0, "max_floors_reached": 50, "mean_remaining_progress": 0.1,
+        },
+    ])
+    store = RunStore(tmp_path)
+    series = store.get_series(["resume"])["resume"]
+    assert series["round_steps"] == [879, 880]
+    assert series["round_metrics"]["core/mean_floors"] == [20.0, 27.0]
+    assert series["eval_steps"] == [896]
+    assert series["eval_char_series" if "eval_char_series" in series else "eval_chars"]["铁甲战士"]["steps"] == [896]
+    assert series["eval_chars"]["故障机器人"]["steps"] == [896]
+    # Must NOT double-count aborted R896 eval (64 runs total, not 128)
+    assert series["eval_metrics"]["eval/win_rate"] == [pytest.approx(24 / 64)]
+    assert series["eval_metrics"]["eval/act1_boss_win_rate"] == [pytest.approx(40 / 64)]
+    assert series["eval_metrics"]["eval/mean_floors"] == [pytest.approx(35.0)]
+    assert series["latest_eval_by_char"]["铁甲战士"]["mean_floors"] == pytest.approx(30.0)
+    assert series["latest_eval_by_char"]["铁甲战士"]["wins"] == 8
