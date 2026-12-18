@@ -243,34 +243,28 @@ impl Campaign {
         }
         Some(rewards.iter().map(|e| e.index).collect())
     }
-    fn discard_to_make_room(&self) -> bool {
+    fn has_pending_interrupt(&self) -> bool {
         let rs = &self.game.run_state;
-        if rs.potions.len() < rs.potion_belt_cap() {
-            return false;
-        }
-        match self.game.phase() {
-            Phase::Shop => self.game.shop_inventory().is_some_and(|shop| {
-                let relics = rs.active_relics();
-                shop.potions.iter().any(|p| {
-                    p.potion_kind.is_some()
-                        && sts2_core::shop::is_shop_entry_available(p.price)
-                        && shop.cost(&relics, p.price) <= rs.gold
-                })
-            }),
-            Phase::Rewards => self.game.reward_screen().is_some_and(|entries| {
-                entries
-                    .iter()
-                    .any(|e| matches!(e.reward, ScreenReward::Potion(_)))
-            }),
-            _ => false,
-        }
+        !rs.pending_potion_swaps.is_empty()
+            || !rs.pending_card_grants.is_empty()
+            || rs.pending_claws_selection.is_some()
+            || rs.pending_choice.is_some()
+            || rs.pending_deck_removals > 0
+            || rs.pending_deck_upgrades > 0
+            || !rs.pending_deck_transforms.is_empty()
+            || !rs.pending_deck_enchants.is_empty()
     }
     fn with_usable_potions(&self, mut options: Vec<Candidate>) -> Vec<Candidate> {
         options.extend(
             self.game
                 .get_available_actions()
                 .into_iter()
-                .filter(|a| matches!(a, RunAction::UsePotionOutOfCombat { .. }))
+                .filter(|a| {
+                    matches!(
+                        a,
+                        RunAction::UsePotionOutOfCombat { .. } | RunAction::DiscardPotion { .. }
+                    )
+                })
                 .map(Candidate::Raw),
         );
         options
@@ -328,7 +322,7 @@ impl Campaign {
         if let Some(a) = self.selected {
             return vec![Candidate::Confirm(a)];
         }
-        if self.empty_rewards {
+        if self.empty_rewards && !self.has_pending_interrupt() {
             return self.with_usable_potions(vec![Candidate::LeaveEmpty]);
         }
         if let Some(chest) = self.chest() {
@@ -350,13 +344,14 @@ impl Campaign {
             });
         }
         self.filter_rest_actions(&mut available);
-        let discard = self.discard_to_make_room();
+        let belt_full_can_procure = self.game.run_state.potions.len()
+            >= self.game.run_state.potion_belt_cap()
+            && !sts2_core::run_effects::would_veto_procure_potion(&self.game.run_state);
         available.retain(|a| match a {
-            RunAction::DiscardPotion { .. } => discard,
             RunAction::UsePotionOutOfCombat { .. } => {
                 !matches!(self.game.phase(), Phase::CardReward | Phase::Treasure)
             }
-            RunAction::TakeReward { idx } if discard => {
+            RunAction::TakeReward { idx } if belt_full_can_procure => {
                 !self.game.reward_screen().is_some_and(|entries| {
                     entries
                         .iter()
@@ -492,6 +487,7 @@ impl Campaign {
                             .game
                             .run_state
                             .owns_active_relic(sts2_core::RelicId::Driftwood)
+                            && reward.reroll != sts2_core::runstate::CardRewardRoll::Custom
                         {
                             result.push(Candidate::RerollReward { group: idx });
                         }
@@ -741,13 +737,17 @@ impl Campaign {
                 self.apply_rule(RunAction::PickCardReward { idx: Some(index) })?;
             }
         }
-        if self.game.phase() == Phase::Rewards && previous != Phase::Rewards {
+        if self.game.phase() == Phase::Rewards
+            && previous != Phase::Rewards
+            && previous != Phase::CardReward
+        {
             self.combat_rewards = previous == Phase::Combat;
         }
         if self.combat_rewards
             && previous == Phase::Rewards
             && self.game.phase() == Phase::MapChoice
             && !matches!(a, Candidate::Raw(RunAction::ProceedRewards))
+            && !self.has_pending_interrupt()
         {
             self.empty_rewards = true;
         }
@@ -853,13 +853,14 @@ impl Campaign {
             }
         }
         if let Some(shop) = self.game.shop_inventory() {
+            let active_relics = self.game.run_state.active_relics();
             match raw {
                 Some(RunAction::ShopBuyCard { idx }) => {
                     if let Some(e) = shop.cards.iter().chain(&shop.colorless_cards).nth(idx) {
                         if let Some(c) = e.card {
                             value["item"] = json!(format!("CARD.{}", card_model_entry(c.card_id)));
                         }
-                        value["price"] = json!(shop.cost(&self.game.run_state.relics, e.price));
+                        value["price"] = json!(shop.cost(&active_relics, e.price));
                     }
                 }
                 Some(RunAction::ShopBuyRelic { idx }) => {
@@ -867,7 +868,7 @@ impl Campaign {
                         if let Some(r) = e.relic_id {
                             value["item"] = json!(format!("RELIC.{}", r.to_python_name()));
                         }
-                        value["price"] = json!(shop.cost(&self.game.run_state.relics, e.price));
+                        value["price"] = json!(shop.cost(&active_relics, e.price));
                     }
                 }
                 Some(RunAction::ShopBuyPotion { idx }) => {
@@ -875,7 +876,7 @@ impl Campaign {
                         if let Some(r) = e.potion_kind {
                             value["item"] = json!(format!("POTION.{}", r.python_name()));
                         }
-                        value["price"] = json!(shop.cost(&self.game.run_state.relics, e.price));
+                        value["price"] = json!(shop.cost(&active_relics, e.price));
                     }
                 }
                 _ => (),
@@ -897,13 +898,15 @@ impl Campaign {
                     }
                 }
             }
-            if let Some(i) = value["use_potion"].as_u64() {
-                if let Some(slot) = c.player.potion_slot_indices.get(i as usize) {
-                    value["use_potion"] = json!(slot);
+            for key in ["use_potion", "discard_potion"] {
+                if let Some(i) = value[key].as_u64() {
+                    if let Some(slot) = c.player.potion_slot_indices.get(i as usize) {
+                        value[key] = json!(slot);
+                    }
                 }
             }
         } else {
-            for key in ["use_potion", "discard_potion"] {
+            for key in ["use_potion", "discard_potion", "swap_potion"] {
                 if let Some(i) = value[key].as_u64() {
                     if let Some(slot) = self.game.run_state.potion_slot_indices.get(i as usize) {
                         value[key] = json!(slot);
@@ -979,9 +982,13 @@ impl Campaign {
             "crystal_sphere"
         } else if self.chest().is_some() {
             "treasure"
+        } else if !rs.pending_potion_swaps.is_empty() {
+            "rewards"
+        } else if rs.pending_claws_selection.is_some() {
+            "card_select"
         } else if self.game.card_reward_bundles().is_some() {
             "bundle_select"
-        } else if self.empty_rewards {
+        } else if self.empty_rewards && !self.has_pending_interrupt() {
             "rewards"
         } else if actions.first().is_some_and(|a| {
             matches!(
@@ -1042,7 +1049,13 @@ impl Campaign {
                 .map(|o| o.option_id())
                 .collect::<Vec<_>>()
         });
-        let rewards=self.game.reward_screen().map(|r|r.iter().map(|v|{
+        let rewards = if let Some(&swap_kind) = rs.pending_potion_swaps.first() {
+            Some(vec![json!({
+                "index": 0,
+                "content": {"potion": format!("POTION.{}", swap_kind.python_name())}
+            })])
+        } else {
+            self.game.reward_screen().map(|r|r.iter().map(|v|{
             let content=match &v.reward {
                 ScreenReward::Gold(gold)=>json!({"gold":gold}),
                 ScreenReward::Potion(p)=>json!({"potion":format!("POTION.{}",p.python_name())}),
@@ -1052,7 +1065,8 @@ impl Campaign {
                 ScreenReward::CardRemoval(count)=>json!({"remove_cards":count}),
             };
             json!({"index":v.index,"content":content})
-        }).collect::<Vec<_>>());
+            }).collect::<Vec<_>>())
+        };
         json!({"phase":phase_name,"sphere":sphere,"character":self.character,"outcome":if phase==Phase::RunOver{Some(json!({"victory":rs.player_won,"hp":hp,"max_hp":max_hp}))}else{None},"hp":hp,"max_hp":max_hp,"gold":gold,
                "floor":if rs.act_index == 1 {rs.game_floor()} else {rs.act_floor},"total_floor":rs.game_floor() - i32::from(rs.act_index > 1 && rs.act_floor == 0),"act":rs.act_index,"deck":self.visible_deck(card),
                "relics":rs.relics.iter().map(|v|format!("RELIC.{}",v.to_python_name())).collect::<Vec<_>>(),
@@ -1422,5 +1436,105 @@ mod confirm_grant_test {
                 }
             }
         }
+    }
+
+    #[test]
+    fn potion_discard_open_out_of_combat_and_in_combat_with_physical_slots() {
+        use sts2_core::{PotionKind, RelicId};
+
+        let mut c = Campaign::reset("CHARACTER.IRONCLAD", "potion-discard-test", 0).expect("campaign");
+        while c.game.phase() != Phase::MapChoice {
+            c.advance(0).expect("advance to map");
+        }
+        // Put potions at physical slots [0, 2] (leaving slot 1 empty) -> MapChoice must expose both.
+        c.game.run_state.potions = vec![PotionKind::FirePotion, PotionKind::BlockPotion];
+        c.game.run_state.potion_slot_indices = vec![0, 2];
+        let frame = c.frame();
+        let legal = frame["legal"].as_array().expect("legal");
+        assert!(legal.contains(&json!({"discard_potion": 0})), "missing slot 0 discard on map: {legal:?}");
+        assert!(legal.contains(&json!({"discard_potion": 2})), "missing slot 2 discard on map: {legal:?}");
+
+        // Pending potion swap must surface phase=rewards, rewards[0], and physical slot remapping.
+        c.game.debug_queue_potion_swap(PotionKind::SpeedPotion);
+        let swap_frame = c.frame();
+        assert_eq!(swap_frame["phase"].as_str(), Some("rewards"));
+        assert_eq!(
+            swap_frame["rewards"][0]["content"]["potion"].as_str(),
+            Some("POTION.SPEED_POTION")
+        );
+        let swap_legal = swap_frame["legal"].as_array().expect("swap legal");
+        assert!(swap_legal.contains(&json!({"swap_potion": null})));
+        assert!(swap_legal.contains(&json!({"swap_potion": 0})));
+        assert!(swap_legal.contains(&json!({"swap_potion": 2})));
+
+        // Decline swap -> back to MapChoice.
+        let decline_idx = swap_legal
+            .iter()
+            .position(|a| *a == json!({"swap_potion": null}))
+            .expect("decline swap");
+        c.advance(decline_idx).expect("decline swap");
+        assert!(c.game.run_state.pending_potion_swaps.is_empty());
+
+        // Enter first combat with potions at slots [0, 2] and verify combat discard uses physical slots.
+        let move_idx = c
+            .frame()["legal"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|a| a.get("move").is_some())
+            .expect("map move");
+        c.advance(move_idx).expect("enter room");
+        if c.game.phase() == Phase::Combat {
+            let combat_legal = c.frame()["legal"].as_array().unwrap().clone();
+            assert!(
+                combat_legal.contains(&json!({"discard_potion": 2})),
+                "combat discard must remap physical slot 2: {combat_legal:?}"
+            );
+        }
+
+        // Verify melted relic is reflected in values::player and items_public.
+        c.game.run_state.relics.push(RelicId::BurningBlood);
+        c.game.run_state.melted_relics.insert(RelicId::BurningBlood);
+        let items = items_public::inventory(&c.game);
+        let bb = items["relics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"].as_str() == Some("RELIC.BURNING_BLOOD"))
+            .expect("burning blood");
+        assert_eq!(bb["melted"].as_bool(), Some(true));
+        let vp = values::player(&c.game.run_state);
+        let vbb = vp["relics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"].as_str() == Some("RELIC.BURNING_BLOOD"))
+            .expect("value burning blood");
+        assert_eq!(vbb["melted"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn pending_claws_selection_reports_card_select_and_deck_choices() {
+        use sts2_core::runstate::PendingClawsSelection;
+
+        let mut c = Campaign::reset("CHARACTER.IRONCLAD", "claws-test", 0).expect("campaign");
+        while c.game.phase() != Phase::MapChoice {
+            c.advance(0).expect("advance to map");
+        }
+        let maul = mk_card(9500, CardId::StrikeIronclad);
+        c.game.run_state.pending_claws_selection = Some(PendingClawsSelection {
+            candidates: vec![(0, maul.clone()), (1, maul)],
+            selected: vec![0],
+            max_count: 2,
+        });
+        let frame = c.frame();
+        assert_eq!(frame["phase"].as_str(), Some("card_select"));
+        let actions = action_inputs::for_game(&c);
+        let sel = &actions["selection"];
+        assert_eq!(sel["method"].as_str(), Some("FromDeckForTransformation"));
+        assert_eq!(sel["minimum"].as_u64(), Some(0));
+        assert_eq!(sel["maximum"].as_u64(), Some(2));
+        assert_eq!(sel["picked"], json!([0]));
+        assert_eq!(sel["deck_options"], json!([0, 1]));
     }
 }

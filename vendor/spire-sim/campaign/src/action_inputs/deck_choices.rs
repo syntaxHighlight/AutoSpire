@@ -7,6 +7,20 @@ pub(super) fn noncombat(campaign: &Campaign) -> Option<Value> {
     use RunAction::*;
     let game = &campaign.game;
     let rs = &game.run_state;
+    if let Some(claws) = rs.pending_claws_selection.as_ref() {
+        let indices: Vec<usize> = claws
+            .candidates
+            .iter()
+            .map(|(master_idx, _)| *master_idx)
+            .collect();
+        let mut result = json!({"deck_options": indices});
+        result["method"] = json!("FromDeckForTransformation");
+        result["minimum"] = json!(0);
+        result["maximum"] = json!(claws.max_count);
+        result["picked"] = json!(claws.selected);
+        result["cancelable"] = json!(false);
+        return Some(result);
+    }
     let offered = game.get_available_actions();
     let first = offered.iter().copied().find(|a|matches!(a,
         SmithCard{..} | RemoveDeckCard{..} | UpgradeDeckCard{..} | TransformDeckCard{..}
