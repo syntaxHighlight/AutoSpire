@@ -4,7 +4,7 @@
 
 ## 同步在线训练吞吐
 
-按 `credit_mode` 汇总采集与更新耗时、真实终局数和参与策略损失的决策数。整体吞吐用提交决策数之和除以 `commit_interval_seconds` 之和。`autospire bench online` 在 `benchmark.json` 中提供 `by_credit_mode`。短跑需要覆盖两种模式时，可用 `--bootstrap-rounds 0 --rloo-every-rounds 2 --gae-horizon 192`。六角色训练模板的前 32 轮只有 RLOO。
+按轮汇总采集和更新耗时、真实终局数及提交的策略决策数。整体吞吐用提交决策数之和除以 `commit_interval_seconds` 之和。`autospire bench online` 在 `benchmark.json` 中提供整局验证统计、Actor 批宽和可见行复用情况。跨实验对照时可用 `--fixed-openings` 固定角色轮转。
 
 CUDA 的提交事件用 `round_peak_device_active_bytes` 和 `peak_device_active_bytes` 分别记录本轮和进程的显存分配峰值。CPU 上这两个字段为 0。
 
@@ -42,13 +42,13 @@ dotnet tool run dotnet-trace report "$out/engine.nettrace" topN --number 20
 
 ## PyTorch 更新耗时
 
-用 `--bootstrap-rounds 0 --rloo-every-rounds 1 --profile-update` 剖析最后一次预热更新。以下命令运行三轮，每轮一个开局组，排除首轮预热和末轮排空。输出目录须尚未创建。
+用 `--profile-update` 剖析最后一次预热更新。以下命令运行三轮，每轮一个开局组，排除首轮预热和末轮排空。输出目录须尚未创建。
 
 ```sh
 uv run --project . --locked autospire bench online .local/runs/profile/update \
-  --bootstrap-rounds 0 --rloo-every-rounds 1 --groups 1 --rounds 3 --warmup 1 --drain 1 --profile-update
+  --groups 1 --rounds 3 --warmup 1 --drain 1 --profile-update
 ```
 
 在输出目录查看 `self_cpu_time_total.txt`。CUDA 上还会生成 `self_device_time_total.txt`。两个表分别按主机和设备上的算子自身耗时排序，整轮吞吐以 `benchmark.json` 中的稳态测量为准。
 
-单独剖析更新时，可用 `scripts/bench_learner.py <新目录> --seed 42 --mode gae` 或 `--mode rloo`。脚本采集两轮，复用第二轮数据比较不同分批方案，并单独执行一次行为概率审计。每次回放恢复相同的模型和优化器状态。
+单独剖析更新时，可用 `scripts/bench_learner.py <新目录> --seed 42`。脚本采集两轮，复用第二轮数据比较不同分批方案，并单独执行一次行为概率审计。每次回放恢复相同的模型和优化器状态。

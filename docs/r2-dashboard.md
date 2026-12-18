@@ -23,7 +23,7 @@ export AUTOSPIRE_S3_SECRET_ACCESS_KEY="<你的 Secret Access Key>"
   autospire --storage s3://autospire train R1
   autospire --storage s3://autospire resume R1
   autospire --storage s3://autospire eval R1 --count 32 --greedy
-  autospire --storage s3://autospire bench online autodl-gae-01 --rounds 10 --bootstrap-rounds 0 --rloo-every-rounds 0 --fixed-openings --gpu-telemetry
+  autospire --storage s3://autospire bench online autodl-route-b-01 --rounds 10 --fixed-openings --gpu-telemetry
   ```
 - **Colab（跳过 Google Drive 授权，全自动无人值守）**：
   只要本机已设置上述 `AUTOSPIRE_STORAGE` 和 `AUTOSPIRE_S3_*`（可直接写入 `.env`）或显式传 `--storage s3://autospire`，`autospire` 会自动跳过 `colab drivemount` 并将 `AUTOSPIRE_S3_*` 透传到 VM：

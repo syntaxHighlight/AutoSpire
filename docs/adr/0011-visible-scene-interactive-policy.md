@@ -1,13 +1,15 @@
 ---
 id: ADR-0011
 date: 2026-12-07
-status: accepted
+status: superseded
 deciders: [项目维护者]
 supersedes: [ADR-0008]
-superseded_by: null
+superseded_by: ADR-0013
 ---
 
 # 按场景可见域、主干交互动作头、薄独立后继块与 Critic 共享视图（v8）
+
+> [ADR-0013](0013-unified-route-b.md) 已取代本文的多选协议和 Critic 梯度边界。以下保留 v8 的历史决定。
 
 ## 背景与问题
 

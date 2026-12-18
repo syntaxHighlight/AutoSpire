@@ -29,9 +29,9 @@ python -c "import torch; x = torch.ones((32, 32), dtype=torch.bfloat16, device='
 3. **持久化目录放到数据盘 `/root/autodl-tmp`**（避免占满 30GB 系统盘），配合 `tmux` 运行基准与训练：
 
 ```sh
-# 测 GAE 稳态吞吐
-autospire --storage /root/autodl-tmp/AutoSpire bench online autodl-gae-01 \
-  --rounds 10 --bootstrap-rounds 0 --rloo-every-rounds 0 --fixed-openings --gpu-telemetry
+# 测整局训练稳态吞吐
+autospire --storage /root/autodl-tmp/AutoSpire bench online autodl-route-b-01 \
+  --rounds 10 --fixed-openings --gpu-telemetry
 
 # 正式训练 / 续训 / 评估
 tmux new -s train
