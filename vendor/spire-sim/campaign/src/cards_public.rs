@@ -164,7 +164,7 @@ fn combat_instance(state: &CombatState, card: &Card, zone: &str, automatic: bool
         "generated":deck_link.is_none(),"replays":card.base_replay_count + replay_bonus, "enchantment_used":used != 0,
         "cost":resolved, "retain":kw::card_retain_inst(card) || state.player.retain_this_turn.contains(&card.uid),
         "exhaust_on_next_play":card.combat_var(VarKey::ExhaustOnNextPlay) != 0,
-        "sly_keyword":state.player.sly_this_combat.contains(&card.uid),
+        "sly_keyword":state.player.sly_this_combat.contains(&card.uid) || state.player.sly_this_turn.contains(&card.uid),
         "modifiers":modifiers(card), "displayed_block":displayed_block, "enchantment_block":adroit,
         "instance_plays":plays, "remaining_replays":(zone == "play").then(|| state.combat_log.event_log.remaining_replays(card.uid)).flatten()
     });

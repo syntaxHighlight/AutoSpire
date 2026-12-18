@@ -55,6 +55,15 @@ fn card(c: &Card, add_floor: bool) -> Value {
             row["props"] = prop("ints", "CombatsSeen", json!(c.combat_var(VarKey::Generic)))
         }
         CardId::SpoilsMap => row["props"] = prop("ints", "SpoilsActIndex", json!(1)),
+        CardId::GeneticAlgorithm => {
+            row["props"] = prop("ints", "CurrentBlock", json!(c.base_block))
+        }
+        CardId::TheScythe => {
+            row["props"] = prop("ints", "IncreasedDamage", json!(c.base_damage))
+        }
+        CardId::ShowOffCard => {
+            row["props"] = prop("ints", "IncreasedAim", json!(c.combat_var(VarKey::Generic)))
+        }
         _ => {}
     }
     row
@@ -84,6 +93,7 @@ fn relic(rs: &RunState, id: RelicId) -> Value {
         LastingCandy=>iv("CombatRewardsSeen",count),
         Nunchaku|PenNib=>iv("AttacksPlayed",count),
         FishingRod=>iv("CombatsSeen",count),
+        EmberTea|TeaOfDiscourtesy|BoneTea=>iv("Combats",count),
         JossPaper if count!=0=>iv("CardsExhausted",count),
         ArchaicTooth=>rs.archaic_cards.as_ref().map_or(Value::Null,|(original,replacement)|json!({"cards":[
             {"name":"AncientCard","value":card(replacement,false)},{"name":"StarterCard","value":card(original,true)}]})),
@@ -93,6 +103,9 @@ fn relic(rs: &RunState, id: RelicId) -> Value {
     };
     if !props.is_null() {
         row["props"] = props;
+    }
+    if rs.melted_relics.contains(&id) {
+        row["melted"] = json!(true);
     }
     row
 }

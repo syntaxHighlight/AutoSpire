@@ -369,6 +369,19 @@ pub fn enemies_left(frame: &Value) -> (i64, i64) {
 
 pub fn controller_for(phase: &str, candidates: &[Value]) -> Option<&'static str> {
     if phase == "treasure" {
+        if candidates
+            .iter()
+            .any(|c| c.get("verb").and_then(|v| v.as_str()) == Some("USE_POTION"))
+        {
+            return None;
+        }
+        let relic_choices = candidates
+            .iter()
+            .filter(|c| c.get("verb").and_then(|v| v.as_str()) == Some("TAKE_TREASURE_RELIC"))
+            .count();
+        if relic_choices > 1 {
+            return None;
+        }
         return Some("treasure_controller");
     }
     if phase == "crystal_sphere" {

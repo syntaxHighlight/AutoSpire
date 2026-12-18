@@ -16,7 +16,7 @@ pub fn inventory(game: &RunManager) -> Value {
             else {rs.relic_counters.get(&id).copied().unwrap_or(0)};
         json!({"id":format!("RELIC.{}",id.to_python_name()), "run_counter":run_counter,
             "flashes":combat.and_then(|c|id.to_relic_kind().map(|kind|c.relics.public_flash_counts(kind,c.round))),
-            "counter":inner.map_or(run_counter, |r|r.counter), "melted":inner.is_some_and(|r|r.is_melted)})
+            "counter":inner.map_or(run_counter, |r|r.counter), "melted":rs.melted_relics.contains(&id) || inner.is_some_and(|r|r.is_melted)})
     }).collect::<Vec<_>>();
     let (potions, slots) = combat.map_or(
         (rs.potions.as_slice(), rs.potion_slot_indices.as_slice()),
