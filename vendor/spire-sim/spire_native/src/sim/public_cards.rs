@@ -503,16 +503,19 @@ pub fn deck(instances: &[Value]) -> Result<DeckSnapshot, String> {
     })
 }
 
+#[derive(Default)]
 pub struct CombatPilesSnapshot {
     pub entities: Vec<Value>,
     pub uid_refs: HashMap<u64, String>,
     pub relations: Vec<Value>,
 }
 
+/// Moves hand previews into the ordered hand rows of the snapshot. The
+/// bindings retain card references and types for candidate projection.
 pub fn training_piles(
     piles: TrainingPiles,
     mut offset: usize,
-    hand_bindings: &[HandBinding],
+    hand_bindings: &mut [HandBinding],
 ) -> Result<CombatPilesSnapshot, String> {
     let count = piles
         .zones
@@ -527,8 +530,8 @@ pub fn training_piles(
         for (position, mut card) in cards.into_iter().enumerate() {
             let previews = if zone == "hand" {
                 hand_bindings
-                    .get(position)
-                    .and_then(|b| b.public_previews.clone())
+                    .get_mut(position)
+                    .and_then(|b| b.public_previews.take())
                     .map(Value::Array)
             } else {
                 card.live.pile_attack_previews.take()
@@ -650,9 +653,18 @@ mod tests {
             .observe_play_start(resolving, 2, Some(combat.enemy_uids[0]));
 
         let offset = campaign.training_deck().len();
-        let hand = campaign.training_decision(offset).unwrap().bindings.hand;
-        let snapshot =
-            training_piles(cards_public::training_piles(&campaign.game), offset, &hand).unwrap();
+        let mut hand = campaign.training_decision(offset).unwrap().bindings.hand;
+        let bindings: Vec<_> = hand
+            .iter()
+            .map(|b| json!({"public_previews":b.public_previews}))
+            .collect();
+        let snapshot = training_piles(
+            cards_public::training_piles(&campaign.game),
+            offset,
+            &mut hand,
+        )
+        .unwrap();
+        assert!(hand.iter().all(|binding| binding.public_previews.is_none()));
         let draw_start = hand_len + 1;
         let row = &snapshot.entities[draw_start];
         assert_eq!(row["zone"], "draw_pile");
@@ -688,10 +700,6 @@ mod tests {
             [json!({"source": played["ref"], "target": "creature:1", "role": "target"})]
         );
 
-        let bindings: Vec<_> = hand
-            .iter()
-            .map(|b| json!({"public_previews":b.public_previews}))
-            .collect();
         let diagnostic = combat_piles(
             &cards_public::combat_piles(&campaign.game),
             offset,

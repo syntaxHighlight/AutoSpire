@@ -1,4 +1,5 @@
 use super::*;
+use crate::sim::engine::{automatic, TrainingObservation};
 use crate::training::frame::tests::{split, test_candidate, vocab};
 use serde_json::json;
 
@@ -14,6 +15,22 @@ fn terminal(victory: bool) -> TrainingObservation {
     let mut s = split(json!([]), json!([]));
     s.victory = Some(victory);
     s
+}
+
+fn boundary(s: TrainingObservation) -> TrainingStep {
+    if s.victory.is_none() && automatic(&s.candidates) {
+        TrainingStep::Forced(ForcedStep {
+            act: s.entities[0]["act"].as_u64().unwrap() as u32,
+            floor: s.entities[0]["floor"].as_u64().unwrap() as u32,
+            in_combat: s.in_combat,
+            map_version: s.map.as_ref().map(|map| map.unique_id),
+            candidates: s.candidates,
+            enemies: s.enemies,
+            events: s.events,
+        })
+    } else {
+        TrainingStep::Observed(s)
+    }
 }
 
 #[test]
@@ -37,7 +54,7 @@ fn forced_opening_has_no_predecessor_or_chunk_boundary() {
                         .clone(),
                 );
             }
-            Ok(s)
+            Ok(boundary(s))
         })
         .unwrap();
     let mut view = chain.publish(f, &NativeTrainingEngine::new(false));
@@ -65,7 +82,7 @@ fn sampled_last_action_keeps_cross_act_progress_and_terminal() {
         .run(&vocab(), Some(1), |route| {
             issued.push(route.unwrap());
             if issued.len() == 5 {
-                return Ok(terminal(true));
+                return Ok(boundary(terminal(true)));
             }
             let mut s = decision(false);
             let player = &mut s.entities[0];
@@ -74,7 +91,7 @@ fn sampled_last_action_keeps_cross_act_progress_and_terminal() {
             if issued.len() % 2 == 1 {
                 s.in_combat = true;
             }
-            Ok(s)
+            Ok(boundary(s))
         })
         .unwrap();
     assert_eq!(issued, [1, 0, 0, 0, 0]);
@@ -111,7 +128,7 @@ fn multiple_candidates_are_always_policy_steps() {
     let frame = chain
         .run(&vocab(), None, |route| {
             assert_eq!(route, None);
-            Ok(selection(false))
+            Ok(boundary(selection(false)))
         })
         .unwrap();
     assert_eq!(frame.operations, [2, 4]);
@@ -125,7 +142,7 @@ fn mandatory_singleton_and_finish_are_two_forced_commands() {
     let frame = chain
         .run(&vocab(), None, |route| {
             issued.push(route);
-            Ok(match issued.len() {
+            Ok(boundary(match issued.len() {
                 1 => {
                     let mut s = selection(false);
                     s.selection["can_finish"] = json!(false);
@@ -134,7 +151,7 @@ fn mandatory_singleton_and_finish_are_two_forced_commands() {
                 }
                 2 => selection(true),
                 _ => terminal(false),
-            })
+            }))
         })
         .unwrap();
     assert_eq!(issued, [None, Some(0), Some(0)]);
@@ -149,20 +166,20 @@ fn mandatory_singleton_and_finish_are_two_forced_commands() {
 fn optional_cancelable_and_ordered_choices_stop_but_forced_empty_finishes() {
     let mut s = selection(false);
     s.selection["can_cancel"] = json!(true);
-    assert!(!automatic(&s));
+    assert!(!automatic(&s.candidates));
     s.selection["can_cancel"] = json!(false);
     s.selection["min_total"] = json!(0);
-    assert!(!automatic(&s));
+    assert!(!automatic(&s.candidates));
     s.selection["min_total"] = json!(2);
     s.selection["max_total"] = json!(2);
     Arc::make_mut(&mut s.candidates).push(test_candidate(
         &json!({"verb":"SELECT_ONE","source_refs":["b"]}),
     ));
-    assert!(!automatic(&s));
+    assert!(!automatic(&s.candidates));
     Arc::make_mut(&mut s.candidates).truncate(1);
     s.selection["min_total"] = json!(0);
-    assert!(automatic(&s));
-    assert!(!automatic(&decision(true)));
+    assert!(automatic(&s.candidates));
+    assert!(!automatic(&decision(true).candidates));
 }
 
 #[test]
@@ -193,7 +210,9 @@ fn consecutive_selections_publish_their_own_observation_and_probability() {
     Arc::make_mut(&mut initial.candidates).pop();
     let mut next = Settlement::new(Some(unsafe { &*start.owner }), None, 0);
     let mut once = Some(initial);
-    let frame = next.run(&v, Some(2), |_| Ok(once.take().unwrap())).unwrap();
+    let frame = next
+        .run(&v, Some(2), |_| Ok(boundary(once.take().unwrap())))
+        .unwrap();
     assert_eq!(frame.operations, [2, 4]);
     assert_eq!(frame.operands, [[1, 1, 0, 1]]);
     assert_eq!(frame.edges, [[3, 2, 3, 0]]);
@@ -204,7 +223,9 @@ fn consecutive_selections_publish_their_own_observation_and_probability() {
     assert_eq!(after.observed.after, [[3, 2, 0]]);
     assert_eq!((middle.native_steps, middle.forced_steps), (1, 0));
     let mut end = Settlement::new(Some(after), None, 0);
-    let frame = end.run(&v, Some(0), |_| Ok(terminal(false))).unwrap();
+    let frame = end
+        .run(&v, Some(0), |_| Ok(boundary(terminal(false))))
+        .unwrap();
     let last = end.publish(frame, &engine);
 
     let mut path = Trajectory::default();
@@ -253,9 +274,21 @@ fn continuity_starts_at_latest_decision_and_respects_visibility_gaps() {
         removed: vec![4],
     };
     latest.frame.stable = [
-        ("player".into(), 1),
-        ("enemy:1:6".into(), 3),
-        ("enemy:1:8".into(), 9),
+        (StableKey::Player, 1),
+        (
+            StableKey::Enemy {
+                encounter: 1,
+                uid: 6,
+            },
+            3,
+        ),
+        (
+            StableKey::Enemy {
+                encounter: 1,
+                uid: 8,
+            },
+            9,
+        ),
     ]
     .into();
     let mut chain = Settlement::new(Some(&latest), None, 0);
@@ -276,14 +309,63 @@ fn continuity_starts_at_latest_decision_and_respects_visibility_gaps() {
                         .clone(),
                 );
             }
-            Ok(s)
+            Ok(boundary(s))
         })
         .unwrap();
-    assert!(f.stable.contains_key("enemy:1:8"));
+    assert!(f.stable.contains_key(&StableKey::Enemy {
+        encounter: 1,
+        uid: 8
+    }));
     let mut view = chain.publish(f, &NativeTrainingEngine::new(false));
     let publication = unsafe { &*view.owner };
     assert_eq!(publication.pairs, [[1, 0]]);
     assert_eq!(publication.removed, [3]);
+    unsafe { training_drop_frame(&mut view) }
+}
+
+#[test]
+fn forced_evidence_matches_full_frames_through_reordering_gaps_and_uid_reuse() {
+    use crate::training::frame::encode;
+
+    let v = vocab();
+    let enemies = |encounter, active: &[u32], removed: &[u32], branch| {
+        let mut s = decision(branch);
+        s.enemies.encounter = encounter;
+        s.enemies.active = active.to_vec();
+        s.enemies.removed = removed.to_vec();
+        for position in 0..active.len() {
+            s.entities.push(
+                json!({"entity_type":"enemy","known":true,"position":position,
+                    "ref":format!("creature:{position}")})
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+        }
+        s
+    };
+    let root = encode(&enemies(1, &[5, 6, 7, 8], &[], true), &v).unwrap();
+    let mut view = Settlement::new(None, None, 0).publish(root, &NativeTrainingEngine::new(false));
+    let before = unsafe { &*view.owner };
+    let mut compact = Proof::from_before(before);
+    let mut complete = Proof::from_before(before);
+    for s in [
+        enemies(1, &[8, 5], &[6], false),
+        // 7 went out of view before its removal. 6 cannot reappear.
+        enemies(1, &[5, 6, 8], &[7], false),
+        // Neither the new 5 nor the removal of the new 8 concerns the root.
+        enemies(2, &[5], &[8], false),
+    ] {
+        complete.observe(&encode(&s, &v).unwrap());
+        let TrainingStep::Forced(step) = boundary(s) else {
+            unreachable!()
+        };
+        compact.observe_forced(&step);
+        assert_eq!(compact.visible, complete.visible);
+        assert_eq!(compact.removed, complete.removed);
+    }
+    assert_eq!(compact.visible, [(StableKey::Player, 0)]);
+    assert_eq!(compact.removed, [2]);
     unsafe { training_drop_frame(&mut view) }
 }
 
@@ -299,7 +381,7 @@ fn cancellation_timeout_and_untrusted_boundaries_do_not_publish() {
                 scope.spawn(|| cancel.store(true, Ordering::Release));
             });
         }
-        Ok(decision(false))
+        Ok(boundary(decision(false)))
     });
     assert!(result.err().unwrap().contains("cancelled"));
     assert_eq!(chain.native_steps, 68);
@@ -315,7 +397,7 @@ fn cancellation_timeout_and_untrusted_boundaries_do_not_publish() {
     for s in [invalid, split(json!([]), json!([]))] {
         let mut once = Some(s);
         assert!(Settlement::new(None, None, 0)
-            .run(&vocab(), None, |_| Ok(once.take().unwrap()))
+            .run(&vocab(), None, |_| Ok(boundary(once.take().unwrap())))
             .is_err());
     }
 }
@@ -361,8 +443,13 @@ fn foreign_stale_out_of_range_and_cancelled_commands_leave_gate_intact() {
     // The original action is still executable after all four rejections.
     let next = handle.engine.step_training(0).unwrap();
     assert_eq!(handle.engine.version, revision + 1);
-    assert!(!next.candidates.is_empty());
-    assert!(next.critic.is_empty() && next.future.is_empty());
+    match next {
+        TrainingStep::Observed(next) => {
+            assert!(!next.candidates.is_empty());
+            assert!(next.critic.is_empty() && next.future.is_empty());
+        }
+        TrainingStep::Forced(next) => assert_eq!(next.candidates.len(), 1),
+    }
     // An unsuccessful reset must retire the gate even before a new revision.
     assert!(handle
         .engine
@@ -381,7 +468,7 @@ fn frame_budget_follows_last_published_owner() {
     let publish = || {
         let mut frame = Frame::default();
         frame.rows.indices.reserve(2048);
-        frame.stable.insert("key".repeat(1000), 1);
+        frame.stable.reserve(256);
         let mut chain = Settlement::new(None, None, 0);
         chain.commands = vec![[0; 5]; 128];
         chain.publish(frame, &engine)
@@ -503,9 +590,10 @@ fn cached_map_relocates_rows_and_requires_uninterrupted_visibility() {
         let mut chain = Settlement::new(Some(old), None, 0);
         let mut forced = decision(false);
         forced.map = during;
-        chain
-            .proof
-            .observe(&crate::training::frame::evidence(&forced, &v).unwrap());
+        let TrainingStep::Forced(forced) = boundary(forced) else {
+            unreachable!()
+        };
+        chain.proof.observe_forced(&forced);
         let next = encode_after(&endpoint, &v, Some(&old.frame)).unwrap();
         chain.proof.observe(&next);
         let mut published = chain.publish(next, &engine);

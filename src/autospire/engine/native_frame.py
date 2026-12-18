@@ -12,17 +12,18 @@ import numpy as np
 
 from autospire.critic_inputs import CriticDrawOrder, CriticEnemyMoves, CriticInputs
 from autospire.engine.native_ext import load_native_extension
+from autospire.engine.native_scene import NativePairs, _IntSeq
 from autospire.engine.training_vocabulary import SECTIONS
 from autospire.engine.transport import EngineError
 from autospire.json_types import JSONObject
 from autospire.recipe_wire import RecipeContinuity
 from autospire.recipes import (
+    BorrowedRecipeRows,
     DecisionRecipes,
     RecipeAction,
     RecipeOperand,
     RecipeRelation,
     RecipeRoutes,
-    RecipeRows,
 )
 from autospire.representation.recipe_steps import ObservedSectionRows
 from autospire.representation.symbols import OPERATIONS, RELATIONS, ROLES
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
     from autospire.representation.recipe_steps import RecipeStep
 
 _PAIR = Struct("=II")
+_COLUMN_TYPES = {dtype: np.dtype(dtype).str for dtype in (np.uint32, np.int32, np.float32)}
 
 
 class _Column(ct.Structure):
@@ -68,6 +70,8 @@ def install(lib: ct.CDLL) -> None:
 class _Records[T](Sequence[T]):
     """Access individual records for inspection without expanding the whole domain."""
 
+    __slots__ = ("_count", "frame")
+
     def __init__(self, frame: BorrowedFrame, count: int) -> None:
         self.frame = frame
         self._count = count
@@ -89,6 +93,8 @@ class _Records[T](Sequence[T]):
 
 
 class _Relations(_Records[RecipeRelation]):
+    __slots__ = ()
+
     def _read(self, index: int) -> RecipeRelation:
         a, b, k, pos = self.frame.column(4, 4, np.int32)[index].tolist()
         return RecipeRelation(a, b, RELATIONS[k], pos if pos >= 0 else None)
@@ -97,7 +103,11 @@ class _Relations(_Records[RecipeRelation]):
 class _Actions(_Records[RecipeAction]):
     # Settlement and planning consult the same chosen action. Keep one record
     # per decision without instantiating the rest of the legal domain.
-    _selected: RecipeAction | None = None
+    __slots__ = ("_selected",)
+
+    def __init__(self, frame: BorrowedFrame, count: int) -> None:
+        super().__init__(frame, count)
+        self._selected: RecipeAction | None = None
 
     def _read(self, index: int) -> RecipeAction:
         if (selected := self._selected) is not None and selected.command_ordinal == index:
@@ -119,14 +129,16 @@ class _FrameBytes:
 
     __slots__ = ("__array_interface__", "owner")
 
-    def __init__(self, owner: BorrowedFrame, address: int, size: int) -> None:
+    def __init__(self, owner: BorrowedFrame, address: int, size: int, dtype: Any) -> None:
         self.owner = owner
         self.__array_interface__ = {
-            "version": 3, "typestr": "|u1", "data": (address, True), "shape": (size,),
+            "version": 3, "typestr": _COLUMN_TYPES[dtype], "data": (address, True), "shape": (size // 4,),
         }
 
 
 class BorrowedFrame:
+    __slots__ = ("__weakref__", "_lib", "owner", "timings", "view")
+
     def __init__(self, lib: ct.CDLL, view: View, owner: object) -> None:
         self.view = view
         self._lib = lib
@@ -138,28 +150,26 @@ class BorrowedFrame:
         return sum(c.size for c in self.view.columns)
 
     def array(self, address: int, nbytes: int, dtype: Any) -> np.ndarray:
-        # Avoid constructing a different ctypes array class for each column length.
+        # All published columns are 32-bit. Export the final typed view directly.
         if not nbytes:
             return np.frombuffer(b"", dtype=dtype)
-        return np.asarray(_FrameBytes(self, address, nbytes)).view(dtype)
+        return np.asarray(_FrameBytes(self, address, nbytes, dtype))
 
     def column(self, index: int, width: int = 1, dtype: Any = np.uint32) -> np.ndarray:
         c = self.view.columns[index]
         array = self.array(c.data, c.size, dtype)
         return array.reshape(-1, width) if width > 1 else array
 
-    def _pairs(self, index: int) -> tuple[tuple[int, int], ...]:
-        # Decode tuple-valued metadata directly. The unanchored view is local
-        # to this call. All columns exported to NumPy still own their frame.
-        column = self.view.columns[index]
+    def _sections(self) -> tuple[tuple[str, int], ...]:
+        # The unanchored view is local to this call. All columns exported
+        # to NumPy still own their frame.
+        column = self.view.columns[3]
         if not column.size:
             return ()
         data = ct.memoryview_at(column.data, column.size, readonly=True)
-        return tuple(_PAIR.iter_unpack(data))
+        return tuple((SECTIONS[k], n) for k, n in _PAIR.iter_unpack(data))
 
     def _observed(self) -> ObservedSectionRows:
-        from autospire.engine.native_scene import _IntSeq
-
         before, after = self.column(10, 3), self.column(11, 3)
         return ObservedSectionRows(
             _IntSeq(before[:, 0]), _IntSeq(after[:, 0]),
@@ -167,17 +177,17 @@ class BorrowedFrame:
         )
 
     def decision(self, revision: str, previous: str | None = None) -> DecisionRecipes:
-        offsets = self.column(0)
-        rows = RecipeRows(len(offsets) - 1, offsets, self.column(1), self.column(2, dtype=np.float32))
-        sections = tuple((SECTIONS[k], n) for k, n in self._pairs(3))
+        rows = BorrowedRecipeRows(self.view.columns[0].size // 4 - 1, self)
         edges = _Relations(self, self.view.columns[4].size // 16)
         routes = RecipeRoutes(_Actions(self, self.view.columns[5].size // 4))
         observed = (previous, self._observed()) if previous is not None else None
-        return DecisionRecipes(revision, rows, sections, edges, routes, native_observed=observed, native_frame=self)
+        return DecisionRecipes(revision, rows, self._sections(), edges, routes, native_observed=observed, native_frame=self)
 
     def continuity(self, previous: str, revision: str) -> RecipeContinuity:
         removed = tuple(self.column(9).tolist()) if self.view.columns[9].size else ()
-        return RecipeContinuity(previous, revision, self._pairs(8), removed)
+        column = self.column(8)
+        pairs = NativePairs(column[::2], column[1::2]) if column.size else ()
+        return RecipeContinuity(previous, revision, pairs, removed)
 
     def critic(self, revision: str) -> CriticInputs:
         values = self.column(7, 3)
@@ -204,6 +214,8 @@ class BorrowedFrame:
 
 
 class NativeFrame(BorrowedFrame):
+    __slots__ = ()
+
     def __init__(self, lib: ct.CDLL, view: View, owner: object, service_ms: float) -> None:
         super().__init__(lib, view, owner)
         self.timings = (

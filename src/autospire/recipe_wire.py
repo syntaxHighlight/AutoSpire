@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -32,7 +33,7 @@ class AdvanceStop(StrEnum):
 class RecipeContinuity:
     from_revision: str
     to_revision: str
-    pairs: tuple[tuple[int, int], ...]
+    pairs: Sequence[tuple[int, int]]
     removed_rows: tuple[int, ...]
 
     @classmethod

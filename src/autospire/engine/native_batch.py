@@ -124,30 +124,30 @@ def pack_csr(
 def describe_history(
     compact: Sequence[RecipeRows | None],
 ) -> tuple[ct.Array[_Part], int, int, bool] | None:
-    """Borrow each complete native history allocation once, including empty steps.
+    """Pass one dense CSR descriptor per settled step, including empty steps.
 
-    compact_history publishes [u32 offsets, u32 indices, f32 weights]. The
-    original ctypes allocation owns all three columns. Restored or synthetic
-    steps without this backing use ordinary column descriptors instead.
+    Borrow the actual three columns. Their backing allocation can be a native
+    frame or a restored array. Keep compact alive until the slab write returns.
     """
-    if None in compact:
-        return None
-    raw = list(map(attrgetter("offsets.base"), compact))
-    if not all(isinstance(view, memoryview) and isinstance(view.obj, ct.Array) for view in raw):
-        return None
-    buffers = list(map(attrgetter("obj"), raw))
+    for part in compact:
+        if part is None or part.coefficient_positions is not None or part.coefficients is None:
+            return None
+        offsets, indices, values = part.offsets, part.indices, part.coefficients
+        if (offsets.dtype != np.uint32 or indices.dtype != np.uint32 or values.dtype != np.float32
+                or offsets.size != part.row_count + 1 or values.size != indices.size
+                or offsets.ndim != 1 or indices.ndim != 1 or values.ndim != 1
+                or not offsets.flags.c_contiguous or not indices.flags.c_contiguous or not values.flags.c_contiguous):
+            return None
     count = len(compact)
     spans = np.empty((count, 9), dtype=np.uintp)
     base, width, rows, ids, index_width, terms, weights, positions, weighted = spans.T
     rows[:] = list(map(attrgetter("row_count"), compact))
     terms[:] = list(map(attrgetter("indices.size"), compact))
-    if np.any(rows > 0xFFFFFFFF) or not np.array_equal(list(map(ct.sizeof, buffers)), 4 * (rows + 1 + 2 * terms)):
-        return None
-    base[:] = list(map(ct.addressof, buffers))
+    base[:] = list(map(attrgetter("offsets.ctypes.data"), compact))
+    ids[:] = list(map(attrgetter("indices.ctypes.data"), compact))
+    weights[:] = list(map(attrgetter("coefficients.ctypes.data"), compact))
     width.fill(4)
     index_width.fill(4)
-    ids[:] = base + 4 * (rows + 1)
-    weights[:] = ids + 4 * terms
     positions.fill(0)
     weighted[:] = terms
     length = int(terms.sum())

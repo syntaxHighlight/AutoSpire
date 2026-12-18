@@ -6,10 +6,13 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import cast
 from weakref import ref
 
+import numpy as np
 import pytest
 
 from autospire.engine import native_frame
 from autospire.engine.native_frame import NativeFrame, NativeTrajectory, View
+from autospire.engine.native_scene import NativePairs
+from autospire.recipe_wire import RecipeContinuity
 from autospire.recipes import DecisionRecipes, RecipeRows
 
 
@@ -45,6 +48,61 @@ def test_section_and_continuity_pairs_are_values_independent_of_frame() -> None:
     empty = _frame({0: [0]})
     assert empty.decision("b").sections == ()
     assert empty.continuity("a", "b").pairs == ()
+
+
+def test_native_continuity_borrows_both_columns_and_keeps_pair_semantics() -> None:
+    frame = _frame({8: [5, 1, 3, 0], 9: [4]})
+    owner = ref(frame)
+    link = frame.continuity("a", "b")
+    pairs = link.pairs
+    assert isinstance(pairs, NativePairs)
+    assert np.shares_memory(pairs.first, frame.column(8))
+    assert np.shares_memory(pairs.second, frame.column(8))
+    del frame
+    reference = RecipeContinuity("a", "b", ((5, 1), (3, 0)), (4,))
+    assert link == reference and reference == link and hash(link) == hash(reference)
+    assert pairs[::-1] == ((3, 0), (5, 1))
+    assert link.then(RecipeContinuity("b", "c", ((0, 2),), (1,))) == RecipeContinuity(
+        "a", "c", ((3, 2),), (4, 5),
+    )
+    last = pairs.second[:1]
+    del link, pairs
+    gc.collect()
+    assert owner() is not None and last.tolist() == [1]
+    with pytest.raises(ValueError):
+        last.setflags(write=True)
+    del last
+    gc.collect()
+    assert owner() is None
+
+
+def test_complete_csr_is_borrowed_only_on_first_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    frame = _frame({0: [0, 1, 3], 1: [23, 41, 65], 2: [0x3F800000, 0, 0xBF800000]})
+    requested = []
+    original = NativeFrame.column
+
+    def column(self, index, *args, **kwargs):
+        requested.append(index)
+        return original(self, index, *args, **kwargs)
+
+    monkeypatch.setattr(NativeFrame, "column", column)
+    owner = ref(frame)
+    rows = frame.decision("a").entities
+    del frame
+    assert rows.row_count == 2 and requested == []
+    part, = rows.parts
+    assert part is rows.parts[0] and requested == [0, 1, 2]
+    assert part.offsets.tolist() == [0, 1, 3] and part.indices.tolist() == [23, 41, 65]
+    assert part.coefficients is not None
+    weights = part.coefficients[::2]
+    del part, rows
+    gc.collect()
+    assert owner() is not None and weights.tolist() == [1.0, -1.0]
+    with pytest.raises(ValueError):
+        weights.setflags(write=True)
+    del weights
+    gc.collect()
+    assert owner() is None
 
 
 def test_short_strided_critic_column_skips_absent_queues_and_unknown_kinds() -> None:

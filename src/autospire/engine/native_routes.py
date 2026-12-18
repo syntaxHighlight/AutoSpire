@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes as ct
 from collections.abc import Mapping, Sequence
+from struct import Struct
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -11,16 +12,18 @@ from numpy.typing import NDArray
 
 from autospire.engine.native_ext import load_native_extension
 from autospire.recipes import DecisionRecipes, RecipeError, RecipeRows
+from autospire.representation.recipe_steps import ActionRoutes, OperandRoutes
 from autospire.representation.symbols import OPERATIONS, ROLES, validate_symbols
 
 if TYPE_CHECKING:
     from autospire.engine.native_frame import BorrowedFrame
-    from autospire.representation.recipe_steps import ActionRoutes
     from autospire.representation.scene_layout import SceneEncoding, SceneLayout
 
 
 _OPERATIONS = validate_symbols(OPERATIONS)
 _ROLES = validate_symbols(ROLES)
+_ROUTE_COUNTS = Struct("=5i")
+_EMPTY = OperandRoutes((), (), ())
 
 
 def install(lib: ct.CDLL) -> None:
@@ -65,22 +68,18 @@ def action_routes(
 
 
 def route_columns(buffer: NDArray[np.int32]) -> ActionRoutes:
-    from autospire.representation.recipe_steps import ActionRoutes, OperandRoutes
-
-    sizes = buffer[:5].tolist()
+    sizes = _ROUTE_COUNTS.unpack_from(buffer)
     cursor = buffer.size - 3 * sum(sizes)
     operations = buffer[5:cursor]
-    empty = OperandRoutes((), (), ())
-
-    def group(size: int) -> OperandRoutes:
-        nonlocal cursor
-        if not size:
-            return empty
-        start = cursor
-        cursor += 3 * size
-        return OperandRoutes(buffer[start:start + size], buffer[start + size:start + 2 * size], buffer[start + 2 * size:cursor])
-
-    row, preview, scalar, category, position = map(group, sizes)
+    groups = [_EMPTY] * 5
+    for i, size in enumerate(sizes):
+        if size:
+            start = cursor
+            cursor += 3 * size
+            groups[i] = OperandRoutes(
+                buffer[start:start + size], buffer[start + size:start + 2 * size], buffer[start + 2 * size:cursor],
+            )
+    row, preview, scalar, category, position = groups
     return ActionRoutes(operations, row, scalar, category, position, preview, _native=buffer)
 
 
@@ -132,7 +131,14 @@ def history_from_raw(
 ) -> tuple[RecipeRows, RecipeRows, RecipeRows]:
     rows = before_count + after_count
     full = selected_rows_from_raw(first, data, size, rows)
-    return full._slice(0, before_count), full._slice(before_count, rows), full
+    # Native history is a single dense CSR starting at offset 0. Both sides
+    # share the boundary offset and split their term columns at that offset.
+    offsets, ids, weights = full.offsets, full.indices, full.coefficients
+    assert weights is not None
+    split = int(offsets[before_count])
+    before = RecipeRows(before_count, offsets[:before_count + 1], ids[:split], weights[:split])
+    after = RecipeRows(after_count, offsets[before_count:], ids[split:], weights[split:])
+    return before, after, full
 
 
 def compact_history(

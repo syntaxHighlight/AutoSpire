@@ -177,6 +177,12 @@ impl<T> StaticRows<T> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum StableKey {
+    Player,
+    Enemy { encounter: u64, uid: u32 },
+}
+
 #[derive(Default)]
 pub struct Frame {
     deck: Option<Arc<StaticRows<StaticDeck>>>,
@@ -186,9 +192,9 @@ pub struct Frame {
     pub edges: Vec<[i32; 4]>,
     pub operations: Vec<u32>,
     pub operands: Vec<[i32; 4]>,
-    pub stable: HashMap<String, u32>,
+    pub(super) stable: HashMap<StableKey, u32>,
     pub(super) map_span: Option<MapSpan>,
-    pub removed: Vec<String>,
+    pub(super) removed: Vec<StableKey>,
     pub critic: Vec<[u32; 3]>,
     pub in_combat: bool,
     pub act: u32,
@@ -544,7 +550,6 @@ type RecordGroup<'a> = (&'static str, Vec<Record<'a>>);
 fn grouped_records<'a>(
     split: &'a TrainingObservation,
     deck_rows: Option<&'a StaticRows<StaticDeck>>,
-    publish: bool,
 ) -> Result<Vec<RecordGroup<'a>>, String> {
     let dynamic = &split.entities;
     let mut groups = Vec::<RecordGroup>::new();
@@ -558,15 +563,14 @@ fn grouped_records<'a>(
         Ok(())
     }
     for i in 0..=dynamic.len() {
-        if publish && i == split.deck_insert_pos {
+        if i == split.deck_insert_pos {
             if let Some(deck) = &split.deck {
                 for (index, e) in deck.entities_maps.iter().enumerate() {
                     push(&mut groups, (e, deck_rows.map(|rows| rows.span(index))))?;
                 }
             }
         }
-        if publish
-            && i == split.map_insert_pos
+        if i == split.map_insert_pos
             && split
                 .map
                 .as_ref()
@@ -591,21 +595,6 @@ pub(super) fn encode_after(
     v: &Vocabulary,
     previous: Option<&Frame>,
 ) -> Result<Frame, String> {
-    project(split, v, true, previous)
-}
-
-// Only the visibility of stable keys matters between published endpoints.
-// Skip vocabulary transforms, entity rows, edges and policy / Critic inputs.
-pub(super) fn evidence(split: &TrainingObservation, v: &Vocabulary) -> Result<Frame, String> {
-    project(split, v, false, None)
-}
-
-fn project(
-    split: &TrainingObservation,
-    v: &Vocabulary,
-    publish: bool,
-    previous: Option<&Frame>,
-) -> Result<Frame, String> {
     let mut out = Frame::default();
     let candidates = &split.candidates;
     if let Some(victory) = split.victory {
@@ -619,26 +608,20 @@ fn project(
         return Err("Empty legal domain at a decision".into());
     }
 
-    let (deck, map) = if publish {
-        (
-            StaticRows::prepare(
-                split.deck.as_ref(),
-                previous.and_then(|f| f.deck.as_ref()),
-                v,
-                |d| &d.entities_maps,
-                |_| Ok(None),
-            )?,
-            StaticRows::prepare(
-                split.map.as_ref(),
-                previous.and_then(|f| f.map.as_ref()),
-                v,
-                |m| &m.entities_maps,
-                |m| MapIndex::build(m, v).map(Some),
-            )?,
-        )
-    } else {
-        (None, None)
-    };
+    let deck = StaticRows::prepare(
+        split.deck.as_ref(),
+        previous.and_then(|f| f.deck.as_ref()),
+        v,
+        |d| &d.entities_maps,
+        |_| Ok(None),
+    )?;
+    let map = StaticRows::prepare(
+        split.map.as_ref(),
+        previous.and_then(|f| f.map.as_ref()),
+        v,
+        |m| &m.entities_maps,
+        |m| MapIndex::build(m, v).map(Some),
+    )?;
     let mut records = Vec::new();
     let mut refs = Refs {
         map: map.as_ref().and_then(|m| m.map_index.as_ref()),
@@ -654,15 +637,15 @@ fn project(
         count: m.entities_maps.len() as u32,
     });
     let mut enemies = 0;
-    let enemy_key = |uid: &u32| format!("enemy:{}:{uid}", split.enemies.encounter);
+    let enemy_key = |&uid: &u32| StableKey::Enemy {
+        encounter: split.enemies.encounter,
+        uid,
+    };
     out.removed
         .extend(split.enemies.removed.iter().map(enemy_key));
     let combat = Map::from_iter([("entity_type".to_owned(), Value::from("combat"))]);
-    for (name, items) in grouped_records(split, deck.as_deref(), publish)? {
+    for (name, items) in grouped_records(split, deck.as_deref())? {
         let start = out.count();
-        if !publish && !matches!(name, "player" | "enemies" | "map_nodes") {
-            continue;
-        }
         if name == "map_nodes" {
             let cache = map.as_ref().ok_or("Missing static map")?;
             refs.first = start as usize;
@@ -684,44 +667,33 @@ fn project(
                 }
             }
             if let Some(key) = e.get("ref").and_then(Value::as_str) {
-                if publish
-                    && (refs.dynamic.insert(key, row).is_some()
-                        || refs.map.is_some_and(|m| m.nodes.contains_key(key)))
+                if refs.dynamic.insert(key, row).is_some()
+                    || refs.map.is_some_and(|m| m.nodes.contains_key(key))
                 {
                     return Err(format!("Duplicate public reference {key}"));
                 }
             }
-            if publish {
-                if let Some((rows, start, _)) = cached {
-                    out.rows.append(rows, start, start + 1)?;
-                } else {
-                    out.rows.entity(v, e)?;
-                }
-                records.push((e, cached));
+            if let Some((rows, start, _)) = cached {
+                out.rows.append(rows, start, start + 1)?;
+            } else {
+                out.rows.entity(v, e)?;
             }
+            records.push((e, cached));
         }
-        if publish {
-            out.section(v, name, start)?;
-        }
+        out.section(v, name, start)?;
         if name == "player" {
             let player = first;
-            out.stable.insert("player".to_owned(), start);
+            out.stable.insert(StableKey::Player, start);
             out.act = number(player, "act")?;
             out.floor = number(player, "floor")?;
             out.in_combat = split.in_combat;
-            if publish && out.in_combat {
+            if out.in_combat {
                 let marker = out.count();
                 out.rows.entity(v, &combat)?;
                 records.push((&combat, None));
                 out.section(v, "combat", marker)?;
             }
         }
-    }
-    if !publish {
-        if !out.stable.contains_key("player") {
-            return Err("Missing player at automatic step".into());
-        }
-        return Ok(out);
     }
     let player = resolve(&refs, "player")?;
     let start = out.count();
@@ -979,7 +951,7 @@ pub(super) mod tests {
             ]),
         );
         let out = encode(&s, &v).unwrap();
-        assert_eq!(out.stable, HashMap::from([("player".into(), 0)]));
+        assert_eq!(out.stable, HashMap::from([(StableKey::Player, 0)]));
         assert_eq!(
             out.operands,
             [
@@ -1162,20 +1134,30 @@ pub(super) mod tests {
         let first = encode(&s, &v).unwrap();
         s.enemies.active.swap(0, 1);
         let next = encode(&s, &v).unwrap();
-        assert_eq!(first.stable["enemy:1:13"], 1);
-        assert_eq!(next.stable["enemy:1:13"], 2);
+        let key = StableKey::Enemy {
+            encounter: 1,
+            uid: 13,
+        };
+        assert_eq!(first.stable[&key], 1);
+        assert_eq!(next.stable[&key], 2);
         s.entities[2]["known"] = json!(false);
         let hidden = encode(&s, &v).unwrap();
-        assert!(!hidden.stable.contains_key("enemy:1:13"));
+        assert!(!hidden.stable.contains_key(&key));
         assert!(hidden.removed.is_empty());
         s.entities.pop();
         s.enemies.active.pop();
         s.enemies.removed.push(13);
         let gone = encode(&s, &v).unwrap();
-        assert_eq!(gone.removed, ["enemy:1:13"]);
+        assert_eq!(gone.removed, [key]);
         s.enemies.encounter = 2;
         s.enemies.removed.clear();
-        assert!(!encode(&s, &v).unwrap().stable.contains_key("enemy:1:18"));
+        assert!(!encode(&s, &v)
+            .unwrap()
+            .stable
+            .contains_key(&StableKey::Enemy {
+                encounter: 1,
+                uid: 18
+            }));
     }
 
     #[test]

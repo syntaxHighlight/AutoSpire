@@ -134,3 +134,32 @@ def test_compact_history_keeps_pair_boundaries_without_rebuilding_descriptors(mo
     assert batch.indices.tolist() == [10, 11] * 3
     assert batch.offsets.tolist() == [0, 0, 2, 2, 4, 4, 6]
     assert batch.coefficients is not None and batch.coefficients.tolist() == [1, 0.5] * 3
+
+
+def test_history_slab_borrows_numpy_columns_with_distinct_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Native settlement publishes NumPy slices. A restored step can also have
+    # three separate buffers, so never infer either term address from offsets.
+    dense = np.array([0, 1, 2, 9, 17, 0x3F800000, 0xBF000000], np.uint32)
+    dense.setflags(write=False)
+    native = RecipeRows(2, dense[:3], dense[3:5], dense[5:].view(np.float32))
+    restored = RecipeRows(1, np.array([0, 1], np.uint32), np.array([7], np.uint32), np.array([0.25], np.float32))
+    empty = RecipeRows(0, np.zeros(1, np.uint32), np.empty(0, np.uint32), np.empty(0, np.float32))
+    monkeypatch.setattr(native_batch, "describe_csr", lambda _: pytest.fail("rebuilt split descriptors"))
+    groups = (native._slice(0, 1), native._slice(1, 2), empty, restored)
+    slab = native_slab.pack(torch.device("cpu"), (), rows=groups, compact=(native, empty, restored))
+    assert slab is not None and slab.recipes is not None
+    restored.indices.fill(0)
+    batch = slab.recipes
+    assert batch.row_counts == (1, 1, 0, 1)
+    assert batch.offsets.tolist() == [0, 1, 2, 3]
+    assert batch.indices.tolist() == [9, 17, 7]
+    assert batch.coefficients is not None and batch.coefficients.tolist() == [1.0, -0.5, 0.25]
+    assert not batch.coefficients.flags.writeable
+
+
+def test_history_descriptor_uses_generic_path_for_strided_or_sparse_columns() -> None:
+    offsets = np.arange(3, dtype=np.uint32)
+    indices = np.arange(4, dtype=np.uint32)
+    values = np.ones(2, np.float32)
+    assert native_batch.describe_history([RecipeRows(2, offsets, indices[::2], values)]) is None
+    assert native_batch.describe_history([RecipeRows(2, offsets, indices[:2], values, indices[:2])]) is None

@@ -17,6 +17,7 @@ from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import native_batch, native_routes
 from autospire.recipes import (
+    BorrowedRecipeRows,
     DecisionRecipes,
     RecipeAction,
     RecipeError,
@@ -221,6 +222,8 @@ def prepare_decision(
         scene=scene, encoding=encoding,
     )
     rows = decision.entities if encoding.input_rows is None else None
+    if isinstance(rows, BorrowedRecipeRows):
+        rows, = rows.parts
     if encoding._input_arr is not None:
         native = scene._native
         if native is not None and native.frame is decision.native_frame and encoding is native.actor:

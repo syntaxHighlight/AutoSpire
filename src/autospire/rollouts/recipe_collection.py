@@ -21,6 +21,7 @@ from uuid import uuid4
 from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import RunTarget
+from autospire.engine.native_scene import NativePairs, _IntSeq
 from autospire.engine.rust_session import RustEngineSession, run_recipe_work
 from autospire.engine.session import (
     EngineOptions,
@@ -251,11 +252,19 @@ class _Ledger:
         critic_inputs: CriticInputs | None, credit: CriticCreditStep | None,
     ) -> None:
         pairs = proof.pairs if proof is not None else ()
-        targets = RecipeTargets(
-            tuple(i for i, _ in pairs), self.current.entities, tuple(j for _, j in pairs),
-            proof.removed_rows if proof is not None else (),
-            _from_native=self.current.native_frame is not None and decision.native_frame is not None,
-        )
+        native = self.current.native_frame is not None and decision.native_frame is not None
+        removed = proof.removed_rows if proof is not None else ()
+        if native and self.evidence is None and isinstance(pairs, NativePairs):
+            # Rust settlement reads the same validated pairs from the after frame.
+            # Leave complete continuity available for diagnostics without expanding each pair.
+            targets = RecipeTargets(
+                _IntSeq(pairs.first), self.current.entities, _IntSeq(pairs.second), removed, _from_native=True,
+            )
+        else:
+            targets = RecipeTargets(
+                tuple(i for i, _ in pairs), self.current.entities, tuple(j for _, j in pairs), removed,
+                _from_native=native,
+            )
         ordinal, probability = sample[:2]
         prepared = sample[2] if len(sample) == 3 else None
         self.steps.append(RecipeStep(

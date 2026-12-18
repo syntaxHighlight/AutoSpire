@@ -135,6 +135,14 @@ impl Campaign {
         map_public::snapshot(&self.game)
     }
 
+    pub fn training_position(&self) -> Result<(u32, u32), String> {
+        let run = &self.game.run_state;
+        let floor = crate::values::floor(run)
+            .try_into()
+            .map_err(|_| "Expected unsigned floor")?;
+        Ok((u32::from(run.act_index), floor))
+    }
+
     pub fn training_actors(&self) -> Vec<Value> {
         actors_public::public_rows(&self.game, &self.character)
     }
@@ -205,14 +213,7 @@ impl Campaign {
                         slot(potion_slot)
                     }),
                     EndTurn => Legal::EndTurn,
-                    Move { col } => Legal::Travel(
-                        col,
-                        if rs.act_index == 1 {
-                            rs.game_floor()
-                        } else {
-                            rs.act_floor
-                        },
-                    ),
+                    Move { col } => Legal::Travel(col, crate::values::floor(rs)),
                     CombatResolveChoice { option: None } | ConfirmDeckSelection => Legal::Confirm,
                     CombatResolveChoice { option: Some(idx) }
                     | SmithCard { idx }
@@ -231,6 +232,28 @@ impl Campaign {
                     _ => Legal::Room,
                 },
                 _ => Legal::Room,
+            });
+        }
+        // A forced command still needs its exact public action for the execution
+        // event. Only instance choices, plays and potions need live bindings.
+        if let [only] = legal.as_slice() {
+            let bindings = match only {
+                Legal::Play(..) | Legal::Potion(..) | Legal::Select(_) | Legal::Deck(_) => {
+                    action_inputs::bindings(self, deck_len)
+                }
+                _ => Bindings::default(),
+            };
+            let room_facts = if matches!(only, Legal::Room) {
+                json!({"phase": phase, "legal": [self.public_action(0, candidates[0])]})
+            } else {
+                Value::Null
+            };
+            return Ok(Decision {
+                phase,
+                legal,
+                bindings,
+                room_facts,
+                room_inputs: Value::Null,
             });
         }
         let room = !matches!(phase, "combat" | "map" | "card_select");
@@ -277,5 +300,41 @@ impl Campaign {
             room_facts,
             room_inputs,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forced_end_turn_skips_live_bindings_with_cards_still_in_hand() {
+        crate::init_registries();
+        let mut campaign =
+            Campaign::reset_training("CHARACTER.SILENT", "GRP-97730-3-2", 0, false).unwrap();
+        for _ in 0..128 {
+            let decision = campaign
+                .training_decision(campaign.game.run_state.master_deck.len())
+                .unwrap();
+            if matches!(decision.legal.as_slice(), [Legal::EndTurn])
+                && !campaign
+                    .game
+                    .combat
+                    .as_ref()
+                    .unwrap()
+                    .player
+                    .hand
+                    .is_empty()
+            {
+                assert!(decision.bindings.hand.is_empty());
+                assert!(decision.bindings.enemy_refs.is_empty());
+                assert!(decision.bindings.selection.is_none());
+                assert!(decision.room_inputs.is_null());
+                assert!(decision.room_facts.is_null());
+                return;
+            }
+            campaign.advance_training(0).unwrap();
+        }
+        panic!("Expected a forced end turn in the opening fights");
     }
 }

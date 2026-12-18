@@ -1156,6 +1156,27 @@ impl NativeTrainingEngine {
     }
 }
 
+pub(crate) fn automatic(candidates: &[Candidate]) -> bool {
+    candidates.len() == 1
+}
+
+pub(crate) enum TrainingStep {
+    Forced(ForcedStep),
+    Observed(TrainingObservation),
+}
+
+/// Only uninterrupted visibility, progress and execution evidence cross an
+/// automatic boundary. A changed map has no rows in common with the root.
+pub(crate) struct ForcedStep {
+    pub act: u32,
+    pub floor: u32,
+    pub in_combat: bool,
+    pub map_version: Option<u64>,
+    pub enemies: EnemyEvidence,
+    pub candidates: Arc<Vec<Candidate>>,
+    pub events: Vec<Value>,
+}
+
 /// A transient view for the numerical encoder. Published fields remain
 /// heterogeneous, as required by the installed vocabulary. The command,
 /// boundary, candidates, static versions and Critic never use a JSON packet.
@@ -1184,7 +1205,7 @@ impl NativeTrainingEngine {
         character: &str,
         seed: &str,
         ascension: u8,
-    ) -> Result<TrainingObservation, String> {
+    ) -> Result<TrainingStep, String> {
         // Retire the previous decision even if campaign initialization fails.
         self.training_candidates = None;
         self.last_candidates = None;
@@ -1204,7 +1225,7 @@ impl NativeTrainingEngine {
         self.training_observation()
     }
 
-    pub(crate) fn step_training(&mut self, index: usize) -> Result<TrainingObservation, String> {
+    pub(crate) fn step_training(&mut self, index: usize) -> Result<TrainingStep, String> {
         // Taking the gate before advance also retires it on simulator failure.
         let previous = self
             .training_candidates
@@ -1219,7 +1240,7 @@ impl NativeTrainingEngine {
         self.version += 1;
         let mut observation = self.training_observation()?;
         // Only a settlement involving a forced command retains events.
-        if previous.len() == 1 || observation.candidates.len() == 1 {
+        if previous.len() == 1 || matches!(observation, TrainingStep::Forced(_)) {
             let mut event = json!({
                 "type": "candidate_executed",
                 "decision_id": format!("{}:{decision}", self.episode_id),
@@ -1227,12 +1248,16 @@ impl NativeTrainingEngine {
                 "candidate_ref": format!("c{index}"),
             });
             event["action"] = action.diagnostic();
-            observation.events.insert(0, event);
+            let events = match &mut observation {
+                TrainingStep::Forced(step) => &mut step.events,
+                TrainingStep::Observed(step) => &mut step.events,
+            };
+            events.insert(0, event);
         }
         Ok(observation)
     }
 
-    fn training_observation(&mut self) -> Result<TrainingObservation, String> {
+    fn training_observation(&mut self) -> Result<TrainingStep, String> {
         let campaign = self.current.as_ref().unwrap();
         let mut events = campaign.training_events()?;
         for event in &mut events {
@@ -1247,11 +1272,11 @@ impl NativeTrainingEngine {
             }
         }
         if campaign.game.phase() == sts2_core::Phase::RunOver {
-            return Ok(TrainingObservation {
+            return Ok(TrainingStep::Observed(TrainingObservation {
                 victory: Some(campaign.game.run_state.player_won),
                 events,
                 ..Default::default()
-            });
+            }));
         }
 
         let versions = campaign.training_versions(self.privileged);
@@ -1261,24 +1286,60 @@ impl NativeTrainingEngine {
             self.deck_cache = Some(snapshot);
             self.deck_ver = Some(versions.deck);
         }
+        let deck = self.deck_cache.as_ref().unwrap();
+        let offset = deck.deck_refs.len();
+        let mut decision = campaign.training_decision(offset)?;
+        // A singleton selection may refer to an instance in a sorted pile.
+        // Keep those bindings for the event, even though no frame is published.
+        let piles = if decision.legal.len() == 1
+            && decision.bindings.hand.is_empty()
+            && decision.bindings.selection.is_none()
+        {
+            Default::default()
+        } else {
+            crate::sim::public_cards::training_piles(
+                spire_campaign::cards_public::training_piles(&campaign.game),
+                offset,
+                &mut decision.bindings.hand,
+            )?
+        };
+        let (candidates, selection, index) = training_candidates(&decision, deck, &piles)?;
+        let candidates = Arc::new(candidates);
+        let in_combat = campaign.game.phase() == sts2_core::Phase::Combat;
+        let mut enemies = self.enemy_evidence();
+        if automatic(&candidates) {
+            let (act, floor) = campaign.training_position()?;
+            if let Some(combat) = &campaign.game.combat {
+                // public_rows skips a dangling uid even if not marked removed.
+                enemies
+                    .active
+                    .retain(|&uid| combat.creatures.iter().any(|e| e.id.get() == uid));
+            }
+            let map_version = self
+                .map_static
+                .as_ref()
+                .filter(|_| self.map_ver == Some(versions.map))
+                .map(|map| map.unique_id);
+            self.decisions += 1;
+            self.training_candidates = Some(candidates.clone());
+            return Ok(TrainingStep::Forced(ForcedStep {
+                act,
+                floor,
+                in_combat,
+                map_version,
+                enemies,
+                candidates,
+                events,
+            }));
+        }
         if self.map_ver != Some(versions.map) {
             self.map_static = Some(build_static_map(&campaign.training_map(), None, false));
             self.map_ver = Some(versions.map);
         }
-        let deck = self.deck_cache.as_ref().unwrap();
-        let offset = deck.deck_refs.len();
-        let decision = campaign.training_decision(offset)?;
-        let piles = crate::sim::public_cards::training_piles(
-            spire_campaign::cards_public::training_piles(&campaign.game),
-            offset,
-            &decision.bindings.hand,
-        )?;
-        let (candidates, selection, index) = training_candidates(&decision, deck, &piles)?;
-        let candidates = Arc::new(candidates);
         let mut observation = TrainingObservation {
             events,
-            in_combat: campaign.game.phase() == sts2_core::Phase::Combat,
-            enemies: self.enemy_evidence(),
+            in_combat,
+            enemies,
             deck: self.deck_static.clone(),
             map: self.map_static.clone(),
             deck_insert_pos: 1,
@@ -1295,57 +1356,51 @@ impl NativeTrainingEngine {
             fields
         };
         observation.entities.push(fields(player));
-        if candidates.len() == 1 {
-            // Only visibility evidence is required between published endpoints.
-            observation.entities.extend(actors.map(fields));
-            observation.map_insert_pos = observation.entities.len();
-        } else {
-            let phase = crate::sim::phase_entities::project(
-                decision.phase,
-                offset,
-                &decision.room_facts,
-                decision.bindings.selection.as_ref(),
-                &piles,
-                &decision.room_inputs,
-                &index,
-            )?;
-            let (memory, known) = campaign.training_memory();
-            let mem = crate::sim::public_memory::project(memory, known, &piles.uid_refs);
-            let owned = crate::sim::public_items::training_owned(&campaign.game);
-            observation.entities.extend(
-                piles
-                    .entities
-                    .into_iter()
-                    .chain(actors)
-                    .chain(owned)
-                    .map(fields),
-            );
-            observation.map_insert_pos = observation.entities.len();
-            observation
+        let phase = crate::sim::phase_entities::project(
+            decision.phase,
+            offset,
+            &decision.room_facts,
+            decision.bindings.selection.as_ref(),
+            &piles,
+            &decision.room_inputs,
+            &index,
+        )?;
+        let (memory, known) = campaign.training_memory();
+        let mem = crate::sim::public_memory::project(memory, known, &piles.uid_refs);
+        let owned = crate::sim::public_items::training_owned(&campaign.game);
+        observation.entities.extend(
+            piles
                 .entities
-                .extend(phase.entities.into_iter().chain(mem.memory).map(fields));
-            observation.map_rel_insert_pos = piles.relations.len();
-            observation.relations = piles.relations;
-            observation.relations.extend(mem.relations);
-            observation.relations.extend(phase.relations);
-            if let Some(version) = versions.future {
-                if self.future_ver != Some(version) {
-                    self.training_future = Arc::new(
-                        campaign
-                            .training_future()
-                            .into_iter()
-                            .filter(crate::training::frame::critic_future)
-                            .collect(),
-                    );
-                    self.future_ver = Some(version);
-                }
-                observation.critic = campaign.training_critic()?;
-                observation.future = self.training_future.clone();
+                .into_iter()
+                .chain(actors)
+                .chain(owned)
+                .map(fields),
+        );
+        observation.map_insert_pos = observation.entities.len();
+        observation
+            .entities
+            .extend(phase.entities.into_iter().chain(mem.memory).map(fields));
+        observation.map_rel_insert_pos = piles.relations.len();
+        observation.relations = piles.relations;
+        observation.relations.extend(mem.relations);
+        observation.relations.extend(phase.relations);
+        if let Some(version) = versions.future {
+            if self.future_ver != Some(version) {
+                self.training_future = Arc::new(
+                    campaign
+                        .training_future()
+                        .into_iter()
+                        .filter(crate::training::frame::critic_future)
+                        .collect(),
+                );
+                self.future_ver = Some(version);
             }
+            observation.critic = campaign.training_critic()?;
+            observation.future = self.training_future.clone();
         }
         self.decisions += 1;
         self.training_candidates = Some(candidates);
-        Ok(observation)
+        Ok(TrainingStep::Observed(observation))
     }
 }
 
@@ -1366,7 +1421,9 @@ mod training_tests {
             selected: vec![0],
             max_count: 2,
         });
-        let observed = engine.training_observation().unwrap();
+        let TrainingStep::Observed(observed) = engine.training_observation().unwrap() else {
+            panic!("Claws should offer two candidates");
+        };
         let source = &engine.deck_cache.as_ref().unwrap().deck_refs[3];
         assert_eq!(observed.candidates[0].verb, "SELECT_ONE");
         assert_eq!(observed.candidates[0].source.as_ref(), Some(source));
@@ -1377,94 +1434,126 @@ mod training_tests {
     fn native_decisions_match_diagnostic_projection_through_settlement() {
         let mut direct = NativeTrainingEngine::new(true);
         let mut diagnostic = NativeTrainingEngine::new(true);
-        let mut observed = direct.reset_training("SILENT", "GRP-97730-3-2", 0).unwrap();
+        let mut boundary = direct.reset_training("SILENT", "GRP-97730-3-2", 0).unwrap();
         let mut reference = diagnostic
             .reset_split("SILENT", "GRP-97730-3-2", 0)
             .unwrap();
         let mut phases = AHashSet::new();
         let mut forced = false;
+        let mut root_map = None;
+        let mut forced_verbs = AHashSet::new();
         for step in 0..2048 {
             assert_eq!(direct.version, diagnostic.version);
             let frame = &reference.frame;
             let public = &frame["public"];
             phases.insert(public["phase"].as_str().unwrap().to_owned());
             let candidates = frame["legal"]["candidates"].as_array().unwrap();
-            assert_eq!(observed.candidates.len(), candidates.len(), "step {step}");
-            for (index, (row, expected)) in observed.candidates.iter().zip(candidates).enumerate() {
+            let (actions, enemies, events, victory) = match &boundary {
+                TrainingStep::Forced(s) => (&s.candidates, &s.enemies, &s.events, None),
+                TrainingStep::Observed(s) => (&s.candidates, &s.enemies, &s.events, s.victory),
+            };
+            assert_eq!(actions.len(), candidates.len(), "step {step}");
+            assert_eq!(
+                matches!(boundary, TrainingStep::Forced(_)),
+                candidates.len() == 1
+            );
+            for (index, (row, expected)) in actions.iter().zip(candidates).enumerate() {
                 let mut action = row.diagnostic();
                 action["candidate_ref"] = json!(format!("c{index}"));
                 assert_eq!(&action, expected, "step {step} action {index}");
             }
-            assert_eq!(observed.enemies.active, reference.enemies.active);
-            assert_eq!(observed.enemies.removed, reference.enemies.removed);
-            assert_eq!(observed.enemies.encounter, reference.enemies.encounter);
-            assert_eq!(observed.victory, public["outcome"]["victory"].as_bool());
+            assert_eq!(enemies.active, reference.enemies.active);
+            assert_eq!(enemies.removed, reference.enemies.removed);
+            assert_eq!(enemies.encounter, reference.enemies.encounter);
+            assert_eq!(victory, public["outcome"]["victory"].as_bool());
             if forced || candidates.len() == 1 {
-                let events = frame["events"]
+                let expected_events = frame["events"]
                     .to_string()
                     .replace(&diagnostic.episode_id, &direct.episode_id);
-                assert_eq!(json!(observed.events).to_string(), events);
+                assert_eq!(json!(events).to_string(), expected_events);
             }
-            if observed.victory.is_some() {
+            if victory.is_some() {
                 break;
             }
             forced = candidates.len() == 1;
             let player = &public["entities"][0];
-            assert_eq!(&observed.entities[0], player.as_object().unwrap());
-            assert_eq!(
-                observed.in_combat,
-                player["round"].is_number() || public["phase"] == "combat"
-            );
-            assert_eq!(observed.selection, public["selection_context"]);
-            let (deck, map) = (
-                observed.deck.as_ref().unwrap(),
-                observed.map.as_ref().unwrap(),
-            );
-            assert!(
-                deck.entities_json.is_empty()
-                    && map.entities_json.is_empty()
-                    && map.relations_json.is_empty()
-            );
-            assert_eq!(
-                deck.entities_maps,
-                reference.deck.as_ref().unwrap().entities_maps
-            );
-            assert_eq!(
-                map.entities_maps,
-                reference.map.as_ref().unwrap().entities_maps
-            );
-            assert_eq!(map.relations, reference.map.as_ref().unwrap().relations);
-            if !forced {
-                let expected: Vec<_> = public["entities"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .chain(public["memory"].as_array().unwrap())
-                    .collect();
-                assert_eq!(observed.entities.len(), expected.len(), "step {step}");
-                for (row, entity) in observed.entities.iter().zip(expected) {
-                    assert_eq!(row, entity.as_object().unwrap(), "step {step}");
+            match &boundary {
+                TrainingStep::Forced(s) => {
+                    forced_verbs.insert(s.candidates[0].verb.clone());
+                    assert_eq!(s.act, player["act"]);
+                    assert_eq!(s.floor, player["floor"]);
+                    assert_eq!(
+                        s.in_combat,
+                        player["round"].is_number() || public["phase"] == "combat"
+                    );
+                    assert_eq!(
+                        s.map_version.is_some(),
+                        root_map == reference.map.as_ref().map(|m| m.unique_id)
+                    );
                 }
-                assert_eq!(observed.relations, *public["relations"].as_array().unwrap());
-                assert_eq!(observed.map_insert_pos, reference.map_insert_pos);
-                assert_eq!(observed.map_rel_insert_pos, reference.map_rel_insert_pos);
-                let critic: Vec<_> = observed.critic.iter().chain(observed.future.iter()).map(|item|
+                TrainingStep::Observed(observed) => {
+                    root_map = reference.map.as_ref().map(|m| m.unique_id);
+                    assert_eq!(&observed.entities[0], player.as_object().unwrap());
+                    assert_eq!(
+                        observed.in_combat,
+                        player["round"].is_number() || public["phase"] == "combat"
+                    );
+                    assert_eq!(observed.selection, public["selection_context"]);
+                    let (deck, map) = (
+                        observed.deck.as_ref().unwrap(),
+                        observed.map.as_ref().unwrap(),
+                    );
+                    assert!(
+                        deck.entities_json.is_empty()
+                            && map.entities_json.is_empty()
+                            && map.relations_json.is_empty()
+                    );
+                    assert_eq!(
+                        deck.entities_maps,
+                        reference.deck.as_ref().unwrap().entities_maps
+                    );
+                    assert_eq!(
+                        map.entities_maps,
+                        reference.map.as_ref().unwrap().entities_maps
+                    );
+                    assert_eq!(map.relations, reference.map.as_ref().unwrap().relations);
+                    let expected: Vec<_> = public["entities"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .chain(public["memory"].as_array().unwrap())
+                        .collect();
+                    assert_eq!(observed.entities.len(), expected.len(), "step {step}");
+                    for (row, entity) in observed.entities.iter().zip(expected) {
+                        assert_eq!(row, entity.as_object().unwrap(), "step {step}");
+                    }
+                    assert_eq!(observed.relations, *public["relations"].as_array().unwrap());
+                    assert_eq!(observed.map_insert_pos, reference.map_insert_pos);
+                    assert_eq!(observed.map_rel_insert_pos, reference.map_rel_insert_pos);
+                    let critic: Vec<_> = observed.critic.iter().chain(observed.future.iter()).map(|item|
                     json!({"kind":item.kind,"symbol":item.symbol,"act":item.act,"order":item.order})).collect();
-                let expected: Vec<_> = frame["privileged"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|row| match row["kind"].as_str().unwrap() {
-                        "event" | "boss" | "ancient" => false,
-                        "normal" | "elite" => row["order"].as_u64().unwrap() < 3,
-                        _ => true,
-                    })
-                    .cloned()
-                    .collect();
-                assert_eq!(critic, expected);
+                    let expected: Vec<_> = frame["privileged"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|row| match row["kind"].as_str().unwrap() {
+                            "event" | "boss" | "ancient" => false,
+                            "normal" | "elite" => row["order"].as_u64().unwrap() < 3,
+                            _ => true,
+                        })
+                        .cloned()
+                        .collect();
+                    assert_eq!(critic, expected);
+                }
             }
-            observed = direct.step_training(0).unwrap();
+            boundary = direct.step_training(0).unwrap();
             reference = diagnostic.step_index_split(0).unwrap();
+        }
+        for verb in ["END_TURN", "FINISH_SELECTION", "MOVE_TO_NODE"] {
+            assert!(
+                forced_verbs.contains(verb),
+                "missing {verb} in {forced_verbs:?}"
+            );
         }
         for phase in [
             "event",

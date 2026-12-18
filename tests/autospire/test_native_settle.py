@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
 from autospire.engine.native_rollout import NativeRollout
+from autospire.engine.native_scene import NativePairs, _IntSeq
 from autospire.engine.rust_session import _library_filename, _load_rust_library
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.recipes import DecisionRecipes, RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
+from autospire.rollouts.recipe_collection import _Ledger
 
 
 def _installed_vocabulary() -> RecipeVocabulary:
@@ -20,6 +23,52 @@ def _installed_vocabulary() -> RecipeVocabulary:
     lib = _load_rust_library(str(lib_path))
     vocab = InstalledVocabulary.load(lib, root, fork)
     return RecipeVocabulary(vocab, vocab.plan.table_size)
+
+
+def test_native_ledger_borrows_continuity_without_iterating_and_matches_audit() -> None:
+    vocab = _installed_vocabulary()
+    assert isinstance(vocab.message, InstalledVocabulary)
+    rollout = NativeRollout(
+        vocab.message, [("Ironclad", "batch009-1212-fixed", 0)], workers=1, capacity=1,
+        privileged=False, timeout_ms=5000, max_steps=3,
+    )
+    try:
+        opening, = rollout.take(1, wait_for_first=True)
+        before = opening.decision()
+        initial = opening.successor()
+        rollout.submit([opening], [(0, -0.5)])
+        root, = rollout.take(1, wait_for_first=True)
+        receipt = root.successor()
+        after, proof = receipt._bind(vocab, before)
+        assert proof is not None and isinstance(proof.pairs, NativePairs)
+        compact = _Ledger(before, native_opening=initial)
+        with patch.object(NativePairs, "__iter__", side_effect=AssertionError):
+            compact.commit(after, receipt, proof, (0, -0.5), 1, None)
+        audit = _Ledger(before, audit=True, native_opening=initial)
+        audit.commit(after, receipt, proof, (0, -0.5), 1, None)
+        audit.audit_behavior()
+    finally:
+        rollout.close()
+    step, = compact.steps
+    reference, = audit.steps
+    assert step.planning == reference.planning and step.history_record == reference.history_record
+    assert step.after_scene == reference.after_scene and step.target_encoding == reference.target_encoding
+    for actual, expected, source in (
+        (step.targets.before_rows, reference.targets.before_rows, proof.pairs.first),
+        (step.targets.target_rows, reference.targets.target_rows, proof.pairs.second),
+    ):
+        assert isinstance(actual, _IntSeq) and isinstance(expected, tuple)
+        assert actual == expected and np.shares_memory(actual.array, source)
+        assert not actual.array.flags.writeable
+    # Unlike borrowed continuity, the visible row getters return independent arrays.
+    for actual, expected in (
+        (step.visible_before_rows, reference.visible_before_rows),
+        (step.visible_target_rows, reference.visible_target_rows),
+        (step.visible_removed_rows, reference.visible_removed_rows),
+    ):
+        assert isinstance(actual, _IntSeq) and isinstance(expected, _IntSeq)
+        assert actual == expected and not np.shares_memory(actual.array, expected.array)
+    assert after.entities.parts[0].row_count == after.entities.row_count
 
 
 def test_native_settle_matches_python_reference_bit_for_bit() -> None:

@@ -117,7 +117,25 @@ class SegmentedRecipeRows:
     parts: tuple[RecipeRows, ...]
 
 
-type RecipeRowGroup = RecipeRows | SegmentedRecipeRows
+@dataclass(frozen=True, slots=True, eq=False)
+class BorrowedRecipeRows:
+    """Keep the complete native CSR unexpanded when actor and teacher use selected rows."""
+
+    row_count: int
+    frame: BorrowedFrame
+    _parts: tuple[RecipeRows, ...] | None = field(init=False, default=None, repr=False)
+
+    @property
+    def parts(self) -> tuple[RecipeRows, ...]:
+        parts = self._parts
+        if parts is None:
+            frame = self.frame
+            parts = (RecipeRows(self.row_count, frame.column(0), frame.column(1), frame.column(2, dtype=np.float32)),)
+            object.__setattr__(self, "_parts", parts)
+        return parts
+
+
+type RecipeRowGroup = RecipeRows | SegmentedRecipeRows | BorrowedRecipeRows
 
 
 def _borrow_rows(rows: RecipeRowGroup, start: int, end: int) -> Iterator[RecipeRows]:

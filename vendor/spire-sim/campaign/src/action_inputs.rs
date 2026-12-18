@@ -97,7 +97,7 @@ fn direct_selection_refs(c: &CombatState, deck_size: usize) -> Option<Value> {
 
 pub(super) struct AttackPreviews<'a> {
     c: &'a CombatState,
-    hooks: CombatState,
+    hooks: Option<CombatState>,
     enemies: Vec<CreatureUid>,
     enemy_refs: Vec<String>,
 }
@@ -116,7 +116,7 @@ impl<'a> AttackPreviews<'a> {
             .collect();
         Self {
             c,
-            hooks: c.clone(),
+            hooks: None,
             enemies: enemies.into_iter().collect(),
             enemy_refs,
         }
@@ -128,7 +128,8 @@ impl<'a> AttackPreviews<'a> {
         }
         let (calculated, count, arrow) = static_attacks::rules(card_model_entry(card.card_id))?;
         let c = self.c;
-        let hooks = &mut self.hooks;
+        // Many hands need enemy references but have no attack previews.
+        let hooks = self.hooks.get_or_insert_with(|| c.clone());
         let uid = card.uid;
         let random = sts2_core::cards::effective_target_type(c, card)
             == sts2_core::cards::TargetType::Random;

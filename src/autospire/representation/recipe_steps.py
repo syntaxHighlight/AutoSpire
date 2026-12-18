@@ -13,7 +13,6 @@ import numpy as np
 from numpy.typing import NDArray
 
 from autospire.engine.native_batch import HistoryStep, IndexColumn
-from autospire.engine.native_routes import compact_history
 from autospire.recipes import (
     DecisionRecipes,
     RecipeAction,
@@ -65,16 +64,23 @@ def scene_recipe_rows(group: RecipeRowGroup, layout: SceneEncoding) -> RecipeRow
 
 @dataclass(frozen=True, slots=True, eq=False)
 class RecipeTargets:
-    before_rows: tuple[int, ...]
+    before_rows: Sequence[int]
     after: RecipeRowGroup
-    target_rows: tuple[int, ...]
+    target_rows: Sequence[int]
     removed_rows: tuple[int, ...] = ()
     _from_native: bool = field(default=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if len(self.before_rows) != len(self.target_rows) or any(
-            not 0 <= row < self.after.row_count for row in self.target_rows
-        ):
+        if len(self.before_rows) != len(self.target_rows):
+            raise RecipeError("Invalid successor target row alignment")
+        if self._from_native:
+            from autospire.engine.native_scene import _IntSeq
+
+            # Rust published these unsigned row references and uses them directly
+            # for visibility. Explicit targets (including audits) are checked below.
+            if isinstance(self.target_rows, _IntSeq):
+                return
+        if any(not 0 <= row < self.after.row_count for row in self.target_rows):
             raise RecipeError("Invalid successor target row alignment")
 
     def __len__(self) -> int:
@@ -343,7 +349,7 @@ class RecipeStep:
         target_encoding = None
         target_recipes = None
         if visible_target_rows:
-            target_encoding = after_scene.target_encoding(visible_target_rows)
+            target_encoding = after_scene.target_encoding(tuple(visible_target_rows))
             if target_encoding._input_arr is not None:
                 from autospire.engine.native_routes import select_rows as native_select_rows
 
@@ -365,6 +371,8 @@ class RecipeStep:
         before = (*operands, *observed.before, *self.targets.removed_rows)
         if any(not 0 <= row < self.decision.entities.row_count for row in before):
             raise RecipeError("Settled recipe row is outside the prior decision")
+        from autospire.engine.native_routes import compact_history
+
         compact = compact_history(self.decision, self.after, before, observed.after)
         history_csr = None
         if compact is None:

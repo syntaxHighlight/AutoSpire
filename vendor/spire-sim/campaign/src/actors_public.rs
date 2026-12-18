@@ -13,7 +13,7 @@ fn player_row(game: &RunManager, character: &str, c: Option<&CombatState>) -> Va
     let r = &game.run_state;
     let mut row = json!({
         "ref":"player","entity_type":"player","character":character.trim_start_matches("CHARACTER."),
-        "ascension":r.ascension_level,"act":r.act_index,"floor":if r.act_index==1 {r.game_floor()} else {r.act_floor},
+        "ascension":r.ascension_level,"act":r.act_index,"floor":crate::values::floor(r),
         "hp":c.map_or(r.current_hp,|c|c.player.current_hp),"max_hp":c.map_or(r.max_hp,|c|c.player.max_hp),
         "block":c.map_or(0,|c|c.player.block),"gold":c.map_or(r.gold,|c|c.gold),"energy":c.map(|c|c.player.energy),
         "max_energy":c.map(|c| sts2_core::combat_loop::effective_max_energy(c)+sts2_content::relics::shop_event::paels_flesh_max_energy_bonus(c)),"stars":c.map(|c|c.player.stars),"round":c.map(|c|c.round),

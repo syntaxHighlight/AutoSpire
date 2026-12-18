@@ -733,7 +733,11 @@ pub(crate) fn training_candidates(
                     target.map(enemy).transpose()?,
                     card.card_type == CardType::Attack,
                     card.target_type == TargetType::Random,
-                    card.public_previews.as_deref(),
+                    // The ordered hand leads the pile snapshot. It owns the
+                    // previews moved from the corresponding hand bindings.
+                    piles.entities[i]["public_previews"]
+                        .as_array()
+                        .map(Vec::as_slice),
                 )?
             }
             Legal::EndTurn => candidate("END_TURN", "end_turn".into(), None, None),
@@ -793,6 +797,9 @@ pub(crate) fn training_candidates(
     }
     if rows.is_empty() {
         return Err("Independent decision has no legal actions".into());
+    }
+    if rows.len() == 1 {
+        return Ok((rows, Value::Null, index));
     }
     let mut slots = ahash::AHashSet::with_capacity(rows.len());
     if !rows.iter().all(|row| slots.insert(&row.slot)) {

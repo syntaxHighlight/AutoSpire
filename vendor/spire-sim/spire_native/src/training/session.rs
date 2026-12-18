@@ -1,12 +1,12 @@
 //! Buffers are immutable after publication. Their lifetime is independent of the simulator.
 use super::{
     fail,
-    frame::{Frame, MapSpan},
+    frame::{Frame, MapSpan, StableKey},
     observed::Observed,
     pool::{Budget, Charge},
     Vocabulary,
 };
-use crate::sim::engine::{NativeTrainingEngine, TrainingObservation};
+use crate::sim::engine::{ForcedStep, NativeTrainingEngine, TrainingStep};
 use crate::{ClearActiveGuard, SimHandle};
 use serde_json::Value;
 use std::ffi::{c_char, CStr};
@@ -101,13 +101,8 @@ impl Published {
             + bytes(&f.operations)
             + bytes(&f.operands)
             + bytes(&f.critic)
-            + buckets * (size_of::<(String, u32)>() + 1)
+            + buckets * (size_of::<(StableKey, u32)>() + 1)
             + bytes(&f.removed)
-            + f.stable
-                .keys()
-                .chain(&f.removed)
-                .map(String::capacity)
-                .sum::<usize>()
     }
 }
 
@@ -183,13 +178,12 @@ fn position(f: &Frame) -> (u32, u32, bool) {
 }
 
 impl Progress {
-    fn observe(&mut self, f: &Frame) {
-        let next = position(f);
+    fn observe(&mut self, next: (u32, u32, bool), outcome: u32) {
         if let Some((act, floor, combat)) = self.previous {
             let index = act.clamp(1, 3) as usize - 1;
-            let boss = f.act > act || (f.floor <= floor && f.outcome == 1);
+            let boss = next.0 > act || (next.1 <= floor && outcome == 1);
             self.bosses[index] += u32::from(boss);
-            self.floors[index] += u32::from(boss || f.floor > floor);
+            self.floors[index] += u32::from(boss || next.1 > floor);
             self.battles += u32::from(next.2 && !combat);
         } else {
             self.battles += u32::from(next.2);
@@ -201,48 +195,61 @@ impl Progress {
 // Track only keys visible without interruption since the sampled root. A key
 // that disappears without removal evidence cannot later be resurrected.
 #[derive(Default)]
-struct Proof<'a> {
-    visible: Vec<(&'a str, u32)>,
+struct Proof {
+    visible: Vec<(StableKey, u32)>,
     map: Option<MapSpan>,
     removed: Vec<u32>,
 }
 
-impl<'a> Proof<'a> {
-    fn from_before(old: &'a Published) -> Self {
+impl Proof {
+    fn from_before(old: &Published) -> Self {
         Self {
             map: old.frame.map_span,
             visible: old
                 .frame
                 .stable
                 .iter()
-                .map(|(key, &row)| (key.as_str(), row))
+                .map(|(&key, &row)| (key, row))
                 .collect(),
             removed: Vec::new(),
         }
     }
 
-    fn observe(&mut self, frame: &Frame) {
-        // An immutable version has the same nodes in the same order at
-        // every step. A forced visibility break invalidates the whole span.
-        if let Some(old) = self.map {
-            if !frame.map_span.is_some_and(|m| m.version == old.version) {
-                self.map = None;
-            }
+    fn observe_map(&mut self, version: Option<u64>) {
+        if self.map.is_some_and(|m| Some(m.version) != version) {
+            self.map = None;
         }
+    }
+
+    fn observe_forced(&mut self, step: &ForcedStep) {
+        self.observe_map(step.map_version);
+        let enemies = &step.enemies;
+        self.visible.retain(|&(key, row)| match key {
+            StableKey::Player => true,
+            StableKey::Enemy { encounter, uid } => {
+                if encounter != enemies.encounter {
+                    return false;
+                }
+                if enemies.removed.contains(&uid) {
+                    self.removed.push(row);
+                }
+                enemies.active.contains(&uid)
+            }
+        });
+    }
+
+    fn observe(&mut self, frame: &Frame) {
+        self.observe_map(frame.map_span.map(|m| m.version));
         self.visible.retain(|&(key, row)| {
-            if frame.stable.contains_key(key) {
+            if frame.stable.contains_key(&key) {
                 return true;
             }
-            if frame.removed.iter().any(|removed| removed == key) {
+            if frame.removed.contains(&key) {
                 self.removed.push(row);
             }
             false
         });
     }
-}
-
-fn automatic(split: &TrainingObservation) -> bool {
-    split.victory.is_none() && split.candidates.len() == 1
 }
 
 struct Settlement<'a> {
@@ -252,7 +259,7 @@ struct Settlement<'a> {
     cancel: Option<&'a AtomicBool>,
     native_steps: u64,
     previous: Option<&'a Published>,
-    proof: Proof<'a>,
+    proof: Proof,
     progress: Progress,
     commands: Vec<ForcedCommand>,
     events: Vec<(u64, Value)>,
@@ -291,42 +298,59 @@ impl<'a> Settlement<'a> {
         &mut self,
         v: &Vocabulary,
         mut route: Option<usize>,
-        mut execute: impl FnMut(Option<usize>) -> Result<TrainingObservation, String>,
+        mut execute: impl FnMut(Option<usize>) -> Result<TrainingStep, String>,
     ) -> Result<Frame, String> {
         loop {
             self.check()?;
             let start = Instant::now();
-            let mut split = execute(route)?;
+            let step = execute(route)?;
             self.advance += start.elapsed();
             self.native_steps += u64::from(route.is_some());
             self.check()?;
-            let forced = automatic(&split);
-            if forced || !self.commands.is_empty() {
-                self.events.extend(
-                    split
-                        .events
-                        .drain(..)
-                        .map(|event| (self.native_steps, event)),
-                );
-            }
-            let f = if forced {
-                super::frame::evidence(&split, v)?
-            } else {
-                super::frame::encode_after(&split, v, self.previous.map(|old| &old.frame))?
+            let forced = match step {
+                TrainingStep::Observed(mut observation) => {
+                    if !self.commands.is_empty() {
+                        self.events.extend(
+                            observation
+                                .events
+                                .drain(..)
+                                .map(|event| (self.native_steps, event)),
+                        );
+                    }
+                    let frame = super::frame::encode_after(
+                        &observation,
+                        v,
+                        self.previous.map(|old| &old.frame),
+                    )?;
+                    self.proof.observe(&frame);
+                    self.progress.observe(position(&frame), frame.outcome);
+                    self.check()?;
+                    return Ok(frame);
+                }
+                TrainingStep::Forced(forced) => forced,
             };
-            self.proof.observe(&f);
-            self.progress.observe(&f);
+            self.proof.observe_forced(&forced);
+            self.progress
+                .observe((forced.act, forced.floor, forced.in_combat), 0);
+            self.events.extend(
+                forced
+                    .events
+                    .into_iter()
+                    .map(|event| (self.native_steps, event)),
+            );
             self.check()?;
-            if !forced {
-                return Ok(f);
-            }
-            let verb = split.candidates[0].verb.as_str();
+            let verb = forced.candidates[0].verb.as_str();
             let code = v
                 .verbs
                 .get(verb)
                 .ok_or_else(|| format!("Unknown forced verb {verb}"))?;
-            self.commands
-                .push([0, *code, f.act, f.floor, u32::from(f.in_combat)]);
+            self.commands.push([
+                0,
+                *code,
+                forced.act,
+                forced.floor,
+                u32::from(forced.in_combat),
+            ]);
             route = Some(0);
         }
     }
@@ -336,7 +360,7 @@ impl<'a> Settlement<'a> {
             .proof
             .visible
             .iter()
-            .map(|&(k, row)| [row, frame.stable[k]])
+            .map(|&(k, row)| [row, frame.stable[&k]])
             .collect();
         if let (Some(old), Some(new)) = (self.proof.map, frame.map_span) {
             debug_assert_eq!(old.count, new.count);
