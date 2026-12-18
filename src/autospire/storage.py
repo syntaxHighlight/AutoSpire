@@ -11,6 +11,8 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -29,6 +31,21 @@ from autospire.training.checkpoint import (
 
 _S3_BUCKET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,61}[A-Za-z0-9]$")
 _ROUND_DIR_RE = re.compile(r"^round-(\d+)$")
+_DEFAULT_BATCH_WORKERS = 4
+
+
+def _run_batch(tasks: Sequence[Callable[[], None]], *, max_workers: int = _DEFAULT_BATCH_WORKERS) -> None:
+    if not tasks:
+        return
+    if len(tasks) == 1 or max_workers <= 1:
+        for task in tasks:
+            task()
+        return
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(tasks))) as pool:
+        futures = [pool.submit(task) for task in tasks]
+        wait(futures)
+        for future in futures:
+            future.result()
 
 
 @dataclass(frozen=True)
@@ -93,6 +110,7 @@ def _make_s3_client(*, timeout: float = 600.0) -> Any:
         retries={"max_attempts": 5, "mode": "standard"},
         connect_timeout=30,
         read_timeout=timeout,
+        max_pool_connections=16,
         s3={"addressing_style": "path"},
         request_checksum_calculation="when_required",
         response_checksum_validation="when_required",
@@ -218,13 +236,25 @@ class S3Backend:
         raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         self.upload_bytes(raw, relpath, gzip_compress=gzip_compress)
 
-    def upload_dir(self, local_dir: Path, relpath: str) -> None:
+    def upload_files(
+        self, items: Sequence[tuple[Path, str]], *, max_workers: int = _DEFAULT_BATCH_WORKERS,
+    ) -> None:
+        _run_batch(
+            [lambda lp=local_path, rp=relpath: self.upload_file(lp, rp) for local_path, relpath in items],
+            max_workers=max_workers,
+        )
+
+    def upload_dir(
+        self, local_dir: Path, relpath: str, *, max_workers: int = _DEFAULT_BATCH_WORKERS,
+    ) -> None:
         base = relpath.strip("/")
+        items: list[tuple[Path, str]] = []
         for path in sorted(local_dir.rglob("*")):
             if path.is_file():
                 rel = path.relative_to(local_dir).as_posix()
                 dest = f"{base}/{rel}" if base else rel
-                self.upload_file(path, dest)
+                items.append((path, dest))
+        self.upload_files(items, max_workers=max_workers)
 
     def download_file(self, relpath: str, local_path: Path) -> None:
         from botocore.exceptions import BotoCoreError, ClientError
@@ -235,6 +265,14 @@ class S3Backend:
         except (BotoCoreError, ClientError, OSError) as error:
             raise StorageError(f"S3 download failed for {self.target(relpath)}: {error}") from error
 
+    def download_files(
+        self, items: Sequence[tuple[str, Path]], *, max_workers: int = _DEFAULT_BATCH_WORKERS,
+    ) -> None:
+        _run_batch(
+            [lambda rp=relpath, lp=local_path: self.download_file(rp, lp) for relpath, local_path in items],
+            max_workers=max_workers,
+        )
+
     def delete_file(self, relpath: str) -> None:
         from botocore.exceptions import BotoCoreError, ClientError
 
@@ -242,6 +280,25 @@ class S3Backend:
             self.client.delete_object(Bucket=self.bucket, Key=self.key(relpath))
         except (BotoCoreError, ClientError) as error:
             raise StorageError(f"S3 delete failed for {self.target(relpath)}: {error}") from error
+
+    def delete_files(self, relpaths: Sequence[str]) -> None:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        keys: list[str] = []
+        seen: set[str] = set()
+        for relpath in relpaths:
+            full_key = self.key(relpath)
+            if full_key and full_key not in seen:
+                seen.add(full_key)
+                keys.append(full_key)
+        if not keys:
+            return
+        try:
+            for start in range(0, len(keys), 1000):
+                batch = [{"Key": k} for k in keys[start:start + 1000]]
+                self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": batch, "Quiet": True})
+        except (BotoCoreError, ClientError) as error:
+            raise StorageError(f"S3 batch delete failed for {self.target()}: {error}") from error
 
     def purge(self, relpath: str) -> None:
         from botocore.exceptions import BotoCoreError, ClientError
@@ -319,14 +376,21 @@ class S3CheckpointStore:
         ):
             return False
         round_prefix = f"{self.prefix}/round-{checkpoint.completed_rounds}"
-        # Upload large tensor files first, configuration next, and checkpoint.json last
+        # Upload tensor files and configuration concurrently first, and checkpoint.json last
         # so interrupted uploads are ignored on restore.
-        for name in (_WEIGHTS, _OPTIMIZER):
-            self.backend.upload_file(checkpoint.directory / name, f"{round_prefix}/{name}")
+        pre_manifest_tasks: list[Callable[[], None]] = [
+            lambda name=name: self.backend.upload_file(checkpoint.directory / name, f"{round_prefix}/{name}")
+            for name in (_WEIGHTS, _OPTIMIZER)
+        ]
         if not self._config_uploaded:
-            self.backend.upload_json(checkpoint.model_configuration, f"{self.prefix}/model.json")
-            self.backend.upload_json(self.training, f"{self.prefix}/training.json")
-            self._config_uploaded = True
+            pre_manifest_tasks.append(
+                lambda: self.backend.upload_json(checkpoint.model_configuration, f"{self.prefix}/model.json")
+            )
+            pre_manifest_tasks.append(
+                lambda: self.backend.upload_json(self.training, f"{self.prefix}/training.json")
+            )
+        _run_batch(pre_manifest_tasks)
+        self._config_uploaded = True
         self.backend.upload_file(checkpoint.directory / _MANIFEST, f"{round_prefix}/{_MANIFEST}")
         self._prune_older(checkpoint.completed_rounds)
         self._last_sync_at = time.monotonic()
@@ -366,12 +430,14 @@ def restore_remote_checkpoint(backend: S3Backend, experiment: str, local_dir: Pa
     try:
         target = _round_directory(stage / "checkpoints", chosen)
         target.mkdir(parents=True)
-        for name in (_WEIGHTS, _OPTIMIZER, _MANIFEST):
-            backend.download_file(f"{prefix}/round-{chosen}/{name}", target / name)
+        downloads: list[tuple[str, Path]] = [
+            (f"{prefix}/round-{chosen}/{name}", target / name) for name in (_WEIGHTS, _OPTIMIZER, _MANIFEST)
+        ]
         root_files = {str(entry.get("Name", "")) for entry in backend.list_entries(prefix, files_only=True)}
         for config_name in ("model.json", "training.json"):
             if config_name in root_files:
-                backend.download_file(f"{prefix}/{config_name}", stage / config_name)
+                downloads.append((f"{prefix}/{config_name}", stage / config_name))
+        backend.download_files(downloads)
         metadata = read_checkpoint_metadata(stage / "checkpoints", chosen)
         os.replace(stage, local_dir)
     finally:
@@ -382,22 +448,26 @@ def restore_remote_checkpoint(backend: S3Backend, experiment: str, local_dir: Pa
 
 
 def archive_run_to_remote(backend: S3Backend, experiment: str, run_id: str, directory: Path) -> None:
-    """Compress full events.jsonl and archive run artifacts to S3/R2."""
+    """Compress full events.jsonl and archive run artifacts to S3/R2 in a concurrent batch."""
     archive_prefix = f"experiments/{experiment}/runs/{run_id}"
     events = directory / "events.jsonl"
-    if events.is_file():
-        with tempfile.NamedTemporaryFile(prefix="autospire-events-", suffix=".jsonl.gz", delete=False) as tmp:
-            tmp_path = Path(tmp.name)
-        try:
+    tmp_path: Path | None = None
+    uploads: list[tuple[Path, str]] = []
+    try:
+        if events.is_file():
+            with tempfile.NamedTemporaryFile(prefix="autospire-events-", suffix=".jsonl.gz", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
             with events.open("rb") as src, gzip.open(tmp_path, "wb", compresslevel=6) as dst:
                 shutil.copyfileobj(src, dst, 1024 * 1024)
-            backend.upload_file(tmp_path, f"{archive_prefix}/events.jsonl.gz")
-        finally:
+            uploads.append((tmp_path, f"{archive_prefix}/events.jsonl.gz"))
+        for filename in ("gpu-summary.json", "version.json"):
+            path = directory / filename
+            if path.is_file():
+                uploads.append((path, f"{archive_prefix}/{filename}"))
+        backend.upload_files(uploads)
+    finally:
+        if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
-    for filename in ("gpu-summary.json", "version.json"):
-        path = directory / filename
-        if path.is_file():
-            backend.upload_file(path, f"{archive_prefix}/{filename}")
 
 
 def publish_benchmark_snapshot(backend: S3Backend, name: str, directory: Path) -> None:
@@ -418,8 +488,8 @@ def publish_benchmark_snapshot(backend: S3Backend, name: str, directory: Path) -
     summary["name"] = f"bench/{name}"
     summary["path"] = backend.target(f"bench/{name}")
     series = cache.series_payload(max_points=None)
-    backend.upload_json(summary, f"dashboard/meta/{key}.json")
     backend.upload_json(series, f"dashboard/runs/{key}.json.gz", gzip_compress=True)
+    backend.upload_json(summary, f"dashboard/meta/{key}.json")
 
 
 class DashboardPublisher:
@@ -433,19 +503,24 @@ class DashboardPublisher:
         directory: Path,
         *,
         min_interval_seconds: float = 120.0,
+        debounce_seconds: float = 2.0,
     ) -> None:
         self.backend = backend
         self.experiment = experiment
         self.run_id = run_id
         self.key = dashboard_run_key(experiment, run_id)
         self.directory = directory
-        self.min_interval = max(1.0, float(min_interval_seconds))
+        self.min_interval = max(0.01, float(min_interval_seconds))
+        self.debounce_seconds = max(0.0, float(debounce_seconds))
         self._lock = threading.Lock()
         self._wakeup = threading.Event()
         self._stop = False
         self._dirty = False
         self._force = False
-        self._last_publish = 0.0
+        self._force_deadline: float | None = None
+        self._force_first_at: float | None = None
+        self._last_publish: float | None = None
+        self._last_published_stamp: tuple[int, int, int, tuple[tuple[str, tuple[int, int, int]], ...]] | None = None
         self._thread: threading.Thread | None = None
         self._cache: Any = None
 
@@ -456,10 +531,20 @@ class DashboardPublisher:
         self._thread.start()
 
     def notify(self, *, force: bool = False) -> None:
+        now = time.monotonic()
         with self._lock:
             self._dirty = True
             if force:
                 self._force = True
+                if self.debounce_seconds > 0.0:
+                    if self._force_first_at is None:
+                        self._force_first_at = now
+                    self._force_deadline = min(
+                        now + self.debounce_seconds,
+                        self._force_first_at + self.debounce_seconds * 5.0,
+                    )
+                else:
+                    self._force_deadline = now
         self._wakeup.set()
 
     def close(self) -> None:
@@ -467,6 +552,8 @@ class DashboardPublisher:
             self._stop = True
             self._dirty = True
             self._force = True
+            self._force_deadline = None
+            self._force_first_at = None
         self._wakeup.set()
         if self._thread is not None:
             self._thread.join(timeout=60.0)
@@ -476,20 +563,45 @@ class DashboardPublisher:
 
     def _loop(self) -> None:
         while True:
-            self._wakeup.wait(timeout=self.min_interval)
             self._wakeup.clear()
             with self._lock:
                 stopping = self._stop
                 dirty = self._dirty
                 force = self._force
-            if not dirty and not stopping:
+                force_deadline = self._force_deadline
+            now = time.monotonic()
+            should_publish = False
+            wait_timeout: float | None = None
+            if stopping:
+                should_publish = dirty
+            elif not dirty:
+                wait_timeout = self.min_interval
+            elif force:
+                if force_deadline is None or now >= force_deadline:
+                    should_publish = True
+                else:
+                    wait_timeout = max(0.01, force_deadline - now)
+            else:
+                if self._last_publish is None:
+                    should_publish = True
+                else:
+                    remaining = self.min_interval - (now - self._last_publish)
+                    if remaining <= 0.0:
+                        should_publish = True
+                    else:
+                        wait_timeout = max(0.01, remaining)
+
+            if not should_publish:
+                if stopping:
+                    return
+                self._wakeup.wait(timeout=wait_timeout)
                 continue
-            elapsed = time.monotonic() - self._last_publish
-            if not force and not stopping and elapsed < self.min_interval:
-                continue
+
             with self._lock:
                 self._dirty = False
                 self._force = False
+                self._force_deadline = None
+                self._force_first_at = None
             try:
                 self._publish_once()
             except (OSError, StorageError, ValueError) as error:
@@ -507,6 +619,14 @@ class DashboardPublisher:
             self._cache = _RunCache(run_id=self.key, path=events_path)
         if not self._cache.refresh():
             return
+        stamp = (
+            self._cache.dev,
+            self._cache.ino,
+            self._cache.offset,
+            tuple(sorted(self._cache.archive_stats.items())),
+        )
+        if stamp == self._last_published_stamp:
+            return
         now = time.time()
         summary = self._cache.summary_payload(now)
         summary["name"] = f"{self.experiment}/{self.run_id}"
@@ -515,6 +635,7 @@ class DashboardPublisher:
         series = self._cache.series_payload(max_points=None)
         self.backend.upload_json(series, f"dashboard/runs/{self.key}.json.gz", gzip_compress=True)
         self.backend.upload_json(summary, f"dashboard/meta/{self.key}.json")
+        self._last_published_stamp = stamp
         self._last_publish = time.monotonic()
 
 
@@ -573,9 +694,11 @@ def remove_panel_entry(location: StorageLocation, key: str, *, backend: S3Backen
     if not cleaned or "/" in cleaned or "\\" in cleaned:
         raise ValueError(f"Invalid panel key: {key!r}")
     s3 = backend or S3Backend(location)
-    s3.delete_file(f"dashboard/meta/{cleaned}.json")
-    s3.delete_file(f"dashboard/runs/{cleaned}.json.gz")
-    s3.delete_file(f"dashboard/runs/{cleaned}.json")
+    s3.delete_files((
+        f"dashboard/meta/{cleaned}.json",
+        f"dashboard/runs/{cleaned}.json.gz",
+        f"dashboard/runs/{cleaned}.json",
+    ))
 
 
 def remove_experiment(location: StorageLocation, experiment: str, *, backend: S3Backend | None = None) -> list[str]:
