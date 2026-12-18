@@ -219,6 +219,7 @@ class _RecipeCohort[Step: RLOOStep]:
     critic_batches: tuple[tuple[_Block[Step], ...], ...]
     critic_features: tuple[tuple[float, float, float], ...]
     history_features: tuple[float, float]
+    retain_history: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -497,8 +498,19 @@ def _plan_recipe_update[Step: RLOOStep](
             (float(sum(item.history_rows + item.history_pool_rows for item in items)),
              float(len(items) * memory.history_slots * items[-1].block.history_length)),
         ))
-    batches = _plan_actor_batches(work, experts, memory, budget_bytes, resident)
-    return _RecipeMemoryPlan(tuple(cohorts), max((peak, *(batch.peak_bytes for batch in batches))), batches)
+    # Charge retained graphs to both passes. Use the calibrated full history
+    # workspace as an upper estimate, including the scan's temporary buffers.
+    retained = 0
+    if memory.calibrator is not None and isinstance(model, _PreparedHistoryModel) and rows:
+        required = max(peak, resident + max(item.largest_scene for item in rows))
+        headroom = memory.calibrator.history_headroom(budget_bytes, required)
+        for i, cohort in enumerate(cohorts):
+            cost = memory.calibrator.history.predict_bytes(cohort.history_features)
+            if cost and retained + cost <= headroom:
+                cohorts[i] = replace(cohort, retain_history=True)
+                retained += cost
+    batches = _plan_actor_batches(work, experts, memory, budget_bytes, resident + retained)
+    return _RecipeMemoryPlan(tuple(cohorts), max((peak + retained, *(batch.peak_bytes for batch in batches))), batches)
 
 
 def _critic_value_report[Step: RLOOStep](
@@ -603,6 +615,7 @@ class _CohortAdjoint[Step: RLOOStep]:
     prepare_peak: int = 0
     prepare_retries: int = 0
     history_range: slice = field(default_factory=lambda: slice(None))
+    history_graph: list[torch.Tensor] | None = None
 
     @classmethod
     def prepare(
@@ -619,7 +632,8 @@ class _CohortAdjoint[Step: RLOOStep]:
         if isinstance(model, _PreparedHistoryModel):
             if prepared_history is None:
                 prepared_history = model.prepare_history_batch(queries)
-            raw_readouts = model.encode_prepared_history(prepared_history)
+            with torch.set_grad_enabled(cohort.retain_history):
+                raw_readouts = model.encode_prepared_history(prepared_history)
         else:
             raw_readouts = model.training_history_readouts(queries)
         readouts = [readout.detach().float() for readout in raw_readouts]
@@ -647,6 +661,7 @@ class _CohortAdjoint[Step: RLOOStep]:
             model, queries, indices, readouts, cotangents,
             prepared_history,
             prepare_delta, prepare_peak, prepare_retries, slice(start, len(indices)),
+            raw_readouts if cohort.retain_history else None,
         )
 
     def select(
@@ -684,10 +699,13 @@ class _CohortAdjoint[Step: RLOOStep]:
         return updated
 
     def backward_history(self) -> torch.Tensor | None:
+        graph, self.history_graph = self.history_graph, None
         cotangents = self.cotangents[self.history_range]
         if not any(value is not None for value in cotangents):
             return None
-        if self.prepared_history is not None and isinstance(self.model, _PreparedHistoryModel):
+        if graph is not None:
+            readouts = graph
+        elif self.prepared_history is not None and isinstance(self.model, _PreparedHistoryModel):
             readouts = self.model.encode_prepared_history(self.prepared_history)
         else:
             readouts = self.model.training_history_readouts(self.queries)
@@ -737,16 +755,13 @@ class _RoundCredit[Step: RLOOStep]:
             self.advantages[episode.index] = advantages
 
 
-def _prefetch_cohort[Step: RLOOStep](
-    model: _PreparedHistoryModel[Step], cohort: _RecipeCohort[Step], visible: VisibleRound | None,
-) -> tuple[object, object | None]:
-    """Build host layouts only. No stream or device storage belongs to the worker."""
-    history = model.prepare_history_batch(tuple(block.history_query for block in cohort.episodes))
-    if visible is None or len(cohort.critic_batches) != 1 or not isinstance(model, _PrefetchCriticModel):
-        return history, None
-    blocks, = cohort.critic_batches
+def _prefetch_critic[Step: RLOOStep](
+    model: _PrefetchCriticModel[Step], visible: VisibleRound, blocks: Sequence[_Block[Step]],
+) -> tuple[tuple[TrainingLossRequest[Step], ...], tuple[CriticInputs, ...], object | None]:
+    """Pack each planned batch once, independent of history cohort boundaries."""
     steps = tuple(block.episode.steps[i] for block in blocks for i in block.positions)
-    return history, model._pack_visible_critic(steps, _private_inputs(blocks), visible)
+    private = _private_inputs(blocks)
+    return tuple(block.request for block in blocks), private, model._pack_visible_critic(steps, private, visible)
 
 
 def _positions[Step: RLOOStep](
@@ -768,16 +783,18 @@ def _frozen_credit[Step: RLOOStep](
     predictions: list[torch.Tensor] = []
     track_mem = calibrator is not None and device.type == "cuda"
     total_vram = memory_device_total() if track_mem else 0
-    pending: Future[tuple[object, object | None]] | None = None
+    # Queue the first history and Critic layouts before refreshing the frozen
+    # weights. Each ordered iterator keeps just one subsequent host batch ready.
+    histories = prepared_batches = None
+    if executor is not None and isinstance(model, _PreparedHistoryModel):
+        queries = (tuple(block.history_query for block in cohort.episodes) for cohort in plan.cohorts)
+        histories = executor.map(model.prepare_history_batch, queries, buffersize=1)
+    if executor is not None and visible_round is not None and isinstance(model, _PrefetchCriticModel):
+        batches = chain.from_iterable(cohort.critic_batches for cohort in plan.cohorts)
+        prepared_batches = executor.map(_prefetch_critic, repeat(model), repeat(visible_round), batches, buffersize=1)
     with _frozen_forward(model):
-        for index, cohort in enumerate(plan.cohorts):
-            history, prepared = (None, None) if pending is None else pending.result()
-            pending = None
-            if (device.type == "cuda" and executor is not None and index + 1 < len(plan.cohorts)
-                    and isinstance(model, _PreparedHistoryModel)):
-                pending = executor.submit(
-                    _prefetch_cohort, model, plan.cohorts[index + 1], None if debug_validation else visible_round,
-                )
+        for cohort in plan.cohorts:
+            history = None if histories is None else next(histories)
             adjoint = _CohortAdjoint.prepare(
                 model, cohort, debug_validation=debug_validation, prepared_history=history,
                 track_memory=track_mem, shared=credit.adjoints[0] if credit.adjoints else None,
@@ -790,9 +807,12 @@ def _frozen_credit[Step: RLOOStep](
                     base = memory_active()
                     retries = memory_alloc_retries()
                     sample_memory_peak()
-                private = _private_inputs(blocks)
+                if prepared_batches is None:
+                    requests, private, prepared = tuple(block.request for block in blocks), _private_inputs(blocks), None
+                else:
+                    requests, private, prepared = next(prepared_batches)
                 logits = model.training_critic_values(
-                    tuple(block.request for block in blocks), readout_rows=adjoint.select(blocks, _positions(blocks, device)),
+                    requests, readout_rows=adjoint.select(blocks, _positions(blocks, device)),
                     critic_inputs=private, visible_round=visible_round, compare_visible=debug_validation, prepared=prepared,
                 )
                 if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] < 2:
@@ -957,7 +977,23 @@ def _refresh_training_weights(model: nn.Module) -> None:
         refresh()
 
 
-def _publish_update(model: nn.Module, optimizer: AnyOptimizer) -> None:
+def _step_and_validate(model: nn.Module, optimizer: AnyOptimizer) -> None:
+    optimizer.step()
+    clear_cache = getattr(model, "_clear_frozen_cache", None)
+    if callable(clear_cache):
+        clear_cache()
+    with torch.no_grad():
+        if not _all_finite([*model.parameters(), *_optimizer_state_tensors(optimizer)]):
+            raise RLOOError("Nonfinite RLOO optimizer update")
+    _refresh_training_weights(model)
+
+
+def _publish_update(model: nn.Module, optimizer: AnyOptimizer, *, debug_validation: bool) -> None:
+    """A failed production update is fatal. Only debug runs retain a rollback snapshot."""
+    if not debug_validation:
+        _step_and_validate(model, optimizer)
+        return
+
     saved_params = _snapshot(dict(model.named_parameters()))
     if isinstance(optimizer, MoonlightOptimizer):
         saved_lr = optimizer.learning_rate
@@ -966,14 +1002,7 @@ def _publish_update(model: nn.Module, optimizer: AnyOptimizer) -> None:
         saved_lr = None
         saved_opt = deepcopy(optimizer.state_dict())
     try:
-        optimizer.step()
-        clear_cache = getattr(model, "_clear_frozen_cache", None)
-        if callable(clear_cache):
-            clear_cache()
-        params_list = [param.detach() for param in model.parameters()]
-        if not _all_finite(params_list + _optimizer_state_tensors(optimizer)):
-            raise RLOOError("Nonfinite RLOO optimizer update")
-        _refresh_training_weights(model)
+        _step_and_validate(model, optimizer)
     except BaseException:
         with torch.no_grad():
             for name, param in model.named_parameters():
@@ -1028,7 +1057,9 @@ def _compute_update[Step: RLOOStep](
 
     prefetch_model = model if isinstance(model, _PrefetchTrainingModel) else None
     batches = memory_plan.shared_batches
-    executor = (ThreadPoolExecutor(max_workers=1, thread_name_prefix="rloo-prefetch")
+    # The first joint batch can pack concurrently with both frozen input streams.
+    workers = 3 if visible_round is not None else 1
+    executor = (ThreadPoolExecutor(max_workers=workers, thread_name_prefix="rloo-prefetch")
                 if prefetch_model is not None and batches else None)
     pending_future: Future[object] | None = None
     track_mem = calibrator is not None and device.type == "cuda"
@@ -1254,7 +1285,7 @@ def _validate_and_publish(
     for name, param in model.named_parameters():
         if param.requires_grad and param.grad is None and ".character_experts." not in name:
             param.grad = torch.zeros_like(param)
-    _publish_update(model, optimizer)
+    _publish_update(model, optimizer, debug_validation=debug_validation)
     return replace(
         metrics, actor_gradient_norm=actor_norm, actor_gradient_clip_scale=actor_scale,
         critic_gradient_norm=critic_norm, critic_gradient_clip_scale=critic_scale,

@@ -41,6 +41,7 @@ from autospire.representation.recipe_steps import RecipeStep
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts.qualification import GrpoGroupPlan
 from autospire.rollouts.recipe_collection import RecipeEvaluation, RecipeGroupResult, recipe_vocabulary
+from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.torch_model.visible_round import VisibleRound
@@ -453,7 +454,7 @@ async def train_configured_online(
                             # idle Learner into the Actor's stable CUDA graph buffers.
                             if behavior.ready is not None:
                                 torch.cuda.current_stream().wait_event(behavior.ready)
-                            actor.model.load_weights(model.state_dict())
+                            install_actor_weights(actor.model, model)
 
                         await actor.run(load)
                         installed = behavior.version.policy_id
@@ -546,10 +547,16 @@ async def train_configured_online(
                     batch_stats = actor.metrics()
                     batch_stats["native_pool_cumulative"] = collector.native_stats()
                     capture_compile = await actor.run(actor.model.scene_compile_metrics)
-                    groups, auxiliary, sources, summary, observations = _round_objectives(
-                        collections, round_plans,
-                        round_index=round_index, batching=batch_stats, emit=emit, track_curriculum=curriculum_enabled,
-                    )
+                    # Keep rollout creation and release on the same thread. With
+                    # free-threaded Python, cross-thread decrefs can otherwise
+                    # defer the expensive cleanup to the event loop.
+                    events: list[JSONValue] = []
+                    groups, auxiliary, sources, summary, observations = await run_learner(partial(
+                        _round_objectives, collections, round_plans,
+                        round_index=round_index, batching=batch_stats, emit=events.append, track_curriculum=curriculum_enabled,
+                    ))
+                    for event in events:
+                        emit(event)
                     return _OnlineBatch(
                         behavior.version, attempt, capture_start, perf_counter(),
                         summary, batch_stats, capture_compile, groups, auxiliary, sources, observations, visible,
@@ -659,8 +666,10 @@ async def train_configured_online(
                     })
                     return updated
 
+                releasing: asyncio.Future[None] | None = None
+
                 async def commit(round_index: int, batch: _OnlineBatch) -> _TrainingState:
-                    nonlocal curriculum
+                    nonlocal curriculum, releasing
                     current = training_state.version
                     if current != batch.behavior:
                         raise ValueError("Training batch was captured by a different policy")
@@ -704,7 +713,9 @@ async def train_configured_online(
                     updated = await record_update(
                         round_index, batch, metrics, update_end - update_start, update_compile, rates,
                     )
-                    await run_learner(batch.release)
+                    # Only the CPU trajectories remain. Their owners can be dropped
+                    # on the idle Learner while the Actor collects the next round.
+                    releasing = asyncio.get_running_loop().run_in_executor(learner, batch.release)
                     return updated
 
                 async def seal_graphs() -> None:
@@ -724,11 +735,17 @@ async def train_configured_online(
                     for round_index in range(version.completed_rounds + 1, rounds + 1):
                         reset_memory_peak()
                         batch = await capture(round_index, training_state)
+                        if releasing is not None:
+                            await releasing
+                            releasing = None
                         committing = asyncio.create_task(commit(round_index, batch))
                         del batch
                         training_state = await asyncio.shield(committing)
                         committing = None
                         if collect_between_rounds and round_index < rounds and round_index % _GC_INTERVAL == 0:
+                            assert releasing is not None
+                            await releasing
+                            releasing = None
                             gc.collect()
                         training_state = await evaluate(training_state)
                 except asyncio.CancelledError:
@@ -740,6 +757,9 @@ async def train_configured_online(
                     await seal_graphs()
                     await publish(training_state, "interrupt")
                     raise
+                finally:
+                    if releasing is not None:
+                        await releasing
 
 
 @dataclass(slots=True)

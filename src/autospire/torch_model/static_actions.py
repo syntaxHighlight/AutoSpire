@@ -10,6 +10,7 @@ import torch
 from numpy.typing import NDArray
 
 from autospire.engine.native_ext import load_native_extension
+from autospire.engine.native_routes import compact_actions
 from autospire.recipes import RecipeError
 
 from .layers import policy_linear
@@ -19,18 +20,13 @@ if TYPE_CHECKING:
 
     from .recipe_policy import PreparedRootBatch, RecipePolicy
 
-_EMPTY_I64 = np.empty(0, dtype=np.int64)
+DENSE_ACTION_BUCKET = 128
 
 
-def _i64_col(col: Sequence[int] | np.ndarray) -> np.ndarray:
-    if not len(col):
-        return _EMPTY_I64
-    if isinstance(col, np.ndarray) and col.dtype == np.int64 and col.flags.c_contiguous:
-        return col
-    return np.ascontiguousarray(col, dtype=np.int64)
-
-
-_MAX_CHOICES = 64
+def _sampling_width(batch: int) -> int:
+    # A single decision can have more than 128 legal actions. Only the
+    # dense graph pads its CDF to the entire action column capacity.
+    return batch * 16 if batch == DENSE_ACTION_BUCKET else 64
 
 
 def static_actions_layout(batch: int) -> tuple[tuple[int, torch.dtype], ...]:
@@ -69,7 +65,7 @@ def prepare_actions(
             )
             ok = ext.pack_static_actions_into(
                 packed, root_starts, root_owners, output_starts, uniforms,
-                kind_sizes, batch, root.sampling.width, _MAX_CHOICES,
+                kind_sizes, batch, root.sampling.width, _sampling_width(batch),
                 out[0], out[1], out[2], out[3],
             )
             return out if ok else None
@@ -78,7 +74,7 @@ def prepare_actions(
     operands = (len(packed) - actions) // 3
     capacity = batch * 16
     # One forced dummy action per unused scene keeps every CDF segment nonempty.
-    if count > batch or actions + batch - count > capacity or operands > batch * 48 or root.sampling.width > _MAX_CHOICES:
+    if count > batch or actions + batch - count > capacity or operands > batch * 48 or root.sampling.width > _sampling_width(batch):
         return None
     if operands:
         values, owners, roles = packed[actions:].reshape(3, operands)
@@ -133,31 +129,18 @@ def prepare_actions_direct(
     except FileNotFoundError:
         return None
     direct_items = []
-    for i, item in enumerate(items):
-        r = item.actions
-        kinds = (
-            (_i64_col(r.row.owners), _i64_col(r.row.roles), _i64_col(r.row.values)),
-            (_i64_col(r.preview.owners), _i64_col(r.preview.roles), _i64_col(r.preview.values)),
-            (_i64_col(r.scalar.owners), _i64_col(r.scalar.roles), _i64_col(r.scalar.values)),
-            (_i64_col(r.category.owners), _i64_col(r.category.roles), _i64_col(r.category.values)),
-            (_i64_col(r.position.owners), _i64_col(r.position.roles), _i64_col(r.position.values)),
-        )
-        out_start, out_stop = output_spans[i]
-        direct_items.append((
-            _i64_col(r.operations),
-            kinds,
-            key_starts[i],
-            key_starts[i + 1],
-            out_start,
-            out_stop,
-        ))
+    for item in items:
+        buffer = compact_actions(item.actions)
+        if buffer is None:
+            return None
+        direct_items.append(buffer)
     uniforms_f32 = (
         uniforms if uniforms.dtype == np.float32 and uniforms.flags.c_contiguous
         else np.ascontiguousarray(uniforms, dtype=np.float32)
     )
     try:
         ok = ext.pack_static_actions_direct_into(
-            direct_items, entity_offset, uniforms_f32, batch, sampling_width, _MAX_CHOICES,
+            direct_items, key_starts, output_spans, entity_offset, uniforms_f32, batch, sampling_width, _sampling_width(batch),
             out[0], out[1], out[2], out[3],
         )
     except ValueError as exc:
@@ -179,5 +162,5 @@ def sample_actions(
     logp = decision_log_probs(
         policy_linear(model.action_scorer_in, inputs), model.action_scorer_out, starts, model.logit_softcap,
     )
-    ordinals, selected = sample_roots(logp, draws, starts, _MAX_CHOICES)
+    ordinals, selected = sample_roots(logp, draws, starts, _sampling_width(len(draws)))
     return torch.stack((ordinals.float(), selected))

@@ -5,7 +5,7 @@
 //! `_spire_native.so` with `gil_used = false`.
 
 use crate::training::{
-    routes::{routes_vec, select_rows_raw, Symbols as RouteSymbols},
+    routes::{action_columns, routes_vec, select_rows_raw, Symbols as RouteSymbols},
     scene::{Layout, Symbols},
     session::Published,
     settle::{settle_native_step, SettledNative},
@@ -312,67 +312,28 @@ fn pack_static_history_into<'py>(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::type_complexity)]
 fn pack_static_scene_into<'py>(
     rows: usize,
-    total_rows: usize,
-    max_tag: i64,
-    fold_levels: Vec<
-        Vec<(
-            PyReadonlyArray1<'py, i64>,
-            PyReadonlyArray1<'py, i64>,
-            PyReadonlyArray1<'py, i64>,
-            PyReadonlyArray1<'py, f32>,
-            i64,
-        )>,
-    >,
-    owners: Vec<(PyReadonlyArray1<'py, i64>, PyReadonlyArray1<'py, i64>, i64)>,
-    maps: Vec<Vec<(PyReadonlyArray1<'py, i64>, PyReadonlyArray1<'py, i64>, i64)>>,
-    relations: Vec<(
-        PyReadonlyArray1<'py, i64>,
-        PyReadonlyArray1<'py, i64>,
-        PyReadonlyArray1<'py, i64>,
+    graphs: Vec<(
+        usize,
+        PyReadonlyArray1<'py, i32>,
         PyReadonlyArray1<'py, f32>,
-        i64,
     )>,
     mut out_edges: PyReadwriteArray1<'py, i32>,
     mut out_weights: PyReadwriteArray1<'py, f32>,
 ) -> PyResult<bool> {
-    let mut folds_ref = Vec::with_capacity(fold_levels.len());
-    for lvl in &fold_levels {
-        let mut parts = Vec::with_capacity(lvl.len());
-        for (s, t, k, p, b) in lvl {
-            parts.push((s.as_slice()?, t.as_slice()?, k.as_slice()?, p.as_slice()?, *b));
-        }
-        folds_ref.push(parts);
+    let mut views = Vec::with_capacity(graphs.len());
+    for (count, graph, modulation) in &graphs {
+        views.push((*count, graph.as_slice()?, modulation.as_slice()?));
     }
-    let mut owners_ref = Vec::with_capacity(owners.len());
-    for (r, v, b) in &owners {
-        owners_ref.push((r.as_slice()?, v.as_slice()?, *b));
-    }
-    let mut maps_ref = Vec::with_capacity(maps.len());
-    for hop in &maps {
-        let mut parts = Vec::with_capacity(hop.len());
-        for (p, c, b) in hop {
-            parts.push((p.as_slice()?, c.as_slice()?, *b));
-        }
-        maps_ref.push(parts);
-    }
-    let mut rels_ref = Vec::with_capacity(relations.len());
-    for (s, t, k, p, b) in &relations {
-        rels_ref.push((s.as_slice()?, t.as_slice()?, k.as_slice()?, p.as_slice()?, *b));
-    }
-    Ok(rust_pack_static_scene_into(
+    rust_pack_static_scene_into(
         rows,
-        total_rows,
-        max_tag,
-        &folds_ref,
-        &owners_ref,
-        &maps_ref,
-        &rels_ref,
+        &views,
         out_edges.as_slice_mut()?,
         out_weights.as_slice_mut()?,
-    ))
+    )
+    .ok_or_else(|| PyValueError::new_err("Invalid native scene columns"))
 }
 
 enum OwnedOrBorrowedPos<'a> {
@@ -427,12 +388,7 @@ fn pack_settled_steps_direct_into<'py>(
     active: PyReadonlyArray1<'py, i64>,
     steps: Vec<(
         Bound<'py, PyBytes>,
-        i64,
-        PyReadonlyArray1<'py, i64>,
-        PyReadonlyArray1<'py, i64>,
-        PyReadonlyArray1<'py, i64>,
-        PyReadonlyArray1<'py, i64>,
-        PyReadonlyArray1<'py, i64>,
+        PyReadonlyArray1<'py, i32>,
         PyReadonlyArray1<'py, u32>,
         PyReadonlyArray1<'py, u32>,
         Option<PyReadonlyArray1<'py, f32>>,
@@ -455,25 +411,28 @@ fn pack_settled_steps_direct_into<'py>(
     let mut before_holders = Vec::with_capacity(steps.len());
     let mut after_holders = Vec::with_capacity(steps.len());
     for step in &steps {
-        before_holders.push(extract_pos_pairs(&step.10)?);
-        after_holders.push(extract_pos_pairs(&step.11)?);
+        before_holders.push(extract_pos_pairs(&step.5)?);
+        after_holders.push(extract_pos_pairs(&step.6)?);
     }
     let mut direct_steps = Vec::with_capacity(steps.len());
     for ((step, bp), ap) in steps.iter().zip(&before_holders).zip(&after_holders) {
-        let coeffs = match &step.9 {
+        let coeffs = match &step.4 {
             Some(arr) => Some(arr.as_slice()?),
             None => None,
         };
+        let Some(([operation], kinds)) = action_columns(step.1.as_slice()?) else {
+            return Err(PyValueError::new_err("Invalid settled action columns"));
+        };
         direct_steps.push(DirectSettledStep {
             record: step.0.as_bytes(),
-            operation: step.1,
-            row_roles: step.2.as_slice()?,
-            scalar_roles: step.3.as_slice()?,
-            scalar_values: step.4.as_slice()?,
-            cat_roles: step.5.as_slice()?,
-            cat_values: step.6.as_slice()?,
-            csr_offsets: step.7.as_slice()?,
-            csr_indices: step.8.as_slice()?,
+            operation: *operation,
+            row_roles: kinds[0].1,
+            scalar_roles: kinds[2].1,
+            scalar_values: kinds[2].2,
+            cat_roles: kinds[3].1,
+            cat_values: kinds[3].2,
+            csr_offsets: step.2.as_slice()?,
+            csr_indices: step.3.as_slice()?,
             csr_coeffs: coeffs,
             before_pos: bp.as_pos_pairs(),
             after_pos: ap.as_pos_pairs(),
@@ -497,23 +456,12 @@ fn pack_settled_steps_direct_into<'py>(
     ))
 }
 
-type ActionKindTriples<'py> = (
-    PyReadonlyArray1<'py, i64>,
-    PyReadonlyArray1<'py, i64>,
-    PyReadonlyArray1<'py, i64>,
-);
-
 #[pyfunction]
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 fn pack_static_actions_direct_into<'py>(
-    items: Vec<(
-        PyReadonlyArray1<'py, i64>,
-        [ActionKindTriples<'py>; 5],
-        i64,
-        i64,
-        i64,
-        i64,
-    )>,
+    items: Vec<PyReadonlyArray1<'py, i32>>,
+    key_starts: Vec<i64>,
+    output_spans: Vec<(i64, i64)>,
     entity_offset: i64,
     uniforms: PyReadonlyArray1<'py, f32>,
     batch: usize,
@@ -524,22 +472,21 @@ fn pack_static_actions_direct_into<'py>(
     mut out_starts: PyReadwriteArray1<'py, i32>,
     mut out_draws: PyReadwriteArray1<'py, f32>,
 ) -> PyResult<bool> {
+    if key_starts.len() != items.len() + 1 || output_spans.len() != items.len() {
+        return Err(PyValueError::new_err("Mismatched action span counts"));
+    }
     let mut direct_items = Vec::with_capacity(items.len());
-    for item in &items {
-        let k = &item.1;
+    for (i, item) in items.iter().enumerate() {
+        let (operations, kinds) = action_columns(item.as_slice()?)
+            .ok_or_else(|| PyValueError::new_err("Invalid native action columns"))?;
+        let (out_start, out_stop) = output_spans[i];
         direct_items.push(DirectActionItem {
-            operations: item.0.as_slice()?,
-            kinds: [
-                (k[0].0.as_slice()?, k[0].1.as_slice()?, k[0].2.as_slice()?),
-                (k[1].0.as_slice()?, k[1].1.as_slice()?, k[1].2.as_slice()?),
-                (k[2].0.as_slice()?, k[2].1.as_slice()?, k[2].2.as_slice()?),
-                (k[3].0.as_slice()?, k[3].1.as_slice()?, k[3].2.as_slice()?),
-                (k[4].0.as_slice()?, k[4].1.as_slice()?, k[4].2.as_slice()?),
-            ],
-            key_start: item.2,
-            key_stop: item.3,
-            out_start: item.4,
-            out_stop: item.5,
+            operations,
+            kinds,
+            key_start: key_starts[i],
+            key_stop: key_starts[i + 1],
+            out_start,
+            out_stop,
         });
     }
     rust_pack_static_actions_direct_into(
@@ -611,7 +558,7 @@ fn action_routes<'py>(
     row_role: i32,
     col_role: i32,
     ordinal: i64,
-) -> PyResult<Bound<'py, PyArray1<i64>>> {
+) -> PyResult<Bound<'py, PyArray1<i32>>> {
     if frame_ptr == 0 {
         return Err(PyValueError::new_err("Null native frame pointer"));
     }
@@ -643,7 +590,7 @@ fn action_routes<'py>(
 #[pyfunction]
 fn select_rows<'py>(
     frame_ptr: usize,
-    rows: PyReadonlyArray1<'py, i64>,
+    rows: PyReadonlyArray1<'py, i32>,
 ) -> PyResult<(usize, usize)> {
     if frame_ptr == 0 {
         return Err(PyValueError::new_err("Null native frame pointer"));

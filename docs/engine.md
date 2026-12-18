@@ -16,15 +16,16 @@ python3 vendor/spire-sim/tools/build_campaign.py
 
 [原生帧](../src/autospire/engine/native_frame.py)按需暴露关系和动作。Rust 计算可见域、叶子折叠、归属、地图传播和边地址，给策略、后继监督和价值路径提供同源列。每个已发布帧持有派生的场景布局、编码和紧凑历史 CSR。这些分配都计入原生帧的主机内存预算，NumPy 切片通过底层缓冲区保留所属帧。
 
-在线训练用 `RoundArena` 持有整轮帧。最后一个借用视图释放后，后台线程回收整轮，队列最多额外容纳一轮。32 槽及以上分四路析构，`reclaim_stats` 记录从开始回收到所有分片释放完毕的耗时，不计排队。
+场景边和动作路由使用 Rust 导出的只读连续 `int32` 列。Python 侧和原生扩展须同步更新。在线训练用 `RoundArena` 持有整轮帧。上轮提交后，Learner 线程可在下一轮采集期间释放 CPU 轨迹。最后一个借用视图释放后，后台线程回收整轮，队列最多额外容纳一轮。32 槽及以上分四路析构，`reclaim_stats` 记录从开始回收到所有分片释放完毕的耗时，不计排队。
 
 [Slab 打包器](../src/autospire/engine/native_slab.py)将整数列和权重写入 PyTorch 分配的连续主机内存，CPU 使用普通主机内存。CUDA 按设备和 2 的幂容量复用锁页槽，传输对象和主机视图均已释放且最后一次异步拷贝的事件已完成才可覆盖。CUDA Graph 捕获与锁页分配、池内事件查询互斥。设备线程只绑定已准备好的列，Actor 的 CUDA 流优先级为 -1，Learner 为 0。
 
-CUDA 原生训练按并发数预留 FP32 MinGRU 状态和读出，重试和终局时回收槽位。BF16 [Actor 整图](../src/autospire/torch_model/actor_graph.py)按 4、8、16、24、32、48、64 个根决策分桶。[运行时](../src/autospire/torch_model/recipe_runtime.py)为每桶分配的主机缓冲槽数为准备线程数加 2，最少 4 个。打包线程可在设备重放上一批时写下一批。图内使用定长 CSR、最多三级折叠和三跳地图传播。超出容量或需要重建多步历史的批次通过同一状态池直接执行。多选与其他动作共用同一采样图。独立评估和 CPU 训练按局持有历史。
+CUDA 原生训练按并发数预留 FP32 MinGRU 状态和读出，重试和终局时回收槽位。BF16 [Actor 整图](../src/autospire/torch_model/actor_graph.py)常规桶容量为 4、8、16、24、32、48、64 个根决策。密集批次超过常规列容量或单个决策超过 64 个候选动作时，按需启用 128 容量的图桶。该桶按整列 2,048 个动作位置预留单个决策的采样宽度，填充段也占用位置。整图实际请求数仍不超过 64，采样批宽受 `rolloutBatchSize` 限制。[运行时](../src/autospire/torch_model/recipe_runtime.py)为每桶分配的主机缓冲槽数为准备线程数加 2，最少 4 个。打包线程可在设备重放上一批时写下一批。图内使用定长 CSR、最多三级折叠和三跳地图传播。超出容量或需要重建多步历史的批次通过同一状态池直接执行。多选与其他动作共用同一采样图。独立评估和 CPU 训练按局持有历史。
 
 更新原生库后按上方命令重新构建。当前训练 ABI 和规则指纹已变化，旧检查点不能续训。强制步骤不占策略预算，超时或取消在步骤之间检查，失败的局不能作为终局。在线训练的组摘要和轮末指标由单个后台线程按顺序写入，提交事件可能早于文件可读，退出训练前排空。检查点仍同步落盘。
 
-- `rolloutConcurrency` 限制并发局数。主机线程数由 [host_workers.py](../src/autospire/host_workers.py) 根据 CPU 预算分配，12 个逻辑 CPU 默认使用 8 个 Rust 推进线程、4 个结算线程和 2 个准备线程。可以通过 `AUTOSPIRE_RUST_WORKERS`、`AUTOSPIRE_SETTLE_WORKERS`、`AUTOSPIRE_PREPARE_WORKERS` 分别指定，Rust 推进线程数受池容量限制。
+- `rolloutConcurrency` 限制并发局数。主机线程数由 [host_workers.py](../src/autospire/host_workers.py) 根据 CPU 预算分配，12 个逻辑 CPU 默认使用 8 个 Rust 推进线程、4 个结算线程和 3 个准备线程。可以通过 `AUTOSPIRE_RUST_WORKERS`、`AUTOSPIRE_SETTLE_WORKERS`、`AUTOSPIRE_PREPARE_WORKERS` 分别指定，Rust 推进线程数受池容量限制。
+- Actor 默认在凑齐 48 个请求时尝试发批，仍受批宽、活跃局数、等待时限和工作量约束。常驻 Actor 对已准备的地图请求按最大常规图桶每跳可容纳的边数折算最低工作量，避免集中旅行时地图列超限。主机可并行准备多个批次，设备最多同时重放两批。在线指标 `onlineRecipeBatching.resident_eager_batches` 统计使用常驻历史池但未重放整图的批次，包含未进入图缓存的容量超限批次。
 - `AUTOSPIRE_RUST_FRAME_MIB` 默认为 `min(8192, max(2048, 物理内存/4))` MiB（按宿主物理内存自适应，大内存主机上限 8 GiB），按池估算已发布帧、共享静态列、强制事件及在线派生列的保留分配。新帧超限最多等一秒，受请求超时和取消约束。已发布帧追加布局、编码和历史时若预算不足直接失败，避免等待本轮自身释放。该值不限制整个进程、模拟器实例、临时打包或显存。设备批量仍受 `rolloutBatchWorkLimit` 和训练内存计划约束。
 - 冻结基准读取 `native_pool`，在线逐轮读取 `actor.native_pool_cumulative`。在线每轮独立建池，累计值覆盖本轮。`peak_jobs` 是提交到取回期间的作业峰值，Actor 的 `peak_ready_requests` 是等待采样的请求峰值。对照命令和测量限制见[采集池报告](../reports/native-collection-pool-20261213.md)。
 
@@ -170,7 +171,7 @@ uv run --project . --locked autospire eval scene-l12-d256 --output held-out --co
 - `critic_visible` 记录保存、复用与对拍行数。`critic_trunk_grad_cos` 和 `critic_trunk_grad_ratio` 比较主干出口处缩放后的价值梯度与策略梯度。两组梯度的裁剪前范数及裁剪系数分别见 `actor_gradient_norm`、`actor_gradient_clip_scale` 和 `critic_gradient_norm`、`critic_gradient_clip_scale`。
 - Colab 正式训练和续训用 `AUTOSPIRE_GPU_TELEMETRY=1` 启用 NVIDIA 采样。`summary.gpu` 覆盖上一次采样汇总至本轮提交之间的时间，首轮包含初始化。`gpu-summary.json` 汇总整个训练进程的样本。基准的 GPU 均值沿用其测量窗口。
 
-`train --debug-validation` 会在同版轮次按训练批次重算每个单步动作的 logP 并与在线采样记录比较（六角色模板容差为 `0.005`），并记录 `max_behavior_log_probability_error` 与 `selection_action_counts`。正常训练在更新前验证归约目标、累积梯度和候选优化器状态的有限性。
+`train --debug-validation` 会在同版轮次按训练批次重算每个单步动作的 logP 并与在线采样记录比较（六角色模板容差为 `0.005`），并记录 `max_behavior_log_probability_error` 与 `selection_action_counts`。所有训练都检查归约目标、累积梯度及更新后的参数和优化器状态是否有限。只有调试模式在优化器步前复制参数和优化器状态用于内存回滚。正常训练若更新失败会中止，不发布该轮，续训须使用最近的有效检查点。
 
 训练在初始化、距上次保存满 10 分钟后的第一个完整轮次、评估触发课程晋升以及正常结束时原子发布检查点（`ExperimentLock` 独占锁 + 临时目录 `fsync` + `os.replace`），每个实验只保留最新一份 `round-N/`。按 `Ctrl+C` 或发送 `SIGINT` 会收尾当前更新、保存最近完整轮次并以状态码 `130` 退出。
 

@@ -1,4 +1,4 @@
-"""Batch ready recipe decisions on a single device thread with one prefetched batch."""
+"""Pack ready recipe decisions in parallel and double-buffer replays on one device thread."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
+from itertools import islice
 from time import perf_counter
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Self, cast
@@ -27,7 +28,7 @@ from autospire.representation.recipe_steps import PreparedRecipeDecision, Recipe
 from autospire.representation.symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
 from kernels.torch_device import DeviceExecutor, default_device
 
-from .actor_graph import ActorGraphs, InFlight, StaticRoot
+from .actor_graph import MAX_GRAPH_MAP_EDGES, ActorGraphs, InFlight, StaticRoot
 from .history import CausalCache
 from .recipe_policy import PreparedRootBatch, RecipePolicy, draw_key
 
@@ -149,7 +150,8 @@ def _never_cancelled() -> bool:
 
 
 _MIN_HOST_RING_SLOTS = 4
-_DEFAULT_MIN_BATCH = 32
+_DEFAULT_MIN_BATCH = 48
+_REPLAY_DEPTH = 2
 
 
 class RecipeActor:
@@ -209,7 +211,7 @@ class RecipeActor:
                 self.model = await self.run(build)
             concurrency = self._concurrency
             if concurrency is not None and self.model.device.type == "cuda":
-                slots = max(_MIN_HOST_RING_SLOTS, self._prepare_workers + 2)
+                slots = max(_MIN_HOST_RING_SLOTS, self._prepare_workers + _REPLAY_DEPTH)
                 self.graphs = await self.run(lambda: ActorGraphs(self.model, concurrency, host_slots=slots))
         except BaseException:
             try:
@@ -317,11 +319,22 @@ class RecipeActor:
         if prepared is None:
             cached_layout = steps[-1].after_scene if steps and steps[-1].after is decision else None
             inputs: _PendingRoot | _RootInputs = _PendingRoot(decision, history, unsettled, cached_layout, character, slot)
+            # Standalone callers need an estimate before scene preparation.
+            entities = decision.entities
+            work = entities.row_count + sum(part.indices.size for part in entities.parts) + 2 * len(decision.relations)
         else:
-            inputs = _RootInputs(prepared[0], history, unsettled, slot)
-        # Estimate from column lengths without materializing the visible scene on the caller thread.
-        entities = decision.entities
-        work = entities.row_count + sum(part.indices.size for part in entities.parts) + 2 * len(decision.relations)
+            root = prepared[0]
+            inputs = _RootInputs(root, history, unsettled, slot)
+            # Charge only packed rows, terms and messages. The source frame
+            # also contains e.g. the entire deck and map during combat.
+            layout = root.encoding
+            work = layout.row_count + root.entities.indices.size + layout.message_count + len(layout.owner_tags)
+            if slot is not None and layout.map_hops:
+                # A burst of travel decisions can exhaust the regular graph's
+                # per-hop columns before the general work limit. Charge at
+                # least the fraction of that capacity consumed by this root.
+                map_work = len(layout.map_edges) * self._work_limit
+                work = max(work, (map_work + MAX_GRAPH_MAP_EDGES - 1) // MAX_GRAPH_MAP_EDGES)
         return inputs, work
 
     def _enqueue_root(
@@ -422,6 +435,7 @@ class RecipeActor:
         requests = sum(width * count for width, count in self._batches.items())
         return {
             "batches": self._batches.total(), "requests": requests,
+            "resident_eager_batches": self._resident_eager_batches,
             "batch_triggers": dict(self._triggers),
             "batch_widths": {str(width): count for width, count in sorted(self._batches.items())},
             "peak_ready_requests": self._peak_ready,
@@ -439,6 +453,7 @@ class RecipeActor:
     def _reset_metrics_locked(self) -> None:
         self._batches.clear()
         self._triggers.clear()
+        self._resident_eager_batches = 0
         self._peak_ready = len(self._pending)
         self._root_service = self._settled_service = self._sample_service = 0.0
         self._settled_overlap = 0.0
@@ -535,6 +550,10 @@ class RecipeActor:
         readouts = None
         if roots[0].slot is not None:
             assert self.graphs is not None
+            # Capacity misses never reach the graph cache. Count actual
+            # resident eager executions separately from cache rejections.
+            with self._lock:
+                self._resident_eager_batches += 1
             pool = self.graphs.pool
             slots = torch.tensor(
                 [item.slot for item in roots], device=self.model.device, dtype=torch.int32,
@@ -629,7 +648,7 @@ class RecipeActor:
     ) -> _Job[list[_Draw]] | None:
         # Submit both replays on the owner stream before synchronizing either
         # slab. Wait only for a pack already in progress, never for new work.
-        for _, packed, _trigger in ready:
+        for _, packed, _trigger in islice(ready, _REPLAY_DEPTH):
             if packed.static is not None and packed.launched is None:
                 assert self.graphs is not None
                 packed.launch_started = perf_counter()
@@ -713,7 +732,9 @@ class RecipeActor:
                         self._cond.wait()
                     continue
 
-                max_buffered = 2 if self.graphs is not None else 1
+                # Give each packing worker a host plan. Only the first two
+                # replays can be in flight on the device at any given time.
+                max_buffered = max(_REPLAY_DEPTH, self._prepare_workers) if self.graphs is not None else 1
                 if len(packing) + len(ready) >= max_buffered or not has_pending:
                     if not (stopping and not (packing or ready or sampling)) and self._event_gen == gen:
                         self._cond.wait()

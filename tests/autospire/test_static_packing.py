@@ -95,13 +95,26 @@ def test_root_routes_static_padding_and_overflow() -> None:
     assert prepare_actions(model.prepare_root_batch([_action_decision(model, 17)] * 16, list(range(16)), None), 16) is None
 
 
+def test_dense_action_bucket_covers_wide_segments_and_checks_total_capacity() -> None:
+    model = _action_policy()
+    item = _action_decision(model, 144)
+    root = model.prepare_root_batch([item], [5], None)
+    assert prepare_actions(root, 64) is None
+    packed = prepare_actions(root, 128)
+    assert packed is not None
+    np.testing.assert_array_equal(np.diff(packed[2]), [144] + [1] * 127)
+    full = model.prepare_root_batch([item] * 14, list(range(14)), None)
+    assert prepare_actions(full, 128) is None  # Dummy segments need space too.
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @torch.inference_mode()
-def test_static_action_graph_replays_tail_and_refreshed_weights() -> None:
+@pytest.mark.parametrize("bucket,choices", [(16, 3), (128, 144)])
+def test_static_action_graph_replays_tail_and_refreshed_weights(bucket: int, choices: int) -> None:
     torch.manual_seed(110)
     model = _action_policy().to("cuda").eval()
     model.enable_frozen_cache()
-    forced, mixed = (_action_decision(model, size) for size in (1, 3))
+    forced, mixed = (_action_decision(model, size) for size in (1, choices))
     raw = torch.randn((128, 64), device="cuda")
     context = policy_norm(model.scene.final_norm, raw)
     keys = torch.randn_like(context)
@@ -110,7 +123,7 @@ def test_static_action_graph_replays_tail_and_refreshed_weights() -> None:
     for step, items in enumerate(([mixed, forced] * 8, [forced, mixed], [mixed])):
         rng = list(range(len(items)))
         root = model.prepare_root_batch(items, rng, None)
-        host = prepare_actions(root, 16)
+        host = prepare_actions(root, bucket)
         assert host is not None
         if step == 0:
             columns = tuple(torch.from_numpy(c).cuda() for c in host)
@@ -441,7 +454,7 @@ def test_pack_static_history_native_matches_numpy() -> None:
 
 
 def test_actor_graph_dense_buckets() -> None:
-    assert _ACTOR_GRAPH_BUCKETS == (4, 8, 16, 24, 32, 48, 64)
+    assert _ACTOR_GRAPH_BUCKETS == (4, 8, 16, 24, 32, 48, 64, 128)
 
 
 def test_pack_static_scene_direct_matches_prepare_and_pad() -> None:

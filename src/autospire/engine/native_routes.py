@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 from autospire.engine.native_ext import load_native_extension
 from autospire.recipes import DecisionRecipes, RecipeError, RecipeRows
@@ -67,7 +68,7 @@ def action_routes(
     except ValueError as exc:
         raise RecipeError(str(exc)) from exc
     buffer.setflags(write=False)
-    cursor = 4 + count
+    cursor = 5 + count
     empty = OperandRoutes((), (), ())
 
     def group(size: int) -> OperandRoutes:
@@ -78,8 +79,25 @@ def action_routes(
         cursor += 3 * size
         return OperandRoutes(buffer[start:start + size], buffer[start + size:start + 2 * size], buffer[start + 2 * size:cursor])
 
-    row, scalar, position, preview = map(group, buffer[:4].tolist())
-    return ActionRoutes(buffer[4:4 + count], row, scalar, empty, position, preview)
+    row, preview, scalar, category, position = map(group, buffer[:5].tolist())
+    return ActionRoutes(buffer[5:5 + count], row, scalar, category, position, preview, _native=buffer)
+
+
+def compact_actions(routes: ActionRoutes) -> NDArray[np.int32] | None:
+    """Borrow native routes or encode standalone decisions in the same column order."""
+    if routes._native is not None:
+        return routes._native
+    groups = routes.row, routes.preview, routes.scalar, routes.category, routes.position
+    sizes = [len(group.owners) for group in groups]
+    columns = [sizes, routes.operations]
+    for group, size in zip(groups, sizes, strict=True):
+        if len(group.roles) != size or len(group.values) != size:
+            raise RecipeError("Mismatched action operand column lengths")
+        columns.extend((group.owners, group.roles, group.values))
+    data = np.concatenate(columns, dtype=np.int64, casting="unsafe")
+    if data.min() < -(2**31) or data.max() >= 2**31:
+        return None
+    return data.astype(np.int32)
 
 
 def selected_rows_from_raw(
@@ -95,19 +113,15 @@ def selected_rows_from_raw(
     return RecipeRows(count, offsets, indices, weights)
 
 
-def select_rows(decision: DecisionRecipes, rows: np.ndarray) -> RecipeRows | None:
-    """Select an int64 row array from a native frame into one contiguous CSR buffer in Rust."""
+def select_rows(decision: DecisionRecipes, rows: NDArray[np.int32]) -> RecipeRows | None:
+    """Select an int32 row array from a native frame into one contiguous CSR buffer in Rust."""
     frame = decision.native_frame
     if frame is None or not frame.view.owner:
         return None
     count = int(rows.size)
     ext = load_native_extension(frame._lib._name)
-    rows_i64 = (
-        rows if rows.dtype == np.int64 and rows.flags.c_contiguous
-        else np.ascontiguousarray(rows, dtype=np.int64)
-    )
     try:
-        data, size_val = ext.select_rows(int(frame.view.owner), rows_i64)
+        data, size_val = ext.select_rows(int(frame.view.owner), rows)
     except ValueError as exc:
         raise RecipeError(str(exc)) from exc
     return selected_rows_from_raw(frame, data, size_val, count)

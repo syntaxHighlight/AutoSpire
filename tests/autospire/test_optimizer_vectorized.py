@@ -84,7 +84,7 @@ def test_publish_rolls_back_existing_and_new_slots(device: str, failure: str, mo
     )
     for p in model[0].parameters():
         p.grad = torch.ones_like(p)
-    _publish_update(model, opt)
+    _publish_update(model, opt, debug_validation=False)
     before = {name: value.clone() for name, value in model.state_dict().items()}
     slots = opt.state_tensors()
     lr = opt.learning_rate
@@ -92,7 +92,7 @@ def test_publish_rolls_back_existing_and_new_slots(device: str, failure: str, mo
         p.grad = torch.full_like(p, 1e25 if failure == "slot" and name == "1.bias" else 0.5)
     if failure == "slot":
         with pytest.raises(RLOOError, match="Nonfinite RLOO optimizer update"):
-            _publish_update(model, opt)
+            _publish_update(model, opt, debug_validation=True)
     else:
         step = opt.step
 
@@ -102,7 +102,7 @@ def test_publish_rolls_back_existing_and_new_slots(device: str, failure: str, mo
 
         monkeypatch.setattr(opt, "step", failed_step)
         with pytest.raises(RuntimeError, match="injected step failure"):
-            _publish_update(model, opt)
+            _publish_update(model, opt, debug_validation=True)
     torch.testing.assert_close(model.state_dict(), before, atol=0, rtol=0)
     torch.testing.assert_close(opt.state_tensors(), slots, atol=0, rtol=0)
     assert opt.muon is not None and opt.adamw is not None
@@ -233,7 +233,7 @@ def test_publish_rolls_back_finite_master_overflowing_bf16(device: str) -> None:
     optimizer = torch.optim.SGD(layer.parameters(), lr=1.0, momentum=0.5)
     param.grad = torch.full_like(param, torch.finfo(torch.float32).max)
     with pytest.raises(FloatingPointError, match="Nonfinite BF16"):
-        _publish_update(layer, optimizer)
+        _publish_update(layer, optimizer, debug_validation=True)
     assert layer.training_weights is old
     torch.testing.assert_close(param, before, atol=0, rtol=0)
     assert not optimizer.state

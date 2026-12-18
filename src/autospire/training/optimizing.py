@@ -42,6 +42,10 @@ def _zeropower_via_newtonschulz5(direction: torch.Tensor, *, steps: int, eps: fl
     scale = torch.where(peak > 1e15, peak, 1.0)
     norm = torch.linalg.vector_norm(ortho / scale, dim=(-2, -1), keepdim=True) * scale
     ortho = ortho / (norm + eps)
+    # Keep normalization and momentum in FP32. Only the aligned batched
+    # products use BF16 Tensor Cores on the CUDA training backend.
+    if ortho.is_cuda and ortho.size(-1) % 8 == 0 and ortho.size(-2) % 8 == 0:
+        ortho = ortho.bfloat16()
     for _ in range(steps):
         gram = torch.bmm(ortho, ortho.mT)
         polynomial = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)

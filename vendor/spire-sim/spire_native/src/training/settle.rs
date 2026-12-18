@@ -4,7 +4,7 @@
 //! and planning_record into a single Rust pass.
 
 use super::{
-    routes::{compact, retain_csr, select_i64},
+    routes::{compact, retain_csr, select_indices},
     scene::{
         ffi::{Storage, View},
         Layout, Symbols,
@@ -131,7 +131,7 @@ pub(crate) unsafe fn settle_native_step(
             as u32;
 
         if let Some(inputs) = &target_enc.inputs {
-            let selected = select_i64(&after.frame.rows, inputs)
+            let selected = select_indices(&after.frame.rows, inputs)
                 .ok_or_else(|| "Target recipe row index out of range".to_string())?;
             target_csr_count = inputs.len();
             let (p, l) = retain_csr(after, selected)

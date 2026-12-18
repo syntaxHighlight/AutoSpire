@@ -375,6 +375,19 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     assert graphs.prepare(fake_root(size=500, span=64, row_count=64), slots=[0, 1, 2]) is sentinel
     assert tried == [4, 8]
 
+    # The L4 run had dense batches below the 64-request limit that passed
+    # the span/row checks but overflowed a packed column in bucket 64.
+    tried.clear()
+
+    def dense_columns(root, slots, parts, size, batch, *, dedicated):
+        tried.append(batch)
+        return _BUCKET_OVERFLOW if batch == 64 else sentinel
+
+    monkeypatch.setattr(graphs, "_prepare_bucket", dense_columns)
+    dense = fake_root(size=40_000, span=3184, row_count=3851)
+    assert graphs.prepare(dense, slots=list(range(56))) is sentinel
+    assert tried == [64, 128]
+
     # When graph_replay_only is sealed with only bucket 16 captured, small batch skips uncaptured 4 & 8 and hits 16.
     monkeypatch.setattr(graphs, "_prepare_bucket", lambda root, slots, parts, size, batch, *, dedicated: (
         seen_buckets.append(batch) or sentinel  # type: ignore[func-returns-value]
@@ -1080,6 +1093,9 @@ def test_resident_actor_advances_once_per_step_and_reuses_its_slot(monkeypatch: 
             scores = model.decisions((model.prepare_decision(frames[0]),), (None,))[0].root_log_probs
             assert ordinal == int(scores.argmax()) and logp == pytest.approx(float(scores.detach().max()), abs=1e-6)
             assert static_slots == [[0], [0], [0]]
+            assert actor.metrics()["resident_eager_batches"] == 3
+            actor.reset_metrics()
+            assert actor.metrics()["resident_eager_batches"] == 0
             actor.finish("next")
 
     asyncio.run(exercise())

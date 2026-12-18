@@ -15,6 +15,7 @@ from torch import nn
 
 from autospire.engine.native_batch import Segment, relocate
 from autospire.representation.scene_layout import LEAF_FOLD_KINDS, SceneEncoding, _CompiledSceneEdges
+from autospire.representation.symbols import RELATIONS, validate_symbols
 from kernels.actor import use_scene_kernels
 from kernels.torch_device import DeviceColumns, to_device
 
@@ -29,22 +30,22 @@ def _compile_scene_edges(layout: SceneEncoding, relation_ids: dict[str, int]) ->
     if isinstance(cached, _CompiledSceneEdges) and cached.relation_ids == relation_ids:
         return cached
     kind_ids_map = _FOLD_KIND_IDS
-    fold_depths: list[tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64], NDArray[np.float32]] | None] = []
+    fold_depths: list[tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32], NDArray[np.float32]] | None] = []
     for level in layout.folds:
         if not level:
             fold_depths.append(None)
             continue
         n = len(level)
-        src = np.fromiter((e.source for e in level), dtype=np.int64, count=n)
-        tgt = np.fromiter((e.target for e in level), dtype=np.int64, count=n)
-        knd = np.fromiter((kind_ids_map[e.kind] for e in level), dtype=np.int64, count=n)
+        src = np.fromiter((e.source for e in level), dtype=np.int32, count=n)
+        tgt = np.fromiter((e.target for e in level), dtype=np.int32, count=n)
+        knd = np.fromiter((kind_ids_map[e.kind] for e in level), dtype=np.int32, count=n)
         pos = np.fromiter((0 if e.position is None else e.position + 1 for e in level), dtype=np.float32, count=n)
         fold_depths.append((src, tgt, knd, (pos / (1.0 + pos)).astype(np.float32)))
 
     if layout.owner_tags:
         n_tags = len(layout.owner_tags)
-        tag_rows = np.fromiter((row for row, _ in layout.owner_tags), dtype=np.int64, count=n_tags)
-        tag_vals = np.fromiter((tag for _, tag in layout.owner_tags), dtype=np.int64, count=n_tags)
+        tag_rows = np.fromiter((row for row, _ in layout.owner_tags), dtype=np.int32, count=n_tags)
+        tag_vals = np.fromiter((tag for _, tag in layout.owner_tags), dtype=np.int32, count=n_tags)
         max_tag = int(tag_vals.max())
     else:
         tag_rows = tag_vals = None
@@ -52,16 +53,16 @@ def _compile_scene_edges(layout: SceneEncoding, relation_ids: dict[str, int]) ->
 
     if layout.map_hops and layout.map_edges:
         n_map = len(layout.map_edges)
-        map_src = np.fromiter((s for s, _ in layout.map_edges), dtype=np.int64, count=n_map)
-        map_dst = np.fromiter((d for _, d in layout.map_edges), dtype=np.int64, count=n_map)
+        map_src = np.fromiter((s for s, _ in layout.map_edges), dtype=np.int32, count=n_map)
+        map_dst = np.fromiter((d for _, d in layout.map_edges), dtype=np.int32, count=n_map)
     else:
         map_src = map_dst = None
 
     if layout.relations:
         n_rel = len(layout.relations)
-        rel_src = np.fromiter((e.source for e in layout.relations), dtype=np.int64, count=n_rel)
-        rel_tgt = np.fromiter((e.target for e in layout.relations), dtype=np.int64, count=n_rel)
-        rel_kind = np.fromiter((relation_ids[e.kind] for e in layout.relations), dtype=np.int64, count=n_rel)
+        rel_src = np.fromiter((e.source for e in layout.relations), dtype=np.int32, count=n_rel)
+        rel_tgt = np.fromiter((e.target for e in layout.relations), dtype=np.int32, count=n_rel)
+        rel_kind = np.fromiter((relation_ids[e.kind] for e in layout.relations), dtype=np.int32, count=n_rel)
         rpos = np.fromiter(
             (0 if e.position is None else e.position + 1 for e in layout.relations), dtype=np.float32, count=n_rel,
         )
@@ -118,6 +119,11 @@ class PreparedScene:
     relations: tuple[int, int, int, int, int, int, int] | None
 
 
+def static_map_capacity(rows: int) -> int:
+    """Edges available per hop, matching the native static scene packer."""
+    return max(96, rows // 4)
+
+
 @lru_cache(maxsize=8)
 def _scene_bucket(rows: int) -> PreparedScene:
     """Static column layout. Edge counts never contribute a graph cache key."""
@@ -140,7 +146,7 @@ def _scene_bucket(rows: int) -> PreparedScene:
     owner = (i, i + 1, _OWNER_TAGS)
     maps = []
     for _hop in range(3):
-        i, f = stage(max(96, rows // 4), 2, 2)
+        i, f = stage(static_map_capacity(rows), 2, 2)
         maps.append((i, i + 1, f, f + 1))
     edges = max(16, rows // 2)
     i, f = stage(edges, 3, 3)
@@ -203,6 +209,7 @@ class SceneEncoder(nn.Module):
     def __init__(self, width: int, relation_ids: dict[str, int]) -> None:
         super().__init__()
         self._relation_ids = relation_ids
+        self._native_relations = relation_ids == validate_symbols(RELATIONS)
         self._width = width
         self._sinusoidal_cache: torch.Tensor | None = None
         scale = width**-0.5
@@ -225,7 +232,8 @@ class SceneEncoder(nn.Module):
 
     def precompile(self, layout: SceneEncoding) -> None:
         """Pre-pack a scene's edge arrays on CPU worker threads before GPU batching."""
-        _compile_scene_edges(layout, self._relation_ids)
+        if not self._native_relations or layout._native_graph is None:
+            _compile_scene_edges(layout, self._relation_ids)
 
     def _owner_tag_table(self, length: int, device: torch.device) -> torch.Tensor:
         cached = self._sinusoidal_cache
@@ -257,40 +265,12 @@ class SceneEncoder(nn.Module):
             ext = load_native_extension()
         except FileNotFoundError:
             return None
-        starts = tuple(accumulate((layout.row_count for layout in layouts), initial=0))
-        total_rows = starts[-1]
-        if total_rows >= rows:
-            return None
-        compiled_list = [_compile_scene_edges(layout, self._relation_ids) for layout in layouts]
-        max_depth = max((len(c.fold_depths) for c in compiled_list), default=0)
-        if max_depth > 3:
-            return None
-        fold_levels: list[list[tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64], NDArray[np.float32], int]]] = [
-            [] for _ in range(max_depth)
-        ]
-        owners: list[tuple[NDArray[np.int64], NDArray[np.int64], int]] = []
-        max_tag = -1
-        max_hops = max((c.map_hops for c in compiled_list), default=0)
-        if max_hops > 3:
-            return None
-        maps: list[list[tuple[NDArray[np.int64], NDArray[np.int64], int]]] = [[] for _ in range(max_hops)]
-        relations: list[tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64], NDArray[np.float32], int]] = []
-        for comp, start in zip(compiled_list, starts[:-1], strict=True):
-            for d, level in enumerate(comp.fold_depths):
-                if level is not None:
-                    fold_levels[d].append((*level, start))
-            if comp.tag_rows is not None and comp.tag_vals is not None:
-                owners.append((comp.tag_rows, comp.tag_vals, start))
-                if comp.max_tag > max_tag:
-                    max_tag = comp.max_tag
-            if comp.map_src is not None and comp.map_dst is not None:
-                for h in range(comp.map_hops):
-                    maps[h].append((comp.map_src, comp.map_dst, start))
-            if comp.rel_src is not None and comp.rel_tgt is not None and comp.rel_kind is not None and comp.rel_pos_mod is not None:
-                relations.append((comp.rel_src, comp.rel_tgt, comp.rel_kind, comp.rel_pos_mod, start))
-        ok = ext.pack_static_scene_into(
-            rows, total_rows, max_tag, fold_levels, owners, maps, relations, out[0], out[1],
-        )
+        # Rust already compiled the native graph in its published frame.
+        # Custom vocabularies and standalone scenes use the eager reference.
+        graphs = [layout._native_graph for layout in layouts]
+        if not self._native_relations or None in graphs:
+            return pad_scene(self.prepare(layouts), rows, out=out)
+        ok = ext.pack_static_scene_into(rows, graphs, out[0], out[1])
         if not ok:
             return None
         return replace(_scene_bucket(rows), indices=out[0], weights=out[1])

@@ -605,6 +605,7 @@ def test_online_training_releases_trajectories_on_learner_and_scans_only_between
     model, training, _ = _write_configs(tmp_path, fields)
     experiment = tmp_path / "experiment"
     learned: list[Thread] = []
+    assembled: list[Thread] = []
     released: list[Thread] = []
     scans: list[tuple[int, int]] = []
     captured = 0
@@ -612,6 +613,12 @@ def test_online_training_releases_trajectories_on_learner_and_scans_only_between
 
     monkeypatch.setattr(online, "_GC_INTERVAL", 1)
     train = online.train_rloo
+    objectives = online._round_objectives
+    event_thread = current_thread()
+
+    def observe_objectives(*args, **kwargs):
+        assembled.append(current_thread())
+        return objectives(*args, **kwargs)
 
     def observe_train(*args, **kwargs):
         learned.append(current_thread())
@@ -626,6 +633,7 @@ def test_online_training_releases_trajectories_on_learner_and_scans_only_between
     def observe_event(event: JSONValue) -> None:
         nonlocal captured
         if isinstance(event, dict) and event.get("type") == "rloo_group" and event.get("group") == 2:
+            assert current_thread() is event_thread
             captured += 1
 
     def collect() -> int:
@@ -634,13 +642,43 @@ def test_online_training_releases_trajectories_on_learner_and_scans_only_between
         return gc.collect()
 
     _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints")
+    monkeypatch.setattr(online, "_round_objectives", observe_objectives)
     monkeypatch.setattr(online, "train_rloo", observe_train)
     monkeypatch.setattr(online, "gc", Mock(wraps=gc, collect=collect))
     monkeypatch.setattr(online._OnlineBatch, "release", observe_release)
     asyncio.run(online.train_online(model, training, experiment, emit=observe_event))
     assert len(released) == 3 and released == learned
+    assert assembled == released
     assert current_thread() not in released
     assert scans == [(1, 1), (2, 2)]
+
+
+def test_next_capture_can_start_while_previous_trajectories_are_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.training import online
+
+    model, training, _ = _write_configs(tmp_path, _base_fields(rounds=2))
+    experiment = tmp_path / "experiment"
+    release = online._OnlineBatch.release
+    started, collecting = Event(), Event()
+    released: list[int] = []
+
+    def slow_release(batch: online._OnlineBatch) -> None:
+        started.set()
+        assert collecting.wait(10)
+        release(batch)
+        released.append(batch.behavior.completed_rounds)
+
+    async def observe(round_index: int, group: int, plan: GrpoGroupPlan) -> None:
+        if round_index == 2 and group == 0:
+            assert await asyncio.to_thread(started.wait, 10)
+            collecting.set()
+
+    _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints", before_group=observe)
+    monkeypatch.setattr(online._OnlineBatch, "release", slow_release)
+    asyncio.run(online.train_online(model, training, experiment, emit=lambda _: None))
+    assert released == [0, 1]
 
 
 def test_online_training_saves_interrupt_checkpoint_after_committed_round(

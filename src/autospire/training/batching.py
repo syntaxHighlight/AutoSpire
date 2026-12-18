@@ -118,11 +118,19 @@ class MemoryCalibrator:
     def __init__(
         self, actor_prior: Sequence[float], critic_prior: Sequence[float], history_prior: Sequence[float],
     ) -> None:
-        self.actor = OnlineStageModel(actor_prior)
+        # Joint batches have a dense, repeatable mix of scene, successor and
+        # Critic rows. Let measured peaks displace the cold-start prior faster.
+        self.actor = OnlineStageModel(actor_prior, anchor=0.25, min_margin=1.06)
         self.critic = OnlineStageModel(critic_prior)
         self.history = OnlineStageModel(history_prior)
         self.alloc_retries = 0
         self.pressure_events = 0
+
+    def history_headroom(self, budget: int, required: int) -> int:
+        """Bound resident VJP graphs without displacing a required singleton."""
+        if not self.history.observations or self.pressure_events:
+            return 0
+        return max(0, min(budget // 16, budget - required))
 
     def stage(self, name: StageName) -> OnlineStageModel:
         if name == "actor":

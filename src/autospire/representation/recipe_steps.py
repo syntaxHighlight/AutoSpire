@@ -97,6 +97,7 @@ class ActionRoutes:
     position: OperandRoutes
     preview: OperandRoutes = OperandRoutes((), (), ())
     packed: NDArray[np.int64] | None = field(default=None, repr=False, compare=False)
+    _native: NDArray[np.int32] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True, eq=False)

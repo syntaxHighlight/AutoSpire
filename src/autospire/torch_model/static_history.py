@@ -9,6 +9,7 @@ import numpy as np
 import torch
 
 from autospire.engine.native_ext import load_native_extension
+from autospire.engine.native_routes import compact_actions
 from autospire.representation.packing import HistoryRecords, PackedSettledBatch, history_records
 
 from .history import HistoryPool
@@ -17,14 +18,6 @@ if TYPE_CHECKING:
     from autospire.representation.recipe_steps import RecipeStep
 
     from .recipe_policy import RecipePolicy
-
-_EMPTY_I64 = np.empty(0, dtype=np.int64)
-
-
-def _i64_col(col: Sequence[int] | np.ndarray) -> np.ndarray:
-    if not len(col):
-        return _EMPTY_I64
-    return np.ascontiguousarray(col, dtype=np.int64)
 
 
 def static_history_layout(batch: int) -> tuple[tuple[int, torch.dtype], ...]:
@@ -187,14 +180,12 @@ def prepare_static_history_direct(
             or not csr.indices.flags.c_contiguous
         ):
             return None
+        buffer = compact_actions(action)
+        if buffer is None:
+            return None
         step_args.append((
             step.history_record,
-            int(action.operations[0]),
-            _i64_col(action.row.roles),
-            _i64_col(action.scalar.roles),
-            _i64_col(action.scalar.values),
-            _i64_col(action.category.roles),
-            _i64_col(action.category.values),
+            buffer,
             csr.offsets,
             csr.indices,
             None if csr.coefficients is None else np.ascontiguousarray(csr.coefficients, dtype=np.float32),

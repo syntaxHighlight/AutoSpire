@@ -409,6 +409,16 @@ async def _play(
     # budget or advance the seed stream, including after a forced opening.
     preparing = choose if isinstance(choose, _PreparingChooser) else None
     prepare_root = preparing.prepare_root if preparing is not None else None
+    # The native engine checks the submitted ordinal and trajectory probability.
+    # Keep Python validation for audited runs and caller-supplied policies.
+    validate_sample = True
+    if native_session is not None and ledger.evidence is None:
+        if preparing is not None:
+            from autospire.torch_model.recipe_runtime import RecipeActor
+
+            validate_sample = type(preparing) is not RecipeActor
+        else:
+            validate_sample = choose is not _uniform_recipe
     prepared = None
     continuation = 32
 
@@ -445,7 +455,8 @@ async def _play(
                     )
                 else:
                     sample = await choose(run_id, ledger.current, ledger.steps, seed, character=character)
-                _validate_sample(ledger.current, sample)
+                if validate_sample:
+                    _validate_sample(ledger.current, sample)
                 route = sample[0]
             except (EngineError, PolicyResourceError):
                 raise

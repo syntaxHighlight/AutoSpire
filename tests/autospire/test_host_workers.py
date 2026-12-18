@@ -14,7 +14,7 @@ def test_pools_share_available_cpus(monkeypatch, cpus):
     assert min(w.rust, w.settle, w.prepare) >= 1
     assert w.rust <= 8 and w.settle <= 4 and w.prepare <= 4
     if cpus == 12:
-        assert w == HostWorkers(8, 4, 2)
+        assert w == HostWorkers(8, 4, 3)
 
 
 def test_controlled_worker_overrides(monkeypatch):
@@ -32,4 +32,4 @@ def test_l4_partial_override_retains_settlement_budget(monkeypatch):
     monkeypatch.setenv("AUTOSPIRE_RUST_WORKERS", "2")
     monkeypatch.delenv("AUTOSPIRE_SETTLE_WORKERS", raising=False)
     monkeypatch.delenv("AUTOSPIRE_PREPARE_WORKERS", raising=False)
-    assert host_workers() == HostWorkers(2, 4, 2)
+    assert host_workers() == HostWorkers(2, 4, 3)

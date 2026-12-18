@@ -37,14 +37,12 @@ from autospire.recipes import DecisionRecipes, RecipeError
 from autospire.representation.packing import (
     PackedActionBatch,
     PackedCriticAnchors,
-    PackedCriticBatch,
     PackedScenePlan,
     PackedSettledBatch,
     PackedSuccessorPlan,
     PreparedRecipeBatch,
     concat_prepared_recipe_batches,
     history_records,
-    pack_critic_batch,
     pack_decision_actions,
     pack_settled_steps,
     plan_critic_anchors,
@@ -74,7 +72,7 @@ from kernels.torch_scene_attention import (
     training_scene_spans,
 )
 
-from .critic import CriticHead, PreparedCriticBatch
+from .critic import CriticHead, CriticLayout, PreparedCriticBatch
 from .history import CausalCache, HistoryEncoder, PreparedEpisodes, PreparedHistory
 from .layers import (
     FrozenFFN,
@@ -356,8 +354,8 @@ class PreparedCriticInputs:
 @dataclass(frozen=True, slots=True, eq=False)
 class _CriticPlan:
     anchors: PackedCriticAnchors
-    packed: PackedCriticBatch
-    characters: Sequence[str] | None
+    layout: CriticLayout
+    transfer: ColumnTransfer | None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -647,6 +645,14 @@ class RecipePolicy(nn.Module):
         self._frozen_ffn = None
         self.scene.clear_cuda_graphs()
 
+    def _refresh_non_scene_cache(self) -> None:
+        self.entities.refresh_frozen_weights()
+        self.history.refresh_pool_cache()
+        # The Critic's final thin readout uses FP32 master parameters.
+        critic_blocks = self.critic.transformer.blocks
+        for index in range(len(critic_blocks) - 1):
+            critic_blocks[index].refresh_projections(self.entities.compute_dtype, critic=True)
+
     def _refresh_frozen_cache(self) -> None:
         with torch.inference_mode(False), torch.no_grad():
             compute_dtype = self.entities.compute_dtype
@@ -662,15 +668,9 @@ class RecipePolicy(nn.Module):
             )
             if not can_update_in_place:
                 self._release_frozen_cache()
-            self.entities.refresh_frozen_weights()
-            self.history.refresh_pool_cache()
+            self._refresh_non_scene_cache()
             for block in self.scene.blocks:
                 block.refresh_projections(compute_dtype, critic=False)
-            # The Critic's final thin readout uses FP32 master parameters.
-            critic_blocks = self.critic.transformer.blocks
-            for index in range(len(critic_blocks) - 1):
-                block = critic_blocks[index]
-                block.refresh_projections(compute_dtype, critic=True)
             qkvs: list[torch.Tensor] = []
             ffns: list[FrozenFFN | None] = []
             for idx, block in enumerate(self.scene.blocks):
@@ -1438,15 +1438,21 @@ class RecipePolicy(nn.Module):
         spans: Sequence[tuple[int, int]], *, entity_offset: int, characters: Sequence[str] | None = None,
     ) -> _CriticPlan:
         anchors = plan_critic_anchors(decisions, inputs, spans, entity_offset=entity_offset)
-        packed = pack_critic_batch(anchors.visible_starts, self.history.slots, inputs)
         if self.has_character_experts and characters is None:
             characters = tuple(self.resolve_character(item.character) for item in decisions)
-        return _CriticPlan(anchors, packed, characters)
+        layout = self.critic.plan_batch(anchors.visible_starts, self.history.slots, inputs, characters=characters)
+        columns = (anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order)
+        hidden = anchors.room_hidden_batch
+        transfer = layout.stage(
+            self.device, columns if hidden is None else (*columns, hidden.indices, hidden.offsets),
+            () if hidden is None else (hidden.coefficients,),
+        )
+        return _CriticPlan(anchors, layout, transfer)
 
     def _pack_visible_critic(
         self, steps: Sequence[RecipeStep], inputs: Sequence[CriticInputs], visible: VisibleRound,
     ) -> _CriticPlan:
-        """Prepare a complete cohort's CPU gather indices while the previous cohort is on device."""
+        """Prepare host columns for one frozen batch, including partial episodes."""
         return self._critic_plan(steps, inputs, visible.spans(steps), entity_offset=1)
 
     @torch.no_grad()
@@ -1486,11 +1492,7 @@ class RecipePolicy(nn.Module):
         device = self.device
         columns = (anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order)
         hidden_batch = anchors.room_hidden_batch
-        slab = native_slab.pack(
-            device, columns if hidden_batch is None else (*columns, hidden_batch.indices, hidden_batch.offsets),
-            () if hidden_batch is None else (hidden_batch.coefficients,),
-        )
-        uploaded = None if slab is None else slab.transfer.bind(device)
+        uploaded = None if plan.transfer is None else plan.transfer.bind(device)
         if uploaded is not None:
             visible, enemies, rooms, order = (uploaded[col] for col in columns)
         else:
@@ -1514,7 +1516,7 @@ class RecipePolicy(nn.Module):
 
         return PreparedCriticInputs(
             packed_visible=packed_visible,
-            batch=self.critic._bind_batch(plan.packed, characters=plan.characters),
+            batch=plan.layout.bind(device, uploaded),
             packed_enemy_anchors=packed_enemy_anchors,
             packed_room_anchors=packed_room_anchors,
         )
@@ -1696,14 +1698,10 @@ class RecipePolicy(nn.Module):
             packed_output = self._scene_forward_packed(pack, count=len(actor), online=False)
         else:
             character = pack.character_slices[0][0] if pack.character_slices else None
-            parts = pack.tokens.split([size for size, _ in tiles])
-            packed_output = torch.cat([
-                self.scene.packed(
-                    part, layout.bind(), compute_dtype=self.entities.compute_dtype, normalize=False,
-                    layer_order=self._actor_order, character=character,
-                )
-                for part, (_, layout) in zip(parts, tiles, strict=True)
-            ])
+            packed_output = self.scene.packed_tiles(
+                pack.tokens, tuple((size, layout.bind(), None) for size, layout in tiles),
+                compute_dtype=self.entities.compute_dtype, normalize=False, layer_order=self._actor_order, character=character,
+            )
 
         if (successor is not None and pcgrad_cap is not None) or (batch.critic is not None and critic_stats_sink is not None):
             # Physical batches concatenate whole character runs. The gather

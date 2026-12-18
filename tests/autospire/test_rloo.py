@@ -895,13 +895,13 @@ class _FailingAdam(Adam):
         return result
 
 
-def test_rloo_optimizer_failure_keeps_prior_slots_and_can_retry() -> None:
+def test_rloo_debug_optimizer_failure_keeps_prior_slots_and_can_retry() -> None:
     model = _Model()
     optimizer = _FailingAdam(model.parameters(), lr=0.001)
     groups = ((Rollout((_Step(True, 1),), 1, (-2,)), Rollout((_Step(False, 1),), 0, (0,))),)
     options = RLOOOptions(difference_weight=0)
     with pytest.raises(RuntimeError, match="optimizer failed"):
-        train_rloo(model, optimizer, groups, options=options, training_memory_budget_bytes=_LARGE_BUDGET)
+        train_rloo(model, optimizer, groups, options=options, training_memory_budget_bytes=_LARGE_BUDGET, debug_validation=True)
     assert model.weight.item() == _adam_step(optimizer, model.weight) == 0
     assert not optimizer.state.get(model.weight)
 
@@ -910,7 +910,8 @@ def test_rloo_optimizer_failure_keeps_prior_slots_and_can_retry() -> None:
     assert _adam_step(optimizer, model.weight) == 1 and model.weight.item() != 0
 
 
-def test_rloo_rejects_nonfinite_adam_slots_from_a_finite_gradient() -> None:
+@pytest.mark.parametrize("debug", [False, True])
+def test_rloo_rejects_nonfinite_adam_slots_from_a_finite_gradient(debug: bool) -> None:
     model = _Model()
     optimizer = Adam(model.parameters(), lr=0.001)
     # A finite policy gradient overflows Adam's FP32 squared moment (exp_avg_sq = (1 - beta2) * g^2).
@@ -918,9 +919,14 @@ def test_rloo_rejects_nonfinite_adam_slots_from_a_finite_gradient() -> None:
                Rollout((_Step(False, 1),), 0, (0,))),)
     with pytest.raises(RLOOError, match="Nonfinite RLOO optimizer update"):
         train_rloo(model, optimizer, groups, options=RLOOOptions(difference_weight=0),
-                   training_memory_budget_bytes=_LARGE_BUDGET)
-    assert model.weight.item() == _adam_step(optimizer, model.weight) == 0
-    assert not optimizer.state.get(model.weight)
+                   training_memory_budget_bytes=_LARGE_BUDGET, debug_validation=debug)
+    if debug:
+        assert model.weight.item() == _adam_step(optimizer, model.weight) == 0
+        assert not optimizer.state.get(model.weight)
+    else:
+        assert _adam_step(optimizer, model.weight) == 1
+        assert torch.isinf(optimizer.state[model.weight]["exp_avg_sq"]).all()
+    assert model.weight.grad is None
 
 
 @pytest.mark.parametrize("device", [

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from math import sqrt
@@ -21,11 +21,12 @@ from autospire.representation.packing import (
     PackedCriticBatch,
     pack_critic_batch,
 )
-from kernels.torch_device import pack_indices_to_device, to_device
+from kernels.torch_device import ColumnTransfer, DeviceColumns, pack_indices_to_device, to_device
 from kernels.torch_scene_attention import (
+    PackedAttention,
     PackedSceneAttention,
     PackedSelfAttention,
-    packed_scene_readout_attention,
+    prepare_readout_attention,
     training_scene_spans,
 )
 
@@ -87,6 +88,47 @@ class PreparedCriticBatch:
     kinds: torch.Tensor
     counts: torch.Tensor
     tiles: tuple[tuple[int, PackedSelfAttention | None, PackedReadout], ...]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _CriticTile:
+    size: int
+    queries: slice
+    attention: PackedSceneAttention | None
+    readout: Callable[[], PackedAttention]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class CriticLayout:
+    """Host-only columns and tiled attention plans, reusable on the learner stream."""
+
+    packed: PackedCriticBatch
+    integers: tuple[NDArray[np.integer] | Sequence[int], ...]
+    tiles: tuple[_CriticTile, ...]
+
+    def stage(
+        self, device: torch.device, indices: Sequence[native_slab.Integer] = (), values: Sequence[native_slab.Float] = (),
+    ) -> ColumnTransfer | None:
+        """Stage private records and any public or hidden anchors in the same upload."""
+        slab = native_slab.pack(device, (*self.integers, *indices), (self.packed.availability, *values))
+        return None if slab is None else slab.transfer
+
+    def bind(self, device: torch.device, uploaded: DeviceColumns | None) -> PreparedCriticBatch:
+        if uploaded is None:
+            transferred = pack_indices_to_device(self.integers, device)
+            availability = to_device(self.packed.availability, device, dtype=torch.float32)
+        else:
+            transferred = tuple(uploaded[col] for col in self.integers)
+            availability = uploaded[self.packed.availability].view(self.packed.availability.shape)
+        gather, query_rows, owners, kinds, counts, character_ids, *indices = transferred
+        tiles = tuple((
+            tile.size, tile.attention.bind() if tile.attention is not None else None,
+            PackedReadout(query_rows[tile.queries], tile.readout()),
+        ) for tile in self.tiles)
+        return PreparedCriticBatch(
+            self.packed, availability, gather, character_ids,
+            tuple(indices), owners, kinds, counts.float()[:, None], tiles,
+        )
 
 
 class CriticHead(nn.Module):
@@ -154,13 +196,16 @@ class CriticHead(nn.Module):
         self, visible_starts: Sequence[int], history_count_per_decision: int, inputs: Sequence[CriticInputs],
         *, characters: Sequence[str] | None = None,
     ) -> PreparedCriticBatch:
-        return self._bind_batch(
-            pack_critic_batch(visible_starts, history_count_per_decision, inputs), characters=characters,
-        )
+        layout = self.plan_batch(visible_starts, history_count_per_decision, inputs, characters=characters)
+        device = self.query.device
+        transfer = layout.stage(device)
+        return layout.bind(device, None if transfer is None else transfer.bind(device))
 
-    def _bind_batch(
-        self, packed: PackedCriticBatch, *, characters: Sequence[str] | None = None,
-    ) -> PreparedCriticBatch:
+    def plan_batch(
+        self, visible_starts: Sequence[int], history_count_per_decision: int, inputs: Sequence[CriticInputs],
+        *, characters: Sequence[str] | None = None,
+    ) -> CriticLayout:
+        packed = pack_critic_batch(visible_starts, history_count_per_decision, inputs)
         device = self.query.device
         counts = packed.private_counts
         query_rows = packed.starts[:-1]
@@ -181,46 +226,32 @@ class CriticHead(nn.Module):
         if self.character_embedding is not None:
             assert characters is not None and len(characters) == len(packed.lengths)
             character_ids = [self._character_ids[name] for name in characters]
-        integers = (
-            gather, query_rows, np.repeat(np.arange(counts.size, dtype=np.int64), counts),
-            packed.private_kinds, counts, character_ids,
-            *(col if col is not None else () for col in columns),
-        )
-        slab = native_slab.pack(device, integers, (packed.availability,))
-        if slab is None:
-            transferred = pack_indices_to_device(integers, device)
-            availability = to_device(packed.availability, device, dtype=torch.float32)
-        else:
-            uploaded = slab.transfer.bind(device)
-            transferred = tuple(uploaded[col] for col in integers)
-            availability = uploaded[packed.availability].view(packed.availability.shape)
-        gather_t, query_rows_t, owners, kinds, counts_t, character_ids_t, *indices = transferred
         width = self.query.shape[1]
         head_width = width // self.transformer.blocks[0].self_attention.num_heads
         spans = training_scene_spans(
             tuple(packed.starts.tolist()), width=width, head_width=head_width, dtype=self._compute_dtype, device=device,
         )
         tiles = []
-        start = offset = 0
+        if len(spans) > 1:
+            # Each readout indexes the local tile, while the gather spans all tiles.
+            query_rows = np.concatenate([np.asarray(bounds[:-1], dtype=np.int32) for bounds in spans])
+        start = 0
         for bounds in spans:
             attention = None
             if len(self.transformer.blocks) > 1:
                 attention = PackedSceneAttention.for_layout(
                     bounds, head_width=head_width, dtype=self._compute_dtype, device=device,
-                ).bind()
+                ).prepare()
             stop = start + len(bounds) - 1
-            rows = query_rows_t[start:stop]
-            readout = PackedReadout(
-                rows - offset if offset else rows,
-                packed_scene_readout_attention(bounds, tuple(range(len(bounds))), device=device),
-            )
-            tiles.append((bounds[-1], attention, readout))
+            readout = prepare_readout_attention(bounds, tuple(range(len(bounds))), device=device)
+            tiles.append(_CriticTile(bounds[-1], slice(start, stop), attention, readout))
             start = stop
-            offset += bounds[-1]
-        return PreparedCriticBatch(
-            packed, availability, gather_t, character_ids_t,
-            tuple(indices), owners, kinds, counts_t.float()[:, None], tuple(tiles),
+        integers = (
+            gather, query_rows, np.repeat(np.arange(counts.size, dtype=np.int64), counts),
+            packed.private_kinds, counts, character_ids,
+            *(col if col is not None else () for col in columns),
         )
+        return CriticLayout(packed, integers, tuple(tiles))
 
     def forward_packed(
         self, packed_visible: torch.Tensor, visible_starts: Sequence[int],
@@ -279,12 +310,7 @@ class CriticHead(nn.Module):
             values.append(pooled / batch.counts + self.token_kind(batch.kinds))
 
         tokens = torch.cat(values, dim=0)[batch.gather]
-        parts = tokens.split([size for size, _, _ in batch.tiles]) if len(batch.tiles) > 1 else (tokens,)
-        outputs = [
-            self.transformer.packed(part, attention, compute_dtype=self._compute_dtype, readout=readout)
-            for part, (_, attention, readout) in zip(parts, batch.tiles, strict=True)
-        ]
-        context = outputs[0] if len(outputs) == 1 else torch.cat(outputs)
+        context = self.transformer.packed_tiles(tokens, batch.tiles, compute_dtype=self._compute_dtype)
         if self.readout_hidden is not None:
             context = F.gelu(self.readout_hidden(context))
         return self.readout(context).float()

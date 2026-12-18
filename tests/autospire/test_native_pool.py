@@ -138,7 +138,7 @@ def test_pool_reclaims_derived_columns_after_cross_thread_release(vocabulary: Re
             assert edges is not None
             return next(c for c in (edges.rel_src, edges.map_src, edges.tag_rows) if c is not None)[:1]
         if kind == "selected":
-            selected = select_rows(decision, np.array([0], dtype=np.int64))
+            selected = select_rows(decision, np.array([0], dtype=np.int32))
             assert selected is not None
             return selected.offsets[:2]
         history = compact_history(decision, decision, (0,), (0,))

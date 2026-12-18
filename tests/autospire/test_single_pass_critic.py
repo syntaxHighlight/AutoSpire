@@ -167,9 +167,12 @@ def test_frozen_prefetch_only_plans_visible_rows_and_binds_them_on_learner() -> 
     )
     cohort, = plan.cohorts
     with ThreadPoolExecutor(max_workers=1) as worker, patch.object(visible, "gather", side_effect=AssertionError):
-        history, packed = worker.submit(rloo._prefetch_cohort, model, cohort, visible).result()
+        history = worker.submit(model.prepare_history_batch, tuple(block.history_query for block in cohort.episodes)).result()
+        frozen, = cohort.critic_batches
+        requests, inputs, packed = worker.submit(rloo._prefetch_critic, model, visible, frozen).result()
     assert packed is not None and visible.reused_rows == 0
-    requests = tuple(block.request for block in cohort.episodes)
+    assert requests == tuple(block.request for block in cohort.episodes)
+    assert inputs == private * 2
     readouts = model.encode_prepared_history(history)
     expected = model.training_critic_values(
         requests, readout_rows=readouts, critic_inputs=private * 2, visible_round=visible,

@@ -182,7 +182,7 @@ def describe_csr(parts: Sequence[RecipeRows]) -> tuple[ct.Array[_Part], int, int
     return descriptors, rows, terms, weighted
 
 
-type IndexColumn = tuple[int, ...] | NDArray[np.int64]
+type IndexColumn = tuple[int, ...] | NDArray[np.int64] | NDArray[np.int32]
 type Segment = tuple[IndexColumn, int, int]
 
 

@@ -51,16 +51,16 @@ class _CompiledSceneEdges:
 
     relation_ids: dict[str, int]
 
-    fold_depths: tuple[tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64], NDArray[np.float32]] | None, ...]
-    tag_rows: NDArray[np.int64] | None
-    tag_vals: NDArray[np.int64] | None
+    fold_depths: tuple[tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32], NDArray[np.float32]] | None, ...]
+    tag_rows: NDArray[np.int32] | None
+    tag_vals: NDArray[np.int32] | None
     max_tag: int
-    map_src: NDArray[np.int64] | None
-    map_dst: NDArray[np.int64] | None
+    map_src: NDArray[np.int32] | None
+    map_dst: NDArray[np.int32] | None
     map_hops: int
-    rel_src: NDArray[np.int64] | None
-    rel_tgt: NDArray[np.int64] | None
-    rel_kind: NDArray[np.int64] | None
+    rel_src: NDArray[np.int32] | None
+    rel_tgt: NDArray[np.int32] | None
+    rel_kind: NDArray[np.int32] | None
     rel_pos_mod: NDArray[np.float32] | None
 
 
@@ -75,7 +75,10 @@ class SceneEncoding:
     map_edges: Sequence[tuple[int, int]] = ()
     map_hops: int = 0
     _compiled_edges: _CompiledSceneEdges | None = field(default=None, repr=False, compare=False, hash=False)
-    _input_arr: NDArray[np.int64] | None = field(default=None, repr=False, compare=False, hash=False)
+    _input_arr: NDArray[np.int32] | None = field(default=None, repr=False, compare=False, hash=False)
+    _native_graph: tuple[int, NDArray[np.int32], NDArray[np.float32]] | None = field(
+        default=None, repr=False, compare=False, hash=False,
+    )
 
     def input_position(self, row: int) -> int:
         return row if self.input_rows is None else bisect_left(self.input_rows, row)

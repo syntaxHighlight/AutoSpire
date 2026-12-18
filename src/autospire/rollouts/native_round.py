@@ -113,11 +113,11 @@ async def capture(
     )
     loop = asyncio.get_running_loop()
     completed: dict[str, tuple[_Attempt, str | None]] = {}
-    # Only leased nonterminal slots need feedback. The hot decision loop runs on
-    # direct OS threads (take -> settle -> actor -> engine.submit) and only wakes
-    # asyncio when a slot completes, the round ends, or an error occurs.
+    # Several settlement jobs can complete in one Actor replay. Coalesce
+    # their feedback on the settlement pool, independently of a blocking take.
     cond = Condition()
     leased = finished = in_flight = 0
+    pending: tuple[list[Root], list[tuple[int, float] | str]] | None = None
     drain_producers = min(capacity, len(lanes))
     error: BaseException | None = None
     stop_requested = False
@@ -139,17 +139,31 @@ async def capture(
             cond.notify_all()
         loop.call_soon_threadsafe(_set_done, exc)
 
-    def release(count: int) -> None:
-        nonlocal leased
+    def submit_feedback() -> None:
+        nonlocal pending, leased, in_flight
         with cond:
-            leased -= count
-            cond.notify_all()
+            feedback, pending = pending, None
+        assert feedback is not None
+        try:
+            engine.submit(*feedback)
+        except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
+            record_error(exc)
+        finally:
+            with cond:
+                leased -= len(feedback[0])
+                in_flight -= 1
+                cond.notify()
 
-    def complete_in_flight() -> None:
-        nonlocal in_flight
+    def queue_feedback(roots: list[Root], samples: list[tuple[int, float] | str]) -> None:
+        nonlocal pending, in_flight
         with cond:
-            in_flight -= 1
-            cond.notify_all()
+            if pending is None:
+                pending = roots, samples
+                in_flight += 1
+                executor.submit(submit_feedback)
+            else:
+                pending[0].extend(roots)
+                pending[1].extend(samples)
 
     def handle_ended(ended: list[tuple[Root, _Attempt]]) -> None:
         try:
@@ -196,12 +210,11 @@ async def capture(
         return active, prepared, ended, failed
 
     def process_sync(batch: list[Root]) -> None:
-        handed_off = False
+        nonlocal in_flight
         try:
             roots, prepared, ended, failures = settle(batch)
             if failures:
-                engine.submit([r for r, _ in failures], [reason for _, reason in failures])
-                release(len(failures))
+                queue_feedback([r for r, _ in failures], [reason for _, reason in failures])
             if ended:
                 loop.call_soon_threadsafe(handle_ended, ended)
             if not roots:
@@ -222,23 +235,21 @@ async def capture(
                         else:
                             lanes[root.slot].sample = choice
                             feedback.append(choice[:2])
-                    engine.submit(selected, feedback)
-                    release(len(selected))
+                    queue_feedback(selected, feedback)
                 except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
                     record_error(exc)
-                finally:
-                    complete_in_flight()
 
             actor.submit_roots(
                 [lanes[r.slot].request() for r in roots], prepared,
                 on_roots=on_roots, on_error=record_error,
             )
-            handed_off = True
         except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
             record_error(exc)
         finally:
-            if not handed_off:
-                complete_in_flight()
+            with cond:
+                in_flight -= 1
+                if not in_flight:
+                    cond.notify()
 
     def take_loop() -> None:
         nonlocal leased, finished, in_flight, drain_producers
@@ -279,11 +290,11 @@ async def capture(
                         shrink_to = remaining
                 if shrink_to is not None:
                     actor.set_producers(shrink_to)
-                    if on_producers is not None:
+                    if on_producers is not None and on_producers != actor.set_producers:
                         loop.call_soon_threadsafe(on_producers, shrink_to)
                 # Split settlement across available workers so large batches settle
                 # and prepare_root() in parallel instead of serially on one thread.
-                stride = max(2, ceil(len(batch) / workers.settle)) if workers.settle > 1 and len(batch) >= 4 else len(batch)
+                stride = max(4, ceil(len(batch) / workers.settle))
                 for start in range(0, len(batch), stride):
                     sub = batch[start:start + stride]
                     with cond:

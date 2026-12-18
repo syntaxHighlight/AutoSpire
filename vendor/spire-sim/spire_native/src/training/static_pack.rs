@@ -279,22 +279,66 @@ pub(crate) fn pack_static_history_into(
     true
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// Read a size and its contiguous columns from Storage::graph. The diagnostic
+/// position and relation IDs share storage with the model's fold IDs.
+fn columns<'a, const N: usize>(raw: &mut &'a [i32]) -> Option<[&'a [i32]; N]> {
+    let count = usize::try_from(*raw.split_off_first()?).ok()?;
+    let mut result = [&[][..]; N];
+    for column in &mut result {
+        *column = raw.split_off(..count)?;
+    }
+    Some(result)
+}
+
 pub(crate) fn pack_static_scene_into(
     rows: usize,
-    total_rows: usize,
-    max_tag: i64,
-    fold_levels: &[Vec<(&[i64], &[i64], &[i64], &[f32], i64)>],
-    owners: &[(&[i64], &[i64], i64)],
-    maps: &[Vec<(&[i64], &[i64], i64)>],
-    relations: &[(&[i64], &[i64], &[i64], &[f32], i64)],
+    graphs: &[(usize, &[i32], &[f32])],
     out_edges: &mut [i32],
     out_weights: &mut [f32],
-) -> bool {
-    const OWNER_TAGS: i64 = 64;
-    if total_rows >= rows || fold_levels.len() > 3 || maps.len() > 3 || max_tag >= OWNER_TAGS {
-        return false;
+) -> Option<bool> {
+    const OWNER_TAGS: i32 = 64;
+    let mut total_rows = 0usize;
+    let mut fold_levels = [Vec::new(), Vec::new(), Vec::new()];
+    let mut owners = Vec::new();
+    let mut maps = [Vec::new(), Vec::new(), Vec::new()];
+    let mut relations = Vec::new();
+    for &(size, mut raw, mut modulation) in graphs {
+        let base = i32::try_from(total_rows).ok()?;
+        total_rows = total_rows.checked_add(size)?;
+        let depth = usize::try_from(*raw.split_off_first()?).ok()?;
+        if total_rows >= rows || depth > fold_levels.len() {
+            return Some(false);
+        }
+        for level in &mut fold_levels[..depth] {
+            let [src, dst, _, _, kind] = columns(&mut raw)?;
+            let positions = modulation.split_off(..src.len())?;
+            level.push((src, dst, kind, positions, base));
+        }
+        let [src, dst, kind, _] = columns(&mut raw)?;
+        if src.len() != modulation.len() {
+            return None;
+        }
+        if !src.is_empty() {
+            relations.push((src, dst, kind, modulation, base));
+        }
+        let max_tag = *raw.split_off_first()?;
+        let hops = usize::try_from(*raw.split_off_first()?).ok()?;
+        if max_tag >= OWNER_TAGS || hops > maps.len() {
+            return Some(false);
+        }
+        let [tag_rows, tag_values] = columns(&mut raw)?;
+        if !tag_rows.is_empty() {
+            owners.push((tag_rows, tag_values, base));
+        }
+        let [parents, children] = columns(&mut raw)?;
+        for hop in &mut maps[..hops] {
+            hop.push((parents, children, base));
+        }
+        if !raw.is_empty() {
+            return None;
+        }
     }
+
     let f_caps = [(rows * 3 / 8).max(16), (rows / 16).max(8), (rows / 32).max(8)];
     let o_cap = (rows / 4).max(16);
     let m_cap = (rows / 4).max(96);
@@ -303,28 +347,28 @@ pub(crate) fn pack_static_scene_into(
     for (lvl, &cap) in fold_levels.iter().zip(&f_caps) {
         let cnt: usize = lvl.iter().map(|p| p.0.len()).sum();
         if cnt > cap {
-            return false;
+            return Some(false);
         }
     }
     let o_cnt: usize = owners.iter().map(|p| p.0.len()).sum();
     if o_cnt > o_cap {
-        return false;
+        return Some(false);
     }
-    for hop in maps {
+    for hop in &maps {
         let cnt: usize = hop.iter().map(|p| p.0.len()).sum();
         if cnt > m_cap {
-            return false;
+            return Some(false);
         }
     }
     let r_cnt: usize = relations.iter().map(|p| p.0.len()).sum();
     if r_cnt > r_cap {
-        return false;
+        return Some(false);
     }
 
     let need_i = 3 * (f_caps[0] + f_caps[1] + f_caps[2]) + 2 * o_cap + 6 * m_cap + 3 * r_cap;
     let need_f = 2 * (f_caps[0] + f_caps[1] + f_caps[2]) + 6 * m_cap + 3 * r_cap;
     if out_edges.len() < need_i || out_weights.len() < need_f {
-        return false;
+        return Some(false);
     }
 
     out_edges[..need_i].fill(0);
@@ -341,15 +385,15 @@ pub(crate) fn pack_static_scene_into(
         let knd_off = i_off + 2 * cap;
         let pos_off = f_off;
         let deg_off = f_off + cap;
-        if let Some(parts) = fold_levels.get(d) {
+        let parts = &fold_levels[d];
+        if !parts.is_empty() {
             let mut cur = 0usize;
-            for &(s, t, k, p, base) in parts {
-                let b = base as i32;
+            for &(s, t, k, p, b) in parts {
                 for idx in 0..s.len() {
-                    let sv = s[idx] as i32 + b;
+                    let sv = s[idx] + b;
                     out_edges[src_off + cur] = sv;
-                    out_edges[tgt_off + cur] = t[idx] as i32 + b;
-                    out_edges[knd_off + cur] = k[idx] as i32;
+                    out_edges[tgt_off + cur] = t[idx] + b;
+                    out_edges[knd_off + cur] = k[idx];
                     out_weights[pos_off + cur] = p[idx];
                     deg[sv as usize] += 1;
                     cur += 1;
@@ -373,11 +417,10 @@ pub(crate) fn pack_static_scene_into(
     out_edges[o_row_off..o_row_off + o_cap].fill((rows - 1) as i32);
     {
         let mut cur = 0usize;
-        for &(tr, tv, base) in owners {
-            let b = base as i32;
+        for &(tr, tv, b) in &owners {
             for idx in 0..tr.len() {
-                out_edges[o_row_off + cur] = tr[idx] as i32 + b;
-                out_edges[o_val_off + cur] = tv[idx] as i32;
+                out_edges[o_row_off + cur] = tr[idx] + b;
+                out_edges[o_val_off + cur] = tv[idx];
                 cur += 1;
             }
         }
@@ -390,14 +433,14 @@ pub(crate) fn pack_static_scene_into(
         let c_off = i_off + m_cap;
         let dp_off = f_off;
         let dc_off = f_off + m_cap;
-        if let Some(parts) = maps.get(h) {
+        let parts = &maps[h];
+        if !parts.is_empty() {
             let mut cur = 0usize;
-            for &(p, c, base) in parts {
-                let b = base as i32;
+            for &(p, c, b) in parts {
                 for idx in 0..p.len() {
-                    let pv = p[idx] as i32 + b;
+                    let pv = p[idx] + b;
                     out_edges[p_off + cur] = pv;
-                    out_edges[c_off + cur] = c[idx] as i32 + b;
+                    out_edges[c_off + cur] = c[idx] + b;
                     deg[pv as usize] += 1;
                     cur += 1;
                 }
@@ -433,13 +476,12 @@ pub(crate) fn pack_static_scene_into(
         let ds_off = f_off + r_cap;
         let dt_off = f_off + 2 * r_cap;
         let mut cur = 0usize;
-        for &(s, t, k, p, base) in relations {
-            let b = base as i32;
+        for &(s, t, k, p, b) in &relations {
             for idx in 0..s.len() {
-                let sv = s[idx] as i32 + b;
+                let sv = s[idx] + b;
                 out_edges[src_off + cur] = sv;
-                out_edges[tgt_off + cur] = t[idx] as i32 + b;
-                out_edges[knd_off + cur] = k[idx] as i32;
+                out_edges[tgt_off + cur] = t[idx] + b;
+                out_edges[knd_off + cur] = k[idx];
                 out_weights[pos_off + cur] = p[idx];
                 deg[sv as usize] += 1;
                 cur += 1;
@@ -460,7 +502,7 @@ pub(crate) fn pack_static_scene_into(
             out_weights[dt_off + idx] = 0.5f32 / (deg[tv] as f32).sqrt();
         }
     }
-    true
+    Some(true)
 }
 
 #[derive(Clone, Copy)]
@@ -509,12 +551,12 @@ impl<'a> PosPairs<'a> {
 
 pub(crate) struct DirectSettledStep<'a> {
     pub record: &'a [u8],
-    pub operation: i64,
-    pub row_roles: &'a [i64],
-    pub scalar_roles: &'a [i64],
-    pub scalar_values: &'a [i64],
-    pub cat_roles: &'a [i64],
-    pub cat_values: &'a [i64],
+    pub operation: i32,
+    pub row_roles: &'a [i32],
+    pub scalar_roles: &'a [i32],
+    pub scalar_values: &'a [i32],
+    pub cat_roles: &'a [i32],
+    pub cat_values: &'a [i32],
     pub csr_offsets: &'a [u32],
     pub csr_indices: &'a [u32],
     pub csr_coeffs: Option<&'a [f32]>,
@@ -609,11 +651,6 @@ pub(crate) fn pack_settled_steps_direct_into(
         {
             return false;
         }
-        for &v in step.scalar_values.iter().chain(step.cat_values.iter()) {
-            if v < i64::from(i32::MIN) || v > i64::from(i32::MAX) {
-                return false;
-            }
-        }
         if step.before_pos.rows() != old as usize || step.after_pos.rows() != new as usize {
             return false;
         }
@@ -669,7 +706,7 @@ pub(crate) fn pack_settled_steps_direct_into(
         // Action descriptor: [dest, op, op_start, op_stop].
         let ab = i * 4;
         out_actions[ab] = (slot_base + i) as i32;
-        out_actions[ab + 1] = step.operation as i32;
+        out_actions[ab + 1] = step.operation;
         out_actions[ab + 2] = op_cursor as i32;
         out_actions[ab + 3] = (op_cursor + step_ops) as i32;
 
@@ -677,22 +714,22 @@ pub(crate) fn pack_settled_steps_direct_into(
         for (j, &role) in step.row_roles.iter().enumerate() {
             let ob = op_cursor * 3;
             out_operands[ob] = 0;
-            out_operands[ob + 1] = role as i32;
+            out_operands[ob + 1] = role;
             out_operands[ob + 2] = (row_base + j) as i32;
             op_cursor += 1;
         }
         for (&role, &val) in step.scalar_roles.iter().zip(step.scalar_values) {
             let ob = op_cursor * 3;
             out_operands[ob] = 1;
-            out_operands[ob + 1] = role as i32;
-            out_operands[ob + 2] = val as i32;
+            out_operands[ob + 1] = role;
+            out_operands[ob + 2] = val;
             op_cursor += 1;
         }
         for (&role, &val) in step.cat_roles.iter().zip(step.cat_values) {
             let ob = op_cursor * 3;
             out_operands[ob] = 2;
-            out_operands[ob + 1] = role as i32;
-            out_operands[ob + 2] = val as i32;
+            out_operands[ob + 1] = role;
+            out_operands[ob + 2] = val;
             op_cursor += 1;
         }
 
@@ -760,8 +797,8 @@ pub(crate) fn pack_settled_steps_direct_into(
 }
 
 pub(crate) struct DirectActionItem<'a> {
-    pub operations: &'a [i64],
-    pub kinds: [(&'a [i64], &'a [i64], &'a [i64]); 5],
+    pub operations: &'a [i32],
+    pub kinds: super::routes::ActionKinds<'a>,
     pub key_start: i64,
     pub key_stop: i64,
     pub out_start: i64,
@@ -814,7 +851,7 @@ pub(crate) fn pack_static_actions_direct_into(
                     let start = item.out_start + entity_offset;
                     let stop = item.out_stop;
                     for &v in values {
-                        let Some(g) = start.checked_add(v) else {
+                        let Some(g) = start.checked_add(i64::from(v)) else {
                             return Err("Row reference outside local span");
                         };
                         if start < 0 || v < 0 || g >= stop {
@@ -826,7 +863,7 @@ pub(crate) fn pack_static_actions_direct_into(
                     let start = item.key_start;
                     let stop = item.key_stop;
                     for &v in values {
-                        let Some(g) = start.checked_add(v) else {
+                        let Some(g) = start.checked_add(i64::from(v)) else {
                             return Err("Row reference outside local span");
                         };
                         if start < 0 || v < 0 || g >= stop {
@@ -834,13 +871,7 @@ pub(crate) fn pack_static_actions_direct_into(
                         }
                     }
                 }
-                _ => {
-                    for &v in values {
-                        if v < i64::from(i32::MIN) || v > i64::from(i32::MAX) {
-                            return Ok(false);
-                        }
-                    }
-                }
+                _ => {}
             }
         }
     }
@@ -862,7 +893,7 @@ pub(crate) fn pack_static_actions_direct_into(
         out_draws[i] = uniforms[i];
         for (a, &op) in item.operations.iter().enumerate() {
             let base = (action_base + a) * 4;
-            out_pairs[base] = op as i32;
+            out_pairs[base] = op;
             out_pairs[base + 1] = item.out_start as i32;
         }
         for &(owners, _, _) in &item.kinds {
@@ -892,8 +923,8 @@ pub(crate) fn pack_static_actions_direct_into(
                 let pos = local_cursor[a] * 3;
                 local_cursor[a] += 1;
                 out_arguments[pos] = kind_i32;
-                out_arguments[pos + 1] = roles[idx] as i32;
-                out_arguments[pos + 2] = (values[idx] + shift) as i32;
+                out_arguments[pos + 1] = roles[idx];
+                out_arguments[pos + 2] = (i64::from(values[idx]) + shift) as i32;
             }
         }
         action_base += n_ops;

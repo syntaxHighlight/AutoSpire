@@ -17,8 +17,8 @@ from kernels.torch_device import DeviceColumns, cuda_capture_lock, cuda_graph_ca
 from .history import HistoryPool
 from .layers import cuda_graph_enabled
 from .recipe_policy import PreparedRootBatch, RecipePolicy
-from .scene_encoder import PreparedScene, _scene_bucket, pad_scene
-from .static_actions import prepare_actions, prepare_actions_direct, sample_actions, static_actions_layout
+from .scene_encoder import PreparedScene, _scene_bucket, pad_scene, static_map_capacity
+from .static_actions import DENSE_ACTION_BUCKET, prepare_actions, prepare_actions_direct, sample_actions, static_actions_layout
 from .static_backbone import prepare_backbone, run_backbone, static_backbone_layout
 from .static_history import (
     advance_static_history,
@@ -32,6 +32,53 @@ if TYPE_CHECKING:
     from autospire.representation.recipe_steps import PreparedRecipeDecision
 
     from .visible_round import VisibleRound
+
+
+@torch.no_grad()
+def install_actor_weights(actor: RecipePolicy, learner: RecipePolicy) -> None:
+    """Update the dedicated inference Actor after waiting for the Learner's publication event.
+
+    Graph replay and eager inference both read the frozen scene projections.
+    Their FP32 masters remain Learner-only for this Actor's lifetime.
+    """
+    if not actor._frozen_cache_valid or actor.entities.compute_dtype != torch.bfloat16:
+        actor.load_weights(learner.state_dict())
+        return
+    assert actor._frozen_qkv is not None and actor._frozen_ffn is not None
+    sources: list[torch.Tensor] = []
+    targets: list[torch.Tensor] = []
+    projected: set[torch.Tensor] = set()
+    for i, (src, dst) in enumerate(zip(learner.scene.blocks, actor.scene.blocks, strict=True)):
+        weights = src.training_weights
+        if weights is None or weights.versions != src.projection_versions():
+            # Initial install, restored checkpoint or an unpublished master edit.
+            # No destination has been touched yet.
+            actor.load_weights(learner.state_dict())
+            return
+        output = dst.self_attention.out_proj.frozen_weight
+        assert output is not None
+        sources.extend(weights.attention.copies)
+        targets.extend((actor._frozen_qkv[i], output))
+        projected.update(weights.attention.masters)
+        for name, ffn in weights.ffns.items():
+            sources.extend(ffn.copies)
+            projected.update(ffn.masters)
+            if name is None:
+                for layer in (dst.feed_forward_in, dst.feed_forward_out):
+                    assert layer.frozen_weight is not None and layer.frozen_bias is not None
+                    targets.extend((layer.frozen_weight, layer.frozen_bias))
+            else:
+                table = actor._frozen_ffn[i]
+                assert table is not None
+                inputs, outputs = table.for_character(name)
+                targets.extend((*inputs, *outputs))
+
+    state = actor.state_dict(keep_vars=True)
+    remaining = {key: p for key, p in learner.state_dict(keep_vars=True).items() if p not in projected}
+    torch._foreach_copy_([state[key] for key in remaining], list(remaining.values()))
+    if targets:
+        torch._foreach_copy_(targets, sources)
+    actor._refresh_non_scene_cache()
 
 
 @dataclass(slots=True)
@@ -128,7 +175,12 @@ def _gathers(
     return gather, visible
 
 
-_ACTOR_GRAPH_BUCKETS = (4, 8, 16, 24, 32, 48, 64)
+# Keep the normal map budget at 64 roots. The last bucket is allocated
+# only when a dense batch overflows the regular static columns.
+_REGULAR_BUCKETS = (4, 8, 16, 24, 32, 48, 64)
+_ACTOR_GRAPH_BUCKETS = (*_REGULAR_BUCKETS, DENSE_ACTION_BUCKET)
+_SCENE_ROWS_PER_ROOT = 96
+MAX_GRAPH_MAP_EDGES = static_map_capacity(_REGULAR_BUCKETS[-1] * _SCENE_ROWS_PER_ROOT)
 
 
 class _BucketOverflow:
@@ -152,7 +204,7 @@ class ActorGraphs:
         cached = self._layouts.get(batch)
         if cached is not None:
             return cached
-        rows, terms = batch * 96, batch * 1536
+        rows, terms = batch * _SCENE_ROWS_PER_ROOT, batch * 1536
         shape = _scene_bucket(rows)
         backbone_layout = static_backbone_layout(self.model, batch, batch * 64)
         if backbone_layout is None:
@@ -183,7 +235,8 @@ class ActorGraphs:
 
     def prepare(self, root: PreparedRootBatch, slots: Sequence[int], *, dedicated: bool = False) -> StaticRoot | None:
         model = self.model
-        if (not model.scene.allow_cuda_graphs or not cuda_graph_enabled() or model._head_width > 64
+        if (len(slots) > _REGULAR_BUCKETS[-1] or not model.scene.allow_cuda_graphs
+                or not cuda_graph_enabled() or model._head_width > 64
                 or model.entities.compute_dtype != torch.bfloat16):
             return None
         parts = root.entities if isinstance(root.entities, tuple) else (root.entities,)
@@ -194,7 +247,8 @@ class ActorGraphs:
         cache = model.scene._cuda_graphs
         skipped_uncaptured = False
         for batch in _ACTOR_GRAPH_BUCKETS:
-            if len(slots) > batch or size > batch * 1536 or total_rows >= batch * 96 or span > batch * 64:
+            if (len(slots) > batch or size > batch * 1536
+                    or total_rows >= batch * _SCENE_ROWS_PER_ROOT or span > batch * 64):
                 continue
             if replay_only and self._graph_key(batch) not in cache:
                 skipped_uncaptured = True
@@ -212,7 +266,7 @@ class ActorGraphs:
         size: int, batch: int, *, dedicated: bool,
     ) -> StaticRoot | _BucketOverflow | None:
         model = self.model
-        rows = batch * 96
+        rows = batch * _SCENE_ROWS_PER_ROOT
         # Dedicated reference replays can also supply one pre-packed slab.
         spec = self._bucket_layout(batch)
         if spec is None:

@@ -9,17 +9,18 @@ pub(crate) struct Symbols {
     pub(crate) col: i32,
 }
 
-// Index 0..4: row, scalar, position, preview. Native frames never emit categories.
-type Groups = [Vec<[i64; 3]>; 4];
+// Column order matches the static Actor and the eager operand encoder.
+// Category has no native records, but keeps its slot in the common layout.
+type Groups = [Vec<[i32; 3]>; 5];
 
 pub(crate) fn routes(
     frame: &Frame,
     layout: Option<&Layout>,
     symbols: &Symbols,
     ordinal: Option<usize>,
-    output: &mut [i64],
+    output: &mut [i32],
 ) -> Option<()> {
-    let (counts, data) = output.split_at_mut_checked(4)?;
+    let (counts, data) = output.split_at_mut_checked(5)?;
     counts.fill(0);
     let operations = &frame.operations;
     let (ops, mut operands) = data.split_at_mut_checked(if ordinal.is_some() {
@@ -28,10 +29,10 @@ pub(crate) fn routes(
         operations.len()
     })?;
     if let Some(n) = ordinal {
-        ops[0] = (*operations.get(n)?).into();
+        ops[0] = i32::try_from(*operations.get(n)?).ok()?;
     } else {
         for (dst, op) in ops.iter_mut().zip(operations) {
-            *dst = (*op).into();
+            *dst = i32::try_from(*op).ok()?;
         }
     }
     let mut groups = Groups::default();
@@ -46,7 +47,7 @@ pub(crate) fn routes(
             if ordinal.is_some_and(|selected| selected != n) {
                 continue;
             }
-            let owner = if ordinal.is_some() { 0 } else { n as i64 };
+            let owner = if ordinal.is_some() { 0 } else { n as i32 };
             let (group, value) = if scalar != 0 {
                 if rank && role == symbols.col {
                     col = Some(value);
@@ -55,23 +56,23 @@ pub(crate) fn routes(
                 if rank && role == symbols.row {
                     row = Some(value);
                 }
-                (1, i64::from(value))
+                (2, value)
             } else if ordinal.is_some() {
-                (0, groups[0].len() as i64)
+                (0, groups[0].len() as i32)
             } else {
                 let scene = layout?;
                 let pos = *scene.positions.get(value as usize)?;
                 if pos >= 0 {
-                    (0, pos)
+                    (0, pos as i32)
                 } else {
                     let input = match &scene.actor_inputs {
-                        Some(inputs) => inputs.binary_search(&i64::from(value)).ok()? as i64,
-                        None => i64::from(value),
+                        Some(inputs) => inputs.binary_search(&i64::from(value)).ok()? as i32,
+                        None => value,
                     };
-                    (3, input)
+                    (1, input)
                 }
             };
-            groups[group].push([owner, role.into(), value]);
+            groups[group].push([owner, role, value]);
         }
         if rank {
             travel.push((row?, col?, n));
@@ -88,11 +89,11 @@ pub(crate) fn routes(
             floor = Some(row);
             rank = 0;
         }
-        groups[2].push([n as i64, symbols.col.into(), rank]);
+        groups[4].push([n as i32, symbols.col, rank]);
         rank += 1;
     }
     for (count, group) in counts.iter_mut().zip(groups) {
-        *count = group.len() as i64;
+        *count = group.len() as i32;
         for column in 0..3 {
             let (values, tail) = operands.split_at_mut_checked(group.len())?;
             for (dst, record) in values.iter_mut().zip(&group) {
@@ -110,18 +111,42 @@ pub(crate) fn routes_vec(
     layout: Option<&Layout>,
     symbols: &Symbols,
     ordinal: Option<usize>,
-) -> Option<Vec<i64>> {
+) -> Option<Vec<i32>> {
     let count = if ordinal.is_some() {
         1
     } else {
         frame.operations.len()
     };
     let capacity = frame.operands.len();
-    let mut out = vec![0i64; 4 + count + 3 * capacity];
+    let mut out = vec![0i32; 5 + count + 3 * capacity];
     routes(frame, layout, symbols, ordinal, &mut out)?;
-    let used = 4 + count + 3 * (out[0] + out[1] + out[2] + out[3]) as usize;
+    let used = 5 + count + 3 * out[..5].iter().sum::<i32>() as usize;
     out.truncate(used);
     Some(out)
+}
+
+pub(crate) type ActionKinds<'a> = [(&'a [i32], &'a [i32], &'a [i32]); 5];
+
+/// Five counts precede operations and (owner, role, value) columns per kind.
+/// Both the root and the settled action consume this buffer without copying.
+#[cfg(feature = "python")]
+pub(crate) fn action_columns(raw: &[i32]) -> Option<(&[i32], ActionKinds<'_>)> {
+    let (counts, data) = raw.split_at_checked(5)?;
+    let operands = counts.iter().map(|&n| i64::from(n)).sum::<i64>();
+    let width = data
+        .len()
+        .checked_sub(usize::try_from(3 * operands).ok()?)?;
+    let (operations, mut operands) = data.split_at(width);
+    let mut kinds = [(&[][..], &[][..], &[][..]); 5];
+    for (kind, &count) in kinds.iter_mut().zip(counts) {
+        let n = usize::try_from(count).ok()?;
+        *kind = (
+            operands.split_off(..n)?,
+            operands.split_off(..n)?,
+            operands.split_off(..n)?,
+        );
+    }
+    Some((operations, kinds))
 }
 
 // Safety: caller keeps frame and layout alive and lends a unique output buffer.
@@ -131,7 +156,7 @@ pub(super) unsafe extern "C" fn training_action_routes(
     layout: *const Layout,
     symbols: &Symbols,
     ordinal: i64,
-    output: *mut i64,
+    output: *mut i32,
     size: usize,
 ) -> bool {
     routes(
@@ -209,11 +234,14 @@ pub(crate) fn retain_csr(frame: &Published, data: Box<[u32]>) -> Option<(usize, 
     Some(view)
 }
 
-pub(crate) fn select_i64(rows: &Rows, selected: &[i64]) -> Option<Box<[u32]>> {
+pub(crate) fn select_indices<T: Copy + TryInto<usize>>(
+    rows: &Rows,
+    selected: &[T],
+) -> Option<Box<[u32]>> {
     let row_count = rows.offsets.len().checked_sub(1)?;
     let mut total = 0u32;
     for &index in selected {
-        let i = usize::try_from(index).ok()?;
+        let i = index.try_into().ok()?;
         if i >= row_count {
             return None;
         }
@@ -226,7 +254,7 @@ pub(crate) fn select_i64(rows: &Rows, selected: &[i64]) -> Option<Box<[u32]>> {
     let mut ends = offsets[1..].iter_mut();
     let mut cursor = 0usize;
     for &index in selected {
-        let i = index as usize;
+        let i = index.try_into().ok()?;
         let source = rows.offsets[i] as usize..rows.offsets[i + 1] as usize;
         let end = cursor + source.len();
         ids[cursor..end].copy_from_slice(&rows.indices[source.clone()]);
@@ -240,8 +268,8 @@ pub(crate) fn select_i64(rows: &Rows, selected: &[i64]) -> Option<Box<[u32]>> {
 }
 
 #[cfg(feature = "python")]
-pub(crate) fn select_rows_raw(frame: &Published, selected: &[i64]) -> Option<(usize, usize)> {
-    retain_csr(frame, select_i64(&frame.frame.rows, selected)?)
+pub(crate) fn select_rows_raw(frame: &Published, selected: &[i32]) -> Option<(usize, usize)> {
+    retain_csr(frame, select_indices(&frame.frame.rows, selected)?)
 }
 
 #[cfg(test)]
@@ -272,11 +300,11 @@ mod tests {
             row: 3,
             col: 4,
         };
-        let mut out = [0; 14];
+        let mut out = [0; 15];
         routes(&f, None, &s, Some(1), &mut out).unwrap();
-        assert_eq!(out, [2, 1, 0, 0, 6, 0, 0, 2, 4, 0, 1, 0, 3, 9]);
+        assert_eq!(out, [2, 0, 1, 0, 0, 6, 0, 0, 2, 4, 0, 1, 0, 3, 9]);
         routes(&f, None, &s, Some(0), &mut out).unwrap();
-        assert_eq!(&out[..8], &[1, 0, 0, 0, 5, 0, 1, 0]);
+        assert_eq!(&out[..9], &[1, 0, 0, 0, 0, 5, 0, 1, 0]);
         assert!(routes(&f, None, &s, Some(2), &mut out).is_none());
     }
 }

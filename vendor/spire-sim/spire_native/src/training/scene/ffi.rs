@@ -7,7 +7,7 @@ use std::{ptr, slice};
 #[repr(C)]
 pub struct View {
     pub(crate) layout: *const Layout,
-    pub(crate) data: *const i64,
+    pub(crate) data: *const i32,
     pub(crate) len: usize,
     pub(crate) modulation: *const f32,
     pub(crate) count: usize,
@@ -16,27 +16,28 @@ pub struct View {
 #[derive(Default)]
 pub struct Storage {
     pub(crate) layout: Option<Layout>,
-    pub(crate) data: Vec<i64>,
+    pub(crate) data: Vec<i32>,
     pub(crate) modulation: Vec<f32>,
 }
 
 impl Storage {
     pub(crate) fn rows(&mut self, rows: Option<&[i64]>) {
-        self.data.push(rows.map_or(-1, |r| r.len() as i64));
-        self.data.extend_from_slice(rows.unwrap_or_default());
+        self.data.push(rows.map_or(-1, |r| r.len() as i32));
+        self.data
+            .extend(rows.unwrap_or_default().iter().map(|&row| row as i32));
     }
 
     fn edges(&mut self, edges: &[Edge], folds: Option<&[i32; 11]>, compile: bool) {
-        self.data.push(edges.len() as i64);
+        self.data.push(edges.len() as i32);
         for i in 0..4 {
-            self.data.extend(edges.iter().map(|e| e[i] as i64));
+            self.data.extend(edges.iter().map(|e| e[i]));
         }
         if compile {
             if let Some(ids) = folds {
                 self.data.extend(
                     edges
                         .iter()
-                        .map(|e| ids.iter().position(|&id| id == e[2]).unwrap() as i64),
+                        .map(|e| ids.iter().position(|&id| id == e[2]).unwrap() as i32),
                 );
             }
             self.modulation.extend(edges.iter().map(|e| {
@@ -47,18 +48,18 @@ impl Storage {
     }
 
     pub(crate) fn graph(&mut self, graph: &Graph, compile: Option<&[i32; 11]>) {
-        self.data.push(graph.folds.len() as i64);
+        self.data.push(graph.folds.len() as i32);
         for level in &graph.folds {
             self.edges(level, compile, compile.is_some());
         }
         self.edges(&graph.relations, None, compile.is_some());
         self.data
-            .push(graph.tags.iter().map(|t| t[1]).max().unwrap_or(-1));
-        self.data.push(graph.hops as i64);
+            .push(graph.tags.iter().map(|t| t[1] as i32).max().unwrap_or(-1));
+        self.data.push(graph.hops as i32);
         for pairs in [&graph.tags, &graph.map] {
-            self.data.push(pairs.len() as i64);
-            self.data.extend(pairs.iter().map(|pair| pair[0]));
-            self.data.extend(pairs.iter().map(|pair| pair[1]));
+            self.data.push(pairs.len() as i32);
+            self.data.extend(pairs.iter().map(|pair| pair[0] as i32));
+            self.data.extend(pairs.iter().map(|pair| pair[1] as i32));
         }
     }
 

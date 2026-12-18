@@ -56,7 +56,7 @@ def _array(owner: object, ptr: int, size: int, dtype: Any) -> np.ndarray:
 class _Edges(Sequence[RecipeRelation]):
     """Expose the diagnostic records lazily. Training reads only the columns."""
 
-    def __init__(self, columns: NDArray[np.int64]) -> None:
+    def __init__(self, columns: NDArray[np.int32]) -> None:
         self.columns = columns[:4]
 
     def __len__(self) -> int:
@@ -82,7 +82,7 @@ class _Edges(Sequence[RecipeRelation]):
 class _Pairs(Sequence[tuple[int, int]]):
     """Expose diagnostic index pairs lazily. Training reads only the compiled columns."""
 
-    def __init__(self, columns: NDArray[np.int64]) -> None:
+    def __init__(self, columns: NDArray[np.int32]) -> None:
         self.columns = columns
 
     def __len__(self) -> int:
@@ -176,7 +176,7 @@ class _IntSet(AbstractSet[int]):
 
 class _Reader:
     def __init__(self, storage: object, view: _View) -> None:
-        self.data = _array(storage, view.data, view.length, np.int64)
+        self.data = _array(storage, view.data, view.length, np.int32)
         self.pos = _array(storage, view.modulation, view.count, np.float32)
         self.offset = 0
         self.start = 0
@@ -192,7 +192,7 @@ class _Reader:
         self.offset += length
         return _IntSeq(self.data[self.offset-length:self.offset])
 
-    def rows_with_array(self) -> tuple[_IntSeq | None, NDArray[np.int64] | None]:
+    def rows_with_array(self) -> tuple[_IntSeq | None, NDArray[np.int32] | None]:
         length = self.scalar()
         if length < 0:
             return None, None
@@ -211,6 +211,7 @@ class _Reader:
         return self.pos[self.start-count:self.start]
 
     def graph(self, compile_edges: bool) -> None:
+        start = self.offset
         levels = tuple(self.columns(5 if compile_edges else 4) for _ in range(self.scalar()))
         self.folds = tuple(_Edges(level) for level in levels)
         relations = self.columns(4)
@@ -221,6 +222,7 @@ class _Reader:
         self.tags: Sequence[tuple[int, int]] = _Pairs(tags)
         self.map_edges: Sequence[tuple[int, int]] = _Pairs(edges)
         if compile_edges:
+            self.graph_data = self.data[start:self.offset]
             self.compiled = _CompiledSceneEdges(
                 _RELATION_IDS,
                 tuple((m[0], m[1], m[4], self.modulation(m.shape[1])) for m in levels),
@@ -266,9 +268,11 @@ def scene_encoding_from_raw(
     outputs = reader.rows()
     reader.graph(True)
     reader.check_end()
+    count = total_rows if inputs is None else len(inputs)
     return SceneEncoding(
-        total_rows if inputs is None else len(inputs), inputs, outputs, reader.folds, reader.relations,
+        count, inputs, outputs, reader.folds, reader.relations,
         reader.tags, reader.map_edges, reader.hops, reader.compiled, input_arr,
+        (count, reader.graph_data, reader.pos),
     )
 
 
@@ -287,10 +291,11 @@ def scene_layout_from_raw(
     reader.graph(True)
     reader.check_end()
     count = len(positions)
+    actor_count = count if actor_inputs is None else len(actor_inputs)
     actor_encoding = SceneEncoding(
-        count if actor_inputs is None else len(actor_inputs), actor_inputs, actor_outputs,
+        actor_count, actor_inputs, actor_outputs,
         reader.folds, reader.relations, reader.tags, reader.map_edges, reader.hops,
-        reader.compiled, actor_input_arr,
+        reader.compiled, actor_input_arr, (actor_count, reader.graph_data, reader.pos),
     )
     return SceneLayout(
         count, retained, positions, layout_folds, layout_relations, layout_tags, layout_map_edges,

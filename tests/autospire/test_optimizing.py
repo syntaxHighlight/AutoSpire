@@ -281,3 +281,24 @@ def test_critic_learning_rate_multiplier_scales_critic_groups_and_resumes_cleanl
 
     with pytest.raises(ValueError, match="criticLearningRateMultiplier"):
         _optimizer_settings({"criticLearningRateMultiplier": 0.0})
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA BF16 required")
+def test_aligned_muon_uses_bf16_only_for_ns_products() -> None:
+    from autospire.training.optimizing import _zeropower_via_newtonschulz5
+
+    direction = torch.randn(3, 64, 32, device="cuda") * torch.tensor([1e-15, 1.0, 1e20], device="cuda")[:, None, None]
+    x = direction.mT
+    peak = x.abs().amax(dim=(-2, -1), keepdim=True)
+    scale = torch.where(peak > 1e15, peak, 1.)
+    x = (x / (torch.linalg.vector_norm(x / scale, dim=(-2, -1), keepdim=True) * scale + 1e-7)).bfloat16()
+    for _ in range(5):
+        gram = x @ x.mT
+        x = torch.baddbmm(x, torch.baddbmm(gram, gram, gram, beta=-4.775, alpha=2.0315), x, beta=3.4445)
+    actual = _zeropower_via_newtonschulz5(direction, steps=5)
+    torch.testing.assert_close(actual, x.mT, rtol=0, atol=0)
+    parameter = nn.Parameter(torch.zeros_like(direction[0]))
+    parameter.grad = direction[1]
+    optimizer = MoonlightMuon([parameter])
+    optimizer.step()
+    torch.testing.assert_close(optimizer.state[parameter]["v"], direction[1])

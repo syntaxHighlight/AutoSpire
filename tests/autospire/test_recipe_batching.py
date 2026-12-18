@@ -616,3 +616,50 @@ def test_settled_columns_relocate_mixed_operands_and_interleaved_observations() 
     np.testing.assert_array_equal(batch.routes.scalar.values, [-2, -2])
     np.testing.assert_array_equal(batch.routes.category.values, [7, 7])
     np.testing.assert_array_equal(batch.position_values, np.log1p(np.array([[1, 0], [1, 0], [1, 1]] * 2, np.float32)))
+
+def test_calibrated_history_graph_reuses_forward_and_preserves_vjp() -> None:
+    import torch
+
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.training.rloo import _CohortAdjoint, _Episode, _plan_recipe_update
+
+    model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2)
+    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")])
+    before, after = (_decode(_rows(1, row), routes) for row in (2, 3))
+    step = RecipeStep(before, 0, RecipeTargets((), after.entities, ()), after=after)
+    episode = _Episode(0, (step, step), (False, True), (False, False), (0., 0.), 1., 1., True)
+    memory = model.training_memory(0, 0)
+    cal = memory.make_calibrator()
+    budget = 512 << 20
+    assert cal.history_headroom(budget, 0) == 0
+    cal.history.observe((100_000., 1000.), 100 << 20)
+    assert cal.history_headroom(budget, 0) == 32 << 20
+    assert cal.history_headroom(budget, budget - 10) == 10
+    plan = _plan_recipe_update(model, [episode], memory=replace(memory, calibrator=cal),
+                               budget_bytes=budget, optimizer_peak_bytes=0)
+    cohort, = plan.cohorts
+    assert cohort.retain_history and plan.peak_bytes <= budget
+    grads = []
+    for retain in (False, True):
+        model.zero_grad(set_to_none=True)
+        with model.frozen_weights():
+            adjoint = _CohortAdjoint.prepare(model, replace(cohort, retain_history=retain),
+                                             debug_validation=True, prepared_history=None)
+        assert (adjoint.history_graph is not None) == retain
+        readout, = adjoint.readouts
+        assert not readout.requires_grad
+        adjoint.cotangents[0] = torch.arange(readout.numel()).view_as(readout).float()
+        assert adjoint.backward_history() is not None and adjoint.history_graph is None
+        grads.append({name: p.grad.clone() for name, p in model.named_parameters() if p.grad is not None})
+    assert "history.readout.weight" in grads[1]
+    torch.testing.assert_close(grads[0], grads[1])
+    cal.observe("history", (100_000., 1000.), base_bytes=0, peak_bytes=100 << 20, retries_delta=1)
+    assert cal.history_headroom(budget, 0) == 0
+
+
+def test_joint_calibration_uses_measured_peak_with_safety_margin() -> None:
+    cal = MemoryCalibrator((100_000., 50_000., 0.), (10.,), (10., 5.))
+    features = (2000., 2000., 0.)
+    for _ in range(64):
+        cal.observe("actor", features, base_bytes=0, peak_bytes=195_000_000)
+    assert 1.06 <= cal.actor.predict_bytes(features) / 195_000_000 < 1.10
