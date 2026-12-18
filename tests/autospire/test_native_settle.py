@@ -9,7 +9,7 @@ import numpy as np
 from autospire.engine.native_rollout import NativeRollout
 from autospire.engine.rust_session import _library_filename, _load_rust_library
 from autospire.engine.training_vocabulary import InstalledVocabulary
-from autospire.recipes import RecipeVocabulary
+from autospire.recipes import DecisionRecipes, RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
 
 
@@ -39,7 +39,7 @@ def test_native_settle_matches_python_reference_bit_for_bit() -> None:
     try:
         # Exercise dynamic backpressure permit throttling and expansion mid-rollout.
         rollout.set_active_workers(1)
-        prev_by_slot: dict[int, object] = {}
+        prev_by_slot: dict[int, DecisionRecipes] = {}
         while compared < 20 and not rollout.done:
             batch = rollout.take(2, 1000, wait_for_first=True)
             if not batch:
@@ -68,8 +68,8 @@ def test_native_settle_matches_python_reference_bit_for_bit() -> None:
                         tuple(i for i, _ in pairs), after.entities, tuple(j for _, j in pairs), removed,
                         _from_native=False,
                     )
-                    fused = RecipeStep(before, 0, None, native_targets, after=after, character="IRONCLAD")
-                    ref = RecipeStep(before, 0, None, ref_targets, after=after, character="IRONCLAD")
+                    fused = RecipeStep(before, 0, native_targets, after=after, character="IRONCLAD")
+                    ref = RecipeStep(before, 0, ref_targets, after=after, character="IRONCLAD")
 
                     assert fused.after_scene.row_count == ref.after_scene.row_count
                     assert fused.after_scene.retained == ref.after_scene.retained
@@ -95,13 +95,17 @@ def test_native_settle_matches_python_reference_bit_for_bit() -> None:
                     assert fused.history_csr is not None and ref.history_csr is not None
                     assert np.array_equal(fused.history_csr.offsets, ref.history_csr.offsets)
                     assert np.array_equal(fused.history_csr.indices, ref.history_csr.indices)
-                    assert np.array_equal(fused.history_csr.coefficients, ref.history_csr.coefficients)
+                    if fused.history_csr.coefficients is None:
+                        assert ref.history_csr.coefficients is None
+                    else:
+                        assert ref.history_csr.coefficients is not None
+                        np.testing.assert_array_equal(fused.history_csr.coefficients, ref.history_csr.coefficients)
 
                     prev_by_slot[root.slot] = after
                     compared += 1
                 if not root.view.outcome:
                     active.append(root)
-                    feedback.append((0, None, -0.5))
+                    feedback.append((0, -0.5))
             if active:
                 rollout.submit(active, feedback)
         assert compared >= 10

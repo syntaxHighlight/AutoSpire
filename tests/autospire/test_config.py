@@ -6,6 +6,7 @@ import pytest
 
 from autospire.config import (
     MOONLIGHT_MUON_KIND,
+    RECIPE_MODEL_ARCHITECTURE,
     ModelConfig,
     TrainingConfig,
     read_config,
@@ -17,16 +18,16 @@ _CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 _TRAINING_FIXTURE = Path(__file__).with_name("fixtures") / "rloo.json"
 _MODEL_FIELDS: JSONObject = {
     "width": 32, "heads": 4, "historySlots": 4, "historyLayers": 1,
-    "sceneLayers": "AB | C", "precision": "bfloat16", "critic": {"layers": 1},
+    "sceneLayers": "AB | C", "precision": "bfloat16", "critic": {"layers": 1, "hlGaussSigmaRatio": 1.25},
 }
-_DEFAULT_V8_FIELDS: JSONObject = {"noncombatMapDepth": 2}
+_MODEL_DEFAULTS: JSONObject = {"noncombatMapDepth": 2, "architecture": RECIPE_MODEL_ARCHITECTURE}
 _ALL_CHARACTERS = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
 
 
-def test_omitted_v8_defaults_match_explicit_values_in_json() -> None:
+def test_omitted_defaults_match_explicit_values_in_json() -> None:
     implicit = ModelConfig.from_json(_MODEL_FIELDS)
-    explicit = ModelConfig.from_json({**_MODEL_FIELDS, **_DEFAULT_V8_FIELDS})
-    assert implicit.to_json() == explicit.to_json() == {**_MODEL_FIELDS, **_DEFAULT_V8_FIELDS}
+    explicit = ModelConfig.from_json({**_MODEL_FIELDS, **_MODEL_DEFAULTS})
+    assert implicit.to_json() == explicit.to_json() == {**_MODEL_FIELDS, **_MODEL_DEFAULTS}
     assert implicit.noncombat_map_depth == 2
 
 
@@ -34,10 +35,10 @@ def test_omitted_v8_defaults_match_explicit_values_in_json() -> None:
     {"noncombatMapDepth": 0},
     {"noncombatMapDepth": 3},
 ])
-def test_v8_model_settings_round_trip(settings: JSONObject) -> None:
+def test_model_settings_round_trip(settings: JSONObject) -> None:
     model = ModelConfig.from_json({**_MODEL_FIELDS, **settings})
     serialized = model.to_json()
-    assert serialized == {**_MODEL_FIELDS, **_DEFAULT_V8_FIELDS, **settings}
+    assert serialized == {**_MODEL_FIELDS, **_MODEL_DEFAULTS, **settings}
     assert ModelConfig.from_json(serialized).to_json() == serialized
 
 
@@ -47,8 +48,9 @@ def test_v8_model_settings_round_trip(settings: JSONObject) -> None:
     ({"noncombatMapDepth": 1.5}, "noncombatMapDepth"),
     ({"noncombatMapDepth": 2**31}, "int32"),
     ({"unknownField": 1}, "Unknown model fields: unknownField"),
+    ({"architecture": "unrelated"}, "architecture"),
 ])
-def test_model_rejects_invalid_v8_or_unknown_settings(override: JSONObject, error: str) -> None:
+def test_model_rejects_invalid_or_unknown_settings(override: JSONObject, error: str) -> None:
     with pytest.raises(ValueError, match=error):
         ModelConfig.from_json({**_MODEL_FIELDS, **override})
 
@@ -135,10 +137,13 @@ def test_project_model_has_twelve_layers_and_six_character_experts() -> None:
     model_fields = read_config(path)
     model = ModelConfig.from_json(model_fields)
     assert (model.width, model.heads) == (256, 8)
+    assert model.critic.layers == 4
+    assert model.critic.hl_gauss_sigma_ratio == 1.25
     assert model.actor_scene_layers == "ABCDEFGHIJKL"
     assert model.successor_scene_layers == "M"
     expected_model = {
         **model_fields,
+        "architecture": "recipe-swiglu-rmsnorm-mingru-route-b-v9",
         "sceneLayers": f"{model.actor_scene_layers} | {model.successor_scene_layers}",
     }
     assert model.character_experts is not None
@@ -277,27 +282,27 @@ def test_curriculum_requires_evaluation_and_respects_initial_ascension() -> None
 def test_model_config_round_trips_shared_layer_width_and_critic_readout(tmp_path: Path) -> None:
     path = tmp_path / "model.json"
     path.write_text(json.dumps({
-        **_MODEL_FIELDS, "feedForwardWidth": 96, "critic": {"layers": 2, "readoutHiddenWidth": 72},
+        **_MODEL_FIELDS, "feedForwardWidth": 96, "critic": {"layers": 2, "readoutHiddenWidth": 72, "hlGaussSigmaRatio": 0.8},
     }))
     raw = read_config(path)
     model = ModelConfig.from_json(raw)
-    assert model.to_json() == {**raw, **_DEFAULT_V8_FIELDS}
+    assert model.to_json() == {**raw, **_MODEL_DEFAULTS}
 
 
 def test_critic_config_uses_defaults_for_omitted_fields() -> None:
     model = ModelConfig.from_json({**_MODEL_FIELDS, "critic": {}})
-    assert model.to_json() == {**_MODEL_FIELDS, **_DEFAULT_V8_FIELDS, "critic": {"layers": 1}}
+    assert model.to_json() == {**_MODEL_FIELDS, **_MODEL_DEFAULTS, "critic": {"layers": 4, "hlGaussSigmaRatio": 1.25}}
 
 
 def test_model_round_trips_independent_embedding_history_and_critic_settings() -> None:
     model = {
-        **_MODEL_FIELDS,
+        **_MODEL_FIELDS, **_MODEL_DEFAULTS,
         "embeddingWidth": 48,
         "embeddingPrecision": "bfloat16",
         "noncombatMapDepth": 3,
         "historyWidth": 128,
         "historyHeads": 4,
-        "critic": {"layers": 1, "readoutHiddenWidth": 48, "readoutLayers": 2},
+        "critic": {"layers": 1, "readoutHiddenWidth": 48, "readoutLayers": 2, "hlGaussSigmaRatio": 2.0},
     }
     assert ModelConfig.from_json(model).to_json() == model
 
@@ -360,68 +365,45 @@ def test_training_defaults_to_moonlight_muon() -> None:
     }
 
 
-@pytest.mark.parametrize(("bootstrap", "period", "expected"), [
-    (0, 0, "GGGGGGGG"),
-    (0, 1, "RRRRRRRR"),
-    (2, 0, "RRGGGGGG"),
-    (2, 3, "RRGGRGGR"),
-    (0, 4, "GGGRGGGR"),
-])
-def test_credit_schedule_uses_absolute_round_after_resume(bootstrap: int, period: int, expected: str) -> None:
-    fields = {
-        **read_config(_TRAINING_FIXTURE), "rounds": 8, "bootstrapRounds": bootstrap,
-        "rlooEveryRounds": period, "gaeHorizon": 7, "rolloutConcurrency": 3,
-    }
-    config = TrainingConfig.from_json(fields)
-    assert config.gae_horizon == 7
-    modes = ["gae" if kind == "G" else "rloo" for kind in expected]
-    assert [config.credit_mode(n) for n in range(1, 9)] == modes
-    restored = TrainingConfig.from_json(json.loads(json.dumps(config.fields)))
-    assert [restored.credit_mode(n) for n in range(5, 9)] == modes[4:]
-
-
-def test_default_credit_schedule_is_pure_rloo() -> None:
-    config = TrainingConfig.from_json(read_config(_TRAINING_FIXTURE))
-    assert config.gae_horizon == 192
-    assert config.credit_mode(1) == config.credit_mode(4) == "rloo"
-    with pytest.raises(ValueError, match="round"):
-        config.credit_mode(0)
-
-
-def test_project_preset_trains_both_modes_without_auxiliary_loss() -> None:
+def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> None:
     fields = read_config(preset_paths(_CONFIGS / "autospire.yaml", training=None)["training"])
     config = TrainingConfig.from_json(fields)
     assert config.rollout_characters == _ALL_CHARACTERS
     assert config.evaluation is not None
     assert config.evaluation["everyRounds"] == 128
     assert len(config.evaluation["seeds"]) == 64
-    assert config.gae_horizon == 192
-    assert config.credit_mode(1) == config.credit_mode(32) == "rloo"
-    assert config.credit_mode(33) == config.credit_mode(39) == "gae"
-    assert config.credit_mode(40) == "rloo"
-    assert fields["groupsPerRound"] == 16 and fields["groupSize"] == 4
-    assert fields.get("differenceWeight", 0) == 0
+    assert fields["groupsPerRound"] == 32 and fields["groupSize"] == 4
+    assert fields["rolloutConcurrency"] == fields["onlineMaximumInFlight"] == 128
+    assert fields["rolloutBatchSize"] == 64
+    assert fields["learningRateSchedule"] == "cosine"
+    assert fields["warmupUpdates"] == 32
+    assert fields["decayUpdates"] == 2560
+    assert fields["minLearningRateRatio"] == 0.1
+    assert fields["maxGradNorm"] == 3.0 and fields["criticMaxGradNorm"] == 1.5
+    assert fields["criticTrunkGradScale"] == 0.5
+    assert fields["betweenCombatEntropyWeight"] == 0.006
+    assert fields["differenceWeight"] == 1.0
+    assert fields["differenceGradCap"] == 0.2
+    assert fields["sceneEncoderEmaDecay"] == 0.98
 
 
 @pytest.mark.parametrize(("key", "value"), [
-    ("bootstrapRounds", -1), ("bootstrapRounds", True),
-    ("rlooEveryRounds", -1), ("rlooEveryRounds", 1.5), ("rlooEveryRounds", False),
-    ("gaeHorizon", 0), ("gaeHorizon", -1), ("gaeHorizon", True),
+    ("maxGradNorm", 0), ("criticMaxGradNorm", 0), ("criticMaxGradNorm", False),
+    ("criticTrunkGradScale", -0.1), ("criticTrunkGradScale", True), ("criticTrunkGradScale", float("inf")),
     ("criticValueWeight", 0), ("criticValueWeight", -0.1),
     ("unknownField", 1),
 ])
 def test_training_rejects_invalid_credit_settings(key: str, value: JSONValue) -> None:
-    fields = {**read_config(_TRAINING_FIXTURE), "rlooEveryRounds": 0, key: value}
+    fields = {**read_config(_TRAINING_FIXTURE), key: value}
     with pytest.raises(ValueError, match=key):
         TrainingConfig.from_json(fields)
 
 
-@pytest.mark.parametrize("prefix", ["grp-", "gae-"])
-def test_evaluation_avoids_both_training_seed_namespaces(prefix: str) -> None:
+def test_evaluation_avoids_training_seed_namespace() -> None:
     fields = read_config(_TRAINING_FIXTURE)
     with pytest.raises(ValueError, match="held-out"):
         TrainingConfig.from_json({
-            **fields, "evaluation": {"everyRounds": 2, "seeds": {"prefix": prefix, "count": 1}},
+            **fields, "evaluation": {"everyRounds": 2, "seeds": {"prefix": "grp-", "count": 1}},
         })
 
 
@@ -432,6 +414,9 @@ def test_evaluation_avoids_both_training_seed_namespaces(prefix: str) -> None:
     ({"historyWidth": 31, "historyHeads": 2}, "historyWidth"),
     ({"critic": True}, "critic must be an object"),
     ({"critic": {"layers": -1}}, "layers"),
+    ({"critic": {"hlGaussSigmaRatio": 0}}, "hlGaussSigmaRatio"),
+    ({"critic": {"hlGaussSigmaRatio": True}}, "hlGaussSigmaRatio"),
+    ({"critic": {"hlGaussSigmaRatio": float("nan")}}, "hlGaussSigmaRatio"),
     ({"critic": {"readoutHiddenWidth": 0}}, "readoutHiddenWidth"),
 ])
 def test_model_rejects_invalid_critic_or_model_dimensions(override: JSONObject, error: str) -> None:
@@ -463,7 +448,7 @@ def test_model_config_validates_logit_softcap_and_critic_bins() -> None:
     assert cfg.logit_softcap == 15.0
     assert cfg.critic.bins == 31
     assert cfg.to_json()["logitSoftcap"] == 15.0
-    assert cfg.to_json()["critic"] == {"layers": 1, "bins": 31}
+    assert cfg.to_json()["critic"] == {"layers": 4, "bins": 31, "hlGaussSigmaRatio": 1.25}
     with pytest.raises(ValueError, match="logitSoftcap"):
         ModelConfig.from_json({**_MODEL_FIELDS, "logitSoftcap": 0})
     with pytest.raises(ValueError, match="bins"):

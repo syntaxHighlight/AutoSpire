@@ -126,15 +126,7 @@ def test_rust_session_lifecycle_all_characters_and_critic(rust_vocab: RecipeVoca
                     elif forced_recipe_action(decision) is None:
                         pytest.fail("Non-forced decision missing CriticInputs")
 
-                    picks = None
-                    if decision.routes.choice is not None:
-                        prefix, _ = await session.publish_recipe_prefix(decision, 0, ())
-                        while "submit" not in prefix.legal:
-                            target_index = prefix.legal[0]
-                            assert isinstance(target_index, int)
-                            prefix, _ = await session.publish_recipe_prefix(decision, 0, prefix.selection, target_index)
-                        picks = prefix.selection
-                    step_reply = await session.send_recipe_action(decision.revision, 0, picks)
+                    step_reply = await session.send_recipe_action(decision.revision, 0)
                     reply = step_reply.body
                     assert not isinstance(reply, dict)
                     assert len(reply.successors) == 1
@@ -142,7 +134,7 @@ def test_rust_session_lifecycle_all_characters_and_critic(rust_vocab: RecipeVoca
                     ((after, continuity),) = reply.bind_with_continuity(rust_vocab, decision)
                     assert after.native_observed == (decision.revision, _observed_sections(decision, after))
                     saw_automatic |= succ.native_forced_steps > 0
-                    assert succ.native_steps >= 1 + succ.native_forced_steps
+                    assert succ.native_steps == 1 + succ.native_forced_steps
                     assert forced_recipe_action(after) is None
                     assert continuity is not None and continuity.from_revision == decision.revision
                     saw_continuity |= bool(continuity.pairs)
@@ -202,21 +194,19 @@ def test_published_buffers_and_execution_authority(rust_vocab: RecipeVocabulary)
                     await session.send_recipe_action(revision, 0)
                 assert not isinstance(body, dict)
                 ((decision, _),) = body.bind_with_continuity(rust_vocab)
-            root, _ = await session.publish_recipe_prefix(decision, 0, ())
-            assert 0 in root.legal and "submit" in root.legal
-            with pytest.raises(EngineError, match="completion"):
-                await session.send_recipe_action(decision.revision, 0, None)
+            assert decision.routes is not None
+            assert [a.operation for a in decision.routes.actions] == ["select_one"] * 3 + ["finish_selection"]
+            with pytest.raises(EngineError, match="route"):
+                await session.send_recipe_action(decision.revision, 4)
             session.begin_trajectory()
-            prefix, _ = await session.publish_recipe_prefix(decision, 0, (), 0)
-            assert prefix.selection == (0,) and prefix.legal == ("submit",)
-            with pytest.raises(EngineError, match="prefix"):
-                await session.publish_recipe_prefix(decision, 0, (), 0)
             session.record_behavior(-0.125)
-            reply = await session.send_recipe_action(decision.revision, 0, (0,))
+            reply = await session.send_recipe_action(decision.revision, 0)
             assert reply.trace.sequence == 7
             assert not isinstance(reply.body, dict)
             after, = reply.body.bind(rust_vocab, decision)
-            step = RecipeStep(decision, 0, (0,), RecipeTargets((), after.entities, ()), after=after)
+            assert reply.body.successors[0].native_forced_steps >= 1
+            assert ("selection", 1) not in after.sections
+            step = RecipeStep(decision, 0, RecipeTargets((), after.entities, ()), after=after)
             assert after.native_observed is not None
             assert step.observed is after.native_observed[1]
             assert step.observed == _observed_sections(decision, after)
@@ -226,12 +216,12 @@ def test_published_buffers_and_execution_authority(rust_vocab: RecipeVocabulary)
                 trajectory.logps([replace(step, after=step.decision)])
             with pytest.raises(EngineError, match="different native boundary"):
                 trajectory.logps([replace(step, decision=replace(step.decision, revision="another-run"))])
-            for changed in (None, (), (1,)):
+            for changed in (1, 2, 3):
                 with pytest.raises(EngineError, match="executed native path"):
-                    trajectory.logps([replace(step, selection=changed)])
+                    trajectory.logps([replace(step, command_ordinal=changed)])
             await session.start_recipe_run("another-episode", reuse=True)
             with pytest.raises(EngineError, match="revision"):
-                await session.send_recipe_action(decision.revision, 0, (0,))
+                await session.send_recipe_action(decision.revision, 0)
             del started
         assert (snapshot == retained).all()
         assert trajectory.logps([step]) == (-0.125,)
@@ -277,7 +267,7 @@ def test_native_action_waits_for_consumer_before_publishing_or_retiring(
             with ThreadPoolExecutor(max_workers=1) as executor:
                 worker = executor.submit(get_ident).result()
                 task = asyncio.create_task(session.consume_recipe_action(
-                    root.revision, 0, None, consume, executor=executor,
+                    root.revision, 0, consume, executor=executor,
                 ))
                 try:
                     await asyncio.wait_for(entered.wait(), 3)
@@ -313,7 +303,7 @@ def test_native_action_waits_for_consumer_before_publishing_or_retiring(
                     assert session.can_reuse
                     trajectory = session.take_trajectory()
                     assert trajectory.boundaries == [root, after]
-                    step = RecipeStep(root, 0, None, RecipeTargets((), after.entities, ()), after=after)
+                    step = RecipeStep(root, 0, RecipeTargets((), after.entities, ()), after=after)
                     assert trajectory.logps([step]) == (-0.125,)
 
     asyncio.run(exercise())
@@ -359,12 +349,9 @@ def test_unconfirmed_step_cannot_be_retried_or_delivered_to_a_peer(
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize(("selection", "expected"), [(None, [2]), ((), [3]), ((1, 0), [1, 0, 0]), ((1,), [1, 1]), ((0,), [0, 0])])
-def test_buffered_selection_consumes_only_the_published_path(
-    rust_vocab: RecipeVocabulary,
-    monkeypatch: pytest.MonkeyPatch,
-    selection: tuple[int, ...] | None,
-    expected: list[int],
+@pytest.mark.parametrize(("ordinal", "operation"), [(0, "select_one"), (1, "select_one"), (2, "cancel"), (3, "finish_selection")])
+def test_single_step_selection_registers_native_operation_and_observed_rows(
+    rust_vocab: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch, ordinal: int, operation: str,
 ) -> None:
     """Drive the native column reader with controlled replies, including a new Act and deck."""
     import ctypes as ct
@@ -377,15 +364,10 @@ def test_buffered_selection_consumes_only_the_published_path(
     from autospire.representation.symbols import OPERATIONS, ROLES
     from autospire.rollouts.recipe_collection import _Ledger
 
-    owners = []
-    implicit = selection == (0,)
-    required = 2 if selection == (1,) else int(implicit)
-    sizes = []
     issued: list[int] = []
 
-    def frame(act: int, cards: list[int], picked: list[int], verbs: list[str]) -> NativeFrame:
+    def frame(act: int, cards: list[int], verbs: list[str]) -> NativeFrame:
         v = View(act=act, floor=act)
-        opts = [i for i in range(1, 3) if i not in picked]
         changed = [[0, 0, 0], [1, 1, 0], [2, 1, 1]] if act == 2 else []
         columns = [
             [0, 1, 2, 3, 4],
@@ -394,35 +376,26 @@ def test_buffered_selection_consumes_only_the_published_path(
             [[SECTIONS.index("player"), 1], [SECTIONS.index("deck"), 2], [SECTIONS.index("map_nodes"), 1]],
             [],
             [OPERATIONS.index(op) for op in verbs],
-            [[i, ROLES.index("source"), 0, opts[i]] for i, op in enumerate(verbs) if op == "select_one"],
+            [[i, ROLES.index("source"), 0, i + 1] for i, op in enumerate(verbs) if op == "select_one"],
             [],
-            [required, 1 if implicit else 2, int("cancel" in verbs), 1, len(picked), *picked] if act == 1 else [],
             [],
             [],
             changed,
             changed,
         ]
+        owners = []
         for i, values in enumerate(columns):
             arr = np.array(values, dtype=np.float32 if i == 2 else np.uint32)
             owners.append(arr)
             v.columns[i].data = arr.ctypes.data
             v.columns[i].size = arr.nbytes
-        result = NativeFrame(Mock(spec=ct.CDLL), v, owners, 1.0)
-        sizes.append(result.nbytes)
-        return result
+        return NativeFrame(Mock(spec=ct.CDLL), v, owners, 1.0)
 
-    async def advance(command: int | tuple[str, str, int], *, settle: bool = True) -> NativeFrame:
+    async def advance(command: int | tuple[str, str, int]) -> NativeFrame:
         if not isinstance(command, int):
-            if implicit:
-                return frame(1, [20, 21], [], ["select_one"])
-            return frame(1, [20, 21], [], ["select_one", "select_one", "cancel", "finish_selection"])
+            return frame(1, [20, 21], ["select_one", "select_one", "cancel", "finish_selection"])
         issued.append(command)
-        if selection and len(issued) < len(expected):
-            if implicit:
-                return frame(1, [20, 21], [1], ["finish_selection"])
-            picked = [2, 1][: len(issued)]
-            return frame(1, [20, 21], picked, ["select_one"] * (2 - len(picked)) + ["finish_selection"])
-        return frame(2, [22, 23], [], ["end_turn", "leave_room"])
+        return frame(2, [22, 23], ["end_turn", "leave_room"])
 
     async def exercise() -> None:
         async with await RustEngineSession.launch(EngineOptions(fork=RUST_FORK, repository=REPO_ROOT)) as session:
@@ -431,33 +404,22 @@ def test_buffered_selection_consumes_only_the_published_path(
             start = await session.start_recipe_run("fixture")
             assert not isinstance(start.body, dict)
             root = start.body.bind(rust_vocab)[0]
-            if implicit:
-                reply = await session.send_recipe_action(root.revision, 0, selection)
-                assert issued == expected
-                assert reply.trace.response_bytes == sum(sizes[1:])
-                assert reply.trace.native and reply.trace.native["recipe_ffi_ms"] == 2
-                return
-            prefix, _ = await session.publish_recipe_prefix(root, 0, ())
-            assert prefix.legal == (0, 1, "cancel", "submit")
-            for pick in selection or ():
-                assert pick in prefix.legal
-                prefix, _ = await session.publish_recipe_prefix(root, 0, prefix.selection, pick)
-            assert prefix.selection == (selection or ())
-            reply = await session.send_recipe_action(root.revision, 0, selection)
-            assert issued == expected and reply.trace.sequence == 1
-            assert reply.trace.response_bytes == sizes[-1]
+            reply = await session.send_recipe_action(root.revision, ordinal)
+            assert issued == [ordinal] and reply.trace.sequence == 1
             assert reply.trace.native and reply.trace.native["recipe_ffi_ms"] == 1
             assert not isinstance(reply.body, dict)
             result = reply.body.bind(rust_vocab, root)[0]
+            assert result.native_frame and reply.trace.response_bytes == result.native_frame.nbytes
             ledger = _Ledger(root)
-            ledger.commit(result, reply.body.successors[0], None, (0, selection, -1.0), 1, None)
-            (step,) = ledger.steps
+            ledger.commit(result, reply.body.successors[0], None, (ordinal, -1.0), 1, None)
+            step, = ledger.steps
             assert step.observed == _observed_sections(root, result)
-            assert step.selection == selection
-            assert step.settled_selection == ((0, 1) if required else selection)
-            if required:
-                assert step.history_picks == 2
-                assert step.history_before.parts[0].indices[:2].tolist() == [20, 21]
+            assert step.action.operation == operation
+            if operation == "select_one":
+                assert step.history.operands == 1
+                assert step.history_before.parts[0].indices[0] == 20 + ordinal
+            else:
+                assert step.history.operands == 0
             assert result.entities.parts[0].indices.tolist() == [2, 22, 23, 4]
             assert root.entities.parts[0].indices.tolist() == [1, 20, 21, 4]
 

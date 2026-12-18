@@ -10,7 +10,6 @@ import torch
 
 from autospire.engine.native_ext import load_native_extension
 from autospire.representation.packing import HistoryRecords, PackedSettledBatch, history_records
-from autospire.representation.symbols import ADD_TARGET_CONTROL
 
 from .history import HistoryPool
 
@@ -37,7 +36,7 @@ def static_history_layout(batch: int) -> tuple[tuple[int, torch.dtype], ...]:
         (terms, torch.float32),
         (side, torch.int32),
         (side, torch.int32),
-        (batch * 8, torch.int32),
+        (batch * 4, torch.int32),
         (3 * operand_count, torch.int32),
         (side * 4, torch.int32),
         (4 * side, torch.float32),
@@ -108,7 +107,7 @@ def prepare_static_history(
         coefficients = np.ones(terms, np.float32)
         source = np.zeros(side, np.int32)
         target = np.zeros(side, np.int32)
-        actions = np.zeros((batch, 8), np.int32)
+        actions = np.zeros((batch, 4), np.int32)
         operands = np.zeros(3 * operand_count, np.int32)
         changes = np.zeros((side * 2, 2), np.int32)
         positions = np.zeros(4 * side, np.float32)
@@ -124,7 +123,7 @@ def prepare_static_history(
         coefficients.fill(1.0)
         source.fill(0)
         target.fill(0)
-        actions = actions_flat.reshape(batch, 8)
+        actions = actions_flat.reshape(batch, 4)
         actions.fill(0)
         operands.fill(0)
         changes = changes_flat.reshape(side * 2, 2)
@@ -146,7 +145,7 @@ def prepare_static_history(
 
     source[:n_before] = before
     target[:n_after] = after
-    actions[:len(active)] = action.reshape(-1, 8)
+    actions[:len(active)] = action.reshape(-1, 4)
     operands[:n_operands] = operand
     changes[:n_before] = change[:2 * n_before].reshape(-1, 2)
     changes[side:side + n_after] = change[2 * n_before:].reshape(-1, 2)
@@ -221,10 +220,10 @@ def advance_static_history(
     indices, offsets, coefficients, source, target, actions, operands, changes, positions, starts, advance = columns
     encoded = model.entities.encode_static(indices, offsets, coefficients).float()
     records = settled_records(
-        encoded, model._operation_table(), model.role_embeddings.weight, model.category_embeddings.weight,
-        model.controls.weight, model.scalar_weight, model.position_weight, actions, operands, changes,
+        encoded, model.operation_embeddings.weight, model.role_embeddings.weight, model.category_embeddings.weight,
+        model.scalar_weight, model.position_weight, actions, operands, changes,
         model.history_before(encoded.index_select(0, source)), model.history_after(encoded.index_select(0, target)),
-        model.history_after(model.removed), positions, ADD_TARGET_CONTROL, padded=True,
+        model.history_after(model.removed), positions, padded=True,
     )
 
     def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:

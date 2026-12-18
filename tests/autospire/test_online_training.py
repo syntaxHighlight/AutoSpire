@@ -11,7 +11,6 @@ from math import inf
 from pathlib import Path
 from struct import pack
 from threading import Event, Thread, current_thread, get_ident
-from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -28,7 +27,7 @@ from autospire.config import (
 )
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import RunTarget
-from autospire.engine.session import EffectiveStart, EngineOptions, EnginePool, RecipeChoicePrefix
+from autospire.engine.session import EffectiveStart, EngineOptions, EnginePool
 from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.recipes import DecisionRecipes, RecipeVocabulary
@@ -61,11 +60,6 @@ from autospire.training.checkpoint_store import restore_checkpoint
 from autospire.training.critic_credit import CriticCreditStep
 from autospire.training.curriculum import CurriculumObservation, CurriculumState
 
-if TYPE_CHECKING:
-    import torch
-
-    from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
-    from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
 
 def _empty_catalog() -> InstalledVocabulary:
     stub = object.__new__(InstalledVocabulary)
@@ -89,10 +83,6 @@ def _decision(vocabulary_id: str, table_size: int, revision: str, index: int) ->
         ]),
     )
     return DecisionRecipes.from_wire(frame, revision=revision, table_size=table_size)
-
-
-async def _unexpected_prefix(route: int, picks: tuple[int, ...], target: int | None) -> RecipeChoicePrefix:
-    raise AssertionError(f"Finite fixture requested prefix {route}, {picks}, {target}")
 
 
 def _base_fields(**overrides: JSONValue) -> JSONObject:
@@ -207,12 +197,12 @@ def _install_stub_collector(
                 for slot in plan.slots:
                     before = _decision(vocabulary.message.vocabulary_id, vocabulary.table_size, "before", 0)
                     after = _decision(vocabulary.message.vocabulary_id, vocabulary.table_size, "after", 1)
-                    sample = await choose(slot.run_id, before, (), slot.seed(0), _unexpected_prefix)
-                    assert len(sample) == 4
-                    ordinal, selection, logp, prepared = sample
+                    sample = await choose(slot.run_id, before, (), slot.seed(0))
+                    assert len(sample) == 3
+                    ordinal, logp, prepared = sample
                     finish(slot.run_id)
                     step = RecipeStep(
-                        before, ordinal, selection, RecipeTargets((0,), after.entities, (0,)), prepared, after=after,
+                        before, ordinal, RecipeTargets((0,), after.entities, (0,)), prepared, after=after,
                     )
                     progress_rank = 1 if no_update else slot.group_slot + 1
                     progress = NativeMilestones((progress_rank, 0, 0), (0, 0, 0)) if has_scores else None
@@ -470,18 +460,8 @@ def test_online_training_writes_behavior_audit_report_on_mismatch(
     if nonfinite:
         training_losses = RecipePolicy.training_batch_losses
 
-        def nonfinite_score(
-            model: RecipePolicy, requests: Sequence[TrainingLossRequest[RecipeStep]], *,
-            readout_rows: Sequence[torch.Tensor] | None = None,
-            pcgrad_cap: float | None = None,
-            pcgrad_stats_sink: list[torch.Tensor] | None = None,
-            pcgrad_stops: tuple[int, ...] = (),
-            prepared: PreparedTrainingBatch | None = None,
-        ) -> TrainingBatchLosses[torch.Tensor]:
-            losses = training_losses(
-                model, requests, readout_rows=readout_rows, pcgrad_cap=pcgrad_cap, pcgrad_stats_sink=pcgrad_stats_sink,
-                pcgrad_stops=pcgrad_stops, prepared=prepared,
-            )
+        def nonfinite_score(model, requests, **kwargs):
+            losses = training_losses(model, requests, **kwargs)
             return losses._replace(log_probs=torch.full_like(losses.log_probs, -inf))
 
         monkeypatch.setattr(RecipePolicy, "training_batch_losses", nonfinite_score)
@@ -1165,7 +1145,6 @@ def test_rloo_reports_budget_exhaustion_without_losing_qualified_siblings(tmp_pa
     assert summary["planned_runs"] == 3
     assert summary["valid_runs"] == summary["terminal_runs"] == 2
     assert summary["budget_exhausted"] == 1
-    assert summary["truncated_segments"] == 0
 
 
 def test_round_floor_metrics_weight_valid_runs_and_split_opening_ascensions(tmp_path: Path) -> None:
@@ -1470,29 +1449,32 @@ def test_online_round_diagnostics_reach_journal_and_metrics(tmp_path: Path, monk
     assert summary == event["summary"]
     assert summary["gpu"] == {"samples": 2, "utilization.gpu": 50, "memory.used": 100}
     assert json.loads((experiment / "gpu-summary.json").read_bytes())["window"] == summary["gpu"]
-    assert summary["credit_diagnostics"] == {}
-    assert summary["critic_combat_decisions"] == 2
-    assert summary["credit_mode"] == data["credit_mode"] == "rloo"
-    assert data["metrics"][0]["mode"] == "rloo"
-    assert "policyLagDiagnostics" not in data["metrics"][0]
+    started, = _events_of_type(journal, "rloo_started")
+    assert started["max_grad_norm"] == 3.0
+    assert started["critic_max_grad_norm"] == 1.5
+    assert started["critic_trunk_grad_scale"] == 0.5
+    assert started["critic_hl_gauss_sigma_ratio"] == 1.25
+    assert summary["critic_visible"]["reused_rows"] > 0
+    assert "selection_action_counts" not in summary
+    assert "max_behavior_log_probability_error" not in summary
+    assert summary["credit_diagnostics"]["combat"]["advantage_rms"] > 0
+    assert summary["credit_diagnostics"]["combat"]["critic_count"] == summary["critic_combat_decisions"] == 2
+    assert summary["credit_diagnostics"]["between_combat"]["critic_count"] == 0
+    metrics, = data["metrics"]
+    assert "policyLagDiagnostics" not in metrics
+    for key, field in (
+        ("actorGradientNorm", "actor_gradient_norm"), ("actorGradientClipScale", "actor_gradient_clip_scale"),
+        ("criticGradientNorm", "critic_gradient_norm"), ("criticGradientClipScale", "critic_gradient_clip_scale"),
+        ("criticTrunkGradCos", "critic_trunk_grad_cos"), ("criticTrunkGradRatio", "critic_trunk_grad_ratio"),
+    ):
+        assert metrics[key] == summary[field]
+    assert summary["actor_gradient_norm"] > 0
+    assert summary["critic_gradient_norm"] > 0
+    assert summary["critic_trunk_grad_ratio"] > 0
+    assert -1 <= summary["critic_trunk_grad_cos"] <= 1
 
 
-def test_retired_segment_owners_are_drained_even_if_the_next_update_fails() -> None:
-    from concurrent.futures import ThreadPoolExecutor
-
-    from autospire.training.online import _release_segments
-    from autospire.training.rloo import Rollout
-
-    owners: list[list[Rollout[RecipeStep]]] = [[Mock()] for _ in range(17)]
-    retired = owners.copy()
-    with ThreadPoolExecutor(max_workers=2) as lanes:
-        with pytest.raises(RuntimeError, match="update failed"), _release_segments(retired, Mock(_lanes=lanes)):
-            assert not retired
-            raise RuntimeError("update failed")
-        assert not any(owners)
-
-
-def test_native_mixed_rounds_pause_for_evaluation_and_resume_at_committed_phase(
+def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attempt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from autospire.engine.rust_session import _library_filename
@@ -1505,52 +1487,52 @@ def test_native_mixed_rounds_pause_for_evaluation_and_resume_at_committed_phase(
     fields = read_config(repo / "configs/training/rloo-all-characters.yaml")
     fields.update(
         trainingSeed=4771, groupsPerRound=1, groupSize=2, rolloutConcurrency=2, rolloutBatchSize=2,
-        bootstrapRounds=1, rlooEveryRounds=3, gaeHorizon=4, rolloutCharacters=["Ironclad"], curriculum=None,
-        evaluation={"everyRounds": 3, "seeds": ["TESTPANEL"], "greedy": True},
+        rolloutCharacters=["Ironclad", "Silent"], curriculum=None,
+        evaluation={"everyRounds": 2, "seeds": ["TESTPANEL"], "greedy": True},
     )
-    experiment = tmp_path / "hybrid"
+    experiment = tmp_path / "full-runs"
     events: list[JSONValue] = []
-    for rounds in (5, 7):
-        if rounds == 7:
-            # An uncommitted capture occupies an attempt number without advancing the schedule.
-            (experiment / "rollouts/attempt-6").mkdir()
+    for rounds in (1, 3):
+        if rounds == 3:
+            # An uncommitted capture occupies an attempt number without advancing the rotation.
+            (experiment / "rollouts/attempt-2").mkdir()
         fields["rounds"] = rounds
         asyncio.run(train_configured_online(
             _default_model_config(), TrainingConfig.from_json(fields), experiment, emit=events.append, debug_validation=True,
         ))
 
     commits = _events_of_type(events, "rloo_round_committed")
-    assert [e["credit_mode"] for e in commits] == ["rloo", "gae", "gae", "rloo", "gae", "gae", "rloo"]
-    assert [e["optimizer_updates"] for e in commits] == list(range(1, 8))
-    assert [e["round"] for e in _events_of_type(events, "rloo_evaluation")] == [3, 6]
-    assert len(_events_of_type(events, "rloo_group")) == 3
-    assert load_checkpoint(experiment / "checkpoints", 7).metadata.optimizer_updates == 7
-    segments = {}
+    assert [e["optimizer_updates"] for e in commits] == [1, 2, 3]
+    assert [e["round"] for e in _events_of_type(events, "rloo_evaluation")] == [2, 2]
+    groups = _events_of_type(events, "rloo_group")
+    assert [str(group["character"]).split(".")[-1] for group in groups] == ["IRONCLAD", "SILENT", "IRONCLAD"]
+    assert [group["game_seed"] for group in groups] == [f"GRP-{4771:X}-{i}-1" for i in range(1, 4)]
+    checkpoint = load_checkpoint(experiment / "checkpoints", 3)
+    assert checkpoint.metadata.optimizer_updates == 3
+    assert checkpoint.metadata.curriculum_state is None
+    selections = 0
     for update in commits:
         metrics_path = Path(str(update["metrics"]))
         report = json.loads(metrics_path.read_bytes())
         attempt = json.loads((metrics_path.parent / "attempt.json").read_bytes())
-        assert (attempt["round"], attempt["credit_mode"]) == (update["round"], update["credit_mode"])
+        assert attempt["round"] == update["round"]
         assert report["behaviorOptimizerUpdates"] == report["learnerOptimizerUpdatesBefore"] == integer(update, "round") - 1
-        assert report["metrics"][0]["mode"] == update["credit_mode"]
         assert "policy_lag" not in update
-        if update["credit_mode"] == "gae":
-            segments[update["round"]] = rows = report["segments"]
-            assert sum(r["steps"] for r in rows) == 8
-            assert all(r["bootstrap_value"] is not None for r in rows)
-            assert report["summary"]["terminal_runs"] == 0
-            assert report["summary"]["credit_diagnostics"]["by_progress"]
-            assert not update["eligible_groups"]
-        else:
-            assert not report["segments"]
-            assert update["eligible_groups"] == 1
-    # The first games remain live across evaluation and RLOO. Only process restart discards them.
-    assert [s["run_id"] for s in segments[2]] == [s["run_id"] for s in segments[5]]
-    assert [s["history_steps"] for s in segments[5]] == [8, 8]
-    assert [s["history_steps"] for s in segments[6]] == [0, 0]
-    assert {s["seed"] for s in segments[6]}.isdisjoint(s["seed"] for s in segments[5])
-    assert not list((experiment / "rollouts/attempt-6").iterdir())
-    assert Path(str(commits[-1]["metrics"])).parent.name == "attempt-8"
+        assert update["eligible_groups"] == 1
+        summary = report["summary"]
+        assert summary["terminal_runs"] == summary["valid_runs"] == 2
+        assert summary["credit_diagnostics"]["by_progress"]
+        visible = summary["critic_visible"]
+        assert visible["stored_rows"] == visible["reused_rows"] == visible["compared_rows"] > 0
+        assert summary["critic_trunk_grad_ratio"] > 0
+        assert 0 <= summary["difference_grad_effective_ratio"] <= real(fields, "differenceGradCap") + 1e-5
+        assert summary["max_behavior_log_probability_error"] == report["metrics"][0]["maxBehaviorLogProbabilityError"]
+        assert summary["max_behavior_log_probability_error"] <= fields["behaviorLogProbabilityTolerance"]
+        assert set(summary["selection_action_counts"]) == {"select_one", "finish_selection", "cancel"}
+        selections += summary["selection_action_counts"]["select_one"]
+    assert selections > 0
+    assert not list((experiment / "rollouts/attempt-2").iterdir())
+    assert Path(str(commits[-1]["metrics"])).parent.name == "attempt-4"
 
 
 def test_native_six_character_experts_train_and_evaluate_with_fool(
@@ -1569,7 +1551,6 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     # Use fixed rotation to exercise every expert in both rounds, independent of the sampling seed.
     fields.update(
         rounds=2, trainingSeed=61782786, groupsPerRound=6, groupSize=2, rolloutConcurrency=6, rolloutBatchSize=6,
-        bootstrapRounds=1, rlooEveryRounds=2, gaeHorizon=8,
         curriculum={**json_object(fields["curriculum"], "curriculum"), "roleSampling": None},
         evaluation={"everyRounds": 2, "seeds": ["TEST6PANEL"], "greedy": True},
     )
@@ -1583,7 +1564,7 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     asyncio.run(train_configured_online(model, config, experiment, emit=events.append, debug_validation=True))
 
     commits = _events_of_type(events, "rloo_round_committed")
-    assert [event["credit_mode"] for event in commits] == ["rloo", "gae"]
+    assert [event["eligible_groups"] for event in commits] == [6, 6]
     for event in commits:
         openings = json_object(event["summary"], "summary")["by_opening"]
         assert isinstance(openings, list)
@@ -1598,46 +1579,3 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     series = RunStore(experiment).get_series(["six"])["six"]
     assert "愚者" in series["train_chars"]["floors"]
     assert series["eval_chars"]["愚者"]["steps"] == [2]
-
-
-def test_native_gae_rotates_only_on_new_games_and_bounds_bootstrap_batches(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from autospire.engine.rust_session import _library_filename
-    from autospire.torch_model.recipe_policy import RecipePolicy
-    from autospire.training.online import train_configured_online
-
-    repo = Path(__file__).resolve().parents[2]
-    if not (repo / "vendor/spire-sim/target/campaign/release" / _library_filename()).is_file():
-        pytest.skip("compiled Rust simulator not present")
-    monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-all-characters.yaml")
-    fields.update(
-        trainingSeed=5192, groupsPerRound=1, groupSize=2, rolloutConcurrency=1, rolloutBatchSize=1,
-        bootstrapRounds=0, rlooEveryRounds=0, gaeHorizon=1, rolloutCharacters=["Ironclad", "Silent"],
-        curriculum=None, evaluation=None, engine={**json_object(fields["engine"], "engine"), "decisionBudget": 2},
-    )
-    experiment = tmp_path / "segmented"
-    events: list[JSONValue] = []
-    widths = []
-    predict = RecipePolicy.bootstrap_values
-
-    def capture_width(self, boundaries, *, executor):
-        assert self._frozen_cache_valid and executor is not None
-        widths.append(len(boundaries))
-        return predict(self, boundaries, executor=executor)
-
-    monkeypatch.setattr(RecipePolicy, "bootstrap_values", capture_width)
-    for rounds, horizon in [(2, 1), (3, 5)]:
-        fields.update(rounds=rounds, gaeHorizon=horizon)
-        asyncio.run(train_configured_online(
-            _default_model_config(), TrainingConfig.from_json(fields), experiment, emit=events.append, debug_validation=True,
-        ))
-    commits = _events_of_type(events, "rloo_round_committed")
-    first, second, third = [json.loads(Path(str(e["metrics"])).read_bytes())["segments"] for e in commits]
-    assert first[0]["run_id"] == second[0]["run_id"]
-    assert second[0]["budget_exhausted"] and not second[0]["terminal"]
-    assert all(not r["terminal"] and r["bootstrap_value"] is not None for r in third)
-    assert [r["character"].upper().split(".")[-1] for r in third] == ["SILENT", "IRONCLAD", "SILENT"]
-    assert widths == [1] * 5
-    assert json_object(commits[-1]["summary"], "summary")["budget_exhausted"] == 2

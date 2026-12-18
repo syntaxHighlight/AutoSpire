@@ -64,7 +64,6 @@ class CurriculumState:
     _evaluation_size: int
     _training_seed: int
     _characters: tuple[_CharacterProgress, ...]
-    _gae_openings: int = 0
 
     @classmethod
     def initial(cls, configuration: TrainingConfig) -> Self:
@@ -85,10 +84,6 @@ class CurriculumState:
     def targets(self, round_number: int, groups: int) -> tuple[RunTarget, ...]:
         """Assign targets to a round's fresh groups using one-based round numbers."""
         return tuple(islice(self._targets(round_number, (round_number - 1) * groups), groups))
-
-    def segment_targets(self, round_number: int) -> Iterator[RunTarget]:
-        """Consume a target only when a new game opens, never when one resumes."""
-        return self._targets(round_number, self._gae_openings)
 
     def _targets(self, round_number: int, start: int) -> Iterator[RunTarget]:
         role_count = len(self._characters)
@@ -154,16 +149,6 @@ class CurriculumState:
 
     def observe(self, groups: Iterable[CurriculumObservation]) -> Self:
         """A complete RLOO group provides both an assignment and an outcome."""
-        return self._observe(groups, grouped=True)
-
-    def observe_segments(self, openings: list[RunTarget], completed: Iterable[CurriculumObservation]) -> Self:
-        """Starts and completions can be separated by arbitrarily many updates."""
-        assigned = self.observe(CurriculumObservation(target, 0, 0) for target in openings)
-        state = assigned._observe(completed, grouped=False)
-        return replace(state, _gae_openings=self._gae_openings + len(openings))
-
-    def _observe(self, groups: Iterable[CurriculumObservation], *, grouped: bool) -> Self:
-        minimum = 2 if grouped else 1
         settings = self._settings
         if settings is None:
             return self
@@ -176,7 +161,7 @@ class CurriculumState:
         group_number = sum(progress.assigned_groups for progress in characters)
         sampling = settings.role_sampling
         for group in groups:
-            if sampling is None and group.verified < minimum:
+            if sampling is None and group.verified < 2:
                 continue
             target = group.target
             role = roles[target.character.upper().removeprefix("CHARACTER.")]
@@ -185,23 +170,23 @@ class CurriculumState:
             level = target.ascension - self._initial_ascension
             assert 0 <= level < len(progress.outcomes) and 0 <= group.wins <= group.verified
             outcomes = progress.outcomes
-            if group.verified >= minimum:
+            if group.verified >= 2:
                 recent = (*outcomes[level], (group.wins, group.verified))[-_RECENT_GROUPS:]
                 outcomes = (*outcomes[:level], recent, *outcomes[level + 1:])
             if sampling is None:
                 characters[role] = replace(progress, outcomes=outcomes)
             else:
-                group_number += int(grouped)
+                group_number += 1
                 history = progress.floor_history
                 if (
-                    group.verified >= minimum and group.mean_floors is not None
+                    group.verified >= 2 and group.mean_floors is not None
                     and target.ascension == progress.target.ascension
                 ):
                     recent_floors = (*history[-1], group.mean_floors)[-2 * sampling.groups_per_window:]
                     history = (*history[:-1], recent_floors)
                 characters[role] = replace(
-                    progress, outcomes=outcomes, assigned_groups=progress.assigned_groups + int(grouped),
-                    last_group=group_number if grouped else progress.last_group,
+                    progress, outcomes=outcomes, assigned_groups=progress.assigned_groups + 1,
+                    last_group=group_number,
                     floor_history=history,
                 )
         return replace(self, _characters=tuple(characters))
@@ -241,9 +226,8 @@ class CurriculumState:
 
     def to_json(self) -> JSONObject:
         if self._settings is None:
-            return {"gaeOpenings": self._gae_openings}
+            return {}
         data: JSONObject = {
-            "gaeOpenings": self._gae_openings,
             "progress": self.progress_json(),
             "observations": {
                 progress.target.character: {
@@ -269,10 +253,10 @@ class CurriculumState:
 
     @classmethod
     def from_json(cls, configuration: TrainingConfig, data: JSONObject) -> Self:
-        state = replace(cls.initial(configuration), _gae_openings=integer(data, "gaeOpenings", minimum=0))
+        state = cls.initial(configuration)
         settings = state._settings
         if settings is None:
-            if data.keys() - {"gaeOpenings"}:
+            if data:
                 raise ValueError("Fixed training cannot restore curriculum progress")
             return state
         progress = json_object(data.get("progress"), "curriculum.progress")
@@ -304,7 +288,7 @@ class CurriculumState:
                 groups: list[tuple[int, int]] = []
                 for group in window:
                     counts = json_object(group, f"curriculum.observations.{character}.{level}")
-                    verified = integer(counts, "verified", minimum=1)
+                    verified = integer(counts, "verified", minimum=2)
                     wins = integer(counts, "wins", minimum=0)
                     if wins > verified:
                         raise ValueError(f"Checkpoint curriculum wins exceed verified runs for {character} ascension {level}")

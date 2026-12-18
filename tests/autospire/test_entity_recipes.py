@@ -4,6 +4,7 @@ from struct import pack
 
 import numpy as np
 import pytest
+from protobuf import Oneof
 
 from autospire import public_decision_pb as wire
 from autospire.recipes import (
@@ -235,7 +236,9 @@ def _reuse_pair(*, packed: bool = False) -> tuple[DecisionRecipes, wire.Decision
         reused_rows=[wire.RecipeReuse(after_start=1, before_start=1, row_count=2),
                      wire.RecipeReuse(after_start=4, before_start=3, row_count=2)],
         relations=[wire.RecipeRelation(source=3, target=5, kind="edge")],
-        routes=wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(rows=[5], minimum=1, maximum=1)),
+        routes=wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="select_one", operands=[
+            wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=5)),
+        ])]),
     )
     return base, patch
 
@@ -248,8 +251,8 @@ def test_reused_rows_borrow_leaf_buffers_across_multiple_decisions(packed: bool)
     assert patched.entities.row_count == 6
     assert [part.indices.tolist() for part in patched.entities.parts] == [[6], [1, 2], [7], [3, 4]]
     assert patched.relations[0].target == 5
-    assert patched.routes is not None and patched.routes.choice is not None
-    assert patched.routes.choice.rows == (5,)
+    assert patched.routes is not None
+    assert patched.routes.actions[0].operands[0].value == 5
 
     original, = base.entities.parts
     weighted = patched.entities.parts[1]

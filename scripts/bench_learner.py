@@ -72,13 +72,12 @@ class StageTimer:
         for method, label in (
             ("_prepare", "prepare"),
             ("_plan_recipe_update", "plan"),
-            ("_gae_credit", "targets"),
+            ("_frozen_credit", "targets"),
             ("build_policy_advantages", "advantages"),
             ("compute_policy_scales", "scales"),
             ("_zero_all_grads", "zero_grad"),
             ("_compute_update", "update"),
-            ("_cohort_critic_backward", "critic"),
-            ("_differentiate_device_batch", "actor"),
+            ("_differentiate_device_batch", "joint"),
             ("_read_metrics", "read_metrics"),
             ("_validate_and_publish", "publish"),
         ):
@@ -108,6 +107,12 @@ def replay(model, optimizer, groups, kwargs, path, factors, sync_stages):
     gradient_bytes = 4 * sum(p.numel() for p in model.parameters() if p.requires_grad)
     memory = model.training_memory(rloo.memory_active(), gradient_bytes)
     plan = RecipeTrainingMemory.plan_scenes
+    # Each actual update retires the visible rows before backward. Retain a
+    # host snapshot only in this diagnostic and restore it outside the timer.
+    visible = kwargs["visible_round"]
+    visible.wait()
+    rows = visible.rows[:visible.used].cpu()
+    spans = visible._spans.copy()
     reference = None
     cases = []
 
@@ -116,6 +121,12 @@ def replay(model, optimizer, groups, kwargs, path, factors, sync_stages):
         if ema is not None:
             model.load_scene_ema_parameters(ema)
         optimizer.load_state_tensors(opt)
+        if not len(visible.rows):
+            visible.begin()
+            visible.rows[:len(rows)].copy_(rows)
+            visible.used = len(rows)
+            visible._spans.update(spans)
+            visible.seal()
 
     def trial(scale, *, audit=False, synchronize=False):
         nonlocal reference
@@ -147,7 +158,17 @@ def replay(model, optimizer, groups, kwargs, path, factors, sync_stages):
             reference = delta
         row = dict(
             scale=scale,
-            credit_mode=result.mode,
+            actor_gradient_norm=result.actor_gradient_norm,
+            actor_gradient_clip_scale=result.actor_gradient_clip_scale,
+            critic_gradient_norm=result.critic_gradient_norm,
+            critic_gradient_clip_scale=result.critic_gradient_clip_scale,
+            critic_trunk_grad_cos=result.critic_trunk_grad_cos,
+            critic_trunk_grad_ratio=result.critic_trunk_grad_ratio,
+            difference_grad_cos=result.difference_grad_cos,
+            difference_grad_conflict_fraction=result.difference_grad_conflict_fraction,
+            difference_grad_raw_ratio=result.difference_grad_raw_ratio,
+            difference_grad_effective_ratio=result.difference_grad_effective_ratio,
+            critic_visible=visible.metrics(),
             start=start,
             end=end,
             seconds=end - start,
@@ -166,8 +187,6 @@ def replay(model, optimizer, groups, kwargs, path, factors, sync_stages):
             delta_relative=((delta - reference).norm() / reference.norm()).item(),
             cosine=torch.nn.functional.cosine_similarity(delta, reference, dim=0).item(),
         )
-        if (visible := kwargs.get("visible_round")) is not None:
-            row["critic_visible"] = visible.metrics()
         cases.append(row)
         save(path / f"trial-{len(cases):02}.json", row)
         return row
@@ -218,8 +237,8 @@ def profile_batch(path):
                 activities=len(spans),
                 kernel_count=sum(not name.startswith(("Memcpy", "Memset")) for name in cuda_names),
                 cat_calls=sum(e.name == "aten::cat" for e in events),
-                logical_groups=len(kwargs["pcgrad_stops"]) + 1,
-                decisions=sum(len(block.positions) for block in args[0]),
+                blocks=len(args[0].blocks),
+                decisions=sum(len(block.positions) for block in args[0].blocks),
                 covered_us=covered,
                 span_us=end - spans[0][0] if spans else None,
                 under_5us=sum(b - a < 5 for a, b in spans),
@@ -232,7 +251,7 @@ def profile_batch(path):
     return patch.object(rloo, "_differentiate_device_batch", measured)
 
 
-async def run(path, seed, groups, factors, sync_stages, mode="rloo"):
+async def run(path, seed, groups, factors, sync_stages):
     train = online.train_rloo
     index = 0
 
@@ -252,8 +271,6 @@ async def run(path, seed, groups, factors, sync_stages, mode="rloo"):
         trainingSeed=seed,
         rounds=2,
         groupsPerRound=groups,
-        bootstrapRounds=0,
-        rlooEveryRounds=int(mode == "rloo"),
         rolloutConcurrency=64,
         onlineMaximumInFlight=64,
         rolloutBatchSize=32,
@@ -273,7 +290,6 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--groups", type=int, default=16)
     parser.add_argument("--factors", type=int, nargs="+", default=[1, 2, 4, 8, 16])
-    parser.add_argument("--mode", choices=("rloo", "gae"), default="rloo")
     parser.add_argument("--sync-stages", action="store_true", help="add a separate synchronized stage breakdown")
     args = parser.parse_args()
-    asyncio.run(run(args.output, args.seed, args.groups, args.factors, args.sync_stages, args.mode))
+    asyncio.run(run(args.output, args.seed, args.groups, args.factors, args.sync_stages))

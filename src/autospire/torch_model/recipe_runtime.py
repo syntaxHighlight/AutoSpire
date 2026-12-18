@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
-from queue import SimpleQueue
+from functools import partial
 from time import perf_counter
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Self, cast
@@ -23,38 +23,22 @@ from autospire.engine.transport import EngineError
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject
 from autospire.recipes import DecisionRecipes, RecipeError
-from autospire.representation.recipe_steps import (
-    PreparedRecipeDecision,
-    RecipeChoiceToken,
-    RecipeSelection,
-    RecipeStep,
-)
+from autospire.representation.recipe_steps import PreparedRecipeDecision, RecipeStep
 from autospire.representation.symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
 from kernels.torch_device import DeviceExecutor, default_device
 
 from .actor_graph import ActorGraphs, InFlight, StaticRoot
 from .history import CausalCache
-from .recipe_policy import (
-    PreparedPrefixes,
-    PreparedRootBatch,
-    RecipePolicy,
-    RecipePolicyDecision,
-    RecipePrefixRequest,
-    split_rng_key,
-)
+from .recipe_policy import PreparedRootBatch, RecipePolicy, draw_key
 
 if TYPE_CHECKING:
-    from autospire.engine.session import RecipeChoicePrefix
     from autospire.representation.scene_layout import SceneLayout
-    from autospire.rollouts.recipe_collection import PreparedRoot, RecipePrefixPublisher
+    from autospire.rollouts.recipe_collection import PreparedRoot
 
     from .visible_round import VisibleRound
 
-type BatchItem = tuple[
-    str, DecisionRecipes, Sequence[RecipeStep], int,
-    Callable[[tuple[int, ...], int | None], RecipeChoicePrefix], str,
-]
-type Choice = tuple[int, RecipeSelection, float, PreparedRecipeDecision]
+type BatchItem = tuple[str, DecisionRecipes, Sequence[RecipeStep], int, str]
+type Choice = tuple[int, float, PreparedRecipeDecision]
 
 
 def recipe_policy(
@@ -94,23 +78,16 @@ class _RootInputs:
 
 
 @dataclass(frozen=True, slots=True)
-class _PrefixInputs:
-    state: RecipePolicyDecision
-    ordinal: int
-    prefix: RecipeChoicePrefix
-
-
-@dataclass(frozen=True, slots=True)
 class _Draw:
-    token: RecipeChoiceToken
+    ordinal: int
     logp: float
-    next_key: int
-    state: RecipePolicyDecision
+    prepared: PreparedRecipeDecision
+    history: CausalCache | None = None
 
 
 @dataclass(slots=True)
 class _Request:
-    inputs: _PendingRoot | _RootInputs | _PrefixInputs
+    inputs: _PendingRoot | _RootInputs
     key: int
     work: int
     queued: float
@@ -141,12 +118,10 @@ def _timed[Result, *Args](work: Callable[[*Args], Result], *args: *Args) -> tupl
 
 @dataclass(slots=True)
 class _PreparedBatch:
-    roots: list[tuple[int, _RootInputs, int, int]]
-    prefixes: list[tuple[int, int, RecipePrefixRequest]]
-    root_plan: PreparedRootBatch | None
-    prefix_plan: PreparedPrefixes | None
+    roots: list[_RootInputs]
+    draws: list[int]
+    root_plan: PreparedRootBatch
     root_seconds: float
-    prefix_error: EngineError | RecipeError | None = None
     static: StaticRoot | None = None
     launched: Future[tuple[InFlight | None, float]] | None = None
     launch_started: float | None = None
@@ -204,7 +179,6 @@ class RecipeActor:
         self._prepare_executor = ThreadPoolExecutor(
             max_workers=self._prepare_workers, thread_name_prefix="autospire-prepare",
         )
-        self._prefix_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="autospire-prefix")
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._ready = ready_queue()
@@ -273,10 +247,7 @@ class RecipeActor:
             try:
                 self._executor.shutdown()
             finally:
-                try:
-                    self._prefix_executor.shutdown()
-                finally:
-                    self._prepare_executor.shutdown()
+                self._prepare_executor.shutdown()
 
     async def run[Result](self, work: Callable[[], Result]) -> Result:
         return await asyncio.get_running_loop().run_in_executor(self._executor, work)
@@ -290,7 +261,7 @@ class RecipeActor:
 
     async def __call__(
         self, run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
-        publish_prefix: RecipePrefixPublisher, *, character: str | None = None, prepared: PreparedRoot | None = None,
+        *, character: str | None = None, prepared: PreparedRoot | None = None,
     ) -> Choice:
         pending = self._enqueue_root(run_id, decision, steps, seed, character, prepared)
         if self.graphs is None:
@@ -306,37 +277,12 @@ class RecipeActor:
                         await asyncio.shield(pending)
                 pending.result()
                 raise
-        return await self._complete_choice(run_id, len(steps), root, publish_prefix)
+        return self._complete_choice(run_id, len(steps), root)
 
-    async def _complete_choice(
-        self, run_id: str, position: int, root: _Draw, publish_prefix: RecipePrefixPublisher,
-    ) -> Choice:
-        ordinal, probability, state = root.token, root.logp, root.state
-        assert isinstance(ordinal, int)
-        selection: RecipeSelection = None
-        if state.choices[ordinal] is not None:
-            key = root.next_key
-            prefix = await publish_prefix(ordinal, (), None)
-            while True:
-                if len(prefix.legal) == 1:
-                    # Preserve the draw stream and the native publication trace.
-                    with self._lock:
-                        self._forced_prefixes += 1
-                    key, _ = split_rng_key(key)
-                    token = prefix.legal[0]
-                else:
-                    draw = await self._draw(_PrefixInputs(state, ordinal, prefix), key, 1)
-                    probability += draw.logp
-                    key, token = draw.next_key, draw.token
-                if token == "submit":
-                    selection = prefix.selection
-                    break
-                if token == "cancel":
-                    break
-                prefix = await publish_prefix(ordinal, prefix.selection, token)
+    def _complete_choice(self, run_id: str, position: int, root: _Draw) -> Choice:
         with self._lock:
-            self._histories[run_id] = position, state.history
-        return ordinal, selection, probability, state.prepared
+            self._histories[run_id] = position, root.history
+        return root.ordinal, root.logp, root.prepared
 
     @property
     def batch_width(self) -> int:
@@ -353,33 +299,6 @@ class RecipeActor:
     @property
     def batch_wait_seconds(self) -> float:
         return self._wait_seconds
-
-    async def prime_histories(self, histories: Sequence[tuple[str, Sequence[RecipeStep]]]) -> None:
-        """Rebuild paused games with this round's frozen weights before accepting roots."""
-        graphs = self.graphs
-        if graphs is None or not histories:
-            return
-        names, prefixes = zip(*histories, strict=True)
-        with self._lock:
-            slots = [self._free.pop() for _ in names]
-            self._slots.update(zip(names, slots, strict=True))
-
-        @torch.inference_mode()
-        def prime() -> None:
-            vectors = self.model._settled_vectors([step for prefix in prefixes for step in prefix])
-            caches = self.model.history.extend_recurrent_packed(
-                [None] * len(slots), vectors, [len(prefix) for prefix in prefixes],
-            )
-            graphs.pool.prime(slots, caches)
-
-        try:
-            await self.run(prime)
-        except BaseException:
-            for name in names:
-                self.finish(name)
-            raise
-        with self._lock:
-            self._histories.update((name, (len(prefix), None)) for name, prefix in histories)
 
     def _build_root_inputs(
         self, run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep],
@@ -412,128 +331,50 @@ class RecipeActor:
         inputs, work = self._build_root_inputs(run_id, decision, steps, character, prepared)
         return self._enqueue(inputs, seed, work)
 
-    def _draw_sync(self, inputs: _PendingRoot | _RootInputs | _PrefixInputs, key: int, work: int) -> _Draw:
-        completed: SimpleQueue[_Draw | Exception] = SimpleQueue()
-        self._enqueue_callback(inputs, key, work, completed.put, completed.put)
-        outcome = completed.get()
-        if isinstance(outcome, Exception):
-            raise outcome
-        return outcome
-
-    def choose_sync(
-        self, run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
-        publish_prefix: Callable[[tuple[int, ...], int | None], RecipeChoicePrefix], *, character: str,
-    ) -> Choice:
-        """The native lane owns preparation, prefix publication and settlement on its worker."""
-        layout = steps[-1].after_scene if steps and steps[-1].after is decision else None
-        prepared = self.prepare_root(decision, layout, character)
-        inputs, work = self._build_root_inputs(run_id, decision, steps, character, prepared)
-        root = self._draw_sync(inputs, seed, work)
-        ordinal = root.token
-        assert isinstance(ordinal, int)
-        return self._complete_native_sync((run_id, decision, steps, seed, publish_prefix, character), root, ordinal)
-
-    def _complete_native_sync(self, item: BatchItem, root: _Draw, ordinal: int) -> Choice:
-        name, _, steps, _, publish, _ = item
-        probability, state = root.logp, root.state
-        selection: RecipeSelection = None
-        if state.choices[ordinal] is not None:
-            key = root.next_key
-            prefix = publish((), None)
-            while True:
-                if len(prefix.legal) == 1:
-                    with self._lock:
-                        self._forced_prefixes += 1
-                    key, _ = split_rng_key(key)
-                    token: RecipeChoiceToken = prefix.legal[0]
-                else:
-                    draw = self._draw_sync(_PrefixInputs(state, ordinal, prefix), key, 1)
-                    probability += draw.logp
-                    key, token = draw.next_key, draw.token
-                if token == "submit":
-                    selection = prefix.selection
-                    break
-                if token == "cancel":
-                    break
-                prefix = publish(prefix.selection, token)
-        with self._lock:
-            self._histories[name] = len(steps), state.history
-        return ordinal, selection, probability, state.prepared
-
     def submit_roots(
         self,
         items: Sequence[BatchItem],
         prepared: Sequence[PreparedRoot],
         *,
         on_roots: Callable[[list[tuple[int, Choice | str]]], None],
-        on_prefixes_done: Callable[[list[tuple[int, Choice | str]]], None],
         on_error: Callable[[Exception], None],
     ) -> None:
-        """Deliver plain roots immediately and finish once every item has settled."""
-        state_lock = threading.Lock()
-        remaining = len(items)
-        prefix_results: list[tuple[int, Choice | str]] = []
-
-        def complete(prefix: tuple[int, Choice | str] | None = None) -> None:
-            nonlocal remaining
-            with state_lock:
-                if prefix is not None:
-                    prefix_results.append(prefix)
-                remaining -= 1
-                done = remaining == 0
-            if done:
-                on_prefixes_done(prefix_results)
-
-        def run_prefix(index: int, root: _Draw, ordinal: int) -> None:
-            try:
-                choice: Choice | str = self._complete_native_sync(items[index], root, ordinal)
-            except (EngineError, RecipeError) as error:
-                complete((index, str(error)))
-            except Exception as error:  # noqa: BLE001 - Report the failure to the collector.
-                on_error(error)
-                complete()
-            else:
-                complete((index, choice))
-
-        def handle_root_result(index: int, root: _Draw) -> None:
-            ordinal = root.token
-            assert isinstance(ordinal, int)
-            if root.state.choices[ordinal] is not None:
-                self._prefix_executor.submit(run_prefix, index, root, ordinal)
-                return
-            name, _, steps, *_ = items[index]
-            with self._lock:
-                self._histories[name] = len(steps), root.state.history
-            on_roots([(index, (ordinal, None, root.logp, root.state.prepared))])
-            complete()
-
-        def handle_root_error(index: int, error: Exception) -> None:
-            if isinstance(error, (EngineError, RecipeError)):
-                on_roots([(index, str(error))])
-            else:
-                on_error(error)
-            complete()
-
+        """Deliver all rows once, even when the scheduler splits a submission across batches."""
+        results: list[tuple[int, Choice | str]] = []
         requests: list[_Request] = []
-        immediate_ready: list[tuple[int, Choice | str]] = []
-        for i, ((name, decision, steps, seed, _, character), prep) in enumerate(zip(items, prepared, strict=True)):
+        failure: Exception | None = None
+
+        # Only the scheduler thread delivers queued requests. Any immediate
+        # errors have already been recorded when it receives this submission.
+        def complete(index: int, result: _Draw | Exception) -> None:
+            nonlocal failure
+            if isinstance(result, _Draw):
+                name, _, steps, *_ = items[index]
+                results.append((index, self._complete_choice(name, len(steps), result)))
+            else:
+                if failure is None and not isinstance(result, (EngineError, RecipeError)):
+                    failure = result
+                results.append((index, str(result)))
+            if len(results) == len(items):
+                if failure is not None:
+                    on_error(failure)
+                else:
+                    on_roots(results)
+
+        for i, ((name, decision, steps, seed, character), prep) in enumerate(zip(items, prepared, strict=True)):
             try:
                 inputs, work = self._build_root_inputs(name, decision, steps, character, prep)
-                requests.append(_Request(
-                    inputs, seed, work, perf_counter(),
-                    lambda draw, idx=i: handle_root_result(idx, draw),
-                    lambda err, idx=i: handle_root_error(idx, err),
-                    _never_cancelled,
-                ))
             except (EngineError, RecipeError) as error:
-                immediate_ready.append((i, str(error)))
+                results.append((i, str(error)))
+                continue
+            callback = partial(complete, i)
+            requests.append(_Request(inputs, seed, work, perf_counter(), callback, callback, _never_cancelled))
+        if requests:
+            self._queue_requests(requests)
+        else:
+            on_roots(results)
 
-        if immediate_ready:
-            on_roots(immediate_ready)
-            remaining -= len(immediate_ready)
-        if not requests:
-            on_prefixes_done([])
-            return
+    def _queue_requests(self, requests: Sequence[_Request]) -> None:
         with self._cond:
             for task in requests:
                 self._pending[id(task)] = task
@@ -543,39 +384,18 @@ class RecipeActor:
             self._event_gen += 1
             self._cond.notify_all()
 
-    async def _draw(self, inputs: _PendingRoot | _RootInputs | _PrefixInputs, key: int, work: int) -> _Draw:
-        return await self._enqueue(inputs, key, work)
-
-    def _enqueue_callback(
-        self,
-        inputs: _PendingRoot | _RootInputs | _PrefixInputs,
-        key: int,
-        work: int,
-        on_result: Callable[[_Draw], object],
-        on_error: Callable[[Exception], object],
-        is_cancelled: Callable[[], bool] = _never_cancelled,
-    ) -> _Request:
-        task = _Request(inputs, key, work, perf_counter(), on_result, on_error, is_cancelled)
-        with self._cond:
-            self._pending[id(task)] = task
-            self._peak_ready = max(self._peak_ready, len(self._pending))
-            if self._ready is not None:
-                self._ready.push(id(task), work, task.queued)
-            self._event_gen += 1
-            self._cond.notify_all()
-        return task
-
     def _enqueue(
-        self, inputs: _PendingRoot | _RootInputs | _PrefixInputs, key: int, work: int,
+        self, inputs: _PendingRoot | _RootInputs, key: int, work: int,
     ) -> asyncio.Future[_Draw]:
         loop = asyncio.get_running_loop()
         future: asyncio.Future[_Draw] = loop.create_future()
-        self._enqueue_callback(
-            inputs, key, work,
+        request = _Request(
+            inputs, key, work, perf_counter(),
             lambda draw: loop.call_soon_threadsafe(_set_future_result, future, draw),
             lambda error: loop.call_soon_threadsafe(_set_future_exception, future, error),
             future.cancelled,
         )
+        self._queue_requests((request,))
         return future
 
     def finish(self, run_id: str) -> None:
@@ -601,8 +421,6 @@ class RecipeActor:
     def _metrics_locked(self) -> JSONObject:
         requests = sum(width * count for width, count in self._batches.items())
         return {
-            "prefix_requests": self._prefix_requests + self._forced_prefixes,
-            "forced_prefixes": self._forced_prefixes,
             "batches": self._batches.total(), "requests": requests,
             "batch_triggers": dict(self._triggers),
             "batch_widths": {str(width): count for width, count in sorted(self._batches.items())},
@@ -622,7 +440,6 @@ class RecipeActor:
         self._batches.clear()
         self._triggers.clear()
         self._peak_ready = len(self._pending)
-        self._prefix_requests = self._forced_prefixes = 0
         self._root_service = self._settled_service = self._sample_service = 0.0
         self._settled_overlap = 0.0
         self._settled_await = self._wait_total = self._device_total = 0.0
@@ -656,154 +473,112 @@ class RecipeActor:
     def _prepare_batch(self, batch: Sequence[_Request]) -> _PreparedBatch:
         root_seconds = 0.0
         roots = []
-        prefixes: list[tuple[int, int, RecipePrefixRequest]] = []
+        draws = []
         active = []
         lengths = []
         flat_steps: list[RecipeStep] = []
-        for index, item in enumerate(batch):
+        for item in batch:
             inputs = item.inputs
             if isinstance(inputs, _PendingRoot):
                 prepared, elapsed = self.prepare_root(inputs.decision, inputs.layout, inputs.character)
                 inputs = _RootInputs(prepared, inputs.history, inputs.unsettled, inputs.slot)
                 root_seconds += elapsed
-            next_key, draw = split_rng_key(item.key)
-            if isinstance(inputs, _RootInputs):
-                if inputs.unsettled:
-                    active.append(len(roots))
-                    lengths.append(len(inputs.unsettled))
-                    flat_steps.extend(inputs.unsettled)
-                roots.append((index, inputs, next_key, draw))
-            else:
-                prefix = inputs.prefix
-                prefixes.append((index, next_key, (inputs.state, inputs.ordinal, prefix.selection, prefix.legal, draw)))
-        root_plan = prefix_plan = static = None
-        if roots:
-            resident = roots[0][1].slot is not None
-            root_items = [item.prepared for _, item, _, _ in roots]
-            root_draws = [draw for _, _, _, draw in roots]
-            # The static history kernel accepts at most one new step per slot.
-            # A resumed GAE segment carries its whole conditioning prefix.
-            if resident and max(lengths, default=0) <= 1:
-                raw_settled = (active, lengths, flat_steps) if active else None
-                root_plan = self.model.prepare_root_batch(
-                    root_items, root_draws, None, resident=True, raw_settled=raw_settled,
-                )
-                assert self.graphs is not None
-                slots = [item.slot for _, item, _, _ in roots if item.slot is not None]
-                assert len(slots) == len(roots)
-                if self._greedy:
-                    root_plan.sampling.uniforms.fill(-1.0)
-                static = self.graphs.prepare(root_plan, slots)
-            if static is None:
-                # Keep capacity misses on the packing worker too.
-                settled = (active, lengths, self.model.prepare_settled_steps(flat_steps)) if active else None
-                root_plan = self.model.prepare_root_batch(root_items, root_draws, settled, resident=False)
-        if prefixes:
-            try:
-                prefix_plan = self.model.prepare_prefixes([request for _, _, request in prefixes])
-            except (EngineError, RecipeError) as error:
-                if not roots:
-                    raise
-                # Keep the valid root plan. Fail the prefix rows after root readback.
-                return _PreparedBatch(roots, prefixes, root_plan, None, root_seconds, error, static)
-        return _PreparedBatch(roots, prefixes, root_plan, prefix_plan, root_seconds, static=static)
-
-    @staticmethod
-    def _publish_roots(rows: list[tuple[_Request, _Draw]]) -> None:
-        for item, draw in rows:
-            item.deliver(draw)
+            if inputs.unsettled:
+                active.append(len(roots))
+                lengths.append(len(inputs.unsettled))
+                flat_steps.extend(inputs.unsettled)
+            roots.append(inputs)
+            draws.append(draw_key(item.key))
+        root_items = [item.prepared for item in roots]
+        # The static history kernel accepts at most one new step per slot.
+        if roots[0].slot is not None and max(lengths, default=0) <= 1:
+            raw_settled = (active, lengths, flat_steps) if active else None
+            root_plan = self.model.prepare_root_batch(root_items, draws, None, resident=True, raw_settled=raw_settled)
+            assert self.graphs is not None
+            slots = [item.slot for item in roots if item.slot is not None]
+            assert len(slots) == len(roots)
+            if self._greedy:
+                root_plan.sampling.uniforms.fill(-1.0)
+            static = self.graphs.prepare(root_plan, slots)
+            if static is not None:
+                return _PreparedBatch(roots, draws, root_plan, root_seconds, static)
+        # Keep capacity misses on the packing worker too.
+        settled = (active, lengths, self.model.prepare_settled_steps(flat_steps)) if active else None
+        root_plan = self.model.prepare_root_batch(root_items, draws, settled, resident=False)
+        return _PreparedBatch(roots, draws, root_plan, root_seconds)
 
     @torch.inference_mode()
     def _sample(
         self, batch: Sequence[_Request], prepared: _PreparedBatch,
         *, mark: Callable[[str], None] | None = None,
     ) -> list[_Draw]:
-        roots, prefixes, packed = prepared.roots, prepared.prefixes, prepared.root_plan
-        results: dict[int, _Draw] = {}
-        if roots:
-            assert packed is not None
-            items = tuple(item.prepared for _, item, _, _ in roots)
-            samples = None
-            if prepared.launched is not None:
-                assert self.graphs is not None
-                flight, service = prepared.launched.result()
-                with self._lock:
-                    self._sample_service += service
-                if flight is not None:
-                    samples = self.graphs.finish(flight)
-            elif prepared.static is not None:
-                assert self.graphs is not None
-                samples = self.graphs.sample(prepared.static, packed, items, self.visible_round)
-            if samples is not None:
-                if mark is not None:
-                    mark("whole_actor")
-                for (index, _, next_key, _), (ordinal, logp, state) in zip(roots, samples, strict=True):
-                    results[index] = _Draw(ordinal, logp, next_key, state)
-            else:
-                raw_histories = tuple(item.history for _, item, _, _ in roots)
-                packed = packed.bind(self.model.device)
-                readouts = None
-                if roots[0][1].slot is not None:
-                    assert self.graphs is not None
-                    pool = self.graphs.pool
-                    slots = torch.tensor(
-                        [item.slot for _, item, _, _ in roots], device=self.model.device, dtype=torch.int32,
-                    )
-                    histories = raw_histories
-                    if packed.settled is None:
-                        readouts = pool.read(slots)
-                    else:
-                        active_ids, lengths, previous = packed.settled
-                        vectors = self.model._encode_settled_vectors(previous, packed.history)
-                        readouts = pool.advance_packed(slots, vectors, active_ids, lengths)
-                elif packed.settled is not None:
-                    active_ids, lengths, prepared_settled = packed.settled
-                    histories = self.model._advance_histories_prepared(
-                        raw_histories, active_ids, lengths, prepared_settled, packed.history,
-                    )
-                else:
-                    histories = raw_histories
-                if mark is not None:
-                    mark("history")
-                decisions = self.model.decisions(items, histories, root=packed, readouts=readouts)
-                if self.visible_round is not None:
-                    self.visible_round.append_context(
-                        items, decisions[0]._packed_context, [(d._out_start, d._out_stop) for d in decisions],
-                    )
-                if mark is not None:
-                    mark("root")
-                ordinals_arr, root_logps = self.model.sample_roots_arrays(
-                    decisions, tuple(draw for _, _, _, draw in roots), prepared=packed.sampling, greedy=self._greedy,
-                )
-                if mark is not None:
-                    mark("root_sample")
-                # One device fence. Float32 represents every integer through 2**24.
-                if ordinals_arr.is_cuda and packed.sampling.width <= 2**24:
-                    ordinal_values, logp_values = torch.stack((ordinals_arr.float(), root_logps)).cpu().tolist()
-                else:
-                    ordinal_values = ordinals_arr.cpu().tolist()
-                    logp_values = root_logps.cpu().tolist()
-                if mark is not None:
-                    mark("root_readback")
-                for (index, _, next_key, _), ordinal_val, logp_val, state in zip(
-                    roots, ordinal_values, logp_values, decisions, strict=True,
-                ):
-                    results[index] = _Draw(int(ordinal_val), float(logp_val), next_key, state)
-        if prefixes:
-            if roots:
-                rows = [(batch[i], draw) for i, draw in results.items()]
-                self._publish_roots(rows)
-            if prepared.prefix_error is not None:
-                raise prepared.prefix_error
-            prefix_requests = tuple(request for _, _, request in prefixes)
-            prefix_samples = self.model.sample_prefixes_host(
-                prefix_requests, prepared=prepared.prefix_plan, greedy=self._greedy,
-            )
+        roots, packed = prepared.roots, prepared.root_plan
+        items = tuple(item.prepared for item in roots)
+        samples = None
+        if prepared.launched is not None:
+            assert self.graphs is not None
+            flight, service = prepared.launched.result()
+            with self._lock:
+                self._sample_service += service
+            if flight is not None:
+                samples = self.graphs.finish(flight)
+        elif prepared.static is not None:
+            assert self.graphs is not None
+            samples = self.graphs.sample(prepared.static, items, self.visible_round)
+        if samples is not None:
             if mark is not None:
-                mark("prefix_sample_with_probability_readback")
-            for (index, next_key, request), (token, logp_val) in zip(prefixes, prefix_samples, strict=True):
-                results[index] = _Draw(token, logp_val, next_key, request[0])
-        return [results[index] for index in range(len(batch))]
+                mark("whole_actor")
+            return [_Draw(ordinal, logp, item) for ordinal, logp, item in samples]
+
+        raw_histories = tuple(item.history for item in roots)
+        packed = packed.bind(self.model.device)
+        readouts = None
+        if roots[0].slot is not None:
+            assert self.graphs is not None
+            pool = self.graphs.pool
+            slots = torch.tensor(
+                [item.slot for item in roots], device=self.model.device, dtype=torch.int32,
+            )
+            histories = raw_histories
+            if packed.settled is None:
+                readouts = pool.read(slots)
+            else:
+                active_ids, lengths, previous = packed.settled
+                vectors = self.model._encode_settled_vectors(previous, packed.history)
+                readouts = pool.advance_packed(slots, vectors, active_ids, lengths)
+        elif packed.settled is not None:
+            active_ids, lengths, prepared_settled = packed.settled
+            histories = self.model._advance_histories_prepared(
+                raw_histories, active_ids, lengths, prepared_settled, packed.history,
+            )
+        else:
+            histories = raw_histories
+        if mark is not None:
+            mark("history")
+        decisions = self.model.decisions(items, histories, root=packed, readouts=readouts)
+        if self.visible_round is not None:
+            self.visible_round.append_context(
+                items, decisions[0]._packed_context, [(d._out_start, d._out_stop) for d in decisions],
+            )
+        if mark is not None:
+            mark("root")
+        ordinals_arr, root_logps = self.model.sample_roots_arrays(
+            decisions, prepared.draws, prepared=packed.sampling, greedy=self._greedy,
+        )
+        if mark is not None:
+            mark("root_sample")
+        # One device fence. Float32 represents every integer through 2**24.
+        if ordinals_arr.is_cuda and packed.sampling.width <= 2**24:
+            ordinal_values, logp_values = torch.stack((ordinals_arr.float(), root_logps)).cpu().tolist()
+        else:
+            ordinal_values = ordinals_arr.cpu().tolist()
+            logp_values = root_logps.cpu().tolist()
+        if mark is not None:
+            mark("root_readback")
+        return [
+            _Draw(int(ordinal), float(logp), state.prepared, state.history)
+            for ordinal, logp, state in zip(ordinal_values, logp_values, decisions, strict=True)
+        ]
 
     def _take(self, width: int, cutoff: float) -> list[int]:
         if self._ready is not None:
@@ -856,25 +631,24 @@ class RecipeActor:
         # slab. Wait only for a pack already in progress, never for new work.
         for _, packed, _trigger in ready:
             if packed.static is not None and packed.launched is None:
-                assert self.graphs is not None and packed.root_plan is not None
+                assert self.graphs is not None
                 packed.launch_started = perf_counter()
                 packed.launched = self._executor.submit(
-                    _timed, self.graphs.launch, packed.static, packed.root_plan,
-                    tuple(item.prepared for _, item, _, _ in packed.roots), self.visible_round,
+                    _timed, self.graphs.launch, packed.static,
+                    tuple(item.prepared for item in packed.roots), self.visible_round,
                 )
         while ready:
             batch, packed, trigger = ready[0]
             if packed.launched is not None and len(ready) == 1 and packing:
                 return None
             ready.popleft()
-            # Cancelled prefixes must not strand the next ready batch. Once
+            # Cancelled requests must not strand the next ready batch. Once
             # launched, a resident batch always drains to release its slab.
             if packed.launched is None and all(item.cancelled() for item in batch):
                 continue
             with self._lock:
                 self._batches[len(batch)] += 1
                 self._triggers[trigger] += 1
-                self._prefix_requests += sum(isinstance(item.inputs, _PrefixInputs) for item in batch)
             job = self._submit(self._executor, batch, self._sample, packed)
             if packed.launch_started is not None:
                 job.started = packed.launch_started

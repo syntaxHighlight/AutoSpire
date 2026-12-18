@@ -57,8 +57,8 @@ def _action_policy() -> RecipePolicy:
 
 def _action_decision(model: RecipePolicy, count: int):
     rows = RecipeRows(2, np.arange(3, dtype=np.uint32), np.arange(2, dtype=np.uint32), None)
-    actions = tuple(RecipeAction("use" if i else "wait", i, (), None) for i in range(count))
-    item = model.prepare_decision(DecisionRecipes("1", rows, (), (), RecipeRoutes(actions, None)))
+    actions = tuple(RecipeAction("use" if i else "wait", i, ()) for i in range(count))
+    item = model.prepare_decision(DecisionRecipes("1", rows, (), (), RecipeRoutes(actions)))
     if count == 1:
         return item
     return replace(item, actions=replace(
@@ -289,7 +289,7 @@ def test_static_backbone_visible_rows_match_learner_after_expert_permutation() -
     items = []
     for i, (name, n) in enumerate((("B", 11), ("A", 9), ("B", 12))):
         rows = RecipeRows(n, np.arange(n + 1, dtype=np.uint32), np.arange(n, dtype=np.uint32), None)
-        routes = RecipeRoutes((RecipeAction("end", 0, (), None),), None)
+        routes = RecipeRoutes((RecipeAction("end", 0, ()),))
         items.append(model.prepare_decision(DecisionRecipes(str(i), rows, (), (), routes), character=name))
     root = model.prepare_root_batch(items, [4, 7, 8], None, resident=True)
     plan = root.plan
@@ -420,7 +420,7 @@ def test_pack_static_actions_native_matches_numpy() -> None:
 
 def test_pack_static_history_native_matches_numpy() -> None:
     batch = 4
-    n_before, n_after, n_action, n_operands, n_change = 3, 2, 16, 6, 10
+    n_before, n_after, n_action, n_operands, n_change = 3, 2, 8, 6, 10
     rec_indices = np.arange(n_before + n_after + n_action + n_operands + n_change, dtype=np.int64)
     records = HistoryRecords(rec_indices, (n_before, n_after, n_action, n_operands, n_change))
     recipes = PreparedRecipeBatch(
@@ -479,15 +479,15 @@ def test_pack_settled_steps_direct_matches_reference() -> None:
     from autospire.representation.recipe_steps import ActionRoutes, ObservedSectionRows, OperandRoutes
     from autospire.representation.symbols import CATEGORIES, OPERATIONS, ROLES
 
-    pack_rec = Struct("=7q").pack
+    pack_rec = Struct("=4q").pack
     op_ids = validate_symbols(OPERATIONS)
     role_ids = validate_symbols(ROLES)
     cat_ids = validate_symbols(CATEGORIES)
 
-    # Step 0: operands=1, picks=2 (ordered=1, control=1), old=2, new=1, removed=1 -> 7 rows
+    # Step 0: operands=1, old=2, new=1, removed=1 -> 5 rows
     csr0 = RecipeRows(
-        7,
-        np.array([0, 1, 2, 3, 4, 6, 7, 9], dtype=np.uint32),
+        5,
+        np.array([0, 1, 2, 3, 6, 9], dtype=np.uint32),
         np.array([1, 2, 3, 4, 5, 6, 7, 8, 9], dtype=np.uint32),
         np.array([1.0, 2.0, 1.0, 0.5, 1.0, 1.5, 2.5, 1.0, 3.0], dtype=np.float32),
     )
@@ -504,15 +504,15 @@ def test_pack_settled_steps_direct_matches_reference() -> None:
         OperandRoutes((), (), ()),
     )
     step0 = SimpleNamespace(
-        history_record=pack_rec(1, 2, 1, 1, 2, 1, 1),
+        history_record=pack_rec(1, 2, 1, 1),
         history_action=act0,
         history_csr=csr0,
-        history_before=csr0._slice(0, 6),
-        history_after=csr0._slice(6, 7),
+        history_before=csr0._slice(0, 4),
+        history_after=csr0._slice(4, 5),
         observed=obs0,
     )
 
-    # Step 1: operands=0, picks=0, ordered=0, control=-1, old=1, new=2, removed=0 -> 3 rows, coefficients=None
+    # Step 1: operands=0, old=1, new=2, removed=0 -> 3 rows, coefficients=None
     csr1 = RecipeRows(
         3,
         np.array([0, 2, 3, 5], dtype=np.uint32),
@@ -530,7 +530,7 @@ def test_pack_settled_steps_direct_matches_reference() -> None:
         OperandRoutes((), (), ()),
     )
     step1 = SimpleNamespace(
-        history_record=pack_rec(0, 0, 0, -1, 1, 2, 0),
+        history_record=pack_rec(0, 1, 2, 0),
         history_action=act1,
         history_csr=csr1,
         history_before=csr1._slice(0, 1),

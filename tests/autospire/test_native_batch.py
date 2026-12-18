@@ -14,7 +14,6 @@ from autospire.engine import native_batch
 from autospire.recipes import (
     DecisionRecipes,
     RecipeAction,
-    RecipeChoice,
     RecipeError,
     RecipeOperand,
     RecipeRelation,
@@ -29,9 +28,9 @@ from autospire.representation.packing import (
     prepare_decision,
     prepare_recipe_batch,
 )
-from autospire.representation.recipe_steps import RecipeChoiceToken, RecipeStep, RecipeTargets
+from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
 from autospire.representation.scene_layout import SceneEncoding
-from autospire.torch_model.recipe_policy import RecipePolicy, _ChoiceContext
+from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.scene_encoder import SceneEncoder
 
 
@@ -100,15 +99,15 @@ def test_many_relocations_keep_literals_and_check_each_span() -> None:
 
 def test_action_rows_and_previews_use_distinct_reordered_spans() -> None:
     play = RecipeAction("play", 0, (RecipeOperand("source", "row", 1), RecipeOperand("target_preview", "row", 2),
-                                    RecipeOperand("amount", "scalar", -5)), None)
-    end = RecipeAction("end", 1, (), None)
+                                    RecipeOperand("amount", "scalar", -5)))
+    end = RecipeAction("end", 1, ())
     frame = DecisionRecipes("r", _rows(2, 3, 4), (("combat", 1), ("hand", 1), ("previews", 1)),
-                            (), RecipeRoutes((play, end), None))
+                            (), RecipeRoutes((play, end)))
     roles = {"source": 0, "target_preview": 1, "amount": 2}
     ops = {"play": 0, "end": 1}
     long = prepare_decision(frame, operation_ids=ops, role_ids=roles, category_ids={})
     single = replace(frame, entities=_rows(7), sections=(("context", 1),),
-                     routes=RecipeRoutes((replace(end, command_ordinal=0),), None))
+                     routes=RecipeRoutes((replace(end, command_ordinal=0),)))
     short = prepare_decision(single, operation_ids=ops, role_ids=roles, category_ids={})
     keys, outputs = ((3, 4), (4, 7), (0, 3)), ((8, 11), (0, 4), (4, 8))
     batch = pack_decision_actions((short, long, long), keys, outputs, entity_offset=2)
@@ -154,10 +153,10 @@ def test_critic_unknown_draw_retains_original_positions() -> None:
 def test_changing_only_private_draw_order_preserves_policy() -> None:
     torch.manual_seed(53)
     model = RecipePolicy(4100, 8, operations=("use", "wait"), roles=("source",), critic=CriticConfig(layers=1))
-    actions = (RecipeAction("use", 0, (RecipeOperand("source", "row", 1),), None), RecipeAction("wait", 1, (), None))
-    frame = DecisionRecipes("r", _rows(1, 2), (("context", 1), ("hand", 1)), (), RecipeRoutes(actions, None))
+    actions = (RecipeAction("use", 0, (RecipeOperand("source", "row", 1),)), RecipeAction("wait", 1, ()))
+    frame = DecisionRecipes("r", _rows(1, 2), (("context", 1), ("hand", 1)), (), RecipeRoutes(actions))
     prepared = model.prepare_decision(frame)
-    step = RecipeStep(frame, 0, None, RecipeTargets((1,), frame.entities, (1,)), prepared, after=frame)
+    step = RecipeStep(frame, 0, RecipeTargets((1,), frame.entities, (1,)), prepared, after=frame)
     readout = model.history.empty_history(torch.float32)
 
     def evaluate(cards: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
@@ -201,37 +200,31 @@ def test_scene_gather_reorders_experts_and_preserves_empty_views() -> None:
 
 
 @torch.no_grad()
-def test_reordered_history_and_prefixes_match_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_reordered_selection_history_matches_reference(monkeypatch: pytest.MonkeyPatch) -> None:
     torch.manual_seed(37)
-    model = RecipePolicy(16, 8, operations=("use",), roles=("source",))
-    action = RecipeAction("use", 0, (RecipeOperand("source", "row", 1),), None)
-    choice = RecipeChoice((2, 0), 0, 3, True, True, True, 1, ())
-    frame = DecisionRecipes("r", _rows(1, 2, 3), (("hand", 3),), (), RecipeRoutes((action,), choice))
+    model = RecipePolicy(16, 8, operations=("select_one", "cancel", "finish_selection"), roles=("source",))
+    routes = RecipeRoutes((
+        RecipeAction("select_one", 0, (RecipeOperand("source", "row", 2),)),
+        RecipeAction("select_one", 1, (RecipeOperand("source", "row", 0),)),
+        RecipeAction("cancel", 2, ()),
+        RecipeAction("finish_selection", 3, ()),
+    ))
+    frame = DecisionRecipes("r", _rows(1, 2, 3), (("hand", 3),), (), routes)
     after = replace(frame, entities=_rows(4, 2), sections=(("hand", 2),), routes=None)
     prepared = model.prepare_decision(frame)
     empty = RecipeTargets((), frame.entities, ())
-    quiet = RecipeStep(frame, 0, None, empty, prepared, after=frame)
-    cancel = RecipeStep(frame, 1, None, empty, prepared, after=frame)
-    submit = RecipeStep(frame, 1, (), empty, prepared, after=frame)
-    picked = RecipeStep(frame, 1, (1, 1, 0), RecipeTargets((0,), after.entities, (0,), (2,)), prepared,
-                        after=after, selection_override=(0, 1, 1))
-    steps = (quiet, picked, cancel, submit, picked)
+    quiet = RecipeStep(frame, 1, empty, prepared, after=frame)
+    cancel = RecipeStep(frame, 2, empty, prepared, after=frame)
+    finish = RecipeStep(frame, 3, empty, prepared, after=frame)
+    picked = RecipeStep(frame, 0, RecipeTargets((0,), after.entities, (0,), (2,)), prepared, after=after)
+    steps = (quiet, picked, cancel, finish, picked)
     history = model.prepare_settled_steps(steps)
     assert history.boundaries == (0, 0, 4, 4, 4, 8)
-    assert history.batch.indices.tolist()[:4] == [2, 3, 1, 1]
+    assert history.batch.indices.tolist()[:2] == [1, 3]
     vectors = model._encode_settled_vectors(history)
-    state, = model.decisions((prepared,), (None,))
-    context = model._choice_context(state, 1)
-    jobs: tuple[tuple[_ChoiceContext, tuple[int, ...], tuple[RecipeChoiceToken, ...]], ...] = ((context, (1, 1), ("submit", 0, 1)), (context, (), ("cancel", "submit")),
-            (context, (0,), (1, "submit")))
-    packed, starts = model._prefix_log_probs_batch(jobs)
-    assert starts == (0, 3, 5, 7)
-    with pytest.raises(RecipeError, match="outside local span"):
-        model._prefix_log_probs_batch(((context, (2,), (0, "submit")),))
+    assert not torch.equal(vectors[2], vectors[3])
 
     monkeypatch.setattr(native_batch, "_library", None)
     reference = model.prepare_settled_steps(steps)
     np.testing.assert_array_equal(history.indices, reference.indices)
     torch.testing.assert_close(vectors, model._encode_settled_vectors(reference))
-    for i, job in enumerate(jobs):
-        torch.testing.assert_close(packed[starts[i]:starts[i + 1]], model._prefix_log_probs(*job))

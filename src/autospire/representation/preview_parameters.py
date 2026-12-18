@@ -50,9 +50,8 @@ def parameter_breakdown(
         + history_readout
     )
     action_scoring = (
-        (len(OPERATIONS) + len(ROLES) + len(CATEGORIES) + 4 + 2) * width
-        + 3 * width  # choice_bounds
-        + 2 * (_affine(2 * width, 2 * width) + _affine(width, 1))  # action_scorer + choice_scorer
+        (len(OPERATIONS) + len(ROLES) + len(CATEGORIES) + 2) * width
+        + _affine(2 * width, 2 * width) + _affine(width, 1)
     )
     successor_scene = (
         len(successor_blocks) * block + width + _affine(width, width)  # blocks + successor_norm + successor_out
@@ -62,6 +61,8 @@ def parameter_breakdown(
     if training:
         critic = config.critic
         critic_tokens = 3 + (2 * 5 + 1) + (5 + 8 + 3 + 5) + critic_move_count
+        if experts is not None:
+            critic_tokens += len(experts.characters)
         definition_adapter = embedding_width * width if embedding_width != width else 0
         critic_count = width * (2 * width + critic_tokens) + definition_adapter + critic.layers * block + width
         if critic.readout_layers:

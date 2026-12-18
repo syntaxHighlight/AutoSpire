@@ -170,10 +170,9 @@ def test_refresh_frozen_cache_updates_in_place_preserving_data_ptrs() -> None:
 
     assert policy._frozen_qkv is not None
     assert policy._frozen_ffn is not None
-    assert policy._frozen_operation_table is not None
 
     qkv_ptrs = [t.data_ptr() for t in policy._frozen_qkv]
-    op_ptr = policy._frozen_operation_table.data_ptr()
+    op_ptr = policy.operation_embeddings.weight.data_ptr()
 
     def check_ffn() -> tuple[int, ...]:
         assert policy._frozen_ffn is not None
@@ -210,7 +209,7 @@ def test_refresh_frozen_cache_updates_in_place_preserving_data_ptrs() -> None:
     assert policy._frozen_cache_valid
 
     assert [t.data_ptr() for t in policy._frozen_qkv] == qkv_ptrs
-    assert policy._frozen_operation_table.data_ptr() == op_ptr
+    assert policy.operation_embeddings.weight.data_ptr() == op_ptr
     assert check_ffn() == ffn_ptrs
     assert not torch.equal(old_qkv_clone, policy._frozen_qkv[0])
     assert not torch.equal(old_stacked_clone, expert_ffn.inputs[0])
@@ -220,7 +219,7 @@ def test_refresh_frozen_cache_updates_in_place_preserving_data_ptrs() -> None:
     policy.load_weights(updated_state, strict=True)
     assert check_ffn() == ffn_ptrs
     assert [t.data_ptr() for t in policy._frozen_qkv] == qkv_ptrs
-    assert policy._frozen_operation_table.data_ptr() == op_ptr
+    assert policy.operation_embeddings.weight.data_ptr() == op_ptr
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
@@ -305,7 +304,7 @@ def test_cuda_graph_mixed_characters_and_weight_update_parity(monkeypatch: pytes
             assert torch.equal(eager_actions, graph_actions)
             assert torch.isfinite(graph_logp).all()
             torch.testing.assert_close(graph_logp, eager_logp, atol=0.005, rtol=0)
-            assert all(0 <= i < len(d.choices) for i, d in zip(graph_actions.tolist(), graph_decs, strict=True))
+            assert all(0 <= i < len(d.prepared.actions.operations) for i, d in zip(graph_actions.tolist(), graph_decs, strict=True))
         eager_lp = torch.cat([d.root_log_probs for d in eager_decs], dim=0)
         graph_lp = torch.cat([d.root_log_probs for d in graph_decs], dim=0)
         return eager_lp, graph_lp
@@ -389,8 +388,9 @@ def test_warmup_admission_and_permanent_seal() -> None:
 
 def _whole_policy(device: str) -> RecipePolicy:
     policy = RecipePolicy(
-        32, 64, operations=("play", "end"), roles=("source",), compute_dtype=torch.bfloat16,
-        history_slots=2, heads=4, schedule="AB | C", character_experts=CharacterExpertsConfig(
+        32, 64, operations=("play", "end", "select_one", "finish_selection", "cancel"),
+        roles=("source",), compute_dtype=torch.bfloat16, history_slots=2, heads=4, schedule="AB | C",
+        character_experts=CharacterExpertsConfig(
             layers="B", shared_width=64, expert_width=32, characters=("IRONCLAD", "SILENT"),
         ),
     ).to(device).eval()
@@ -485,7 +485,7 @@ def test_whole_actor_resident_csr(cpu_actor_host: None, monkeypatch: pytest.Monk
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @torch.inference_mode()
-def test_whole_actor_capture_replay_seal_prefix_and_refresh() -> None:
+def test_whole_actor_capture_replay_seal_selection_and_refresh() -> None:
     from autospire.torch_model.actor_graph import ActorGraphs
     from autospire.torch_model.visible_round import VisibleRound
 
@@ -497,7 +497,11 @@ def test_whole_actor_capture_replay_seal_prefix_and_refresh() -> None:
         frame = wire.DecisionRecipes(
             revision="choice", vocabulary_id="test",
             entities=wire.RecipeRows(row_count=2, offsets_u32=pack("<III", 0, 1, 2), indices_u32=pack("<II", 1, 2)),
-            routes=wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(rows=[0, 1], minimum=1, maximum=2, ordered=True)),
+            routes=wire.RecipeRouteDomain(actions=[
+                wire.RecipeActionRoute(operation="select_one", command_ordinal=0),
+                wire.RecipeActionRoute(operation="finish_selection", command_ordinal=1),
+                wire.RecipeActionRoute(operation="cancel", command_ordinal=2),
+            ]),
         )
         choice = model.prepare_decision(DecisionRecipes.from_wire(frame, revision="choice", table_size=32), character="SILENT")
         ordinary = model.prepare_decision(_make_decision([2, 5, 7]), character="IRONCLAD")
@@ -510,44 +514,39 @@ def test_whole_actor_capture_replay_seal_prefix_and_refresh() -> None:
             assert static is not None
             reference = model.decisions(items, [None] * len(items), readouts=graphs.pool.latest[:len(items)].flatten(0, 1))
             expected, logps = model.sample_roots_arrays(reference, keys)
-            samples = graphs.sample(static, root, items, visible)
+            samples = graphs.sample(static, items, visible)
             assert samples is not None
             assert [s[0] for s in samples] == expected.tolist()
             torch.testing.assert_close(torch.tensor([s[1] for s in samples]), logps.cpu(), atol=.005, rtol=0)
+            assert [s[2] for s in samples] == items
             if i == 0:
-                retained = samples[0][2]
-                tokens = retained.context_tokens.clone()
-                preview = retained.entity_keys.clone()
                 model.scene.seal_cuda_graphs()
                 model.operation_embeddings.weight.mul_(0.1)
                 model.entities.embedding.weight.add_(0.1)
                 model._refresh_frozen_cache()
-            else:
-                torch.testing.assert_close(retained.context_tokens, tokens)
-                torch.testing.assert_close(retained.entity_keys, preview)
         root = model.prepare_root_batch([ordinary] * 5, list(range(5)), None, resident=True)
         assert graphs.prepare(root, list(range(5))) is None
         stats = model.scene.cuda_graph_stats()
         assert stats["captures"] == 1 and stats["hits"] == 2 and stats["fallbacks"] == 1
 
-        # The second replay writes the same graph's context and key buffers
-        # before the first draw has been read back by the host.
+        # A second replay may overwrite the device slab before the host
+        # reads the first draw. Both results and visible rows must survive.
         first = model.prepare_root_batch([choice], [0], None, resident=True)
         second = model.prepare_root_batch([ordinary], [1], None, resident=True)
         a = graphs.prepare(first, [0])
         b = graphs.prepare(second, [1])
         assert a is not None and b is not None and a.host is not b.host
-        first_flight = graphs.launch(a, first, [choice], visible)
+        offset = visible.used
+        first_flight = graphs.launch(a, [choice], visible)
         assert first_flight is not None
-        _, context, keys_out, _ = first_flight.entry.outputs
-        expected_context = context[:first.plan.output_spans[0][1]].clone()
-        expected_keys = keys_out[:first.scene.starts[1]].clone()
-        second_flight = graphs.launch(b, second, [ordinary], visible)
+        expected_draw = first_flight.entry.outputs[0][:, 0].clone()
+        expected_rows = first_flight.entry.outputs[1][:visible.used - offset].bfloat16().clone()
+        second_flight = graphs.launch(b, [ordinary], visible)
         assert second_flight is not None and second_flight.entry is first_flight.entry
-        saved = graphs.finish(first_flight)[0][2]
-        graphs.finish(second_flight)
-        torch.testing.assert_close(saved.context_tokens, expected_context)
-        torch.testing.assert_close(saved.entity_keys, expected_keys)
+        saved = graphs.finish(first_flight)[0]
+        assert graphs.finish(second_flight)[0][2] is ordinary
+        assert saved[2] is choice and saved[:2] == tuple(expected_draw.tolist())
+        torch.testing.assert_close(visible.rows[offset:offset + len(expected_rows)], expected_rows)
         assert not a.host.busy and not b.host.busy
 
 
@@ -608,12 +607,12 @@ def test_greedy_ragged_eager_and_graph_share_first_max_and_replay() -> None:
         root = model.prepare_root_batch(items, slots, None, resident=True)
         sampled = graphs.prepare(root, slots)
         assert sampled is not None
-        assert graphs.sample(sampled, root, items, None) is not None
+        assert graphs.sample(sampled, items, None) is not None
         model.scene.seal_cuda_graphs()
         root.sampling.uniforms.fill(-1)
         greedy = graphs.prepare(root, slots)
         assert greedy is not None
-        result = graphs.sample(greedy, root, items, None)
+        result = graphs.sample(greedy, items, None)
         assert result is not None
         assert [ordinal for ordinal, _, _ in result] == indices.tolist()
         torch.testing.assert_close(torch.tensor([p for _, p, _ in result]), logps.cpu(), atol=0.005, rtol=0)

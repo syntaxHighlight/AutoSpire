@@ -49,7 +49,7 @@ pub(crate) struct SettledNative {
     pub(crate) history_csr_len: usize,
     pub(crate) history_before_count: usize,
     pub(crate) history_after_count: usize,
-    pub(crate) history_record: [u8; 56],
+    pub(crate) history_record: [u8; 32],
     pub(crate) planning_record: [u8; 52],
 }
 
@@ -61,14 +61,11 @@ pub(crate) unsafe fn settle_native_step(
     symbols: &Symbols,
     depth: usize,
     command_ordinal: usize,
-    has_root_choice: bool,
-    has_action_choice: bool,
-    picks: &[i64],
-    ordered_multi: bool,
-    control: i64,
-    prefix_rows: u32,
     before_encoding_stats: [u32; 5],
 ) -> Result<SettledNative, String> {
+    if command_ordinal >= before.frame.operations.len() {
+        return Err("Invalid native action".into());
+    }
     // 1. Build after_scene + fused actor encoding and publish once into after's arena.
     let after_layout = Layout::new(&after.frame, symbols, depth);
     let after_row_count = after_layout.positions.len();
@@ -158,17 +155,13 @@ pub(crate) unsafe fn settle_native_step(
     // 4. Extract row operands and counts directly from before.frame.operands (no Python _Actions._read).
     let mut row_operands = Vec::new();
     let mut non_preview_operands = 0usize;
-    let mut action_all_operands = 0usize;
-    if !has_root_choice && command_ordinal < before.frame.operations.len() {
-        for &[ord, role, scalar, value] in &before.frame.operands {
-            if ord as usize == command_ordinal {
-                action_all_operands += 1;
-                if role != symbols.preview {
-                    non_preview_operands += 1;
-                }
-                if scalar == 0 {
-                    row_operands.push(value as u32);
-                }
+    for &[ord, role, scalar, value] in &before.frame.operands {
+        if ord as usize == command_ordinal {
+            if role != symbols.preview {
+                non_preview_operands += 1;
+            }
+            if scalar == 0 {
+                row_operands.push(value as u32);
             }
         }
     }
@@ -178,33 +171,16 @@ pub(crate) unsafe fn settle_native_step(
     let obs_before_len = after.observed.before.len();
     let obs_after_len = after.observed.after.len();
     let removed_len = after.removed.len();
-    let mut before_hist =
-        Vec::with_capacity(row_operands.len() + picks.len() + obs_before_len + removed_len);
-    for &r in &row_operands {
-        if (r as usize) >= before_entity_count {
-            return Err("Settled recipe row is outside the prior decision".into());
-        }
-        before_hist.push(r);
-    }
-    for &p in picks {
-        let idx = usize::try_from(p)
-            .map_err(|_| "Settled recipe row is outside the prior decision".to_string())?;
-        if idx >= before_entity_count {
-            return Err("Settled recipe row is outside the prior decision".into());
-        }
-        before_hist.push(idx as u32);
-    }
-    for &[r, _, _] in &after.observed.before {
-        if (r as usize) >= before_entity_count {
-            return Err("Settled recipe row is outside the prior decision".into());
-        }
-        before_hist.push(r);
-    }
-    for &r in &after.removed {
-        if (r as usize) >= before_entity_count {
-            return Err("Settled recipe row is outside the prior decision".into());
-        }
-        before_hist.push(r);
+    let operand_count = row_operands.len();
+    let mut before_hist = row_operands;
+    before_hist.reserve(obs_before_len + removed_len);
+    before_hist.extend(after.observed.before.iter().map(|&[r, _, _]| r));
+    before_hist.extend_from_slice(&after.removed);
+    if before_hist
+        .iter()
+        .any(|&r| r as usize >= before_entity_count)
+    {
+        return Err("Settled recipe row is outside the prior decision".into());
     }
     let after_hist: Vec<u32> = after.observed.after.iter().map(|&[r, _, _]| r).collect();
     let history_before_count = before_hist.len();
@@ -217,37 +193,22 @@ pub(crate) unsafe fn settle_native_step(
     let (history_csr_ptr, history_csr_len) = retain_csr(before, hist_data)
         .ok_or("Native frame budget exceeded by history CSR allocation")?;
 
-    // 6. Pack history_record (=7q, 56 bytes little-endian).
-    let history_vals: [i64; 7] = [
-        row_operands.len() as i64,
-        picks.len() as i64,
-        i64::from(ordered_multi),
-        control,
+    // 6. Pack history_record (=4q, 32 bytes native-endian).
+    let history_vals = [
+        operand_count as i64,
         obs_before_len as i64,
         obs_after_len as i64,
         removed_len as i64,
     ];
-    let mut history_record = [0u8; 56];
+    let mut history_record = [0u8; 32];
     for (i, val) in history_vals.iter().enumerate() {
         history_record[i * 8..(i + 1) * 8].copy_from_slice(&val.to_ne_bytes());
     }
 
     // 7. Pack planning_record (=13I, 52 bytes native-endian), matching planning.py:40-52.
     let [tokens, enc_row_count, messages, stage_max, msg_plus_tags] = before_encoding_stats;
-    let roots: u32 = if has_root_choice {
-        1
-    } else {
-        before.frame.operations.len() as u32
-    };
-    let route_operands: u32 = if has_root_choice {
-        0
-    } else {
-        before.frame.operands.len() as u32
-    };
-    let mut policy_rows = 2 * roots + route_operands;
-    if prefix_rows > 0 {
-        policy_rows += 2 * prefix_rows + 1 + action_all_operands as u32;
-    }
+    let roots = before.frame.operations.len() as u32;
+    let policy_rows = 2 * roots + before.frame.operands.len() as u32;
     let planning_vals: [u32; 13] = [
         (history_before_count + history_after_count + 1) as u32,
         (1 + obs_before_len + obs_after_len + removed_len) as u32,
@@ -255,7 +216,7 @@ pub(crate) unsafe fn settle_native_step(
         messages + enc_row_count.saturating_sub(tokens),
         policy_rows,
         roots,
-        (1 + non_preview_operands + usize::from(has_action_choice) + picks.len()) as u32,
+        (1 + non_preview_operands) as u32,
         (visible_before_rows.len() + visible_removed_rows.len()) as u32,
         teacher_row_count,
         teacher_message_count,

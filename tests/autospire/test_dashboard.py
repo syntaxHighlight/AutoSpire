@@ -21,7 +21,6 @@ def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, wins: int =
     return {
         "type": "rloo_round_committed",
         "round": step,
-        "credit_mode": "rloo",
         "committed_policy_decisions": 3520,
         "committed_policy_decisions_per_second": 550.0,
         "commit_interval_seconds": 6.4,
@@ -37,7 +36,12 @@ def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, wins: int =
             "mean_progress": 0.4,
             "policy_loss": -0.05,
             "difference_loss": 0.03,
-            "gradient_norm": 1.2,
+            "actor_gradient_norm": 1.2,
+            "actor_gradient_clip_scale": 1.0,
+            "critic_gradient_norm": 2.0,
+            "critic_gradient_clip_scale": 0.75,
+            "critic_trunk_grad_cos": -0.32,
+            "critic_trunk_grad_ratio": 1.4,
             "critic_value_loss": 0.02,
             "critic_combat_value_loss": 0.018,
             "critic_between_combat_value_loss": 0.022,
@@ -46,7 +50,6 @@ def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, wins: int =
             "between_combat_entropy": 0.58,
             "combat_mean_prob": 0.61,
             "between_combat_mean_prob": 0.68,
-            "clip_scale": 0.76,
             "mean_within_group_score_sd": 0.01,
             "mean_abs_advantage": 0.015,
             "nonzero_advantage_fraction": 0.95,
@@ -75,7 +78,9 @@ def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, wins: int =
 def test_run_store_reads_incrementally_and_aggregates_per_character(tmp_path: Path) -> None:
     events_path = tmp_path / "exp-a" / "events.jsonl"
     _write_events(events_path, [
-        {"type": "rloo_started", "rounds": 100, "optimizer": "muon", "learning_rate": 0.0003, "rollout_concurrency": 28},
+        {"type": "rloo_started", "rounds": 100, "optimizer": "muon", "learning_rate": 0.0003, "rollout_concurrency": 28,
+         "max_grad_norm": 3.0, "critic_max_grad_norm": 1.5, "critic_trunk_grad_scale": 0.5,
+         "critic_hl_gauss_sigma_ratio": 1.25, "combat_lambda": 0.95, "scene_encoder_ema_decay": 0.98},
         {"type": "rloo_group", "round": 1, "ignored": True},
         _sample_round(1, floors=10.0, boss=4, wins=0),
         {
@@ -96,6 +101,13 @@ def test_run_store_reads_incrementally_and_aggregates_per_character(tmp_path: Pa
     assert runs[0]["id"] == "exp-a"
     assert runs[0]["latest_round"] == 1
     assert runs[0]["target_rounds"] == 100
+    config = runs[0]["config"]
+    assert config["max_grad_norm"] == 3.0
+    assert config["critic_max_grad_norm"] == 1.5
+    assert config["critic_trunk_grad_scale"] == 0.5
+    assert config["critic_hl_gauss_sigma_ratio"] == 1.25
+    assert config["combat_lambda"] == 0.95
+    assert config["scene_encoder_ema_decay"] == 0.98
     assert runs[0]["latest_eval_by_char"]["铁甲战士"]["mean_floors"] == pytest.approx(16.0)
     assert runs[0]["latest_eval_by_char"]["故障机器人"]["ascension"] == 1
 
@@ -119,8 +131,15 @@ def test_run_store_reads_incrementally_and_aggregates_per_character(tmp_path: Pa
     assert series["round_metrics"]["sys/gpu_peak_gib"] == [4.0, 4.0]
     assert series["round_metrics"]["signal/combat_entropy"] == [0.72, 0.72]
     assert series["round_metrics"]["signal/between_combat_entropy"] == [0.58, 0.58]
-    assert series["round_metrics"]["opt/clip_scale"] == [0.76, 0.76]
-    assert series["round_metrics"]["mode/rloo/decisions"] == [3520, 3520]
+    metrics = series["round_metrics"]
+    assert metrics["opt/actor_gradient_norm"] == [1.2, 1.2]
+    assert metrics["opt/actor_gradient_clip_scale"] == [1.0, 1.0]
+    assert metrics["opt/critic_gradient_norm"] == [2.0, 2.0]
+    assert metrics["opt/critic_gradient_clip_scale"] == [0.75, 0.75]
+    assert metrics["opt/critic_trunk_grad_cos"] == [-0.32, -0.32]
+    assert metrics["opt/critic_trunk_grad_ratio"] == [1.4, 1.4]
+    assert metrics["sys/decisions"] == [3520, 3520]
+    assert metrics["sys/throughput_dec_s"] == [550.0, 550.0]
     # Weighted Ironclad rollout across A0 (8 runs @ 12.0) and A1 (4 runs @ 6.0) -> 10.0
     assert series["train_chars"]["floors"]["铁甲战士"][0] == pytest.approx(10.0)
     assert series["train_chars"]["floors"]["故障机器人"][0] == pytest.approx(14.0)
@@ -179,26 +198,28 @@ def test_lttb_downsampling_preserves_endpoints_and_spike(tmp_path: Path) -> None
     assert 50.0 in series["round_metrics"]["core/mean_floors"]
 
 
-def test_diagnostics_follow_sparse_credit_modes_and_checkpoint_sync(tmp_path: Path) -> None:
+def test_phase_credit_diagnostics_and_sparse_metrics_follow_checkpoint_sync(tmp_path: Path) -> None:
     events = tmp_path / "train" / "events.jsonl"
     _write_events(events, [
         {"type": "rloo_checkpoint_synced", "round": 0},
-        {"type": "rloo_round_committed", "round": 1, "credit_mode": "gae", "committed_policy_decisions": 768, "summary": {
-            "terminal_runs": 0, "valid_runs": 0, "truncated_segments": 4, "budget_exhausted": 0,
-            "mean_abs_advantage": 0.33, "nonzero_advantage_fraction": 1,
+        {"type": "rloo_round_committed", "round": 1, "committed_policy_decisions": 768, "summary": {
+            "terminal_runs": 3, "valid_runs": 3, "budget_exhausted": 1, "wins": 0,
+            "mean_abs_advantage": 0.09, "nonzero_advantage_fraction": 0.875,
             "gpu": {"utilization.gpu": 63.2, "memory.used": 13780, "power.draw": 62.5},
             "credit_diagnostics": {
                 "by_progress": {"5-15%": {"critic_explained_variance": -0.25}},
-                "combat": {"gae_rms": 1.2},
-                "between_combat": {"critic_bias": -0.4},
+                "combat": {"advantage_rms": 0.12, "decision_count": 683},
+                "between_combat": {"advantage_rms": 0.0, "decision_count": 85, "critic_bias": -0.4},
             },
         }},
     ])
     store = RunStore(tmp_path)
     assert store.list_runs()[0]["synced_round"] == 0
     _write_events(events, [
-        {"type": "rloo_round_committed", "round": 2, "credit_mode": "rloo", "committed_policy_decisions": 1024,
-         "summary": {"terminal_runs": 4, "valid_runs": 4, "wins": 1, "mean_abs_advantage": 0.15}},
+        {"type": "rloo_round_committed", "round": 2, "committed_policy_decisions": 1024, "summary": {
+            "terminal_runs": 4, "valid_runs": 4, "budget_exhausted": 0, "wins": 1, "mean_abs_advantage": 0.15,
+            "credit_diagnostics": {"combat": {"advantage_rms": 0.08}, "between_combat": {"advantage_rms": 0.21}},
+        }},
         {"type": "rloo_checkpoint_synced", "round": 2},
     ], append=True)
     assert store.list_runs()[0]["synced_round"] == 2
@@ -206,17 +227,34 @@ def test_diagnostics_follow_sparse_credit_modes_and_checkpoint_sync(tmp_path: Pa
     assert metrics["sys/utilization.gpu"] == [63.2, None]
     assert metrics["sys/memory.used"] == [13780, None]
     assert metrics["sys/power.draw"] == [62.5, None]
-    assert metrics["credit/combat/gae_rms"] == [1.2, None]
+    assert metrics["credit/combat/advantage_rms"] == [0.12, 0.08]
+    assert metrics["credit/between_combat/advantage_rms"] == [0, 0.21]
+    assert metrics["credit/combat/decision_count"] == [683, None]
+    assert metrics["credit/between_combat/decision_count"] == [85, None]
     assert metrics["credit/between_combat/critic_bias"] == [-0.4, None]
     assert metrics["by_progress/5-15%/critic_explained_variance"] == [-0.25, None]
-    assert metrics["mode/gae/decisions"] == [768, None]
-    assert metrics["mode/rloo/decisions"] == [None, 1024]
-    assert metrics["mode/rloo/mean_abs_advantage"] == [None, 0.15]
-    assert metrics["mode/gae/mean_abs_advantage"] == [0.33, None]
-    assert metrics["mode/gae/nonzero_advantage_fraction"] == [1, None]
+    assert metrics["sys/decisions"] == [768, 1024]
+    assert metrics["signal/mean_abs_advantage"] == [0.09, 0.15]
+    assert metrics["signal/nonzero_advantage_fraction"] == [0.875, None]
+    assert metrics["core/win_rate"] == [0, 0.25]
+    assert metrics["sys/terminal_runs"] == [3, 4]
+    assert metrics["sys/budget_exhausted"] == [1, 0]
+    assert store.list_runs()[0]["kpi"]["terminal_runs"] == 4
+
+
+def test_round_without_valid_games_preserves_missing_rates_and_gradients(tmp_path: Path) -> None:
+    _write_events(tmp_path / "train" / "events.jsonl", [
+        {"type": "rloo_round_committed", "round": 1, "committed_policy_decisions": 0, "summary": {
+            "valid_runs": 0, "wins": 0, "terminal_runs": 0, "budget_exhausted": 4, "credit_diagnostics": {},
+            "actor_gradient_norm": None, "critic_trunk_grad_cos": None,
+        }},
+        _sample_round(2, wins=4),
+    ])
+    metrics = RunStore(tmp_path).get_series(["train"])["train"]["round_metrics"]
     assert metrics["core/win_rate"] == [None, 0.25]
-    assert metrics["sys/truncated_segments"] == [4, None]
-    assert store.list_runs()[0]["kpi"]["credit_mode"] == "rloo"
+    assert metrics["sys/decisions"] == [0, 3520]
+    assert metrics["opt/actor_gradient_norm"] == [None, 1.2]
+    assert metrics["opt/critic_trunk_grad_cos"] == [None, -0.32]
 
 
 def test_archived_ab_comparison_with_and_without_events(tmp_path: Path) -> None:

@@ -21,7 +21,7 @@ def _step(model: RecipePolicy, *, combat: bool) -> RecipeStep:
         wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]),
         sections=(("context", 1), ("combat" if combat else "player", 1), ("enemies", 1), ("map_nodes", 1)),
     )
-    return RecipeStep(frame, 0, None, RecipeTargets((), frame.entities, ()), model.prepare_decision(frame), after=frame)
+    return RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), model.prepare_decision(frame), after=frame)
 
 
 def _model() -> RecipePolicy:
@@ -29,7 +29,7 @@ def _model() -> RecipePolicy:
     return RecipePolicy(8, 8, operations=("end",), roles=(), critic=CriticConfig(layers=1), critic_move_count=2)
 
 
-def test_visible_rows_anchors_and_latest_history_gradients() -> None:
+def test_frozen_visible_rows_and_anchors_follow_learner_order() -> None:
     model = _model()
     first, second = _step(model, combat=True), _step(model, combat=False)
     assert first.prepared is not None and second.prepared is not None
@@ -52,19 +52,23 @@ def test_visible_rows_anchors_and_latest_history_gradients() -> None:
     visible.wait()
     with patch.object(model, "_scene_pack_encoded", side_effect=AssertionError("Actor trunk recomputed")):
         actual = model._prepare_critic_inputs(steps, values, readout, visible_round=visible)
-        for tensor in ("packed_visible", "packed_enemy_anchors", "packed_room_anchors"):
-            torch.testing.assert_close(getattr(actual, tensor), getattr(expected, tensor), rtol=1e-6, atol=1e-6)
+        torch.testing.assert_close(actual.packed_visible, expected.packed_visible.bfloat16(), rtol=0, atol=0)
+        assert expected.packed_enemy_anchors is not None and expected.packed_room_anchors is not None
+        torch.testing.assert_close(actual.packed_enemy_anchors, expected.packed_enemy_anchors.bfloat16(), rtol=0, atol=0)
+        # One room anchor is read from the BF16 Actor buffer, the other is a
+        # hidden entity looked up directly in the FP32 embedding table.
+        rooms = expected.packed_room_anchors.clone()
+        rooms[0] = rooms[0].bfloat16()
+        torch.testing.assert_close(actual.packed_room_anchors, rooms, rtol=0, atol=0)
         assert not actual.packed_visible.requires_grad and visible.reused_rows == 9
-        history = readout.detach().requires_grad_(True)
-        model._critic_from_prepared(actual, history).square().sum().backward()
-        assert history.grad is not None and torch.count_nonzero(history.grad)
-        assert model.critic.query.grad is not None and model.scene_summary.grad is None
 
-    # A damaged buffer is observable in the audit but never feeds the debug Critic.
+    # Debug validation measures the exact discrepancy without replacing the
+    # Actor rows used for frozen valuation.
     visible.rows[0, 0] += 1
-    fallback = model._prepare_critic_inputs(steps, values, readout, visible_round=visible, compare_visible=True)
-    torch.testing.assert_close(fallback.packed_visible, expected.packed_visible, rtol=0, atol=0)
-    assert visible.metrics()["max_abs_error"] == pytest.approx(1.0, abs=1e-6)
+    audited = model._prepare_critic_inputs(steps, values, readout, visible_round=visible, compare_visible=True)
+    assert audited.packed_visible[5, 0] == visible.rows[0, 0]
+    error = (audited.packed_visible.float() - expected.packed_visible).abs().amax().item()
+    assert error > 0.99 and visible.metrics()["max_abs_error"] == pytest.approx(error)
     assert visible.compared_rows == 9
     visible.release()
     visible.begin()
@@ -92,11 +96,11 @@ def test_retry_and_expert_permutation_do_not_alias_identical_frames() -> None:
         (retry, original), (private, private), torch.empty(0), visible_round=visible,
     ).packed_visible
     expected = torch.cat((context[:1], context[stride - 3:stride + 1], context[-3:]))
-    torch.testing.assert_close(rows, expected, atol=0, rtol=0)
+    torch.testing.assert_close(rows, expected.bfloat16(), atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("debug", [False, True])
-def test_rloo_reuses_or_audits_behavior_rows(debug: bool) -> None:
+def test_rloo_releases_behavior_rows_before_joint_training(debug: bool) -> None:
     model = _model()
     model.requires_grad_(False)
     model.critic.requires_grad_(True)
@@ -117,15 +121,21 @@ def test_rloo_reuses_or_audits_behavior_rows(debug: bool) -> None:
     assert visible.used == 8 and visible.rows[:8].isfinite().all()
     visible.seal()
     optimizer = torch.optim.AdamW(model.critic.parameters(), lr=0.01)
-    metrics = train_rloo(
-        model, optimizer, (group,), options=RLOOOptions(difference_weight=0, critic_value_weight=0.5),
-        training_memory_budget_bytes=128 << 20, debug_validation=debug, visible_round=visible,
-    )
+    passes = []
+    with model.critic.readout.register_forward_hook(
+        lambda _layer, _args, logits: passes.append((logits.requires_grad, visible.rows.numel())),
+    ):
+        metrics = train_rloo(
+            model, optimizer, (group,), options=RLOOOptions(difference_weight=0, critic_value_weight=0.5),
+            training_memory_budget_bytes=128 << 20, debug_validation=debug, visible_round=visible,
+        )
     assert metrics.did_update and metrics.critic_decisions == 2
-    assert visible.reused_rows == (0 if debug else 8)
+    assert passes == [(False, 16 * 8), (True, 0)]
+    assert visible.reused_rows == 8
     assert visible.compared_rows == (8 if debug else 0)
-    if visible.compared_rows:
-        assert visible.metrics()["max_abs_error"] == pytest.approx(0, abs=1e-6)
+    if debug:
+        relative = visible.metrics()["relative_l2"]
+        assert isinstance(relative, float) and relative <= torch.finfo(torch.bfloat16).eps / 2
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA streams")
@@ -154,7 +164,7 @@ def test_bf16_visible_round_growth_gather_and_fp32_compare() -> None:
     model = _model()
     first, second = _step(model, combat=True), _step(model, combat=False)
     assert first.prepared and second.prepared
-    batch = VisibleRound(model.device, 8, model.history.slots, 4, dtype=torch.bfloat16)
+    batch = VisibleRound(model.device, 8, model.history.slots, 4)
     batch.begin()
     batch.append((first.prepared,), torch.full((4, 8), 1.5, dtype=torch.float32))
     batch.append((second.prepared,), torch.full((5, 8), 2.25, dtype=torch.float32))
@@ -167,32 +177,27 @@ def test_bf16_visible_round_growth_gather_and_fp32_compare() -> None:
     batch.compare(gathered, gathered.float() + 0.5)
     assert batch.compared_rows == 9
     assert batch.metrics()["max_abs_error"] == pytest.approx(0.5, abs=1e-4)
+    metrics = batch.metrics()
     batch.release()
+    assert batch.rows.untyped_storage().nbytes() == 0
+    assert batch.metrics() == metrics
     batch.begin()
-    assert batch.used == 0 and not batch.has_step(first)
+    assert len(batch.rows) == metrics["capacity"] and batch.rows.dtype == torch.bfloat16
+    assert batch.used == batch.compared_rows == batch.reused_rows == 0
+    assert not batch.has_step(first) and batch.audit_summary() is None
 
 
-def test_visible_round_partial_hit_stitches_cached_and_recomputed_steps() -> None:
+def test_visible_round_requires_all_actor_decisions() -> None:
     model = _model()
-    step_hit = _step(model, combat=True)
-    step_miss = _step(model, combat=False)
-    readouts = model.history.empty_history(torch.float32).repeat((2, 1))
-    private = CriticInputs("decision", None, None, None, _moves((0,), (1,)), _rooms((0,), (1,)))
-    critic_inputs = (private, private)
-
-    # Populate VisibleRound with ONLY step_hit.
-    assert step_hit.prepared is not None
-    pack, _, _ = model._scene_pack_encoded([step_hit.prepared], None, readouts[:model.history.slots])
-    out = model._scene_forward_packed(pack, count=1, online=False, frozen_critic=True)
-    start, stop = pack.output_spans[0]
-    hit_rows = torch.cat((out[start:start + 1], out[start + model._entity_offset:stop]), dim=0)
-    from autospire.torch_model.recipe_policy import policy_norm
-    visible = VisibleRound(model.device, model.entities.width, model.history.slots, len(hit_rows) + 4)
-    visible.begin()
-    visible.append((step_hit.prepared,), policy_norm(model.scene.final_norm, hit_rows))
+    first, missing = _step(model, combat=True), _step(model, combat=False)
+    assert first.prepared is not None
+    private = CriticInputs("decision", None, None, None, None, None)
+    visible = VisibleRound(model.device, 8, model.history.slots, 4)
+    visible.append((first.prepared,), torch.zeros((4, 8)))
     visible.seal()
-
-    full = model._prepare_critic_inputs((step_hit, step_miss), critic_inputs, readouts, visible_round=None)
-    hybrid = model._prepare_critic_inputs((step_hit, step_miss), critic_inputs, readouts, visible_round=visible)
-    assert visible.reused_rows == len(hit_rows)
-    assert torch.allclose(hybrid.packed_visible.float(), full.packed_visible.float(), atol=1e-5, rtol=1e-5)
+    visible.wait()
+    with pytest.raises(KeyError):
+        model._prepare_critic_inputs(
+            (first, missing), (private, private), model.history.empty_history(torch.float32).repeat(2, 1),
+            visible_round=visible,
+        )

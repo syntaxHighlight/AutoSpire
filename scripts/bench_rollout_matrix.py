@@ -1,4 +1,4 @@
-"""Measure the synchronous credit schedules on an already provisioned L4. Never allocates a VM."""
+"""Measure the Actor batch widths on an already provisioned L4. Never allocates a VM."""
 
 import argparse
 import json
@@ -9,21 +9,18 @@ from pathlib import Path
 from typing import Any
 
 type Trial = dict[str, Any]
-type Schedule = tuple[str, int]
 SEEDS = (76314831, 76314832, 76314833)
-POINTS = (("rloo", 1), ("gae", 0), ("hybrid", 8))
+WIDTHS = (16, 32, 64)
 CURVES = ("policy_loss", "critic_explained_variance", "critic_value_loss", "mean_progress")
 
 
-def trial(output: Path, point: Schedule, groups: int, seed: int, rounds: int = 10) -> Trial:
-    schedule, period = point
-    path = output / f"{schedule}-{period}-{groups}-{seed}-{rounds}"
+def trial(output: Path, width: int, groups: int, seed: int, rounds: int = 10) -> Trial:
+    path = output / f"batch-{width}-{groups}-{seed}-{rounds}"
     print(path, flush=True)
     command = [
         sys.executable, str(Path(__file__).with_name("bench_gpu.py")), "online", str(path),
-        "--bootstrap-rounds", "0", "--rloo-every-rounds", str(period),
         "--groups", str(groups), "--concurrency", str(4 * groups),
-        "--batch", "32", "--seed", str(seed), "--rounds", str(rounds), "--warmup", "3", "--drain", "1", "--fixed-openings",
+        "--batch", str(width), "--seed", str(seed), "--rounds", str(rounds), "--warmup", "3", "--drain", "1", "--fixed-openings",
     ]
     log = path.with_suffix(".log")
     with log.open("x") as stream:
@@ -35,7 +32,7 @@ def trial(output: Path, point: Schedule, groups: int, seed: int, rounds: int = 1
     gpu = json.loads((path / "gpu-summary.json").read_bytes())["window"]
     if ("L4" not in env["accelerator"] or data["configuration"]["precision"] != "bfloat16"
             or telemetry["keys"] or telemetry["updates"] or not gpu["samples"] or gpu["utilization.gpu"] is None
-            or set(data["by_credit_mode"]) != ({"rloo", "gae"} if schedule == "hybrid" else {schedule})
+            or data["verification"]["terminal_runs"] != rounds * groups * 4
             or "Traceback" in messages or "RecursionError" in messages):
         raise ValueError(f"Invalid run or missing telemetry in {path}")
     for row, memory in zip(data["rounds"], telemetry["memory"], strict=True):
@@ -51,16 +48,19 @@ def trial(output: Path, point: Schedule, groups: int, seed: int, rounds: int = 1
 
 def run(output: Path) -> None:
     output.mkdir(parents=True, exist_ok=False)
-    # Credit schedules consume different games. Report throughput separately
-    # without treating equal training seeds as paired openings.
-    trials: dict[Schedule, list[Trial]] = {point: [] for point in POINTS}
+    trials: dict[int, list[Trial]] = {width: [] for width in WIDTHS}
     for index, seed in enumerate(SEEDS):
-        for point in POINTS[index:] + POINTS[:index]:
-            trials[point].append(trial(output, point, 16, seed))
-    for point, rows in trials.items():
+        for width in WIDTHS[index:] + WIDTHS[:index]:
+            trials[width].append(trial(output, width, 32, seed))
+        if len({rows[-1]["opening_sha256"] for rows in trials.values()}) != 1:
+            raise ValueError(f"Actor batch widths used different openings for seed {seed}")
+    openings = set()
+    for width, rows in trials.items():
         rate = sum(t["committed_policy_decisions"] for t in rows) / sum(t["commit_interval_seconds"] for t in rows)
-        print(f"{point[0]} {rate:.1f} dec/s", flush=True)
-        trial(output, point, 16, 76314850, 50)
+        print(f"batch={width} {rate:.1f} dec/s", flush=True)
+        openings.add(trial(output, width, 32, 76314850, 50)["opening_sha256"])
+    if len(openings) != 1:
+        raise ValueError("Actor batch widths used different openings for the 50-round trials")
 
 
 if __name__ == "__main__":

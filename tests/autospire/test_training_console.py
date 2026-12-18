@@ -9,7 +9,7 @@ from autospire.training.console import TrainingConsole
 
 _START: JSONObject = {
     "type": "rloo_started", "rounds": 3, "completed_rounds": 1, "groups_per_round": 2,
-    "group_size": 4, "rollout_concurrency": 4, "gae_horizon": 192, "experiment_dir": "output/[trial]",
+    "group_size": 4, "rollout_concurrency": 4, "experiment_dir": "output/[trial]",
     "parameter_count": 20_580_243, "precision": "bfloat16", "optimizer": "moonlight-muon",
     "model_configuration": {
         "width": 384, "heads": 8, "sceneLayers": "ABCABC DE | FG", "precision": "bfloat16",
@@ -17,13 +17,16 @@ _START: JSONObject = {
     },
 }
 _SUMMARY: JSONObject = {
-    "credit_mode": "rloo",
     "planned_runs": 8, "valid_runs": 7, "wins": 2, "act1_boss_wins": 3, "mean_progress": 0.6,
     "mean_floors_reached": 14.5, "max_floors_reached": 32,
     "mean_within_group_score_sd": 0.2, "mean_abs_advantage": 0.19,
     "nonzero_advantage_fraction": 0.75, "policy_loss": -0.01, "difference_loss": 0.015,
     "capture_seconds": 20.1, "update_seconds": 6.2, "critic_value_loss": 0.023,
     "combat_entropy": 0.654, "between_combat_entropy": 0.432,
+    "credit_diagnostics": {"combat": {"advantage_rms": 0.018}, "between_combat": {"advantage_rms": 0.125}},
+    "actor_gradient_norm": 2.5, "actor_gradient_clip_scale": 1.0,
+    "critic_gradient_norm": 6.0, "critic_gradient_clip_scale": 0.25,
+    "critic_trunk_grad_cos": -0.125, "critic_trunk_grad_ratio": 1.45,
     "learning_rate": 0.005, "adamw_learning_rate": 0,
 }
 
@@ -49,10 +52,10 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
     with TrainingConsole() as console:
         console.handle(_START)
         print("external stderr notice", file=sys.stderr, flush=True)
-        console.handle({"type": "rloo_round_started", "credit_mode": "rloo", "round": 2, "planned_runs": 8})
+        console.handle({"type": "rloo_round_started", "round": 2, "planned_runs": 8})
         print('{"type":"rloo_round_started"}', flush=True)
         console.handle({"type": "rloo_rollout_progress", "round": 2, "completed_runs": 8, "planned_runs": 8})
-        console.handle({"type": "rloo_update_started", "credit_mode": "rloo", "round": 2, "valid_runs": 7, "mean_progress": 0.6})
+        console.handle({"type": "rloo_update_started", "round": 2, "valid_runs": 7, "mean_progress": 0.6})
         update_frame = _last_frame(stderr)
         assert "更新模型 · 第 2/3 轮" in update_frame
         assert "采集对局" not in update_frame
@@ -71,7 +74,7 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
             "wins": 0, "act1_boss_wins": 0, "mean_remaining_progress": None,
         })
         assert "评估 · 第 2/3 轮" not in _last_frame(stderr)
-        console.handle({"type": "rloo_round_started", "credit_mode": "rloo", "round": 3, "planned_runs": 8})
+        console.handle({"type": "rloo_round_started", "round": 3, "planned_runs": 8})
         console.handle({
             "type": "rloo_round_committed", "round": 3, "committed_policy_decisions_per_second": 214.0,
             "summary": {**_SUMMARY, "valid_runs": 8, "mean_progress": 0.7,
@@ -83,7 +86,8 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
     raw_output = stderr.getvalue()
     assert "\x1b[2Kexternal stderr notice\n" in raw_output
     output = Text.from_ansi(raw_output.replace("\r", "\n")).plain
-    assert "RLOO / GAE 训练" in output
+    assert "整局训练 · 战斗 GAE · 局外 RLOO" in output
+    assert "每轮 2 组 × 4 局 · 并发 4" in output
     assert "external stderr notice\n╭" in output
     assert "实验目录 output/[trial]" in output
     assert "采集对局 · 第 2/3 轮" in output
@@ -231,7 +235,7 @@ def test_training_console_keeps_progress_and_results_in_small_terminal(
             "type": "rloo_evaluation", "round": 127, "attempts": 64, "verified_terminal_runs": 59,
             "wins": 5, "act1_boss_wins": 29, "mean_floors_reached": 15.5, "max_floors_reached": 42,
         })
-        console.handle({"type": "rloo_round_started", "credit_mode": "rloo", "round": 128, "planned_runs": 8})
+        console.handle({"type": "rloo_round_started", "round": 128, "planned_runs": 8})
         frame = _last_frame(completed_stderr)
         assert "59/64" in frame
         assert "胜率 28.6% 2/7 有效 7/8" in frame
@@ -248,12 +252,12 @@ def test_training_console_is_silent_when_redirected(monkeypatch: pytest.MonkeyPa
 
     with TrainingConsole() as console:
         console.handle(_START)
-        console.handle({"type": "rloo_round_started", "credit_mode": "rloo", "round": 2, "planned_runs": 8})
+        console.handle({"type": "rloo_round_started", "round": 2, "planned_runs": 8})
 
     assert stderr.getvalue() == ""
 
 
-def test_training_console_distinguishes_gae_segments_from_completed_games(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_training_console_shows_phase_credit_and_independent_gradient_clipping(monkeypatch: pytest.MonkeyPatch) -> None:
     stderr = _Terminal()
     monkeypatch.setattr(sys, "stderr", stderr)
     monkeypatch.setenv("TERM", "xterm")
@@ -261,18 +265,19 @@ def test_training_console_distinguishes_gae_segments_from_completed_games(monkey
     monkeypatch.setenv("LINES", "24")
     with TrainingConsole() as console:
         console.handle(_START)
-        console.handle({"type": "rloo_round_started", "credit_mode": "gae", "round": 2})
-        assert "采集 GAE 片段" in _last_frame(stderr)
-        console.handle({"type": "rloo_update_started", "credit_mode": "gae", "round": 2})
+        console.handle({"type": "rloo_round_started", "round": 2, "planned_runs": 8})
+        assert "0/8" in _last_frame(stderr)
+        console.handle({"type": "rloo_update_started", "round": 2})
         console.handle({
-            "type": "rloo_round_committed", "round": 2, "credit_mode": "gae",
-            "summary": {**_SUMMARY, "credit_mode": "gae", "valid_runs": 4, "terminal_runs": 4,
-                        "budget_exhausted": 1, "truncated_segments": 4},
+            "type": "rloo_round_committed", "round": 2, "summary": {**_SUMMARY, "valid_runs": 4},
         })
-        frame = _last_frame(stderr)
-        assert "GAE · 终局 4 · 截断 4" in frame and "预算耗尽 1" in frame
-        assert "胜局/终局" in frame and "终局/片段" in frame and "4/8" in frame
-        assert "50.0%" in frame and "组内标准差" not in frame
+        frame = " ".join(_last_frame(stderr).split())
+        assert "胜局/有效" in frame and "有效/计划" in frame and "4/8" in frame
+        assert "50.0%" in frame and "组内标准差 0.200" in frame
+        assert "优势 RMS 战斗 0.018 局外 0.125" in frame
+        assert "Actor 范数 2.500 裁剪系数 1.000" in frame
+        assert "Critic 范数 6.000 裁剪系数 0.250" in frame
+        assert "主干梯度 余弦 -0.125 范数比 1.450" in frame
 
 
 def test_training_console_shows_stop_control_and_interruption(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -284,7 +289,7 @@ def test_training_console_shows_stop_control_and_interruption(monkeypatch: pytes
 
     with pytest.raises(KeyboardInterrupt), TrainingConsole() as console:
         console.handle(_START)
-        console.handle({"type": "rloo_round_started", "credit_mode": "rloo", "round": 2, "planned_runs": 8})
+        console.handle({"type": "rloo_round_started", "round": 2, "planned_runs": 8})
         assert "Ctrl+C 停止" in Text.from_ansi(stderr.getvalue()).plain
         console.handle({"type": "rloo_stopping"})
         frame = _last_frame(stderr)

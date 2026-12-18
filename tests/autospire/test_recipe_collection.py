@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from struct import pack
-from typing import cast
+from typing import Protocol, cast
 
 import pytest
 from protobuf import Oneof
@@ -19,7 +19,6 @@ from autospire.engine.session import (
     EffectiveStart,
     EngineOptions,
     EnginePool,
-    RecipeChoicePrefix,
     StartedRecipeRun,
 )
 from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
@@ -36,7 +35,6 @@ from autospire.rollouts.recipe_collection import (
     PolicyResourceError,
     RecipeCollector,
     RecipeEpisode,
-    RecipePrefixPublisher,
     RecipeSample,
     _Attempt,
     _Ledger,
@@ -193,22 +191,16 @@ def test_uniform_diagnostic_runs_smoke_without_native_archive_or_episode(
         can_reuse = True
         critic_move_count = 0
 
-        async def publish_recipe_prefix(
-            self, decision: DecisionRecipes, route: int, picks: tuple[int, ...], target: int | None,
-        ) -> tuple[RecipeChoicePrefix, CommandTrace]:
-            assert (decision.revision, route, picks, target) == ("r0", 0, (), None)
-            return RecipeChoicePrefix((), (0, "submit")), CommandTrace("prefix", 2, "choice", 10, 2, 1, 0, None)
-
         async def send_recipe_action(
-            self, revision: str, route: int, picks: tuple[int, ...] | None, *, max_steps: int | None,
+            self, revision: str, route: int, *, max_steps: int | None,
         ) -> EngineReply:
-            assert (revision, route, picks, max_steps) == ("r0", 0, (), 32)
+            assert (revision, max_steps) == ("r0", 32) and route in (0, 1)
             successors = [_frame("r1", commands=1, source="r0"), _frame("r2", commands=0, source="r1", completed=True)]
             response = RecipeWireReply.read(wire.RecipeReply(
                 kind=wire.RecipeReply.Kind.ACTION_ADVANCE, start_revision="r1", stop="terminal",
                 successors=successors,
             ))
-            return EngineReply(response, b"", CommandTrace("action", 3, "action_advance_result", 20, 4, 1, 0, None))
+            return EngineReply(response, b"", CommandTrace("action", 2, "action_advance_result", 20, 4, 1, 0, None))
 
     class Lease:
         warm_start_failure = None
@@ -221,9 +213,14 @@ def test_uniform_diagnostic_runs_smoke_without_native_archive_or_episode(
             target: RunTarget | None = None,
         ) -> StartedRecipeRun:
             assert not critic_inputs and target is None
-            opening = _frame("r0", commands=1)
+            opening = _frame("r0", commands=2)
             assert opening.recipes is not None
-            opening.recipes.routes = wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(maximum=1, rows=[0]))
+            opening.recipes.routes = wire.RecipeRouteDomain(actions=[
+                wire.RecipeActionRoute(operation="select_one", operands=[
+                    wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=0)),
+                ]),
+                wire.RecipeActionRoute(operation="finish_selection", command_ordinal=1),
+            ])
             effective = EffectiveStart(seed, "CHARACTER.IRONCLAD", 0, options.act_pool, rng_mode=options.rng_mode,
                                        rng_implementation=NATIVE_RNG_IMPLEMENTATION)
             return StartedRecipeRun(
@@ -274,7 +271,7 @@ def test_recipe_ledger_composes_forced_continuity_and_keeps_confirmed_prefix(col
     for i, ((after, proof), receipt) in enumerate(zip(
         fused.bind_with_continuity(vocabulary, opening), fused.successors, strict=True,
     )):
-        ledger.commit(after, receipt, proof, (1, None, -0.3) if i == 0 else None, 5, None if i == 0 else i - 1)
+        ledger.commit(after, receipt, proof, (1, -0.3) if i == 0 else None, 5, None if i == 0 else i - 1)
         ledger.current_critic_inputs = None
     assert ledger.count == 2 and ledger.outcome is None
     assert ledger.current.revision == "r2" and ledger.logps == [-0.3]
@@ -331,7 +328,7 @@ def test_settled_recipe_targets_follow_continuity_through_forced_steps(keep_proo
                     successor("after", (6, 7, 3), 2, second if keep_proof else None, completed=True)],
     ))
     (middle, before), (after, continuation) = reply.bind_with_continuity(vocabulary, opening)
-    ledger.commit(middle, reply.successors[0], before, (1, None, -0.3), 0, None)
+    ledger.commit(middle, reply.successors[0], before, (1, -0.3), 0, None)
     assert not ledger.steps
     ledger.commit(after, reply.successors[1], continuation, None, 1, 0)
 
@@ -372,7 +369,7 @@ def test_critic_credit_uses_progress_before_each_sample_and_counts_forced_bounda
         successor.execution_progress = progress
         reply = RecipeWireReply.read(wire.RecipeReply(successors=[successor]))
         (after, proof), = reply.bind_with_continuity(vocabulary, ledger.current)
-        sample = (1, None, -0.3) if ledger.forced is None else None
+        sample = (1, -0.3) if ledger.forced is None else None
         ledger.commit(after, reply.successors[0], proof, sample, i, None)
 
     assert [step.decision.revision for step in ledger.steps] == ["r0", "r1", "r3"]
@@ -404,7 +401,7 @@ def test_critic_credit_keeps_battle_ordinal_through_unsampled_fights(starts_in_c
     for i, ((after, proof), receipt) in enumerate(zip(
         reply.bind_with_continuity(vocabulary, opening), reply.successors, strict=True,
     )):
-        ledger.commit(after, receipt, proof, (1, None, -0.3) if i == 0 else None, 5, None if i == 0 else i - 1)
+        ledger.commit(after, receipt, proof, (1, -0.3) if i == 0 else None, 5, None if i == 0 else i - 1)
 
     assert ledger.outcome == ArchiveOutcome("defeat", "run_ended_defeat")
     assert ledger.critic_credit == [
@@ -412,35 +409,22 @@ def test_critic_credit_keeps_battle_ordinal_through_unsampled_fights(starts_in_c
     ]
 
 
-def test_collector_rejects_a_domain_from_another_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
-    frame = _frame("pick", commands=1)
-    assert frame.recipes is not None
-    frame.recipes.routes = wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
-        minimum=0, maximum=2, rows=[0, 1], ordered=True,
-    ))
-    frame.recipes.entities = wire.RecipeRows(row_count=2, offsets_u32=pack("<III", 0, 1, 2),
-                                             indices_u32=pack("<II", 0, 0))
+@pytest.mark.parametrize("ordinal", [-1, 2, False])
+def test_collector_rejects_an_action_outside_the_published_domain(ordinal: int) -> None:
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
-    decision, = RecipeWireReply.read(wire.RecipeReply(successors=[frame])).bind(vocabulary)
-    ledger = _Ledger(decision)
+    decision, = RecipeWireReply.read(wire.RecipeReply(successors=[_frame("current", commands=2)])).bind(vocabulary)
+    ledger = _Ledger(decision, audit=True)
     session = cast(RustEngineSession, _FakeSession())
-
-    async def publish(*_args: object) -> tuple[RecipeChoicePrefix, None]:
-        return RecipeChoicePrefix((), ("submit", 0, 1)), None
 
     async def choose(
         run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
-        publish_prefix: RecipePrefixPublisher, *, character: str | None = None,
+        *, character: str | None = None,
     ) -> RecipeSample:
-        await publish_prefix(0, (), None)
-        await publish_prefix(0, (), None)
-        return 0, (0,), -1.0
+        return ordinal, -1.0
 
-    monkeypatch.setattr(session, "publish_recipe_prefix", publish, raising=False)
-    monkeypatch.setattr(_Ledger, "trace", lambda *_: None)
     result = asyncio.run(_play(session, ledger, vocabulary, "run", 1, choose, lambda _: 1))
-    assert result == ("policy_failure", "Policy selection disagrees with the published choice path")
-    assert ledger.current is decision
+    assert result == ("policy_failure", "Invalid recipe action ordinal")
+    assert ledger.current is decision and not ledger.evidence
 
 
 @pytest.mark.parametrize("probability", [float("nan"), float("inf"), 0.1])
@@ -451,9 +435,9 @@ def test_recipe_policy_must_report_a_valid_behavior_probability(probability: flo
 
     async def choose(
         run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
-        publish_prefix: RecipePrefixPublisher, *, character: str | None = None,
+        *, character: str | None = None,
     ) -> RecipeSample:
-        return 0, None, probability
+        return 0, probability
 
     session = cast(RustEngineSession, _FakeSession())
     stop = asyncio.run(_play(session, ledger, vocabulary, "run", 1, choose, lambda _: 1))
@@ -468,7 +452,7 @@ def test_recipe_collection_propagates_policy_resource_failure() -> None:
 
     async def choose(
         run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
-        publish_prefix: RecipePrefixPublisher, *, character: str | None = None,
+        *, character: str | None = None,
     ) -> RecipeSample:
         raise PolicyResourceError("resource exhausted")
 
@@ -507,11 +491,11 @@ def test_forced_chunks_do_not_spend_policy_budget_or_shift_rng(monkeypatch: pyte
     ledger = _Ledger(opening, audit=True)
     observed = []
 
-    async def choose(run_id, decision, steps, seed, publish_prefix, **kwargs):
+    async def choose(run_id, decision, steps, seed, **kwargs):
         observed.append((decision.revision, len(steps), seed))
-        return 0, None, -0.5
+        return 0, -0.5
 
-    async def send(self, revision, route, picks, *, max_steps):
+    async def send(self, revision, route, *, max_steps):
         assert max_steps == 32
         start = int(revision[1:])
         end, stop = {0: (33, "budget"), 33: (35, "external"), 35: (37, "terminal")}[start]
@@ -560,7 +544,7 @@ def test_collector_prepares_only_next_policy_root_on_settlement_worker(
         compiled.append(current_thread())
         precompile(encoding)
 
-    async def send(self, revision, route, picks, *, max_steps):
+    async def send(self, revision, route, *, max_steps):
         index = int(revision[1:]) + 1
         commands = 0 if terminal and index == 2 else 2
         body = RecipeWireReply.read(wire.RecipeReply(
@@ -608,9 +592,11 @@ def test_forced_opening_timeout_does_not_request_policy(monkeypatch: pytest.Monk
     assert not ledger.steps and ledger.substantive == ledger.count == 0
 
 
-class _NativeActionSession:
-    async def consume_recipe_action(self, revision, route, picks, consume, *, executor):
-        reply = await self.send_recipe_action(revision, route, picks)
+class _NativeActionSession(Protocol):
+    async def send_recipe_action(self, revision: str, route: int) -> EngineReply: ...
+
+    async def consume_recipe_action(self, revision, route, consume, *, executor):
+        reply = await self.send_recipe_action(revision, route)
         return await recipe_collection.run_recipe_work(executor, lambda: consume(reply))
 
 
@@ -640,7 +626,7 @@ def test_native_settlement_publishes_only_confirmed_boundaries(
         ))
         successor = replace(
             reply.successors[0], _recipes=None, _direct=("VOCAB", decision, proof),
-            execution_progress=progress, native_steps=(71, 85, 3)[index],
+            execution_progress=progress, native_steps=(71, 83, 3)[index],
             native_forced_steps=(71, 82, 2)[index], native_battles=(2, 3, 0)[index],
         )
         critic = None if terminal else CriticInputs(revision, None, None, None, None, None)
@@ -671,9 +657,9 @@ def test_native_settlement_publishes_only_confirmed_boundaries(
             assert ending in ("opening", "terminal", "mismatch")
             return trajectory
 
-        async def send_recipe_action(self, revision, route, picks):
+        async def send_recipe_action(self, revision, route):
             index = len(behavior)
-            assert (revision, route, picks) == (f"r{index-1}", 1, None)
+            assert (revision, route) == (f"r{index-1}", 1)
             if ending == "interrupted" and index == 2:
                 raise recipe_collection.EngineError("unconfirmed forced step")
             return EngineReply(boundary(index), b"", CommandTrace("action", index, "decision", 1, 0, 0, 0, None))
@@ -694,9 +680,9 @@ def test_native_settlement_publishes_only_confirmed_boundaries(
     async def acquire(_pool):
         return Lease()
 
-    async def choose(run_id, decision, steps, seed, publish_prefix, **kwargs):
+    async def choose(run_id, decision, steps, seed, **kwargs):
         observed.append((decision.revision, len(steps), seed))
-        return 1, None, -0.25 * len(observed)
+        return 1, -0.25 * len(observed)
 
     async def capture():
         async with RecipeCollector(options, 1, critic_inputs=True) as collector:
@@ -724,9 +710,9 @@ def test_native_settlement_publishes_only_confirmed_boundaries(
     if ending == "interrupted":
         assert result.run is None and result.row["failure"] == "unconfirmed forced step"
         assert result.row["last_verified_native_step"] == {"revision": 154, "native_revision": "r1"}
-        assert result.row["counts"] == dict(substantive=1, trusted_successors=154, native_steps=156, native_forced_steps=153)
+        assert result.row["counts"] == dict(substantive=1, trusted_successors=154, native_steps=154, native_forced_steps=153)
         return
-    assert result.row["counts"] == dict(substantive=2, trusted_successors=157, native_steps=159, native_forced_steps=155)
+    assert result.row["counts"] == dict(substantive=2, trusted_successors=157, native_steps=157, native_forced_steps=155)
     if ending == "budget":
         assert result.run is None
         return
@@ -756,7 +742,7 @@ def test_native_settlement_drains_worker_before_cancellation(monkeypatch: pytest
         def record_behavior(self, logp):
             pass
 
-        async def send_recipe_action(self, revision, route, picks):
+        async def send_recipe_action(self, revision, route):
             return EngineReply(body, b"", CommandTrace("action", 1, "decision", 0, 0, 0, 0, None))
 
     async def exercise() -> None:
@@ -787,140 +773,3 @@ def test_native_settlement_drains_worker_before_cancellation(monkeypatch: pytest
         assert ledger.current.revision == "r1" and len(ledger.steps) == 1
 
     asyncio.run(exercise())
-
-
-@pytest.mark.parametrize("ending", ["terminal", "interrupted", "cancelled"])
-def test_gae_slot_keeps_absolute_progress_refills_and_releases_after_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str,
-) -> None:
-    from threading import Event
-
-    from autospire.rollouts.segments import HISTORY_PREFIX, SegmentCollector
-
-    options = EngineOptions(tmp_path)
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
-    opening_seeds = []
-    released = []
-    finished = []
-    histories = []
-    primed = []
-    terminal_at = HISTORY_PREFIX + 3
-    entered = asyncio.Event()
-
-    class Session:
-        critic_move_vocabulary_id = "moves"
-        critic_move_count = 1
-        can_reuse = True
-
-        def __init__(self):
-            self.index = 0
-
-        def frame(self):
-            terminal = self.index == terminal_at
-            revision = f"r{self.index}"
-            body = RecipeWireReply.read(wire.RecipeReply(successors=[_frame(
-                revision, commands=0 if terminal else 2, combat=not terminal,
-                source=f"r{self.index - 1}" if self.index else None,
-            )]))
-            credit = None if terminal else CriticInputs(revision, None, None, None, None, None)
-            progress = wire.ExecutionProgress(change=Oneof(
-                field="delta", value=wire.ProgressByAct(floors_by_act=[1, 0, 0], bosses_by_act=[0, 0, 0]),
-            ))
-            return replace(
-                body, successors=(replace(body.successors[0], execution_progress=progress),), _critic_inputs=credit,
-            )
-
-        async def run_segment(self, executor, steps, play):
-            self.log = []
-            self.loop = asyncio.get_running_loop()
-            self.stop = Event()
-            await recipe_collection.run_recipe_work(executor, lambda: play(None), cancel=self.stop.set)
-
-        def take_trajectory(self):
-            return self
-
-        def logps(self, steps):
-            assert len(steps) == len(self.log)
-            return tuple(self.log)
-
-        def segment_action(self, lane, revision, route, selection, logp):
-            assert revision == f"r{self.index}" and route == 1 and selection is None
-            self.log.append(logp)
-            self.index += 1
-            if self.index == terminal_at:
-                if ending == "cancelled":
-                    self.loop.call_soon_threadsafe(entered.set)
-                    assert self.stop.wait(5)
-                    raise recipe_collection.EngineError("cancelled")
-                if ending == "interrupted":
-                    raise recipe_collection.EngineError("lost simulator")
-            return self.frame(), self.index
-
-    class Lease:
-        def __init__(self):
-            self.session = Session()
-
-        async def start_recipe_run(self, seed, vocabulary, **kwargs):
-            opening_seeds.append(seed)
-            effective = EffectiveStart(seed, "CHARACTER.IRONCLAD", 0, options.act_pool, rng_mode=options.rng_mode,
-                                       rng_implementation=NATIVE_RNG_IMPLEMENTATION)
-            return StartedRecipeRun(self.session.frame(), b"", CommandTrace("start_run", 0, "decision", 1, 0, 0, 0, None),
-                                    effective, False)
-
-        async def release(self, *, reuse):
-            released.append(reuse)
-
-    async def acquire(_pool):
-        return Lease()
-
-    class Actor:
-        async def prime_histories(self, histories):
-            primed.append(histories)
-
-        def choose_sync(self, run_id, decision, steps, seed, publish_prefix, **kwargs):
-            histories.append(len(steps))
-            return 1, None, -0.25
-
-        def finish(self, run_id):
-            finished.append(run_id)
-
-    async def capture():
-        async with RecipeCollector(options, 1, critic_inputs=True) as collector, SegmentCollector(
-            collector, vocabulary, concurrency=1, decision_budget=100, training_seed=437, debug_validation=True,
-        ) as segments:
-            first, = await segments.collect(Actor(), round_index=1, horizon=terminal_at - 1, targets=iter([None]))
-            assert first.next_decision is first.steps[-1].after
-            assert first.next_critic_inputs is not None and first.next_decision is not None
-            assert first.next_critic_inputs.revision == first.next_decision.revision
-            assert first.score == terminal_at / 191
-            end, refill = await segments.collect(Actor(), round_index=4, horizon=3, targets=iter([None]))
-            assert end.history_prefix == first.steps[-HISTORY_PREFIX:]
-            assert primed == [[(first.run_id, end.history_prefix)]]
-            assert first.next_decision is end.steps[0].decision
-            assert end.critic_credit[0].score_before == first.score
-            assert end.outcome == ArchiveOutcome("defeat", "run_ended_defeat")
-            assert end.next_decision is end.next_critic_inputs is None and not end.budget_exhausted
-            assert not refill.history_prefix and refill.critic_credit[0].score_before == 1 / 191
-            assert len(end.steps) == 1 and len(refill.steps) == 2
-            assert finished == [first.run_id, first.run_id, refill.run_id]
-
-    async def cancel():
-        async with asyncio.TaskGroup() as tasks:
-            task = tasks.create_task(capture())
-            await asyncio.wait_for(entered.wait(), timeout=3)
-            task.cancel()
-        assert task.cancelled()
-
-    monkeypatch.setattr(EnginePool, "acquire", acquire)
-    if ending == "cancelled":
-        asyncio.run(cancel())
-        assert released == [False] and len(finished) == 2
-    elif ending == "interrupted":
-        with pytest.raises(ExceptionGroup) as error:
-            asyncio.run(capture())
-        assert isinstance(error.value.exceptions[0], recipe_collection.EngineError)
-        assert released == [False] and len(finished) == 2
-    else:
-        asyncio.run(capture())
-        assert histories[-3:] == [HISTORY_PREFIX, 0, 1]
-        assert released == [True, False] and len(set(opening_seeds)) == 2

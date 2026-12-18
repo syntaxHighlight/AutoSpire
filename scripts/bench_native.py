@@ -57,7 +57,6 @@ def summarize(batch: dict) -> bool:
         batch[key] = sum(run[key] for run in runs)
         batch[key + "_per_s"] = batch[key] / batch["wall_s"]
     batch["forced"] = batch["actions"] - batch["substantive"]
-    batch["prefix_picks"] = batch["native_steps"] - batch["actions"]
     batch["terminal_per_s"] = batch["terminal"] / batch["wall_s"]
     steady = batch["steady_wall_s"]
     batch["tail_wall_s"] = batch["wall_s"] - steady

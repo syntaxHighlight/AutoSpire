@@ -1,4 +1,5 @@
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
@@ -16,13 +17,14 @@ StageTimer = learner["StageTimer"]
 
 
 @pytest.mark.parametrize("command", ["profile-update", "replay"])
-@pytest.mark.parametrize("mode", ["rloo", "gae"])
-def test_learner_benchmarks_select_synchronous_updates(tmp_path, monkeypatch, command, mode):
+def test_learner_benchmarks_enable_joint_updates(tmp_path, monkeypatch, command):
     class Configured(Exception):
         pass
 
     async def inspect(model, config, root, *, emit):
-        assert config.credit_mode(1) == config.credit_mode(2) == mode
+        assert config.fields["criticTrunkGradScale"] == 0.5
+        assert config.fields["differenceWeight"] == 1
+        assert config.fields["groupSize"] == 4
         raise Configured
 
     monkeypatch.chdir(ROOT)
@@ -31,11 +33,44 @@ def test_learner_benchmarks_select_synchronous_updates(tmp_path, monkeypatch, co
     with pytest.raises(Configured):
         if command == "profile-update":
             benchmark.main([
-                "online", str(output), "--bootstrap-rounds", "0", "--rloo-every-rounds", str(int(mode == "rloo")),
-                "--profile-update",
+                "online", str(output), "--profile-update",
             ])
         else:
-            asyncio.run(learner["run"](output, seed=7, groups=1, factors=[1], sync_stages=False, mode=mode))
+            asyncio.run(learner["run"](output, seed=7, groups=1, factors=[1], sync_stages=False))
+
+
+def test_replay_restores_frozen_rows_for_each_joint_update(tmp_path, monkeypatch):
+    from autospire.config import ModelConfig, read_config, real
+    from autospire.engine.rust_session import _library_filename
+    from autospire.presets import preset_paths
+
+    if not (ROOT / "vendor/spire-sim/target/campaign/release" / _library_filename()).is_file():
+        pytest.skip("requires compiled Rust simulator")
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
+    paths = preset_paths(model=None, training=None)
+    config = read_config(paths["training"])
+    config.update(groupSize=2)
+    paths["training"] = tmp_path / "training.json"
+    paths["training"].write_text(json.dumps(config))
+    paths["model"] = tmp_path / "model.json"
+    paths["model"].write_text(json.dumps(ModelConfig(16, 2, 2, 1, "A | B").to_json()))
+    run = learner["run"]
+    monkeypatch.setitem(run.__globals__, "preset_paths", lambda **kwargs: paths)
+    output = tmp_path / "bench"
+    asyncio.run(run(output, seed=7, groups=1, factors=[1], sync_stages=False))
+    trials = [json.loads(path.read_text()) for path in sorted(output.glob("trial-*.json"))]
+    assert len(trials) == 3
+    reused = [trial["critic_visible"]["reused_rows"] for trial in trials]
+    assert reused[0] > 0 and reused == [reused[0]] * 3
+    assert trials[-1]["audit"] <= config["behaviorLogProbabilityTolerance"]
+    for trial in trials:
+        assert trial["batches"] == trial["critic_batches"] > 0
+        assert trial["actor_gradient_norm"] > 0 and trial["critic_gradient_norm"] > 0
+        assert trial["critic_trunk_grad_ratio"] > 0
+        assert trial["difference_grad_raw_ratio"] > 0
+        assert 0 < trial["difference_grad_effective_ratio"] <= real(config, "differenceGradCap") + 1e-6
+        assert trial["delta_relative"] < 1e-5
 
 
 def test_nested_stage_accounting_and_classmethod(monkeypatch):

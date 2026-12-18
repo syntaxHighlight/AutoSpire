@@ -56,13 +56,12 @@ def test_frozen_replay_preserves_decisions_and_distinguishes_missing_width(tmp_p
     assert result["native_and_host_totals"]["native_recipe_encode_ms"] > 0
 
 
-def test_probe_replays_real_sampler_with_synthetic_history_and_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_probe_replays_real_sampler_with_synthetic_history_and_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
     from struct import pack
 
     from autospire import public_decision_pb as wire
     from autospire.bench_frozen import ProbeActor
-    from autospire.engine.session import RecipeChoicePrefix
     from autospire.recipes import DecisionRecipes
     from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
     from autospire.torch_model.recipe_runtime import recipe_policy
@@ -76,45 +75,40 @@ def test_probe_replays_real_sampler_with_synthetic_history_and_prefix(monkeypatc
     )
     choice = wire.DecisionRecipes(
         vocabulary_id="test", revision="next", entities=rows,
-        routes=wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(rows=[0, 1], minimum=1, maximum=1, ordered=True)),
+        routes=wire.RecipeRouteDomain(actions=[
+            wire.RecipeActionRoute(operation="select_one", command_ordinal=0),
+            wire.RecipeActionRoute(operation="finish_selection", command_ordinal=1),
+        ]),
     )
     before = DecisionRecipes.from_wire(initial, revision="first", table_size=8)
     after = DecisionRecipes.from_wire(choice, revision="next", table_size=8)
-    step = RecipeStep(before, 0, None, RecipeTargets((0, 1), after.entities, (0, 1)), after=after)
-
-    async def publish(route: int, picks: tuple[int, ...], target: int | None) -> RecipeChoicePrefix:
-        return RecipeChoicePrefix((), (0, 1)) if target is None else RecipeChoicePrefix((target,), ("submit",))
+    step = RecipeStep(before, 0, RecipeTargets((0, 1), after.entities, (0, 1)), after=after)
 
     async def exercise() -> None:
         async with ProbeActor(model, width=1, wait_seconds=0, work_limit=128) as actor:
             actor.begin(4096, 12)
             assert actor.capacity == 256
             actor.exhaust(0)
-            await actor("a", after, (step,), 1, publish)
+            await actor("a", after, (step,), 1)
             phases = actor.phases(0, 1)
             assert phases["steady"]["status"] == "no_window"
             assert phases["steady"]["decisions_per_second"] is None
-            assert phases["tail"]["batch_widths"] == {"1": 2}
+            assert phases["tail"]["batch_widths"] == {"1": 1}
             assert phases["tail"]["decisions_per_second"] == 1
-            assert phases["tail"]["queue_wait_ms"]["count"] == 2
-            assert actor.prefix_seen == 1  # forced submit bypasses sampling
-            unused = asyncio.get_running_loop().create_future()
-            assert actor.replay(8, 1, unused, prefix=True)["status"] == "insufficient_prefixes"
+            assert phases["tail"]["queue_wait_ms"]["count"] == 1
+            assert actor.replay(8, 1)["status"] == "insufficient_roots"
             # Expand only this synthetic fixture to check each device batch shape.
             actor.samples *= 256
-            actor.prefixes *= 256
             for width in (8, 16, 32, 64, 128, 256):
-                root = await actor.run(lambda w=width: actor.replay(w, 1, unused))
-                prefix = await actor.run(lambda w=width: actor.replay(w, 1, unused, prefix=True))
+                root = await actor.run(lambda w=width: actor.replay(w, 1))
                 assert root["history_widths"]["min"] == width
                 assert set(root["stages"]) == {"root", "root_sample", "root_readback", "history"}
-                assert set(prefix["stages"]) == {"prefix_sample_with_probability_readback"}
-                assert root["roots_per_second"] > 0 and prefix["prefixes_per_second"] > 0
-                assert prefix["stages"]["prefix_sample_with_probability_readback"]["host_ms"]["count"] == 256 // width
-                assert root["distinct_measured_roots"] == prefix["distinct_measured_prefixes"] == 256
+                assert root["roots_per_second"] > 0
+                assert root["stages"]["root_sample"]["host_ms"]["count"] == 256 // width
+                assert root["distinct_measured_roots"] == 256
                 assert root["cuda_stream_ms"] == {"count": 0}
-            assert actor.seen == actor.prefix_seen == 1
-            assert actor.metrics()["batches"] == 2
+            assert actor.seen == 1
+            assert actor.metrics()["batches"] == 1
 
     asyncio.run(exercise())
 

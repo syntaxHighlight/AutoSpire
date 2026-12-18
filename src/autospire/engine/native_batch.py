@@ -35,12 +35,6 @@ class _Scene(ct.Structure):
     ]
 
 
-class _Prefix(ct.Structure):
-    _fields_ = [
-        ("rows", ct.c_void_p), ("count", ct.c_size_t), ("picks", ct.c_size_t), ("legal", ct.c_size_t),
-    ]
-
-
 def install(lib: ct.CDLL) -> None:
     global _library
     lib.spire_pack_csr.argtypes = [ct.POINTER(_Part), ct.c_size_t, ct.c_void_p, ct.c_void_p, ct.c_void_p]
@@ -55,10 +49,6 @@ def install(lib: ct.CDLL) -> None:
     lib.spire_history_indices.restype = ct.c_bool
     lib.spire_scene_gather.argtypes = [ct.POINTER(_Scene), ct.c_size_t, ct.c_size_t, ct.c_void_p, ct.c_size_t]
     lib.spire_scene_gather.restype = ct.c_size_t
-    lib.spire_prefix_indices.argtypes = [
-        ct.POINTER(_Prefix), ct.c_size_t, ct.c_void_p, ct.c_int64, ct.c_void_p, ct.c_size_t,
-    ]
-    lib.spire_prefix_indices.restype = ct.c_size_t
     lib.training_ready_new.argtypes = []
     lib.training_ready_new.restype = ct.c_void_p
     lib.training_ready_drop.argtypes = [ct.c_void_p]
@@ -260,20 +250,12 @@ def ready_queue() -> ReadyQueue | None:
 
 class HistoryStep(NamedTuple):
     operands: int
-    picks: int
-    ordered: bool
-    control: int
     old: int
     new: int
     removed: int
 
 
 class HistoryColumns[T](NamedTuple):
-    picked_rows: T
-    pick_owners: T
-    ordered_positions: T
-    choice_owners: T
-    controls: T
     source_rows: T
     source_slots: T
     after_rows: T
@@ -282,39 +264,28 @@ class HistoryColumns[T](NamedTuple):
     position_slots: T
 
 
-def history_indices(descriptors: NDArray[np.int64]) -> tuple[NDArray[np.int64], HistoryColumns[int], int]:
+def history_indices(descriptors: NDArray[np.int64]) -> tuple[NDArray[np.int64], HistoryColumns[int]]:
     """Produce a single transfer in device index dtype, retaining zero-length columns."""
-    _, picks, _, _, old, new, removed = descriptors.sum(axis=0).tolist()
-    longest = int(descriptors[:, 1].max(where=descriptors[:, 2] != 0, initial=0))
-    choices = int(np.count_nonzero(descriptors[:, 3] >= 0))
-    sizes = HistoryColumns(picks, picks, picks if longest else 0, choices, choices,
-                           old + removed, old + removed, new, new, removed, old + new)
+    _, old, new, removed = descriptors.sum(axis=0).tolist()
+    sizes = HistoryColumns(old + removed, old + removed, new, new, removed, old + new)
     lib = _library
     if lib is not None:
         descriptors = np.require(descriptors, dtype=np.int64, requirements=["C", "A"])
         buffer = np.empty(sum(sizes), dtype=np.int64)
         if not lib.spire_history_indices(descriptors.ctypes.data, len(descriptors), buffer.ctypes.data, buffer.size):
             raise RecipeError("Invalid settled history column sizes")
-        return buffer, sizes, longest
+        return buffer, sizes
 
     # Standalone model use without an installed engine.
     cols: HistoryColumns[list[int]] = HistoryColumns(*([] for _ in sizes))
     row = slot = 0
-    for owner, step in enumerate(map(HistoryStep._make, descriptors.tolist())):
-        if step.control >= 0:
-            cols.choice_owners.append(owner)
-            cols.controls.append(step.control)
-        first = row + step.operands
-        source = first + step.picks
+    for step in map(HistoryStep._make, descriptors.tolist()):
+        source = row + step.operands
         middle = source + step.old + step.removed
         row = middle + step.new
         old_end = slot + step.old
         new_end = old_end + step.new
         stop = new_end + step.removed
-        cols.picked_rows.extend(range(first, source))
-        cols.pick_owners.extend([owner] * step.picks)
-        if longest:
-            cols.ordered_positions.extend(range(1, step.picks + 1) if step.ordered else [0] * step.picks)
         cols.source_rows.extend(range(source, middle))
         cols.after_rows.extend(range(middle, row))
         cols.source_slots.extend(range(slot, old_end))
@@ -323,7 +294,7 @@ def history_indices(descriptors: NDArray[np.int64]) -> tuple[NDArray[np.int64], 
         cols.removed_slots.extend(range(new_end, stop))
         cols.position_slots.extend(range(slot, new_end))
         slot = stop
-    return np.fromiter((index for col in cols for index in col), dtype=np.int64, count=sum(sizes)), sizes, longest
+    return np.fromiter((index for col in cols for index in col), dtype=np.int64, count=sum(sizes)), sizes
 
 
 type SceneSpan = tuple[int, int, int, Sequence[int] | None]
@@ -347,53 +318,3 @@ def scene_gather(spans: Sequence[SceneSpan], slots: int, length: int) -> NDArray
         return ext.scene_gather(span_args, slots, length)
     except ValueError as exc:
         raise RecipeError(str(exc)) from exc
-
-
-type PrefixSpan = tuple[NDArray[np.int64], tuple[int, ...], tuple[int, ...]]
-
-
-def prefix_indices(
-    spans: Sequence[PrefixSpan], add_control: int,
-) -> tuple[NDArray[np.int64], tuple[int, ...], list[int]]:
-    """Map picks and published domains to local context rows in one transfer layout."""
-    starts = [0]
-    adds = []
-    tokens = []
-    picks = 0
-    for _, selected, legal in spans:
-        starts.append(starts[-1] + len(legal))
-        picks += len(selected)
-        adds.append(sum(token >= 0 for token in legal))
-        tokens.extend(selected)
-        tokens.extend(legal)
-    size = starts[-1]
-    total_adds = sum(adds)
-    buffer = np.empty(2 * size + picks + 2 * total_adds, dtype=np.int64)
-    lib = _library
-    if lib is None:
-        controls, owners, picked, positions, rows = np.split(
-            buffer, (size, 2 * size, 2 * size + picks, 2 * size + picks + total_adds),
-        )
-        add = pick = 0
-        for owner, (local, selected, legal) in enumerate(spans):
-            for token in selected:
-                picked[pick] = local[token]
-                pick += 1
-            for index, token in enumerate(legal, starts[owner]):
-                owners[index] = owner
-                controls[index] = -token if token < 0 else add_control
-                if token >= 0:
-                    positions[add] = index
-                    rows[add] = local[token]
-                    add += 1
-    else:
-        arrays = [np.require(rows, dtype=np.int64, requirements=["C", "A"]) for rows, _, _ in spans]
-        descriptors = (_Prefix * len(spans))()
-        for i, (array, (_, selected, legal)) in enumerate(zip(arrays, spans, strict=True)):
-            descriptors[i] = _Prefix(array.ctypes.data, array.size, len(selected), len(legal))
-        domain = np.asarray(tokens, dtype=np.int64)
-        failed = lib.spire_prefix_indices(descriptors, len(spans), domain.ctypes.data, add_control,
-                                          buffer.ctypes.data, buffer.size)
-        if failed:
-            raise RecipeError(f"Choice token outside local span {failed - 1}")
-    return buffer, tuple(starts), adds

@@ -57,16 +57,16 @@ def _settled(device: str):
         16, 32, operations=("play",), roles=("source",), history_slots=2, history_layers=2,
         compute_dtype=torch.bfloat16, heads=2,
     ).to(device)
-    action = RecipeAction("play", 0, (RecipeOperand("source", "row", 1),), None)
+    action = RecipeAction("play", 0, (RecipeOperand("source", "row", 1),))
 
     def frame(index: int) -> DecisionRecipes:
         rows = RecipeRows(2, np.arange(3, dtype=np.uint32), np.array([1, index], np.uint32), np.array([1., .25], np.float32))
-        return DecisionRecipes(str(index), rows, (), (), RecipeRoutes((action,), None))
+        return DecisionRecipes(str(index), rows, (), (), RecipeRoutes((action,)))
 
     old, new = frame(2), frame(3)
     targets = RecipeTargets((1,), new.entities, (1,), (0,))
-    step = RecipeStep(old, 0, None, targets, after=new)
-    same = RecipeStep(new, 0, None, RecipeTargets((), new.entities, ()), after=new)
+    step = RecipeStep(old, 0, targets, after=new)
+    same = RecipeStep(new, 0, RecipeTargets((), new.entities, ()), after=new)
     return model, model.prepare_settled_steps((step, same))
 
 
@@ -140,13 +140,13 @@ def test_static_history_graph_respects_warmup_and_in_place_weight_refresh() -> N
 @pytest.mark.parametrize("changes", [24, 40])
 def test_dense_settled_history_fits_real_batches_or_falls_back_without_truncation(changes: int) -> None:
     model, _ = _settled("cpu")
-    action = RecipeAction("play", 0, (RecipeOperand("source", "row", 1),), None)
+    action = RecipeAction("play", 0, (RecipeOperand("source", "row", 1),))
     rows = RecipeRows(changes, np.arange(changes + 1, dtype=np.uint32), np.ones(changes, np.uint32), None)
-    frame = DecisionRecipes("dense", rows, (), (), RecipeRoutes((action,), None))
+    frame = DecisionRecipes("dense", rows, (), (), RecipeRoutes((action,)))
     indices = tuple(range(changes))
     updated = RecipeRows(changes, rows.offsets, np.full(changes, 2, np.uint32), None)
-    after = DecisionRecipes("updated", updated, (), (), RecipeRoutes((action,), None))
-    step = RecipeStep(frame, 0, None, RecipeTargets(indices, updated, indices), after=after)
+    after = DecisionRecipes("updated", updated, (), (), RecipeRoutes((action,)))
+    step = RecipeStep(frame, 0, RecipeTargets(indices, updated, indices), after=after)
     packed = model.prepare_settled_steps([step] * 32)
     columns = prepare_static_history((list(range(32)), [1] * 32, packed), 32)
     if changes == 40:

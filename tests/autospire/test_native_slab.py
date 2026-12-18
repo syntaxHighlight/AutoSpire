@@ -94,10 +94,10 @@ def test_actor_history_policy_and_critic_match_reference(monkeypatch: pytest.Mon
     torch.manual_seed(53)
     model = RecipePolicy(4100, 8, operations=("use", "wait"), roles=("source",), critic=CriticConfig(layers=1))
     rows = RecipeRows(2, np.arange(3, dtype=np.uint32), np.array([1, 2], np.uint32), np.array([0.5, 1.5], np.float32))
-    actions = (RecipeAction("use", 0, (RecipeOperand("source", "row", 1),), None), RecipeAction("wait", 1, (), None))
-    frame = DecisionRecipes("r", rows, (("context", 1), ("hand", 1)), (), RecipeRoutes(actions, None))
+    actions = (RecipeAction("use", 0, (RecipeOperand("source", "row", 1),)), RecipeAction("wait", 1, ()))
+    frame = DecisionRecipes("r", rows, (("context", 1), ("hand", 1)), (), RecipeRoutes(actions))
     item = model.prepare_decision(frame)
-    step = RecipeStep(frame, 0, None, RecipeTargets((1,), rows, (1,)), item, after=frame)
+    step = RecipeStep(frame, 0, RecipeTargets((1,), rows, (1,)), item, after=frame)
     private = CriticInputs("r", CriticDrawOrder(np.array([4098, 0, 4099], np.uint32), np.zeros(3, np.uint32)),
                            None, None, None, None)
 

@@ -61,40 +61,34 @@ def test_eval_checkpoint_uses_fixed_panels_and_leaves_store_unchanged(
     assert greedy_summary["greedy"] is True
 
 
-def test_greedy_root_and_prefix_sampling_picks_argmax() -> None:
+def test_greedy_sampling_picks_argmax_from_native_selection_actions() -> None:
     import torch
+    from protobuf import Oneof
     from test_recipe_critic import _decode, _rows
 
     from autospire import public_decision_pb as wire
     from autospire.torch_model.recipe_policy import RecipePolicy
 
     torch.manual_seed(7)
-    model = RecipePolicy(8, 8, operations=("end", "play"), roles=())
+    model = RecipePolicy(8, 8, operations=("select_one", "finish_selection", "cancel"), roles=("source",))
     frame = _decode(
         _rows(0, 1, 2),
         wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="end"),
             wire.RecipeActionRoute(
-                operation="play", command_ordinal=1,
-                choice=wire.RecipeChoiceRoute(command_ordinal=1, rows=[1, 2], maximum=2, cancelable=True),
+                operation="select_one", command_ordinal=0,
+                operands=[wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=2))],
             ),
+            wire.RecipeActionRoute(operation="finish_selection", command_ordinal=1),
+            wire.RecipeActionRoute(operation="cancel", command_ordinal=2),
         ]),
-        sections=(("context", 1), ("combat", 1), ("enemies", 1)),
+        sections=(("context", 1), ("selection", 1), ("deck", 1)),
     )
     prepared = model.prepare_decision(frame)
     decision = model.decisions((prepared,), (None,))[0]
+    assert len(decision.root_log_probs) == 3
     expected_root = int(decision.root_log_probs.argmax().item())
     # Greedy must ignore RNG key and always return the argmax action with exact log-prob.
     for key in (0, 1, 999_999):
         ordinals, logps = model.sample_roots_arrays((decision,), (key,), greedy=True)
         assert int(ordinals[0].item()) == expected_root
         assert float(logps[0].item()) == pytest.approx(float(decision.root_log_probs[expected_root].item()))
-
-    legal = (0, 1, "cancel")
-    ctx = model._choice_context(decision, 1)
-    prefix_lps = model._prefix_log_probs(ctx, (), legal)
-    expected_prefix = legal[int(prefix_lps.argmax().item())]
-    for key in (0, 42, 123_456):
-        token, lp = model.sample_prefixes_host(((decision, 1, (), legal, key),), greedy=True)[0]
-        assert token == expected_prefix
-        assert lp == pytest.approx(float(prefix_lps[legal.index(expected_prefix)].item()))

@@ -5,7 +5,7 @@ import torch
 from torch import nn
 
 from autospire.training.optimizing import CompanionAdamW, MoonlightMuon, MoonlightOptimizer
-from autospire.training.rloo import RLOOError, _all_finite, _gradient_norm, _publish_update, _validate_and_publish
+from autospire.training.rloo import RLOOError, _all_finite, _clip_gradients, _gradient_norm, _publish_update
 
 
 @pytest.fixture(params=[
@@ -123,9 +123,7 @@ def test_gradient_norm_and_nonfinite_validation(device: str) -> None:
 def test_clipping_subnormal_gradients() -> None:
     model = nn.Linear(2, 1, bias=False)
     model.weight.grad = torch.tensor([[3e-40, 4e-40]])
-    norm, scale = _validate_and_publish(
-        model, torch.optim.SGD(model.parameters(), lr=1), True, max_grad_norm=2.5e-40, debug_validation=False,
-    )
+    norm, scale = _clip_gradients([model.weight.grad], 2.5e-40, False)
     assert norm == pytest.approx(5e-40, rel=1e-5, abs=0)
     assert scale == pytest.approx(0.5, rel=1e-5)
     torch.testing.assert_close(model.weight.grad, torch.tensor([[1.5e-40, 2e-40]]), rtol=1e-5, atol=0)

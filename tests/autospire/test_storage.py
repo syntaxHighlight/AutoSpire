@@ -189,7 +189,6 @@ def test_dashboard_publisher_and_archive_to_s3(tmp_path: Path) -> None:
         {
             "type": "rloo_round_committed",
             "round": 1,
-            "credit_mode": "rloo",
             "committed_policy_decisions": 1000,
             "committed_policy_decisions_per_second": 500.0,
             "commit_interval_seconds": 2.0,
@@ -209,6 +208,7 @@ def test_dashboard_publisher_and_archive_to_s3(tmp_path: Path) -> None:
     series = json.loads(gzip.decompress(fake.objects[("autospire", f"dashboard/runs/{key}.json.gz")]))
     assert series["round_steps"] == [1]
     assert series["round_metrics"]["core/mean_floors"] == [12.5]
+    assert series["round_metrics"]["sys/decisions"] == [1000]
 
     archive_run_to_remote(backend, "R1", "train-01", run_dir)
     archived_gz = fake.objects[("autospire", "experiments/R1/runs/train-01/events.jsonl.gz")]

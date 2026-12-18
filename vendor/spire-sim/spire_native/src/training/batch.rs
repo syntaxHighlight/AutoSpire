@@ -141,14 +141,11 @@ pub unsafe extern "C" fn spire_relocate(
     0
 }
 
-/// One settled step. The input recipe rows are operands, picks, old, removed,
+/// One settled step. The input recipe rows are operands, old, removed,
 /// new. History slots instead group the two observations before removals.
 #[repr(C)]
 pub struct HistoryStep {
     operands: usize,
-    picks: usize,
-    ordered: usize,
-    control: i64,
     old: usize,
     new: usize,
     removed: usize,
@@ -165,50 +162,25 @@ pub unsafe extern "C" fn spire_history_indices(
     len: usize,
 ) -> bool {
     let steps = slice::from_raw_parts(steps, count);
-    let (mut picks, mut choices, mut old, mut new, mut removed) = (0, 0, 0, 0, 0);
-    let mut ordered = false;
+    let (mut old, mut new, mut removed) = (0, 0, 0);
     for s in steps {
-        picks += s.picks;
-        choices += usize::from(s.control >= 0);
-        ordered |= s.ordered != 0 && s.picks > 0;
         old += s.old;
         new += s.new;
         removed += s.removed;
     }
     let source = old + removed;
-    let ranks = if ordered { picks } else { 0 };
-    if len != 2 * (picks + choices + source + new) + ranks + removed + old + new {
+    if len != 3 * (source + new) {
         return false;
     }
-    let output = slice::from_raw_parts_mut(output, len);
-    let (picked_rows, rest) = output.split_at_mut(picks);
-    let (pick_owners, rest) = rest.split_at_mut(picks);
-    let (positions, rest) = rest.split_at_mut(ranks);
-    let (choice_owners, rest) = rest.split_at_mut(choices);
-    let (controls, rest) = rest.split_at_mut(choices);
+    let rest = slice::from_raw_parts_mut(output, len);
     let (source_rows, rest) = rest.split_at_mut(source);
     let (source_slots, rest) = rest.split_at_mut(source);
     let (after_rows, rest) = rest.split_at_mut(new);
     let (after_slots, rest) = rest.split_at_mut(new);
     let (removed_slots, position_slots) = rest.split_at_mut(removed);
-    let (mut row, mut slot, mut pick, mut choice, mut src, mut dst, mut rem) =
-        (0, 0, 0, 0, 0, 0, 0);
-    for (owner, s) in steps.iter().enumerate() {
-        if s.control >= 0 {
-            choice_owners[choice] = owner as i64;
-            controls[choice] = s.control;
-            choice += 1;
-        }
+    let (mut row, mut slot, mut src, mut dst, mut rem) = (0, 0, 0, 0, 0);
+    for s in steps {
         row += s.operands;
-        for i in 0..s.picks {
-            picked_rows[pick] = (row + i) as i64;
-            pick_owners[pick] = owner as i64;
-            if ordered {
-                positions[pick] = if s.ordered != 0 { (i + 1) as i64 } else { 0 };
-            }
-            pick += 1;
-        }
-        row += s.picks;
         for i in 0..s.old + s.removed {
             source_rows[src + i] = (row + i) as i64;
             source_slots[src + i] = (slot + i + if i < s.old { 0 } else { s.new }) as i64;
@@ -276,76 +248,6 @@ pub unsafe extern "C" fn spire_scene_gather(
         }
     }
     if rest.is_empty() {
-        0
-    } else {
-        count + 1
-    }
-}
-
-#[repr(C)]
-pub struct Prefix {
-    rows: *const i64,
-    count: usize,
-    picks: usize,
-    legal: usize,
-}
-
-/// # Safety
-/// Prefix rows have count readable i64 entries. Tokens are packed picks then
-/// legal tokens for each prefix, with completion controls encoded as negatives.
-/// Output has space for two columns per legal token and one row per pick and
-/// two indices per add token. All buffers are aligned and output is exclusive.
-#[no_mangle]
-pub unsafe extern "C" fn spire_prefix_indices(
-    prefixes: *const Prefix,
-    count: usize,
-    tokens: *const i64,
-    add_control: i64,
-    output: *mut i64,
-    len: usize,
-) -> usize {
-    let prefixes = slice::from_raw_parts(prefixes, count);
-    let candidates = prefixes.iter().map(|p| p.legal).sum::<usize>();
-    let picks = prefixes.iter().map(|p| p.picks).sum::<usize>();
-    let tokens = slice::from_raw_parts(tokens, candidates + picks);
-    if len < 2 * candidates + picks {
-        return count + 1;
-    }
-    let (controls, rest) = slice::from_raw_parts_mut(output, len).split_at_mut(candidates);
-    let (owners, rest) = rest.split_at_mut(candidates);
-    let (selected, rest) = rest.split_at_mut(picks);
-    let (positions, rows) = rest.split_at_mut(rest.len() / 2);
-    let (mut pick, mut candidate, mut add) = (0, 0, 0);
-    for (owner, prefix) in prefixes.iter().enumerate() {
-        let local = slice::from_raw_parts(prefix.rows, prefix.count);
-        for _ in 0..prefix.picks {
-            let Some(row) = local.get(tokens[pick + candidate] as usize) else {
-                return owner + 1;
-            };
-            selected[pick] = *row;
-            pick += 1;
-        }
-        for _ in 0..prefix.legal {
-            let token = tokens[pick + candidate];
-            owners[candidate] = owner as i64;
-            if token < 0 {
-                controls[candidate] = -token;
-            } else {
-                let Some(row) = local.get(token as usize) else {
-                    return owner + 1;
-                };
-                if add >= positions.len() {
-                    return owner + 1;
-                }
-                controls[candidate] = add_control;
-                positions[add] = candidate as i64;
-                rows[add] = *row;
-                add += 1;
-            }
-            candidate += 1;
-        }
-    }
-    if add == positions.len() && add == rows.len() {
         0
     } else {
         count + 1

@@ -22,7 +22,7 @@ fn forced_opening_has_no_predecessor_or_chunk_boundary() {
     let mut chain = Settlement::new(None, None, 0);
     let mut calls = 0;
     let f = chain
-        .run(&vocab(), None, true, |route| {
+        .run(&vocab(), None, |route| {
             assert_eq!(route, (calls > 0).then_some(0));
             calls += 1;
             let mut s = decision(calls == 100);
@@ -52,7 +52,7 @@ fn forced_opening_has_no_predecessor_or_chunk_boundary() {
     assert_eq!((events[0].0, events[1].0), (35, 99));
     assert_eq!(events[1].1["number"], 100);
     assert_eq!(commands.as_slice(), &[[0, 2, 1, 2, 0]; 99]);
-    assert_eq!((view.columns[9].bytes, view.columns[10].bytes), (0, 0));
+    assert_eq!((view.columns[8].bytes, view.columns[9].bytes), (0, 0));
     unsafe { training_drop_frame(&mut view) }
 }
 
@@ -61,7 +61,7 @@ fn sampled_last_action_keeps_cross_act_progress_and_terminal() {
     let mut chain = Settlement::new(None, None, 0);
     let mut issued = Vec::new();
     let frame = chain
-        .run(&vocab(), Some(1), true, |route| {
+        .run(&vocab(), Some(1), |route| {
             issued.push(route.unwrap());
             if issued.len() == 5 {
                 return Ok(terminal(true));
@@ -81,7 +81,7 @@ fn sampled_last_action_keeps_cross_act_progress_and_terminal() {
     assert_eq!(chain.progress.floors, [2, 2, 0]);
     assert_eq!(chain.progress.bosses, [1, 1, 0]);
     assert_eq!(chain.progress.battles, 2);
-    assert_eq!((chain.native_steps, chain.forced_steps), (5, 4));
+    assert_eq!((chain.native_steps, chain.commands.len()), (5, 4));
 }
 
 fn selection(picked: bool) -> SplitFrame {
@@ -104,56 +104,150 @@ fn selection(picked: bool) -> SplitFrame {
 }
 
 #[test]
-fn mandatory_pick_is_one_complete_action_and_requires_acknowledgement() {
+fn multiple_candidates_are_always_policy_steps() {
+    let mut chain = Settlement::new(None, None, 0);
+    let frame = chain
+        .run(&vocab(), None, |route| {
+            assert_eq!(route, None);
+            Ok(selection(false))
+        })
+        .unwrap();
+    assert_eq!(frame.operations, [2, 4]);
+    assert_eq!((chain.native_steps, chain.commands.len()), (0, 0));
+}
+
+#[test]
+fn mandatory_singleton_and_finish_are_two_forced_commands() {
     let mut chain = Settlement::new(None, None, 0);
     let mut issued = Vec::new();
-    let f = chain
-        .run(&vocab(), None, true, |route| {
+    let frame = chain
+        .run(&vocab(), None, |route| {
             issued.push(route);
             Ok(match issued.len() {
-                1 => selection(false),
+                1 => {
+                    let mut s = selection(false);
+                    s.frame["public"]["selection_context"]["can_finish"] = json!(false);
+                    s.frame["legal"]["candidates"]
+                        .as_array_mut()
+                        .unwrap()
+                        .remove(0);
+                    s
+                }
                 2 => selection(true),
                 _ => terminal(false),
             })
         })
         .unwrap();
-    assert_eq!(issued, [None, Some(1), Some(0)]);
+    assert_eq!(issued, [None, Some(0), Some(0)]);
     assert_eq!(
-        (chain.native_steps, chain.forced_steps, f.outcome),
-        (2, 1, 2)
+        (chain.native_steps, chain.commands.len(), frame.outcome),
+        (2, 2, 2)
     );
-    assert!(automatic(&selection(true), Some("other".into())).is_err());
-    assert!(automatic(&selection(true), None).unwrap().is_none());
+    assert_eq!(chain.commands, [[0, 4, 1, 2, 0], [0, 2, 1, 2, 0]]);
 }
 
 #[test]
 fn optional_cancelable_and_ordered_choices_stop_but_forced_empty_finishes() {
     let mut s = selection(false);
     s.frame["public"]["selection_context"]["can_cancel"] = json!(true);
-    assert!(automatic(&s, None).unwrap().is_none());
+    assert!(!automatic(&s).unwrap());
     s.frame["public"]["selection_context"]["can_cancel"] = json!(false);
     s.frame["public"]["selection_context"]["min_total"] = json!(0);
-    assert!(automatic(&s, None).unwrap().is_none());
+    assert!(!automatic(&s).unwrap());
     s.frame["public"]["selection_context"]["min_total"] = json!(2);
     s.frame["public"]["selection_context"]["max_total"] = json!(2);
     s.frame["legal"]["candidates"]
         .as_array_mut()
         .unwrap()
         .push(json!({"verb":"SELECT_ONE","source_refs":["b"]}));
-    assert!(automatic(&s, None).unwrap().is_none());
+    assert!(!automatic(&s).unwrap());
     s.frame["legal"]["candidates"]
         .as_array_mut()
         .unwrap()
         .truncate(1);
     s.frame["public"]["selection_context"]["min_total"] = json!(0);
-    assert!(matches!(automatic(&s, None), Ok(Some(Forced::Complete(0)))));
-    assert!(automatic(&decision(true), None).unwrap().is_none());
+    assert!(automatic(&s).unwrap());
+    assert!(!automatic(&decision(true)).unwrap());
 }
 
 #[test]
-fn root_evidence_survives_prefix_and_respects_visibility_gaps() {
-    let mut prefix = Published {
-        selection_root: None,
+fn consecutive_selections_publish_their_own_observation_and_probability() {
+    use crate::training::trajectory::{training_trajectory_logps, Trajectory};
+
+    let mut v = vocab();
+    v.transforms
+        .insert("selected_count".into(), "linear".into());
+    v.ids.insert("state:selected_count:zero".into(), 9);
+    v.ids.insert("num:selected_count".into(), 10);
+    let engine = NativeTrainingEngine::new(false);
+    let mut initial = selection(false);
+    initial.frame["public"]["selection_context"]["max_total"] = json!(2);
+    initial.frame["public"]["entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"entity_type":"card","zone":"hand","ref":"b"}));
+    initial.frame["legal"]["candidates"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"verb":"SELECT_ONE","source_refs":["b"],"target_refs":[]}));
+    let before = crate::training::frame::encode(&initial, &v).unwrap();
+    let mut start = Settlement::new(None, None, 0).publish(before, &engine);
+    initial.frame["public"]["selection_context"]["selected_count"] = json!(1);
+    initial.frame["public"]["selection_context"]["selected_refs"] = json!(["b"]);
+    initial.frame["legal"]["candidates"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let mut next = Settlement::new(Some(unsafe { &*start.owner }), None, 0);
+    let mut once = Some(initial);
+    let frame = next.run(&v, Some(2), |_| Ok(once.take().unwrap())).unwrap();
+    assert_eq!(frame.operations, [2, 4]);
+    assert_eq!(frame.operands, [[1, 1, 0, 1]]);
+    assert_eq!(frame.edges, [[3, 2, 3, 0]]);
+    let middle = next.publish(frame, &engine);
+    let after = unsafe { &*middle.owner };
+    assert_eq!(after.pairs, [[0, 0]]);
+    assert_eq!(after.observed.before, [[3, 2, 0]]);
+    assert_eq!(after.observed.after, [[3, 2, 0]]);
+    assert_eq!((middle.native_steps, middle.forced_steps), (1, 0));
+    let mut end = Settlement::new(Some(after), None, 0);
+    let frame = end.run(&v, Some(0), |_| Ok(terminal(false))).unwrap();
+    let last = end.publish(frame, &engine);
+
+    let mut path = Trajectory::default();
+    unsafe {
+        path.push(&start, 2, Arc::from_raw(middle.owner), -0.25);
+        assert!(!path.accepts(&start, 0.));
+        assert!(!path.accepts(&middle, f64::NAN));
+        assert!(path.accepts(&middle, -0.5));
+        path.push(&middle, 0, Arc::from_raw(last.owner), -0.5);
+        training_drop_frame(&mut start);
+        let mut out = [0.; 2];
+        assert!(training_trajectory_logps(
+            &path,
+            out.as_mut_ptr(),
+            2,
+            [2, 0].as_ptr()
+        ));
+        assert_eq!(out, [-0.25, -0.5]);
+        assert!(!training_trajectory_logps(
+            &path,
+            out.as_mut_ptr(),
+            2,
+            [2, 1].as_ptr()
+        ));
+        assert!(!training_trajectory_logps(
+            &path,
+            out.as_mut_ptr(),
+            1,
+            [2].as_ptr()
+        ));
+    }
+}
+
+#[test]
+fn continuity_starts_at_latest_decision_and_respects_visibility_gaps() {
+    let mut latest = Published {
         observed: Observed::default(),
         retained: Default::default(),
         _charge: None,
@@ -165,17 +259,16 @@ fn root_evidence_survives_prefix_and_respects_visibility_gaps() {
         pairs: vec![[7, 1], [1, 3], [5, 9]],
         removed: vec![4],
     };
-    prefix.frame.selection = vec![1, 2, 0, 1, 1, 3];
-    prefix.frame.stable = [
+    latest.frame.stable = [
         ("player".into(), 1),
         ("enemy:1:6".into(), 3),
         ("enemy:1:8".into(), 9),
     ]
     .into();
-    let mut chain = Settlement::new(Some(&prefix), None, 0);
+    let mut chain = Settlement::new(Some(&latest), None, 0);
     let mut first = true;
     let f = chain
-        .run(&vocab(), Some(0), true, |_| {
+        .run(&vocab(), Some(0), |_| {
             let mut s = decision(!first);
             s.enemies.encounter = 1;
             if first {
@@ -194,8 +287,8 @@ fn root_evidence_survives_prefix_and_respects_visibility_gaps() {
     assert!(f.stable.contains_key("enemy:1:8"));
     let mut view = chain.publish(f, &NativeTrainingEngine::new(false));
     let publication = unsafe { &*view.owner };
-    assert_eq!(publication.pairs, [[7, 0]]);
-    assert_eq!(publication.removed, [1, 4]);
+    assert_eq!(publication.pairs, [[1, 0]]);
+    assert_eq!(publication.removed, [3]);
     unsafe { training_drop_frame(&mut view) }
 }
 
@@ -204,7 +297,7 @@ fn cancellation_timeout_and_untrusted_boundaries_do_not_publish() {
     let cancel = AtomicBool::new(false);
     let mut chain = Settlement::new(None, Some(&cancel), 0);
     let mut calls = 0;
-    let result = chain.run(&vocab(), Some(1), true, |_| {
+    let result = chain.run(&vocab(), Some(1), |_| {
         calls += 1;
         if calls == 68 {
             std::thread::scope(|scope| {
@@ -218,7 +311,7 @@ fn cancellation_timeout_and_untrusted_boundaries_do_not_publish() {
     let mut chain = Settlement::new(None, None, 1);
     chain.started -= Duration::from_secs(1);
     assert!(chain
-        .run(&vocab(), None, true, |_| unreachable!())
+        .run(&vocab(), None, |_| unreachable!())
         .err()
         .unwrap()
         .contains("timed out"));
@@ -227,7 +320,7 @@ fn cancellation_timeout_and_untrusted_boundaries_do_not_publish() {
     for s in [invalid, split(json!([]), json!([]))] {
         let mut once = Some(s);
         assert!(Settlement::new(None, None, 0)
-            .run(&vocab(), None, true, |_| Ok(once.take().unwrap()))
+            .run(&vocab(), None, |_| Ok(once.take().unwrap()))
             .is_err());
     }
 }
@@ -260,7 +353,6 @@ fn foreign_stale_out_of_range_and_cancelled_commands_leave_gate_intact() {
                 &v,
                 &before,
                 route,
-                true,
                 &AtomicBool::new(cancelled),
                 0,
                 out.as_mut_ptr(),

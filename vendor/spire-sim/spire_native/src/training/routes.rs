@@ -7,7 +7,6 @@ pub(crate) struct Symbols {
     pub(crate) travel: u32,
     pub(crate) row: i32,
     pub(crate) col: i32,
-    pub(crate) choice: u32,
 }
 
 // Index 0..4: row, scalar, position, preview. Native frames never emit categories.
@@ -18,18 +17,10 @@ pub(crate) fn routes(
     layout: Option<&Layout>,
     symbols: &Symbols,
     ordinal: Option<usize>,
-    choice: bool,
     output: &mut [i64],
 ) -> Option<()> {
     let (counts, data) = output.split_at_mut_checked(4)?;
     counts.fill(0);
-    if choice {
-        if ordinal.is_some_and(|n| n != 0) {
-            return None;
-        }
-        *data.first_mut()? = symbols.choice.into();
-        return Some(());
-    }
     let operations = &frame.operations;
     let (ops, mut operands) = data.split_at_mut_checked(if ordinal.is_some() {
         1
@@ -119,16 +110,15 @@ pub(crate) fn routes_vec(
     layout: Option<&Layout>,
     symbols: &Symbols,
     ordinal: Option<usize>,
-    choice: bool,
 ) -> Option<Vec<i64>> {
-    let count = if choice || ordinal.is_some() {
+    let count = if ordinal.is_some() {
         1
     } else {
         frame.operations.len()
     };
-    let capacity = if choice { 0 } else { frame.operands.len() };
+    let capacity = frame.operands.len();
     let mut out = vec![0i64; 4 + count + 3 * capacity];
-    routes(frame, layout, symbols, ordinal, choice, &mut out)?;
+    routes(frame, layout, symbols, ordinal, &mut out)?;
     let used = 4 + count + 3 * (out[0] + out[1] + out[2] + out[3]) as usize;
     out.truncate(used);
     Some(out)
@@ -141,7 +131,6 @@ pub(super) unsafe extern "C" fn training_action_routes(
     layout: *const Layout,
     symbols: &Symbols,
     ordinal: i64,
-    choice: bool,
     output: *mut i64,
     size: usize,
 ) -> bool {
@@ -150,14 +139,13 @@ pub(super) unsafe extern "C" fn training_action_routes(
         layout.as_ref(),
         symbols,
         usize::try_from(ordinal).ok(),
-        choice,
         slice::from_raw_parts_mut(output, size),
     )
     .is_some()
 }
 
 // A single allocation owns both spans: offsets, indices, then f32 coefficients.
-// Compute the exact term count first so repeated picks never overrun the buffer.
+// Compute the exact term count first so repeated rows never overrun the buffer.
 pub(crate) fn compact(spans: [(&Rows, &[u32]); 2]) -> Option<Box<[u32]>> {
     let mut total = 0u32;
     for (rows, selected) in spans {
@@ -275,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn settled_operands_and_choice_root() {
+    fn settled_operands_follow_the_executed_ordinal() {
         let mut f = Frame::default();
         f.operations = vec![5, 6];
         f.operands = vec![[0, 1, 0, 3], [1, 2, 0, 7], [1, 3, 1, 9], [1, 4, 0, 2]];
@@ -283,13 +271,12 @@ mod tests {
             travel: 6,
             row: 3,
             col: 4,
-            choice: 8,
         };
         let mut out = [0; 14];
-        routes(&f, None, &s, Some(1), false, &mut out).unwrap();
+        routes(&f, None, &s, Some(1), &mut out).unwrap();
         assert_eq!(out, [2, 1, 0, 0, 6, 0, 0, 2, 4, 0, 1, 0, 3, 9]);
-        routes(&f, None, &s, Some(0), true, &mut out).unwrap();
-        assert_eq!(&out[..5], &[0, 0, 0, 0, 8]);
-        assert!(routes(&f, None, &s, Some(2), false, &mut out).is_none());
+        routes(&f, None, &s, Some(0), &mut out).unwrap();
+        assert_eq!(&out[..8], &[1, 0, 0, 0, 5, 0, 1, 0]);
+        assert!(routes(&f, None, &s, Some(2), &mut out).is_none());
     }
 }

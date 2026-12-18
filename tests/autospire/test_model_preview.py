@@ -76,9 +76,6 @@ def test_preview_resolves_the_network_without_importing_training(
     assert {port["value"][0] for port in nodes["Action route scoring"]["inputs"]} == {
         "actor_residual", "preview_keys", "legal_action_routes",
     }
-    assert {port["value"][0] for port in nodes["Next choice scoring"]["inputs"]} == {
-        "actor_residual", "choice_prefix",
-    }
     assert nodes["Action route scoring"]["type"]["name"] == "SwiGLU MLP"
     assert nodes["Successor entity prediction"]["type"]["name"] == "Entity Rows"
     assert attributes["Privileged value estimation"]["weight_set"] == "critic"
@@ -86,12 +83,14 @@ def test_preview_resolves_the_network_without_importing_training(
     for key in ("width", "heads", "feed_forward_width", "compute_precision"):
         assert attributes["Privileged value estimation"][key] == attributes["Public scene"][key]
     assert {port["value"][0] for port in nodes["Privileged value estimation"]["inputs"]} == {
-        "scene_tokens", "history_tokens", "privileged_columns",
+        "actor_residual", "history_tokens", "privileged_columns",
     }
     critic_outputs = ["remaining_progress"]
     assert [port["name"] for port in nodes["Privileged value estimation"]["outputs"]] == critic_outputs
     assert [port["name"] for port in module["outputs"]][-1:] == critic_outputs
     assert attributes["Privileged value estimation"]["bins"] == 51
+    assert attributes["Privileged value estimation"]["layers"] == 4
+    assert attributes["Privileged value estimation"]["hl_gauss_sigma_ratio"] == 1.25
 
 
 @pytest.mark.parametrize("move_count", [17, 0])
@@ -124,8 +123,8 @@ def test_preview_can_bind_vocabulary_sizes_from_safetensors_header(tmp_path: Pat
 
 
 @pytest.mark.parametrize(("view", "expected"), [
-    ("sampling", ["action_scores", "choice_scores"]),
-    ("training", ["action_scores", "choice_scores", "predicted_entity_rows", "remaining_progress"]),
+    ("sampling", ["action_scores"]),
+    ("training", ["action_scores", "predicted_entity_rows", "remaining_progress"]),
 ])
 def test_preview_opens_requested_view(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: str, expected: list[str],
@@ -175,6 +174,7 @@ def test_preview_renders_character_expert_metadata_and_scene_attributes(tmp_path
     assert total > active > 0
     nodes = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]}
              for node in graph["modules"][0]["nodes"]}
+    assert nodes["Privileged value estimation"]["query"] == "Character-conditioned value token"
     scene = nodes["Public scene"]
     assert scene["character_expert_layers"] == "CD"
     assert scene["character_expert_shared_width"] == 48

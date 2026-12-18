@@ -1,4 +1,4 @@
-"""Instrument one real frozen rollout, then replay prepared root and prefix inputs without simulation."""
+"""Instrument one real frozen rollout, then replay prepared decisions without simulation."""
 
 import asyncio
 from collections import Counter, defaultdict
@@ -14,14 +14,13 @@ import torch
 
 from autospire.config import ModelConfig, TrainingConfig, integer
 from autospire.engine import RunTarget
-from autospire.engine.session import EngineOptions, RecipeChoicePrefix
+from autospire.engine.session import EngineOptions
 from autospire.representation.packing import PreparedRecipeBatch
 from autospire.rollouts.recipe_collection import RecipeCollector, online_policy_seed, recipe_vocabulary
 from autospire.torch_model.recipe_runtime import (
     Choice,
     RecipeActor,
     _Draw,
-    _PrefixInputs,
     _PreparedBatch,
     _Request,
     _RootInputs,
@@ -73,17 +72,12 @@ class Window:
         }
 
 
-# Store only the host description and recurrent cache, never a whole packed decision's device tensors.
-type PrefixSample = tuple[_RootInputs, int, RecipeChoicePrefix, int]
-
-
 class ProbeActor(RecipeActor):
     def begin(self, capacity: int, seed: int) -> None:
         self.samples: list[tuple[_RootInputs, int]] = []
-        self.prefixes: list[PrefixSample] = []
         self.capacity = min(256, capacity)
         self.random = Random(seed)
-        self.seen = self.prefix_seen = 0
+        self.seen = 0
         self.warmup, self.steady, self.tail = Window(), Window(), Window()
         self.window = self.warmup
         self.warmed: float | None = None
@@ -120,46 +114,26 @@ class ProbeActor(RecipeActor):
             self.window = self.steady
         return choice
 
-    def _retain[T](self, samples: list[T], item: T, seen: int) -> None:
-        if len(samples) < self.capacity:
-            samples.append(item)
-        elif (index := self.random.randrange(seen)) < self.capacity:
-            samples[index] = item
-
     def _sample(
         self, batch: Sequence[_Request],
         prepared: _PreparedBatch,
         *, mark: Callable[[str], None] | None = None,
     ) -> list[_Draw]:
         draws = super()._sample(batch, prepared, mark=mark)
-        for index, inputs, _, _ in prepared.roots:
+        # Retain the host description and recurrent state only.
+        for inputs, request in zip(prepared.roots, batch, strict=True):
             self.seen += 1
-            self._retain(self.samples, (inputs, batch[index].key), self.seen)
-        for index, _, _ in prepared.prefixes:
-            item = batch[index]
-            prefix = item.inputs
-            assert isinstance(prefix, _PrefixInputs)
-            self.prefix_seen += 1
-            root = _RootInputs(prefix.state.prepared, prefix.state.history, ())
-            self._retain(self.prefixes, (root, prefix.ordinal, prefix.prefix, item.key), self.prefix_seen)
+            if len(self.samples) < self.capacity:
+                self.samples.append((inputs, request.key))
+            elif (index := self.random.randrange(self.seen)) < self.capacity:
+                self.samples[index] = (inputs, request.key)
         return draws
 
-    def _rebuild_prefixes(self, samples: list[PrefixSample], unused: asyncio.Future[_Draw]) -> list[_Request]:
-        states = self.model.decisions(
-            [root.prepared for root, *_ in samples], [root.history for root, *_ in samples],
-        )
-        return [
-            _Request(_PrefixInputs(state, ordinal, prefix), key, 1, 0, lambda _: None, lambda _: None, lambda: False)
-            for state, (_, ordinal, prefix, key) in zip(states, samples, strict=True)
-        ]
-
     @torch.inference_mode()
-    def replay(self, width: int, repeats: int, unused: asyncio.Future[_Draw], *, prefix: bool = False) -> dict[str, Any]:
-        kind = "prefixes" if prefix else "roots"
-        available = len(self.prefixes if prefix else self.samples)
+    def replay(self, width: int, repeats: int) -> dict[str, Any]:
+        available = len(self.samples)
         if available < width:
-            seen = self.prefix_seen if prefix else self.seen
-            reason = "reservoir_limit" if seen >= width else f"insufficient_{kind}"
+            reason = "reservoir_limit" if self.seen >= width else "insufficient_roots"
             return {"width": width, "status": reason, "available": available}
         batches = available // width
         # Include every full batch at least once and avoid overweighting the first
@@ -181,13 +155,10 @@ class ProbeActor(RecipeActor):
         reset_memory_peak()
         for i in range(repeats + 1):
             start = (max(0, i - 1) % batches) * width
-            if prefix:
-                batch = self._rebuild_prefixes(self.prefixes[start:start + width], unused)
-            else:
-                batch = [
-                    _Request(inputs, key, 1, 0, lambda _: None, lambda _: None, lambda: False)
-                    for inputs, key in self.samples[start:start + width]
-                ]
+            batch = [
+                _Request(inputs, key, 1, 0, lambda _: None, lambda _: None, lambda: False)
+                for inputs, key in self.samples[start:start + width]
+            ]
             began = perf_counter()
             packed = self._prepare_executor.submit(self._prepare_batch, batch).result()
             elapsed = perf_counter() - began
@@ -211,7 +182,7 @@ class ProbeActor(RecipeActor):
                 if cuda:
                     stream["total"].append(events[0].elapsed_time(events[len(marks) - 1]))
                 pack_ms.append(elapsed * 1000)
-                settled = packed.root_plan.settled if packed.root_plan else None
+                settled = packed.root_plan.settled
                 history_widths.append(len(settled[0]) if settled else 0)
                 size = new = 0
                 if settled is not None:
@@ -222,19 +193,17 @@ class ProbeActor(RecipeActor):
                 payload.append(size)
                 allocated.append(new)
             del batch, packed
-        report = {
+        return {
             "width": width, "status": "measured", "warmup_batches": 1,
-            f"distinct_measured_{kind}": min(repeats, batches) * width,
-            "sample_ms": distribution(times), f"{kind}_per_second": 1000 * width * repeats / sum(times),
+            "distinct_measured_roots": min(repeats, batches) * width,
+            "sample_ms": distribution(times), "roots_per_second": 1000 * width * repeats / sum(times),
             "device_peak_bytes": memory_peak(), "cuda_stream_ms": distribution(stream["total"]),
             "stages": {name: {"host_ms": distribution(values), "cuda_stream_ms": distribution(stream[name])}
                        for name, values in host.items() if name != "end"},
+            "history_widths": distribution(history_widths), "settled_pack_ms": distribution(pack_ms),
+            "settled_entity_payload_bytes": distribution(payload),
+            "settled_entity_new_storage_bytes": distribution(allocated),
         }
-        if not prefix:
-            report.update(history_widths=distribution(history_widths), settled_pack_ms=distribution(pack_ms),
-                          settled_entity_payload_bytes=distribution(payload),
-                          settled_entity_new_storage_bytes=distribution(allocated))
-        return report
 
 
 async def measure_frozen(
@@ -296,8 +265,7 @@ async def measure_frozen(
                         entities = prepared.entities
                         shapes.append({
                             "game": attempt.run.run_id, "history": history, "entities": entities.row_count,
-                            "actions": len(prepared.choices), "terms": entities.indices.size,
-                            "prefixes": len(step.choice_prefixes),
+                            "actions": len(prepared.actions.operations), "terms": entities.indices.size,
                         })
                     game_decisions.append(len(steps))
                     del attempt, steps
@@ -320,16 +288,12 @@ async def measure_frozen(
             if sum(phase["decisions"] for phase in phases.values()) != len(shapes):
                 raise ValueError("Incomplete frozen decision counts")
             actor.random.shuffle(actor.samples)
-            actor.random.shuffle(actor.prefixes)
-            unused = asyncio.get_running_loop().create_future()
-            replays = [await actor.run(partial(actor.replay, width, repeats, unused)) for width in widths]
-            prefixes = [await actor.run(partial(actor.replay, width, repeats, unused, prefix=True)) for width in widths]
+            replays = [await actor.run(partial(actor.replay, width, repeats)) for width in widths]
             return {
                 "native_pool": collector.native_stats(),
                 "last_start_to_finish_seconds": phases["tail"]["seconds"], "phases": phases,
-                "prefix_replay": prefixes, "replay_sampling": {
-                    "capacity_per_kind": actor.capacity, "roots_seen": actor.seen, "prefixes_seen": actor.prefix_seen,
-                    "roots_retained": len(actor.samples), "prefixes_retained": len(actor.prefixes),
+                "replay_sampling": {
+                    "capacity": actor.capacity, "roots_seen": actor.seen, "roots_retained": len(actor.samples),
                 },
                 "vocabulary": vocab.message.vocabulary_id, "actors": metrics, "episodes": episodes,
                 "native_and_host_totals": dict(totals), "frozen_wall_seconds": wall,

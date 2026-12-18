@@ -56,14 +56,13 @@ def action_routes(
     elif ordinal < 0:
         raise RecipeError("Invalid settled action ordinal")
     assert decision.routes is not None
-    choice = decision.routes.choice is not None
-    count = 1 if choice or ordinal is not None else len(decision.routes.actions)
+    count = 1 if ordinal is not None else len(decision.routes.actions)
     ext = load_native_extension(frame._lib._name)
     try:
         buffer = ext.action_routes(
             int(frame.view.owner), int(layout or 0),
-            _OPERATIONS["travel"], _ROLES["row"], _ROLES["col"], len(OPERATIONS),
-            -1 if ordinal is None else ordinal, choice,
+            _OPERATIONS["travel"], _ROLES["row"], _ROLES["col"],
+            -1 if ordinal is None else ordinal,
         )
     except ValueError as exc:
         raise RecipeError(str(exc)) from exc

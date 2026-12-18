@@ -34,7 +34,6 @@ from .recipe_steps import (
     selected_rows,
 )
 from .scene_layout import SceneEncoding, SceneLayout, scene_layout
-from .symbols import CANCEL_CONTROL, SUBMIT_CONTROL
 
 _STATIC_SCENE_BUCKETS = (32, 64, 128, 192, 256, 384, 512)
 
@@ -145,7 +144,7 @@ def concat_prepared_recipe_batches(batches: Sequence[PreparedRecipeBatch]) -> Pr
 
 
 def build_action_routes(
-    actions: Sequence[RecipeAction | None],
+    actions: Sequence[RecipeAction],
     *,
     operation_ids: Mapping[str, int],
     role_ids: Mapping[str, int],
@@ -160,9 +159,6 @@ def build_action_routes(
     travel: list[tuple[int, int, int]] = []
     operations: list[int] = []
     for owner, action in enumerate(actions):
-        if action is None:
-            operations.append(len(operation_ids))
-            continue
         operations.append(operation_ids[action.operation])
         row = settled_rows[owner] if settled_rows else 0
         should_rank_travel = rank_travel and encoding is not None and action.operation == "travel"
@@ -215,16 +211,12 @@ def prepare_decision(
 ) -> PreparedRecipeDecision:
     """Build the pure-NumPy prepared representation for a single decision."""
     routes = decision.routes
-    if routes is None or not (routes.actions or routes.choice is not None):
+    if routes is None or not routes.actions:
         raise RecipeError("Decision recipes do not contain legal action routes")
-    choices = ((None,) * len(routes.actions) if decision.native_frame is not None
-               else tuple(action.choice for action in routes.actions))
-    if routes.choice is not None:
-        choices = (*choices, routes.choice)
     scene = layout or scene_layout(decision, noncombat_map_depth=noncombat_map_depth)
     encoding = encoding or scene.actor_encoding()
     actions = native_routes.action_routes(decision, operation_ids, role_ids, scene, encoding) or build_action_routes(
-        (*routes.actions, None) if routes.choice is not None else routes.actions,
+        routes.actions,
         operation_ids=operation_ids, role_ids=role_ids, category_ids=category_ids,
         scene=scene, encoding=encoding,
     )
@@ -238,7 +230,7 @@ def prepare_decision(
     else:
         entities = prepare_recipe_batch((scene_recipe_rows(decision.entities, encoding),))
     symbols = operation_ids, role_ids, category_ids
-    return PreparedRecipeDecision(decision, entities, actions, choices, scene, encoding, symbols, character)
+    return PreparedRecipeDecision(decision, entities, actions, scene, encoding, symbols, character)
 
 
 def settled_action(prepared: PreparedRecipeDecision, ordinal: int) -> ActionRoutes:
@@ -248,7 +240,7 @@ def settled_action(prepared: PreparedRecipeDecision, ordinal: int) -> ActionRout
     operations, roles, categories = prepared.symbol_ids
     if native := native_routes.action_routes(prepared.decision, operations, roles, ordinal=ordinal):
         return native
-    action = domain.actions[ordinal] if ordinal < len(domain.actions) else None
+    action = domain.actions[ordinal]
     return build_action_routes(
         (action,), operation_ids=operations, role_ids=roles, category_ids=categories, settled_rows=(0,),
     )
@@ -389,10 +381,6 @@ class PackedSuccessorPlan:
     scalar_values: tuple[int, ...]
     cat_roles: tuple[int, ...]
     cat_ids: tuple[int, ...]
-    ctrl_ids: tuple[int, ...]
-    pick_base_indices: tuple[int, ...]
-    pick_ordered_positions: tuple[int, ...]
-    max_ordered: int
     starts: tuple[int, ...]
     gather: NDArray[np.int32]
 
@@ -419,13 +407,8 @@ def plan_successor_pack(
     scalar_vals: list[int] = []
     cat_roles: list[int] = []
     cat_ids: list[int] = []
-    ctrl_ids: list[int] = []
-    pick_base_idx: list[int] = []
-    pick_ordered_pos: list[int] = []
-    max_ordered = 0
-
     # Per-decision specs: (base_lo, base_hi, [(kind_code, local_index), ...])
-    # kind_code: 1=op, 2=row_op, 3=scalar_op, 4=cat_op, 5=ctrl, 6=pick
+    # kind_code: 1=op, 2=row_op, 3=scalar_op, 4=cat_op
     per_dec_specs: list[tuple[int, int, list[tuple[int, int]]]] = []
     succ_starts = [0]
     total_rows = 0
@@ -434,51 +417,30 @@ def plan_successor_pack(
         pos = actor_pos[idx]
         lo, hi = actor_output_spans[pos]
         item = prepared[idx]
-        step = steps[idx]
-        ordinal = step.command_ordinal
-        selection = step.settled_selection
-        routes = item.decision.routes
-        assert routes is not None
-        action = routes.actions[ordinal] if ordinal < len(routes.actions) else None
+        action = steps[idx].action
 
         extras: list[tuple[int, int]] = []
-        op_id = len(operation_ids) if action is None else operation_ids[action.operation]
         extras.append((1, len(op_ids)))
-        op_ids.append(op_id)
+        op_ids.append(operation_ids[action.operation])
 
-        if action is not None:
-            for operand in action.operands:
-                if operand.role == "target_preview":
-                    continue
-                role_id = role_ids[operand.role]
-                if operand.kind == "row":
-                    scene_pos = item.scene.row_position(int(operand.value))
-                    assert scene_pos >= 0
-                    extras.append((2, len(row_roles)))
-                    row_roles.append(role_id)
-                    row_base_idx.append(lo + entity_offset + scene_pos)
-                elif operand.kind == "scalar":
-                    extras.append((3, len(scalar_roles)))
-                    scalar_roles.append(role_id)
-                    scalar_vals.append(int(operand.value))
-                else:
-                    extras.append((4, len(cat_roles)))
-                    cat_roles.append(role_id)
-                    cat_ids.append(category_ids[str(operand.value)])
-
-        choice = item.choices[ordinal]
-        if choice is not None:
-            extras.append((5, len(ctrl_ids)))
-            ctrl_ids.append(CANCEL_CONTROL if selection is None else SUBMIT_CONTROL)
-            if selection:
-                if choice.ordered and len(selection) > max_ordered:
-                    max_ordered = len(selection)
-                for sel_pos, pick in enumerate(selection):
-                    scene_pos = item.scene.row_position(choice.rows[pick])
-                    assert scene_pos >= 0
-                    extras.append((6, len(pick_base_idx)))
-                    pick_base_idx.append(lo + entity_offset + scene_pos)
-                    pick_ordered_pos.append(sel_pos if choice.ordered else -1)
+        for operand in action.operands:
+            if operand.role == "target_preview":
+                continue
+            role_id = role_ids[operand.role]
+            if operand.kind == "row":
+                scene_pos = item.scene.row_position(int(operand.value))
+                assert scene_pos >= 0
+                extras.append((2, len(row_roles)))
+                row_roles.append(role_id)
+                row_base_idx.append(lo + entity_offset + scene_pos)
+            elif operand.kind == "scalar":
+                extras.append((3, len(scalar_roles)))
+                scalar_roles.append(role_id)
+                scalar_vals.append(int(operand.value))
+            else:
+                extras.append((4, len(cat_roles)))
+                cat_roles.append(role_id)
+                cat_ids.append(category_ids[str(operand.value)])
 
         per_dec_specs.append((lo, hi, extras))
         total_rows += (hi - lo) + len(extras)
@@ -488,7 +450,7 @@ def plan_successor_pack(
     cursor = base_length
     for kind_code, length in (
         (1, len(op_ids)), (2, len(row_roles)), (3, len(scalar_roles)),
-        (4, len(cat_roles)), (5, len(ctrl_ids)), (6, len(pick_base_idx)),
+        (4, len(cat_roles)),
     ):
         if length:
             pool_offsets[kind_code] = cursor
@@ -513,10 +475,6 @@ def plan_successor_pack(
         scalar_values=tuple(scalar_vals),
         cat_roles=tuple(cat_roles),
         cat_ids=tuple(cat_ids),
-        ctrl_ids=tuple(ctrl_ids),
-        pick_base_indices=tuple(pick_base_idx),
-        pick_ordered_positions=tuple(pick_ordered_pos),
-        max_ordered=max_ordered,
         starts=tuple(succ_starts),
         gather=gather,
     )
@@ -527,8 +485,6 @@ class SettledPlan(NamedTuple):
     routes: ActionRoutes
     indices: NDArray[np.int64]
     sizes: native_batch.HistoryColumns[int]
-    longest_ordered: int
-    pick_counts: NDArray[np.float32] | None
     position_values: NDArray[np.float32] | None
     boundaries: tuple[int, ...]
 
@@ -540,8 +496,6 @@ class PackedSettledBatch:
     routes: ActionRoutes
     indices: NDArray[np.int64]
     sizes: native_batch.HistoryColumns[int]
-    longest_ordered: int
-    pick_counts: NDArray[np.float32] | None
     position_values: NDArray[np.float32] | None
     boundaries: tuple[int, ...]
 
@@ -560,27 +514,18 @@ def history_records(batch: PackedSettledBatch) -> HistoryRecords:
     count = len(routes.operations)
     columns = native_batch.HistoryColumns(*np.split(batch.indices, np.cumsum(batch.sizes[:-1])))
     starts = np.asarray(batch.boundaries, dtype=np.int64) + np.arange(count + 1)
-    # action: destination, operation, control, operand start/stop, pick start/count, ordered
-    actions = np.zeros((count, 8), dtype=np.int64)
+    # action: destination, operation, operand start/stop
+    actions = np.zeros((count, 4), dtype=np.int64)
     actions[:, 0] = starts[:-1]
     actions[:, 1] = routes.operations
-    actions[:, 2] = -1
-    actions[columns.choice_owners, 2] = columns.controls
-    if batch.pick_counts is not None:
-        actions[:, 6] = batch.pick_counts[:, 0]
-        owners_with_picks = np.flatnonzero(actions[:, 6])
-        first_pick = np.cumsum(actions[:, 6])[owners_with_picks] - actions[owners_with_picks, 6]
-        actions[owners_with_picks, 5] = columns.picked_rows[first_pick]
-        if batch.longest_ordered:
-            actions[owners_with_picks, 7] = columns.ordered_positions[first_pick] > 0
     # The settled domain uses absolute scalar travel coordinates, not ranked positions.
     parts = routes.row, routes.scalar, routes.category
     assert routes.packed is not None
     values, owners, roles = routes.packed[count:].reshape(3, -1)
     operands = np.empty((len(owners), 3), dtype=np.int64)
     if len(owners):
-        actions[:, 4] = np.cumsum(np.bincount(owners, minlength=count))
-        actions[1:, 3] = actions[:-1, 4]
+        actions[:, 3] = np.cumsum(np.bincount(owners, minlength=count))
+        actions[1:, 2] = actions[:-1, 3]
         operands[:, 0] = np.repeat(np.arange(3), [len(route.owners) for route in parts])
         operands[:, 1] = roles
         operands[:, 2] = values
@@ -657,11 +602,11 @@ def plan_settled_steps(
             for action, step in zip(actions, steps, strict=True)
         ]
     routes = _settled_routes(actions, offsets[:-1:2])
-    descriptors = np.frombuffer(b"".join(map(attrgetter("history_record"), steps)), dtype=np.int64).reshape(-1, 7)
-    indices, sizes, longest = native_batch.history_indices(descriptors)
+    descriptors = np.frombuffer(b"".join(map(attrgetter("history_record"), steps)), dtype=np.int64).reshape(-1, 4)
+    indices, sizes = native_batch.history_indices(descriptors)
     boundaries = np.empty(len(steps) + 1, dtype=np.int64)
     boundaries[0] = 0
-    np.cumsum(descriptors[:, 4:].sum(axis=1), out=boundaries[1:])
+    np.cumsum(descriptors[:, 1:].sum(axis=1), out=boundaries[1:])
     positions = None
     if sizes.position_slots:
         pairs = map(attrgetter("observed.before_positions", "observed.after_positions"), steps)
@@ -672,8 +617,6 @@ def plan_settled_steps(
         routes=routes,
         indices=indices,
         sizes=sizes,
-        longest_ordered=longest,
-        pick_counts=descriptors[:, 1:2].astype(np.float32) if sizes.picked_rows else None,
         position_values=positions,
         boundaries=tuple(boundaries.tolist()),
     )

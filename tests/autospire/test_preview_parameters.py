@@ -55,8 +55,8 @@ def test_parameter_breakdown_matches_model_weights(
         "actor_scene": ("scene.",),
         "action_scoring": (
             "operation_embeddings.", "role_embeddings.", "category_embeddings.",
-            "controls.", "scalar_weight", "position_weight", "choice_bounds.",
-            "action_scorer_in.", "action_scorer_out.", "choice_scorer_in.", "choice_scorer_out.",
+            "scalar_weight", "position_weight",
+            "action_scorer_in.", "action_scorer_out.",
         ),
         "successor_scene": ("successor_blocks.", "successor_norm.", "successor_out."),
         "critic": ("critic.",),

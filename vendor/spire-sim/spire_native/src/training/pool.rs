@@ -23,7 +23,6 @@ pub struct Job {
     pub(super) seed: *const c_char,
     pub(super) ascension: u8,
     pub(super) privileged: bool,
-    pub(super) settle: bool,
     pub(super) cancel: *const AtomicBool,
     pub(super) timeout_ms: u64,
     pub(super) out: *mut View,
@@ -158,10 +157,9 @@ impl Job {
             || (self.before.is_null() && (self.character.is_null() || self.seed.is_null()))
     }
 
-    pub(super) unsafe fn run(self, budget: &Arc<Budget>) -> bool {
+    unsafe fn run(self, budget: &Arc<Budget>) -> bool {
         let ok = if !self.trajectory.is_null()
-            && (self.before.is_null()
-                || !(*self.trajectory).accepts(&*self.before, self.settle, self.logp))
+            && (self.before.is_null() || !(*self.trajectory).accepts(&*self.before, self.logp))
         {
             fail("Non-contiguous native trajectory or invalid probability".into());
             false
@@ -176,7 +174,6 @@ impl Job {
                 self.seed,
                 self.ascension,
                 self.privileged,
-                self.settle,
                 self.cancel,
                 self.timeout_ms,
                 self.out,
@@ -187,7 +184,6 @@ impl Job {
                 self.v,
                 self.before,
                 self.route,
-                self.settle,
                 self.cancel,
                 self.timeout_ms,
                 self.out,
@@ -201,8 +197,7 @@ impl Job {
             (*self.trajectory).push(
                 &*self.before,
                 self.route,
-                &*self.out,
-                self.settle,
+                super::trajectory::retain(&*self.out),
                 self.logp,
             );
         }
@@ -236,7 +231,6 @@ struct Queue {
     budget: Arc<Budget>,
     state: Mutex<State>,
     work: Condvar,
-    available: Condvar,
     results: Condvar,
 }
 
@@ -262,7 +256,6 @@ impl Queue {
             {
                 let mut state = self.state.lock();
                 state.running -= 1;
-                self.available.notify_one();
                 state.ready.push_back((id, ok));
                 if !state.pending.is_empty() && state.running < state.active_limit {
                     self.work.notify_one();
@@ -280,7 +273,6 @@ impl Queue {
         }
         // Workers still publish a completion for every cancelled job.
         self.work.notify_all();
-        self.available.notify_all();
         self.results.notify_all();
         self.budget.released.notify_all();
     }
@@ -299,7 +291,6 @@ impl Pool {
         if state.active_limit != clamped {
             state.active_limit = clamped;
             self.queue.work.notify_all();
-            self.queue.available.notify_all();
         }
     }
 }
@@ -351,38 +342,6 @@ pub extern "C" fn training_pool_new(workers: usize, capacity: usize, budget: usi
         }
     }
     Box::into_raw(pool)
-}
-
-/// A GAE lane already owns an OS thread. Borrow one running credit and
-/// execute there, sharing the pool's cancellation and frame accounting.
-/// The caller keeps the pool and all job pointers live until return.
-#[no_mangle]
-pub unsafe extern "C" fn training_pool_run(pool: *const Pool, job: *const Job) -> bool {
-    let pool = &*pool;
-    let queue = &pool.queue;
-    let job = *job;
-    let id = job.handle as usize;
-    let mut state = queue.state.lock();
-    if state.stopped || state.jobs.len() >= pool.capacity || job.invalid() || state.jobs.contains_key(&id) {
-        fail("Training pool closed, saturated or invalid job".into());
-        return false;
-    }
-    state.jobs.insert(id, job);
-    while !state.stopped && state.running >= state.active_limit {
-        queue.available.wait(&mut state);
-    }
-    state.running += 1;
-    drop(state);
-    // A concurrent stop has marked every registered job cancelled.
-    let ok = job.run(&queue.budget);
-    let mut state = queue.state.lock();
-    state.running -= 1;
-    state.jobs.remove(&id);
-    queue.available.notify_one();
-    if !state.pending.is_empty() {
-        queue.work.notify_one();
-    }
-    ok
 }
 
 #[no_mangle]
@@ -523,7 +482,6 @@ mod tests {
                 seed: c"seed".as_ptr(),
                 ascension: 0,
                 privileged: false,
-                settle: true,
                 cancel: &self.cancel,
                 timeout_ms: 0,
                 out: self.view.as_mut_ptr(),

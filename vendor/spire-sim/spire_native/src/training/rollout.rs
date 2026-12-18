@@ -2,7 +2,6 @@
 //! handle and immutable vocabulary. A take transfers exclusive access back.
 use super::{
     fail,
-    frame::Frame,
     pool::{self, Job, Pool},
     session::View,
     training_error,
@@ -48,7 +47,6 @@ pub struct Output {
     trajectory: *const Trajectory,
     failure: *const c_char,
     retry_reason: *const c_char,
-    override_count: usize,
 }
 
 #[repr(C)]
@@ -56,8 +54,6 @@ pub struct Sample {
     slot: usize,
     owner: *const super::session::Published,
     route: usize,
-    picks: *const usize, // null for cancel or an ordinary action
-    count: usize,
     logp: f64,
     failure: *const c_char,
 }
@@ -66,7 +62,6 @@ pub struct Sample {
 #[derive(Default, Clone, Copy)]
 pub struct Stats {
     boundaries: usize,
-    prefixes: usize,
     forced: u64,
     steps: u64,
     submissions: usize,
@@ -184,9 +179,6 @@ struct Slot {
     attempt: usize,
     position: usize,
     leased: bool,
-    root: Option<View>,
-    picks: Vec<usize>,
-    override_count: usize,
     failure: Option<CString>,
     retry_reason: Option<CString>,
 }
@@ -200,7 +192,7 @@ impl Drop for Slot {
 }
 
 impl Slot {
-    fn job(&mut self, vocab: *const Vocabulary, cfg: &Config, settle: bool) -> Job {
+    fn job(&mut self, vocab: *const Vocabulary, cfg: &Config) -> Job {
         let f = &mut self.flight;
         Job {
             handle: self.handle,
@@ -211,7 +203,6 @@ impl Slot {
             seed: self.seed.as_ptr(),
             ascension: self.ascension,
             privileged: cfg.privileged,
-            settle,
             cancel: &f.cancel,
             timeout_ms: cfg.timeout_ms,
             out: f.out.as_mut_ptr(),
@@ -222,40 +213,26 @@ impl Slot {
         }
     }
 
-    fn accept(
-        &mut self,
-        path: &mut Trajectory,
-        stats: &mut Stats,
-        complete: bool,
-    ) -> Result<(), String> {
+    fn accept(&mut self, path: &mut Trajectory, stats: &mut Stats) -> Result<(), String> {
         let f = &mut self.flight;
         // The successful pool completion owns one raw Arc. Transfer ownership
         // to the trajectory before lending out any copy of the View.
-        let mut next = unsafe { f.out.assume_init_read() };
+        let next = unsafe { f.out.assume_init_read() };
         stats.steps += next.native_steps;
         stats.forced += next.forced_steps;
         let publication = unsafe { Arc::from_raw(next.owner) };
+        let confirmed =
+            (next.outcome != 0) == publication.frame.operations.is_empty() && next.outcome <= 2;
         if let Some(before) = f.before {
-            unsafe {
-                path.push(&before, f.route, &next, complete, f.logp);
-            }
-            if complete {
-                self.position += 1;
-                next.native_steps += self.picks.len() as u64;
-                self.picks.clear();
-            }
+            unsafe { path.push(&before, f.route, publication, f.logp) };
+            self.position += 1;
         } else {
-            path.boundary = Some(publication.clone());
+            path.boundary = Some(publication);
         }
         f.before = Some(next);
-        if complete {
-            self.root = Some(next);
-            stats.boundaries += 1;
-            if (next.outcome != 0) != publication.frame.operations.is_empty() || next.outcome > 2 {
-                return Err("Unconfirmed native boundary".into());
-            }
-        } else {
-            stats.prefixes += 1;
+        stats.boundaries += 1;
+        if !confirmed {
+            return Err("Unconfirmed native boundary".into());
         }
         Ok(())
     }
@@ -264,84 +241,6 @@ impl Slot {
         unsafe { CStr::from_ptr(self.flight.error.as_ptr()) }
             .to_string_lossy()
             .into_owned()
-    }
-}
-
-// A legal pick is identified by its root option ordinal. Prefix publications
-// can change native ordinals so always resolve operands in the live frame.
-struct Choice {
-    rows: Vec<i32>,
-    select: u32,
-    submit: u32,
-    cancel: u32,
-}
-impl Choice {
-    fn source(f: &Frame, k: usize) -> Result<i32, String> {
-        f.operands
-            .iter()
-            .find(|row| row[0] == k as i32)
-            .map(|row| row[3])
-            .ok_or_else(|| "Missing selection operand".into())
-    }
-
-    fn root(v: &Vocabulary, f: &Frame) -> Result<Option<Self>, String> {
-        if f.selection.is_empty() {
-            return Ok(None);
-        }
-        let [Some(&select), Some(&submit), Some(&cancel)] =
-            ["SELECT_ONE", "FINISH_SELECTION", "CANCEL"].map(|k| v.verbs.get(k))
-        else {
-            return Err("Missing selection verbs".into());
-        };
-        let mut rows = Vec::new();
-        for (k, &op) in f.operations.iter().enumerate() {
-            if op == select {
-                let row = Self::source(f, k)?;
-                if rows.contains(&row) {
-                    return Err("Ambiguous selection root".into());
-                }
-                rows.push(row);
-            } else if op != submit && op != cancel {
-                return Ok(None);
-            }
-        }
-        Ok(Some(Self {
-            rows,
-            select,
-            submit,
-            cancel,
-        }))
-    }
-
-    fn domain(&self, f: &Frame, picks: &[usize]) -> Result<Vec<isize>, String> {
-        if f.selection.len() != 5 + picks.len()
-            || f.selection[4] as usize != picks.len()
-            || picks
-                .iter()
-                .enumerate()
-                .any(|(i, &p)| self.rows.get(p).copied() != Some(f.selection[i + 5] as i32))
-        {
-            return Err("Native selection did not acknowledge prefix".into());
-        }
-        f.operations
-            .iter()
-            .enumerate()
-            .map(|(k, &op)| {
-                if op == self.submit {
-                    return Ok(-1);
-                }
-                if op == self.cancel && picks.is_empty() {
-                    return Ok(-2);
-                }
-                if op == self.select {
-                    let row = Self::source(f, k)?;
-                    if let Some(i) = self.rows.iter().position(|&r| r == row) {
-                        return Ok(i as isize);
-                    }
-                }
-                Err("Unexpected native selection action".into())
-            })
-            .collect()
     }
 }
 
@@ -390,9 +289,6 @@ impl RolloutState {
                 attempt: 0,
                 position: 0,
                 leased: false,
-                root: None,
-                picks: Vec::new(),
-                override_count: 0,
                 failure: None,
                 retry_reason: None,
             }));
@@ -419,7 +315,7 @@ impl RolloutState {
 
     fn refill(&mut self, jobs: &mut Vec<Job>) {
         while self.next < self.slots.len() && self.next - self.finished < self.config.capacity {
-            jobs.push(self.slots[self.next].job(self.vocab, &self.config, true));
+            jobs.push(self.slots[self.next].job(self.vocab, &self.config));
             self.next += 1;
         }
     }
@@ -435,14 +331,11 @@ impl RolloutState {
         slot.retry_reason = Some(reason);
         slot.attempt += 1;
         slot.position = 0;
-        slot.override_count = 0;
-        slot.picks.clear();
         slot.flight.before = None;
-        slot.root = None;
         if let Some(old) = self.arena.paths[id].replace(Arc::default()) {
             self.arena.retired.push(old);
         }
-        jobs.push(slot.job(self.vocab, &self.config, true));
+        jobs.push(slot.job(self.vocab, &self.config));
     }
 
     fn accept(&mut self, done: &mut Vec<pool::Done>) -> Result<(), String> {
@@ -453,7 +346,7 @@ impl RolloutState {
             let id = self.ids[&(result.handle as usize)];
             let slot = &mut self.slots[id];
             let status = if result.ok {
-                slot.accept(self.arena.active(id), &mut self.stats, true)
+                slot.accept(self.arena.active(id), &mut self.stats)
             } else {
                 Err(slot.error())
             };
@@ -476,7 +369,7 @@ impl RolloutState {
         for (i, id) in self.ready.drain(..count).enumerate() {
             let slot = &mut self.slots[id];
             drained_failure |= slot.failure.is_some();
-            let view = slot.root.as_ref();
+            let view = slot.flight.before.as_ref();
             slot.leased = slot.failure.is_none() && view.is_some_and(|v| v.outcome == 0);
             if slot.leased {
                 self.leased += 1;
@@ -499,7 +392,6 @@ impl RolloutState {
                     .retry_reason
                     .as_ref()
                     .map_or(ptr::null(), |s| s.as_ptr()),
-                override_count: slot.override_count,
             };
             unsafe {
                 out.add(i).write(item);
@@ -519,73 +411,36 @@ impl RolloutState {
         Ok(count)
     }
 
-    fn validate(
-        &self,
-        id: usize,
-        owner: *const super::session::Published,
-    ) -> Result<&Slot, String> {
-        self.slots
-            .get(id)
-            .map(Box::as_ref)
-            .filter(|s| s.leased && s.root.is_some_and(|v| v.owner == owner))
-            .ok_or_else(|| "Stale or foreign rollout root".into())
-    }
-
-    fn action(&self, sample: &Sample) -> Result<(usize, usize), String> {
-        let slot = self.validate(sample.slot, sample.owner)?;
+    fn validate(&self, sample: &Sample) -> Result<(), String> {
+        let live = self.slots.get(sample.slot).is_some_and(|slot| {
+            slot.leased && slot.flight.before.is_some_and(|v| v.owner == sample.owner)
+        });
+        if !live {
+            return Err("Stale or foreign rollout root".into());
+        }
         if !sample.failure.is_null() {
-            return Ok((0, 0));
+            return Ok(());
         }
         if !sample.logp.is_finite() || sample.logp > 0. {
             return Err("Invalid behavior probability".into());
         }
         let frame = unsafe { &(*sample.owner).frame };
-        if let Some(choice) = Choice::root(unsafe { &*self.vocab }, frame)? {
-            if sample.route != 0
-                || sample.count != slot.picks.len()
-                || sample.count > 0
-                    && (sample.picks.is_null()
-                        || unsafe { std::slice::from_raw_parts(sample.picks, sample.count) }
-                            != slot.picks)
-            {
-                return Err("Mismatched selection path".into());
-            }
-            let control = if sample.picks.is_null() { -2 } else { -1 };
-            let domain = choice.domain(
-                unsafe { &(*slot.flight.before.unwrap().owner).frame },
-                &slot.picks,
-            )?;
-            let route = domain
-                .iter()
-                .position(|&t| t == control)
-                .ok_or("Illegal selection completion")?;
-            let n = choice.rows.len();
-            let expand = control == -1
-                && sample.count < n
-                && frame.selection[0] as usize == n
-                && frame.selection[3] != 0;
-            Ok((route, if expand { n } else { 0 }))
-        } else if sample.route >= frame.operations.len()
-            || !sample.picks.is_null()
-            || sample.count != 0
-        {
-            Err("Invalid native action".into())
-        } else {
-            Ok((sample.route, 0))
+        if sample.route >= frame.operations.len() {
+            return Err("Invalid native action".into());
         }
+        Ok(())
     }
 
     fn submit(&mut self, samples: &[Sample]) -> Result<(), String> {
         // Validate the whole batch before relinquishing any root.
-        let mut routes = Vec::with_capacity(samples.len());
         for (i, s) in samples.iter().enumerate() {
             if samples[..i].iter().any(|old| old.slot == s.slot) {
                 return Err("Duplicate rollout slot".into());
             }
-            routes.push(self.action(s)?);
+            self.validate(s)?;
         }
         let mut jobs = Vec::with_capacity(samples.len());
-        for (s, (route, expanded)) in samples.iter().zip(routes) {
+        for s in samples {
             let slot = &mut self.slots[s.slot];
             self.leased -= 1;
             slot.leased = false;
@@ -603,10 +458,9 @@ impl RolloutState {
                     unsafe { (*self.pool).set_rollout_failure(true) };
                 }
             } else {
-                slot.flight.route = route;
+                slot.flight.route = s.route;
                 slot.flight.logp = s.logp;
-                slot.override_count = expanded;
-                jobs.push(slot.job(self.vocab, &self.config, true));
+                jobs.push(slot.job(self.vocab, &self.config));
             }
         }
         self.dispatch(&jobs)
@@ -665,71 +519,6 @@ impl Rollout {
             state.accept(&mut done)?;
         }
         state.drain(out, width)
-    }
-
-    fn prefix(&self, sample: &Sample, target: isize) -> Result<Vec<isize>, String> {
-        let id = sample.slot;
-        let mut state = self.state.lock();
-        let slot = state.validate(id, sample.owner)?;
-        if sample.count != slot.picks.len()
-            || sample.count > 0
-                && (sample.picks.is_null()
-                    || unsafe { std::slice::from_raw_parts(sample.picks, sample.count) }
-                        != slot.picks)
-        {
-            return Err("Stale selection prefix".into());
-        }
-        let choice = Choice::root(unsafe { &*state.vocab }, unsafe { &(*sample.owner).frame })?
-            .ok_or("Missing selection")?;
-        let slot = &state.slots[id];
-        let domain = choice.domain(
-            unsafe { &(*slot.flight.before.unwrap().owner).frame },
-            &slot.picks,
-        )?;
-        if target == -1 {
-            return Ok(domain);
-        }
-        if target < 0 {
-            return Err("Invalid selection target".into());
-        }
-        let route = domain
-            .iter()
-            .position(|&t| t == target)
-            .ok_or("Illegal selection target")?;
-        // Keep the credit, but disallow a second prefix or submit on this
-        // slot until the job returns. The boxed slot stays in place across appends.
-        let RolloutState {
-            pool,
-            slots,
-            vocab,
-            config,
-            ..
-        } = &mut *state;
-        let slot = &mut slots[id];
-        slot.leased = false;
-        slot.flight.route = route;
-        let job = slot.job(*vocab, config, false);
-        let pool = *pool;
-        drop(state);
-        let ok = unsafe { job.run((*pool).budget()) };
-        let mut state = self.state.lock();
-        let RolloutState {
-            slots,
-            arena,
-            stats,
-            ..
-        } = &mut *state;
-        let slot = &mut slots[id];
-        slot.leased = true;
-        if !ok {
-            return Err(slot.error());
-        }
-        slot.picks.push(target as usize);
-        slot.accept(arena.active(id), stats, false)?;
-        choice.domain(
-            unsafe { &(*slot.flight.before.unwrap().owner).frame },
-            &slot.picks,
-        )
     }
 }
 
@@ -823,7 +612,7 @@ pub unsafe extern "C" fn training_rollout_release_slots(
                     drop_list.push(path);
                 }
                 if id < state.slots.len() {
-                    state.slots[id].root = None;
+                    state.slots[id].flight.before = None;
                 }
             }
         }
@@ -876,30 +665,6 @@ pub unsafe extern "C" fn training_rollout_submit(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn training_rollout_prefix(
-    run: &Rollout,
-    sample: &Sample,
-    target: isize,
-    out: *mut isize,
-    capacity: usize,
-) -> isize {
-    match run.prefix(sample, target) {
-        Ok(domain) if domain.len() <= capacity => {
-            ptr::copy_nonoverlapping(domain.as_ptr(), out, domain.len());
-            domain.len() as isize
-        }
-        Ok(_) => {
-            fail("Selection domain exceeded root capacity".into());
-            -1
-        }
-        Err(e) => {
-            fail(e);
-            -1
-        }
-    }
-}
-
-#[no_mangle]
 pub extern "C" fn training_rollout_stats(run: &Rollout) -> Stats {
     run.state.lock().snapshot()
 }
@@ -920,27 +685,4 @@ pub extern "C" fn training_rollout_close(run: &Rollout) {
 #[no_mangle]
 pub unsafe extern "C" fn training_rollout_drop(run: *mut Rollout) {
     drop(Box::from_raw(run));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn prefix_uses_root_ordinals_and_requires_acknowledgement() {
-        let choice = Choice {
-            rows: vec![5, 8, 13],
-            select: 1,
-            submit: 2,
-            cancel: 3,
-        };
-        let mut frame = Frame::default();
-        frame.selection = vec![0, 3, 0, 1, 1, 8];
-        frame.operations = vec![1, 2, 1];
-        frame.operands = vec![[0, 0, 0, 13], [2, 0, 0, 5]];
-        assert_eq!(choice.domain(&frame, &[1]).unwrap(), [2, -1, 0]);
-        assert!(choice.domain(&frame, &[0]).is_err());
-        frame.operations.push(3);
-        assert!(choice.domain(&frame, &[1]).is_err());
-    }
 }

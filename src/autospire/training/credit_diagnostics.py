@@ -1,4 +1,4 @@
-"""GAE credit statistics from the frozen, already host-resident Critic pass."""
+"""Phase-specific raw advantages and full-run Critic diagnostics."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from math import sqrt
 
 from autospire.json_types import JSONObject
-from autospire.training.critic_credit import CriticCreditResult
 from autospire.training.rloo_math import PreparedEpisode, RLOOStep
 
 
@@ -36,7 +35,7 @@ class _Phase:
     abs_error: float = 0.0
 
     count: int = 0
-    gae_sq: float = 0.0
+    advantage_sq: float = 0.0
 
     def add(self, prediction: float, target: float, choice: bool, advantage: float) -> None:
         self.critic_count += 1
@@ -46,13 +45,13 @@ class _Phase:
         self.abs_error += abs(prediction - target)
         if choice:
             self.count += 1
-            self.gae_sq += advantage * advantage
+            self.advantage_sq += advantage * advantage
 
     def summary(self) -> JSONObject:
         n, k = self.count, self.critic_count
         return {
             "decision_count": n,
-            "gae_rms": sqrt(self.gae_sq / n) if n else None,
+            "advantage_rms": sqrt(self.advantage_sq / n) if n else None,
             "critic_count": k,
             "critic_prediction_mean": self.prediction.mean if k else None,
             "critic_prediction_std": sqrt(self.prediction.centered_sq / k) if k else None,
@@ -88,7 +87,7 @@ class CreditDiagnostics:
         self._between = _Phase()
 
     def add[Step: RLOOStep](
-        self, episode: PreparedEpisode[Step], values: Sequence[float], plan: CriticCreditResult,
+        self, episode: PreparedEpisode[Step], values: Sequence[float], advantages: Sequence[float],
     ) -> None:
         data = episode.critic
         if data is None:
@@ -97,7 +96,7 @@ class CreditDiagnostics:
             progress = self._progress[bisect_right((0.05, 0.15, 0.50), step.score_before)]
             progress.add(data.mc_targets[i], values[i])
             phase = self._combat if step.in_combat else self._between
-            phase.add(values[i], data.mc_targets[i], episode.choices[i], plan.advantages[i])
+            phase.add(values[i], data.mc_targets[i], episode.choices[i], advantages[i])
 
     def summary(self) -> JSONObject:
         if not (self._combat.critic_count or self._between.critic_count):

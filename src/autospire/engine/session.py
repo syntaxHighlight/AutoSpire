@@ -20,7 +20,6 @@ from autospire.rng import EXACT_RNG_MODE, require_rng_mode
 if TYPE_CHECKING:
     from autospire.engine.native_pool import NativePool
     from autospire.engine.rust_session import RustEngineSession
-    from autospire.representation.recipe_steps import RecipeChoiceToken
 
 DEFAULT_MAX_REUSES = 128
 
@@ -73,12 +72,6 @@ class EffectiveStart:
 class StartedRecipeRun(EngineReply):
     effective: EffectiveStart
     reused: bool
-
-
-@dataclass(frozen=True, slots=True)
-class RecipeChoicePrefix:
-    selection: tuple[int, ...]
-    legal: tuple[RecipeChoiceToken, ...]
 
 
 class StartFailure(EngineError):

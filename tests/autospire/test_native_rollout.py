@@ -1,14 +1,16 @@
 """Exercise the round scheduler and its borrowed data with the real simulator."""
 
+from itertools import pairwise
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from autospire.engine.native_rollout import NativeRollout
 from autospire.engine.rust_session import _library_filename, _load_rust_library
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.engine.transport import EngineError
-from autospire.representation.recipe_steps import RecipeStep, RecipeTargets, bind_choice_prefixes
+from autospire.representation.recipe_steps import RecipeStep, RecipeTargets, _observed_sections, selected_rows
 
 ROOT = Path(__file__).resolve().parents[2]
 FORK = ROOT / "vendor" / "spire-sim"
@@ -40,7 +42,7 @@ def test_atomic_feedback_retry_refill_and_lifetime(vocabulary: InstalledVocabula
     with pytest.raises(EngineError, match="Duplicate"):
         run.submit([a, a], ["retry", "retry"])
     with pytest.raises(EngineError, match="probability"):
-        run.submit([a, b], ["retry", (0, None, float("nan"))])
+        run.submit([a, b], ["retry", (0, float("nan"))])
     run.submit([a], ["policy_failure"])
     (retry,) = run.take(1, 5000)
     assert (retry.slot, retry.attempt, retry.position, retry.retry_reason) == (a.slot, 1, 0, "policy_failure")
@@ -71,7 +73,7 @@ def test_budget_does_not_publish_terminal(vocabulary: InstalledVocabulary) -> No
     for attempt in range(2):
         (root,) = run.take(1)
         assert root.attempt == attempt and not root.position
-        run.submit([root], [(0, None, -0.3)])
+        run.submit([root], [(0, -0.3)])
     (failed,) = run.take(1)
     assert failed.failure == failed.retry_reason == "budget"
     assert not failed.view.outcome and run.done
@@ -80,36 +82,44 @@ def test_budget_does_not_publish_terminal(vocabulary: InstalledVocabulary) -> No
     run.close()
 
 
-def test_buffered_picks_forced_steps_terminal_and_trajectory(vocabulary: InstalledVocabulary) -> None:
+def test_single_step_selection_forced_steps_terminal_and_trajectory(vocabulary: InstalledVocabulary) -> None:
+    import torch
+
+    from autospire.config import ModelConfig
+    from autospire.torch_model.recipe_runtime import recipe_policy
+
+    torch.manual_seed(37)
+    model = recipe_policy(vocabulary.plan.table_size, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
     run = NativeRollout(
         vocabulary, [("SILENT", "test2", 0)], workers=1, capacity=1, privileged=True,
         max_steps=500, timeout_ms=5000, retries=0,
     )
     steps = []
     probabilities = []
+    selection_positions = []
+    history = None
+    settled = 0
     (root,) = run.take(1)
     assert root.critic() is not None
     total = root.view.native_steps
     while not run.done:
         decision = root.decision()
         assert decision.routes is not None
-        domains = []
-        picks = None
-        if decision.routes.choice is not None:
-            prefix = root.prefix(())
-            domains.append(prefix.legal)
-            while "submit" not in prefix.legal and "cancel" not in prefix.legal:
-                token = prefix.legal[0]
-                assert isinstance(token, int)
-                old = prefix.selection
-                prefix = root.prefix(old, token)
-                with pytest.raises(EngineError, match="Stale"):
-                    root.prefix(old)
-                domains.append(prefix.legal)
-            if "submit" in prefix.legal:
-                picks = prefix.selection
-        probabilities.append(-0.01 * len(steps))
-        run.submit([root], [(0, picks, probabilities[-1])])
+        assert len(decision.routes.actions) > 1
+        assert root.critic() is not None
+        # Follow a fixed route into the real multi-card prompt. Score each
+        # selection there as a root using only previously settled history.
+        if ("selection", 1) in decision.sections:
+            with torch.no_grad():
+                history, = model.advance_histories((history,), (steps[settled:],))
+                settled = len(steps)
+                state, = model.decisions((model.prepare_decision(decision),), (history,))
+                assert len(state.root_log_probs) == len(decision.routes.actions)
+                probabilities.append(state.root_log_probs[0].item())
+                selection_positions.append(settled)
+        else:
+            probabilities.append(-0.01 * len(steps))
+        run.submit([root], [(0, probabilities[-1])])
         (root,) = run.take(1)
         assert not root.failure
         receipt = root.successor()
@@ -118,18 +128,46 @@ def test_buffered_picks_forced_steps_terminal_and_trajectory(vocabulary: Install
         assert continuity is not None and after is root.decision()
         assert after.native_observed is not None and after.native_observed[0] == decision.revision
         total += receipt.native_steps
-        steps.append(RecipeStep(
-            decision, 0, picks, RecipeTargets((), after.entities, ()), after=after,
-            choice_prefixes=bind_choice_prefixes(picks, domains) if domains else (),
-            selection_override=receipt.selection_override,
-        ))
+        targets = RecipeTargets(
+            tuple(a for a, _ in continuity.pairs), after.entities,
+            tuple(b for _, b in continuity.pairs), continuity.removed_rows, _from_native=True,
+        )
+        steps.append(RecipeStep(decision, 0, targets, after=after))
     run.close()
+    # An optional two-card selection produces two independent policy observations.
+    first, second = next(
+        (before, after) for before, after in pairwise(steps)
+        if before.action.operation == after.action.operation == "select_one"
+    )
+    assert first.after is second.decision and first.decision.revision != second.decision.revision
+    assert first.history.operands == second.history.operands == 1
+    assert first.decision.routes is not None and second.decision.routes is not None
+    assert [a.operation for a in first.decision.routes.actions] == ["select_one"] * 6 + ["finish_selection"]
+    assert [a.operation for a in second.decision.routes.actions] == ["select_one"] * 5 + ["finish_selection"]
+    assert ("selection", 1) in second.decision.sections
+    edge, = (edge for edge in second.decision.relations if edge.kind == "selected")
+    assert edge.position == 0
+    pairs = dict(zip(first.targets.before_rows, first.targets.target_rows, strict=True))
+    assert pairs[0] == 0  # Stable player row.
+    # Public card features agree, without assuming cross-step instance identity.
+    card, = selected_rows(second.decision.entities, (edge.target,)).parts
+    submitted, = selected_rows(first.history_before, (0,)).parts
+    np.testing.assert_array_equal(card.indices, submitted.indices)
+    np.testing.assert_array_equal(card.coefficients, submitted.coefficients)
+    assert first.observed == _observed_sections(first.decision, second.decision)
+    assert tuple(first.observed.after) == (edge.source,)
+    assert all(edge.target != arg.value for action in second.decision.routes.actions for arg in action.operands)
     assert root.view.outcome in (1, 2) and root.critic() is None
     assert root.position == len(steps)
-    assert root.trajectory(steps).logps(steps) == tuple(probabilities)
+    recorded = root.trajectory(steps).logps(steps)
+    assert recorded == tuple(probabilities)
+    with torch.no_grad():
+        request = (steps, tuple(selection_positions), (True,) * len(selection_positions), False)
+        replay = model.training_batch_losses((request,)).log_probs
+    assert replay.tolist() == pytest.approx([recorded[i] for i in selection_positions], abs=1e-5)
     stats = run.stats()
     assert stats["steps"] == total
-    assert stats["forced"] > 0 and stats["prefixes"] > 0
+    assert stats["forced"] > 0 and total == len(steps) + stats["forced"]
     assert stats["boundaries"] == len(steps) + 1
 
 

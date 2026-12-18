@@ -18,6 +18,10 @@ from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng
 type Precision = Literal["float32", "bfloat16"]
 
 MOONLIGHT_MUON_KIND = "moonlight-muon"
+RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-route-b-v9"
+DEFAULT_MAX_GRAD_NORM = 3.0
+DEFAULT_CRITIC_MAX_GRAD_NORM = 1.5
+DEFAULT_CRITIC_TRUNK_GRAD_SCALE = 0.5
 DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
 MIN_ADAM_EPSILON = float.fromhex("0x1p-126")
 DEFAULT_CHARACTER_EXPERT_CHARACTERS = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
@@ -145,21 +149,27 @@ def read_config(path: Path) -> JSONObject:
     return json_object(value, str(path))
 
 
+DEFAULT_CRITIC_LAYERS = 4
 DEFAULT_CRITIC_BINS = 51
+DEFAULT_HL_GAUSS_SIGMA_RATIO = 1.25
 
 
 @dataclass(frozen=True, slots=True)
 class CriticConfig:
-    layers: int = 1
+    layers: int = DEFAULT_CRITIC_LAYERS
     readout_hidden_width: int | None = None
     readout_layers: int = 1
     bins: int = DEFAULT_CRITIC_BINS
+    hl_gauss_sigma_ratio: float = DEFAULT_HL_GAUSS_SIGMA_RATIO
 
     def __post_init__(self) -> None:
         if type(self.layers) is not int or self.layers < 1:
             raise ValueError("critic.layers must be an integer of at least 1")
         if type(self.bins) is not int or self.bins < 2:
             raise ValueError("critic.bins must be an integer of at least 2")
+        ratio = self.hl_gauss_sigma_ratio
+        if isinstance(ratio, bool) or not isfinite(ratio) or ratio <= 0:
+            raise ValueError("critic.hlGaussSigmaRatio must be a positive finite number")
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> CriticConfig:
@@ -169,10 +179,11 @@ class CriticConfig:
             readout_hidden_width=_optional_integer(fields, "readoutHiddenWidth"),
             readout_layers=integer(fields, "readoutLayers", defaults.readout_layers, minimum=0),
             bins=integer(fields, "bins", defaults.bins, minimum=2),
+            hl_gauss_sigma_ratio=real(fields, "hlGaussSigmaRatio", defaults.hl_gauss_sigma_ratio),
         )
 
     def to_json(self) -> JSONObject:
-        result: JSONObject = {"layers": self.layers}
+        result: JSONObject = {"layers": self.layers, "hlGaussSigmaRatio": self.hl_gauss_sigma_ratio}
         if self.readout_hidden_width is not None:
             result["readoutHiddenWidth"] = self.readout_hidden_width
         if self.readout_layers != 1:
@@ -185,7 +196,7 @@ class CriticConfig:
 DEFAULT_NONCOMBAT_MAP_DEPTH = 2
 _CHARACTER_EXPERTS_FIELDS = frozenset({"layers", "sharedWidth", "expertWidth", "characters"})
 _MODEL_CONFIG_FIELDS = frozenset({
-    "width", "heads", "historySlots", "historyLayers", "sceneLayers", "precision",
+    "architecture", "width", "heads", "historySlots", "historyLayers", "sceneLayers", "precision",
     "feedForwardWidth", "critic", "characterExperts", "embeddingWidth", "embeddingPrecision",
     "historyWidth", "historyHeads", "noncombatMapDepth",
     "logitSoftcap",
@@ -307,6 +318,8 @@ class ModelConfig:
         unknown = sorted(set(fields) - _MODEL_CONFIG_FIELDS)
         if unknown:
             raise ValueError(f"Unknown model fields: {', '.join(unknown)}")
+        if fields.get("architecture", RECIPE_MODEL_ARCHITECTURE) != RECIPE_MODEL_ARCHITECTURE:
+            raise ValueError(f"architecture must be {RECIPE_MODEL_ARCHITECTURE}")
         width, heads = integer(fields, "width"), integer(fields, "heads")
         history_slots = integer(fields, "historySlots")
         precision = string(fields, "precision", "float32")
@@ -355,6 +368,7 @@ class ModelConfig:
 
     def to_json(self) -> JSONObject:
         result: JSONObject = {
+            "architecture": RECIPE_MODEL_ARCHITECTURE,
             "width": self.width, "heads": self.heads, "historySlots": self.history_slots,
             "historyLayers": self.history_layers, "sceneLayers": self.scene_schedule,
             "precision": self.precision,
@@ -505,28 +519,17 @@ def _rollout_characters(value: JSONValue, default: str) -> tuple[str, ...]:
 
 
 _TRAINING_CONFIG_FIELDS = frozenset({
-    "rounds", "groupsPerRound", "groupSize", "trainingSeed", "bootstrapRounds", "rlooEveryRounds", "gaeHorizon",
+    "rounds", "groupsPerRound", "groupSize", "trainingSeed",
     "rolloutCharacters", "curriculum", "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWaitMilliseconds",
     "rolloutBatchWorkLimit", "onlineMaximumInFlight", "trainingMemoryBudgetMiB", "behaviorLogProbabilityTolerance",
     "optimizer", "learningRate", "criticLearningRateMultiplier", "adamBetas", "adamEpsilon", "adamBiasCorrection",
     "muonMomentum", "muonNesterov", "muonNsSteps", "weightDecay", "maxGradNorm", "learningRateSchedule",
     "warmupUpdates", "decayUpdates", "minLearningRateRatio", "policyReduction", "advantageNormFloor",
     "combatEntropyWeight", "betweenCombatEntropyWeight", "criticValueWeight", "criticValueReduction",
-    "combatLambda", "betweenCombatLambda", "differenceWeight", "differenceGradCap", "sceneEncoderEmaDecay",
+    "combatLambda", "criticMaxGradNorm", "criticTrunkGradScale",
+    "differenceWeight", "differenceGradCap", "sceneEncoderEmaDecay",
     "engine", "evaluation",
 })
-
-
-def credit_mode(round_index: int, bootstrap_rounds: int, rloo_every_rounds: int) -> Literal["rloo", "gae"]:
-    """Select a batch from its one-based round number, including after a restart."""
-    if type(round_index) is not int or round_index < 1:
-        raise ValueError("round_index must be a positive integer")
-    if type(bootstrap_rounds) is not int or bootstrap_rounds < 0:
-        raise ValueError("bootstrapRounds must be a nonnegative integer")
-    if type(rloo_every_rounds) is not int or rloo_every_rounds < 0:
-        raise ValueError("rlooEveryRounds must be a nonnegative integer")
-    offset = round_index - bootstrap_rounds
-    return "rloo" if offset <= 0 or (rloo_every_rounds and offset % rloo_every_rounds == 0) else "gae"
 
 
 @dataclass(frozen=True, slots=True)
@@ -537,9 +540,6 @@ class TrainingConfig:
     training_memory_budget_mib: int
     rollout_characters: tuple[str, ...]
     curriculum: CurriculumConfig | None
-    bootstrap_rounds: int
-    rloo_every_rounds: int
-    gae_horizon: int
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> TrainingConfig:
@@ -562,9 +562,11 @@ class TrainingConfig:
         integer(fields, "groupsPerRound")
         integer(fields, "groupSize", minimum=2)
         integer(fields, "rolloutConcurrency")
-        bootstrap_rounds = integer(fields, "bootstrapRounds", 0, minimum=0)
-        rloo_every_rounds = integer(fields, "rlooEveryRounds", 1, minimum=0)
-        gae_horizon = integer(fields, "gaeHorizon", 192)
+        if not real(fields, "maxGradNorm", DEFAULT_MAX_GRAD_NORM):
+            raise ValueError("maxGradNorm must be positive")
+        if not real(fields, "criticMaxGradNorm", DEFAULT_CRITIC_MAX_GRAD_NORM):
+            raise ValueError("criticMaxGradNorm must be positive")
+        real(fields, "criticTrunkGradScale", DEFAULT_CRITIC_TRUNK_GRAD_SCALE)
         if not real(fields, "criticValueWeight", 0.5):
             raise ValueError("criticValueWeight must be positive")
         if real(fields, "sceneEncoderEmaDecay", 0.98) >= 1:
@@ -604,7 +606,7 @@ class TrainingConfig:
             if not isinstance(seeds, list) or not seeds or not all(isinstance(seed, str) for seed in seeds):
                 raise ValueError("evaluation.seeds must be a nonempty seed list or an object with prefix and count")
             normalized = [normalize_seed(seed) for seed in cast(list[str], seeds)]
-            if len(normalized) != len(set(normalized)) or any(not seed or seed.startswith(("GRP-", "GAE-")) for seed in normalized):
+            if len(normalized) != len(set(normalized)) or any(not seed or seed.startswith("GRP-") for seed in normalized):
                 raise ValueError("evaluation.seeds need distinct nonempty held-out seeds")
         characters = _rollout_characters(fields.get("rolloutCharacters"), string(engine, "character"))
         curriculum = None
@@ -612,17 +614,11 @@ class TrainingConfig:
             if evaluation_object is None:
                 raise ValueError("curriculum requires a configured evaluation")
             curriculum = CurriculumConfig.from_json(json_object(curriculum_fields, "curriculum"), ascension or 0)
-        return cls(
-            fields, engine, evaluation_object, memory_budget_mib, characters, curriculum,
-            bootstrap_rounds, rloo_every_rounds, gae_horizon,
-        )
+        return cls(fields, engine, evaluation_object, memory_budget_mib, characters, curriculum)
 
     @property
     def engine_ascension(self) -> int | None:
         return _optional_integer(self.engine, "ascension", minimum=0)
-
-    def credit_mode(self, round_index: int) -> Literal["rloo", "gae"]:
-        return credit_mode(round_index, self.bootstrap_rounds, self.rloo_every_rounds)
 
     def optimizer_configuration(self) -> JSONObject:
         return _optimizer_configuration(self.fields)

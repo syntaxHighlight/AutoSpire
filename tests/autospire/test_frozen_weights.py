@@ -30,7 +30,7 @@ def _step() -> RecipeStep:
             wire.RecipeActionRoute(operation="end"), wire.RecipeActionRoute(operation="leave", command_ordinal=1),
         ]),
     ), revision="r", table_size=32)
-    return RecipeStep(frame, 0, None, RecipeTargets((0,), frame.entities, (1,)), after=frame)
+    return RecipeStep(frame, 0, RecipeTargets((0,), frame.entities, (1,)), after=frame)
 
 
 class _WeightCasts(TorchDispatchMode):
@@ -61,12 +61,12 @@ class _WeightCasts(TorchDispatchMode):
 def _forwards(policy: RecipePolicy, step: RecipeStep) -> tuple[torch.Tensor, ...]:
     decision = policy.decisions((policy.prepare_decision(step.decision),), (None,))[0]
     history, = policy.training_history_readouts((((step,), 1),))
-    logits, cached = policy.training_critic_values_and_cache(
+    logits = policy.training_critic_values(
         (((step,), (0,), (False,), False),), readout_rows=[history[0]],
         critic_inputs=(CriticInputs(step.decision.revision, None, None, None, None, None),),
     )
     targets = policy._successor_targets_from_prepared(policy._prepare_teacher_targets((step,)))
-    return decision.root_log_probs, history, logits, cached.packed_visible, targets
+    return decision.root_log_probs, history, logits, decision.context_tokens, targets
 
 
 def test_frozen_forwards_reuse_compute_weights_after_update() -> None:
@@ -197,7 +197,7 @@ def test_cuda_actor_replay_and_critic_do_not_recast_parameters(monkeypatch: pyte
                     _forwards(policy, step)
                 assert any(e.device_type == torch.autograd.DeviceType.CUDA for e in profiler.events())
                 assert policy.scene.cuda_graph_stats()["hits"] > hits
-                assert sample.token == reference.token
+                assert sample.ordinal == reference.ordinal
                 assert sample.logp == pytest.approx(reference.logp, abs=0.005)
                 assert not replay.casts
 

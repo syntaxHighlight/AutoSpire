@@ -181,6 +181,8 @@ pub(crate) fn pack_static_history_into(
     let row_count = csr_offsets.len().saturating_sub(1);
     if n_before > side
         || n_after > side
+        || n_action != 4 * active.len()
+        || out_actions.len() < batch * 4
         || n_operands > 3 * operand_count
         || row_count > rows
         || csr_indices.len() > terms
@@ -218,9 +220,9 @@ pub(crate) fn pack_static_history_into(
     out_starts.fill(0);
     out_advance.fill(0);
 
-    // Sentinel -1 in first column of actions (batch, 8) and changes (side * 2, 2).
+    // Sentinel -1 in first column of actions (batch, 4) and changes (side * 2, 2).
     for b in 0..batch {
-        out_actions[b * 8] = -1;
+        out_actions[b * 4] = -1;
     }
     for c in 0..side * 2 {
         out_changes[c * 2] = -1;
@@ -520,13 +522,13 @@ pub(crate) struct DirectSettledStep<'a> {
     pub after_pos: PosPairs<'a>,
 }
 
-fn decode_history_record(bytes: &[u8]) -> Option<[i64; 7]> {
-    if bytes.len() != 56 {
+fn decode_history_record(bytes: &[u8]) -> Option<[i64; 4]> {
+    if bytes.len() != 32 {
         return None;
     }
-    let mut vals = [0i64; 7];
+    let mut vals = [0i64; 4];
     for (i, chunk) in bytes.chunks_exact(8).enumerate() {
-        vals[i] = i64::from_le_bytes(chunk.try_into().ok()?);
+        vals[i] = i64::from_ne_bytes(chunk.try_into().ok()?);
     }
     Some(vals)
 }
@@ -559,7 +561,7 @@ pub(crate) fn pack_settled_steps_direct_into(
         || out_coeffs.len() < terms
         || out_source.len() < side
         || out_target.len() < side
-        || out_actions.len() < batch * 8
+        || out_actions.len() < batch * 4
         || out_operands.len() < 3 * operand_count
         || out_changes.len() < side * 4
         || out_positions.len() < 4 * side
@@ -586,11 +588,11 @@ pub(crate) fn pack_settled_steps_direct_into(
         let Some(rec) = decode_history_record(step.record) else {
             return false;
         };
-        let [operands_cnt, picks, ordered, _control, old, new, removed] = rec;
-        if operands_cnt < 0 || picks < 0 || ordered < 0 || old < 0 || new < 0 || removed < 0 {
+        let [operands_cnt, old, new, removed] = rec;
+        if operands_cnt < 0 || old < 0 || new < 0 || removed < 0 {
             return false;
         }
-        let step_rows = (operands_cnt + picks + old + removed + new) as usize;
+        let step_rows = (operands_cnt + old + removed + new) as usize;
         if step.csr_offsets.len() != step_rows + 1
             || step.csr_offsets[0] != 0
             || step.csr_offsets[step_rows] as usize != step.csr_indices.len()
@@ -636,7 +638,7 @@ pub(crate) fn pack_settled_steps_direct_into(
     out_coeffs[..terms].fill(1.0);
     out_source[..side].fill(0);
     out_target[..side].fill(0);
-    out_actions[..batch * 8].fill(0);
+    out_actions[..batch * 4].fill(0);
     out_operands[..3 * operand_count].fill(0);
     out_changes[..side * 4].fill(0);
     out_positions[..4 * side].fill(0.0);
@@ -644,7 +646,7 @@ pub(crate) fn pack_settled_steps_direct_into(
     out_advance[..batch].fill(0);
 
     for b in 0..batch {
-        out_actions[b * 8] = -1;
+        out_actions[b * 4] = -1;
     }
     for c in 0..side * 2 {
         out_changes[c * 2] = -1;
@@ -660,30 +662,16 @@ pub(crate) fn pack_settled_steps_direct_into(
     let mut pos_flt_cursor = 0usize;
 
     for (i, (step, rec)) in steps.iter().zip(&decoded).enumerate() {
-        let operands_cnt = rec[0] as usize;
-        let picks = rec[1] as usize;
-        let ordered = rec[2] != 0;
-        let control = rec[3];
-        let old = rec[4] as usize;
-        let new = rec[5] as usize;
-        let removed = rec[6] as usize;
-        let step_rows = operands_cnt + picks + old + removed + new;
+        let [operands_cnt, old, new, removed] = rec.map(|n| n as usize);
+        let step_rows = operands_cnt + old + removed + new;
         let step_ops = step.row_roles.len() + step.scalar_roles.len() + step.cat_roles.len();
 
-        // Action descriptor: [dest, op, control, op_start, op_stop, first_pick, pick_count, ordered]
-        let ab = i * 8;
+        // Action descriptor: [dest, op, op_start, op_stop].
+        let ab = i * 4;
         out_actions[ab] = (slot_base + i) as i32;
         out_actions[ab + 1] = step.operation as i32;
-        out_actions[ab + 2] = if control >= 0 { control as i32 } else { -1 };
-        out_actions[ab + 3] = op_cursor as i32;
-        out_actions[ab + 4] = (op_cursor + step_ops) as i32;
-        out_actions[ab + 5] = if picks > 0 {
-            (row_base + operands_cnt) as i32
-        } else {
-            0
-        };
-        out_actions[ab + 6] = picks as i32;
-        out_actions[ab + 7] = i32::from(picks > 0 && ordered);
+        out_actions[ab + 2] = op_cursor as i32;
+        out_actions[ab + 3] = (op_cursor + step_ops) as i32;
 
         // Operands in stable kind order: 0=row, 1=scalar, 2=category.
         for (j, &role) in step.row_roles.iter().enumerate() {
@@ -709,7 +697,7 @@ pub(crate) fn pack_settled_steps_direct_into(
         }
 
         // Source rows & before-half changes (old, then removed).
-        let source_start_row = row_base + operands_cnt + picks;
+        let source_start_row = row_base + operands_cnt;
         for j in 0..old {
             out_source[src_cursor + j] = (source_start_row + j) as i32;
             let cb = (src_cursor + j) * 2;
@@ -1157,10 +1145,10 @@ mod tests {
 
     #[test]
     fn pack_settled_direct_strided_positions_and_slots() {
-        let mut rec = [0u8; 56];
-        // operands=1, picks=1, ordered=1, control=2, old=1, new=1, removed=1 -> step_rows = 5
-        for (i, v) in [1i64, 1, 1, 2, 1, 1, 1].iter().enumerate() {
-            rec[i * 8..(i + 1) * 8].copy_from_slice(&v.to_le_bytes());
+        let mut rec = [0u8; 32];
+        // Two operand rows, one old, one new, one removed.
+        for (i, v) in [2i64, 1, 1, 1].iter().enumerate() {
+            rec[i * 8..(i + 1) * 8].copy_from_slice(&v.to_ne_bytes());
         }
         // Strided (1, 2) with row_stride=3 (simulating BorrowedFrame[:, 1:])
         let before_raw = [1u32, 3];
@@ -1168,7 +1156,7 @@ mod tests {
         let step = DirectSettledStep {
             record: &rec,
             operation: 9,
-            row_roles: &[5],
+            row_roles: &[5, 7],
             scalar_roles: &[6],
             scalar_values: &[42],
             cat_roles: &[],
@@ -1190,7 +1178,7 @@ mod tests {
         let mut out_coeffs = vec![0.0f32; 640 * batch];
         let mut out_source = vec![0i32; side];
         let mut out_target = vec![0i32; side];
-        let mut out_actions = vec![0i32; batch * 8];
+        let mut out_actions = vec![0i32; batch * 4];
         let mut out_operands = vec![0i32; 3 * 8 * batch];
         let mut out_changes = vec![0i32; side * 4];
         let mut out_positions = vec![0.0f32; 4 * side];
@@ -1214,9 +1202,9 @@ mod tests {
         ));
         assert_eq!(out_advance, vec![0, 0, 1, 0]);
         assert_eq!(out_starts, vec![0, 0, 0, 4, 4]);
-        assert_eq!(&out_actions[0..8], &[0, 9, 2, 0, 2, 1, 1, 1]);
-        assert_eq!(out_actions[8], -1);
-        assert_eq!(&out_operands[0..6], &[0, 5, 0, 1, 6, 42]);
+        assert_eq!(&out_actions[0..4], &[0, 9, 0, 3]);
+        assert_eq!(out_actions[4], -1);
+        assert_eq!(&out_operands[0..9], &[0, 5, 0, 0, 7, 1, 1, 6, 42]);
         assert_eq!(&out_source[0..2], &[2, 3]);
         assert_eq!(&out_target[0..1], &[4]);
         assert_eq!(&out_changes[0..4], &[1, 0, 3, -1]);

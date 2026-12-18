@@ -12,8 +12,8 @@ from autospire.bench_online import format_run_summary, summarize_online
 pytestmark = pytest.mark.slow
 
 
-@pytest.mark.parametrize(("args", "groups"), [([], 16), (["--groups", "24"], 24)])
-def test_hybrid_benchmark_options_reach_training(
+@pytest.mark.parametrize(("args", "groups"), [([], 32), (["--groups", "24"], 24)])
+def test_full_episode_benchmark_options_reach_training(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], groups: int,
 ) -> None:
     from autospire import benchmark
@@ -23,8 +23,6 @@ def test_hybrid_benchmark_options_reach_training(
         pass
 
     async def inspect(model, config: TrainingConfig, root, *, emit) -> None:
-        assert [config.credit_mode(i) for i in range(1, 5)] == ["rloo", "rloo", "gae", "rloo"]
-        assert config.gae_horizon == 96
         assert config.fields["rolloutConcurrency"] == config.fields["onlineMaximumInFlight"] == groups * 4
         assert config.fields["groupsPerRound"] == groups and config.fields["rolloutBatchSize"] == 32
         assert config.curriculum is not None and config.curriculum.role_sampling is None
@@ -35,7 +33,7 @@ def test_hybrid_benchmark_options_reach_training(
 
     monkeypatch.chdir(Path(__file__).resolve().parents[2])
     monkeypatch.setattr(sys, "argv", [
-        "bench_gpu.py", "online", str(tmp_path / "run"), "--seed", "7", "--bootstrap-rounds", "2", "--rloo-every-rounds", "2", "--gae-horizon", "96",
+        "bench_gpu.py", "online", str(tmp_path / "run"), "--seed", "7",
         "--rounds", "50", *args, "--concurrency", str(groups * 4), "--batch", "32", "--fixed-openings",
     ])
     monkeypatch.setattr(benchmark.online, "train_configured_online", inspect)
@@ -87,7 +85,6 @@ def test_benchmark_storage_keeps_results_across_fresh_workspaces(
 def _run(path: Path) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = [{
         "type": "rloo_started", "completed_rounds": 0, "rounds": 3, "optimizer_updates": 0,
-        "bootstrap_rounds": 0, "rloo_every_rounds": 1, "gae_horizon": 15,
         "groups_per_round": 1, "group_size": 2, "rollout_concurrency": 2,
         "policy_id": "policy:0", "training_seed": "10",
     }]
@@ -98,10 +95,15 @@ def _run(path: Path) -> list[dict[str, Any]]:
         updated = n != 3
         summary = {"planned_runs": 2, "valid_runs": 2, "capture_seconds": 2, "update_seconds": 1, "did_update": updated}
         summary.update(critic_explained_variance=-0.1, policy_loss=0.3, critic_value_loss=1.0,
-                       mean_progress=0.02, credit_mode="rloo", terminal_runs=2, truncated_segments=0, budget_exhausted=0)
+                       mean_progress=0.02, terminal_runs=2, budget_exhausted=0,
+                       actor_gradient_norm=4, actor_gradient_clip_scale=0.75,
+                       critic_gradient_norm=3, critic_gradient_clip_scale=0.5,
+                       critic_trunk_grad_cos=-0.3, critic_trunk_grad_ratio=1.2, difference_loss=0.4,
+                       difference_grad_cos=-0.2, difference_grad_conflict_fraction=0.7,
+                       difference_grad_raw_ratio=0.8, difference_grad_effective_ratio=0.19)
         actor = {
             "batch_triggers": {"full_width": n, "wait_timeout": 10 - n},
-            "prefix_requests": 1, "forced_prefixes": 1, "requests": 10 * n, "batches": 10, "batch_widths": {str(n): 10}, "mean_queue_wait_ms": n,
+            "requests": 10 * n, "batches": 10, "batch_widths": {str(n): 10}, "mean_queue_wait_ms": n,
             "root_prepare_service_ms": 2, "settled_prepare_service_ms": 1, "settled_prepare_await_ms": 3, "settled_prepare_overlap_ms": 1,
             "sample_service_ms": 5, "host_prepare_service_ms": 5, "device_service_ms": 6,
         }
@@ -119,21 +121,20 @@ def _run(path: Path) -> list[dict[str, Any]]:
         metrics = directory / "metrics.json"
         metrics.write_text(json.dumps({
             "round": n, "behaviorPolicyID": behavior, "behaviorOptimizerUpdates": updates,
-            "credit_mode": "rloo", "segments": [],
             "learnerOptimizerUpdatesBefore": n - 1, "captureAndQualificationWallSeconds": 2,
             "updateWallSeconds": 1, "summary": summary,
             "onlineRecipeBatching": actor, "metrics": [{
-                "mode": "rloo", "didUpdate": updated, "policyDecisionCount": 10 * n, "policyObjectiveDecisionCount": 9 * n,
+                "didUpdate": updated, "policyDecisionCount": 10 * n, "policyObjectiveDecisionCount": 9 * n,
                 "deviceBatchCount": 1, "maxEpisodeBatchWidth": 2, "estimatedPeakActiveBytes": 100 * n,
             }],
         }))
         interval = 2 * n + 1
         elapsed += interval
         events.extend([
-            {"type": "rloo_round_started", "round": n, "credit_mode": "rloo"},
-            {"type": "rloo_update_started", "round": n, "credit_mode": "rloo"},
+            {"type": "rloo_round_started", "round": n},
+            {"type": "rloo_update_started", "round": n},
             {
-                "type": "rloo_round_committed", "round": n, "summary": summary, "credit_mode": "rloo",
+                "type": "rloo_round_committed", "round": n, "summary": summary,
                 "behavior_policy_id": behavior, "behavior_optimizer_updates": updates, "optimizer_updates": min(n, 2),
                 "policy_id": f"policy:{min(n, 2)}", "metrics": str(metrics), "committed_policy_decisions": 9 * n if updated else 0,
                 "commit_interval_seconds": interval,
@@ -175,85 +176,33 @@ def test_summary_reports_device_and_only_shows_vram_for_cuda(tmp_path: Path) -> 
     assert "cuda:1" in gpu and "L4" in gpu and "peak_vram_alloc" in gpu
 
 
-def _hybrid(path: Path) -> None:
-    events = _run(path)
-    events[0]["rloo_every_rounds"] = 2
-    for event in events:
-        if event.get("round") not in (1, 3) or "credit_mode" not in event:
-            continue
-        event["credit_mode"] = "gae"
-        if event["type"] != "rloo_round_committed":
-            continue
-        n = event["round"]
-        terminal = n == 3
-        count = 2 if terminal else 0
-        summary = event["summary"]
-        summary.update(credit_mode="gae", segment_count=2, terminal_runs=count, valid_runs=count, truncated_segments=2-count)
-        metrics = Path(event["metrics"])
-        data = json.loads(metrics.read_text())
-        data["metrics"][0]["mode"] = "gae"
-        data.update(credit_mode="gae", summary=summary, segments=[
-            {"run_id": f"lane{i}", "seed": f"GAE-A-1-{i}-1", "character": "Ironclad", "ascension": 0,
-             "terminal": terminal, "budget_exhausted": False, "bootstrap_value": None if terminal else 0.1,
-             "steps": 15, "policy_decisions": 5 * n} for i in range(2)
-        ])
-        metrics.write_text(json.dumps(data))
-    _write(path, events)
-
-
-def test_hybrid_distinguishes_segments_and_episodes_and_uses_weighted_rates(tmp_path: Path) -> None:
-    _hybrid(tmp_path)
+def test_full_episodes_verify_terminal_runs_and_gradient_metrics(tmp_path: Path) -> None:
+    _run(tmp_path)
     bench = summarize_online(tmp_path, 0)
-    assert bench["verification"] == {
-        "terminal_runs": 4, "truncated_segments": 2, "budget_exhausted": 0, "paused_games": 0,
-    }
-    modes = bench["by_credit_mode"]
-    assert modes["rloo"]["terminal_runs"] == 2
-    assert modes["gae"]["rounds"] == 2
-    assert modes["gae"]["committed_policy_decisions_per_second"] == 9 / (3 + 7)
-    assert modes["rloo"]["committed_policy_decisions_per_second"] == 18 / 5
-    assert "GAE rounds=2 decisions=9" in format_run_summary("hybrid", bench)
+    assert bench["verification"] == {"terminal_runs": 6, "budget_exhausted": 0}
+    assert bench["committed_policy_decisions_per_second"] == 27 / (3 + 5 + 7)
+    assert "terminal=6 budget_exhausted=0" in format_run_summary("run", bench)
+    row = bench["rounds"][0]
+    assert row["actor_gradient_clip_scale"] == 0.75 and row["critic_gradient_clip_scale"] == 0.5
+    assert row["critic_trunk_grad_cos"] == -0.3 and row["critic_trunk_grad_ratio"] == 1.2
+    assert row["difference_grad_raw_ratio"] == 0.8 and row["difference_grad_effective_ratio"] == 0.19
 
 
-def test_budget_exhaustion_refills_the_slot_without_scoring_a_terminal(tmp_path: Path) -> None:
-    _hybrid(tmp_path)
-    events = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text().splitlines()]
+@pytest.mark.parametrize("field", ["terminal_runs", "budget_exhausted", "planned_runs", "valid_runs"])
+def test_inconsistent_run_totals_are_rejected(tmp_path: Path, field: str) -> None:
+    events = _run(tmp_path)
     event = next(e for e in events if e["type"] == "rloo_round_committed")
-    summary = event["summary"]
-    summary.update(planned_runs=3, segment_count=3, budget_exhausted=1, truncated_segments=3)
-    metrics = Path(event["metrics"])
-    data = json.loads(metrics.read_text())
-    data["summary"] = summary
-    first = data["segments"][0]
-    first.update(steps=10, policy_decisions=4)
-    data["segments"].insert(0, dict(
-        first, steps=5, policy_decisions=1, run_id="spent", seed="GAE-A-1-0-0", budget_exhausted=True,
-    ))
-    metrics.write_text(json.dumps(data))
+    event["summary"][field] += 1
+    path = Path(event["metrics"])
+    data = json.loads(path.read_text())
+    data["summary"] = event["summary"]
+    path.write_text(json.dumps(data))
     _write(tmp_path, events)
-    bench = summarize_online(tmp_path, 0)
-    assert bench["verification"] == {
-        "terminal_runs": 4, "truncated_segments": 3, "budget_exhausted": 1, "paused_games": 0,
-    }
-    assert bench["by_credit_mode"]["gae"]["terminal_runs"] == 2
-    assert "budget_exhausted=1" in format_run_summary("budget", bench)
-
-
-@pytest.mark.parametrize(("index", "bad"), [
-    (1, {"steps": 14}), (1, {"bootstrap_value": None}), (1, {"bootstrap_value": 1.2}),
-    (3, {"run_id": "other"}), (3, {"bootstrap_value": 0.4}),
-])
-def test_hybrid_validates_horizon_continuations_and_boundary_values(tmp_path: Path, index: int, bad: dict) -> None:
-    _hybrid(tmp_path)
-    metrics = tmp_path / f"rollouts/attempt-{index}/metrics.json"
-    data = json.loads(metrics.read_text())
-    data["segments"][0].update(bad)
-    metrics.write_text(json.dumps(data))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Incomplete rollouts"):
         summarize_online(tmp_path, 0)
 
 
-@pytest.mark.parametrize("failure", ["commit", "checkpoint", "count", "mode", "version", "roots", "duration", "clock", "duplicate", "evaluation", "error", "budget"])
+@pytest.mark.parametrize("failure", ["commit", "checkpoint", "count", "opening", "version", "roots", "duration", "clock", "duplicate", "evaluation", "error", "budget"])
 def test_inconsistent_or_incomplete_runs(tmp_path: Path, failure: str) -> None:
     events = _run(tmp_path)
     match failure:
@@ -263,8 +212,11 @@ def test_inconsistent_or_incomplete_runs(tmp_path: Path, failure: str) -> None:
             events.pop()
         case "count":
             events[-2]["committed_policy_decisions"] = 27
-        case "mode":
-            events[0]["rloo_every_rounds"] = 2
+        case "opening":
+            path = tmp_path / "rollouts/attempt-1/group-1/summary.json"
+            data = json.loads(path.read_text())
+            data["lanes"][1]["seed"] = "other"
+            path.write_text(json.dumps(data))
         case "version":
             events[6]["behavior_policy_id"] = "policy:0"
         case "roots":
@@ -406,9 +358,7 @@ def test_autospire_bench_summarize_ab(tmp_path: Path, capsys: pytest.CaptureFixt
         "commit_interval_seconds": 15.0,
         "update_seconds": 14.0,
         "capture_seconds": 11.0,
-        "by_credit_mode": {"gae": {"rounds": 6, "committed_policy_decisions": 22500,
-                                   "committed_policy_decisions_per_second": 1500.0, "terminal_runs": 8,
-                                   "truncated_segments": 14, "budget_exhausted": 0}},
+        "verification": {"terminal_runs": 8, "budget_exhausted": 0},
         "memory": {"round_peak_active_bytes": 7 * 1024**3},
         "process_peak_rss_bytes": 3 * 1024**3,
     }

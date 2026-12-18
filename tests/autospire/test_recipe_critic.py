@@ -9,11 +9,12 @@ import numpy as np
 import pytest
 import torch
 from numpy.typing import NDArray
+from protobuf import Oneof
 from torch import nn
 from torch.optim import AdamW
 
 from autospire import public_decision_pb as wire
-from autospire.config import DEFAULT_CRITIC_BINS, CriticConfig
+from autospire.config import DEFAULT_CRITIC_BINS, CharacterExpertsConfig, CriticConfig
 from autospire.critic_inputs import (
     CriticDrawOrder,
     CriticEnemyMoves,
@@ -240,13 +241,15 @@ def test_critic_has_independent_definition_transformer_and_readout_widths(readou
 def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
     device = default_device()
     torch.manual_seed(19)
-    default = CriticHead(16, 4, heads=2, layers=1, feed_forward_width=24).to(device)
+    default = CriticHead(16, 4, heads=2, feed_forward_width=24).to(device)
     torch.manual_seed(19)
     explicit = CriticHead(
-        16, 4, heads=2, layers=1, feed_forward_width=24, definition_width=16,
+        16, 4, heads=2, layers=4, feed_forward_width=24, definition_width=16,
         readout_hidden_width=24, readout_layers=1,
     ).to(device)
     shapes = dict(default.named_parameters())
+    assert default.character_embedding is None
+    assert default.hl_gauss_sigma_ratio == 1.25
     assert isinstance(default.definition_projection, nn.Identity)
     assert "definition_projection.weight" not in shapes
     assert shapes["readout_hidden.weight"].shape == (24, 16)
@@ -326,6 +329,8 @@ def test_hl_gauss_targets_expected_value_and_cross_entropy_properties() -> None:
     device = default_device()
     targets = torch.tensor([-0.2, 0.0, 0.25, 0.5, 0.75, 1.0, 1.3], dtype=torch.float32, device=device)
     probs = hl_gauss_targets(targets, bins=51)
+    torch.testing.assert_close(probs, hl_gauss_targets(targets, bins=51, sigma_ratio=1.25))
+    assert probs[3, 25] < hl_gauss_targets(targets, bins=51, sigma_ratio=0.75)[3, 25]
     assert probs.shape == (7, 51)
     np.testing.assert_allclose(torch.sum(probs, dim=-1).detach().cpu().numpy(), np.ones(7, dtype=np.float32), atol=1e-6)
     assert torch.all(probs >= 0.0).item()
@@ -367,24 +372,54 @@ def _decode(
                                      revision="decision", table_size=8)
 
 
-def test_critic_reuses_visible_relation_encoded_scene_with_stop_gradient_and_hidden_room_anchors(
+def test_critic_conditions_query_on_character_in_original_batch_order() -> None:
+    torch.manual_seed(322)
+    model = RecipePolicy(
+        8, 16, operations=("end",), roles=(), heads=2,
+        character_experts=CharacterExpertsConfig("A", 8, 8, ("Ironclad", "Silent", "Defect")),
+    )
+    assert len(model.critic.transformer.blocks) == 4
+    embedding = model.critic.character_embedding
+    assert embedding is not None and embedding.weight.shape == (3, 16)
+    frame = _decode(_rows(1, 2), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]))
+    names = ("Silent", "Ironclad", "SILENT")
+    steps = tuple(
+        RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame, character=name) for name in names
+    )
+    requests = ((steps, (0, 1, 2), (False,) * 3, False),)
+    inputs = (CriticInputs(frame.revision, None, None, None, None, None),) * 3
+    histories = (model.history.empty_history(torch.float32).repeat(3, 1),)
+    frozen = model.training_critic_values(requests, readout_rows=histories, critic_inputs=inputs)
+    assert not frozen.requires_grad
+    logits = model.training_batch_losses(requests, readout_rows=histories, critic_inputs=inputs).critic_logits
+    assert logits is not None
+    torch.testing.assert_close(logits, frozen)
+    torch.testing.assert_close(logits[0], logits[2])
+    assert not torch.allclose(logits[0], logits[1])
+    # Only Silent contributes to this loss. Its additive embedding receives
+    # exactly the same adjoint as the global value query.
+    logits[2].square().sum().backward()
+    assert embedding.weight.grad is not None and model.critic.query.grad is not None
+    assert embedding.weight.grad.count_nonzero(dim=1).bool().tolist() == [False, True, False]
+    torch.testing.assert_close(embedding.weight.grad[1], model.critic.query.grad[0])
+
+
+def test_critic_reuses_visible_relation_encoded_scene_and_hidden_room_anchors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     device = default_device()
     torch.manual_seed(901)
-    model = RecipePolicy(8, 8, operations=(), roles=(), relation_kinds=("power",), critic=CriticConfig(layers=1)).to(device)
+    model = RecipePolicy(8, 8, operations=("end",), roles=(), relation_kinds=("power",), critic=CriticConfig(layers=1)).to(device)
     # Amplify readout weights so small relation-encoded differences are clearly resolved.
     with torch.no_grad():
         model.critic.readout.weight.mul_(50.0)
 
     # Combat hides map_nodes(4,5) from scene tokens while unknown_rooms still references them.
-    frame = _decode(_rows(0, 1, 2, 3, 4, 5), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
-        rows=[0, 1, 2, 3], minimum=1, maximum=3, ordered=True, cancelable=True,
-    )), sections=(("context", 1), ("combat", 1), ("hand", 2), ("map_nodes", 2)))
-    step = RecipeStep(
-        frame, 0, (0, 1), RecipeTargets((2,), frame.entities, (2,)), after=frame,
-        choice_prefixes=(((), ("cancel", 0, 1, 2, 3), 0), ((0,), ("submit", 1, 2, 3), 1), ((0, 1), ("submit", 2, 3), "submit")),
+    frame = _decode(
+        _rows(0, 1, 2, 3, 4, 5), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]),
+        sections=(("context", 1), ("combat", 1), ("hand", 2), ("map_nodes", 2)),
     )
+    step = RecipeStep(frame, 0, RecipeTargets((2,), frame.entities, (2,)), after=frame)
     private = CriticInputs(
         frame.revision, None, None, None, None,
         CriticUnknownRooms(np.array([0, 1], dtype=np.uint32), np.array([1, 2], dtype=np.uint8)),
@@ -422,18 +457,17 @@ def test_critic_reuses_visible_relation_encoded_scene_with_stop_gradient_and_hid
 
     with monkeypatch.context() as scoped:
         scoped.setattr(CriticHead, "forward_prepared", inspect_packed_inputs)
-        prediction = model.training_critic_values(requests, readout_rows=(readout,), critic_inputs=(private,))
+        prediction = model.training_batch_losses(requests, readout_rows=(readout,), critic_inputs=(private,)).critic_logits
     assert seen_visible_rows == [True]
-    assert prediction.shape == (1, model.critic.bins)
+    assert prediction is not None and prediction.shape == (1, model.critic.bins)
     work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(False,))
     assert (work.scene_rows, work.scene_pairs, work.scene_auxiliary_rows, work.public_rows) == (0, 0, 0, 5)
 
-    # Critic gradients must be stopped at Actor trunk exit H (zero/None grad into scene_encoder, scene_summary, and scene).
-    model.zero_grad()
-    torch.sum(model.training_critic_values(requests, readout_rows=(readout,), critic_inputs=(private,))).backward()
-    for name, param in model.named_parameters():
-        if name.startswith(("scene_encoder.", "scene.")) or name == "scene_summary":
-            assert param.grad is None or torch.all(param.grad == 0).item(), name
+    # A forced step receives value supervision through the shared Actor trunk.
+    prediction.sum().backward()
+    assert model.scene_summary.grad is not None and model.scene_summary.grad.count_nonzero()
+    assert any(p.grad is not None and p.grad.count_nonzero() for p in model.scene_encoder.parameters())
+    assert any(p.grad is not None and p.grad.count_nonzero() for p in model.scene.blocks[0].parameters())
     assert model.critic.readout.weight.grad is not None
     assert torch.any(model.critic.readout.weight.grad != 0).item()
 
@@ -453,28 +487,32 @@ def test_critic_reuses_visible_relation_encoded_scene_with_stop_gradient_and_hid
                  wire.RecipeRelation(source=0, target=4, kind="power"),
                  wire.RecipeRelation(source=1, target=3, kind="power"),
                  sections=(("combat", 1), ("enemies", 2), ("powers", 2)))
-    s1 = RecipeStep(f1, 0, None, RecipeTargets((), f1.entities, ()), after=f1)
-    s2 = RecipeStep(f2, 0, None, RecipeTargets((), f2.entities, ()), after=f2)
+    s1 = RecipeStep(f1, 0, RecipeTargets((), f1.entities, ()), after=f1)
+    s2 = RecipeStep(f2, 0, RecipeTargets((), f2.entities, ()), after=f2)
     c_in = CriticInputs("r", None, None, None, None, None)
     v1 = swap_model.training_critic_values((((s1,), (0,), (False,), False),), readout_rows=(readout,), critic_inputs=(c_in,))
     v2 = swap_model.training_critic_values((((s2,), (0,), (False,), False),), readout_rows=(readout,), critic_inputs=(c_in,))
     assert not torch.allclose(v1, v2, atol=1e-5)
 
 
-def test_recipe_critic_update_with_frozen_history(monkeypatch: pytest.MonkeyPatch) -> None:
-    from unittest.mock import Mock
-
-    from autospire.training import rloo
-
-    transfers = Mock(wraps=rloo.pack_indices_to_device)
-    monkeypatch.setattr(rloo, "pack_indices_to_device", transfers)
+def test_recipe_critic_update_with_frozen_history_uses_configured_mc_targets() -> None:
     device = default_device()
-    model = RecipePolicy(8, 8, operations=("end",), roles=(), critic=CriticConfig(layers=1)).to(device)
+    config = CriticConfig(layers=1, hl_gauss_sigma_ratio=2.5)
+    model = RecipePolicy(8, 8, operations=("end",), roles=(), critic=config).to(device)
     model.requires_grad_(False)
     model.critic.requires_grad_(True)
+    # A fixed, sharp peak at one of the two outcomes separates narrow and
+    # wide HL-Gauss targets without relying on the random initial logits.
+    with torch.no_grad():
+        model.critic.readout.weight.zero_()
+        model.critic.readout.bias[15] = 4.0
+        expected = hl_gauss_cross_entropy(
+            model.critic.readout.bias.expand(2, -1), torch.tensor([0.7, 0.3], device=device),
+            sigma_ratio=config.hl_gauss_sigma_ratio,
+        ).mean()
     frozen = {name: param.detach().clone() for name, param in model.named_parameters()}
     frame = _decode(_rows(1, 2), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]))
-    step = RecipeStep(frame, 0, None, RecipeTargets((), frame.entities, ()), after=frame)
+    step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
     private = CriticInputs(frame.revision, None, None, None, None, None)
     group = tuple(Rollout(
         (step, step), reward, (0.0, 0.0), critic_inputs=(private, private),
@@ -487,8 +525,8 @@ def test_recipe_critic_update_with_frozen_history(monkeypatch: pytest.MonkeyPatc
         training_memory_budget_bytes=memory_active() + (128 << 20),
     )
     assert metrics.did_update and metrics.critic_decisions == 4
-    # Only Critic steps are active. Both passes must use the same device positions.
-    assert transfers.call_count == metrics.critic_device_batch_count == 1
+    assert metrics.critic_between_combat_value_loss == pytest.approx(expected.item(), abs=1e-6)
+    assert metrics.critic_device_batch_count == 1
     assert metrics.history_adjoint_cohort_count == 0
     updated = dict(model.named_parameters())
     assert not torch.equal(updated["critic.readout.bias"], frozen["critic.readout.bias"])
@@ -497,77 +535,66 @@ def test_recipe_critic_update_with_frozen_history(monkeypatch: pytest.MonkeyPatc
             assert torch.equal(updated[name], value), name
 
 
-def test_cached_critic_inputs_match_uncached_logits_and_gradients(monkeypatch: pytest.MonkeyPatch) -> None:
-    device = default_device()
+def test_critic_scale_controls_only_shared_trunk_gradients() -> None:
     torch.manual_seed(902)
-    model = RecipePolicy(8, 8, operations=("end",), roles=(), critic=CriticConfig(layers=2, readout_layers=2)).to(device)
+    model = RecipePolicy(
+        8, 8, operations=("end",), roles=(), critic=CriticConfig(layers=2, readout_layers=2), critic_move_count=2,
+    )
     frame = _decode(
         _rows(0, 1, 2, 3, 4), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]),
         sections=(("context", 1), ("combat", 1), ("enemies", 2), ("map_nodes", 1)),
     )
-    step = RecipeStep(frame, 0, None, RecipeTargets((), frame.entities, ()), after=frame)
-    private = CriticInputs(
-        frame.revision, None, None, None, None,
-        CriticUnknownRooms(np.array([0], dtype=np.uint32), np.array([1], dtype=np.uint8)),
-    )
-    readout = model.history.empty_history(torch.float32) + 0.1
+    step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
+    inputs = (CriticInputs(frame.revision, None, None, None, _moves((1, 0), (0, 1)), _rooms((0,), (1,))),)
+    readout = (model.history.empty_history(torch.float32) + 0.1).requires_grad_()
     requests = (((step,), (0,), (False,), False),)
+    frozen = model.training_critic_values(requests, readout_rows=(readout,), critic_inputs=inputs)
+    assert not frozen.requires_grad
 
-    uncached_logits = model.training_critic_values(requests, readout_rows=(readout,), critic_inputs=(private,))
-    cached_logits, cached = model.training_critic_values_and_cache(
-        requests, readout_rows=(readout,), critic_inputs=(private,),
-    )
-    assert torch.allclose(uncached_logits, cached_logits, atol=1e-6)
+    def gradients(scale: float) -> dict[str, torch.Tensor]:
+        model.zero_grad()
+        readout.grad = None
+        logits = model.training_batch_losses(
+            requests, readout_rows=(readout,), critic_inputs=inputs, critic_trunk_grad_scale=scale,
+        ).critic_logits
+        assert logits is not None
+        torch.testing.assert_close(logits, frozen)
+        hl_gauss_cross_entropy(logits, torch.tensor([0.75])).sum().backward()
+        # Explicit history readouts have their own path into the value head.
+        assert readout.grad is not None and readout.grad.count_nonzero()
+        return {
+            name: p.grad.detach().clone() for name, p in model.named_parameters()
+            if p.grad is not None
+        }
 
-    model.zero_grad()
-    r_u = readout.detach().clone().requires_grad_(True)
-    v_u = torch.sum(model.training_critic_values(requests, readout_rows=(r_u,), critic_inputs=(private,)) ** 2)
-    v_u.backward()
-    assert r_u.grad is not None
-    dr_u = r_u.grad.detach().clone()
-    grads_u = {
-        name: (torch.zeros_like(param) if param.grad is None else param.grad.detach().clone())
-        for name, param in model.named_parameters()
-    }
-
-    model.zero_grad()
-    def unexpected_prepare(*args: object, **kwargs: object) -> None:
-        pytest.fail("Cached Critic backward rebuilt a layout or transferred a constant tensor")
-
-    for name in ("pack_critic_batch", "pack_indices_to_device", "to_device", "packed_scene_readout_attention"):
-        monkeypatch.setattr(f"autospire.torch_model.critic.{name}", unexpected_prepare)
-    monkeypatch.setattr("kernels.torch_scene_attention.PackedSceneAttention.bind", unexpected_prepare)
-    r_c = readout.detach().clone().requires_grad_(True)
-    v_c = torch.sum(
-        model.training_critic_values_cached(cached, requests, readout_rows=(r_c,), critic_inputs=(private,)) ** 2,
-    )
-    v_c.backward()
-    assert r_c.grad is not None
-    dr_c = r_c.grad.detach().clone()
-    grads_c = {
-        name: (torch.zeros_like(param) if param.grad is None else param.grad.detach().clone())
-        for name, param in model.named_parameters()
-    }
-
-    assert v_u.item() == pytest.approx(v_c.item(), abs=1e-6)
-    assert torch.allclose(dr_u, dr_c, atol=1e-6)
-    for key, val_u in grads_u.items():
-        assert torch.allclose(val_u, grads_c[key], atol=1e-6), key
+    full = gradients(1.0)
+    assert full["scene_summary"].count_nonzero()
+    assert full["critic.query"].count_nonzero()
+    assert full["entities.embedding.weight"][:4].count_nonzero()
+    assert not full["entities.embedding.weight"][4].count_nonzero()  # Hidden room lookup.
+    for scale in (0.5, 0.0):
+        actual = gradients(scale)
+        assert actual.keys() == full.keys()
+        for key, reference in full.items():
+            expected = reference if key.startswith("critic.") else reference * scale
+            torch.testing.assert_close(actual[key], expected, rtol=1e-5, atol=1e-9, msg=key)
 
 
 def test_frozen_critic_restores_mixed_hidden_and_visible_anchors() -> None:
     device = default_device()
     model = RecipePolicy(
-        8, 16, operations=(), roles=(), heads=2, history_slots=2, compute_dtype=torch.bfloat16,
+        8, 16, operations=("use",), roles=("target",), heads=2, history_slots=2, compute_dtype=torch.bfloat16,
         critic=CriticConfig(layers=2), critic_move_count=3,
     ).to(device)
     # Only map node 1 is a legal choice. Nodes 0 and 2 are hidden during combat.
     frame = _decode(
         _rows(0, 1, 2, 3, 4, 5),
-        wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(rows=[4], minimum=1, maximum=1)),
+        wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="use", operands=[
+            wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=4)),
+        ])]),
         sections=(("combat", 1), ("enemies", 2), ("map_nodes", 3)),
     )
-    step = RecipeStep(frame, 0, (0,), RecipeTargets((), frame.entities, ()), after=frame)
+    step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
     private = CriticInputs(
         frame.revision, None, None, None, _moves((1, 0), (1, 2)), _rooms((2, 1, 0), (1, 3, 4)),
     )
@@ -590,7 +617,7 @@ def test_cuda_frozen_critic_projection_norm_matches_eager(monkeypatch: pytest.Mo
         compute_dtype=torch.bfloat16, critic=CriticConfig(layers=2),
     ).cuda()
     frame = _decode(_rows(1, 2, 3, 4), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]))
-    step = RecipeStep(frame, 0, None, RecipeTargets((), frame.entities, ()), after=frame)
+    step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
     private = CriticInputs(frame.revision, None, None, None, None, None)
     history = model.history.empty_history(torch.float32)
 

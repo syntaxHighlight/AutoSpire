@@ -46,7 +46,7 @@ def test_native_benchmark_reports_truncated_games_and_disjoint_seeds(tmp_path: P
             batch = entry[label]
             assert batch["native_steps"] == batch["truncated"] == games
             assert batch["terminal"] == batch["failed"] == 0
-            assert batch["substantive"] + batch["forced"] + batch["prefix_picks"] == games
+            assert batch["substantive"] + batch["forced"] == games
             seeds.update(run["seed"] for run in batch["runs"])
     assert seeds == {f"P0-{i}" for i in range(30300, 30306)}
     duplicate = subprocess.run(command, check=False, capture_output=True, text=True)
@@ -71,6 +71,7 @@ def test_native_supply_grid(tmp_path: Path) -> None:
         batch = entry["measured"]
         assert batch["terminal"] == 4
         assert batch["substantive"] > 0 and batch["forced"] > 0
+        assert batch["substantive"] + batch["forced"] == batch["native_steps"]
         assert batch["steady_substantive"] + batch["tail_substantive"] == batch["substantive"]
         assert (batch["steady_substantive_per_s"] is None) == (batch["instances"] == 4)
         assert batch["tail_substantive_per_s"] > 0

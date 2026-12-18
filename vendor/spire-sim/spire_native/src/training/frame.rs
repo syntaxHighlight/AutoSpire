@@ -94,7 +94,6 @@ pub struct Frame {
     pub act: u32,
     pub floor: u32,
     pub outcome: u32,
-    pub selection: Vec<u32>,
 }
 
 fn id(ids: &HashMap<String, u32>, name: &str, what: &str) -> Result<u32, String> {
@@ -224,22 +223,8 @@ impl Frame {
         if selected.len() != count as usize {
             return Err("Inconsistent selected_count".into());
         }
-        self.selection.extend([
-            number(context, "min_total")?,
-            number(context, "max_total")?,
-            context
-                .get("can_cancel")
-                .and_then(Value::as_bool)
-                .ok_or("Missing can_cancel")? as u32,
-            context
-                .get("can_finish")
-                .and_then(Value::as_bool)
-                .ok_or("Missing can_finish")? as u32,
-            count,
-        ]);
         for (pos, name) in selected.iter().enumerate() {
             let row = resolve(refs, name.as_str().ok_or("Invalid selected_ref")?)?;
-            self.selection.push(row);
             self.edge(v, start, row, "selected", pos as i32)?;
         }
         Ok(())
@@ -878,8 +863,26 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn prefix_uses_selected_order_and_legal_domain() {
-        let v = vocab();
+    fn selection_entity_keeps_bounds_controls_and_ordered_edges() {
+        let mut v = vocab();
+        for field in ["min_total", "max_total", "selected_count"] {
+            v.transforms.insert(field.into(), "linear".into());
+        }
+        v.categories
+            .extend(["can_cancel".into(), "can_finish".into()]);
+        for (i, name) in [
+            "state:min_total:zero",
+            "num:max_total",
+            "num:selected_count",
+            "cat:can_cancel:true",
+            "cat:can_finish:true",
+            "state:selected_count:zero",
+        ]
+        .iter()
+        .enumerate()
+        {
+            v.ids.insert((*name).into(), i as u32 + 9);
+        }
         let mut s = split(
             json!([
                 {"entity_type":"card","zone":"hand","ref":"a"},{"entity_type":"card","zone":"hand","ref":"b"}
@@ -891,12 +894,26 @@ pub(super) mod tests {
         );
         s.frame["public"]["selection_context"] = json!({"min_total":0,"max_total":2,"can_cancel":true,"can_finish":true,"selected_refs":["b","a"],"selected_count":2});
         let out = encode(&s, &v).unwrap();
-        assert_eq!(out.selection, [0, 2, 1, 1, 2, 2, 1]);
+        assert_eq!(out.sections.last(), Some(&[5, 1]));
+        let terms = out
+            .rows
+            .indices
+            .iter()
+            .copied()
+            .zip(out.rows.weights.iter().copied())
+            .skip(out.rows.offsets[3] as usize)
+            .collect::<Vec<_>>();
+        for term in [(5, 1.), (9, 1.), (10, 2.), (11, 2.), (12, 1.), (13, 1.)] {
+            assert!(terms.contains(&term));
+        }
         assert_eq!(out.edges, [[3, 2, 3, 0], [3, 1, 3, 1]]);
         assert_eq!(out.operations, [2, 3]);
         s.frame["public"]["selection_context"]["selected_count"] = json!(0);
+        assert!(encode(&s, &v).is_err());
         s.frame["public"]["selection_context"]["selected_refs"] = json!([]);
-        assert_eq!(encode(&s, &v).unwrap().selection, [0, 2, 1, 1, 0]);
+        let empty = encode(&s, &v).unwrap();
+        assert!(empty.rows.indices.contains(&14));
+        assert!(empty.edges.is_empty());
     }
 
     #[test]

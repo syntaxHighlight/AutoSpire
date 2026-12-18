@@ -16,23 +16,18 @@ if TYPE_CHECKING:
 _RECORD = Struct("=13I")
 
 
-def planning_record(step: RecipeStep, action: RecipeAction | None, picks: int) -> bytes:
+def planning_record(step: RecipeStep, action: RecipeAction) -> bytes:
     domain = step.decision.routes
     assert domain is not None
-    roots = len(domain.actions) + int(domain.choice is not None)
+    roots = len(domain.actions)
     frame = step.decision.native_frame
     if frame is None:
         route_operands = sum(len(route.operands) for route in domain.actions)
     else:
-        # Four int32 fields per native operand. Select/submit/cancel routes
-        # become a single choice domain and have no action operands.
-        route_operands = 0 if domain.choice is not None else frame.view.columns[6].size // 16
+        # Four int32 fields per native operand.
+        route_operands = frame.view.columns[6].size // 16
     policy_rows = 2 * roots + route_operands
-    prefix_rows = sum(len(picks) + len(legal) for picks, legal, _ in step.choice_prefixes if len(legal) > 1)
-    if prefix_rows:
-        policy_rows += 2 * prefix_rows + 1 + (len(action.operands) if action is not None else 0)
-    choice = domain.choice if action is None else action.choice
-    operands = sum(arg.role != "target_preview" for arg in action.operands) if action is not None else 0
+    operands = sum(arg.role != "target_preview" for arg in action.operands)
     encoding = step.encoding
     teacher = step.target_encoding
     messages = encoding.message_count
@@ -41,7 +36,7 @@ def planning_record(step: RecipeStep, action: RecipeAction | None, picks: int) -
         step.history_before.row_count + step.history_after.row_count + 1,
         1 + len(step.observed.before) + len(step.observed.after) + len(step.targets.removed_rows),
         tokens + 1, messages + max(0, encoding.row_count - tokens), policy_rows, roots,
-        1 + operands + int(choice is not None) + picks,
+        1 + operands,
         len(step.visible_before_rows) + len(step.visible_removed_rows),
         teacher.row_count if teacher is not None else 0,
         teacher.message_count if teacher is not None else 0,

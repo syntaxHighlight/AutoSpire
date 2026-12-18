@@ -20,7 +20,7 @@ struct View {
     outcome: u32,
     advance_ns: u64,
     encode_ns: u64,
-    columns: [Column; 13],
+    columns: [Column; 12],
     native_steps: u64,
     forced_steps: u64,
     floors: [u32; 3],
@@ -40,7 +40,6 @@ extern "C" {
         seed: *const c_char,
         ascension: u8,
         privileged: bool,
-        settle: bool,
         cancel: *const AtomicBool,
         timeout_ms: u64,
         out: *mut View,
@@ -50,7 +49,6 @@ extern "C" {
         v: *const c_void,
         before: *const View,
         route: usize,
-        settle: bool,
         cancel: *const AtomicBool,
         timeout_ms: u64,
         out: *mut View,
@@ -67,7 +65,6 @@ fn error() -> String {
 
 pub struct Vocabulary {
     ptr: NonNull<c_void>,
-    select_one: u32,
 }
 
 // Training installs a read-only vocabulary. All workers join before release.
@@ -76,12 +73,10 @@ unsafe impl Sync for Vocabulary {}
 impl Vocabulary {
     pub fn load(path: String) -> Self {
         let bytes = std::fs::read(path).unwrap();
-        let plan: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        let select_one = plan["verbs"]["SELECT_ONE"].as_u64().unwrap() as u32;
         let data = CString::new(bytes).unwrap();
         let ptr = NonNull::new(unsafe { training_install(data.as_ptr()) })
             .unwrap_or_else(|| panic!("{}", error()));
-        Self { ptr, select_one }
+        Self { ptr }
     }
 }
 
@@ -127,15 +122,13 @@ impl<'a> Session<'a> {
         let mut out = MaybeUninit::<View>::uninit();
         let handle = self.handle.cast();
         let v = self.vocab.ptr.as_ptr();
-        let mut substantive = false;
+        let substantive = self.view.is_some();
         // Each successful call initializes a fresh owned frame. The prior
         // frame and all borrowed columns stay live through the call.
         let ok = if let Some(before) = &self.view {
             let ops = &before.columns[5];
             let index = super::choose(rng, ops.bytes / size_of::<u32>())?;
-            substantive = before.columns[8].bytes == 0
-                || unsafe { *ops.data.add(index) } != self.vocab.select_one;
-            unsafe { training_advance(handle, v, before, index, true, null(), 0, out.as_mut_ptr()) }
+            unsafe { training_advance(handle, v, before, index, null(), 0, out.as_mut_ptr()) }
         } else {
             let name = CString::new(format!("P0-{seed}")).unwrap();
             unsafe {
@@ -145,7 +138,6 @@ impl<'a> Session<'a> {
                     c"IRONCLAD".as_ptr(),
                     name.as_ptr(),
                     0,
-                    true,
                     true,
                     null(),
                     0,

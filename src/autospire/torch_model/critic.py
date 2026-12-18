@@ -1,4 +1,4 @@
-"""Independent value network for public entity and history rows and private inputs."""
+"""Value head over shared trunk rows, history and privileged inputs."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from numpy.typing import NDArray
 from torch import nn
 
-from autospire.config import DEFAULT_CRITIC_BINS
+from autospire.config import DEFAULT_CRITIC_BINS, DEFAULT_CRITIC_LAYERS, DEFAULT_HL_GAUSS_SIGMA_RATIO
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import native_slab
 from autospire.representation.packing import (
@@ -30,8 +30,6 @@ from kernels.torch_scene_attention import (
 )
 
 from .layers import PackedReadout, TransformerStack
-
-DEFAULT_HL_GAUSS_SIGMA_RATIO = 0.75
 
 
 @lru_cache(maxsize=32)
@@ -78,11 +76,12 @@ def hl_gauss_cross_entropy(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PreparedCriticBatch:
-    """Only geometry and constant features survive the frozen pass."""
+    """Device columns and attention layout in the original decision order."""
 
     packed: PackedCriticBatch
     availability: torch.Tensor
     gather: torch.Tensor
+    character_ids: torch.Tensor
     columns: tuple[torch.Tensor, ...]
     owners: torch.Tensor
     kinds: torch.Tensor
@@ -92,10 +91,11 @@ class PreparedCriticBatch:
 
 class CriticHead(nn.Module):
     def __init__(
-        self, width: int, move_count: int, *, heads: int, layers: int, feed_forward_width: int,
+        self, width: int, move_count: int, *, heads: int, layers: int = DEFAULT_CRITIC_LAYERS, feed_forward_width: int,
         definition_width: int | None = None, compute_dtype: torch.dtype = torch.float32,
         readout_hidden_width: int | None = None, readout_layers: int = 1,
-        bins: int = DEFAULT_CRITIC_BINS,
+        bins: int = DEFAULT_CRITIC_BINS, hl_gauss_sigma_ratio: float = DEFAULT_HL_GAUSS_SIGMA_RATIO,
+        characters: Sequence[str] = (),
     ) -> None:
         super().__init__()
         if type(layers) is not int or layers < 1:
@@ -106,7 +106,12 @@ class CriticHead(nn.Module):
         readout_width = feed_forward_width if readout_hidden_width is None else readout_hidden_width
         self._compute_dtype = compute_dtype
         self.bins = bins
+        self.hl_gauss_sigma_ratio = hl_gauss_sigma_ratio
         self.query = nn.Parameter(torch.randn(1, width) * width**-0.5)
+        self._character_ids = {name: i for i, name in enumerate(characters)}
+        self.character_embedding = nn.Embedding(len(characters), width) if characters else None
+        if self.character_embedding is not None:
+            nn.init.normal_(self.character_embedding.weight, std=width**-0.5)
         self.history_projection = nn.Linear(width, width, bias=False)
         self.definition_projection: nn.Module = (
             nn.Identity() if definition_width == width
@@ -147,10 +152,15 @@ class CriticHead(nn.Module):
 
     def prepare_batch(
         self, visible_starts: Sequence[int], history_count_per_decision: int, inputs: Sequence[CriticInputs],
+        *, characters: Sequence[str] | None = None,
     ) -> PreparedCriticBatch:
-        return self._bind_batch(pack_critic_batch(visible_starts, history_count_per_decision, inputs))
+        return self._bind_batch(
+            pack_critic_batch(visible_starts, history_count_per_decision, inputs), characters=characters,
+        )
 
-    def _bind_batch(self, packed: PackedCriticBatch) -> PreparedCriticBatch:
+    def _bind_batch(
+        self, packed: PackedCriticBatch, *, characters: Sequence[str] | None = None,
+    ) -> PreparedCriticBatch:
         device = self.query.device
         counts = packed.private_counts
         query_rows = packed.starts[:-1]
@@ -167,9 +177,13 @@ class CriticHead(nn.Module):
             packed.encounter_ids, packed.encounter_positions,
             packed.enemy_local_rows, packed.enemy_moves, packed.room_local_rows, packed.room_kinds,
         )
+        character_ids: Sequence[int] = ()
+        if self.character_embedding is not None:
+            assert characters is not None and len(characters) == len(packed.lengths)
+            character_ids = [self._character_ids[name] for name in characters]
         integers = (
             gather, query_rows, np.repeat(np.arange(counts.size, dtype=np.int64), counts),
-            packed.private_kinds, counts,
+            packed.private_kinds, counts, character_ids,
             *(col if col is not None else () for col in columns),
         )
         slab = native_slab.pack(device, integers, (packed.availability,))
@@ -180,7 +194,7 @@ class CriticHead(nn.Module):
             uploaded = slab.transfer.bind(device)
             transferred = tuple(uploaded[col] for col in integers)
             availability = uploaded[packed.availability].view(packed.availability.shape)
-        gather_t, query_rows_t, owners, kinds, counts_t, *indices = transferred
+        gather_t, query_rows_t, owners, kinds, counts_t, character_ids_t, *indices = transferred
         width = self.query.shape[1]
         head_width = width // self.transformer.blocks[0].self_attention.num_heads
         spans = training_scene_spans(
@@ -204,7 +218,7 @@ class CriticHead(nn.Module):
             start = stop
             offset += bounds[-1]
         return PreparedCriticBatch(
-            packed, availability, gather_t,
+            packed, availability, gather_t, character_ids_t,
             tuple(indices), owners, kinds, counts_t.float()[:, None], tuple(tiles),
         )
 
@@ -213,10 +227,11 @@ class CriticHead(nn.Module):
         packed_enemy_anchors: torch.Tensor | None, packed_room_anchors: torch.Tensor | None,
         packed_histories: torch.Tensor, history_count_per_decision: int,
         inputs: Sequence[CriticInputs], definition_embedding: nn.Embedding,
+        *, characters: Sequence[str] | None = None,
     ) -> torch.Tensor:
         """Vectorized batch forward over visible scene tokens, histories, and private inputs."""
         return self.forward_prepared(
-            self.prepare_batch(visible_starts, history_count_per_decision, inputs),
+            self.prepare_batch(visible_starts, history_count_per_decision, inputs, characters=characters),
             packed_visible, packed_enemy_anchors, packed_room_anchors, packed_histories, definition_embedding,
         )
 
@@ -226,6 +241,8 @@ class CriticHead(nn.Module):
     ) -> torch.Tensor:
         packed = batch.packed
         queries = self.query.expand(len(packed.lengths), self.query.shape[1])
+        if self.character_embedding is not None:
+            queries = queries + self.character_embedding(batch.character_ids)
         values = [queries, self.availability(batch.availability)]
         if packed.public_slots is not None:
             values.append(self.entity_projection(packed_visible.float()))

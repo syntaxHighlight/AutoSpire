@@ -231,6 +231,9 @@ def test_changing_timeout_rounds_or_learning_rate_resumes_cleanly(tmp_path: Path
 def test_compatibility_checks_report_exact_differing_fields(tmp_path: Path) -> None:
     _publish_without_tensors(tmp_path, 0)
 
+    with pytest.raises(CheckpointError, match=r"model configuration mismatch.*architecture"):
+        load_checkpoint(tmp_path, 0, model_configuration={**MODEL, "architecture": "unrelated"})
+
     with pytest.raises(CheckpointError, match=r"model configuration mismatch.*width.*16.*32"):
         load_checkpoint(tmp_path, 0, model_configuration={**MODEL, "width": 32})
 

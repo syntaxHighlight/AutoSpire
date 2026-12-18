@@ -174,7 +174,8 @@ class RecipeTrainingMemory:
     triton_attention: bool = False
     calibrator: MemoryCalibrator | None = None
 
-    def _step_base(self) -> int:
+    @property
+    def step_base(self) -> int:
         return self.active_bytes + 2 * self.gradient_bytes
 
     def actor_prior(self) -> tuple[float, float, float]:
@@ -199,13 +200,16 @@ class RecipeTrainingMemory:
         return (w_row, w_cell)
 
     def make_calibrator(self) -> MemoryCalibrator:
-        return MemoryCalibrator(self.actor_prior(), self.critic_prior(), self.history_prior())
+        return MemoryCalibrator(self.actor_prior() + self.critic_prior(), self.critic_prior(), self.history_prior())
 
-    def _actor_weights(self) -> tuple[float, float, float]:
-        if self.calibrator is not None:
-            w = self.calibrator.actor.weights()
-            return (w[0], w[1], w[2])
-        return self.actor_prior()
+    def _joint_workspace(self, columns: Column) -> NDArray[np.float64]:
+        # Both heads retain activations until the same backward. The frozen
+        # estimate uses a separate calibration and never prices this graph.
+        weights = (self.calibrator.actor.weights() if self.calibrator is not None
+                   else self.actor_prior() + self.critic_prior())
+        scene, successor, pairs, token, record, attention = weights
+        return (scene * columns[2] + successor * columns[6] + pairs * (columns[3] + columns[7])
+                + token * columns[5] + record * columns[13] + attention * columns[5] ** 2)
 
     def _critic_weights(self) -> tuple[float, float, float]:
         if self.calibrator is not None:
@@ -225,17 +229,6 @@ class RecipeTrainingMemory:
     def history_layout_bytes(self, rows: int, steps: int, pool_rows: int) -> int:
         return 64 * rows + 96 * pool_rows + (64 + 8 * self.history_slots) * steps
 
-    def critic_cache_bytes(self, rows: Count, public_rows: Count, records: Count) -> Count:
-        return 4 * self.width * (public_rows + records) + 32 * rows + 48 * records
-
-    def history_activation_bytes(
-        self, episodes: int, longest: int, rows: int, steps: int, pool_rows: int,
-    ) -> int:
-        del steps
-        w_row, w_cell = self._history_weights()
-        cells = episodes * self.history_slots * longest
-        return int(ceil(0.5 * (w_row * (rows + pool_rows) + w_cell * cells)))
-
     def history_peak[T: (int, Column)](
         self, episodes: T, longest: T, rows: T, steps: T, pool_length: T, *,
         pool_rows: T,
@@ -249,18 +242,14 @@ class RecipeTrainingMemory:
             workspace: Count = np.ceil(raw_ws).astype(np.int64)
         else:
             workspace = int(ceil(float(raw_ws)))
-        peak = self._step_base() + resident + workspace
+        peak = self.step_base + resident + workspace
         attention_keys = pool_length * steps if self.history_pool_pads_keys else pool_rows
         work = 2 * self.history_layers * scan_cells + attention_keys * self.history_slots // 32
         return cast(tuple[T, T], (peak, work))
 
     def singleton_peaks(self, shapes: Column) -> Column:
-        w_scene, w_succ, w_apair = self._actor_weights()
-        base = self._step_base()
-        rows, pairs, tokens, succ, succ_pairs = shapes[2], shapes[3], shapes[5], shapes[6], shapes[7]
-        actor = base + np.ceil(w_scene * rows + w_succ * succ + w_apair * (pairs + succ_pairs)).astype(np.int64)
-        critic = base + np.ceil(self.critic_workspace(shapes)).astype(np.int64)
-        return np.maximum(actor, np.where(tokens > 0, critic, 0))
+        workspace = np.maximum(self._joint_workspace(shapes), self.critic_workspace(shapes))
+        return self.step_base + np.ceil(workspace).astype(np.int64)
 
     def critic_workspace(self, columns: Column) -> NDArray[np.float64]:
         w_token, w_record, w_pair = self._critic_weights()
@@ -285,12 +274,8 @@ class RecipeTrainingMemory:
         if not columns.size:
             return ()
         size = columns.shape[1]
-        base = self._step_base() + resident
-        if actor:
-            w0, w1, w2 = self._actor_weights()
-            per_step = w0 * columns[2] + w1 * columns[6] + w2 * (columns[3] + columns[7])
-        else:
-            per_step = self.critic_workspace(columns)
+        base = self.step_base + resident
+        per_step = self._joint_workspace(columns) if actor else self.critic_workspace(columns)
         batches: list[BatchCandidate] = []
         start, span = 0, 128 if actor else 1024
         while start < size:

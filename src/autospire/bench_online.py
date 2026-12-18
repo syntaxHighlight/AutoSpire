@@ -7,7 +7,7 @@ from math import isclose
 from pathlib import Path
 from typing import Any
 
-from autospire.config import credit_mode, flag, integer, real, string
+from autospire.config import flag, integer, real, string
 from autospire.json_types import json_object, load_json
 
 type Row = dict[str, Any]
@@ -35,9 +35,6 @@ def _events(experiment: Path) -> tuple[Row, list[Row], list[Row]]:
         series = [e for e in events if e["type"] == kind]
         if [integer(e, "round") for e in series] != expected:
             raise ValueError(f"Incomplete or out-of-order {kind} series")
-        for e in series:
-            if e["credit_mode"] != credit_mode(e["round"], config["bootstrap_rounds"], config["rloo_every_rounds"]):
-                raise ValueError(f"Incorrect credit mode in {kind} round {e['round']}")
     commits = [e for e in events if e["type"] == "rloo_round_committed"]
     finals = [e for e in events if e["type"] == "rloo_checkpoint_saved" and e["reason"] == "final"]
     if len(finals) != 1 or finals[0]["round"] != count or finals[0]["policy_id"] != commits[-1]["policy_id"]:
@@ -99,56 +96,9 @@ def _slots(
     return slots
 
 
-def _segments(
-    data: Row, config: Row, seen: set[str], openings: dict[str, tuple[str, int]], paused: dict[int, tuple[str, str]],
-) -> list[Row]:
-    """Reconcile one fixed horizon per slot, keeping unfinished games across RLOO rounds."""
-    segments = data["segments"]
-    summary = data["summary"]
-    horizon = integer(config, "gae_horizon")
-    terminal = exhausted = total = 0
-    if not isinstance(segments, list) or len(segments) != integer(summary, "segment_count"):
-        raise ValueError("Inconsistent GAE segment count")
-    for piece in segments:
-        lane, offset = divmod(total, horizon)
-        steps = integer(piece, "steps")
-        if steps + offset > horizon:
-            raise ValueError("GAE segment crosses the slot horizon")
-        run = string(piece, "run_id")
-        seed = string(piece, "seed")
-        opening = (string(piece, "character"), integer(piece, "ascension", minimum=0))
-        previous = paused.pop(lane, None)
-        if previous is None:
-            if run in seen or seed in openings:
-                raise ValueError("Repeated GAE opening")
-            seen.add(run)
-            openings[seed] = opening
-        elif previous != (run, seed) or openings[seed] != opening:
-            raise ValueError("GAE continuation changed games")
-        if flag(piece, "terminal", None):
-            if piece["bootstrap_value"] is not None or flag(piece, "budget_exhausted", None):
-                raise ValueError("Invalid terminal GAE segment")
-            terminal += 1
-        else:
-            if real(piece, "bootstrap_value") > 1:
-                raise ValueError("GAE bootstrap value exceeds remaining-progress range")
-            if flag(piece, "budget_exhausted", None):
-                exhausted += 1
-            elif steps + offset == horizon:
-                paused[lane] = run, seed
-            else:
-                raise ValueError("GAE segment ended early")
-        total += steps
-    if (total != horizon * integer(config, "rollout_concurrency")
-            or terminal != summary["terminal_runs"] or exhausted != summary["budget_exhausted"]
-            or len(segments) - terminal != summary["truncated_segments"]):
-        raise ValueError("Inconsistent GAE rollouts")
-    return segments
-
-
 def _round(
     experiment: Path, config: Row, event: Row, policies: list[str], seen: set[str],
-    openings: dict[str, tuple[str, int]], paused: dict[int, tuple[str, str]],
+    openings: dict[str, tuple[str, int]],
 ) -> Row:
     before = len(policies) - 1
     # The event path may be relative to the training command's working directory.
@@ -159,13 +109,11 @@ def _round(
     data = _read(path)
     summary = event["summary"]
     index = event["round"]
-    mode = event["credit_mode"]
     metric, = data["metrics"]
     if (data["round"] != index or data["summary"] != summary
             or data["behaviorPolicyID"] != policies[-1] or event["behavior_policy_id"] != policies[-1]
             or data["behaviorOptimizerUpdates"] != before or event["behavior_optimizer_updates"] != before
-            or data["learnerOptimizerUpdatesBefore"] != before
-            or data["credit_mode"] != mode or summary["credit_mode"] != mode or metric["mode"] != mode):
+            or data["learnerOptimizerUpdatesBefore"] != before):
         raise ValueError(f"Inconsistent round or policy evidence in {path}")
     updated = flag(metric, "didUpdate", None)
     eligible = integer(metric, "policyDecisionCount", minimum=0)
@@ -174,20 +122,13 @@ def _round(
     if (updated != summary["did_update"] or event["optimizer_updates"] != before + updated
             or active > eligible or decisions != (active if updated else 0)):
         raise ValueError(f"Inconsistent committed decisions or update in {path}")
-    if mode == "rloo":
-        slots = _slots(path.parent, config, index, policies[-1], seen, openings)
-        if len(slots) != summary["terminal_runs"] or summary["truncated_segments"] or summary["budget_exhausted"]:
-            raise ValueError(f"Incomplete RLOO groups in {path}")
-    else:
-        slots = _segments(data, config, seen, openings, paused)
-    if len(slots) != summary["planned_runs"] or summary["terminal_runs"] != summary["valid_runs"]:
+    slots = _slots(path.parent, config, index, policies[-1], seen, openings)
+    if (len(slots) != summary["planned_runs"] or len(slots) != summary["terminal_runs"]
+            or len(slots) != summary["valid_runs"] or summary["budget_exhausted"]):
         raise ValueError(f"Incomplete rollouts in {path}")
     substantive = sum(integer(s, "policy_decisions", minimum=0) for s in slots)
     actor = data["onlineRecipeBatching"]
-    prefixes = integer(actor, "prefix_requests", minimum=0)
-    forced = integer(actor, "forced_prefixes", minimum=0)
-    roots = integer(actor, "requests", minimum=0) - prefixes + forced
-    if (eligible != substantive or forced > prefixes or roots != substantive
+    if (eligible != substantive or integer(actor, "requests", minimum=0) != substantive
             or any(s["steps"] < s["policy_decisions"] for s in slots)):
         raise ValueError(f"Inconsistent root decision counts in {path}")
     interval = real(event, "commit_interval_seconds")
@@ -197,8 +138,8 @@ def _round(
             or update != data["updateWallSeconds"]):
         raise ValueError(f"Inconsistent timing in {path}")
     return {
-        "round": index, "credit_mode": mode, "did_update": updated, "slots": slots,
-        "terminal_runs": summary["terminal_runs"], "truncated_segments": summary["truncated_segments"],
+        "round": index, "did_update": updated, "slots": slots,
+        "terminal_runs": summary["terminal_runs"],
         "budget_exhausted": summary["budget_exhausted"], "valid_runs": summary["valid_runs"],
         "committed_policy_decisions_per_second": decisions / interval,
         "trusted_successors": sum(s["steps"] for s in slots),
@@ -213,6 +154,10 @@ def _round(
         "actor": data["onlineRecipeBatching"],
         **{k: summary[k] for k in (
             "critic_explained_variance", "policy_loss", "critic_value_loss", "mean_progress",
+            "actor_gradient_norm", "actor_gradient_clip_scale", "critic_gradient_norm", "critic_gradient_clip_scale",
+            "critic_trunk_grad_cos", "critic_trunk_grad_ratio",
+            "difference_loss", "difference_grad_cos", "difference_grad_conflict_fraction",
+            "difference_grad_raw_ratio", "difference_grad_effective_ratio",
         )},
         "critic_visible": summary.get("critic_visible"),
         **({"memory_calibrator": summary["memory_calibrator"]} if "memory_calibrator" in summary else {}),
@@ -261,14 +206,13 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
         config, commits, evaluations = _events(experiment)
         if drain < 0 or not 0 <= warmup < len(commits) - drain:
             raise ValueError("Require at least one round after warmup and drain")
-        paused: dict[int, tuple[str, str]] = {}
         rows: list[Row] = []
         policies = [string(config, "policy_id")]
         seen: set[str] = set()
         openings: dict[str, tuple[str, int]] = {}
         previous_elapsed = None
         for event in commits:
-            row = _round(experiment, config, event, policies, seen, openings, paused)
+            row = _round(experiment, config, event, policies, seen, openings)
             elapsed = real(event, "elapsed_seconds")
             interval = row["commit_interval_seconds"]
             wall = real(event, "round_wall_seconds")
@@ -297,20 +241,6 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
     )}
     decisions = totals["committed_policy_decisions"]
     updates = sum(row["did_update"] for row in measured)
-    by_mode = {}
-    for mode in ("rloo", "gae"):
-        subset = [row for row in measured if row["credit_mode"] == mode]
-        if subset:
-            subtotals = {key: sum(row[key] for row in subset) for key in (
-                "substantive_decisions", "committed_policy_decisions", "commit_interval_seconds",
-                "capture_seconds", "update_seconds", "terminal_runs", "truncated_segments", "budget_exhausted",
-            )}
-            by_mode[mode] = {
-                **subtotals, "rounds": len(subset),
-                "committed_policy_decisions_per_second": (
-                    subtotals["committed_policy_decisions"] / subtotals["commit_interval_seconds"]
-                ),
-            }
     visible_rows = [row["critic_visible"] for row in measured if isinstance(row.get("critic_visible"), dict)]
     critic_visible_summary = (
         {
@@ -326,12 +256,10 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
         "opening_sha256": hashlib.sha256(json.dumps(ordered).encode()).hexdigest(),
         "verification": {
             "terminal_runs": sum(r["terminal_runs"] for r in rows),
-            "truncated_segments": sum(r["truncated_segments"] for r in rows),
-            "budget_exhausted": sum(r["budget_exhausted"] for r in rows), "paused_games": len(paused),
+            "budget_exhausted": sum(r["budget_exhausted"] for r in rows),
         },
         "configuration": config, "warmup_rounds": warmup, "drain_rounds": drain, "rounds": rows, "measured_rounds": len(measured),
         "updates": updates, "no_update_rounds": len(measured) - updates, **totals,
-        "by_credit_mode": by_mode,
         "critic_visible": critic_visible_summary,
         "committed_policy_decisions_per_second": decisions / totals["commit_interval_seconds"],
         "update_decisions_per_second": decisions / totals["update_seconds"],
@@ -344,7 +272,7 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
             "Skipped updates contribute zero objective decisions and retain their full commit and learner intervals.",
             "Actor services overlap. Device service includes scheduling and readback. GPU utilization is unmeasured.",
             "Peak active bytes are allocator peaks on CUDA and unavailable (zero) on CPU.",
-            "Trusted successors count settled steps. Native pool steps include prefixes and are cumulative per pool.",
+            "Trusted successors count settled steps. Native pool steps include forced settlement and are cumulative per pool.",
         ],
     }
 
@@ -370,13 +298,10 @@ def format_run_summary(label: str, bench: Row, gpu_summary: Row | None = None, s
         f"  Timing (sum): interval={bench['commit_interval_seconds']:.2f}s "
         f"capture={bench['capture_seconds']:.2f}s update={bench['update_seconds']:.2f}s",
     ]
-    for mode, summary in bench["by_credit_mode"].items():
-        lines.append(
-            f"  {mode.upper()} rounds={summary['rounds']} decisions={summary['committed_policy_decisions']} "
-            f"rate={summary['committed_policy_decisions_per_second']:.1f} dec/s "
-            f"terminal={summary['terminal_runs']} truncated={summary['truncated_segments']} "
-            f"budget_exhausted={summary['budget_exhausted']}"
-        )
+    verified = bench["verification"]
+    lines.append(
+        f"  Verified runs: terminal={verified['terminal_runs']} budget_exhausted={verified['budget_exhausted']}"
+    )
     if isinstance(vis, dict):
         lines.append(
             f"  VisibleRound: reused_rows={vis.get('reused_rows', 0)} "

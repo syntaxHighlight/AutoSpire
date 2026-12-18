@@ -5,20 +5,18 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from math import ceil
 from threading import Condition, Thread
 from time import perf_counter
 from typing import TYPE_CHECKING
 
 from autospire.engine.native_rollout import NativeRollout, Root
-from autospire.engine.session import RecipeChoicePrefix
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.engine.transport import EngineError
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject
 from autospire.recipes import RecipeError, RecipeVocabulary
-from autospire.representation.recipe_steps import bind_choice_prefixes
 
 from .qualification import GrpoGroupPlan, GrpoSlot
 from .recipe_collection import RecipeEpisode, RecipeSample, _Attempt, _Ledger, _milliseconds
@@ -35,7 +33,6 @@ class _Lane:
     slot: GrpoSlot
     ledger: _Ledger | None = None
     sample: RecipeSample | None = None
-    prefixes: list[RecipeChoicePrefix] = field(default_factory=list)
     started: float = 0
     finished: bool = False
 
@@ -50,27 +47,19 @@ class _Lane:
                 decision, audit=audit, collect_critic_inputs=privileged, character=self.plan.start.character,
                 native_opening=receipt,
             )
-            self.prefixes.clear()
         else:
             assert self.ledger is not None and self.sample is not None
             decision, continuity = receipt._bind(vocab, self.ledger.current)
-            prefixes = bind_choice_prefixes(self.sample[1], [v.legal for v in self.prefixes]) if self.prefixes else ()
-            self.ledger.commit(decision, receipt, continuity, self.sample, root.position, None, choice_prefixes=prefixes)
-            self.prefixes.clear()
+            self.ledger.commit(decision, receipt, continuity, self.sample, root.position, None)
         self.sample = None
         if privileged:
             self.ledger.current_critic_inputs = root.critic()
 
-    def request(self, root: Root) -> BatchItem:
-        def publish(picks: tuple[int, ...], target: int | None) -> RecipeChoicePrefix:
-            view = root.prefix(picks, target)
-            self.prefixes.append(view)
-            return view
-
+    def request(self) -> BatchItem:
         assert self.ledger is not None
         return (
             self.slot.run_id, self.ledger.current, self.ledger.steps, self.slot.seed(self.ledger.substantive),
-            publish, self.plan.start.character,
+            self.plan.start.character,
         )
 
     def finish(self, root: Root, critic: tuple[str, int] | None) -> _Attempt:
@@ -173,7 +162,6 @@ async def capture(
                 lane.finished = True
                 lane.ledger = None
                 lane.sample = None
-                lane.prefixes.clear()
                 if on_finished is not None:
                     on_finished(len(completed))
         except BaseException as exc:  # noqa: BLE001 - Propagate callback error to capture().
@@ -222,35 +210,28 @@ async def capture(
                 if not root.position and root.attempt:
                     actor.finish(lanes[root.slot].slot.run_id)
 
-            def submit(results: list[tuple[int, Choice | str]]) -> None:
-                if not results:
-                    return
-                feedback: list[tuple[int, tuple[int, ...] | None, float] | str] = []
-                selected = []
-                for i, choice in results:
-                    root = roots[i]
-                    selected.append(root)
-                    if isinstance(choice, str):
-                        feedback.append(choice)
-                    else:
-                        lanes[root.slot].sample = choice
-                        feedback.append(choice[:3])
-                engine.submit(selected, feedback)
-                release(len(selected))
-
             def on_roots(results: list[tuple[int, Choice | str]]) -> None:
                 try:
-                    submit(results)
+                    feedback: list[tuple[int, float] | str] = []
+                    selected = []
+                    for i, choice in results:
+                        root = roots[i]
+                        selected.append(root)
+                        if isinstance(choice, str):
+                            feedback.append(choice)
+                        else:
+                            lanes[root.slot].sample = choice
+                            feedback.append(choice[:2])
+                    engine.submit(selected, feedback)
+                    release(len(selected))
                 except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
                     record_error(exc)
-
-            def on_prefixes_done(results: list[tuple[int, Choice | str]]) -> None:
-                on_roots(results)
-                complete_in_flight()
+                finally:
+                    complete_in_flight()
 
             actor.submit_roots(
-                [lanes[r.slot].request(r) for r in roots], prepared,
-                on_roots=on_roots, on_prefixes_done=on_prefixes_done, on_error=record_error,
+                [lanes[r.slot].request() for r in roots], prepared,
+                on_roots=on_roots, on_error=record_error,
             )
             handed_off = True
         except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().

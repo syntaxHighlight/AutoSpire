@@ -13,7 +13,6 @@ from weakref import finalize
 from autospire.engine.native_frame import BorrowedFrame, BorrowedTrajectory, View
 from autospire.engine.native_pool import rust_frame_budget_bytes
 from autospire.engine.rust_session import _progress, _source
-from autospire.engine.session import RecipeChoicePrefix
 from autospire.engine.transport import EngineError
 from autospire.recipe_wire import RecipeWireSuccessor
 
@@ -42,20 +41,18 @@ class _Output(ct.Structure):
     _fields_ = [
         ("slot", _Size), ("attempt", _Size), ("position", _Size), ("view", ct.POINTER(View)),
         ("trajectory", ct.c_void_p), ("failure", ct.c_char_p), ("retry_reason", ct.c_char_p),
-        ("override_count", _Size),
     ]
 
 
 class _Sample(ct.Structure):
     _fields_ = [
-        ("slot", _Size), ("owner", ct.c_void_p), ("route", _Size), ("picks", ct.POINTER(_Size)),
-        ("count", _Size), ("logp", ct.c_double), ("failure", ct.c_char_p),
+        ("slot", _Size), ("owner", ct.c_void_p), ("route", _Size), ("logp", ct.c_double), ("failure", ct.c_char_p),
     ]
 
 
 class _Stats(ct.Structure):
     _fields_ = [
-        ("boundaries", _Size), ("prefixes", _Size), ("forced", ct.c_uint64), ("steps", ct.c_uint64),
+        ("boundaries", _Size), ("forced", ct.c_uint64), ("steps", ct.c_uint64),
         ("submissions", _Size), ("peak_jobs", _Size), ("live_frame_bytes", _Size), ("peak_frame_bytes", _Size),
     ]
 
@@ -80,8 +77,6 @@ def install(lib: ct.CDLL) -> None:
     lib.training_rollout_take.restype = ct.c_ssize_t
     lib.training_rollout_submit.argtypes = [ptr, ct.POINTER(_Sample), _Size]
     lib.training_rollout_submit.restype = ct.c_bool
-    lib.training_rollout_prefix.argtypes = [ptr, ct.POINTER(_Sample), ct.c_ssize_t, ct.POINTER(ct.c_ssize_t), _Size]
-    lib.training_rollout_prefix.restype = ct.c_ssize_t
     lib.training_rollout_stats.argtypes = [ptr]
     lib.training_rollout_stats.restype = _Stats
     lib.training_rollout_set_active_workers.argtypes = [ptr, _Size]
@@ -92,17 +87,11 @@ def install(lib: ct.CDLL) -> None:
     setattr(lib, name, ct.PYFUNCTYPE(None, ptr)((name, lib)))
 
 
-def _picks(values: Sequence[int]) -> ct.Array[ct.c_size_t]:
-    if any(type(i) is not int or i < 0 or i >= 1 << 63 for i in values):
-        raise EngineError("Invalid selection index")
-    return (_Size * len(values))(*values)
-
-
 class Root:
     """Root or final boundary. Only a leased nonterminal root can be submitted."""
 
     __slots__ = (
-        "_decision", "_frame", "_override", "_previous", "_revision", "_run", "_trajectory",
+        "_decision", "_frame", "_previous", "_revision", "_run", "_trajectory",
         "attempt", "failure", "position", "retry_reason", "slot", "view",
     )
 
@@ -117,7 +106,6 @@ class Root:
         self.view.arena = run
         self._frame = BorrowedFrame(run.lib, self.view, run)
         self._decision: DecisionRecipes | None = None
-        self._override = tuple(range(output.override_count)) if output.override_count else None
         key = f"rollout:{run.number}:{self.slot}:{self.attempt}:"
         self._revision = f"{key}{self.position}"
         self._previous = f"{key}{self.position - 1}" if self.position else None
@@ -137,7 +125,7 @@ class Root:
             _recipes=None, revision=rev, completed=True if before else None, run_start=None,
             execution_progress=_progress(view), native_steps=view.native_steps,
             native_forced_steps=view.forced_steps, native_battles=view.battles,
-            entity_continuity=None, selection_override=self._override, outcome_source=_source(view),
+            entity_continuity=None, outcome_source=_source(view),
             victory=view.outcome == 1 if view.outcome else None, collection_issues=(), recovered_from=None,
             _direct=(self._run.vocabulary.vocabulary_id, decision, continuity),
         )
@@ -146,19 +134,6 @@ class Root:
         if self._run.privileged and not self.failure and not self.view.outcome:
             return self._frame.critic(self._revision)
         return None
-
-    def prefix(self, selection: tuple[int, ...], target: int | None = None) -> RecipeChoicePrefix:
-        if target is not None and (type(target) is not int or not 0 <= target < 1 << 63):
-            raise EngineError("Invalid selection target")
-        sample = _Sample(slot=self.slot, owner=self.view.owner, picks=_picks(selection), count=len(selection))
-        tokens = (ct.c_ssize_t * (self.view.columns[5].size // 4 + 2))()
-        run = self._run
-        with run._borrow() as ptr:
-            n = run.lib.training_rollout_prefix(ptr, sample, -1 if target is None else target, tokens, len(tokens))
-            if n < 0:
-                raise EngineError(run.lib.training_error().decode())
-        picks = selection if target is None else (*selection, target)
-        return RecipeChoicePrefix(picks, tuple("submit" if t == -1 else "cancel" if t == -2 else t for t in tokens[:n]))
 
     def trajectory(self, steps: Sequence[RecipeStep]) -> BorrowedTrajectory:
         if self.failure or not self._trajectory or not self.view.outcome or len(steps) != self.position:
@@ -242,7 +217,7 @@ class NativeRollout:
             return roots
 
     def submit(
-        self, roots: Sequence[Root], samples: Sequence[tuple[int, Sequence[int] | None, float] | str],
+        self, roots: Sequence[Root], samples: Sequence[tuple[int, float] | str],
     ) -> None:
         items = (_Sample * len(roots))()
         for i, (root, sample) in enumerate(zip(roots, samples, strict=True)):
@@ -251,11 +226,10 @@ class NativeRollout:
             if isinstance(sample, str):
                 items[i] = _Sample(slot=root.slot, owner=root.view.owner, failure=(sample or "policy_failure").replace("\0", "?").encode())
                 continue
-            route, picks, logp = sample
+            route, logp = sample
             if type(route) is not int or not 0 <= route < 1 << 63 or isinstance(logp, bool):
                 raise EngineError("Invalid native action")
-            items[i] = _Sample(root.slot, root.view.owner, route, None if picks is None else _picks(picks),
-                               0 if picks is None else len(picks), logp, None)
+            items[i] = _Sample(root.slot, root.view.owner, route, logp, None)
         with self._borrow() as ptr:
             if not self.lib.training_rollout_submit(ptr, items, len(items)):
                 raise EngineError(self.lib.training_error().decode())
@@ -263,7 +237,7 @@ class NativeRollout:
     def stats(self) -> dict[str, int]:
         stats = self.lib.training_rollout_stats(self._ptr)
         return dict(workers=self.workers, capacity=self.capacity, frame_budget_bytes=self.budget,
-                    jobs=stats.boundaries + stats.prefixes, **{name: getattr(stats, name) for name, *_ in _Stats._fields_})
+                    jobs=stats.boundaries, **{name: getattr(stats, name) for name, *_ in _Stats._fields_})
 
     def set_active_workers(self, limit: int) -> None:
         if not self._closed:

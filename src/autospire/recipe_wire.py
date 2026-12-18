@@ -86,11 +86,8 @@ class RecipeWireSuccessor:
     victory: bool | None
     collection_issues: tuple[str, ...]
     recovered_from: str | None
-    # Set only when confirmation expands a submitted prefix into a different selection.
-    selection_override: tuple[int, ...] | None = None
     _direct: tuple[str, DecisionRecipes, RecipeContinuity | None] | None = field(default=None, repr=False)
 
-    # Complete forced actions and lower-level steps (including picks) are distinct.
     native_forced_steps: int = 0
     native_battles: int = 0
     native_steps: int = 0
@@ -271,7 +268,7 @@ class RecipeWireReply:
         routes = decision.routes
         expected = (
             requested and self._critic_successor() is not None and routes is not None
-            and (bool(routes.actions) or routes.choice is not None) and forced_recipe_action(decision) is None
+            and bool(routes.actions) and forced_recipe_action(decision) is None
         )
         if (message is not None) != expected:
             raise RecipeError("Critic inputs presence disagrees with the requested substantive decision")

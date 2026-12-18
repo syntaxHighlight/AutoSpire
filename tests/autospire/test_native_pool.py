@@ -1,7 +1,6 @@
 """Exercise the production lease, worker and borrowed-frame lifetimes together."""
 
 import asyncio
-import ctypes as ct
 import gc
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -10,7 +9,6 @@ from threading import Event
 import numpy as np
 import pytest
 
-from autospire.engine.native_pool import NativeLane
 from autospire.engine.native_routes import compact_history, select_rows
 from autospire.engine.rust_session import _library_filename, _load_rust_library
 from autospire.engine.session import EngineOptions, EnginePool, StartedRecipeRun
@@ -252,68 +250,41 @@ def test_shutdown_drains_a_cancelled_borrow(vocabulary: RecipeVocabulary, monkey
     asyncio.run(exercise())
 
 
-def test_segment_reuses_job_but_retains_each_settled_view(
-    vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    assert isinstance(vocabulary.message, InstalledVocabulary)
-    lib = vocabulary.message.lib
-    submit = lib.training_pool_run
-    addresses = []
-    outputs = []
-
-    def observe(pool, jobs):
-        job = jobs.contents
-        addresses.append((ct.addressof(job), ct.addressof(job.error.contents)))
-        assert job.before != job.out
-        if job.settle:
-            outputs.append(job.out)
-        return submit(pool, jobs)
-
+def test_session_retains_each_settled_view(vocabulary: RecipeVocabulary) -> None:
     async def exercise() -> None:
         async with EnginePool(OPTIONS, 1) as pool, await pool.acquire() as lease:
             start = await lease.start_recipe_run("batch009-1212-fixed", vocabulary, critic_inputs=True)
-            opening = _root(start, vocabulary)
+            decision = _root(start, vocabulary)
             session = lease.session
+            session.begin_trajectory()
             steps = []
-
-            def play(lane: NativeLane) -> None:
-                decision = opening
-                for index in range(7):
-                    selection = None
-                    if index == 6:
-                        root = session.segment_prefix(lane, decision, (), None)
-                        assert 0 in root.legal
-                        prefix = session.segment_prefix(lane, decision, (), 0)
-                        assert prefix.legal == ("submit",)
-                        selection = prefix.selection
-                    body, sequence = session.segment_action(lane, decision.revision, 0, selection, -0.125)
-                    assert sequence == index + 1
-                    after, = body.bind(vocabulary, decision)
-                    steps.append(RecipeStep(decision, 0, selection, RecipeTargets((), after.entities, ()), after=after))
-                    decision = after
-
-            monkeypatch.setattr(lib, "training_pool_run", observe)
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                await session.run_segment(executor, 7, play)
+            snapshots = []
+            for index in range(7):
+                session.record_behavior(-0.125)
+                reply = await session.send_recipe_action(decision.revision, 0)
+                assert reply.trace.sequence == index + 1
+                assert not isinstance(reply.body, dict)
+                after, = reply.body.bind(vocabulary, decision)
+                steps.append(RecipeStep(decision, 0, RecipeTargets((), after.entities, ()), after=after))
+                snapshots.append(after.entities.parts[0].indices.copy())
+                decision = after
             trajectory = session.take_trajectory()
-            assert len(addresses) == 8 and len(set(addresses)) == 1
-            assert len(set(outputs)) == 7 and pool.native_stats()["prefixes"] == 1
+            assert pool.native_stats()["jobs"] == 8
         assert trajectory.logps(steps) == (-0.125,) * 7
-        for step, address in zip(steps, outputs, strict=True):
-            assert step.after is not None and step.after.native_frame is not None
+        for step, snapshot in zip(steps, snapshots, strict=True):
             frame = step.after.native_frame
-            assert ct.addressof(frame.view) == address
-            np.testing.assert_array_equal(frame.column(1), step.after.entities.parts[0].indices)
+            assert frame is not None
+            np.testing.assert_array_equal(frame.column(1), snapshot)
 
     asyncio.run(exercise())
 
 
-def test_repeated_segment_cancellation_drains_before_retiring(
+def test_repeated_action_cancellation_drains_before_retiring(
     vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert isinstance(vocabulary.message, InstalledVocabulary)
     lib = vocabulary.message.lib
-    run = lib.training_pool_run
+    run = lib.training_pool_take
     entered, unblock = Event(), Event()
 
     def delayed_run(*args):
@@ -323,31 +294,27 @@ def test_repeated_segment_cancellation_drains_before_retiring(
 
     async def exercise() -> None:
         async with asyncio.timeout(10), EnginePool(OPTIONS, 1) as pool, await pool.acquire() as lease:
-            start = await lease.start_recipe_run("cancel-segment", vocabulary, critic_inputs=True)
+            start = await lease.start_recipe_run("cancel-action", vocabulary, critic_inputs=True)
             opening = _root(start, vocabulary)
             session = lease.session
 
-            def play(lane: NativeLane) -> None:
-                session.segment_action(lane, opening.revision, 0, None, -0.25)
-
-            monkeypatch.setattr(lib, "training_pool_run", delayed_run)
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                task = asyncio.create_task(session.run_segment(executor, 1, play))
-                try:
-                    assert await asyncio.to_thread(entered.wait, 3)
-                    for _ in range(2):
-                        task.cancel()
-                        await asyncio.sleep(0)
-                        assert not task.done() and not session.can_reuse
-                    retiring = asyncio.create_task(session.retire())
+            monkeypatch.setattr(lib, "training_pool_take", delayed_run)
+            task = asyncio.create_task(session.send_recipe_action(opening.revision, 0))
+            try:
+                assert await asyncio.to_thread(entered.wait, 3)
+                for _ in range(2):
+                    task.cancel()
                     await asyncio.sleep(0)
-                    assert not retiring.done() and session.is_running
-                finally:
-                    unblock.set()
-                with pytest.raises(asyncio.CancelledError):
-                    await task
-                await retiring
-                assert not session.is_running
+                    assert not task.done() and not session.can_reuse
+                retiring = asyncio.create_task(session.retire())
+                await asyncio.sleep(0)
+                assert not retiring.done() and session.is_running
+            finally:
+                unblock.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await retiring
+            assert not session.is_running
 
     asyncio.run(exercise())
 
@@ -383,7 +350,7 @@ def test_pool_close_after_failed_binding(monkeypatch: pytest.MonkeyPatch) -> Non
     asyncio.run(exercise())
 
 
-def test_segment_submission_failure_cannot_leave_a_native_borrow(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_submission_failure_cannot_leave_a_native_borrow(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.engine.rust_session import run_recipe_work
 
     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -394,7 +361,7 @@ def test_segment_submission_failure_cannot_leave_a_native_borrow(monkeypatch: py
         with monkeypatch.context() as patch:
             patch.setattr(executor, "_adjust_thread_count", failed_start)
             with pytest.raises(RuntimeError, match="no thread"):
-                asyncio.run(run_recipe_work(executor, borrowed.set, cancel=lambda: None))
+                asyncio.run(run_recipe_work(executor, borrowed.set))
         # The orphaned queue entry runs before this sentinel.
         executor.submit(lambda: None).result(timeout=3)
         assert not borrowed.is_set()

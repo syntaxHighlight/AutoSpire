@@ -1,4 +1,4 @@
-"""Behavior-policy scene rows shared by Actor collections and Critic updates."""
+"""Behavior-policy scene rows for the frozen Critic pass."""
 
 from __future__ import annotations
 
@@ -20,23 +20,26 @@ class VisibleRound:
     """
 
     def __init__(
-        self, device: torch.device, width: int, history_slots: int, capacity: int, *, dtype: torch.dtype = torch.float32,
+        self, device: torch.device, width: int, history_slots: int, capacity: int, *, dtype: torch.dtype = torch.bfloat16,
     ) -> None:
+        self._capacity = capacity
         self.rows = torch.empty((capacity, width), dtype=dtype, device=device)
         self.history_slots = history_slots
         self._spans: dict[PreparedRecipeDecision, tuple[int, int]] = {}
         self.used = 0
         self._ready: torch.cuda.Event | None = None
-        self._consumed: torch.cuda.Event | None = None
         self._audit: list[torch.Tensor] = []
         self.compared_rows = 0
         self.reused_rows = 0
 
     def begin(self) -> None:
-        if self._consumed is not None:
-            torch.cuda.current_stream(self.rows.device).wait_event(self._consumed)
+        if not len(self.rows):
+            with torch.inference_mode(False):
+                self.rows = self.rows.new_empty((self._capacity, self.rows.size(1)))
         self._ready = None
         self._spans.clear()
+        self._audit.clear()
+        self.compared_rows = self.reused_rows = 0
         self.used = 0
 
     def has_step(self, step: RecipeStep) -> bool:
@@ -58,6 +61,7 @@ class VisibleRound:
                 larger = self.rows.new_empty((max(self.used, len(self.rows) * 3 // 2), self.rows.size(1)))
             larger[:start].copy_(self.rows[:start])
             self.rows = larger
+            self._capacity = len(larger)
         self.rows[start:self.used].copy_(visible[:self.used - start])
 
     @torch.no_grad()
@@ -78,10 +82,9 @@ class VisibleRound:
         if self._ready is not None:
             stream = torch.cuda.current_stream(self.rows.device)
             stream.wait_event(self._ready)
-            # Also protect storage if an update aborts before retirement.
+            # release() drops the Actor allocation while Learner gathers can
+            # still be queued. The allocator must wait for this stream too.
             self.rows.record_stream(stream)
-        self._audit.clear()
-        self.compared_rows = self.reused_rows = 0
 
     def spans(self, steps: Sequence[RecipeStep]) -> list[tuple[int, int]]:
         spans = []
@@ -93,6 +96,7 @@ class VisibleRound:
     def gather(self, indices: torch.Tensor) -> torch.Tensor:
         return self.rows.index_select(0, indices)
 
+    @torch.no_grad()
     def compare(self, actual: torch.Tensor, expected: torch.Tensor) -> None:
         actual_f = actual.float()
         expected_f = expected.float()
@@ -101,7 +105,7 @@ class VisibleRound:
         self.compared_rows += len(actual)
 
     def capacity(self) -> int:
-        return len(self.rows)
+        return self._capacity
 
     def audit_summary(self) -> tuple[float, float, float] | None:
         if not self._audit:
@@ -122,8 +126,7 @@ class VisibleRound:
         return result
 
     def release(self) -> None:
-        if self.rows.is_cuda:
-            stream = torch.cuda.current_stream(self.rows.device)
-            self._consumed = stream.record_event()
+        """Drop the row storage before backpropagation, retaining the round's metrics."""
+        self.rows = self.rows.new_empty((0, self.rows.size(1)))
         self._spans.clear()
-        self._audit.clear()
+        self._ready = None

@@ -10,13 +10,13 @@ from triton.language.extra.cuda import libdevice  # type: ignore
 
 @triton.jit
 def _records(
-    Encoded, Operations, Roles, Categories, Controls, Scalar, Position, Actions, Operands,
+    Encoded, Operations, Roles, Categories, Scalar, Position, Actions, Operands,
     Changes, Before, After, Removed, Values, Out, N, N_BEFORE,
-    ADD: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr,
+    D: tl.constexpr, BLOCK: tl.constexpr,
 ):
     i = tl.program_id(0)
     if i < N:
-        dst = tl.load(Actions + 8 * i)
+        dst = tl.load(Actions + 4 * i)
     else:
         dst = tl.load(Changes + 2 * (i - N))
     if dst < 0:
@@ -25,14 +25,10 @@ def _records(
     mask = d < D
     scale = tl.load(Scalar + d, mask, 0.).to(tl.float32)
     if i < N:
-        action = Actions + 8 * i
+        action = Actions + 4 * i
         operation = tl.load(action + 1)
-        control = tl.load(action + 2)
-        first = tl.load(action + 3)
-        stop = tl.load(action + 4)
-        pick = tl.load(action + 5)
-        count = tl.load(action + 6)
-        ordered = tl.load(action + 7)
+        first = tl.load(action + 2)
+        stop = tl.load(action + 3)
         out = tl.load(Operations + operation * D + d, mask, 0.).to(tl.float32)
         for j in range(first, stop):
             kind = tl.load(Operands + 3 * j)
@@ -45,20 +41,6 @@ def _records(
             else:
                 operand = tl.load(Categories + value * D + d, mask, 0.).to(tl.float32)
             out += libdevice.tanh(tl.load(Roles + role * D + d, mask, 0.).to(tl.float32) + operand)
-        if count > 0:
-            offset = tl.load(Controls + ADD * D + d, mask, 0.).to(tl.float32)
-            total = tl.full((BLOCK,), 0., tl.float32)
-            for j in range(count):
-                token = tl.load(Encoded + (pick + j) * D + d, mask, 0.).to(tl.float32) + offset
-                if ordered != 0:
-                    # Ordered picks are zero-based within the submitted selection.
-                    angle = j * tl.exp((d // 2).to(tl.float32) * (-18.420680743952367 / D))
-                    token *= 1. + tl.where(d % 2 == 0, tl.sin(angle), tl.cos(angle))
-                total += token
-            out += total / count.to(tl.float32)
-            out += count.to(tl.float32) * scale
-        if control >= 0:
-            out += tl.load(Controls + control * D + d, mask, 0.).to(tl.float32)
     else:
         row = i - N
         pair = tl.load(Changes + 2 * row + 1)
@@ -78,12 +60,12 @@ def _records(
 
 def settled_records(
     encoded: torch.Tensor, operations: torch.Tensor, roles: torch.Tensor, categories: torch.Tensor,
-    controls: torch.Tensor, scalar: torch.Tensor, position: torch.Tensor,
+    scalar: torch.Tensor, position: torch.Tensor,
     actions: torch.Tensor, operands: torch.Tensor, changes: torch.Tensor,
     before: torch.Tensor, after: torch.Tensor, removed: torch.Tensor, values: torch.Tensor,
-    add_control: int, *, padded: bool = False,
+    *, padded: bool = False,
 ) -> torch.Tensor:
-    count = actions.numel() // 8
+    count = actions.numel() // 4
     rows = count + changes.numel() // 2
     width = encoded.shape[-1]
     # Even the unused tail is consumed by the fixed-size K/V projection.
@@ -92,10 +74,10 @@ def settled_records(
     if out.numel():
         _records[(rows,)](
             encoded.contiguous(), operations.contiguous(), roles.contiguous(), categories.contiguous(),
-            controls.contiguous(), scalar.contiguous(), position.contiguous(),
+            scalar.contiguous(), position.contiguous(),
             actions.contiguous(), operands.contiguous(), changes.contiguous(),
             before.contiguous(), after.contiguous(), removed.contiguous(), values.contiguous(),
-            out, count, len(before), add_control, width, triton.next_power_of_2(width),
+            out, count, len(before), width, triton.next_power_of_2(width),
         )
     return out
 

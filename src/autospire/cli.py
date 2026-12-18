@@ -432,7 +432,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     evaluate.add_argument("--ascension", type=int, choices=range(11), default=0)
     evaluate.add_argument("--seed-prefix", default="AUTOSPIRE-EVAL-", help="held-out seed prefix (default: AUTOSPIRE-EVAL-)")
     evaluate.add_argument("--count", type=int, default=32, help="seeds per character (default: 32)")
-    evaluate.add_argument("--greedy", action="store_true", help="select argmax root and prefix actions instead of sampling")
+    evaluate.add_argument("--greedy", action="store_true", help="choose the highest-probability action at each decision")
     commands.add_parser("bench", add_help=False, help="run or summarize online/frozen benchmarks")
     for command in (model_info, preview):
         command.add_argument("--vocabulary-from", type=Path, metavar="CHECKPOINT",

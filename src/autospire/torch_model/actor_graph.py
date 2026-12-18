@@ -16,7 +16,7 @@ from kernels.torch_device import DeviceColumns, cuda_capture_lock, cuda_graph_ca
 
 from .history import HistoryPool
 from .layers import cuda_graph_enabled
-from .recipe_policy import PreparedRootBatch, RecipePolicy, RecipePolicyDecision
+from .recipe_policy import PreparedRootBatch, RecipePolicy
 from .scene_encoder import PreparedScene, _scene_bucket, pad_scene
 from .static_actions import prepare_actions, prepare_actions_direct, sample_actions, static_actions_layout
 from .static_backbone import prepare_backbone, run_backbone, static_backbone_layout
@@ -71,7 +71,7 @@ class StaticRoot:
 
     def forward(
         self, model: RecipePolicy, pool: HistoryPool, inputs: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         pieces = inputs.split([length for length, _ in self.layout])
         columns = tuple(part.view(dtype) for part, (_, dtype) in zip(pieces, self.layout, strict=True))
         slots, indices, offsets, coefficients, edges, weights, gather, visible = columns[:8]
@@ -83,14 +83,14 @@ class StaticRoot:
         tokens = source.index_select(0, gather)
         context = run_backbone(model, tokens, columns[self.history_end:self.backbone_end])
         draws = sample_actions(model, context, keys, columns[self.backbone_end:])
-        return draws, context, keys, context.index_select(0, visible)
+        return draws, context.index_select(0, visible)
 
 
 @dataclass(slots=True)
 class _Captured:
     graph: torch.cuda.CUDAGraph
     inputs: torch.Tensor
-    outputs: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+    outputs: tuple[torch.Tensor, torch.Tensor]
     pool: HistoryPool
 
 
@@ -98,7 +98,6 @@ class _Captured:
 class InFlight:
     host: _Host
     entry: _Captured
-    continuations: dict[int, tuple[torch.Tensor, torch.Tensor]]
     items: Sequence[PreparedRecipeDecision]
 
 
@@ -346,7 +345,7 @@ class ActorGraphs:
 
     @torch.inference_mode()
     def launch(
-        self, plan: StaticRoot, packed: PreparedRootBatch, items: Sequence[PreparedRecipeDecision],
+        self, plan: StaticRoot, items: Sequence[PreparedRecipeDecision],
         visible_round: VisibleRound | None,
     ) -> InFlight | None:
         model = self.model
@@ -370,15 +369,7 @@ class ActorGraphs:
         try:
             entry.inputs.copy_(host.inputs, non_blocking=True)
             entry.graph.replay()
-            draws, context, keys, visible = entry.outputs
-            # Another replay can overwrite this bucket before the host knows
-            # the selected ordinal. Preserve only scenes that can need a prefix.
-            continuations = {}
-            for i, item in enumerate(items):
-                if any(item.choices):
-                    start, stop = packed.plan.output_spans[i]
-                    lo, hi = packed.scene.starts[i:i + 2]
-                    continuations[i] = (context[start:stop].clone(), keys[lo:hi].clone())
+            draws, visible = entry.outputs
             if visible_round is not None:
                 visible_round.append(items, visible)
             host.results.copy_(draws, non_blocking=True)
@@ -387,36 +378,23 @@ class ActorGraphs:
             with self._slot_lock:
                 host.busy = False
             raise
-        return InFlight(host=host, entry=entry, continuations=continuations, items=items)
+        return InFlight(host=host, entry=entry, items=items)
 
-    def finish(self, in_flight: InFlight) -> list[tuple[int, float, RecipePolicyDecision]]:
+    def finish(self, in_flight: InFlight) -> list[tuple[int, float, PreparedRecipeDecision]]:
         try:
             in_flight.host.done.synchronize()
             items = in_flight.items
             ordinals, logps = in_flight.host.results[:, :len(items)].tolist()
-            draws, context, keys, _ = in_flight.entry.outputs
-            samples = []
-            empty_tokens, empty_keys, empty_scores = context[:0], keys[:0], draws[1, :0]
-            for i, item in enumerate(items):
-                ordinal = int(ordinals[i])
-                if item.choices[ordinal] is not None:
-                    tokens, preview = in_flight.continuations[i]
-                else:
-                    tokens, preview = empty_tokens, empty_keys
-                state = RecipePolicyDecision(
-                    empty_scores, 0, 0, item.choices, item, None, tokens, 0, len(tokens), preview, 0, len(preview),
-                )
-                samples.append((ordinal, logps[i], state))
-            return samples
+            return [(int(ordinals[i]), logps[i], item) for i, item in enumerate(items)]
         finally:
             with self._slot_lock:
                 in_flight.host.busy = False
 
     def sample(
-        self, plan: StaticRoot, packed: PreparedRootBatch, items: Sequence[PreparedRecipeDecision],
+        self, plan: StaticRoot, items: Sequence[PreparedRecipeDecision],
         visible_round: VisibleRound | None,
-    ) -> list[tuple[int, float, RecipePolicyDecision]] | None:
-        in_flight = self.launch(plan, packed, items, visible_round)
+    ) -> list[tuple[int, float, PreparedRecipeDecision]] | None:
+        in_flight = self.launch(plan, items, visible_round)
         if in_flight is None:
             return None
         return self.finish(in_flight)

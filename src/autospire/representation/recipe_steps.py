@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, field
 from itertools import accumulate
 from struct import Struct
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import NDArray
@@ -17,7 +17,6 @@ from autospire.engine.native_routes import compact_history
 from autospire.recipes import (
     DecisionRecipes,
     RecipeAction,
-    RecipeChoice,
     RecipeError,
     RecipeRowGroup,
     RecipeRows,
@@ -27,52 +26,14 @@ from autospire.recipes import (
 
 from .planning import planning_record
 from .scene_layout import SceneEncoding, SceneLayout, scene_layout, section_ranges
-from .symbols import CANCEL_CONTROL, SUBMIT_CONTROL
 
 if TYPE_CHECKING:
     from .packing import PreparedRecipeBatch
 
-type RecipeChoiceToken = int | Literal["cancel", "submit"]
-type RecipeSelection = tuple[int, ...] | None
-type ScoredChoicePrefix = tuple[tuple[int, ...], tuple[RecipeChoiceToken, ...], RecipeChoiceToken]
 
-
-def bind_choice_prefixes(
-    selection: RecipeSelection, domains: Sequence[tuple[RecipeChoiceToken, ...]],
-) -> tuple[ScoredChoicePrefix, ...]:
-    tokens: tuple[RecipeChoiceToken, ...] = ("cancel",) if selection is None else (*selection, "submit")
-    if len(tokens) != len(domains):
-        raise RecipeError("Published choice domains do not cover the completed selection")
-    steps: list[ScoredChoicePrefix] = []
-    for position, (domain, token) in enumerate(zip(domains, tokens, strict=True)):
-        if token not in domain:
-            raise RecipeError("Selection is outside the published choice domain")
-        steps.append(((selection or ())[:position], domain, token))
-    return tuple(steps)
-
-
-def forced_recipe_action(decision: DecisionRecipes) -> tuple[int, RecipeSelection] | None:
+def forced_recipe_action(decision: DecisionRecipes) -> int | None:
     routes = decision.routes
-    if routes is None or len(routes.actions) + int(routes.choice is not None) != 1:
-        return None
-    choice = routes.actions[0].choice if routes.actions else routes.choice
-    if choice is None:
-        return 0, None
-    if choice.cancelable:
-        return None
-    size = len(choice.rows)
-    if not size or choice.maximum == 0:
-        return 0, ()
-    if choice.maximum > choice.minimum:
-        return None
-    if choice.allow_repeated:
-        return (0, (0,) * choice.minimum) if size == 1 else None
-    if choice.minimum < size:
-        return None
-    if not choice.ordered or size == 1:
-        return 0, tuple(range(size))
-    ranks = choice.order_groups
-    return (0, tuple(sorted(range(size), key=ranks.__getitem__))) if len(set(ranks)) == size else None
+    return 0 if routes is not None and len(routes.actions) == 1 else None
 
 
 def selected_rows(group: RecipeRowGroup, rows: Sequence[int]) -> RecipeRowGroup:
@@ -143,7 +104,6 @@ class PreparedRecipeDecision:
     decision: DecisionRecipes
     entities: PreparedRecipeBatch
     actions: ActionRoutes
-    choices: tuple[RecipeChoice | None, ...]
     scene: SceneLayout
     encoding: SceneEncoding
     symbol_ids: tuple[Mapping[str, int], Mapping[str, int], Mapping[str, int]] = field(repr=False)
@@ -290,27 +250,18 @@ def _observed_sections(before: DecisionRecipes, after: DecisionRecipes) -> Obser
     )
 
 
-_HISTORY = Struct("=7q")  # Rust HistoryStep
+_HISTORY = Struct("=4q")  # Rust HistoryStep
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class RecipeStep:
     decision: DecisionRecipes
     command_ordinal: int
-    selection: RecipeSelection
     targets: RecipeTargets
     prepared: PreparedRecipeDecision | None = None
     _: KW_ONLY
     after: DecisionRecipes
-    choice_prefixes: tuple[ScoredChoicePrefix, ...] = ()
     character: str | None = None
-
-    selection_override: RecipeSelection = None
-
-    @property
-    def settled_selection(self) -> RecipeSelection:
-        """Behavior logP uses selection. History and successor supervision use the executed order."""
-        return self.selection if self.selection_override is None else self.selection_override
 
     planning: bytes = field(init=False, repr=False, compare=False)
     observed: ObservedSectionRows = field(init=False, repr=False)
@@ -329,8 +280,6 @@ class RecipeStep:
     visible_removed_rows: Sequence[int] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        routes = self.decision.routes
-        assert routes is not None
         if self.character is None and self.prepared is not None and self.prepared.character is not None:
             object.__setattr__(self, "character", self.prepared.character)
         scene = self.prepared.scene if self.prepared is not None else scene_layout(self.decision)
@@ -344,14 +293,7 @@ class RecipeStep:
         ):
             from autospire.engine.native_settle import settle_step as native_settle_step
 
-            choice = routes.choice
-            settled = self.settled_selection
-            picks = tuple(choice.rows[pick] for pick in settled) if settled and choice is not None else ()
-            ordered_multi = choice is not None and choice.ordered and choice.maximum > 1
-            control = -1 if choice is None else CANCEL_CONTROL if self.selection is None else SUBMIT_CONTROL
-            fused = native_settle_step(
-                self, scene, encoding, picks, choice is not None, ordered_multi, control,
-            )
+            fused = native_settle_step(self, scene, encoding)
             if fused is not None:
                 (
                     after_scene, target_encoding, target_recipes,
@@ -375,11 +317,7 @@ class RecipeStep:
                 return
 
         action = self.action
-        operands = (() if action is None else
-                    tuple(int(operand.value) for operand in action.operands if operand.kind == "row"))
-        choice = routes.choice if action is None else action.choice
-        settled = self.settled_selection
-        picks = tuple(choice.rows[pick] for pick in settled) if settled and choice is not None else ()
+        operands = tuple(int(operand.value) for operand in action.operands if operand.kind == "row")
         after_scene = scene_layout(self.after, noncombat_map_depth=scene.noncombat_map_depth)
         b_full = scene.retained is None
         a_full = after_scene.retained is None
@@ -423,7 +361,7 @@ class RecipeStep:
         observed = native[1] if native is not None and native[0] == self.decision.revision else _observed_sections(
             self.decision, self.after,
         )
-        before = (*operands, *picks, *observed.before, *self.targets.removed_rows)
+        before = (*operands, *observed.before, *self.targets.removed_rows)
         if any(not 0 <= row < self.decision.entities.row_count for row in before):
             raise RecipeError("Settled recipe row is outside the prior decision")
         compact = compact_history(self.decision, self.after, before, observed.after)
@@ -437,22 +375,14 @@ class RecipeStep:
         object.__setattr__(self, "observed", observed)
         object.__setattr__(self, "history_after", after_rows)
         object.__setattr__(self, "history_before", before_rows)
-        control = -1 if choice is None else CANCEL_CONTROL if self.selection is None else SUBMIT_CONTROL
         object.__setattr__(self, "history_record", _HISTORY.pack(
-            len(operands), len(picks), choice is not None and choice.ordered and choice.maximum > 1,
-            control, len(observed.before), len(observed.after), len(self.targets.removed_rows),
+            len(operands), len(observed.before), len(observed.after), len(self.targets.removed_rows),
         ))
-
-        object.__setattr__(self, "planning", planning_record(self, action, len(picks)))
+        object.__setattr__(self, "planning", planning_record(self, action))
 
     @property
     def history(self) -> HistoryStep:
-        operands, picks, ordered, control, old, new, removed = _HISTORY.unpack(self.history_record)
-        return HistoryStep(operands, picks, bool(ordered), control, old, new, removed)
-
-    @property
-    def history_picks(self) -> int:
-        return self.history.picks
+        return HistoryStep(*_HISTORY.unpack(self.history_record))
 
     @property
     def has_visible_targets(self) -> bool:
@@ -463,7 +393,7 @@ class RecipeStep:
         return forced_recipe_action(self.decision) is None
 
     @property
-    def action(self) -> RecipeAction | None:
+    def action(self) -> RecipeAction:
         routes = self.decision.routes
         assert routes is not None
-        return routes.actions[self.command_ordinal] if self.command_ordinal < len(routes.actions) else None
+        return routes.actions[self.command_ordinal]

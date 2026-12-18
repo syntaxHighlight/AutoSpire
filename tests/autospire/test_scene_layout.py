@@ -165,7 +165,12 @@ def test_noncombat_retains_deck_folds_leaves_and_respects_map_depth() -> None:
         ("parameters", 1),       # 7 (folded into upgrade_preview 6)
         ("map_nodes", 5),        # 8 (behind origin), 9 (origin), 10 (d=1), 11 (d=2), 12 (d=3)
     )
-    routes = wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(rows=[4, 2], maximum=1))
+    routes = wire.RecipeRouteDomain(actions=[
+        wire.RecipeActionRoute(operation="select_one", command_ordinal=i, operands=[
+            wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=row)),
+        ])
+        for i, row in enumerate((4, 2))
+    ])
     edges = (
         (0, 9, "map_origin"),
         (8, 9, "map_child"),

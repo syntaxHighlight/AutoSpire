@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-// Each automatically submitted native command (including buffered picks):
+// Each automatically submitted native command:
 // local ordinal, installed verb, act, floor, in-combat flag at execution.
 type ForcedCommand = [u32; 5];
 
@@ -37,7 +37,6 @@ fn event_heap(value: &Value) -> usize {
 
 pub(crate) struct Published {
     pub(crate) frame: Frame,
-    selection_root: Option<Arc<Published>>,
     pub(crate) observed: Observed,
     episode: String,
     version: u64,
@@ -102,7 +101,6 @@ impl Published {
             + bytes(&f.operations)
             + bytes(&f.operands)
             + bytes(&f.critic)
-            + bytes(&f.selection)
             + buckets * (size_of::<(String, u32)>() + 1)
             + bytes(&f.removed)
             + f.stable
@@ -164,7 +162,7 @@ pub struct View {
     pub(super) outcome: u32,
     advance_ns: u64,
     encode_ns: u64,
-    columns: [Column; 13],
+    columns: [Column; 12],
     pub(super) native_steps: u64,
     pub(super) forced_steps: u64,
     floors: [u32; 3],
@@ -210,19 +208,15 @@ struct Proof<'a> {
 
 impl<'a> Proof<'a> {
     fn from_before(old: &'a Published) -> Self {
-        let prefix = old.frame.selection.len() > 5;
-        let mut proof = Proof::default();
-        if prefix {
-            proof.removed.clone_from(&old.removed);
+        Self {
+            visible: old
+                .frame
+                .stable
+                .iter()
+                .map(|(key, &row)| (key.as_str(), row))
+                .collect(),
+            removed: Vec::new(),
         }
-        for (key, &row) in &old.frame.stable {
-            if !prefix {
-                proof.visible.push((key, row));
-            } else if let Some(&[source, _]) = old.pairs.iter().find(|p| p[1] == row) {
-                proof.visible.push((key, source));
-            }
-        }
-        proof
     }
 
     fn observe(&mut self, frame: &Frame) {
@@ -238,58 +232,11 @@ impl<'a> Proof<'a> {
     }
 }
 
-enum Forced {
-    Complete(usize),
-    Pick(usize, String),
-}
-
-// Buffered choices are ordered and repetition-free. A mandatory singleton
-// requires two native submissions even though it has one complete result.
-fn automatic(split: &SplitFrame, picked: Option<String>) -> Result<Option<Forced>, String> {
+fn automatic(split: &SplitFrame) -> Result<bool, String> {
     let candidates = split.frame["legal"]["candidates"]
         .as_array()
         .ok_or("Missing legal candidates")?;
-    let selection = &split.frame["public"]["selection_context"];
-    if let Some(target) = picked {
-        if candidates.len() != 1
-            || candidates[0]["verb"] != "FINISH_SELECTION"
-            || selection["can_finish"] != true
-            || selection["can_cancel"] != false
-            || selection["selected_count"] != 1
-            || selection["selected_refs"][0] != target
-            || selection["selected_refs"].as_array().map(Vec::len) != Some(1)
-        {
-            return Err("Native selection did not acknowledge mandatory pick".into());
-        }
-        return Ok(Some(Forced::Complete(0)));
-    }
-    if split.frame["boundary"] == "terminal" {
-        return Ok(None);
-    }
-    if selection.is_null() {
-        return Ok((candidates.len() == 1).then_some(Forced::Complete(0)));
-    }
-    if selection["can_cancel"] != false || selection["selected_count"] != 0 {
-        return Ok(None);
-    }
-    let finish = candidates
-        .iter()
-        .position(|op| op["verb"] == "FINISH_SELECTION");
-    if candidates.len() == 1 && finish.is_some() {
-        return Ok(Some(Forced::Complete(0)));
-    }
-    if selection["min_total"] == 1
-        && selection["max_total"] == 1
-        && candidates.len() == 1 + usize::from(finish.is_some())
-    {
-        if let Some(index) = candidates.iter().position(|op| op["verb"] == "SELECT_ONE") {
-            let target = candidates[index]["source_refs"][0]
-                .as_str()
-                .ok_or("Missing mandatory selection operand")?;
-            return Ok(Some(Forced::Pick(index, target.to_owned())));
-        }
-    }
-    Ok(None)
+    Ok(split.frame["boundary"] != "terminal" && candidates.len() == 1)
 }
 
 struct Settlement<'a> {
@@ -298,9 +245,7 @@ struct Settlement<'a> {
     timeout: Duration,
     cancel: Option<&'a AtomicBool>,
     native_steps: u64,
-    forced_steps: u64,
     previous: Option<&'a Published>,
-    selection_root: Option<Arc<Published>>,
     proof: Proof<'a>,
     progress: Progress,
     commands: Vec<ForcedCommand>,
@@ -317,9 +262,7 @@ impl<'a> Settlement<'a> {
             native_steps: 0,
             commands: Vec::new(),
             events: Vec::new(),
-            forced_steps: 0,
             previous: before,
-            selection_root: None,
             proof: before.map(Proof::from_before).unwrap_or_default(),
             progress: Progress {
                 previous: before.map(|old| position(&old.frame)),
@@ -342,31 +285,23 @@ impl<'a> Settlement<'a> {
         &mut self,
         v: &Vocabulary,
         mut route: Option<usize>,
-        settle: bool,
         mut execute: impl FnMut(Option<usize>) -> Result<SplitFrame, String>,
     ) -> Result<Frame, String> {
-        let mut picked = None;
-        let mut forced = false;
         loop {
             self.check()?;
             let start = Instant::now();
             let mut split = execute(route)?;
             self.advance += start.elapsed();
             self.native_steps += u64::from(route.is_some());
-            self.forced_steps += u64::from(forced);
             self.check()?;
-            let next = if settle {
-                automatic(&split, picked.take())?
-            } else {
-                None
-            };
-            if next.is_some() || !self.commands.is_empty() {
+            let forced = automatic(&split)?;
+            if forced || !self.commands.is_empty() {
                 if let Some(events) = split.frame.get_mut("events").and_then(Value::as_array_mut) {
                     self.events
                         .extend(events.drain(..).map(|event| (self.native_steps, event)));
                 }
             }
-            let f = if next.is_some() {
+            let f = if forced {
                 super::frame::evidence(&split, v)?
             } else {
                 super::frame::encode_after(&split, v, self.previous.map(|old| &old.frame))?
@@ -374,19 +309,10 @@ impl<'a> Settlement<'a> {
             self.proof.observe(&f);
             self.progress.observe(&f);
             self.check()?;
-            let index = match next {
-                Some(Forced::Pick(index, target)) => {
-                    picked = Some(target);
-                    forced = false;
-                    index
-                }
-                Some(Forced::Complete(index)) => {
-                    forced = true;
-                    index
-                }
-                None => return Ok(f),
-            };
-            let verb = split.frame["legal"]["candidates"][index]["verb"]
+            if !forced {
+                return Ok(f);
+            }
+            let verb = split.frame["legal"]["candidates"][0]["verb"]
                 .as_str()
                 .ok_or("Missing forced verb")?;
             let code = v
@@ -394,8 +320,8 @@ impl<'a> Settlement<'a> {
                 .get(verb)
                 .ok_or_else(|| format!("Unknown forced verb {verb}"))?;
             self.commands
-                .push([index as u32, *code, f.act, f.floor, u32::from(f.in_combat)]);
-            route = Some(index);
+                .push([0, *code, f.act, f.floor, u32::from(f.in_combat)]);
+            route = Some(0);
         }
     }
 
@@ -409,11 +335,8 @@ impl<'a> Settlement<'a> {
         pairs.sort_unstable();
         self.proof.removed.sort_unstable();
         let observed = match self.previous {
-            Some(old) if self.selection_root.is_none() => {
-                let root = old.selection_root.as_deref().unwrap_or(old);
-                Observed::between(&root.frame, &frame)
-            }
-            _ => Observed::default(),
+            Some(old) => Observed::between(&old.frame, &frame),
+            None => Observed::default(),
         };
         let columns = [
             Column::from(&frame.rows.offsets),
@@ -424,18 +347,17 @@ impl<'a> Settlement<'a> {
             Column::from(&frame.operations),
             Column::from(&frame.operands),
             Column::from(&frame.critic),
-            Column::from(&frame.selection),
             Column::from(&pairs),
             Column::from(&self.proof.removed),
             Column::from(&observed.before),
             Column::from(&observed.after),
         ];
         let (act, floor, outcome) = (frame.act, frame.floor, frame.outcome);
+        let forced_steps = self.commands.len() as u64;
         let owner = Arc::into_raw(Arc::new(Published {
             retained: Default::default(),
             _charge: None,
             frame,
-            selection_root: self.selection_root,
             observed,
             episode: engine.episode_id.clone(),
             version: engine.version,
@@ -453,7 +375,7 @@ impl<'a> Settlement<'a> {
             advance_ns: self.advance.as_nanos() as u64,
             encode_ns: (self.started.elapsed() - self.advance).as_nanos() as u64,
             native_steps: self.native_steps,
-            forced_steps: self.forced_steps,
+            forced_steps,
             floors: self.progress.floors,
             bosses: self.progress.bosses,
             battles: self.progress.battles,
@@ -482,7 +404,6 @@ pub unsafe extern "C" fn training_reset(
     seed: *const c_char,
     ascension: u8,
     privileged: bool,
-    settle: bool,
     cancel: *const AtomicBool,
     timeout_ms: u64,
     out: *mut View,
@@ -496,7 +417,7 @@ pub unsafe extern "C" fn training_reset(
         let engine = &mut (*handle).engine;
         let mut chain = Settlement::new(None, cancel.as_ref(), timeout_ms);
         let frame = chain
-            .run(&*v, None, settle, |index| match index {
+            .run(&*v, None, |index| match index {
                 None => {
                     // Retire the prior attempt even if reset itself fails.
                     engine.last_candidates = None;
@@ -518,7 +439,6 @@ pub unsafe extern "C" fn training_advance(
     v: *const Vocabulary,
     before: *const View,
     route: usize,
-    settle: bool,
     cancel: *const AtomicBool,
     timeout_ms: u64,
     out: *mut View,
@@ -534,17 +454,8 @@ pub unsafe extern "C" fn training_advance(
         return false;
     }
     let mut chain = Settlement::new(Some(old), cancel.as_ref(), timeout_ms);
-    if !settle {
-        // A buffered pick is not a training boundary. Retain just the original
-        // publication (and its budget charge), never a chain of prefix frames.
-        chain.selection_root = Some(
-            old.selection_root
-                .clone()
-                .unwrap_or_else(|| super::trajectory::retain(&*before)),
-        );
-    }
     let result = chain
-        .run(&*v, Some(route), settle, |index| {
+        .run(&*v, Some(route), |index| {
             engine.step_training(index.unwrap()).inspect_err(|_| {
                 // A failed simulator request may have mutated the campaign
                 // without incrementing its revision. Never retry that command.

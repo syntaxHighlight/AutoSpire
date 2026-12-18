@@ -172,41 +172,15 @@ class RecipeOperand:
 
 
 @dataclass(frozen=True, slots=True)
-class RecipeChoice:
-    rows: tuple[int, ...]
-    minimum: int
-    maximum: int
-    ordered: bool
-    allow_repeated: bool
-    cancelable: bool
-    command_ordinal: int
-    order_groups: tuple[int, ...]
-
-    @classmethod
-    def from_wire(cls, message: wire.RecipeChoiceRoute, row_count: int, ordinal: int) -> RecipeChoice:
-        rows = tuple(message.rows)
-        groups = tuple(message.order_groups)
-        if (message.command_ordinal != ordinal or message.minimum > message.maximum
-                or not message.allow_repeated and message.maximum > len(rows)
-                or not rows and message.minimum > 0 or any(row >= row_count for row in rows)
-                or groups and (len(groups) != len(rows) or not message.ordered)):
-            raise RecipeError("Invalid recipe choice route")
-        return cls(rows, message.minimum, message.maximum, message.ordered, message.allow_repeated,
-                   message.cancelable, ordinal, groups)
-
-
-@dataclass(frozen=True, slots=True)
 class RecipeAction:
     operation: str
     command_ordinal: int
     operands: tuple[RecipeOperand, ...]
-    choice: RecipeChoice | None
 
 
 @dataclass(frozen=True, slots=True)
 class RecipeRoutes:
     actions: Sequence[RecipeAction]
-    choice: RecipeChoice | None
 
     @classmethod
     def from_wire(cls, message: wire.RecipeRouteDomain, row_count: int) -> RecipeRoutes:
@@ -220,11 +194,8 @@ class RecipeRoutes:
                 if (not operand.role or value is None or value.field == "row" and value.value >= row_count):
                     raise RecipeError("Invalid recipe action operand")
                 operands.append(RecipeOperand(operand.role, value.field, value.value))
-            choice = RecipeChoice.from_wire(action.choice, row_count, ordinal) if action.choice is not None else None
-            actions.append(RecipeAction(action.operation, ordinal, tuple(operands), choice))
-        choice = (RecipeChoice.from_wire(message.choice, row_count, len(actions))
-                  if message.choice is not None else None)
-        return cls(tuple(actions), choice)
+            actions.append(RecipeAction(action.operation, ordinal, tuple(operands)))
+        return cls(tuple(actions))
 
 
 @dataclass(frozen=True, slots=True, eq=False)

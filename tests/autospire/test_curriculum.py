@@ -253,16 +253,16 @@ def test_role_sampling_rejects_invalid_group_order_in_checkpoints() -> None:
         })
 
 
-def test_adaptive_segment_starts_and_delayed_completions_are_counted_separately() -> None:
+def test_adaptive_sampling_counts_all_assignments_but_trains_on_qualified_groups() -> None:
     config = _configuration(
         rolloutCharacters=["Ironclad", "Silent"], curriculum={"promotionWinRate": 0.5, "roleSampling": {}},
     )
     state = CurriculumState.initial(config)
     a, b = state.evaluation_targets()
-    paused = state.observe_segments([a, b, a], [])
-    after = paused.observe_segments([], [CurriculumObservation(a, 1, 1, 32)])
+    after = state.observe([
+        CurriculumObservation(a, 1, 1, 20), CurriculumObservation(b, 0, 0), CurriculumObservation(a, 1, 2, 32),
+    ])
     data = after.to_json()
-    assert data["gaeOpenings"] == 3
-    assert data["roleSampling"]["Ironclad"] == {"assignedGroups": 2, "lastGroup": 3, "floorHistory": {"0": [32]}}
-    assert data["observations"]["Ironclad"] == {"0": [{"wins": 1, "verified": 1}]}
+    assert json_object(data["roleSampling"], "roleSampling")["Ironclad"] == {"assignedGroups": 2, "lastGroup": 3, "floorHistory": {"0": [32]}}
+    assert json_object(data["observations"], "observations")["Ironclad"] == {"0": [{"wins": 1, "verified": 2}]}
     assert CurriculumState.from_json(config, data) == after

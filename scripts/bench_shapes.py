@@ -111,14 +111,14 @@ def run():
     def observe(actor, batch, packed, **kwargs):
         current.clear()
         result = sample(actor, batch, packed, **kwargs)
-        items = [root.prepared for _, root, _, _ in packed.roots]
+        items = [root.prepared for root in packed.roots]
         if items:
             history = packed.root_plan.settled
             rows.append(
                 dict(
                     current,
                     width=len(items),
-                    actions=[len(x.choices) for x in items],
+                    actions=[len(x.actions.operations) for x in items],
                     entities=sum(x.entities.row_count for x in items),
                     terms=sum(x.entities.indices.size for x in items),
                     history=(len(history[0]), sum(history[1]), history[2].batch.row_count) if history else (0, 0, 0),

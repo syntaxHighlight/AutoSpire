@@ -74,8 +74,8 @@ def test_cuda_pcgrad_projection_and_stats_match_unfused(monkeypatch: pytest.Monk
         monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1" if fused else "0")
         stats: list[torch.Tensor] = []
         output = torch.zeros(starts[-1] + 31, 67, device="cuda", requires_grad=True)
-        pair = _split_pcgrad(output, cap, stats, (1, 2, 3, 4, 5), actor, successor, starts)
-        torch.autograd.backward(pair, (policy, auxiliary))
+        branches = _split_pcgrad(output, cap, stats, (1, 2, 3, 4, 5), actor, successor, starts)
+        torch.autograd.backward(branches[:2], (policy, auxiliary))
         assert output.grad is not None
         assert len(stats) == len(successor)
         return output.grad, torch.stack(stats)

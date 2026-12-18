@@ -1,10 +1,6 @@
-# 六角色共用一个策略。RLOO 每轮 16 个开局各采 4 局。GAE 每槽采集 192 个实质决策。
+# 六角色共用一个策略。每轮 32 组同种子整局，局外使用组内 RLOO，战斗使用单场 GAE。
 rounds: 2560
-# 前 32 轮用 RLOO，之后每 8 轮的最后一轮用 RLOO，其余用 GAE。
-bootstrapRounds: 32
-rlooEveryRounds: 8
-gaeHorizon: 192
-groupsPerRound: 16
+groupsPerRound: 32
 groupSize: 4
 trainingSeed: 20261205
 
@@ -19,11 +15,11 @@ curriculum:
     explorationFraction: 0.25
     groupsPerWindow: 8
 
-rolloutConcurrency: 96
-rolloutBatchSize: 32
+rolloutConcurrency: 128
+rolloutBatchSize: 64
 rolloutBatchWaitMilliseconds: 2
 rolloutBatchWorkLimit: 65536
-onlineMaximumInFlight: 96
+onlineMaximumInFlight: 128
 # trainingMemoryBudgetMiB: 8192  # 省略时 CUDA 使用总显存的 85%，CPU 使用 12288 MiB
 behaviorLogProbabilityTolerance: 0.005
 
@@ -32,20 +28,25 @@ learningRate: 0.00045
 criticLearningRateMultiplier: 2.0
 weightDecay: 0.01
 maxGradNorm: 3.0
-learningRateSchedule: constant
-warmupUpdates: 16
+criticMaxGradNorm: 1.5
+criticTrunkGradScale: 0.5
+learningRateSchedule: cosine
+warmupUpdates: 32
+decayUpdates: 2560
+minLearningRateRatio: 0.1
 
 policyReduction: balancedByPhase
 advantageNormFloor: 0.02
 combatEntropyWeight: 0.0025
-betweenCombatEntropyWeight: 0.004
+betweenCombatEntropyWeight: 0.006
 
 criticValueWeight: 1.0
 criticValueReduction: balancedByPhase
 combatLambda: 0.95
-betweenCombatLambda: 0.9
 
-differenceWeight: 0.0
+differenceWeight: 1.0
+differenceGradCap: 0.2
+sceneEncoderEmaDecay: 0.98
 
 engine:
   fork: vendor/spire-sim

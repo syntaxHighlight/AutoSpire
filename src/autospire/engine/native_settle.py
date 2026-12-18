@@ -23,17 +23,12 @@ if TYPE_CHECKING:
     from autospire.representation.scene_layout import SceneEncoding, SceneLayout
 
 _SYMBOLS_I32 = np.asarray(SYMBOLS, dtype=np.int32)
-_EMPTY_I64 = np.empty(0, dtype=np.int64)
 
 
 def settle_step(
     step: RecipeStep,
     scene: SceneLayout,
     encoding: SceneEncoding,
-    picks: tuple[int, ...],
-    has_choice: bool,
-    ordered_multi: bool,
-    control: int,
 ) -> tuple[
     SceneLayout,
     SceneEncoding | None,
@@ -62,9 +57,6 @@ def settle_step(
         return None
     ext = load_native_extension(before_frame._lib._name)
 
-    prefix_rows = sum(
-        len(p) + len(legal) for p, legal, _ in step.choice_prefixes if len(legal) > 1
-    )
     messages = encoding.message_count
     stage_max = max(
         len(encoding.owner_tags),
@@ -79,7 +71,6 @@ def settle_step(
         stage_max,
         messages + len(encoding.owner_tags),
     )
-    picks_arr = np.asarray(picks, dtype=np.int64) if picks else _EMPTY_I64
 
     try:
         settled = ext.settle_step(
@@ -89,13 +80,6 @@ def settle_step(
             _SYMBOLS_I32,
             scene.noncombat_map_depth,
             step.command_ordinal,
-            # Native selections are always rooted at the decision.
-            has_choice,
-            has_choice,
-            picks_arr,
-            ordered_multi,
-            control,
-            prefix_rows,
             before_stats,
         )
     except ValueError as exc:

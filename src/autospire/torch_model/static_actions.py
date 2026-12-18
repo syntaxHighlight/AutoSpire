@@ -173,7 +173,7 @@ def sample_actions(
 
     pairs, arguments, starts, draws = columns
     inputs = root_pairs(
-        context, keys, model._operation_table(), model.role_embeddings.weight, model.category_embeddings.weight,
+        context, keys, model.operation_embeddings.weight, model.role_embeddings.weight, model.category_embeddings.weight,
         model.scalar_weight, model.position_weight, pairs, arguments,
     )
     logp = decision_log_probs(

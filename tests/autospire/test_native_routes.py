@@ -12,15 +12,13 @@ from autospire.engine import RunTarget
 from autospire.engine.rust_session import RustEngineSession, _library_filename, _load_rust_library
 from autospire.engine.session import EngineOptions
 from autospire.engine.training_vocabulary import InstalledVocabulary
-from autospire.recipes import DecisionRecipes, RecipeRoutes, RecipeRows, RecipeVocabulary
+from autospire.recipes import DecisionRecipes, RecipeRows, RecipeVocabulary
 from autospire.representation.packing import prepare_decision, prepare_recipe_batch, settled_action
 from autospire.representation.recipe_steps import (
     ActionRoutes,
     PreparedRecipeDecision,
-    RecipeSelection,
     RecipeStep,
     RecipeTargets,
-    bind_choice_prefixes,
 )
 from autospire.representation.symbols import CATEGORIES, OPERATIONS, ROLES, validate_symbols
 
@@ -46,15 +44,15 @@ def _routes(actual: ActionRoutes, reference: ActionRoutes) -> None:
 
 
 def _check_step(
-    decision: DecisionRecipes, after: DecisionRecipes, targets: RecipeTargets, selection: RecipeSelection,
+    decision: DecisionRecipes, after: DecisionRecipes, targets: RecipeTargets,
 ) -> RecipeStep:
     prepared = _prepared(decision)
     reference = _prepared(replace(decision, native_frame=None))
     _routes(prepared.actions, reference.actions)
     _routes(settled_action(prepared, 0), settled_action(reference, 0))
-    step = RecipeStep(decision, 0, selection, targets, prepared, after=after)
+    step = RecipeStep(decision, 0, targets, prepared, after=after)
     other = RecipeStep(
-        reference.decision, 0, selection, targets, reference, after=replace(after, native_frame=None, native_observed=None),
+        reference.decision, 0, targets, reference, after=replace(after, native_frame=None, native_observed=None),
     )
     assert step.history == other.history
     assert step.observed == other.observed
@@ -79,18 +77,6 @@ def _check_step(
     return step
 
 
-def _ordered_prefix(decision: DecisionRecipes, after: DecisionRecipes, targets: RecipeTargets) -> None:
-    # Exercise an ordered two-pick domain on the same real columns without replaying a game.
-    assert decision.routes is not None and decision.routes.choice is not None
-    choice = decision.routes.choice
-    assert len(choice.rows) >= 2
-    root = replace(decision, routes=RecipeRoutes((), replace(choice, minimum=2, maximum=2)))
-    prefixes = bind_choice_prefixes((1, 0), ((0, 1), (0,), ("submit",)))
-    step = replace(_check_step(root, after, targets, (1, 0)), choice_prefixes=prefixes)
-    assert step.history.ordered and step.history.picks == 2
-    assert step.choice_prefixes[-1][0] == (1, 0)
-
-
 def test_native_scene_routes_and_history_six_characters() -> None:
     library = FORK / "target" / "campaign" / "release" / _library_filename()
     if not library.is_file():
@@ -113,30 +99,22 @@ def test_native_scene_routes_and_history_six_characters() -> None:
                     seen.add("combat" if "combat" in dict(decision.sections) else "noncombat")
                     if any(a.operation == "travel" for a in decision.routes.actions):
                         seen.add("travel")
-                    picks = None
-                    if decision.routes.choice is not None:
-                        prefix, _ = await session.publish_recipe_prefix(decision, 0, ())
-                        while "submit" not in prefix.legal or (not prefix.selection and 0 in prefix.legal):
-                            pick = prefix.legal[0]
-                            assert isinstance(pick, int)
-                            prefix, _ = await session.publish_recipe_prefix(decision, 0, prefix.selection, pick)
-                        picks = prefix.selection
-                    reply = (await session.send_recipe_action(decision.revision, 0, picks)).body
+                    reply = (await session.send_recipe_action(decision.revision, 0)).body
                     assert not isinstance(reply, dict)
                     ((after, proof),) = reply.bind_with_continuity(vocabulary, decision)
                     assert proof is not None
                     targets = RecipeTargets(
                         tuple(a for a, _ in proof.pairs), after.entities, tuple(b for _, b in proof.pairs), proof.removed_rows,
                     )
-                    _check_step(decision, after, targets, picks)
-                    if picks and decision.routes.choice is not None and len(decision.routes.choice.rows) >= 2:
-                        _ordered_prefix(decision, after, targets)
-                        seen.add("prefix")
+                    step = _check_step(decision, after, targets)
+                    if step.action.operation == "select_one":
+                        assert step.history.operands == 1
+                        seen.add("select_one")
                     if reply.successors[0].native_forced_steps:
                         seen.add("forced")
                     if reply.successors[0].victory is not None:
                         break
                     decision = after
-        assert seen == {"combat", "noncombat", "travel", "forced", "prefix"}
+        assert seen == {"combat", "noncombat", "travel", "forced", "select_one"}
 
     asyncio.run(exercise())

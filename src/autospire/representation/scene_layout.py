@@ -312,12 +312,9 @@ def scene_layout(
     operands: set[int] = set()
     preview_operands: set[int] = set()
     if routes is not None:
-        choices = [routes.choice]
         for action in routes.actions:
             operands.update(int(arg.value) for arg in action.operands if arg.kind == "row" and arg.role != "target_preview")
             preview_operands.update(int(arg.value) for arg in action.operands if arg.kind == "row" and arg.role == "target_preview")
-            choices.append(action.choice)
-        operands.update(row for choice in choices if choice is not None for row in choice.rows)
 
     hidden: set[int] = set()
     relations: Sequence[RecipeRelation] = other_relations

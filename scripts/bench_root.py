@@ -93,7 +93,7 @@ class Replay:
         self.histories = histories
         self.graph_plans = []
         self.reference = {}
-        self.tokens = {}
+        self.ordinals = {}
         self.output = {}
 
     def prepare_graphs(self):
@@ -102,8 +102,7 @@ class Replay:
         for packed in self.packed:
             slots, _, _ = self.histories[len(self.graph_plans)]
             static = graphs.prepare(packed.root_plan, slots, dedicated=True)
-            roots = [(index, replace(item, slot=slot, history=None), key, draw)
-                     for (index, item, key, draw), slot in zip(packed.roots, slots, strict=True)]
+            roots = [replace(item, slot=slot, history=None) for item, slot in zip(packed.roots, slots, strict=True)]
             self.graph_plans.append(replace(packed, roots=roots, static=static))
 
     @torch.inference_mode()
@@ -148,8 +147,8 @@ class Replay:
             probs = torch.tensor([d.logp for d in draws], device="cpu")
             if not torch.isfinite(probs).all():
                 raise ValueError("Nonfinite behavior log probability")
-            tokens = [d.token for d in draws]
-            if self.tokens.setdefault(i, tokens) != tokens:
+            ordinals = [d.ordinal for d in draws]
+            if self.ordinals.setdefault(i, ordinals) != ordinals:
                 raise ValueError("Sampled actions differ from the reference batch")
             self.reference.setdefault(i, probs)
             torch.testing.assert_close(probs, self.reference[i], atol=0.005, rtol=0.)
@@ -213,7 +212,7 @@ async def run(path: Path, seed: int) -> None:
         actor = owner
         count += 1
         if count in range(16, 96, 10):
-            roots = [replace(batch[i], inputs=root, on_result=lambda _r: None) for i, root, _, _ in packed.roots]
+            roots = [replace(batch[i], inputs=root, on_result=lambda _r: None) for i, root in enumerate(packed.roots)]
             if roots:
                 if owner.graphs is not None:
                     pool = owner.graphs.pool
@@ -274,7 +273,7 @@ async def run(path: Path, seed: int) -> None:
 
     paths = preset_paths(model=None, training=None)
     fields = read_config(paths["training"])
-    fields.update(trainingSeed=seed, rounds=1, groupsPerRound=16, bootstrapRounds=0, rlooEveryRounds=1,
+    fields.update(trainingSeed=seed, rounds=1, groupsPerRound=16,
                   rolloutConcurrency=64, onlineMaximumInFlight=64, rolloutBatchSize=32)
     model = ModelConfig.from_json(read_config(paths["model"]))
     path.mkdir(parents=True)

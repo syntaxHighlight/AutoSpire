@@ -122,9 +122,6 @@ def main(
         parser.add_argument("--diagnostics", action="store_true", help="instrument graph keys and learner update windows")
     else:
         parser.add_argument("--diagnostics", action="store_true", help="instrument graph keys and learner update windows")
-    parser.add_argument("--bootstrap-rounds", type=int, help="initial full-episode RLOO updates")
-    parser.add_argument("--rloo-every-rounds", type=int, help="RLOO period after bootstrap (0 for GAE only)")
-    parser.add_argument("--gae-horizon", type=positive, help="decisions collected per GAE environment")
     parser.add_argument("--fixed-openings", action="store_true", help="rotate characters without adaptive role sampling")
     if diagnostics is None:
         parser.add_argument("--games", type=positive, default=8)
@@ -194,10 +191,6 @@ def main(
         if args.fixed_openings and isinstance(curriculum := fields.get("curriculum"), dict):
             curriculum.pop("roleSampling", None)
         fields.update(rounds=args.rounds, groupsPerRound=args.groups)
-        for key, value in (("bootstrapRounds", args.bootstrap_rounds), ("rlooEveryRounds", args.rloo_every_rounds),
-                           ("gaeHorizon", args.gae_horizon)):
-            if value is not None:
-                fields[key] = value
     config = TrainingConfig.from_json(fields)
     fields["trainingMemoryBudgetMiB"] = config.training_memory_budget_mib
     model = ModelConfig.from_json(read_config(args.model))
@@ -261,7 +254,7 @@ def main(
                     extras.append(f"vis={vis.get('reused_rows', 0)}/{vis['stored_rows']}")
             suffix = (" " + " ".join(extras)) if extras else ""
             print(
-                f"[bench] round {row['round']}/{args.rounds} {row['credit_mode'].upper()} "
+                f"[bench] round {row['round']}/{args.rounds} "
                 f"dec={decs} rate={rate:.1f}/s int={interval:.2f}s "
                 f"cap={cap_s:.2f}s upd={upd_s:.2f}s{suffix} "
                 f"elapsed={elapsed:.1f}s peak_rss={rss_mib:.0f}MiB",

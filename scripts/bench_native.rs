@@ -22,24 +22,6 @@ struct Counts {
     advance_ns: u64,
 }
 
-// NativeFrame.decision constructs ordered choices without repeats or rank groups.
-// Match forced_recipe_action at the root, never on a buffered continuation.
-fn branches(context: &Value, candidates: &[Value]) -> Result<bool, String> {
-    if context.is_null() {
-        return Ok(candidates.len() > 1);
-    }
-    let options = candidates
-        .iter()
-        .filter(|c| c["verb"] == "SELECT_ONE")
-        .count();
-    let min = context["min_total"].as_u64().ok_or("missing minimum")?;
-    let max = context["max_total"].as_u64().ok_or("missing maximum")?;
-    let cancel = context["can_cancel"]
-        .as_bool()
-        .ok_or("missing cancelability")?;
-    Ok(cancel || (options > 0 && max > 0 && (max > min || options > 1)))
-}
-
 fn choose(rng: &mut u64, len: usize) -> Result<usize, String> {
     if len == 0 {
         return Err("no candidates".into());
@@ -50,8 +32,7 @@ fn choose(rng: &mut u64, len: usize) -> Result<usize, String> {
 
 struct Raw {
     engine: NativeTrainingEngine,
-    pending: Option<bool>,
-    selection: bool,
+    started: bool,
 }
 
 impl Raw {
@@ -61,23 +42,20 @@ impl Raw {
         rng: &mut u64,
         counts: &mut Counts,
     ) -> Result<Option<&'static str>, String> {
-        let split = if let Some(substantive) = self.pending {
-            let candidates = self
+        let split = if self.started {
+            let len = self
                 .engine
                 .last_candidates
-                .as_deref()
-                .ok_or("missing candidates")?;
-            let index = choose(rng, candidates.len())?;
-            let pick = self.selection && candidates[index]["verb"] == "SELECT_ONE";
-            let next = self.engine.step_index_split(index)?;
+                .as_ref()
+                .ok_or("missing candidates")?
+                .len();
+            let next = self.engine.step_index_split(choose(rng, len)?)?;
             counts.steps += 1;
-            if !pick {
-                counts.actions += 1;
-                counts.substantive += usize::from(substantive);
-                self.pending = None;
-            }
+            counts.actions += 1;
+            counts.substantive += usize::from(len > 1);
             next
         } else {
+            self.started = true;
             self.engine
                 .reset_split("IRONCLAD", &format!("P0-{seed}"), 0)?
         };
@@ -88,17 +66,6 @@ impl Raw {
                 Some(false) => Ok(Some("death")),
                 None => Err("unconfirmed terminal".into()),
             };
-        }
-        let context = &public["selection_context"];
-        self.selection = !context.is_null();
-        if self.pending.is_none() {
-            self.pending = Some(branches(
-                context,
-                self.engine
-                    .last_candidates
-                    .as_deref()
-                    .ok_or("missing candidates")?,
-            )?);
         }
         Ok(None)
     }
@@ -121,8 +88,7 @@ impl<'a> Game<'a> {
         let path = match vocab {
             None => Path::Raw(Box::new(Raw {
                 engine: NativeTrainingEngine::new(true),
-                pending: None,
-                selection: false,
+                started: false,
             })),
             Some(v) => Path::Encoded(Session::new(v)),
         };

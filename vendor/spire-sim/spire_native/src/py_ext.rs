@@ -166,12 +166,6 @@ fn settle_step<'py>(
     symbols: PyReadonlyArray1<'py, i32>,
     depth: usize,
     command_ordinal: usize,
-    has_root_choice: bool,
-    has_action_choice: bool,
-    picks: PyReadonlyArray1<'py, i64>,
-    ordered_multi: bool,
-    control: i64,
-    prefix_rows: u32,
     before_encoding_stats: [u32; 5],
 ) -> PyResult<PySettledStep> {
     if before_frame_ptr == 0 || after_frame_ptr == 0 || before_layout_ptr == 0 {
@@ -181,10 +175,8 @@ fn settle_step<'py>(
     if sym_slice.len() != 25 {
         return Err(PyValueError::new_err("Expected 25 scene symbol IDs"));
     }
-    let picks_slice = picks.as_slice()?;
     let mut sym_copy = [0i32; 25];
     sym_copy.copy_from_slice(sym_slice);
-    let picks_copy = picks_slice.to_vec();
 
     let settled = py.detach(|| unsafe {
         let before = &*(before_frame_ptr as *const Published);
@@ -198,12 +190,6 @@ fn settle_step<'py>(
             sym_ref,
             depth,
             command_ordinal,
-            has_root_choice,
-            has_action_choice,
-            &picks_copy,
-            ordered_multi,
-            control,
-            prefix_rows,
             before_encoding_stats,
         )
     });
@@ -624,9 +610,7 @@ fn action_routes<'py>(
     travel: u32,
     row_role: i32,
     col_role: i32,
-    choice_op: u32,
     ordinal: i64,
-    choice: bool,
 ) -> PyResult<Bound<'py, PyArray1<i64>>> {
     if frame_ptr == 0 {
         return Err(PyValueError::new_err("Null native frame pointer"));
@@ -635,7 +619,6 @@ fn action_routes<'py>(
         travel,
         row: row_role,
         col: col_role,
-        choice: choice_op,
     };
     let result = unsafe {
         let frame = &*(frame_ptr as *const Published);
@@ -649,7 +632,6 @@ fn action_routes<'py>(
             layout,
             &symbols,
             usize::try_from(ordinal).ok(),
-            choice,
         )
     };
     match result {

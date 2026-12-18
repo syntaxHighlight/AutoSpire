@@ -9,17 +9,9 @@ import pytest
 from protobuf import Oneof
 
 from autospire import public_decision_pb as wire
-from autospire.recipes import DecisionRecipes, RecipeChoice
+from autospire.recipes import DecisionRecipes
 from autospire.representation.packing import scene_capacity
-from autospire.representation.recipe_steps import (
-    PreparedRecipeDecision,
-    RecipeChoiceToken,
-    RecipeSelection,
-    RecipeStep,
-    RecipeTargets,
-    ScoredChoicePrefix,
-    bind_choice_prefixes,
-)
+from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
 from autospire.training.batch_planning import BatchCandidate, plan_batches
 from autospire.training.batching import MemoryCalibrator, OnlineStageModel, RecipeDecisionWork, RecipeTrainingMemory
 
@@ -287,58 +279,6 @@ def _decode(
                                      revision="decision", table_size=8)
 
 
-def _synthetic_domain(choice: RecipeChoice, picks: Sequence[int]) -> tuple[RecipeChoiceToken, ...]:
-    count = len(picks)
-    tokens: list[RecipeChoiceToken] = []
-    if count == 0 and choice.cancelable:
-        tokens.append("cancel")
-    if count >= choice.minimum:
-        tokens.append("submit")
-    if count == choice.maximum:
-        return tuple(tokens)
-
-    needed = max(1, choice.minimum - count)
-    size = len(choice.rows)
-    if not choice.ordered:
-        start = picks[-1] + int(not choice.allow_repeated) if picks else 0
-        stop = size if choice.allow_repeated else size - needed + 1
-        tokens.extend(range(start, stop))
-        return tuple(tokens)
-
-    used = set() if choice.allow_repeated else set(picks)
-    available = [index for index in range(size) if index not in used]
-    ranks = choice.order_groups
-    if ranks:
-        if picks:
-            available = [index for index in available if ranks[index] >= ranks[picks[-1]]]
-        if not choice.allow_repeated and needed > 1:
-            cutoff = sorted((ranks[index] for index in available), reverse=True)[needed - 1]
-            available = [index for index in available if ranks[index] <= cutoff]
-    tokens.extend(available)
-    return tuple(tokens)
-
-
-def _synthetic_trace(choice: RecipeChoice | None, selection: RecipeSelection) -> tuple[ScoredChoicePrefix, ...]:
-    if choice is None:
-        return ()
-    selected = selection or ()
-    domains = tuple(_synthetic_domain(choice, selected[:count]) for count in range(len(selected) + 1))
-    return bind_choice_prefixes(selection, domains)
-
-
-def _synthetic_step(
-    frame: DecisionRecipes, ordinal: int, selection: RecipeSelection, targets: RecipeTargets,
-    prepared: PreparedRecipeDecision | None = None, *, after: DecisionRecipes | None = None,
-) -> RecipeStep:
-    assert frame.routes is not None
-    choice = frame.routes.actions[ordinal].choice if ordinal < len(frame.routes.actions) else frame.routes.choice
-    return RecipeStep(
-        frame, ordinal, selection, targets, prepared,
-        after=frame if after is None else after,
-        choice_prefixes=_synthetic_trace(choice, selection),
-    )
-
-
 def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_boundary() -> None:
     import torch
 
@@ -350,7 +290,7 @@ def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_bounda
     routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")])
     frames = [_decode(_rows(*(0,) * length), routes) for length in (254, 255)]
     prepared = [model.prepare_decision(frame) for frame in frames]
-    steps = [RecipeStep(frame, 0, None, RecipeTargets((), frame.entities, ()), item, after=frame)
+    steps = [RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), item, after=frame)
              for frame, item in zip(frames, prepared, strict=True)]
     work = model.training_memory_work(steps, include_policy=(True, True), include_difference=(False, False))
     pack_data, _, _ = model._scene_pack_encoded(
@@ -362,14 +302,11 @@ def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_bounda
     assert len(pack_data.tokens) == scene_capacity(sum(item.scene_rows for item in work)) == 576
 
 
-def test_successor_scene_estimate_matches_finite_nested_and_top_level_routes() -> None:
+def test_successor_scene_estimate_matches_root_operands() -> None:
     from itertools import pairwise
 
     from autospire.torch_model.recipe_policy import RecipePolicy
     from kernels.torch_device import default_device
-
-    def choice(ordinal: int) -> wire.RecipeChoiceRoute:
-        return wire.RecipeChoiceRoute(rows=[1, 2], minimum=0, maximum=2, cancelable=True, command_ordinal=ordinal)
 
     operands = [wire.RecipeActionOperand(role="arg", value=Oneof(field="row", value=1)),
                 wire.RecipeActionOperand(role="arg", value=Oneof(field="scalar", value=3)),
@@ -378,48 +315,33 @@ def test_successor_scene_estimate_matches_finite_nested_and_top_level_routes() -
         wire.RecipeActionRoute(operation="use"),
         wire.RecipeActionRoute(operation="use", command_ordinal=1, operands=operands[:1]),
         wire.RecipeActionRoute(operation="use", command_ordinal=2, operands=operands),
-        wire.RecipeActionRoute(operation="use", command_ordinal=3, choice=choice(3)),
-        wire.RecipeActionRoute(operation="use", command_ordinal=4, operands=operands, choice=choice(4)),
-    ], choice=choice(5)))
+    ]))
     device = default_device()
     model = RecipePolicy(8, 16, operations=("use",), roles=("arg",), categories=("preview",), heads=2).to(device)
     targets = RecipeTargets((0,), decision.entities, (0,))
     prepared = model.prepare_decision(decision)
-    steps = tuple(_synthetic_step(decision, i, selection, targets, prepared)
-                  for i, selection in enumerate((None, None, None, (), (0, 1), None)))
+    steps = tuple(RecipeStep(decision, i, targets, prepared, after=decision) for i in range(3))
     policies = (False,) * len(steps)
     requests = ((steps, tuple(range(len(steps))), policies, True),)
     batch = model.prepare_training_batch(requests)
     assert batch.successor_batch is not None
     rows = tuple(stop - start for start, stop in pairwise(batch.successor_batch.plan.starts))
     estimated = model.training_memory_work(steps, include_policy=policies, include_difference=(True,) * len(steps))
-    assert tuple(shape.scene_rows for shape in estimated) == (30,) * 6
-    assert rows == tuple(shape.successor_rows for shape in estimated) == (31, 32, 34, 32, 37, 32)
-    assert tuple(shape.successor_pairs for shape in estimated) == (1024, 1024, 4096, 1024, 4096, 1024)
+    assert tuple(shape.scene_rows for shape in estimated) == (30,) * 3
+    assert rows == tuple(shape.successor_rows for shape in estimated) == (31, 32, 34)
+    assert tuple(shape.successor_pairs for shape in estimated) == (1024, 1024, 4096)
 
 
-def test_memory_plan_counts_choice_scoring_without_repeating_backbone() -> None:
-    from autospire.torch_model.recipe_policy import RecipePolicy
-    from kernels.torch_device import default_device
-
-    frame = _decode(_rows(0, 1, 2, 3), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
-        rows=[0, 1, 2, 3], minimum=2, maximum=3, ordered=True, order_groups=[1, 0, 1, 0],
-    )))
-    model = RecipePolicy(8, 8, operations=(), roles=()).to(default_device())
-    targets = RecipeTargets((), frame.entities, ())
-    ranked, flexible = (_synthetic_step(frame, 0, picks, targets) for picks in ((0, 2), (1, 0)))
-    estimated = model.training_memory_work((ranked, flexible), include_policy=(True, True),
-                                           include_difference=(False, False))
-    first, second = estimated
-    assert [(work.scene_rows, work.scene_pairs, work.scene_auxiliary_rows, work.successor_rows)
-            for work in estimated] == [(6, 32**2, 11, 0), (6, 32**2, 27, 0)]
-    assert first.root_score_bytes == second.root_score_bytes >= 8 * (model.scene_summary.numel() + 1)
-    memory = model.training_memory(0, 0)
-    planned = memory.plan_scenes((first,), resident_bytes=0, budget_bytes=1 << 60)
-    assert planned is not None
-    budget = planned[0].peak_bytes
-    assert memory.plan_scenes((first,), resident_bytes=0, budget_bytes=budget) is not None
-    assert memory.plan_scenes((first,), resident_bytes=0, budget_bytes=budget - 1) is None
+def test_joint_batch_prices_trunk_and_critic_activations_together() -> None:
+    memory = RecipeTrainingMemory(0, 0, 16, 2, 2, 32, 4, 1, 1, True, critic_layers=4)
+    shape = RecipeDecisionWork(1, 1, 6, 32**2, 0, critic_tokens=7, critic_pool_records=3)
+    trunk = memory.plan_scenes((replace(shape, critic_tokens=0, critic_pool_records=0),),
+                               resident_bytes=0, budget_bytes=1 << 60)
+    critic = memory.plan_critic((shape,), resident_bytes=0, budget_bytes=1 << 60)
+    assert trunk and critic
+    budget = trunk[0].peak_bytes + critic[0].peak_bytes
+    assert memory.plan_scenes((shape,), resident_bytes=0, budget_bytes=budget) is not None
+    assert memory.plan_scenes((shape,), resident_bytes=0, budget_bytes=budget - 1) is None
 
 
 def test_mingru_history_budget_admits_heavy_prefix_and_rejects_larger_one() -> None:
@@ -433,7 +355,7 @@ def test_mingru_history_budget_admits_heavy_prefix_and_rejects_larger_one() -> N
                                            wire.RecipeActionRoute(operation="wait", command_ordinal=1)])
     before = _decode(_rows(*(1,) * 32), routes)
     after = _decode(_rows(*((2,) * 16 + (1,) * 16)), routes)
-    step = RecipeStep(before, 0, None, RecipeTargets((), after.entities, ()), after=after)
+    step = RecipeStep(before, 0, RecipeTargets((), after.entities, ()), after=after)
     assert len(step.observed.before) == len(step.observed.after) == 16
     model = RecipePolicy(8, 352, operations=("wait",), roles=(), heads=11, schedule="ABCD | E", history_slots=4,
                          compute_dtype=torch.bfloat16).to(default_device())
@@ -448,7 +370,7 @@ def test_mingru_history_budget_admits_heavy_prefix_and_rejects_larger_one() -> N
 
     plan = _plan_recipe_update(model, (episode(160),), memory=memory, budget_bytes=budget,
                                optimizer_peak_bytes=optimizer_peak)
-    assert len(plan.cohorts) == 1 and plan.cohorts[0].batches[0].blocks[0].positions == (160,)
+    assert len(plan.cohorts) == 1 and plan.shared_batches[0].blocks[0].positions == (160,)
     assert plan.peak_bytes <= budget
     with pytest.raises(RLOOError, match="cannot fit episode 0 with its causal history"):
         _plan_recipe_update(model, (episode(640),), memory=memory, budget_bytes=budget,
@@ -461,7 +383,8 @@ def test_single_pass_planner_packs_character_experts_and_scales_with_budget(monk
     from autospire.config import DEFAULT_CHARACTER_EXPERT_CHARACTERS
     from autospire.critic_inputs import CriticInputs
     from autospire.torch_model.recipe_policy import RecipePolicy
-    from autospire.training.rloo import _CriticEpisode, _Episode, _plan_recipe_update
+    from autospire.training.rloo import _Episode, _plan_recipe_update
+    from autospire.training.rloo_math import CriticEpisodeData as _CriticEpisode
     from kernels.torch_scene_attention import PackedSceneAttention
 
     model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2, history_slots=4)
@@ -483,7 +406,7 @@ def test_single_pass_planner_packs_character_experts_and_scales_with_budget(monk
     characters = DEFAULT_CHARACTER_EXPERT_CHARACTERS
     for index in range(64):
         character = characters[index // 12 % len(characters)]
-        step = RecipeStep(frame, 0, None, targets, after=frame, character=character)
+        step = RecipeStep(frame, 0, targets, after=frame, character=character)
         length = 160 if index == 0 else 56
         episodes.append(_Episode(
             index, (step,) * length, (True,) * length, (True,) * length, (0.0,) * length, 1.0, 1.0, True,
@@ -495,20 +418,17 @@ def test_single_pass_planner_packs_character_experts_and_scales_with_budget(monk
 
     tight = plan(memory, 8192 << 20)
     wide = plan(memory, 19_000 << 20)
-    with monkeypatch.context() as disabled:
-        disabled.setattr(model, "history_requires_grad", lambda: False)
-        detached = plan(memory, 19_000 << 20)
-    assert all(c.retain_history for c in wide.cohorts)
-    assert not any(c.retain_history for c in detached.cohorts)
     assert tight.peak_bytes <= 8192 << 20
     assert wide.peak_bytes <= 19_000 << 20
-    assert sum(len(c.batches) for c in wide.cohorts) <= sum(len(c.batches) for c in tight.cohorts)
-    for cohort in wide.cohorts:
-        for batch in cohort.batches:
-            assert batch.pcgrad_stops == ()
-            assert len({b.episode.steps[0].character for b in batch.blocks}) == 1
+    assert len(wide.shared_batches) <= len(tight.shared_batches)
+    assert sum(len(b.positions) for batch in wide.shared_batches for b in batch.blocks) == sum(
+        len(e.steps) for e in episodes
+    )
+    for batch in wide.shared_batches:
+        assert len({b.episode.steps[0].character for b in batch.blocks}) == 1
+        assert all(b.request[3] for b in batch.blocks)
 
-    # Multi-cohort planning with large Triton critic cache must deduct total_cache before _plan_history.
+    # The compact readouts and layouts survive across history cohorts.
     long_episodes = [
         _Episode(
             i, (episodes[0].steps[0],) * 400, (True,) * 400, (True,) * 400, (0.0,) * 400, 1.0, 1.0, True,
@@ -530,7 +450,7 @@ def test_history_layout_reuses_pooling_plan_and_device_indices(monkeypatch: pyte
     model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2).to(default_device())
     routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")])
     before, after = (_decode(_rows(1, row), routes) for row in (2, 3))
-    step = RecipeStep(before, 0, None, RecipeTargets((), after.entities, ()), after=after)
+    step = RecipeStep(before, 0, RecipeTargets((), after.entities, ()), after=after)
     prepared = model.prepare_history_batch((((step,), 1), ((), 0)))
     with torch.no_grad():
         expected = model.encode_prepared_history(prepared)
@@ -550,19 +470,52 @@ def test_history_layout_reuses_pooling_plan_and_device_indices(monkeypatch: pyte
     assert model.history.readout.weight.grad is not None
 
 
+def test_visible_round_capacity_only_limits_frozen_batches() -> None:
+    from autospire.critic_inputs import CriticInputs
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.training.rloo import RLOOError, _Episode, _plan_recipe_update
+    from autospire.training.rloo_math import CriticEpisodeData
+
+    model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2, history_slots=2)
+    memory = model.training_memory(0, 0)
+    frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")]))
+    step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
+    private = CriticInputs(frame.revision, None, None, None, None, None)
+    episode = _Episode(
+        0, (step,) * 8, (False,) * 8, (False,) * 8, (0.,) * 8, 0., 0., False,
+        CriticEpisodeData((private,) * 8, (), 0., (0.,) * 8),
+    )
+
+    def plan(capacity: int, budget: int):
+        return _plan_recipe_update(
+            model, (episode,), memory=memory, budget_bytes=budget, optimizer_peak_bytes=0, visible_bytes=capacity,
+        )
+
+    joint, = plan(0, 1 << 30).shared_batches
+    # Give the joint batch exactly enough space, but leave the frozen pass
+    # room for only part of the episode while its visible rows are live.
+    capacity = joint.peak_bytes - int(memory.critic_prior()[0] * 6 * 4)
+    limited = plan(capacity, joint.peak_bytes)
+    assert len(limited.cohorts[0].critic_batches) > 1
+    assert limited.shared_batches == (joint,)
+    with pytest.raises(RLOOError, match="cannot fit"):
+        plan(joint.peak_bytes, joint.peak_bytes)
+
+
 def test_round_planner_maps_sparse_mixed_experts_and_private_counts(monkeypatch: pytest.MonkeyPatch) -> None:
     import numpy as np
 
     from autospire.critic_inputs import CriticInputs
     from autospire.torch_model.recipe_policy import RecipePolicy
-    from autospire.training.rloo import _CriticEpisode, _Episode, _plan_recipe_update
+    from autospire.training.rloo import _Episode, _plan_recipe_update
+    from autospire.training.rloo_math import CriticEpisodeData as _CriticEpisode
 
     model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2, history_slots=2)
     monkeypatch.setattr(RecipePolicy, "has_character_experts", property(lambda self: True))
     routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")])
     frame = _decode(_rows(0, 1, 2), routes)
     steps = tuple(
-        RecipeStep(frame, 0, None, RecipeTargets((), frame.entities, ()), after=frame, character=name)
+        RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame, character=name)
         for name in ("Silent", "Ironclad", "Defect", "CHARACTER.SILENT")
     )
     private = tuple(
@@ -577,8 +530,8 @@ def test_round_planner_maps_sparse_mixed_experts_and_private_counts(monkeypatch:
     memory = replace(model.training_memory(0, 0), critic_layers=3, critic_feed_forward=256)
     plan = _plan_recipe_update(model, episodes, memory=memory, budget_bytes=1 << 30, optimizer_peak_bytes=0)
     cohort, = plan.cohorts
-    assert [[(b.episode.index, b.positions) for b in batch.blocks] for batch in cohort.batches] == [
-        [(0, (0, 3))], [(0, (2,)), (1, (2,))],
+    assert [[(b.episode.index, b.positions) for b in batch.blocks] for batch in plan.shared_batches] == [
+        [(1, (2,))], [(0, (0, 3))], [(0, (1,))], [(0, (2,))],
     ]
     assert [[(b.episode.index, b.positions) for b in batch] for batch in cohort.critic_batches] == [
         [(0, (0, 1, 2, 3))],
@@ -641,19 +594,19 @@ def test_settled_columns_relocate_mixed_operands_and_interleaved_observations() 
         RecipeAction("move", 0, (
             RecipeOperand("source", "row", 1), RecipeOperand("target", "row", 0),
             RecipeOperand("rank", "scalar", -2), RecipeOperand("kind", "category", "card"),
-        ), None),
-        RecipeAction("wait", 1, (), None),
+        )),
+        RecipeAction("wait", 1, ()),
     )
     symbols = dict(operation_ids={"move": 0, "wait": 1}, role_ids={"target": 2, "source": 1, "rank": 3, "kind": 4},
                    category_ids={"card": 7})
     first, last = (
-        replace(_decode(_rows(*ids), wire.RecipeRouteDomain()), routes=RecipeRoutes(moves, None),
+        replace(_decode(_rows(*ids), wire.RecipeRouteDomain()), routes=RecipeRoutes(moves),
                 sections=(("player", 1), ("hand", len(ids) - 1)))
         for ids in ((1, 2), (1, 3, 4))
     )
-    changed = RecipeStep(first, 0, None, RecipeTargets((), last.entities, (), (1,)), after=last,
+    changed = RecipeStep(first, 0, RecipeTargets((), last.entities, (), (1,)), after=last,
                          history_action=build_action_routes((moves[0],), settled_rows=(0,), **symbols))
-    quiet = RecipeStep(last, 1, None, RecipeTargets((), last.entities, ()), after=last)
+    quiet = RecipeStep(last, 1, RecipeTargets((), last.entities, ()), after=last)
     batch = pack_settled_steps((changed, quiet, changed), **symbols)
     assert batch.offsets == (0, 4, 6, 6, 6, 10, 12)
     assert batch.boundaries == (0, 4, 4, 8)

@@ -96,8 +96,7 @@ def render_model_preview(
         "activation": "SwiGLU", "normalization": "Pre-RMSNorm", "compute_precision": config.precision,
     }
     inputs = ["public_entity_recipes", "settled_history", "legal_action_routes"]
-    outputs = ["action_scores", "choice_scores"]
-    choice_source = "committed_action" if training else "action_scores"
+    outputs = ["action_scores"]
     policy_attributes: JSONObject = {
         "readout": "2-layer SwiGLU MLP over post-backbone contextual entity representations H and scene summary",
         "operand_fusion": "Operation + role-typed contextual H[operand] + combat target_preview",
@@ -142,11 +141,6 @@ def render_model_preview(
               distinct_blocks=len(set(config.actor_scene_layers)), **actor_scene_attributes, **sizes["actor_scene"]),
         _node("Action route scoring", "SwiGLU MLP", ("actor_residual", "preview_keys", "legal_action_routes"),
               "action_scores", **policy_attributes, **sizes["action_scoring"]),
-        _node("Choice prefix", "Choice Controls", (choice_source, "legal_action_routes"), "choice_prefix",
-              source="Replay the recorded action" if training else "Previously sampled choices",
-              context="Contextual summary, parent action, dedicated choice bounds and picked contextual entities"),
-        _node("Next choice scoring", "SwiGLU MLP", ("actor_residual", "choice_prefix"), "choice_scores",
-              readout="Score legal next choices using post-backbone contextual entity representations H"),
     ]
     if training:
         inputs.extend(("committed_action", "privileged_columns"))
@@ -155,7 +149,7 @@ def render_model_preview(
         outputs.extend(("predicted_entity_rows", *critic_outputs))
         nodes.extend((
             _node("Append committed action", "Action Tokens", ("actor_residual", "committed_action"),
-                  "augmented_scene", tokens="Operation, typed contextual operands, choice completion and selected entities"),
+                  "augmented_scene", tokens="Native operation and typed contextual operands"),
             _node("Action-conditioned successor", "Thin Successor Transformer", ("augmented_scene",), "conditioned_scene",
                   schedule=config.successor_scene_layers, layers=len(config.successor_scene_layers),
                   gradient_balancing="Asymmetric PCGrad + relative gradient norm cap at trunk boundary H",
@@ -164,8 +158,9 @@ def render_model_preview(
                   "predicted_entity_rows", readout="Independent RMSNorm + Linear head against unit-RMS EMA visible targets",
                   output_width=width),
             _node("Privileged value estimation", "Critic Transformer",
-                  ("scene_tokens", "history_tokens", "privileged_columns"), critic_outputs,
-                  weight_set="critic", width=width, query="Learned value token",
+                  ("actor_residual", "history_tokens", "privileged_columns"), critic_outputs,
+                  weight_set="critic", width=width, query="Learned value token" if experts is None else "Character-conditioned value token",
+                  hl_gauss_sigma_ratio=critic.hl_gauss_sigma_ratio,
                   distribution=f"HL-Gauss ({critic.bins} bins over [0, 1])", bins=critic.bins,
                   readout=_readout((critic.readout_hidden_width or scene_hidden,) * critic.readout_layers),
                   layers=critic.layers, heads=config.heads, feed_forward_width=scene_hidden,
