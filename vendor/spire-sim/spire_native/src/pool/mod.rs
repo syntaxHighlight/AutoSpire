@@ -775,10 +775,8 @@ fn advance_run(
             let keep_ctx = run.cfg.keep_shard_frames;
             if let Some(ref mut bnd) = run.boundaries {
                 if inline_bnd {
-                    if let Ok(Some(frames)) =
-                        bnd.finish_inline(engine, true, false, None, &pd, keep_ctx)
-                    {
-                        match build_boundary_pendings(
+                    match bnd.finish_inline(engine, true, false, None, &pd, keep_ctx) {
+                        Ok(Some(frames)) => match build_boundary_pendings(
                             worker_id,
                             slot_id,
                             assets,
@@ -800,10 +798,20 @@ fn advance_run(
                                     Some(&e), None, None, None,
                                 ));
                             }
+                        },
+                        Ok(None) => {}
+                        Err(e) => {
+                            return AdvanceResult::Finished(finish_active_run(
+                                shared, assets, *run, "error", None, None, None, false,
+                                Some(&e), None, None, None,
+                            ));
                         }
                     }
-                } else {
-                    let _ = bnd.finish(engine, true, false, None);
+                } else if let Err(e) = bnd.finish(engine, true, false, None) {
+                    return AdvanceResult::Finished(finish_active_run(
+                        shared, assets, *run, "error", None, None, None, false,
+                        Some(&e), None, None, None,
+                    ));
                 }
             }
             return AdvanceResult::Finished(finish_active_run(
@@ -1317,6 +1325,14 @@ fn advance_run(
     }
 }
 
+fn complete_active_job(shared: &SharedState) {
+    let _gq = shared.gpu_q.lock().unwrap();
+    let rem = shared.active_jobs.fetch_sub(1, Ordering::AcqRel) - 1;
+    if rem == 0 {
+        shared.gpu_cv.notify_one();
+    }
+}
+
 fn worker_thread_main(
     worker_id: usize,
     slots_per_thread: usize,
@@ -1394,11 +1410,7 @@ fn worker_thread_main(
                                     );
                                     shared.prof.n_runs.fetch_add(1, Ordering::Relaxed);
                                     shared.completed.lock().unwrap().push_back(payload);
-                                    let rem =
-                                        shared.active_jobs.fetch_sub(1, Ordering::AcqRel) - 1;
-                                    if rem == 0 {
-                                        shared.gpu_cv.notify_one();
-                                    }
+                                    complete_active_job(&shared);
                                     if cache.rules.len() > 8192 {
                                         cache.clear();
                                     }
@@ -1420,13 +1432,29 @@ fn worker_thread_main(
                             .as_array()
                             .map(Vec::as_slice)
                             .unwrap_or(&[]);
-                        let cand_idx = cands
-                            .iter()
-                            .position(|c| {
-                                c.get("candidate_ref").and_then(|v| v.as_str())
-                                    == Some(candidate_ref.as_str())
-                            })
-                            .unwrap_or(0);
+                        let Some(cand_idx) = cands.iter().position(|c| {
+                            c.get("candidate_ref").and_then(|v| v.as_str())
+                                == Some(candidate_ref.as_str())
+                        }) else {
+                            let err = format!("Unmatched CrystalChoice candidate_ref {candidate_ref:?}");
+                            let payload = finish_active_run(
+                                &shared,
+                                &shared.assets,
+                                *run,
+                                "error",
+                                None,
+                                None,
+                                None,
+                                false,
+                                Some(&err),
+                                None,
+                                None,
+                                None,
+                            );
+                            shared.completed.lock().unwrap().push_back(payload);
+                            complete_active_job(&shared);
+                            continue;
+                        };
                         run.current_segment = None;
                         run.pending_steps.clear();
                         run.active_macro_idx = None;
@@ -1463,8 +1491,7 @@ fn worker_thread_main(
                                     None,
                                 );
                                 shared.completed.lock().unwrap().push_back(payload);
-                                shared.active_jobs.fetch_sub(1, Ordering::AcqRel);
-                                shared.gpu_cv.notify_one();
+                                complete_active_job(&shared);
                             }
                         }
                     }
@@ -1599,8 +1626,7 @@ fn worker_thread_main(
                                     None,
                                 );
                                 shared.completed.lock().unwrap().push_back(payload);
-                                shared.active_jobs.fetch_sub(1, Ordering::AcqRel);
-                                shared.gpu_cv.notify_one();
+                                complete_active_job(&shared);
                             }
                         }
                     }
@@ -1645,10 +1671,7 @@ fn worker_thread_main(
                         let _ = t_fin_start;
                         shared.prof.n_runs.fetch_add(1, Ordering::Relaxed);
                         shared.completed.lock().unwrap().push_back(payload);
-                        let rem = shared.active_jobs.fetch_sub(1, Ordering::AcqRel) - 1;
-                        if rem == 0 {
-                            shared.gpu_cv.notify_one();
-                        }
+                        complete_active_job(&shared);
                         // Slot stays Idle; will immediately grab another job on next iteration!
                         // Keep cache bounded between runs
                         if cache.rules.len() > 8192 {
@@ -1882,7 +1905,8 @@ impl NativePool {
         if has_in_flight_gpu {
             let min_ready = (eff_target / 2).max(16).min(eff_target);
             if gq.decisions.len() < min_ready && gq.crystals.is_empty() && gq.error.is_none() {
-                let in_flight_cnt: usize = self.in_flight.values().map(Vec::len).sum();
+                let in_flight_cnt: usize =
+                    self.in_flight.values().map(Vec::len).sum::<usize>() + self.crystals_in_flight.len();
                 let active = self.shared.active_jobs.load(Ordering::Acquire);
                 let max_possible = active.min(self.total_slots).saturating_sub(in_flight_cnt);
                 if gq.decisions.len() < max_possible {
@@ -1901,7 +1925,8 @@ impl NativePool {
         } else if wait_us > 0 && gq.decisions.len() < eff_target && gq.crystals.is_empty() {
             let deadline = Instant::now() + Duration::from_micros(wait_us);
             while gq.decisions.len() < eff_target && gq.crystals.is_empty() && gq.error.is_none() {
-                let in_flight_cnt: usize = self.in_flight.values().map(Vec::len).sum();
+                let in_flight_cnt: usize =
+                    self.in_flight.values().map(Vec::len).sum::<usize>() + self.crystals_in_flight.len();
                 let active = self.shared.active_jobs.load(Ordering::Acquire);
                 let max_possible = active.min(self.total_slots).saturating_sub(in_flight_cnt);
                 if gq.decisions.len() >= max_possible {
