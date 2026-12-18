@@ -469,6 +469,16 @@ class _Projection:
 
 def _training_ffn(tokens: torch.Tensor, projection: _Tensors) -> torch.Tensor:
     wi, bi, wo, bo = projection
+    # Only the measured L4 tiles benefit. Very large tiles lose locality.
+    if (
+        tokens.is_cuda and tokens.dtype == torch.bfloat16 and 0 < len(tokens) <= 35 * 1024
+        and wi.shape == (1344, 256) and wo.shape == (256, 672) and tokens.is_contiguous()
+        and wi.is_contiguous() and wo.is_contiguous() and bi.is_contiguous()
+        and use_scene_kernels(tokens.device) and torch.cuda.get_device_capability(tokens.device) == (8, 9)
+    ):
+        from kernels._triton_cuda import training_ffn
+
+        return training_ffn(tokens, wi, bi, wo, bo)
     return F.linear(_swiglu(F.linear(tokens, wi, bi)), wo, bo)
 
 
@@ -630,7 +640,7 @@ class TransformerLayer(nn.Module):
         ).reshape(len(q), width)
 
     def training_residual(
-        self, tokens: torch.Tensor, attention: PackedSelfAttention, normalized: torch.Tensor,
+        self, tokens: torch.Tensor, attention: PackedSelfAttention | PackedReadout, normalized: torch.Tensor,
         character: str | None, character_slices: Sequence[tuple[str, int, int]] | None, *, fused_norm: bool,
         bound: _BoundProjections | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -638,6 +648,8 @@ class TransformerLayer(nn.Module):
         assert weights is not None
         qkv, output = weights.attention.bind() if bound is None else bound[0]
         delta = F.linear(self._attention(normalized, attention, qkv), output)
+        if isinstance(attention, PackedReadout):
+            tokens = select_rows(tokens, attention.rows)
         tokens, inputs = _residual_norm(tokens, delta, self.feed_forward_norm, fused=fused_norm)
         if bound is not None:
             return tokens, _training_ffn(inputs, bound[1])
@@ -663,31 +675,36 @@ class TransformerLayer(nn.Module):
         cached_qkv: torch.Tensor | None = None,
         cached_ffn: FrozenFFN | None = None,
         grouped_slice_meta: _GraphExperts | None = None,
-        fused_norm: bool = False,
+        fused_norm: bool | None = None,
+        bound: _BoundProjections | None = None,
+        output_fp32: bool = False,
     ) -> torch.Tensor:
+        if tokens.is_cuda and tokens.dtype != compute_dtype:
+            tokens = tokens.to(compute_dtype)
+        if fused_norm is None:
+            fused_norm = compute_dtype == torch.bfloat16 and use_scene_kernels(tokens.device)
         normalized = _projection_norm(self.self_norm, tokens, compute_dtype, fused=fused_norm)
         if (
-            not isinstance(attention, PackedReadout)
-            and self.training_weights is not None
+            self.training_weights is not None
             and compute_dtype == torch.bfloat16
             and (torch.is_grad_enabled() or (cached_qkv is None and not self._use_critic_qkv))
         ):
             tokens, delta = self.training_residual(
-                tokens, attention, normalized, character, character_slices, fused_norm=fused_norm,
+                tokens, attention, normalized, character, character_slices, fused_norm=fused_norm, bound=bound,
             )
-            return tokens + delta
-        if self._use_critic_qkv and not torch.is_grad_enabled():
-            cached_qkv = self._critic_qkv
-        qkv_w = (
-            self.self_attention.fused_qkv_weight(compute_dtype)
-            if cached_qkv is None
-            else (cached_qkv if cached_qkv.dtype == compute_dtype else cached_qkv.to(compute_dtype))
-        )
-        tokens, delta = self.projection_residual(
-            tokens, attention, normalized, qkv_w, character=character, character_slices=character_slices,
-            cached_ffn=cached_ffn, grouped_slice_meta=grouped_slice_meta, fused_norm=fused_norm,
-        )
-        return tokens + delta
+        else:
+            if self._use_critic_qkv and not torch.is_grad_enabled():
+                cached_qkv = self._critic_qkv
+            qkv_w = (
+                self.self_attention.fused_qkv_weight(compute_dtype)
+                if cached_qkv is None
+                else (cached_qkv if cached_qkv.dtype == compute_dtype else cached_qkv.to(compute_dtype))
+            )
+            tokens, delta = self.projection_residual(
+                tokens, attention, normalized, qkv_w, character=character, character_slices=character_slices,
+                cached_ffn=cached_ffn, grouped_slice_meta=grouped_slice_meta, fused_norm=fused_norm,
+            )
+        return (tokens.float() if output_fp32 else tokens) + delta
 
     def projection_residual(
         self, tokens: torch.Tensor, attention: PackedSelfAttention | PackedReadout,
@@ -787,7 +804,7 @@ class TransformerStack(nn.Module):
         offsets, scenes, starts, *routing = columns
         attention = triton_scene_attention_static(offsets, scenes, starts, len(scenes))
         grouped_meta = _GraphExperts(*routing) if routing else None
-        tokens = tokens.float()
+        tokens = tokens.to(compute_dtype)
         delta = None
         for idx in layer_order:
             block = self.blocks[idx]
@@ -802,7 +819,7 @@ class TransformerStack(nn.Module):
             )
         if normalize:
             return norm(tokens, delta, self.final_norm, torch.float32)
-        return tokens if delta is None else tokens + delta
+        return tokens.float() if delta is None else tokens.float() + delta
 
     def packed_tiles(
         self, tokens: torch.Tensor, tiles: Sequence[tuple[int, PackedSelfAttention | None, PackedReadout | None]], *,
@@ -811,9 +828,8 @@ class TransformerStack(nn.Module):
     ) -> torch.Tensor:
         """Bind each layer use once for a microbatch of complete, single-character scene tiles."""
         order = tuple(range(len(self.blocks))) if layer_order is None else tuple(layer_order)
-        # The thin Critic readout uses the FP32 masters. Tied layers still get
-        # separate edges so their gradients accumulate in FP32 too.
-        body = order if tiles[0][2] is None else order[:-1]
+        # Only the CPU reference keeps the thin readout projections in FP32.
+        body = order if tiles[0][2] is None or tokens.is_cuda else order[:-1]
         bound = []
         if (
             len(tiles) > 1 and body and torch.is_grad_enabled() and compute_dtype == torch.bfloat16
@@ -850,9 +866,11 @@ class TransformerStack(nn.Module):
         cached_ffn: Sequence[FrozenFFN | None] | None = None,
         bound: tuple[_BoundProjections, ...] | None = None,
     ) -> torch.Tensor:
-        tokens = tokens.float()
         if not len(tokens):
-            return tokens
+            return tokens.float()
+        # Only inter-layer skips use BF16. The last add remains FP32 for the
+        # shared trunk output, matching the Actor's fused final normalization.
+        tokens = tokens.to(compute_dtype) if tokens.is_cuda else tokens.float()
         order = tuple(range(len(self.blocks))) if layer_order is None else tuple(layer_order)
         body = order if readout is None else order[:-1]
         if body:
@@ -876,7 +894,7 @@ class TransformerStack(nn.Module):
                         following = self.blocks[body[pos + 1]]
                         tokens, normalized = _residual_norm(tokens, delta, following.self_norm, fused=stack_fused_norm)
                     else:
-                        tokens = tokens + delta
+                        tokens = (tokens.float() if readout is None else tokens) + delta
             else:
                 # Keep online Actor normalization identical inside and outside capture.
                 fused_norm = (
@@ -890,23 +908,24 @@ class TransformerStack(nn.Module):
                 ):
                     char_index = next(entry.char_index for entry in cached_ffn if entry is not None)
                     grouped_meta = _prepare_grouped_slices(character_slices, tokens.device, char_index, len(tokens))
-                for index in body:
+                for pos, index in enumerate(body):
                     block = self.blocks[index]
                     tokens = block.forward_packed(
                         tokens, attention, compute_dtype=compute_dtype,
                         character=character, character_slices=character_slices,
                         cached_qkv=None if cached_qkv is None else cached_qkv[index],
                         cached_ffn=None if cached_ffn is None else cached_ffn[index],
-                        grouped_slice_meta=grouped_meta, fused_norm=fused_norm,
+                        grouped_slice_meta=grouped_meta, fused_norm=fused_norm, output_fp32=pos + 1 == len(order),
                     )
         if readout is not None:
             index = order[-1]
             block = self.blocks[index]
-            # Keep thin query / dense K,V readout GEMMs in FP32 across batch shapes.
             tokens = block.forward_packed(
-                tokens, readout, compute_dtype=torch.float32,
+                tokens, readout, compute_dtype=compute_dtype if tokens.is_cuda else torch.float32,
                 character=character, character_slices=character_slices,
                 cached_qkv=None if cached_qkv is None else cached_qkv[index],
                 cached_ffn=None if cached_ffn is None else cached_ffn[index],
+                bound=bound[-1] if bound and tokens.is_cuda else None, output_fp32=True,
             )
+        tokens = tokens.float()
         return policy_norm(self.final_norm, tokens) if normalize else tokens

@@ -5,14 +5,14 @@ from __future__ import annotations
 import ctypes as ct
 from collections.abc import Iterator, Sequence
 from collections.abc import Set as AbstractSet
-from functools import cached_property
-from typing import TYPE_CHECKING, Any, overload
+from typing import TYPE_CHECKING, overload
 
 import numpy as np
 from numpy.typing import NDArray
 
+from autospire.engine.native_routes import route_columns, selected_row_columns
 from autospire.engine.training_vocabulary import SECTIONS
-from autospire.recipes import RecipeError, RecipeRelation
+from autospire.recipes import RecipeError, RecipeRelation, RecipeRows
 from autospire.representation.scene_layout import (
     LEAF_FOLD_KINDS,
     OWNER_BIND_KINDS,
@@ -20,16 +20,19 @@ from autospire.representation.scene_layout import (
     SceneLayout,
     _CompiledSceneEdges,
 )
-from autospire.representation.symbols import RELATIONS, ROLES, validate_symbols
+from autospire.representation.symbols import OPERATIONS, RELATIONS, ROLES, validate_symbols
 
 if TYPE_CHECKING:
     from autospire.engine.native_frame import BorrowedFrame
+    from autospire.representation.recipe_steps import ActionRoutes
 
 _RELATION_IDS = validate_symbols(RELATIONS)
-SYMBOLS = (ct.c_int32 * 25)(
+_EMPTY_COLUMNS = {w: np.frombuffer(b"", dtype=np.int32).reshape(w, 0) for w in (2, 4, 5)}
+SYMBOLS = (ct.c_int32 * 28)(
     SECTIONS.index("combat"), SECTIONS.index("deck"), SECTIONS.index("map_nodes"), ROLES.index("target_preview"),
     *(RELATIONS.index(k) for k in ("map_origin", "map_child", "preview_target", "target_damage", "target_highlight")),
     *(RELATIONS.index(k) for k in sorted(OWNER_BIND_KINDS)), *(RELATIONS.index(k) for k in LEAF_FOLD_KINDS),
+    OPERATIONS.index("travel"), ROLES.index("row"), ROLES.index("col"),
 )
 
 
@@ -47,17 +50,13 @@ def install(lib: ct.CDLL) -> None:
     lib.training_scene_encode.restype = ct.c_bool
 
 
-def _array(owner: object, ptr: int, size: int, dtype: Any) -> np.ndarray:
-    buffer: Any = (ct.c_ubyte * (size * np.dtype(dtype).itemsize)).from_address(ptr)
-    buffer.owner = owner
-    return np.frombuffer(memoryview(buffer).toreadonly(), dtype=dtype)
-
-
 class _Edges(Sequence[RecipeRelation]):
     """Expose the diagnostic records lazily. Training reads only the columns."""
 
+    __slots__ = ("columns",)
+
     def __init__(self, columns: NDArray[np.int32]) -> None:
-        self.columns = columns[:4]
+        self.columns = columns
 
     def __len__(self) -> int:
         return self.columns.shape[1]
@@ -69,7 +68,7 @@ class _Edges(Sequence[RecipeRelation]):
     def __getitem__(self, index: int | slice) -> RecipeRelation | tuple[RecipeRelation, ...]:
         if isinstance(index, slice):
             return tuple(self[i] for i in range(*index.indices(len(self))))
-        a, b, kind, pos = self.columns[:, index].tolist()
+        a, b, kind, pos = self.columns[:4, index].tolist()
         return RecipeRelation(a, b, RELATIONS[kind], None if pos < 0 else pos)
 
     def __eq__(self, other: object) -> bool:
@@ -81,6 +80,8 @@ class _Edges(Sequence[RecipeRelation]):
 
 class _Pairs(Sequence[tuple[int, int]]):
     """Expose diagnostic index pairs lazily. Training reads only the compiled columns."""
+
+    __slots__ = ("columns",)
 
     def __init__(self, columns: NDArray[np.int32]) -> None:
         self.columns = columns
@@ -175,15 +176,16 @@ class _IntSet(AbstractSet[int]):
 
 
 class _Reader:
-    def __init__(self, storage: object, view: _View) -> None:
-        self.data = _array(storage, view.data, view.length, np.int32)
-        self.pos = _array(storage, view.modulation, view.count, np.float32)
+    def __init__(self, storage: BorrowedFrame, view: _View) -> None:
+        self.data = storage.array(view.data, 4 * view.length, np.int32)
+        self.words = memoryview(self.data)
+        self.pos = storage.array(view.modulation, 4 * view.count, np.float32)
         self.offset = 0
         self.start = 0
 
     def scalar(self) -> int:
         self.offset += 1
-        return int(self.data[self.offset - 1])
+        return self.words[self.offset - 1]
 
     def rows(self) -> _IntSeq | None:
         length = self.scalar()
@@ -193,15 +195,13 @@ class _Reader:
         return _IntSeq(self.data[self.offset-length:self.offset])
 
     def rows_with_array(self) -> tuple[_IntSeq | None, NDArray[np.int32] | None]:
-        length = self.scalar()
-        if length < 0:
-            return None, None
-        self.offset += length
-        arr = self.data[self.offset-length:self.offset]
-        return _IntSeq(arr), arr
+        rows = self.rows()
+        return rows, None if rows is None else rows.array
 
     def columns(self, width: int) -> np.ndarray:
         length = self.scalar()
+        if not length:
+            return _EMPTY_COLUMNS[width]
         offset = self.offset
         self.offset += width * length
         return self.data[offset:self.offset].reshape(width, length)
@@ -215,12 +215,12 @@ class _Reader:
         levels = tuple(self.columns(5 if compile_edges else 4) for _ in range(self.scalar()))
         self.folds = tuple(_Edges(level) for level in levels)
         relations = self.columns(4)
-        self.relations = _Edges(relations)
+        self.relations: Sequence[RecipeRelation] = _Edges(relations) if relations.size else ()
         max_tag = self.scalar()
         self.hops = self.scalar()
         tags, edges = self.columns(2), self.columns(2)
-        self.tags: Sequence[tuple[int, int]] = _Pairs(tags)
-        self.map_edges: Sequence[tuple[int, int]] = _Pairs(edges)
+        self.tags: Sequence[tuple[int, int]] = _Pairs(tags) if tags.size else ()
+        self.map_edges: Sequence[tuple[int, int]] = _Pairs(edges) if edges.size else ()
         if compile_edges:
             self.graph_data = self.data[start:self.offset]
             self.compiled = _CompiledSceneEdges(
@@ -237,19 +237,18 @@ class _Reader:
 
 
 class NativeScene:
+    __slots__ = ("actions", "actor", "count", "frame", "ptr", "rows")
+
     def __init__(
         self, frame: BorrowedFrame, view: _View, count: int,
-        actor_encoding: SceneEncoding | None = None,
+        actor: SceneEncoding, actions: ActionRoutes | None, rows: RecipeRows | None,
     ) -> None:
         self.frame = frame
         self.ptr = view.layout
         self.count = count
-        if actor_encoding is not None:
-            self.__dict__["actor"] = actor_encoding
-
-    @cached_property
-    def actor(self) -> SceneEncoding:
-        return self.encode(None)
+        self.actor = actor
+        self.actions = actions
+        self.rows = rows
 
     def encode(self, rows: tuple[int, ...] | None) -> SceneEncoding:
         view = _View()
@@ -289,7 +288,6 @@ def scene_layout_from_raw(
     actor_inputs, actor_input_arr = reader.rows_with_array()
     actor_outputs = reader.rows()
     reader.graph(True)
-    reader.check_end()
     count = len(positions)
     actor_count = count if actor_inputs is None else len(actor_inputs)
     actor_encoding = SceneEncoding(
@@ -297,9 +295,22 @@ def scene_layout_from_raw(
         reader.folds, reader.relations, reader.tags, reader.map_edges, reader.hops,
         reader.compiled, actor_input_arr, (actor_count, reader.graph_data, reader.pos),
     )
+    # Routes and optional CSR are already part of this frame's layout.
+    # Borrow their columns directly, including for the next root after settlement.
+    size = reader.scalar()
+    routes = rows = None
+    if size:
+        start = reader.offset
+        reader.offset += size
+        routes = route_columns(reader.data[start:reader.offset])
+        if actor_inputs is not None:
+            csr = reader.data[reader.offset:].view(np.uint32)
+            rows = selected_row_columns(csr, actor_count)
+            reader.offset += csr.size
+    reader.check_end()
     return SceneLayout(
         count, retained, positions, layout_folds, layout_relations, layout_tags, layout_map_edges,
-        layout_hops, _IntSet(actions.array), depth, NativeScene(frame, view, count, actor_encoding),
+        layout_hops, _IntSet(actions.array), depth, NativeScene(frame, view, count, actor_encoding, routes, rows),
     )
 
 

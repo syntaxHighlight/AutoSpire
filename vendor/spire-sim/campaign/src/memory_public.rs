@@ -52,6 +52,14 @@ pub fn snapshot(game: &RunManager) -> Value {
     if game.phase() == Phase::RunOver {
         return json!({"memory":[],"relations":[]});
     }
+    let (rows, known_draw) = public_rows(game);
+    let mut snapshot = json!({"relations":[]});
+    snapshot["memory"] = Value::Array(rows);
+    snapshot["known_draw"] = Value::Array(known_draw);
+    snapshot
+}
+
+pub(super) fn public_rows(game: &RunManager) -> (Vec<Value>, Vec<Value>) {
     let rs = &game.run_state;
     let mut rows = vec![
         json!({"entity_type":"history_rule","content_id":"question_previous_shop",
@@ -185,5 +193,5 @@ pub fn snapshot(game: &RunManager) -> Value {
             if lo==hi {row["position"]=json!(lo);}
             row
         }).collect::<Vec<_>>()).unwrap_or_default();
-    json!({"memory":rows,"relations":[],"known_draw":known_draw})
+    (rows, known_draw)
 }

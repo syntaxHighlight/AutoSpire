@@ -1,7 +1,11 @@
 //! Scene layouts and encoded columns live in their published frame.
 //! Store raw metadata for diagnostics alongside contiguous training columns.
 use super::{Edge, Graph, Layout, Symbols};
-use crate::training::session::Published;
+use crate::training::{
+    frame::Frame,
+    routes::{append_indices, append_routes},
+    session::Published,
+};
 use std::{ptr, slice};
 
 #[repr(C)]
@@ -21,6 +25,38 @@ pub struct Storage {
 }
 
 impl Storage {
+    /// Opening and successor decisions publish one layout, compiled actor
+    /// graph, legal routes and optional row selection under the same charge.
+    pub(crate) fn root(frame: &Frame, symbols: &Symbols, depth: usize) -> Result<Self, String> {
+        let layout = Layout::new(frame, symbols, depth);
+        let actor = layout.actor();
+        let mut storage = Storage::default();
+        storage.rows(layout.retained.as_deref());
+        storage.rows(Some(&layout.positions));
+        storage.rows(Some(&layout.actions));
+        storage.graph(&layout.graph, None);
+        storage.rows(actor.inputs.as_deref());
+        storage.rows(actor.outputs.as_deref());
+        storage.graph(&actor.graph, Some(&layout.fold_ids));
+
+        // The actor never consumes a terminal frame. Keep its layout for
+        // successor supervision, with an empty action segment and no CSR.
+        let data = &mut storage.data;
+        let start = data.len();
+        data.push(0);
+        if !frame.operations.is_empty() {
+            append_routes(frame, Some(&layout), &symbols.routes, None, data)
+                .ok_or("Invalid native root action routes")?;
+            data[start] = (data.len() - start - 1) as i32;
+            if let Some(inputs) = &actor.inputs {
+                append_indices(&frame.rows, inputs, data, u32::cast_signed)
+                    .ok_or("Invalid native root recipe rows")?;
+            }
+        }
+        storage.layout = Some(layout);
+        Ok(storage)
+    }
+
     pub(crate) fn rows(&mut self, rows: Option<&[i64]>) {
         self.data.push(rows.map_or(-1, |r| r.len() as i32));
         self.data
@@ -115,18 +151,13 @@ pub extern "C" fn training_scene(
     depth: usize,
     out: &mut View,
 ) -> bool {
-    let layout = Layout::new(&frame.frame, symbols, depth);
-    let actor = layout.actor();
-    let mut storage = Storage::default();
-    storage.rows(layout.retained.as_deref());
-    storage.rows(Some(&layout.positions));
-    storage.rows(Some(&layout.actions));
-    storage.graph(&layout.graph, None);
-    storage.rows(actor.inputs.as_deref());
-    storage.rows(actor.outputs.as_deref());
-    storage.graph(&actor.graph, Some(&layout.fold_ids));
-    storage.layout = Some(layout);
-    storage.export(frame, out)
+    match Storage::root(&frame.frame, symbols, depth) {
+        Ok(storage) => storage.export(frame, out),
+        Err(error) => {
+            crate::training::fail(error);
+            false
+        }
+    }
 }
 
 // Null rows requests the actor. A non-null empty slice is a valid target.

@@ -5,7 +5,7 @@
 //! `_spire_native.so` with `gil_used = false`.
 
 use crate::training::{
-    routes::{action_columns, routes_vec, select_rows_raw, Symbols as RouteSymbols},
+    routes::{action_columns, append_routes, select_rows_raw, Symbols as RouteSymbols},
     scene::{Layout, Symbols},
     session::Published,
     settle::{settle_native_step, SettledNative},
@@ -172,10 +172,11 @@ fn settle_step<'py>(
         return Err(PyValueError::new_err("Null native frame or layout pointer"));
     }
     let sym_slice = symbols.as_slice()?;
-    if sym_slice.len() != 25 {
-        return Err(PyValueError::new_err("Expected 25 scene symbol IDs"));
+    const SYMBOL_COUNT: usize = std::mem::size_of::<Symbols>() / std::mem::size_of::<i32>();
+    if sym_slice.len() != SYMBOL_COUNT {
+        return Err(PyValueError::new_err("Invalid scene symbol count"));
     }
-    let mut sym_copy = [0i32; 25];
+    let mut sym_copy = [0i32; SYMBOL_COUNT];
     sym_copy.copy_from_slice(sym_slice);
 
     let settled = py.detach(|| unsafe {
@@ -567,6 +568,7 @@ fn action_routes<'py>(
         row: row_role,
         col: col_role,
     };
+    let mut buffer = Vec::new();
     let result = unsafe {
         let frame = &*(frame_ptr as *const Published);
         let layout = if layout_ptr == 0 {
@@ -574,15 +576,16 @@ fn action_routes<'py>(
         } else {
             Some(&*(layout_ptr as *const Layout))
         };
-        routes_vec(
+        append_routes(
             &frame.frame,
             layout,
             &symbols,
             usize::try_from(ordinal).ok(),
+            &mut buffer,
         )
     };
     match result {
-        Some(vec) => Ok(vec.into_pyarray(py)),
+        Some(()) => Ok(buffer.into_pyarray(py)),
         None => Err(PyValueError::new_err("Invalid native action routes")),
     }
 }

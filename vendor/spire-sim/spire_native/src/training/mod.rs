@@ -27,6 +27,8 @@ type SymbolHasher = std::hash::BuildHasherDefault<ahash::AHasher>;
 pub struct Vocabulary {
     #[serde(skip)]
     identity: std::sync::Arc<()>,
+    #[serde(skip)]
+    projection: OnceLock<rows::Projection>,
     pub game: String,
     pub adapter: String,
     pub rules: String,
@@ -123,6 +125,7 @@ fn install(value: &[u8]) -> Result<Vocabulary, String> {
             return Err(format!("Unknown numeric transform {field}: {transform}"));
         }
     }
+    v.projection();
     Ok(v)
 }
 

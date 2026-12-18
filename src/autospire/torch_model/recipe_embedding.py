@@ -60,13 +60,20 @@ class EntityRecipeEncoder(nn.Module):
         self.projection = FrozenLinear(self.embedding_width, width, bias=False) if self.embedding_width != width else None
         self.normalization = nn.RMSNorm(width, eps=1e-5)
 
+    @property
+    def projection_dtype(self) -> torch.dtype:
+        # A higher precision embedding bag can feed a BF16 scene projection.
+        if self.embedding.weight.is_cuda and self.compute_dtype == torch.bfloat16:
+            return torch.bfloat16
+        return self.embedding_compute_dtype
+
     def refresh_frozen_weights(self) -> None:
         with torch.inference_mode(False), torch.no_grad():
             dtype = self.embedding_compute_dtype
             if dtype != self.embedding.weight.dtype:
                 self._frozen_embedding = refresh_copy(self._frozen_embedding, self.embedding.weight, dtype)
             if self.projection is not None:
-                self.projection.refresh(dtype)
+                self.projection.refresh(self.projection_dtype)
             self._frozen = True
 
     def disable_frozen_weights(self, *, release: bool) -> None:
@@ -124,7 +131,7 @@ class EntityRecipeEncoder(nn.Module):
 
     def _project(self, rows: torch.Tensor) -> torch.Tensor:
         if self.projection is not None:
-            rows = policy_linear(self.projection, rows)
+            rows = policy_linear(self.projection, rows.to(self.projection_dtype))
         if self.normalization is not None:
             rows = policy_norm(self.normalization, rows)
         return rows if rows.dtype == self.compute_dtype else rows.to(self.compute_dtype)

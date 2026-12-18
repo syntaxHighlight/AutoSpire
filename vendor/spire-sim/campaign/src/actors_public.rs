@@ -48,9 +48,8 @@ fn player_row(game: &RunManager, character: &str, c: Option<&CombatState>) -> Va
         "melody_cho_this_turn":u8::from(sts2_core::fool::played_this_turn(c,CardTag::Cho)),
         "melody_ki_this_turn":u8::from(sts2_core::fool::played_this_turn(c,CardTag::Ki))
     });
-    row.as_object_mut()
-        .unwrap()
-        .extend(counters.as_object().unwrap().clone());
+    let Value::Object(counters) = counters else { unreachable!() };
+    row.as_object_mut().unwrap().extend(counters);
     if c.side == sts2_core::Side::Enemy {
         // Turn-scoped entries use the current side in the native combat history.
         for key in [
@@ -317,8 +316,12 @@ pub(super) fn public_creatures(c: &sts2_core::CombatState) -> Vec<(CreatureUid, 
 }
 
 pub fn rows(game: &RunManager, character: &str) -> Value {
+    Value::Array(public_rows(game, character))
+}
+
+pub(super) fn public_rows(game: &RunManager, character: &str) -> Vec<Value> {
     if game.phase() == Phase::RunOver {
-        return json!([]);
+        return Vec::new();
     }
     let combat = game
         .combat
@@ -341,5 +344,5 @@ pub fn rows(game: &RunManager, character: &str) -> Value {
             push_powers(&mut rows, c, &owner, powers);
         }
     }
-    json!(rows)
+    rows
 }

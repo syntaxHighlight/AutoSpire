@@ -1,7 +1,7 @@
 mod action_inputs;
 mod actors_public;
-mod cards_public;
-mod items_public;
+pub mod cards_public;
+pub mod items_public;
 mod map_public;
 mod memory_public;
 mod milestones;
@@ -10,7 +10,7 @@ mod privileged;
 mod reward_rerolls;
 mod section_cache;
 mod streams;
-mod training;
+pub mod training;
 mod values;
 
 use serde_json::{json, Value};
@@ -789,25 +789,9 @@ impl Campaign {
         }
         Ok(())
     }
-    fn public_action(&self, index: usize, a: Candidate) -> Value {
-        // Alpha host refs use positions in the enabled decision list. The raw
-        // rule index still selects the proper option when some options are locked.
-        if matches!(a, Candidate::Raw(RunAction::EventChoice { .. })) {
-            return json!({"event":index});
-        }
-        if let Candidate::Raw(RunAction::PickCardReward { idx: Some(i) }) = a {
-            if self.game.card_reward_bundles().is_some() {
-                return json!({"bundle":i});
-            }
-        }
-        let mut value = a.view();
+    fn public_deck_index(&self, raw: Option<RunAction>) -> Option<usize> {
         let rs = &self.game.run_state;
-        let raw = match a {
-            Candidate::Raw(r) | Candidate::Select(r) => Some(r),
-            Candidate::DeckPick(raw, _) => Some(raw),
-            _ => None,
-        };
-        let deck_idx = match raw {
+        match raw {
             Some(RunAction::RemoveDeckCard { idx }) => rs.removal_offer_order().get(idx).copied(),
             Some(RunAction::UpgradeDeckCard { idx }) => rs
                 .master_deck
@@ -826,7 +810,28 @@ impl Campaign {
                 .copied(),
             Some(RunAction::ShopRemoveCard { deck_idx }) => Some(deck_idx),
             _ => None,
+        }
+    }
+
+    fn public_action(&self, index: usize, a: Candidate) -> Value {
+        // Alpha host refs use positions in the enabled decision list. The raw
+        // rule index still selects the proper option when some options are locked.
+        if matches!(a, Candidate::Raw(RunAction::EventChoice { .. })) {
+            return json!({"event":index});
+        }
+        if let Candidate::Raw(RunAction::PickCardReward { idx: Some(i) }) = a {
+            if self.game.card_reward_bundles().is_some() {
+                return json!({"bundle":i});
+            }
+        }
+        let mut value = a.view();
+        let rs = &self.game.run_state;
+        let raw = match a {
+            Candidate::Raw(r) | Candidate::Select(r) => Some(r),
+            Candidate::DeckPick(raw, _) => Some(raw),
+            _ => None,
         };
+        let deck_idx = self.public_deck_index(raw);
         if let Some(i) = deck_idx {
             value["deck_index"] = json!(i);
         }
@@ -934,48 +939,9 @@ impl Campaign {
             .collect()
     }
 
-    fn frame(&self) -> Value {
-        let rs = &self.game.run_state;
-        let actions = self.candidates();
-        let (mut hp, mut max_hp, mut gold) = (rs.current_hp, rs.max_hp, rs.gold);
-        let combat=self.game.combat.as_ref().filter(|_|self.game.phase()==Phase::Combat).map(|c|{
-            hp=c.player.current_hp;
-            max_hp=c.player.max_hp;
-            gold=c.gold;
-            let hand:Vec<_>=c.player.hand.iter().map(|&u|card(sts2_core::card_by_uid(&c.cards,u).expect("Card in hand"))).collect();
-            let foes:Vec<_>=c.active_enemy_uids().iter().filter_map(|uid|c.creatures.iter().find(|e|e.id==uid.0)).map(|e|json!({"kind":crate::privileged::canonical_monster_class(e.monster_id.0),"hp":(!e.is_beaten_sentinel()).then_some(e.current_hp),"max_hp":(!e.is_beaten_sentinel()).then_some(e.max_hp),"block":e.block})).collect();
-            let choices=c.pending_choice.as_ref().map(|p|p.options.iter().map(|o|json!({"id":format!("CARD.{}",card_model_entry(o.card_id)),"upgraded":o.upgraded})).collect::<Vec<_>>());
-            json!({"selection":choices,"round":c.round,"energy":c.player.energy,"block":c.player.block,"stars":c.player.stars,
-                "hand":hand,"enemies":foes,"draw_count":c.player.draw.len(),"discard_count":c.player.discard.len(),"exhaust_count":c.player.exhaust.len()})
-        });
+    fn decision_phase(&self, actions: &[Candidate]) -> &'static str {
         let phase = self.game.phase();
-        let sphere = self.sphere.as_ref().map(|s| {
-            let view = s.board.view(s.total);
-            use sts2_content::events::crystal_sphere_digger::ItemClass;
-            let mut items = [[None; GRID_SIZE as usize]; GRID_SIZE as usize];
-            for ((x,y), item) in view.shown { items[x as usize][y as usize] = Some(item); }
-            let mut cells = Vec::new();
-            for x in 0..GRID_SIZE {
-                for y in 0..GRID_SIZE {
-                    let revealed = !s.board.is_hidden(x,y);
-                    let mut cell = json!({"ref":format!("cell:{x}:{y}"),"entity_type":"board_cell","x":x,"y":y,"revealed":revealed,"known":revealed});
-                    if revealed {
-                        let name = match items[x as usize][y as usize] {
-                            Some(ItemClass::Card) => "CrystalSphereCardReward",
-                            Some(ItemClass::Relic) => "CrystalSphereRelic",
-                            Some(ItemClass::Potion) => "CrystalSpherePotion",
-                            Some(ItemClass::Curse) => "CrystalSphereCurse",
-                            Some(ItemClass::Gold) => "CrystalSphereGold",
-                            None => "empty",
-                        };
-                        cell["content_id"] = json!(name);
-                    }
-                    cells.push(cell);
-                }
-            }
-            json!({"remaining":view.remaining,"total":view.total,"cells":cells})
-        });
-        let phase_name = if self.sphere.is_some() {
+        if self.sphere.is_some() {
             "crystal_sphere"
         } else if self.chest().is_some() {
             "treasure"
@@ -1010,7 +976,75 @@ impl Campaign {
                 Phase::BossRelic => "event",
                 Phase::Treasure => "treasure",
             }
+        }
+    }
+
+    fn frame(&self) -> Value {
+        let rs = &self.game.run_state;
+        let actions = self.candidates();
+        let (mut hp, mut max_hp, mut gold) = (rs.current_hp, rs.max_hp, rs.gold);
+        let combat=self.game.combat.as_ref().filter(|_|self.game.phase()==Phase::Combat).map(|c|{
+            hp=c.player.current_hp;
+            max_hp=c.player.max_hp;
+            gold=c.gold;
+            let hand:Vec<_>=c.player.hand.iter().map(|&u|card(sts2_core::card_by_uid(&c.cards,u).expect("Card in hand"))).collect();
+            let foes:Vec<_>=c.active_enemy_uids().iter().filter_map(|uid|c.creatures.iter().find(|e|e.id==uid.0)).map(|e|json!({"kind":crate::privileged::canonical_monster_class(e.monster_id.0),"hp":(!e.is_beaten_sentinel()).then_some(e.current_hp),"max_hp":(!e.is_beaten_sentinel()).then_some(e.max_hp),"block":e.block})).collect();
+            let choices=c.pending_choice.as_ref().map(|p|p.options.iter().map(|o|json!({"id":format!("CARD.{}",card_model_entry(o.card_id)),"upgraded":o.upgraded})).collect::<Vec<_>>());
+            json!({"selection":choices,"round":c.round,"energy":c.player.energy,"block":c.player.block,"stars":c.player.stars,
+                "hand":hand,"enemies":foes,"draw_count":c.player.draw.len(),"discard_count":c.player.discard.len(),"exhaust_count":c.player.exhaust.len()})
+        });
+        let phase = self.game.phase();
+        let phase_name = self.decision_phase(&actions);
+        let mut frame = self.room_facts(&actions);
+        frame["phase"] = json!(phase_name);
+        frame["character"] = json!(self.character);
+        frame["outcome"] = if phase == Phase::RunOver {
+            json!({"victory":rs.player_won,"hp":hp,"max_hp":max_hp})
+        } else {
+            Value::Null
         };
+        frame["hp"] = json!(hp);
+        frame["max_hp"] = json!(max_hp);
+        frame["gold"] = json!(gold);
+        frame["floor"] = json!(if rs.act_index == 1 {rs.game_floor()} else {rs.act_floor});
+        frame["total_floor"] = json!(rs.game_floor() - i32::from(rs.act_index > 1 && rs.act_floor == 0));
+        frame["act"] = json!(rs.act_index);
+        frame["deck"] = Value::Array(self.visible_deck(card));
+        frame["relics"] = json!(rs.relics.iter().map(|v|format!("RELIC.{}",v.to_python_name())).collect::<Vec<_>>());
+        frame["potions"] = json!(self.game.combat.as_ref().filter(|_|phase==Phase::Combat).map_or(rs.potions.as_slice(), |c|c.player.potions.as_slice()).iter().map(|v|format!("POTION.{}",v.python_name())).collect::<Vec<_>>());
+        frame["combat"] = combat.unwrap_or_default();
+        frame
+    }
+
+    fn room_facts(&self, actions: &[Candidate]) -> Value {
+        let rs = &self.game.run_state;
+        let phase = self.game.phase();
+        let sphere = self.sphere.as_ref().map(|s| {
+            let view = s.board.view(s.total);
+            use sts2_content::events::crystal_sphere_digger::ItemClass;
+            let mut items = [[None; GRID_SIZE as usize]; GRID_SIZE as usize];
+            for ((x,y), item) in view.shown { items[x as usize][y as usize] = Some(item); }
+            let mut cells = Vec::new();
+            for x in 0..GRID_SIZE {
+                for y in 0..GRID_SIZE {
+                    let revealed = !s.board.is_hidden(x,y);
+                    let mut cell = json!({"ref":format!("cell:{x}:{y}"),"entity_type":"board_cell","x":x,"y":y,"revealed":revealed,"known":revealed});
+                    if revealed {
+                        let name = match items[x as usize][y as usize] {
+                            Some(ItemClass::Card) => "CrystalSphereCardReward",
+                            Some(ItemClass::Relic) => "CrystalSphereRelic",
+                            Some(ItemClass::Potion) => "CrystalSpherePotion",
+                            Some(ItemClass::Curse) => "CrystalSphereCurse",
+                            Some(ItemClass::Gold) => "CrystalSphereGold",
+                            None => "empty",
+                        };
+                        cell["content_id"] = json!(name);
+                    }
+                    cells.push(cell);
+                }
+            }
+            json!({"remaining":view.remaining,"total":view.total,"cells":cells})
+        });
         let options = if phase == Phase::Event && rs.total_floor == 0 {
             rs.neow_offers.as_ref().map(|o| {
                 [
@@ -1053,11 +1087,10 @@ impl Campaign {
             };
             json!({"index":v.index,"content":content})
         }).collect::<Vec<_>>());
-        json!({"phase":phase_name,"sphere":sphere,"character":self.character,"outcome":if phase==Phase::RunOver{Some(json!({"victory":rs.player_won,"hp":hp,"max_hp":max_hp}))}else{None},"hp":hp,"max_hp":max_hp,"gold":gold,
-               "floor":if rs.act_index == 1 {rs.game_floor()} else {rs.act_floor},"total_floor":rs.game_floor() - i32::from(rs.act_index > 1 && rs.act_floor == 0),"act":rs.act_index,"deck":self.visible_deck(card),
-               "relics":rs.relics.iter().map(|v|format!("RELIC.{}",v.to_python_name())).collect::<Vec<_>>(),
-               "potions":self.game.combat.as_ref().filter(|_|self.game.phase()==Phase::Combat).map_or(rs.potions.as_slice(), |c|c.player.potions.as_slice()).iter().map(|v|format!("POTION.{}",v.python_name())).collect::<Vec<_>>(),
-               "event":ancient.map(|a|format!("{a:?}")).or_else(|| rs.current_event.as_ref().map(|x|format!("{x:?}"))),"ancient_offers":ancient_offers,"rest_options":rest_options,"combat":combat,"neow":options,"rewards":rewards,"legal":actions.into_iter().enumerate().map(|(i,a)|self.public_action(i,a)).collect::<Vec<_>>()})
+        let mut facts = json!({"sphere":sphere, "event":ancient.map(|a|format!("{a:?}")).or_else(|| rs.current_event.as_ref().map(|x|format!("{x:?}"))),
+            "ancient_offers":ancient_offers,"rest_options":rest_options,"neow":options,"rewards":rewards});
+        facts["legal"] = Value::Array(actions.iter().enumerate().map(|(i,&a)|self.public_action(i,a)).collect());
+        facts
     }
 }
 

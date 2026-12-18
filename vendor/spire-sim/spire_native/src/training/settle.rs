@@ -67,23 +67,11 @@ pub(crate) unsafe fn settle_native_step(
         return Err("Invalid native action".into());
     }
     // 1. Build after_scene + fused actor encoding and publish once into after's arena.
-    let after_layout = Layout::new(&after.frame, symbols, depth);
-    let after_row_count = after_layout.positions.len();
-    let actor = after_layout.actor();
-    let mut after_storage = Storage::default();
-    after_storage.rows(after_layout.retained.as_deref());
-    after_storage.rows(Some(&after_layout.positions));
-    after_storage.rows(Some(&after_layout.actions));
-    after_storage.graph(&after_layout.graph, None);
-    after_storage.rows(actor.inputs.as_deref());
-    after_storage.rows(actor.outputs.as_deref());
-    after_storage.graph(&actor.graph, Some(&after_layout.fold_ids));
-    after_storage.layout = Some(after_layout);
-
-    let after_view = after_storage
+    let after_view = Storage::root(&after.frame, symbols, depth)?
         .publish(after)
         .ok_or("Native frame budget exceeded by after_scene allocation")?;
     let published_after_layout = &*after_view.layout;
+    let after_row_count = published_after_layout.positions.len();
 
     // 2. Filter visible target & removed rows.
     let b_full = before_layout.retained.is_none();

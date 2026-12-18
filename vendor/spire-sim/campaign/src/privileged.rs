@@ -2,8 +2,26 @@
 use serde_json::{json, Value};
 use sts2_core::{cards::card_model_entry, Phase, RunManager};
 
-fn row(kind: &str, symbol: String, order: usize, act: usize) -> Value {
-    json!({"kind": kind, "symbol": symbol, "order": order, "act": act})
+pub struct CriticRow {
+    pub kind: &'static str,
+    pub symbol: String,
+    pub order: usize,
+    pub act: usize,
+}
+
+impl CriticRow {
+    fn diagnostic(self) -> Value {
+        json!({"kind":self.kind, "symbol":self.symbol, "order":self.order, "act":self.act})
+    }
+}
+
+fn row(kind: &'static str, symbol: String, order: usize, act: usize) -> CriticRow {
+    CriticRow {
+        kind,
+        symbol,
+        order,
+        act,
+    }
 }
 
 pub(super) fn model_entry(class: &str) -> String {
@@ -102,6 +120,13 @@ pub fn rows(game: &RunManager) -> Result<Option<Vec<Value>>, String> {
 }
 
 pub(super) fn combat_rows(game: &RunManager) -> Result<Vec<Value>, String> {
+    Ok(combat(game)?
+        .into_iter()
+        .map(CriticRow::diagnostic)
+        .collect())
+}
+
+pub(super) fn combat(game: &RunManager) -> Result<Vec<CriticRow>, String> {
     let mut out = Vec::new();
     if let Some(combat) = game
         .combat
@@ -176,6 +201,13 @@ pub(super) fn combat_rows(game: &RunManager) -> Result<Vec<Value>, String> {
 }
 
 pub(super) fn future_rows(game: &RunManager) -> Vec<Value> {
+    future(game)
+        .into_iter()
+        .map(CriticRow::diagnostic)
+        .collect()
+}
+
+pub(super) fn future(game: &RunManager) -> Vec<CriticRow> {
     let rs = &game.run_state;
     let mut out = Vec::new();
     let current = usize::from(rs.act_index.saturating_sub(1));

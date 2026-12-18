@@ -512,6 +512,19 @@ pub fn phase_entities(
     index: &ActionIndex,
 ) -> Result<PhaseEntities, String> {
     let phase = frame["phase"].as_str().unwrap_or("");
+    let deck_len = frame["deck"].as_array().map_or(0, Vec::len);
+    project(phase, deck_len, frame, bindings.get("selection"), combat_snapshot, room_inputs, index)
+}
+
+pub(super) fn project(
+    phase: &str,
+    deck_len: usize,
+    frame: &Value,
+    selection: Option<&Value>,
+    combat_snapshot: &CombatPilesSnapshot,
+    room_inputs: &Value,
+    index: &ActionIndex,
+) -> Result<PhaseEntities, String> {
     if matches!(phase, "map" | "combat" | "terminal") {
         return Ok(PhaseEntities {
             entities: Vec::new(),
@@ -520,10 +533,8 @@ pub fn phase_entities(
     }
     let mut entities = Vec::new();
     let mut relations = Vec::new();
-    let deck_len = frame["deck"].as_array().map_or(0, Vec::len);
-
     if phase == "card_select" {
-        if let Some(sel) = bindings.get("selection").filter(|v| v.is_object()) {
+        if let Some(sel) = selection.filter(|v| v.is_object()) {
             let mut options: HashMap<usize, &Value> = HashMap::new();
             if let Some(nc) = sel.get("new_cards").and_then(|v| v.as_array()) {
                 for pair in nc {

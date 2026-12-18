@@ -130,7 +130,9 @@ class MemoryCalibrator:
         """Bound resident VJP graphs without displacing a required singleton."""
         if not self.history.observations or self.pressure_events:
             return 0
-        return max(0, min(budget // 16, budget - required))
+        # Keep at least four fifths of the working budget for joint batches.
+        # A large frozen phase or singleton can reduce this allowance to zero.
+        return max(0, min(budget // 5, budget - required))
 
     def stage(self, name: StageName) -> OnlineStageModel:
         if name == "actor":
@@ -186,8 +188,14 @@ class RecipeTrainingMemory:
     def step_base(self) -> int:
         return self.active_bytes + 2 * self.gradient_bytes
 
+    def _layer_bytes(self, hidden: int) -> int:
+        # Two saved pre-norm residuals now follow the projection dtype on
+        # the fused CUDA path. Keep the FP32 estimate for reference kernels.
+        residual = self.scene_compute_bytes if self.triton_attention else 4
+        return (8 + 2 * residual) * self.width + self.scene_compute_bytes * (6 * self.width + 4 * hidden) + 4 * self.heads
+
     def actor_prior(self) -> tuple[float, float, float]:
-        per_layer = 16 * self.width + self.scene_compute_bytes * (6 * self.width + 4 * self.scene_hidden) + 4 * self.heads
+        per_layer = self._layer_bytes(self.scene_hidden)
         w_scene = float(max(1, self.scene_layers) * per_layer + 32 * self.width)
         w_succ = float(max(1, self.successor_layers) * per_layer + 48 * self.width)
         w_pair = 0.0 if self.triton_attention else float(16 * self.heads * max(1, self.scene_layers))
@@ -195,7 +203,7 @@ class RecipeTrainingMemory:
 
     def critic_prior(self) -> tuple[float, float, float]:
         ffn = self.critic_feed_forward or self.scene_hidden
-        per_layer = 16 * self.width + self.scene_compute_bytes * (6 * self.width + 4 * ffn) + 4 * self.heads
+        per_layer = self._layer_bytes(ffn)
         w_token = float(max(1, self.critic_layers) * per_layer + 48 * self.width)
         w_record = float(48 * self.width)
         w_pair = 0.0 if self.triton_attention else float(16 * self.heads * max(1, self.critic_layers))

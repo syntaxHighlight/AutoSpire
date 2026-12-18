@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ctypes as ct
+from bisect import bisect_left
 from collections.abc import Sequence
+from struct import Struct
 from typing import TYPE_CHECKING, Any, overload
 
 import numpy as np
@@ -27,6 +29,8 @@ from autospire.representation.symbols import OPERATIONS, RELATIONS, ROLES
 
 if TYPE_CHECKING:
     from autospire.representation.recipe_steps import RecipeStep
+
+_PAIR = Struct("=II")
 
 
 class _Column(ct.Structure):
@@ -110,6 +114,18 @@ class _Actions(_Records[RecipeAction]):
         return selected
 
 
+class _FrameBytes:
+    """Read-only NumPy buffer with the same lifetime as its last exported slice."""
+
+    __slots__ = ("__array_interface__", "owner")
+
+    def __init__(self, owner: BorrowedFrame, address: int, size: int) -> None:
+        self.owner = owner
+        self.__array_interface__ = {
+            "version": 3, "typestr": "|u1", "data": (address, True), "shape": (size,),
+        }
+
+
 class BorrowedFrame:
     def __init__(self, lib: ct.CDLL, view: View, owner: object) -> None:
         self.view = view
@@ -121,13 +137,25 @@ class BorrowedFrame:
     def nbytes(self) -> int:
         return sum(c.size for c in self.view.columns)
 
+    def array(self, address: int, nbytes: int, dtype: Any) -> np.ndarray:
+        # Avoid constructing a different ctypes array class for each column length.
+        if not nbytes:
+            return np.frombuffer(b"", dtype=dtype)
+        return np.asarray(_FrameBytes(self, address, nbytes)).view(dtype)
+
     def column(self, index: int, width: int = 1, dtype: Any = np.uint32) -> np.ndarray:
         c = self.view.columns[index]
-        # The last exported array, including a slice kept by replay, owns the allocation.
-        buffer: Any = (ct.c_ubyte * c.size).from_address(c.data)
-        buffer.owner = self
-        array = np.frombuffer(memoryview(buffer).toreadonly(), dtype=dtype)
+        array = self.array(c.data, c.size, dtype)
         return array.reshape(-1, width) if width > 1 else array
+
+    def _pairs(self, index: int) -> tuple[tuple[int, int], ...]:
+        # Decode tuple-valued metadata directly. The unanchored view is local
+        # to this call. All columns exported to NumPy still own their frame.
+        column = self.view.columns[index]
+        if not column.size:
+            return ()
+        data = ct.memoryview_at(column.data, column.size, readonly=True)
+        return tuple(_PAIR.iter_unpack(data))
 
     def _observed(self) -> ObservedSectionRows:
         from autospire.engine.native_scene import _IntSeq
@@ -141,26 +169,30 @@ class BorrowedFrame:
     def decision(self, revision: str, previous: str | None = None) -> DecisionRecipes:
         offsets = self.column(0)
         rows = RecipeRows(len(offsets) - 1, offsets, self.column(1), self.column(2, dtype=np.float32))
-        sections = tuple((SECTIONS[k], n) for k, n in self.column(3, 2).tolist())
+        sections = tuple((SECTIONS[k], n) for k, n in self._pairs(3))
         edges = _Relations(self, self.view.columns[4].size // 16)
         routes = RecipeRoutes(_Actions(self, self.view.columns[5].size // 4))
         observed = (previous, self._observed()) if previous is not None else None
         return DecisionRecipes(revision, rows, sections, edges, routes, native_observed=observed, native_frame=self)
 
     def continuity(self, previous: str, revision: str) -> RecipeContinuity:
-        return RecipeContinuity(
-            previous, revision, tuple((a, b) for a, b in self.column(8, 2).tolist()), tuple(self.column(9).tolist()),
-        )
+        removed = tuple(self.column(9).tolist()) if self.view.columns[9].size else ()
+        return RecipeContinuity(previous, revision, self._pairs(8), removed)
 
     def critic(self, revision: str) -> CriticInputs:
         values = self.column(7, 3)
         if not len(values):
             return CriticInputs(revision, None, None, None, None, None)
-        b0, b1, b2, b3, b4 = np.searchsorted(values[:, 0], (0, 1, 2, 3, 4)).tolist()
-        draw = values[b0:b1]
+        # Rust emits sorted, short queues. Seek boundaries directly in the
+        # strided kind column without allocating NumPy search inputs/results.
+        kinds = memoryview(values[:, 0])
+        b1 = bisect_left(kinds, 1)
+        b2 = bisect_left(kinds, 2, b1)
+        b3 = bisect_left(kinds, 3, b2)
+        draw = values[:b1]
         normal = values[b1:b2]
         elite = values[b2:b3]
-        moves = values[b3:b4]
+        moves = values[b3:bisect_left(kinds, 4, b3)]
         return CriticInputs(
             revision,
             CriticDrawOrder(draw[:, 1], draw[:, 2]) if len(draw) else None,

@@ -7,36 +7,46 @@ pub struct MemoryView {
 }
 
 pub fn memory_view(snapshot: &Value, uid_refs: &HashMap<u64, String>) -> MemoryView {
-    let mut memory = snapshot["memory"]
-        .as_array()
+    let memory = snapshot["memory"].as_array().cloned().unwrap_or_default();
+    let known = snapshot
+        .get("known_draw")
+        .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    project(memory, known, uid_refs)
+}
+
+pub(super) fn project(
+    mut memory: Vec<Value>,
+    known: Vec<Value>,
+    uid_refs: &HashMap<u64, String>,
+) -> MemoryView {
     let mut relations = Vec::new();
     let mut previous: Option<String> = None;
     let mut order = 0usize;
-    if let Some(kd) = snapshot.get("known_draw").and_then(|v| v.as_array()) {
-        for placement in kd {
-            let Some(uid) = placement["uid"].as_u64() else {
-                continue;
-            };
-            let Some(reference) = uid_refs.get(&uid) else {
-                continue;
-            };
-            let mut row = placement.as_object().cloned().unwrap_or_default();
-            row.remove("uid");
-            row.insert("owner_ref".into(), json!(reference));
-            row.insert("draw_order".into(), json!(order));
-            memory.push(Value::Object(row));
-            if let Some(prev) = &previous {
-                relations.push(json!({
-                    "source": prev,
-                    "target": reference,
-                    "role": "known_draw_before"
-                }));
-            }
-            previous = Some(reference.clone());
-            order += 1;
+    for placement in known {
+        let Some(uid) = placement["uid"].as_u64() else {
+            continue;
+        };
+        let Some(reference) = uid_refs.get(&uid) else {
+            continue;
+        };
+        let Value::Object(mut row) = placement else {
+            unreachable!()
+        };
+        row.remove("uid");
+        row.insert("owner_ref".into(), json!(reference));
+        row.insert("draw_order".into(), json!(order));
+        memory.push(Value::Object(row));
+        if let Some(prev) = &previous {
+            relations.push(json!({
+                "source": prev,
+                "target": reference,
+                "role": "known_draw_before"
+            }));
         }
+        previous = Some(reference.clone());
+        order += 1;
     }
     MemoryView { memory, relations }
 }

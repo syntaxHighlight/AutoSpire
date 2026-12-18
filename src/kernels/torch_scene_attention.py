@@ -237,9 +237,8 @@ def training_scene_spans(
     starts: tuple[int, ...], *, width: int, head_width: int, dtype: torch.dtype, device: torch.device,
 ) -> tuple[tuple[int, ...], ...]:
     """Rebase complete scenes for the L4 trunk without subdividing loss or optimizer batches."""
-    # At width 256, the L4 sweep favored ~14k rows over processing ~100k
-    # rows at once. Keep a short tail together with the previous tile.
-    tile = 14 * 1024
+    # The L4 BF16 FFN epilogue covers this tile plus a short merged tail.
+    tile = 28 * 1024
     if (
         starts[-1] <= tile + tile // 4 or width != 256 or head_width != 32 or dtype != torch.bfloat16
         or not PackedSceneAttention.uses_triton(head_width=head_width, dtype=dtype, device=device)

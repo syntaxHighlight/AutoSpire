@@ -17,6 +17,10 @@ def host_workers() -> HostWorkers:
     rust = min(8, max(2, cpus - 4)) if cpus >= 6 else max(1, cpus - 1)
     settle = min(4, max(1, cpus // 3))
     prepare = min(4, cpus // 4) if cpus >= 8 else 1
+    if cpus == 12:
+        # L4 host measurements favour more concurrent settlement now that
+        # the next root is compiled there. Two packers cover both replay slots.
+        settle, prepare = 10, 2
     # Explicit overrides allow controlled sweeps, including oversubscription.
     workers = HostWorkers(
         int(os.environ.get("AUTOSPIRE_RUST_WORKERS", rust)),

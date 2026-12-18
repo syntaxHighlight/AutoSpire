@@ -47,10 +47,9 @@ impl ActionIndex {
         }
         if let Some(pt) = inputs.get("potion_targets").and_then(|v| v.as_array()) {
             for item in pt {
-                if let (Some(slot), Some(tt)) = (
-                    item["slot"].as_i64(),
-                    item["target_type"].as_str(),
-                ) {
+                if let (Some(slot), Some(tt)) =
+                    (item["slot"].as_i64(), item["target_type"].as_str())
+                {
                     index.potion_target.insert(slot, tt.to_owned());
                 }
             }
@@ -65,17 +64,35 @@ impl ActionIndex {
             }
             if let Some(pt) = c.get("potion_targets").and_then(|v| v.as_array()) {
                 for item in pt {
-                    if let (Some(slot), Some(tt)) = (
-                        item["slot"].as_i64(),
-                        item["target_type"].as_str(),
-                    ) {
+                    if let (Some(slot), Some(tt)) =
+                        (item["slot"].as_i64(), item["target_type"].as_str())
+                    {
                         index.potion_target.insert(slot, tt.to_owned());
                     }
                 }
             }
         }
 
-        if let Some(sel) = inputs.get("selection").filter(|v| !v.is_null()) {
+        index.bind_remaining(
+            frame,
+            inputs.get("selection"),
+            deck_len,
+            deck_snapshot,
+            combat_snapshot,
+        )?;
+        Ok(index)
+    }
+
+    fn bind_remaining(
+        &mut self,
+        frame: &Value,
+        selection: Option<&Value>,
+        deck_len: usize,
+        deck_snapshot: Option<&DeckSnapshot>,
+        combat_snapshot: Option<&CombatPilesSnapshot>,
+    ) -> Result<(), String> {
+        let index = self;
+        if let Some(sel) = selection.filter(|v| !v.is_null()) {
             if let (Some(options), Some(cs)) = (
                 sel.get("instances").and_then(|v| v.as_array()),
                 combat_snapshot,
@@ -245,7 +262,7 @@ impl ActionIndex {
             }
         }
 
-        if frame["phase"].as_str() == Some("rewards") && combat.is_none() {
+        if frame["phase"].as_str() == Some("rewards") && frame["combat"].is_null() {
             let mut next_card = deck_len;
             if let Some(legal) = frame.get("legal").and_then(|v| v.as_array()) {
                 for a in legal {
@@ -261,20 +278,99 @@ impl ActionIndex {
                 }
             }
         }
-        Ok(index)
+        Ok(())
     }
 }
 
-pub fn candidate(verb: &str, slot: String, source: Option<String>, target: Option<String>) -> Value {
-    let srcs: Vec<String> = source.into_iter().collect();
-    let tgts: Vec<String> = target.into_iter().collect();
-    json!({
-        "verb": verb,
-        "decoder_slot_ref": slot,
-        "source_refs": srcs,
-        "target_refs": tgts,
-        "effect_coverage": "opaque"
-    })
+#[derive(Clone, Debug)]
+pub(crate) struct Candidate {
+    pub verb: String,
+    pub slot: String,
+    pub source: Option<String>,
+    pub target: Option<String>,
+    pub previews: Option<Vec<Value>>,
+    pub hits: Option<Value>,
+}
+
+impl Candidate {
+    // The diagnostic interface and forced-command evidence retain the full
+    // action, including RandomEnemy's hit count moved out of the previews.
+    pub fn diagnostic(&self) -> Value {
+        let mut action = json!({
+            "verb": self.verb,
+            "decoder_slot_ref": self.slot,
+            "source_refs": self.source.as_slice(),
+            "target_refs": self.target.as_slice(),
+            "effect_coverage": "opaque"
+        });
+        if let Some(previews) = &self.previews {
+            action["public_previews"] = Value::Array(previews.clone());
+        }
+        if let Some(hits) = &self.hits {
+            action["hits"] = hits.clone();
+        }
+        action
+    }
+}
+
+fn candidate(
+    verb: &str,
+    slot: String,
+    source: Option<String>,
+    target: Option<String>,
+) -> Candidate {
+    Candidate {
+        verb: verb.into(),
+        slot,
+        source,
+        target,
+        previews: None,
+        hits: None,
+    }
+}
+
+fn play(
+    source: String,
+    target: Option<String>,
+    attack: bool,
+    random: bool,
+    previews: Option<&[Value]>,
+) -> Result<Candidate, String> {
+    let slot = format!("play:{source}:{}", target.as_deref().unwrap_or("none"));
+    let mut row = candidate("PLAY_CARD", slot, Some(source), target);
+    if attack {
+        let original = previews.ok_or_else(|| {
+            format!(
+                "Missing live attack preview for {}",
+                row.source.as_deref().unwrap()
+            )
+        })?;
+        let mut selected = Vec::new();
+        for preview in original {
+            if let Some(tgt) = &row.target {
+                if !preview["target_refs"]
+                    .as_array()
+                    .is_some_and(|a| a.len() == 1 && a[0] == *tgt)
+                {
+                    continue;
+                }
+            }
+            let mut p = preview.clone();
+            if random {
+                if let Some(hits) = p
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("hits")
+                    .filter(|v| !v.is_null())
+                {
+                    row.hits = Some(hits);
+                }
+            }
+            selected.push(p);
+        }
+        row.previews = Some(selected);
+    }
+    Ok(row)
 }
 
 fn from_action(
@@ -282,9 +378,9 @@ fn from_action(
     position: usize,
     frame: &Value,
     index: &ActionIndex,
-) -> Result<Value, String> {
+    deck_len: usize,
+) -> Result<Candidate, String> {
     let phase = frame["phase"].as_str().unwrap_or("");
-    let deck_len = frame["deck"].as_array().map_or(0, Vec::len);
     if phase == "card_reward" {
         if let Some(obj) = action.as_object() {
             if let Some(rc) = obj.get("reward_card") {
@@ -352,45 +448,22 @@ fn from_action(
             None
         };
         let source = card["ref"].as_str().ok_or("Missing card ref")?.to_owned();
-        let slot = format!(
-            "play:{source}:{}",
-            target.as_deref().unwrap_or("none")
+        let attack = card["card_type"]
+            .as_str()
+            .ok_or_else(|| format!("Missing card type for {source}"))?
+            == "Attack";
+        let random = attack
+            && card["target_type"]
+                .as_str()
+                .ok_or_else(|| format!("Missing target type for {source}"))?
+                == "RandomEnemy";
+        return play(
+            source,
+            target,
+            attack,
+            random,
+            card["public_previews"].as_array().map(Vec::as_slice),
         );
-        let mut row = candidate("PLAY_CARD", slot, Some(source.clone()), target.clone());
-        let card_type = card
-            .get("card_type")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| format!("Missing card type for {source}"))?;
-        if card_type == "Attack" {
-            let orig_previews = card
-                .get("public_previews")
-                .and_then(|v| v.as_array())
-                .ok_or_else(|| format!("Missing live attack preview for {source}"))?;
-            let target_type = card
-                .get("target_type")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| format!("Missing target type for {source}"))?;
-            let mut previews = Vec::new();
-            for orig in orig_previews {
-                if let Some(ref tgt) = target {
-                    let match_tgt = orig["target_refs"]
-                        .as_array()
-                        .is_some_and(|a| a.len() == 1 && a[0].as_str() == Some(tgt.as_str()));
-                    if !match_tgt {
-                        continue;
-                    }
-                }
-                let mut p = orig.as_object().cloned().unwrap_or_default();
-                if target_type == "RandomEnemy" {
-                    if let Some(hits) = p.remove("hits").filter(|v| !v.is_null()) {
-                        row["hits"] = hits;
-                    }
-                }
-                previews.push(Value::Object(p));
-            }
-            row["public_previews"] = Value::Array(previews);
-        }
-        return Ok(row);
     }
     if let Some(b) = obj.get("bundle").and_then(|v| v.as_i64()) {
         let rf = format!("bundle:{b}");
@@ -422,7 +495,12 @@ fn from_action(
             .get(&(col, target_row))
             .cloned()
             .unwrap_or_else(|| format!("map:{col}:{target_row}"));
-        return Ok(candidate("MOVE_TO_NODE", format!("move:{rf}"), Some(rf), None));
+        return Ok(candidate(
+            "MOVE_TO_NODE",
+            format!("move:{rf}"),
+            Some(rf),
+            None,
+        ));
     }
     if obj.contains_key("event") {
         let rf = format!("option:{position}");
@@ -499,7 +577,12 @@ fn from_action(
                 None,
             ));
         }
-        return Ok(candidate("TAKE_REWARD", format!("take:{rf}"), Some(rf), None));
+        return Ok(candidate(
+            "TAKE_REWARD",
+            format!("take:{rf}"),
+            Some(rf),
+            None,
+        ));
     }
     if obj.contains_key("chest_relic") {
         let rf = format!("treasure:{position}");
@@ -561,17 +644,19 @@ pub fn decision_sections(
             index,
         ));
     }
-    let legal = frame["legal"]
-        .as_array()
-        .ok_or("Missing legal actions")?;
+    let legal = frame["legal"].as_array().ok_or("Missing legal actions")?;
     let mut rows = Vec::with_capacity(legal.len());
     let mut seen_slots = HashSet::new();
     for (i, a) in legal.iter().enumerate() {
-        let mut row = from_action(a, i, frame, &index)?;
-        let slot = row["decoder_slot_ref"]
-            .as_str()
-            .unwrap_or("")
-            .to_owned();
+        let mut row = from_action(
+            a,
+            i,
+            frame,
+            &index,
+            frame["deck"].as_array().map_or(0, Vec::len),
+        )?
+        .diagnostic();
+        let slot = row["decoder_slot_ref"].as_str().unwrap_or("").to_owned();
         if !seen_slots.insert(slot) {
             return Err("Ambiguous decoder slots".into());
         }
@@ -586,16 +671,14 @@ pub fn decision_sections(
             .selection_bank
             .as_ref()
             .ok_or("Missing complete independently ordered selection decoder bank")?;
-        let cancelable = index
-            .selection_cancelable
-            .ok_or("Missing cancelability")?;
+        let cancelable = index.selection_cancelable.ok_or("Missing cancelability")?;
         let mut b: Vec<Value> = sb
             .iter()
-            .map(|r| candidate("SELECT_ONE", r.clone(), Some(r.clone()), None))
+            .map(|r| candidate("SELECT_ONE", r.clone(), Some(r.clone()), None).diagnostic())
             .collect();
-        b.push(candidate("FINISH_SELECTION", "stop".into(), None, None));
+        b.push(candidate("FINISH_SELECTION", "stop".into(), None, None).diagnostic());
         if cancelable {
-            b.push(candidate("CANCEL", "cancel".into(), None, None));
+            b.push(candidate("CANCEL", "cancel".into(), None, None).diagnostic());
         }
         Value::Array(b)
     } else {
@@ -610,4 +693,123 @@ pub fn decision_sections(
         },
         index,
     ))
+}
+
+pub(crate) fn training_candidates(
+    decision: &spire_campaign::training::Decision,
+    deck: &DeckSnapshot,
+    piles: &CombatPilesSnapshot,
+) -> Result<(Vec<Candidate>, Value, ActionIndex), String> {
+    use spire_campaign::training::Legal;
+    use sts2_core::cards::{CardType, TargetType};
+
+    let mut index = ActionIndex::default();
+    let bindings = &decision.bindings;
+    let deck_len = deck.deck_refs.len();
+    index.bind_remaining(
+        &decision.room_facts,
+        bindings.selection.as_ref(),
+        deck_len,
+        Some(deck),
+        Some(piles),
+    )?;
+    let mut rows = Vec::with_capacity(decision.legal.len());
+    let enemy = |i: usize| {
+        bindings
+            .enemy_refs
+            .get(i)
+            .cloned()
+            .ok_or_else(|| format!("Missing enemy ref for {i}"))
+    };
+    for (position, action) in decision.legal.iter().enumerate() {
+        let row = match *action {
+            Legal::Play(i, target) => {
+                let card = bindings
+                    .hand
+                    .get(i)
+                    .ok_or_else(|| format!("Missing hand card for {i}"))?;
+                play(
+                    card.reference.clone(),
+                    target.map(enemy).transpose()?,
+                    card.card_type == CardType::Attack,
+                    card.target_type == TargetType::Random,
+                    card.public_previews.as_deref(),
+                )?
+            }
+            Legal::EndTurn => candidate("END_TURN", "end_turn".into(), None, None),
+            Legal::Potion(slot, target) => {
+                let source = format!("potion:{slot}");
+                let mut destination = target.map(enemy).transpose()?;
+                if destination.is_none() && decision.phase == "combat" {
+                    let mode = bindings
+                        .potion_targets
+                        .iter()
+                        .find(|(s, _)| usize::from(*s) == slot)
+                        .ok_or_else(|| format!("Missing potion target mode for {slot}"))?
+                        .1;
+                    if mode == "Self" {
+                        destination = Some("player".into());
+                    }
+                }
+                candidate(
+                    "USE_POTION",
+                    format!("use:{source}:{}", destination.as_deref().unwrap_or("none")),
+                    Some(source),
+                    destination,
+                )
+            }
+            Legal::Discard(slot) => {
+                let source = format!("potion:{slot}");
+                candidate(
+                    "DISCARD_POTION",
+                    format!("discard:{source}"),
+                    Some(source),
+                    None,
+                )
+            }
+            Legal::Travel(col, floor) => {
+                let source = format!("map:{col}:{floor}");
+                candidate("MOVE_TO_NODE", format!("move:{source}"), Some(source), None)
+            }
+            Legal::Select(i) | Legal::Deck(i) => {
+                let source = if matches!(action, Legal::Select(_)) {
+                    index.selection_by_option.get(&i)
+                } else {
+                    index.selection_by_deck.get(&i)
+                }
+                .ok_or_else(|| format!("Missing selection reference for {action:?}"))?;
+                candidate("SELECT_ONE", source.clone(), Some(source.clone()), None)
+            }
+            Legal::Confirm => candidate("FINISH_SELECTION", "stop".into(), None, None),
+            Legal::Room => from_action(
+                &decision.room_facts["legal"][position],
+                position,
+                &decision.room_facts,
+                &index,
+                deck_len,
+            )?,
+        };
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        return Err("Independent decision has no legal actions".into());
+    }
+    let mut slots = ahash::AHashSet::with_capacity(rows.len());
+    if !rows.iter().all(|row| slots.insert(&row.slot)) {
+        return Err("Ambiguous decoder slots".into());
+    }
+    let selection = if decision.phase == "card_select" {
+        crate::sim::selection::context(
+            &index,
+            bindings
+                .selection
+                .as_ref()
+                .ok_or("Missing buffered selector or its decoder bank")?,
+            rows.iter().any(|row| row.verb == "FINISH_SELECTION"),
+            rows.iter().any(|row| row.verb == "CANCEL"),
+        )?
+    } else {
+        Value::Null
+    };
+    Ok((rows, selection, index))
 }

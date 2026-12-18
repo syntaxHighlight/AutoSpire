@@ -14,7 +14,7 @@ logitSoftcap: 15.0      # 动作打分软截断 C*tanh(z/C)，防止策略过度
 
 # 实体配方嵌入。缩小词表宽度时，聚合后投影到公共场景宽度。
 # embeddingWidth: 192         # 默认跟随 width
-# embeddingPrecision: float32 # float32 或 bfloat16，控制查表聚合和可选投影
+# embeddingPrecision: float32 # float32 或 bfloat16，控制查表聚合，CUDA BF16 场景的实体投影采用 BF16
 
 # 各历史槽独立递推，共享 MinGRU 权重，经 RMSNorm + Linear 投影输出 width 维给场景。
 historySlots: 4               # 历史读出 token 数

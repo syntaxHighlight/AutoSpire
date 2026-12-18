@@ -105,24 +105,24 @@ pub(crate) fn routes(
     Some(())
 }
 
-#[cfg(feature = "python")]
-pub(crate) fn routes_vec(
+pub(crate) fn append_routes(
     frame: &Frame,
     layout: Option<&Layout>,
     symbols: &Symbols,
     ordinal: Option<usize>,
-) -> Option<Vec<i32>> {
+    out: &mut Vec<i32>,
+) -> Option<()> {
     let count = if ordinal.is_some() {
         1
     } else {
         frame.operations.len()
     };
-    let capacity = frame.operands.len();
-    let mut out = vec![0i32; 5 + count + 3 * capacity];
-    routes(frame, layout, symbols, ordinal, &mut out)?;
-    let used = 5 + count + 3 * out[..5].iter().sum::<i32>() as usize;
-    out.truncate(used);
-    Some(out)
+    let start = out.len();
+    out.resize(start + 5 + count + 3 * frame.operands.len(), 0);
+    routes(frame, layout, symbols, ordinal, &mut out[start..])?;
+    let used = 5 + count + 3 * out[start..start + 5].iter().sum::<i32>() as usize;
+    out.truncate(start + used);
+    Some(())
 }
 
 pub(crate) type ActionKinds<'a> = [(&'a [i32], &'a [i32], &'a [i32]); 5];
@@ -238,6 +238,19 @@ pub(crate) fn select_indices<T: Copy + TryInto<usize>>(
     rows: &Rows,
     selected: &[T],
 ) -> Option<Box<[u32]>> {
+    let mut data = Vec::new();
+    append_indices(rows, selected, &mut data, std::convert::identity)?;
+    Some(data.into_boxed_slice())
+}
+
+// Write straight into the destination column. The scene uses signed words,
+// while standalone CSR allocations use u32. Preserve all coefficient bits.
+pub(crate) fn append_indices<T: Copy + TryInto<usize>, Word: Copy>(
+    rows: &Rows,
+    selected: &[T],
+    out: &mut Vec<Word>,
+    word: impl Fn(u32) -> Word,
+) -> Option<()> {
     let row_count = rows.offsets.len().checked_sub(1)?;
     let mut total = 0u32;
     for &index in selected {
@@ -248,8 +261,11 @@ pub(crate) fn select_indices<T: Copy + TryInto<usize>>(
         total = total.checked_add(rows.offsets[i + 1] - rows.offsets[i])?;
     }
     let offset_count = selected.len() + 1;
-    let mut data = vec![0u32; offset_count + 2 * total as usize].into_boxed_slice();
-    let (offsets, terms) = data.split_at_mut(offset_count);
+    let start = out.len();
+    let words = offset_count + 2 * total as usize;
+    out.reserve_exact(words);
+    out.resize(start + words, word(0));
+    let (offsets, terms) = out[start..].split_at_mut(offset_count);
     let (ids, weights) = terms.split_at_mut(total as usize);
     let mut ends = offsets[1..].iter_mut();
     let mut cursor = 0usize;
@@ -257,14 +273,19 @@ pub(crate) fn select_indices<T: Copy + TryInto<usize>>(
         let i = index.try_into().ok()?;
         let source = rows.offsets[i] as usize..rows.offsets[i + 1] as usize;
         let end = cursor + source.len();
-        ids[cursor..end].copy_from_slice(&rows.indices[source.clone()]);
-        for (dst, weight) in weights[cursor..end].iter_mut().zip(&rows.weights[source]) {
-            *dst = weight.to_bits();
+        for (dst, &id) in ids[cursor..end]
+            .iter_mut()
+            .zip(&rows.indices[source.clone()])
+        {
+            *dst = word(id);
         }
-        *ends.next()? = end as u32;
+        for (dst, weight) in weights[cursor..end].iter_mut().zip(&rows.weights[source]) {
+            *dst = word(weight.to_bits());
+        }
+        *ends.next()? = word(end as u32);
         cursor = end;
     }
-    Some(data)
+    Some(())
 }
 
 #[cfg(feature = "python")]
@@ -275,6 +296,23 @@ pub(crate) fn select_rows_raw(frame: &Published, selected: &[i32]) -> Option<(us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actor_rows_append_after_routes_without_changing_coefficient_bits() {
+        let rows = Rows {
+            offsets: vec![0, 1, 1, 3],
+            indices: vec![u32::MAX, 6, 7],
+            weights: vec![-0., 1., -2.],
+        };
+        let mut data = vec![4, 5];
+        append_indices(&rows, &[2, 1, 0, 0], &mut data, u32::cast_signed).unwrap();
+        assert_eq!(&data[..11], &[4, 5, 0, 2, 2, 3, 4, 6, 7, -1, -1]);
+        assert_eq!(
+            &data[11..],
+            &[1f32, -2., -0., -0.].map(|x| x.to_bits().cast_signed())
+        );
+        assert!(append_indices(&rows, &[-1], &mut data, u32::cast_signed).is_none());
+    }
 
     #[test]
     fn history_preserves_order_repetitions_and_coefficient_bits() {

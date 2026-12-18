@@ -300,6 +300,10 @@ class RecipeActor:
 
     @property
     def batch_wait_seconds(self) -> float:
+        # Once a full quorum is no longer possible, avoid paying the
+        # high-concurrency collection delay on every remaining draw.
+        if self._producers < self._min_batch <= min(self._width, self._concurrency or 0):
+            return min(0.002, self._wait_seconds)
         return self._wait_seconds
 
     def _build_root_inputs(
@@ -742,40 +746,30 @@ class RecipeActor:
 
                 max_width = max(1, min(self._width, self._producers))
                 min_batch = min(max_width, self._min_batch)
-                first = next(iter(self._pending.values()))
-                deadline = first.queued + self._wait_seconds
-                del first
+                remaining = None
+                all_ready = False
+                if not (packing or ready):
+                    # The next replay keeps the head request's deadline even
+                    # during sampling. Deeper buffers only take full batches.
+                    deadline = next(iter(self._pending.values())).queued + self.batch_wait_seconds
+                    remaining = deadline - perf_counter()
+                    if sampling is not None:
+                        # A game awaiting its draw cannot enqueue another root.
+                        all_ready = len(self._pending) + len(sampling.batch) == self._producers
 
-                if (sampling is not None or ready or packing) and not stopping:
-                    # GPU is busy: only prefetch once enough requests have coalesced
-                    # for a healthy batch (or work_limit is hit). Never fire a narrow
-                    # timeout batch while the GPU is occupied.
-                    if len(self._pending) >= min_batch:
-                        ids = self._take(max_width, float("inf"))
-                        trigger = "full_width"
-                    else:
-                        ids = self._take(max_width, float("-inf"))
-                        trigger = "work_limit"
+                if len(self._pending) >= min_batch or all_ready:
+                    ids = self._take(max_width, float("inf"))
+                    trigger = "full_width"
+                elif stopping or (remaining is not None and remaining <= 0):
+                    ids = self._take(max_width, float("inf"))
+                    trigger = "wait_timeout"
+                else:
+                    ids = self._take(max_width, float("-inf"))
+                    trigger = "work_limit"
                     if not ids:
                         if self._event_gen == gen:
-                            self._cond.wait()
+                            self._cond.wait(timeout=remaining)
                         continue
-                else:
-                    # GPU is idle: single-anchor (N_min, T_max) policy.
-                    remaining = deadline - perf_counter()
-                    if len(self._pending) >= min_batch:
-                        ids = self._take(max_width, float("inf"))
-                        trigger = "full_width"
-                    elif stopping or remaining <= 0:
-                        ids = self._take(max_width, float("inf"))
-                        trigger = "wait_timeout"
-                    else:
-                        ids = self._take(max_width, float("-inf"))
-                        trigger = "work_limit"
-                        if not ids:
-                            if self._event_gen == gen:
-                                self._cond.wait(timeout=remaining)
-                            continue
                 job, trigger = self._pack_pending_locked(ids, min_batch, trigger)
                 if job is not None:
                     packing.append((job, trigger))

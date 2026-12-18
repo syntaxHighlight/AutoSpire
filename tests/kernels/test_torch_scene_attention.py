@@ -33,9 +33,9 @@ def test_training_scene_spans_keep_whole_scenes_and_merge_short_tail(monkeypatch
     spans = partial(
         torch_scene_attention.training_scene_spans, width=256, head_width=32, dtype=torch.bfloat16, device=_GPU_DEVICE,
     )
-    starts = (0, 9000, 14335, 14337, 20000, 30000, 31000)
-    assert spans(starts) == ((0, 9000, 14335, 14337), (0, 5663, 15663, 16663))
-    assert spans((0, 20000, 20001)) == ((0, 20000), (0, 1))
+    starts = (0, 18000, 28671, 28673, 40000, 60000, 62000)
+    assert spans(starts) == ((0, 18000, 28671, 28673), (0, 11327, 31327, 33327))
+    assert spans((0, 40000, 40001)) == ((0, 40000), (0, 1))
     assert spans(starts, dtype=torch.float32) == (starts,)
     assert spans(starts, device=torch.device("cpu")) == (starts,)
 

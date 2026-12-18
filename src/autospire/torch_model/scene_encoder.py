@@ -19,6 +19,7 @@ from autospire.representation.symbols import RELATIONS, validate_symbols
 from kernels.actor import use_scene_kernels
 from kernels.torch_device import DeviceColumns, to_device
 
+from .frozen_weights import FrozenLinear
 from .layers import policy_linear, policy_norm, select_rows, sinusoidal_positions
 
 _FOLD_KIND_IDS = {kind: idx for idx, kind in enumerate(LEAF_FOLD_KINDS)}
@@ -117,6 +118,7 @@ class PreparedScene:
     owner: tuple[int, int, int] | None
     maps: list[tuple[int, int, int, int]]
     relations: tuple[int, int, int, int, int, int, int] | None
+    map_rows: int | None = None
 
 
 def static_map_capacity(rows: int) -> int:
@@ -164,7 +166,8 @@ def pad_scene(
     boundaries live in the caller's gather plan and action routes.
     """
     shape = _scene_bucket(rows)
-    if (scene.starts[-1] >= rows or len(scene.folds) > len(shape.folds) or len(scene.maps) > len(shape.maps)
+    if (scene.map_rows is not None or scene.starts[-1] >= rows
+            or len(scene.folds) > len(shape.folds) or len(scene.maps) > len(shape.maps)
             or (scene.owner is not None and scene.owner[2] > _OWNER_TAGS)):
         return None
     assert shape.owner is not None and shape.relations is not None
@@ -214,21 +217,25 @@ class SceneEncoder(nn.Module):
         self._sinusoidal_cache: torch.Tensor | None = None
         scale = width**-0.5
         self.relation_embeddings = nn.Embedding(len(relation_ids), width)
-        self.relation_source = nn.Linear(width, width, bias=False)
-        self.relation_target = nn.Linear(width, width, bias=False)
+        self.relation_source = FrozenLinear(width, width, bias=False)
+        self.relation_target = FrozenLinear(width, width, bias=False)
         self.reverse_relation_bias = nn.Parameter(torch.randn(width) * scale)
         self.relation_position = nn.Parameter(torch.randn(width) * scale)
         self.owner_tag_weight = nn.Parameter(torch.randn(width) * scale)
         # Single shared fold projection with per-kind FiLM modulation collapses up to 10 GEMMs/depth into 1.
-        self.fold_projection = nn.Linear(width, width, bias=False)
+        self.fold_projection = FrozenLinear(width, width, bias=False)
         self.fold_kind_scale = nn.Embedding(len(LEAF_FOLD_KINDS), width)
         self.fold_kind_bias = nn.Embedding(len(LEAF_FOLD_KINDS), width)
         with torch.no_grad():
             self.fold_kind_scale.weight.zero_()
             self.fold_kind_bias.weight.zero_()
-        self.map_up = nn.Linear(width, width, bias=False)
-        self.map_down = nn.Linear(width, width, bias=False)
+        self.map_up = FrozenLinear(width, width, bias=False)
+        self.map_down = FrozenLinear(width, width, bias=False)
         self.output_norm = nn.RMSNorm(width, eps=1e-5)
+
+    @property
+    def projections(self) -> tuple[FrozenLinear, ...]:
+        return self.fold_projection, self.map_up, self.map_down, self.relation_source, self.relation_target
 
     def precompile(self, layout: SceneEncoding) -> None:
         """Pre-pack a scene's edge arrays on CPU worker threads before GPU batching."""
@@ -392,6 +399,28 @@ class SceneEncoder(nn.Module):
                 packed_weights = np.concatenate(parts)
         return PreparedScene(starts, indices, lengths, packed_weights, sizes, fold_specs, owner_spec, map_specs, rel_spec)
 
+    def prepare_training(self, layouts: Sequence[SceneEncoding]) -> PreparedScene:
+        """Keep sparse multi-hop propagation off unrelated rows of the learner slab."""
+        scene = self.prepare(layouts)
+        total = scene.starts[-1]
+        if len(scene.maps) < 2 or scene.lengths[scene.maps[0][0]] * 4 > total:
+            return scene
+        # Hop zero contains all later endpoints. Relocate each shared column
+        # once, retaining the original edge order and degree normalization.
+        assert scene.indices is not None
+        offsets = tuple(accumulate(scene.lengths, initial=0))
+        first, second = scene.maps[0][:2]
+        present = np.zeros(total, dtype=np.bool_)
+        present[scene.indices[offsets[first]:offsets[second + 1]]] = True
+        rows = np.flatnonzero(present)
+        local = np.empty(total, dtype=np.int64)
+        local[rows] = np.arange(len(rows))
+        indices = np.concatenate((scene.indices, rows))
+        for col in {col for hop in scene.maps for col in hop[:2]}:
+            endpoints = indices[offsets[col]:offsets[col + 1]]
+            endpoints[:] = local[endpoints]
+        return replace(scene, indices=indices, lengths=[*scene.lengths, len(rows)], map_rows=len(scene.lengths))
+
     def encode_prepared(
         self, prepared: PreparedScene, entities: torch.Tensor, columns: DeviceColumns | None = None,
     ) -> tuple[torch.Tensor, tuple[int, ...]]:
@@ -414,8 +443,9 @@ class SceneEncoder(nn.Module):
         if not self.relation_embeddings.num_embeddings:
             rel_spec = None
 
-        # Stay in FP32 across all message-passing stages to avoid repeated BF16 round-trip rounding.
+        # Keep the accumulated messages in FP32. CUDA projections alone use the scene dtype.
         dtype = entities.dtype
+        projection_dtype = dtype if entities.is_cuda else torch.float32
 
         fused = use_scene_kernels(device) and total_rows > 0
         cur = entities.float()
@@ -433,12 +463,13 @@ class SceneEncoder(nn.Module):
                         cur, int_t[i_tgt], kind_idx, flt_t[f_pos], self.fold_kind_scale.weight, rel_pos_w,
                     )
                     cur = _triton_actor.scatter_silu(
-                        cur, policy_linear(self.fold_projection, inputs), int_t[i_src], flt_t[f_scale],
+                        cur, policy_linear(self.fold_projection, inputs.to(projection_dtype)), int_t[i_src], flt_t[f_scale],
                         kinds=kind_idx, bias=self.fold_kind_bias.weight,
                     )
                     continue
                 order = 1.0 + self.fold_kind_scale(kind_idx).float() + flt_t[f_pos][:, None] * rel_pos_w
-                projected = policy_linear(self.fold_projection, select_rows(cur, int_t[i_tgt]) * order)
+                inputs = select_rows(cur, int_t[i_tgt]) * order
+                projected = policy_linear(self.fold_projection, inputs.to(projection_dtype))
                 messages = F.silu(projected + self.fold_kind_bias(kind_idx).float())
                 cur = cur + _scatter_weighted(total_rows, int_t[i_src], messages, flt_t[f_scale], width)
 
@@ -454,26 +485,33 @@ class SceneEncoder(nn.Module):
                 weighted = table * self.owner_tag_weight.float()
                 cur = cur.index_add(0, int_t[i_rows], select_rows(weighted, int_t[i_tags]))
 
+        full = cur
+        if prepared.map_rows is not None:
+            cur = select_rows(full, int_t[prepared.map_rows])
         for i_p, i_c, f_ps, f_cs in map_specs:
             p_idx, c_idx = int_t[i_p], int_t[i_c]
+            up = policy_linear(self.map_up, select_rows(cur, c_idx).to(projection_dtype))
+            down = policy_linear(self.map_down, select_rows(cur, p_idx).to(projection_dtype))
             if fused:
                 cur = _triton_actor.scatter_silu(
-                    cur, policy_linear(self.map_up, select_rows(cur, c_idx)), p_idx, flt_t[f_ps],
-                    down=policy_linear(self.map_down, select_rows(cur, p_idx)), children=c_idx, child_scale=flt_t[f_cs],
+                    cur, up, p_idx, flt_t[f_ps], down=down, children=c_idx, child_scale=flt_t[f_cs],
                 )
                 continue
-            up_msg = F.silu(policy_linear(self.map_up, select_rows(cur, c_idx))) * flt_t[f_ps][:, None]
-            down_msg = F.silu(policy_linear(self.map_down, select_rows(cur, p_idx))) * flt_t[f_cs][:, None]
-            update = torch.zeros((total_rows, width), dtype=torch.float32, device=device)
+            up_msg = F.silu(up.float()) * flt_t[f_ps][:, None]
+            down_msg = F.silu(down.float()) * flt_t[f_cs][:, None]
+            update = torch.zeros_like(cur)
             update.index_add_(0, torch.cat((p_idx, c_idx), dim=0), torch.cat((up_msg, down_msg), dim=0))
             cur = cur + update
+        if prepared.map_rows is not None:
+            cur = full.index_copy(0, int_t[prepared.map_rows], cur)
 
         if fused:
             residual = None
             if rel_spec is not None:
                 i_src, i_tgt, i_kind, f_pos, f_ss, f_ts, _ = rel_spec
+                inputs = cur.to(projection_dtype)
                 residual = _triton_actor.relations(
-                    policy_linear(self.relation_source, cur), policy_linear(self.relation_target, cur),
+                    policy_linear(self.relation_source, inputs), policy_linear(self.relation_target, inputs),
                     int_t[i_src], int_t[i_tgt], int_t[i_kind], flt_t[f_pos], flt_t[f_ss], flt_t[f_ts],
                     self.relation_embeddings.weight, self.relation_position, self.reverse_relation_bias,
                 )
@@ -483,9 +521,11 @@ class SceneEncoder(nn.Module):
             i_src, i_tgt, i_kind, f_pos, f_ss, f_ts, edge_count = rel_spec
             src_idx, tgt_idx, kind_idx = int_t[i_src], int_t[i_tgt], int_t[i_kind]
             bias = self.relation_embeddings(kind_idx).float() + flt_t[f_pos][:, None] * self.relation_position.float()
-            if total_rows <= 2 * edge_count:
-                all_src = policy_linear(self.relation_source, cur)
-                all_tgt = policy_linear(self.relation_target, cur)
+            if projection_dtype == torch.bfloat16 or total_rows <= 2 * edge_count:
+                # Accumulate repeated endpoints before rounding their projection gradients.
+                inputs = cur.to(projection_dtype)
+                all_src = policy_linear(self.relation_source, inputs).float()
+                all_tgt = policy_linear(self.relation_target, inputs).float()
                 fwd_sum = select_rows(all_src, src_idx) + select_rows(all_tgt, tgt_idx)
                 bwd_sum = select_rows(all_src, tgt_idx) + select_rows(all_tgt, src_idx)
             else:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ctypes as ct
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import NDArray
@@ -39,8 +39,6 @@ def action_routes(
     *,
     ordinal: int | None = None,
 ) -> ActionRoutes | None:
-    from autospire.representation.recipe_steps import ActionRoutes, OperandRoutes
-
     frame = decision.native_frame
     if (
         frame is None
@@ -49,26 +47,29 @@ def action_routes(
         or (role_ids is not _ROLES and role_ids != _ROLES)
     ):
         return None
-    layout = None
     if ordinal is None:
-        if scene is None or scene._native is None or encoding is not scene.actor_encoding():
+        if scene is None or (native := scene._native) is None or native.frame is not frame or encoding is not native.actor:
             return None
-        layout = scene._native.ptr
-    elif ordinal < 0:
+        return native.actions
+    if ordinal < 0:
         raise RecipeError("Invalid settled action ordinal")
-    assert decision.routes is not None
-    count = 1 if ordinal is not None else len(decision.routes.actions)
     ext = load_native_extension(frame._lib._name)
     try:
         buffer = ext.action_routes(
-            int(frame.view.owner), int(layout or 0),
-            _OPERATIONS["travel"], _ROLES["row"], _ROLES["col"],
-            -1 if ordinal is None else ordinal,
+            int(frame.view.owner), 0, _OPERATIONS["travel"], _ROLES["row"], _ROLES["col"], ordinal,
         )
     except ValueError as exc:
         raise RecipeError(str(exc)) from exc
     buffer.setflags(write=False)
-    cursor = 5 + count
+    return route_columns(buffer)
+
+
+def route_columns(buffer: NDArray[np.int32]) -> ActionRoutes:
+    from autospire.representation.recipe_steps import ActionRoutes, OperandRoutes
+
+    sizes = buffer[:5].tolist()
+    cursor = buffer.size - 3 * sum(sizes)
+    operations = buffer[5:cursor]
     empty = OperandRoutes((), (), ())
 
     def group(size: int) -> OperandRoutes:
@@ -79,8 +80,8 @@ def action_routes(
         cursor += 3 * size
         return OperandRoutes(buffer[start:start + size], buffer[start + size:start + 2 * size], buffer[start + 2 * size:cursor])
 
-    row, preview, scalar, category, position = map(group, buffer[:5].tolist())
-    return ActionRoutes(buffer[5:5 + count], row, scalar, category, position, preview, _native=buffer)
+    row, preview, scalar, category, position = map(group, sizes)
+    return ActionRoutes(operations, row, scalar, category, position, preview, _native=buffer)
 
 
 def compact_actions(routes: ActionRoutes) -> NDArray[np.int32] | None:
@@ -100,17 +101,16 @@ def compact_actions(routes: ActionRoutes) -> NDArray[np.int32] | None:
     return data.astype(np.int32)
 
 
+def selected_row_columns(csr: NDArray[np.uint32], count: int) -> RecipeRows:
+    end = count + 1
+    split = end + (csr.size - end) // 2
+    return RecipeRows(count, csr[:end], csr[end:split], csr[split:].view(np.float32))
+
+
 def selected_rows_from_raw(
     frame: BorrowedFrame, data: int, size: int, count: int,
 ) -> RecipeRows:
-    buffer: Any = (ct.c_uint32 * size).from_address(data)
-    buffer.owner = frame
-    raw = memoryview(buffer).toreadonly()
-    terms = (size - count - 1) // 2
-    offsets = np.frombuffer(raw, dtype=np.uint32, count=count + 1)
-    indices = np.frombuffer(raw, dtype=np.uint32, count=terms, offset=offsets.nbytes)
-    weights = np.frombuffer(raw, dtype=np.float32, offset=offsets.nbytes + indices.nbytes)
-    return RecipeRows(count, offsets, indices, weights)
+    return selected_row_columns(frame.array(data, 4 * size, np.uint32), count)
 
 
 def select_rows(decision: DecisionRecipes, rows: NDArray[np.int32]) -> RecipeRows | None:

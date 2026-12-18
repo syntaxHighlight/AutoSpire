@@ -1,4 +1,4 @@
-"""FP32 minGRU recurrence with CUDA Triton kernel and portable parallel prefix scan."""
+"""MinGRU recurrence with FP32 carry and projection-precision sequence storage."""
 
 from __future__ import annotations
 
@@ -52,14 +52,22 @@ class _PortableAffineScan(torch.autograd.Function):
 
 
 def affine_scan(gate: torch.Tensor, candidate: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
-    """Return FP32 hidden ``[batch, time, width]`` from FP32 projected inputs."""
+    """Return hidden [batch, time, width] in the projection dtype."""
+    return affine_scan_with_carry(gate, candidate, state)[0]
+
+
+def affine_scan_with_carry(
+    gate: torch.Tensor, candidate: torch.Tensor, state: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the sequence and the unrounded final carry for the next online step."""
     if gate.ndim != 3 or any(size < 1 for size in gate.shape):
         raise ValueError("affine scan requires nonempty [batch, time, width] projections")
     if candidate.shape != gate.shape or state.shape != (gate.shape[0], gate.shape[2]):
         raise ValueError("affine scan candidate/state shapes must match projections")
-    if any(value.dtype != torch.float32 for value in (gate, candidate, state)):
-        raise ValueError("affine scan projections and state must be FP32")
+    if gate.dtype not in (torch.float32, torch.bfloat16) or candidate.dtype != gate.dtype or state.dtype != torch.float32:
+        raise ValueError("affine scan requires matching FP32 or BF16 projections and an FP32 state")
     if gate.device.type == "cuda" and os.environ.get("AUTOSPIRE_CUDA_TRITON_KERNELS", "1") != "0":
         from kernels._triton_cuda import triton_affine_scan
         return triton_affine_scan(gate, candidate, state)
-    return _PortableAffineScan.apply(gate, candidate, state)
+    hidden = _PortableAffineScan.apply(gate.float(), candidate.float(), state)
+    return hidden.to(gate.dtype), hidden[:, -1]

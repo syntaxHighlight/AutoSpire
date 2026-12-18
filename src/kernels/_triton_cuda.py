@@ -81,6 +81,100 @@ def swiglu(projected: torch.Tensor) -> torch.Tensor:
     return _SwiGLU.apply(x) if torch.is_grad_enabled() else _SwiGLU.forward(None, x)
 
 
+@triton.jit
+def _linear_swiglu(
+    X, Weight, Bias, Projected, Out, M, K: tl.constexpr, D: tl.constexpr,
+    BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
+):
+    rows = tl.program_id(0) * BM + tl.arange(0, BM)
+    cols = tl.program_id(1) * BN + tl.arange(0, BN)
+    gate = tl.full((BM, BN), 0., tl.float32)
+    up = tl.full((BM, BN), 0., tl.float32)
+    for block in range(K // BK):
+        k = block * BK + tl.arange(0, BK)
+        x = tl.load(X + rows[:, None] * K + k[None, :], rows[:, None] < M, 0.)
+        w = cols[None, :] * K + k[:, None]
+        gate = tl.dot(x, tl.load(Weight + w, cols[None, :] < D, 0.), gate)
+        up = tl.dot(x, tl.load(Weight + w + D * K, cols[None, :] < D, 0.), up)
+
+    # Match the bias and SiLU roundings of separate BF16 addmm and SwiGLU.
+    # The backward pass needs both halves, but forward never reloads them.
+    g = (gate + tl.load(Bias + cols, cols < D, 0.)[None, :]).to(tl.bfloat16)
+    u = (up + tl.load(Bias + cols + D, cols < D, 0.)[None, :]).to(tl.bfloat16)
+    pos = rows[:, None] * D * 2 + cols[None, :]
+    mask = (rows[:, None] < M) & (cols[None, :] < D)
+    tl.store(Projected + pos, g, mask)
+    tl.store(Projected + pos + D, u, mask)
+    value = g.to(tl.float32)
+    silu = (value * tl.sigmoid(value)).to(tl.bfloat16)
+    tl.store(Out + rows[:, None] * D + cols[None, :], silu * u, mask)
+
+
+@triton.jit
+def _swiglu_projection_bwd(
+    Grad, Weight, Projected, DZ, DB, M, K: tl.constexpr, D: tl.constexpr,
+    BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
+):
+    # Fuse the input gradient of the output projection with the SwiGLU
+    # derivative. Each tile also contributes one FP32 bias partial per column.
+    rows = tl.program_id(0) * BM + tl.arange(0, BM)
+    cols = tl.program_id(1) * BN + tl.arange(0, BN)
+    acc = tl.full((BM, BN), 0., tl.float32)
+    for block in range(K // BK):
+        k = block * BK + tl.arange(0, BK)
+        grad = tl.load(Grad + rows[:, None] * K + k[None, :], rows[:, None] < M, 0.)
+        w = tl.load(Weight + k[:, None] * D + cols[None, :], cols[None, :] < D, 0.)
+        acc = tl.dot(grad, w, acc)
+
+    pos = rows[:, None] * D * 2 + cols[None, :]
+    mask = (rows[:, None] < M) & (cols[None, :] < D)
+    gate = tl.load(Projected + pos, mask, 0.).to(tl.float32)
+    up = tl.load(Projected + pos + D, mask, 0.).to(tl.float32)
+    dy = acc.to(tl.bfloat16).to(tl.float32)
+    sig = tl.sigmoid(gate)
+    product = (dy * up).to(tl.bfloat16).to(tl.float32)
+    dg = (product * sig * (1. + gate * (1. - sig))).to(tl.bfloat16)
+    du = (dy * (gate * sig).to(tl.bfloat16).to(tl.float32)).to(tl.bfloat16)
+    tl.store(DZ + pos, dg, mask)
+    tl.store(DZ + pos + D, du, mask)
+    partial = DB + tl.program_id(0) * D * 2 + cols
+    tl.store(partial, tl.sum(dg.to(tl.float32), axis=0), cols < D)
+    tl.store(partial + D, tl.sum(du.to(tl.float32), axis=0), cols < D)
+
+
+class _TrainingFFN(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx: Any, x, wi, bi, wo, bo):
+        rows, width = x.shape
+        hidden = wi.shape[0] // 2
+        projected = x.new_empty((rows, 2 * hidden))
+        out = x.new_empty((rows, hidden))
+        grid = (triton.cdiv(rows, 128), triton.cdiv(hidden, 64))
+        _linear_swiglu[grid](x, wi, bi, projected, out, rows, width, hidden, 128, 64, 32, num_warps=8, num_stages=3)
+        ctx.save_for_backward(x, wi, wo, projected, out)
+        return torch.nn.functional.linear(out, wo, bo)
+
+    @staticmethod
+    def backward(ctx: Any, *grads: Any) -> tuple[torch.Tensor, ...]:
+        x, wi, wo, projected, out = ctx.saved_tensors
+        dy = grads[0].contiguous()
+        rows, width = dy.shape
+        hidden = wo.shape[1]
+        grid = (triton.cdiv(rows, 128), triton.cdiv(hidden, 32))
+        dz = torch.empty_like(projected)
+        db = dy.new_empty((grid[0], 2 * hidden), dtype=torch.float32)
+        _swiglu_projection_bwd[grid](
+            dy, wo, projected, dz, db, rows, width, hidden, 128, 32, 32, num_warps=4, num_stages=3,
+        )
+        return dz @ wi, dz.T @ x, db.sum(0).to(dy.dtype), dy.T @ out, dy.sum(0)
+
+
+def training_ffn(
+    x: torch.Tensor, wi: torch.Tensor, bi: torch.Tensor, wo: torch.Tensor, bo: torch.Tensor,
+) -> torch.Tensor:
+    return _TrainingFFN.apply(x, wi, bi, wo, bo)
+
+
 def _next_pow2_ge16(value: int) -> int:
     n = 16
     while n < value:
@@ -89,12 +183,12 @@ def _next_pow2_ge16(value: int) -> int:
 
 
 # ---------------------------------------------------------------------------
-# 1. MinGRU FP32 affine scan (vectorized BLOCK_D=128 coalesced warps)
+# 1. MinGRU affine scan with FP32 carry and FP32 adjoint
 # ---------------------------------------------------------------------------
 
 @triton.jit
 def _trace_affine_fwd_kernel(
-    g_ptr, c_ptr, s_ptr, h_ptr,
+    g_ptr, c_ptr, s_ptr, h_ptr, final_ptr, saved_ptr,
     T, D,
     BLOCK_D: tl.constexpr, INTERLEAVED: tl.constexpr = False,
 ):
@@ -108,13 +202,17 @@ def _trace_affine_fwd_kernel(
     for t in range(T):
         idx = base + t * D
         proj_idx = 2 * idx - offs_d if INTERLEAVED else idx
-        g = tl.load(g_ptr + proj_idx, mask=mask, other=0.0)
-        c = tl.load(c_ptr + proj_idx, mask=mask, other=0.0)
+        g = tl.load(g_ptr + proj_idx, mask=mask, other=0.0).to(tl.float32)
+        c = tl.load(c_ptr + proj_idx, mask=mask, other=0.0).to(tl.float32)
         a = tl.sigmoid(-g)
         z = tl.sigmoid(g)
         p = tl.where(c >= 0.0, c + 0.5, tl.sigmoid(c))
         h = z * p + a * h
         tl.store(h_ptr + idx, h, mask=mask)
+        if saved_ptr is not None:
+            tl.store(saved_ptr + idx, h, mask=mask)
+    if final_ptr is not None:
+        tl.store(final_ptr + s_idx, h, mask=mask)
 
 
 def advance_interleaved(projected: torch.Tensor, initial: torch.Tensor) -> torch.Tensor:
@@ -130,7 +228,7 @@ def advance_interleaved(projected: torch.Tensor, initial: torch.Tensor) -> torch
         return hidden
     projected = projected.contiguous()
     _trace_affine_fwd_kernel[(batch, triton.cdiv(width, 128))](
-        projected, projected[..., width:], initial.contiguous(), hidden,
+        projected, projected[..., width:], initial.contiguous(), hidden, None, None,
         steps, width, BLOCK_D=128, INTERLEAVED=True,
     )
     return hidden
@@ -138,10 +236,10 @@ def advance_interleaved(projected: torch.Tensor, initial: torch.Tensor) -> torch
 
 @triton.jit
 def _trace_affine_bwd_kernel(
-    g_ptr, c_ptr, s_ptr, h_ptr, dh_ptr,
+    g_ptr, c_ptr, s_ptr, h_ptr, dh_ptr, dfinal_ptr,
     dg_ptr, dc_ptr, ds_ptr,
     T, D,
-    BLOCK_D: tl.constexpr,
+    BLOCK_D: tl.constexpr, INTERLEAVED: tl.constexpr,
 ):
     pid_b = tl.program_id(0)
     pid_d = tl.program_id(1)
@@ -149,20 +247,26 @@ def _trace_affine_bwd_kernel(
     mask = offs_d < D
     s_idx = pid_b * D + offs_d
     adj = tl.zeros([BLOCK_D], dtype=tl.float32)
+    if dfinal_ptr is not None:
+        adj = tl.load(dfinal_ptr + s_idx, mask=mask, other=0.0)
     base = pid_b * T * D + offs_d
     for rev in range(T):
         t = T - 1 - rev
         idx = base + t * D
-        g = tl.load(g_ptr + idx, mask=mask, other=0.0)
-        c = tl.load(c_ptr + idx, mask=mask, other=0.0)
-        dh = tl.load(dh_ptr + idx, mask=mask, other=0.0)
-        prev = tl.load(s_ptr + s_idx, mask=mask, other=0.0) if t == 0 else tl.load(h_ptr + idx - D, mask=mask, other=0.0)
+        proj_idx = 2 * idx - offs_d if INTERLEAVED else idx
+        g = tl.load(g_ptr + proj_idx, mask=mask, other=0.0).to(tl.float32)
+        c = tl.load(c_ptr + proj_idx, mask=mask, other=0.0).to(tl.float32)
+        if t == 0:
+            prev = tl.load(s_ptr + s_idx, mask=mask, other=0.0)
+        else:
+            prev = tl.load(h_ptr + idx - D, mask=mask, other=0.0).to(tl.float32)
         a = tl.sigmoid(-g)
         z = tl.sigmoid(g)
         sig_c = tl.sigmoid(c)
         pos = c >= 0.0
         p = tl.where(pos, c + 0.5, sig_c)
-        adj = adj + dh
+        if dh_ptr is not None:
+            adj += tl.load(dh_ptr + idx, mask=mask, other=0.0).to(tl.float32)
         dg = adj * z * a * (p - prev)
         dc = adj * z * tl.where(pos, 1.0, sig_c * (1.0 - sig_c))
         tl.store(dg_ptr + idx, dg, mask=mask)
@@ -175,36 +279,49 @@ class _TritonAffineScan(torch.autograd.Function):
     @staticmethod
     def forward(
         ctx: Any, gate: torch.Tensor, candidate: torch.Tensor, state: torch.Tensor,
-    ) -> torch.Tensor:
-        g = gate.contiguous()
-        c = candidate.contiguous()
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        batch, steps, width = gate.shape
+        # The two chunks of a fused gate/candidate projection share one row stride.
+        interleaved = gate.stride() == candidate.stride() == (steps * 2 * width, 2 * width, 1)
+        g, c = (gate, candidate) if interleaved else (gate.contiguous(), candidate.contiguous())
         s = state.contiguous()
-        batch, steps, width = g.shape
-        hidden = torch.empty_like(g)
+        hidden = g.new_empty(g.shape)
+        final = torch.empty_like(s)
+        # The gate VJP subtracts the previous carry from the candidate. Saving
+        # a rounded carry can cancel a small but representable derivative.
+        saved = g.new_empty(g.shape, dtype=torch.float32) if ctx is not None and g.dtype == torch.bfloat16 else None
         block_d = 128
         _trace_affine_fwd_kernel[(batch, triton.cdiv(width, block_d))](
-            g, c, s, hidden, steps, width, BLOCK_D=block_d,
+            g, c, s, hidden, final, saved, steps, width, BLOCK_D=block_d, INTERLEAVED=interleaved,
         )
-        ctx.save_for_backward(g, c, s, hidden)
-        return hidden
+        if ctx is not None:
+            ctx.interleaved = interleaved
+            ctx.set_materialize_grads(False)
+            ctx.save_for_backward(g, c, s, hidden if saved is None else saved)
+        return hidden, final
 
     @staticmethod
     def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        (grad_output,) = grad_outputs
+        grad_output, grad_final = grad_outputs
         g, c, s, hidden = ctx.saved_tensors
-        dh = grad_output.to(torch.float32).contiguous()
+        dh = grad_output.contiguous() if grad_output is not None else None
+        dfinal = grad_final.contiguous() if grad_final is not None else None
         batch, steps, width = g.shape
-        dg = torch.empty_like(g)
-        dc = torch.empty_like(c)
+        dg = g.new_empty(g.shape)
+        dc = c.new_empty(c.shape)
         ds = torch.empty_like(s)
         block_d = 128
         _trace_affine_bwd_kernel[(batch, triton.cdiv(width, block_d))](
-            g, c, s, hidden, dh, dg, dc, ds, steps, width, BLOCK_D=block_d,
+            g, c, s, hidden, dh, dfinal, dg, dc, ds, steps, width, BLOCK_D=block_d, INTERLEAVED=ctx.interleaved,
         )
         return dg, dc, ds
 
 
-def triton_affine_scan(gate: torch.Tensor, candidate: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
+def triton_affine_scan(
+    gate: torch.Tensor, candidate: torch.Tensor, state: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if not torch.is_grad_enabled() or not (gate.requires_grad or candidate.requires_grad or state.requires_grad):
+        return _TritonAffineScan.forward(None, gate, candidate, state)
     return _TritonAffineScan.apply(gate, candidate, state)
 
 

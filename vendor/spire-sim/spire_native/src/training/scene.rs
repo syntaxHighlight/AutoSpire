@@ -17,6 +17,7 @@ pub(crate) struct Symbols {
     highlight: i32,
     owners: [i32; 5],
     folds: [i32; 11],
+    routes: super::routes::Symbols,
 }
 
 type Edge = [i32; 4];
@@ -408,6 +409,11 @@ mod tests {
         highlight: 9,
         owners: [10, 11, 12, 13, 14],
         folds: [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
+        routes: crate::training::routes::Symbols {
+            travel: 26,
+            row: 27,
+            col: 28,
+        },
     };
 
     #[test]

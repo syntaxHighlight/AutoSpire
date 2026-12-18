@@ -4,10 +4,11 @@ use crate::sim::phase_entities::phase_entities;
 use crate::sim::public_cards::{combat_piles, deck, DeckSnapshot};
 use crate::sim::public_items::owned as owned_items;
 use crate::sim::public_memory::memory_view;
-use crate::sim::training_actions::decision_sections;
+use crate::sim::training_actions::{decision_sections, training_candidates, Candidate};
 use crate::sim::{ADAPTER, GAME};
 use ahash::AHashSet;
 use serde_json::{json, Map, Value};
+use spire_campaign::training::CriticRow;
 use spire_campaign::{handle, init_registries, Campaign};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -138,7 +139,11 @@ fn serialize_maps_comma_joined(maps: &[Map<String, Value>]) -> Vec<u8> {
     buf
 }
 
-fn build_static_deck(snap: &DeckSnapshot, clean_assets: Option<&EncAssets>) -> Arc<StaticDeck> {
+fn build_static_deck(
+    snap: &DeckSnapshot,
+    clean_assets: Option<&EncAssets>,
+    serialize: bool,
+) -> Arc<StaticDeck> {
     let mut entities_maps = Vec::with_capacity(snap.entities.len());
     let mut pile_summary = None;
     let mut card_refs = AHashSet::new();
@@ -153,16 +158,26 @@ fn build_static_deck(snap: &DeckSnapshot, clean_assets: Option<&EncAssets>) -> A
             let et = cm.get("entity_type").and_then(|v| v.as_str()).unwrap_or("");
             if et == "card" && cm.get("zone").and_then(|v| v.as_str()) == Some("deck") {
                 card_count += 1;
-                if let Some(rf) = cm.get("ref").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                if let Some(rf) = cm
+                    .get("ref")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
                     card_refs.insert(rf.to_owned());
                 }
-            } else if et == "pile_summary" && cm.get("zone").and_then(|v| v.as_str()) == Some("deck") {
+            } else if et == "pile_summary"
+                && cm.get("zone").and_then(|v| v.as_str()) == Some("deck")
+            {
                 pile_summary = Some(cm.clone());
             }
             entities_maps.push(cm);
         }
     }
-    let entities_json = serialize_maps_comma_joined(&entities_maps);
+    let entities_json = if serialize {
+        serialize_maps_comma_joined(&entities_maps)
+    } else {
+        Vec::new()
+    };
     Arc::new(StaticDeck {
         entities_maps,
         pile_summary,
@@ -172,7 +187,11 @@ fn build_static_deck(snap: &DeckSnapshot, clean_assets: Option<&EncAssets>) -> A
     })
 }
 
-fn build_static_map(map_val: &Value, clean_assets: Option<&EncAssets>) -> Arc<StaticMap> {
+fn build_static_map(
+    map_val: &Value,
+    clean_assets: Option<&EncAssets>,
+    serialize: bool,
+) -> Arc<StaticMap> {
     let mut entities_maps = Vec::new();
     let mut node_refs = AHashSet::new();
     if let Some(arr) = map_val.get("entities").and_then(|v| v.as_array()) {
@@ -185,7 +204,11 @@ fn build_static_map(map_val: &Value, clean_assets: Option<&EncAssets>) -> Arc<St
                     m.clone()
                 };
                 if cm.get("entity_type").and_then(|v| v.as_str()) == Some("map_node") {
-                    if let Some(rf) = cm.get("ref").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    if let Some(rf) = cm
+                        .get("ref")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
                         node_refs.insert(rf.to_owned());
                     }
                 }
@@ -197,7 +220,9 @@ fn build_static_map(map_val: &Value, clean_assets: Option<&EncAssets>) -> Arc<St
     let mut rel_maps = Vec::new();
     if let Some(arr) = map_val.get("relations").and_then(|v| v.as_array()) {
         relations.reserve(arr.len());
-        rel_maps.reserve(arr.len());
+        if serialize {
+            rel_maps.reserve(arr.len());
+        }
         for rv in arr {
             if let (Some(s), Some(t), Some(r)) = (
                 rv.get("source").and_then(|v| v.as_str()),
@@ -205,6 +230,9 @@ fn build_static_map(map_val: &Value, clean_assets: Option<&EncAssets>) -> Arc<St
                 rv.get("role").and_then(|v| v.as_str()),
             ) {
                 relations.push((s.to_owned(), t.to_owned(), r.to_owned()));
+                if !serialize {
+                    continue;
+                }
                 let mut m = Map::new();
                 m.insert("role".into(), json!(r));
                 m.insert("source".into(), json!(s));
@@ -213,8 +241,16 @@ fn build_static_map(map_val: &Value, clean_assets: Option<&EncAssets>) -> Arc<St
             }
         }
     }
-    let entities_json = serialize_maps_comma_joined(&entities_maps);
-    let relations_json = serialize_maps_comma_joined(&rel_maps);
+    let entities_json = if serialize {
+        serialize_maps_comma_joined(&entities_maps)
+    } else {
+        Vec::new()
+    };
+    let relations_json = if serialize {
+        serialize_maps_comma_joined(&rel_maps)
+    } else {
+        Vec::new()
+    };
     Arc::new(StaticMap {
         unique_id: STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed),
         entities_maps,
@@ -272,6 +308,8 @@ pub struct NativeTrainingEngine {
     pub episode_id: String,
     pub last_decision_id: Option<String>,
     pub last_candidates: Option<Vec<Value>>,
+    training_candidates: Option<Arc<Vec<Candidate>>>,
+    training_future: Arc<Vec<CriticRow>>,
     // Section cache (avoids rebuilding deck/map/future on unchanged steps)
     deck_ver: Option<u64>,
     deck_cache: Option<DeckSnapshot>,
@@ -303,6 +341,8 @@ impl NativeTrainingEngine {
             episode_id: String::new(),
             last_decision_id: None,
             last_candidates: None,
+            training_candidates: None,
+            training_future: Default::default(),
             deck_ver: None,
             deck_cache: None,
             deck_static: None,
@@ -343,7 +383,7 @@ impl NativeTrainingEngine {
         Value::Object(m)
     }
 
-    fn request_packet(&mut self, mut req: Value, project_critic: bool) -> Result<Value, String> {
+    fn request_packet(&mut self, mut req: Value) -> Result<Value, String> {
         self.activate();
         if let Some(obj) = req.as_object_mut() {
             obj.insert("observation".into(), json!("training"));
@@ -358,7 +398,8 @@ impl NativeTrainingEngine {
                 if self.deck_ver != Some(dv) {
                     let raw_deck = packet["deck"].as_array().ok_or("Missing deck in packet")?;
                     let mut snap = deck(raw_deck)?;
-                    self.deck_static = Some(build_static_deck(&snap, self.clean_assets.as_deref()));
+                    self.deck_static =
+                        Some(build_static_deck(&snap, self.clean_assets.as_deref(), true));
                     if let Some(ref assets) = self.clean_assets {
                         for ent in &mut snap.entities {
                             if let Some(m) = ent.as_object() {
@@ -373,7 +414,8 @@ impl NativeTrainingEngine {
             if let Some(mv) = versions.get("map").and_then(|v| v.as_u64()) {
                 if self.map_ver != Some(mv) {
                     let mut mc = packet["map"].clone();
-                    self.map_static = Some(build_static_map(&mc, self.clean_assets.as_deref()));
+                    self.map_static =
+                        Some(build_static_map(&mc, self.clean_assets.as_deref(), true));
                     if let Some(ref assets) = self.clean_assets {
                         if let Some(arr) = mc.get_mut("entities").and_then(|v| v.as_array_mut()) {
                             for ent in arr.iter_mut() {
@@ -396,13 +438,7 @@ impl NativeTrainingEngine {
                     packet.get_mut("privileged").and_then(|v| v.as_array_mut()),
                     self.future_cache.as_ref(),
                 ) {
-                    if project_critic {
-                        // Only the training column encoder uses this projection.
-                        // Retain the original per-act offsets, including gaps.
-                        priv_arr.extend(crate::training::frame::critic_future(fut).cloned());
-                    } else {
-                        priv_arr.extend(fut.iter().cloned());
-                    }
+                    priv_arr.extend(fut.iter().cloned());
                 }
             }
         } else {
@@ -422,9 +458,14 @@ impl NativeTrainingEngine {
         self.version += 1;
         self.last_decision_id = None;
         self.last_candidates = None;
+        self.training_candidates = None;
     }
 
-    fn build_public_and_legal(&self, packet: &Value, completed_map: bool) -> Result<(Value, Value), String> {
+    fn build_public_and_legal(
+        &self,
+        packet: &Value,
+        completed_map: bool,
+    ) -> Result<(Value, Value), String> {
         let deck_snap = if let Some(ds) = &self.deck_cache {
             ds
         } else {
@@ -679,7 +720,11 @@ impl NativeTrainingEngine {
         ))
     }
 
-    fn assemble_split(&mut self, mut packet: Value, executed: Option<Value>) -> Result<SplitFrame, String> {
+    fn assemble_split(
+        &mut self,
+        mut packet: Value,
+        executed: Option<Value>,
+    ) -> Result<SplitFrame, String> {
         let core = &packet["core"];
         let terminal = core["phase"].as_str() == Some("terminal");
         let (public, legal, deck_pos, map_pos, map_rel_pos, deck_arc, map_arc) = if terminal {
@@ -694,7 +739,15 @@ impl NativeTrainingEngine {
             )
         } else {
             let (p, l, dp, mp, mrp) = self.build_split_public_and_legal(&mut packet, false)?;
-            (p, l, dp, mp, mrp, self.deck_static.clone(), self.map_static.clone())
+            (
+                p,
+                l,
+                dp,
+                mp,
+                mrp,
+                self.deck_static.clone(),
+                self.map_static.clone(),
+            )
         };
 
         let mut route = Map::new();
@@ -768,10 +821,25 @@ impl NativeTrainingEngine {
             }
         }
         frame.insert("events".into(), Value::Array(events));
+        let enemies = self.enemy_evidence();
+        Ok(SplitFrame {
+            frame: Value::Object(frame),
+            enemies,
+            deck: deck_arc,
+            map: map_arc,
+            deck_insert_pos: deck_pos,
+            map_insert_pos: map_pos,
+            map_rel_insert_pos: map_rel_pos,
+        })
+    }
+
+    fn enemy_evidence(&self) -> EnemyEvidence {
         // Exactly the projection used by actors_public::public_creatures.
         // A retained corpse (e.g. Illusion) still occupies a public position.
         let mut enemies = EnemyEvidence::default();
-        if let Some(combat) = self.current.as_ref()
+        if let Some(combat) = self
+            .current
+            .as_ref()
             .filter(|c| c.game.phase() == sts2_core::Phase::Combat)
             .and_then(|c| c.game.combat.as_ref())
         {
@@ -784,18 +852,15 @@ impl NativeTrainingEngine {
                 }
             }
         }
-        Ok(SplitFrame {
-            frame: Value::Object(frame),
-            enemies,
-            deck: deck_arc,
-            map: map_arc,
-            deck_insert_pos: deck_pos,
-            map_insert_pos: map_pos,
-            map_rel_insert_pos: map_rel_pos,
-        })
+        enemies
     }
 
-    pub fn reset_split(&mut self, character: &str, seed: &str, ascension: u8) -> Result<SplitFrame, String> {
+    pub fn reset_split(
+        &mut self,
+        character: &str,
+        seed: &str,
+        ascension: u8,
+    ) -> Result<SplitFrame, String> {
         let ch = if character.starts_with("CHARACTER.") {
             character.to_owned()
         } else {
@@ -809,23 +874,16 @@ impl NativeTrainingEngine {
             "ascension": ascension,
             "value_boundaries": self.record_value_boundaries
         });
-        let packet = self.request_packet(req, false)?;
+        let packet = self.request_packet(req)?;
         self.new_episode(None, ascension);
         self.assemble_split(packet, None)
     }
 
     pub fn step_index_split(&mut self, index: usize) -> Result<SplitFrame, String> {
-        self.step_split(index, false)
-    }
-
-    pub(crate) fn step_training(&mut self, index: usize) -> Result<SplitFrame, String> {
-        self.step_split(index, true)
-    }
-
-    fn step_split(&mut self, index: usize, project_critic: bool) -> Result<SplitFrame, String> {
-        let executed = if let (Some(dec_id), Some(cands)) =
-            (self.last_decision_id.as_deref(), self.last_candidates.as_deref())
-        {
+        let executed = if let (Some(dec_id), Some(cands)) = (
+            self.last_decision_id.as_deref(),
+            self.last_candidates.as_deref(),
+        ) {
             let cand = cands.get(index).ok_or("Candidate index out of range")?;
             let mut action = cand.as_object().cloned().unwrap_or_default();
             let cref = action.remove("candidate_ref").unwrap_or(Value::Null);
@@ -839,7 +897,7 @@ impl NativeTrainingEngine {
         } else {
             return Err("No active decision frame".into());
         };
-        let packet = self.request_packet(json!({"cmd": "step", "index": index}), project_critic)?;
+        let packet = self.request_packet(json!({"cmd": "step", "index": index}))?;
         self.version += 1;
         self.last_decision_id = None;
         self.last_candidates = None;
@@ -853,9 +911,7 @@ impl NativeTrainingEngine {
         encounter: Option<&str>,
         fresh_seed: Option<u64>,
     ) -> Result<SplitFrame, String> {
-        let asc = save["spire_standalone"]["ascension"]
-            .as_u64()
-            .unwrap_or(10) as u8;
+        let asc = save["spire_standalone"]["ascension"].as_u64().unwrap_or(10) as u8;
         let mut req = json!({
             "cmd": mode,
             "save": save,
@@ -878,7 +934,7 @@ impl NativeTrainingEngine {
         let packet = handle(&mut self.current, &mut self.slots, &req)?;
         if let Some(raw_deck) = packet.get("deck").and_then(|v| v.as_array()) {
             let mut snap = deck(raw_deck)?;
-            self.deck_static = Some(build_static_deck(&snap, self.clean_assets.as_deref()));
+            self.deck_static = Some(build_static_deck(&snap, self.clean_assets.as_deref(), true));
             if let Some(ref assets) = self.clean_assets {
                 for ent in &mut snap.entities {
                     if let Some(m) = ent.as_object() {
@@ -890,7 +946,7 @@ impl NativeTrainingEngine {
         }
         if let Some(m) = packet.get("map") {
             let mut mc = m.clone();
-            self.map_static = Some(build_static_map(&mc, self.clean_assets.as_deref()));
+            self.map_static = Some(build_static_map(&mc, self.clean_assets.as_deref(), true));
             if let Some(ref assets) = self.clean_assets {
                 if let Some(arr) = mc.get_mut("entities").and_then(|v| v.as_array_mut()) {
                     for ent in arr.iter_mut() {
@@ -925,15 +981,16 @@ impl NativeTrainingEngine {
             "ascension": ascension,
             "value_boundaries": self.record_value_boundaries
         });
-        let packet = self.request_packet(req, false)?;
+        let packet = self.request_packet(req)?;
         self.new_episode(None, ascension);
         self.assemble(&packet, None)
     }
 
     pub fn step_index(&mut self, index: usize) -> Result<Value, String> {
-        let executed = if let (Some(dec_id), Some(cands)) =
-            (self.last_decision_id.as_deref(), self.last_candidates.as_deref())
-        {
+        let executed = if let (Some(dec_id), Some(cands)) = (
+            self.last_decision_id.as_deref(),
+            self.last_candidates.as_deref(),
+        ) {
             let cand = cands.get(index).ok_or("Candidate index out of range")?;
             let mut action = cand.as_object().cloned().unwrap_or_default();
             let cref = action.remove("candidate_ref").unwrap_or(Value::Null);
@@ -947,7 +1004,7 @@ impl NativeTrainingEngine {
         } else {
             return Err("No active decision frame".into());
         };
-        let packet = self.request_packet(json!({"cmd": "step", "index": index}), false)?;
+        let packet = self.request_packet(json!({"cmd": "step", "index": index}))?;
         self.version += 1;
         self.last_decision_id = None;
         self.last_candidates = None;
@@ -1010,9 +1067,7 @@ impl NativeTrainingEngine {
             .and_then(|v| v.as_array())
             .ok_or("Missing deck in value_map packet")?;
         let deck_snap = deck(raw_deck)?;
-        let map_snap = packet
-            .get("map")
-            .ok_or("Missing map in value_map packet")?;
+        let map_snap = packet.get("map").ok_or("Missing map in value_map packet")?;
         let completed_map = packet["core"]["legal"]
             .as_array()
             .is_none_or(|a| a.is_empty());
@@ -1051,9 +1106,7 @@ impl NativeTrainingEngine {
         encounter: Option<&str>,
         fresh_seed: Option<u64>,
     ) -> Result<Value, String> {
-        let asc = save["spire_standalone"]["ascension"]
-            .as_u64()
-            .unwrap_or(10) as u8;
+        let asc = save["spire_standalone"]["ascension"].as_u64().unwrap_or(10) as u8;
         let mut req = json!({
             "cmd": mode,
             "save": save,
@@ -1100,5 +1153,331 @@ impl NativeTrainingEngine {
             }));
         }
         self.assemble(&packet, None)
+    }
+}
+
+/// A transient view for the numerical encoder. Published fields remain
+/// heterogeneous, as required by the installed vocabulary. The command,
+/// boundary, candidates, static versions and Critic never use a JSON packet.
+#[derive(Default)]
+pub(crate) struct TrainingObservation {
+    pub victory: Option<bool>,
+    pub in_combat: bool,
+    pub entities: Vec<Map<String, Value>>,
+    pub relations: Vec<Value>,
+    pub selection: Value,
+    pub candidates: Arc<Vec<Candidate>>,
+    pub events: Vec<Value>,
+    pub enemies: EnemyEvidence,
+    pub deck: Option<Arc<StaticDeck>>,
+    pub map: Option<Arc<StaticMap>>,
+    pub deck_insert_pos: usize,
+    pub map_insert_pos: usize,
+    pub map_rel_insert_pos: usize,
+    pub critic: Vec<CriticRow>,
+    pub future: Arc<Vec<CriticRow>>,
+}
+
+impl NativeTrainingEngine {
+    pub(crate) fn reset_training(
+        &mut self,
+        character: &str,
+        seed: &str,
+        ascension: u8,
+    ) -> Result<TrainingObservation, String> {
+        // Retire the previous decision even if campaign initialization fails.
+        self.training_candidates = None;
+        self.last_candidates = None;
+        self.last_decision_id = None;
+        let ch = if character.starts_with("CHARACTER.") {
+            character.to_owned()
+        } else {
+            format!("CHARACTER.{}", character.to_uppercase())
+        };
+        self.current = Some(Campaign::reset_training(
+            &ch,
+            seed,
+            ascension,
+            self.record_value_boundaries,
+        )?);
+        self.new_episode(None, ascension);
+        self.training_observation()
+    }
+
+    pub(crate) fn step_training(&mut self, index: usize) -> Result<TrainingObservation, String> {
+        // Taking the gate before advance also retires it on simulator failure.
+        let previous = self
+            .training_candidates
+            .take()
+            .ok_or("No active decision frame")?;
+        let action = previous.get(index).ok_or("Candidate index out of range")?;
+        let decision = self.decisions;
+        self.current
+            .as_mut()
+            .ok_or("No active campaign")?
+            .advance_training(index)?;
+        self.version += 1;
+        let mut observation = self.training_observation()?;
+        // Only a settlement involving a forced command retains events.
+        if previous.len() == 1 || observation.candidates.len() == 1 {
+            let mut event = json!({
+                "type": "candidate_executed",
+                "decision_id": format!("{}:{decision}", self.episode_id),
+                "state_version": self.version - 1,
+                "candidate_ref": format!("c{index}"),
+            });
+            event["action"] = action.diagnostic();
+            observation.events.insert(0, event);
+        }
+        Ok(observation)
+    }
+
+    fn training_observation(&mut self) -> Result<TrainingObservation, String> {
+        let campaign = self.current.as_ref().unwrap();
+        let mut events = campaign.training_events()?;
+        for event in &mut events {
+            let notice = event.as_object_mut().unwrap();
+            if let Some(number) = notice.remove("number").and_then(|v| v.as_u64()) {
+                let abs = self.encounter_base + number;
+                self.encounters = self.encounters.max(abs);
+                notice.insert(
+                    "encounter_id".into(),
+                    format!("{}:encounter:{abs}", self.episode_id).into(),
+                );
+            }
+        }
+        if campaign.game.phase() == sts2_core::Phase::RunOver {
+            return Ok(TrainingObservation {
+                victory: Some(campaign.game.run_state.player_won),
+                events,
+                ..Default::default()
+            });
+        }
+
+        let versions = campaign.training_versions(self.privileged);
+        if self.deck_ver != Some(versions.deck) {
+            let snapshot = deck(&campaign.training_deck())?;
+            self.deck_static = Some(build_static_deck(&snapshot, None, false));
+            self.deck_cache = Some(snapshot);
+            self.deck_ver = Some(versions.deck);
+        }
+        if self.map_ver != Some(versions.map) {
+            self.map_static = Some(build_static_map(&campaign.training_map(), None, false));
+            self.map_ver = Some(versions.map);
+        }
+        let deck = self.deck_cache.as_ref().unwrap();
+        let offset = deck.deck_refs.len();
+        let decision = campaign.training_decision(offset)?;
+        let piles = crate::sim::public_cards::training_piles(
+            spire_campaign::cards_public::training_piles(&campaign.game),
+            offset,
+            &decision.bindings.hand,
+        )?;
+        let (candidates, selection, index) = training_candidates(&decision, deck, &piles)?;
+        let candidates = Arc::new(candidates);
+        let mut observation = TrainingObservation {
+            events,
+            in_combat: campaign.game.phase() == sts2_core::Phase::Combat,
+            enemies: self.enemy_evidence(),
+            deck: self.deck_static.clone(),
+            map: self.map_static.clone(),
+            deck_insert_pos: 1,
+            selection,
+            candidates: candidates.clone(),
+            ..Default::default()
+        };
+        let mut actors = campaign.training_actors().into_iter();
+        let player = actors.next().ok_or("Missing player")?;
+        let fields = |entity| {
+            let Value::Object(fields) = entity else {
+                unreachable!()
+            };
+            fields
+        };
+        observation.entities.push(fields(player));
+        if candidates.len() == 1 {
+            // Only visibility evidence is required between published endpoints.
+            observation.entities.extend(actors.map(fields));
+            observation.map_insert_pos = observation.entities.len();
+        } else {
+            let phase = crate::sim::phase_entities::project(
+                decision.phase,
+                offset,
+                &decision.room_facts,
+                decision.bindings.selection.as_ref(),
+                &piles,
+                &decision.room_inputs,
+                &index,
+            )?;
+            let (memory, known) = campaign.training_memory();
+            let mem = crate::sim::public_memory::project(memory, known, &piles.uid_refs);
+            let owned = crate::sim::public_items::training_owned(&campaign.game);
+            observation.entities.extend(
+                piles
+                    .entities
+                    .into_iter()
+                    .chain(actors)
+                    .chain(owned)
+                    .map(fields),
+            );
+            observation.map_insert_pos = observation.entities.len();
+            observation
+                .entities
+                .extend(phase.entities.into_iter().chain(mem.memory).map(fields));
+            observation.map_rel_insert_pos = piles.relations.len();
+            observation.relations = piles.relations;
+            observation.relations.extend(mem.relations);
+            observation.relations.extend(phase.relations);
+            if let Some(version) = versions.future {
+                if self.future_ver != Some(version) {
+                    self.training_future = Arc::new(
+                        campaign
+                            .training_future()
+                            .into_iter()
+                            .filter(crate::training::frame::critic_future)
+                            .collect(),
+                    );
+                    self.future_ver = Some(version);
+                }
+                observation.critic = campaign.training_critic()?;
+                observation.future = self.training_future.clone();
+            }
+        }
+        self.decisions += 1;
+        self.training_candidates = Some(candidates);
+        Ok(observation)
+    }
+}
+
+#[cfg(test)]
+mod training_tests {
+    use super::*;
+
+    #[test]
+    fn claws_binds_deck_instances_while_the_original_room_remains_active() {
+        use sts2_content::cards::spec_index::card_pod_from_id;
+        use sts2_core::{cards::CardId, runstate::PendingClawsSelection};
+        let mut engine = NativeTrainingEngine::new(false);
+        engine.reset_training("SILENT", "GRP-97730-3-2", 0).unwrap();
+        let state = &mut engine.current.as_mut().unwrap().game.run_state;
+        let maul = card_pod_from_id(CardId::Maul, false).unwrap();
+        state.pending_claws_selection = Some(PendingClawsSelection {
+            candidates: vec![(1, maul), (3, maul)],
+            selected: vec![0],
+            max_count: 2,
+        });
+        let observed = engine.training_observation().unwrap();
+        let source = &engine.deck_cache.as_ref().unwrap().deck_refs[3];
+        assert_eq!(observed.candidates[0].verb, "SELECT_ONE");
+        assert_eq!(observed.candidates[0].source.as_ref(), Some(source));
+        assert_eq!(observed.candidates[1].verb, "FINISH_SELECTION");
+    }
+
+    #[test]
+    fn native_decisions_match_diagnostic_projection_through_settlement() {
+        let mut direct = NativeTrainingEngine::new(true);
+        let mut diagnostic = NativeTrainingEngine::new(true);
+        let mut observed = direct.reset_training("SILENT", "GRP-97730-3-2", 0).unwrap();
+        let mut reference = diagnostic
+            .reset_split("SILENT", "GRP-97730-3-2", 0)
+            .unwrap();
+        let mut phases = AHashSet::new();
+        let mut forced = false;
+        for step in 0..2048 {
+            assert_eq!(direct.version, diagnostic.version);
+            let frame = &reference.frame;
+            let public = &frame["public"];
+            phases.insert(public["phase"].as_str().unwrap().to_owned());
+            let candidates = frame["legal"]["candidates"].as_array().unwrap();
+            assert_eq!(observed.candidates.len(), candidates.len(), "step {step}");
+            for (index, (row, expected)) in observed.candidates.iter().zip(candidates).enumerate() {
+                let mut action = row.diagnostic();
+                action["candidate_ref"] = json!(format!("c{index}"));
+                assert_eq!(&action, expected, "step {step} action {index}");
+            }
+            assert_eq!(observed.enemies.active, reference.enemies.active);
+            assert_eq!(observed.enemies.removed, reference.enemies.removed);
+            assert_eq!(observed.enemies.encounter, reference.enemies.encounter);
+            assert_eq!(observed.victory, public["outcome"]["victory"].as_bool());
+            if forced || candidates.len() == 1 {
+                let events = frame["events"]
+                    .to_string()
+                    .replace(&diagnostic.episode_id, &direct.episode_id);
+                assert_eq!(json!(observed.events).to_string(), events);
+            }
+            if observed.victory.is_some() {
+                break;
+            }
+            forced = candidates.len() == 1;
+            let player = &public["entities"][0];
+            assert_eq!(&observed.entities[0], player.as_object().unwrap());
+            assert_eq!(
+                observed.in_combat,
+                player["round"].is_number() || public["phase"] == "combat"
+            );
+            assert_eq!(observed.selection, public["selection_context"]);
+            let (deck, map) = (
+                observed.deck.as_ref().unwrap(),
+                observed.map.as_ref().unwrap(),
+            );
+            assert!(
+                deck.entities_json.is_empty()
+                    && map.entities_json.is_empty()
+                    && map.relations_json.is_empty()
+            );
+            assert_eq!(
+                deck.entities_maps,
+                reference.deck.as_ref().unwrap().entities_maps
+            );
+            assert_eq!(
+                map.entities_maps,
+                reference.map.as_ref().unwrap().entities_maps
+            );
+            assert_eq!(map.relations, reference.map.as_ref().unwrap().relations);
+            if !forced {
+                let expected: Vec<_> = public["entities"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .chain(public["memory"].as_array().unwrap())
+                    .collect();
+                assert_eq!(observed.entities.len(), expected.len(), "step {step}");
+                for (row, entity) in observed.entities.iter().zip(expected) {
+                    assert_eq!(row, entity.as_object().unwrap(), "step {step}");
+                }
+                assert_eq!(observed.relations, *public["relations"].as_array().unwrap());
+                assert_eq!(observed.map_insert_pos, reference.map_insert_pos);
+                assert_eq!(observed.map_rel_insert_pos, reference.map_rel_insert_pos);
+                let critic: Vec<_> = observed.critic.iter().chain(observed.future.iter()).map(|item|
+                    json!({"kind":item.kind,"symbol":item.symbol,"act":item.act,"order":item.order})).collect();
+                let expected: Vec<_> = frame["privileged"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| match row["kind"].as_str().unwrap() {
+                        "event" | "boss" | "ancient" => false,
+                        "normal" | "elite" => row["order"].as_u64().unwrap() < 3,
+                        _ => true,
+                    })
+                    .cloned()
+                    .collect();
+                assert_eq!(critic, expected);
+            }
+            observed = direct.step_training(0).unwrap();
+            reference = diagnostic.step_index_split(0).unwrap();
+        }
+        for phase in [
+            "event",
+            "map",
+            "card_select",
+            "combat",
+            "rewards",
+            "shop",
+            "rest_site",
+            "treasure",
+            "terminal",
+        ] {
+            assert!(phases.contains(phase), "missing {phase} in {phases:?}");
+        }
     }
 }

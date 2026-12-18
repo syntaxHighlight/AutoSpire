@@ -17,7 +17,7 @@ curriculum:
 
 rolloutConcurrency: 128
 rolloutBatchSize: 64
-rolloutBatchWaitMilliseconds: 2
+rolloutBatchWaitMilliseconds: 4
 rolloutBatchWorkLimit: 65536
 onlineMaximumInFlight: 128
 # trainingMemoryBudgetMiB: 8192  # 省略时 CUDA 使用总显存的 85%，CPU 使用 12288 MiB

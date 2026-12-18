@@ -375,6 +375,7 @@ def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> Non
     assert fields["groupsPerRound"] == 32 and fields["groupSize"] == 4
     assert fields["rolloutConcurrency"] == fields["onlineMaximumInFlight"] == 128
     assert fields["rolloutBatchSize"] == 64
+    assert fields["rolloutBatchWaitMilliseconds"] == 4
     assert fields["learningRateSchedule"] == "cosine"
     assert fields["warmupUpdates"] == 32
     assert fields["decayUpdates"] == 2560

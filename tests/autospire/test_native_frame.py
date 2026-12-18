@@ -23,6 +23,45 @@ class _Extension:
         return 42, _Owner()
 
 
+def _frame(columns: dict[int, list[int]]) -> NativeFrame:
+    view = View(owner=17)
+    buffers = []
+    for index, words in columns.items():
+        data = (ct.c_uint32 * len(words))(*words)
+        view.columns[index].data = ct.addressof(data)
+        view.columns[index].size = ct.sizeof(data)
+        buffers.append(data)
+    return NativeFrame(ct.CDLL(None), view, buffers, 0)
+
+
+def test_section_and_continuity_pairs_are_values_independent_of_frame() -> None:
+    frame = _frame({0: [0, 0, 0], 3: [1, 1, 0, 1], 8: [1, 0, 0, 1], 9: [2]})
+    sections = frame.decision("b").sections
+    link = frame.continuity("a", "b")
+    del frame
+    assert sections == ((native_frame.SECTIONS[1], 1), (native_frame.SECTIONS[0], 1))
+    assert link.pairs == ((1, 0), (0, 1))
+    assert link.removed_rows == (2,)
+    empty = _frame({0: [0]})
+    assert empty.decision("b").sections == ()
+    assert empty.continuity("a", "b").pairs == ()
+
+
+def test_short_strided_critic_column_skips_absent_queues_and_unknown_kinds() -> None:
+    frame = _frame({7: [0, 4100, 2, 2, 4111, 0, 3, 8, 4, 3, 10, 5, 5, 1, 9]})
+    critic = frame.critic("b")
+    del frame
+    assert critic.record_counts == (1, 0, 1, 2, 0)
+    assert critic.draw_order is not None and critic.draw_order.upgrade_level.tolist() == [2]
+    assert critic.elite_definition_indices is not None and critic.elite_definition_indices.tolist() == [4111]
+    assert critic.enemy_moves is not None
+    assert critic.enemy_moves.enemy_row.tolist() == [8, 10]
+    assert critic.enemy_moves.move_index.tolist() == [4, 5]
+    assert not critic.enemy_moves.move_index.flags.writeable
+    assert _frame({7: [1, 4102, 0]}).critic("b").record_counts == (0, 1, 0, 0, 0)
+    assert _frame({}).critic("b").record_counts == (0, 0, 0, 0, 0)
+
+
 def test_trajectory_boundaries_and_last_slice_share_frame(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(native_frame, "load_native_extension", lambda path: _Extension())
     lib = ct.CDLL(None)
@@ -43,6 +82,8 @@ def test_trajectory_boundaries_and_last_slice_share_frame(monkeypatch: pytest.Mo
     gc.collect()
     assert path_owner() is None and frame_owner() is not None
     assert retained.tolist() == [3] and not retained.flags.writeable
+    with pytest.raises(ValueError):
+        retained.setflags(write=True)
     del retained
     gc.collect()
     assert frame_owner() is None

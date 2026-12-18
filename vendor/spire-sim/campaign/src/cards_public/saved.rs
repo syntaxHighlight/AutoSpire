@@ -107,11 +107,15 @@ fn snapshot(state: &CombatState, card: &Card) -> Value {
     if replays > 0 {
         saved["replay_count"] = json!(replays);
     }
-    let mods: Vec<_> = modifiers(card).into_iter().enumerate().map(|(index, v)| {
-        json!({"scope":v[0],"amount":v[1],"mode":v[2],"valid_until":v[3],"reduce_only":v[4],"step_index":index})
-    }).collect();
+    let mods: Vec<_> = modifiers(card)
+        .into_iter()
+        .enumerate()
+        .map(|(index, (scope, amount, mode, until, reduce))| {
+            json!({"scope":scope,"amount":amount,"mode":mode,"valid_until":until,"reduce_only":reduce,"step_index":index})
+        })
+        .collect();
     if !mods.is_empty() {
-        saved["modifiers"] = json!(mods);
+        saved["modifiers"] = Value::Array(mods);
     }
     saved
 }

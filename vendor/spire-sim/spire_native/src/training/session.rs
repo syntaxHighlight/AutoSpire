@@ -1,12 +1,12 @@
 //! Buffers are immutable after publication. Their lifetime is independent of the simulator.
 use super::{
     fail,
-    frame::Frame,
+    frame::{Frame, MapSpan},
     observed::Observed,
     pool::{Budget, Charge},
     Vocabulary,
 };
-use crate::sim::engine::{NativeTrainingEngine, SplitFrame};
+use crate::sim::engine::{NativeTrainingEngine, TrainingObservation};
 use crate::{ClearActiveGuard, SimHandle};
 use serde_json::Value;
 use std::ffi::{c_char, CStr};
@@ -203,12 +203,14 @@ impl Progress {
 #[derive(Default)]
 struct Proof<'a> {
     visible: Vec<(&'a str, u32)>,
+    map: Option<MapSpan>,
     removed: Vec<u32>,
 }
 
 impl<'a> Proof<'a> {
     fn from_before(old: &'a Published) -> Self {
         Self {
+            map: old.frame.map_span,
             visible: old
                 .frame
                 .stable
@@ -220,6 +222,13 @@ impl<'a> Proof<'a> {
     }
 
     fn observe(&mut self, frame: &Frame) {
+        // An immutable version has the same nodes in the same order at
+        // every step. A forced visibility break invalidates the whole span.
+        if let Some(old) = self.map {
+            if !frame.map_span.is_some_and(|m| m.version == old.version) {
+                self.map = None;
+            }
+        }
         self.visible.retain(|&(key, row)| {
             if frame.stable.contains_key(key) {
                 return true;
@@ -232,11 +241,8 @@ impl<'a> Proof<'a> {
     }
 }
 
-fn automatic(split: &SplitFrame) -> Result<bool, String> {
-    let candidates = split.frame["legal"]["candidates"]
-        .as_array()
-        .ok_or("Missing legal candidates")?;
-    Ok(split.frame["boundary"] != "terminal" && candidates.len() == 1)
+fn automatic(split: &TrainingObservation) -> bool {
+    split.victory.is_none() && split.candidates.len() == 1
 }
 
 struct Settlement<'a> {
@@ -285,7 +291,7 @@ impl<'a> Settlement<'a> {
         &mut self,
         v: &Vocabulary,
         mut route: Option<usize>,
-        mut execute: impl FnMut(Option<usize>) -> Result<SplitFrame, String>,
+        mut execute: impl FnMut(Option<usize>) -> Result<TrainingObservation, String>,
     ) -> Result<Frame, String> {
         loop {
             self.check()?;
@@ -294,12 +300,14 @@ impl<'a> Settlement<'a> {
             self.advance += start.elapsed();
             self.native_steps += u64::from(route.is_some());
             self.check()?;
-            let forced = automatic(&split)?;
+            let forced = automatic(&split);
             if forced || !self.commands.is_empty() {
-                if let Some(events) = split.frame.get_mut("events").and_then(Value::as_array_mut) {
-                    self.events
-                        .extend(events.drain(..).map(|event| (self.native_steps, event)));
-                }
+                self.events.extend(
+                    split
+                        .events
+                        .drain(..)
+                        .map(|event| (self.native_steps, event)),
+                );
             }
             let f = if forced {
                 super::frame::evidence(&split, v)?
@@ -312,9 +320,7 @@ impl<'a> Settlement<'a> {
             if !forced {
                 return Ok(f);
             }
-            let verb = split.frame["legal"]["candidates"][0]["verb"]
-                .as_str()
-                .ok_or("Missing forced verb")?;
+            let verb = split.candidates[0].verb.as_str();
             let code = v
                 .verbs
                 .get(verb)
@@ -332,6 +338,10 @@ impl<'a> Settlement<'a> {
             .iter()
             .map(|&(k, row)| [row, frame.stable[k]])
             .collect();
+        if let (Some(old), Some(new)) = (self.proof.map, frame.map_span) {
+            debug_assert_eq!(old.count, new.count);
+            pairs.extend((0..old.count).map(|i| [old.first + i, new.first + i]));
+        }
         pairs.sort_unstable();
         self.proof.removed.sort_unstable();
         let observed = match self.previous {
@@ -419,11 +429,8 @@ pub unsafe extern "C" fn training_reset(
         let frame = chain
             .run(&*v, None, |index| match index {
                 None => {
-                    // Retire the prior attempt even if reset itself fails.
-                    engine.last_candidates = None;
-                    engine.last_decision_id = None;
                     engine.privileged = privileged;
-                    engine.reset_split(character, seed, ascension)
+                    engine.reset_training(character, seed, ascension)
                 }
                 Some(i) => engine.step_training(i),
             })
@@ -456,12 +463,7 @@ pub unsafe extern "C" fn training_advance(
     let mut chain = Settlement::new(Some(old), cancel.as_ref(), timeout_ms);
     let result = chain
         .run(&*v, Some(route), |index| {
-            engine.step_training(index.unwrap()).inspect_err(|_| {
-                // A failed simulator request may have mutated the campaign
-                // without incrementing its revision. Never retry that command.
-                engine.last_candidates = None;
-                engine.last_decision_id = None;
-            })
+            engine.step_training(index.unwrap())
         })
         .map_err(|e| {
             format!(

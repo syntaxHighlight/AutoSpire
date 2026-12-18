@@ -80,6 +80,8 @@ def test_history_and_scene_planners_respect_monotonicity_and_triton_scaling() ->
     assert triton_low[0].peak_bytes == triton_high[0].peak_bytes
 
     fallback = replace(memory, triton_attention=False)
+    assert fallback.actor_prior()[0] - memory.actor_prior()[0] == 4 * memory.width * memory.scene_layers
+    assert fallback.critic_prior()[0] - memory.critic_prior()[0] == 4 * memory.width * memory.critic_layers
     fb_low = fallback.plan_scenes((low_pairs,), resident_bytes=0, budget_bytes=1 << 60)
     fb_high = fallback.plan_scenes((high_pairs,), resident_bytes=0, budget_bytes=1 << 60)
     assert fb_low is not None and fb_high is not None
@@ -633,7 +635,8 @@ def test_calibrated_history_graph_reuses_forward_and_preserves_vjp() -> None:
     budget = 512 << 20
     assert cal.history_headroom(budget, 0) == 0
     cal.history.observe((100_000., 1000.), 100 << 20)
-    assert cal.history_headroom(budget, 0) == 32 << 20
+    assert cal.history_headroom(budget, 0) == budget // 5
+    assert cal.history_headroom(budget, budget + 10) == 0
     assert cal.history_headroom(budget, budget - 10) == 10
     plan = _plan_recipe_update(model, [episode], memory=replace(memory, calibrator=cal),
                                budget_bytes=budget, optimizer_peak_bytes=0)

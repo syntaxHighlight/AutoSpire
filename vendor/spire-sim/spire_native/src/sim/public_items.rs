@@ -1,6 +1,8 @@
 use crate::sim::catalogs;
 use serde_json::{json, Value};
+use spire_campaign::items_public;
 use std::collections::HashMap;
+use sts2_core::{runstate::RoomType, RunManager};
 
 pub fn opaque(content_id: &str) -> Value {
     json!({"kind": "effect", "op": "OPAQUE_RULE", "content_id": content_id, "coverage": "opaque"})
@@ -25,204 +27,254 @@ fn is_combat_counter(name: &str) -> bool {
     )
 }
 
-pub fn owned(facts: &Value) -> Vec<Value> {
-    let faces = &catalogs().items;
-    let mut rows = Vec::new();
-    let round_number = facts["round"].as_i64();
-    let turn = facts["turn"].as_i64().unwrap_or(0);
-    let side_started = facts["side_started"].as_bool().unwrap_or(false);
-    let reloaded_lava = facts["reloaded_lava_rock"].as_bool().unwrap_or(false);
-    let reloaded_poll = facts["reloaded_pollinous"].as_bool().unwrap_or(false);
-    let ripple_active = facts["ripple_basin_active"].as_bool().unwrap_or(false);
-    let next_boss = facts["next_is_first_boss"].as_bool().unwrap_or(false);
-    let rested = facts["rested"].as_bool().unwrap_or(false);
-    let room = facts["room"].as_str().unwrap_or("");
-    let hp_lost = facts["hp_lost_this_turn"].as_i64().unwrap_or(0);
+/// Read typed campaign facts directly, without constructing the audit inventory.
+pub fn training_owned(game: &RunManager) -> Vec<Value> {
+    let facts = items_public::facts(game);
+    let context = RelicContext {
+        round_number: facts.round.map(i64::from),
+        turn: i64::from(facts.turn.unwrap_or_default()),
+        side_started: facts.side_started,
+        reloaded_lava: facts.reloaded_lava_rock,
+        reloaded_poll: facts.reloaded_pollinous,
+        ripple_active: facts.ripple_basin_active,
+        next_boss: facts.next_is_first_boss,
+        rested: facts.rested,
+        at_rest_site: facts.room == Some(RoomType::RestSite),
+        at_boss: facts.room == Some(RoomType::Boss),
+        hp_lost: i64::from(facts.hp_lost_this_turn.unwrap_or_default()),
+    };
+    let relics = facts.relics();
+    let mut rows = Vec::with_capacity(relics.len() + facts.potions.len());
+    rows.extend(relics.filter_map(|r| {
+        let (combat, round) = r.flashes.unwrap_or_default();
+        context.row(
+            r.content_id(),
+            i64::from(r.counter),
+            i64::from(r.run_counter),
+            (i64::from(combat), i64::from(round)),
+        )
+    }));
+    rows.extend(
+        facts.potions.into_iter().filter_map(|(slot, potion)| {
+            potion_row(i64::from(slot), items_public::potion_id(potion))
+        }),
+    );
+    rows
+}
 
+/// Project a diagnostic JSON observation with the same display rules as training.
+pub fn owned(facts: &Value) -> Vec<Value> {
+    let context = RelicContext {
+        round_number: facts["round"].as_i64(),
+        turn: facts["turn"].as_i64().unwrap_or(0),
+        side_started: facts["side_started"].as_bool().unwrap_or(false),
+        reloaded_lava: facts["reloaded_lava_rock"].as_bool().unwrap_or(false),
+        reloaded_poll: facts["reloaded_pollinous"].as_bool().unwrap_or(false),
+        ripple_active: facts["ripple_basin_active"].as_bool().unwrap_or(false),
+        next_boss: facts["next_is_first_boss"].as_bool().unwrap_or(false),
+        rested: facts["rested"].as_bool().unwrap_or(false),
+        at_rest_site: facts["room"] == "RestSite",
+        at_boss: facts["room"] == "Boss",
+        hp_lost: facts["hp_lost_this_turn"].as_i64().unwrap_or(0),
+    };
+    let mut rows = Vec::new();
     if let Some(relics) = facts["relics"].as_array() {
-        for instance in relics {
-            let item = instance["id"].as_str().unwrap_or("");
-            let name = item.split_once('.').map_or(item, |(_, b)| b);
-            let Some(face) = faces.get(item) else {
-                continue;
-            };
-            let face_stats = face["stats"].as_object().unwrap();
-            let mut visible = face["counter_visible"].as_bool().unwrap_or(false)
-                || (is_combat_counter(name) && round_number.is_some());
-            let raw = instance["counter"].as_i64().unwrap_or(0);
-            let run_counter = instance["run_counter"].as_i64().unwrap_or(0);
-            let mut count = match period(name) {
-                Some(p) => raw.rem_euclid(p),
-                None => raw,
-            };
-            if name == "PAELS_WING" {
-                let s = face_stats["Sacrifices"].as_i64().unwrap_or(1);
-                count = run_counter.rem_euclid(s);
-            }
-            if name == "SWORD_OF_STONE" {
-                count = face_stats["Elites"].as_i64().unwrap_or(5) - raw;
-            }
-            if name == "FISHING_ROD" {
-                let c = face_stats["Combats"].as_i64().unwrap_or(1);
-                count = raw.rem_euclid(c);
-            }
-            if name == "POCKETWATCH" {
-                count = raw & 255;
-            }
+        rows.extend(relics.iter().filter_map(|instance| {
             let flashes = instance["flashes"]
                 .as_array()
                 .map(|a| (a[0].as_i64().unwrap_or(0), a[1].as_i64().unwrap_or(0)))
-                .unwrap_or((0, 0));
-
-            let mut status = face["relic_status"].as_str().unwrap_or("Normal");
-            if matches!(name, "LIZARD_TAIL" | "LAVA_ROCK" | "SILKEN_TRESS")
-                && raw > 0
-                && !(name == "LAVA_ROCK" && reloaded_lava)
-            {
-                status = "Disabled";
-            } else if matches!(name, "VENERABLE_TEA_SET" | "FAKE_VENERABLE_TEA_SET") && raw != 0 {
-                status = "Active";
-            } else if name == "PAELS_LEGION" && round_number.is_some() {
-                visible = raw > 0;
-                if !visible && side_started {
-                    status = "Active";
-                }
-            } else if matches!(name, "EMBER_TEA" | "TEA_OF_DISCOURTESY") && raw <= 0 {
-                status = "Disabled";
-            } else if name == "PAELS_FLESH" && round_number.is_some() {
-                let active = flashes.0 != 0;
-                status = if active { "Active" } else { "Normal" };
-                visible = !active;
-                count = turn;
-            } else if name == "STONE_CALENDAR" && round_number.is_some() {
-                let dt = face_stats["DamageTurn"].as_i64().unwrap_or(7);
-                count = turn;
-                visible = count < dt;
-                if count == dt && side_started {
-                    status = "Active";
-                }
-            } else if name == "RED_SKULL" && round_number.is_some() && raw != 0 {
-                status = "Active";
-            } else if name == "UNSETTLING_LAMP" && round_number.is_some() && raw != 2 {
-                status = "Active";
-            } else if name == "POLLINOUS_CORE"
-                && reloaded_poll
-                && count == period(name).unwrap() - 1
-            {
-                status = "Active";
-            } else if name == "JOSS_PAPER"
-                && raw == face_stats["ExhaustAmount"].as_i64().unwrap_or(5) - 1
-            {
-                status = "Active";
-            } else if let Some(p) = period(name) {
-                if !matches!(name, "LASTING_CANDY" | "BOOK_OF_FIVE_RINGS")
-                    && count == p - 1
-                    && visible
-                    && (round_number.is_some()
-                        || matches!(
-                            name,
-                            "NUNCHAKU" | "PEN_NIB" | "IRON_CLUB" | "TUNING_FORK"
-                        ))
-                {
-                    status = "Active";
-                }
-            } else if name == "POCKETWATCH" && visible {
-                let before_side = !side_started && count == 0;
-                let shown = if before_side { raw >> 8 } else { count };
-                let thresh = face_stats["CardThreshold"].as_i64().unwrap_or(3);
-                if (!before_side || round_number.unwrap_or(0) > 1) && shown <= thresh {
-                    status = "Active";
-                }
-            } else if name == "VAMBRACE" && round_number.is_some() && flashes.0 == 0 {
-                status = "Active";
-            } else if name == "RAINBOW_RING" && (raw & 8) != 0 {
-                status = "Active";
-            } else if name == "MEAT_ON_THE_BONE" && raw != 0 {
-                status = "Active";
-            } else if name == "RIPPLE_BASIN" && ripple_active {
-                status = "Active";
-            } else if name == "ART_OF_WAR" && round_number.is_some() && raw == 0 {
-                status = "Active";
-            } else if name == "PANTOGRAPH" && next_boss {
-                status = "Active";
-            } else if name == "REGAL_PILLOW" && room == "RestSite" && !rested {
-                status = "Active";
-            }
-
-            let stats = face_stats.clone();
-            let mut row = json!({
-                "entity_type": "relic",
-                "content_id": item,
-                "owner_ref": "player",
-                "stats": stats,
-                "effect_coverage": "opaque",
-                "semantic_program": opaque(item),
-                "relic_status": status,
-                "counter_visible": visible
-            });
-            if name == "WINGED_BOOTS" {
-                let rooms = face_stats["Rooms"].as_i64().unwrap_or(3);
-                count = (rooms - run_counter).max(0);
-                visible = count > 0;
-                row["counter_visible"] = json!(visible);
-                row["stats"]["Rooms"] = json!(count);
-                if !visible {
-                    row["relic_status"] = json!("Disabled");
-                }
-            }
-            if matches!(name, "EMBER_TEA" | "TEA_OF_DISCOURTESY") {
-                row["stats"]["Combats"] = json!(raw);
-            }
-            if visible {
-                row["counter"] = json!(count);
-            }
-            if let Some(rn) = round_number {
-                row["flashes_this_combat"] = json!(flashes.0);
-                row["flashes_this_round"] = json!(flashes.1);
-                if name == "PANTOGRAPH" && room == "Boss" {
-                    row["flashes_this_combat"] = json!(1);
-                    row["flashes_this_round"] = json!(i64::from(rn == 1));
-                }
-                if name == "DEMON_TONGUE" {
-                    row["remaining"] = json!(i64::from(hp_lost == 0));
-                } else if name == "BEATING_REMNANT" {
-                    let max_loss = face_stats["MaxHpLoss"].as_i64().unwrap_or(20);
-                    row["remaining"] = json!((max_loss - hp_lost).max(0));
-                }
-                if name == "RAINBOW_RING" {
-                    row["needs_attack"] = json!((raw & 1) == 0);
-                    row["needs_skill"] = json!((raw & 2) == 0);
-                    row["needs_power"] = json!((raw & 4) == 0);
-                }
-            }
-            rows.push(row);
-        }
+                .unwrap_or_default();
+            context.row(
+                instance["id"].as_str()?.to_owned(),
+                instance["counter"].as_i64().unwrap_or(0),
+                instance["run_counter"].as_i64().unwrap_or(0),
+                flashes,
+            )
+        }));
     }
-
     if let Some(potions) = facts["potions"].as_array() {
-        for entry in potions {
-            let Some(pair) = entry.as_array() else {
-                continue;
-            };
-            let slot = pair[0].as_i64().unwrap_or(0);
-            let item = pair[1].as_str().unwrap_or("");
-            let Some(face) = faces.get(item) else {
-                continue;
-            };
-            rows.push(json!({
-                "ref": format!("potion:{slot}"),
-                "entity_type": "potion",
-                "slot": slot,
-                "content_id": item,
-                "owner_ref": "player",
-                "target_type": face["target_type"],
-                "stats": face["stats"],
-                "effect_coverage": "opaque",
-                "semantic_program": opaque(item)
-            }));
-        }
+        rows.extend(potions.iter().filter_map(|entry| {
+            let pair = entry.as_array()?;
+            potion_row(pair[0].as_i64().unwrap_or(0), pair[1].as_str()?.to_owned())
+        }));
     }
     rows
+}
+
+struct RelicContext {
+    round_number: Option<i64>,
+    turn: i64,
+    side_started: bool,
+    reloaded_lava: bool,
+    reloaded_poll: bool,
+    ripple_active: bool,
+    next_boss: bool,
+    rested: bool,
+    at_rest_site: bool,
+    at_boss: bool,
+    hp_lost: i64,
+}
+
+impl RelicContext {
+    fn row(&self, item: String, raw: i64, run_counter: i64, flashes: (i64, i64)) -> Option<Value> {
+        let name = item.split_once('.').map_or(item.as_str(), |(_, b)| b);
+        let face = catalogs().items.get(&item)?;
+        let face_stats = face["stats"].as_object().unwrap();
+        let mut visible = face["counter_visible"].as_bool().unwrap_or(false)
+            || (is_combat_counter(name) && self.round_number.is_some());
+        let mut count = match period(name) {
+            Some(p) => raw.rem_euclid(p),
+            None => raw,
+        };
+        if name == "PAELS_WING" {
+            let s = face_stats["Sacrifices"].as_i64().unwrap_or(1);
+            count = run_counter.rem_euclid(s);
+        }
+        if name == "SWORD_OF_STONE" {
+            count = face_stats["Elites"].as_i64().unwrap_or(5) - raw;
+        }
+        if name == "FISHING_ROD" {
+            let c = face_stats["Combats"].as_i64().unwrap_or(1);
+            count = raw.rem_euclid(c);
+        }
+        if name == "POCKETWATCH" {
+            count = raw & 255;
+        }
+        let mut status = face["relic_status"].as_str().unwrap_or("Normal");
+        if matches!(name, "LIZARD_TAIL" | "LAVA_ROCK" | "SILKEN_TRESS")
+            && raw > 0
+            && !(name == "LAVA_ROCK" && self.reloaded_lava)
+        {
+            status = "Disabled";
+        } else if matches!(name, "VENERABLE_TEA_SET" | "FAKE_VENERABLE_TEA_SET") && raw != 0 {
+            status = "Active";
+        } else if name == "PAELS_LEGION" && self.round_number.is_some() {
+            visible = raw > 0;
+            if !visible && self.side_started {
+                status = "Active";
+            }
+        } else if matches!(name, "EMBER_TEA" | "TEA_OF_DISCOURTESY") && raw <= 0 {
+            status = "Disabled";
+        } else if name == "PAELS_FLESH" && self.round_number.is_some() {
+            let active = flashes.0 != 0;
+            status = if active { "Active" } else { "Normal" };
+            visible = !active;
+            count = self.turn;
+        } else if name == "STONE_CALENDAR" && self.round_number.is_some() {
+            let dt = face_stats["DamageTurn"].as_i64().unwrap_or(7);
+            count = self.turn;
+            visible = count < dt;
+            if count == dt && self.side_started {
+                status = "Active";
+            }
+        } else if name == "RED_SKULL" && self.round_number.is_some() && raw != 0 {
+            status = "Active";
+        } else if name == "UNSETTLING_LAMP" && self.round_number.is_some() && raw != 2 {
+            status = "Active";
+        } else if name == "POLLINOUS_CORE"
+            && self.reloaded_poll
+            && count == period(name).unwrap() - 1
+        {
+            status = "Active";
+        } else if name == "JOSS_PAPER"
+            && raw == face_stats["ExhaustAmount"].as_i64().unwrap_or(5) - 1
+        {
+            status = "Active";
+        } else if let Some(p) = period(name) {
+            if !matches!(name, "LASTING_CANDY" | "BOOK_OF_FIVE_RINGS")
+                && count == p - 1
+                && visible
+                && (self.round_number.is_some()
+                    || matches!(name, "NUNCHAKU" | "PEN_NIB" | "IRON_CLUB" | "TUNING_FORK"))
+            {
+                status = "Active";
+            }
+        } else if name == "POCKETWATCH" && visible {
+            let before_side = !self.side_started && count == 0;
+            let shown = if before_side { raw >> 8 } else { count };
+            let thresh = face_stats["CardThreshold"].as_i64().unwrap_or(3);
+            if (!before_side || self.round_number.unwrap_or(0) > 1) && shown <= thresh {
+                status = "Active";
+            }
+        } else if name == "VAMBRACE" && self.round_number.is_some() && flashes.0 == 0 {
+            status = "Active";
+        } else if name == "RAINBOW_RING" && (raw & 8) != 0 {
+            status = "Active";
+        } else if name == "MEAT_ON_THE_BONE" && raw != 0 {
+            status = "Active";
+        } else if name == "RIPPLE_BASIN" && self.ripple_active {
+            status = "Active";
+        } else if name == "ART_OF_WAR" && self.round_number.is_some() && raw == 0 {
+            status = "Active";
+        } else if name == "PANTOGRAPH" && self.next_boss {
+            status = "Active";
+        } else if name == "REGAL_PILLOW" && self.at_rest_site && !self.rested {
+            status = "Active";
+        }
+
+        let mut row = json!({
+            "entity_type": "relic",
+            "owner_ref": "player",
+            "stats": face_stats,
+            "effect_coverage": "opaque",
+            "relic_status": status,
+            "counter_visible": visible
+        });
+        if name == "WINGED_BOOTS" {
+            let rooms = face_stats["Rooms"].as_i64().unwrap_or(3);
+            count = (rooms - run_counter).max(0);
+            visible = count > 0;
+            row["counter_visible"] = json!(visible);
+            row["stats"]["Rooms"] = json!(count);
+            if !visible {
+                row["relic_status"] = json!("Disabled");
+            }
+        }
+        if matches!(name, "EMBER_TEA" | "TEA_OF_DISCOURTESY") {
+            row["stats"]["Combats"] = json!(raw);
+        }
+        if visible {
+            row["counter"] = json!(count);
+        }
+        if let Some(rn) = self.round_number {
+            row["flashes_this_combat"] = json!(flashes.0);
+            row["flashes_this_round"] = json!(flashes.1);
+            if name == "PANTOGRAPH" && self.at_boss {
+                row["flashes_this_combat"] = json!(1);
+                row["flashes_this_round"] = json!(i64::from(rn == 1));
+            }
+            if name == "DEMON_TONGUE" {
+                row["remaining"] = json!(i64::from(self.hp_lost == 0));
+            } else if name == "BEATING_REMNANT" {
+                let max_loss = face_stats["MaxHpLoss"].as_i64().unwrap_or(20);
+                row["remaining"] = json!((max_loss - self.hp_lost).max(0));
+            }
+            if name == "RAINBOW_RING" {
+                row["needs_attack"] = json!((raw & 1) == 0);
+                row["needs_skill"] = json!((raw & 2) == 0);
+                row["needs_power"] = json!((raw & 4) == 0);
+            }
+        }
+        row["semantic_program"] = opaque(&item);
+        row["content_id"] = Value::String(item);
+        Some(row)
+    }
+}
+
+fn potion_row(slot: i64, item: String) -> Option<Value> {
+    let face = catalogs().items.get(&item)?;
+    let mut row = json!({
+        "ref": format!("potion:{slot}"),
+        "entity_type": "potion",
+        "slot": slot,
+        "owner_ref": "player",
+        "target_type": face["target_type"],
+        "stats": face["stats"],
+        "effect_coverage": "opaque"
+    });
+    row["semantic_program"] = opaque(&item);
+    row["content_id"] = Value::String(item);
+    Some(row)
 }
 
 pub fn offered(frame: &Value) -> Vec<Value> {
@@ -313,4 +365,78 @@ pub fn offered(frame: &Value) -> Vec<Value> {
         }
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::num::NonZeroU32;
+    use sts2_core::{CharacterId, CombatState, PotionKind, Relic, RelicId, RelicKind};
+
+    #[test]
+    fn training_inventory_preserves_run_counters_and_slot_order() {
+        spire_campaign::init_registries();
+        let mut game = RunManager::new(1, CharacterId::Ironclad);
+        game.debug_set_room_type(RoomType::RestSite);
+        let run = &mut game.run_state;
+        run.relics = vec![RelicId::WingedBoots, RelicId::RegalPillow];
+        run.winged_boots_off_path_used = 2;
+        run.potions = vec![PotionKind::FirePotion, PotionKind::FruitJuice];
+        run.potion_slot_indices = vec![2, 0];
+
+        let audit = items_public::inventory(&game);
+        assert_eq!(
+            audit["potions"],
+            json!([[0, "POTION.FRUIT_JUICE"], [2, "POTION.FIRE_POTION"]])
+        );
+        assert_eq!(audit["relics"][0]["run_counter"], 2);
+        let rows = training_owned(&game);
+        assert_eq!(rows, owned(&audit));
+        assert_eq!(rows[0]["counter"], 1);
+        assert_eq!(rows[0]["stats"]["Rooms"], 1);
+        assert!(rows[0].get("flashes_this_combat").is_none());
+        assert_eq!(rows[1]["relic_status"], "Active");
+        assert_eq!(rows[2]["ref"], "potion:0");
+        assert_eq!(rows[3]["ref"], "potion:2");
+    }
+
+    #[test]
+    fn training_inventory_uses_combat_counters_flashes_and_potions() {
+        spire_campaign::init_registries();
+        let mut game = RunManager::new(1, CharacterId::Ironclad);
+        game.run_state.relics = vec![
+            RelicId::PenNib,
+            RelicId::BeatingRemnant,
+            RelicId::Pantograph,
+        ];
+        game.run_state.relic_counters.insert(RelicId::PenNib, 3);
+        game.run_state.potions = vec![PotionKind::FruitJuice];
+        game.run_state.potion_slot_indices = vec![1];
+        let mut combat = CombatState::default();
+        combat.round = 2;
+        combat.combat_log.hp_lost_this_turn = 7;
+        let mut nib = Relic::new(NonZeroU32::MIN, RelicKind::PenNib);
+        nib.counter = 9;
+        combat.relics.push(nib);
+        combat.relics.record_public_flash(RelicKind::PenNib, 1);
+        combat.relics.record_public_flash(RelicKind::PenNib, 2);
+        combat.player.potions.push(PotionKind::FirePotion);
+        combat.player.potion_slot_indices.push(0);
+        game.debug_enter_combat(combat, RoomType::Boss);
+
+        let audit = items_public::inventory(&game);
+        assert_eq!(audit["relics"][0]["run_counter"], 3);
+        assert_eq!(audit["relics"][0]["counter"], 9);
+        let rows = training_owned(&game);
+        assert_eq!(rows, owned(&audit));
+        assert_eq!(rows[0]["counter"], 9);
+        assert_eq!(rows[0]["relic_status"], "Active");
+        assert_eq!(rows[0]["flashes_this_combat"], 2);
+        assert_eq!(rows[0]["flashes_this_round"], 1);
+        assert_eq!(rows[1]["remaining"], 13);
+        assert_eq!(rows[2]["flashes_this_combat"], 1);
+        assert_eq!(rows[2]["flashes_this_round"], 0);
+        assert_eq!(rows[3]["content_id"], "POTION.FIRE_POTION");
+        assert_eq!(rows[3]["ref"], "potion:0");
+    }
 }

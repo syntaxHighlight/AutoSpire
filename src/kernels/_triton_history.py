@@ -70,7 +70,7 @@ def settled_records(
     width = encoded.shape[-1]
     # Even the unused tail is consumed by the fixed-size K/V projection.
     allocate = encoded.new_zeros if padded else encoded.new_empty
-    out = allocate((rows, width), dtype=torch.float32)
+    out = allocate((rows, width))
     if out.numel():
         _records[(rows,)](
             encoded.contiguous(), operations.contiguous(), roles.contiguous(), categories.contiguous(),
@@ -91,8 +91,8 @@ def _step(
     d = tl.arange(0, BLOCK)
     active = d < D
     offset = row * D + d
-    gate = tl.load(Projected + row * (2 * D) + d, active, 0.)
-    value = tl.load(Projected + row * (2 * D) + D + d, active, 0.)
+    gate = tl.load(Projected + row * (2 * D) + d, active, 0.).to(tl.float32)
+    value = tl.load(Projected + row * (2 * D) + D + d, active, 0.).to(tl.float32)
     candidate = tl.where(value >= 0., value + 0.5, tl.sigmoid(value))
     state = tl.sigmoid(gate) * candidate
     if Ids is not None:
@@ -110,6 +110,8 @@ def _step(
     if State is not None:
         tl.store(State + offset, state, active)
     if Weight is not None:
+        # The learner normalizes the stored sequence, while the next step sees the FP32 carry.
+        state = state.to(Projected.dtype.element_ty).to(tl.float32)
         squares = tl.where(active, state * state, 0.)
         scale = tl.rsqrt(tl.sum(squares, axis=0) / D + Eps)
         weight = tl.load(Weight + d, active, 0.)
@@ -122,12 +124,12 @@ def advance_step(
     """Keep the FP32 carry, producing normalized readout inputs only on the last layer."""
     rows, twice = projected.shape
     width = twice // 2
-    if projected.dtype != torch.float32 or twice % 2 or (
+    if projected.dtype not in (torch.float32, torch.bfloat16) or twice % 2 or (
         initial is not None and (initial.dtype != torch.float32 or initial.shape != (rows, width))
     ):
-        raise ValueError("Expected FP32 gate/candidate pairs and matching FP32 carry")
-    state = projected.new_empty((rows, width))
-    readout = torch.empty_like(state) if norm is not None else state
+        raise ValueError("Expected FP32 or BF16 gate/candidate pairs and matching FP32 carry")
+    state = projected.new_empty((rows, width), dtype=torch.float32)
+    readout = projected.new_empty((rows, width)) if norm is not None else state
     if state.numel():
         _step[(rows,)](
             projected.contiguous(), initial.contiguous() if initial is not None else None, state,
@@ -164,7 +166,7 @@ def _readout(Rows, Latest, Ids, Advance, SLOTS: tl.constexpr, D: tl.constexpr, B
         update &= tl.load(Advance + item) != 0
     d = tl.arange(0, BLOCK)
     addr = Latest + (slot * SLOTS + row % SLOTS) * D + d
-    new = tl.load(Rows + row * D + d, d < D, 0.)
+    new = tl.load(Rows + row * D + d, d < D, 0.).to(tl.float32)
     old = tl.load(addr, (d < D) & (slot >= 0) & ~update, 0.)
     tl.store(addr, new, (d < D) & update)
     tl.store(Rows + row * D + d, tl.where(update, new, old), d < D)

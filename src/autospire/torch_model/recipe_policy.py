@@ -73,6 +73,7 @@ from kernels.torch_scene_attention import (
 )
 
 from .critic import CriticHead, CriticLayout, PreparedCriticBatch
+from .frozen_weights import FrozenLinear, refresh_copy
 from .history import CausalCache, HistoryEncoder, PreparedEpisodes, PreparedHistory
 from .layers import (
     FrozenFFN,
@@ -169,6 +170,17 @@ class _PCGradSplit(torch.autograd.Function):
         ctx.stats_sink = stats_sink
         ctx.critic_stats = critic_stats
         ctx.base_dtype = base.dtype
+        ctx.use_triton = use_scene_kernels(base.device)
+        if ctx.use_triton:
+            # The usual single microbatch needs only the scalar extent. Prepare
+            # any extra logical boundaries before the heads run, never in backward.
+            ctx.max_elements = base.numel()
+            starts = None
+            if cap is not None and len(ctx.groups) > 1:
+                sizes = [n * base.shape[1] for n, _ in ctx.groups]
+                ctx.max_elements = max(sizes)
+                starts = to_device(list(accumulate(sizes, initial=0)), base.device, dtype=torch.int32)
+            ctx.save_for_backward(starts)
         return base, base, base
 
     @staticmethod
@@ -176,31 +188,37 @@ class _PCGradSplit(torch.autograd.Function):
         raw_pol, raw_diff, raw_critic = grad_outputs
         if raw_pol is None:
             raw_pol = torch.zeros_like(raw_diff if raw_diff is not None else raw_critic)
-        g_pol = raw_pol.float()
-        if ctx.critic_stats is not None and raw_critic is not None:
-            # Sum these three scalars across microbatches before forming the round cosine and ratio.
-            p, c = g_pol.flatten(), raw_critic.float().flatten()
-            ctx.critic_stats.append(torch.stack((p.dot(c), p.dot(p), c.dot(c))).detach())
-        result = g_pol
-        if raw_diff is not None:
-            if ctx.cap is None:
+        project = raw_diff is not None and ctx.cap is not None
+        report_critic = ctx.critic_stats is not None and raw_critic is not None
+        reports = None
+        if ctx.use_triton and (project or report_critic):
+            from kernels._triton_learner import pcgrad
+
+            starts, = ctx.saved_tensors
+            result, reports, critic_report = pcgrad(
+                raw_pol, raw_diff, raw_critic, ctx.cap, starts, ctx.max_elements, report_critic,
+            )
+            if critic_report is not None:
+                ctx.critic_stats.append(critic_report)
+        else:
+            result = raw_pol.float()
+            if report_critic:
+                # Sum these scalars across microbatches before forming the round cosine and ratio.
+                p, c = result.flatten(), raw_critic.float().flatten()
+                ctx.critic_stats.append(torch.stack((p.dot(c), p.dot(p), c.dot(c))).detach())
+            if project:
+                result, reports = _PCGradSplit._project(ctx, result, raw_diff.float())
+            elif raw_diff is not None:
                 result = result + raw_diff
-            else:
-                result = _PCGradSplit._project(ctx, g_pol, raw_diff.float())
-        if raw_critic is not None:
-            result = result + raw_critic
+            if raw_critic is not None:
+                result = result + raw_critic
+        if ctx.stats_sink is not None and reports is not None:
+            ctx.stats_sink.extend(row for row, (_, active) in zip(reports.unbind(), ctx.groups, strict=True) if active)
         return result.to(ctx.base_dtype), None, None, None, None
 
     @staticmethod
-    def _project(ctx: Any, g_pol: torch.Tensor, g_diff: torch.Tensor) -> torch.Tensor:
+    def _project(ctx: Any, g_pol: torch.Tensor, g_diff: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         lengths = [n for n, _ in ctx.groups]
-        if use_scene_kernels(g_pol.device):
-            from kernels._triton_learner import pcgrad
-
-            result, reports = pcgrad(g_pol, g_diff, ctx.cap, lengths)
-            if ctx.stats_sink is not None:
-                ctx.stats_sink.extend(row for row, (_, active) in zip(reports.unbind(), ctx.groups, strict=True) if active)
-            return result
 
         def reduce_groups(values: torch.Tensor) -> torch.Tensor:
             # Keep each original FP32 reduction intact. Only the scalar algebra is batched.
@@ -240,9 +258,7 @@ class _PCGradSplit(torch.autograd.Function):
         eff_ratio = torch.where(has_both, eff_norm / (pol_norm + 1e-12), zero)
         has_both_f = torch.where(has_both, one, zero)
         reports = torch.stack((cos, conflict_f, raw_ratio, eff_ratio, has_both_f), dim=1).detach()
-        if ctx.stats_sink is not None:
-            ctx.stats_sink.extend(row for row, (_, active) in zip(reports.unbind(), ctx.groups, strict=True) if active)
-        return g_pol + g_eff
+        return g_pol + g_eff, reports
 
 
 @dataclass(slots=True)
@@ -251,6 +267,15 @@ class _SceneTeacher:
 
     entities: EntityRecipeEncoder
     scene_encoder: SceneEncoder
+
+    def refresh_frozen_weights(self) -> None:
+        self.entities.refresh_frozen_weights()
+        with torch.inference_mode(False), torch.no_grad():
+            for layer in self.scene_encoder.projections:
+                if layer.weight.is_cuda:
+                    layer.refresh(self.entities.compute_dtype)
+                else:
+                    layer.disable(release=True)
 
     def weights(self) -> dict[str, torch.Tensor]:
         result = {f"entities.{k}": v.detach().clone() for k, v in self.entities.state_dict().items()}
@@ -261,7 +286,7 @@ class _SceneTeacher:
         if self.entities.embedding.weight.device != device:
             self.entities.to(device)
             self.scene_encoder.to(device)
-            self.entities.refresh_frozen_weights()
+            self.refresh_frozen_weights()
 
     def load(self, weights: Mapping[str, torch.Tensor], *, device: torch.device) -> None:
         self.to(device)
@@ -273,7 +298,7 @@ class _SceneTeacher:
             target[name] = value.to(device=device)
         self.entities.load_state_dict(ent_state, strict=True)
         self.scene_encoder.load_state_dict(scene_state, strict=True)
-        self.entities.refresh_frozen_weights()
+        self.refresh_frozen_weights()
 
 
 @dataclass(frozen=True, slots=True)
@@ -461,9 +486,8 @@ def _root_segment_log_softmax(scores: torch.Tensor, owners: torch.Tensor, count:
     return shifted - torch.log(select_rows(totals, owners))
 
 
-def _swiglu_pair_score(in_proj: nn.Linear, out_proj: nn.Linear, pair: torch.Tensor) -> torch.Tensor:
-    projected = policy_linear(in_proj, pair.float())
-    gate, up = projected.chunk(2, dim=-1)
+def _swiglu_pair_score(projected: torch.Tensor, out_proj: nn.Linear) -> torch.Tensor:
+    gate, up = projected.float().chunk(2, dim=-1)
     hidden = F.silu(gate) * up
     return policy_linear(out_proj, hidden)[..., 0]
 
@@ -508,7 +532,7 @@ class RecipePolicy(nn.Module):
         self.position_weight = nn.Parameter(torch.randn(width) * width**-0.5)
 
         # Interactive action head over contextualized scene rows.
-        self.action_scorer_in = nn.Linear(2 * width, 2 * width)
+        self.action_scorer_in = FrozenLinear(2 * width, 2 * width)
         self.action_scorer_out = nn.Linear(width, 1)
         with torch.no_grad():
             self.action_scorer_out.weight.mul_(0.1)
@@ -553,12 +577,12 @@ class RecipePolicy(nn.Module):
 
         self.scene_summary = nn.Parameter(torch.randn(1, width) * width**-0.5)
         self.removed = nn.Parameter(torch.randn(width) * width**-0.5)
-        self.history_before = nn.Linear(width, width, bias=False)
-        self.history_after = nn.Linear(width, width, bias=False)
+        self.history_before = FrozenLinear(width, width, bias=False)
+        self.history_after = FrozenLinear(width, width, bias=False)
         self.history = HistoryEncoder(
             width=width if history_width is None else history_width,
             heads=heads if history_heads is None else history_heads, layers=history_layers, slots=history_slots,
-            input_width=width, output_width=width,
+            input_width=width, output_width=width, compute_dtype=self.entities.compute_dtype,
         )
         self.critic = CriticHead(
             width, critic_move_count, heads=heads, layers=critic_config.layers, feed_forward_width=scene_hidden,
@@ -572,10 +596,21 @@ class RecipePolicy(nn.Module):
         self._frozen_cache_valid = False
         self._frozen_qkv: tuple[torch.Tensor, ...] | None = None
         self._frozen_ffn: tuple[FrozenFFN | None, ...] | None = None
+        self._frozen_removed: torch.Tensor | None = None
 
     @property
     def device(self) -> torch.device:
         return self.entities.embedding.weight.device
+
+    def project(self, layer: nn.Linear, inputs: torch.Tensor) -> torch.Tensor:
+        dtype = self.entities.compute_dtype if inputs.is_cuda else torch.float32
+        return policy_linear(layer, inputs.to(dtype))
+
+    def projected_removed(self) -> torch.Tensor:
+        if self.history_after.frozen and not torch.is_grad_enabled():
+            assert self._frozen_removed is not None
+            return self._frozen_removed
+        return self.project(self.history_after, self.removed)
 
     @property
     def hl_gauss_sigma_ratio(self) -> float:
@@ -609,13 +644,13 @@ class RecipePolicy(nn.Module):
             if self._frozen_cache_valid:
                 yield
                 return
-            # Recomputing a cohort's history needs only the entity weights.
+            # Recomputing a cohort's history skips the scene and Critic snapshots.
             if history_only:
-                self.entities.refresh_frozen_weights()
+                self._refresh_history_cache()
                 try:
                     yield
                 finally:
-                    self.entities.disable_frozen_weights(release=False)
+                    self._clear_history_cache(release=False)
                 return
             try:
                 self.enable_frozen_cache()
@@ -631,10 +666,30 @@ class RecipePolicy(nn.Module):
         self._cache_frozen = False
         self._clear_frozen_cache()
 
-    def _clear_frozen_cache(self, *, release: bool = False) -> None:
-        self._frozen_cache_valid = False
+    def _refresh_history_cache(self) -> None:
+        self.entities.refresh_frozen_weights()
+        with torch.inference_mode(False), torch.no_grad():
+            self.history.refresh_pool_cache()
+            if self.device.type == "cuda":
+                self.history_before.refresh(self.entities.compute_dtype)
+                self.history_after.refresh(self.entities.compute_dtype)
+                if self.history_after.frozen:
+                    projected = self.project(self.history_after, self.removed)
+                    self._frozen_removed = refresh_copy(self._frozen_removed, projected, projected.dtype)
+
+    def _clear_history_cache(self, *, release: bool) -> None:
         self.entities.disable_frozen_weights(release=release)
         self.history.clear_pool_cache(release=release)
+        self.history_before.disable(release=release)
+        self.history_after.disable(release=release)
+        if release:
+            self._frozen_removed = None
+
+    def _clear_frozen_cache(self, *, release: bool = False) -> None:
+        self._frozen_cache_valid = False
+        self._clear_history_cache(release=release)
+        for layer in (*self.scene_encoder.projections, self.action_scorer_in, *self.critic.projections):
+            layer.disable(release=release)
         for stack in (self.scene, self.critic.transformer):
             for block in stack.blocks:
                 block.disable_projections(release=release)
@@ -646,11 +701,13 @@ class RecipePolicy(nn.Module):
         self.scene.clear_cuda_graphs()
 
     def _refresh_non_scene_cache(self) -> None:
-        self.entities.refresh_frozen_weights()
-        self.history.refresh_pool_cache()
-        # The Critic's final thin readout uses FP32 master parameters.
+        self._refresh_history_cache()
+        if self.device.type == "cuda":
+            for layer in (*self.scene_encoder.projections, self.action_scorer_in, *self.critic.projections):
+                layer.refresh(self.entities.compute_dtype)
         critic_blocks = self.critic.transformer.blocks
-        for index in range(len(critic_blocks) - 1):
+        count = len(critic_blocks) if self.device.type == "cuda" else len(critic_blocks) - 1
+        for index in range(count):
             critic_blocks[index].refresh_projections(self.entities.compute_dtype, critic=True)
 
     def _refresh_frozen_cache(self) -> None:
@@ -734,9 +791,9 @@ class RecipePolicy(nn.Module):
             entities_copy = deepcopy(self.entities)
             scene_copy = deepcopy(self.scene_encoder)
             entities_copy.requires_grad_(False)
-            entities_copy.refresh_frozen_weights()
             scene_copy.requires_grad_(False)
             teacher = _SceneTeacher(entities_copy, scene_copy)
+            teacher.refresh_frozen_weights()
             self._scene_teacher = teacher
         teacher.to(self.device)
         return teacher
@@ -755,7 +812,7 @@ class RecipePolicy(nn.Module):
         # Match the existing multiply/add rounding order, including at decay = 0.
         torch._foreach_mul_(targets, decay)
         torch._foreach_add_(targets, sources, alpha=1.0 - decay)
-        teacher.entities.refresh_frozen_weights()
+        teacher.refresh_frozen_weights()
 
     def _operand_values(
         self, kind: str, indices: torch.Tensor, max_operand: int, source: torch.Tensor | None = None,
@@ -1021,8 +1078,9 @@ class RecipePolicy(nn.Module):
                 block = self.successor_blocks[index]
                 tokens = block.forward_packed(tokens, attention, compute_dtype=self.entities.compute_dtype)
         last_block = self.successor_blocks[order[-1]]
-        output = last_block.forward_packed(tokens, PackedReadout(positions, readout), compute_dtype=torch.float32)
-        projected = policy_linear(self.successor_out, policy_norm(self.successor_norm, output))
+        dtype = self.entities.compute_dtype if tokens.is_cuda else torch.float32
+        output = last_block.forward_packed(tokens, PackedReadout(positions, readout), compute_dtype=dtype)
+        projected = policy_linear(self.successor_out, policy_norm(self.successor_norm, output.to(dtype))).float()
         diff = projected - targets
         row_mse = torch.mean(diff * diff, dim=-1)
         summed = torch.zeros((len(batch.decisions),), dtype=torch.float32, device=device)
@@ -1063,16 +1121,13 @@ class RecipePolicy(nn.Module):
             packed_actions.routes, row_source=context_packed, preview_source=packed_keys, uploaded=uploaded,
         )
         pair = torch.cat((action_vecs, select_rows(summaries, owners)), dim=-1)
+        projected = self.project(self.action_scorer_in, pair)
         if fused:
             from kernels._triton_actor import decision_log_probs
 
-            packed_log_probs = decision_log_probs(
-                policy_linear(self.action_scorer_in, pair.float()), self.action_scorer_out, bounds[0], self.logit_softcap,
-            )
+            packed_log_probs = decision_log_probs(projected, self.action_scorer_out, bounds[0], self.logit_softcap)
         else:
-            scores = _apply_logit_softcap(
-                _swiglu_pair_score(self.action_scorer_in, self.action_scorer_out, pair), self.logit_softcap,
-            )
+            scores = _apply_logit_softcap(_swiglu_pair_score(projected, self.action_scorer_out), self.logit_softcap)
             packed_log_probs = _root_segment_log_softmax(scores, owners, len(items))
         packed_entropies: torch.Tensor | None = None
         if compute_entropy:
@@ -1200,9 +1255,9 @@ class RecipePolicy(nn.Module):
         columns = history.uploaded
         packed = columns[plan.indices] if columns else to_device(plan.indices, encoded.device, dtype=torch.long)
         source, target, actions, operands, changes = packed.split(plan.sizes)
-        before = self.history_before(encoded.index_select(0, source)) if len(source) else encoded[:0]
-        after = self.history_after(encoded.index_select(0, target)) if len(target) else encoded[:0]
-        removed = self.history_after(self.removed) if prepared.sizes.removed_slots else self.removed
+        before = self.project(self.history_before, encoded.index_select(0, source)) if len(source) else encoded[:0]
+        after = self.project(self.history_after, encoded.index_select(0, target)) if len(target) else encoded[:0]
+        removed = self.projected_removed() if prepared.sizes.removed_slots else self.removed
         values = encoded[:0]
         if prepared.position_values is not None:
             values = (columns[prepared.position_values] if columns else
@@ -1218,7 +1273,7 @@ class RecipePolicy(nn.Module):
         self, prepared: PackedSettledBatch, history: PreparedHistory | None = None,
     ) -> torch.Tensor:
         device = self.device
-        encoded = self.entities.encode_prepared(prepared.batch, None if history is None else history.uploaded).float()
+        encoded = self.entities.encode_prepared(prepared.batch, None if history is None else history.uploaded)
         if history is not None and history.records is not None and use_actor_kernels(device):
             return self._actor_history(prepared, history, encoded)
         if history is None or history.records is not None:
@@ -1237,14 +1292,14 @@ class RecipePolicy(nn.Module):
         change_vecs: list[torch.Tensor] = []
         if prepared.sizes.source_rows:
             change_slots.append(columns.source_slots)
-            change_vecs.append(self.history_before(select_rows(encoded, columns.source_rows)))
+            change_vecs.append(self.project(self.history_before, select_rows(encoded, columns.source_rows)))
         if prepared.sizes.after_rows:
             change_slots.append(columns.after_slots)
-            change_vecs.append(self.history_after(select_rows(encoded, columns.after_rows)))
+            change_vecs.append(self.project(self.history_after, select_rows(encoded, columns.after_rows)))
         if prepared.sizes.removed_slots:
             rem_slots = columns.removed_slots
             change_slots.append(rem_slots)
-            change_vecs.append(self.history_after(self.removed).unsqueeze(0).expand(len(rem_slots), -1))
+            change_vecs.append(self.projected_removed().unsqueeze(0).expand(len(rem_slots), -1))
         if prepared.sizes.position_slots:
             assert prepared.position_values is not None
             if history.positions is None:
@@ -1260,7 +1315,7 @@ class RecipePolicy(nn.Module):
             all_slots = change_slots[0] if len(change_slots) == 1 else torch.cat(change_slots, dim=0)
             all_vecs = change_vecs[0] if len(change_vecs) == 1 else torch.cat(change_vecs, dim=0)
             if device.type == "cuda":
-                changes.index_add_(0, all_slots, all_vecs)
+                changes.index_add_(0, all_slots, all_vecs.float())
             else:
                 changes = changes.index_add(0, all_slots, all_vecs)
         return self.history.encode_steps(contexts, torch.tanh(changes), prepared.boundaries, history)
@@ -1393,7 +1448,7 @@ class RecipePolicy(nn.Module):
         real_info: dict[int, tuple[int, SceneEncoding]] = {}
         if real:
             rows = [recipes for _, recipes, _ in real]
-            scene = self.scene_encoder.prepare([layout for _, _, layout in real])
+            scene = self.scene_encoder.prepare_training([layout for _, _, layout in real])
             slab = native_slab.pack(device, (scene.indices,), (scene.weights,), rows=rows)
             batch = prepare_recipe_batch(rows) if slab is None else slab.recipes
             transfer = None if slab is None else slab.transfer
@@ -1571,7 +1626,7 @@ class RecipePolicy(nn.Module):
             ).reshape(-1)
 
         layouts = [item.encoding for item in actor_items]
-        scene = self.scene_encoder.prepare(layouts)
+        scene = self.scene_encoder.prepare_training(layouts)
         characters = [self.resolve_character(item.character) for item in actor_items] if self.has_character_experts else None
         plan = plan_scene_gather(layouts, scene.starts, slot_count, characters=characters)
         attention = self._training_attention(plan)

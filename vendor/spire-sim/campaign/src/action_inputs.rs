@@ -267,7 +267,7 @@ impl<'a> AttackPreviews<'a> {
                 "hit_scope":if random {"if_hit"} else {"guaranteed"}, "target_refs":[reference]}));
         }
         hooks.player.play.pop();
-        complete.then(|| json!(previews))
+        complete.then_some(Value::Array(previews))
     }
 }
 
@@ -275,20 +275,37 @@ pub(super) fn automatic_pile_card(card: &sts2_core::cards::Card) -> bool {
     static_attacks::automatic(card_model_entry(card.card_id))
 }
 
-fn combat_bindings(c: &CombatState, deck_size: usize) -> Value {
+pub struct HandBinding {
+    pub reference: String,
+    pub card_type: CardType,
+    pub target_type: sts2_core::cards::TargetType,
+    pub public_previews: Option<Vec<Value>>,
+}
+
+#[derive(Default)]
+pub struct Bindings {
+    pub hand: Vec<HandBinding>,
+    pub enemy_refs: Vec<String>,
+    pub potion_targets: Vec<(u8, &'static str)>,
+    pub selection: Option<Value>,
+}
+
+fn combat_bindings(c: &CombatState, deck_size: usize) -> Bindings {
     let mut previews = AttackPreviews::new(c);
     let mut cards = Vec::with_capacity(c.player.hand.len());
     for (pos, &uid) in c.player.hand.iter().enumerate() {
         let card = sts2_core::card_by_uid(&c.cards, uid).expect("hand card must exist");
-        let target = sts2_core::cards::effective_target_type(c, card);
-        let random = target == sts2_core::cards::TargetType::Random;
-        let mut row = json!({"ref":format!("card:{}",deck_size+pos), "entity_type":"card",
-                             "zone":"hand","position":pos, "card_type":format!("{:?}",card.card_type),
-                             "target_type":if random {"RandomEnemy".into()} else {format!("{:?}",target)}});
-        if let Some(values) = previews.for_card(card) {
-            row["public_previews"] = values;
-        }
-        cards.push(row);
+        cards.push(HandBinding {
+            reference: format!("card:{}", deck_size + pos),
+            card_type: card.card_type,
+            target_type: sts2_core::cards::effective_target_type(c, card),
+            public_previews: previews.for_card(card).map(|row| {
+                let Value::Array(items) = row else {
+                    unreachable!()
+                };
+                items
+            }),
+        });
     }
     let mut potion_targets = Vec::new();
     for (ordinal, &potion) in c.player.potions.iter().enumerate() {
@@ -303,29 +320,33 @@ fn combat_bindings(c: &CombatState, deck_size: usize) -> Value {
             PotionTargetType::AnyEnemy => "AnyEnemy",
             PotionTargetType::AllEnemies => "AllEnemies",
         };
-        potion_targets.push(json!({"slot":slot,"target_type":target}));
+        potion_targets.push((slot, target));
     }
     let selection = c.pending_choice.as_ref().map(|prompt| {
         let mut s = direct_selection_refs(c,deck_size).unwrap_or_else(||json!({"cancelable":false}));
         let rows:Vec<_> = prompt.options.iter().map(|o|json!({"id":format!("CARD.{}",card_model_entry(o.card_id)),
              "upgraded":o.upgraded,"uid":o.card_uid.map(|u|u.0.get()),"source":format!("{:?}",o.source_pile)})).collect();
-        s["instances"]=json!(rows);
+        s["instances"] = Value::Array(rows);
         s["kind"]=json!(format!("{:?}",prompt.kind));
         s["source_card"] = json!(c.resolving_card.or_else(|| c.player.play.last().copied()).and_then(|uid|sts2_core::card_by_uid(&c.cards,uid)).map(|card|card_model_entry(card.card_id)));
         s["minimum"] = json!(prompt.min_select);
         s["maximum"] = json!(prompt.max_select);
         s
     });
-    json!({"hand":cards, "enemy_refs":previews.enemy_refs, "potion_targets":potion_targets, "selection":selection})
+    Bindings {
+        hand: cards,
+        enemy_refs: previews.enemy_refs,
+        potion_targets,
+        selection,
+    }
 }
 
-pub fn for_game(campaign: &crate::Campaign) -> Value {
+pub fn bindings(campaign: &crate::Campaign, deck_size: usize) -> Bindings {
     let game = &campaign.game;
-    let deck_size = campaign.visible_deck(|_| Value::Null).len();
     match (game.phase(), game.combat.as_ref()) {
         (Phase::Combat, Some(c)) => {
             let mut bindings = combat_bindings(c, deck_size);
-            if let Some(selection) = bindings["selection"].as_object_mut() {
+            if let Some(selection) = bindings.selection.as_mut().and_then(Value::as_object_mut) {
                 let picked: Vec<_> =
                     if let Some(sts2_core::RunAction::CombatResolveChoice { option: Some(i) }) =
                         campaign.selected
@@ -342,6 +363,46 @@ pub fn for_game(campaign: &crate::Campaign) -> Value {
             }
             bindings
         }
-        _ => json!({"selection":deck_choices::noncombat(campaign)}),
+        _ => Bindings {
+            selection: deck_choices::noncombat(campaign),
+            ..Bindings::default()
+        },
     }
+}
+
+pub fn for_game(campaign: &crate::Campaign) -> Value {
+    let deck_size = campaign.visible_deck(|_| Value::Null).len();
+    let bindings = bindings(campaign, deck_size);
+    let mut out = json!({"selection": bindings.selection});
+    if campaign.game.phase() == Phase::Combat && campaign.game.combat.is_some() {
+        out["hand"] = Value::Array(
+            bindings
+                .hand
+                .into_iter()
+                .enumerate()
+                .map(|(position, card)| {
+                    let mut row = json!({
+                        "ref":card.reference,"entity_type":"card","zone":"hand","position":position,
+                        "card_type":format!("{:?}",card.card_type),
+                        "target_type":if card.target_type == sts2_core::cards::TargetType::Random {
+                            "RandomEnemy".into()
+                        } else { format!("{:?}", card.target_type) }
+                    });
+                    if let Some(values) = card.public_previews {
+                        row["public_previews"] = Value::Array(values);
+                    }
+                    row
+                })
+                .collect(),
+        );
+        out["enemy_refs"] = json!(bindings.enemy_refs);
+        out["potion_targets"] = Value::Array(
+            bindings
+                .potion_targets
+                .into_iter()
+                .map(|(slot, target)| json!({"slot":slot,"target_type":target}))
+                .collect(),
+        );
+    }
+    out
 }

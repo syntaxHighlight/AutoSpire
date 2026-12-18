@@ -5,6 +5,8 @@ use crate::{
 };
 use serde_json::{json, Value};
 
+pub use crate::action_inputs::{Bindings, HandBinding};
+
 impl Campaign {
     pub(super) fn observation(&self, request: &Value) -> Result<Value, String> {
         let frame = self.frame();
@@ -59,5 +61,221 @@ impl Campaign {
             }
         }
         Ok(packet)
+    }
+}
+
+pub use crate::privileged::CriticRow;
+use crate::Candidate;
+use sts2_core::{Phase, RunAction};
+
+/// Indices here are public ordinals, including the removal of corpses from
+/// target positions and the conversion of inventory indices to potion slots.
+#[derive(Debug)]
+pub enum Legal {
+    Play(usize, Option<usize>),
+    EndTurn,
+    Potion(usize, Option<usize>),
+    Discard(usize),
+    Travel(i32, i32),
+    Select(usize),
+    Deck(usize),
+    Confirm,
+    Room,
+}
+
+pub struct Decision {
+    pub phase: &'static str,
+    pub legal: Vec<Legal>,
+    pub bindings: Bindings,
+    // Only room-specific presentations (e.g. shops and events) need these.
+    pub room_facts: Value,
+    pub room_inputs: Value,
+}
+
+pub struct Versions {
+    pub deck: u64,
+    pub map: u64,
+    pub future: Option<u64>,
+}
+
+impl Campaign {
+    pub fn reset_training(
+        character: &str,
+        seed: &str,
+        ascension: u8,
+        value_boundaries: bool,
+    ) -> Result<Self, String> {
+        if ascension > 10 {
+            return Err("Unsupported game or ascension".into());
+        }
+        let mut game = Self::reset(character, seed, ascension)?;
+        game.value.enabled = value_boundaries;
+        Ok(game)
+    }
+
+    pub fn advance_training(&mut self, index: usize) -> Result<(), String> {
+        self.cost_lists.activate();
+        self.advance(index)
+    }
+
+    pub fn training_versions(&self, privileged: bool) -> Versions {
+        let mut cache = self.section_cache.borrow_mut();
+        Versions {
+            deck: cache.deck(&self.game),
+            map: cache.map(&self.game.run_state),
+            future: privileged.then(|| cache.future(&self.game.run_state)),
+        }
+    }
+
+    pub fn training_deck(&self) -> Vec<Value> {
+        self.visible_deck(|card| cards_public::instance(card, self.game.game_version))
+    }
+
+    pub fn training_map(&self) -> Value {
+        map_public::snapshot(&self.game)
+    }
+
+    pub fn training_actors(&self) -> Vec<Value> {
+        actors_public::public_rows(&self.game, &self.character)
+    }
+
+    pub fn training_events(&self) -> Result<Vec<Value>, String> {
+        milestones::events(&self.game)
+    }
+
+    pub fn training_memory(&self) -> (Vec<Value>, Vec<Value>) {
+        crate::memory_public::public_rows(&self.game)
+    }
+
+    pub fn training_critic(&self) -> Result<Vec<CriticRow>, String> {
+        privileged::combat(&self.game)
+    }
+
+    pub fn training_future(&self) -> Vec<CriticRow> {
+        privileged::future(&self.game)
+    }
+
+    pub fn training_decision(&self, deck_len: usize) -> Result<Decision, String> {
+        let candidates = self.candidates();
+        let phase = self.decision_phase(&candidates);
+        let rs = &self.game.run_state;
+        let combat = self
+            .game
+            .combat
+            .as_ref()
+            .filter(|_| self.game.phase() == Phase::Combat);
+        let active = combat.map(|c| c.active_enemy_uids());
+        let target = |index: u32| {
+            let index = index as usize;
+            combat
+                .and_then(|c| c.enemy_uids.get(index))
+                .and_then(|uid| active.as_ref()?.iter().position(|u| u == uid))
+                .unwrap_or(index)
+        };
+        let slot = |index: usize| {
+            let slots = combat.map_or(rs.potion_slot_indices.as_slice(), |c| {
+                c.player.potion_slot_indices.as_slice()
+            });
+            slots.get(index).copied().map_or(index, usize::from)
+        };
+        let mut legal = Vec::with_capacity(candidates.len());
+        for &candidate in &candidates {
+            use RunAction::*;
+            legal.push(match candidate {
+                Candidate::Confirm(_)
+                | Candidate::ConfirmCombat
+                | Candidate::ConfirmDeck
+                | Candidate::ConfirmGrant => Legal::Confirm,
+                Candidate::Grant(i) => Legal::Select(i),
+                Candidate::CombatSelect(i) => Legal::Select(i as usize),
+                Candidate::DeckPick(_, index) => Legal::Deck(index),
+                Candidate::Raw(action) | Candidate::Select(action) => match action {
+                    PlayCard {
+                        hand_idx,
+                        target: dst,
+                    } => Legal::Play(hand_idx, dst.map(target)),
+                    DrinkPotion {
+                        potion_slot,
+                        target: dst,
+                    } => Legal::Potion(slot(potion_slot), dst.map(target)),
+                    UsePotionOutOfCombat { potion_slot } => Legal::Potion(slot(potion_slot), None),
+                    DiscardPotion { potion_slot } => Legal::Discard(if combat.is_some() {
+                        potion_slot
+                    } else {
+                        slot(potion_slot)
+                    }),
+                    EndTurn => Legal::EndTurn,
+                    Move { col } => Legal::Travel(
+                        col,
+                        if rs.act_index == 1 {
+                            rs.game_floor()
+                        } else {
+                            rs.act_floor
+                        },
+                    ),
+                    CombatResolveChoice { option: None } | ConfirmDeckSelection => Legal::Confirm,
+                    CombatResolveChoice { option: Some(idx) }
+                    | SmithCard { idx }
+                    | GrantDeckCard { idx } => Legal::Select(idx),
+                    PickCardReward { idx: Some(idx) } if phase == "card_select" => {
+                        Legal::Select(idx)
+                    }
+                    RemoveDeckCard { .. }
+                    | UpgradeDeckCard { .. }
+                    | TransformDeckCard { .. }
+                    | EnchantDeckCard { .. }
+                    | ShopRemoveCard { .. } => Legal::Deck(
+                        self.public_deck_index(Some(action))
+                            .ok_or("Missing deck option")?,
+                    ),
+                    _ => Legal::Room,
+                },
+                _ => Legal::Room,
+            });
+        }
+        let room = !matches!(phase, "combat" | "map" | "card_select");
+        let mut room_facts = Value::Null;
+        if room {
+            room_facts = self.room_facts(&candidates);
+            room_facts["phase"] = Value::from(phase);
+            if phase == "event" {
+                room_facts["hp"] = Value::from(rs.current_hp);
+                room_facts["deck"] = Value::Array(self.visible_deck(crate::card));
+                room_facts["relics"] = Value::Array(
+                    rs.relics
+                        .iter()
+                        .map(|id| Value::from(format!("RELIC.{}", id.to_python_name())))
+                        .collect(),
+                );
+            }
+        }
+        // Optional transforms such as Claws keep their room phase while
+        // publishing a deck operation alongside ConfirmDeckSelection.
+        let selection = phase == "card_select"
+            || legal
+                .iter()
+                .any(|a| matches!(a, Legal::Deck(_) | Legal::Select(_)));
+        let bindings = if combat.is_some() || selection {
+            action_inputs::bindings(self, deck_len)
+        } else {
+            Bindings::default()
+        };
+        let room_inputs = if room
+            || bindings
+                .selection
+                .as_ref()
+                .is_some_and(|s| s["kind"] == "MonsterCurseSelect")
+        {
+            crate::phase_inputs::for_game(self)
+        } else {
+            Value::Null
+        };
+        Ok(Decision {
+            phase,
+            legal,
+            bindings,
+            room_facts,
+            room_inputs,
+        })
     }
 }

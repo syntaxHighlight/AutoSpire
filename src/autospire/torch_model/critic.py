@@ -30,7 +30,8 @@ from kernels.torch_scene_attention import (
     training_scene_spans,
 )
 
-from .layers import PackedReadout, TransformerStack
+from .frozen_weights import FrozenLinear
+from .layers import PackedReadout, TransformerStack, policy_linear
 
 
 @lru_cache(maxsize=32)
@@ -154,18 +155,18 @@ class CriticHead(nn.Module):
         self.character_embedding = nn.Embedding(len(characters), width) if characters else None
         if self.character_embedding is not None:
             nn.init.normal_(self.character_embedding.weight, std=width**-0.5)
-        self.history_projection = nn.Linear(width, width, bias=False)
+        self.history_projection = FrozenLinear(width, width, bias=False)
         self.definition_projection: nn.Module = (
             nn.Identity() if definition_width == width
-            else nn.Linear(definition_width, width, bias=False)
+            else FrozenLinear(definition_width, width, bias=False)
         )
-        self.entity_projection = nn.Linear(width, width, bias=False)
-        self.availability = nn.Linear(2 * len(CriticTokenKind), width)
+        self.entity_projection = FrozenLinear(width, width, bias=False)
+        self.availability = FrozenLinear(2 * len(CriticTokenKind), width)
         self.token_kind = nn.Embedding(len(CriticTokenKind), width)
         self.draw_position = nn.Embedding(8, width)
         self.encounter_position = nn.Embedding(3, width)
-        self.upgrade_projection = nn.Linear(1, width, bias=False)
-        self.anchor_position = nn.Linear(1, width, bias=False)
+        self.upgrade_projection = FrozenLinear(1, width, bias=False)
+        self.anchor_position = FrozenLinear(1, width, bias=False)
         self.enemy_move = nn.Embedding(move_count, width)
         self.room_kind = nn.Embedding(5, width)
         self.transformer = TransformerStack(width, heads, layers, feed_forward_width)
@@ -173,11 +174,11 @@ class CriticHead(nn.Module):
         if readout_layers == 0:
             self.readout_hidden = None
         else:
-            first = nn.Linear(width, readout_width)
+            first = FrozenLinear(width, readout_width)
             self.readout_hidden = first if readout_layers == 1 else nn.Sequential(
                 first, *(
                     module for _ in range(readout_layers - 1)
-                    for module in (nn.GELU(), nn.Linear(readout_width, readout_width))
+                    for module in (nn.GELU(), FrozenLinear(readout_width, readout_width))
                 ),
             )
         output_width = readout_width if readout_layers else width
@@ -187,10 +188,27 @@ class CriticHead(nn.Module):
             self.readout.weight.mul_(0.01)
             self.readout.bias.zero_()
 
+    @property
+    def projections(self) -> tuple[FrozenLinear, ...]:
+        # Transformer blocks manage their own packed projections.
+        return tuple(
+            layer for child in self.children() if child is not self.transformer
+            for layer in child.modules() if isinstance(layer, FrozenLinear)
+        )
+
+    def _project(self, layer: nn.Linear, values: torch.Tensor) -> torch.Tensor:
+        dtype = self._compute_dtype if values.is_cuda else torch.float32
+        return policy_linear(layer, values.to(dtype))
+
+    def _definition(self, values: torch.Tensor) -> torch.Tensor:
+        if isinstance(self.definition_projection, nn.Linear):
+            return self._project(self.definition_projection, values)
+        return values.float()
+
     def _anchors_packed(self, vectors: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
         # Row identity distinguishes otherwise identical public entities.
         positions = torch.log1p(rows.float())[:, None]
-        return self.entity_projection(vectors.float()) + self.anchor_position(positions)
+        return self._project(self.entity_projection, vectors) + self._project(self.anchor_position, positions)
 
     def prepare_batch(
         self, visible_starts: Sequence[int], history_count_per_decision: int, inputs: Sequence[CriticInputs],
@@ -274,11 +292,11 @@ class CriticHead(nn.Module):
         queries = self.query.expand(len(packed.lengths), self.query.shape[1])
         if self.character_embedding is not None:
             queries = queries + self.character_embedding(batch.character_ids)
-        values = [queries, self.availability(batch.availability)]
+        values = [queries, self._project(self.availability, batch.availability)]
         if packed.public_slots is not None:
-            values.append(self.entity_projection(packed_visible.float()))
+            values.append(self._project(self.entity_projection, packed_visible))
         if packed.history_slots is not None:
-            values.append(self.history_projection(packed_histories.float()))
+            values.append(self._project(self.history_projection, packed_histories))
 
         records: list[torch.Tensor] = []
         if packed.private_counts.size:
@@ -287,12 +305,12 @@ class CriticHead(nn.Module):
                 cards = definition_embedding(cards_idx).float()
                 levels = levels_idx.float()[:, None]
                 records.append(
-                    self.definition_projection(cards) + self.upgrade_projection(levels)
+                    self._definition(cards) + self._project(self.upgrade_projection, levels)
                     + self.draw_position(draw_pos)
                 )
             if packed.encounter_ids is not None:
                 encounters = definition_embedding(encounter_ids).float()
-                records.append(self.definition_projection(encounters) + self.encounter_position(encounter_pos))
+                records.append(self._definition(encounters) + self.encounter_position(encounter_pos))
             if packed.enemy_local_rows is not None:
                 assert packed_enemy_anchors is not None
                 records.append(
@@ -312,5 +330,11 @@ class CriticHead(nn.Module):
         tokens = torch.cat(values, dim=0)[batch.gather]
         context = self.transformer.packed_tiles(tokens, batch.tiles, compute_dtype=self._compute_dtype)
         if self.readout_hidden is not None:
-            context = F.gelu(self.readout_hidden(context))
-        return self.readout(context).float()
+            hidden = self.readout_hidden
+            if isinstance(hidden, nn.Sequential):
+                for layer in hidden:
+                    context = self._project(layer, context) if isinstance(layer, nn.Linear) else layer(context)
+            else:
+                context = self._project(hidden, context)
+            context = F.gelu(context)
+        return self.readout(context.float())

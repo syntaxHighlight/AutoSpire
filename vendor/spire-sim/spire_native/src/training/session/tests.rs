@@ -1,8 +1,8 @@
 use super::*;
-use crate::training::frame::tests::{split, vocab};
+use crate::training::frame::tests::{split, test_candidate, vocab};
 use serde_json::json;
 
-fn decision(branch: bool) -> SplitFrame {
+fn decision(branch: bool) -> TrainingObservation {
     let mut candidates = vec![json!({"verb":"FINISH_SELECTION","source_refs":[],"target_refs":[]})];
     if branch {
         candidates.push(json!({"verb":"CANCEL","source_refs":[],"target_refs":[]}));
@@ -10,10 +10,9 @@ fn decision(branch: bool) -> SplitFrame {
     split(json!([]), json!(candidates))
 }
 
-fn terminal(victory: bool) -> SplitFrame {
+fn terminal(victory: bool) -> TrainingObservation {
     let mut s = split(json!([]), json!([]));
-    s.frame["boundary"] = json!("terminal");
-    s.frame["public"]["outcome"] = json!({"victory":victory});
+    s.victory = Some(victory);
     s
 }
 
@@ -27,14 +26,16 @@ fn forced_opening_has_no_predecessor_or_chunk_boundary() {
             calls += 1;
             let mut s = decision(calls == 100);
             if calls == 36 || calls == 100 {
-                s.frame["events"] = json!([{"type":"candidate_executed", "number":calls}]);
+                s.events = vec![json!({"type":"candidate_executed", "number":calls})];
             }
             if calls < 100 {
                 // No training vocabulary entry for this intermediate entity.
-                s.frame["public"]["entities"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"entity_type":"tool","ref":"t"}));
+                s.entities.push(
+                    json!({"entity_type":"tool","ref":"t"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                );
             }
             Ok(s)
         })
@@ -67,11 +68,11 @@ fn sampled_last_action_keeps_cross_act_progress_and_terminal() {
                 return Ok(terminal(true));
             }
             let mut s = decision(false);
-            let player = &mut s.frame["public"]["entities"][0];
+            let player = &mut s.entities[0];
             player["act"] = json!(if issued.len() < 3 { 1 } else { 2 });
             player["floor"] = json!(issued.len());
             if issued.len() % 2 == 1 {
-                s.frame["public"]["phase"] = json!("combat");
+                s.in_combat = true;
             }
             Ok(s)
         })
@@ -84,21 +85,22 @@ fn sampled_last_action_keeps_cross_act_progress_and_terminal() {
     assert_eq!((chain.native_steps, chain.commands.len()), (5, 4));
 }
 
-fn selection(picked: bool) -> SplitFrame {
+fn selection(picked: bool) -> TrainingObservation {
     let mut s = decision(false);
-    s.frame["public"]["selection_context"] = json!({
+    s.selection = json!({
         "min_total":1, "max_total":1, "can_cancel":false, "can_finish":true,
         "selected_count":u32::from(picked), "selected_refs":if picked {vec!["a"]} else {vec![]}
     });
-    s.frame["public"]["entities"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"entity_type":"card","zone":"hand","ref":"a"}));
-    if !picked {
-        s.frame["legal"]["candidates"]
-            .as_array_mut()
+    s.entities.push(
+        json!({"entity_type":"card","zone":"hand","ref":"a"})
+            .as_object()
             .unwrap()
-            .push(json!({"verb":"SELECT_ONE","source_refs":["a"],"target_refs":[]}));
+            .clone(),
+    );
+    if !picked {
+        Arc::make_mut(&mut s.candidates).push(test_candidate(
+            &json!({"verb":"SELECT_ONE","source_refs":["a"],"target_refs":[]}),
+        ));
     }
     s
 }
@@ -126,11 +128,8 @@ fn mandatory_singleton_and_finish_are_two_forced_commands() {
             Ok(match issued.len() {
                 1 => {
                     let mut s = selection(false);
-                    s.frame["public"]["selection_context"]["can_finish"] = json!(false);
-                    s.frame["legal"]["candidates"]
-                        .as_array_mut()
-                        .unwrap()
-                        .remove(0);
+                    s.selection["can_finish"] = json!(false);
+                    Arc::make_mut(&mut s.candidates).remove(0);
                     s
                 }
                 2 => selection(true),
@@ -149,25 +148,21 @@ fn mandatory_singleton_and_finish_are_two_forced_commands() {
 #[test]
 fn optional_cancelable_and_ordered_choices_stop_but_forced_empty_finishes() {
     let mut s = selection(false);
-    s.frame["public"]["selection_context"]["can_cancel"] = json!(true);
-    assert!(!automatic(&s).unwrap());
-    s.frame["public"]["selection_context"]["can_cancel"] = json!(false);
-    s.frame["public"]["selection_context"]["min_total"] = json!(0);
-    assert!(!automatic(&s).unwrap());
-    s.frame["public"]["selection_context"]["min_total"] = json!(2);
-    s.frame["public"]["selection_context"]["max_total"] = json!(2);
-    s.frame["legal"]["candidates"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"verb":"SELECT_ONE","source_refs":["b"]}));
-    assert!(!automatic(&s).unwrap());
-    s.frame["legal"]["candidates"]
-        .as_array_mut()
-        .unwrap()
-        .truncate(1);
-    s.frame["public"]["selection_context"]["min_total"] = json!(0);
-    assert!(automatic(&s).unwrap());
-    assert!(!automatic(&decision(true)).unwrap());
+    s.selection["can_cancel"] = json!(true);
+    assert!(!automatic(&s));
+    s.selection["can_cancel"] = json!(false);
+    s.selection["min_total"] = json!(0);
+    assert!(!automatic(&s));
+    s.selection["min_total"] = json!(2);
+    s.selection["max_total"] = json!(2);
+    Arc::make_mut(&mut s.candidates).push(test_candidate(
+        &json!({"verb":"SELECT_ONE","source_refs":["b"]}),
+    ));
+    assert!(!automatic(&s));
+    Arc::make_mut(&mut s.candidates).truncate(1);
+    s.selection["min_total"] = json!(0);
+    assert!(automatic(&s));
+    assert!(!automatic(&decision(true)));
 }
 
 #[test]
@@ -181,23 +176,21 @@ fn consecutive_selections_publish_their_own_observation_and_probability() {
     v.ids.insert("num:selected_count".into(), 10);
     let engine = NativeTrainingEngine::new(false);
     let mut initial = selection(false);
-    initial.frame["public"]["selection_context"]["max_total"] = json!(2);
-    initial.frame["public"]["entities"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"entity_type":"card","zone":"hand","ref":"b"}));
-    initial.frame["legal"]["candidates"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"verb":"SELECT_ONE","source_refs":["b"],"target_refs":[]}));
+    initial.selection["max_total"] = json!(2);
+    initial.entities.push(
+        json!({"entity_type":"card","zone":"hand","ref":"b"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    Arc::make_mut(&mut initial.candidates).push(test_candidate(
+        &json!({"verb":"SELECT_ONE","source_refs":["b"],"target_refs":[]}),
+    ));
     let before = crate::training::frame::encode(&initial, &v).unwrap();
     let mut start = Settlement::new(None, None, 0).publish(before, &engine);
-    initial.frame["public"]["selection_context"]["selected_count"] = json!(1);
-    initial.frame["public"]["selection_context"]["selected_refs"] = json!(["b"]);
-    initial.frame["legal"]["candidates"]
-        .as_array_mut()
-        .unwrap()
-        .pop();
+    initial.selection["selected_count"] = json!(1);
+    initial.selection["selected_refs"] = json!(["b"]);
+    Arc::make_mut(&mut initial.candidates).pop();
     let mut next = Settlement::new(Some(unsafe { &*start.owner }), None, 0);
     let mut once = Some(initial);
     let frame = next.run(&v, Some(2), |_| Ok(once.take().unwrap())).unwrap();
@@ -276,10 +269,12 @@ fn continuity_starts_at_latest_decision_and_respects_visibility_gaps() {
                 first = false;
             } else {
                 s.enemies.active = vec![8];
-                s.frame["public"]["entities"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"entity_type":"enemy","known":true,"position":0,"ref":"enemy"}));
+                s.entities.push(
+                    json!({"entity_type":"enemy","known":true,"position":0,"ref":"enemy"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                );
             }
             Ok(s)
         })
@@ -316,7 +311,7 @@ fn cancellation_timeout_and_untrusted_boundaries_do_not_publish() {
         .unwrap()
         .contains("timed out"));
     let mut invalid = terminal(true);
-    invalid.frame["public"]["outcome"] = json!(null);
+    invalid.victory = None;
     for s in [invalid, split(json!([]), json!([]))] {
         let mut once = Some(s);
         assert!(Settlement::new(None, None, 0)
@@ -332,17 +327,19 @@ fn foreign_stale_out_of_range_and_cancelled_commands_leave_gate_intact() {
         engine: NativeTrainingEngine::new(false),
         last_json: Default::default(),
     };
-    handle.engine.episode_id = "old".into();
-    handle.engine.version = 3;
+    handle
+        .engine
+        .reset_training("SILENT", "GRP-97730-3-2", 0)
+        .unwrap();
+    let active = handle.engine.episode_id.clone();
+    let revision = handle.engine.version;
     let frame = crate::training::frame::encode(&decision(true), &v).unwrap();
     let mut before = Settlement::new(None, None, 0).publish(frame, &handle.engine);
-    handle.engine.last_decision_id = Some("current".into());
-    handle.engine.last_candidates = Some(vec![json!({}), json!({})]);
     for (episode, version, route, cancelled) in [
-        ("other", 3, 0, false),
-        ("old", 4, 0, false),
-        ("old", 3, 2, false),
-        ("old", 3, 0, true),
+        ("other", revision, 0, false),
+        (active.as_str(), revision + 1, 0, false),
+        (active.as_str(), revision, 2, false),
+        (active.as_str(), revision, 0, true),
     ] {
         handle.engine.episode_id = episode.into();
         handle.engine.version = version;
@@ -358,10 +355,20 @@ fn foreign_stale_out_of_range_and_cancelled_commands_leave_gate_intact() {
                 out.as_mut_ptr(),
             )
         });
-        assert_eq!(handle.engine.last_decision_id.as_deref(), Some("current"));
-        assert_eq!(handle.engine.last_candidates.as_ref().unwrap().len(), 2);
+        assert_eq!(handle.engine.episode_id, episode);
         assert_eq!(handle.engine.version, version);
     }
+    // The original action is still executable after all four rejections.
+    let next = handle.engine.step_training(0).unwrap();
+    assert_eq!(handle.engine.version, revision + 1);
+    assert!(!next.candidates.is_empty());
+    assert!(next.critic.is_empty() && next.future.is_empty());
+    // An unsuccessful reset must retire the gate even before a new revision.
+    assert!(handle
+        .engine
+        .reset_training("SILENT", "invalid", 11)
+        .is_err());
+    assert!(handle.engine.step_training(0).is_err());
     unsafe { training_drop_frame(&mut before) }
 }
 
@@ -403,5 +410,119 @@ fn frame_budget_follows_last_published_owner() {
         training_pool_close(pool);
         assert_eq!((*recovered.owner).commands.len(), 128);
         training_drop_frame(&mut recovered);
+    }
+}
+
+#[test]
+fn cached_map_relocates_rows_and_requires_uninterrupted_visibility() {
+    use crate::sim::engine::StaticMap;
+    use crate::training::frame::{encode, encode_after};
+    use crate::training::pool::{training_pool_close, training_pool_live_bytes, training_pool_new};
+
+    let map = |version| {
+        let nodes = ["a", "b"].map(|key| {
+            let row = json!({
+                "entity_type": "map_node", "ref": key, "current": key == "a",
+                "floor": 1, "col": 2,
+            });
+            row.as_object().unwrap().clone()
+        });
+        Arc::new(StaticMap {
+            unique_id: version,
+            entities_maps: nodes.into(),
+            relations: vec![("a".into(), "b".into(), "map_edge".into())],
+            node_refs: ahash::AHashSet::new(),
+            entities_json: Vec::new(),
+            relations_json: Vec::new(),
+        })
+    };
+    let mut v = vocab();
+    v.relations.insert("owner".into(), 6);
+    let engine = NativeTrainingEngine::new(false);
+    let mut root = decision(true);
+    root.map = Some(map(19));
+    let start = encode(&root, &v).unwrap();
+    let shared_bytes = start.new_static_bytes();
+    assert!(shared_bytes > 0);
+    let mut before = Settlement::new(None, None, 0).publish(start, &engine);
+    let pool = training_pool_new(1, 1, 1 << 20);
+    assert!(!pool.is_null());
+    let cancel = AtomicBool::new(false);
+    unsafe {
+        assert!(before.charge((*pool).budget(), &cancel, Duration::ZERO));
+    }
+    let old = unsafe { &*before.owner };
+    let mut endpoint = split(
+        json!([
+            {"entity_type":"enemy","ref":"e"},
+            {"entity_type":"card","ref":"c","owner_ref":"player","zone":"hand","target_type":"AnyEnemy",
+             "public_previews":[{"damage":6,"target_refs":["e"]}]}
+        ]),
+        json!([
+            {"verb":"PLAY_CARD","source_refs":["c"],"target_refs":["e"],"public_previews":[{"target_refs":["e"]}]},
+            {"verb":"MOVE_TO_NODE","source_refs":["b"],"target_refs":[]}
+        ]),
+    );
+    endpoint.map = root.map.clone();
+    endpoint.map_insert_pos = 2;
+    let fresh = encode(&endpoint, &v).unwrap();
+    let cached = encode_after(&endpoint, &v, Some(&old.frame)).unwrap();
+    assert_eq!(cached.new_static_bytes(), 0);
+    assert_eq!(cached.rows.indices, fresh.rows.indices);
+    assert_eq!(cached.rows.offsets, fresh.rows.offsets);
+    assert_eq!(cached.rows.weights, fresh.rows.weights);
+    assert_eq!(cached.sections, fresh.sections);
+    assert_eq!(
+        cached.edges,
+        [
+            [0, 2, 4, -1],
+            [0, 4, 6, -1],
+            [2, 3, 5, -1],
+            [4, 5, 1, -1],
+            [5, 1, 2, -1]
+        ]
+    );
+    assert_eq!(
+        cached.operands,
+        [
+            [0, 1, 0, 4],
+            [0, 2, 0, 1],
+            [0, 3, 0, 5],
+            [1, 4, 0, 3],
+            [1, 5, 1, 1],
+            [1, 6, 1, 2]
+        ]
+    );
+
+    drop(cached);
+    for (during, expected) in [
+        (None, vec![[0, 0]]),
+        (Some(map(20)), vec![[0, 0]]),
+        (root.map.clone(), vec![[0, 0], [1, 2], [2, 3]]),
+    ] {
+        let mut chain = Settlement::new(Some(old), None, 0);
+        let mut forced = decision(false);
+        forced.map = during;
+        chain
+            .proof
+            .observe(&crate::training::frame::evidence(&forced, &v).unwrap());
+        let next = encode_after(&endpoint, &v, Some(&old.frame)).unwrap();
+        chain.proof.observe(&next);
+        let mut published = chain.publish(next, &engine);
+        unsafe {
+            assert!(published.charge((*pool).budget(), &cancel, Duration::ZERO));
+            let owner = &*published.owner;
+            assert_eq!(owner.pairs, expected);
+            assert_eq!(
+                training_pool_live_bytes(pool),
+                old.retained_bytes() + owner.retained_bytes() + shared_bytes
+            );
+            training_drop_frame(&mut published);
+        }
+    }
+    unsafe {
+        training_drop_frame(&mut before);
+        assert_eq!(training_pool_live_bytes(pool), 0);
+        training_pool_close(pool);
     }
 }

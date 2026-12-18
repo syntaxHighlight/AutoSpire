@@ -12,7 +12,10 @@ fn combat_selector(chooser: &Value) -> Result<(&'static str, Option<String>), St
         ));
     }
     if source == Some("HOLOGRAM") {
-        return Ok(("FromCombatPile", Some("HOLOGRAM.selectionScreenPrompt".into())));
+        return Ok((
+            "FromCombatPile",
+            Some("HOLOGRAM.selectionScreenPrompt".into()),
+        ));
     }
     if source == Some("CLEANSE") {
         return Ok(("FromCombatPile", Some("TO_EXHAUST".into())));
@@ -27,9 +30,7 @@ fn combat_selector(chooser: &Value) -> Result<(&'static str, Option<String>), St
             Some(format!("{}.selectionScreenPrompt", source.unwrap())),
         ));
     }
-    if kind == "PutBack"
-        && matches!(source, Some("HEADBUTT" | "WAH_KI" | "COSMIC_INDIFFERENCE"))
-    {
+    if kind == "PutBack" && matches!(source, Some("HEADBUTT" | "WAH_KI" | "COSMIC_INDIFFERENCE")) {
         return Ok(("FromCombatPile", None));
     }
     if matches!(kind, "DiscardFromHand" | "DiscardFromHandAndDraw") {
@@ -142,6 +143,21 @@ pub fn selection_context(
         .get("selection")
         .filter(|v| !v.is_null())
         .ok_or("Missing buffered selector or its decoder bank")?;
+    let legal = frame["legal"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[]);
+    let can_finish = legal.iter().any(|x| x.as_str() == Some("confirm"));
+    let can_cancel = legal.iter().any(|x| x.as_str() == Some("cancel"));
+    context(index, chooser, can_finish, can_cancel)
+}
+
+pub(super) fn context(
+    index: &ActionIndex,
+    chooser: &Value,
+    can_finish: bool,
+    can_cancel: bool,
+) -> Result<Value, String> {
     let bank = index
         .selection_bank
         .as_ref()
@@ -192,9 +208,6 @@ pub fn selection_context(
     if picked.len() as i64 > maximum {
         return Err("Inconsistent reference prefix for buffered selection".into());
     }
-    let legal = frame["legal"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
-    let can_finish = legal.iter().any(|x| x.as_str() == Some("confirm"));
-    let can_cancel = legal.iter().any(|x| x.as_str() == Some("cancel"));
     let sel_count = picked.len() as i64;
     Ok(json!({
         "mode": "buffered",

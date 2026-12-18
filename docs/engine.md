@@ -12,11 +12,11 @@ python3 vendor/spire-sim/tools/build_campaign.py
 
 [编译器](../src/autospire/engine/training_vocabulary.py) 合并原生注册表、公开模板、版本快照与[审核效果](../data/static/v114-mechanisms.json)。词表由采集器安装一次，会话共享同一份不可变分配。定义索引从 1 开始，0 供特权列未知定义占位。规则、字段变换、有效绑定、操作和角色进入检查点身份。仅切换设备、并发数或批宽可沿用同一词表。
 
-[原生模块](../vendor/spire-sim/spire_native/src/training/) 从分段公开帧生成稀疏记录、关系、候选和特权列。地图和牌组按模拟器版本缓存。[原生 Rollout](../vendor/spire-sim/spire_native/src/training/rollout.rs) 按并发上限批量开局，在 Rust 工作线程中执行动作、强制步骤和失败重试。每个槽位同时只借出一个决策，反馈绑定原生帧和槽位。Actor 将每次采样的候选序号和 logP 交回 Rust 核对。多选中的每次实质选择都产生一个独立训练步。`selection` 实体记录上下限、是否允许取消或结束、已选数等约束，`selected` 边保留已选实体及顺序。诊断和独立会话使用[采集池](../src/autospire/engine/native_pool.py)。
+[原生模块](../vendor/spire-sim/spire_native/src/training/) 直接推进 Campaign，将候选、版本、战斗牌堆、物品与特权事实交给训练编码器，生成稀疏记录、关系、候选和特权列。训练步不再构造 JSON 命令、整帧响应或分段帧。词表所需的动态公开字段、部分房间细节和强制事件保留原有值表示。诊断入口仍可单独获取公开帧。地图和牌组按模拟器版本缓存。[原生 Rollout](../vendor/spire-sim/spire_native/src/training/rollout.rs) 按并发上限批量开局，在 Rust 工作线程中执行动作、强制步骤和失败重试。每个槽位同时只借出一个决策，反馈绑定原生帧和槽位。Actor 将每次采样的候选序号和 logP 交回 Rust 核对。多选中的每次实质选择都产生一个独立训练步。`selection` 实体记录上下限、是否允许取消或结束、已选数等约束，`selected` 边保留已选实体及顺序。诊断和独立会话使用[采集池](../src/autospire/engine/native_pool.py)。
 
-[原生帧](../src/autospire/engine/native_frame.py)按需暴露关系和动作。Rust 计算可见域、叶子折叠、归属、地图传播和边地址，给策略、后继监督和价值路径提供同源列。每个已发布帧持有派生的场景布局、编码和紧凑历史 CSR。这些分配都计入原生帧的主机内存预算，NumPy 切片通过底层缓冲区保留所属帧。
+[原生帧](../src/autospire/engine/native_frame.py)按需暴露关系和动作。Rust 计算可见域、叶子折叠、归属、地图传播和边地址，给策略、后继监督和价值路径提供同源列。每个已发布帧持有派生的场景布局、编码和紧凑历史 CSR。只读 NumPy 数组通过数组接口借用原生列，按字节长度创建视图。这些分配都计入原生帧的主机内存预算，NumPy 切片通过底层缓冲区保留所属帧。
 
-场景边和动作路由使用 Rust 导出的只读连续 `int32` 列。Python 侧和原生扩展须同步更新。在线训练用 `RoundArena` 持有整轮帧。上轮提交后，Learner 线程可在下一轮采集期间释放 CPU 轨迹。最后一个借用视图释放后，后台线程回收整轮，队列最多额外容纳一轮。32 槽及以上分四路析构，`reclaim_stats` 记录从开始回收到所有分片释放完毕的耗时，不计排队。
+场景布局同时缓存动作路由和选行 CSR，结算后的下一次根决策复用这些列。场景边和动作路由使用 Rust 导出的只读连续 `int32` 列。Python 侧和原生扩展须同步更新。在线训练用 `RoundArena` 持有整轮帧。上轮提交后，Learner 线程可在下一轮采集期间释放 CPU 轨迹。最后一个借用视图释放后，后台线程回收整轮，队列最多额外容纳一轮。32 槽及以上分四路析构，`reclaim_stats` 记录从开始回收到所有分片释放完毕的耗时，不计排队。
 
 [Slab 打包器](../src/autospire/engine/native_slab.py)将整数列和权重写入 PyTorch 分配的连续主机内存，CPU 使用普通主机内存。CUDA 按设备和 2 的幂容量复用锁页槽，传输对象和主机视图均已释放且最后一次异步拷贝的事件已完成才可覆盖。CUDA Graph 捕获与锁页分配、池内事件查询互斥。设备线程只绑定已准备好的列，Actor 的 CUDA 流优先级为 -1，Learner 为 0。
 
@@ -24,8 +24,8 @@ CUDA 原生训练按并发数预留 FP32 MinGRU 状态和读出，重试和终�
 
 更新原生库后按上方命令重新构建。当前训练 ABI 和规则指纹已变化，旧检查点不能续训。强制步骤不占策略预算，超时或取消在步骤之间检查，失败的局不能作为终局。在线训练的组摘要和轮末指标由单个后台线程按顺序写入，提交事件可能早于文件可读，退出训练前排空。检查点仍同步落盘。
 
-- `rolloutConcurrency` 限制并发局数。主机线程数由 [host_workers.py](../src/autospire/host_workers.py) 根据 CPU 预算分配，12 个逻辑 CPU 默认使用 8 个 Rust 推进线程、4 个结算线程和 3 个准备线程。可以通过 `AUTOSPIRE_RUST_WORKERS`、`AUTOSPIRE_SETTLE_WORKERS`、`AUTOSPIRE_PREPARE_WORKERS` 分别指定，Rust 推进线程数受池容量限制。
-- Actor 默认在凑齐 48 个请求时尝试发批，仍受批宽、活跃局数、等待时限和工作量约束。常驻 Actor 对已准备的地图请求按最大常规图桶每跳可容纳的边数折算最低工作量，避免集中旅行时地图列超限。主机可并行准备多个批次，设备最多同时重放两批。在线指标 `onlineRecipeBatching.resident_eager_batches` 统计使用常驻历史池但未重放整图的批次，包含未进入图缓存的容量超限批次。
+- `rolloutConcurrency` 限制并发局数。主机线程数由 [host_workers.py](../src/autospire/host_workers.py) 根据 CPU 预算分配，12 个逻辑 CPU 默认使用 8 个 Rust 推进线程、10 个结算线程和 2 个准备线程。可以通过 `AUTOSPIRE_RUST_WORKERS`、`AUTOSPIRE_SETTLE_WORKERS`、`AUTOSPIRE_PREPARE_WORKERS` 分别指定，Rust 推进线程数受池容量限制。
+- Actor 默认在凑齐 48 个请求时尝试发批，仍受批宽、活跃局数、等待时限和工作量约束。设备重放期间若下一批尚未打包或就绪，调度器按队首截止时间唤醒。所有可用的活跃局到齐后直接发批。常驻 Actor 对已准备的地图请求按最大常规图桶每跳可容纳的边数折算最低工作量，避免集中旅行时地图列超限。主机可并行准备多个批次，设备最多同时重放两批。在线指标 `onlineRecipeBatching.resident_eager_batches` 统计使用常驻历史池但未重放整图的批次，包含未进入图缓存的容量超限批次。
 - `AUTOSPIRE_RUST_FRAME_MIB` 默认为 `min(8192, max(2048, 物理内存/4))` MiB（按宿主物理内存自适应，大内存主机上限 8 GiB），按池估算已发布帧、共享静态列、强制事件及在线派生列的保留分配。新帧超限最多等一秒，受请求超时和取消约束。已发布帧追加布局、编码和历史时若预算不足直接失败，避免等待本轮自身释放。该值不限制整个进程、模拟器实例、临时打包或显存。设备批量仍受 `rolloutBatchWorkLimit` 和训练内存计划约束。
 - 冻结基准读取 `native_pool`，在线逐轮读取 `actor.native_pool_cumulative`。在线每轮独立建池，累计值覆盖本轮。`peak_jobs` 是提交到取回期间的作业峰值，Actor 的 `peak_ready_requests` 是等待采样的请求峰值。对照命令和测量限制见[采集池报告](../reports/native-collection-pool-20261213.md)。
 
@@ -118,7 +118,7 @@ uv run --project . --locked autospire train scene-l12-d256
 - 战斗 GAE 使用当前进度与冻结 Critic 剩余进度之和。相邻决策的预测总进度差只在同场战斗内向前递推。战斗末步使用紧邻战后决策的预测，真实终局使用最终分数。
 - 战斗和局外优势分别按 RMS 归一化。两阶段都有选择时，`balancedByPhase` 给各阶段的策略损失各分配一半权重。Critic 用所有合格步的真实剩余进度 `clip(终局分数 - 当前进度, 0, 1)` 作为 MC 目标。
 
-Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前应用 RMSNorm，末层残差后再应用一次 RMSNorm。BF16 模式下，全场景矩阵乘法使用 BF16，按需读出的末层使用 FP32。每次设备调用把多个场景的有效 token 连续打包，由 `int32` 偏移标记场景边界并隔离注意力。 [模型实现](../src/autospire/torch_model/recipe_policy.py) · [注意力实现](../src/kernels/torch_scene_attention.py) · [现行架构决定](adr/0013-unified-route-b.md)
+Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前应用 RMSNorm，末层残差后再应用一次 RMSNorm。CUDA BF16 模式下，层间残差、按需读出层、场景及 EMA 教师、历史、动作和价值头的重型投影采用 BF16。RMSNorm 和注意力内部累加、主干最终输出、最终 logits、HL-Gauss、损失和 PCGrad 归约保留 FP32。MinGRU 的投影和层间序列采用 BF16，递推和反向累加使用 FP32，带梯度的扫描保留未舍入前态。主参数与优化器状态保持 FP32。每次设备调用把多个场景的有效 token 连续打包，由 `int32` 偏移标记场景边界并隔离注意力。 [模型实现](../src/autospire/torch_model/recipe_policy.py) · [注意力实现](../src/kernels/torch_scene_attention.py) · [现行架构决定](adr/0013-unified-route-b.md)
 
 场景按当前决策类型划分可见域：战斗场景隐藏 `map_nodes` 与永久 `deck`，保留活牌堆、敌人、能力、药水、遗物、充能球与宠物；地图旅行场景保留全部可达 `map_nodes`；其余非战斗场景保留永久 `deck` 与 `noncombatMapDepth`（默认 `2`，`0` 表示隐藏）控制的前方可达地图节点。所有场景以度归一化与有界位置调制将 10 类纯叶子属性折叠进宿主实体；每个单步动作都读取主干归一化输出 `H` 与单 `scene_summary` 槽，经 2 层 SwiGLU 交互头评分。后继段使用主干外独立薄块（如 `"[A-L] | M"`，竖线两侧不可复用同一字母块）及独立 `successor_norm`/`successor_out`，在主干出口经非对称 PCGrad + `differenceGradCap` 平衡辅助梯度。 [架构决定](adr/0013-unified-route-b.md)
 
@@ -126,7 +126,9 @@ Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前�
 
 启用角色专家时，Critic 把角色嵌入加到价值查询。它读取公开摘要、可见实体、历史和特权列（真实抽牌序列、遭遇前缀、敌招与合法问号房预览），通过 HL-Gauss 分类分布预测剩余进度。特权列不进入策略。
 
-在线采样将行为策略的摘要和可见实体按 BF16 写入[单轮缓冲](../src/autospire/torch_model/visible_round.py)。Learner 按历史长度规划 cohort，用冻结权重、缓存的可见行和因果历史估值。整轮优势和尺度就绪后释放缓冲，再跨 cohort 按角色合批。每批主干输出同时用于动作、价值和可选后继监督。每个联合微批次内，后继梯度只相对策略梯度做非对称 PCGrad 和限幅，随后合并缩放后的 Critic 梯度。Critic 头自身梯度保持原尺度。
+在线采样将行为策略的摘要和可见实体按 BF16 写入[单轮缓冲](../src/autospire/torch_model/visible_round.py)。Learner 按历史长度规划 cohort，用冻结权重、缓存的可见行和因果历史估值。整轮优势和尺度就绪后释放缓冲，再跨 cohort 按角色合批。每批主干输出同时用于动作、价值和可选后继监督。每个联合微批次内，后继梯度只相对策略梯度做非对称 PCGrad 和限幅，随后合并缩放后的 Critic 梯度。Critic 头自身梯度保持原尺度。单组 PCGrad 直接使用元素数，多组在前向准备分段边界。策略和价值梯度的内积及平方范数与后继投影统计共享一次扫描。
+
+历史图按实测工作区估价。在有校准样本且没有分配压力时，最多使用总预算的五分之一，同时预留必要阶段和最大单例的空间。未保留的历史按原批次重算。L4 上 256 宽、32 维注意力头的 BF16 训练以 28,672 行为目标，按完整场景切块，短尾并入末块。连续输入且中间宽度为 672 的 FFN 在最多 35,840 行时融合输入投影与 SwiGLU，同时融合输出投影的输入梯度、SwiGLU 反向和偏置分块求和。
 
 | 配置位置 | 字段 | 默认值与含义 |
 | --- | --- | --- |
@@ -137,7 +139,7 @@ Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前�
 | 模型 | `historySlots`、`historyLayers`、`historyWidth`、`historyHeads` | 各历史槽独立递推，共享 MinGRU 权重，出口经 `RMSNorm + Linear` 投影到场景宽度。 |
 | 模型 `critic` | `layers`、`bins`、`hlGaussSigmaRatio`、`readoutHiddenWidth`、`readoutLayers` | 默认 4 层、51 桶，高斯标准差为桶宽的 1.25 倍。六角色模板读出用 2 个隐藏层。 |
 | 训练 | `groupsPerRound`、`groupSize`、`rolloutConcurrency` | 开局数、每组局数、采样并发上限。 |
-| 训练 | `rolloutBatchSize`、`rolloutBatchWorkLimit`、`rolloutBatchWaitMilliseconds` | 就绪决策的目标批宽、工作量上限和凑批等待。 |
+| 训练 | `rolloutBatchSize`、`rolloutBatchWorkLimit`、`rolloutBatchWaitMilliseconds` | 就绪决策的目标批宽、工作量上限和凑批等待上限。六角色配置为 4 ms。满批阈值为 48 时，原可达到阈值的批次在剩余生产者少于 48 后最多等 2 ms，全部就绪则立即打包。 |
 | 训练 | `trainingMemoryBudgetMiB` | 联合更新的设备活跃内存估算上限（CUDA 默认取设备总显存的 85%，CPU 默认 12288 MiB）。 |
 | 训练 | `optimizer`、`learningRate`、`weightDecay` | 统一使用 Moonlight Muon + 伴随 AdamW，共用基础学习率、解耦权重衰减（默认 0.01）与学习率调度。六角色模板预热 32 次更新，余弦衰减至基础学习率的 10%。 |
 | 训练 | `maxGradNorm`、`criticMaxGradNorm`、`criticTrunkGradScale` | Actor、主干、历史与后继共用上限 3.0，Critic 头独立上限 1.5。价值梯度传给主干时默认乘以 0.5。 |

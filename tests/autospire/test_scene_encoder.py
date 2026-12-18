@@ -166,3 +166,28 @@ def test_batched_scene_encoder_matches_separate_calls() -> None:
     for layout, rows, got in zip((first, second, third), (r1, r2, r3), batched, strict=True):
         expected, = _encode_tokens(encoder, (layout,), rows)
         np.testing.assert_allclose(got.detach().cpu().numpy(), expected.detach().cpu().numpy(), atol=1e-6)
+
+
+@pytest.mark.parametrize("device", [
+    torch.device("cpu"),
+    pytest.param(torch.device("cuda"), marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
+])
+def test_sparse_training_map_keeps_dense_rows_and_gradients(device: torch.device) -> None:
+    torch.manual_seed(923)
+    encoder = SceneEncoder(32, {"power": 0}).to(device)
+    layouts = (
+        SceneEncoding(19, None, None, (), (), map_edges=((1, 5), (2, 5)), map_hops=1),
+        SceneEncoding(25, None, None, (), (RecipeRelation(1, 3, "power", None),)),
+        SceneEncoding(28, None, None, (), (), map_edges=((1, 8), (8, 9), (9, 12)), map_hops=3),
+    )
+    inputs = torch.randn(72, 32, device=device, requires_grad=True)
+    weights = torch.randn_like(inputs)
+    params = inputs, encoder.map_up.weight, encoder.map_down.weight
+    dense = encoder.prepare(layouts)
+    sparse = encoder.prepare_training(layouts)
+    assert sparse.map_rows is not None and sparse.lengths[sparse.map_rows] == 7
+    expected, starts = encoder.encode_prepared(dense, inputs)
+    actual, packed_starts = encoder.encode_prepared(sparse, inputs)
+    assert starts == packed_starts
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(torch.autograd.grad(actual, params, weights), torch.autograd.grad(expected, params, weights))

@@ -102,7 +102,7 @@ def _silu_edge(X, Rows, Scale, Kinds, Bias, Out, DX, DScale, DBias, D: tl.conste
     d = tl.arange(0, BLOCK)
     idx = edge * D + d
     row = tl.load(Rows + edge) * D + d
-    x = tl.load(X + idx, d < D, 0.)
+    x = tl.load(X + idx, d < D, 0.).to(tl.float32)
     if Bias is not None:
         kind = tl.load(Kinds + edge)
         x += tl.load(Bias + kind * D + d, d < D, 0.).to(tl.float32)
@@ -166,8 +166,8 @@ def scatter_silu(
     kinds: torch.Tensor | None = None, bias: torch.Tensor | None = None,
     down: torch.Tensor | None = None, children: torch.Tensor | None = None, child_scale: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    if x.dtype != torch.float32 or up.dtype != torch.float32 or (down is not None and down.dtype != torch.float32):
-        raise ValueError("scatter inputs must be float32")
+    if x.dtype != torch.float32 or up.dtype not in (torch.float32, torch.bfloat16) or (down is not None and down.dtype != up.dtype):
+        raise ValueError("scatter requires an FP32 accumulator and matching FP32 or BF16 projections")
     return _dispatch(
         _Scatter, x, up.contiguous(), _optional(down), parents.contiguous(), _optional(children),
         parent_scale.contiguous(), _optional(child_scale), _optional(kinds), _optional(bias),
@@ -223,8 +223,8 @@ def _relations(
     pos = tl.load(Positions + edge, valid, 0.)
     w = tl.load(PositionWeight + d, d < D, 0.).to(tl.float32)
     bias = tl.load(Embedding + offsets, mask, 0.).to(tl.float32) + pos[:, None] * w[None, :]
-    fwd = tl.load(Source + src, mask, 0.) + tl.load(Target + tgt, mask, 0.)
-    bwd = tl.load(Source + tgt, mask, 0.) + tl.load(Target + src, mask, 0.)
+    fwd = tl.load(Source + src, mask, 0.).to(tl.float32) + tl.load(Target + tgt, mask, 0.).to(tl.float32)
+    bwd = tl.load(Source + tgt, mask, 0.).to(tl.float32) + tl.load(Target + src, mask, 0.).to(tl.float32)
     rev = tl.load(Reverse + d, d < D, 0.).to(tl.float32)
     a = libdevice.tanh(fwd + bias)
     b = libdevice.tanh(bwd + bias + rev[None, :])
@@ -272,7 +272,7 @@ class _Relations(torch.autograd.Function):
         if ctx is not None:
             ctx.save_for_backward(*inputs)
             ctx.launch = grid, n, width, block, tile
-        update = torch.zeros_like(source)
+        update = _accumulator(source)
         if n and update.numel():
             _relations[grid](*inputs, update, n, width, block, tile)
         return update
@@ -286,8 +286,8 @@ class _Relations(torch.autograd.Function):
         # Two zero fills instead of five. Parameter gradients must not retain
         # the much larger endpoint buffer when autograd adopts their storage.
         rows = len(source), len(target)
-        dx, dy = source.new_zeros((sum(rows), width)).split(rows)
-        params = source.new_zeros((len(embedding) + 2, width))
+        dx, dy = source.new_zeros((sum(rows), width), dtype=torch.float32).split(rows)
+        params = source.new_zeros((len(embedding) + 2, width), dtype=torch.float32)
         de, dw, dr = params[:-2], params[-2], params[-1]
         dp, ds, dt = _edge_grad(ctx, 5, positions), _edge_grad(ctx, 6, ss), _edge_grad(ctx, 7, ts)
         if n and grad.numel():
@@ -305,8 +305,8 @@ def relations(
     positions: torch.Tensor, src_scale: torch.Tensor, tgt_scale: torch.Tensor, embedding: torch.Tensor,
     position_weight: torch.Tensor, reverse: torch.Tensor,
 ) -> torch.Tensor:
-    if source.dtype != torch.float32 or target.dtype != torch.float32:
-        raise ValueError("relation inputs must be float32")
+    if source.dtype not in (torch.float32, torch.bfloat16) or target.dtype != source.dtype:
+        raise ValueError("relation projections must match and use FP32 or BF16")
     return _dispatch(
         _Relations, source.contiguous(), target.contiguous(), src.contiguous(), tgt.contiguous(), kinds.contiguous(),
         positions.contiguous(), src_scale.contiguous(), tgt_scale.contiguous(), embedding.contiguous(),
@@ -370,8 +370,8 @@ def norm(
 def _score(Projected, Weight, Bias, Scores, Cap, D: tl.constexpr, BLOCK: tl.constexpr):
     row = tl.program_id(0)
     d = tl.arange(0, BLOCK)
-    gate = tl.load(Projected + row * 2 * D + d, d < D, 0.)
-    up = tl.load(Projected + row * 2 * D + D + d, d < D, 0.)
+    gate = tl.load(Projected + row * 2 * D + d, d < D, 0.).to(tl.float32)
+    up = tl.load(Projected + row * 2 * D + D + d, d < D, 0.).to(tl.float32)
     w = tl.load(Weight + d, d < D, 0.).to(tl.float32)
     score = tl.sum(gate * tl.sigmoid(gate) * up * w, axis=0)
     if Bias is not None:
@@ -405,11 +405,11 @@ def decision_log_probs(
     projected: torch.Tensor, output: torch.nn.Linear, starts: torch.Tensor, cap: float | None,
 ) -> torch.Tensor:
     width = projected.shape[1] // 2
-    scores = projected.new_empty(len(projected))
+    scores = projected.new_empty(len(projected), dtype=torch.float32)
     if not len(projected):
         return scores
-    if projected.dtype != torch.float32:
-        raise ValueError("decision projections must be float32")
+    if projected.dtype not in (torch.float32, torch.bfloat16):
+        raise ValueError("decision projections must use FP32 or BF16")
     if projected.shape[1] != 2 * output.in_features or not width or len(starts) < 2:
         raise ValueError("invalid decision projection or segment shape")
     _score[(len(projected),)](

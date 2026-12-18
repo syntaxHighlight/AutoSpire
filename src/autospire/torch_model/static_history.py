@@ -209,12 +209,13 @@ def advance_static_history(
     from kernels._triton_history import settled_records
 
     indices, offsets, coefficients, source, target, actions, operands, changes, positions, starts, advance = columns
-    encoded = model.entities.encode_static(indices, offsets, coefficients).float()
+    encoded = model.entities.encode_static(indices, offsets, coefficients)
     records = settled_records(
         encoded, model.operation_embeddings.weight, model.role_embeddings.weight, model.category_embeddings.weight,
         model.scalar_weight, model.position_weight, actions, operands, changes,
-        model.history_before(encoded.index_select(0, source)), model.history_after(encoded.index_select(0, target)),
-        model.history_after(model.removed), positions, padded=True,
+        model.project(model.history_before, encoded.index_select(0, source)),
+        model.project(model.history_after, encoded.index_select(0, target)),
+        model.projected_removed(), positions, padded=True,
     )
 
     def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:

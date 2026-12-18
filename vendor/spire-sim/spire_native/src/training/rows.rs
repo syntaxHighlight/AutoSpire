@@ -2,6 +2,99 @@ use super::Vocabulary;
 use serde_json::{Map, Value};
 
 type Entity = Map<String, Value>;
+type Table<T> = std::collections::HashMap<String, T, super::SymbolHasher>;
+
+struct Number {
+    field: String,
+    transform: String,
+    value: Option<u32>,
+    zero: Option<u32>,
+    unknown: Option<u32>,
+    na: Option<u32>,
+}
+
+struct Effect {
+    symbols: Result<Vec<u32>, String>,
+    parameter: Option<(String, String)>,
+}
+
+// Resolve qualified keys once per immutable vocabulary. Missing symbols still
+// fail only when a public reading needs them, including in partial test plans.
+#[derive(Default)]
+pub(super) struct Projection {
+    kinds: Table<u32>,
+    definitions: Table<u32>,
+    characters: Table<u32>,
+    categories: Table<Table<u32>>,
+    numbers: Table<Number>,
+    stats: Table<Number>,
+    effects: Table<Vec<Effect>>,
+}
+
+impl Vocabulary {
+    pub(super) fn projection(&self) -> &Projection {
+        self.projection.get_or_init(|| Projection::compile(self))
+    }
+}
+
+impl Projection {
+    fn compile(v: &Vocabulary) -> Self {
+        let mut p = Self::default();
+        for (key, &id) in &v.ids {
+            if let Some(kind) = key.strip_prefix("kind:") {
+                p.kinds.insert(kind.to_owned(), id);
+            } else if let Some(name) = key.strip_prefix("def:") {
+                p.definitions.insert(name.to_owned(), id);
+                if let Some(character) = name.strip_prefix("CHARACTER.") {
+                    p.characters.insert(character.to_owned(), id);
+                }
+            } else if let Some((field, value)) =
+                key.strip_prefix("cat:").and_then(|s| s.split_once(':'))
+            {
+                p.categories
+                    .entry(field.to_owned())
+                    .or_default()
+                    .insert(value.to_owned(), id);
+            }
+        }
+        for (field, transform) in &v.transforms {
+            let number = Number {
+                field: field.clone(),
+                transform: transform.clone(),
+                value: v.ids.get(&format!("num:{field}")).copied(),
+                zero: v.ids.get(&format!("state:{field}:zero")).copied(),
+                unknown: v.ids.get(&format!("state:{field}:unknown")).copied(),
+                na: v.ids.get(&format!("state:{field}:na")).copied(),
+            };
+            if let Some(name) = field.strip_prefix("stats.") {
+                p.stats.insert(name.to_owned(), number);
+            } else {
+                p.numbers.insert(field.clone(), number);
+            }
+        }
+        for (source, effects) in &v.effects {
+            let mut compiled = Vec::with_capacity(effects.len());
+            for effect in effects {
+                let symbols = effect
+                    .iter()
+                    .map(|(field, value)| {
+                        let key = format!("effect:{field}:{value}");
+                        v.ids
+                            .get(&key)
+                            .copied()
+                            .ok_or_else(|| format!("Unknown training symbol {key}"))
+                    })
+                    .collect();
+                let parameter = effect
+                    .get("parameter")
+                    .map(|name| (name.clone(), format!("stats.{name}")));
+                compiled.push(Effect { symbols, parameter });
+            }
+            p.effects.insert(source.clone(), compiled);
+        }
+        p
+    }
+}
 
 pub struct Rows {
     pub offsets: Vec<u32>,
@@ -26,32 +119,48 @@ enum Reading<'a> {
     Na,
 }
 
-fn masked(e: &Entity, masks: &str, key: &str) -> bool {
-    e.get(masks)
-        .and_then(|m| m.get(key))
-        .and_then(Value::as_bool)
-        == Some(false)
+struct Reader<'a> {
+    entity: &'a Entity,
+    applicable: Option<&'a Entity>,
+    known: Option<&'a Entity>,
 }
 
-fn read<'a>(e: &'a Entity, key: &str) -> Reading<'a> {
-    let raw = e.get(key);
-    if masked(e, "applicable_masks", key)
-        || raw.and_then(|x| x.get("applicable")) == Some(&Value::Bool(false))
-    {
-        return Reading::Na;
+fn masked(masks: Option<&Entity>, key: &str) -> bool {
+    masks.and_then(|m| m.get(key)) == Some(&Value::Bool(false))
+}
+
+impl<'a> Reader<'a> {
+    fn new(entity: &'a Entity) -> Self {
+        Self {
+            entity,
+            applicable: entity.get("applicable_masks").and_then(Value::as_object),
+            known: entity.get("known_masks").and_then(Value::as_object),
+        }
     }
-    if masked(e, "known_masks", key)
-        || (key == "counter" && e.get("counter_visible") == Some(&Value::Bool(false)))
-        || raw.and_then(|x| x.get("known")) == Some(&Value::Bool(false))
-    {
-        return Reading::Unknown;
+
+    fn get(&self, key: &str) -> Reading<'a> {
+        self.read(key, self.entity.get(key))
     }
-    match raw {
-        None => Reading::Na,
-        Some(x) => match x.get("value").unwrap_or(x) {
-            Value::Null => Reading::Unknown,
-            value => Reading::Value(value),
-        },
+
+    fn read(&self, key: &str, raw: Option<&'a Value>) -> Reading<'a> {
+        if masked(self.applicable, key)
+            || raw.and_then(|x| x.get("applicable")) == Some(&Value::Bool(false))
+        {
+            return Reading::Na;
+        }
+        if masked(self.known, key)
+            || (key == "counter" && self.entity.get("counter_visible") == Some(&Value::Bool(false)))
+            || raw.and_then(|x| x.get("known")) == Some(&Value::Bool(false))
+        {
+            return Reading::Unknown;
+        }
+        match raw {
+            None => Reading::Na,
+            Some(x) => match x.get("value").unwrap_or(x) {
+                Value::Null => Reading::Unknown,
+                value => Reading::Value(value),
+            },
+        }
     }
 }
 
@@ -61,14 +170,20 @@ fn visible(e: &Entity) -> bool {
         .all(|&k| e.get(k) != Some(&Value::Bool(false)))
 }
 
-fn stat<'a>(e: &Entity, stats: &'a Entity, name: &str, field: &str) -> Reading<'a> {
-    if masked(e, "applicable_masks", field) {
+fn stat<'a>(
+    e: &Reader,
+    stats: &Reader<'a>,
+    name: &str,
+    field: &str,
+    raw: Option<&'a Value>,
+) -> Reading<'a> {
+    if masked(e.applicable, field) {
         return Reading::Na;
     }
-    if !visible(stats) || masked(e, "known_masks", field) || !stats.contains_key(name) {
+    if raw.is_none() || !visible(stats.entity) || masked(e.known, field) {
         return Reading::Unknown;
     }
-    match read(stats, name) {
+    match stats.read(name, raw) {
         Reading::Value(x) if !x.is_number() => Reading::Unknown,
         reading => reading,
     }
@@ -107,11 +222,10 @@ impl Rows {
         self.weights.push(weight);
     }
 
-    fn symbol(&mut self, v: &Vocabulary, key: &str) -> Result<(), String> {
-        let id = v
-            .ids
+    fn symbol(&mut self, ids: &Table<u32>, prefix: &str, key: &str) -> Result<(), String> {
+        let id = ids
             .get(key)
-            .ok_or_else(|| format!("Unknown training symbol {key}"))?;
+            .ok_or_else(|| format!("Unknown training symbol {prefix}{key}"))?;
         self.push(*id, 1.);
         Ok(())
     }
@@ -126,29 +240,33 @@ impl Rows {
         Ok(())
     }
 
-    fn category(&mut self, v: &Vocabulary, field: &str, value: &str) {
-        if let Some(id) = v
-            .ids
-            .get(&format!("cat:{field}:{value}"))
-            .or_else(|| v.ids.get(&format!("cat:{field}:?")))
+    fn category(&mut self, p: &Projection, field: &str, value: &str) {
+        if let Some(id) = p
+            .categories
+            .get(field)
+            .and_then(|ids| ids.get(value).or_else(|| ids.get("?")))
         {
             self.push(*id, 1.);
         }
     }
 
-    fn number(&mut self, v: &Vocabulary, field: &str, reading: Reading) -> Result<(), String> {
-        let Some(transform) = v.transforms.get(field) else {
-            return Ok(());
+    fn number(&mut self, number: &Number, reading: Reading) -> Result<(), String> {
+        let field = &number.field;
+        let transform = &number.transform;
+        let state = |rows: &mut Self, id: Option<u32>, name: &str| {
+            let id = id.ok_or_else(|| format!("Unknown training symbol state:{field}:{name}"))?;
+            rows.push(id, 1.);
+            Ok(())
         };
         let x = match reading {
-            Reading::Na => return self.symbol(v, &format!("state:{field}:na")),
-            Reading::Unknown => return self.symbol(v, &format!("state:{field}:unknown")),
+            Reading::Na => return state(self, number.na, "na"),
+            Reading::Unknown => return state(self, number.unknown, "unknown"),
             Reading::Value(value) => value
                 .as_f64()
                 .ok_or_else(|| format!("Expected numeric field {field}"))?,
         };
         if x == 0. {
-            return self.symbol(v, &format!("state:{field}:zero"));
+            return state(self, number.zero, "zero");
         }
         let weight = match transform.as_str() {
             "linear" => x,
@@ -158,15 +276,14 @@ impl Rows {
         if !weight.is_finite() {
             return Err(format!("Unrepresentable training weight for {field}"));
         }
-        let id = v
-            .ids
-            .get(&format!("num:{field}"))
+        let id = number
+            .value
             .ok_or_else(|| format!("Unknown training number {field}"))?;
-        self.push(*id, weight);
+        self.push(id, weight);
         Ok(())
     }
 
-    fn content(&mut self, v: &Vocabulary, kind: &str, id: &str) -> Result<(), String> {
+    fn content(&mut self, p: &Projection, kind: &str, id: &str) -> Result<(), String> {
         let field = match kind {
             "map_node" => "room_type",
             "displayed_variable" => "variable",
@@ -178,11 +295,11 @@ impl Rows {
             | "tool"
             | "board_cell"
             | "reward_alternative" => kind,
-            "reward" | "shop_item" => return self.symbol(v, &format!("def:{id}")),
-            _ if is_source(kind) => return self.symbol(v, &format!("def:{id}")),
+            "reward" | "shop_item" => return self.symbol(&p.definitions, "def:", id),
+            _ if is_source(kind) => return self.symbol(&p.definitions, "def:", id),
             _ => return Ok(()),
         };
-        self.category(v, field, id);
+        self.category(p, field, id);
         Ok(())
     }
 
@@ -191,54 +308,67 @@ impl Rows {
             .get("entity_type")
             .and_then(Value::as_str)
             .ok_or("Missing entity_type")?;
-        self.symbol(v, &format!("kind:{kind}"))?;
+        let p = v.projection();
+        self.symbol(&p.kinds, "kind:", kind)?;
         let shown = visible(e);
+        let reader = Reader::new(e);
         if shown && kind == "card" {
-            self.number(v, "cost", read(e, "cost"))?;
+            if let Some(cost) = p.numbers.get("cost") {
+                self.number(cost, reader.get("cost"))?;
+            }
         }
-        for field in e.keys().map(String::as_str) {
+        for (field, raw) in e {
+            let field = field.as_str();
+            let read = || reader.read(field, Some(raw));
             if !shown && !matches!(field, "known" | "revealed" | "x" | "y") {
                 continue;
             }
             match (kind, field) {
                 ("card", "cost") => (),
                 (_, "content_id") => {
-                    if let Reading::Value(Value::String(id)) = read(e, field) {
-                        self.content(v, kind, id)?;
+                    if let Reading::Value(Value::String(id)) = read() {
+                        self.content(p, kind, id)?;
                     }
                 }
                 ("player", "character") => {
-                    if let Reading::Value(Value::String(id)) = read(e, field) {
-                        self.symbol(v, &format!("def:CHARACTER.{id}"))?;
+                    if let Reading::Value(Value::String(id)) = read() {
+                        self.symbol(&p.characters, "def:CHARACTER.", id)?;
                     }
                 }
                 ("displayed_variable", "names") | ("map_node", "encounter") => {
-                    if let Reading::Value(Value::String(id)) = read(e, field) {
-                        self.symbol(v, &format!("def:{id}"))?;
+                    if let Reading::Value(Value::String(id)) = read() {
+                        self.symbol(&p.definitions, "def:", id)?;
                     }
                 }
                 (_, "stats") => {
-                    if let Reading::Value(Value::Object(stats)) = read(e, field) {
-                        for name in stats.keys() {
-                            let key = format!("stats.{name}");
-                            self.number(v, &key, stat(e, stats, name, &key))?;
+                    if let Reading::Value(Value::Object(stats)) = read() {
+                        let values = Reader::new(stats);
+                        for (name, value) in stats {
+                            if let Some(number) = p.stats.get(name) {
+                                self.number(
+                                    number,
+                                    stat(&reader, &values, name, &number.field, Some(value)),
+                                )?;
+                            }
                         }
                     }
                 }
-                _ if v.categories.contains(field) => match read(e, field) {
-                    Reading::Value(Value::String(s)) => self.category(v, field, s),
+                _ if v.categories.contains(field) => match read() {
+                    Reading::Value(Value::String(s)) => self.category(p, field, s),
                     Reading::Value(Value::Bool(b)) => {
-                        self.category(v, field, if *b { "true" } else { "false" })
+                        self.category(p, field, if *b { "true" } else { "false" })
                     }
                     Reading::Value(Value::Array(values)) => {
                         for s in values.iter().filter_map(Value::as_str) {
-                            self.category(v, field, s);
+                            self.category(p, field, s);
                         }
                     }
-                    _ => self.category(v, field, "?"),
+                    _ => self.category(p, field, "?"),
                 },
-                _ if !field.contains('.') && v.transforms.contains_key(field) => {
-                    self.number(v, field, read(e, field))?
+                _ if !field.contains('.') => {
+                    if let Some(number) = p.numbers.get(field) {
+                        self.number(number, read())?;
+                    }
                 }
                 _ => (),
             }
@@ -256,25 +386,29 @@ impl Rows {
         {
             return Ok(0);
         }
-        let Reading::Value(Value::String(source)) = read(e, "content_id") else {
+        let reader = Reader::new(e);
+        let Reading::Value(Value::String(source)) = reader.get("content_id") else {
             return Ok(0);
         };
-        let Some(effects) = v.effects.get(source) else {
+        let p = v.projection();
+        let Some(effects) = p.effects.get(source) else {
             return Ok(0);
         };
-        let stats = read(e, "stats");
+        let stats = match reader.get("stats") {
+            Reading::Value(Value::Object(values)) => Some(Reader::new(values)),
+            _ => None,
+        };
+        let amount = p.numbers.get("effect.amount");
         for effect in effects {
-            for (field, value) in effect {
-                self.symbol(v, &format!("effect:{field}:{value}"))?;
+            for &id in effect.symbols.as_ref().map_err(Clone::clone)? {
+                self.push(id, 1.);
             }
-            if let Some(name) = effect.get("parameter") {
-                let amount = match stats {
-                    Reading::Value(Value::Object(values)) => {
-                        stat(e, values, name, &format!("stats.{name}"))
-                    }
+            if let (Some((name, field)), Some(number)) = (&effect.parameter, amount) {
+                let reading = match &stats {
+                    Some(values) => stat(&reader, values, name, field, values.entity.get(name)),
                     _ => Reading::Unknown,
                 };
-                self.number(v, "effect.amount", amount)?;
+                self.number(number, reading)?;
             }
             self.finish()?;
         }
@@ -364,6 +498,63 @@ mod tests {
         rows.entity(&v, e.as_object().unwrap()).unwrap();
         rows.indices.sort_unstable();
         assert_eq!(rows.indices, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn nested_masks_and_category_fallback_preserve_public_row_order() {
+        let mut v = vocabulary(&[
+            "kind:relic",
+            "def:RELIC.A",
+            "state:counter:unknown",
+            "cat:keywords:one:two",
+            "cat:keywords:?",
+            "state:stats.A:na",
+            "state:stats.B:unknown",
+            "num:stats.C",
+        ]);
+        v.categories.insert("keywords".into());
+        for field in ["counter", "stats.A", "stats.B", "stats.C"] {
+            v.transforms.insert(field.into(), "linear".into());
+        }
+        let e = json!({
+            "content_id": "RELIC.A",
+            "counter": 42, "counter_visible": false,
+            "entity_type": "relic",
+            "keywords": ["one:two", "unlisted", "one:two"],
+            "stats": {"A": 1, "B": 2, "C": {"value": -3}, "known_masks": {"B": false}},
+            "known_masks": {"stats.A": false},
+            "applicable_masks": {"stats.A": false}
+        });
+        let mut rows = Rows::default();
+        rows.entity(&v, e.as_object().unwrap()).unwrap();
+        assert_eq!(rows.offsets, [0, 9]);
+        assert_eq!(rows.indices, [0, 1, 2, 3, 4, 3, 5, 6, 7]);
+        assert_eq!(rows.weights, [1., 1., 1., 1., 1., 1., 1., 1., -3.]);
+    }
+
+    #[test]
+    fn missing_symbols_fail_only_when_requested_by_the_public_record() {
+        let mut v = vocabulary(&["kind:card", "num:cost", "def:CARD.A"]);
+        v.transforms.insert("cost".into(), "linear".into());
+        v.effects.insert(
+            "CARD.A".into(),
+            vec![[("operation".into(), "damage".into())].into()],
+        );
+        let mut rows = Rows::default();
+        let e = json!({"entity_type":"card","cost":1,"content_id":"CARD.A"});
+        rows.entity(&v, e.as_object().unwrap()).unwrap();
+        assert_eq!(rows.indices, [0, 1, 2]);
+        let hidden = json!({"entity_type":"card","revealed":false,"content_id":"CARD.A"});
+        assert_eq!(rows.effects(&v, hidden.as_object().unwrap()).unwrap(), 0);
+        assert_eq!(
+            rows.effects(&v, e.as_object().unwrap()).unwrap_err(),
+            "Unknown training symbol effect:operation:damage"
+        );
+        let zero = json!({"entity_type":"card","cost":0});
+        assert_eq!(
+            rows.entity(&v, zero.as_object().unwrap()).unwrap_err(),
+            "Unknown training symbol state:cost:zero"
+        );
     }
 
     #[test]

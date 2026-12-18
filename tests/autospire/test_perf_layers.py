@@ -19,11 +19,18 @@ def _attend(qkv: torch.Tensor) -> torch.Tensor:
 
 
 @pytest.mark.parametrize("critic", [False, True])
-def test_tiled_projection_gradients_accumulate_in_fp32_once_per_layer_use(critic: bool) -> None:
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_tiled_projection_gradients_accumulate_in_fp32_once_per_layer_use(
+    critic: bool, device: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Isolate the projection VJPs from fused vs separate skip-gradient rounding.
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "0")
     torch.manual_seed(548)
     stack = TransformerStack(
         16, 2, 2, 32, expert_layers=(0,), shared_hidden=16, expert_hidden=8, characters=("A", "B"),
-    )
+    ).to(device)
     with torch.no_grad():
         stack.blocks[0].character_experts["A"].feed_forward_out.weight.normal_(std=0.1)
     reference = deepcopy(stack)
@@ -31,10 +38,14 @@ def test_tiled_projection_gradients_accumulate_in_fp32_once_per_layer_use(critic
     # Reuse an expert block twice, each time with several independent tiles.
     order = (0, 0, 1)
     sizes = (5, 9, 6)
-    readout = PackedReadout(torch.tensor([0]), lambda q, k, v: q + k.mean(0) + v.mean(0)) if critic else None
+    def read(q, k, v):
+        assert q.dtype == k.dtype == v.dtype == (torch.bfloat16 if device == "cuda" else torch.float32)
+        return q + k.mean(0) + v.mean(0)
+
+    readout = PackedReadout(torch.tensor([0], device=device), read) if critic else None
     tiles = tuple((size, _attend, readout) for size in sizes)
     for _ in range(2):
-        x = torch.randn(sum(sizes), 16, requires_grad=True)
+        x = torch.randn(sum(sizes), 16, device=device, requires_grad=True)
         y = x.detach().clone().requires_grad_()
         expected = torch.cat([
             reference.packed(part, _attend, compute_dtype=torch.bfloat16, layer_order=order, character="A", readout=readout)
@@ -45,7 +56,8 @@ def test_tiled_projection_gradients_accumulate_in_fp32_once_per_layer_use(critic
         actual = stack.packed_tiles(x, tiles, compute_dtype=torch.bfloat16, layer_order=order, character="A")
         with patch.object(torch, "_foreach_copy_", wraps=torch._foreach_copy_) as convert:
             actual.backward(upstream)
-        assert convert.call_count == 2 * (len(order) - int(critic))
+        assert convert.call_count == 2 * (len(order) - int(critic and device == "cpu"))
+        assert actual.dtype == torch.float32
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
         torch.testing.assert_close(x.grad, y.grad, rtol=0, atol=0)
         for (name, p), ref in zip(stack.named_parameters(), reference.parameters(), strict=True):
@@ -105,7 +117,7 @@ def test_install_uses_current_packed_weights_without_repacking_or_moving_graph_b
 
 
 @torch.no_grad()
-def test_static_stack_preserves_fp32_residual_and_fuses_last_norm(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_static_stack_stores_bf16_residual_and_fuses_last_fp32_norm(monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise the static stack's dispatch on CPU with reference kernel arithmetic."""
     torch.manual_seed(507)
     stack = TransformerStack(16, 2, 3, 32)
@@ -115,20 +127,28 @@ def test_static_stack_preserves_fp32_residual_and_fuses_last_norm(monkeypatch: p
     boundaries: list[torch.nn.RMSNorm] = []
 
     def residual_norm(x, branch, layer):
-        assert x.dtype == torch.float32 and branch.dtype == torch.bfloat16
+        assert x.dtype == branch.dtype == torch.bfloat16
         boundaries.append(layer)
         residual = x + branch
-        return residual, layer(residual).bfloat16()
+        return residual, layer(residual.float()).bfloat16()
 
     def norm(x, residual, layer, dtype):
         if layer is stack.final_norm:
             assert residual is not None and dtype == torch.float32
-        return layer(x if residual is None else x + residual).to(dtype)
+        return layer(x.float() if residual is None else x.float() + residual).to(dtype)
 
     monkeypatch.setitem(sys.modules, "kernels._triton_actor", SimpleNamespace(norm=norm))
     monkeypatch.setitem(sys.modules, "kernels._triton_learner", SimpleNamespace(residual_norm=residual_norm))
     monkeypatch.setitem(sys.modules, "kernels._triton_cuda", SimpleNamespace(triton_scene_attention_static=lambda *_: _attend))
-    expected = stack.packed(x, _attend, compute_dtype=torch.bfloat16, layer_order=order, cached_qkv=qkv)
+    expected = x.bfloat16()
+    for pos, i in enumerate(order):
+        block = stack.blocks[i]
+        skip, delta = block.projection_residual(
+            expected, _attend, block.self_norm(expected.float()).bfloat16(), qkv[i],
+            cached_ffn=None, grouped_slice_meta=None, fused_norm=False,
+        )
+        expected = (skip.float() if pos == len(order) - 1 else skip) + delta
+    expected = stack.final_norm(expected)
     actual = stack.packed_static(
         x, (torch.zeros(1),) * 3, compute_dtype=torch.bfloat16, normalize=True, layer_order=order,
         cached_qkv=qkv, cached_ffn=None,

@@ -51,6 +51,15 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
             items.append(item)
             graph, routes = item.encoding._native_graph, item.actions._native
             assert graph is not None and routes is not None
+            # Both opening and settled scenes already own the root columns.
+            # Reusing either layout must not allocate another native CSR.
+            live = run.stats()["live_frame_bytes"]
+            again = model.prepare_decision(ledger.current, layout=item.scene)
+            assert run.stats()["live_frame_bytes"] == live
+            assert again.actions is item.actions
+            assert again.entities.indices is item.entities.indices
+            assert again.entities.offsets is item.entities.offsets
+            assert again.entities.coefficients is item.entities.coefficients
             assert graph[1].dtype == routes.dtype == np.int32
             assert all(not col.flags.writeable and col.flags.c_contiguous for col in (*graph[1:], routes))
             assert np.shares_memory(item.actions.operations, routes)
@@ -66,7 +75,14 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
         run.close()
 
     assert len(items[1].actions.position.values) and len(items[2].actions.preview.values)
+    assert items[2].encoding.input_rows is not None
     reference = [model.prepare_decision(replace(item.decision, native_frame=None)) for item in items]
+    for item, other in zip(items, reference, strict=True):
+        assert item.entities.row_counts == other.entities.row_counts
+        for field in ("indices", "offsets", "coefficients"):
+            actual, target = getattr(item.entities, field), getattr(other.entities, field)
+            assert not actual.flags.writeable
+            np.testing.assert_array_equal(actual, target, strict=True)
     expected = model.prepare_root_batch(reference, [11, 12, 13], None)
     resident = model.prepare_root_batch(items, [11, 12, 13], None, resident=True)
     batch = 4

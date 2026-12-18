@@ -17,11 +17,11 @@ from torch import nn
 from autospire.engine.native_batch import HistoryColumns
 from autospire.representation.packing import HistoryRecords
 from kernels.actor import use_actor_kernels
-from kernels.torch_affine_scan import affine_scan
+from kernels.torch_affine_scan import affine_scan_with_carry
 from kernels.torch_device import DeviceColumns, to_device
 from kernels.torch_scene_attention import PackedAttention, prepare_readout_attention
 
-from .frozen_weights import refresh_copy
+from .frozen_weights import FrozenLinear, refresh_copy
 from .layers import module_list, pad_tokens, policy_linear, policy_norm
 from .recipe_embedding import split_packed_rows
 
@@ -35,7 +35,7 @@ class _HistoryAttention(nn.Module):
         self.query_proj = nn.Linear(width, width, bias=False)
         self.key_proj = nn.Linear(key_width, width, bias=False)
         self.value_proj = nn.Linear(key_width, width, bias=False)
-        self.out_proj = nn.Linear(width, width, bias=False)
+        self.out_proj = FrozenLinear(width, width, bias=False)
 
 
 class HistoryMinGRU(nn.Module):
@@ -43,11 +43,18 @@ class HistoryMinGRU(nn.Module):
 
     def __init__(self, width: int, layers: int) -> None:
         super().__init__()
-        self.layers = module_list(nn.Linear(width, 2 * width) for _ in range(layers))
+        self.layers = module_list(FrozenLinear(width, 2 * width) for _ in range(layers))
 
     @staticmethod
     def _project(layer: nn.Linear, inputs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        gate, candidate = policy_linear(layer, inputs.float()).chunk(2, dim=-1)
+        if inputs.is_cuda and inputs.dtype == torch.bfloat16:
+            # A transposed [slot, time, width] would otherwise select batched
+            # matmul + a separate rounded bias, unlike the Actor's 2D addmm.
+            rows = inputs.reshape(-1, inputs.shape[-1])
+            projected = policy_linear(layer, rows).view(*inputs.shape[:-1], layer.out_features)
+        else:
+            projected = policy_linear(layer, inputs.float())
+        gate, candidate = projected.chunk(2, dim=-1)
         return gate, candidate
 
     def forward(
@@ -63,9 +70,8 @@ class HistoryMinGRU(nn.Module):
                 torch.zeros((episodes, width), dtype=torch.float32, device=device)
                 if initial_states is None else initial_states[index]
             )
-            hidden = affine_scan(gate, candidate, initial)
-            states.append(hidden[:, -1])
-            sequence = hidden
+            sequence, final = affine_scan_with_carry(gate, candidate, initial)
+            states.append(final)
         return sequence.to(dtype), tuple(states)
 
     def advance(
@@ -73,6 +79,11 @@ class HistoryMinGRU(nn.Module):
     ) -> tuple[torch.Tensor, ...]:
         episodes, steps, width = sequence.shape
         device = sequence.device
+        dtype = sequence.dtype if sequence.is_cuda else torch.float32
+        if episodes and steps and dtype == torch.bfloat16:
+            # Use the same projection shape in both scan backends. Projecting
+            # each position separately can change BF16 bias rounding on CUDA.
+            return self(sequence, initial_states)[1]
         states = (
             [torch.zeros((episodes, width), dtype=torch.float32, device=device) for _ in self.layers]
             if initial_states is None else list(initial_states)
@@ -89,9 +100,10 @@ class HistoryMinGRU(nn.Module):
             inputs = sequence[:, position]
             for index, layer in enumerate(self.layers):
                 gate, candidate = self._project(layer, inputs)
+                gate, candidate = gate.float(), candidate.float()
                 positive = torch.where(candidate >= 0.0, candidate + 0.5, torch.sigmoid(candidate))
                 states[index] = torch.sigmoid(gate) * positive + torch.sigmoid(-gate) * states[index]
-                inputs = states[index]
+                inputs = states[index].to(dtype)
         return tuple(states)
 
 
@@ -158,12 +170,13 @@ class HistoryEncoder(nn.Module):
 
     def __init__(
         self, *, width: int, heads: int, layers: int, slots: int,
-        input_width: int | None = None, output_width: int | None = None,
+        input_width: int | None = None, output_width: int | None = None, compute_dtype: torch.dtype = torch.float32,
     ) -> None:
         super().__init__()
         if min(width, heads, layers, slots) <= 0 or width % heads:
             raise ValueError("positive history dimensions required, with heads dividing width")
         self.width = width
+        self.compute_dtype = compute_dtype
         self.output_width = width if output_width is None else output_width
         self.slots = slots
         self.pooling_queries = nn.Parameter(torch.randn(slots, width) * (1.0 / math.sqrt(width)))
@@ -171,25 +184,31 @@ class HistoryEncoder(nn.Module):
         self.pooling_attention = _HistoryAttention(width, heads, key_width)
         self.mingru = HistoryMinGRU(width, layers)
         self.readout_norm = nn.RMSNorm(width, eps=1e-5)
-        self.readout = nn.Linear(width, self.output_width)
+        self.readout = FrozenLinear(width, self.output_width)
 
-    _pool_cache: tuple[torch.Tensor, torch.Tensor] | None = None
+    _pool_cache: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
     _pool_enabled = False
 
     def refresh_pool_cache(self) -> None:
         if self.pooling_queries.device.type == "cuda":
             attn = self.pooling_attention
-            query = attn.query_proj(self.pooling_queries)
+            previous_base, previous_query, previous_kv = self._pool_cache or (None, None, None)
+            base = refresh_copy(previous_base, self.pooling_queries, self.compute_dtype)
+            query = policy_linear(attn.query_proj, base)
             kv = torch.cat((attn.key_proj.weight, attn.value_proj.weight))
-            previous_query, previous_kv = self._pool_cache or (None, None)
             self._pool_cache = (
+                base,
                 refresh_copy(previous_query, query, query.dtype),
-                refresh_copy(previous_kv, kv, kv.dtype),
+                refresh_copy(previous_kv, kv, self.compute_dtype),
             )
+            for layer in (attn.out_proj, *self.mingru.layers, self.readout):
+                layer.refresh(self.compute_dtype)
             self._pool_enabled = True
 
     def clear_pool_cache(self, *, release: bool = True) -> None:
         self._pool_enabled = False
+        for layer in (self.pooling_attention.out_proj, *self.mingru.layers, self.readout):
+            layer.disable(release=release)
         if release:
             self._pool_cache = None
 
@@ -226,18 +245,23 @@ class HistoryEncoder(nn.Module):
         return self._pool_records(records, count, plan.attend())
 
     def _pool_records(self, records: torch.Tensor, count: int, attend: PackedAttention) -> torch.Tensor:
-        queries = self.pooling_queries.to(records.dtype).unsqueeze(0).expand(count, self.slots, self.width)
+        if records.is_cuda and self.compute_dtype == torch.bfloat16:
+            records = records.to(self.compute_dtype)
         attn = self.pooling_attention
         shape = (-1, attn.num_heads, self.width // attn.num_heads)
-        if self._pool_enabled and self._pool_cache is not None and not torch.is_grad_enabled() and records.dtype == torch.float32:
-            query, kv_weight = self._pool_cache
-            q = query.expand(count, self.slots, self.width).reshape(shape)
+        if self._pool_enabled and self._pool_cache is not None and not torch.is_grad_enabled() and records.dtype == self.compute_dtype:
+            base, query, kv_weight = self._pool_cache
             keys, values = F.linear(records, kv_weight).chunk(2, dim=-1)
             k, v = keys.reshape(shape), values.reshape(shape)
         else:
-            q = policy_linear(attn.query_proj, queries).reshape(shape).float()
-            k = policy_linear(attn.key_proj, records).reshape(shape).float()
-            v = policy_linear(attn.value_proj, records).reshape(shape).float()
+            base = self.pooling_queries.to(records.dtype)
+            query = policy_linear(attn.query_proj, base)
+            k = policy_linear(attn.key_proj, records).reshape(shape)
+            v = policy_linear(attn.value_proj, records).reshape(shape)
+        queries = base.expand(count, self.slots, self.width)
+        q = query.expand_as(queries).reshape(shape)
+        if not records.is_cuda:
+            q, k, v = q.float(), k.float(), v.float()
         pooled = attend(q, k, v).reshape(queries.shape).to(records.dtype)
         return queries + policy_linear(attn.out_proj, pooled)
 
@@ -363,9 +387,9 @@ class HistoryEncoder(nn.Module):
         for index, layer in enumerate(layers):
             carry = None if initial is None else initial[index]
             norm = self.readout_norm if index == len(layers) - 1 else None
-            state, rows = advance_step(layer(rows), carry, norm)
+            state, rows = advance_step(policy_linear(layer, rows.to(inputs.dtype)), carry, norm)
             states.append(state)
-        return tuple(states), self.readout(rows)
+        return tuple(states), policy_linear(self.readout, rows)
 
     def _advance_recurrent_tensor(
         self,
@@ -374,7 +398,7 @@ class HistoryEncoder(nn.Module):
     ) -> list[CausalCache]:
         device = inputs.device
         batch_size = inputs.shape[0]
-        single = inputs.shape[1] == 1 and inputs.dtype == torch.float32 and use_actor_kernels(device)
+        single = inputs.shape[1] == 1 and use_actor_kernels(device)
         initial = None
         if batch_size == 1:
             initial = existing[0]
@@ -449,8 +473,8 @@ class HistoryPool:
             layers = encoder.mingru.layers
             for index, layer in enumerate(layers):
                 norm = encoder.readout_norm if index == len(layers) - 1 else None
-                rows = advance_slots(layer(rows), self.recurrent[:, index], ids, mask, norm)
-            rows = encoder.readout(rows)
+                rows = advance_slots(policy_linear(layer, rows), self.recurrent[:, index], ids, mask, norm)
+            rows = policy_linear(encoder.readout, rows)
             commit_readout(rows, self.latest, ids, mask)
             return rows
 
@@ -463,8 +487,8 @@ class HistoryPool:
         next_states = encoder.mingru.advance(vectors.reshape(-1, 1, encoder.width), initial)
         for index, state in enumerate(next_states):
             self.recurrent[ids[update], index] = state.reshape_as(vectors)[update]
-        outputs = encoder._project_readout(next_states[-1]).view(-1, encoder.slots, encoder.output_width)
-        self.latest[ids[update]] = outputs[update]
+        outputs = encoder._project_readout(next_states[-1].to(vectors.dtype)).view(-1, encoder.slots, encoder.output_width)
+        self.latest[ids[update]] = outputs[update].to(self.latest.dtype)
         return (self.latest.index_select(0, ids) * valid[:, None, None]).flatten(0, 1)
 
     def advance_packed(

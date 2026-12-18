@@ -1,15 +1,67 @@
-pub(crate) mod saved;
 #[path = "block_properties.rs"]
 mod block_properties;
+pub(crate) mod saved;
 use serde_json::{json, Value};
 use sts2_content::cards::{spec_index::card_is_removable_instance, v0111::card_pod_for};
 use sts2_core::{
     card_effects as kw,
-    cards::{card_model_entry, Card},
-    GameVersion,
+    cards::{card_model_entry, Card, CardId, CardType, VarKey},
+    energy_cost::CostExpiry,
+    hooks::{self, BlockCtx, CreatureRef, ValueProps},
+    CombatState, GameVersion, RunManager,
 };
 
-pub fn instance(c: &Card, version: GameVersion) -> Value {
+pub struct CardInstance {
+    pub id: String,
+    pub level: u8,
+    pub cost_delta: Option<i32>,
+    pub damage_delta: Option<i32>,
+    pub block_delta: Option<i32>,
+    pub keywords: Vec<String>,
+    pub enchantments: Vec<(String, i32)>,
+    pub affliction: Option<(String, i32)>,
+    pub base_replays: i32,
+    pub mad_science: Option<(String, String)>,
+    pub remaining_combats: Option<i32>,
+}
+
+pub type CostModifier = (String, i32, String, String, bool);
+
+pub struct LiveCard {
+    pub ethereal: bool,
+    pub star_free: bool,
+    pub extra_damage: i32,
+    pub all_enemies_override: bool,
+    pub generated: bool,
+    pub replays: i32,
+    pub enchantment_used: bool,
+    pub cost: i32,
+    pub retain: bool,
+    pub exhaust_on_next_play: bool,
+    pub sly_keyword: bool,
+    pub modifiers: Vec<CostModifier>,
+    pub displayed_block: i32,
+    pub enchantment_block: Option<i32>,
+    pub instance_plays: Option<(usize, usize)>,
+    pub remaining_replays: Option<i32>,
+    pub automatic_pile_preview: bool,
+    // Already in the public entity format. Forward the owned array unchanged.
+    pub pile_attack_previews: Option<Value>,
+}
+
+pub struct TrainingCard {
+    pub uid: u64,
+    pub instance: CardInstance,
+    pub live: LiveCard,
+}
+
+#[derive(Default)]
+pub struct TrainingPiles {
+    pub zones: Vec<(&'static str, Vec<TrainingCard>)>,
+    pub targets: Vec<(u64, String)>,
+}
+
+fn card_instance(c: &Card, version: GameVersion) -> CardInstance {
     let base = card_pod_for(c.card_id, c.upgraded, version);
     let keywords = [
         ("Eternal", !card_is_removable_instance(c)),
@@ -21,37 +73,54 @@ pub fn instance(c: &Card, version: GameVersion) -> Value {
         ("Unplayable", kw::card_unplayable_inst(c)),
     ]
     .into_iter()
-    .filter_map(|(name, active)| active.then_some(name))
+    .filter_map(|(name, active)| active.then(|| name.to_owned()))
     .collect::<Vec<_>>();
     let enchantments = c
         .enchantments
         .iter()
-        .map(|(id, amount)| json!([format!("ENCHANTMENT.{}", id.python_name()), amount]))
+        .map(|(id, amount)| (format!("ENCHANTMENT.{}", id.python_name()), amount))
         .collect::<Vec<_>>();
     let mad_science = (c.card_id == sts2_core::cards::CardId::MadScience).then(|| {
         let (kind, rider) = sts2_content::cards::colorless::helpers::mad_science_variant_of(c);
-        json!([format!("{kind:?}"), format!("{rider:?}")])
+        (format!("{kind:?}"), format!("{rider:?}"))
     });
     let remaining_combats = (c.card_id == sts2_core::cards::CardId::Guilty).then(|| {
         sts2_core::runstate::GUILTY_MAX_COMBATS - c.combat_var(sts2_core::cards::VarKey::Generic)
     });
-    json!({
-        "remaining_combats":remaining_combats, "mad_science":mad_science, "id": format!("CARD.{}", card_model_entry(c.card_id)), "level": c.upgrade_level(),
-        "cost_delta":base.as_ref().map(|b| i32::from(c.local_cost()) - i32::from(b.local_cost())), "keywords": keywords,
-        "damage_delta": base.as_ref().map(|b| c.base_damage-b.base_damage),
-        "block_delta": base.as_ref().map(|b| c.base_block-b.base_block),
-        "enchantments": enchantments,
-        "affliction": c.affliction.map(|a| json!([format!("AFFLICTION.{:?}", a.kind).to_uppercase(),a.stacks])),
-        "base_replays":c.base_replay_count
-    })
+    CardInstance {
+        id: ["CARD.", card_model_entry(c.card_id)].concat(),
+        level: c.upgrade_level(),
+        cost_delta: base.as_ref().map(|b| c.local_cost() - b.local_cost()),
+        damage_delta: base.as_ref().map(|b| c.base_damage - b.base_damage),
+        block_delta: base.as_ref().map(|b| c.base_block - b.base_block),
+        keywords,
+        enchantments,
+        affliction: c
+            .affliction
+            .map(|a| (format!("AFFLICTION.{:?}", a.kind).to_uppercase(), a.stacks)),
+        base_replays: c.base_replay_count,
+        mad_science,
+        remaining_combats,
+    }
 }
 
-use sts2_core::cards::{CardId, VarKey};
-use sts2_core::energy_cost::CostExpiry;
-use sts2_core::hooks::{self, BlockCtx, CreatureRef, ValueProps};
-use sts2_core::CombatState;
+impl CardInstance {
+    fn diagnostic(&self) -> Value {
+        json!({
+            "id": self.id, "level": self.level, "cost_delta": self.cost_delta,
+            "damage_delta": self.damage_delta, "block_delta": self.block_delta,
+            "keywords": self.keywords, "enchantments": self.enchantments,
+            "affliction": self.affliction, "base_replays": self.base_replays,
+            "mad_science": self.mad_science, "remaining_combats": self.remaining_combats,
+        })
+    }
+}
 
-fn modifiers(card: &Card) -> Vec<Value> {
+pub fn instance(c: &Card, version: GameVersion) -> Value {
+    card_instance(c, version).diagnostic()
+}
+
+fn modifiers(card: &Card) -> Vec<CostModifier> {
     let energy = card.cost.mods();
     let stars = card.cost.star_mods();
     energy
@@ -65,23 +134,24 @@ fn modifiers(card: &Card) -> Vec<Value> {
                 CostExpiry::Played => "WhenPlayed",
                 CostExpiry::TurnOrPlayed => "EndOfTurn, WhenPlayed",
             };
-            json!([
-                scope,
+            (
+                scope.to_owned(),
                 value.amount(),
                 if value.is_absolute() {
                     "Absolute"
                 } else {
                     "Relative"
-                },
-                expiration,
-                value.is_reduce_only()
-            ])
+                }
+                .to_owned(),
+                expiration.to_owned(),
+                value.is_reduce_only(),
+            )
         })
         .collect()
 }
 
-fn combat_instance(state: &CombatState, card: &Card, zone: &str, automatic: bool) -> Value {
-    let mut row = instance(card, state.game_version);
+fn combat_instance(state: &CombatState, card: &Card, zone: &str, automatic: bool) -> TrainingCard {
+    let instance = card_instance(card, state.game_version);
     let preview = (zone == "hand" || zone == "play" || card.card_id == CardId::IAmInvincible)
         .then(|| sts2_core::fool::stretch_preview_state(state, card.uid))
         .flatten();
@@ -100,12 +170,7 @@ fn combat_instance(state: &CombatState, card: &Card, zone: &str, automatic: bool
     let printed_block =
         block_properties::printed_block(card_model_entry(card.card_id), card.upgraded);
     let (mut block_basis, mut props) = printed_block
-        .map(|(amount, bits)| {
-            (
-                amount + row["block_delta"].as_i64().unwrap_or(0) as i32,
-                ValueProps(bits),
-            )
-        })
+        .map(|(amount, bits)| (amount + instance.block_delta.unwrap_or(0), ValueProps(bits)))
         .unwrap_or((card.base_block, ValueProps::MOVE));
     if card.card_id == CardId::Entrench {
         block_basis = state.player.block;
@@ -155,37 +220,57 @@ fn combat_instance(state: &CombatState, card: &Card, zone: &str, automatic: bool
         CardId::SovereignBlade => state.player_power_amount(sts2_core::PowerKind::SeekingEdge) > 0,
         _ => false,
     };
-    row["uid"] = json!(card.uid.get());
-    row["live"] = json!({
-        "ethereal":sts2_core::combat_loop::card_is_ethereal_at_play(state,card),
-        "star_free":card.combat_var(VarKey::StarCostFreeThisTurn) != 0 || card.combat_var(VarKey::StarCostFreeThisCombat) != 0,
-        "extra_damage":if card.card_id == CardId::Wither {3*card.combat_var(VarKey::WitherFakeUpgradeLevel)} else {card.combat_var(VarKey::RampageDamage)},
-        "all_enemies_override":all_enemies_override,
-        "generated":deck_link.is_none(),"replays":card.base_replay_count + replay_bonus, "enchantment_used":used != 0,
-        "cost":resolved, "retain":kw::card_retain_inst(card) || state.player.retain_this_turn.contains(&card.uid),
-        "exhaust_on_next_play":card.combat_var(VarKey::ExhaustOnNextPlay) != 0,
-        "sly_keyword":state.player.sly_this_combat.contains(&card.uid),
-        "modifiers":modifiers(card), "displayed_block":displayed_block, "enchantment_block":adroit,
-        "instance_plays":plays, "remaining_replays":(zone == "play").then(|| state.combat_log.event_log.remaining_replays(card.uid)).flatten()
-    });
-    row
+    let live = LiveCard {
+        ethereal: sts2_core::combat_loop::card_is_ethereal_at_play(state, card),
+        star_free: card.combat_var(VarKey::StarCostFreeThisTurn) != 0
+            || card.combat_var(VarKey::StarCostFreeThisCombat) != 0,
+        extra_damage: if card.card_id == CardId::Wither {
+            3 * card.combat_var(VarKey::WitherFakeUpgradeLevel)
+        } else {
+            card.combat_var(VarKey::RampageDamage)
+        },
+        all_enemies_override,
+        generated: deck_link.is_none(),
+        replays: card.base_replay_count + replay_bonus,
+        enchantment_used: used != 0,
+        cost: resolved,
+        retain: kw::card_retain_inst(card) || state.player.retain_this_turn.contains(&card.uid),
+        exhaust_on_next_play: card.combat_var(VarKey::ExhaustOnNextPlay) != 0,
+        sly_keyword: state.player.sly_this_combat.contains(&card.uid),
+        modifiers: modifiers(card),
+        displayed_block,
+        enchantment_block: adroit,
+        instance_plays: plays,
+        remaining_replays: (zone == "play")
+            .then(|| state.combat_log.event_log.remaining_replays(card.uid))
+            .flatten(),
+        automatic_pile_preview: automatic,
+        pile_attack_previews: None,
+    };
+    TrainingCard {
+        uid: card.uid.get().into(),
+        instance,
+        live,
+    }
 }
 
-pub fn combat_piles(game: &sts2_core::RunManager) -> Value {
+pub fn training_piles(game: &RunManager) -> TrainingPiles {
     if game.phase() != sts2_core::Phase::Combat {
-        return json!({});
+        return TrainingPiles::default();
     }
     let Some(c) = &game.combat else {
-        return json!({});
+        return TrainingPiles::default();
     };
-    let mut result = serde_json::Map::new();
+    let mut zones = Vec::with_capacity(5);
     let has_automatic = [
         sts2_core::PowerKind::Simpleton,
         sts2_core::PowerKind::Stampede,
     ]
     .into_iter()
     .any(|kind| c.player_power_amount(kind) > 0);
-    let mut previews = has_automatic.then(|| crate::action_inputs::AttackPreviews::new(c));
+    // AttackPreviews clones the whole combat. Automatic block previews do not
+    // use that copy, and many combat piles contain no eligible attacks.
+    let mut previews = None;
     for (zone, pile) in [
         ("hand", c.player.hand.as_slice()),
         ("draw_pile", c.player.draw.as_slice()),
@@ -204,20 +289,20 @@ pub fn combat_piles(game: &sts2_core::RunManager) -> Value {
                     && matches!(zone, "draw_pile" | "discard_pile")
                     && crate::action_inputs::automatic_pile_card(card);
                 let mut row = combat_instance(c, card, zone, automatic);
-                if automatic {
-                    row["live"]["automatic_pile_preview"] = json!(true);
-                    if let Some(attacks) = previews.as_mut().and_then(|p| p.for_card(card)) {
-                        row["live"]["pile_attack_previews"] = attacks;
-                    }
+                if automatic && card.card_type == CardType::Attack {
+                    row.live.pile_attack_previews = previews
+                        .get_or_insert_with(|| crate::action_inputs::AttackPreviews::new(c))
+                        .for_card(card);
                 }
                 row
             })
             .collect::<Vec<_>>();
-        result.insert(zone.into(), Value::Array(rows));
+        zones.push((zone, rows));
     }
+    let mut targets = Vec::new();
     if !c.player.play.is_empty() {
         let participants = crate::actors_public::public_creatures(c);
-        let targets: Vec<_> = c
+        targets = c
             .combat_log
             .event_log
             .resolving_targets()
@@ -231,10 +316,47 @@ pub fn combat_piles(game: &sts2_core::RunManager) -> Value {
                         participants.iter().position(|&(uid, _)| uid == target)? + 1
                     )
                 };
-                Some(json!([card.get(), reference]))
+                Some((u64::from(card.get()), reference))
             })
             .collect();
-        result.insert("targets".into(), json!(targets));
+    }
+    TrainingPiles { zones, targets }
+}
+
+impl TrainingCard {
+    fn diagnostic(self) -> Value {
+        let mut row = self.instance.diagnostic();
+        let live = self.live;
+        row["uid"] = self.uid.into();
+        row["live"] = json!({
+            "ethereal": live.ethereal, "star_free": live.star_free,
+            "extra_damage": live.extra_damage, "all_enemies_override": live.all_enemies_override,
+            "generated": live.generated, "replays": live.replays,
+            "enchantment_used": live.enchantment_used, "cost": live.cost, "retain": live.retain,
+            "exhaust_on_next_play": live.exhaust_on_next_play, "sly_keyword": live.sly_keyword,
+            "modifiers": live.modifiers, "displayed_block": live.displayed_block,
+            "enchantment_block": live.enchantment_block, "instance_plays": live.instance_plays,
+            "remaining_replays": live.remaining_replays,
+        });
+        if live.automatic_pile_preview {
+            row["live"]["automatic_pile_preview"] = true.into();
+            if let Some(attacks) = live.pile_attack_previews {
+                row["live"]["pile_attack_previews"] = attacks;
+            }
+        }
+        row
+    }
+}
+
+pub fn combat_piles(game: &RunManager) -> Value {
+    let piles = training_piles(game);
+    let mut result = serde_json::Map::new();
+    for (zone, cards) in piles.zones {
+        let rows = cards.into_iter().map(TrainingCard::diagnostic).collect();
+        result.insert(zone.into(), Value::Array(rows));
+    }
+    if result.contains_key("play") {
+        result.insert("targets".into(), json!(piles.targets));
     }
     Value::Object(result)
 }

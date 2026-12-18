@@ -13,8 +13,6 @@ from autospire.engine.native_ext import load_native_extension
 from autospire.engine.native_routes import compact_actions
 from autospire.recipes import RecipeError
 
-from .layers import policy_linear
-
 if TYPE_CHECKING:
     from autospire.representation.recipe_steps import PreparedRecipeDecision
 
@@ -160,7 +158,7 @@ def sample_actions(
         model.scalar_weight, model.position_weight, pairs, arguments,
     )
     logp = decision_log_probs(
-        policy_linear(model.action_scorer_in, inputs), model.action_scorer_out, starts, model.logit_softcap,
+        model.project(model.action_scorer_in, inputs), model.action_scorer_out, starts, model.logit_softcap,
     )
     ordinals, selected = sample_roots(logp, draws, starts, _sampling_width(len(draws)))
     return torch.stack((ordinals.float(), selected))
