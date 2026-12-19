@@ -250,7 +250,10 @@ def test_resume_cli_recovers_safetensors_and_curriculum(
 
     calls: list[Path] = []
 
-    def train(model: Path, training: Path, directory: Path, mirror: Path | None, debug: bool) -> None:
+    def train(
+        model: Path, training: Path, directory: Path, mirror: Path | None, debug: bool, *, restored: CheckpointMetadata,
+    ) -> None:
+        assert restored.completed_rounds == 1
         assert (model, training) == (recovered / "model.json", recovered / "training.json")
         assert mirror == durable and not debug
         calls.append(directory)
@@ -282,8 +285,9 @@ def test_train_cli_routes_explicit_checkpoint_store(tmp_path: Path, monkeypatch:
 
     async def train_online(
         model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None],
-        debug_validation: bool, checkpoint_store: Path,
+        debug_validation: bool, checkpoint_store: Path, restored: CheckpointMetadata | None,
     ) -> None:
+        assert restored is None
         assert experiment == local
         CheckpointStore(checkpoint_store, experiment, _TRAINING).sync(_save(experiment, 0))
 
@@ -304,7 +308,10 @@ def test_named_experiment_reuses_local_weights_and_saved_configuration(
     store = experiment / "checkpoints"
     calls: list[tuple[Path, Path]] = []
 
-    def train(model: Path, training: Path, directory: Path, mirror: Path | None, debug: bool) -> None:
+    def train(
+        model: Path, training: Path, directory: Path, mirror: Path | None, debug: bool, *, restored: CheckpointMetadata | None,
+    ) -> None:
+        assert restored is None
         assert directory == experiment and mirror is None
         calls.append((model, training))
         if len(calls) == 1:
@@ -333,14 +340,19 @@ def test_named_external_experiment_restores_with_one_writer_and_archives_events(
     options = ["--storage", str(root)]
     runs: list[Path] = []
 
-    def train(model: Path, training: Path, directory: Path, mirror: Path | None, debug: bool) -> None:
+    def train(
+        model: Path, training: Path, directory: Path, mirror: Path | None, debug: bool, *,
+        restored: CheckpointMetadata | None = None,
+    ) -> None:
         assert mirror == store
         runs.append(directory)
         if len(runs) == 1:
+            assert restored is None
             CheckpointStore(store, directory, _TRAINING).sync(_save(directory, 1))
             assert main([*options, "resume", "R1"]) == 1
             assert "Another trainer" in capsys.readouterr().err
         else:
+            assert restored is not None and restored.completed_rounds == 1
             assert json.loads(training.read_bytes()) == _TRAINING
             assert (directory / "checkpoints/round-1/checkpoint.json").is_file()
         (directory / "events.jsonl").write_text('{"type":"rloo_started"}\n')

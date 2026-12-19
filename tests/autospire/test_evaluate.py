@@ -6,12 +6,15 @@ from pathlib import Path
 
 import pytest
 from test_online_training import _VICTORY, _base_fields, _default_model_config, _install_stub_collector
+from test_storage import FakeS3Client, _make_local_checkpoint
 
+from autospire import storage
 from autospire.cli import main
 from autospire.config import TrainingConfig
 from autospire.engine import RunTarget
 from autospire.rollouts.recipe_collection import RecipeEpisode, _Attempt
 from autospire.rollouts.trajectory import NativeMilestones
+from autospire.training.checkpoint import _MANIFEST, _WEIGHTS
 from autospire.training.dashboard import RunStore
 from autospire.training.online import train_configured_online
 
@@ -59,6 +62,65 @@ def test_eval_checkpoint_uses_fixed_panels_and_leaves_store_unchanged(
     greedy_summary = json.loads((greedy_out / "summary.json").read_text())
     assert summary["greedy"] is False
     assert greedy_summary["greedy"] is True
+
+
+def test_remote_eval_and_resume_use_the_restored_round_and_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    fake = FakeS3Client()
+    monkeypatch.setattr(storage, "_make_s3_client", lambda *, timeout: fake)
+    location = storage.parse_storage("s3://bucket/sub")
+    assert location is not None
+    source = tmp_path / "source"
+    fields = _base_fields(trainingSeed=73, rolloutCharacters=["Silent"])
+    store = storage.S3CheckpointStore(storage.S3Backend(location, client=fake), "R1", fields)
+    calls: list[tuple[str, str, str]] = []
+
+    async def capture(seed: str, run_id: str, policy_id: str, target: RunTarget | None) -> _Attempt:
+        assert target is not None
+        calls.append((target.character, seed, policy_id))
+        progress = NativeMilestones((16, 16, 14), (1, 1, 1))
+        episode = RecipeEpisode(run_id, (), (), _VICTORY, progress, 0, policy_id)
+        return _Attempt({"seed": seed, "stop": "terminal"}, episode)
+
+    _install_stub_collector(monkeypatch, checkpoints=source / "checkpoints", eval_attempt=capture)
+    asyncio.run(train_configured_online(
+        _default_model_config(), TrainingConfig.from_json(fields), source, emit=lambda _: None, checkpoint_store=store,
+    ))
+    prefix = "sub/experiments/R1/checkpoints"
+    manifest = json.loads(fake.objects[("bucket", f"{prefix}/round-1/{_MANIFEST}")])
+    fake.objects[("bucket", f"{prefix}/round-2/{_WEIGHTS}")] = b"interrupted"
+    before = fake.objects.copy()
+    restored_dirs: list[Path] = []
+    restore = storage.restore_remote_checkpoint
+
+    def restore_then_add_another_round(
+        backend: storage.S3Backend, experiment: str, local_dir: Path,
+    ) -> storage.RestoredCheckpoint:
+        result = restore(backend, experiment, local_dir)
+        restored_dirs.append(local_dir)
+        # A new local candidate must not change the version selected by the restore.
+        _make_local_checkpoint(local_dir / "checkpoints", 9)
+        return result
+
+    monkeypatch.setattr(storage, "restore_remote_checkpoint", restore_then_add_another_round)
+    args = ["--storage", location.display(), "--config", "missing.yaml"]
+    assert main([*args, "eval", "R1", "--count", "1", "--seed-prefix", "set-", "--output", "eval"]) == 0
+    summary = json.loads(Path("eval/summary.json").read_text())
+    assert summary["round"] == 1 and summary["policy_id"] == manifest["online_policy_id"]
+    assert calls == [("Silent", "SET-01", summary["policy_id"])]
+    assert len(restored_dirs) == 1 and not restored_dirs[0].exists()
+    archived, = (data for (_, key), data in fake.objects.items() if Path(key).match("sub/experiments/R1/eval/*/summary.json"))
+    assert json.loads(archived) == summary
+    assert {key: data for key, data in fake.objects.items() if key[1].startswith(prefix)} == before
+
+    assert main([*args, "resume", "R1"]) == 0
+    assert len(restored_dirs) == 2
+    started = json.loads((restored_dirs[1] / "events.jsonl").read_text().splitlines()[0])
+    assert started["type"] == "rloo_started" and started["completed_rounds"] == 1
+    assert started["policy_id"] == summary["policy_id"]
+    assert started["training_seed"] == "73" and started["rollout_characters"] == ["Silent"]
 
 
 def test_greedy_sampling_picks_argmax_from_native_selection_actions() -> None:

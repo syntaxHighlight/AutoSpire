@@ -40,7 +40,7 @@ export AUTOSPIRE_S3_SECRET_ACCESS_KEY="<你的 Secret Access Key>"
   # 仅从在线面板移除某条曲线（保留检查点）
   uv run --no-default-groups autospire storage rm-panel <panel-key>
 
-  # 彻底删除整个实验（检查点、日志、评估及对应面板条目）
+  # 删除实验及元数据中明确归属该实验的面板，保留名称前缀相同的其他实验
   uv run --no-default-groups autospire storage rm <实验名> --yes
 
   # 删除某次基准归档及面板条目
@@ -49,7 +49,7 @@ export AUTOSPIRE_S3_SECRET_ACCESS_KEY="<你的 Secret Access Key>"
 
 ### 对象存储目录布局与同步频率
 
-- 远端检查点跳过 `round-0` 初始随机权重上传，周期同步默认每 30 分钟一次（课程晋级、评估和训练结束时立即同步），保留最近 2 份完整副本。
+- 远端检查点跳过 `round-0` 初始随机权重上传，周期同步默认每 30 分钟一次，保留最近 2 份完整副本。课程晋级、训练结束和中断保存可立即同步。评估和续训共用恢复时选定的完整轮次与配置，独立评估不改写检查点。
 - 在线面板快照由后台线程默认每 120 秒节流推送一次（启动、评估与检查点同步时立即刷新）。
 
 | 前缀 | 内容 |

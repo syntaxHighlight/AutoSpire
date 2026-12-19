@@ -7,6 +7,8 @@ import json
 import threading
 import time
 from collections.abc import Mapping
+from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,7 @@ from autospire.storage import (
     DashboardPublisher,
     S3Backend,
     S3CheckpointStore,
+    StorageError,
     archive_run_to_remote,
     dashboard_run_key,
     parse_storage,
@@ -25,7 +28,15 @@ from autospire.storage import (
     restore_remote_checkpoint,
 )
 from autospire.training import checkpoint as checkpoint_mod
-from autospire.training.checkpoint import _MANIFEST, _OPTIMIZER, _WEIGHTS, CheckpointMetadata, save_checkpoint
+from autospire.training.checkpoint import (
+    _MANIFEST,
+    _OPTIMIZER,
+    _WEIGHTS,
+    CheckpointError,
+    CheckpointMetadata,
+    save_checkpoint,
+    update_checkpoint_progress,
+)
 
 
 class FakeS3Client:
@@ -75,6 +86,10 @@ class FakeS3Client:
         with self._lock:
             self.objects[(Bucket, Key)] = bytes(Body)
             self.uploads.append(Key)
+
+    def get_object(self, *, Bucket: str, Key: str) -> dict[str, BytesIO]:
+        with self._lock:
+            return {"Body": BytesIO(self.objects[(Bucket, Key)])}
 
     def download_file(self, Bucket: str, Key: str, Filename: str, Config: Any = None) -> None:
         del Config
@@ -184,10 +199,73 @@ def test_s3_checkpoint_sync_skips_initial_throttles_periodic_and_restores(
 
     restored_dir = tmp_path / "restored"
     restored = restore_remote_checkpoint(backend, "R1", restored_dir)
-    assert restored.completed_rounds == 3
-    assert (restored_dir / "model.json").is_file()
-    assert (restored_dir / "training.json").is_file()
-    assert (restored_dir / "checkpoints/round-3" / _WEIGHTS).read_bytes() == _WEIGHTS.encode()
+    assert restored.metadata.completed_rounds == 3
+    assert restored.model_path == restored_dir / "model.json" and restored.model_path.is_file()
+    assert restored.training_path == restored_dir / "training.json" and restored.training_path.is_file()
+    assert restored.metadata.directory == restored_dir / "checkpoints/round-3"
+    assert (restored.metadata.directory / _WEIGHTS).read_bytes() == _WEIGHTS.encode()
+
+
+@pytest.mark.parametrize("reopen", [False, True])
+def test_s3_same_round_only_replaces_manifest_and_rejects_another_policy(
+    tmp_path: Path, reopen: bool,
+) -> None:
+    fake = FakeS3Client()
+    location = parse_storage("s3://bucket/sub")
+    assert location is not None
+    backend = S3Backend(location, client=fake)
+    store = S3CheckpointStore(backend, "R1", {"rounds": 10})
+    directory = tmp_path / "local"
+    initial = _make_local_checkpoint(directory, 5)
+    assert store.sync(initial, reason="final")
+    if reopen:
+        store = S3CheckpointStore(backend, "R1", {"rounds": 10})
+    fake.uploads.clear()
+
+    updated = update_checkpoint_progress(
+        directory, 5, online_policy_id="sess:5", optimizer_updates=5, curriculum_state={"step": 2}, evaluated_round=5,
+    )
+    assert store.sync(updated, reason="curriculum")
+    assert fake.uploads == [f"sub/experiments/R1/checkpoints/round-5/{_MANIFEST}"]
+    persisted = fake.objects.copy()
+    for invalid in (replace(updated, online_policy_id="another:5"), replace(updated, optimizer_updates=4), initial):
+        with pytest.raises(CheckpointError):
+            store.sync(invalid, reason="final")
+    assert fake.objects == persisted
+    assert len(fake.uploads) == 1
+
+
+def test_s3_failed_progress_upload_preserves_the_restored_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeS3Client()
+    location = parse_storage("s3://bucket")
+    assert location is not None
+    backend = S3Backend(location, client=fake)
+    initial = _make_local_checkpoint(tmp_path / "local", 5)
+    assert S3CheckpointStore(backend, "R1", {"rounds": 10}).sync(initial)
+    restored = restore_remote_checkpoint(backend, "R1", tmp_path / "resume")
+    store = S3CheckpointStore(backend, "R1", {"rounds": 10}, restored=restored.metadata)
+    updated = update_checkpoint_progress(
+        restored.metadata.directory.parent, 5, online_policy_id="sess:5", optimizer_updates=5,
+        curriculum_state={"step": 2}, evaluated_round=5,
+    )
+    fake.uploads.clear()
+
+    def interrupt(path: Path, relpath: str) -> None:
+        assert path.name == _MANIFEST
+        raise StorageError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend, "upload_file", interrupt)
+        with pytest.raises(StorageError, match="interrupted"):
+            store.sync(updated, reason="curriculum")
+    recovered = restore_remote_checkpoint(backend, "R1", tmp_path / "recovered").metadata
+    assert recovered == replace(initial, directory=recovered.directory)
+    assert store.sync(updated, reason="final")
+    assert fake.uploads == [f"experiments/R1/checkpoints/round-5/{_MANIFEST}"]
+    final = restore_remote_checkpoint(backend, "R1", tmp_path / "final").metadata
+    assert final == replace(updated, directory=final.directory)
 
 
 def test_dashboard_publisher_and_archive_to_s3(tmp_path: Path) -> None:
@@ -218,7 +296,7 @@ def test_dashboard_publisher_and_archive_to_s3(tmp_path: Path) -> None:
 
     key = dashboard_run_key("R1", "train-01")
     meta = json.loads(fake.objects[("autospire", f"dashboard/meta/{key}.json")])
-    assert meta["id"] == key and meta["latest_round"] == 1
+    assert meta["id"] == key and meta["latest_round"] == 1 and meta["experiment"] == "R1"
     series = json.loads(gzip.decompress(fake.objects[("autospire", f"dashboard/runs/{key}.json.gz")]))
     assert series["round_steps"] == [1]
     assert series["round_metrics"]["core/mean_floors"] == [12.5]
@@ -248,7 +326,7 @@ def test_storage_cli_lists_and_removes_remote_entries(
         fake.objects[("autospire", f"experiments/R1/checkpoints/round-2/{fname}")] = b"x"
     fake.objects[("autospire", "bench/b1/benchmark.json")] = b"{}"
     for key in ("R1--train-01", "bench--b1", "solo--01"):
-        fake.objects[("autospire", f"dashboard/meta/{key}.json")] = b"{}"
+        fake.objects[("autospire", f"dashboard/meta/{key}.json")] = b'{"experiment":"R1"}' if key == "R1--train-01" else b"{}"
         fake.objects[("autospire", f"dashboard/runs/{key}.json.gz")] = b"gz"
 
     assert cli_main(["storage", "ls", "--json"]) == 0
@@ -274,6 +352,33 @@ def test_storage_cli_lists_and_removes_remote_entries(
     assert ("autospire", "dashboard/meta/R1--train-01.json") not in fake.objects
     # remove_panel_entry uses batch delete_objects rather than 3 individual delete_object calls.
     assert any("dashboard/meta/solo--01.json" in batch and len(batch) == 3 for batch in fake.batch_deletes)
+
+
+def test_storage_rm_only_deletes_panels_with_confirmed_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.cli import main
+
+    fake = FakeS3Client()
+    monkeypatch.setattr("autospire.storage._make_s3_client", lambda *, timeout: fake)
+
+    def panel(key: str, meta: bytes) -> None:
+        fake.objects[("bucket", f"sub/dashboard/meta/{key}.json")] = meta
+        fake.objects[("bucket", f"sub/dashboard/runs/{key}.json.gz")] = b"series"
+        fake.objects[("bucket", f"sub/dashboard/runs/{key}.json")] = b"series"
+
+    for experiment in ("R1--test", "R10"):
+        fake.objects[("bucket", f"sub/experiments/{experiment}/runs/train/events.jsonl.gz")] = b"events"
+        panel(f"{experiment}--train", json.dumps({"experiment": experiment}).encode())
+    panel("R1--unknown", b'{"name":"R1/train"}')
+    panel("R1--mismatched", b'{"experiment":"R10"}')
+    panel("R1--broken", b"{")
+    panel("R1--invalid", b"[]")
+    keep = fake.objects.copy()
+    fake.objects[("bucket", "sub/experiments/R1/runs/train/events.jsonl.gz")] = b"events"
+    panel("R1--train", b'{"experiment":"R1"}')
+    panel("R1--unknown.json", b'{"experiment":"R1"}')
+
+    assert main(["--storage", "s3://bucket/sub", "storage", "rm", "R1", "--yes"]) == 0
+    assert fake.objects == keep
 
 
 def test_s3_batch_upload_dir_and_delete_files(tmp_path: Path) -> None:

@@ -14,6 +14,7 @@ from autospire.engine.session import EngineOptions
 from autospire.json_types import JSONObject, JSONValue
 from autospire.rollouts import recipe_collection
 from autospire.training import dashboard
+from autospire.training.checkpoint import CheckpointMetadata
 
 
 @pytest.mark.parametrize("category", ["train", "collect"])
@@ -122,7 +123,9 @@ def test_train_sends_progress_only_to_console(
 
     async def train_online(
         model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
+        checkpoint_store: Path | None, restored: CheckpointMetadata | None,
     ) -> None:
+        assert checkpoint_store is None and restored is None
         emit(rollout)
         emit(evaluation)
         emit(result)
@@ -143,8 +146,10 @@ def test_train_handles_sigint_and_exits_after_cleanup(
 
     async def train_online(
         model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
+        checkpoint_store: Path | None, restored: CheckpointMetadata | None,
     ) -> None:
         nonlocal cleaned_up
+        assert checkpoint_store is None and restored is None
         asyncio.get_running_loop().call_soon(signal.raise_signal, signal.SIGINT)
         try:
             await asyncio.Event().wait()

@@ -10,6 +10,7 @@ from autospire.engine import RunTarget
 from autospire.engine.session import EngineOptions
 from autospire.json_types import JSONObject, JSONValue
 from autospire.rollouts.recipe_collection import recipe_vocabulary
+from autospire.storage import RestoredCheckpoint
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
@@ -20,15 +21,17 @@ from autospire.training.online import _evaluate_recipes, _PolicyVersion, _target
 
 
 async def evaluate_checkpoint(
-    store: Path, output: Path, *, characters: list[str] | None, ascension: int,
+    store: Path | RestoredCheckpoint, output: Path, *, characters: list[str] | None, ascension: int,
     seed_prefix: str, count: int, emit: Emit, greedy: bool = False,
 ) -> None:
     from autospire.rollouts.recipe_collection import RecipeCollector
 
-    _require_distinct(store, output)
-    metadata = latest_complete_checkpoint(store)
+    if isinstance(store, Path):
+        store = RestoredCheckpoint(latest_complete_checkpoint(store), store)
+    _require_distinct(store.configuration_directory, output)
+    metadata = store.metadata
     model_config = ModelConfig.from_json(metadata.model_configuration)
-    fields = read_config(store / "training.json")
+    fields = read_config(store.training_path)
     # Keep both game and action sampling seeds fixed across policies.
     fields["trainingSeed"] = 0
     fields["evaluation"] = {"everyRounds": 1, "seeds": {"prefix": seed_prefix, "count": count}}

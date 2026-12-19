@@ -13,20 +13,23 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from autospire.json_types import JSONObject
+from autospire.json_types import JSONObject, load_json
 from autospire.training.checkpoint import (
     _MANIFEST,
     _OPTIMIZER,
     _WEIGHTS,
     CheckpointError,
     CheckpointMetadata,
+    _metadata,
     _round_directory,
     _sync_directory,
     read_checkpoint_metadata,
+    verify_checkpoint_progress_update,
 )
 
 _S3_BUCKET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,61}[A-Za-z0-9]$")
@@ -265,6 +268,15 @@ class S3Backend:
         except (BotoCoreError, ClientError, OSError) as error:
             raise StorageError(f"S3 download failed for {self.target(relpath)}: {error}") from error
 
+    def read_bytes(self, relpath: str) -> bytes:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        try:
+            with closing(self.client.get_object(Bucket=self.bucket, Key=self.key(relpath))["Body"]) as body:
+                return body.read()
+        except (BotoCoreError, ClientError, OSError) as error:
+            raise StorageError(f"S3 get_object failed for {self.target(relpath)}: {error}") from error
+
     def download_files(
         self, items: Sequence[tuple[str, Path]], *, max_workers: int = _DEFAULT_BATCH_WORKERS,
     ) -> None:
@@ -355,6 +367,7 @@ class S3CheckpointStore:
         experiment: str,
         training: JSONObject,
         *,
+        restored: CheckpointMetadata | None = None,
         min_interval_seconds: float = 1800.0,
     ) -> None:
         self.backend = backend
@@ -363,7 +376,7 @@ class S3CheckpointStore:
         self.directory = backend.target(self.prefix)
         self.training = training
         self.min_interval_seconds = max(0.0, float(min_interval_seconds))
-        self._config_uploaded = False
+        self._published = restored
         self._last_sync_at: float | None = None
 
     def sync(self, checkpoint: CheckpointMetadata, *, reason: str = "periodic") -> bool:
@@ -376,13 +389,29 @@ class S3CheckpointStore:
         ):
             return False
         round_prefix = f"{self.prefix}/round-{checkpoint.completed_rounds}"
+        if self._published is not None and self._published.completed_rounds == checkpoint.completed_rounds:
+            verify_checkpoint_progress_update(self._published, checkpoint)
+        elif _remote_round_complete(self.backend, self.prefix, checkpoint.completed_rounds):
+            # A reopened store may already contain this round, even before its first sync here.
+            manifest = load_json(self.backend.read_bytes(f"{round_prefix}/{_MANIFEST}"))
+            previous = _metadata(checkpoint.directory, checkpoint.completed_rounds, manifest)
+            verify_checkpoint_progress_update(previous, checkpoint)
+        else:
+            self._upload_round(checkpoint, round_prefix)
+        self.backend.upload_file(checkpoint.directory / _MANIFEST, f"{round_prefix}/{_MANIFEST}")
+        self._published = checkpoint
+        self._prune_older(checkpoint.completed_rounds)
+        self._last_sync_at = time.monotonic()
+        return True
+
+    def _upload_round(self, checkpoint: CheckpointMetadata, round_prefix: str) -> None:
         # Upload tensor files and configuration concurrently first, and checkpoint.json last
         # so interrupted uploads are ignored on restore.
         pre_manifest_tasks: list[Callable[[], None]] = [
             lambda name=name: self.backend.upload_file(checkpoint.directory / name, f"{round_prefix}/{name}")
             for name in (_WEIGHTS, _OPTIMIZER)
         ]
-        if not self._config_uploaded:
+        if self._published is None:
             pre_manifest_tasks.append(
                 lambda: self.backend.upload_json(checkpoint.model_configuration, f"{self.prefix}/model.json")
             )
@@ -390,11 +419,6 @@ class S3CheckpointStore:
                 lambda: self.backend.upload_json(self.training, f"{self.prefix}/training.json")
             )
         _run_batch(pre_manifest_tasks)
-        self._config_uploaded = True
-        self.backend.upload_file(checkpoint.directory / _MANIFEST, f"{round_prefix}/{_MANIFEST}")
-        self._prune_older(checkpoint.completed_rounds)
-        self._last_sync_at = time.monotonic()
-        return True
 
     def _prune_older(self, current_round: int) -> None:
         rounds = _remote_round_numbers(self.backend, self.prefix)
@@ -412,7 +436,23 @@ class S3CheckpointStore:
                 self.backend.purge(f"{self.prefix}/round-{index}")
 
 
-def restore_remote_checkpoint(backend: S3Backend, experiment: str, local_dir: Path) -> CheckpointMetadata:
+@dataclass(frozen=True, slots=True)
+class RestoredCheckpoint:
+    """A selected round and its configuration, which can live outside the round's parent."""
+
+    metadata: CheckpointMetadata
+    configuration_directory: Path
+
+    @property
+    def model_path(self) -> Path:
+        return self.configuration_directory / "model.json"
+
+    @property
+    def training_path(self) -> Path:
+        return self.configuration_directory / "training.json"
+
+
+def restore_remote_checkpoint(backend: S3Backend, experiment: str, local_dir: Path) -> RestoredCheckpoint:
     """Download the newest complete remote round-N/ checkpoint into a fresh local experiment directory."""
     if os.path.lexists(local_dir):
         raise CheckpointError(f"Restore destination already exists: {local_dir}")
@@ -433,10 +473,8 @@ def restore_remote_checkpoint(backend: S3Backend, experiment: str, local_dir: Pa
         downloads: list[tuple[str, Path]] = [
             (f"{prefix}/round-{chosen}/{name}", target / name) for name in (_WEIGHTS, _OPTIMIZER, _MANIFEST)
         ]
-        root_files = {str(entry.get("Name", "")) for entry in backend.list_entries(prefix, files_only=True)}
         for config_name in ("model.json", "training.json"):
-            if config_name in root_files:
-                downloads.append((f"{prefix}/{config_name}", stage / config_name))
+            downloads.append((f"{prefix}/{config_name}", stage / config_name))
         backend.download_files(downloads)
         metadata = read_checkpoint_metadata(stage / "checkpoints", chosen)
         os.replace(stage, local_dir)
@@ -444,7 +482,7 @@ def restore_remote_checkpoint(backend: S3Backend, experiment: str, local_dir: Pa
         if stage.exists():
             shutil.rmtree(stage)
     _sync_directory(local_dir.parent)
-    return replace(metadata, directory=_round_directory(local_dir / "checkpoints", chosen))
+    return RestoredCheckpoint(replace(metadata, directory=_round_directory(local_dir / "checkpoints", chosen)), local_dir)
 
 
 def archive_run_to_remote(backend: S3Backend, experiment: str, run_id: str, directory: Path) -> None:
@@ -687,6 +725,10 @@ def list_storage(location: StorageLocation, *, backend: S3Backend | None = None)
     return {"storage": location.display(), "experiments": experiments, "benchmarks": benchmarks, "panel": panel}
 
 
+def _panel_files(key: str) -> tuple[str, str, str]:
+    return f"dashboard/meta/{key}.json", f"dashboard/runs/{key}.json.gz", f"dashboard/runs/{key}.json"
+
+
 def remove_panel_entry(location: StorageLocation, key: str, *, backend: S3Backend | None = None) -> None:
     if not location.is_remote:
         raise ValueError("rm-panel is only applicable to remote storage (e.g. s3://autospire)")
@@ -694,11 +736,7 @@ def remove_panel_entry(location: StorageLocation, key: str, *, backend: S3Backen
     if not cleaned or "/" in cleaned or "\\" in cleaned:
         raise ValueError(f"Invalid panel key: {key!r}")
     s3 = backend or S3Backend(location)
-    s3.delete_files((
-        f"dashboard/meta/{cleaned}.json",
-        f"dashboard/runs/{cleaned}.json.gz",
-        f"dashboard/runs/{cleaned}.json",
-    ))
+    s3.delete_files(_panel_files(cleaned))
 
 
 def remove_experiment(location: StorageLocation, experiment: str, *, backend: S3Backend | None = None) -> list[str]:
@@ -712,16 +750,22 @@ def remove_experiment(location: StorageLocation, experiment: str, *, backend: S3
             shutil.rmtree(target)
         return [str(target)]
     s3 = backend or S3Backend(location)
-    removed = [s3.target(f"experiments/{cleaned}")]
-    s3.purge(f"experiments/{cleaned}")
+    # Experiment names may themselves contain "--". Only the published metadata proves ownership.
     prefix = f"{cleaned}--"
+    owned: list[str] = []
     for entry in s3.list_entries("dashboard/meta", files_only=True):
         name = str(entry.get("Name", ""))
-        if name.startswith(prefix) and name.endswith(".json"):
-            key = name.removesuffix(".json")
-            remove_panel_entry(location, key, backend=s3)
-            removed.append(f"panel:{key}")
-    return removed
+        if not (name.startswith(prefix) and name.endswith(".json")):
+            continue
+        try:
+            meta = load_json(s3.read_bytes(f"dashboard/meta/{name}"))
+        except ValueError:
+            continue
+        if isinstance(meta, dict) and meta.get("experiment") == cleaned:
+            owned.append(name.removesuffix(".json"))
+    s3.purge(f"experiments/{cleaned}")
+    s3.delete_files([path for key in owned for path in _panel_files(key)])
+    return [s3.target(f"experiments/{cleaned}"), *(f"panel:{key}" for key in owned)]
 
 
 def remove_benchmark(location: StorageLocation, name: str, *, backend: S3Backend | None = None) -> list[str]:

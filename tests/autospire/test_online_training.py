@@ -919,8 +919,15 @@ def test_online_training_syncs_checkpoints_to_store_including_same_round_overwri
 
     should_cancel = False
     resume_events: list[JSONValue] = []
+    # The restore has already selected and validated the manifest under the store lock.
+    def unexpected_lookup(*args: object, **kwargs: object) -> None:
+        pytest.fail("resume selected a second checkpoint after restore")
+
+    monkeypatch.setattr("autospire.training.online.load_latest_checkpoint", unexpected_lookup)
+    recovered = tmp_path / "recovered-before"
     asyncio.run(train_configured_online(
-        model_config, configuration, experiment, emit=resume_events.append, checkpoint_store=store_dir,
+        model_config, configuration, recovered, emit=resume_events.append, checkpoint_store=store_dir,
+        restored=restored_before,
     ))
 
     resume_synced = _events_of_type(resume_events, "rloo_checkpoint_synced")
@@ -932,8 +939,9 @@ def test_online_training_syncs_checkpoints_to_store_including_same_round_overwri
     assert restored_after.curriculum_state is not None
     progress = json_object(restored_after.curriculum_state["progress"], "curriculum progress")
     assert json_object(progress["Ironclad"], "Ironclad")["ascension"] == 1
-    assert restored_after == replace(load_checkpoint(experiment / "checkpoints", 1).metadata,
+    assert restored_after == replace(load_checkpoint(recovered / "checkpoints", 1).metadata,
                                      directory=restored_after.directory)
+    assert load_checkpoint(experiment / "checkpoints", 1).metadata.evaluated_round == 0
 
 
 @pytest.mark.parametrize("adaptive_roles", [False, True])

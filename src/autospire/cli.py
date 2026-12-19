@@ -8,7 +8,7 @@ import re
 import shutil
 import sys
 from collections.abc import Sequence
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import UTC, datetime
 from functools import partial
 from hashlib import sha256
@@ -21,7 +21,8 @@ from autospire.presets import PROJECT_CONFIG, preset_paths
 from autospire.runtime import require_free_threaded_runtime
 
 if TYPE_CHECKING:
-    from autospire.storage import DashboardPublisher
+    from autospire.storage import DashboardPublisher, RestoredCheckpoint, S3Backend
+    from autospire.training.checkpoint import CheckpointMetadata
 
 
 def emit(event: JSONValue) -> None:
@@ -78,6 +79,20 @@ def _live_event(event: JSONValue) -> None:
         emit(event)
 
 
+def _restore(store: Path | S3Backend, name: str, directory: Path) -> RestoredCheckpoint:
+    from autospire.storage import RestoredCheckpoint, restore_remote_checkpoint
+    from autospire.training.checkpoint_store import restore_checkpoint
+
+    if isinstance(store, Path):
+        restored = RestoredCheckpoint(restore_checkpoint(store, directory), directory)
+        source = str(store)
+    else:
+        restored = restore_remote_checkpoint(store, name, directory)
+        source = store.target(f"experiments/{name}/checkpoints")
+    print(f"Restored round {restored.metadata.completed_rounds} from {source}", file=sys.stderr)
+    return restored
+
+
 def _experiment(args: argparse.Namespace) -> None:
     from autospire.config import read_config
     from autospire.storage import (
@@ -87,10 +102,9 @@ def _experiment(args: argparse.Namespace) -> None:
         archive_run_to_remote,
         parse_storage,
         remote_experiment_exists,
-        restore_remote_checkpoint,
     )
     from autospire.training.checkpoint import ExperimentLock
-    from autospire.training.checkpoint_store import latest_complete_checkpoint, restore_checkpoint
+    from autospire.training.checkpoint_store import latest_complete_checkpoint
 
     name: str = args.experiment
     directory = _run_directory("train", name)
@@ -117,37 +131,30 @@ def _experiment(args: argparse.Namespace) -> None:
     if args.command == "eval":
         from autospire.training.evaluate import evaluate_checkpoint
 
-        if remote is not None:
-            restored_dir = directory.with_name(f"{directory.name}-ckpt")
-            restored = restore_remote_checkpoint(remote, name, restored_dir)
-            print(f"Restored round {restored.completed_rounds} from {remote.target(f'experiments/{name}/checkpoints')}", file=sys.stderr)
-            eval_store = restored_dir / "checkpoints"
-            output = args.output or directory
-            print(f"Evaluation: {remote.target(f'experiments/{name}/eval/{run_id}')}", file=sys.stderr)
-            try:
-                asyncio.run(evaluate_checkpoint(
-                    eval_store, output, characters=args.character, ascension=args.ascension,
-                    seed_prefix=args.seed_prefix, count=args.count, emit=emit, greedy=args.greedy,
-                ))
-                remote.upload_dir(output, f"experiments/{name}/eval/{run_id}")
-            finally:
-                if restored_dir.exists():
-                    shutil.rmtree(restored_dir)
-            return
-
-        store = mirror or directory / "checkpoints"
         # Panel writers use local hard links and directory fsync. Publish ordinary
         # files to mounted storage only once the evaluation is complete.
-        output = args.output or (directory if archive else directory / "eval" / run_id)
-        print(f"Evaluation: {archive or output}", file=sys.stderr)
-        asyncio.run(evaluate_checkpoint(
-            store, output, characters=args.character, ascension=args.ascension,
-            seed_prefix=args.seed_prefix, count=args.count, emit=emit, greedy=args.greedy,
-        ))
-        if archive:
-            shutil.copytree(output, archive, copy_function=shutil.copyfile)
+        output = args.output or (directory if storage else directory / "eval" / run_id)
+        remote_output = f"experiments/{name}/eval/{run_id}"
+        with ExitStack() as cleanup:
+            if remote is not None:
+                restored_dir = directory.with_name(f"{directory.name}-ckpt")
+                source = _restore(remote, name, restored_dir)
+                cleanup.callback(shutil.rmtree, restored_dir)
+                print(f"Evaluation: {remote.target(remote_output)}", file=sys.stderr)
+            else:
+                source = mirror or directory / "checkpoints"
+                print(f"Evaluation: {archive or output}", file=sys.stderr)
+            asyncio.run(evaluate_checkpoint(
+                source, output, characters=args.character, ascension=args.ascension,
+                seed_prefix=args.seed_prefix, count=args.count, emit=emit, greedy=args.greedy,
+            ))
+            if remote is not None:
+                remote.upload_dir(output, remote_output)
+            elif archive:
+                shutil.copytree(output, archive, copy_function=shutil.copyfile)
         return
 
+    metadata: CheckpointMetadata | None = None
     if remote is not None:
         key = sha256(remote.target(f"experiments/{name}/checkpoints").encode("utf-8")).hexdigest()
         lock = ExperimentLock(Path(".local/runtime/locks") / key)
@@ -160,20 +167,16 @@ def _experiment(args: argparse.Namespace) -> None:
             else:
                 if directory.exists():
                     directory = directory.with_name(f"{directory.name}-{run_id}")
-                restored = restore_remote_checkpoint(remote, name, directory)
-                print(
-                    f"Restored round {restored.completed_rounds} from {remote.target(f'experiments/{name}/checkpoints')}",
-                    file=sys.stderr,
-                )
-                model, training = directory / "model.json", directory / "training.json"
+                restored = _restore(remote, name, directory)
+                model, training, metadata = restored.model_path, restored.training_path, restored.metadata
             directory.mkdir(parents=True, exist_ok=True)
             version = {"commit": os.environ.get("AUTOSPIRE_REVISION"), "mode": args.command, "run": name, "run_id": run_id}
             (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
-            remote_store = S3CheckpointStore(remote, name, read_config(training))
+            remote_store = S3CheckpointStore(remote, name, read_config(training), restored=metadata)
             publisher = DashboardPublisher(remote, name, run_id, directory)
             publisher.start()
             try:
-                _train(model, training, directory, remote_store, args.debug_validation, publisher=publisher)
+                _train(model, training, directory, remote_store, args.debug_validation, publisher=publisher, restored=metadata)
             finally:
                 publisher.close()
                 archive_run_to_remote(remote, name, run_id, directory)
@@ -195,19 +198,17 @@ def _experiment(args: argparse.Namespace) -> None:
             if mirror is not None:
                 if directory.exists():
                     directory = directory.with_name(f"{directory.name}-{run_id}")
-                restored = restore_checkpoint(store, directory)
-                print(f"Restored round {restored.completed_rounds} from {store}", file=sys.stderr)
-                saved = directory
+                restored = _restore(store, name, directory)
+                model, training, metadata = restored.model_path, restored.training_path, restored.metadata
             else:
                 latest_complete_checkpoint(store)
-                saved = store
-            model, training = saved / "model.json", saved / "training.json"
+                model, training = store / "model.json", store / "training.json"
         if archive:
             archive.mkdir(parents=True)
             version = {"commit": os.environ.get("AUTOSPIRE_REVISION"), "mode": args.command, "run": name, "run_id": run_id}
             (archive / "version.json").write_text(json.dumps(version), encoding="utf-8")
         try:
-            _train(model, training, directory, mirror, args.debug_validation)
+            _train(model, training, directory, mirror, args.debug_validation, restored=metadata)
         finally:
             if archive:
                 for filename in ("events.jsonl", "gpu-summary.json"):
@@ -217,6 +218,7 @@ def _experiment(args: argparse.Namespace) -> None:
 
 def _train(
     model: Path, training: Path, directory: Path, mirror: object, debug: bool, *, publisher: DashboardPublisher | None = None,
+    restored: CheckpointMetadata | None = None,
 ) -> None:
     from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
     from autospire.training.console import TrainingConsole
@@ -240,7 +242,7 @@ def _train(
 
         asyncio.run(train_online(
             model, training, directory, emit=report, debug_validation=debug,
-            **({"checkpoint_store": mirror} if mirror is not None else {}),
+            checkpoint_store=mirror, restored=restored,
         ))
 
 
