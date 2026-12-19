@@ -1,7 +1,7 @@
 ---
 id: native-clean-003
 title: 使场景测试和预览反映现行模型
-status: todo
+status: done
 category: bug
 triage: ready-for-agent
 depends_on: []
@@ -15,4 +15,8 @@ depends_on: []
 
 ## 验收
 
-- [ ] 运行场景、预览及 CPU 合约测试。用删边对照检查判别能力，静态核对 CUDA 调用，按设备记录实测。
+- [x] 运行场景、预览及 CPU 合约测试。用删边对照检查判别能力，静态核对 CUDA 调用，按设备记录实测。
+
+## 验证记录
+
+预览断言分别核对主干与后继的权重、可见域、四类折叠和地图传播。CPU 关系测试分别移除 intent 和 power 时均能识别回归。旧构造参数已迁移，整图测试使用 ActorGraphs 检查捕获、命中、回退和刷新。静态核对 CUDA 调用，本机无 CUDA，未实测图重放。

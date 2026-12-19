@@ -252,6 +252,15 @@ def test_graph_expert_routing_across_tiles_and_padding() -> None:
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_cuda_graph_mixed_characters_and_weight_update_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    with torch.cuda.stream(torch.cuda.Stream()), torch.inference_mode():
+        _check_mixed_graph_replay()
+
+
+def _check_mixed_graph_replay() -> None:
+    from autospire.torch_model.actor_graph import ActorGraphs
+
     torch.manual_seed(99)
     device = torch.device("cuda")
     chars = ("IRONCLAD", "SILENT", "DEFECT", "WATCHER")
@@ -276,73 +285,54 @@ def test_cuda_graph_mixed_characters_and_weight_update_parity(monkeypatch: pytes
 
     frames = [_make_decision(list(range(1, 5 + i)), table_size=32) for i in range(4)]
 
-    def run_pair(batch_chars: tuple[str, ...]) -> tuple[torch.Tensor, torch.Tensor]:
-        prepared = tuple(
-            policy.prepare_decision(frames[i % len(frames)], character=char)
-            for i, char in enumerate(batch_chars)
-        )
-        histories = (None,) * len(prepared)
-        with torch.inference_mode():
-            monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "0")
-            eager_decs = policy.decisions(prepared, histories)
-            monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
-            graph_decs = policy.decisions(prepared, histories)
-            keys = tuple(range(len(prepared)))
-            eager_actions, eager_logp = policy.sample_roots_arrays(eager_decs, keys)
-            graph_actions, graph_logp = policy.sample_roots_arrays(graph_decs, keys)
-            assert torch.equal(eager_actions, graph_actions)
-            assert torch.isfinite(graph_logp).all()
-            torch.testing.assert_close(graph_logp, eager_logp, atol=0.005, rtol=0)
-            assert all(0 <= i < len(d.prepared.actions.operations) for i, d in zip(graph_actions.tolist(), graph_decs, strict=True))
-        eager_lp = torch.cat([d.root_log_probs for d in eager_decs], dim=0)
-        graph_lp = torch.cat([d.root_log_probs for d in graph_decs], dim=0)
-        return eager_lp, graph_lp
+    graphs = ActorGraphs(policy, 12)
+    policy.scene.begin_graph_warmup()
 
-    # 1. Single character
-    e1, g1 = run_pair(("IRONCLAD", "IRONCLAD"))
-    torch.testing.assert_close(g1, e1, atol=2e-3, rtol=2e-3)
+    def run_pair(batch_chars: tuple[str, ...]) -> torch.Tensor:
+        items = [policy.prepare_decision(frames[i % len(frames)], character=char)
+                 for i, char in enumerate(batch_chars)]
+        size = len(items)
+        slots = list(range(size))
+        keys = [0 if i % 2 else 3 for i in slots]
+        eager = policy.decisions(items, [None] * size, readouts=graphs.pool.latest[:size].flatten(0, 1))
+        actions, expected = policy.sample_roots_arrays(eager, keys)
+        root = policy.prepare_root_batch(items, keys, None, resident=True)
+        plan = graphs.prepare(root, slots)
+        assert plan is not None
+        samples = graphs.sample(plan, items, None)
+        assert samples is not None
+        assert [s[0] for s in samples] == actions.tolist()
+        actual = torch.tensor([s[1] for s in samples])
+        assert torch.isfinite(actual).all()
+        torch.testing.assert_close(actual, expected.cpu(), atol=0.005, rtol=0)
+        return actual
 
-    single_misses = policy.scene.cuda_graph_stats()["misses"]
-
-    # 2. Mixed subset (2 characters) and reversed permutation (reuses same graph!)
-    contiguous, captured = run_pair(("SILENT", "DEFECT"))
-    torch.testing.assert_close(captured, contiguous, atol=2e-3, rtol=2e-3)
-    e2a, g2a = run_pair(("IRONCLAD", "WATCHER"))
-    torch.testing.assert_close(g2a, e2a, atol=2e-3, rtol=2e-3)
-    misses_before = policy.scene.cuda_graph_stats()["misses"]
-    assert misses_before == single_misses
-    e2b, g2b = run_pair(("WATCHER", "SILENT"))
-    torch.testing.assert_close(g2b, e2b, atol=2e-3, rtol=2e-3)
-    assert policy.scene.cuda_graph_stats()["misses"] == misses_before
-
-    # 3. All 4 characters in two permutations
-    e4a, g4a = run_pair(("IRONCLAD", "SILENT", "DEFECT", "WATCHER"))
-    torch.testing.assert_close(g4a, e4a, atol=2e-3, rtol=2e-3)
-    misses_before_perm = policy.scene.cuda_graph_stats()["misses"]
-    e4b, g4b = run_pair(("WATCHER", "DEFECT", "SILENT", "IRONCLAD"))
-    torch.testing.assert_close(g4b, e4b, atol=2e-3, rtol=2e-3)
-    assert policy.scene.cuda_graph_stats()["misses"] == misses_before_perm
+    run_pair(("IRONCLAD",) * 2)
+    assert policy.scene.cuda_graph_stats()["captures"] == 1
+    for group in (("SILENT", "DEFECT"), ("IRONCLAD", "WATCHER"), ("WATCHER", "SILENT")):
+        run_pair(group)
+    before = run_pair(chars)
+    run_pair(chars[::-1])
+    stats = policy.scene.cuda_graph_stats()
+    assert stats["captures"] == stats["misses"] == 1 and stats["hits"] == 5
 
     policy.scene.seal_cuda_graphs()
     for group in (("SILENT",) * 4, ("WATCHER", "IRONCLAD") * 2, ("DEFECT", "IRONCLAD", "SILENT", "DEFECT")):
-        ref, actual = run_pair(group)
-        torch.testing.assert_close(actual, ref, atol=2e-3, rtol=2e-3)
-    tail, direct = run_pair(("WATCHER",) * 12)
-    torch.testing.assert_close(tail, direct)
-    _, _ = run_pair(("DEFECT", "SILENT"))
+        run_pair(group)
+    # No graph was captured for larger batches.
+    tail = [policy.prepare_decision(frames[0], character="WATCHER")] * 12
+    slots = list(range(len(tail)))
+    assert graphs.prepare(policy.prepare_root_batch(tail, slots, None, resident=True), slots) is None
 
-    # 4. Weight update + in-place refresh must stay accurate WITHOUT re-capturing any graph!
-    misses_before_update = policy.scene.cuda_graph_stats()["misses"]
     policy.disable_frozen_cache()
-    with torch.no_grad():
-        for param in policy.parameters():
-            param.mul_(0.8).add_(0.02)
+    for param in policy.parameters():
+        param.mul_(0.8).add_(0.02)
     policy.enable_frozen_cache()
-
-    e4_after, g4_after = run_pair(("IRONCLAD", "SILENT", "DEFECT", "WATCHER"))
-    torch.testing.assert_close(g4_after, e4_after, atol=2e-3, rtol=2e-3)
-    assert not torch.allclose(g4a, g4_after)
-    assert policy.scene.cuda_graph_stats()["misses"] == misses_before_update
+    after = run_pair(chars)
+    assert not torch.allclose(before, after)
+    stats = policy.scene.cuda_graph_stats()
+    assert stats["captures"] == stats["misses"] == 1
+    assert stats["hits"] == 9 and stats["fallbacks"] == 1
 
 
 @pytest.mark.parametrize("order", [(1, 2), (2, 0), (2, 0, 1)])

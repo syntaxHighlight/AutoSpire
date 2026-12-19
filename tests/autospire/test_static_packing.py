@@ -228,7 +228,7 @@ def test_static_scene_replay_changes_message_depth_and_owners() -> None:
         graph = torch.cuda.CUDAGraph()
         with cuda_graph_capture(), torch.cuda.graph(graph, stream=stream):
             out = encoder.encode_prepared(initial, rows, columns)[0]
-        encoder.encode_raw((SceneEncoding(2, None, None, (), (), owner_tags=((1, 65),)),), rows[:2])
+        encoder.encode_raw((SceneEncoding(2, None, None, (), owner_tags=((1, 65),)),), rows[:2])
         for layouts in (_mixed_scenes(), _mixed_scenes()[-1:], _mixed_scenes()[:1]):
             prepared = encoder.prepare(layouts)
             n = prepared.starts[-1]

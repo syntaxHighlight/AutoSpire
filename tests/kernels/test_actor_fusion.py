@@ -172,11 +172,10 @@ def test_scene_folds_map_and_relations(monkeypatch: pytest.MonkeyPatch) -> None:
     torch.manual_seed(977)
     scene = SceneEncoding(
         7, None, None,
-        ((RecipeRelation(0, 5, "intent", 3), RecipeRelation(0, 6, "parameter", 1)),),
-        (RecipeRelation(1, 2, "power", 1), RecipeRelation(1, 4, "power", 3)),
-        owner_tags=((0, 1), (1, 0)), map_edges=((1, 2), (2, 3), (2, 4)), map_hops=3,
+        (RecipeRelation(0, 5, "intent", 3), RecipeRelation(0, 6, "parameter", 1)),
+        owner_tags=((1, 0), (2, 0), (4, 0)), map_edges=((1, 2), (2, 3), (2, 4)), map_hops=3,
     )
-    encoder = SceneEncoder(67, {"power": 0, "intent": 1, "parameter": 2}).cuda()
+    encoder = SceneEncoder(67).cuda()
     encoder.fold_kind_scale.weight.normal_()
     encoder.fold_kind_bias.weight.normal_()
     entities = torch.randn((14, 67), device="cuda")

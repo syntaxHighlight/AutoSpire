@@ -52,13 +52,17 @@ def test_preview_resolves_the_network_without_importing_training(
     assert history["parameter_count"] == "16,576"
     encoder = attributes["Public scene encoding"]
     assert encoder["noncombat_map_depth"] == 3
-    assert "intent" in encoder["leaf_folds"]
+    assert set(encoder["leaf_folds"]) == {"effect", "intent", "parameter", "previous_intent"}
+    assert "owner tags" in encoder["relations"]
+    assert "map_child" in encoder["map_propagation"]
+    assert "run_memory" in encoder["visibility"]
     assert [port["name"] for port in nodes["Public scene encoding"]["outputs"]] == [
         "scene_tokens", "preview_keys", "scene_row_mapping",
     ]
     assert "scene_tokens" in {port["name"] for port in nodes["Public scene"]["inputs"]}
     assert "scene_row_mapping" in {port["name"] for port in nodes["Successor entity prediction"]["inputs"]}
-    assert attributes["Public scene"]["weight_set"] == attributes["Action-conditioned successor"]["weight_set"] == "scene"
+    assert attributes["Public scene"]["weight_set"] == "scene"
+    assert attributes["Action-conditioned successor"]["weight_set"] == "successor"
     assert attributes["Public scene"]["schedule"] == "ABA"
     assert attributes["Action-conditioned successor"]["schedule"] == "CD"
     assert attributes["Public scene"]["distinct_blocks"] == 2

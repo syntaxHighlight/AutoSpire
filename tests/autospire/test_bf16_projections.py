@@ -78,7 +78,7 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
 ) -> None:
     torch.manual_seed(942)
     model = RecipePolicy(
-        32, 32, operations=("wait", "play"), roles=("source",), relation_kinds=("linked",),
+        32, 32, operations=("wait", "play"), roles=("source",),
         heads=4, schedule="AB | C", embedding_width=24, embedding_precision="float32",
         compute_dtype=torch.bfloat16, history_width=16, history_slots=2, history_layers=2,
         critic=CriticConfig(layers=2, readout_layers=2, readout_hidden_width=48, bins=11),
@@ -87,7 +87,7 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
 
     def frame(i: int) -> DecisionRecipes:
         rows = RecipeRows(3, np.arange(4, dtype=np.uint32), np.array([0, i + 1, 7], np.uint32), None)
-        return DecisionRecipes(str(i), rows, (), (RecipeRelation(0, 1, "linked", 1),), routes)
+        return DecisionRecipes(str(i), rows, (), (RecipeRelation(1, 2, "parameter", 1),), routes)
 
     frames = [frame(i) for i in range(4)]
     steps = tuple(
@@ -138,7 +138,8 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
     weights = dict(model.named_parameters())
     assert all(p.dtype == torch.float32 for p in weights.values())
     for name in (
-        "entities.projection", "scene_encoder.output_norm", "critic.entity_projection", "critic.definition_projection",
+        "entities.projection", "scene_encoder.output_norm", "scene_encoder.fold_projection",
+        "critic.entity_projection", "critic.definition_projection",
         "critic.readout_hidden.2", "critic.readout", "history.mingru.layers.0", "history.pooling_attention.key_proj",
         "history.readout", "action_scorer_in", "action_scorer_out", "successor_out",
     ):
@@ -150,7 +151,7 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
 def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients(device: str) -> None:
     torch.manual_seed(268)
     learner = RecipePolicy(
-        8, 32, operations=("wait",), roles=(), relation_kinds=("linked",), heads=4, compute_dtype=torch.bfloat16,
+        8, 32, operations=("wait",), roles=(), heads=4, compute_dtype=torch.bfloat16,
     ).to(device)
     actor = deepcopy(learner)
     actor.enable_frozen_cache()
