@@ -7,6 +7,7 @@ import os
 import threading
 import time
 import webbrowser
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -130,15 +131,15 @@ def _downsample_indices(length: int, max_points: int | None, values: list[float 
 
 
 @dataclass
-class _CharEvalBucket:
-    valid: float = 0.0
-    wins: float = 0.0
-    boss_wins: float = 0.0
-    boss_denom: float = 0.0
-    floor_sum: float = 0.0
-    floor_weight: float = 0.0
-    progress_sum: float = 0.0
-    progress_weight: float = 0.0
+class _CharEvalEntry:
+    valid: float | None = None
+    wins: float | None = None
+    boss_wins: float | None = None
+    boss_denom: float | None = None
+    mean_floors: float | None = None
+    max_floors: float | None = None
+    progress: float | None = None
+    ascension: float | None = None
 
 
 @dataclass
@@ -152,6 +153,7 @@ class _RunCache:
     size: int = 0
     config: dict[str, Any] = field(default_factory=dict)
     round_steps: list[int] = field(default_factory=list)
+    round_elapsed: list[float | None] = field(default_factory=list)
     round_metrics: dict[str, list[float | None]] = field(default_factory=dict)
     train_char_floors: dict[str, list[float | None]] = field(default_factory=dict)
     train_char_wins: dict[str, list[float | None]] = field(default_factory=dict)
@@ -159,7 +161,7 @@ class _RunCache:
     eval_steps: list[int] = field(default_factory=list)
     eval_step_index: dict[int, int] = field(default_factory=dict)
     eval_metrics: dict[str, list[float | None]] = field(default_factory=dict)
-    eval_char_buckets: dict[int, _CharEvalBucket] = field(default_factory=dict)
+    eval_char_entries: dict[int, dict[str, _CharEvalEntry]] = field(default_factory=dict)
     eval_char_series: dict[str, dict[str, Any]] = field(default_factory=dict)
     latest_eval_by_char: dict[str, dict[str, Any]] = field(default_factory=dict)
     latest_kpi: dict[str, Any] = field(default_factory=dict)
@@ -176,6 +178,7 @@ class _RunCache:
         self.synced_round = None
         self.config.clear()
         self.round_steps.clear()
+        self.round_elapsed.clear()
         self.round_metrics.clear()
         self.train_char_floors.clear()
         self.train_char_wins.clear()
@@ -183,7 +186,7 @@ class _RunCache:
         self.eval_steps.clear()
         self.eval_step_index.clear()
         self.eval_metrics.clear()
-        self.eval_char_buckets.clear()
+        self.eval_char_entries.clear()
         self.eval_char_series.clear()
         self.latest_eval_by_char.clear()
         self.latest_kpi.clear()
@@ -274,9 +277,91 @@ class _RunCache:
             self._ingest_evaluation(event)
 
     def _ingest_started(self, event: dict[str, Any]) -> None:
+        completed = event.get("completed_rounds")
+        if type(completed) is int and completed >= 0:
+            self._truncate_from_step(completed + 1)
         for key in _CONFIG_FIELDS:
             if key in event:
                 self.config[key] = event[key]
+
+    def _rebuild_latest_kpi(self) -> None:
+        if not self.round_steps:
+            self.latest_kpi.clear()
+            return
+        idx = len(self.round_steps) - 1
+        self.latest_kpi = {
+            "round": self.round_steps[idx],
+            "terminal_runs": self.round_metrics.get("sys/terminal_runs", [None] * (idx + 1))[idx],
+            "mean_floors": self.round_metrics.get("core/mean_floors", [None] * (idx + 1))[idx],
+            "max_floors": self.round_metrics.get("core/max_floors", [None] * (idx + 1))[idx],
+            "win_rate": self.round_metrics.get("core/win_rate", [None] * (idx + 1))[idx],
+            "act1_boss_win_rate": self.round_metrics.get("core/act1_boss_win_rate", [None] * (idx + 1))[idx],
+            "throughput_dec_s": self.round_metrics.get("sys/throughput_dec_s", [None] * (idx + 1))[idx],
+            "gpu_peak_gib": self.round_metrics.get("sys/gpu_peak_gib", [None] * (idx + 1))[idx],
+            "critic_ev": self.round_metrics.get("critic/explained_variance", [None] * (idx + 1))[idx],
+            "difference_loss": self.round_metrics.get("opt/difference_loss", [None] * (idx + 1))[idx],
+            "elapsed_seconds": self.round_elapsed[idx],
+        }
+
+    @staticmethod
+    def _char_eval_summary(step: int, entry: _CharEvalEntry) -> dict[str, Any]:
+        win_rate = entry.wins / entry.valid if (entry.valid is not None and entry.valid > 0 and entry.wins is not None) else None
+        boss_rate = (
+            entry.boss_wins / entry.boss_denom
+            if (entry.boss_denom is not None and entry.boss_denom > 0 and entry.boss_wins is not None)
+            else None
+        )
+        return {
+            "round": step,
+            "mean_floors": entry.mean_floors,
+            "max_floors": entry.max_floors,
+            "win_rate": win_rate,
+            "boss_rate": boss_rate,
+            "ascension": int(entry.ascension) if entry.ascension is not None else 0,
+            "wins": int(entry.wins) if entry.wins is not None else 0,
+            "valid_runs": int(entry.valid) if entry.valid is not None else 0,
+        }
+
+    def _truncate_evals_from(self, cutoff_step: int) -> None:
+        ecut = bisect_left(self.eval_steps, cutoff_step)
+        if ecut < len(self.eval_steps):
+            for removed_step in self.eval_steps[ecut:]:
+                self.eval_step_index.pop(removed_step, None)
+                self.eval_char_entries.pop(removed_step, None)
+            del self.eval_steps[ecut:]
+            for series in self.eval_metrics.values():
+                del series[ecut:]
+
+        for label, cs in list(self.eval_char_series.items()):
+            ccut = bisect_left(cs["steps"], cutoff_step)
+            if ccut < len(cs["steps"]):
+                for field_name in ("steps", "floors", "win_rate", "boss_rate", "ascension"):
+                    del cs[field_name][ccut:]
+            if not cs["steps"]:
+                del self.eval_char_series[label]
+                self.latest_eval_by_char.pop(label, None)
+            elif label in self.latest_eval_by_char and self.latest_eval_by_char[label]["round"] >= cutoff_step:
+                last_step = cs["steps"][-1]
+                entry = self.eval_char_entries.get(last_step, {}).get(label)
+                if entry is not None:
+                    self.latest_eval_by_char[label] = self._char_eval_summary(last_step, entry)
+                else:
+                    self.latest_eval_by_char.pop(label, None)
+
+    def _truncate_from_step(self, cutoff_step: int) -> None:
+        cut = bisect_left(self.round_steps, cutoff_step)
+        if cut < len(self.round_steps):
+            del self.round_steps[cut:]
+            del self.round_elapsed[cut:]
+            for series in self.round_metrics.values():
+                del series[cut:]
+            for store in (self.train_char_floors, self.train_char_wins, self.train_char_boss):
+                for series in store.values():
+                    del series[cut:]
+            if self.synced_round is not None and self.synced_round >= cutoff_step:
+                self.synced_round = None
+            self._rebuild_latest_kpi()
+        self._truncate_evals_from(cutoff_step)
 
     def _append_round_metric(self, key: str, value: float | None, index: int) -> None:
         series = self.round_metrics.get(key)
@@ -303,8 +388,11 @@ class _RunCache:
         summary = event.get("summary")
         if type(step) is not int or not isinstance(summary, dict):
             return
+        if self.round_steps and step <= self.round_steps[-1]:
+            self._truncate_from_step(step)
         idx = len(self.round_steps)
         self.round_steps.append(step)
+        self.round_elapsed.append(_finite(event.get("elapsed_seconds")))
 
         values: dict[str, float | None] = {}
         values["core/mean_floors"] = _finite(summary.get("mean_floors_reached"))
@@ -429,10 +517,43 @@ class _RunCache:
             series.extend([None] * (len(self.eval_steps) - len(series)))
         series[slot] = value
 
+    def _recompute_eval_aggregate(self, step: int, slot: int) -> None:
+        valid = 0.0
+        wins = 0.0
+        has_wins = False
+        boss_wins = 0.0
+        boss_denom = 0.0
+        floor_sum = 0.0
+        floor_weight = 0.0
+        progress_sum = 0.0
+        progress_weight = 0.0
+        for entry in self.eval_char_entries.get(step, {}).values():
+            if entry.valid is not None and entry.valid > 0:
+                valid += entry.valid
+                if entry.wins is not None:
+                    wins += entry.wins
+                    has_wins = True
+                if entry.mean_floors is not None:
+                    floor_weight += entry.valid
+                    floor_sum += entry.mean_floors * entry.valid
+                if entry.progress is not None:
+                    progress_weight += entry.valid
+                    progress_sum += entry.progress * entry.valid
+            if entry.boss_denom is not None and entry.boss_denom > 0 and entry.boss_wins is not None:
+                boss_denom += entry.boss_denom
+                boss_wins += entry.boss_wins
+
+        self._set_eval_metric("eval/win_rate", slot, wins / valid if (valid > 0 and has_wins) else None)
+        self._set_eval_metric("eval/mean_floors", slot, floor_sum / floor_weight if floor_weight > 0 else None)
+        self._set_eval_metric("eval/act1_boss_win_rate", slot, boss_wins / boss_denom if boss_denom > 0 else None)
+        self._set_eval_metric("eval/mean_progress", slot, progress_sum / progress_weight if progress_weight > 0 else None)
+
     def _ingest_evaluation(self, event: dict[str, Any]) -> None:
         step = event.get("round")
         if type(step) is not int:
             return
+        if self.eval_steps and step < self.eval_steps[-1]:
+            self._truncate_evals_from(step + 1)
         slot = self._ensure_eval_slot(step)
         valid = _finite(event.get("verified_terminal_runs"))
         wins = _finite(event.get("wins"))
@@ -449,53 +570,40 @@ class _RunCache:
             ascension = _finite(event.get("ascension"))
             if ascension is None:
                 ascension = _finite(event.get("target_ascension"))
-            win_rate = wins / valid if (valid is not None and valid > 0 and wins is not None) else None
-            boss_rate = boss / boss_denom if (boss_denom is not None and boss_denom > 0 and boss is not None) else None
+            entry = _CharEvalEntry(
+                valid=valid,
+                wins=wins,
+                boss_wins=boss,
+                boss_denom=boss_denom,
+                mean_floors=mean_floors,
+                max_floors=max_floors,
+                progress=progress,
+                ascension=ascension,
+            )
+            self.eval_char_entries.setdefault(step, {})[label] = entry
+            summary = self._char_eval_summary(step, entry)
+            self.latest_eval_by_char[label] = summary
 
             cs = self.eval_char_series.setdefault(
                 label, {"steps": [], "floors": [], "win_rate": [], "boss_rate": [], "ascension": []},
             )
-            cs["steps"].append(step)
-            cs["floors"].append(mean_floors)
-            cs["win_rate"].append(win_rate)
-            cs["boss_rate"].append(boss_rate)
-            cs["ascension"].append(ascension)
+            if cs["steps"] and cs["steps"][-1] == step:
+                cs["floors"][-1] = mean_floors
+                cs["win_rate"][-1] = summary["win_rate"]
+                cs["boss_rate"][-1] = summary["boss_rate"]
+                cs["ascension"][-1] = ascension
+            else:
+                if cs["steps"] and step < cs["steps"][-1]:
+                    ccut = bisect_left(cs["steps"], step)
+                    for field_name in ("steps", "floors", "win_rate", "boss_rate", "ascension"):
+                        del cs[field_name][ccut:]
+                cs["steps"].append(step)
+                cs["floors"].append(mean_floors)
+                cs["win_rate"].append(summary["win_rate"])
+                cs["boss_rate"].append(summary["boss_rate"])
+                cs["ascension"].append(ascension)
 
-            self.latest_eval_by_char[label] = {
-                "round": step,
-                "mean_floors": mean_floors,
-                "max_floors": max_floors,
-                "win_rate": win_rate,
-                "boss_rate": boss_rate,
-                "ascension": int(ascension) if ascension is not None else 0,
-                "wins": int(wins) if wins is not None else 0,
-                "valid_runs": int(valid) if valid is not None else 0,
-            }
-
-            # Accumulate weighted aggregate across characters for this evaluation round
-            bucket = self.eval_char_buckets.setdefault(step, _CharEvalBucket())
-            if valid is not None and valid > 0:
-                bucket.valid += valid
-                if wins is not None:
-                    bucket.wins += wins
-                if mean_floors is not None:
-                    bucket.floor_weight += valid
-                    bucket.floor_sum += mean_floors * valid
-                if progress is not None:
-                    bucket.progress_weight += valid
-                    bucket.progress_sum += progress * valid
-            if boss_denom is not None and boss_denom > 0 and boss is not None:
-                bucket.boss_denom += boss_denom
-                bucket.boss_wins += boss
-
-            if bucket.valid > 0:
-                self._set_eval_metric("eval/win_rate", slot, bucket.wins / bucket.valid)
-            if bucket.floor_weight > 0:
-                self._set_eval_metric("eval/mean_floors", slot, bucket.floor_sum / bucket.floor_weight)
-            if bucket.boss_denom > 0:
-                self._set_eval_metric("eval/act1_boss_win_rate", slot, bucket.boss_wins / bucket.boss_denom)
-            if bucket.progress_weight > 0:
-                self._set_eval_metric("eval/mean_progress", slot, bucket.progress_sum / bucket.progress_weight)
+            self._recompute_eval_aggregate(step, slot)
             return
 
         # Direct aggregate evaluation event (single-character runs)

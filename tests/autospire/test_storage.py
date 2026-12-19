@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import gzip
 import json
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -30,8 +32,10 @@ class FakeS3Client:
     """In-memory S3 client stand-in supporting the boto3 calls used by S3Backend."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.objects: dict[tuple[str, str], bytes] = {}
         self.uploads: list[str] = []
+        self.batch_deletes: list[list[str]] = []
 
     def get_paginator(self, operation: str) -> _FakePaginator:
         assert operation == "list_objects_v2"
@@ -40,7 +44,8 @@ class FakeS3Client:
     def list_objects_v2(
         self, *, Bucket: str, Prefix: str = "", Delimiter: str = "", MaxKeys: int = 1000,
     ) -> dict[str, Any]:
-        keys = sorted(k for b, k in self.objects if b == Bucket and k.startswith(Prefix))
+        with self._lock:
+            keys = sorted(k for b, k in self.objects if b == Bucket and k.startswith(Prefix))
         if not Delimiter:
             return {"Contents": [{"Key": k} for k in keys[:MaxKeys]]}
         dirs: list[dict[str, str]] = []
@@ -60,24 +65,33 @@ class FakeS3Client:
 
     def upload_file(self, Filename: str, Bucket: str, Key: str, Config: Any = None) -> None:
         del Config
-        self.objects[(Bucket, Key)] = Path(Filename).read_bytes()
-        self.uploads.append(Key)
+        data = Path(Filename).read_bytes()
+        with self._lock:
+            self.objects[(Bucket, Key)] = data
+            self.uploads.append(Key)
 
     def put_object(self, *, Bucket: str, Key: str, Body: bytes, ContentType: str = "") -> None:
         del ContentType
-        self.objects[(Bucket, Key)] = bytes(Body)
-        self.uploads.append(Key)
+        with self._lock:
+            self.objects[(Bucket, Key)] = bytes(Body)
+            self.uploads.append(Key)
 
     def download_file(self, Bucket: str, Key: str, Filename: str, Config: Any = None) -> None:
         del Config
-        Path(Filename).write_bytes(self.objects[(Bucket, Key)])
+        with self._lock:
+            data = self.objects[(Bucket, Key)]
+        Path(Filename).write_bytes(data)
 
     def delete_object(self, *, Bucket: str, Key: str) -> None:
-        self.objects.pop((Bucket, Key), None)
+        with self._lock:
+            self.objects.pop((Bucket, Key), None)
 
     def delete_objects(self, *, Bucket: str, Delete: dict[str, Any]) -> None:
-        for obj in Delete.get("Objects", ()):
-            self.objects.pop((Bucket, obj["Key"]), None)
+        keys = [str(obj["Key"]) for obj in Delete.get("Objects", ())]
+        with self._lock:
+            self.batch_deletes.append(keys)
+            for key in keys:
+                self.objects.pop((Bucket, key), None)
 
 
 class _FakePaginator:
@@ -159,11 +173,11 @@ def test_s3_checkpoint_sync_skips_initial_throttles_periodic_and_restores(
 
     # Verify manifest is uploaded AFTER weights and optimizer for round-1.
     r1_uploads = [k for k in fake.uploads if "round-1/" in k]
-    assert r1_uploads == [
+    assert r1_uploads[-1] == f"experiments/R1/checkpoints/round-1/{_MANIFEST}"
+    assert set(r1_uploads[:-1]) == {
         f"experiments/R1/checkpoints/round-1/{_WEIGHTS}",
         f"experiments/R1/checkpoints/round-1/{_OPTIMIZER}",
-        f"experiments/R1/checkpoints/round-1/{_MANIFEST}",
-    ]
+    }
 
     # Create an incomplete round-4 (missing checkpoint.json) and verify restore skips it.
     fake.objects[("autospire", f"experiments/R1/checkpoints/round-4/{_WEIGHTS}")] = b"partial"
@@ -258,3 +272,91 @@ def test_storage_cli_lists_and_removes_remote_entries(
     assert cli_main(["storage", "rm", "R1", "--yes"]) == 0
     assert ("autospire", f"experiments/R1/checkpoints/round-2/{_MANIFEST}") not in fake.objects
     assert ("autospire", "dashboard/meta/R1--train-01.json") not in fake.objects
+    # remove_panel_entry uses batch delete_objects rather than 3 individual delete_object calls.
+    assert any("dashboard/meta/solo--01.json" in batch and len(batch) == 3 for batch in fake.batch_deletes)
+
+
+def test_s3_batch_upload_dir_and_delete_files(tmp_path: Path) -> None:
+    fake = FakeS3Client()
+    loc = parse_storage("s3://autospire")
+    assert loc is not None
+    backend = S3Backend(loc, client=fake)
+
+    src_dir = tmp_path / "eval_out"
+    (src_dir / "nested").mkdir(parents=True)
+    for name in ("a.json", "b.json", "nested/c.json", "nested/d.json"):
+        (src_dir / name).write_text(f"payload:{name}", encoding="utf-8")
+
+    backend.upload_dir(src_dir, "experiments/R1/eval/run-1", max_workers=4)
+    expected_keys = {
+        "experiments/R1/eval/run-1/a.json",
+        "experiments/R1/eval/run-1/b.json",
+        "experiments/R1/eval/run-1/nested/c.json",
+        "experiments/R1/eval/run-1/nested/d.json",
+    }
+    assert expected_keys.issubset({k for _, k in fake.objects})
+
+    backend.delete_files(["experiments/R1/eval/run-1/a.json", "experiments/R1/eval/run-1/b.json"])
+    assert ("autospire", "experiments/R1/eval/run-1/a.json") not in fake.objects
+    assert ("autospire", "experiments/R1/eval/run-1/b.json") not in fake.objects
+    assert len(fake.batch_deletes) == 1
+    assert set(fake.batch_deletes[0]) == {
+        "experiments/R1/eval/run-1/a.json",
+        "experiments/R1/eval/run-1/b.json",
+    }
+
+
+def test_dashboard_publisher_debounces_burst_force_skips_unchanged_and_throttles(tmp_path: Path) -> None:
+    fake = FakeS3Client()
+    loc = parse_storage("s3://autospire")
+    assert loc is not None
+    backend = S3Backend(loc, client=fake)
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    events_path = run_dir / "events.jsonl"
+
+    def append_event(ev: dict[str, Any]) -> None:
+        with events_path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(ev) + "\n")
+
+    append_event({"type": "rloo_started", "rounds": 64, "optimizer": "muon"})
+
+    pub = DashboardPublisher(backend, "R1", "burst-01", run_dir, min_interval_seconds=0.15, debounce_seconds=0.06)
+    pub.start()
+    try:
+        # Simulate 6 back-to-back per-character evaluation events with force=True.
+        for idx, char in enumerate(("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")):
+            append_event({
+                "type": "rloo_evaluation", "round": 128, "character": char,
+                "verified_terminal_runs": 16, "wins": idx, "mean_floors_reached": 20.0 + idx,
+            })
+            pub.notify(force=True)
+            time.sleep(0.005)
+
+        # Wait past debounce window: all 6 events should coalesce into ONE publish (2 PUTs).
+        deadline = time.monotonic() + 2.0
+        while len(fake.uploads) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.08)
+        assert len(fake.uploads) == 2
+
+        # Another force notify with NO new bytes in events.jsonl must skip re-upload.
+        pub.notify(force=True)
+        time.sleep(0.10)
+        assert len(fake.uploads) == 2
+
+        # Normal periodic update should wait only remaining min_interval (~0.15s) and then flush.
+        append_event({
+            "type": "rloo_round_committed", "round": 129, "committed_policy_decisions": 1000,
+            "summary": {"mean_floors_reached": 25.0, "max_floors_reached": 35, "valid_runs": 8, "wins": 1},
+        })
+        pub.notify(force=False)
+        deadline = time.monotonic() + 1.0
+        while len(fake.uploads) < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(fake.uploads) == 4
+    finally:
+        pub.close()
+    # close() after already up-to-date publish must not re-upload unchanged data.
+    assert len(fake.uploads) == 4

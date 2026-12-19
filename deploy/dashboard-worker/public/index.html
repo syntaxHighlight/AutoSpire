@@ -733,9 +733,21 @@ const state = {
   chartHeight: parseInt(localStorage.getItem('autospire.chartHeight') || '250', 10),
   pollMs: 5000,
   pollTimer: null,
-  chartInstances: [],
+  charts: new Map(), // spec.id -> { card, latestEl, box, chart, spec, dataSig, theme, legendSelected, lastPointer, isPointerInside, isInteracting, pendingUpdate }
   zoomRange: null, // { start, end } in percent (0-100)
+  refreshing: false,
+  seriesSeq: 0,
+  lastSidebarSig: '',
+  lastCfgSig: '',
+  lastKpiHtml: '',
+  lastBenchHtml: '',
+  lastEvalHtml: '',
+  connectedChartIds: '',
 };
+
+function getChartInstances() {
+  return Array.from(state.charts.values(), entry => entry.chart);
+}
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -859,6 +871,24 @@ function renderSidebar() {
   const list = document.getElementById('runList');
   const q = state.search.trim().toLowerCase();
   const filtered = state.runs.filter(r => !q || r.name.toLowerCase().includes(q));
+  const sig = JSON.stringify([
+    q,
+    state.selected,
+    filtered.map(r => [
+      r.id, r.name, r.active, r.latest_round, r.target_rounds, r.synced_round,
+      r.round_count, r.eval_count,
+      r.kpi && r.kpi.mean_floors, r.kpi && r.kpi.act1_boss_win_rate,
+      r.benchmark && r.benchmark.measured_rounds,
+      r.benchmark && r.benchmark.committed_policy_decisions_per_second,
+      runColor(r.id),
+    ]),
+  ]);
+  if (sig === state.lastSidebarSig) {
+    renderConfigPanel();
+    return;
+  }
+  state.lastSidebarSig = sig;
+  const prevTop = list.scrollTop;
   list.innerHTML = '';
   if (!filtered.length) {
     list.innerHTML = '<div class="empty" style="padding:20px">未发现匹配的训练、评估或基准记录</div>';
@@ -900,6 +930,7 @@ function renderSidebar() {
     };
     list.appendChild(card);
   }
+  list.scrollTop = prevTop;
   renderConfigPanel();
 }
 
@@ -907,10 +938,16 @@ function renderConfigPanel() {
   const panel = document.getElementById('cfgPanel');
   const grid = document.getElementById('cfgGrid');
   const primary = state.runs.find(r => r.id === state.selected[0]);
-  if (!primary || !primary.config || !Object.keys(primary.config).length) {
+  const cfgSig = primary && primary.config && Object.keys(primary.config).length
+    ? primary.id + ':' + JSON.stringify(primary.config)
+    : '';
+  if (cfgSig === state.lastCfgSig) return;
+  state.lastCfgSig = cfgSig;
+  if (!cfgSig) {
     panel.style.display = 'none';
     return;
   }
+  const prevTop = panel.scrollTop;
   panel.style.display = 'block';
   const c = primary.config;
   const rows = [
@@ -933,108 +970,156 @@ function renderConfigPanel() {
     ['角色数', Array.isArray(c.rollout_characters) ? c.rollout_characters.length : 1],
   ].filter(([, v]) => v !== undefined && v !== null);
   grid.innerHTML = rows.map(([k, v]) => `<div class="cfg-k">${esc(k)}</div><div class="cfg-v" title="${esc(v)}">${esc(v)}</div>`).join('');
+  panel.scrollTop = prevTop;
 }
 
 function renderKpiStrip() {
   const el = document.getElementById('kpiStrip');
   const primary = state.runs.find(r => r.id === state.selected[0]);
-  if (!primary) { el.innerHTML = ''; return; }
-  const k = primary.kpi || {};
-  const evalChars = Object.values(primary.latest_eval_by_char || {});
-  let evalFloors = null, evalRound = null;
-  if (evalChars.length) {
-    let fSum = 0, wSum = 0;
-    for (const ec of evalChars) {
-      if (ec.mean_floors != null && ec.valid_runs > 0) {
-        fSum += ec.mean_floors * ec.valid_runs;
-        wSum += ec.valid_runs;
-        evalRound = Math.max(evalRound || 0, ec.round || 0);
+  let html = '';
+  if (primary) {
+    const k = primary.kpi || {};
+    const evalChars = Object.values(primary.latest_eval_by_char || {});
+    let evalFloors = null, evalRound = null;
+    if (evalChars.length) {
+      let fSum = 0, wSum = 0;
+      for (const ec of evalChars) {
+        if (ec.mean_floors != null && ec.valid_runs > 0) {
+          fSum += ec.mean_floors * ec.valid_runs;
+          wSum += ec.valid_runs;
+          evalRound = Math.max(evalRound || 0, ec.round || 0);
+        }
       }
+      if (wSum > 0) evalFloors = fSum / wSum;
     }
-    if (wSum > 0) evalFloors = fSum / wSum;
+    const cards = [
+      { label: '当前轮次', val: `R${primary.latest_round}`, sub: primary.target_rounds ? `目标 ${primary.target_rounds} · 用时 ${fmtDuration(k.elapsed_seconds)}` : `用时 ${fmtDuration(k.elapsed_seconds)}` },
+      { label: k.terminal_runs != null ? '训练均层 · ' + k.terminal_runs + ' 终局' : '训练均层', val: fmtVal(k.mean_floors, 'num1'), sub: `本轮最高 ${fmtVal(k.max_floors, 'int')} 层` },
+      { label: '首幕首领胜率', val: fmtVal(k.act1_boss_win_rate, 'pct'), sub: `通关率 ${fmtVal(k.win_rate, 'pct')}` },
+      { label: '留出评估均层', val: fmtVal(evalFloors, 'num1'), sub: evalRound != null ? `最近评估 R${evalRound}` : '暂无评估' },
+      { label: '提交吞吐', val: fmtVal(k.throughput_dec_s, 'num1'), sub: 'dec/s' },
+      { label: 'GPU 峰值显存', val: fmtVal(k.gpu_peak_gib, 'gib'), sub: `Critic EV ${fmtVal(k.critic_ev, 'num3')}` },
+    ];
+    html = cards.map(c => `
+      <div class="kpi">
+        <div class="kpi-label">${c.label}</div>
+        <div class="kpi-value">${c.val}</div>
+        <div class="kpi-sub">${c.sub}</div>
+      </div>
+    `).join('');
   }
-  const cards = [
-    { label: '当前轮次', val: `R${primary.latest_round}`, sub: primary.target_rounds ? `目标 ${primary.target_rounds} · 用时 ${fmtDuration(k.elapsed_seconds)}` : `用时 ${fmtDuration(k.elapsed_seconds)}` },
-    { label: k.terminal_runs != null ? '训练均层 · ' + k.terminal_runs + ' 终局' : '训练均层', val: fmtVal(k.mean_floors, 'num1'), sub: `本轮最高 ${fmtVal(k.max_floors, 'int')} 层` },
-    { label: '首幕首领胜率', val: fmtVal(k.act1_boss_win_rate, 'pct'), sub: `通关率 ${fmtVal(k.win_rate, 'pct')}` },
-    { label: '留出评估均层', val: fmtVal(evalFloors, 'num1'), sub: evalRound != null ? `最近评估 R${evalRound}` : '暂无评估' },
-    { label: '提交吞吐', val: fmtVal(k.throughput_dec_s, 'num1'), sub: 'dec/s' },
-    { label: 'GPU 峰值显存', val: fmtVal(k.gpu_peak_gib, 'gib'), sub: `Critic EV ${fmtVal(k.critic_ev, 'num3')}` },
-  ];
-  el.innerHTML = cards.map(c => `
-    <div class="kpi">
-      <div class="kpi-label">${c.label}</div>
-      <div class="kpi-value">${c.val}</div>
-      <div class="kpi-sub">${c.sub}</div>
-    </div>
-  `).join('');
+  if (html === state.lastKpiHtml) return;
+  state.lastKpiHtml = html;
+  el.innerHTML = html;
 }
 
 function renderBenchTable() {
   const wrap = document.getElementById('benchTableWrap');
   const runs = state.runs.filter(r => state.selected.includes(r.id) && Object.keys(r.benchmark).length);
-  if (!runs.length || !['overview','sys'].includes(state.tab)) { wrap.innerHTML = ''; return; }
-  const mismatch = new Set(runs.map(r => r.benchmark.opening_sha256).filter(Boolean)).size > 1;
-  const rows = runs.map(r => {
-    const b = r.benchmark, g = r.gpu;
-    return `<tr><td>${esc(r.name)}</td><td>${esc(String(b.opening_sha256 || '').slice(0,12))}</td>
-      <td>${fmtVal(b.measured_rounds,'int')}</td>
-      <td>${fmtVal(b.committed_policy_decisions_per_second,'num1')}</td>
-      <td>${fmtVal(b.capture_decisions_per_second,'num1')}</td>
-      <td>${fmtVal(b.update_decisions_per_second,'num1')}</td>
-      <td>${fmtVal(g['utilization.gpu'],'num1')}</td>
-      <td>${fmtVal(g['memory.used'],'int')}</td>
-      <td>${fmtVal(g['power.draw'],'num1')}</td></tr>`;
-  }).join('');
-  wrap.innerHTML = `<div class="section-card" style="overflow-x:auto">
-    <div class="section-head"><div class="section-title">基准测量窗口 · 吞吐 (dec/s) 与 GPU 均值</div>
-    ${mismatch ? '开局不同，结果不可直接对照' : ''}</div>
-    <table class="eval-table"><thead><tr><th>实验</th><th>开局摘要</th><th>轮数</th><th>提交</th><th>采集</th>
-    <th>更新</th><th>利用率 (%)</th><th>显存 (MiB)</th><th>功耗 (W)</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  let html = '';
+  if (runs.length && ['overview', 'sys'].includes(state.tab)) {
+    const mismatch = new Set(runs.map(r => r.benchmark.opening_sha256).filter(Boolean)).size > 1;
+    const rows = runs.map(r => {
+      const b = r.benchmark, g = r.gpu;
+      return `<tr><td>${esc(r.name)}</td><td>${esc(String(b.opening_sha256 || '').slice(0,12))}</td>
+        <td>${fmtVal(b.measured_rounds,'int')}</td>
+        <td>${fmtVal(b.committed_policy_decisions_per_second,'num1')}</td>
+        <td>${fmtVal(b.capture_decisions_per_second,'num1')}</td>
+        <td>${fmtVal(b.update_decisions_per_second,'num1')}</td>
+        <td>${fmtVal(g['utilization.gpu'],'num1')}</td>
+        <td>${fmtVal(g['memory.used'],'int')}</td>
+        <td>${fmtVal(g['power.draw'],'num1')}</td></tr>`;
+    }).join('');
+    html = `<div class="section-card" style="overflow-x:auto">
+      <div class="section-head"><div class="section-title">基准测量窗口 · 吞吐 (dec/s) 与 GPU 均值</div>
+      ${mismatch ? '开局不同，结果不可直接对照' : ''}</div>
+      <table class="eval-table"><thead><tr><th>实验</th><th>开局摘要</th><th>轮数</th><th>提交</th><th>采集</th>
+      <th>更新</th><th>利用率 (%)</th><th>显存 (MiB)</th><th>功耗 (W)</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+  if (html === state.lastBenchHtml) return;
+  const prevScrollLeft = wrap.querySelector('.section-card')?.scrollLeft || 0;
+  state.lastBenchHtml = html;
+  wrap.innerHTML = html;
+  const nextCard = wrap.querySelector('.section-card');
+  if (nextCard && prevScrollLeft) nextCard.scrollLeft = prevScrollLeft;
 }
 
 function renderEvalTable() {
   const wrap = document.getElementById('evalTableWrap');
-  if (state.tab !== 'overview' && state.tab !== 'eval') { wrap.innerHTML = ''; return; }
-  const primary = state.runs.find(r => r.id === state.selected[0]);
-  const map = primary && primary.latest_eval_by_char;
-  if (!map || !Object.keys(map).length) { wrap.innerHTML = ''; return; }
-  const chars = CHAR_ORDER.filter(c => map[c]).concat(Object.keys(map).filter(c => !CHAR_ORDER.includes(c)));
-  const rowsHtml = chars.map(ch => {
-    const e = map[ch];
-    const col = CHAR_COLORS[ch] || 'var(--accent)';
-    return `<tr>
-      <td><span class="char-pill"><span class="char-dot" style="background:${col}"></span>${esc(ch)}</span></td>
-      <td>R${e.round}</td>
-      <td>A${e.ascension}</td>
-      <td>${fmtVal(e.mean_floors, 'num1')}</td>
-      <td>${fmtVal(e.max_floors, 'int')}</td>
-      <td>${fmtVal(e.boss_rate, 'pct')}</td>
-      <td>${fmtVal(e.win_rate, 'pct')} (${e.wins}/${e.valid_runs})</td>
-    </tr>`;
-  }).join('');
-  wrap.innerHTML = `
-    <div class="section-card">
-      <div class="section-head">
-        <div class="section-title" title="${esc(primary.name)}">最新留出评估 · ${esc(primary.name)}</div>
-        <span style="font-size:11px;color:var(--muted);flex-shrink:0">按角色独立评估</span>
-      </div>
-      <table class="eval-table">
-        <thead><tr><th>角色</th><th>评估轮次</th><th>进阶</th><th>平均层数</th><th>最高层数</th><th>首幕首领胜率</th><th>通关率</th></tr></thead>
-        <tbody>${rowsHtml}</tbody>
-      </table>
-    </div>
-  `;
+  let html = '';
+  if (state.tab === 'overview' || state.tab === 'eval') {
+    const primary = state.runs.find(r => r.id === state.selected[0]);
+    const map = primary && primary.latest_eval_by_char;
+    if (map && Object.keys(map).length) {
+      const chars = CHAR_ORDER.filter(c => map[c]).concat(Object.keys(map).filter(c => !CHAR_ORDER.includes(c)));
+      const rowsHtml = chars.map(ch => {
+        const e = map[ch];
+        const col = CHAR_COLORS[ch] || 'var(--accent)';
+        return `<tr>
+          <td><span class="char-pill"><span class="char-dot" style="background:${col}"></span>${esc(ch)}</span></td>
+          <td>R${e.round}</td>
+          <td>A${e.ascension}</td>
+          <td>${fmtVal(e.mean_floors, 'num1')}</td>
+          <td>${fmtVal(e.max_floors, 'int')}</td>
+          <td>${fmtVal(e.boss_rate, 'pct')}</td>
+          <td>${fmtVal(e.win_rate, 'pct')} (${e.wins}/${e.valid_runs})</td>
+        </tr>`;
+      }).join('');
+      html = `
+        <div class="section-card">
+          <div class="section-head">
+            <div class="section-title" title="${esc(primary.name)}">最新留出评估 · ${esc(primary.name)}</div>
+            <span style="font-size:11px;color:var(--muted);flex-shrink:0">按角色独立评估</span>
+          </div>
+          <table class="eval-table">
+            <thead><tr><th>角色</th><th>评估轮次</th><th>进阶</th><th>平均层数</th><th>最高层数</th><th>首幕首领胜率</th><th>通关率</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      `;
+    }
+  }
+  if (html === state.lastEvalHtml) return;
+  const prevScrollLeft = wrap.querySelector('.section-card')?.scrollLeft || 0;
+  state.lastEvalHtml = html;
+  wrap.innerHTML = html;
+  const nextCard = wrap.querySelector('.section-card');
+  if (nextCard && prevScrollLeft) nextCard.scrollLeft = prevScrollLeft;
 }
 
 function disposeCharts() {
-  for (const inst of state.chartInstances) {
-    try { inst.dispose(); } catch (_) {}
+  for (const entry of state.charts.values()) {
+    try { entry.chart.dispose(); } catch (_) {}
+    if (entry.card && entry.card.parentNode) entry.card.parentNode.removeChild(entry.card);
   }
-  state.chartInstances = [];
+  state.charts.clear();
+  state.connectedChartIds = '';
 }
 
-function makeEChartOption(spec, series) {
+function computeChartDataSig(spec, series, theme, isMobile) {
+  const parts = [spec.id, theme, isMobile ? 1 : 0, state.smoothing, state.selected.join(',')];
+  for (const s of series) {
+    const n = s.xs ? s.xs.length : 0;
+    let sumX = 0, sumY = 0, finiteCount = 0;
+    for (let i = 0; i < n; i++) {
+      const x = s.xs[i];
+      const y = s.ys[i];
+      if (Number.isFinite(x)) sumX += x * ((i % 7) + 1);
+      if (y != null && Number.isFinite(y)) {
+        sumY += y * ((i % 11) + 1);
+        finiteCount++;
+      }
+    }
+    parts.push(
+      s.label, s.color, s.points ? 1 : 0, n, finiteCount,
+      n ? s.xs[0] : '', n ? s.xs[n - 1] : '',
+      sumX.toFixed(3), sumY.toFixed(5),
+    );
+  }
+  return parts.join('|');
+}
+
+function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected = null } = {}) {
   const isMobile = window.matchMedia('(max-width: 900px)').matches;
   const targetPoints = isMobile ? 280 : 720;
   const textCol = resolveCssColor('--text');
@@ -1133,6 +1218,7 @@ function makeEChartOption(spec, series) {
       textStyle: { color: mutedCol, fontSize: 11 },
       pageTextStyle: { color: mutedCol },
       data: legendNames,
+      ...(legendSelected ? { selected: legendSelected } : {}),
     } : { show: false },
     toolbox: {
       right: 2,
@@ -1167,49 +1253,100 @@ function makeEChartOption(spec, series) {
       axisLabel: { color: mutedCol, fontSize: 10, formatter: v => fmtVal(v, spec.fmt) },
       splitLine: { lineStyle: { color: gridCol } },
     },
-    dataZoom: isMobile ? [] : [
-      {
-        type: 'inside',
-        xAxisIndex: 0,
-        filterMode: 'none',
-        start: state.zoomRange ? state.zoomRange.start : 0,
-        end: state.zoomRange ? state.zoomRange.end : 100,
-      },
-    ],
+    ...(includeDataZoom ? {
+      dataZoom: isMobile ? [] : [
+        {
+          type: 'inside',
+          xAxisIndex: 0,
+          filterMode: 'none',
+          start: state.zoomRange ? state.zoomRange.start : 0,
+          end: state.zoomRange ? state.zoomRange.end : 100,
+        },
+      ],
+    } : {}),
     series: ecSeries,
   };
 }
 
-function applyGridLayout() {
+function applyGridLayout(doResize = true) {
   const grid = document.getElementById('chartsGrid');
   grid.classList.remove('cols-1', 'cols-2', 'cols-3');
   if (state.cols !== 'auto') grid.classList.add('cols-' + state.cols);
   document.documentElement.style.setProperty('--chart-h', state.chartHeight + 'px');
-  for (const inst of state.chartInstances) inst.resize();
+  if (doResize) {
+    for (const inst of getChartInstances()) inst.resize();
+  }
 }
 
+function applyChartUpdate(entry, update) {
+  entry.chart.setOption(update.option, { notMerge: false, replaceMerge: ['series'] });
+  entry.dataSig = update.dataSig;
+  entry.theme = update.theme;
+  if (entry.isPointerInside && entry.lastPointer) {
+    entry.chart.dispatchAction({ type: 'showTip', x: entry.lastPointer.x, y: entry.lastPointer.y });
+  }
+}
+
+window.addEventListener('pointerup', () => {
+  for (const entry of state.charts.values()) {
+    if (!entry.isInteracting) continue;
+    entry.isInteracting = false;
+    if (entry.pendingUpdate) {
+      const pending = entry.pendingUpdate;
+      entry.pendingUpdate = null;
+      applyChartUpdate(entry, pending);
+    }
+  }
+});
+
 function renderCharts() {
-  disposeCharts();
+  const contentEl = document.getElementById('content');
+  const prevScrollTop = contentEl.scrollTop;
   const grid = document.getElementById('chartsGrid');
-  grid.innerHTML = '';
   if (!state.selected.length) {
+    disposeCharts();
     grid.innerHTML = '<div class="empty">请在左侧选择一个或多个实验</div>';
     return;
   }
   if (typeof window.echarts === 'undefined') {
+    disposeCharts();
     grid.innerHTML = '<div class="cdn-warn">未能加载 ECharts CDN（https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js），请检查网络连接。</div>';
     return;
   }
-  applyGridLayout();
+  applyGridLayout(false);
   const specs = state.tab === 'overview'
     ? CHARTS.filter(c => c.overview)
     : CHARTS.filter(c => c.tab === state.tab);
 
+  const activeItems = [];
   for (const spec of specs) {
     const series = buildChartSeries(spec);
-    if (!series.length) continue;
-    const card = document.createElement('div');
-    card.className = 'chart-card';
+    if (series.length) activeItems.push({ spec, series });
+  }
+  if (!activeItems.length) {
+    disposeCharts();
+    grid.innerHTML = '<div class="empty">所选实验暂无该页指标</div>';
+    return;
+  }
+
+  for (const placeholder of grid.querySelectorAll(':scope > .empty, :scope > .cdn-warn')) {
+    placeholder.remove();
+  }
+
+  const activeIds = new Set(activeItems.map(item => item.spec.id));
+  for (const [id, entry] of Array.from(state.charts.entries())) {
+    if (!activeIds.has(id)) {
+      try { entry.chart.dispose(); } catch (_) {}
+      if (entry.card.parentNode) entry.card.parentNode.removeChild(entry.card);
+      state.charts.delete(id);
+    }
+  }
+
+  const theme = document.documentElement.getAttribute('data-theme') || 'dark';
+  const isMobile = window.matchMedia('(max-width: 900px)').matches;
+
+  for (let idx = 0; idx < activeItems.length; idx++) {
+    const { spec, series } = activeItems[idx];
     let latestText = '';
     if (series.length === 1) {
       const ys = series[0].ys;
@@ -1217,33 +1354,93 @@ function renderCharts() {
         if (ys[i] !== null) { latestText = fmtVal(ys[i], spec.fmt); break; }
       }
     }
-    card.innerHTML = `
-      <div class="chart-head">
-        <div class="chart-title">${esc(spec.title)}</div>
-        <div class="chart-latest">${latestText}</div>
-      </div>
-      <div class="echart-box"></div>
-    `;
-    grid.appendChild(card);
-    const box = card.querySelector('.echart-box');
-    const chart = echarts.init(box, null, { renderer: 'canvas' });
-    chart.group = 'autospire';
-    chart.setOption(makeEChartOption(spec, series));
-    chart.on('datazoom', (ev) => {
-      const batch = ev.batch && ev.batch[0] ? ev.batch[0] : ev;
-      if (typeof batch.start === 'number' && typeof batch.end === 'number') {
-        const zoomed = batch.start > 0.5 || batch.end < 99.5;
-        state.zoomRange = zoomed ? { start: batch.start, end: batch.end } : null;
-        document.getElementById('resetZoomBtn').style.display = zoomed ? 'inline-block' : 'none';
+    const dataSig = computeChartDataSig(spec, series, theme, isMobile);
+    let entry = state.charts.get(spec.id);
+    if (!entry) {
+      const card = document.createElement('div');
+      card.className = 'chart-card';
+      card.innerHTML = `
+        <div class="chart-head">
+          <div class="chart-title">${esc(spec.title)}</div>
+          <div class="chart-latest">${latestText}</div>
+        </div>
+        <div class="echart-box"></div>
+      `;
+      const refNode = grid.children[idx] || null;
+      grid.insertBefore(card, refNode);
+      const latestEl = card.querySelector('.chart-latest');
+      const box = card.querySelector('.echart-box');
+      const chart = echarts.init(box, null, { renderer: 'canvas' });
+      chart.group = 'autospire';
+      entry = {
+        card,
+        latestEl,
+        box,
+        chart,
+        spec,
+        dataSig,
+        theme,
+        legendSelected: null,
+        lastPointer: null,
+        isPointerInside: false,
+        isInteracting: false,
+        pendingUpdate: null,
+      };
+      box.addEventListener('pointermove', (e) => {
+        const rect = box.getBoundingClientRect();
+        entry.isPointerInside = true;
+        entry.lastPointer = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      });
+      box.addEventListener('pointerleave', () => {
+        entry.isPointerInside = false;
+        entry.lastPointer = null;
+      });
+      box.addEventListener('pointerdown', () => {
+        entry.isInteracting = true;
+      });
+      chart.on('legendselectchanged', (ev) => {
+        entry.legendSelected = ev.selected || null;
+      });
+      chart.on('datazoom', (ev) => {
+        const batch = ev.batch && ev.batch[0] ? ev.batch[0] : ev;
+        if (typeof batch.start === 'number' && typeof batch.end === 'number') {
+          const zoomed = batch.start > 0.5 || batch.end < 99.5;
+          state.zoomRange = zoomed ? { start: batch.start, end: batch.end } : null;
+          document.getElementById('resetZoomBtn').style.display = zoomed ? 'inline-block' : 'none';
+        }
+      });
+      chart.setOption(makeEChartOption(spec, series, { includeDataZoom: true }), true);
+      state.charts.set(spec.id, entry);
+    } else {
+      if (entry.latestEl.textContent !== latestText) {
+        entry.latestEl.textContent = latestText;
       }
-    });
-    state.chartInstances.push(chart);
+      if (grid.children[idx] !== entry.card) {
+        grid.insertBefore(entry.card, grid.children[idx] || null);
+      }
+      if (entry.dataSig !== dataSig) {
+        const option = makeEChartOption(spec, series, {
+          includeDataZoom: false,
+          legendSelected: entry.legendSelected,
+        });
+        const update = { option, dataSig, theme };
+        if (entry.isInteracting) {
+          entry.pendingUpdate = update;
+        } else {
+          applyChartUpdate(entry, update);
+        }
+      }
+    }
   }
-  if (!state.chartInstances.length) {
-    grid.innerHTML = '<div class="empty">所选实验暂无该页指标</div>';
-    return;
+
+  const idsKey = activeItems.map(item => item.spec.id).join(',');
+  if (idsKey !== state.connectedChartIds) {
+    state.connectedChartIds = idsKey;
+    echarts.connect('autospire');
   }
-  echarts.connect('autospire');
+  if (Math.abs(contentEl.scrollTop - prevScrollTop) > 1) {
+    contentEl.scrollTop = prevScrollTop;
+  }
 }
 
 function renderMain() {
@@ -1255,15 +1452,19 @@ function renderMain() {
 
 async function fetchSeriesAndRender() {
   if (!state.selected.length) { renderMain(); return; }
+  const seq = ++state.seriesSeq;
   const q = encodeURIComponent(state.selected.join(','));
   const maxPts = window.matchMedia('(max-width: 900px)').matches ? 480 : 1200;
   const res = await fetch(`/api/series?runs=${q}&max_points=${maxPts}`, { cache: 'no-store' });
   const data = await res.json();
+  if (seq !== state.seriesSeq) return;
   state.seriesByRun = data.series || {};
   renderMain();
 }
 
 async function refreshAll() {
+  if (state.refreshing) return;
+  state.refreshing = true;
   const refreshBtn = document.getElementById('refreshBtn');
   refreshBtn.classList.add('spinning');
   try {
@@ -1285,6 +1486,7 @@ async function refreshAll() {
   } catch (err) {
     document.getElementById('statusText').textContent = '刷新失败';
   } finally {
+    state.refreshing = false;
     refreshBtn.classList.remove('spinning');
   }
 }
@@ -1312,7 +1514,7 @@ function resetPoll() {
     if (!dragging) return;
     const w = Math.max(220, Math.min(560, e.clientX));
     document.documentElement.style.setProperty('--sidebar-w', w + 'px');
-    for (const inst of state.chartInstances) inst.resize();
+    for (const inst of getChartInstances()) inst.resize();
   });
   window.addEventListener('mouseup', () => {
     if (!dragging) return;
@@ -1321,12 +1523,12 @@ function resetPoll() {
     document.body.style.cursor = '';
     const w = document.getElementById('sidebar').getBoundingClientRect().width;
     localStorage.setItem('autospire.sidebarW', String(Math.round(w)));
-    for (const inst of state.chartInstances) inst.resize();
+    for (const inst of getChartInstances()) inst.resize();
   });
 })();
 
 const gridResizeObserver = new ResizeObserver(() => {
-  for (const inst of state.chartInstances) inst.resize();
+  for (const inst of getChartInstances()) inst.resize();
 });
 gridResizeObserver.observe(document.getElementById('content'));
 
@@ -1337,7 +1539,7 @@ document.getElementById('toggleSidebarBtn').addEventListener('click', () => {
   } else {
     root.classList.toggle('collapsed');
     requestAnimationFrame(() => {
-      for (const inst of state.chartInstances) inst.resize();
+      for (const inst of getChartInstances()) inst.resize();
     });
   }
 });
@@ -1391,7 +1593,7 @@ document.getElementById('refreshBtn').addEventListener('click', refreshAll);
 document.getElementById('resetZoomBtn').addEventListener('click', () => {
   state.zoomRange = null;
   document.getElementById('resetZoomBtn').style.display = 'none';
-  for (const inst of state.chartInstances) {
+  for (const inst of getChartInstances()) {
     inst.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
   }
 });

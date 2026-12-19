@@ -213,9 +213,9 @@ def main(
             from autospire.storage import publish_benchmark_snapshot
 
             remote_dir = f"bench/{root.name}"
-            for name in summary_files:
-                if (root / name).is_file():
-                    archive_remote.upload_file(root / name, f"{remote_dir}/{name}")
+            archive_remote.upload_files([
+                (root / name, f"{remote_dir}/{name}") for name in summary_files if (root / name).is_file()
+            ])
             publish_benchmark_snapshot(archive_remote, root.name, root)
             print(f"[bench] archived -> {archive_remote.target(remote_dir)}", file=sys.stderr, flush=True)
         print(root / filename)
