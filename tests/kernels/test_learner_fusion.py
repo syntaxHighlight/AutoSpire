@@ -120,6 +120,27 @@ def test_cuda_pcgrad_projects_antiparallel_gradients_across_scales(monkeypatch: 
     torch.testing.assert_close(torch.stack(stats), expected.expand(4, -1), rtol=1e-6, atol=1e-6)
 
 
+def test_cuda_pcgrad_unequal_scales_preserve_resolvable_orthogonal_directions(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    # Use multiple tiles, including a small orthogonal component on a separate tile.
+    policy = torch.zeros(6, 4096, device="cuda")
+    policy[:, 0] = torch.tensor([3e-7, 1e-7, 3e-7, 3e-7, 1.5e-8, 1.5e-8], device="cuda")
+    successor = torch.zeros_like(policy)
+    successor[:, 0] = torch.tensor([-1.5, -0.3, -1.5, -1.5, -1e-8, 1e-8], device="cuda")
+    successor[2:4, -1] = torch.tensor([3e-8, 1.5e-6], device="cuda")
+    output = torch.zeros_like(policy, requires_grad=True)
+    stats: list[torch.Tensor] = []
+    branches = _split_pcgrad(output, 0.2, stats, tuple(range(1, 6)), range(6), range(6), tuple(range(7)))
+    torch.autograd.backward(branches[:2], (policy, successor))
+
+    expected = policy.clone()
+    expected[2:4, -1] = torch.tensor([3e-8, 6e-8], device="cuda")
+    expected[5, 0] *= 1.2
+    torch.testing.assert_close(output.grad, expected, rtol=1e-6, atol=0.)
+    torch.testing.assert_close(torch.stack(stats)[:, 3], torch.tensor([0., 0., 0.1, 0.2, 0., 0.], device="cuda"),
+                               rtol=1e-6, atol=0.)
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("stops,has_policy,has_successor,cap", [
     ((), True, True, 0.2),

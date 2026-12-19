@@ -242,23 +242,33 @@ class _PCGradSplit(torch.autograd.Function):
         dot = reduce_groups(g_diff * g_pol)
         has_pol = pol_norm > 1e-8
         has_both = has_pol & (diff_norm > 1e-8)
-        conflict = has_both & (dot < 0.0)
-        # Asymmetric PCGrad: remove only the conflicting (negative) projection of g_diff onto g_pol.
-        coefficient = torch.where(conflict, dot / denominator(pol_norm_sq), 0.0)
-        g_proj = g_diff - broadcast(coefficient) * g_pol
+        # The auxiliary reporting threshold must not bypass projection of a negative dot.
+        conflict = has_pol & (dot < 0.0)
+        safe_sq = denominator(pol_norm_sq)
+        coefficient = torch.where(conflict, dot / safe_sq, 0.0)
+        residual = g_diff - broadcast(coefficient) * g_pol
+        # Reorthogonalize before capping. FP32 reduction error in the first
+        # coefficient can leave a parallel residual larger than the entire cap.
+        correction = torch.where(conflict, reduce_groups(residual * g_pol) / safe_sq, 0.0)
+        g_proj = residual - broadcast(correction) * g_pol
+        # Compare with local product roundoff, so small signals on independent
+        # coordinates survive. Drop only whole unresolved projections: zeroing
+        # individual coordinates could put the result back in conflict.
+        roundoff = (2 * torch.finfo(torch.float32).eps) * g_diff.abs()
+        resolved = reduce_groups(g_proj.abs() > roundoff) > 0
         proj_norm = torch.sqrt(reduce_groups(g_proj * g_proj))
         zero = torch.zeros((), dtype=torch.float32, device=g_pol.device)
         one = torch.ones((), dtype=torch.float32, device=g_pol.device)
         # Relative gradient norm cap: ||g_eff|| <= cap * ||g_pol||, and 0 when batch has no policy signal.
         scale = torch.where(
-            has_pol,
+            has_pol & (~conflict | resolved),
             torch.minimum(one, (ctx.cap * pol_norm) / denominator(proj_norm)),
             zero,
         )
         g_eff = g_proj * broadcast(scale)
         eff_norm = torch.sqrt(reduce_groups(g_eff * g_eff))
         cos = torch.where(has_both, dot / denominator(pol_norm * diff_norm), zero)
-        conflict_f = torch.where(conflict, one, zero)
+        conflict_f = torch.where(has_both & conflict, one, zero)
         safe_pol_norm = denominator(pol_norm)
         raw_ratio = torch.where(has_both, diff_norm / safe_pol_norm, zero)
         eff_ratio = torch.where(has_both, eff_norm / safe_pol_norm, zero)

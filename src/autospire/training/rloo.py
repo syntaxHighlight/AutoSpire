@@ -537,6 +537,7 @@ def _batch_report[Step: RLOOStep](
     # Only the audit needs original block boundaries. The optimizer and metrics
     # consume sums, with episode and phase normalizations applied per choice.
     columns: list[tuple[float, ...]] = []
+    choice_coverage: list[bool] = []
     for block in blocks:
         episode = block.episode
         credit = episode.critic.credit if episode.critic is not None else None
@@ -552,10 +553,7 @@ def _batch_report[Step: RLOOStep](
             advantage = episode.advantage if adv is None else adv[pos]
             if not episode.policy_signal:
                 scale = entropy_scale = 0.0
-            # Count the same phase-specific terms used by the loss, including entropy-only choices.
-            if (advantage != 0 and scale != 0) or entropy_scale != 0:
-                reports.policy_objective_decisions += 1
-                reports.policy_and_difference += episode.covered[pos]
+            choice_coverage.append(episode.covered[pos])
             columns.append((
                 float(combat), advantage, scale, entropy_scale,
                 *((episode.behavior_logs[pos],) if audit_behavior else ()),
@@ -574,7 +572,14 @@ def _batch_report[Step: RLOOStep](
     errors = None
     difference_loss = differences.sum() * difference_scale if differences.numel() else zero
     if columns:
-        metadata = to_device(np.asarray(columns, dtype=np.float32).T, device)
+        host = np.asarray(columns, dtype=np.float32).T
+        # Long lambda traces can underflow after normalization. Count actual FP32
+        # coefficients before transfer, including choices with only an entropy term.
+        with np.errstate(under="ignore"):
+            active = (host[1] * host[2] != 0) | (host[3] != 0)
+        reports.policy_objective_decisions += int(np.count_nonzero(active))
+        reports.policy_and_difference += int(np.count_nonzero(active & choice_coverage))
+        metadata = to_device(host, device)
         combat_mask, adv, p_scale, ent_scale = metadata[:4].unbind(0)
         between_mask = 1.0 - combat_mask
         probs = current.detach().clamp_max(0.0).exp()

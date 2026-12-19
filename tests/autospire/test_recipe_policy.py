@@ -1165,6 +1165,34 @@ def test_pcgrad_projection_and_telemetry_are_scale_invariant_for_active_groups(s
     ]), rtol=1e-6, atol=1e-6)
 
 
+def test_pcgrad_distinguishes_roundoff_from_orthogonal_signal_at_unequal_scales() -> None:
+    from autospire.torch_model.recipe_policy import _PCGradSplit
+
+    policy = torch.zeros(7, 256)
+    policy[:, 0] = torch.tensor([3e-7, 1e-7, 3e-7, 3e-7, 3e-7, 1.5e-8, 1.5e-8])
+    policy[4, 1] = 4e-7
+    successor = torch.zeros_like(policy)
+    successor[:, 0] = torch.tensor([-1.5, -0.3, -1.5, -1.5, -1.5000006, -1e-8, 1e-8])
+    successor[2:4, 1] = torch.tensor([3e-8, 1.5e-6])
+    successor[4, 1] = -1.9999996
+    base = torch.zeros_like(policy, requires_grad=True)
+    reports: list[torch.Tensor] = []
+    branches = _PCGradSplit.apply(base, 0.2, reports, ((1, True),) * len(base))
+    torch.autograd.backward(branches[:2], (policy, successor))
+
+    # Resolve even a y component below one ULP of x. The reporting threshold
+    # does not permit a weak opposing gradient to push against the policy.
+    expected = policy.clone()
+    expected[2:4, 1] = torch.tensor([3e-8, 6e-8])
+    # For the oblique policy, keep both components of the capped (-4, 3) direction.
+    expected[4, :2] += torch.tensor([-8e-8, 6e-8])
+    expected[6, 0] *= 1.2
+    torch.testing.assert_close(base.grad, expected, rtol=1e-6, atol=0.)
+    stats = torch.stack(reports)
+    torch.testing.assert_close(stats[:5, 3], torch.tensor([0., 0., 0.1, 0.2, 0.2]), rtol=1e-6, atol=0.)
+    torch.testing.assert_close(stats[5:], torch.zeros(2, 5))
+
+
 def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemetry() -> None:
     from torch.optim import SGD
 

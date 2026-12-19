@@ -1089,6 +1089,33 @@ def test_rloo_debug_validates_logs_and_only_reports_executed_audits() -> None:
     assert unaudited.max_behavior_log_probability_error is None
 
 
+def test_policy_objectives_follow_nonzero_fp32_loss_weights_after_long_combat() -> None:
+    gradients: list[torch.Tensor] = []
+
+    class RecordingModel(_CriticModel):
+        def training_batch_losses(self, *args: Any, **kwargs: Any) -> _ModelLosses:
+            losses = super().training_batch_losses(*args, **kwargs)
+            losses.log_probs.register_hook(gradients.append)
+            return losses
+
+    # Identical frozen values leave just the terminal residual times lambda**distance.
+    steps = 48
+    episode = Rollout(
+        (_Step(True, 1, (0.,)),) * steps, 0.75, (-2.,) * steps,
+        critic_inputs=tuple(CriticInputs(str(i), None, None, None, None, None) for i in range(steps)),
+        critic_credit=(CriticCreditStep(0., True, 1),) * steps,
+    )
+    model = RecordingModel()
+    metrics = train_rloo(
+        model, Adam(model.parameters(), lr=0.001), ((episode, episode),), training_memory_budget_bytes=_LARGE_BUDGET,
+        options=RLOOOptions(critic_value_weight=0.5, difference_weight=1.0, combat_lambda=0.1),
+    )
+    nonzero = int(torch.cat(gradients).count_nonzero())
+    assert 0 < nonzero < 2 * steps
+    assert metrics.policy_objective_decision_count == nonzero
+    assert metrics.difference_only_decision_count == 2 * steps - nonzero
+
+
 @pytest.mark.parametrize(("combat_entropy", "between_entropy", "combat_gain", "objectives"), [
     (0.02, 0.0, 0.0, 2),
     (0.0, 0.02, 0.0, 4),
