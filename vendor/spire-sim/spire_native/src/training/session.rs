@@ -9,6 +9,7 @@ use super::{
 use crate::sim::engine::{ForcedStep, NativeTrainingEngine, TrainingStep};
 use crate::{ClearActiveGuard, SimHandle};
 use serde_json::Value;
+use spire_campaign::training::StepProgress;
 use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -170,25 +171,17 @@ struct Progress {
     floors: [u32; 3],
     bosses: [u32; 3],
     battles: u32,
-    previous: Option<(u32, u32, bool)>,
-}
-
-fn position(f: &Frame) -> (u32, u32, bool) {
-    (f.act, f.floor, f.in_combat)
 }
 
 impl Progress {
-    fn observe(&mut self, next: (u32, u32, bool), outcome: u32) {
-        if let Some((act, floor, combat)) = self.previous {
-            let index = act.clamp(1, 3) as usize - 1;
-            let boss = next.0 > act || (next.1 <= floor && outcome == 1);
-            self.bosses[index] += u32::from(boss);
-            self.floors[index] += u32::from(boss || next.1 > floor);
-            self.battles += u32::from(next.2 && !combat);
-        } else {
-            self.battles += u32::from(next.2);
+    fn add(&mut self, step: &StepProgress) {
+        if let Some(act) = step.travel_act {
+            self.floors[usize::from(act) - 1] += 1;
         }
-        self.previous = Some(next);
+        if let Some(act) = step.boss_act {
+            self.bosses[usize::from(act) - 1] += 1;
+        }
+        self.battles += step.battles;
     }
 }
 
@@ -277,10 +270,7 @@ impl<'a> Settlement<'a> {
             events: Vec::new(),
             previous: before,
             proof: before.map(Proof::from_before).unwrap_or_default(),
-            progress: Progress {
-                previous: before.map(|old| position(&old.frame)),
-                ..Progress::default()
-            },
+            progress: Progress::default(),
         }
     }
 
@@ -323,15 +313,14 @@ impl<'a> Settlement<'a> {
                         self.previous.map(|old| &old.frame),
                     )?;
                     self.proof.observe(&frame);
-                    self.progress.observe(position(&frame), frame.outcome);
+                    self.progress.add(&observation.progress);
                     self.check()?;
                     return Ok(frame);
                 }
                 TrainingStep::Forced(forced) => forced,
             };
             self.proof.observe_forced(&forced);
-            self.progress
-                .observe((forced.act, forced.floor, forced.in_combat), 0);
+            self.progress.add(&forced.progress);
             self.events.extend(
                 forced
                     .events

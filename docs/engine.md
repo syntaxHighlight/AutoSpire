@@ -193,6 +193,8 @@ Rust 按局核对决策修订和合法候选。每次 `SELECT_ONE`、`FINISH_SEL
 
 强制链逐步检查超时和取消。引擎依据区间内持续可见的原生证据生成连续性和移除记录，按前后公开帧提供观测变化。只有确认原生胜负的终局提供完整回报。
 
+训练进度分别累计每幕实际进入的新地图节点和原生 Boss 胜场。首个决策前已进入的 Neow 不计楼层，后续实际旅行包括进入后两幕的起点。战斗胜利本身不增加楼层。A10 第三幕两次 Boss 胜利各计一次，击败第一位后再战败仍保留第一次胜场。一次策略动作含自动结算时，各步的里程碑都归到该动作。进度得分为各幕 `幕次 × (楼层数 + 10 × Boss 胜场)` 之和除以 191。
+
 C# 对拍路径用 `recipe_route` 提交当前修订的动作，并按同一批容量请求自动续行。Protobuf 回执 `RecipeReply.successors` 按原生顺序记录显式动作和已确认的续行后继，并附带 `execution_progress`（按幕记录正式进入的地图节点数与 Boss 胜场）。续行故障时，采集器保留已确认前缀并退役该会话。 [原生推进](../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs) · [原生进度](../vendor/sts2-cli/src/Sts2Headless/AutoSpireProgress.cs) · [会话入口](../src/autospire/engine/session.py)
 
 战斗中手牌、牌堆与战斗候选的实例键仅在当前决策有效，跨修订关联来自引擎发布的实体连续性证据。 [原生洗牌和引用](../specs/scene-action-schema-20261117/native-audit/ordered-continuity.md)

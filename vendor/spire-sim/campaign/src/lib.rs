@@ -18,7 +18,8 @@ use sts2_content::events::crystal_sphere::{CrystalSphereTool, InteractiveSphere,
 use sts2_content::run_callbacks::{
     initialize_run_setup, new_run_manager_for_character_with_ascension,
 };
-use sts2_core::runstate::ScreenReward;
+use sts2_core::run_manager::RunMilestone;
+use sts2_core::runstate::{RoomType, ScreenReward};
 use sts2_core::{
     cards::{card_model_entry, Card},
     potions::CharacterId,
@@ -631,7 +632,7 @@ impl Campaign {
             ))
         }
     }
-    fn advance(&mut self, index: usize) -> Result<(), String> {
+    fn advance(&mut self, index: usize) -> Result<training::StepProgress, String> {
         let a = *self
             .candidates()
             .get(index)
@@ -639,13 +640,19 @@ impl Campaign {
         self.game.emitted_milestones.clear();
         let previous = self.game.phase();
         let map_move = if let Candidate::Raw(RunAction::Move { col }) = a {
+            let run = &self.game.run_state;
             Some((
-                self.history.len(),
-                col,
-                values::floor(&self.game.run_state),
-                values::player(&self.game.run_state),
-                values::public_history(&self.game.run_state),
-                self.reseeds.len(),
+                run.act_index,
+                run.visited_map_coords.len(),
+                values::Travel {
+                    step: self.history.len(),
+                    col,
+                    row: 0,
+                    floor: values::floor(run),
+                    owner: values::player(run),
+                    observed: values::public_history(run),
+                    reseeds: self.reseeds.len(),
+                },
             ))
         } else {
             None
@@ -759,35 +766,43 @@ impl Campaign {
             sts2_core::monster_ai::observe_public_boundary(c);
         }
         self.history.push(index);
-        if let Some((step, col, floor, owner, observed, reseeds)) = map_move {
-            let row = self
-                .game
-                .run_state
-                .visited_map_coords
-                .last()
-                .map_or(0, |p| p.row);
-            self.value.map_move = Some(values::Travel {
-                step,
-                col,
-                row,
-                floor,
-                owner,
-                observed,
-                reseeds,
-            });
+        let mut progress = training::StepProgress::default();
+        if let Some((act, visited, mut travel)) = map_move {
+            let run = &self.game.run_state;
+            let arrival = run.visited_map_coords.get(visited);
+            // The explicit Move onto an Ancient in acts 2 and 3 goes straight
+            // to BossRelic. It never appends the row-zero point to the grid log.
+            if act == run.act_index
+                && (arrival.is_some_and(|p| p.col == travel.col)
+                    || self.game.phase() == Phase::BossRelic)
+            {
+                progress.travel_act = Some(act);
+            }
+            travel.row = run.visited_map_coords.last().map_or(0, |p| p.row);
+            self.value.map_move = Some(travel);
             self.value.map_fight = false;
         }
         for m in &self.game.emitted_milestones {
-            if let sts2_core::run_manager::RunMilestone::Begin { event, .. } = m {
-                self.game.run_state.reloaded_pollinous = false;
-                self.value.map_fight = event.is_none();
-                if self.value.enabled {
-                    self.value.entry =
-                        Some((self.history.len(), Box::new(self.game.run_state.clone())));
+            match *m {
+                RunMilestone::Begin { event, .. } => {
+                    progress.battles += 1;
+                    self.game.run_state.reloaded_pollinous = false;
+                    self.value.map_fight = event.is_none();
+                    if self.value.enabled {
+                        self.value.entry =
+                            Some((self.history.len(), Box::new(self.game.run_state.clone())));
+                    }
                 }
+                // The first A10 act-3 boss emits Win with last=false.
+                RunMilestone::Win {
+                    act,
+                    room: RoomType::Boss,
+                    ..
+                } => progress.boss_act = Some(act),
+                _ => {}
             }
         }
-        Ok(())
+        Ok(progress)
     }
     fn public_deck_index(&self, raw: Option<RunAction>) -> Option<usize> {
         let rs = &self.game.run_state;

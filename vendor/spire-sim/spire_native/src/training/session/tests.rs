@@ -20,6 +20,7 @@ fn terminal(victory: bool) -> TrainingObservation {
 fn boundary(s: TrainingObservation) -> TrainingStep {
     if s.victory.is_none() && automatic(&s.candidates) {
         TrainingStep::Forced(ForcedStep {
+            progress: s.progress,
             act: s.entities[0]["act"].as_u64().unwrap() as u32,
             floor: s.entities[0]["floor"].as_u64().unwrap() as u32,
             in_combat: s.in_combat,
@@ -42,6 +43,10 @@ fn forced_opening_has_no_predecessor_or_chunk_boundary() {
             assert_eq!(route, (calls > 0).then_some(0));
             calls += 1;
             let mut s = decision(calls == 100);
+            if calls == 36 {
+                s.progress.travel_act = Some(1);
+                s.progress.battles = 1;
+            }
             if calls == 36 || calls == 100 {
                 s.events = vec![json!({"type":"candidate_executed", "number":calls})];
             }
@@ -59,6 +64,10 @@ fn forced_opening_has_no_predecessor_or_chunk_boundary() {
         .unwrap();
     let mut view = chain.publish(f, &NativeTrainingEngine::new(false));
     assert_eq!((view.native_steps, view.forced_steps), (99, 99));
+    assert_eq!(
+        (view.floors, view.bosses, view.battles),
+        ([1, 0, 0], [0; 3], 1)
+    );
     assert_eq!(view.columns[5].bytes, 8);
     let commands = unsafe { &(*view.owner).commands };
     assert!(
@@ -82,15 +91,17 @@ fn sampled_last_action_keeps_cross_act_progress_and_terminal() {
         .run(&vocab(), Some(1), |route| {
             issued.push(route.unwrap());
             if issued.len() == 5 {
-                return Ok(boundary(terminal(true)));
+                let mut s = terminal(true);
+                s.progress.boss_act = Some(2);
+                return Ok(boundary(s));
             }
             let mut s = decision(false);
-            let player = &mut s.entities[0];
-            player["act"] = json!(if issued.len() < 3 { 1 } else { 2 });
-            player["floor"] = json!(issued.len());
-            if issued.len() % 2 == 1 {
-                s.in_combat = true;
-            }
+            let act = if issued.len() < 3 { 1 } else { 2 };
+            s.entities[0]["act"] = json!(act);
+            s.entities[0]["floor"] = json!(issued.len());
+            s.progress.travel_act = Some(act);
+            s.progress.battles = u32::from(issued.len() % 2 == 0);
+            s.progress.boss_act = (issued.len() == 2).then_some(1);
             Ok(boundary(s))
         })
         .unwrap();
@@ -100,6 +111,47 @@ fn sampled_last_action_keeps_cross_act_progress_and_terminal() {
     assert_eq!(chain.progress.bosses, [1, 1, 0]);
     assert_eq!(chain.progress.battles, 2);
     assert_eq!((chain.native_steps, chain.commands.len()), (5, 4));
+}
+
+#[test]
+fn both_a10_bosses_count_only_on_their_own_wins() {
+    for victory in [false, true] {
+        let mut chain = Settlement::new(None, None, 0);
+        let mut commands = 0;
+        let frame = chain
+            .run(&vocab(), Some(1), |_| {
+                commands += 1;
+                let mut s = if commands == 4 {
+                    terminal(victory)
+                } else {
+                    decision(false)
+                };
+                s.entities[0]["act"] = json!(3);
+                s.entities[0]["floor"] = json!(if commands < 3 { 15 } else { 16 });
+                match commands {
+                    1 => s.progress.boss_act = Some(3),
+                    2 => {} // Leaving the rewards screen.
+                    3 => {
+                        s.progress.travel_act = Some(3);
+                        s.progress.battles = 1;
+                        s.in_combat = true;
+                    }
+                    4 if victory => s.progress.boss_act = Some(3),
+                    _ => {}
+                }
+                Ok(boundary(s))
+            })
+            .unwrap();
+        let mut view = chain.publish(frame, &NativeTrainingEngine::new(false));
+        assert_eq!(view.outcome, if victory { 1 } else { 2 });
+        assert_eq!(view.floors, [0, 0, 1]);
+        assert_eq!(view.bosses, [0, 0, if victory { 2 } else { 1 }]);
+        assert_eq!(
+            (view.battles, view.native_steps, view.forced_steps),
+            (1, 4, 3)
+        );
+        unsafe { training_drop_frame(&mut view) }
+    }
 }
 
 fn selection(picked: bool) -> TrainingObservation {

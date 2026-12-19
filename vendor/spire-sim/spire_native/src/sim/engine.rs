@@ -8,7 +8,7 @@ use crate::sim::training_actions::{decision_sections, training_candidates, Candi
 use crate::sim::{ADAPTER, GAME};
 use ahash::AHashSet;
 use serde_json::{json, Map, Value};
-use spire_campaign::training::CriticRow;
+use spire_campaign::training::{CriticRow, StepProgress};
 use spire_campaign::{handle, init_registries, Campaign};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1168,6 +1168,7 @@ pub(crate) enum TrainingStep {
 /// Only uninterrupted visibility, progress and execution evidence cross an
 /// automatic boundary. A changed map has no rows in common with the root.
 pub(crate) struct ForcedStep {
+    pub progress: StepProgress,
     pub act: u32,
     pub floor: u32,
     pub in_combat: bool,
@@ -1182,6 +1183,7 @@ pub(crate) struct ForcedStep {
 /// boundary, candidates, static versions and Critic never use a JSON packet.
 #[derive(Default)]
 pub(crate) struct TrainingObservation {
+    pub progress: StepProgress,
     pub victory: Option<bool>,
     pub in_combat: bool,
     pub entities: Vec<Map<String, Value>>,
@@ -1222,7 +1224,7 @@ impl NativeTrainingEngine {
             self.record_value_boundaries,
         )?);
         self.new_episode(None, ascension);
-        self.training_observation()
+        self.training_observation(StepProgress::default())
     }
 
     pub(crate) fn step_training(&mut self, index: usize) -> Result<TrainingStep, String> {
@@ -1233,12 +1235,13 @@ impl NativeTrainingEngine {
             .ok_or("No active decision frame")?;
         let action = previous.get(index).ok_or("Candidate index out of range")?;
         let decision = self.decisions;
-        self.current
+        let progress = self
+            .current
             .as_mut()
             .ok_or("No active campaign")?
             .advance_training(index)?;
         self.version += 1;
-        let mut observation = self.training_observation()?;
+        let mut observation = self.training_observation(progress)?;
         // Only a settlement involving a forced command retains events.
         if previous.len() == 1 || matches!(observation, TrainingStep::Forced(_)) {
             let mut event = json!({
@@ -1257,7 +1260,7 @@ impl NativeTrainingEngine {
         Ok(observation)
     }
 
-    fn training_observation(&mut self) -> Result<TrainingStep, String> {
+    fn training_observation(&mut self, progress: StepProgress) -> Result<TrainingStep, String> {
         let campaign = self.current.as_ref().unwrap();
         let mut events = campaign.training_events()?;
         for event in &mut events {
@@ -1273,6 +1276,7 @@ impl NativeTrainingEngine {
         }
         if campaign.game.phase() == sts2_core::Phase::RunOver {
             return Ok(TrainingStep::Observed(TrainingObservation {
+                progress,
                 victory: Some(campaign.game.run_state.player_won),
                 events,
                 ..Default::default()
@@ -1323,6 +1327,7 @@ impl NativeTrainingEngine {
             self.decisions += 1;
             self.training_candidates = Some(candidates.clone());
             return Ok(TrainingStep::Forced(ForcedStep {
+                progress,
                 act,
                 floor,
                 in_combat,
@@ -1337,6 +1342,7 @@ impl NativeTrainingEngine {
             self.map_ver = Some(versions.map);
         }
         let mut observation = TrainingObservation {
+            progress,
             events,
             in_combat,
             enemies,
@@ -1421,7 +1427,10 @@ mod training_tests {
             selected: vec![0],
             max_count: 2,
         });
-        let TrainingStep::Observed(observed) = engine.training_observation().unwrap() else {
+        let TrainingStep::Observed(observed) = engine
+            .training_observation(StepProgress::default())
+            .unwrap()
+        else {
             panic!("Claws should offer two candidates");
         };
         let source = &engine.deck_cache.as_ref().unwrap().deck_refs[3];

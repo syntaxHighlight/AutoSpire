@@ -98,6 +98,15 @@ pub struct Versions {
     pub future: Option<u64>,
 }
 
+/// One executed command can enter a node and immediately win a fight there.
+/// Keep both facts separate from the position of the next decision.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StepProgress {
+    pub travel_act: Option<u8>,
+    pub boss_act: Option<u8>,
+    pub battles: u32,
+}
+
 impl Campaign {
     pub fn reset_training(
         character: &str,
@@ -113,7 +122,7 @@ impl Campaign {
         Ok(game)
     }
 
-    pub fn advance_training(&mut self, index: usize) -> Result<(), String> {
+    pub fn advance_training(&mut self, index: usize) -> Result<StepProgress, String> {
         self.cost_lists.activate();
         self.advance(index)
     }
@@ -303,6 +312,140 @@ impl Campaign {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn enter_boss(act: u8) -> Campaign {
+        crate::init_registries();
+        let mut campaign =
+            Campaign::reset_training("CHARACTER.IRONCLAD", "A10-BOSSES", 10, false).unwrap();
+        campaign.game.debug_park_at_act_entrance(act, 0).unwrap();
+        let map = campaign.game.run_state.current_act_map.as_ref().unwrap();
+        let row = map.point(map.boss.unwrap()).coord.row - 1;
+        let before = map.points_in_row(row)[0].coord;
+        campaign
+            .game
+            .debug_place_on_map(act, before, vec![], row + 1, row)
+            .unwrap();
+        let travel = campaign.advance_training(0).unwrap();
+        assert_eq!(
+            travel,
+            StepProgress {
+                travel_act: Some(act),
+                boss_act: None,
+                battles: 1
+            }
+        );
+        campaign
+    }
+
+    // Control the damage, leaving revivals and victory to the native engine.
+    fn end_turn_at_zero_hp(campaign: &mut Campaign, enemies: bool) -> StepProgress {
+        let combat = campaign.game.combat.as_mut().unwrap();
+        if enemies {
+            for creature in &mut combat.creatures {
+                if combat.enemy_uids.iter().any(|enemy| enemy.0 == creature.id) {
+                    creature.current_hp = 0;
+                }
+            }
+        } else {
+            combat.player.current_hp = 0;
+        }
+        let index = campaign
+            .candidates()
+            .iter()
+            .position(|candidate| matches!(candidate, Candidate::Raw(RunAction::EndTurn)))
+            .unwrap();
+        campaign.advance_training(index).unwrap()
+    }
+
+    fn leave_rewards(campaign: &mut Campaign) {
+        let index = campaign
+            .candidates()
+            .iter()
+            .position(|candidate| matches!(candidate, Candidate::Raw(RunAction::ProceedRewards)))
+            .unwrap();
+        assert_eq!(
+            campaign.advance_training(index).unwrap(),
+            StepProgress::default()
+        );
+        assert_eq!(campaign.game.phase(), Phase::MapChoice);
+    }
+
+    #[test]
+    fn boss_win_and_next_ancient_travel_are_separate_milestones() {
+        for act in [1, 2] {
+            let mut campaign = enter_boss(act);
+            let win = end_turn_at_zero_hp(&mut campaign, true);
+            assert_eq!(
+                win,
+                StepProgress {
+                    boss_act: Some(act),
+                    ..Default::default()
+                }
+            );
+            leave_rewards(&mut campaign);
+            assert_eq!(campaign.game.run_state.act_index, act + 1);
+            let ancient = campaign.advance_training(0).unwrap();
+            assert_eq!(
+                ancient,
+                StepProgress {
+                    travel_act: Some(act + 1),
+                    ..Default::default()
+                }
+            );
+            assert_eq!(campaign.game.phase(), Phase::BossRelic);
+        }
+    }
+
+    #[test]
+    fn a10_counts_the_first_boss_even_if_the_second_fight_is_lost() {
+        let mut campaign = enter_boss(3);
+        let first = end_turn_at_zero_hp(&mut campaign, true);
+        assert_eq!(
+            first,
+            StepProgress {
+                boss_act: Some(3),
+                ..Default::default()
+            }
+        );
+        leave_rewards(&mut campaign);
+        let travel = campaign.advance_training(0).unwrap();
+        assert_eq!(
+            travel,
+            StepProgress {
+                travel_act: Some(3),
+                boss_act: None,
+                battles: 1
+            }
+        );
+        assert!(campaign.game.run_state.at_second_boss_point());
+        // This seed's second boss is Test Subject. Its first two deaths
+        // trigger Adaptable revivals, neither one is a combat victory.
+        for _ in 0..2 {
+            let combat = campaign.game.combat.as_ref().unwrap();
+            assert!(combat
+                .powers
+                .present_kinds()
+                .contains(sts2_core::PowerKind::Adaptable));
+            assert_eq!(
+                end_turn_at_zero_hp(&mut campaign, true),
+                StepProgress::default()
+            );
+            assert_eq!(campaign.game.phase(), Phase::Combat);
+        }
+        for victory in [false, true] {
+            let mut second = campaign.clone();
+            let result = end_turn_at_zero_hp(&mut second, victory);
+            assert_eq!(
+                result,
+                StepProgress {
+                    boss_act: victory.then_some(3),
+                    ..Default::default()
+                }
+            );
+            assert_eq!(second.game.phase(), Phase::RunOver);
+            assert_eq!(second.game.run_state.player_won, victory);
+        }
+    }
 
     #[test]
     fn forced_end_turn_skips_live_bindings_with_cards_still_in_hand() {
