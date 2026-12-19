@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left
 from collections import Counter
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
@@ -149,63 +148,34 @@ class _ScaleGrad(torch.autograd.Function):
         return gradient * ctx.scale, None
 
 
-def _split_pcgrad(
-    output: torch.Tensor, cap: float | None, stats: list[torch.Tensor] | None, stops: tuple[int, ...],
-    actor: Sequence[int], successor: Sequence[int], starts: tuple[int, ...],
-    critic_stats: list[torch.Tensor] | None = None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Map decision boundaries to real packed rows, excluding inactive metadata and padding."""
-    groups = []
-    begin = 0
-    for end in (*stops, actor[-1] + 1):
-        count = starts[bisect_left(actor, end)] - starts[bisect_left(actor, begin)]
-        groups.append((count, bisect_left(successor, begin) < bisect_left(successor, end)))
-        begin = end
-    return _PCGradSplit.apply(output[:starts[-1]], cap, stats, tuple(groups), critic_stats)
-
-
 class _PCGradSplit(torch.autograd.Function):
     """Project successor against policy alone, then add the scaled Critic gradient."""
 
     @staticmethod
     def forward(
         ctx: Any, base: torch.Tensor, cap: float | None, stats_sink: list[torch.Tensor] | None,
-        groups: tuple[tuple[int, bool], ...] = (), critic_stats: list[torch.Tensor] | None = None,
+        critic_stats: list[torch.Tensor] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         ctx.set_materialize_grads(False)
-        ctx.groups = groups or ((len(base), True),)
         ctx.cap = cap
         ctx.stats_sink = stats_sink
         ctx.critic_stats = critic_stats
         ctx.base_dtype = base.dtype
         ctx.use_triton = use_scene_kernels(base.device)
-        if ctx.use_triton:
-            # The usual single microbatch needs only the scalar extent. Prepare
-            # any extra logical boundaries before the heads run, never in backward.
-            ctx.max_elements = base.numel()
-            starts = None
-            if cap is not None and len(ctx.groups) > 1:
-                sizes = [n * base.shape[1] for n, _ in ctx.groups]
-                ctx.max_elements = max(sizes)
-                starts = to_device(list(accumulate(sizes, initial=0)), base.device, dtype=torch.int32)
-            ctx.save_for_backward(starts)
         return base, base, base
 
     @staticmethod
-    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor, None, None, None, None]:
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[torch.Tensor, None, None, None]:
         raw_pol, raw_diff, raw_critic = grad_outputs
         if raw_pol is None:
             raw_pol = torch.zeros_like(raw_diff if raw_diff is not None else raw_critic)
         project = raw_diff is not None and ctx.cap is not None
         report_critic = ctx.critic_stats is not None and raw_critic is not None
-        reports = None
+        report = None
         if ctx.use_triton and (project or report_critic):
             from kernels._triton_learner import pcgrad
 
-            starts, = ctx.saved_tensors
-            result, reports, critic_report = pcgrad(
-                raw_pol, raw_diff, raw_critic, ctx.cap, starts, ctx.max_elements, report_critic,
-            )
+            result, report, critic_report = pcgrad(raw_pol, raw_diff, raw_critic, ctx.cap, report_critic)
             if critic_report is not None:
                 ctx.critic_stats.append(critic_report)
         else:
@@ -215,55 +185,42 @@ class _PCGradSplit(torch.autograd.Function):
                 p, c = result.flatten(), raw_critic.float().flatten()
                 ctx.critic_stats.append(torch.stack((p.dot(c), p.dot(p), c.dot(c))).detach())
             if project:
-                result, reports = _PCGradSplit._project(ctx, result, raw_diff.float())
+                result, report = _PCGradSplit._project(ctx, result, raw_diff.float())
             elif raw_diff is not None:
                 result = result + raw_diff
             if raw_critic is not None:
                 result = result + raw_critic
-        if ctx.stats_sink is not None and reports is not None:
-            ctx.stats_sink.extend(row for row, (_, active) in zip(reports.unbind(), ctx.groups, strict=True) if active)
-        return result.to(ctx.base_dtype), None, None, None, None
+        if ctx.stats_sink is not None and report is not None:
+            ctx.stats_sink.append(report)
+        return result.to(ctx.base_dtype), None, None, None
 
     @staticmethod
     def _project(ctx: Any, g_pol: torch.Tensor, g_diff: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        lengths = [n for n, _ in ctx.groups]
-
-        def reduce_groups(values: torch.Tensor) -> torch.Tensor:
-            # Keep each original FP32 reduction intact. Only the scalar algebra is batched.
-            if len(lengths) == 1:
-                return values.sum().reshape(1)
-            return torch.stack([part.sum() for part in values.split(lengths)])
-
-        def broadcast(values: torch.Tensor) -> torch.Tensor:
-            if len(lengths) == 1:
-                return values
-            return torch.cat([v.expand(n, 1) for v, n in zip(values.unbind(), lengths, strict=True)])
-
         def denominator(norm: torch.Tensor) -> torch.Tensor:
             # A fixed epsilon biases projection and cosine even for active groups.
             return torch.where(norm == 0, 1.0, norm)
 
-        pol_norm_sq = reduce_groups(g_pol * g_pol)
+        pol_norm_sq = (g_pol * g_pol).sum()
         pol_norm = torch.sqrt(pol_norm_sq)
-        diff_norm = torch.sqrt(reduce_groups(g_diff * g_diff))
-        dot = reduce_groups(g_diff * g_pol)
+        diff_norm = torch.sqrt((g_diff * g_diff).sum())
+        dot = (g_diff * g_pol).sum()
         has_pol = pol_norm > 1e-8
         has_both = has_pol & (diff_norm > 1e-8)
         # The auxiliary reporting threshold must not bypass projection of a negative dot.
         conflict = has_pol & (dot < 0.0)
         safe_sq = denominator(pol_norm_sq)
         coefficient = torch.where(conflict, dot / safe_sq, 0.0)
-        residual = g_diff - broadcast(coefficient) * g_pol
+        residual = g_diff - coefficient * g_pol
         # Reorthogonalize before capping. FP32 reduction error in the first
         # coefficient can leave a parallel residual larger than the entire cap.
-        correction = torch.where(conflict, reduce_groups(residual * g_pol) / safe_sq, 0.0)
-        g_proj = residual - broadcast(correction) * g_pol
+        correction = torch.where(conflict, (residual * g_pol).sum() / safe_sq, 0.0)
+        g_proj = residual - correction * g_pol
         # Compare with local product roundoff, so small signals on independent
         # coordinates survive. Drop only whole unresolved projections: zeroing
         # individual coordinates could put the result back in conflict.
         roundoff = (2 * torch.finfo(torch.float32).eps) * g_diff.abs()
-        resolved = reduce_groups(g_proj.abs() > roundoff) > 0
-        proj_norm = torch.sqrt(reduce_groups(g_proj * g_proj))
+        resolved = (g_proj.abs() > roundoff).sum() > 0
+        proj_norm = torch.sqrt((g_proj * g_proj).sum())
         zero = torch.zeros((), dtype=torch.float32, device=g_pol.device)
         one = torch.ones((), dtype=torch.float32, device=g_pol.device)
         # Relative gradient norm cap: ||g_eff|| <= cap * ||g_pol||, and 0 when batch has no policy signal.
@@ -272,16 +229,16 @@ class _PCGradSplit(torch.autograd.Function):
             torch.minimum(one, (ctx.cap * pol_norm) / denominator(proj_norm)),
             zero,
         )
-        g_eff = g_proj * broadcast(scale)
-        eff_norm = torch.sqrt(reduce_groups(g_eff * g_eff))
+        g_eff = g_proj * scale
+        eff_norm = torch.sqrt((g_eff * g_eff).sum())
         cos = torch.where(has_both, dot / denominator(pol_norm * diff_norm), zero)
         conflict_f = torch.where(has_both & conflict, one, zero)
         safe_pol_norm = denominator(pol_norm)
         raw_ratio = torch.where(has_both, diff_norm / safe_pol_norm, zero)
         eff_ratio = torch.where(has_both, eff_norm / safe_pol_norm, zero)
         has_both_f = torch.where(has_both, one, zero)
-        reports = torch.stack((cos, conflict_f, raw_ratio, eff_ratio, has_both_f), dim=1).detach()
-        return g_pol + g_eff, reports
+        report = torch.stack((cos, conflict_f, raw_ratio, eff_ratio, has_both_f)).detach()
+        return g_pol + g_eff, report
 
 
 @dataclass(slots=True)
@@ -1743,7 +1700,7 @@ class RecipePolicy(nn.Module):
         critic_inputs: Sequence[CriticInputs] | None = None, critic_trunk_grad_scale: float = DEFAULT_CRITIC_TRUNK_GRAD_SCALE,
         critic_stats_sink: list[torch.Tensor] | None = None,
         pcgrad_cap: float | None = None, pcgrad_stats_sink: list[torch.Tensor] | None = None,
-        pcgrad_stops: tuple[int, ...] = (), prepared: PreparedTrainingBatch | None = None,
+        prepared: PreparedTrainingBatch | None = None,
     ) -> TrainingBatchLosses[torch.Tensor]:
         device = self.device
         batch = self.prepare_training_batch(requests, critic_inputs=critic_inputs) if prepared is None else prepared
@@ -1776,13 +1733,8 @@ class RecipePolicy(nn.Module):
             )
 
         if (successor is not None and pcgrad_cap is not None) or (batch.critic is not None and critic_stats_sink is not None):
-            # Physical batches concatenate whole character runs. The gather
-            # must leave their decision order intact for PCGrad boundaries.
-            if pcgrad_stops and len(pack.character_slices) > 1:
-                assert all(span[0] == pack.starts[i] for i, span in enumerate(pack.output_spans))
-            policy_output, successor_output, critic_output = _split_pcgrad(
-                packed_output, pcgrad_cap, pcgrad_stats_sink, pcgrad_stops, actor,
-                successor.decisions if successor is not None else (), pack.starts, critic_stats_sink,
+            policy_output, successor_output, critic_output = _PCGradSplit.apply(
+                packed_output[:pack.starts[-1]], pcgrad_cap, pcgrad_stats_sink, critic_stats_sink,
             )
         else:
             policy_output = successor_output = critic_output = packed_output

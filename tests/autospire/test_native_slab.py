@@ -51,11 +51,11 @@ def install(monkeypatch: pytest.MonkeyPatch) -> None:
     native_batch.install(ctypes.CDLL(str(library)))
 
 
-def test_mixed_slab_preserves_slices_sparse_weights_and_storage() -> None:
+def test_mixed_slab_preserves_slices_dense_weights_and_storage() -> None:
     device = torch.device("cpu")
     source = RecipeRows(
         4, np.array([0, 1, 1, 3, 4], np.uint16), np.array([3, 5, 6, 9], np.uint16),
-        np.array([1.5, 0, -1], np.float32), np.array([0, 2, 3], np.uint32),
+        np.array([1.5, 1.0, 0.0, -1.0], np.float32),
     )
     tail = RecipeRows(1, np.array([0, 1], np.uint32), np.array([70000], np.uint32), None)
     unaligned = np.frombuffer(b"x" + np.array([-3, 9], np.int32).tobytes(), np.int32, offset=1)
@@ -157,9 +157,8 @@ def test_history_slab_borrows_numpy_columns_with_distinct_storage(monkeypatch: p
     assert not batch.coefficients.flags.writeable
 
 
-def test_history_descriptor_uses_generic_path_for_strided_or_sparse_columns() -> None:
+def test_history_descriptor_uses_generic_path_for_strided_columns() -> None:
     offsets = np.arange(3, dtype=np.uint32)
     indices = np.arange(4, dtype=np.uint32)
     values = np.ones(2, np.float32)
     assert native_batch.describe_history([RecipeRows(2, offsets, indices[::2], values)]) is None
-    assert native_batch.describe_history([RecipeRows(2, offsets, indices[:2], values, indices[:2])]) is None

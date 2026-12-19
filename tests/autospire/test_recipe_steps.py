@@ -85,8 +85,7 @@ def test_history_compares_logical_row_values_across_offsets_and_coefficient_layo
     old = _decode(dense, routes)
     supplied = replace(
         _rows(7, 1, 3, 5),
-        coefficients=np.array([2.0, 0.0], dtype=np.float32),
-        coefficient_positions=np.array([2, 3], dtype=np.uint32),
+        coefficients=np.array([9.0, 1.0, 2.0, 0.0], dtype=np.float32),
     )
     step = RecipeStep(old, 0, RecipeTargets((), old.entities, ()), after=replace(
         old, entities=SegmentedRecipeRows(3, (supplied._slice(1, 2), supplied._slice(2, 4))),

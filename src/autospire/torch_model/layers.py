@@ -7,6 +7,7 @@ import os
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from itertools import batched
 from typing import Any, Self, cast
 
@@ -467,6 +468,11 @@ class _Projection:
         return _ProjectionCopy.apply(self.copies, tiles, *self.masters) if torch.is_grad_enabled() else self.copies * tiles
 
 
+@cache
+def _cuda_device_capability(device: torch.device) -> tuple[int, int]:
+    return torch.cuda.get_device_capability(device)
+
+
 def _training_ffn(tokens: torch.Tensor, projection: _Tensors) -> torch.Tensor:
     wi, bi, wo, bo = projection
     # Only the measured L4 tiles benefit. Very large tiles lose locality.
@@ -474,7 +480,7 @@ def _training_ffn(tokens: torch.Tensor, projection: _Tensors) -> torch.Tensor:
         tokens.is_cuda and tokens.dtype == torch.bfloat16 and 0 < len(tokens) <= 35 * 1024
         and wi.shape == (1344, 256) and wo.shape == (256, 672) and tokens.is_contiguous()
         and wi.is_contiguous() and wo.is_contiguous() and bi.is_contiguous()
-        and use_scene_kernels(tokens.device) and torch.cuda.get_device_capability(tokens.device) == (8, 9)
+        and use_scene_kernels(tokens.device) and _cuda_device_capability(tokens.device) == (8, 9)
     ):
         from kernels._triton_cuda import training_ffn
 

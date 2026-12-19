@@ -143,25 +143,25 @@ def _write_arrays(path: Path, arrays: Mapping[str, Tensor]) -> None:
 
     to_code, _ = _safetensors_dtypes()
     header: dict[str, dict[str, object]] = {}
-    chunks: list[bytes] = []
+    tensors: list[Tensor] = []
     cursor = 0
     for name in sorted(arrays):
         tensor = arrays[name].detach().cpu().contiguous()
         code = to_code.get(tensor.dtype)
         if code is None:
             raise CheckpointError(f"Unsupported SafeTensors dtype {tensor.dtype} for {name}")
-        raw = b"" if tensor.numel() == 0 else tensor.reshape(-1).view(torch.uint8).numpy().tobytes()
-        end = cursor + len(raw)
+        nbytes = tensor.numel() * tensor.element_size()
+        end = cursor + nbytes
         header[name] = {"dtype": code, "shape": list(tensor.shape), "data_offsets": [cursor, end]}
-        chunks.append(raw)
+        if nbytes:
+            tensors.append(tensor)
         cursor = end
     header_bytes = json.dumps(header, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     with path.open("xb") as stream:
         stream.write(len(header_bytes).to_bytes(8, "little"))
         stream.write(header_bytes)
-        for chunk in chunks:
-            if chunk:
-                stream.write(chunk)
+        for tensor in tensors:
+            stream.write(memoryview(tensor.reshape(-1).view(torch.uint8).numpy()))
         stream.flush()
         os.fsync(stream.fileno())
 
@@ -182,48 +182,51 @@ def _load_arrays(path: Path) -> dict[str, Tensor]:
             header = load_json(stream.read(header_size))
             if not isinstance(header, dict):
                 raise CheckpointError(f"Invalid SafeTensors header object: {path}")
-            payload = stream.read()
+            data_origin = 8 + header_size
+            payload_size = file_size - data_origin
+            tensors: dict[str, Tensor] = {}
+            for name, entry in header.items():
+                if name == "__metadata__":
+                    continue
+                if not isinstance(entry, dict):
+                    raise CheckpointError(f"Invalid SafeTensors tensor entry {name!r} in {path}")
+                dtype_code = entry.get("dtype")
+                shape_raw = entry.get("shape")
+                offsets = entry.get("data_offsets")
+                dtype = from_code.get(dtype_code) if isinstance(dtype_code, str) else None
+                if (
+                    not isinstance(dtype, torch.dtype)
+                    or not isinstance(shape_raw, list)
+                    or not isinstance(offsets, list)
+                    or len(offsets) != 2
+                ):
+                    raise CheckpointError(f"Malformed SafeTensors metadata for {name!r} in {path}")
+                shape: list[int] = []
+                for dim in shape_raw:
+                    if type(dim) is not int or dim < 0:
+                        raise CheckpointError(f"Malformed SafeTensors shape for {name!r} in {path}")
+                    shape.append(dim)
+                start, end = offsets[0], offsets[1]
+                if type(start) is not int or type(end) is not int:
+                    raise CheckpointError(f"Malformed SafeTensors offsets for {name!r} in {path}")
+                numel = 1
+                for dim in shape:
+                    numel *= dim
+                expected_bytes = numel * dtype.itemsize
+                if start < 0 or end < start or end > payload_size or (end - start) != expected_bytes:
+                    raise CheckpointError(f"Corrupt SafeTensors byte range for {name!r} in {path}")
+                if expected_bytes == 0:
+                    tensors[name] = torch.empty(shape, dtype=dtype)
+                else:
+                    stream.seek(data_origin + start)
+                    raw = stream.read(expected_bytes)
+                    if len(raw) != expected_bytes:
+                        raise CheckpointError(f"Corrupt SafeTensors byte range for {name!r} in {path}")
+                    tensors[name] = torch.frombuffer(bytearray(raw), dtype=torch.uint8).view(dtype).reshape(shape)
     except CheckpointError:
         raise
     except (OSError, ValueError) as error:
         raise CheckpointError(f"Could not load checkpoint tensors: {path}") from error
-
-    payload_size = len(payload)
-    tensors: dict[str, Tensor] = {}
-    for name, entry in header.items():
-        if name == "__metadata__":
-            continue
-        if not isinstance(entry, dict):
-            raise CheckpointError(f"Invalid SafeTensors tensor entry {name!r} in {path}")
-        dtype_code = entry.get("dtype")
-        shape_raw = entry.get("shape")
-        offsets = entry.get("data_offsets")
-        dtype = from_code.get(dtype_code) if isinstance(dtype_code, str) else None
-        if (
-            not isinstance(dtype, torch.dtype)
-            or not isinstance(shape_raw, list)
-            or not isinstance(offsets, list)
-            or len(offsets) != 2
-        ):
-            raise CheckpointError(f"Malformed SafeTensors metadata for {name!r} in {path}")
-        shape: list[int] = []
-        for dim in shape_raw:
-            if type(dim) is not int or dim < 0:
-                raise CheckpointError(f"Malformed SafeTensors shape for {name!r} in {path}")
-            shape.append(dim)
-        start, end = offsets[0], offsets[1]
-        if type(start) is not int or type(end) is not int:
-            raise CheckpointError(f"Malformed SafeTensors offsets for {name!r} in {path}")
-        numel = 1
-        for dim in shape:
-            numel *= dim
-        expected_bytes = numel * dtype.itemsize
-        if start < 0 or end < start or end > payload_size or (end - start) != expected_bytes:
-            raise CheckpointError(f"Corrupt SafeTensors byte range for {name!r} in {path}")
-        if expected_bytes == 0:
-            tensors[name] = torch.empty(shape, dtype=dtype)
-        else:
-            tensors[name] = torch.frombuffer(bytearray(payload[start:end]), dtype=torch.uint8).view(dtype).reshape(shape)
     return tensors
 
 

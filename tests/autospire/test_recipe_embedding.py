@@ -22,12 +22,19 @@ def _rows(
     offsets: tuple[int, ...], indices: tuple[int, ...] = (), coefficients: tuple[float, ...] | None = None,
     *, offsets_narrow: bool = False, indices_narrow: bool = False, positions: tuple[int, ...] | None = None,
 ) -> RecipeRows:
+    dense: np.ndarray | None
+    if coefficients is None:
+        dense = None
+    elif positions is None:
+        dense = np.array(coefficients, dtype=np.float32)
+    else:
+        dense = np.ones(len(indices), dtype=np.float32)
+        dense[np.array(positions, dtype=np.uint32)] = np.array(coefficients, dtype=np.float32)
     return RecipeRows(
         len(offsets) - 1,
         np.array(offsets, dtype=np.uint16) if offsets_narrow else np.array(offsets, dtype=np.uint32),
         np.array(indices, dtype=np.uint16) if indices_narrow else np.array(indices, dtype=np.uint32),
-        None if coefficients is None else np.array(coefficients, dtype=np.float32),
-        None if positions is None else np.array(positions, dtype=np.uint32),
+        dense,
     )
 
 
@@ -154,7 +161,7 @@ def test_recipe_encoder_handles_single_narrow_sparse_and_implicit_unit_slices() 
 
     after = DecisionRecipes("patch", raw._slice(1, 2), (("rows", 1),), ())
     unit = encoder.prepare_batch((after.entities,))
-    assert unit.coefficients is None
+    assert unit.coefficients is not None and unit.coefficients.tolist() == [1.0, 1.0]
     assert unit.offsets.tolist() == [0, 2]
     torch.testing.assert_close(
         encoder.encode_prepared(unit),

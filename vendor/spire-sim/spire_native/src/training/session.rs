@@ -8,33 +8,11 @@ use super::{
 };
 use crate::sim::engine::{ForcedStep, NativeTrainingEngine, TrainingStep};
 use crate::{ClearActiveGuard, SimHandle};
-use serde_json::Value;
 use spire_campaign::training::StepProgress;
 use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-// Each automatically submitted native command:
-// local ordinal, installed verb, act, floor, in-combat flag at execution.
-type ForcedCommand = [u32; 5];
-
-// Native execution evidence is kept out of all model columns. Move the
-// engine's existing event objects without serializing or replaying them.
-fn event_heap(value: &Value) -> usize {
-    use std::mem::size_of;
-    match value {
-        Value::String(s) => s.capacity(),
-        Value::Array(a) => {
-            a.capacity() * size_of::<Value>() + a.iter().map(event_heap).sum::<usize>()
-        }
-        Value::Object(o) => o
-            .iter()
-            .map(|(k, v)| size_of::<(String, Value)>() + k.capacity() + event_heap(v))
-            .sum(),
-        _ => 0,
-    }
-}
 
 pub(crate) struct Published {
     pub(crate) frame: Frame,
@@ -42,8 +20,6 @@ pub(crate) struct Published {
     episode: String,
     version: u64,
     pub(crate) pairs: Vec<[u32; 2]>,
-    commands: Vec<ForcedCommand>,
-    events: Vec<(u64, Value)>,
     pub(crate) removed: Vec<u32>,
     retained: parking_lot::Mutex<Vec<Box<dyn std::any::Any + Send>>>,
     _charge: Option<Charge>,
@@ -86,13 +62,6 @@ impl Published {
             + bytes(&self.pairs)
             + bytes(&self.observed.before)
             + bytes(&self.observed.after)
-            + bytes(&self.commands)
-            + bytes(&self.events)
-            + self
-                .events
-                .iter()
-                .map(|(_, event)| event_heap(event))
-                .sum::<usize>()
             + bytes(&self.removed)
             + bytes(&f.rows.offsets)
             + bytes(&f.rows.indices)
@@ -256,11 +225,10 @@ struct Settlement<'a> {
     timeout: Duration,
     cancel: Option<&'a AtomicBool>,
     native_steps: u64,
+    forced_steps: u64,
     previous: Option<&'a Published>,
     proof: Proof,
     progress: Progress,
-    commands: Vec<ForcedCommand>,
-    events: Vec<(u64, Value)>,
 }
 
 impl<'a> Settlement<'a> {
@@ -271,8 +239,7 @@ impl<'a> Settlement<'a> {
             timeout: Duration::from_millis(timeout_ms),
             cancel,
             native_steps: 0,
-            commands: Vec::new(),
-            events: Vec::new(),
+            forced_steps: 0,
             previous: before,
             proof: before.map(Proof::from_before).unwrap_or_default(),
             progress: Progress::default(),
@@ -303,15 +270,7 @@ impl<'a> Settlement<'a> {
             self.native_steps += u64::from(route.is_some());
             self.check()?;
             let forced = match step {
-                TrainingStep::Observed(mut observation) => {
-                    if !self.commands.is_empty() {
-                        self.events.extend(
-                            observation
-                                .events
-                                .drain(..)
-                                .map(|event| (self.native_steps, event)),
-                        );
-                    }
+                TrainingStep::Observed(observation) => {
                     let frame = super::frame::encode_after(
                         &observation,
                         v,
@@ -326,25 +285,12 @@ impl<'a> Settlement<'a> {
             };
             self.proof.observe_forced(&forced);
             self.progress.add(&forced.progress);
-            self.events.extend(
-                forced
-                    .events
-                    .into_iter()
-                    .map(|event| (self.native_steps, event)),
-            );
             self.check()?;
             let verb = forced.candidates[0].verb.as_str();
-            let code = v
-                .verbs
-                .get(verb)
-                .ok_or_else(|| format!("Unknown forced verb {verb}"))?;
-            self.commands.push([
-                0,
-                *code,
-                forced.act,
-                forced.floor,
-                u32::from(forced.in_combat),
-            ]);
+            if !v.verbs.contains_key(verb) {
+                return Err(format!("Unknown forced verb {verb}"));
+            }
+            self.forced_steps += 1;
             route = Some(0);
         }
     }
@@ -381,7 +327,7 @@ impl<'a> Settlement<'a> {
             Column::from(&observed.after),
         ];
         let (act, floor, outcome) = (frame.act, frame.floor, frame.outcome);
-        let forced_steps = self.commands.len() as u64;
+        let forced_steps = self.forced_steps;
         let owner = Arc::into_raw(Arc::new(Published {
             retained: Default::default(),
             _charge: None,
@@ -390,8 +336,6 @@ impl<'a> Settlement<'a> {
             episode: engine.episode_id.clone(),
             version: engine.version,
             pairs,
-            commands: self.commands,
-            events: self.events,
             removed: self.proof.removed,
         }));
         View {
@@ -491,12 +435,6 @@ pub unsafe extern "C" fn training_advance(
         })
         .map(|frame| chain.publish(frame, engine));
     deliver(result, out)
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn training_evidence_bytes(view: *const View) -> usize {
-    let published = &*(*view).owner;
-    published.commands.capacity() * std::mem::size_of::<ForcedCommand>()
 }
 
 #[no_mangle]

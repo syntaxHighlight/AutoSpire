@@ -35,7 +35,6 @@ class RecipeRows:
     offsets: RecipeUnsignedColumn
     indices: RecipeUnsignedColumn
     coefficients: NDArray[np.float32] | None
-    coefficient_positions: NDArray[np.uint32] | None = None
 
     @property
     def parts(self) -> tuple[RecipeRows, ...]:
@@ -48,17 +47,8 @@ class RecipeRows:
         origin = int(self.offsets[0])
         first, limit = int(offsets[0]), int(offsets[-1])
         terms = slice(first - origin, limit - origin)
-        positions = self.coefficient_positions
-        coefficients = self.coefficients
-        if positions is not None:
-            assert coefficients is not None
-            if positions.size:
-                explicit = slice(positions.searchsorted(first), positions.searchsorted(limit))
-                positions = positions[explicit]
-                coefficients = coefficients[explicit]
-        elif coefficients is not None:
-            coefficients = coefficients[terms]
-        return RecipeRows(end - start, offsets, self.indices[terms], coefficients, positions)
+        coefficients = None if self.coefficients is None else self.coefficients[terms]
+        return RecipeRows(end - start, offsets, self.indices[terms], coefficients)
 
 
 @dataclass(frozen=True, slots=True, eq=False)

@@ -1025,7 +1025,6 @@ pub(crate) struct ForcedStep {
     pub map_version: Option<u64>,
     pub enemies: EnemyEvidence,
     pub candidates: Arc<Vec<Candidate>>,
-    pub events: Vec<Value>,
 }
 
 /// A transient view for the numerical encoder. Published fields remain
@@ -1040,7 +1039,6 @@ pub(crate) struct TrainingObservation {
     pub relations: Vec<Value>,
     pub selection: Value,
     pub candidates: Arc<Vec<Candidate>>,
-    pub events: Vec<Value>,
     pub enemies: EnemyEvidence,
     pub deck: Option<Arc<StaticDeck>>,
     pub map: Option<Arc<StaticMap>>,
@@ -1083,52 +1081,27 @@ impl NativeTrainingEngine {
             .training_candidates
             .take()
             .ok_or("No active decision frame")?;
-        let action = previous.get(index).ok_or("Candidate index out of range")?;
-        let decision = self.decisions;
+        previous.get(index).ok_or("Candidate index out of range")?;
         let progress = self
             .current
             .as_mut()
             .ok_or("No active campaign")?
             .advance_training(index)?;
         self.version += 1;
-        let mut observation = self.training_observation(progress)?;
-        // Only a settlement involving a forced command retains events.
-        if previous.len() == 1 || matches!(observation, TrainingStep::Forced(_)) {
-            let mut event = json!({
-                "type": "candidate_executed",
-                "decision_id": format!("{}:{decision}", self.episode_id),
-                "state_version": self.version - 1,
-                "candidate_ref": format!("c{index}"),
-            });
-            event["action"] = action.diagnostic();
-            let events = match &mut observation {
-                TrainingStep::Forced(step) => &mut step.events,
-                TrainingStep::Observed(step) => &mut step.events,
-            };
-            events.insert(0, event);
-        }
-        Ok(observation)
+        self.training_observation(progress)
     }
 
     fn training_observation(&mut self, progress: StepProgress) -> Result<TrainingStep, String> {
         let campaign = self.current.as_ref().unwrap();
-        let mut events = campaign.training_events()?;
-        for event in &mut events {
-            let notice = event.as_object_mut().unwrap();
-            if let Some(number) = notice.remove("number").and_then(|v| v.as_u64()) {
-                let abs = self.encounter_base + number;
-                self.encounters = self.encounters.max(abs);
-                notice.insert(
-                    "encounter_id".into(),
-                    format!("{}:encounter:{abs}", self.episode_id).into(),
-                );
+        for event in campaign.training_events()? {
+            if let Some(number) = event.get("number").and_then(Value::as_u64) {
+                self.encounters = self.encounters.max(self.encounter_base + number);
             }
         }
         if campaign.game.phase() == sts2_core::Phase::RunOver {
             return Ok(TrainingStep::Observed(TrainingObservation {
                 progress,
                 victory: Some(campaign.game.run_state.player_won),
-                events,
                 ..Default::default()
             }));
         }
@@ -1184,7 +1157,6 @@ impl NativeTrainingEngine {
                 map_version,
                 enemies,
                 candidates,
-                events,
             }));
         }
         if self.map_ver != Some(versions.map) {
@@ -1193,7 +1165,6 @@ impl NativeTrainingEngine {
         }
         let mut observation = TrainingObservation {
             progress,
-            events,
             in_combat,
             enemies,
             deck: self.deck_static.clone(),
@@ -1370,7 +1341,6 @@ mod training_tests {
             .reset_split("SILENT", "GRP-97730-3-2", 0)
             .unwrap();
         let mut phases = AHashSet::new();
-        let mut forced = false;
         let mut root_map = None;
         let mut forced_verbs = AHashSet::new();
         for step in 0..2048 {
@@ -1379,9 +1349,9 @@ mod training_tests {
             let public = &frame["public"];
             phases.insert(public["phase"].as_str().unwrap().to_owned());
             let candidates = frame["legal"]["candidates"].as_array().unwrap();
-            let (actions, enemies, events, victory) = match &boundary {
-                TrainingStep::Forced(s) => (&s.candidates, &s.enemies, &s.events, None),
-                TrainingStep::Observed(s) => (&s.candidates, &s.enemies, &s.events, s.victory),
+            let (actions, enemies, victory) = match &boundary {
+                TrainingStep::Forced(s) => (&s.candidates, &s.enemies, None),
+                TrainingStep::Observed(s) => (&s.candidates, &s.enemies, s.victory),
             };
             assert_eq!(actions.len(), candidates.len(), "step {step}");
             assert_eq!(
@@ -1397,16 +1367,9 @@ mod training_tests {
             assert_eq!(enemies.removed, reference.enemies.removed);
             assert_eq!(enemies.encounter, reference.enemies.encounter);
             assert_eq!(victory, public["outcome"]["victory"].as_bool());
-            if forced || candidates.len() == 1 {
-                let expected_events = frame["events"]
-                    .to_string()
-                    .replace(&diagnostic.episode_id, &direct.episode_id);
-                assert_eq!(json!(events).to_string(), expected_events);
-            }
             if victory.is_some() {
                 break;
             }
-            forced = candidates.len() == 1;
             let player = &public["entities"][0];
             match &boundary {
                 TrainingStep::Forced(s) => {

@@ -27,7 +27,6 @@ fn boundary(s: TrainingObservation) -> TrainingStep {
             map_version: s.map.as_ref().map(|map| map.unique_id),
             candidates: s.candidates,
             enemies: s.enemies,
-            events: s.events,
         })
     } else {
         TrainingStep::Observed(s)
@@ -46,9 +45,6 @@ fn forced_opening_has_no_predecessor_or_chunk_boundary() {
             if calls == 36 {
                 s.progress.travel_act = Some(1);
                 s.progress.battles = 1;
-            }
-            if calls == 36 || calls == 100 {
-                s.events = vec![json!({"type":"candidate_executed", "number":calls})];
             }
             if calls < 100 {
                 // No training vocabulary entry for this intermediate entity.
@@ -69,16 +65,6 @@ fn forced_opening_has_no_predecessor_or_chunk_boundary() {
         ([1, 0, 0], [0; 3], 1)
     );
     assert_eq!(view.columns[5].bytes, 8);
-    let commands = unsafe { &(*view.owner).commands };
-    assert!(
-        unsafe { training_evidence_bytes(&view) }
-            >= commands.len() * std::mem::size_of::<ForcedCommand>()
-    );
-    let events = unsafe { &(*view.owner).events };
-    assert_eq!(events.len(), 2);
-    assert_eq!((events[0].0, events[1].0), (35, 99));
-    assert_eq!(events[1].1["number"], 100);
-    assert_eq!(commands.as_slice(), &[[0, 2, 1, 2, 0]; 99]);
     assert_eq!((view.columns[8].bytes, view.columns[9].bytes), (0, 0));
     unsafe { training_drop_frame(&mut view) }
 }
@@ -110,7 +96,7 @@ fn sampled_last_action_keeps_cross_act_progress_and_terminal() {
     assert_eq!(chain.progress.floors, [2, 2, 0]);
     assert_eq!(chain.progress.bosses, [1, 1, 0]);
     assert_eq!(chain.progress.battles, 2);
-    assert_eq!((chain.native_steps, chain.commands.len()), (5, 4));
+    assert_eq!((chain.native_steps, chain.forced_steps), (5, 4));
 }
 
 #[test]
@@ -184,7 +170,7 @@ fn multiple_candidates_are_always_policy_steps() {
         })
         .unwrap();
     assert_eq!(frame.operations, [2, 4]);
-    assert_eq!((chain.native_steps, chain.commands.len()), (0, 0));
+    assert_eq!((chain.native_steps, chain.forced_steps), (0, 0));
 }
 
 #[test]
@@ -208,10 +194,9 @@ fn mandatory_singleton_and_finish_are_two_forced_commands() {
         .unwrap();
     assert_eq!(issued, [None, Some(0), Some(0)]);
     assert_eq!(
-        (chain.native_steps, chain.commands.len(), frame.outcome),
+        (chain.native_steps, chain.forced_steps, frame.outcome),
         (2, 2, 2)
     );
-    assert_eq!(chain.commands, [[0, 4, 1, 2, 0], [0, 2, 1, 2, 0]]);
 }
 
 #[test]
@@ -318,8 +303,6 @@ fn continuity_starts_at_latest_decision_and_respects_visibility_gaps() {
         retained: Default::default(),
         _charge: None,
         frame: Frame::default(),
-        commands: Vec::new(),
-        events: Vec::new(),
         episode: "test".into(),
         version: 1,
         pairs: vec![[7, 1], [1, 3], [5, 9]],
@@ -521,14 +504,13 @@ fn frame_budget_follows_last_published_owner() {
         let mut frame = Frame::default();
         frame.rows.indices.reserve(2048);
         frame.stable.reserve(256);
-        let mut chain = Settlement::new(None, None, 0);
-        chain.commands = vec![[0; 5]; 128];
+        let chain = Settlement::new(None, None, 0);
         chain.publish(frame, &engine)
     };
     let mut view = publish();
     unsafe {
         let bytes = (*view.owner).retained_bytes();
-        assert!(bytes >= 2048 * 4 + 3000 + 128 * 20);
+        assert!(bytes >= 2048 * 4 + 3000);
         let pool = training_pool_new(1, 1, bytes);
         assert!(!pool.is_null());
         assert!(view.charge((*pool).budget(), &AtomicBool::new(false), Duration::ZERO));
@@ -547,7 +529,6 @@ fn frame_budget_follows_last_published_owner() {
         let mut recovered = publish();
         assert!(recovered.charge((*pool).budget(), &AtomicBool::new(false), Duration::ZERO));
         training_pool_close(pool);
-        assert_eq!((*recovered.owner).commands.len(), 128);
         training_drop_frame(&mut recovered);
     }
 }

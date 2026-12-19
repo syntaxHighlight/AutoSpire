@@ -190,7 +190,6 @@ def test_scene_folds_map_and_relations(monkeypatch: pytest.MonkeyPatch) -> None:
 @torch.inference_mode()
 def test_empty_actor_inputs() -> None:
     from kernels import _triton_actor as actor
-    from kernels._triton_cuda import advance_interleaved
 
     empty = torch.empty(0, device="cuda")
     indices = empty.long()
@@ -201,26 +200,15 @@ def test_empty_actor_inputs() -> None:
     assert actor.norm(rows, None, torch.nn.RMSNorm(7).cuda(), torch.bfloat16).shape == (0, 7)
     output = torch.nn.Linear(7, 1).cuda()
     assert actor.decision_log_probs(rows.repeat(1, 2), output, indices, None).shape == (0,)
-    assert advance_interleaved(x.new_empty(3, 0, 14), x).shape == (3, 0, 7)
 
 
 @_CUDA
 @torch.inference_mode()
 def test_strided_actor_inputs_and_bf16_norm() -> None:
     from kernels import _triton_actor as actor
-    from kernels._triton_cuda import advance_interleaved
 
     x = torch.randn((14, 5), device="cuda").T
-    projected = x.unsqueeze(1)
-    initial = x[:, ::2]
     gate, candidate = x.chunk(2, dim=1)
-    positive = torch.where(candidate >= 0, candidate + 0.5, candidate.sigmoid())
-    expected = gate.sigmoid() * positive + (-gate).sigmoid() * initial
-    torch.testing.assert_close(advance_interleaved(projected, initial)[:, 0], expected)
-    with pytest.raises(ValueError, match="float32"):
-        advance_interleaved(projected.bfloat16(), initial)
-    with pytest.raises(ValueError, match="shape"):
-        advance_interleaved(projected[:, :, :-1], initial)
 
     layer = torch.nn.RMSNorm(14, eps=1e-5).cuda()
     bf = x.bfloat16()

@@ -22,25 +22,23 @@ def _rows(
     *,
     offsets_narrow: bool = False,
     indices_narrow: bool = False,
-    positions: tuple[int, ...] | None = None,
 ) -> RecipeRows:
     return RecipeRows(
         row_count=len(offsets) - 1,
         offsets=np.array(offsets, dtype=np.uint16) if offsets_narrow else np.array(offsets, dtype=np.uint32),
         indices=np.array(indices, dtype=np.uint16) if indices_narrow else np.array(indices, dtype=np.uint32),
         coefficients=None if coefficients is None else np.array(coefficients, dtype=np.float32),
-        coefficient_positions=None if positions is None else np.array(positions, dtype=np.uint32),
     )
 
 
 @pytest.mark.parametrize(("offsets_narrow", "indices_narrow"), [(False, False), (True, False), (False, True), (True, True)])
-def test_recipe_rows_slice_preserves_independent_widths_and_sparse_coefficients(
+def test_recipe_rows_slice_preserves_independent_widths_and_coefficients(
     offsets_narrow: bool, indices_narrow: bool,
 ) -> None:
     index = 65535 if indices_narrow else 65536
     rows = _rows(
-        (0, 1, 3, 3, 4), (index, 0, 1, 2), (0.0, -1.5),
-        offsets_narrow=offsets_narrow, indices_narrow=indices_narrow, positions=(0, 2),
+        (0, 1, 3, 3, 4), (index, 0, 1, 2), (0.0, 1.0, -1.5, 1.0),
+        offsets_narrow=offsets_narrow, indices_narrow=indices_narrow,
     )
     assert rows.parts == (rows,)
     assert rows._slice(0, rows.row_count) is rows
@@ -51,13 +49,11 @@ def test_recipe_rows_slice_preserves_independent_widths_and_sparse_coefficients(
     assert middle.indices.dtype == (np.uint16 if indices_narrow else np.uint32)
     assert middle.offsets.tolist() == [1, 3, 3]
     assert middle.indices.tolist() == [0, 1]
-    assert middle.coefficients is not None and middle.coefficients.tolist() == [-1.5]
-    assert middle.coefficient_positions is not None and middle.coefficient_positions.tolist() == [2]
+    assert middle.coefficients is not None and middle.coefficients.tolist() == [1.0, -1.5]
     for parent, child in (
         (rows.offsets, middle.offsets),
         (rows.indices, middle.indices),
         (rows.coefficients, middle.coefficients),
-        (rows.coefficient_positions, middle.coefficient_positions),
     ):
         assert parent is not None and child is not None
         assert np.shares_memory(parent, child)
@@ -67,8 +63,8 @@ def test_recipe_rows_slice_preserves_independent_widths_and_sparse_coefficients(
 def test_segmented_recipe_rows_borrow_leaf_views_across_parts(packed: bool) -> None:
     base = _rows(
         (0, 1, 3, 3, 4, 5), (0, 1, 2, 3, 4),
-        (0.5, -1.0, 0.0, 2.0) if packed else (1.0, 0.5, -1.0, 0.0, 2.0),
-        offsets_narrow=packed, indices_narrow=packed, positions=(1, 2, 3, 4) if packed else None,
+        (1.0, 0.5, -1.0, 0.0, 2.0),
+        offsets_narrow=packed, indices_narrow=packed,
     )
     fresh = _rows((0, 1, 2), (6, 7))
     segmented = SegmentedRecipeRows(
@@ -92,12 +88,6 @@ def test_segmented_recipe_rows_borrow_leaf_views_across_parts(packed: bool) -> N
     assert [part.offsets.tolist() for part in borrowed] == [[3, 3], [1, 2], [3, 4]]
     assert borrowed[2].coefficients is not None
     assert borrowed[2].coefficients.tolist() == [0.0]
-    if packed:
-        assert base.coefficient_positions is not None and weighted.coefficient_positions is not None
-        assert np.shares_memory(base.coefficient_positions, weighted.coefficient_positions)
-        assert weighted.coefficient_positions.tolist() == [1, 2]
-        assert borrowed[2].coefficient_positions is not None
-        assert borrowed[2].coefficient_positions.tolist() == [3]
 
 
 def test_decision_recipes_preserve_sections_relations_and_routes() -> None:

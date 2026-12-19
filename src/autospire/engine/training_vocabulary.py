@@ -59,7 +59,6 @@ orbs_channeled_this_combat melody_wah_this_turn melody_cho_this_turn melody_ki_t
 unblocked_hits_this_turn unblocked_hits_last_player_turn hp_loss_events_this_combat player_turn_number
 """.split()
 _NA_NUMERIC_FIELDS = frozenset(("cost",))
-_UNKNOWN_NUMERIC_FIELDS = frozenset(("cost", "hp", "max_hp", "counter", "effect.amount"))
 _FLAGS = """
 known revealed enabled upgraded x_cost stars_x retain exhaust_on_next_play current visited quest_marker complete
 order_known can_finish can_cancel order_matters repetition_allowed can_skip counter_visible
@@ -186,10 +185,9 @@ def compile_vocabulary(
     for field, transform in numeric.items():
         features.add(f"num:{field}")
         features.add(f"state:{field}:zero")
+        features.add(f"state:{field}:unknown")
         if field in _NA_NUMERIC_FIELDS:
             features.add(f"state:{field}:na")
-        if field in _UNKNOWN_NUMERIC_FIELDS or field.startswith("stats."):
-            features.add(f"state:{field}:unknown")
         if transform.startswith("two_hot:"):
             profile = transform.removeprefix("two_hot:")
             if profile not in _TWO_HOT_ANCHORS:

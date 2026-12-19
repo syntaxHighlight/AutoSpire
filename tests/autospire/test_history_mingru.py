@@ -118,7 +118,6 @@ def test_history_slots_match_independent_scans_with_shared_weights(torch_device:
     ])
     _equal(first.latest, expected[-1])
     _equal(second.latest, model.read_packed((-vectors,))[0][-1])
-    assert model.cache_bytes(torch.float32) == (2 * 3 * 8 + 3 * 8) * 4
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
@@ -157,7 +156,6 @@ def test_mingru_packed_readouts_match_online_ragged_caches(
     assert len(cache.recurrent) == 2
     assert all(state.shape == (3, 16) and state.dtype == torch.float32 for state in cache.recurrent)
     assert cache.latest.dtype == dtype
-    assert model.cache_bytes(dtype) == 2 * 3 * 16 * 4 + 3 * 12 * dtype.itemsize
     _equal(model.read_packed((tokens,))[0][-1], full[-1], atol=tolerance)
     _equal(model.read_packed((shorter,))[0][-1], small[-1], atol=tolerance)
 

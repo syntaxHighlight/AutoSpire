@@ -89,12 +89,9 @@ class HistoryMinGRU(nn.Module):
             if initial_states is None else list(initial_states)
         )
         if episodes and steps and use_actor_kernels(device):
-            from kernels._triton_cuda import advance_interleaved
-
             for index, layer in enumerate(self.layers):
-                sequence = advance_interleaved(policy_linear(layer, sequence.float()), states[index])
-                # Keep only the last step alive in the online cache.
-                states[index] = sequence[:, -1].clone() if steps > 1 else sequence[:, 0]
+                gate, candidate = self._project(layer, sequence)
+                sequence, states[index] = affine_scan_with_carry(gate, candidate, states[index])
             return tuple(states)
         for position in range(steps):
             inputs = sequence[:, position]
@@ -328,10 +325,6 @@ class HistoryEncoder(nn.Module):
             torch.cat((start, readout), dim=0) if length else start
             for readout, length in zip(projected, lengths, strict=True)
         ]
-
-    def cache_bytes(self, dtype: torch.dtype) -> int:
-        carry_bytes = len(self.mingru.layers) * self.slots * self.width * torch.float32.itemsize
-        return carry_bytes + self.slots * self.output_width * dtype.itemsize
 
     def extend_recurrent_caches(self, prefixes: Sequence[RecurrentPrefix]) -> list[CausalCache]:
         by_length: defaultdict[int, list[int]] = defaultdict(list)

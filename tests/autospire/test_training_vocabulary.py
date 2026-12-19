@@ -178,7 +178,7 @@ def test_tier1_enums_and_fields_avoid_unknown_fallbacks(installed: InstalledVoca
     assert len(RELATIONS) == 19
     assert len(LEAF_FOLD_KINDS) == 4
     assert "state:cost:na" in ids and "state:hp:na" not in ids
-    assert "state:cost:unknown" in ids and "state:hp:unknown" in ids and "state:gold:unknown" not in ids
+    assert "state:cost:unknown" in ids and "state:hp:unknown" in ids
     assert "cat:available:true" not in ids and "cat:playable:true" not in ids and "cat:zone:offer" not in ids
 
 

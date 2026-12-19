@@ -95,7 +95,7 @@ def _combine_offsets(parts: Sequence[RecipeRows], row_count: int) -> RecipeUnsig
 
 
 def _combine_coefficients(groups: Sequence[RecipeRows], item_count: int) -> NDArray[np.float32] | None:
-    if len(groups) == 1 and groups[0].coefficient_positions is None:
+    if len(groups) == 1:
         return groups[0].coefficients
     if not any(group.coefficients is not None and group.coefficients.size for group in groups):
         return None
@@ -105,12 +105,7 @@ def _combine_coefficients(groups: Sequence[RecipeRows], item_count: int) -> NDAr
         end = start + group.indices.size
         values = group.coefficients
         if values is not None and values.size:
-            positions = group.coefficient_positions
-            if positions is None:
-                coefficients[start:end] = values
-            else:
-                origin = int(group.offsets[0])
-                coefficients[start + (positions - origin if origin else positions)] = values
+            coefficients[start:end] = values
         start = end
     coefficients.setflags(write=False)
     return coefficients
@@ -222,7 +217,7 @@ def prepare_decision(
             rows = native.rows
         else:
             rows = native_routes.select_rows(decision, encoding._input_arr)
-    if isinstance(rows, RecipeRows) and rows.coefficient_positions is None:
+    if isinstance(rows, RecipeRows):
         entities = PreparedRecipeBatch((rows.row_count,), rows.indices, rows.offsets, rows.coefficients)
     else:
         entities = prepare_recipe_batch((scene_recipe_rows(decision.entities, encoding),))

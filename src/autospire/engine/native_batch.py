@@ -59,7 +59,7 @@ def _dense_csr(
     weights: list[NDArray[np.float32]] = []
     for part in parts:
         values = part.coefficients
-        if (values is None or part.coefficient_positions is not None
+        if (values is None
                 or part.offsets.dtype != np.uint32 or part.indices.dtype != np.uint32 or values.dtype != np.float32
                 or part.offsets.ndim != 1 or part.indices.ndim != 1 or values.ndim != 1
                 or part.offsets.size != part.row_count + 1 or part.row_count < 1
@@ -121,7 +121,7 @@ def describe_history(
     frame or a restored array. Keep compact alive until the slab write returns.
     """
     for part in compact:
-        if part is None or part.coefficient_positions is not None or part.coefficients is None:
+        if part is None or part.coefficients is None:
             return None
         offsets, indices, values = part.offsets, part.indices, part.coefficients
         if (offsets.dtype != np.uint32 or indices.dtype != np.uint32 or values.dtype != np.float32
@@ -151,21 +151,18 @@ def describe_csr(parts: Sequence[RecipeRows]) -> tuple[ct.Array[_Part], int, int
     rows = terms = 0
     weighted = False
     for i, part in enumerate(parts):
-        offsets, indices = part.offsets, part.indices
-        weights, positions = part.coefficients, part.coefficient_positions
+        offsets, indices, weights = part.offsets, part.indices, part.coefficients
         if any(a is not None and (not a.flags.c_contiguous or a.ndim != 1 or not a.dtype.isnative)
-               for a in (offsets, indices, weights, positions)):
+               for a in (offsets, indices, weights)):
             return None
         if (offsets.size != part.row_count + 1 or offsets.dtype not in (np.uint16, np.uint32)
                 or indices.dtype not in (np.uint16, np.uint32)
-                or (weights is not None and weights.dtype != np.float32)
-                or (positions is not None and (positions.dtype != np.uint32 or weights is None
-                                               or positions.size != weights.size))):
+                or (weights is not None and weights.dtype != np.float32)):
             raise RecipeError(f"Invalid native recipe column in part {i}")
         descriptors[i] = _Part(
             offsets.ctypes.data, offsets.itemsize, part.row_count, indices.ctypes.data, indices.itemsize, indices.size,
             weights.ctypes.data if weights is not None else None,
-            positions.ctypes.data if positions is not None else None, weights.size if weights is not None else 0,
+            None, weights.size if weights is not None else 0,
         )
         rows += part.row_count
         terms += indices.size

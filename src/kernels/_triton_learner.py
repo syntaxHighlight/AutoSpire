@@ -101,25 +101,20 @@ def residual_norm(
 
 @triton.jit
 def _pcgrad_tiles(
-    Pol, Diff, Critic, Starts, N, Parts, Coeff, Result, BLOCK: tl.constexpr,
+    Pol, Diff, Critic, N, Parts, Coeff, Result, BLOCK: tl.constexpr,
     REFINE: tl.constexpr = False, ROUNDOFF: tl.constexpr = 2.0**-22,
 ):
-    group = tl.program_id(1)
     tile = tl.program_id(0)
     tiles = tl.num_programs(0)
-    slot = Parts + group * 5 * tiles + tile
+    slot = Parts + tile
     if REFINE:
-        # Only conflicting groups need a second projection.
-        coefficient = tl.load(Coeff + group * 3)
+        # Only conflicting batches need a second projection.
+        coefficient = tl.load(Coeff)
         if coefficient == 0.:
             tl.store(slot, 0.)
             return
     idx = tile * BLOCK + tl.arange(0, BLOCK)
-    if Starts is None:
-        mask = idx < N
-    else:
-        idx += tl.load(Starts + group)
-        mask = idx < tl.load(Starts + group + 1)
+    mask = idx < N
     pol = tl.load(Pol + idx, mask, 0.).to(tl.float32)
     diff = 0. if Diff is None else tl.load(Diff + idx, mask, 0.).to(tl.float32)
     critic = 0. if Critic is None else tl.load(Critic + idx, mask, 0.).to(tl.float32)
@@ -133,11 +128,11 @@ def _pcgrad_tiles(
             tl.store(slot + 3 * tiles, tl.sum(pol * critic, axis=0))
             tl.store(slot + 4 * tiles, tl.sum(critic * critic, axis=0))
     else:
-        residual = diff - tl.load(Coeff + group * 3) * pol
+        residual = diff - tl.load(Coeff) * pol
         if REFINE:
             tl.store(slot, tl.sum(residual * pol, axis=0))
             return
-        projected = residual - tl.load(Coeff + group * 3 + 1) * pol
+        projected = residual - tl.load(Coeff + 1) * pol
         if Result is None:
             # Compute this norm explicitly. Subtracting squared norms is ill-conditioned
             # when the auxiliary gradient is nearly antiparallel to the policy gradient.
@@ -146,7 +141,7 @@ def _pcgrad_tiles(
             resolved = tl.abs(projected) > ROUNDOFF * tl.abs(diff)
             tl.store(slot + tiles, tl.sum(resolved.to(tl.int32), axis=0))
         else:
-            diff = projected * tl.load(Coeff + group * 3 + 2)
+            diff = projected * tl.load(Coeff + 2)
     if Result is not None:
         tl.store(Result + idx, pol + diff + critic, mask)
 
@@ -159,83 +154,78 @@ def _masked_ratio(active, numerator, denominator):
 
 @triton.jit
 def _pcgrad_group(
-    Parts, Coeff, Reports, CriticReports, Cap, Tiles, BLOCK: tl.constexpr, PROJECTED: tl.constexpr,
+    Parts, Coeff, Report, CriticReport, Cap, Tiles, BLOCK: tl.constexpr, PROJECTED: tl.constexpr,
     REFINE: tl.constexpr = False,
 ):
-    group = tl.program_id(0)
     tile = tl.arange(0, BLOCK)
-    base = Parts + group * 5 * Tiles + tile
+    base = Parts + tile
     total = tl.sum(tl.load(base, tile < Tiles, 0.), axis=0)
     if REFINE:
         # Keep the correction separate: adding it to the first coefficient
         # would round away the low bits we are trying to recover.
-        conflict = tl.load(Coeff + group * 3) != 0.
-        pol_sq = tl.load(Coeff + group * 3 + 1)
-        tl.store(Coeff + group * 3 + 1, _masked_ratio(conflict, total, pol_sq))
+        conflict = tl.load(Coeff) != 0.
+        pol_sq = tl.load(Coeff + 1)
+        tl.store(Coeff + 1, _masked_ratio(conflict, total, pol_sq))
         return
-    if CriticReports is not None:
-        tl.store(CriticReports + group * 3, tl.sum(tl.load(base + 3 * Tiles, tile < Tiles, 0.), axis=0))
-        tl.store(CriticReports + group * 3 + 1, total)
-        tl.store(CriticReports + group * 3 + 2, tl.sum(tl.load(base + 4 * Tiles, tile < Tiles, 0.), axis=0))
-    if Reports is not None:
-        report = Reports + group * 5
+    if CriticReport is not None:
+        tl.store(CriticReport, tl.sum(tl.load(base + 3 * Tiles, tile < Tiles, 0.), axis=0))
+        tl.store(CriticReport + 1, total)
+        tl.store(CriticReport + 2, tl.sum(tl.load(base + 4 * Tiles, tile < Tiles, 0.), axis=0))
+    if Report is not None:
         if not PROJECTED:
             pol = tl.sqrt(total)
             diff = tl.sqrt(tl.sum(tl.load(base + Tiles, tile < Tiles, 0.), axis=0))
             dot = tl.sum(tl.load(base + 2 * Tiles, tile < Tiles, 0.), axis=0)
             both = (pol > 1.e-8) & (diff > 1.e-8)
             conflict = (pol > 1.e-8) & (dot < 0.)
-            tl.store(Coeff + group * 3, _masked_ratio(conflict, dot, total))
-            tl.store(Coeff + group * 3 + 1, total)
-            tl.store(Coeff + group * 3 + 2, pol)
-            tl.store(report, _masked_ratio(both, dot, pol * diff))
-            tl.store(report + 1, (both & conflict).to(tl.float32))
-            tl.store(report + 2, _masked_ratio(both, diff, pol))
-            tl.store(report + 4, both.to(tl.float32))
+            tl.store(Coeff, _masked_ratio(conflict, dot, total))
+            tl.store(Coeff + 1, total)
+            tl.store(Coeff + 2, pol)
+            tl.store(Report, _masked_ratio(both, dot, pol * diff))
+            tl.store(Report + 1, (both & conflict).to(tl.float32))
+            tl.store(Report + 2, _masked_ratio(both, diff, pol))
+            tl.store(Report + 4, both.to(tl.float32))
         else:
-            pol = tl.load(Coeff + group * 3 + 2)
+            pol = tl.load(Coeff + 2)
             projected = tl.sqrt(total)
             resolved = tl.sum(tl.load(base + Tiles, tile < Tiles, 0.), axis=0) > 0.
-            active = (pol > 1.e-8) & (projected > 0.) & (resolved | (tl.load(Coeff + group * 3) == 0.))
+            active = (pol > 1.e-8) & (projected > 0.) & (resolved | (tl.load(Coeff) == 0.))
             scale = tl.minimum(1., _masked_ratio(active, Cap * pol, projected))
-            tl.store(Coeff + group * 3 + 2, scale)
-            both = tl.load(report + 4) != 0.
-            tl.store(report + 3, _masked_ratio(both, projected * scale, pol))
+            tl.store(Coeff + 2, scale)
+            both = tl.load(Report + 4) != 0.
+            tl.store(Report + 3, _masked_ratio(both, projected * scale, pol))
 
 
 def pcgrad(
     policy: torch.Tensor, auxiliary: torch.Tensor | None, critic: torch.Tensor | None,
-    cap: float | None, starts: torch.Tensor | None, max_elements: int, report_critic: bool,
+    cap: float | None, report_critic: bool,
 ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
     """Accumulate in FP32, rounding only the final trunk gradient to the input dtype."""
     policy = policy.contiguous()
     auxiliary = None if auxiliary is None else auxiliary.contiguous()
     critic = None if critic is None else critic.contiguous()
+    n = policy.numel()
     block = 2048
-    tiles = max(1, triton.cdiv(max_elements, block))
-    groups = 1 if starts is None else starts.numel() - 1
-    parts = policy.new_empty((groups, 5, tiles), dtype=torch.float32)
-    critic_reports = parts.new_empty((groups, 3)) if report_critic else None
+    tiles = max(1, triton.cdiv(n, block))
+    parts = policy.new_empty((5, tiles), dtype=torch.float32)
+    critic_report = parts.new_empty((3,)) if report_critic else None
     result = torch.empty_like(policy)
-    partial = _pcgrad_tiles[(tiles, groups)]
-    reduce = _pcgrad_group[(groups,)]
+    partial = _pcgrad_tiles[(tiles,)]
+    reduce = _pcgrad_group[(1,)]
     size = triton.next_power_of_2(tiles)
     if auxiliary is not None and cap is not None:
-        coeff = parts.new_empty((groups, 3))
-        reports = parts.new_empty((groups, 5))
-        partial(policy, auxiliary, critic if report_critic else None, starts, max_elements, parts, None, None, block)
-        reduce(parts, coeff, reports, critic_reports, cap, tiles, size, False)
-        partial(policy, auxiliary, None, starts, max_elements, parts, coeff, None, block, REFINE=True, enable_fp_fusion=False)
+        coeff = parts.new_empty((3,))
+        report = parts.new_empty((5,))
+        partial(policy, auxiliary, critic if report_critic else None, n, parts, None, None, block)
+        reduce(parts, coeff, report, critic_report, cap, tiles, size, False)
+        partial(policy, auxiliary, None, n, parts, coeff, None, block, REFINE=True, enable_fp_fusion=False)
         reduce(parts, coeff, None, None, cap, tiles, size, False, REFINE=True)
-        partial(policy, auxiliary, None, starts, max_elements, parts, coeff, None, block, enable_fp_fusion=False)
-        reduce(parts, coeff, reports, None, cap, tiles, size, True)
-        partial(policy, auxiliary, critic, starts, max_elements, parts, coeff, result, block, enable_fp_fusion=False)
+        partial(policy, auxiliary, None, n, parts, coeff, None, block, enable_fp_fusion=False)
+        reduce(parts, coeff, report, None, cap, tiles, size, True)
+        partial(policy, auxiliary, critic, n, parts, coeff, result, block, enable_fp_fusion=False)
     else:
         # No projection: gather Critic statistics and write the sum in one pass.
-        reports = None
-        partial(policy, auxiliary, critic, starts, max_elements, parts, None, result, block)
-        reduce(parts, None, None, critic_reports, cap, tiles, size, False)
-    critic_report = None
-    if critic_reports is not None:
-        critic_report = critic_reports[0] if groups == 1 else critic_reports.sum(0)
-    return result, reports, critic_report
+        report = None
+        partial(policy, auxiliary, critic, n, parts, None, result, block)
+        reduce(parts, None, None, critic_report, cap, tiles, size, False)
+    return result, report, critic_report

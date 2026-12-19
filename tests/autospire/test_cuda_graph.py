@@ -437,7 +437,7 @@ def test_whole_actor_resident_csr(cpu_actor_host: None, monkeypatch: pytest.Monk
     frame = _make_decision([4, 7])
     mixed = replace(frame, entities=RecipeRows(
         2, np.array([0, 0, 3], np.uint16), np.array([1, 2, 6], np.uint16),
-        np.array([0.5, -1], np.float32), np.array([0, 2], np.uint32),
+        np.array([0.5, 1.0, -1.0], np.float32),
     ))
     items = [model.prepare_decision(f, character="SILENT") for f in (mixed, frame, mixed)]
     keys = [0, 1, 2]

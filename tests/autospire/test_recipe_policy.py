@@ -1068,7 +1068,7 @@ def test_repeated_cuda_rows_preserve_pcgrad_and_embedding_gradients() -> None:
 
     def evaluate(use_cuda_gather: bool) -> tuple[torch.Tensor, ...]:
         stats: list[torch.Tensor] = []
-        split = _PCGradSplit.apply(base, 0.2, stats, ((4, True), (4, True)))
+        split = _PCGradSplit.apply(base, 0.2, stats)
         assert isinstance(split, tuple)
         left, right, _ = split
         if use_cuda_gather:
@@ -1127,7 +1127,7 @@ def test_joint_pcgrad_excludes_critic_from_projection_and_reports_scaled_gradien
 
     base = torch.tensor([[2., 3.]], requires_grad=True)
     stats, critic_stats = [], []
-    policy, successor, critic = _PCGradSplit.apply(base, 0.2, stats, (), critic_stats)
+    policy, successor, critic = _PCGradSplit.apply(base, 0.2, stats, critic_stats)
     scaled = _ScaleGrad.apply(critic, 0.5)
     assert scaled.data_ptr() == base.data_ptr()
     torch.autograd.backward(
@@ -1142,7 +1142,7 @@ def test_joint_pcgrad_excludes_critic_from_projection_and_reports_scaled_gradien
 
     # A forced decision in its own batch still receives Critic supervision.
     base.grad = None
-    _, successor, critic = _PCGradSplit.apply(base, 0.2, stats, (), critic_stats)
+    _, successor, critic = _PCGradSplit.apply(base, 0.2, stats, critic_stats)
     (successor.sum() + _ScaleGrad.apply(critic, 0.5).sum()).backward()
     torch.testing.assert_close(base.grad, torch.full_like(base, 0.5))
     torch.testing.assert_close(critic_stats[1], torch.tensor([0., 0., 0.5]))
@@ -1154,16 +1154,19 @@ def test_pcgrad_projection_and_telemetry_are_scale_invariant_for_active_groups(s
 
     policy = torch.tensor([[3., 4.], [5., 0.], [10., 0.], [0., 0.], [3., 4.]]) * scale
     successor = torch.tensor([[-3., -4.], [-3., 4.], [1.5, 0.], [3., 4.], [0., 0.]]) * scale
-    base = torch.zeros_like(policy, requires_grad=True)
+    grads: list[torch.Tensor] = []
     reports: list[torch.Tensor] = []
-    branches = _PCGradSplit.apply(base, 0.2, reports, ((1, True),) * len(base))
-    torch.autograd.backward(branches[:2], (policy, successor))
+    for pol, succ in zip(policy, successor, strict=True):
+        base = torch.zeros_like(pol, requires_grad=True)
+        branches = _PCGradSplit.apply(base, 0.2, reports)
+        torch.autograd.backward(branches[:2], (pol, succ))
+        assert base.grad is not None
+        grads.append(base.grad)
 
     # The antiparallel component vanishes. The oblique vector keeps only y, capped at 1.
     # The aligned vector is already below the cap. Compare in units of the input scale.
-    assert base.grad is not None
     expected = torch.tensor([[3., 4.], [5., 1.], [11.5, 0.], [0., 0.], [3., 4.]])
-    torch.testing.assert_close(base.grad / scale, expected, rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(torch.stack(grads) / scale, expected, rtol=1e-6, atol=1e-6)
     torch.testing.assert_close(torch.stack(reports), torch.tensor([
         [-1., 1., 1., 0., 1.], [-0.6, 1., 1., 0.2, 1.], [1., 0., 0.15, 0.15, 1.],
         [0.] * 5, [0.] * 5,
@@ -1180,10 +1183,14 @@ def test_pcgrad_distinguishes_roundoff_from_orthogonal_signal_at_unequal_scales(
     successor[:, 0] = torch.tensor([-1.5, -0.3, -1.5, -1.5, -1.5000006, -1e-8, 1e-8])
     successor[2:4, 1] = torch.tensor([3e-8, 1.5e-6])
     successor[4, 1] = -1.9999996
-    base = torch.zeros_like(policy, requires_grad=True)
+    grads: list[torch.Tensor] = []
     reports: list[torch.Tensor] = []
-    branches = _PCGradSplit.apply(base, 0.2, reports, ((1, True),) * len(base))
-    torch.autograd.backward(branches[:2], (policy, successor))
+    for pol, succ in zip(policy, successor, strict=True):
+        base = torch.zeros_like(pol, requires_grad=True)
+        branches = _PCGradSplit.apply(base, 0.2, reports)
+        torch.autograd.backward(branches[:2], (pol, succ))
+        assert base.grad is not None
+        grads.append(base.grad)
 
     # Resolve even a y component below one ULP of x. The reporting threshold
     # does not permit a weak opposing gradient to push against the policy.
@@ -1192,7 +1199,7 @@ def test_pcgrad_distinguishes_roundoff_from_orthogonal_signal_at_unequal_scales(
     # For the oblique policy, keep both components of the capped (-4, 3) direction.
     expected[4, :2] += torch.tensor([-8e-8, 6e-8])
     expected[6, 0] *= 1.2
-    torch.testing.assert_close(base.grad, expected, rtol=1e-6, atol=0.)
+    torch.testing.assert_close(torch.stack(grads), expected, rtol=1e-6, atol=0.)
     stats = torch.stack(reports)
     torch.testing.assert_close(stats[:5, 3], torch.tensor([0., 0., 0.1, 0.2, 0.2]), rtol=1e-6, atol=0.)
     torch.testing.assert_close(stats[5:], torch.zeros(2, 5))

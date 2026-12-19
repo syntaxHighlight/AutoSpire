@@ -148,33 +148,15 @@ def _same_window(
 
 
 def _coefficient_values(part: RecipeRows) -> NDArray[np.float32]:
-    if part.coefficient_positions is None and part.coefficients is not None:
+    if part.coefficients is not None:
         return part.coefficients
-    values = np.ones(part.indices.size, dtype=np.float32)
-    if part.coefficient_positions is not None:
-        assert part.coefficients is not None
-        values[part.coefficient_positions - part.offsets[0]] = part.coefficients
-    return values
+    return np.ones(part.indices.size, dtype=np.float32)
 
 
 def _same_coefficients(left: RecipeRows, right: RecipeRows) -> bool:
     if left.coefficients is None and right.coefficients is None:
         return True
-    if left.coefficient_positions is not None and right.coefficient_positions is not None:
-        assert left.coefficients is not None and right.coefficients is not None
-        if left.coefficients.size != right.coefficients.size:
-            return False
-        if not left.coefficients.size:
-            return True
-        if not np.array_equal(left.coefficients, right.coefficients):
-            return False
-        left_origin = int(left.offsets[0])
-        right_origin = int(right.offsets[0])
-        left_pos = left.coefficient_positions - left_origin if left_origin else left.coefficient_positions
-        right_pos = right.coefficient_positions - right_origin if right_origin else right.coefficient_positions
-        return bool(np.array_equal(left_pos, right_pos))
-    if (left.coefficient_positions is None and right.coefficient_positions is None
-            and left.coefficients is not None and right.coefficients is not None):
+    if left.coefficients is not None and right.coefficients is not None:
         return bool(np.array_equal(left.coefficients, right.coefficients))
     return False
 
@@ -182,8 +164,7 @@ def _same_coefficients(left: RecipeRows, right: RecipeRows) -> bool:
 def _different_positions(left: RecipeRows, right: RecipeRows) -> Sequence[int]:
     if left is right or (_same_window(left.offsets, right.offsets)
                          and _same_window(left.indices, right.indices)
-                         and _same_window(left.coefficients, right.coefficients)
-                         and _same_window(left.coefficient_positions, right.coefficient_positions)):
+                         and _same_window(left.coefficients, right.coefficients)):
         return ()
     if left.row_count == 1:
         if not np.array_equal(left.indices, right.indices):

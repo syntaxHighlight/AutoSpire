@@ -50,10 +50,10 @@ def _rows(*indices: int) -> RecipeRows:
                       np.array(indices, dtype=np.uint32), None)
 
 
-def test_csr_sliced_sparse_weights_and_retained_batch() -> None:
+def test_csr_sliced_dense_weights_and_retained_batch() -> None:
     source = RecipeRows(
         4, np.array([0, 1, 1, 3, 4], np.uint16), np.array([3, 5, 6, 9], np.uint16),
-        np.array([1.5, 0, -1], np.float32), np.array([0, 2, 3], np.uint32),
+        np.array([1.5, 1.0, 0.0, -1.0], np.float32),
     )
     deck = _rows(70000, 2)
     old = prepare_recipe_batch((source._slice(1, 3), _rows(), deck))

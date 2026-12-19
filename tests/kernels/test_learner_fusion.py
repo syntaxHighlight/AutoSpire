@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from autospire.torch_model.recipe_policy import _split_pcgrad
+from autospire.torch_model.recipe_policy import _PCGradSplit
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
@@ -78,27 +78,18 @@ def test_long_residual_norm_weight_gradient_against_fp64_sum(dtype: torch.dtype)
 @pytest.mark.parametrize("cap", [0., 0.2, 4.])
 def test_cuda_pcgrad_projection_and_stats_match_unfused(monkeypatch: pytest.MonkeyPatch, cap: float) -> None:
     torch.manual_seed(197)
-    # The first group is empty, decision 3 has no successor. No policy signal on 2,
-    # no auxiliary on 4. The last group spans multiple tiles and conflicts.
-    starts = (0, 47, 50, 131, 136, 2897)
-    actor = [1, 2, 3, 4, 5]
-    successor = [1, 2, 4, 5]
-    policy = torch.randn(67, starts[-1], device="cuda").T
-    policy[47:50].zero_()
-    auxiliary = torch.randn_like(policy)
-    auxiliary[:47] += policy[:47]
-    auxiliary[50:136].zero_()
-    auxiliary[136:] -= policy[136:]
+    policy = torch.randn(67, 2897, device="cuda").T
+    auxiliary = torch.randn_like(policy) - policy
 
     def backward(fused: bool) -> tuple[torch.Tensor, torch.Tensor]:
         monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1" if fused else "0")
         stats: list[torch.Tensor] = []
-        output = torch.zeros(starts[-1] + 31, 67, device="cuda", requires_grad=True)
-        branches = _split_pcgrad(output, cap, stats, (1, 2, 3, 4, 5), actor, successor, starts)
+        output = torch.zeros_like(policy, requires_grad=True)
+        branches = _PCGradSplit.apply(output, cap, stats)
         torch.autograd.backward(branches[:2], (policy, auxiliary))
         assert output.grad is not None
-        assert len(stats) == len(successor)
-        return output.grad, torch.stack(stats)
+        assert len(stats) == 1
+        return output.grad, stats[0]
 
     reference = backward(False)
     actual = backward(True)
@@ -109,13 +100,16 @@ def test_cuda_pcgrad_projects_antiparallel_gradients_across_scales(monkeypatch: 
     monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
     scales = torch.tensor([1.e-8, 1.e-7, 1., 1.e3], device="cuda")[:, None]
     policy = scales * torch.tensor([[3., 4.]], device="cuda")
-    output = torch.zeros_like(policy, requires_grad=True)
+    grads: list[torch.Tensor] = []
     stats: list[torch.Tensor] = []
-    branches = _split_pcgrad(output, 0.2, stats, (1, 2, 3), range(4), range(4), (0, 1, 2, 3, 4))
-    torch.autograd.backward(branches[:2], (policy, -policy))
+    for pol in policy:
+        output = torch.zeros_like(pol, requires_grad=True)
+        branches = _PCGradSplit.apply(output, 0.2, stats)
+        torch.autograd.backward(branches[:2], (pol, -pol))
+        assert output.grad is not None
+        grads.append(output.grad)
 
-    assert output.grad is not None
-    torch.testing.assert_close(output.grad / scales, policy / scales, rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(torch.stack(grads) / scales, policy / scales, rtol=1e-6, atol=1e-6)
     expected = torch.tensor([-1., 1., 1., 0., 1.], device="cuda")
     torch.testing.assert_close(torch.stack(stats), expected.expand(4, -1), rtol=1e-6, atol=1e-6)
 
@@ -128,44 +122,45 @@ def test_cuda_pcgrad_unequal_scales_preserve_resolvable_orthogonal_directions(mo
     successor = torch.zeros_like(policy)
     successor[:, 0] = torch.tensor([-1.5, -0.3, -1.5, -1.5, -1e-8, 1e-8], device="cuda")
     successor[2:4, -1] = torch.tensor([3e-8, 1.5e-6], device="cuda")
-    output = torch.zeros_like(policy, requires_grad=True)
+    grads: list[torch.Tensor] = []
     stats: list[torch.Tensor] = []
-    branches = _split_pcgrad(output, 0.2, stats, tuple(range(1, 6)), range(6), range(6), tuple(range(7)))
-    torch.autograd.backward(branches[:2], (policy, successor))
+    for pol, succ in zip(policy, successor, strict=True):
+        output = torch.zeros_like(pol, requires_grad=True)
+        branches = _PCGradSplit.apply(output, 0.2, stats)
+        torch.autograd.backward(branches[:2], (pol, succ))
+        assert output.grad is not None
+        grads.append(output.grad)
 
     expected = policy.clone()
     expected[2:4, -1] = torch.tensor([3e-8, 6e-8], device="cuda")
     expected[5, 0] *= 1.2
-    torch.testing.assert_close(output.grad, expected, rtol=1e-6, atol=0.)
+    torch.testing.assert_close(torch.stack(grads), expected, rtol=1e-6, atol=0.)
     torch.testing.assert_close(torch.stack(stats)[:, 3], torch.tensor([0., 0., 0.1, 0.2, 0., 0.], device="cuda"),
                                rtol=1e-6, atol=0.)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
-@pytest.mark.parametrize("stops,has_policy,has_successor,cap", [
-    ((), True, True, 0.2),
-    ((1, 2), True, True, 0.2),
-    ((), True, True, None),
-    ((), True, False, 0.2),
-    ((), False, False, None),
+@pytest.mark.parametrize("has_policy,has_successor,cap", [
+    (True, True, 0.2),
+    (True, True, None),
+    (True, False, 0.2),
+    (False, False, None),
 ])
 def test_cuda_pcgrad_critic_reductions_and_trunk_sum(
-    monkeypatch: pytest.MonkeyPatch, dtype: torch.dtype, stops: tuple[int, ...],
+    monkeypatch: pytest.MonkeyPatch, dtype: torch.dtype,
     has_policy: bool, has_successor: bool, cap: float | None,
 ) -> None:
     torch.manual_seed(720)
-    starts = (0, 47, 82, 1029)
-    policy = torch.randn(67, starts[-1], device="cuda").T.to(dtype)
+    policy = torch.randn(67, 1029, device="cuda").T.to(dtype)
     auxiliary = torch.randn_like(policy) - policy
-    auxiliary[47:82].zero_()
     critic = torch.randn_like(policy) + policy * 0.5
     active = (has_policy, has_successor, True)
 
     def backward(fused: bool) -> tuple[torch.Tensor, list[torch.Tensor], torch.Tensor]:
         monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1" if fused else "0")
-        output = torch.zeros(starts[-1] + 7, 67, device="cuda", dtype=dtype if fused else torch.float32, requires_grad=True)
+        output = torch.zeros_like(policy, dtype=dtype if fused else torch.float32, requires_grad=True)
         stats, critic_stats = [], []
-        branches = _split_pcgrad(output, cap, stats, stops, range(3), (0, 2) if has_successor else (), starts, critic_stats)
+        branches = _PCGradSplit.apply(output, cap, stats, critic_stats)
         if fused:
             monkeypatch.setattr("kernels.torch_device.copy_from_host_", lambda *_: pytest.fail("PCGrad uploaded in backward"))
             monkeypatch.setattr(torch.Tensor, "dot", lambda *_: pytest.fail("unfused Critic dot"))

@@ -215,25 +215,6 @@ def _trace_affine_fwd_kernel(
         tl.store(final_ptr + s_idx, h, mask=mask)
 
 
-def advance_interleaved(projected: torch.Tensor, initial: torch.Tensor) -> torch.Tensor:
-    """Scan [batch, time, gate | candidate] directly without materializing either half."""
-    if projected.dtype != torch.float32 or initial.dtype != torch.float32:
-        raise ValueError("interleaved scan requires float32 projections and carry")
-    batch, steps, twice_width = projected.shape
-    if twice_width % 2 or initial.shape != (batch, twice_width // 2):
-        raise ValueError("interleaved projection shape must match the carry")
-    width = twice_width // 2
-    hidden = projected.new_empty((batch, steps, width), dtype=torch.float32)
-    if not hidden.numel():
-        return hidden
-    projected = projected.contiguous()
-    _trace_affine_fwd_kernel[(batch, triton.cdiv(width, 128))](
-        projected, projected[..., width:], initial.contiguous(), hidden, None, None,
-        steps, width, BLOCK_D=128, INTERLEAVED=True,
-    )
-    return hidden
-
-
 @triton.jit
 def _trace_affine_bwd_kernel(
     g_ptr, c_ptr, s_ptr, h_ptr, dh_ptr, dfinal_ptr,

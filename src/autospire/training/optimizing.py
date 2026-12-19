@@ -230,10 +230,11 @@ class CompanionAdamW(Optimizer):
                     denom = torch._foreach_sqrt(v)
                 torch._foreach_add_(denom, eps)
                 torch._foreach_mul_(params, 1.0 - lr * decay)
-                updates = torch._foreach_div(m, denom)
-                if dtype != torch.float32:
-                    updates = tuple(u.to(dtype) for u in updates)
-                torch._foreach_add_(params, updates, alpha=-step_size)
+                if dtype == torch.float32:
+                    torch._foreach_addcdiv_(params, m, denom, value=-step_size)
+                else:
+                    updates = tuple(u.to(dtype) for u in torch._foreach_div(m, denom))
+                    torch._foreach_add_(params, updates, alpha=-step_size)
         return loss
 
 
