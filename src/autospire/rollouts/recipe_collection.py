@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -15,7 +15,7 @@ from pathlib import Path
 from random import Random
 from time import perf_counter
 from types import TracebackType
-from typing import Protocol, Self, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
 from uuid import uuid4
 
 from autospire.critic_inputs import CriticInputs
@@ -35,7 +35,6 @@ from autospire.json_types import JSONObject
 from autospire.recipe_wire import (
     ExecutionProgress,
     RecipeContinuity,
-    RecipeWireReply,
     RecipeWireSuccessor,
 )
 from autospire.recipes import DecisionRecipes, RecipeError, RecipeVocabulary
@@ -48,21 +47,23 @@ from autospire.representation.recipe_steps import (
 from autospire.representation.scene_layout import SceneLayout
 from autospire.rng import NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts.qualification import (
-    GrpoGroupPlan,
-    GrpoSlot,
-    GrpoSlotReport,
+    GroupPlan,
+    GroupSlot,
+    SlotReport,
     online_policy_seed,
     qualified_scores,
 )
 from autospire.rollouts.trajectory import (
     ArchiveOutcome,
-    ArchiveScoreTarget,
     LiveArchiveError,
     NativeMilestones,
     native_progress_score,
     native_score,
 )
 from autospire.training.critic_credit import CriticCreditStep
+
+if TYPE_CHECKING:
+    from autospire.torch_model.recipe_runtime import RecipeActor
 
 type RecipeSample = tuple[int, float] | tuple[int, float, PreparedRecipeDecision]
 
@@ -100,27 +101,36 @@ class RecipeEpisode:
     ascension: int
     policy_id: str
     critic_inputs: tuple[CriticInputs | None, ...] | None = None
-    critic_move_vocabulary_id: str | None = None
-    critic_move_count: int = 0
     critic_credit: tuple[CriticCreditStep, ...] | None = None
     native_trajectory: object | None = field(default=None, repr=False, compare=False)
-
-    def score(self, target: ArchiveScoreTarget = ArchiveScoreTarget.REMAINING_PROGRESS) -> float | None:
-        return native_score(target, self.outcome, self.progress, self.ascension)
 
 
 @dataclass(frozen=True, slots=True)
 class RecipeGroupResult:
     manifest: JSONObject
-    reports: tuple[GrpoSlotReport, ...]
+    reports: tuple[SlotReport, ...]
     episodes: tuple[RecipeEpisode | None, ...]
     scores: tuple[float, ...] | None
 
 
 @dataclass(frozen=True, slots=True)
+class RecipeRoundResult:
+    groups: tuple[RecipeGroupResult, ...]
+    native_stats: JSONObject
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationRun:
+    run_id: str
+    outcome: ArchiveOutcome
+    progress: NativeMilestones | None
+    ascension: int
+
+
+@dataclass(frozen=True, slots=True)
 class RecipeEvaluation:
     manifest: JSONObject
-    episodes: tuple[RecipeEpisode | None, ...]
+    runs: tuple[EvaluationRun | None, ...]
 
 
 @dataclass(slots=True)
@@ -156,9 +166,10 @@ class _Ledger:
     """Commit one policy step at each native boundary after the opening."""
 
     def __init__(
-        self, current: DecisionRecipes, *, native_opening: RecipeWireSuccessor, audit: bool = False,
+        self, opening: RecipeWireSuccessor, vocabulary: RecipeVocabulary, *, audit: bool = False,
         collect_critic_inputs: bool = False, record_steps: bool = True, character: str | None = None,
     ) -> None:
+        self._vocabulary = vocabulary
         self.character = character
         self.native_steps = self.native_forced_steps = 0
         self.seen: set[str] = set()
@@ -169,15 +180,13 @@ class _Ledger:
         self.critic_credit: list[CriticCreditStep] | None = [] if collect_critic_inputs else None
         self._battle = 0
         self._score_before = 0.0
-        self.current_critic_inputs: CriticInputs | None = None
+        self.current_critic_inputs = opening.critic_inputs
         self.substantive = 0
         self.progress = _Progress()
         self.outcome: ArchiveOutcome | None = None
         self.evidence: list[JSONObject] | None = [] if audit else None
         self.timings: defaultdict[str, float] = defaultdict(float)
-        if native_opening.recovered_from is not None:
-            raise RecipeError("Native recipe start has recovered execution")
-        self._advance(current, native_opening)
+        self._advance(opening, None)
 
     @property
     def count(self) -> int:
@@ -186,14 +195,13 @@ class _Ledger:
     def trace(self, trace: CommandTrace) -> None:
         self.timings["native_response_bytes"] += trace.response_bytes
         self.timings["native_round_trip_ms"] += trace.round_trip_ms
-        self.timings["native_decode_ms"] += trace.response_decode_ms
-        self.timings["native_request_encode_ms"] += trace.request_encode_ms
         if trace.native is not None:
             for name, value in trace.native.items():
-                if (name.startswith("recipe_") or name == "public_columns_ms") and isinstance(value, (int, float)):
+                if isinstance(value, (int, float)):
                     self.timings["native_" + name] += value
 
-    def _advance(self, after: DecisionRecipes, receipt: RecipeWireSuccessor) -> None:
+    def _advance(self, receipt: RecipeWireSuccessor, previous: DecisionRecipes | None) -> None:
+        after = receipt.bind(self._vocabulary, previous, privileged=self.critic_inputs is not None)
         assert after.routes is not None
         choices = len(after.routes.actions)
         if choices == 1 or bool(choices) != (receipt.victory is None):
@@ -249,23 +257,21 @@ class _Ledger:
             assert credit is not None
             self.critic_credit.append(credit)
 
-    def commit(
-        self, after: DecisionRecipes, receipt: RecipeWireSuccessor, continuity: RecipeContinuity | None,
-        sample: RecipeSample, sequence: int,
-    ) -> None:
+    def commit(self, receipt: RecipeWireSuccessor, sample: RecipeSample, sequence: int) -> None:
         before = self.current
-        if after.revision in self.seen or receipt.recovered_from is not None or receipt.run_start is not None:
+        if receipt.decision.revision in self.seen:
             raise RecipeError("Recipe action has no unique direct successor in this run")
         credit = None
         if self._record_steps and self.critic_credit is not None:
             credit = CriticCreditStep(self._score_before, ("combat", 1) in before.sections, self._battle)
-        self._advance(after, receipt)
+        self._advance(receipt, before)
         self.substantive += 1
         if self._record_steps:
-            self._record(before, sample, continuity, credit)
+            self._record(before, sample, receipt.continuity, credit)
+        self.current_critic_inputs = receipt.critic_inputs
         if self.evidence is not None:
             self.evidence.append({
-                "before": before.revision, "after": after.revision, "sequence": sequence,
+                "before": before.revision, "after": self.current.revision, "sequence": sequence,
                 "route": sample[0], "behavior_logp": sample[1],
             })
 
@@ -285,7 +291,7 @@ class _Ledger:
         row["last_verified_native_step"] = {"revision": self.count, "native_revision": self.current.revision}
 
     def episode(
-        self, run_id: str, ascension: int, policy_id: str, critic: tuple[str, int] | None, trajectory: BorrowedTrajectory,
+        self, run_id: str, ascension: int, policy_id: str, trajectory: BorrowedTrajectory,
     ) -> RecipeEpisode:
         assert self.outcome is not None
         logps = trajectory.logps(self.steps)
@@ -293,10 +299,9 @@ class _Ledger:
             self.audit_behavior()
             if logps != tuple(self.logps):
                 raise RecipeError("Native trajectory disagrees with sampled behavior")
-        move_id, count = critic or (None, 0)
         return RecipeEpisode(
             run_id, tuple(self.steps), logps, self.outcome, self.progress.total(), ascension, policy_id,
-            None if self.critic_inputs is None else tuple(self.critic_inputs), move_id, count,
+            None if self.critic_inputs is None else tuple(self.critic_inputs),
             None if self.critic_credit is None else tuple(self.critic_credit), trajectory,
         )
 
@@ -304,29 +309,21 @@ class _Ledger:
 def _opening_ledger(
     opening: StartedRecipeRun, vocabulary: RecipeVocabulary, *, audit: bool, critic_inputs: bool, record_steps: bool,
 ) -> _Ledger:
-    initial, = opening.body.successors
-    current, _ = initial._bind(vocabulary, None)
     ledger = _Ledger(
-        current, audit=audit, collect_critic_inputs=critic_inputs, record_steps=record_steps,
-        character=opening.effective.character, native_opening=initial,
+        opening.successor, vocabulary, audit=audit, collect_critic_inputs=critic_inputs,
+        record_steps=record_steps, character=opening.effective.character,
     )
     ledger.trace(opening.trace)
     return ledger
 
 
 def _settle_reply(
-    body: RecipeWireReply, vocabulary: RecipeVocabulary, ledger: _Ledger, sample: RecipeSample,
-    sequence: int, move_count: int,
+    reply: EngineReply, ledger: _Ledger, sample: RecipeSample,
     budget: int, prepare_root: PrepareRoot | None,
 ) -> tuple[float, tuple[str, str | None] | None, PreparedRoot | None]:
     started = perf_counter()
-    successor, = body.successors
-    after, proof = successor._bind(vocabulary, ledger.current)
-    critic_inputs = body.bind_critic_inputs(
-        vocabulary, after, requested=ledger.critic_inputs is not None, move_count=move_count,
-    )
-    ledger.commit(after, successor, proof, sample, sequence)
-    ledger.current_critic_inputs = critic_inputs
+    ledger.trace(reply.trace)
+    ledger.commit(reply.successor, sample, reply.trace.sequence)
     elapsed = _milliseconds(started)
     if ledger.outcome is not None:
         return elapsed, ("terminal", None), None
@@ -355,7 +352,7 @@ def _validate_sample(decision: DecisionRecipes, sample: RecipeSample) -> None:
 
 
 async def _play(
-    session: RustEngineSession, ledger: _Ledger, vocabulary: RecipeVocabulary, run_id: str,
+    session: RustEngineSession, ledger: _Ledger, run_id: str,
     budget: int, choose: RecipeChooser, seed_for: Callable[[int], int],
     *, host_executor: ThreadPoolExecutor | None = None,
 ) -> tuple[str, str | None]:
@@ -377,11 +374,7 @@ async def _play(
     prepared = None
 
     def settle(reply: EngineReply) -> tuple[float, tuple[str, str | None] | None, PreparedRoot | None]:
-        ledger.trace(reply.trace)
-        return _settle_reply(
-            reply.body, vocabulary, ledger, sample, reply.trace.sequence,
-            session.critic_move_count, budget, prepare_root,
-        )
+        return _settle_reply(reply, ledger, sample, budget, prepare_root)
 
     while ledger.substantive < budget:
         started = perf_counter()
@@ -465,7 +458,6 @@ class RecipeCollector:
         self.concurrency = concurrency
         self._pool = EnginePool(options, concurrency)
         self._catalog: InstalledVocabulary | None = None
-        self._round_stats: JSONObject = {}
         self._catalog_lock = asyncio.Lock()
         self._collect_critic_inputs = critic_inputs
         self._critic_move_vocabulary: tuple[str, int] | None = None
@@ -473,7 +465,7 @@ class RecipeCollector:
         self._host_executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="autospire-rollout")
 
     def native_stats(self) -> JSONObject:
-        return self._round_stats or dict(self._pool.native_stats())
+        return dict(self._pool.native_stats())
 
     async def __aenter__(self) -> Self:
         return self
@@ -500,25 +492,14 @@ class RecipeCollector:
             finally:
                 await lease.release(reuse=retained)
 
-    async def prepare_grpo(
-        self, seed: str, group_size: int, *, policy_id: str, policy_seed: int = 0,
-        score_target: ArchiveScoreTarget = ArchiveScoreTarget.REMAINING_PROGRESS,
-        target: RunTarget | None = None,
-    ) -> GrpoGroupPlan:
-        plan, = await self.prepare_grpo_round(
-            [(seed, target)], group_size, policy_id=policy_id, policy_seed=policy_seed, score_target=score_target,
-        )
-        return plan
-
-    async def prepare_grpo_round(
+    async def prepare_round(
         self, openings: Sequence[tuple[str, RunTarget | None]], group_size: int, *, policy_id: str, policy_seed: int = 0,
-        score_target: ArchiveScoreTarget = ArchiveScoreTarget.REMAINING_PROGRESS,
-    ) -> list[GrpoGroupPlan]:
+    ) -> list[GroupPlan]:
         """Freeze every group in input order with a single session lease."""
         if not openings:
-            raise CollectionError("GRPO requires at least one opening")
+            raise CollectionError("A round requires at least one opening")
         if type(group_size) is not int or group_size < 2:
-            raise CollectionError("GRPO requires at least two original slots")
+            raise CollectionError("A fixed group requires at least two original slots")
         await self.load_catalog()
         lease = await self._pool.acquire()
         retained = False
@@ -526,8 +507,8 @@ class RecipeCollector:
             plans = []
             for seed, target in openings:
                 effective = await lease.session.probe_start(seed, target=target)
-                plans.append(GrpoGroupPlan.create(
-                    effective, policy_id=policy_id, group_size=group_size, policy_seed=policy_seed, score_target=score_target,
+                plans.append(GroupPlan.create(
+                    effective, policy_id=policy_id, group_size=group_size, policy_seed=policy_seed,
                 ))
             retained = True
             return plans
@@ -562,7 +543,7 @@ class RecipeCollector:
     async def _capture_recipe(
         self, *, vocabulary: RecipeVocabulary, seed: str, run_id: str, policy_id: str,
         choose: RecipeChooser, finish: Callable[[str], None] | None, seed_for: Callable[[int], int],
-        budget: int, plan: GrpoGroupPlan | None, debug_validation: bool = False,
+        budget: int, debug_validation: bool = False,
         diagnostic: bool = False, target: RunTarget | None = None,
     ) -> _Attempt:
         started = perf_counter()
@@ -578,10 +559,9 @@ class RecipeCollector:
                     seed, vocabulary, critic_inputs=self._collect_critic_inputs, target=target,
                 )
                 session = lease.session
-                critic = self._register_critic_vocabulary(session) if self._collect_critic_inputs else None
+                if self._collect_critic_inputs:
+                    self._register_critic_vocabulary(session)
                 effective = opening.effective
-                if plan is not None and effective != plan.start:
-                    raise CollectionError("Native recipe start disagrees with the GRPO plan")
                 row.update(
                     seed=effective.seed, character=effective.character, ascension=effective.ascension,
                     reuse_started=opening.reused,
@@ -591,13 +571,10 @@ class RecipeCollector:
                     critic_inputs=self._collect_critic_inputs, record_steps=not diagnostic or debug_validation,
                 )
                 try:
-                    ledger.current_critic_inputs = opening.body.bind_critic_inputs(
-                        vocabulary, ledger.current, requested=self._collect_critic_inputs, move_count=session.critic_move_count,
-                    )
                     if not diagnostic:
                         session.begin_trajectory()
                     stop, detail = await _play(
-                        session, ledger, vocabulary, run_id, budget, choose, seed_for, host_executor=self._host_executor,
+                        session, ledger, run_id, budget, choose, seed_for, host_executor=self._host_executor,
                     )
                     if debug_validation and (diagnostic or stop != "terminal"):
                         ledger.audit_behavior()
@@ -605,7 +582,7 @@ class RecipeCollector:
                     stop, detail = "interrupted", str(error)
                 row.update(stop=stop, failure=detail)
                 if stop == "terminal" and not diagnostic:
-                    result.run = ledger.episode(run_id, effective.ascension, policy_id, critic, session.take_trajectory())
+                    result.run = ledger.episode(run_id, effective.ascension, policy_id, session.take_trajectory())
                 retained = stop != "interrupted" and session.can_reuse
             finally:
                 await lease.release(reuse=retained)
@@ -659,160 +636,117 @@ class RecipeCollector:
         started = perf_counter()
         completed_runs = 0
 
-        async def capture(lane: int, work: Sequence[_ScheduledSeed]) -> list[_Attempt]:
+        ordered: list[EvaluationRun | None] = [None] * len(seeds) if not diagnostic else []
+
+        async def capture(lane: int, work: Sequence[_ScheduledSeed]) -> list[JSONObject]:
             nonlocal completed_runs
-            attempts = []
+            rows = []
             for number, job in enumerate(work):
                 async with credits if credits is not None else nullcontext():
                     result = await self._capture_recipe(
                         vocabulary=vocabulary, seed=job.seed, run_id=_identifier(), policy_id=policy_id,
                         choose=choose, finish=finish,
                         seed_for=partial(online_policy_seed, policy_seed, job.policy_lane, job.policy_episode, job.seed),
-                        budget=decision_budget, plan=None,
+                        budget=decision_budget,
                         debug_validation=debug_validation, diagnostic=diagnostic, target=target,
                     )
                 result.row.update(lane=lane, episode=number + 1)
-                attempts.append(result)
+                rows.append(result.row)
+                if result.run is not None:
+                    ordered[job.position] = EvaluationRun(
+                        result.run.run_id, result.run.outcome, result.run.progress, result.run.ascension,
+                    )
+                # Release borrowed frames before this lane admits the next run.
+                del result
                 if on_run_finished is not None:
                     completed_runs += 1
                     on_run_finished(completed_runs)
-            return attempts
+            return rows
 
         async with asyncio.TaskGroup() as tasks:
             lanes = [tasks.create_task(capture(lane, work)) for lane, work in enumerate(schedule, 1)]
-        attempts = [item for lane in lanes for item in lane.result()]
-        manifest = _manifest(attempts, started, policy_id, vocabulary, self.options.rng_mode)
+        rows = (row for lane in lanes for row in lane.result())
+        manifest = _manifest(rows, started, policy_id, vocabulary, self.options.rng_mode)
         manifest.update(seeds=list(seeds), lanes=[
-            {"lane": number + 1, "episodes": [item.row for item in lane.result()]} for number, lane in enumerate(lanes)
+            {"lane": number + 1, "episodes": list(lane.result())} for number, lane in enumerate(lanes)
         ])
         _write_json(output / "summary.json", manifest)
-        if diagnostic:
-            return RecipeEvaluation(manifest, ())
-        ordered: list[RecipeEpisode | None] = [None] * len(attempts)
-        for lane, work in zip(lanes, schedule, strict=True):
-            for result, job in zip(lane.result(), work, strict=True):
-                ordered[job.position] = result.run
         return RecipeEvaluation(manifest, tuple(ordered))
 
     async def collect_recipe_round(
-        self, outputs_and_plans: Sequence[tuple[Path, GrpoGroupPlan]], *, vocabulary: RecipeVocabulary,
-        decision_budget: int, policy_id: str, choose: RecipeChooser, finish: Callable[[str], None] | None = None,
+        self, outputs_and_plans: Sequence[tuple[Path, GroupPlan]], *, vocabulary: RecipeVocabulary,
+        decision_budget: int, policy_id: str, actor: RecipeActor,
         rollout_concurrency: int | None = None, debug_validation: bool = False,
-        on_producer_count: Callable[[int], None] | None = None,
         on_slot_finished: Callable[[int], None] | None = None,
         write_summary: Callable[[Path, JSONObject], None] = _write_json,
-    ) -> tuple[RecipeGroupResult, ...]:
+    ) -> RecipeRoundResult:
+        from .native_round import capture
+
         if (not outputs_and_plans or type(decision_budget) is not int or decision_budget <= 0
                 or rollout_concurrency is not None and (type(rollout_concurrency) is not int or rollout_concurrency <= 0)):
             raise CollectionError("Recipe round needs frozen plans and a positive collection budget")
-        await self.load_catalog()
-        slots = [slot for _, plan in outputs_and_plans for slot in plan.slots]
-        if len({slot.run_id for slot in slots}) != len(slots):
+        catalog = await self.load_catalog()
+        if vocabulary.message.vocabulary_id != catalog.vocabulary_id or vocabulary.table_size != catalog.plan.table_size:
+            raise CollectionError("Recipe round belongs to a different vocabulary")
+        plans = [plan for _, plan in outputs_and_plans]
+        slots = [slot for plan in plans for slot in plan.slots]
+        run_ids = {slot.run_id for slot in slots}
+        if len(run_ids) != len(slots):
             raise CollectionError("Recipe round requires distinct original run identities")
-        concurrency = min(rollout_concurrency or self.concurrency, self.concurrency, len(slots))
         for output, plan in outputs_and_plans:
             if (plan.start.rng_mode != self.options.rng_mode or plan.start.rng_implementation != NATIVE_RNG_IMPLEMENTATION
                     or plan.policy_id != policy_id):
                 raise CollectionError("Recipe round does not match the frozen plan")
             _collection_output(output)
 
-        started = perf_counter()
-        credits = asyncio.Semaphore(concurrency)
-        producers = concurrency
-        remaining = len(slots)
-        if on_producer_count is not None:
-            on_producer_count(producers)
-
-        native_results = None
-        if isinstance(vocabulary.message, InstalledVocabulary):
-            from autospire.torch_model.recipe_runtime import RecipeActor
-
-            if isinstance(choose, RecipeActor):
-                from .native_round import capture
-
-                critic = await self.bind_critic_vocabulary(vocabulary) if self._collect_critic_inputs else None
-                native_results, self._round_stats = await capture(
-                    [plan for _, plan in outputs_and_plans], vocabulary, choose,
-                    capacity=concurrency, timeout=self.options.timeout, budget=decision_budget,
-                    critic=critic, audit=debug_validation, executor=self._host_executor,
-                    on_finished=on_slot_finished, on_producers=on_producer_count, finish=finish,
-                )
-
-        async def collect_slot(
-            plan: GrpoGroupPlan, slot: GrpoSlot, target: RunTarget,
-        ) -> tuple[GrpoSlotReport, _Attempt, str | None]:
-            nonlocal producers, remaining
-            if native_results is not None:
-                result, retry_reason = native_results[slot.run_id]
-                return _report(plan, slot, result), result, retry_reason
-            retry_reason = None
-            fallback = None
-            async with credits:
-                for attempt in range(2):
-                    result = await self._capture_recipe(
-                        vocabulary=vocabulary, seed=plan.start.seed, run_id=slot.run_id, policy_id=policy_id,
-                        choose=choose, finish=finish, seed_for=slot.seed, budget=decision_budget,
-                        plan=plan, debug_validation=debug_validation, target=target,
-                    )
-                    report = _report(plan, slot, result)
-                    if report.score is not None or attempt:
-                        break
-                    fallback = result if result.run is not None else None
-                    retry_reason = report.stop if report.failure_code == "collection_failure" else report.failure_code
-            remaining -= 1
-            if on_slot_finished is not None:
-                on_slot_finished(len(slots) - remaining)
-            if remaining < producers:
-                producers = remaining
-                if on_producer_count is not None:
-                    on_producer_count(producers)
-            if (fallback is not None and report.score is None and
-                    (result.run is None or not any(step.targets for step in result.run.steps))):
-                result = fallback
-            return report, result, retry_reason
-
-        async def collect_group(output: Path, plan: GrpoGroupPlan) -> RecipeGroupResult:
-            target = RunTarget(plan.start.character, plan.start.ascension)
-            async with asyncio.TaskGroup() as tasks:
-                members = [tasks.create_task(collect_slot(plan, slot, target)) for slot in plan.slots]
-            results = [member.result() for member in members]
-            result = _group_result(plan, results, started, vocabulary, self.options.rng_mode)
-            write_summary(output / "summary.json", result.manifest)
-            return result
-
-        async with asyncio.TaskGroup() as tasks:
-            groups = [tasks.create_task(collect_group(output, plan)) for output, plan in outputs_and_plans]
-        return tuple(group.result() for group in groups)
+        if self._collect_critic_inputs:
+            await self.bind_critic_vocabulary(vocabulary)
+        results, stats = await capture(
+            plans, vocabulary, actor, capacity=min(rollout_concurrency or self.concurrency, self.concurrency, len(slots)),
+            timeout=self.options.timeout, budget=decision_budget, privileged=self._collect_critic_inputs, audit=debug_validation,
+            executor=self._host_executor, on_finished=on_slot_finished,
+        )
+        if results.keys() != run_ids:
+            raise CollectionError("Native capture did not return the planned runs")
+        groups = []
+        for output, plan in outputs_and_plans:
+            group = _group_result(plan, results, vocabulary)
+            write_summary(output / "summary.json", group.manifest)
+            groups.append(group)
+        return RecipeRoundResult(tuple(groups), stats)
 
 
 def _group_result(
-    plan: GrpoGroupPlan, results: Sequence[tuple[GrpoSlotReport, _Attempt, str | None]], started: float,
-    vocabulary: RecipeVocabulary, rng_mode: str,
+    plan: GroupPlan, results: dict[str, tuple[_Attempt, str | None]], vocabulary: RecipeVocabulary,
 ) -> RecipeGroupResult:
-    reports = tuple(report for report, _, _ in results)
-    attempts = [attempt for _, attempt, _ in results]
+    attempts, retry_counts = [], Counter[str]()
+    for slot in plan.slots:
+        attempt, reason = results[slot.run_id]
+        attempts.append(attempt)
+        if reason is not None:
+            retry_counts[reason] += 1
+    reports = tuple(_report(slot, attempt) for slot, attempt in zip(plan.slots, attempts, strict=True))
     scores = qualified_scores(plan, reports)
-    manifest = _manifest(attempts, started, plan.policy_id, vocabulary, rng_mode)
-    retry_counts = Counter(reason for _, _, reason in results if reason is not None)
     valid = sum(report.score is not None for report in reports)
-    manifest["lanes"] = [attempt.row for attempt in attempts]
-    manifest["grpo_pipeline"] = {"capture_wall_ms": manifest["wall_ms"]}
-    manifest["grpo"] = {
-        "score_target": plan.score_target.value,
-        "planned_slots": len(reports), "valid_slots": valid, "missing_slots": len(reports) - valid,
-        "group_complete": valid == len(reports), "attempted_groups": 1, "complete_groups": int(valid == len(reports)),
-        "retried_slots": retry_counts.total(), "retry_reasons": dict(retry_counts),
-        "failures": dict(Counter(report.failure_code for report in reports if report.failure_code is not None)),
-        "victories": sum(report.outcome is not None and report.outcome.result == "victory" for report in reports),
-        "defeats": sum(report.outcome is not None and report.outcome.result == "defeat" for report in reports),
-        "group": {"scores": list(scores),
-                  "run_ids": [r.slot.run_id for r in reports if r.score is not None]} if scores is not None else None,
-        "slots": [r.to_json() for r in reports],
+    manifest: JSONObject = {
+        "type": "recipe_group_summary", "model": {"policy_id": plan.policy_id},
+        "vocabulary_id": vocabulary.message.vocabulary_id,
+        "rng_mode": plan.start.rng_mode, "rng_implementation": plan.start.rng_implementation,
+        "lanes": [attempt.row for attempt in attempts],
+        "group": {
+            "planned_slots": len(reports), "valid_slots": valid, "missing_slots": len(reports) - valid,
+            "group_complete": valid == len(reports), "eligible": scores is not None,
+            "retried_slots": retry_counts.total(), "retry_reasons": dict(retry_counts),
+            "failures": dict(Counter(report.failure_code for report in reports if report.failure_code is not None)),
+            "victories": sum(report.outcome is not None and report.outcome.result == "victory" for report in reports),
+            "defeats": sum(report.outcome is not None and report.outcome.result == "defeat" for report in reports),
+            "slots": [report.to_json() for report in reports],
+        },
     }
     return RecipeGroupResult(manifest, reports, tuple(item.run for item in attempts), scores)
 
 
-def _report(plan: GrpoGroupPlan, slot: GrpoSlot, result: _Attempt) -> GrpoSlotReport:
+def _report(slot: GroupSlot, result: _Attempt) -> SlotReport:
     row = result.row
     stop = str(row["stop"])
     score = None
@@ -824,7 +758,7 @@ def _report(plan: GrpoGroupPlan, slot: GrpoSlot, result: _Attempt) -> GrpoSlotRe
         detail = str(row.get("failure") or stop)
     else:
         try:
-            score = run.score(plan.score_target)
+            score = native_score(run.progress, run.ascension)
             if score is None:
                 failure_code = "unknown_score"
         except LiveArchiveError as error:
@@ -832,28 +766,32 @@ def _report(plan: GrpoGroupPlan, slot: GrpoSlot, result: _Attempt) -> GrpoSlotRe
     counts = row.get("counts")
     steps = counts["trusted_successors"] if isinstance(counts, dict) else None
     decisions = counts["substantive"] if isinstance(counts, dict) else None
-    return GrpoSlotReport(
+    return SlotReport(
         slot, stop, steps if isinstance(steps, int) else None, decisions if isinstance(decisions, int) else None,
         run.outcome if run is not None else None, score, failure_code, detail,
     )
 
 
 def _manifest(
-    attempts: Sequence[_Attempt], began: float, policy_id: str, vocabulary: RecipeVocabulary, rng_mode: str,
+    rows: Iterable[JSONObject], began: float, policy_id: str, vocabulary: RecipeVocabulary, rng_mode: str,
 ) -> JSONObject:
     counts: Counter[str] = Counter()
     timings: defaultdict[str, float] = defaultdict(float)
     eligible_runs = eligible_decisions = 0
-    for item in attempts:
-        raw_counts = item.row.get("counts")
+    cold = failed = reused = 0
+    for row in rows:
+        cold += row.get("cold_process_ready") is True
+        failed += row.get("failure") is not None
+        reused += row.get("reuse_started") is True
+        raw_counts = row.get("counts")
         if isinstance(raw_counts, dict):
             run_counts = {k: v for k, v in raw_counts.items() if type(v) is int}
             counts.update(run_counts)
-            if item.row.get("stop") == "terminal":
+            if row.get("stop") == "terminal":
                 # A verified terminal settles every substantive action in the confirmed prefix.
                 eligible_runs += 1
                 eligible_decisions += run_counts["substantive"]
-        raw_timings = item.row.get("timings")
+        raw_timings = row.get("timings")
         if isinstance(raw_timings, dict):
             for key, value in raw_timings.items():
                 if isinstance(value, (int, float)):
@@ -863,9 +801,7 @@ def _manifest(
         "vocabulary_id": vocabulary.message.vocabulary_id, "rng_mode": rng_mode,
         "rng_implementation": NATIVE_RNG_IMPLEMENTATION, "wall_ms": _milliseconds(began),
         "verified_training_eligible_runs": eligible_runs, "verified_training_eligible_decisions": eligible_decisions,
-        "cold_processes_ready": sum(item.row.get("cold_process_ready") is True for item in attempts),
-        "failed_episodes": sum(item.row.get("failure") is not None for item in attempts),
-        "reused_starts": sum(item.row.get("reuse_started") is True for item in attempts),
+        "cold_processes_ready": cold, "failed_episodes": failed, "reused_starts": reused,
         "counts": dict(counts), "timings": dict(timings),
     }
 

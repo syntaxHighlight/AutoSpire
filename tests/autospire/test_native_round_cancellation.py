@@ -22,11 +22,12 @@ def _start(
     engine.take.side_effect = [[root] for root in roots]
     monkeypatch.setattr(native_round, "NativeRollout", Mock(return_value=engine))
     monkeypatch.setattr(native_round._Lane, "settle", settle)
+    monkeypatch.setattr(actor, "finish", finish)
     plan = Mock(slots=[Mock(run_id=f"r{i}") for i in range(capacity)])
     return asyncio.create_task(native_round.capture(
         [plan], Mock(message=Mock(spec=InstalledVocabulary)), actor, capacity=capacity,
-        timeout=3, budget=2, critic=None, audit=False, executor=executor,
-        on_finished=None, on_producers=None, finish=finish,
+        timeout=3, budget=2, privileged=False, audit=False, executor=executor,
+        on_finished=None,
     ))
 
 

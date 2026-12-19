@@ -21,7 +21,6 @@ from autospire.recipe_wire import (
     ProgressByAct,
     RecipeContinuity,
     RecipeWireSuccessor,
-    RunStart,
 )
 from autospire.recipes import (
     BorrowedRecipeRows,
@@ -203,7 +202,7 @@ class BorrowedFrame:
         return RecipeContinuity(previous, revision, pairs, removed)
 
     def successor(
-        self, vocabulary_id: str, decision: DecisionRecipes, *, run_start: RunStart | None = None,
+        self, vocabulary_id: str, decision: DecisionRecipes, *, privileged: bool = False,
     ) -> RecipeWireSuccessor:
         """Bind the public observation and the evidence for the entire native settlement."""
         view = self.view
@@ -213,11 +212,11 @@ class BorrowedFrame:
         if view.outcome:
             source = "run_ended_victory" if view.outcome == 1 else "run_ended_defeat"
         return RecipeWireSuccessor(
-            _recipes=None, revision=decision.revision, completed=True if observed is not None else None,
-            run_start=run_start, execution_progress=view.progress(), native_steps=view.native_steps,
-            native_forced_steps=view.forced_steps, native_battles=view.battles, entity_continuity=None,
+            vocabulary_id=vocabulary_id, decision=decision, continuity=continuity,
+            execution_progress=view.progress(), native_steps=view.native_steps,
+            native_forced_steps=view.forced_steps, native_battles=view.battles,
             outcome_source=source, victory=view.outcome == 1 if view.outcome else None,
-            collection_issues=(), recovered_from=None, _direct=(vocabulary_id, decision, continuity),
+            critic_inputs=self.critic(decision.revision) if privileged and not view.outcome else None,
         )
 
     def critic(self, revision: str) -> CriticInputs:

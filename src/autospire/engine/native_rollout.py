@@ -16,7 +16,6 @@ from autospire.engine.transport import EngineError
 from autospire.recipe_wire import RecipeWireSuccessor
 
 if TYPE_CHECKING:
-    from autospire.critic_inputs import CriticInputs
     from autospire.engine.training_vocabulary import InstalledVocabulary
     from autospire.recipes import DecisionRecipes
     from autospire.representation.recipe_steps import RecipeStep
@@ -118,12 +117,7 @@ class Root:
         return self._decision
 
     def successor(self) -> RecipeWireSuccessor:
-        return self._frame.successor(self._run.vocabulary.vocabulary_id, self.decision())
-
-    def critic(self) -> CriticInputs | None:
-        if self._run.privileged and not self.failure and not self.view.outcome:
-            return self._frame.critic(self._revision)
-        return None
+        return self._frame.successor(self._run.vocabulary.vocabulary_id, self.decision(), privileged=self._run.privileged)
 
     def trajectory(self, steps: Sequence[RecipeStep]) -> BorrowedTrajectory:
         if self.failure or not self._trajectory or not self.view.outcome or len(steps) != self.position:

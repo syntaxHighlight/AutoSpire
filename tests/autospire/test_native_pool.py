@@ -33,9 +33,7 @@ def vocabulary() -> RecipeVocabulary:
 
 
 def _root(start: StartedRecipeRun, vocabulary: RecipeVocabulary) -> DecisionRecipes:
-    assert not isinstance(start.body, dict)
-    (decision,) = start.body.bind(vocabulary)
-    return decision
+    return start.successor.bind(vocabulary)
 
 
 @pytest.mark.parametrize("workers", [1, 2])
@@ -73,8 +71,7 @@ def test_batched_leases_refill_before_peers_finish(
                       for lease, root in zip(leases[1:], roots[1:], strict=True)),
                 )
                 for reply, previous in zip(replies, [_root(refill, vocabulary), *roots[1:]], strict=True):
-                    assert not isinstance(reply.body, dict)
-                    (after,) = reply.body.bind(vocabulary, previous)
+                    after = reply.successor.bind(vocabulary, previous)
                     assert after.revision != previous.revision
             stats = pool.native_stats()
             assert stats["jobs"] == 9
@@ -257,7 +254,7 @@ def test_session_retains_each_settled_view(vocabulary: RecipeVocabulary) -> None
     async def exercise() -> None:
         async with EnginePool(OPTIONS, 1) as pool, await pool.acquire() as lease:
             start = await lease.start_recipe_run("batch009-1212-fixed", vocabulary, critic_inputs=True)
-            decision = _root(start, vocabulary)
+            decision = start.successor.bind(vocabulary, privileged=True)
             session = lease.session
             session.begin_trajectory()
             steps = []
@@ -266,8 +263,7 @@ def test_session_retains_each_settled_view(vocabulary: RecipeVocabulary) -> None
                 session.record_behavior(-0.125)
                 reply = await session.send_recipe_action(decision.revision, 0)
                 assert reply.trace.sequence == index + 1
-                assert not isinstance(reply.body, dict)
-                after, = reply.body.bind(vocabulary, decision)
+                after = reply.successor.bind(vocabulary, decision, privileged=True)
                 steps.append(RecipeStep(decision, 0, RecipeTargets((), after.entities, ()), after=after))
                 snapshots.append(after.entities.parts[0].indices.copy())
                 decision = after
@@ -298,7 +294,7 @@ def test_repeated_action_cancellation_drains_before_retiring(
     async def exercise() -> None:
         async with asyncio.timeout(10), EnginePool(OPTIONS, 1) as pool, await pool.acquire() as lease:
             start = await lease.start_recipe_run("cancel-action", vocabulary, critic_inputs=True)
-            opening = _root(start, vocabulary)
+            opening = start.successor.bind(vocabulary, privileged=True)
             session = lease.session
 
             monkeypatch.setattr(lib, "training_pool_take", delayed_run)

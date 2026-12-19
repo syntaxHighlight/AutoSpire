@@ -26,7 +26,6 @@ from autospire.engine.session import (
 )
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.engine.transport import CommandTrace, EngineError, EngineReply
-from autospire.recipe_wire import RecipeWireReply, ReplyKind, RunStart
 from autospire.recipes import DecisionRecipes
 from autospire.rng import NATIVE_RNG_IMPLEMENTATION
 
@@ -262,16 +261,16 @@ class RustEngineSession:
         return frame
 
     def _decode_boundary(
-        self, frame: NativeFrame, *, previous: str | None = None, run_start: RunStart | None = None,
-    ) -> tuple[DecisionRecipes, RecipeWireReply]:
+        self, frame: NativeFrame, started: float, previous: str | None = None,
+    ) -> EngineReply:
         assert self._vocab is not None
         decision = frame.decision(f"rust:{next(_revisions)}", previous)
-        successor = frame.successor(self._vocab.vocabulary_id, decision, run_start=run_start)
-        critic = frame.critic(decision.revision) if self._collect_critic and not frame.view.outcome else None
-        return decision, RecipeWireReply(
-            kind=ReplyKind.DECISION, successors=(successor,),
-            start_revision=None, stop=None, failure=None, _critic_inputs=critic,
+        successor = frame.successor(self._vocab.vocabulary_id, decision, privileged=self._collect_critic)
+        trace = CommandTrace(
+            sequence=self._step_seq, response_bytes=frame.nbytes,
+            round_trip_ms=(perf_counter() - started) * 1000.0, native=frame.timings,
         )
+        return EngineReply(successor, trace)
 
     async def start_recipe_run(
         self,
@@ -290,26 +289,13 @@ class RustEngineSession:
             command = (effective.character.removeprefix("CHARACTER."), seed, effective.ascension)
             self._frame = await self._advance(command)
             self._step_seq = 0
-            run_start = RunStart(
-                seed=effective.seed, character=effective.character, ascension=effective.ascension,
-                act_pool=effective.act_pool, rng_mode=effective.rng_mode, rng_implementation=effective.rng_implementation,
-            )
-            self._current, reply = await run_recipe_work(None, partial(self._decode_boundary, self._frame, run_start=run_start))
-            trace = CommandTrace(
-                command="start_run",
-                sequence=0,
-                response_type="decision",
-                response_bytes=self._frame.nbytes,
-                round_trip_ms=(perf_counter() - started) * 1000.0,
-                response_decode_ms=0.0,
-                request_encode_ms=0.0,
-                native=self._frame.timings,
-            )
+            reply = await run_recipe_work(None, partial(self._decode_boundary, self._frame, started))
+            self._current = reply.successor.decision
             self._confirmed_run = True
             self._started_once = True
             if reuse:
                 self._reuse_count += 1
-            return StartedRecipeRun(reply, b"", trace, effective, reuse)
+            return StartedRecipeRun(reply.successor, reply.trace, effective, reuse)
 
     async def send_recipe_action(self, revision: str, route: int) -> EngineReply:
         return await self.consume_recipe_action(revision, route, lambda reply: reply, executor=None)
@@ -337,18 +323,8 @@ class RustEngineSession:
             self._step_seq += 1
 
             def finish() -> tuple[DecisionRecipes, T]:
-                decision, reply = self._decode_boundary(frame, previous=current.revision)
-                trace = CommandTrace(
-                    command="action",
-                    sequence=self._step_seq,
-                    response_type=reply.response_type,
-                    response_bytes=frame.nbytes,
-                    round_trip_ms=(perf_counter() - started) * 1000.0,
-                    response_decode_ms=0.0,
-                    request_encode_ms=0.0,
-                    native=frame.timings,
-                )
-                return decision, consume(EngineReply(reply, b"", trace))
+                reply = self._decode_boundary(frame, started, current.revision)
+                return reply.successor.decision, consume(reply)
 
             decision, result = await run_recipe_work(executor, finish)
             if self._trajectory is not None:

@@ -68,20 +68,21 @@ def _slots(
 ) -> list[Row]:
     slots = []
     for i in range(1, integer(config, "groups_per_round") + 1):
-        group = _read(directory / f"group-{i}" / "summary.json")
-        grpo = group["grpo"]
-        if (group["model"]["policy_id"] != policy or len(grpo["slots"]) != integer(config, "group_size")
-                or len(group["lanes"]) != len(grpo["slots"])):
+        manifest = _read(directory / f"group-{i}" / "summary.json")
+        group = manifest["group"]
+        lanes = manifest["lanes"]
+        if (manifest["model"]["policy_id"] != policy or len(group["slots"]) != integer(config, "group_size", minimum=2)
+                or len(lanes) != len(group["slots"])):
             raise ValueError(f"Inconsistent group evidence in {directory}")
-        if grpo["retried_slots"] or grpo["failures"]:
-            raise ValueError(f"Failed or retried training slots in {directory}: {grpo['failures']} {grpo['retry_reasons']}")
-        first = group["lanes"][0]
+        if group["retried_slots"] or group["failures"]:
+            raise ValueError(f"Failed or retried training slots in {directory}: {group['failures']} {group['retry_reasons']}")
+        first = lanes[0]
         seed = string(first, "seed")
         opening = (string(first, "character"), integer(first, "ascension", minimum=0))
         if seed != f"GRP-{int(config['training_seed']):X}-{index}-{i}" or seed in openings:
             raise ValueError(f"Invalid group seed {seed}")
         openings[seed] = opening
-        for position, (slot, lane) in enumerate(zip(grpo["slots"], group["lanes"], strict=True)):
+        for position, (slot, lane) in enumerate(zip(group["slots"], lanes, strict=True)):
             run = string(slot, "run_id")
             if lane["run_id"] != run or lane["seed"] != seed or (lane["character"], lane["ascension"]) != opening:
                 raise ValueError(f"Inconsistent group opening in {directory}")

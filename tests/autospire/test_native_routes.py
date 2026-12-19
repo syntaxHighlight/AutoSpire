@@ -91,17 +91,16 @@ def test_native_scene_routes_and_history_six_characters() -> None:
             for character in ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool"):
                 seed = "batch009-1212-fixed" if character == "Ironclad" else f"native-routes-{character}"
                 start = await session.start_recipe_run(seed, target=RunTarget(character, 0))
-                assert not isinstance(start.body, dict)
-                decision, = start.body.bind(vocabulary)
+                decision = start.successor.bind(vocabulary)
                 for _ in range(9):
                     check_native_scene(decision)
                     assert decision.routes is not None
                     seen.add("combat" if "combat" in dict(decision.sections) else "noncombat")
                     if any(a.operation == "travel" for a in decision.routes.actions):
                         seen.add("travel")
-                    reply = (await session.send_recipe_action(decision.revision, 0)).body
-                    assert not isinstance(reply, dict)
-                    ((after, proof),) = reply.bind_with_continuity(vocabulary, decision)
+                    reply = await session.send_recipe_action(decision.revision, 0)
+                    after = reply.successor.bind(vocabulary, decision)
+                    proof = reply.successor.continuity
                     assert proof is not None
                     targets = RecipeTargets(
                         tuple(a for a, _ in proof.pairs), after.entities, tuple(b for _, b in proof.pairs), proof.removed_rows,
@@ -110,9 +109,9 @@ def test_native_scene_routes_and_history_six_characters() -> None:
                     if step.action.operation == "select_one":
                         assert step.history.operands == 1
                         seen.add("select_one")
-                    if reply.successors[0].native_forced_steps:
+                    if reply.successor.native_forced_steps:
                         seen.add("forced")
-                    if reply.successors[0].victory is not None:
+                    if reply.successor.victory is not None:
                         break
                     decision = after
         assert seen == {"combat", "noncombat", "travel", "forced", "select_one"}

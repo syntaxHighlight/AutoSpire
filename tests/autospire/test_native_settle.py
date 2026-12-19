@@ -39,13 +39,14 @@ def test_native_ledger_borrows_continuity_without_iterating_and_matches_audit() 
         rollout.submit([opening], [(0, -0.5)])
         root, = rollout.take(1, wait_for_first=True)
         receipt = root.successor()
-        after, proof = receipt._bind(vocab, before)
+        after = receipt.bind(vocab, before)
+        proof = receipt.continuity
         assert proof is not None and isinstance(proof.pairs, NativePairs)
-        compact = _Ledger(before, native_opening=initial)
+        compact = _Ledger(initial, vocab)
         with patch.object(NativePairs, "__iter__", side_effect=AssertionError):
-            compact.commit(after, receipt, proof, (0, -0.5), 1)
-        audit = _Ledger(before, audit=True, native_opening=initial)
-        audit.commit(after, receipt, proof, (0, -0.5), 1)
+            compact.commit(receipt, (0, -0.5), 1)
+        audit = _Ledger(initial, vocab, audit=True)
+        audit.commit(receipt, (0, -0.5), 1)
         audit.audit_behavior()
     finally:
         rollout.close()
@@ -102,11 +103,12 @@ def test_native_settle_matches_python_reference_bit_for_bit() -> None:
                     continue
                 receipt = root.successor()
                 if root.position == 0:
-                    decision, _ = receipt._bind(vocab, None)
+                    decision = receipt.bind(vocab)
                     prev_by_slot[root.slot] = decision
                 else:
                     before = prev_by_slot[root.slot]
-                    after, continuity = receipt._bind(vocab, before)
+                    after = receipt.bind(vocab, before)
+                    continuity = receipt.continuity
                     pairs = continuity.pairs if continuity is not None else ()
                     removed = continuity.removed_rows if continuity is not None else ()
                     native_targets = RecipeTargets(

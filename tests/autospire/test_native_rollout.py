@@ -79,7 +79,7 @@ def test_atomic_feedback_retry_refill_and_lifetime(vocabulary: InstalledVocabula
     assert {a.slot, b.slot} == {0, 1}
     assert not run.take(1) and not run.done
     assert run.stats()["submissions"] == 1 and run.stats()["peak_jobs"] == 2
-    assert a.critic() is None
+    assert a.successor().critic_inputs is None
     frame = a.decision().native_frame
     assert frame is not None
     retained = frame.column(1)[:]
@@ -132,6 +132,7 @@ def test_single_step_selection_forced_steps_terminal_and_trajectory(vocabulary: 
     import torch
 
     from autospire.config import ModelConfig
+    from autospire.recipes import RecipeVocabulary
     from autospire.torch_model.recipe_runtime import recipe_policy
 
     torch.manual_seed(37)
@@ -146,13 +147,15 @@ def test_single_step_selection_forced_steps_terminal_and_trajectory(vocabulary: 
     history = None
     settled = 0
     (root,) = run.take(1)
-    assert root.critic() is not None
+    vocab = RecipeVocabulary(vocabulary, vocabulary.plan.table_size)
+    receipt = root.successor()
+    assert receipt.bind(vocab, privileged=True) is root.decision()
     total = root.view.native_steps
     while not run.done:
         decision = root.decision()
         assert decision.routes is not None
         assert len(decision.routes.actions) > 1
-        assert root.critic() is not None
+        assert receipt.critic_inputs is not None
         # Follow a fixed route into the real multi-card prompt. Score each
         # selection there as a root using only previously settled history.
         if ("selection", 1) in decision.sections:
@@ -169,8 +172,8 @@ def test_single_step_selection_forced_steps_terminal_and_trajectory(vocabulary: 
         (root,) = run.take(1)
         assert not root.failure
         receipt = root.successor()
-        assert receipt._direct is not None
-        _, after, continuity = receipt._direct
+        after = receipt.bind(vocab, decision, privileged=True)
+        continuity = receipt.continuity
         assert continuity is not None and after is root.decision()
         assert after.native_observed is not None and after.native_observed[0] == decision.revision
         total += receipt.native_steps
@@ -203,7 +206,7 @@ def test_single_step_selection_forced_steps_terminal_and_trajectory(vocabulary: 
     assert first.observed == _observed_sections(first.decision, second.decision)
     assert tuple(first.observed.after) == (edge.source,)
     assert all(edge.target != arg.value for action in second.decision.routes.actions for arg in action.operands)
-    assert root.view.outcome in (1, 2) and root.critic() is None
+    assert root.view.outcome in (1, 2) and receipt.critic_inputs is None
     assert root.position == len(steps)
     recorded = root.trajectory(steps).logps(steps)
     assert recorded == tuple(probabilities)
@@ -267,11 +270,12 @@ def test_online_round_isolates_failed_slot_and_releases_arena(
             RecipeCollector(options, 2) as collector,
             RecipeActor(model, width=2, wait_seconds=.002, work_limit=65536) as actor,
         ):
-            plan = await collector.prepare_grpo("native-retry", 2, policy_id="test")
-            group, = await collector.collect_recipe_round(
+            plan, = await collector.prepare_round([("native-retry", None)], 2, policy_id="test")
+            collection = await collector.collect_recipe_round(
                 [(tmp_path / "sample", plan)], vocabulary=vocab, decision_budget=2,
-                policy_id="test", choose=actor, finish=actor.finish,
+                policy_id="test", actor=actor,
             )
+            group, = collection.groups
             assert (0, 1, 0) in visits and (1, 0, 1) in visits
             assert [report.stop for report in group.reports] == ["budget", "budget"]
             assert not actor._histories
@@ -329,11 +333,12 @@ def test_online_actor_can_receive_all_slots_before_any_feedback(
 
             monkeypatch.setattr(actor, "prepare_root", prepare_off_loop)
             monkeypatch.setattr(actor, "submit_roots", hold_feedback)
-            plan = await collector.prepare_grpo("native-pipeline", 4, policy_id="test")
-            group, = await collector.collect_recipe_round(
+            plan, = await collector.prepare_round([("native-pipeline", None)], 4, policy_id="test")
+            collection = await collector.collect_recipe_round(
                 [(tmp_path / "pipeline", plan)], vocabulary=vocab, decision_budget=1,
-                policy_id="test", choose=actor, finish=actor.finish,
+                policy_id="test", actor=actor,
             )
+            group, = collection.groups
             assert len(waiting) == len(group.reports) == 4
             assert actor._producers == 0
 
@@ -357,10 +362,10 @@ def test_replenishment_reuses_slot_before_terminal_settlement(
     refill = Event()
     finish = _Lane.finish
 
-    def delay_first(lane, root, critic):
+    def delay_first(lane, root):
         if root.slot == 0:
             assert refill.wait(5)
-        return finish(lane, root, critic)
+        return finish(lane, root)
 
     monkeypatch.setattr(_Lane, "finish", delay_first)
 
@@ -374,7 +379,7 @@ def test_replenishment_reuses_slot_before_terminal_settlement(
         ):
             # Drive the resident eager fallback on CPU with a single History slot.
             actor.graphs = ActorGraphs(model, 1)
-            plan = await collector.prepare_grpo("refill", 2, policy_id="test")
+            plan, = await collector.prepare_round([("refill", None)], 2, policy_id="test")
             submit = actor.submit_roots
 
             def observe(items, *args, **kwargs):
@@ -386,10 +391,11 @@ def test_replenishment_reuses_slot_before_terminal_settlement(
                 return submit(items, *args, **kwargs)
 
             monkeypatch.setattr(actor, "submit_roots", observe)
-            group, = await collector.collect_recipe_round(
+            collection = await collector.collect_recipe_round(
                 [(tmp_path / "refill", plan)], vocabulary=vocab, decision_budget=1,
-                policy_id="test", choose=actor, finish=actor.finish, rollout_concurrency=1,
+                policy_id="test", actor=actor, rollout_concurrency=1,
             )
+            group, = collection.groups
             assert len(group.reports) == 2 and refill.is_set()
             assert actor._free == [0] and not actor._slots
 
@@ -420,11 +426,11 @@ def test_capture_propagates_actor_failure(
             RecipeCollector(options, 2) as collector,
             RecipeActor(model, width=2, wait_seconds=.001, work_limit=65536) as actor,
         ):
-            plan = await collector.prepare_grpo("actor-failure", 2, policy_id="test")
+            plan, = await collector.prepare_round([("actor-failure", None)], 2, policy_id="test")
             with pytest.raises(RuntimeError, match="device failure"):
                 await collector.collect_recipe_round(
                     [(tmp_path / "failed", plan)], vocabulary=vocab, decision_budget=2,
-                    policy_id="test", choose=actor, finish=actor.finish,
+                    policy_id="test", actor=actor,
                 )
 
     asyncio.run(exercise())

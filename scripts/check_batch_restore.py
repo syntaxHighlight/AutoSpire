@@ -27,9 +27,8 @@ async def check(store: Path, number: int) -> None:
             "recipeVocabularyID": vocab.message.vocabulary_id, "tableSize": vocab.table_size,
             "criticMoveVocabularyID": session.critic_move_vocabulary_id, "criticMoveCount": session.critic_move_count,
         })
-        reply = (await session.start_recipe_run("batch008-fixed")).body
-        assert not isinstance(reply, dict)
-        ((decision, _),) = reply.bind_with_continuity(vocab)
+        reply = await session.start_recipe_run("batch008-fixed")
+        decision = reply.successor.bind(vocab, privileged=True)
         assert decision.routes is not None
         meta = checkpoint.metadata
         config = ModelConfig.from_json(meta.model_configuration)
@@ -38,7 +37,9 @@ async def check(store: Path, number: int) -> None:
         for device in dict.fromkeys((torch.device("cpu"), default_device())):
             model = recipe_policy(vocab.table_size, config, critic_move_count=session.critic_move_count, device=device)
             model.load_weights(list(checkpoint.weights.items()), strict=True)
-            optimizer = _optimizer(model, meta.optimizer_configuration, checkpoint.optimizer_state)
+            optimizer = _optimizer(
+                model, meta.optimizer_configuration, checkpoint.optimizer_state, expected_updates=meta.optimizer_updates,
+            )
             for actual, expected in (
                 (model.state_dict(), checkpoint.weights),
                 (_training_optimizer_state(model, optimizer), checkpoint.optimizer_state),
@@ -54,12 +55,13 @@ async def check(store: Path, number: int) -> None:
                 outputs[str(device)] = scores.tolist()
                 if device.type == "cuda":
                     # Event intervals include stream idle gaps. The first dispatch above warms up the kernels.
+                    stream = torch.cuda.current_stream(device)
                     for _ in range(10):
                         start = torch.cuda.Event(enable_timing=True)
                         end = torch.cuda.Event(enable_timing=True)
-                        start.record()
+                        start.record(stream)
                         model.decisions([prepared], [None])
-                        end.record()
+                        end.record(stream)
                         end.synchronize()
                         forward_ms.append(start.elapsed_time(end))
                 torch.testing.assert_close(scores, torch.tensor(outputs["cpu"]), rtol=0, atol=0.005)

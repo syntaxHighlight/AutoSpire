@@ -1,11 +1,11 @@
-"""Shared engine error and reply receipt types."""
+"""Native session results and measured command costs."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 from autospire.json_types import JSONObject
-from autospire.recipe_wire import RecipeWireReply
+from autospire.recipe_wire import RecipeWireSuccessor
 
 
 class EngineError(RuntimeError):
@@ -14,19 +14,13 @@ class EngineError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class CommandTrace:
-    command: str
     sequence: int
-    response_type: str
     response_bytes: int
     round_trip_ms: float
-    response_decode_ms: float
-    request_encode_ms: float
     native: JSONObject | None
-    response_decode_queue_ms: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
 class EngineReply:
-    body: RecipeWireReply
-    payload: bytes
+    successor: RecipeWireSuccessor
     trace: CommandTrace

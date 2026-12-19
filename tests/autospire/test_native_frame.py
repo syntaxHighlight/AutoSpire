@@ -13,7 +13,7 @@ from autospire.engine import native_frame
 from autospire.engine.native_frame import NativeFrame, NativeTrajectory, View
 from autospire.engine.native_scene import NativePairs
 from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
-from autospire.recipe_wire import RecipeContinuity, RunStart
+from autospire.recipe_wire import RecipeContinuity
 from autospire.recipes import DecisionRecipes, RecipeError, RecipeRows, RecipeVocabulary
 
 
@@ -60,13 +60,15 @@ def test_section_and_continuity_pairs_are_values_independent_of_frame() -> None:
 @pytest.mark.parametrize(("outcome", "source"), [(1, "run_ended_victory"), (2, "run_ended_defeat")])
 def test_native_successor_binds_progress_and_continuity_to_the_settled_boundary(outcome: int, source: str) -> None:
     vocabulary = _vocab("test", 1)
-    start = RunStart(seed="start", character="", ascension=0)
     opening = _frame({0: [0, 0, 0], 5: [0, 0]})
+    opening.view.native_steps = opening.view.forced_steps = 4
     first = opening.decision("a")
-    initial = opening.successor("test", first, run_start=start)
-    assert initial._bind(vocabulary, None) == (first, None)
-    assert initial.run_start is start and initial.completed is initial.victory is initial.outcome_source is None
+    initial = opening.successor("test", first)
+    assert initial.bind(vocabulary) is first
+    assert initial.continuity is initial.victory is initial.outcome_source is None
     assert initial.execution_progress is not None and initial.execution_progress.delta is None
+    with pytest.raises(RecipeError, match="step counts"):
+        initial.bind(vocabulary, opening.decision("foreign"))
 
     terminal = _frame({0: [0, 0], 8: [1, 0], 9: [0]})
     terminal.view.outcome = outcome
@@ -75,17 +77,25 @@ def test_native_successor_binds_progress_and_continuity_to_the_settled_boundary(
     terminal.view.bosses[:] = (0, 1, 0)
     final = terminal.decision("b", previous="a")
     receipt = terminal.successor("test", final)
-    assert receipt.completed is True and receipt.run_start is None
     assert receipt.victory == (outcome == 1) and receipt.outcome_source == source
     assert (receipt.native_steps, receipt.native_forced_steps, receipt.native_battles) == (44, 43, 2)
     assert receipt.execution_progress is not None and receipt.execution_progress.delta is not None
     delta = receipt.execution_progress.delta
     assert list(delta.floors_by_act) == [0, 1, 3] and list(delta.bosses_by_act) == [0, 1, 0]
-    assert receipt._bind(vocabulary, first) == (final, RecipeContinuity("a", "b", ((1, 0),), (0,)))
+    assert receipt.bind(vocabulary, first) is final
+    assert receipt.continuity == RecipeContinuity("a", "b", ((1, 0),), (0,))
     with pytest.raises(RecipeError, match="predecessor"):
-        receipt._bind(vocabulary, opening.decision("foreign"))
+        receipt.bind(vocabulary, opening.decision("foreign"))
     with pytest.raises(RecipeError, match="vocabulary"):
-        receipt._bind(_vocab("foreign", 1), first)
+        receipt.bind(_vocab("foreign", 1), first)
+    forced = _frame({0: [0, 0]})
+    forced.view.outcome = outcome
+    forced.view.native_steps = forced.view.forced_steps = 7
+    immediate = forced.successor("test", forced.decision("opening-terminal"), privileged=True)
+    assert immediate.bind(vocabulary, privileged=True) is immediate.decision
+    assert immediate.victory == (outcome == 1) and immediate.critic_inputs is None
+    with pytest.raises(RecipeError, match="step counts"):
+        immediate.bind(vocabulary, first, privileged=True)
 
 
 def test_native_continuity_borrows_both_columns_and_keeps_pair_semantics() -> None:
@@ -100,9 +110,7 @@ def test_native_continuity_borrows_both_columns_and_keeps_pair_semantics() -> No
     reference = RecipeContinuity("a", "b", ((5, 1), (3, 0)), (4,))
     assert link == reference and reference == link and hash(link) == hash(reference)
     assert pairs[::-1] == ((3, 0), (5, 1))
-    assert link.then(RecipeContinuity("b", "c", ((0, 2),), (1,))) == RecipeContinuity(
-        "a", "c", ((3, 2),), (4, 5),
-    )
+    assert dict(link.pairs) == {5: 1, 3: 0}
     last = pairs.second[:1]
     del link, pairs
     gc.collect()

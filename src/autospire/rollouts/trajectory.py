@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
 
 from autospire.json_types import JSONObject, JSONValue
 
@@ -22,10 +21,6 @@ class NativeMilestones:
 
 class LiveArchiveError(ValueError):
     """A rollout trajectory violates the current scoring or qualification contract."""
-
-
-class ArchiveScoreTarget(StrEnum):
-    REMAINING_PROGRESS = "remaining-progress-v1"
 
 
 def _string(value: JSONValue, name: str) -> str:
@@ -55,10 +50,7 @@ class ArchiveOutcome:
         return {"result": self.result, "outcome_source": self.source}
 
 
-def native_score(
-    target: ArchiveScoreTarget | str, outcome: ArchiveOutcome, progress: NativeMilestones | None, ascension: int,
-) -> float | None:
-    ArchiveScoreTarget(target)
+def native_score(progress: NativeMilestones | None, ascension: int) -> float | None:
     if progress is None:
         return None
     if any(count > limit for count, limit in zip(

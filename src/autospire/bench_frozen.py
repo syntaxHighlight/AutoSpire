@@ -245,7 +245,7 @@ async def measure_frozen(
                     attempt = await collector._capture_recipe(
                         vocabulary=vocab, seed=name, run_id=name, policy_id="frozen",
                         choose=actor, finish=actor.finish, seed_for=partial(online_policy_seed, seed, i, 0, name),
-                        budget=integer(config.engine, "decisionBudget"), plan=None,
+                        budget=integer(config.engine, "decisionBudget"),
                         target=RunTarget(character=character, ascension=options.ascension or 0),
                     )
                     finished = perf_counter() - started

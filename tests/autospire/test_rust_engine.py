@@ -81,10 +81,8 @@ def test_rust_session_lifecycle_all_characters_and_critic(rust_vocab: RecipeVoca
                 target = RunTarget(character=char, ascension=0)
                 started = await session.start_recipe_run(f"rusttest-{char}", target=target)
                 assert started.effective.character == f"CHARACTER.{char.upper()}"
-                reply = started.body
-                assert not isinstance(reply, dict)
-                succ = reply.successors[0]
-                ((decision, _),) = reply.bind_with_continuity(rust_vocab)
+                succ = started.successor
+                decision = succ.bind(rust_vocab, privileged=True)
                 assert decision.entities.row_count > 0
                 assert decision.routes is not None and len(decision.routes.actions) > 0
 
@@ -99,19 +97,16 @@ def test_rust_session_lifecycle_all_characters_and_critic(rust_vocab: RecipeVoca
                             assert ("row", "scalar") in roles
                             assert ("col", "scalar") in roles
                             saw_travel = True
-                    critic = reply.bind_critic_inputs(
-                        rust_vocab,
-                        decision,
-                        requested=True,
-                        move_count=session.critic_move_count,
-                    )
+                    critic = succ.critic_inputs
                     if critic is not None:
                         def_limit = 1 + len(rust_vocab.message.definitions)
                         if critic.draw_order is not None:
-                            assert 0 < critic.draw_order.card_definition_index.size <= _MAX_DRAW_ORDER
-                            assert int(critic.draw_order.card_definition_index.min()) >= 0
-                            assert int(critic.draw_order.card_definition_index.max()) < def_limit
-                            saw_critic_draw = True
+                            drawn = critic.draw_order.card_definition_index
+                            assert drawn.size <= _MAX_DRAW_ORDER
+                            if drawn.size:
+                                assert int(drawn.min()) >= 0
+                                assert int(drawn.max()) < def_limit
+                                saw_critic_draw = True
                         if critic.enemy_moves is not None:
                             assert int(critic.enemy_moves.move_index.max()) < session.critic_move_count
                             saw_critic_moves = True
@@ -125,11 +120,9 @@ def test_rust_session_lifecycle_all_characters_and_critic(rust_vocab: RecipeVoca
                         pytest.fail("Non-forced decision missing CriticInputs")
 
                     step_reply = await session.send_recipe_action(decision.revision, 0)
-                    reply = step_reply.body
-                    assert not isinstance(reply, dict)
-                    assert len(reply.successors) == 1
-                    succ = reply.successors[-1]
-                    ((after, continuity),) = reply.bind_with_continuity(rust_vocab, decision)
+                    succ = step_reply.successor
+                    after = succ.bind(rust_vocab, decision, privileged=True)
+                    continuity = succ.continuity
                     assert after.native_observed == (decision.revision, _observed_sections(decision, after))
                     saw_automatic |= succ.native_forced_steps > 0
                     assert succ.native_steps == 1 + succ.native_forced_steps
@@ -175,9 +168,7 @@ def test_published_buffers_and_execution_authority(rust_vocab: RecipeVocabulary)
         async with await RustEngineSession.launch(opts) as session:
             await session.install_recipe_vocabulary(rust_vocab.message)
             started = await session.start_recipe_run("batch009-1212-fixed", target=RunTarget(character="Ironclad", ascension=0))
-            body = started.body
-            assert not isinstance(body, dict)
-            ((decision, _),) = body.bind_with_continuity(rust_vocab)
+            decision = started.successor.bind(rust_vocab)
             retained = decision.entities.parts[0].indices[:]
             snapshot = retained.copy()
             assert not retained.flags.writeable
@@ -187,11 +178,10 @@ def test_published_buffers_and_execution_authority(rust_vocab: RecipeVocabulary)
                 await session.send_recipe_action(decision.revision, -1)
             for _ in range(6):
                 revision = decision.revision
-                body = (await session.send_recipe_action(revision, 0)).body
+                reply = await session.send_recipe_action(revision, 0)
                 with pytest.raises(EngineError, match="revision"):
                     await session.send_recipe_action(revision, 0)
-                assert not isinstance(body, dict)
-                ((decision, _),) = body.bind_with_continuity(rust_vocab)
+                decision = reply.successor.bind(rust_vocab, decision)
             assert decision.routes is not None
             assert [a.operation for a in decision.routes.actions] == ["select_one"] * 3 + ["finish_selection"]
             with pytest.raises(EngineError, match="route"):
@@ -200,9 +190,8 @@ def test_published_buffers_and_execution_authority(rust_vocab: RecipeVocabulary)
             session.record_behavior(-0.125)
             reply = await session.send_recipe_action(decision.revision, 0)
             assert reply.trace.sequence == 7
-            assert not isinstance(reply.body, dict)
-            after, = reply.body.bind(rust_vocab, decision)
-            assert reply.body.successors[0].native_forced_steps >= 1
+            after = reply.successor.bind(rust_vocab, decision)
+            assert reply.successor.native_forced_steps >= 1
             assert ("selection", 1) not in after.sections
             step = RecipeStep(decision, 0, RecipeTargets((), after.entities, ()), after=after)
             assert after.native_observed is not None
@@ -278,8 +267,7 @@ def test_native_action_waits_for_consumer_before_publishing_or_retiring(
         async with await RustEngineSession.launch(options) as session:
             await session.install_recipe_vocabulary(rust_vocab.message)
             start = await session.start_recipe_run("batch009-1212-fixed", target=RunTarget("Ironclad", 0))
-            assert not isinstance(start.body, dict)
-            root, = start.body.bind(rust_vocab)
+            root = start.successor.bind(rust_vocab)
             session.begin_trajectory()
             session.record_behavior(-0.125)
             decode = session._decode_boundary
@@ -294,7 +282,7 @@ def test_native_action_waits_for_consumer_before_publishing_or_retiring(
                 assert release.wait(5)
                 if ending.endswith("failure"):
                     raise RecipeError("failed settlement")
-                after, = reply.body.bind(rust_vocab, root)
+                after = reply.successor.bind(rust_vocab, root)
                 return after
 
             monkeypatch.setattr(session, "_decode_boundary", observe_decode)
@@ -353,9 +341,8 @@ def test_unconfirmed_step_cannot_be_retried_or_delivered_to_a_peer(
             for session in (a, b):
                 await session.install_recipe_vocabulary(rust_vocab.message)
             first, second = await asyncio.gather(a.start_recipe_run("lane-a"), b.start_recipe_run("lane-b"))
-            assert not isinstance(first.body, dict) and not isinstance(second.body, dict)
-            left = first.body.bind(rust_vocab)[0]
-            right = second.body.bind(rust_vocab)[0]
+            left = first.successor.bind(rust_vocab)
+            right = second.successor.bind(rust_vocab)
             with pytest.raises(EngineError, match="revision"):
                 await b.send_recipe_action(left.revision, 0)
             original = a._advance
@@ -375,10 +362,9 @@ def test_unconfirmed_step_cannot_be_retried_or_delivered_to_a_peer(
             reply = await b.send_recipe_action(right.revision, 0)
             assert reply.trace.sequence == 1 and reply.trace.response_bytes > 0
             assert reply.trace.native and "recipe_encode_ms" in reply.trace.native
-            assert not isinstance(reply.body, dict)
             with pytest.raises(RecipeError, match="predecessor"):
-                reply.body.bind(rust_vocab, left)
-            assert reply.body.bind(rust_vocab, right)[0].revision != right.revision
+                reply.successor.bind(rust_vocab, left)
+            assert reply.successor.bind(rust_vocab, right).revision != right.revision
 
     asyncio.run(exercise())
 
@@ -401,7 +387,7 @@ def test_single_step_selection_registers_native_operation_and_observed_rows(
     issued: list[int] = []
 
     def frame(act: int, cards: list[int], verbs: list[str]) -> NativeFrame:
-        v = View(act=act, floor=act)
+        v = View(act=act, floor=act, native_steps=int(act == 2))
         changed = [[0, 0, 0], [1, 1, 0], [2, 1, 1]] if act == 2 else []
         columns = [
             [0, 1, 2, 3, 4],
@@ -436,16 +422,14 @@ def test_single_step_selection_registers_native_operation_and_observed_rows(
             await session.install_recipe_vocabulary(rust_vocab.message)
             monkeypatch.setattr(session, "_advance", advance)
             start = await session.start_recipe_run("fixture")
-            assert not isinstance(start.body, dict)
-            root = start.body.bind(rust_vocab)[0]
+            root = start.successor.bind(rust_vocab)
             reply = await session.send_recipe_action(root.revision, ordinal)
             assert issued == [ordinal] and reply.trace.sequence == 1
             assert reply.trace.native and reply.trace.native["recipe_ffi_ms"] == 1
-            assert not isinstance(reply.body, dict)
-            result = reply.body.bind(rust_vocab, root)[0]
+            result = reply.successor.bind(rust_vocab, root)
             assert result.native_frame and reply.trace.response_bytes == result.native_frame.nbytes
-            ledger = _Ledger(root, native_opening=start.body.successors[0])
-            ledger.commit(result, reply.body.successors[0], None, (ordinal, -1.0), 1)
+            ledger = _Ledger(start.successor, rust_vocab)
+            ledger.commit(reply.successor, (ordinal, -1.0), 1)
             step, = ledger.steps
             assert step.observed == _observed_sections(root, result)
             assert step.action.operation == operation
@@ -468,8 +452,7 @@ def test_interrupted_native_advance_rejects_partial_receipt_and_retires_session(
         async with await RustEngineSession.launch(opts) as session:
             await session.install_recipe_vocabulary(rust_vocab.message, critic_inputs=True)
             start = await session.start_recipe_run("interrupt-advance")
-            assert not isinstance(start.body, dict)
-            root, = start.body.bind(rust_vocab)
+            root = start.successor.bind(rust_vocab, privileged=True)
             # No intermediate successor is authoritative until the whole chain settles.
             def interrupt(handle: int, *args, **kwargs):
                 future = asyncio.get_running_loop().create_future()

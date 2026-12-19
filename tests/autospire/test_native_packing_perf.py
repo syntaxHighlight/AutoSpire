@@ -44,7 +44,7 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
     items = []
     try:
         root, = run.take(1, 5000)
-        ledger = recipe_collection._Ledger(root.decision(), native_opening=root.successor())
+        ledger = recipe_collection._Ledger(root.successor(), recipe_collection.recipe_vocabulary(vocab))
         for i in range(3):
             layout = ledger.steps[-1].after_scene if i else None
             item = model.prepare_decision(ledger.current, layout=layout)
@@ -71,9 +71,7 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
             run.submit([root], [(0, -0.5)])
             root, = run.take(1, 5000)
             receipt = root.successor()
-            assert receipt._direct is not None
-            _, after, proof = receipt._direct
-            ledger.commit(after, receipt, proof, (0, -0.5, item), root.position)
+            ledger.commit(receipt, (0, -0.5, item), root.position)
     finally:
         run.close()
 
@@ -149,7 +147,7 @@ def test_native_actor_validates_samples_only_in_debug_and_checks_external_polici
                         result = await collector._capture_recipe(
                             vocabulary=vocab, seed=f"native-pack-{i}", run_id=str(i), policy_id="cpu",
                             choose=choose, finish=actor.finish, seed_for=lambda _: 11, budget=1,
-                            plan=None, debug_validation=debug,
+                            debug_validation=debug,
                         )
                     assert check.call_count == int(debug or choose is invalid)
                     if choose is invalid:

@@ -34,21 +34,23 @@ from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts import recipe_collection
 from autospire.rollouts.qualification import (
-    GrpoGroupPlan,
-    GrpoSlotReport,
+    GroupPlan,
+    SlotReport,
     qualified_scores,
 )
 from autospire.rollouts.recipe_collection import (
-    RecipeChooser,
+    EvaluationRun,
     RecipeCollector,
     RecipeEpisode,
     RecipeEvaluation,
     RecipeGroupResult,
+    RecipeRoundResult,
     _Attempt,
 )
 from autospire.rollouts.trajectory import (
     ArchiveOutcome,
     NativeMilestones,
+    native_score,
 )
 from autospire.torch_model.recipe_runtime import RecipeActor
 from autospire.training.checkpoint import (
@@ -143,7 +145,7 @@ def _install_stub_collector(
     expected_debug_validation: bool = False,
     qualified_groups: Collection[int] = frozenset({1}),
     no_update_rounds: Collection[int] = frozenset(),
-    before_group: Callable[[int, int, GrpoGroupPlan], Awaitable[None]] | None = None,
+    before_group: Callable[[int, int, GroupPlan], Awaitable[None]] | None = None,
     logp_bias: Callable[[int, int, int], float] | None = None,
     eval_attempt: Callable[[str, str, str, RunTarget | None], Awaitable[_Attempt]] | None = None,
     qualified_ids: list[str] | None = None,
@@ -172,20 +174,18 @@ def _install_stub_collector(
             return await eval_attempt(seed, run_id, policy_id, target)
 
         async def collect_recipe_round(
-            self, outputs_and_plans: Sequence[tuple[Path, GrpoGroupPlan]], *, vocabulary: RecipeVocabulary,
-            decision_budget: int, policy_id: str, choose: RecipeChooser, finish: Callable[[str], None] | None = None,
+            self, outputs_and_plans: Sequence[tuple[Path, GroupPlan]], *, vocabulary: RecipeVocabulary,
+            decision_budget: int, policy_id: str, actor: RecipeActor,
             rollout_concurrency: int | None = None, debug_validation: bool = False,
-            on_producer_count: Callable[[int], None] | None = None,
             on_slot_finished: Callable[[int], None] | None = None,
             write_summary: Callable[[Path, JSONObject], None] = recipe_collection._write_json,
-        ) -> tuple[RecipeGroupResult, ...]:
-            assert finish is not None and on_producer_count is not None and rollout_concurrency is not None
+        ) -> RecipeRoundResult:
+            assert rollout_concurrency is not None
             assert debug_validation == expected_debug_validation
             assert self._collect_critic_inputs
             results: list[RecipeGroupResult] = []
             completed = 0
-            on_producer_count(rollout_concurrency)
-            move_id = critic_move_id()
+            actor.set_producers(rollout_concurrency)
             for index, (output, plan) in enumerate(outputs_and_plans):
                 assert plan.policy_id == policy_id and decision_budget >= 1
                 round_index = int(plan.start.seed.split("-")[2])
@@ -195,14 +195,14 @@ def _install_stub_collector(
                 has_scores = index in qualified_groups
                 no_update = round_index in no_update_rounds
                 episodes: list[RecipeEpisode] = []
-                reports: list[GrpoSlotReport] = []
+                reports: list[SlotReport] = []
                 for slot in plan.slots:
                     before = _decision(vocabulary.message.vocabulary_id, vocabulary.table_size, "before", 0)
                     after = _decision(vocabulary.message.vocabulary_id, vocabulary.table_size, "after", 1)
-                    sample = await choose(slot.run_id, before, (), slot.seed(0))
+                    sample = await actor(slot.run_id, before, (), slot.seed(0))
                     assert len(sample) == 3
                     ordinal, logp, prepared = sample
-                    finish(slot.run_id)
+                    actor.finish(slot.run_id)
                     step = RecipeStep(
                         before, ordinal, RecipeTargets((0,), after.entities, (0,)), prepared, after=after,
                     )
@@ -217,13 +217,11 @@ def _install_stub_collector(
                         slot.run_id, () if no_update else (step,), () if no_update else (logp,),
                         _DEFEAT, progress, plan.start.ascension, policy_id,
                         critic_inputs=() if no_update else (CriticInputs(before.revision, None, None, None, None, None),),
-                        critic_move_vocabulary_id=move_id,
-                        critic_move_count=2,
                         critic_credit=() if no_update else (CriticCreditStep(0.0, True, 1),),
                     )
                     episodes.append(episode)
-                    reports.append(GrpoSlotReport(
-                        slot, "terminal", 1, 1, _DEFEAT, episode.score(plan.score_target),
+                    reports.append(SlotReport(
+                        slot, "terminal", 1, 1, _DEFEAT, native_score(progress, plan.start.ascension),
                         None if has_scores else "unknown_score",
                     ))
                     completed += 1
@@ -233,7 +231,7 @@ def _install_stub_collector(
                 write_summary(output / "summary.json", {"seed": plan.start.seed})
                 group = RecipeGroupResult({}, tuple(reports), tuple(episodes), qualified_scores(plan, reports))
                 results.append(group)
-            return tuple(results)
+            return RecipeRoundResult(tuple(results), {"jobs": completed})
 
     monkeypatch.setattr(recipe_collection, "RecipeCollector", StubCollector)
     return acquire
@@ -242,20 +240,20 @@ def _install_stub_collector(
 def _collection(
     seed: str, character: str, ascension: int,
     runs: list[tuple[str, NativeMilestones | None, str | None]],
-) -> tuple[GrpoGroupPlan, RecipeGroupResult]:
+) -> tuple[GroupPlan, RecipeGroupResult]:
     start = EffectiveStart(
         seed, character, ascension, "standard_unlocked",
         rng_mode=EXACT_RNG_MODE, rng_implementation=NATIVE_RNG_IMPLEMENTATION,
     )
-    plan = GrpoGroupPlan.create(start, policy_id="policy", group_size=len(runs), policy_seed=0)
+    plan = GroupPlan.create(start, policy_id="policy", group_size=len(runs), policy_seed=0)
     episodes: list[RecipeEpisode] = []
-    reports: list[GrpoSlotReport] = []
+    reports: list[SlotReport] = []
     for slot, (result, progress, failure_code) in zip(plan.slots, runs, strict=True):
         outcome = ArchiveOutcome(result, "native")
         episode = RecipeEpisode(slot.run_id, (), (), outcome, progress, ascension, plan.policy_id)
         episodes.append(episode)
-        reports.append(GrpoSlotReport(
-            slot, "terminal", 1, 1, outcome, episode.score(plan.score_target), failure_code,
+        reports.append(SlotReport(
+            slot, "terminal", 1, 1, outcome, native_score(progress, ascension), failure_code,
         ))
     return plan, RecipeGroupResult({}, tuple(reports), tuple(episodes), qualified_scores(plan, reports))
 
@@ -352,7 +350,12 @@ def test_online_training_commits_qualified_round_and_runs_evaluation(
     assert eval_event["verified_terminal_runs"] == 1
 
     report, = experiment.glob("rollouts/attempt-*/metrics.json")
-    metrics = read_config(report)["metrics"]
+    data = read_config(report)
+    batching = json_object(data["onlineRecipeBatching"], "round batching")
+    assert batching["native_pool_cumulative"] == {"jobs": 4}
+    groups = _events_of_type(journal, "rloo_group")
+    assert len(groups) == 2 and all("batching" not in group for group in groups)
+    metrics = data["metrics"]
     assert isinstance(metrics, list) and len(metrics) == 1
     row = json_object(metrics[0], "RLOO update")
     assert row["didUpdate"] is True
@@ -419,7 +422,7 @@ def test_online_training_cancellation_during_collection_keeps_initial_checkpoint
     experiment = tmp_path / "experiment"
     checkpoints = experiment / "checkpoints"
 
-    async def cancel_second_group(_round_index: int, group_index: int, _plan: GrpoGroupPlan) -> None:
+    async def cancel_second_group(_round_index: int, group_index: int, _plan: GroupPlan) -> None:
         if group_index == 1:
             raise asyncio.CancelledError
 
@@ -499,7 +502,7 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
     move_id = "f" * 64
     initial_weights: torch.Tensor | None = None
 
-    async def snapshot_initial(_round_index: int, group_index: int, _plan: GrpoGroupPlan) -> None:
+    async def snapshot_initial(_round_index: int, group_index: int, _plan: GroupPlan) -> None:
         nonlocal initial_weights
         if group_index == 0:
             initial_weights = load_checkpoint(checkpoints, 0).weights["critic.readout.weight"]
@@ -559,7 +562,7 @@ def test_online_training_preserves_lr_schedule_across_resume(
     checkpoints = experiment / "checkpoints"
     monkeypatch.setattr("autospire.training.publication._CHECKPOINT_INTERVAL_SECONDS", 0)
 
-    async def check_periodic_checkpoint(round_index: int, _group_index: int, _plan: GrpoGroupPlan) -> None:
+    async def check_periodic_checkpoint(round_index: int, _group_index: int, _plan: GroupPlan) -> None:
         if round_index == 2:
             _assert_local_checkpoint(checkpoints, 1)
 
@@ -672,7 +675,7 @@ def test_next_capture_can_start_while_previous_trajectories_are_released(
         release(batch)
         released.append(batch.behavior.completed_rounds)
 
-    async def observe(round_index: int, group: int, plan: GrpoGroupPlan) -> None:
+    async def observe(round_index: int, group: int, plan: GroupPlan) -> None:
         if round_index == 2 and group == 0:
             assert await asyncio.to_thread(started.wait, 10)
             collecting.set()
@@ -693,7 +696,7 @@ def test_online_training_saves_interrupt_checkpoint_after_committed_round(
     checkpoints = experiment / "checkpoints"
     operation_task: asyncio.Task[object] | None = None
 
-    async def interrupt_round_2(round_index: int, _group_index: int, _plan: GrpoGroupPlan) -> None:
+    async def interrupt_round_2(round_index: int, _group_index: int, _plan: GroupPlan) -> None:
         if round_index != 2:
             return
         assert operation_task is not None
@@ -746,7 +749,7 @@ def test_interrupt_syncs_only_the_unconfirmed_local_checkpoint(
             uploads.append((checkpoint.completed_rounds, reason))
             return reason != "initial" and not (throttled and reason == "periodic" and checkpoint.completed_rounds == 2)
 
-    async def interrupt(round_index: int, _group: int, _plan: GrpoGroupPlan) -> None:
+    async def interrupt(round_index: int, _group: int, _plan: GroupPlan) -> None:
         if round_index == 3:
             raise asyncio.CancelledError
 
@@ -1362,10 +1365,10 @@ def test_rloo_reports_budget_exhaustion_without_losing_qualified_siblings(tmp_pa
     plan, result = _collection("ONE", "Ironclad", 1, [
         ("death", zero, None), ("death", zero, None), ("death", None, "collection_failure"),
     ])
-    exhausted = GrpoSlotReport(plan.slots[-1], "budget", None, None, None, None, "collection_failure")
+    exhausted = SlotReport(plan.slots[-1], "budget", None, None, None, None, "collection_failure")
     result = replace(result, reports=(*result.reports[:2], exhausted), episodes=(*result.episodes[:2], None))
     groups, _, _, summary, _ = _round_objectives(
-        [result], [(tmp_path, plan)], round_index=1, batching={}, emit=lambda _: None, track_curriculum=False,
+        [result], [(tmp_path, plan)], round_index=1, emit=lambda _: None, track_curriculum=False,
     )
     assert [len(group) for group in groups] == [2]
     assert summary["planned_runs"] == 3
@@ -1389,7 +1392,7 @@ def test_round_floor_metrics_weight_valid_runs_and_split_opening_ascensions(tmp_
     events: list[JSONValue] = []
     _, _, _, summary, observations = _round_objectives(
         [collection for _, collection in inputs], [(tmp_path / plan.start.seed, plan) for plan, _ in inputs],
-        round_index=1, batching={}, emit=events.append, track_curriculum=True,
+        round_index=1, emit=events.append, track_curriculum=True,
     )
     assert observations == [
         CurriculumObservation(RunTarget("Ironclad", 1), 1, 2, 23.0),
@@ -1428,8 +1431,8 @@ def test_evaluation_floor_metrics_use_known_verified_runs_and_persist_receipt(
     evaluation = RecipeEvaluation(
         {"lanes": [{"episodes": [{"seed": "EVAL01"}, {"seed": "EVAL02"}, {"seed": "EVAL03"}]}]},
         (
-            RecipeEpisode("known", (), (), ArchiveOutcome("death", "native"), progress, 1, "policy"),
-            RecipeEpisode("unknown", (), (), _VICTORY, None, 1, "policy"),
+            EvaluationRun("known", ArchiveOutcome("death", "native"), progress, 1),
+            EvaluationRun("unknown", _VICTORY, None, 1),
             None,
         ),
     )
@@ -1488,7 +1491,7 @@ def test_evaluate_panel_validates_multi_lane_seed_multiset_and_rejects_mismatch(
     version = PolicyVersion(2, 2, "policy")
     progress = NativeMilestones((10, 0, 0), (1, 0, 0))
     episodes = tuple(
-        RecipeEpisode(f"run-{index}", (), (), _VICTORY if index == 0 else _DEFEAT, progress, 0, "policy")
+        EvaluationRun(f"run-{index}", _VICTORY if index == 0 else _DEFEAT, progress, 0)
         for index in range(len(seeds))
     )
     multi_lane = RecipeEvaluation(

@@ -96,8 +96,8 @@ def test_capture_submits_ready_feedback_while_next_take_is_pending(monkeypatch: 
     monkeypatch.setattr(native_round._Lane, "settle", settle)
     with ThreadPoolExecutor(max_workers=2) as executor:
         results, _ = asyncio.run(native_round.capture(
-            [plan], vocabulary, actor, capacity=2, timeout=3, budget=1, critic=None, audit=False,
-            executor=executor, on_finished=None, on_producers=None, finish=None,
+            [plan], vocabulary, actor, capacity=2, timeout=3, budget=1, privileged=False, audit=False,
+            executor=executor, on_finished=None,
         ))
     assert set(results) == {"a", "b"}
     engine.submit.assert_called_once_with([first], [(1, -0.1)])

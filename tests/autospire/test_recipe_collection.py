@@ -6,6 +6,8 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
+from unittest.mock import AsyncMock, Mock
+from weakref import ref
 
 import numpy as np
 import pytest
@@ -23,13 +25,10 @@ from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVoca
 from autospire.engine.transport import CommandTrace, EngineError, EngineReply
 from autospire.json_types import json_object
 from autospire.recipe_wire import (
-    AdvanceStop,
     ExecutionProgress,
     ProgressByAct,
     RecipeContinuity,
-    RecipeWireReply,
     RecipeWireSuccessor,
-    ReplyKind,
 )
 from autospire.recipes import (
     DecisionRecipes,
@@ -42,8 +41,8 @@ from autospire.recipes import (
 )
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
-from autospire.rollouts import recipe_collection
-from autospire.rollouts.qualification import GrpoGroupPlan, qualified_scores
+from autospire.rollouts import native_round, recipe_collection
+from autospire.rollouts.qualification import GroupPlan, qualified_scores
 from autospire.rollouts.recipe_collection import (
     CollectionError,
     PolicyResourceError,
@@ -75,8 +74,6 @@ def _vocab(vocabulary_id: str = "VOCAB", table_size: int = 1) -> RecipeVocabular
 
 
 class _FakeSession:
-    critic_move_count = 0
-
     def record_behavior(self, logp: float) -> None:
         pass
 
@@ -89,10 +86,14 @@ class _FakeSession:
 
 
 def test_collect_recipes_reports_finished_attempts_across_lanes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Trajectory:
+        pass
+
     catalog = _empty_catalog()
     vocabulary = _vocab("VOCAB")
     finished: list[str] = []
     progress: list[tuple[int, str]] = []
+    trajectories: list[ref[Trajectory]] = []
 
     async def load_catalog(self: RecipeCollector) -> InstalledVocabulary:
         return catalog
@@ -107,9 +108,14 @@ def test_collect_recipes_reports_finished_attempts_across_lanes(tmp_path: Path, 
             if seed == "FAILED":
                 return _Attempt({"seed": seed, "failure": "failed"})
             outcome = ArchiveOutcome("defeat", "run_ended_defeat")
-            return _Attempt({"seed": seed}, RecipeEpisode(seed, (), (), outcome, None, 0, "policy"))
+            trajectory = Trajectory()
+            trajectories.append(ref(trajectory))
+            return _Attempt({"seed": seed}, RecipeEpisode(
+                seed, (), (), outcome, None, 0, "policy", native_trajectory=trajectory,
+            ))
 
         def on_run_finished(count: int) -> None:
+            assert all(owner() is None for owner in trajectories)
             progress.append((count, finished[-1]))
             if count == 2:
                 release_slow_run.set()
@@ -122,7 +128,7 @@ def test_collect_recipes_reports_finished_attempts_across_lanes(tmp_path: Path, 
             decision_budget=1, policy_id="policy", choose=_uniform_recipe, on_run_finished=on_run_finished,
         )
         assert progress == [(1, "FAILED"), (2, "FAST"), (3, "SLOW"), (4, "LAST")]
-        assert tuple(run.run_id if run is not None else None for run in result.episodes) == ("SLOW", None, "LAST", "FAST")
+        assert tuple(run.run_id if run is not None else None for run in result.runs) == ("SLOW", None, "LAST", "FAST")
         assert result.manifest["failed_episodes"] == 1
 
     asyncio.run(collect())
@@ -176,8 +182,8 @@ def test_collect_recipes_respects_rollout_concurrency_and_shared_credits(
         lanes_b = second.manifest["lanes"]
         assert isinstance(lanes_a, list) and len(lanes_a) == 3
         assert isinstance(lanes_b, list) and len(lanes_b) == 3
-        assert tuple(ep.run_id for ep in first.episodes if ep is not None) == ("A1", "A2", "A3", "A4")
-        assert tuple(ep.run_id for ep in second.episodes if ep is not None) == ("B1", "B2", "B3", "B4")
+        assert tuple(ep.run_id for ep in first.runs if ep is not None) == ("A1", "A2", "A3", "A4")
+        assert tuple(ep.run_id for ep in second.runs if ep is not None) == ("B1", "B2", "B3", "B4")
 
     asyncio.run(run())
 
@@ -201,45 +207,32 @@ def _frame(
         )),
     )
     return RecipeWireSuccessor(
-        _recipes=None,
-        revision=revision,
-        completed=None,
-        run_start=None,
+        vocabulary_id="VOCAB", decision=decision, continuity=proof,
         execution_progress=execution_progress,
-        entity_continuity=None,
         outcome_source=("run_ended_victory" if victory else "run_ended_defeat") if not commands else None,
         victory=victory if not commands else None,
-        collection_issues=(),
-        recovered_from=None,
-        _direct=("VOCAB", decision, proof),
     )
 
 
 def _settled(
     vocabulary: RecipeVocabulary, frame: RecipeWireSuccessor, previous: DecisionRecipes | None = None,
     *, forced: int = 0, battles: int = 0, critic: CriticInputs | None = None,
-) -> RecipeWireReply:
+) -> RecipeWireSuccessor:
     """Build a single native boundary with hand-authored evidence independent of the Rust adapter."""
-    assert frame._direct is not None
-    _, decision, proof = frame._direct
-    successor = replace(
-        frame,
-        _direct=(vocabulary.message.vocabulary_id, decision, proof),
-        completed=True if previous is not None else None,
+    return replace(
+        frame, vocabulary_id=vocabulary.message.vocabulary_id, critic_inputs=critic,
         execution_progress=frame.execution_progress or ExecutionProgress(),
         native_steps=forced + int(previous is not None),
         native_forced_steps=forced,
         native_battles=battles,
     )
-    return RecipeWireReply(ReplyKind.DECISION, (successor,), None, None, None, _critic_inputs=critic)
 
 
 def _ledger(
     vocabulary: RecipeVocabulary, *, audit: bool = False, character: str | None = None, forced: int = 0,
 ) -> _Ledger:
     initial = _settled(vocabulary, _frame("r0", commands=2), forced=forced)
-    opening, = initial.bind(vocabulary)
-    return _Ledger(opening, native_opening=initial.successors[0], audit=audit, character=character)
+    return _Ledger(initial, vocabulary, audit=audit, character=character)
 
 
 @pytest.mark.parametrize("debug_validation", [False, True])
@@ -261,7 +254,7 @@ def test_uniform_diagnostic_runs_smoke_without_native_archive_or_episode(
         async def send_recipe_action(self, revision: str, route: int) -> EngineReply:
             assert revision == "r0" and route in (0, 1)
             response = _settled(self.vocabulary, _frame("r2", commands=0, source=revision), self.opening, forced=1)
-            return EngineReply(response, b"", CommandTrace("action", 1, "decision", 20, 4, 1, 0, None))
+            return EngineReply(response, CommandTrace(1, 20, 4, None))
 
     class Lease:
         def __init__(self) -> None:
@@ -280,10 +273,9 @@ def test_uniform_diagnostic_runs_smoke_without_native_archive_or_episode(
                                        rng_implementation=NATIVE_RNG_IMPLEMENTATION)
             reply = _settled(vocabulary, opening)
             self.session.vocabulary = vocabulary
-            self.session.opening, = reply.bind(vocabulary)
+            self.session.opening = reply.bind(vocabulary)
             return StartedRecipeRun(
-                reply, b"",
-                CommandTrace("start_run", 1, "decision", 15, 3, 1, 0, None), effective, False,
+                reply, CommandTrace(0, 15, 3, None), effective, False,
             )
 
         async def release(self, *, reuse: bool) -> None:
@@ -300,6 +292,11 @@ def test_uniform_diagnostic_runs_smoke_without_native_archive_or_episode(
 
     assert result["type"] == "recipe_collection_summary"
     assert result["failed_episodes"] == 0
+    timings = json_object(result["timings"], "diagnostic timings")
+    assert timings["native_response_bytes"] == 35 and timings["native_round_trip_ms"] == 7
+    assert set(timings) == {
+        "native_response_bytes", "native_round_trip_ms", "policy_ms", "recipe_binding_and_settlement_ms",
+    }
     counts = dict(substantive=1, trusted_successors=2, native_steps=2, native_forced_steps=1)
     assert result["counts"] == counts
     assert result["verified_training_eligible_runs"] == result["verified_training_eligible_decisions"] == 1
@@ -318,15 +315,16 @@ def test_uniform_diagnostic_runs_smoke_without_native_archive_or_episode(
 @pytest.mark.parametrize("collect_critic_inputs", [False, True])
 def test_recipe_ledger_keeps_one_step_for_a_confirmed_forced_chain(collect_critic_inputs: bool) -> None:
     vocabulary = _vocab("VOCAB")
-    initial = _settled(vocabulary, _frame("r0", commands=2))
-    opening, = initial.bind(vocabulary)
-    ledger = _Ledger(opening, native_opening=initial.successors[0], audit=True, collect_critic_inputs=collect_critic_inputs)
     critic = CriticInputs("r0", None, None, None, None, None) if collect_critic_inputs else None
-    ledger.current_critic_inputs = critic
-    reply = _settled(vocabulary, _frame("r2", commands=2, source="r0"), opening, forced=1)
-    (after, proof), = reply.bind_with_continuity(vocabulary, opening)
-    receipt = replace(reply.successors[0], execution_progress=None)
-    ledger.commit(after, receipt, proof, (1, -0.3), 1)
+    initial = _settled(vocabulary, _frame("r0", commands=2), critic=critic)
+    ledger = _Ledger(initial, vocabulary, audit=True, collect_critic_inputs=collect_critic_inputs)
+    opening = ledger.current
+    reply = _settled(
+        vocabulary, _frame("r2", commands=2, source="r0"), opening, forced=1,
+        critic=replace(critic, revision="r2") if critic is not None else None,
+    )
+    receipt = replace(reply, execution_progress=None)
+    ledger.commit(receipt, (1, -0.3), 1)
     assert ledger.count == 2 and ledger.outcome is None
     assert ledger.current.revision == "r2" and ledger.logps == [-0.3]
     step, = ledger.steps
@@ -337,7 +335,7 @@ def test_recipe_ledger_keeps_one_step_for_a_confirmed_forced_chain(collect_criti
     assert ledger.critic_inputs == ([critic] if collect_critic_inputs else None)
     assert ledger.critic_credit is None and ledger.progress.total() is None
     with pytest.raises(RecipeError, match="unique direct successor"):
-        ledger.commit(ledger.current, receipt, proof, (1, -0.3), 2)
+        ledger.commit(receipt, (1, -0.3), 2)
     ledger.audit_behavior()
     ledger.evidence[0]["after"] = "foreign"
     with pytest.raises(RecipeError, match="settled history"):
@@ -347,13 +345,14 @@ def test_recipe_ledger_keeps_one_step_for_a_confirmed_forced_chain(collect_criti
 @pytest.mark.parametrize(("requested", "revision"), [(False, "r1"), (True, None), (True, "foreign")])
 def test_bad_critic_binding_cannot_advance_a_confirmed_boundary(requested: bool, revision: str | None) -> None:
     vocabulary = _vocab("VOCAB")
-    start = _settled(vocabulary, _frame("r0", commands=2))
-    current, = start.bind(vocabulary)
-    ledger = _Ledger(current, native_opening=start.successors[0], collect_critic_inputs=requested)
+    opening_critic = CriticInputs("r0", None, None, None, None, None) if requested else None
+    start = _settled(vocabulary, _frame("r0", commands=2), critic=opening_critic)
+    ledger = _Ledger(start, vocabulary, collect_critic_inputs=requested)
+    current = ledger.current
     critic = CriticInputs(revision, None, None, None, None, None) if revision else None
     reply = _settled(vocabulary, _frame("r1", commands=2, source="r0"), current, critic=critic)
     with pytest.raises(RecipeError, match="Critic inputs"):
-        recipe_collection._settle_reply(reply, vocabulary, ledger, (0, -0.5), 1, 0, 2, None)
+        recipe_collection._settle_reply(EngineReply(reply, CommandTrace(1, 20, 4, None)), ledger, (0, -0.5), 2, None)
     assert ledger.current is current and not ledger.steps and ledger.count == 0
 
 
@@ -362,15 +361,60 @@ def test_unsettled_forced_boundary_is_never_offered_to_the_policy() -> None:
     ledger = _ledger(vocabulary)
     reply = _settled(vocabulary, _frame("r1", commands=1, source="r0"), ledger.current)
     with pytest.raises(RecipeError, match="action domain"):
-        recipe_collection._settle_reply(reply, vocabulary, ledger, (0, -0.5), 1, 0, 2, None)
+        recipe_collection._settle_reply(EngineReply(reply, CommandTrace(1, 20, 4, None)), ledger, (0, -0.5), 2, None)
     assert ledger.current.revision == "r0" and not ledger.steps and ledger.count == 0
+
+
+@pytest.mark.parametrize("invalid", ["vocabulary", "predecessor", "successor", "critic", "terminal_critic"])
+def test_round_settlement_rejects_foreign_evidence_before_publication(invalid: str) -> None:
+    vocabulary = _vocab()
+    opening = _settled(
+        vocabulary, _frame("r0", commands=2), critic=CriticInputs("r0", None, None, None, None, None),
+    )
+    lane = native_round._Lane(Mock(), Mock())
+    lane.settle(Mock(failure=None, position=0, successor=Mock(return_value=opening)), vocabulary, True, False)
+    lane.sample = (1, -0.3)
+    boundary = _frame("r1", commands=0 if invalid == "terminal_critic" else 2)
+    receipt = replace(
+        boundary, native_steps=1,
+        vocabulary_id="other" if invalid == "vocabulary" else vocabulary.message.vocabulary_id,
+        continuity=RecipeContinuity(
+            "other" if invalid == "predecessor" else "r0", "other" if invalid == "successor" else "r1", (), (),
+        ),
+        critic_inputs=CriticInputs("other" if invalid == "critic" else "r1", None, None, None, None, None),
+    )
+    with pytest.raises(RecipeError, match="Critic inputs" if "critic" in invalid else invalid):
+        lane.settle(Mock(failure=None, position=1, successor=Mock(return_value=receipt)), vocabulary, True, False)
+    assert lane.ledger is not None and lane.ledger.current is opening.decision
+    assert not lane.ledger.steps and lane.ledger.outcome is None
+
+
+def test_round_terminal_seals_the_submitted_action_and_predecessor_critic() -> None:
+    vocabulary = _vocab()
+    start = EffectiveStart(
+        "TEST", "CHARACTER.IRONCLAD", 0, "standard_unlocked",
+        rng_mode=EXACT_RNG_MODE, rng_implementation=NATIVE_RNG_IMPLEMENTATION,
+    )
+    plan = GroupPlan.create(start, policy_id="policy", group_size=2, policy_seed=0)
+    lane = native_round._Lane(plan, plan.slots[0])
+    critic = CriticInputs("r0", None, None, None, None, None)
+    opening = _settled(vocabulary, _frame("r0", commands=2), critic=critic, forced=2)
+    lane.settle(Mock(failure=None, position=0, successor=Mock(return_value=opening)), vocabulary, True, True)
+    lane.sample = (1, -0.3)
+    final = _settled(vocabulary, _frame("r4", commands=0, source="r0", victory=True), opening.decision, forced=1)
+    terminal = Mock(failure=None, position=1, successor=Mock(return_value=final))
+    terminal.trajectory.return_value.logps.return_value = (-0.3,)
+    lane.settle(terminal, vocabulary, True, True)
+    result = lane.finish(terminal)
+    assert result.run is not None and result.run.outcome == ArchiveOutcome("victory", "run_ended_victory")
+    assert result.run.critic_inputs == (critic,) and result.run.behavior_logps == (-0.3,)
+    assert result.row["counts"] == dict(substantive=1, trusted_successors=4, native_steps=4, native_forced_steps=3)
 
 
 @pytest.mark.parametrize("keep_proof", [True, False])
 def test_settled_recipe_targets_follow_continuity_through_forced_steps(keep_proof: bool) -> None:
     def successor(
         revision: str, indices: tuple[int, ...], commands: int, continuity: RecipeContinuity | None = None,
-        *, completed: bool | None = None,
     ) -> RecipeWireSuccessor:
         rows = len(indices)
         decision = DecisionRecipes(
@@ -385,42 +429,38 @@ def test_settled_recipe_targets_follow_continuity_through_forced_steps(keep_proo
             )),
         )
         return RecipeWireSuccessor(
-            _recipes=None, revision=revision, completed=completed, run_start=None,
-            execution_progress=None, entity_continuity=None, outcome_source=None, victory=None,
-            collection_issues=(), recovered_from=None, _direct=("catalog", decision, continuity),
+            "catalog", decision, continuity, execution_progress=None, outcome_source=None, victory=None,
         )
 
     vocabulary = _vocab("catalog", 10)
     initial = successor("before", (0, 1, 2, 3), 2)
     start = _settled(vocabulary, initial)
-    opening, = start.bind(vocabulary)
-    ledger = _Ledger(opening, native_opening=start.successors[0])
-    # Independently compose the C# wire evidence for the two original commands.
+    ledger = _Ledger(start, vocabulary)
+    opening = ledger.current
+    # Independently compose the per-command evidence from the C# reference.
     first = RecipeContinuity("before", "middle", ((0, 1), (1, 0)), (2,))
-    second = RecipeContinuity("middle", "after", ((1, 1),), (0,))
-    oracle = RecipeWireReply(
-        ReplyKind.ACTION_ADVANCE,
-        (successor("middle", (4, 5), 1, first),
-         successor("after", (6, 7, 3), 2, second if keep_proof else None, completed=True)),
-        "middle", AdvanceStop.EXTERNAL, None,
-    )
-    (_, before), (_, continuation) = oracle.bind_with_continuity(vocabulary, opening)
-    assert before is not None
-    expected = before.then(continuation) if continuation is not None else None
+    second = RecipeContinuity("middle", "after", ((1, 1),), (0,)) if keep_proof else None
+    expected = None
+    if second is not None:
+        assert first.to_revision == second.from_revision
+        following = dict(second.pairs)
+        expected = RecipeContinuity(
+            first.from_revision, second.to_revision,
+            tuple((i, following[j]) for i, j in first.pairs if j in following),
+            first.removed_rows + tuple(i for i, j in first.pairs if j in second.removed_rows),
+        )
 
     settled = RecipeContinuity("before", "after", ((0, 1),), (2, 1)) if keep_proof else None
     reply = _settled(vocabulary, successor("after", (6, 7, 3), 2, settled), opening, forced=1)
-    (after, proof), = reply.bind_with_continuity(vocabulary, opening)
-    assert proof == expected
-    ledger.commit(after, reply.successors[0], proof, (1, -0.3), 1)
-
+    ledger.commit(reply, (1, -0.3), 1)
+    after = ledger.current
     step, = ledger.steps
     assert step.decision is opening and step.after is after
     assert step.targets.after is after.entities
-    if keep_proof:
-        assert step.targets.before_rows == (0,)
-        assert step.targets.target_rows == (1,)
-        assert step.targets.removed_rows == (2, 1)
+    if expected is not None:
+        assert (opening.revision, after.revision) == (expected.from_revision, expected.to_revision)
+        assert tuple(zip(step.targets.before_rows, step.targets.target_rows, strict=True)) == expected.pairs
+        assert step.targets.removed_rows == expected.removed_rows == (2, 1)
         assert step.target_recipes is not None
         part, = step.target_recipes.parts
         assert part.indices.tolist() == [7]
@@ -436,9 +476,8 @@ def test_critic_credit_uses_progress_before_each_sample_and_counts_forced_bounda
         return ExecutionProgress(delta=ProgressByAct(floors_by_act=floors, bosses_by_act=bosses))
 
     opening = _frame("r0", commands=2, combat=True, execution_progress=delta((1, 0, 0), (0, 0, 0)))
-    start = _settled(vocabulary, opening, forced=1, battles=1)
-    first, = start.bind(vocabulary)
-    ledger = _Ledger(first, native_opening=start.successors[0], collect_critic_inputs=True)
+    start = _settled(vocabulary, opening, forced=1, battles=1, critic=CriticInputs("r0", None, None, None, None, None))
+    ledger = _Ledger(start, vocabulary, collect_critic_inputs=True)
     for i, (revision, commands, progress, forced, battles) in enumerate((
         ("r1", 2, ExecutionProgress(), 0, 0),
         ("r3", 2, delta((0, 1, 0), (1, 0, 0)), 1, 1),
@@ -446,9 +485,9 @@ def test_critic_credit_uses_progress_before_each_sample_and_counts_forced_bounda
     )):
         successor = _frame(revision, commands=commands, combat=bool(commands), victory=victory,
                            execution_progress=progress)
-        reply = _settled(vocabulary, successor, ledger.current, forced=forced, battles=battles)
-        (after, proof), = reply.bind_with_continuity(vocabulary, ledger.current)
-        ledger.commit(after, reply.successors[0], proof, (1, -0.3), i + 1)
+        critic = CriticInputs(revision, None, None, None, None, None) if commands else None
+        reply = _settled(vocabulary, successor, ledger.current, forced=forced, battles=battles, critic=critic)
+        ledger.commit(reply, (1, -0.3), i + 1)
 
     assert ledger.native_steps == 5 and ledger.native_forced_steps == 2
     assert ledger.progress.total() == NativeMilestones((1, 1, 0), (1, 1, 0))
@@ -464,15 +503,18 @@ def test_critic_credit_uses_progress_before_each_sample_and_counts_forced_bounda
 @pytest.mark.parametrize("starts_in_combat", [False, True])
 def test_critic_credit_keeps_battle_ordinal_through_unsampled_fights(starts_in_combat: bool) -> None:
     vocabulary = _vocab("VOCAB")
-    start = _settled(vocabulary, _frame("r0", commands=2, combat=starts_in_combat), battles=int(starts_in_combat))
-    opening, = start.bind(vocabulary)
-    ledger = _Ledger(opening, native_opening=start.successors[0], collect_critic_inputs=True)
-    reply = _settled(vocabulary, _frame("r4", commands=2, combat=True), opening, forced=3, battles=2)
-    (after, proof), = reply.bind_with_continuity(vocabulary, opening)
-    ledger.commit(after, reply.successors[0], proof, (1, -0.3), 1)
-    final = _settled(vocabulary, _frame("r5", commands=0), after)
-    (terminal, proof), = final.bind_with_continuity(vocabulary, after)
-    ledger.commit(terminal, final.successors[0], proof, (1, -0.3), 2)
+    start = _settled(
+        vocabulary, _frame("r0", commands=2, combat=starts_in_combat), battles=int(starts_in_combat),
+        critic=CriticInputs("r0", None, None, None, None, None),
+    )
+    ledger = _Ledger(start, vocabulary, collect_critic_inputs=True)
+    reply = _settled(
+        vocabulary, _frame("r4", commands=2, combat=True), ledger.current, forced=3, battles=2,
+        critic=CriticInputs("r4", None, None, None, None, None),
+    )
+    ledger.commit(reply, (1, -0.3), 1)
+    final = _settled(vocabulary, _frame("r5", commands=0), ledger.current)
+    ledger.commit(final, (1, -0.3), 2)
 
     assert ledger.outcome == ArchiveOutcome("defeat", "run_ended_defeat")
     assert ledger.critic_credit == [
@@ -494,7 +536,7 @@ def test_collector_rejects_an_action_outside_the_published_domain(ordinal: int) 
     ) -> RecipeSample:
         return ordinal, -1.0
 
-    result = asyncio.run(_play(session, ledger, vocabulary, "run", 1, choose, lambda _: 1))
+    result = asyncio.run(_play(session, ledger, "run", 1, choose, lambda _: 1))
     assert result == ("policy_failure", "Invalid recipe action ordinal")
     assert ledger.current is decision and not ledger.evidence
 
@@ -512,7 +554,7 @@ def test_recipe_policy_must_report_a_valid_behavior_probability(probability: flo
         return 0, probability
 
     session = cast(RustEngineSession, _FakeSession())
-    stop = asyncio.run(_play(session, ledger, vocabulary, "run", 1, choose, lambda _: 1))
+    stop = asyncio.run(_play(session, ledger, "run", 1, choose, lambda _: 1))
     assert stop == ("policy_failure", "Invalid behavior log probability")
     assert ledger.current is decision and not ledger.evidence
 
@@ -530,7 +572,7 @@ def test_recipe_collection_propagates_policy_resource_failure() -> None:
 
     session = cast(RustEngineSession, _FakeSession())
     with pytest.raises(PolicyResourceError, match="resource exhausted"):
-        asyncio.run(_play(session, ledger, vocabulary, "run", 1, choose, lambda _: 1))
+        asyncio.run(_play(session, ledger, "run", 1, choose, lambda _: 1))
     assert ledger.current is decision
 
 
@@ -539,22 +581,74 @@ def test_recipe_qualification_retains_partial_scores_in_original_slot_order() ->
         "TEST", "CHARACTER.IRONCLAD", 0, "standard_unlocked",
         rng_mode=EXACT_RNG_MODE, rng_implementation=NATIVE_RNG_IMPLEMENTATION,
     )
-    plan = GrpoGroupPlan.create(start, policy_id="frozen", group_size=3, policy_seed=17)
+    plan = GroupPlan.create(start, policy_id="frozen", group_size=3, policy_seed=17)
     outcome = ArchiveOutcome("defeat", "run_ended_defeat")
     progress = (NativeMilestones((2, 0, 0), (0, 0, 0)), None, NativeMilestones((1, 0, 0), (0, 0, 0)))
     attempts = [
         _Attempt({"stop": "terminal"}, RecipeEpisode(slot.run_id, (), (), outcome, value, 0, plan.policy_id))
         for slot, value in zip(plan.slots, progress, strict=True)
     ]
-    reports = tuple(_report(plan, slot, attempt) for slot, attempt in zip(plan.slots, attempts, strict=True))
+    reports = tuple(_report(slot, attempt) for slot, attempt in zip(plan.slots, attempts, strict=True))
     assert qualified_scores(plan, reports) == (2 / 191, 1 / 191)
     assert reports[1].failure_code == "unknown_score" and reports[1].outcome == outcome
     unavailable = replace(reports[0], score=None, failure_code="unknown_score")
     assert qualified_scores(plan, (unavailable, *reports[1:])) is None
-    with pytest.raises(LiveArchiveError, match="original GRPO slot in order"):
+    with pytest.raises(LiveArchiveError, match="original group slot in order"):
         qualified_scores(plan, reports[::-1])
-    with pytest.raises(LiveArchiveError, match="original GRPO slot in order"):
+    with pytest.raises(LiveArchiveError, match="original group slot in order"):
         qualified_scores(plan, reports[:-1])
+
+
+def test_round_aggregates_native_results_in_plan_order_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vocabulary = _vocab()
+    plans = [
+        GroupPlan.create(
+            EffectiveStart(seed, "CHARACTER.IRONCLAD", 0, "standard_unlocked",
+                           rng_mode=EXACT_RNG_MODE, rng_implementation=NATIVE_RNG_IMPLEMENTATION),
+            policy_id="policy", group_size=3, policy_seed=42,
+        )
+        for seed in ("FIRST", "SECOND")
+    ]
+    outputs = [(tmp_path / plan.start.seed, plan) for plan in plans]
+    results = {}
+    for plan in reversed(plans):
+        for slot in reversed(plan.slots):
+            failed = plan is plans[1] and slot.group_slot > 0
+            row = {"run_id": slot.run_id, "stop": "budget" if failed else "terminal"}
+            run = None if failed else RecipeEpisode(
+                slot.run_id, (), (), ArchiveOutcome("defeat", "run_ended_defeat"),
+                NativeMilestones((slot.group_slot, 0, 0), (0, 0, 0)), 0, plan.policy_id,
+            )
+            results[slot.run_id] = _Attempt(row, run), "budget" if failed else None
+    capture = AsyncMock(return_value=(results, {"jobs": 12}))
+    monkeypatch.setattr(native_round, "capture", capture)
+    monkeypatch.setattr(RecipeCollector, "load_catalog", AsyncMock(return_value=vocabulary.message))
+    monkeypatch.setattr(RecipeCollector, "_capture_recipe", AsyncMock(side_effect=AssertionError("single-run retry")))
+
+    async def collect() -> None:
+        async with RecipeCollector(EngineOptions(tmp_path), concurrency=3) as collector:
+            with pytest.raises(CollectionError, match="different vocabulary"):
+                await collector.collect_recipe_round(
+                    outputs, vocabulary=_vocab("foreign"), decision_budget=1, policy_id="policy", actor=Mock(),
+                )
+            collection = await collector.collect_recipe_round(
+                outputs, vocabulary=vocabulary, decision_budget=1, policy_id="policy", actor=Mock(),
+            )
+        capture.assert_awaited_once()
+        assert capture.await_args.args[0] == plans and capture.await_args.kwargs["capacity"] == 3
+        assert collection.native_stats == {"jobs": 12}
+        first, second = collection.groups
+        assert first.scores == (0.0, 1 / 191, 2 / 191) and second.scores is None
+        for (output, plan), group in zip(outputs, collection.groups, strict=True):
+            summary = json.loads((output / "summary.json").read_bytes())
+            assert summary == group.manifest
+            assert "wall_ms" not in summary and "batching" not in summary
+            assert [lane["run_id"] for lane in summary["lanes"]] == [slot.run_id for slot in plan.slots]
+            assert [row["run_id"] for row in summary["group"]["slots"]] == [slot.run_id for slot in plan.slots]
+            assert summary["group"]["retry_reasons"] == ({} if group is first else {"budget": 2})
+            assert summary["group"]["failures"] == ({} if group is first else {"collection_failure": 2})
+
+    asyncio.run(collect())
 
 
 def test_native_forced_steps_do_not_spend_policy_budget_or_shift_rng() -> None:
@@ -571,10 +665,10 @@ def test_native_forced_steps_do_not_spend_policy_budget_or_shift_rng() -> None:
             assert route == 0
             end, commands, forced = {"r0": ("r35", 2, 34), "r35": ("r37", 0, 1)}[revision]
             body = _settled(vocabulary, _frame(end, commands=commands, source=revision), ledger.current, forced=forced)
-            return EngineReply(body, b"", CommandTrace("action", len(observed), "decision", 0, 0, 0, 0, None))
+            return EngineReply(body, CommandTrace(len(observed), 0, 0, None))
 
     session = cast(RustEngineSession, Session())
-    result = asyncio.run(_play(session, ledger, vocabulary, "run", 2, choose, lambda i: 100 + i))
+    result = asyncio.run(_play(session, ledger, "run", 2, choose, lambda i: 100 + i))
     assert result == ("terminal", None)
     assert observed == [("r0", 0, 100), ("r35", 1, 101)]
     assert ledger.count == ledger.native_steps == 78 and ledger.native_forced_steps == 76
@@ -612,7 +706,7 @@ def test_collector_prepares_only_next_policy_root_on_settlement_worker(
             index = int(revision[1:]) + 1
             commands = 0 if terminal and index == 2 else 2
             body = _settled(vocabulary, _frame(f"r{index}", commands=commands, source=revision), ledger.current)
-            return EngineReply(body, b"", CommandTrace("action", index, "decision", 1, 0, 0, 0, None))
+            return EngineReply(body, CommandTrace(index, 1, 0, None))
 
     monkeypatch.setattr(model, "prepare_decision", observe)
     monkeypatch.setattr(model.scene_encoder, "precompile", compile_edges)
@@ -625,7 +719,7 @@ def test_collector_prepares_only_next_policy_root_on_settlement_worker(
             prepare_jobs = record_workers(actor._prepare_executor)
             settlement_jobs = record_workers(collector._host_executor)
             result = await _play(
-                session, ledger, vocabulary, "run", 2, actor, lambda i: i,
+                session, ledger, "run", 2, actor, lambda i: i,
                 host_executor=collector._host_executor,
             )
 
@@ -650,7 +744,7 @@ def test_native_settlement_publishes_only_confirmed_boundaries(
     observed = []
     behavior = []
 
-    def boundary(index: int) -> RecipeWireReply:
+    def boundary(index: int) -> RecipeWireSuccessor:
         terminal = ending == "opening" or index == 2 and ending in ("terminal", "mismatch")
         revision = f"r{index}"
         frame = _frame(
@@ -666,7 +760,7 @@ def test_native_settlement_publishes_only_confirmed_boundaries(
         reply = _settled(
             vocabulary, frame, previous, forced=(71, 82, 2)[index], battles=(2, 3, 0)[index], critic=critic,
         )
-        decision, = reply.bind(vocabulary, previous)
+        decision = reply.bind(vocabulary, previous, privileged=True)
         decisions.append(decision)
         return reply
 
@@ -700,7 +794,7 @@ def test_native_settlement_publishes_only_confirmed_boundaries(
             assert (revision, route) == (f"r{index-1}", 1)
             if ending == "interrupted" and index == 2:
                 raise EngineError("unconfirmed forced step")
-            return EngineReply(boundary(index), b"", CommandTrace("action", index, "decision", 1, 0, 0, 0, None))
+            return EngineReply(boundary(index), CommandTrace(index, 1, 0, None))
 
     class Lease:
         session = Session()
@@ -710,7 +804,7 @@ def test_native_settlement_publishes_only_confirmed_boundaries(
                 raise EngineError("settlement timed out")
             effective = EffectiveStart(seed, "CHARACTER.IRONCLAD", 0, options.act_pool, rng_mode=options.rng_mode,
                                        rng_implementation=NATIVE_RNG_IMPLEMENTATION)
-            return StartedRecipeRun(boundary(0), b"", CommandTrace("start_run", 0, "decision", 1, 0, 0, 0, None),
+            return StartedRecipeRun(boundary(0), CommandTrace(0, 1, 0, None),
                                     effective, False)
 
         async def release(self, *, reuse):
@@ -727,7 +821,7 @@ def test_native_settlement_publishes_only_confirmed_boundaries(
         async with RecipeCollector(options, 1, critic_inputs=True) as collector:
             return await collector._capture_recipe(
                 vocabulary=vocabulary, seed="SETTLED", run_id="run", policy_id="test", choose=choose,
-                finish=None, seed_for=lambda i: 50 + i, budget=2, plan=None, debug_validation=ending != "opening",
+                finish=None, seed_for=lambda i: 50 + i, budget=2, debug_validation=ending != "opening",
             )
 
     monkeypatch.setattr(EnginePool, "acquire", acquire)
@@ -780,7 +874,7 @@ def test_native_settlement_drains_worker_before_cancellation(monkeypatch: pytest
 
     class Session(_FakeSession):
         async def send_recipe_action(self, revision, route):
-            return EngineReply(body, b"", CommandTrace("action", 1, "decision", 0, 0, 0, 0, None))
+            return EngineReply(body, CommandTrace(1, 0, 0, None))
 
     async def exercise() -> None:
         loop = asyncio.get_running_loop()
@@ -796,7 +890,7 @@ def test_native_settlement_drains_worker_before_cancellation(monkeypatch: pytest
 
         monkeypatch.setattr(recipe_collection, "_settle_reply", paused)
         session = cast(RustEngineSession, Session())
-        task = asyncio.create_task(_play(session, ledger, vocabulary, "test", 1, _uniform_recipe, lambda _: 0))
+        task = asyncio.create_task(_play(session, ledger, "test", 1, _uniform_recipe, lambda _: 0))
         try:
             await asyncio.wait_for(started.wait(), 2)
             for _ in range(2):

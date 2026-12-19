@@ -17,6 +17,7 @@ from autospire.recipes import RecipeVocabulary
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts import recipe_collection
 from autospire.rollouts.recipe_collection import RecipeEvaluation, recipe_vocabulary
+from autospire.rollouts.trajectory import native_score
 from autospire.storage import RestoredCheckpoint
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
@@ -143,7 +144,7 @@ def _verify_evaluation_seeds(evaluation: RecipeEvaluation, seeds: Sequence[str])
             raise ValueError("Evaluation used different seeds from the configured held-out seeds")
         for row in episodes:
             observed.append(string(json_object(row, "evaluation episode"), "seed"))
-    if Counter(observed) != Counter(seeds) or len(evaluation.episodes) != len(seeds):
+    if Counter(observed) != Counter(seeds) or len(evaluation.runs) != len(seeds):
         raise ValueError("Evaluation used different seeds from the configured held-out seeds")
 
 
@@ -241,16 +242,16 @@ async def evaluate_recipes(
 def _evaluation_report(
     evaluation: RecipeEvaluation, version: PolicyVersion, directory: Path, context: JSONObject, greedy: bool,
 ) -> JSONObject:
-    completed_runs = [episode for episode in evaluation.episodes if episode is not None]
+    completed_runs = [run for run in evaluation.runs if run is not None]
     floors = FloorStats()
     scores: list[float] = []
     wins = act1_boss_wins = 0
-    for episode in completed_runs:
-        wins += episode.outcome.victory_score
-        if episode.progress is not None:
-            act1_boss_wins += int(episode.progress.bosses_by_act[0] > 0)
-            floors.add(sum(episode.progress.floors_by_act))
-        if (score := episode.score()) is not None:
+    for run in completed_runs:
+        wins += run.outcome.victory_score
+        if run.progress is not None:
+            act1_boss_wins += int(run.progress.bosses_by_act[0] > 0)
+            floors.add(sum(run.progress.floors_by_act))
+        if (score := native_score(run.progress, run.ascension)) is not None:
             scores.append(score)
     report: JSONObject = {
         "type": "rloo_evaluation", "policy_id": version.policy_id,

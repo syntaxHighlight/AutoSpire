@@ -115,8 +115,8 @@ def _run(path: Path) -> list[dict[str, Any]]:
             "model": {"policy_id": behavior},
             "lanes": [dict(run_id=f"r{n}-{i}", seed=f"GRP-A-{n}-1", character="Ironclad", ascension=0,
                            stop="terminal", failure=None) for i in range(2)],
-            "grpo": {"slots": [dict(slot, group_slot=i, run_id=f"r{n}-{i}") for i in range(2)],
-                     "retried_slots": 0, "failures": {}, "retry_reasons": {}},
+            "group": {"slots": [dict(slot, group_slot=i, run_id=f"r{n}-{i}") for i in range(2)],
+                      "retried_slots": 0, "failures": {}, "retry_reasons": {}},
         }))
         metrics = directory / "metrics.json"
         metrics.write_text(json.dumps({

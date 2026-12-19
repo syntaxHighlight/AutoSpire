@@ -36,7 +36,7 @@ from autospire.engine.session import EffectiveStart, EngineOptions
 from autospire.json_types import JSONObject, JSONValue
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rng import NATIVE_RNG_IMPLEMENTATION
-from autospire.rollouts.qualification import GrpoGroupPlan
+from autospire.rollouts.qualification import GroupPlan
 from autospire.rollouts.recipe_collection import RecipeGroupResult, recipe_vocabulary
 from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.recipe_policy import RecipePolicy
@@ -543,15 +543,14 @@ async def train_configured_online(
                         (f"GRP-{training_seed:X}-{round_index}-{index}", target)
                         for index, target in enumerate(targets, 1)
                     ]
-                    plans = await collector.prepare_grpo_round(
+                    plans = await collector.prepare_round(
                         openings, group_size, policy_id=behavior_id, policy_seed=training_seed,
                     )
                     round_plans = [(attempt / f"group-{index}", plan) for index, plan in enumerate(plans, 1)]
-                    collections = await collector.collect_recipe_round(
+                    collection = await collector.collect_recipe_round(
                         round_plans, vocabulary=vocabulary, write_summary=write_evidence,
                         decision_budget=integer(configuration.engine, "decisionBudget"), policy_id=behavior_id,
-                        choose=actor, finish=actor.finish, rollout_concurrency=concurrency,
-                        on_producer_count=actor.set_producers, debug_validation=debug_validation,
+                        actor=actor, rollout_concurrency=concurrency, debug_validation=debug_validation,
                         on_slot_finished=lambda completed, round_index=round_index: emit({
                             "type": "rloo_rollout_progress", "round": round_index,
                             "completed_runs": completed, "planned_runs": planned_runs,
@@ -560,15 +559,15 @@ async def train_configured_online(
                     await actor.run(visible.seal)
                     actor.visible_round = None
                     batch_stats = actor.metrics()
-                    batch_stats["native_pool_cumulative"] = collector.native_stats()
+                    batch_stats["native_pool_cumulative"] = collection.native_stats
                     capture_compile = await actor.run(actor.model.scene_compile_metrics)
                     # Keep rollout creation and release on the same thread. With
                     # free-threaded Python, cross-thread decrefs can otherwise
                     # defer the expensive cleanup to the event loop.
                     events: list[JSONValue] = []
                     groups, auxiliary, sources, summary, observations = await run_learner(partial(
-                        _round_objectives, collections, round_plans,
-                        round_index=round_index, batching=batch_stats, emit=events.append, track_curriculum=curriculum_enabled,
+                        _round_objectives, collection.groups, round_plans,
+                        round_index=round_index, emit=events.append, track_curriculum=curriculum_enabled,
                     ))
                     for event in events:
                         emit(event)
@@ -723,8 +722,8 @@ class _GroupOutcome:
 
 
 def _round_objectives(
-    collections: Sequence[RecipeGroupResult], plans: Sequence[tuple[Path, GrpoGroupPlan]], *,
-    round_index: int, batching: JSONObject, emit: Emit, track_curriculum: bool,
+    collections: Sequence[RecipeGroupResult], plans: Sequence[tuple[Path, GroupPlan]], *,
+    round_index: int, emit: Emit, track_curriculum: bool,
 ) -> tuple[list[list[Rollout[RecipeStep]]], list[tuple[RecipeStep, ...]], list[str], JSONObject, list[CurriculumObservation]]:
     groups: list[list[Rollout[RecipeStep]]] = []
     auxiliary: list[tuple[RecipeStep, ...]] = []
@@ -735,7 +734,7 @@ def _round_objectives(
         if collection.scores is not None:
             groups.append(group)
     summary, observations = _round_summary(
-        outcomes, round_index=round_index, batching=batching, emit=emit, track_curriculum=track_curriculum,
+        outcomes, round_index=round_index, emit=emit, track_curriculum=track_curriculum,
     )
     summary.update({
         "terminal_runs": sum(report.stop == "terminal" for group in collections for report in group.reports),
@@ -745,7 +744,7 @@ def _round_objectives(
 
 
 def _group_objectives(
-    directory: Path, plan: GrpoGroupPlan, collection: RecipeGroupResult, outcomes: list[_GroupOutcome],
+    directory: Path, plan: GroupPlan, collection: RecipeGroupResult, outcomes: list[_GroupOutcome],
     auxiliary: list[tuple[RecipeStep, ...]], sources: list[str] | None = None,
 ) -> list[Rollout[RecipeStep]]:
     scores = []
@@ -779,7 +778,7 @@ def _group_objectives(
 
 
 def _round_summary(
-    outcomes: Sequence[_GroupOutcome], *, round_index: int, batching: JSONObject, emit: Emit, track_curriculum: bool,
+    outcomes: Sequence[_GroupOutcome], *, round_index: int, emit: Emit, track_curriculum: bool,
 ) -> tuple[JSONObject, list[CurriculumObservation]]:
     eligible_sizes: list[int] = []
     all_scores: list[float] = []
@@ -806,7 +805,7 @@ def _round_summary(
         all_scores.extend(scores)
         emit({
             "type": "rloo_group", "round": round_index, "group": index, "eligible": eligible,
-            "path": str(directory), "game_seed": start.seed, "batching": batching,
+            "path": str(directory), "game_seed": start.seed,
             "character": start.character, "ascension": start.ascension,
             "planned_runs": result.planned_runs, "valid_runs": len(scores), "wins": group_wins,
             "act1_boss_wins": group_act1_boss_wins, "mean_progress": sum(scores) / len(scores) if scores else None,

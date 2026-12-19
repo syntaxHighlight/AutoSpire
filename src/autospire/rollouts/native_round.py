@@ -13,13 +13,12 @@ from typing import TYPE_CHECKING
 
 from autospire.engine.native_rollout import NativeRollout, Root
 from autospire.engine.rust_session import run_recipe_work
-from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.engine.transport import EngineError
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject
 from autospire.recipes import RecipeError, RecipeVocabulary
 
-from .qualification import GrpoGroupPlan, GrpoSlot
+from .qualification import GroupPlan, GroupSlot
 from .recipe_collection import RecipeSample, _Attempt, _Ledger, _milliseconds
 
 if TYPE_CHECKING:
@@ -30,8 +29,8 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True)
 class _Lane:
-    plan: GrpoGroupPlan
-    slot: GrpoSlot
+    plan: GroupPlan
+    slot: GroupSlot
     ledger: _Ledger | None = None
     sample: RecipeSample | None = None
     started: float = 0
@@ -43,18 +42,13 @@ class _Lane:
         receipt = root.successor()
         if not root.position:
             self.started = perf_counter()
-            decision, _ = receipt._bind(vocab, None)
             self.ledger = _Ledger(
-                decision, audit=audit, collect_critic_inputs=privileged, character=self.plan.start.character,
-                native_opening=receipt,
+                receipt, vocab, audit=audit, collect_critic_inputs=privileged, character=self.plan.start.character,
             )
         else:
             assert self.ledger is not None and self.sample is not None
-            decision, continuity = receipt._bind(vocab, self.ledger.current)
-            self.ledger.commit(decision, receipt, continuity, self.sample, root.position)
+            self.ledger.commit(receipt, self.sample, root.position)
         self.sample = None
-        if privileged:
-            self.ledger.current_critic_inputs = root.critic()
 
     def request(self) -> BatchItem:
         assert self.ledger is not None
@@ -63,11 +57,11 @@ class _Lane:
             self.plan.start.character,
         )
 
-    def finish(self, root: Root, critic: tuple[str, int] | None) -> _Attempt:
+    def finish(self, root: Root) -> _Attempt:
         start = self.plan.start
         row: JSONObject = {
             "run_id": self.slot.run_id, "seed": start.seed, "character": start.character,
-            "ascension": start.ascension, "wall_ms": _milliseconds(self.started) if self.started else 0,
+            "ascension": start.ascension, "wall_ms": _milliseconds(self.started) if self.started else None,
             "failure": root.failure, "stop": "terminal" if root.failure is None else "interrupted",
         }
         if root.failure is not None:
@@ -78,7 +72,7 @@ class _Lane:
         assert ledger is not None
         ledger.summarize(row)
         return _Attempt(row, ledger.episode(
-            self.slot.run_id, start.ascension, self.plan.policy_id, critic, root.trajectory(ledger.steps),
+            self.slot.run_id, start.ascension, self.plan.policy_id, root.trajectory(ledger.steps),
         ))
 
 
@@ -87,16 +81,14 @@ def _starts(lanes: Sequence[_Lane]) -> list[tuple[str, str, int]]:
 
 
 async def capture(
-    plans: Sequence[GrpoGroupPlan], vocabulary: RecipeVocabulary, actor: RecipeActor, *,
-    capacity: int, timeout: float, budget: int, critic: tuple[str, int] | None,
+    plans: Sequence[GroupPlan], vocabulary: RecipeVocabulary, actor: RecipeActor, *,
+    capacity: int, timeout: float, budget: int, privileged: bool,
     audit: bool, executor: ThreadPoolExecutor, on_finished: Callable[[int], None] | None,
-    on_producers: Callable[[int], None] | None, finish: Callable[[str], None] | None,
 ) -> tuple[dict[str, tuple[_Attempt, str | None]], JSONObject]:
     lanes = [_Lane(plan, slot) for plan in plans for slot in plan.slots]
-    assert isinstance(vocabulary.message, InstalledVocabulary)
     workers = host_workers()
     engine = NativeRollout(
-        vocabulary.message, _starts(lanes), workers=workers.rust, privileged=critic is not None,
+        vocabulary.message, _starts(lanes), workers=workers.rust, privileged=privileged,
         timeout_ms=max(1, int(timeout * 1000)), max_steps=budget, retries=1, capacity=capacity,
     )
     loop = asyncio.get_running_loop()
@@ -186,8 +178,7 @@ async def capture(
                 name = lane.slot.run_id
                 completed[name] = result, root.retry_reason
                 lane.finished = True
-                if finish is not None:
-                    finish(name)
+                actor.finish(name)
                 lane.ledger = None
                 lane.sample = None
                 if on_finished is not None:
@@ -207,7 +198,7 @@ async def capture(
                 break
             lane = lanes[root.slot]
             try:
-                lane.settle(root, vocabulary, critic is not None, audit)
+                lane.settle(root, vocabulary, privileged, audit)
                 if stop_requested:
                     break
                 if root.failure is None and not root.view.outcome:
@@ -222,7 +213,7 @@ async def capture(
                 failed.append((root, str(err)))
                 continue
             if root.failure is not None or root.view.outcome:
-                ended.append((root, lane.finish(root, critic)))
+                ended.append((root, lane.finish(root)))
             else:
                 active.append(root)
         return active, prepared, ended, failed
@@ -319,8 +310,6 @@ async def capture(
                         shrink_to = remaining
                 if shrink_to is not None:
                     actor.set_producers(shrink_to)
-                    if on_producers is not None and on_producers != actor.set_producers:
-                        loop.call_soon_threadsafe(on_producers, shrink_to)
                 # Split settlement across available workers so large batches settle
                 # and prepare_root() in parallel instead of serially on one thread.
                 stride = max(4, ceil(len(batch) / workers.settle))
@@ -357,7 +346,6 @@ async def capture(
         try:
             await run_recipe_work(None, close_and_drain)
         finally:
-            if finish is not None:
-                for lane in lanes:
-                    if not lane.finished:
-                        finish(lane.slot.run_id)
+            for lane in lanes:
+                if not lane.finished:
+                    actor.finish(lane.slot.run_id)

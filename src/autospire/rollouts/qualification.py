@@ -1,4 +1,4 @@
-"""GRPO group slot planning and independent qualification of original slots."""
+"""Plan same-seed groups and qualify their original slots in order."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from autospire.engine.session import EffectiveStart
 from autospire.json_types import JSONObject
 from autospire.rollouts.trajectory import (
     ArchiveOutcome,
-    ArchiveScoreTarget,
     LiveArchiveError,
     _count,
     _string,
@@ -24,7 +23,7 @@ def online_policy_seed(base: int, lane: int, episode: int, seed: str, revision: 
 
 
 @dataclass(frozen=True, slots=True)
-class GrpoSlot:
+class GroupSlot:
     group_slot: int
     run_id: str
     policy_seed: int
@@ -38,16 +37,12 @@ class GrpoSlot:
     def seed(self, revision: int) -> int:
         return online_policy_seed(self.policy_seed, self.group_slot, 0, "", revision)
 
-    def to_json(self) -> JSONObject:
-        return {"group_slot": self.group_slot, "run_id": self.run_id, "policy_seed": str(self.policy_seed)}
-
 
 @dataclass(frozen=True, slots=True)
-class GrpoGroupPlan:
+class GroupPlan:
     start: EffectiveStart
     policy_id: str
-    slots: tuple[GrpoSlot, ...]
-    score_target: ArchiveScoreTarget = ArchiveScoreTarget.REMAINING_PROGRESS
+    slots: tuple[GroupSlot, ...]
 
     def __post_init__(self) -> None:
         if (
@@ -57,26 +52,24 @@ class GrpoGroupPlan:
             or len({slot.run_id for slot in self.slots}) != len(self.slots)
             or len({slot.policy_seed for slot in self.slots}) != len(self.slots)
         ):
-            raise LiveArchiveError("GRPO requires at least two distinct preallocated native runs and policy streams")
-        object.__setattr__(self, "score_target", ArchiveScoreTarget(self.score_target))
+            raise LiveArchiveError("A fixed group requires at least two distinct preallocated native runs and policy streams")
 
     @classmethod
     def create(
         cls, start: EffectiveStart, *, policy_id: str, group_size: int, policy_seed: int,
-        score_target: ArchiveScoreTarget = ArchiveScoreTarget.REMAINING_PROGRESS,
-    ) -> GrpoGroupPlan:
+    ) -> GroupPlan:
         if type(policy_seed) is not int or not 0 <= policy_seed < 2**64:
             raise LiveArchiveError("base policy seed must be an unsigned 64-bit integer")
         slots = tuple(
-            GrpoSlot(index, str(uuid.uuid4()).upper(), online_policy_seed(policy_seed, index + 1, 0, start.seed, 0))
+            GroupSlot(index, str(uuid.uuid4()).upper(), online_policy_seed(policy_seed, index + 1, 0, start.seed, 0))
             for index in range(group_size)
         )
-        return cls(start, policy_id, slots, score_target)
+        return cls(start, policy_id, slots)
 
 
 @dataclass(frozen=True, slots=True)
-class GrpoSlotReport:
-    slot: GrpoSlot
+class SlotReport:
+    slot: GroupSlot
     stop: str
     steps: int | None
     policy_decisions: int | None
@@ -94,11 +87,11 @@ class GrpoSlotReport:
         }
 
 
-def qualified_scores(plan: GrpoGroupPlan, reports: Sequence[GrpoSlotReport]) -> tuple[float, ...] | None:
+def qualified_scores(plan: GroupPlan, reports: Sequence[SlotReport]) -> tuple[float, ...] | None:
     """Seal the original ordered plan and return scores for its valid members."""
     if len(reports) != len(plan.slots) or any(
         report.slot != slot for slot, report in zip(plan.slots, reports, strict=True)
     ):
-        raise LiveArchiveError("qualification requires one report for every original GRPO slot in order")
+        raise LiveArchiveError("qualification requires one report for every original group slot in order")
     scores = tuple(report.score for report in reports if report.score is not None and report.failure_code is None)
     return scores if len(scores) >= 2 else None
