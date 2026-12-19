@@ -207,11 +207,7 @@ impl Campaign {
                         target: dst,
                     } => Legal::Potion(slot(potion_slot), dst.map(target)),
                     UsePotionOutOfCombat { potion_slot } => Legal::Potion(slot(potion_slot), None),
-                    DiscardPotion { potion_slot } => Legal::Discard(if combat.is_some() {
-                        potion_slot
-                    } else {
-                        slot(potion_slot)
-                    }),
+                    DiscardPotion { potion_slot } => Legal::Discard(slot(potion_slot)),
                     EndTurn => Legal::EndTurn,
                     Move { col } => Legal::Travel(col, crate::values::floor(rs)),
                     CombatResolveChoice { option: None } | ConfirmDeckSelection => Legal::Confirm,
@@ -256,7 +252,8 @@ impl Campaign {
                 room_inputs: Value::Null,
             });
         }
-        let room = !matches!(phase, "combat" | "map" | "card_select");
+        let room = !matches!(phase, "combat" | "map" | "card_select")
+            || legal.iter().any(|a| matches!(a, Legal::Room));
         let mut room_facts = Value::Null;
         if room {
             room_facts = self.room_facts(&candidates);

@@ -381,6 +381,19 @@ fn from_action(
     deck_len: usize,
 ) -> Result<Candidate, String> {
     let phase = frame["phase"].as_str().unwrap_or("");
+    if action.as_str() == Some("sacrifice_card_reward") {
+        let rf = "reward:alternative:SACRIFICE".to_owned();
+        return Ok(candidate(
+            "CHOOSE_REWARD_ALTERNATIVE",
+            rf.clone(),
+            Some(rf),
+            None,
+        ));
+    }
+    if action.as_str() == Some("take_relic") {
+        let rf = "reward:relic".to_owned();
+        return Ok(candidate("TAKE_REWARD", format!("take:{rf}"), Some(rf), None));
+    }
     if phase == "card_reward" {
         if let Some(obj) = action.as_object() {
             if let Some(rc) = obj.get("reward_card") {
@@ -401,15 +414,6 @@ fn from_action(
                     None,
                 ));
             }
-        }
-        if action.as_str() == Some("sacrifice_card_reward") {
-            let rf = "reward:alternative:SACRIFICE".to_owned();
-            return Ok(candidate(
-                "CHOOSE_REWARD_ALTERNATIVE",
-                rf.clone(),
-                Some(rf),
-                None,
-            ));
         }
     }
     if let Some(s) = action.as_str() {
@@ -523,6 +527,20 @@ fn from_action(
             Some(rf),
             None,
         ));
+    }
+    if let Some(swap) = obj.get("swap_potion") {
+        if swap.is_null() {
+            return Ok(candidate("LEAVE_REWARDS", "leave_rewards".into(), None, None));
+        }
+        if let Some(slot) = swap.as_i64() {
+            let rf = format!("potion:{slot}");
+            return Ok(candidate(
+                "DISCARD_POTION",
+                format!("discard:{rf}"),
+                Some(rf),
+                None,
+            ));
+        }
     }
     if let Some(slot) = obj.get("use_potion").and_then(|v| v.as_i64()) {
         let rf = format!("potion:{slot}");
@@ -680,6 +698,21 @@ pub fn decision_sections(
         if cancelable {
             b.push(candidate("CANCEL", "cancel".into(), None, None).diagnostic());
         }
+        let mut bank_slots: HashSet<String> = b
+            .iter()
+            .filter_map(|c| c.get("decoder_slot_ref").and_then(|v| v.as_str()).map(str::to_owned))
+            .collect();
+        for row in &rows {
+            if let Some(slot) = row.get("decoder_slot_ref").and_then(|v| v.as_str()) {
+                if bank_slots.insert(slot.to_owned()) {
+                    let mut entry = row.clone();
+                    if let Some(obj) = entry.as_object_mut() {
+                        obj.remove("candidate_ref");
+                    }
+                    b.push(entry);
+                }
+            }
+        }
         Value::Array(b)
     } else {
         Value::Null
@@ -819,4 +852,52 @@ pub(crate) fn training_candidates(
         Value::Null
     };
     Ok((rows, selection, index))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pool::rollout_state::controller_for;
+
+    #[test]
+    fn from_action_maps_swap_potion_take_relic_and_sacrifice_in_card_select() {
+        let index = ActionIndex::default();
+        let rewards_frame = json!({"phase": "rewards", "deck": []});
+        let decline = from_action(&json!({"swap_potion": null}), 0, &rewards_frame, &index, 0).unwrap();
+        assert_eq!(decline.verb, "LEAVE_REWARDS");
+        let swap = from_action(&json!({"swap_potion": 2}), 1, &rewards_frame, &index, 0).unwrap();
+        assert_eq!(swap.verb, "DISCARD_POTION");
+        assert_eq!(swap.source.as_deref(), Some("potion:2"));
+
+        let cr_frame = json!({"phase": "card_reward", "deck": []});
+        let tr = from_action(&json!("take_relic"), 0, &cr_frame, &index, 0).unwrap();
+        assert_eq!(tr.verb, "TAKE_REWARD");
+        assert_eq!(tr.source.as_deref(), Some("reward:relic"));
+
+        let cs_frame = json!({"phase": "card_select", "deck": []});
+        let sac = from_action(&json!("sacrifice_card_reward"), 0, &cs_frame, &index, 0).unwrap();
+        assert_eq!(sac.verb, "CHOOSE_REWARD_ALTERNATIVE");
+        assert_eq!(sac.source.as_deref(), Some("reward:alternative:SACRIFICE"));
+    }
+
+    #[test]
+    fn treasure_controller_yields_on_usable_potion_or_multiple_relics() {
+        let single_with_discard = vec![
+            json!({"verb": "TAKE_TREASURE_RELIC", "candidate_ref": "c0"}),
+            json!({"verb": "DISCARD_POTION", "candidate_ref": "c1"}),
+        ];
+        assert_eq!(controller_for("treasure", &single_with_discard), Some("treasure_controller"));
+
+        let with_use_potion = vec![
+            json!({"verb": "TAKE_TREASURE_RELIC", "candidate_ref": "c0"}),
+            json!({"verb": "USE_POTION", "candidate_ref": "c1"}),
+        ];
+        assert_eq!(controller_for("treasure", &with_use_potion), None);
+
+        let multi_relic = vec![
+            json!({"verb": "TAKE_TREASURE_RELIC", "candidate_ref": "c0"}),
+            json!({"verb": "TAKE_TREASURE_RELIC", "candidate_ref": "c1"}),
+        ];
+        assert_eq!(controller_for("treasure", &multi_relic), None);
+    }
 }

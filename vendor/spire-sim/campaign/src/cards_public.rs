@@ -236,7 +236,8 @@ fn combat_instance(state: &CombatState, card: &Card, zone: &str, automatic: bool
         cost: resolved,
         retain: kw::card_retain_inst(card) || state.player.retain_this_turn.contains(&card.uid),
         exhaust_on_next_play: card.combat_var(VarKey::ExhaustOnNextPlay) != 0,
-        sly_keyword: state.player.sly_this_combat.contains(&card.uid),
+        sly_keyword: state.player.sly_this_combat.contains(&card.uid)
+            || state.player.sly_this_turn.contains(&card.uid),
         modifiers: modifiers(card),
         displayed_block,
         enchantment_block: adroit,

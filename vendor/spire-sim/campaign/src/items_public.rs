@@ -54,7 +54,7 @@ impl<'a> Inventory<'a> {
                 run_counter,
                 counter: inner.map_or(run_counter, |r| r.counter),
                 flashes: combat_relic.map(|(c, kind)| c.relics.public_flash_counts(kind, c.round)),
-                melted: inner.is_some_and(|r| r.is_melted),
+                melted: rs.melted_relics.contains(&id) || inner.is_some_and(|r| r.is_melted),
             }
         })
     }

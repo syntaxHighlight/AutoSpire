@@ -200,8 +200,8 @@ fn push_orbs(rows: &mut Vec<Value>, c: &CombatState) {
             Orb::Empty => continue,
             Orb::Lightning => (
                 "LIGHTNING",
-                focus_scaled(3 + light, focus),
-                focus_scaled(8 + light, focus),
+                focus_scaled(3, focus) + light,
+                focus_scaled(8, focus) + light,
             ),
             Orb::Frost => ("FROST", focus_scaled(2, focus), focus_scaled(5, focus)),
             Orb::Plasma => ("PLASMA", 1, 2),

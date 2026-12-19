@@ -52,6 +52,7 @@ pub fn training_owned(game: &RunManager) -> Vec<Value> {
             i64::from(r.counter),
             i64::from(r.run_counter),
             (i64::from(combat), i64::from(round)),
+            r.melted,
         )
     }));
     rows.extend(
@@ -89,6 +90,7 @@ pub fn owned(facts: &Value) -> Vec<Value> {
                 instance["counter"].as_i64().unwrap_or(0),
                 instance["run_counter"].as_i64().unwrap_or(0),
                 flashes,
+                instance["melted"].as_bool().unwrap_or(false),
             )
         }));
     }
@@ -116,7 +118,14 @@ struct RelicContext {
 }
 
 impl RelicContext {
-    fn row(&self, item: String, raw: i64, run_counter: i64, flashes: (i64, i64)) -> Option<Value> {
+    fn row(
+        &self,
+        item: String,
+        raw: i64,
+        run_counter: i64,
+        flashes: (i64, i64),
+        is_melted: bool,
+    ) -> Option<Value> {
         let name = item.split_once('.').map_or(item.as_str(), |(_, b)| b);
         let face = catalogs().items.get(&item)?;
         let face_stats = face["stats"].as_object().unwrap();
@@ -153,7 +162,7 @@ impl RelicContext {
             if !visible && self.side_started {
                 status = "Active";
             }
-        } else if matches!(name, "EMBER_TEA" | "TEA_OF_DISCOURTESY") && raw <= 0 {
+        } else if matches!(name, "EMBER_TEA" | "TEA_OF_DISCOURTESY" | "BONE_TEA") && raw <= 0 {
             status = "Disabled";
         } else if name == "PAELS_FLESH" && self.round_number.is_some() {
             let active = flashes.0 != 0;
@@ -212,6 +221,11 @@ impl RelicContext {
             status = "Active";
         }
 
+        if is_melted {
+            status = "Disabled";
+            visible = false;
+        }
+
         let mut row = json!({
             "entity_type": "relic",
             "owner_ref": "player",
@@ -220,17 +234,44 @@ impl RelicContext {
             "relic_status": status,
             "counter_visible": visible
         });
+        if is_melted {
+            row["is_melted"] = json!(true);
+        }
         if name == "WINGED_BOOTS" {
             let rooms = face_stats["Rooms"].as_i64().unwrap_or(3);
             count = (rooms - run_counter).max(0);
-            visible = count > 0;
+            visible = !is_melted && count > 0;
             row["counter_visible"] = json!(visible);
             row["stats"]["Rooms"] = json!(count);
             if !visible {
                 row["relic_status"] = json!("Disabled");
             }
         }
-        if matches!(name, "EMBER_TEA" | "TEA_OF_DISCOURTESY") {
+        if name == "SILVER_CRUCIBLE" {
+            let cap = face_stats["Cards"].as_i64().unwrap_or(3);
+            let used = raw & 255;
+            count = (cap - used).max(0);
+            row["stats"]["Cards"] = json!(count);
+            if count == 0 {
+                visible = false;
+                row["counter_visible"] = json!(false);
+                row["relic_status"] = json!("Disabled");
+            }
+        }
+        if name == "WONGOS_MYSTERY_TICKET" {
+            if raw < 0 {
+                count = 0;
+                visible = false;
+                row["counter_visible"] = json!(false);
+                row["stats"]["RemainingCombats"] = json!(0);
+                row["relic_status"] = json!("Disabled");
+            } else {
+                let cap = face_stats["RemainingCombats"].as_i64().unwrap_or(5);
+                count = (cap - raw).max(0);
+                row["stats"]["RemainingCombats"] = json!(count);
+            }
+        }
+        if matches!(name, "EMBER_TEA" | "TEA_OF_DISCOURTESY" | "BONE_TEA") {
             row["stats"]["Combats"] = json!(raw);
         }
         if visible {
@@ -438,5 +479,39 @@ mod tests {
         assert_eq!(rows[2]["flashes_this_round"], 0);
         assert_eq!(rows[3]["content_id"], "POTION.FIRE_POTION");
         assert_eq!(rows[3]["ref"], "potion:0");
+    }
+
+    #[test]
+    fn owned_relic_projects_melted_and_special_counters() {
+        let facts = json!({
+            "relics": [
+                {"id": "RELIC.SILVER_CRUCIBLE", "counter": (2 << 8) | 1, "run_counter": (2 << 8) | 1, "flashes": null, "melted": false},
+                {"id": "RELIC.WONGOS_MYSTERY_TICKET", "counter": -1, "run_counter": -1, "flashes": null, "melted": false},
+                {"id": "RELIC.BONE_TEA", "counter": 0, "run_counter": 0, "flashes": null, "melted": false},
+                {"id": "RELIC.BURNING_BLOOD", "counter": 0, "run_counter": 0, "flashes": null, "melted": true},
+            ],
+            "potions": []
+        });
+        let rows = owned(&facts);
+        let by_id = |id: &str| rows.iter().find(|r| r["content_id"].as_str() == Some(id)).expect(id);
+
+        let sc = by_id("RELIC.SILVER_CRUCIBLE");
+        assert_eq!(sc["counter"].as_i64(), Some(2));
+        assert_eq!(sc["stats"]["Cards"].as_i64(), Some(2));
+        assert_eq!(sc["relic_status"].as_str(), Some("Normal"));
+
+        let wmt = by_id("RELIC.WONGOS_MYSTERY_TICKET");
+        assert_eq!(wmt["relic_status"].as_str(), Some("Disabled"));
+        assert_eq!(wmt["counter_visible"].as_bool(), Some(false));
+        assert_eq!(wmt["stats"]["RemainingCombats"].as_i64(), Some(0));
+
+        let bt = by_id("RELIC.BONE_TEA");
+        assert_eq!(bt["relic_status"].as_str(), Some("Disabled"));
+        assert_eq!(bt["stats"]["Combats"].as_i64(), Some(0));
+
+        let bb = by_id("RELIC.BURNING_BLOOD");
+        assert_eq!(bb["relic_status"].as_str(), Some("Disabled"));
+        assert_eq!(bb["is_melted"].as_bool(), Some(true));
+        assert_eq!(bb["counter_visible"].as_bool(), Some(false));
     }
 }

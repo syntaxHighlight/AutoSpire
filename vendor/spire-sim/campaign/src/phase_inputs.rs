@@ -19,6 +19,11 @@ pub(super) fn for_game(campaign:&Campaign)->Value{
                    "upgraded":upgraded.get(i).copied().unwrap_or(false),"enchants":enchants})
         }).collect::<Vec<_>>());
     }
+    if game.phase() == sts2_core::Phase::CardReward {
+        if let Some(relic) = rs.relic_rewards.last() {
+            inputs["relic_reward"] = json!(format!("RELIC.{}", relic.relic_id.to_python_name()));
+        }
+    }
     if let Some(bundles) = game.card_reward_bundles() {
         inputs["bundles"] = json!(bundles.iter().map(|pack| pack.iter()
             .map(|id| format!("CARD.{}", sts2_core::cards::card_model_entry(*id)))

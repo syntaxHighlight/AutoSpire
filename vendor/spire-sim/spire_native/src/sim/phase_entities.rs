@@ -340,15 +340,16 @@ fn event_rows(frame: &Value, facts: &Value) -> Result<Vec<Value>, String> {
                     _ => None,
                 };
                 if let Some(deck) = frame["deck"].as_array() {
-                    if let Some((cid, upg, upgraded)) = deck.iter().find_map(|c| {
+                    if let Some((cid, upg)) = deck.iter().find_map(|c| {
+                        if c["upgraded"].as_bool().unwrap_or(false) {
+                            return None;
+                        }
                         let id = c["id"].as_str()?;
                         let u = repl(id.strip_prefix("CARD.")?)?;
-                        Some((id, u, c["upgraded"].as_bool().unwrap_or(false)))
+                        Some((id, u))
                     }) {
-                        if !upgraded {
-                            set_val(&mut vals, "StarterCard".into(), json!(cid));
-                            set_val(&mut vals, "AncientCard".into(), json!(format!("CARD.{upg}")));
-                        }
+                        set_val(&mut vals, "StarterCard".into(), json!(cid));
+                        set_val(&mut vals, "AncientCard".into(), json!(format!("CARD.{upg}")));
                     }
                 }
             }
@@ -600,12 +601,21 @@ pub(super) fn project(
                 }
             }
         }
-    } else if phase == "card_reward" {
-        let open = room_inputs["open_reward_cards"]
+        if frame["legal"]
             .as_array()
-            .ok_or("Missing open_reward_cards")?;
+            .is_some_and(|arr| arr.iter().any(|a| a.as_str() == Some("sacrifice_card_reward")))
+        {
+            entities.push(Value::Object(row(
+                "reward_alternative",
+                "reward:alternative:SACRIFICE".into(),
+                "SACRIFICE",
+            )));
+        }
+    } else if phase == "card_reward" {
+        let open = room_inputs.get("open_reward_cards").and_then(|v| v.as_array());
         for action in frame["legal"].as_array().unwrap() {
             if let Some(idx) = action.get("reward_card").and_then(|v| v.as_u64()) {
+                let open = open.ok_or("Missing open_reward_cards")?;
                 let face = &open[idx as usize];
                 let enchants = face["enchants"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
                 entities.push(Value::Object(reward_face(
@@ -613,24 +623,34 @@ pub(super) fn project(
                     format!("card:{}", deck_len + idx as usize),
                     enchants,
                 )?));
-            } else {
-                let name = if action.as_str() == Some("sacrifice_card_reward") {
-                    "SACRIFICE"
-                } else {
-                    "Skip"
-                };
+            } else if action.get("reward_card").is_some_and(Value::is_null) {
                 entities.push(Value::Object(row(
                     "reward_alternative",
-                    format!("reward:alternative:{name}"),
-                    name,
+                    "reward:alternative:Skip".into(),
+                    "Skip",
                 )));
+            } else if action.as_str() == Some("sacrifice_card_reward") {
+                entities.push(Value::Object(row(
+                    "reward_alternative",
+                    "reward:alternative:SACRIFICE".into(),
+                    "SACRIFICE",
+                )));
+            } else if action.as_str() == Some("take_relic") {
+                let relic_id = room_inputs
+                    .get("relic_reward")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("RelicReward");
+                entities.push(Value::Object(row("reward", "reward:relic".into(), relic_id)));
             }
         }
     } else if phase == "bundle_select" {
         let bundles = room_inputs["bundles"].as_array().ok_or("Missing bundles")?;
         let cards_cat = &catalogs().cards;
         for action in frame["legal"].as_array().unwrap() {
-            let idx = action["bundle"].as_u64().ok_or("Missing bundle idx")? as usize;
+            let Some(idx) = action.get("bundle").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let idx = idx as usize;
             let cids = bundles[idx].as_array().ok_or("Invalid bundle")?;
             let faces: Vec<Value> = cids
                 .iter()
@@ -770,6 +790,19 @@ pub(super) fn project(
                     next_card += 1;
                     entities.push(Value::Object(offered_face(&offer["card"], "shop", cref.clone())?));
                     relations.push(json!({"source": rf, "target": cref, "role": "offers"}));
+                }
+            }
+        }
+        if phase == "rewards" {
+            if let Some(arr) = frame.get("rewards").and_then(|v| v.as_array()) {
+                for g in arr {
+                    if let Some(n) = g["index"].as_i64() {
+                        if used.insert(n) {
+                            if let Some(item) = g["content"].get("potion").and_then(|v| v.as_str()) {
+                                entities.push(Value::Object(row("reward", format!("reward:{n}"), item)));
+                            }
+                        }
+                    }
                 }
             }
         }

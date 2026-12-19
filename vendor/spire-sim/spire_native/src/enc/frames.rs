@@ -176,6 +176,7 @@ pub fn is_entity_field(k: &str) -> bool {
             | "flashes_this_round"
             | "counter_visible"
             | "relic_status"
+            | "is_melted"
             | "probability"
             | "names"
             | "melodies"
