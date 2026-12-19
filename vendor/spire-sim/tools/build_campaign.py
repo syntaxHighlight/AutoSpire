@@ -5,8 +5,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
+import sys
+import sysconfig
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,6 +140,25 @@ def prepare(source, build):
     return identity.hexdigest()
 
 
+def native_source_hash() -> str:
+    h = hashlib.sha256()
+    for folder in ("tools", "campaign", "spire_native", "versions"):
+        for path in sorted((ROOT / folder).rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts and not path.name.startswith("."):
+                h.update(path.relative_to(ROOT).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
+
+
+def native_key(*, portable: bool = False) -> str:
+    soabi = sysconfig.get_config_var("SOABI") or f"py{sys.version_info.major}{sys.version_info.minor}"
+    machine = platform.machine()
+    if portable:
+        return f"spire-native-{soabi}-{machine}-{native_source_hash()}"
+    h = hashlib.sha256(repr((soabi, machine, platform.libc_ver())).encode())
+    h.update(native_source_hash().encode())
+    return "spire-native-" + h.hexdigest()[:16]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="Local sparse or full checkout containing the pinned source")
@@ -146,7 +168,15 @@ if __name__ == "__main__":
     parser.add_argument("--test", action="store_true", help="Run cargo test instead of cargo build")
     parser.add_argument("--python", type=Path, help="Python 3.14t interpreter for PyO3 extension-module build")
     parser.add_argument("--no-python", action="store_true", help="Build spire-native without the PyO3 python feature")
+    parser.add_argument("--print-native-key", action="store_true", help="Print host-specific native cache key and exit")
+    parser.add_argument("--print-portable-key", action="store_true", help="Print portable release asset key and exit")
     args = parser.parse_args()
+    if args.print_portable_key:
+        print(native_key(portable=True))
+        sys.exit(0)
+    if args.print_native_key:
+        print(native_key(portable=False))
+        sys.exit(0)
     cache = ROOT / "target" / "campaign-upstream"
     source = args.source or cache
     if args.offline:

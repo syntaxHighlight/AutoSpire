@@ -2,11 +2,14 @@
 
 ARG UBUNTU_VERSION=24.04
 ARG TORCH_CUDA=cu132
+# cu132 tracks uv.lock (torch==2.15.0); cu126 is the legacy driver compatibility fallback.
+ARG TORCH_CU126_VERSION=2.14.1
 ARG AUTOSPIRE_REVISION=unknown
 
 FROM ubuntu:${UBUNTU_VERSION} AS builder
 
 ARG TORCH_CUDA
+ARG TORCH_CU126_VERSION
 ENV DEBIAN_FRONTEND=noninteractive \
     UV_PYTHON_INSTALL_DIR=/opt/python \
     UV_PROJECT_ENVIRONMENT=/workspace/AutoSpire/.venv \
@@ -56,7 +59,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Optional CUDA 12.6 fallback for hosts with drivers older than 580 (CUDA < 13.0).
 RUN --mount=type=cache,target=/root/.cache/uv \
     if [ "${TORCH_CUDA}" = "cu126" ]; then \
-      uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cu126 torch==2.14.1; \
+      uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cu126 "torch==${TORCH_CU126_VERSION}"; \
     elif [ "${TORCH_CUDA}" != "cu132" ]; then \
       echo "Unsupported TORCH_CUDA=${TORCH_CUDA} (expected cu132 or cu126)" >&2; \
       exit 1; \
@@ -108,6 +111,7 @@ COPY --from=builder /workspace/AutoSpire/configs /workspace/AutoSpire/configs
 COPY --from=builder /workspace/AutoSpire/scripts /workspace/AutoSpire/scripts
 COPY --from=builder /workspace/AutoSpire/pyproject.toml /workspace/AutoSpire/uv.lock /workspace/AutoSpire/.python-version /workspace/AutoSpire/
 COPY --from=builder /opt/native/ /workspace/AutoSpire/vendor/spire-sim/target/campaign/release/
+COPY --from=builder /workspace/AutoSpire/vendor/spire-sim/tools /workspace/AutoSpire/vendor/spire-sim/tools
 COPY --from=builder /workspace/AutoSpire/vendor/spire-sim/versions/*.json /workspace/AutoSpire/vendor/spire-sim/versions/
 COPY --from=builder /workspace/AutoSpire/vendor/spire-sim/spire_native/src/sim/mod.rs /workspace/AutoSpire/vendor/spire-sim/spire_native/src/sim/
 COPY data/static/v114-mechanisms.json /workspace/AutoSpire/data/static/

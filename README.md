@@ -26,7 +26,7 @@ uv run --no-default-groups autospire storage ls
 uv run --no-default-groups autospire dashboard --open
 ```
 
-Colab 首次使用时运行 `uv tool install google-colab-cli==0.8.1`，再运行 `colab sessions` 登录。[设备选择与 Colab](docs/colab.md#选择训练设备) · [Docker 与 AutoDL](docs/docker.md) · [R2 存储与在线面板](docs/r2-dashboard.md)
+Colab 首次使用时运行 `uv tool install google-colab-cli==0.8.1`，再运行 `colab sessions` 登录。[设备选择与 Colab](docs/colab.md#选择训练设备) · [Docker、AutoDL 与一键服务器引导](docs/docker.md) · [R2 存储与在线面板](docs/r2-dashboard.md)
 
 在线训练使用 `autospire train`，每轮采集同种子整局，局外决策用组内 RLOO，战斗决策用单场 GAE。策略、Critic 和后继预测共享同一次主干前向。模型形状和训练参数分别配置。 [训练与恢复](docs/engine.md#同步-rloo-与-gae-训练)
 

@@ -86,27 +86,43 @@ fi
 
 sim=vendor/spire-sim
 release="$sim/target/campaign/release"
-native_key=$(.venv/bin/python - <<'PY'
-import hashlib, platform, sysconfig
-from pathlib import Path
-h = hashlib.sha256(repr((sysconfig.get_config_var("SOABI"), platform.machine(), platform.libc_ver())).encode())
-sim = Path("vendor/spire-sim")
-for folder in ("tools", "campaign", "spire_native", "versions"):
-    for path in sorted((sim / folder).rglob("*")):
-        if path.is_file() and "__pycache__" not in path.parts and not path.name.startswith("."):
-            h.update(path.as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
-print("spire-native-" + h.hexdigest()[:16])
-PY
-)
+native_key=$(.venv/bin/python "$sim/tools/build_campaign.py" --print-native-key)
 stamp="$release/.autospire-native-hash"
 verify_native() {
-    [[ -f "$release/_spire_native.so" ]] &&
+    [[ -e "$release/_spire_native.so" ]] &&
         .venv/bin/python -c 'from autospire.engine.native_ext import load_native_extension; load_native_extension()'
+}
+
+download_prebuilt_native() {
+    [[ "${AUTOSPIRE_NO_PREBUILT:-0}" != "1" ]] || return 1
+    [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "x86_64" ]] || return 1
+    .venv/bin/python - <<'PY' || return 1
+import platform, sys
+lib, ver = platform.libc_ver()
+parts = tuple(int(x) for x in ver.split(".")[:2]) if ver else (0, 0)
+sys.exit(0 if lib == "glibc" and parts >= (2, 35) else 1)
+PY
+    local base="${AUTOSPIRE_NATIVE_RELEASE_URL:-https://github.com/syntaxHighlight/AutoSpire/releases/download/native-prebuilt}"
+    local key
+    key=$(.venv/bin/python "$sim/tools/build_campaign.py" --print-portable-key) || return 1
+    local tmp
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' RETURN
+    echo "[prepare] Checking prebuilt native extension: ${key}.tar.gz"
+    curl -fsSL "${base}/${key}.tar.gz" -o "$tmp/${key}.tar.gz" || return 1
+    curl -fsSL "${base}/${key}.tar.gz.sha256" -o "$tmp/${key}.tar.gz.sha256" || return 1
+    (cd "$tmp" && sha256sum -c "${key}.tar.gz.sha256" >/dev/null) || return 1
+    mkdir -p "$release"
+    tar -xzf "$tmp/${key}.tar.gz" -C "$release"
+    verify_native
 }
 
 if [[ -f $stamp && $(cat "$stamp") == "$native_key" ]] && verify_native; then
     echo "[prepare] Reusing $native_key"
 elif restore "$native_key" && verify_native; then
+    echo "$native_key" > "$stamp"
+elif download_prebuilt_native; then
+    echo "[prepare] Installed prebuilt native extension"
     echo "$native_key" > "$stamp"
 else
     for tool in git patch cc; do

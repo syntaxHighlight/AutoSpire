@@ -10,7 +10,8 @@
 | `ghcr.io/syntaxhighlight/autospire:cu126` | PyTorch 2.14.1 / CUDA 12.6 | `nvidia-smi` 显示 CUDA `>= 12.6` | 兼容 AutoDL 等平台上驱动版本早于 580 的 CUDA 12.x 宿主机 |
 
 - 推送到 `main` 且改动涉及 `Dockerfile`、依赖锁文件、`src/`、`configs/`、`scripts/`、`data/static/v114-mechanisms.json` 或 `vendor/spire-sim/` 时，工作流会自动构建并推送 `:cu132` 与 `:latest`。
-- 需要 `:cu126` 时，在 GitHub 仓库的 **Actions → Build CUDA Docker Image → Run workflow** 中选择 `torch_cuda = cu126` 手动触发即可。
+- 需要 `:cu126` 或同时双构时，在 GitHub 仓库的 **Actions → Build CUDA Docker Image → Run workflow** 中选择 `torch_cuda = cu126` 或 `both` 手动触发即可。
+- [GHCR 定期清理工作流](../.github/workflows/cleanup-ghcr.yml)每周自动清理无标签悬空层与旧 SHA 镜像版本，默认保留 `latest`、`cu132`、`cu126` 及最近 5 个 SHA 版本。
 - 首次推送到 GHCR 后，如果希望 AutoDL 无需凭据直接拉取，可在 GitHub Packages 页面将该镜像的可见性设为 **Public**（或使用带 `read:packages` 权限的 PAT）。
 
 ## 在 AutoDL 上使用
@@ -43,6 +44,23 @@ autospire --storage /root/autodl-tmp/AutoSpire eval R1 --count 32 --greedy
 镜像内已预置 `AUTOSPIRE_DEVICE=cuda`、`PYTHON_GIL=0`、`TRITON_DEFAULT_FP_FUSION=1`、`OMP_NUM_THREADS=1`、`MKL_NUM_THREADS=1` 与 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`，可直接调用 `autospire`。
 
 运行阶段保留原生库、版本快照、模拟器版本常量和审核后的机制表。构建时在 CPU 上打开采集会话并加载词表，验证 Python、PyO3 与词表所需文件。CUDA 核函数仍需在目标 GPU 上验证。
+
+## 裸机 / 任意 Ubuntu GPU 服务器一键引导与容器内快速更新
+
+对于不支持自定义镜像、或不想在刚租用的 GPU 机器上现装 Rust 编译模拟器的 Ubuntu 实例，可直接使用 [bootstrap.sh](../scripts/bootstrap.sh)：
+
+```sh
+# 新服务器一条命令安装（自动检测 CUDA 13/12.6、下载预编译 _spire_native.so、配置数据盘缓存并做 BF16 体检）
+curl -fsSL https://raw.githubusercontent.com/syntaxHighlight/AutoSpire/main/scripts/bootstrap.sh | bash
+
+# 交互式安全写入 chmod 600 的 .env（R2/S3 凭据不进 shell 历史）
+bash scripts/bootstrap.sh --init-env
+
+# 在已有 AutoDL 容器（无 .git）或 Git 仓库内快速同步最新 main 代码，免重拉 8 GB 镜像
+bash scripts/bootstrap.sh --update
+```
+
+- [预编译原生扩展工作流](../.github/workflows/native-release.yml)在 `vendor/spire-sim/**` 变动时于 `ubuntu-22.04`（glibc 2.35+）自动构建并发布 `linux/amd64` 扩展到滚动 Release `native-prebuilt`（保留最近 5 份）。`bootstrap.sh` 与 `prepare_colab.sh` 会按 `build_campaign.py --print-portable-key` 校验 SHA-256 后直接复用，未命中再回退本地编译。
 
 ## 本地手工构建（可选）
 

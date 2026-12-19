@@ -64,7 +64,16 @@ AUTOSPIRE_S3_SECRET_ACCESS_KEY=<你的 Secret Access Key>
 
 ## 3. 部署 Cloudflare Worker 在线面板
 
-[deploy/dashboard-worker](../deploy/dashboard-worker/) 与本地 `autospire dashboard` 共用同一份 [dashboard_ui.html](../src/autospire/training/dashboard_ui.html)。
+[deploy/dashboard-worker](../deploy/dashboard-worker/) 与本地 `autospire dashboard` 共用同一份 [dashboard_ui.html](../src/autospire/training/dashboard_ui.html)。`deploy/dashboard-worker/public/index.html` 由 `sync-ui.sh` 生成且不再入库，避免两份前端漂移。
+
+### 自动部署（推荐）
+
+[Deploy Dashboard Worker](../.github/workflows/deploy-dashboard.yml) 在 `main` 分支改动涉及 `dashboard_ui.html` 或 `deploy/dashboard-worker/**` 时自动运行 Worker 单测、同步前端并部署到 Cloudflare。在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 配置以下两个 Secret 即可生效（未配置时 `push` 自动退化为 `--dry-run` 检查，不会破坏提交）：
+
+- `CLOUDFLARE_API_TOKEN`（具备 Workers Scripts Edit 权限）
+- `CLOUDFLARE_ACCOUNT_ID`
+
+### 手动部署
 
 在 [wrangler.jsonc](../deploy/dashboard-worker/wrangler.jsonc) 里把 `r2_buckets` 中的 `bucket_name` 设为实际桶名，`vars.AUTOSPIRE_STORAGE` 设为与训练端相同的完整 URI。例如桶名为 `autospire`、存储根为 `s3://autospire/team/a` 时，面板从 `team/a/dashboard/meta/` 和 `team/a/dashboard/runs/` 读取。Worker 通过桶绑定访问对象，无需设置 S3 凭据。
 
@@ -75,4 +84,3 @@ npx wrangler deploy
 ```
 
 - 建议在 Cloudflare Zero Trust 中为该 Worker 域名配置 **Cloudflare Access**（邮箱验证码或 GitHub 登录），即可在手机和电脑浏览器免密安全查看所有实验。
-- 每次修改 `src/autospire/training/dashboard_ui.html` 后，运行 `./sync-ui.sh` 再重新部署即可同步前端。

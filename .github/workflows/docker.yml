@@ -4,12 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       torch_cuda:
-        description: "PyTorch CUDA build (cu132 for driver >= 580 / CUDA 13.0+; cu126 for CUDA 12.x)"
+        description: "PyTorch CUDA build (cu132 for driver >= 580 / CUDA 13.0+; cu126 for CUDA 12.x; both for parallel dual build)"
         type: choice
         default: cu132
         options:
           - cu132
           - cu126
+          - both
+      torch_cu126_version:
+        description: "PyTorch version for cu126 compatibility build"
+        type: string
+        default: "2.14.1"
   push:
     branches:
       - main
@@ -31,8 +36,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-push:
+  resolve-matrix:
     runs-on: ubuntu-24.04
+    outputs:
+      variants: ${{ steps.set-matrix.outputs.variants }}
+    steps:
+      - name: Determine CUDA build matrix
+        id: set-matrix
+        env:
+          CHOICE: ${{ inputs.torch_cuda || 'cu132' }}
+        run: |
+          if [ "${CHOICE}" = "both" ]; then
+            echo 'variants=["cu132","cu126"]' >> "$GITHUB_OUTPUT"
+          else
+            echo "variants=[\"${CHOICE}\"]" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-push:
+    needs: resolve-matrix
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        torch_cuda: ${{ fromJson(needs.resolve-matrix.outputs.variants) }}
     permissions:
       contents: read
       packages: write
@@ -51,7 +77,7 @@ jobs:
         id: meta
         env:
           REPOSITORY: ${{ github.repository }}
-          TORCH_CUDA: ${{ inputs.torch_cuda || 'cu132' }}
+          TORCH_CUDA: ${{ matrix.torch_cuda }}
           SHA: ${{ github.sha }}
         run: |
           image="ghcr.io/$(echo "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
@@ -88,6 +114,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           build-args: |
             TORCH_CUDA=${{ steps.meta.outputs.torch_cuda }}
+            TORCH_CU126_VERSION=${{ inputs.torch_cu126_version || '2.14.1' }}
             AUTOSPIRE_REVISION=${{ github.sha }}
           cache-from: type=gha,scope=autospire-${{ steps.meta.outputs.torch_cuda }}
           cache-to: type=gha,mode=max,scope=autospire-${{ steps.meta.outputs.torch_cuda }}
