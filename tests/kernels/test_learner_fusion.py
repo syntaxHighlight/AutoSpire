@@ -105,6 +105,21 @@ def test_cuda_pcgrad_projection_and_stats_match_unfused(monkeypatch: pytest.Monk
     torch.testing.assert_close(actual, reference, rtol=1e-5, atol=2e-6)
 
 
+def test_cuda_pcgrad_projects_antiparallel_gradients_across_scales(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    scales = torch.tensor([1.e-8, 1.e-7, 1., 1.e3], device="cuda")[:, None]
+    policy = scales * torch.tensor([[3., 4.]], device="cuda")
+    output = torch.zeros_like(policy, requires_grad=True)
+    stats: list[torch.Tensor] = []
+    branches = _split_pcgrad(output, 0.2, stats, (1, 2, 3), range(4), range(4), (0, 1, 2, 3, 4))
+    torch.autograd.backward(branches[:2], (policy, -policy))
+
+    assert output.grad is not None
+    torch.testing.assert_close(output.grad / scales, policy / scales, rtol=1e-6, atol=1e-6)
+    expected = torch.tensor([-1., 1., 1., 0., 1.], device="cuda")
+    torch.testing.assert_close(torch.stack(stats), expected.expand(4, -1), rtol=1e-6, atol=1e-6)
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("stops,has_policy,has_successor,cap", [
     ((), True, True, 0.2),

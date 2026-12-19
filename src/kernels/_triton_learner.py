@@ -136,6 +136,12 @@ def _pcgrad_tiles(Pol, Diff, Critic, Starts, N, Parts, Coeff, Result, BLOCK: tl.
 
 
 @triton.jit
+def _masked_ratio(active, numerator, denominator):
+    # Keep active denominators exact, including small squared norms.
+    return tl.where(active, numerator, 0.) / tl.where(active, denominator, 1.)
+
+
+@triton.jit
 def _pcgrad_group(Parts, Coeff, Reports, CriticReports, Cap, Tiles, BLOCK: tl.constexpr, PROJECTED: tl.constexpr):
     group = tl.program_id(0)
     tile = tl.arange(0, BLOCK)
@@ -153,19 +159,19 @@ def _pcgrad_group(Parts, Coeff, Reports, CriticReports, Cap, Tiles, BLOCK: tl.co
             dot = tl.sum(tl.load(base + 2 * Tiles, tile < Tiles, 0.), axis=0)
             both = (pol > 1.e-8) & (diff > 1.e-8)
             conflict = both & (dot < 0.)
-            tl.store(Coeff + group * 2, tl.where(conflict, dot / (norm_sq + 1.e-12), 0.))
+            tl.store(Coeff + group * 2, _masked_ratio(conflict, dot, norm_sq))
             tl.store(Coeff + group * 2 + 1, pol)
-            tl.store(report, tl.where(both, dot / (pol * diff + 1.e-12), 0.))
+            tl.store(report, _masked_ratio(both, dot, pol * diff))
             tl.store(report + 1, conflict.to(tl.float32))
-            tl.store(report + 2, tl.where(both, diff / (pol + 1.e-12), 0.))
+            tl.store(report + 2, _masked_ratio(both, diff, pol))
             tl.store(report + 4, both.to(tl.float32))
         else:
             pol = tl.load(Coeff + group * 2 + 1)
             projected = tl.sqrt(norm_sq)
-            scale = tl.where(pol > 1.e-8, tl.minimum(1., (Cap * pol) / (projected + 1.e-12)), 0.)
+            scale = tl.minimum(1., _masked_ratio((pol > 1.e-8) & (projected > 0.), Cap * pol, projected))
             tl.store(Coeff + group * 2 + 1, scale)
             both = tl.load(report + 4) != 0.
-            tl.store(report + 3, tl.where(both, projected * scale / (pol + 1.e-12), 0.))
+            tl.store(report + 3, _masked_ratio(both, projected * scale, pol))
 
 
 def pcgrad(

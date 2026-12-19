@@ -231,6 +231,10 @@ class _PCGradSplit(torch.autograd.Function):
                 return values
             return torch.cat([v.expand(n, 1) for v, n in zip(values.unbind(), lengths, strict=True)])
 
+        def denominator(norm: torch.Tensor) -> torch.Tensor:
+            # A fixed epsilon biases projection and cosine even for active groups.
+            return torch.where(norm == 0, 1.0, norm)
+
         pol_norm_sq = reduce_groups(g_pol * g_pol)
         pol_norm = torch.sqrt(pol_norm_sq)
         diff_norm = torch.sqrt(reduce_groups(g_diff * g_diff))
@@ -239,7 +243,7 @@ class _PCGradSplit(torch.autograd.Function):
         has_both = has_pol & (diff_norm > 1e-8)
         conflict = has_both & (dot < 0.0)
         # Asymmetric PCGrad: remove only the conflicting (negative) projection of g_diff onto g_pol.
-        coefficient = torch.where(conflict, dot / (pol_norm_sq + 1e-12), 0.0)
+        coefficient = torch.where(conflict, dot / denominator(pol_norm_sq), 0.0)
         g_proj = g_diff - broadcast(coefficient) * g_pol
         proj_norm = torch.sqrt(reduce_groups(g_proj * g_proj))
         zero = torch.zeros((), dtype=torch.float32, device=g_pol.device)
@@ -247,15 +251,16 @@ class _PCGradSplit(torch.autograd.Function):
         # Relative gradient norm cap: ||g_eff|| <= cap * ||g_pol||, and 0 when batch has no policy signal.
         scale = torch.where(
             has_pol,
-            torch.minimum(one, (ctx.cap * pol_norm) / (proj_norm + 1e-12)),
+            torch.minimum(one, (ctx.cap * pol_norm) / denominator(proj_norm)),
             zero,
         )
         g_eff = g_proj * broadcast(scale)
         eff_norm = torch.sqrt(reduce_groups(g_eff * g_eff))
-        cos = torch.where(has_both, dot / (pol_norm * diff_norm + 1e-12), zero)
+        cos = torch.where(has_both, dot / denominator(pol_norm * diff_norm), zero)
         conflict_f = torch.where(conflict, one, zero)
-        raw_ratio = torch.where(has_both, diff_norm / (pol_norm + 1e-12), zero)
-        eff_ratio = torch.where(has_both, eff_norm / (pol_norm + 1e-12), zero)
+        safe_pol_norm = denominator(pol_norm)
+        raw_ratio = torch.where(has_both, diff_norm / safe_pol_norm, zero)
+        eff_ratio = torch.where(has_both, eff_norm / safe_pol_norm, zero)
         has_both_f = torch.where(has_both, one, zero)
         reports = torch.stack((cos, conflict_f, raw_ratio, eff_ratio, has_both_f), dim=1).detach()
         return g_pol + g_eff, reports

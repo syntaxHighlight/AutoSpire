@@ -348,9 +348,10 @@ def prepare_episodes[Step: RLOOStep](
                 if len(inputs) != len(run.steps) or len(run.critic_inputs) != len(inputs) or len(run.critic_credit) != len(inputs):
                     raise RLOOError("Critic rollout data must match every settled step")
                 critic = CriticEpisodeData(inputs, run.critic_credit, run.reward, mc_targets(run.critic_credit, run.reward))
-            # The frozen Critic can assign nonzero combat credit even in a tied group.
+            # The frozen Critic can assign combat credit even in a tied group.
+            # Without Critic phase data, all choices use the combat scales.
             policy_signal = choice_count != 0 and (
-                critic is not None or advantage != 0 or options.entropy_enabled
+                critic is not None or advantage != 0 or options.combat_entropy_weight > 0
             )
             if debug_validation and not valid_behavior_logs(run.behavior_log_probabilities, choices):
                 raise RLOOError("Behavior audit requires settled steps and their behavior log probabilities")

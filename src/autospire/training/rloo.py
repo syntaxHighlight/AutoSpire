@@ -538,7 +538,7 @@ def _critic_value_report[Step: RLOOStep](
 
 def _batch_report[Step: RLOOStep](
     blocks: tuple[_Block[Step], ...], losses: _ModelLosses, difference_scale: float, options: RLOOOptions,
-    *, debug_validation: bool, audit_behavior: bool,
+    *, reports: _Reports, debug_validation: bool, audit_behavior: bool,
     advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales, device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     # Only the audit needs original block boundaries. The optimizer and metrics
@@ -556,9 +556,15 @@ def _batch_report[Step: RLOOStep](
             if options.policy_reduction == "episodeSum":
                 scale = episode.policy_scale
             entropy_scale = policy_scales.combat_entropy if combat else policy_scales.between_entropy
+            advantage = episode.advantage if adv is None else adv[pos]
+            if not episode.policy_signal:
+                scale = entropy_scale = 0.0
+            # Count the same phase-specific terms used by the loss, including entropy-only choices.
+            if (advantage != 0 and scale != 0) or entropy_scale != 0:
+                reports.policy_objective_decisions += 1
+                reports.policy_and_difference += episode.covered[pos]
             columns.append((
-                float(combat), episode.advantage if adv is None else adv[pos],
-                scale if episode.policy_signal else 0.0, entropy_scale if episode.policy_signal else 0.0,
+                float(combat), advantage, scale, entropy_scale,
                 *((episode.behavior_logs[pos],) if audit_behavior else ()),
             ))
 
@@ -835,6 +841,8 @@ class _Reports:
     critic: list[torch.Tensor] = field(default_factory=list)
     pcgrad: list[torch.Tensor] = field(default_factory=list)
     critic_trunk: list[torch.Tensor] = field(default_factory=list)
+    policy_objective_decisions: int = 0
+    policy_and_difference: int = 0
 
 
 def _differentiate_device_batch[Step: RLOOStep](
@@ -857,7 +865,7 @@ def _differentiate_device_batch[Step: RLOOStep](
         )
         total, values, audit_errors = _batch_report(
             blocks, losses, difference_scale, options,
-            debug_validation=debug_validation, audit_behavior=audit_behavior,
+            reports=reports, debug_validation=debug_validation, audit_behavior=audit_behavior,
             advantages_by_episode=advantages_by_episode, policy_scales=policy_scales, device=device,
         )
         reports.policy.append(values)
@@ -1037,9 +1045,7 @@ def _compute_update[Step: RLOOStep](
 ) -> tuple[RLOOMetrics, bool]:
     """Accumulate gradients over all device batches at the frozen learner weights."""
     audit_behavior = debug_validation and policy_decisions > 0
-    policy_objective_decisions = 0
     difference_decisions = sum(sum(episode.covered) for episode in episodes)
-    policy_and_difference = 0
     difference_scale = 1 / difference_decisions if difference_decisions else 0.0
     combat_mc_targets: list[float] = []
     between_mc_targets: list[float] = []
@@ -1086,14 +1092,6 @@ def _compute_update[Step: RLOOStep](
         policy_scales = compute_policy_scales(episodes, options)
         if visible_round is not None:
             visible_round.release()
-
-        for episode in episodes:
-            if episode.policy_signal:
-                weights = advantages_by_episode[episode.index]
-                for position, choice in enumerate(episode.choices):
-                    if choice and (weights[position] != 0 or options.entropy_enabled):
-                        policy_objective_decisions += 1
-                        policy_and_difference += episode.covered[position]
 
         # All cohorts share the same compact readout and adjoint tables.
         for index, batch in enumerate(batches):
@@ -1218,7 +1216,7 @@ def _compute_update[Step: RLOOStep](
     )
     return RLOOMetrics(
         objective_value, policy_loss, difference_loss, max_error, len(groups), tied_groups, policy_decisions,
-        policy_objective_decisions, difference_decisions, difference_decisions - policy_and_difference,
+        reports.policy_objective_decisions, difference_decisions, difference_decisions - reports.policy_and_difference,
         has_grads, len(batches), multi_episode_batches, max_width, adjoint_cohorts,
         estimated_peak_active_bytes=memory_plan.peak_bytes,
         critic_value_loss=value_loss if critic_decisions else None,

@@ -1089,6 +1089,55 @@ def test_rloo_debug_validates_logs_and_only_reports_executed_audits() -> None:
     assert unaudited.max_behavior_log_probability_error is None
 
 
+@pytest.mark.parametrize(("combat_entropy", "between_entropy", "combat_gain", "objectives"), [
+    (0.02, 0.0, 0.0, 2),
+    (0.0, 0.02, 0.0, 4),
+    (0.0, 0.02, 0.125, 6),
+])
+def test_policy_objectives_count_only_choices_with_credit_or_phase_entropy(
+    combat_entropy: float, between_entropy: float, combat_gain: float, objectives: int,
+) -> None:
+    # Tied runs have zero RLOO credit. Identical Critic predictions make the
+    # combat advantage exactly the progress earned before leaving the battle.
+    episode = Rollout(
+        (_Step(True, 1, (0.,)),) * 3, 0.5, (-2.,) * 3,
+        critic_inputs=tuple(CriticInputs(str(i), None, None, None, None, None) for i in range(3)),
+        critic_credit=(
+            CriticCreditStep(0., True, 1), CriticCreditStep(combat_gain, False, 1), CriticCreditStep(combat_gain, False, 1),
+        ),
+    )
+    model = _CriticModel()
+    optimizer = Adam(model.parameters(), lr=0.001)
+    metrics = train_rloo(
+        model, optimizer, ((episode, episode),), training_memory_budget_bytes=_LARGE_BUDGET,
+        options=RLOOOptions(
+            critic_value_weight=0.5, difference_weight=1.0,
+            combat_entropy_weight=combat_entropy, between_combat_entropy_weight=between_entropy,
+        ),
+    )
+    assert metrics.policy_decision_count == metrics.difference_decision_count == 6
+    assert metrics.policy_objective_decision_count == objectives
+    assert metrics.difference_only_decision_count == 6 - objectives
+    assert metrics.policy_loss == pytest.approx(combat_gain - 0.5 * (combat_entropy + between_entropy))
+    # The history prefixes give feature 1 in combat and mean feature 2.5 outside.
+    gradient = -0.5 * combat_gain - 0.1 * (combat_entropy + 2.5 * between_entropy)
+    assert _adam_moment(optimizer, model.weight) == pytest.approx(0.1 * gradient)
+
+
+@pytest.mark.parametrize("audit", [False, True])
+def test_between_combat_entropy_alone_does_not_update_unphased_ties(audit: bool) -> None:
+    episode = Rollout((_Step(True, 1),), 0.5, (-2.,))
+    model = _Model()
+    optimizer = Adam(model.parameters(), lr=0.001)
+    metrics = train_rloo(
+        model, optimizer, ((episode, episode),), training_memory_budget_bytes=_LARGE_BUDGET,
+        options=RLOOOptions(between_combat_entropy_weight=0.02), debug_validation=audit,
+    )
+    assert metrics.policy_decision_count == 2 and metrics.policy_objective_decision_count == 0
+    assert metrics.policy_loss == 0 and not metrics.did_update and _adam_step(optimizer, model.weight) == 0
+    assert metrics.max_behavior_log_probability_error == (0.0 if audit else None)
+
+
 def test_domain_separated_entropy_balanced_policy_and_advantage_norm_floor() -> None:
     # 3 combat steps + 1 between-combat step per episode -> balancedByPhase gives 50%/50% gradient weight.
     steps = (_Step(True, 1), _Step(True, 1), _Step(True, 1), _Step(True, 10))

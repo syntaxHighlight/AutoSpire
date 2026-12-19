@@ -1143,6 +1143,28 @@ def test_joint_pcgrad_excludes_critic_from_projection_and_reports_scaled_gradien
     torch.testing.assert_close(critic_stats[1], torch.tensor([0., 0., 0.5]))
 
 
+@pytest.mark.parametrize("scale", [1e-8, 1e-7, 1., 1e3])
+def test_pcgrad_projection_and_telemetry_are_scale_invariant_for_active_groups(scale: float) -> None:
+    from autospire.torch_model.recipe_policy import _PCGradSplit
+
+    policy = torch.tensor([[3., 4.], [5., 0.], [10., 0.], [0., 0.], [3., 4.]]) * scale
+    successor = torch.tensor([[-3., -4.], [-3., 4.], [1.5, 0.], [3., 4.], [0., 0.]]) * scale
+    base = torch.zeros_like(policy, requires_grad=True)
+    reports: list[torch.Tensor] = []
+    branches = _PCGradSplit.apply(base, 0.2, reports, ((1, True),) * len(base))
+    torch.autograd.backward(branches[:2], (policy, successor))
+
+    # The antiparallel component vanishes. The oblique vector keeps only y, capped at 1.
+    # The aligned vector is already below the cap. Compare in units of the input scale.
+    assert base.grad is not None
+    expected = torch.tensor([[3., 4.], [5., 1.], [11.5, 0.], [0., 0.], [3., 4.]])
+    torch.testing.assert_close(base.grad / scale, expected, rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(torch.stack(reports), torch.tensor([
+        [-1., 1., 1., 0., 1.], [-0.6, 1., 1., 0.2, 1.], [1., 0., 0.15, 0.15, 1.],
+        [0.] * 5, [0.] * 5,
+    ]), rtol=1e-6, atol=1e-6)
+
+
 def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemetry() -> None:
     from torch.optim import SGD
 
