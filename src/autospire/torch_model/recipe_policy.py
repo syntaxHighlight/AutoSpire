@@ -52,6 +52,7 @@ from autospire.representation.packing import (
     prepare_decision,
     prepare_recipe_batch,
 )
+from autospire.representation.planning import RecipeDecisionWork, decision_columns
 from autospire.representation.recipe_steps import (
     ActionRoutes,
     PreparedRecipeDecision,
@@ -61,7 +62,7 @@ from autospire.representation.recipe_steps import (
 )
 from autospire.representation.scene_layout import SceneEncoding, SceneLayout
 from autospire.representation.symbols import validate_symbols
-from autospire.training.batching import RecipeDecisionWork, RecipeTrainingMemory
+from autospire.training.batching import RecipeTrainingMemory
 from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
 from kernels.actor import use_actor_kernels, use_scene_kernels
 from kernels.torch_device import ColumnTransfer, DeviceColumns, pack_indices_to_device, to_device
@@ -1846,8 +1847,6 @@ class RecipePolicy(nn.Module):
     def training_memory_columns(
         self, records: bytes, policy: NDArray[np.bool_], difference: NDArray[np.bool_],
     ) -> NDArray[np.int64]:
-        from autospire.representation.planning import decision_columns
-
         return decision_columns(records, policy, difference, slots=self.history.slots, width=self.entities.width)
 
     def training_memory_work(

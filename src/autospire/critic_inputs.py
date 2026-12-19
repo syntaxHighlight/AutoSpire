@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from struct import pack
 
 import numpy as np
 from numpy.typing import NDArray
 
 from . import public_decision_pb as wire
 from .recipes import DecisionRecipes, RecipeError, RecipeVocabulary
+from .representation.planning import CriticCounts
 
 _FIRST_DEFINITION = 4097
 _MAX_DRAW_ORDER = 8
@@ -56,7 +56,8 @@ class CriticInputs:
 
     def __post_init__(self) -> None:
         counts = self.record_counts
-        object.__setattr__(self, "planning", pack("=II", 2 + sum(n > 0 for n in counts), sum(counts)))
+        planning = CriticCounts(extra_tokens=2 + sum(n > 0 for n in counts), pool_records=sum(counts))
+        object.__setattr__(self, "planning", planning.pack())
 
     @classmethod
     def _bind(

@@ -117,7 +117,8 @@ def test_native_settle_matches_python_reference_bit_for_bit() -> None:
                         tuple(i for i, _ in pairs), after.entities, tuple(j for _, j in pairs), removed,
                         _from_native=False,
                     )
-                    fused = RecipeStep(before, 0, native_targets, after=after, character="IRONCLAD")
+                    with patch("autospire.representation.recipe_steps.planning_record", side_effect=AssertionError):
+                        fused = RecipeStep(before, 0, native_targets, after=after, character="IRONCLAD")
                     ref = RecipeStep(before, 0, ref_targets, after=after, character="IRONCLAD")
 
                     assert fused.after_scene.row_count == ref.after_scene.row_count

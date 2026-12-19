@@ -21,6 +21,7 @@ from torch.optim import Optimizer
 from autospire.config import normalize_character_name
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
+from autospire.representation.planning import WORK_COLUMN, Column, RecipeDecisionWork, add_critic_columns, work_columns
 from autospire.torch_model.critic import hl_gauss_cross_entropy, hl_gauss_expected_value
 from autospire.torch_model.visible_round import VisibleRound
 from autospire.training._support import (
@@ -31,13 +32,7 @@ from autospire.training._support import (
     sample_memory_peak,
 )
 from autospire.training.batch_planning import BatchCandidate, plan_batches
-from autospire.training.batching import (
-    Column,
-    MemoryCalibrator,
-    RecipeDecisionWork,
-    RecipeTrainingMemory,
-    work_columns,
-)
+from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory
 from autospire.training.credit_diagnostics import CreditDiagnostics
 from autospire.training.critic_credit import policy_advantages
 from autospire.training.optimizing import MoonlightOptimizer
@@ -289,7 +284,7 @@ def _round_work[Step: RLOOStep](
             blocks.append(_Block(episode, positions))
     blocks.sort(key=lambda block: (block.history_length, block.episode.index))
     if not blocks:
-        return _RoundWork([], np.empty((0, 0), np.int64))
+        return _RoundWork([], work_columns(()))
 
     runs = [block.episode for block in blocks]
     count = sum(len(e.steps) for e in runs)
@@ -303,21 +298,18 @@ def _round_work[Step: RLOOStep](
             shape for e in runs
             for shape in model.training_memory_work(e.steps, include_policy=e.choices, include_difference=e.covered)
         ])
-    rows, pool, scenes, _, _, tokens, successors, _, public, _, _, _, _, records_count, *_ = shapes
     inputs = chain.from_iterable(e.critic.inputs for e in runs if e.critic is not None)
     private = b"".join(map(attrgetter("planning"), inputs))
     if private:
-        counts = np.frombuffer(private, np.uint32).reshape(-1, 2)
         targets = np.repeat([e.critic is not None for e in runs], [len(e.steps) for e in runs])
-        tokens[targets] = public[targets] + memory.history_slots + counts[:, 0]
-        records_count[targets] = counts[:, 1]
-
-        # Forced decisions with only a value target still use the full trunk.
         forced = targets & ~(choices | covered)
-        scenes[forced] = public[forced] + memory.history_slots
-        shapes[3, forced] = ((scenes[forced] + 31) & -32) ** 2
+        add_critic_columns(shapes, private, targets, forced, slots=memory.history_slots)
 
     peaks = memory.singleton_peaks(shapes)
+    rows = shapes[WORK_COLUMN.history_rows]
+    pool = shapes[WORK_COLUMN.history_pool_rows]
+    scenes = shapes[WORK_COLUMN.scene_rows]
+    successors = shapes[WORK_COLUMN.successor_rows]
     short = (scenes > 0) & (scenes <= _SHORT_ACTOR_SCENE_ROWS) & (successors <= _SHORT_ACTOR_SCENE_ROWS)
     work = []
     start = 0
@@ -431,16 +423,17 @@ def _plan_actor_batches[Step: RLOOStep](
 ) -> tuple[_ActorBatch[Step], ...]:
     planned = []
     for group in _actor_groups(work.episodes, experts):
-        shapes = work.shapes[:, group].T
+        shapes = work.shapes.take(group, axis=1)
         cuts = memory.plan_scenes(shapes, resident_bytes=resident, budget_bytes=budget)
         if cuts is None:
             raise RLOOError("Training memory budget cannot fit a joint training batch")
         offset = 0
         for blocks, cut in zip(work.pack(group, cuts), cuts, strict=True):
-            chunk = shapes[offset:cut.stop]
+            chunk = shapes[:, offset:cut.stop]
             features = (
-                float(chunk[:, 2].sum()), float(chunk[:, 6].sum()),
-                float(chunk[:, 3].sum() + chunk[:, 7].sum()), *_critic_features(chunk),
+                float(chunk[WORK_COLUMN.scene_rows].sum()), float(chunk[WORK_COLUMN.successor_rows].sum()),
+                float(chunk[WORK_COLUMN.scene_pairs].sum() + chunk[WORK_COLUMN.successor_pairs].sum()),
+                *_critic_features(chunk),
             )
             planned.append(_ActorBatch(blocks, cut.peak_bytes, features, _private_inputs(blocks) or None))
             offset = cut.stop
@@ -448,8 +441,8 @@ def _plan_actor_batches[Step: RLOOStep](
 
 
 def _critic_features(shapes: Column) -> tuple[float, float, float]:
-    tokens = shapes[:, 5]
-    return float(tokens.sum()), float(shapes[:, 13].sum()), float((tokens * tokens).sum())
+    tokens = shapes[WORK_COLUMN.critic_tokens]
+    return float(tokens.sum()), float(shapes[WORK_COLUMN.critic_pool_records].sum()), float((tokens * tokens).sum())
 
 
 def _plan_recipe_update[Step: RLOOStep](
@@ -481,15 +474,15 @@ def _plan_recipe_update[Step: RLOOStep](
         items = rows[start:batch.stop]
         start = batch.stop
         first, last = items[0].start, items[-1].stop
-        indices = np.flatnonzero(work.shapes[5, first:last]) + first
-        shapes = work.shapes[:, indices].T
+        indices = np.flatnonzero(work.shapes[WORK_COLUMN.critic_tokens, first:last]) + first
+        shapes = work.shapes.take(indices, axis=1)
         cuts = frozen.plan_critic(shapes, resident_bytes=resident, budget_bytes=budget_bytes) if indices.size else ()
         if cuts is None:
             raise RLOOError("Training memory budget cannot fit frozen Critic batch")
         features = []
         offset = 0
         for cut in cuts:
-            features.append(_critic_features(shapes[offset:cut.stop]))
+            features.append(_critic_features(shapes[:, offset:cut.stop]))
             peak = max(peak, cut.peak_bytes)
             offset = cut.stop
         peak = max(peak, batch.peak_bytes + resident)

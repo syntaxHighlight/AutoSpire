@@ -3,50 +3,21 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from math import ceil
-from operator import attrgetter
 from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from autospire.json_types import JSONObject
+from autospire.representation.planning import WORK_COLUMN, Column, RecipeDecisionWork, work_columns
 from autospire.training.batch_planning import BatchCandidate
 
-type Column = NDArray[np.int64]
 type Count = int | Column
 type StageName = Literal["actor", "critic", "history"]
 
 _MIN_OBSERVATION_BYTES = 16 << 20
-
-
-@dataclass(frozen=True, slots=True)
-class RecipeDecisionWork:
-    history_rows: int
-    history_pool_rows: int
-    scene_rows: int
-    scene_pairs: int
-    scene_auxiliary_rows: int
-    critic_tokens: int = 0
-    successor_rows: int = 0
-    successor_pairs: int = 0
-    public_rows: int = 0
-    successor_readout_rows: int = 0
-    teacher_rows: int = 0
-    teacher_auxiliary_rows: int = 0
-    root_score_bytes: int = 0
-    critic_pool_records: int = 0
-    critic_entity_rows: int = 0
-    critic_stage_messages: int = 0
-    critic_message_count: int = 0
-
-
-_WORK_VALUES = attrgetter(*(field.name for field in fields(RecipeDecisionWork)))
-
-
-def work_columns(shapes: Sequence[RecipeDecisionWork]) -> Column:
-    return np.asarray(list(map(_WORK_VALUES, shapes)), dtype=np.int64).T
 
 
 class OnlineStageModel:
@@ -224,8 +195,12 @@ class RecipeTrainingMemory:
         weights = (self.calibrator.actor.weights() if self.calibrator is not None
                    else self.actor_prior() + self.critic_prior())
         scene, successor, pairs, token, record, attention = weights
-        return (scene * columns[2] + successor * columns[6] + pairs * (columns[3] + columns[7])
-                + token * columns[5] + record * columns[13] + attention * columns[5] ** 2)
+        tokens = columns[WORK_COLUMN.critic_tokens]
+        return (
+            scene * columns[WORK_COLUMN.scene_rows] + successor * columns[WORK_COLUMN.successor_rows]
+            + pairs * (columns[WORK_COLUMN.scene_pairs] + columns[WORK_COLUMN.successor_pairs])
+            + token * tokens + record * columns[WORK_COLUMN.critic_pool_records] + attention * tokens ** 2
+        )
 
     def _critic_weights(self) -> tuple[float, float, float]:
         if self.calibrator is not None:
@@ -269,8 +244,8 @@ class RecipeTrainingMemory:
 
     def critic_workspace(self, columns: Column) -> NDArray[np.float64]:
         w_token, w_record, w_pair = self._critic_weights()
-        tokens = columns[5]
-        return w_token * tokens + w_record * columns[13] + w_pair * (tokens * tokens)
+        tokens = columns[WORK_COLUMN.critic_tokens]
+        return w_token * tokens + w_record * columns[WORK_COLUMN.critic_pool_records] + w_pair * (tokens * tokens)
 
     def plan_scenes(
         self, shapes: Sequence[RecipeDecisionWork] | Column, *, resident_bytes: int, budget_bytes: int,
@@ -286,7 +261,7 @@ class RecipeTrainingMemory:
         self, shapes: Sequence[RecipeDecisionWork] | Column, resident: int, budget: int, *, actor: bool,
     ) -> tuple[BatchCandidate, ...] | None:
         """Vectorized O(N) greedy cut over calibrated monotonic workspace sums."""
-        columns = shapes.T if isinstance(shapes, np.ndarray) else work_columns(shapes)
+        columns = shapes if isinstance(shapes, np.ndarray) else work_columns(shapes)
         if not columns.size:
             return ()
         size = columns.shape[1]

@@ -11,9 +11,10 @@ from protobuf import Oneof
 from autospire import public_decision_pb as wire
 from autospire.recipes import DecisionRecipes
 from autospire.representation.packing import scene_capacity
+from autospire.representation.planning import PlanningCounts, RecipeDecisionWork, decision_columns, work_columns
 from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
 from autospire.training.batch_planning import BatchCandidate, plan_batches
-from autospire.training.batching import MemoryCalibrator, OnlineStageModel, RecipeDecisionWork, RecipeTrainingMemory
+from autospire.training.batching import MemoryCalibrator, OnlineStageModel, RecipeTrainingMemory
 
 
 def test_online_stage_model_converges_and_clamps_under_collinearity() -> None:
@@ -281,6 +282,36 @@ def _decode(
                                      revision="decision", table_size=8)
 
 
+def test_planning_record_matches_rust_sentinels_and_expands_all_work_columns() -> None:
+    import numpy as np
+
+    # Same wire sample as settle.rs::planning_record_matches_python_sentinels.
+    record = pack("=13I", *range(1, 14))
+    counts = PlanningCounts(
+        history_rows=1, history_pool_rows=2, public_rows=3, auxiliary_rows=4, policy_rows=5,
+        roots=6, successor_suffix_rows=7, successor_readout_rows=8, teacher_rows=9, teacher_auxiliary_rows=10,
+        critic_entity_rows=11, critic_stage_messages=12, critic_message_count=13,
+    )
+    assert counts.pack() == record
+    work = decision_columns(
+        record + record + counts._replace(successor_readout_rows=0).pack(),
+        np.array([True, True, False]), np.array([True, False, True]), slots=26, width=16,
+    )
+    full = RecipeDecisionWork(
+        history_rows=1, history_pool_rows=2, scene_rows=29, scene_pairs=32**2, scene_auxiliary_rows=25,
+        successor_rows=36, successor_pairs=64**2, public_rows=3, successor_readout_rows=8,
+        teacher_rows=9, teacher_auxiliary_rows=10, root_score_bytes=3072,
+        critic_entity_rows=11, critic_stage_messages=12, critic_message_count=13,
+    )
+    policy_only = replace(
+        full, scene_auxiliary_rows=9, successor_rows=0, successor_pairs=0, successor_readout_rows=0,
+        teacher_rows=0, teacher_auxiliary_rows=0,
+    )
+    inactive = replace(policy_only, scene_rows=0, scene_pairs=0, scene_auxiliary_rows=0, root_score_bytes=0)
+    assert work.flags.c_contiguous and work.dtype == np.int64
+    np.testing.assert_array_equal(work, work_columns((full, policy_only, inactive)))
+
+
 def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_boundary() -> None:
     import torch
 
@@ -502,6 +533,52 @@ def test_visible_round_capacity_only_limits_frozen_batches() -> None:
     assert limited.shared_batches == (joint,)
     with pytest.raises(RLOOError, match="cannot fit"):
         plan(joint.peak_bytes, joint.peak_bytes)
+
+
+def test_forced_value_steps_keep_exact_joint_and_frozen_budget_cuts() -> None:
+    import numpy as np
+
+    from autospire.critic_inputs import CriticInputs
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.training.rloo import _Episode, _plan_recipe_update
+    from autospire.training.rloo_math import CriticEpisodeData
+
+    model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2, history_slots=2)
+    memory = RecipeTrainingMemory(0, 0, 16, 2, 1, 32, 4, 2, 1, True, critic_layers=1)
+    frame = _decode(_rows(*(1,) * 30), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")]))
+    step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
+    private = CriticInputs(frame.revision, None, np.arange(2, dtype=np.uint32), None, None, None)
+    episode = _Episode(
+        0, (step,) * 5, (False,) * 5, (False,) * 5, (0.,) * 5, 0., 0., False,
+        CriticEpisodeData((private,) * 5, (), 0., (0.,) * 5),
+    )
+
+    # 30 entities + summary + 2 history slots cross the 32-row attention boundary.
+    # One private group contributes 3 extra tokens and 2 pooled records.
+    scene, _, pairs = memory.actor_prior()
+    token, record, attention = memory.critic_prior()
+    critic = int(token * 36 + record * 2 + attention * 36**2)
+    joint = int(scene * 33 + pairs * 64**2) + critic
+    resident = memory.history_resident_bytes(1, 4) + memory.history_layout_bytes(4, 4, 4)
+    budget = resident + 2 * joint
+
+    def plan(limit: int):
+        return _plan_recipe_update(
+            model, (episode,), memory=memory, budget_bytes=limit, optimizer_peak_bytes=0,
+            visible_bytes=2 * joint - 3 * critic,
+        )
+
+    exact = plan(budget)
+    assert exact.peak_bytes == budget
+    assert [batch.blocks[0].positions for batch in exact.shared_batches] == [(0, 1), (2, 3), (4,)]
+    assert exact.shared_batches[0].features == (66, 0, 2 * 64**2, 72, 4, 2 * 36**2)
+    frozen, = exact.cohorts
+    assert [blocks[0].positions for blocks in frozen.critic_batches] == [(0, 1, 2), (3, 4)]
+    assert frozen.critic_features == ((108, 6, 3 * 36**2), (72, 4, 2 * 36**2))
+
+    tight = plan(budget - 1)
+    assert [batch.blocks[0].positions for batch in tight.shared_batches] == [(i,) for i in range(5)]
+    assert [blocks[0].positions for blocks in tight.cohorts[0].critic_batches] == [(0, 1), (2, 3), (4,)]
 
 
 def test_round_planner_maps_sparse_mixed_experts_and_private_counts(monkeypatch: pytest.MonkeyPatch) -> None:

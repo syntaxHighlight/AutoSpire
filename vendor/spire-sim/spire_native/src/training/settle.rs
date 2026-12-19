@@ -33,6 +33,36 @@ impl RawView {
     }
 }
 
+// Native-endian u32 columns of representation.planning.PlanningCounts.
+enum PlanningField {
+    HistoryRows,
+    HistoryPoolRows,
+    PublicRows,
+    AuxiliaryRows,
+    PolicyRows,
+    Roots,
+    SuccessorSuffixRows,
+    SuccessorReadoutRows,
+    TeacherRows,
+    TeacherAuxiliaryRows,
+    CriticEntityRows,
+    CriticStageMessages,
+    CriticMessageCount,
+    Count,
+}
+
+const PLANNING_FIELDS: usize = PlanningField::Count as usize;
+type PlanningRecord = [u8; PLANNING_FIELDS * size_of::<u32>()];
+
+fn pack_planning(fields: [(PlanningField, u32); PLANNING_FIELDS]) -> PlanningRecord {
+    let mut record = [0; size_of::<PlanningRecord>()];
+    for (field, value) in fields {
+        let offset = field as usize * size_of::<u32>();
+        record[offset..offset + size_of::<u32>()].copy_from_slice(&value.to_ne_bytes());
+    }
+    record
+}
+
 pub(crate) struct SettledNative {
     pub(crate) after_view: RawView,
     pub(crate) after_row_count: usize,
@@ -50,7 +80,7 @@ pub(crate) struct SettledNative {
     pub(crate) history_before_count: usize,
     pub(crate) history_after_count: usize,
     pub(crate) history_record: [u8; 32],
-    pub(crate) planning_record: [u8; 52],
+    pub(crate) planning_record: PlanningRecord,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -108,10 +138,7 @@ pub(crate) unsafe fn settle_native_step(
     if !visible_target_rows.is_empty() {
         has_target = true;
         let target_enc = published_after_layout.target(&visible_target_rows);
-        teacher_row_count = target_enc
-            .inputs
-            .as_ref()
-            .map_or(after_row_count, Vec::len) as u32;
+        teacher_row_count = target_enc.inputs.as_ref().map_or(after_row_count, Vec::len) as u32;
         let fold_sum: usize = target_enc.graph.folds.iter().map(Vec::len).sum();
         teacher_message_count = (target_enc.graph.relations.len() * 2
             + fold_sum
@@ -193,29 +220,37 @@ pub(crate) unsafe fn settle_native_step(
         history_record[i * 8..(i + 1) * 8].copy_from_slice(&val.to_ne_bytes());
     }
 
-    // 7. Pack planning_record (=13I, 52 bytes native-endian), matching planning.py:40-52.
+    // 7. Capture public planning counts. Private Critic counts join at round planning.
+    use PlanningField::*;
     let [tokens, enc_row_count, messages, stage_max, msg_plus_tags] = before_encoding_stats;
     let roots = before.frame.operations.len() as u32;
-    let policy_rows = 2 * roots + before.frame.operands.len() as u32;
-    let planning_vals: [u32; 13] = [
-        (history_before_count + history_after_count + 1) as u32,
-        (1 + obs_before_len + obs_after_len + removed_len) as u32,
-        tokens + 1,
-        messages + enc_row_count.saturating_sub(tokens),
-        policy_rows,
-        roots,
-        (1 + non_preview_operands) as u32,
-        (visible_before_rows.len() + visible_removed_rows.len()) as u32,
-        teacher_row_count,
-        teacher_message_count,
-        enc_row_count,
-        stage_max,
-        msg_plus_tags,
-    ];
-    let mut planning_record = [0u8; 52];
-    for (i, val) in planning_vals.iter().enumerate() {
-        planning_record[i * 4..(i + 1) * 4].copy_from_slice(&val.to_ne_bytes());
-    }
+    let planning_record = pack_planning([
+        (
+            HistoryRows,
+            (history_before_count + history_after_count + 1) as u32,
+        ),
+        (
+            HistoryPoolRows,
+            (1 + obs_before_len + obs_after_len + removed_len) as u32,
+        ),
+        (PublicRows, tokens + 1),
+        (
+            AuxiliaryRows,
+            messages + enc_row_count.saturating_sub(tokens),
+        ),
+        (PolicyRows, 2 * roots + before.frame.operands.len() as u32),
+        (Roots, roots),
+        (SuccessorSuffixRows, (1 + non_preview_operands) as u32),
+        (
+            SuccessorReadoutRows,
+            (visible_before_rows.len() + visible_removed_rows.len()) as u32,
+        ),
+        (TeacherRows, teacher_row_count),
+        (TeacherAuxiliaryRows, teacher_message_count),
+        (CriticEntityRows, enc_row_count),
+        (CriticStageMessages, stage_max),
+        (CriticMessageCount, msg_plus_tags),
+    ]);
 
     Ok(SettledNative {
         after_view: RawView::from_view(after_view),
@@ -236,4 +271,29 @@ pub(crate) unsafe fn settle_native_step(
         history_record,
         planning_record,
     })
+}
+
+#[test]
+fn planning_record_matches_python_sentinels() {
+    use PlanningField::*;
+    // Distinct values for every field, including counts that often coincide on real frames.
+    let record = pack_planning([
+        (Roots, 6),
+        (HistoryRows, 1),
+        (HistoryPoolRows, 2),
+        (PublicRows, 3),
+        (AuxiliaryRows, 4),
+        (PolicyRows, 5),
+        (SuccessorSuffixRows, 7),
+        (SuccessorReadoutRows, 8),
+        (TeacherRows, 9),
+        (TeacherAuxiliaryRows, 10),
+        (CriticEntityRows, 11),
+        (CriticStageMessages, 12),
+        (CriticMessageCount, 13),
+    ]);
+    assert_eq!(
+        record.as_slice(),
+        (1u32..=13).flat_map(u32::to_ne_bytes).collect::<Vec<_>>()
+    );
 }
