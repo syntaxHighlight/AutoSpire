@@ -87,6 +87,9 @@ def profile_update(root: Path, target: int):
     return patch.object(online, "train_rloo", wrapped)
 
 
+_SAME_AS_ARCHIVE: Any = object()
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -94,6 +97,7 @@ def main(
     emit: Emit = lambda _: None,
     archive_root: Path | None = None,
     archive_remote: Any = None,
+    dashboard_remote: Any = _SAME_AS_ARCHIVE,
     diagnostics: AbstractContextManager[None] | None = None,
 ) -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
@@ -201,6 +205,8 @@ def main(
     if archive_remote is not None and archive_remote.exists(f"bench/{root.name}"):
         parser.error(f"remote archive already exists: {archive_remote.target(f'bench/{root.name}')}. Choose a new output name.")
 
+    effective_dashboard = archive_remote if dashboard_remote is _SAME_AS_ARCHIVE else dashboard_remote
+
     def finish(filename: str) -> None:
         summary_files = (filename, "setup.json", "summary.txt", "gpu-summary.json", "events.jsonl",
                          "self_cpu_time_total.txt", "self_device_time_total.txt")
@@ -211,14 +217,15 @@ def main(
                     shutil.copyfile(root / name, archive / name)
             print(f"[bench] archived -> {archive}", file=sys.stderr, flush=True)
         if archive_remote is not None:
-            from autospire.storage import publish_benchmark_snapshot
-
             remote_dir = f"bench/{root.name}"
             archive_remote.upload_files([
                 (root / name, f"{remote_dir}/{name}") for name in summary_files if (root / name).is_file()
             ])
-            publish_benchmark_snapshot(archive_remote, root.name, root)
             print(f"[bench] archived -> {archive_remote.target(remote_dir)}", file=sys.stderr, flush=True)
+        if effective_dashboard is not None:
+            from autospire.storage import publish_benchmark_snapshot
+
+            publish_benchmark_snapshot(effective_dashboard, root.name, root)
         print(root / filename)
 
     root.mkdir(parents=True)

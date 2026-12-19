@@ -10,12 +10,12 @@ from uuid import UUID
 
 def run_vm(
     ref: str, command: list[str], content: Path = Path("/content"), *, storage: str | None = None,
-    settings_id: str | None = None,
+    dashboard_storage: str | None = None, settings_id: str | None = None,
 ) -> None:
     # The notebook kernel may be reused. Never inherit a previous job's storage or credentials.
     env = {
         key: value for key, value in os.environ.items()
-        if key != "AUTOSPIRE_STORAGE" and not key.startswith(("AUTOSPIRE_S3_", "AWS_"))
+        if key not in ("AUTOSPIRE_STORAGE", "AUTOSPIRE_DASHBOARD_STORAGE") and not key.startswith(("AUTOSPIRE_S3_", "AWS_"))
     }
     s3_env = {}
     if settings_id:
@@ -49,7 +49,11 @@ def run_vm(
                 raise SystemExit(code)
 
     stream(["bash", "scripts/prepare_colab.sh", "cuda"])
-    stream([".venv/bin/autospire", "--storage", storage_arg, *command],
+    cli_args = [".venv/bin/autospire", "--storage", storage_arg]
+    if dashboard_storage is not None:
+        cli_args.extend(["--dashboard-storage", dashboard_storage])
+    cli_args.extend(command)
+    stream(cli_args,
            AUTOSPIRE_DEVICE="cuda", AUTOSPIRE_REVISION=commit, OMP_NUM_THREADS="1",
            MKL_NUM_THREADS="1", PYTHON_GIL="0", TRITON_DEFAULT_FP_FUSION="1", **s3_env)
 

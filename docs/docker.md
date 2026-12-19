@@ -34,9 +34,10 @@ python -c "import torch; x = torch.ones((32, 32), dtype=torch.bfloat16, device='
 autospire --storage /root/autodl-tmp/AutoSpire bench online autodl-route-b-01 \
   --rounds 10 --fixed-openings --gpu-telemetry
 
-# 正式训练 / 续训 / 评估
+# 正式训练 / 续训 / 评估（加 --dashboard-storage s3://autospire 可在存本地检查点的同时实时推送 R2 在线面板）
 tmux new -s train
 autospire --storage /root/autodl-tmp/AutoSpire train R1
+autospire --storage /root/autodl-tmp/AutoSpire --dashboard-storage s3://autospire train R1
 autospire --storage /root/autodl-tmp/AutoSpire resume R1
 autospire --storage /root/autodl-tmp/AutoSpire eval R1 --count 32 --greedy
 ```

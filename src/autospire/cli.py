@@ -102,6 +102,7 @@ def _experiment(args: argparse.Namespace) -> None:
         archive_run_to_remote,
         parse_storage,
         remote_experiment_exists,
+        resolve_dashboard_storage,
     )
     from autospire.training.checkpoint import ExperimentLock
     from autospire.training.checkpoint_store import latest_complete_checkpoint
@@ -112,6 +113,7 @@ def _experiment(args: argparse.Namespace) -> None:
     run_id = f"{args.command}-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
     archive: Path | None = None
     storage = parse_storage(args.storage)
+    dashboard_location = resolve_dashboard_storage(args.dashboard_storage, storage)
     remote: S3Backend | None = None
 
     if storage is not None:
@@ -173,12 +175,16 @@ def _experiment(args: argparse.Namespace) -> None:
             version = {"commit": os.environ.get("AUTOSPIRE_REVISION"), "mode": args.command, "run": name, "run_id": run_id}
             (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
             remote_store = S3CheckpointStore(remote, name, read_config(training), restored=metadata)
-            publisher = DashboardPublisher(remote, name, run_id, directory)
-            publisher.start()
+            publisher: DashboardPublisher | None = None
+            if dashboard_location is not None:
+                dashboard_backend = remote if dashboard_location == storage else S3Backend(dashboard_location)
+                publisher = DashboardPublisher(dashboard_backend, name, run_id, directory)
+                publisher.start()
             try:
                 _train(model, training, directory, remote_store, args.debug_validation, publisher=publisher, restored=metadata)
             finally:
-                publisher.close()
+                if publisher is not None:
+                    publisher.close()
                 archive_run_to_remote(remote, name, run_id, directory)
         return
 
@@ -207,9 +213,23 @@ def _experiment(args: argparse.Namespace) -> None:
             archive.mkdir(parents=True)
             version = {"commit": os.environ.get("AUTOSPIRE_REVISION"), "mode": args.command, "run": name, "run_id": run_id}
             (archive / "version.json").write_text(json.dumps(version), encoding="utf-8")
+        publisher = None
+        if dashboard_location is not None:
+            directory.mkdir(parents=True, exist_ok=True)
+            exp_label = name if storage is not None else (Path(name).name or "train")
+            publisher = DashboardPublisher(
+                S3Backend(dashboard_location), exp_label, run_id, directory,
+                display_path=str(archive or directory),
+            )
+            publisher.start()
         try:
-            _train(model, training, directory, mirror, args.debug_validation, restored=metadata)
+            if publisher is not None:
+                _train(model, training, directory, mirror, args.debug_validation, publisher=publisher, restored=metadata)
+            else:
+                _train(model, training, directory, mirror, args.debug_validation, restored=metadata)
         finally:
+            if publisher is not None:
+                publisher.close()
             if archive:
                 for filename in ("events.jsonl", "gpu-summary.json"):
                     if (directory / filename).is_file():
@@ -255,7 +275,7 @@ def _try_launcher(argv: list[str]) -> int | None:
     prefix: list[str] = []
     command: list[str] = []
     i = 0
-    project_options = {"--storage", "--config"}
+    project_options = {"--storage", "--dashboard-storage", "--config"}
     takes_value = project_options | {"--gpu", "-s", "--session", "--ref", "--max-retries", "--retry-delay", "--request-timeout"}
     while i < len(argv):
         tok = argv[i]
@@ -289,6 +309,7 @@ def _try_launcher(argv: list[str]) -> int | None:
     lp.add_argument("--retry-delay", type=float, default=5.0)
     lp.add_argument("--request-timeout", type=float)
     lp.add_argument("--storage", default=os.environ.get("AUTOSPIRE_STORAGE") or None)
+    lp.add_argument("--dashboard-storage", default=os.environ.get("AUTOSPIRE_DASHBOARD_STORAGE") or None)
     lp.add_argument("--config")
     largs = lp.parse_args(prefix)
     if largs.gpu is None and largs.session is None:
@@ -305,6 +326,7 @@ def _try_launcher(argv: list[str]) -> int | None:
             retry_delay=largs.retry_delay,
             request_timeout=largs.request_timeout,
             storage=largs.storage,
+            dashboard_storage=largs.dashboard_storage,
             command=command,
         )
     except ValueError as error:
@@ -388,6 +410,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
         default=os.environ.get("AUTOSPIRE_STORAGE") or None,
         help="persistent local directory or S3 URI (e.g. s3://autospire)",
     )
+    parser.add_argument(
+        "--dashboard-storage",
+        default=os.environ.get("AUTOSPIRE_DASHBOARD_STORAGE") or None,
+        help="S3 URI for live online dashboard snapshots (defaults to --storage if S3; use 'none' to disable)",
+    )
     parser.add_argument("--config", type=Path, default=PROJECT_CONFIG,
                         help=f"project defaults file (default: {PROJECT_CONFIG})")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -445,21 +472,35 @@ def main(arguments: Sequence[str] | None = None) -> int:
     args, remaining = parser.parse_known_args(raw_argv)
     if args.command == "bench":
         from autospire import benchmark
-        from autospire.storage import S3Backend, parse_storage
+        from autospire.storage import S3Backend, parse_storage, resolve_dashboard_storage
 
         if not {"-h", "--help"}.intersection(remaining):
             require_free_threaded_runtime()
         storage = parse_storage(args.storage)
-        if storage is None:
-            benchmark.main(remaining, project_config=args.config)
-        elif storage.is_remote:
-            benchmark.main(
-                remaining, project_config=args.config, emit=_live_event,
-                archive_remote=S3Backend(storage),
-            )
+        dashboard_location = resolve_dashboard_storage(args.dashboard_storage, storage)
+        archive_remote = S3Backend(storage) if (storage is not None and storage.is_remote) else None
+        archive_root = (
+            storage.path / "bench"
+            if (storage is not None and not storage.is_remote and storage.path is not None)
+            else None
+        )
+        if archive_remote is not None and dashboard_location == storage:
+            dashboard_remote = archive_remote
+        elif dashboard_location is not None:
+            dashboard_remote = S3Backend(dashboard_location)
         else:
-            assert storage.path is not None
-            benchmark.main(remaining, project_config=args.config, emit=_live_event, archive_root=storage.path / "bench")
+            dashboard_remote = None
+        if storage is None and dashboard_remote is None:
+            benchmark.main(remaining, project_config=args.config, dashboard_remote=None)
+        else:
+            benchmark.main(
+                remaining,
+                project_config=args.config,
+                emit=_live_event,
+                archive_root=archive_root,
+                archive_remote=archive_remote,
+                dashboard_remote=dashboard_remote,
+            )
         return 0
     if remaining:
         parser.error(f"unrecognized arguments: {' '.join(remaining)}")

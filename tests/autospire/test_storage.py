@@ -25,6 +25,7 @@ from autospire.storage import (
     parse_storage,
     publish_benchmark_snapshot,
     remote_experiment_exists,
+    resolve_dashboard_storage,
     restore_remote_checkpoint,
 )
 from autospire.training import checkpoint as checkpoint_mod
@@ -544,3 +545,39 @@ def test_dashboard_publisher_debounces_burst_force_skips_unchanged_and_throttles
         pub.close()
     # close() after already up-to-date publish must not re-upload unchanged data.
     assert len(fake.uploads) == 4
+
+
+def test_resolve_dashboard_storage_decouples_from_checkpoint_storage() -> None:
+    local = parse_storage("/tmp/local-runs")
+    remote = parse_storage("s3://autospire/team")
+    other = parse_storage("s3://panel-bucket/live")
+    assert local is not None and remote is not None and other is not None
+
+    assert resolve_dashboard_storage(None, None) is None
+    assert resolve_dashboard_storage(None, local) is None
+    assert resolve_dashboard_storage(None, remote) == remote
+    assert resolve_dashboard_storage("s3://panel-bucket/live", local) == other
+    assert resolve_dashboard_storage("s3://panel-bucket/live", None) == other
+    assert resolve_dashboard_storage("none", remote) is None
+    assert resolve_dashboard_storage("OFF", remote) is None
+
+    for bad in ("", "   ", "/local/dir", "s3://", "s3:///prefix"):
+        with pytest.raises(ValueError, match="dashboard-storage|Invalid S3"):
+            resolve_dashboard_storage(bad, local)
+
+
+def test_dashboard_publisher_preserves_custom_display_path(tmp_path: Path) -> None:
+    fake = FakeS3Client()
+    loc = parse_storage("s3://autospire")
+    assert loc is not None
+    backend = S3Backend(loc, client=fake)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "events.jsonl").write_text(
+        json.dumps({"type": "rloo_round_committed", "round": 1, "summary": {"valid_runs": 4}}) + "\n",
+        encoding="utf-8",
+    )
+    pub = DashboardPublisher(backend, "R1", "train-local", run_dir, display_path="/data/AutoSpire/R1")
+    pub.close()
+    meta = json.loads(fake.objects[("autospire", "dashboard/meta/R1--train-local.json")].decode("utf-8"))
+    assert meta["path"] == "/data/AutoSpire/R1"

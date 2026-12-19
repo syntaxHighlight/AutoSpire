@@ -367,6 +367,8 @@ def test_exhausted_gpu_requests_exit_without_starting_locally(controller: Path, 
     ["--request-timeout", "nan"], ["--max-retries", "0"], ["--retry-delay", "-1"], ["--retry-delay", "nan"],
     ["--gpu", "L4", "--storage", "s3://"], ["--gpu", "L4", "--storage", "s3:///prefix"],
     ["--gpu", "L4", "--storage", ""], ["--session", "mine", "--storage", "   "],
+    ["--gpu", "L4", "--dashboard-storage", ""], ["--gpu", "L4", "--dashboard-storage", "/local/dir"],
+    ["--gpu", "L4", "--dashboard-storage", "s3://"],
 ])
 def test_invalid_allocations_never_touch_colab(controller: Path, args: list[str]) -> None:
     with pytest.raises(SystemExit):
@@ -478,3 +480,71 @@ def test_controller_cli_runs_without_torch_installed() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert "--gpu" in result.stdout and "storage" in result.stdout
+
+
+def test_colab_drive_storage_with_remote_dashboard_mounts_drive_and_forwards_s3(
+    controller: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("AUTOSPIRE_S3_ENDPOINT", "https://example.invalid")
+    monkeypatch.setenv("AUTOSPIRE_S3_SECRET_ACCESS_KEY", "placeholder-secret")
+    assert cli.main([
+        "--gpu", "L4", "--keep-session",
+        "--storage", "/content/drive/MyDrive/AutoSpire",
+        "--dashboard-storage", "s3://autospire",
+        "train", "R1",
+    ]) == 0
+    calls = commands(controller)
+    assert [c[0] for c in calls] == ["new", "drivemount", "exec", "upload", "exec"]
+    job = json.loads(calls[-1][6].removeprefix("AUTOSPIRE_JOB="))
+    assert job["storage"] == "/content/drive/MyDrive/AutoSpire"
+    assert job["dashboard_storage"] == "s3://autospire"
+    assert json.loads((controller / "received").read_text()) == {
+        "AUTOSPIRE_S3_ENDPOINT": "https://example.invalid",
+        "AUTOSPIRE_S3_SECRET_ACCESS_KEY": "placeholder-secret",
+    }
+    hint, = (line for line in capsys.readouterr().err.splitlines() if line.startswith("Reuse:"))
+    assert "--dashboard-storage s3://autospire" in hint
+
+
+def test_local_gpu_forwards_dashboard_storage(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(controller)
+    monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
+    monkeypatch.delenv("AUTOSPIRE_DASHBOARD_STORAGE", raising=False)
+    run = Mock()
+    execute = Mock(side_effect=SystemExit(0))
+    monkeypatch.setattr(launcher.subprocess, "run", run)
+    monkeypatch.setattr(launcher.os, "execv", execute)
+    with pytest.raises(SystemExit) as result:
+        cli.main(["--gpu", "local", "--dashboard-storage", "s3://panel", "train", "R1"])
+    assert result.value.code == 0
+    execute.assert_called_once_with(
+        ".venv/bin/autospire",
+        ["autospire", "--dashboard-storage", "s3://panel", "train", "R1"],
+    )
+
+
+def test_run_vm_forwards_dashboard_storage_and_strips_stale_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("AUTOSPIRE_DASHBOARD_STORAGE", "s3://stale")
+    (tmp_path / "drive/MyDrive").mkdir(parents=True)
+    repo = tmp_path / "autospire"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts/prepare_colab.sh").write_text('set -e\ntest -z "${AUTOSPIRE_DASHBOARD_STORAGE:-}"\n')
+    trainer = repo / ".venv/bin/autospire"
+    trainer.parent.mkdir(parents=True)
+    trainer.write_text(
+        f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\nsys.exit(7)\n"
+    )
+    trainer.chmod(0o700)
+    monkeypatch.setattr(subprocess, "run", Mock())
+    monkeypatch.setattr(subprocess, "check_output", Mock(return_value="abc\n"))
+    with pytest.raises(SystemExit) as result:
+        run_vm("main", ["train", "R1"], tmp_path, dashboard_storage="s3://panel")
+    assert result.value.code == 7
+    args = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert args == [
+        "--storage", str(tmp_path / "drive/MyDrive/AutoSpire"),
+        "--dashboard-storage", "s3://panel",
+        "train", "R1",
+    ]

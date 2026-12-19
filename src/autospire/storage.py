@@ -93,6 +93,21 @@ def parse_storage(value: str | Path | None) -> StorageLocation | None:
     return StorageLocation(kind="local", raw=raw, path=Path(raw))
 
 
+def resolve_dashboard_storage(explicit: str | None, storage: StorageLocation | None) -> StorageLocation | None:
+    """Resolve the S3 target for live online dashboard publishing independently of checkpoint storage."""
+    if explicit is None:
+        return storage if (storage is not None and storage.is_remote) else None
+    cleaned = explicit.strip()
+    if not cleaned:
+        raise ValueError("--dashboard-storage requires an S3 URI (e.g. s3://autospire) or 'none'")
+    if cleaned.lower() in ("none", "off"):
+        return None
+    parsed = parse_storage(cleaned)
+    if parsed is None or not parsed.is_remote:
+        raise ValueError(f"Invalid --dashboard-storage: {explicit!r} (expected s3://<bucket>[/<prefix>] or 'none')")
+    return parsed
+
+
 def dashboard_run_key(experiment: str, run_id: str) -> str:
     """Flat, URL-safe key under dashboard/meta/ and dashboard/runs/."""
     raw = f"{experiment}--{run_id}" if experiment else run_id
@@ -551,6 +566,7 @@ class DashboardPublisher:
         run_id: str,
         directory: Path,
         *,
+        display_path: str | None = None,
         min_interval_seconds: float = 120.0,
         debounce_seconds: float = 2.0,
     ) -> None:
@@ -559,6 +575,7 @@ class DashboardPublisher:
         self.run_id = run_id
         self.key = dashboard_run_key(experiment, run_id)
         self.directory = directory
+        self.display_path = display_path
         self.min_interval = max(0.01, float(min_interval_seconds))
         self.debounce_seconds = max(0.0, float(debounce_seconds))
         self._lock = threading.Lock()
@@ -680,7 +697,7 @@ class DashboardPublisher:
         summary = self._cache.summary_payload(now)
         summary["name"] = f"{self.experiment}/{self.run_id}"
         summary["experiment"] = self.experiment
-        summary["path"] = self.backend.target(f"experiments/{self.experiment}/runs/{self.run_id}")
+        summary["path"] = self.display_path or self.backend.target(f"experiments/{self.experiment}/runs/{self.run_id}")
         series = self._cache.series_payload(max_points=None)
         self.backend.upload_json(series, f"dashboard/runs/{self.key}.json.gz", gzip_compress=True)
         self.backend.upload_json(summary, f"dashboard/meta/{self.key}.json")

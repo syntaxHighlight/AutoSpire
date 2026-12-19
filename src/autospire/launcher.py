@@ -26,7 +26,7 @@ from typing import Never
 from uuid import uuid4
 
 from autospire.json_types import load_json
-from autospire.storage import StorageLocation, parse_storage
+from autospire.storage import StorageLocation, parse_storage, resolve_dashboard_storage
 from autospire.training import DASHBOARD_EVENT_TYPES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,7 +72,7 @@ def parse_gpu_targets(value: str) -> tuple[str, ...]:
 def _setup_env() -> dict[str, str]:
     return {
         key: value for key, value in os.environ.items()
-        if key != "AUTOSPIRE_STORAGE" and not key.startswith(("AUTOSPIRE_S3_", "AWS_"))
+        if key not in ("AUTOSPIRE_STORAGE", "AUTOSPIRE_DASHBOARD_STORAGE") and not key.startswith(("AUTOSPIRE_S3_", "AWS_"))
     }
 
 
@@ -148,11 +148,20 @@ def run_local(command: list[str]) -> Never:
     os.execv(".venv/bin/autospire", ["autospire", *command])
 
 
-def execute_colab(session: str, ref: str, command: list[str], *, storage: StorageLocation | None) -> int:
+def execute_colab(
+    session: str,
+    ref: str,
+    command: list[str],
+    *,
+    storage: StorageLocation | None,
+    dashboard_storage: str | None = None,
+    dashboard_location: StorageLocation | None = None,
+) -> int:
     job: dict[str, object] = {"ref": ref, "command": command, "storage": storage.raw if storage else None}
-    settings = {}
-    if storage and storage.is_remote:
-        settings = {key: os.environ[key] for key in _S3_SETTINGS if key in os.environ}
+    if dashboard_storage is not None:
+        job["dashboard_storage"] = dashboard_storage
+    needs_s3 = bool((storage and storage.is_remote) or (dashboard_location and dashboard_location.is_remote))
+    settings = {key: os.environ[key] for key in _S3_SETTINGS if key in os.environ} if needs_s3 else {}
     if not settings:
         return _stream_job(session, job)
 
@@ -229,6 +238,7 @@ def dispatch(
     retry_delay: float,
     request_timeout: float | None,
     storage: str | None,
+    dashboard_storage: str | None = None,
     command: list[str],
 ) -> int:
     if not command:
@@ -236,6 +246,7 @@ def dispatch(
     location = parse_storage(storage)
     if storage is not None and location is None:
         raise ValueError("--storage requires a non-empty directory or S3 URI")
+    dashboard_location = resolve_dashboard_storage(dashboard_storage, location)
     if session is not None:
         if gpu is not None:
             raise ValueError("--session cannot be used with --gpu")
@@ -243,12 +254,21 @@ def dispatch(
             raise ValueError("--keep-session cannot be used with --session")
         if not session.strip():
             raise ValueError("expected a non-empty session name")
-        return execute_colab(session, ref, command, storage=location)
+        return execute_colab(
+            session, ref, command,
+            storage=location, dashboard_storage=dashboard_storage, dashboard_location=dashboard_location,
+        )
     assert gpu is not None
     if gpu == ("local",):
         if keep_session:
             raise ValueError("--keep-session requires a Colab GPU")
-        return run_local(["--storage", location.raw, *command] if location else command)
+        local_cmd: list[str] = []
+        if location:
+            local_cmd.extend(["--storage", location.raw])
+        if dashboard_storage is not None:
+            local_cmd.extend(["--dashboard-storage", dashboard_storage])
+        local_cmd.extend(command)
+        return run_local(local_cmd)
     try:
         timeout = request_timeout if request_timeout is not None else float(os.getenv("COLAB_CLI_REQUEST_TIMEOUT") or 180)
     except ValueError as error:
@@ -263,12 +283,17 @@ def dispatch(
         if not location or not location.is_remote:
             subprocess.run(["colab", "drivemount", "-s", allocated_session, "/content/drive"], env=_setup_env(), check=True)
         ready = True
-        return execute_colab(allocated_session, ref, command, storage=location)
+        return execute_colab(
+            allocated_session, ref, command,
+            storage=location, dashboard_storage=dashboard_storage, dashboard_location=dashboard_location,
+        )
     finally:
         if keep_session and ready:
             reuse = ["autospire", "--session", allocated_session]
             if location:
                 reuse.extend(["--storage", location.raw])
+            if dashboard_storage is not None:
+                reuse.extend(["--dashboard-storage", dashboard_storage])
             print(
                 f"Keeping session {allocated_session}.\n"
                 f"Reuse:   {shlex.join(reuse)} <command>\n"

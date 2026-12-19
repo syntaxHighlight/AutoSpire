@@ -18,6 +18,16 @@ AUTOSPIRE_S3_SECRET_ACCESS_KEY=<你的 Secret Access Key>
 
 同一个桶内可以用 `s3://autospire/team/a` 这样的前缀隔离实验。下文所有对象键都相对于这个存储根。子命令前的 `--storage` 优先于环境变量和 `.env`。删除前用相同的 `--storage` 运行 `storage ls` 核对目标。
 
+若希望将**检查点存储**与**在线面板推送**解耦，可单独指定 `--dashboard-storage`（或环境变量 `AUTOSPIRE_DASHBOARD_STORAGE`）：
+
+```sh
+# 检查点存在本地数据盘，仅把轻量曲线快照实时推送到 R2 在线面板
+autospire --storage /root/autodl-tmp/AutoSpire --dashboard-storage s3://autospire train R1
+
+# 检查点存 S3，但显式关闭在线面板推送
+autospire --storage s3://autospire --dashboard-storage none train R1
+```
+
 ## 2. 各平台运行命令
 
 - **AutoDL 容器**：

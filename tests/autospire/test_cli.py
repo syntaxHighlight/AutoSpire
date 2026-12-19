@@ -208,3 +208,109 @@ def test_model_info_model_override_and_checkpoint_vocabulary(
     assert "%" in output
     assert "128 entity rows" in output
     assert "17 enemy moves" in output
+
+
+def test_local_train_with_remote_dashboard_storage_decouples_checkpoints_and_panel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire import storage as storage_mod
+
+    monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
+    monkeypatch.delenv("AUTOSPIRE_DASHBOARD_STORAGE", raising=False)
+    events: list[str] = []
+    created: list[dict[str, object]] = []
+
+    class FakeBackend:
+        def __init__(self, location: storage_mod.StorageLocation) -> None:
+            self.location = location
+
+    class FakePublisher:
+        def __init__(
+            self, backend: FakeBackend, experiment: str, run_id: str, directory: Path, *, display_path: str | None = None,
+        ) -> None:
+            created.append({
+                "bucket": backend.location.bucket,
+                "experiment": experiment,
+                "directory": directory,
+                "display_path": display_path,
+            })
+
+        def start(self) -> None:
+            events.append("start")
+
+        def notify(self, *, force: bool = False) -> None:
+            events.append(f"notify:{force}")
+
+        def close(self) -> None:
+            events.append("close")
+
+    async def train_online(
+        model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
+        checkpoint_store: Path | None, restored: CheckpointMetadata | None,
+    ) -> None:
+        assert checkpoint_store is None and restored is None
+        emit({"type": "rloo_round_committed", "round": 1, "summary": {}})
+
+    online = ModuleType("autospire.training.online")
+    monkeypatch.setattr(online, "train_online", train_online, raising=False)
+    monkeypatch.setitem(sys.modules, online.__name__, online)
+    monkeypatch.setattr(storage_mod, "S3Backend", FakeBackend)
+    monkeypatch.setattr(storage_mod, "DashboardPublisher", FakePublisher)
+
+    exp_dir = tmp_path / "local-exp"
+    assert main([
+        "--dashboard-storage", "s3://panel-bucket",
+        "train", str(exp_dir), "--model", "model.yaml", "--training", "training.yaml",
+    ]) == 0
+    assert created == [{
+        "bucket": "panel-bucket",
+        "experiment": "local-exp",
+        "directory": exp_dir,
+        "display_path": str(exp_dir),
+    }]
+    assert events == ["start", "notify:False", "close"]
+
+
+def test_bench_passes_decoupled_dashboard_remote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire import benchmark
+    from autospire import storage as storage_mod
+
+    monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
+    monkeypatch.delenv("AUTOSPIRE_DASHBOARD_STORAGE", raising=False)
+    calls: list[dict[str, object]] = []
+
+    class FakeBackend:
+        def __init__(self, location: storage_mod.StorageLocation) -> None:
+            self.location = location
+
+    def fake_bench(
+        argv: Sequence[str] | None = None,
+        *,
+        project_config: Path = Path("configs/autospire.yaml"),
+        emit: Callable[[JSONValue], None] = lambda _: None,
+        archive_root: Path | None = None,
+        archive_remote: object = None,
+        dashboard_remote: object = None,
+    ) -> None:
+        calls.append({
+            "archive_root": archive_root,
+            "archive_remote": archive_remote,
+            "dashboard_remote": dashboard_remote,
+        })
+
+    monkeypatch.setattr(storage_mod, "S3Backend", FakeBackend)
+    monkeypatch.setattr(benchmark, "main", fake_bench)
+
+    local_root = tmp_path / "archive"
+    assert main(["--storage", str(local_root), "--dashboard-storage", "s3://panel-only", "bench", "online", "b1"]) == 0
+    assert calls[-1]["archive_root"] == local_root / "bench"
+    assert calls[-1]["archive_remote"] is None
+    assert isinstance(calls[-1]["dashboard_remote"], FakeBackend)
+    assert calls[-1]["dashboard_remote"].location.bucket == "panel-only"
+
+    assert main(["--storage", "s3://ckpt-only", "--dashboard-storage", "none", "bench", "online", "b2"]) == 0
+    assert isinstance(calls[-1]["archive_remote"], FakeBackend)
+    assert calls[-1]["archive_remote"].location.bucket == "ckpt-only"
+    assert calls[-1]["dashboard_remote"] is None
