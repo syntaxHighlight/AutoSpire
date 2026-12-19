@@ -64,7 +64,7 @@ from autospire.representation.scene_layout import SceneEncoding, SceneLayout
 from autospire.representation.symbols import validate_symbols
 from autospire.training.batching import RecipeTrainingMemory
 from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
-from kernels.actor import use_actor_kernels, use_scene_kernels
+from kernels.actor import root_cdf, use_actor_kernels, use_scene_kernels
 from kernels.torch_device import ColumnTransfer, DeviceColumns, pack_indices_to_device, to_device
 from kernels.torch_scene_attention import (
     PackedSceneAttention,
@@ -120,6 +120,13 @@ def draw_key(key: int) -> int:
 def uniform_from_key(key: int) -> float:
     """Map an integer RNG key deterministically to a uniform float in [0, 1)."""
     return (_mix64(key & 0xFFFFFFFFFFFFFFFF) >> 11) * (1.0 / (1 << 53))
+
+
+def _root_uniforms(keys: Sequence[int]) -> NDArray[np.float32]:
+    # Store distance from the nearer endpoint in the shared FP32 slab.
+    # Tiny upper-tail draws stay distinct instead of rounding to 1. Greedy is -1.
+    draws = (uniform_from_key(key) for key in keys)
+    return np.fromiter((u - 1.0 if 0.5 < u < 1.0 else u for u in draws), dtype=np.float32, count=len(keys))
 
 
 def _unit_rms_norm(rows: torch.Tensor) -> torch.Tensor:
@@ -338,8 +345,7 @@ def _root_sampling(
         columns = np.arange(width, dtype=np.int64)
         gather = np.asarray(starts, dtype=np.int64)[:, None] + columns
         gather[columns > last[:, None]] = sentinel
-    uniforms = np.fromiter((uniform_from_key(k) for k in keys), dtype=np.float32, count=len(keys))
-    return RootSampling(width, starts[0], gather, last, uniforms)
+    return RootSampling(width, starts[0], gather, last, _root_uniforms(keys))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -496,10 +502,19 @@ def _embedding_rows(table: nn.Embedding, rows: torch.Tensor) -> torch.Tensor:
 def _root_segment_log_softmax(scores: torch.Tensor, owners: torch.Tensor, count: int) -> torch.Tensor:
     maximum = torch.full((count,), -float("inf"), dtype=scores.dtype, device=scores.device)
     maximum.scatter_reduce_(0, owners, scores.detach(), reduce="amax", include_self=True)
-    shifted = scores - select_rows(maximum, owners)
-    totals = torch.zeros_like(maximum)
-    totals.index_add_(0, owners, torch.exp(shifted))
-    return shifted - torch.log(select_rows(totals, owners))
+    # Keep exactly one unit mass out of each sum. Gather its score with
+    # gradients so the winner's derivative also retains the small tail.
+    rows = torch.arange(scores.numel(), device=scores.device)
+    candidates = torch.where(scores == select_rows(maximum, owners), rows, 0)
+    pivot = rows.new_zeros(count).scatter_reduce_(0, owners, candidates, reduce="amax")
+    winner = select_rows(pivot, owners)
+    # The pivot's own difference is identically zero. Mask its backward
+    # path too, avoiding cancellation of two unit gradients in index_add.
+    is_winner = rows == winner
+    shifted = (scores - select_rows(scores, winner)).masked_fill(is_winner, 0.0)
+    tails = torch.zeros_like(maximum)
+    tails.index_add_(0, owners, torch.exp(shifted).masked_fill(is_winner, 0.0))
+    return shifted - select_rows(torch.log1p(tails), owners)
 
 
 def _swiglu_pair_score(projected: torch.Tensor, out_proj: nn.Linear) -> torch.Tensor:
@@ -917,8 +932,7 @@ class RecipePolicy(nn.Module):
         characters = [self.resolve_character(item.character) for item in items] if self.has_character_experts else None
         plan = plan_scene_gather(layouts, scene.starts, self.history.slots, characters=characters)
         if resident:
-            uniforms = np.fromiter((uniform_from_key(k) for k in keys), dtype=np.float32, count=len(keys))
-            sampling = RootSampling(max(len(item.actions.operations) for item in items), 0, None, None, uniforms)
+            sampling = RootSampling(max(len(item.actions.operations) for item in items), 0, None, None, _root_uniforms(keys))
             fused = use_scene_kernels(self.device)
             history = None
             if settled is not None:
@@ -1253,11 +1267,10 @@ class RecipePolicy(nn.Module):
         if greedy:
             indices = padded.argmax(dim=-1)
             return indices.to(torch.int32), padded.gather(1, indices[:, None]).squeeze(1)
-        cdf = torch.cumsum(torch.exp(padded), dim=-1)
         uniforms = uploaded[prepared.uniforms] if uploaded else to_device(prepared.uniforms, device, dtype=torch.float32)
-        u = uniforms[:, None]
+        cdf, thresholds = root_cdf(padded, uniforms)
         # Count entries before the first strict hit. Roundoff can leave no hit.
-        indices = (cdf <= u).sum(dim=-1)
+        indices = (cdf <= thresholds[:, None]).sum(dim=-1)
         indices = indices.clamp_max_(max_len - 1) if last_valid is None else torch.minimum(indices, last_valid)
         return indices, padded.gather(1, indices[:, None]).squeeze(1)
 

@@ -1336,6 +1336,39 @@ def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.Monkey
 
 
 
+@pytest.mark.parametrize("winner", [0, 31, 63])
+def test_root_normalization_retains_small_probabilities_and_gradients(winner: int) -> None:
+    from autospire.torch_model.recipe_policy import _root_segment_log_softmax
+
+    dominant = [-8.35] * 64
+    dominant[winner] = 8.35
+    scores = torch.tensor([4.0, *dominant, 3.0, 2.0, 3.0], requires_grad=True)
+    owners = torch.tensor([0, *([1] * 64), 3, 3, 3])
+    actual = _root_segment_log_softmax(scores, owners, 4)
+    expected = torch.cat([part.log_softmax(0) for part in scores.double().split([1, 64, 3])])
+    chosen = [0, 1 + winner, 65]
+    observed_grad, = torch.autograd.grad(actual[chosen].sum(), scores)
+    expected_grad, = torch.autograd.grad(expected[chosen].sum(), scores)
+    torch.testing.assert_close(actual, expected.float(), rtol=3e-6, atol=1e-11)
+    torch.testing.assert_close(observed_grad, expected_grad, rtol=3e-6, atol=1e-11)
+
+
+@pytest.mark.parametrize(("score", "key"), [(8.35, 91199), (8.35, 1110686), (9.0, 1009366)])
+def test_root_sampling_can_reach_small_tail_actions(score: float, key: int) -> None:
+    from autospire.torch_model.recipe_policy import _root_segment_log_softmax, uniform_from_key
+
+    scores = torch.tensor([score] + [-score] * 63)
+    log_probs = _root_segment_log_softmax(scores, torch.zeros(64, dtype=torch.long), 1)
+    expected = scores.double().log_softmax(0)
+    model = RecipePolicy(8, 16, operations=("play",), roles=(), heads=2)
+    routes = RecipeRoutes(tuple(RecipeAction("play", i, ()) for i in range(64)))
+    state = replace(_decide(model, _decode(_rows(0), routes)), _packed_log_probs=log_probs)
+    index, logp = model.sample_roots_arrays([state], [key])
+    reference = (expected.exp().cumsum(0) <= uniform_from_key(key)).sum()
+    assert index.item() == reference.item() > 0
+    torch.testing.assert_close(logp, expected[reference].float().reshape(1))
+
+
 def test_logit_softcap_and_exact_policy_entropy_match_across_sampling_and_training() -> None:
     torch.manual_seed(2026)
     uncapped = RecipePolicy(8, 8, operations=("wait", "move"), roles=())

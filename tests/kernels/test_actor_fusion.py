@@ -142,6 +142,32 @@ def test_ragged_decision_scores(cap: float | None) -> None:
 
 @_CUDA
 @torch.inference_mode()
+def test_fused_normalization_preserves_small_tails_across_tiles() -> None:
+    from autospire.torch_model.recipe_policy import _root_uniforms, uniform_from_key
+    from kernels._triton_actor import _log_softmax, sample_roots
+
+    parts = []
+    for size, peaks in ((64, [0]), (64, [63]), (257, [150]), (257, [1, 150])):
+        block = torch.full((size,), -8.35)
+        block[peaks] = 8.35
+        parts.append(block)
+    scores = torch.cat(parts).cuda()
+    starts = torch.tensor([0, 64, 128, 385, 642], device="cuda")
+    actual = torch.empty_like(scores)
+    _log_softmax[(len(parts),)](scores, starts, actual, 128)
+    expected = torch.cat([part.double().log_softmax(0) for part in parts]).float()
+    torch.testing.assert_close(actual.cpu(), expected, rtol=4e-6, atol=1e-11)
+    keys = [1110686, 0, 3, 17]
+    draws = torch.from_numpy(_root_uniforms(keys)).cuda()
+    sampled, _ = sample_roots(actual, draws, starts, 257)
+    assert sampled.tolist() == [
+        int((part.double().softmax(0).cumsum(0) <= uniform_from_key(key)).sum())
+        for part, key in zip(parts, keys, strict=True)
+    ]
+
+
+@_CUDA
+@torch.inference_mode()
 def test_scene_folds_map_and_relations(monkeypatch: pytest.MonkeyPatch) -> None:
     torch.manual_seed(977)
     scene = SceneEncoding(

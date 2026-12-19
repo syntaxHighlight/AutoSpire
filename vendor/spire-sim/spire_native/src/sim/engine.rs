@@ -1266,6 +1266,39 @@ mod training_tests {
     use ahash::AHashSet;
 
     #[test]
+    fn returned_card_reward_keeps_instance_upgrades_and_enchantments() {
+        use sts2_content::cards::v0111::card_pod_for;
+        use sts2_core::{
+            cards::{CardId, EnchantmentId},
+            runstate::ScreenReward::SpecialCard,
+        };
+
+        let mut engine = NativeTrainingEngine::new(false);
+        engine.reset_training("SILENT", "GRP-97730-3-2", 0).unwrap();
+        let game = &mut engine.current.as_mut().unwrap().game;
+        let mut card = card_pod_for(CardId::DingyDagger, false, game.game_version).unwrap();
+        for _ in 0..3 {
+            assert!(card.upgrade_for(game.game_version));
+        }
+        card.enchantments.push((EnchantmentId::Sharp, 2));
+        game.debug_open_reward_screen(vec![SpecialCard(card)]);
+        let TrainingStep::Observed(step) = engine
+            .training_observation(StepProgress::default())
+            .unwrap()
+        else {
+            panic!("A returned card can be taken or left");
+        };
+        let returned = step
+            .entities
+            .iter()
+            .find(|row| row.get("zone").and_then(Value::as_str) == Some("reward"))
+            .unwrap();
+        assert_eq!(returned["upgrade_level"], 3);
+        assert_eq!(returned["enchantment"], "ENCHANTMENT.SHARP");
+        assert_eq!(returned["enchantment_amount"], 2);
+    }
+
+    #[test]
     fn treasure_keeps_relic_leave_and_potion_choices_in_the_policy() {
         use sts2_core::{runstate::ScreenReward::ChestRelic, PotionKind, RelicId};
 

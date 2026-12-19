@@ -9,6 +9,8 @@ import triton  # type: ignore
 import triton.language as tl  # type: ignore
 from triton.language.extra.cuda import libdevice  # type: ignore
 
+from .actor import root_cdf
+
 
 def _optional(x: torch.Tensor | None) -> torch.Tensor | None:
     return x.contiguous() if x is not None else None
@@ -274,17 +276,24 @@ def _log_softmax(Scores, Starts, Out, BLOCK: tl.constexpr):
     end = tl.load(Starts + row + 1)
     d = tl.arange(0, BLOCK)
     maximum = tl.full((), -float("inf"), tl.float32)
-    total = tl.full((), 0., tl.float32)
+    tail = tl.full((), 0., tl.float32)
     for offset in range(start, end, BLOCK):
         idx = offset + d
         values = tl.load(Scores + idx, idx < end, -float("inf"))
-        peak = tl.maximum(maximum, tl.max(values, axis=0))
-        total = total * tl.exp(maximum - peak) + tl.sum(tl.exp(values - peak), axis=0)
+        block_peak, arg = tl.max(values, axis=0, return_indices=True, return_indices_tie_break_left=True)
+        peak = tl.maximum(maximum, block_peak)
+        # Exclude a single maximum. If a later tile wins, restore the
+        # previous unit mass at the new scale before accumulating this tile.
+        replace = block_peak > maximum
+        scale = tl.exp(maximum - peak)
+        tail = tail * scale + tl.where(replace, scale, 0.)
+        tail += tl.sum(tl.where(replace & (d == arg), 0., tl.exp(values - peak)), axis=0)
         maximum = peak
+    log_total = libdevice.log1p(tail)
     for offset in range(start, end, BLOCK):
         idx = offset + d
         values = tl.load(Scores + idx, idx < end, 0.)
-        tl.store(Out + idx, values - maximum - tl.log(total), idx < end)
+        tl.store(Out + idx, values - maximum - log_total, idx < end)
 
 
 def decision_log_probs(
@@ -347,7 +356,7 @@ def _draw_roots(CDF, Uniforms, Starts, LogP, Ordinals, Selected, width, BLOCK: t
 def sample_roots(
     logp: torch.Tensor, uniforms: torch.Tensor, starts: torch.Tensor, width: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Sample a full contiguous root batch. Keep the reference FP32 exp and scan order."""
+    """Sample a contiguous batch with the same CDF and thresholds as eager sampling."""
     rows = len(uniforms)
     if width == 1:
         return torch.zeros(rows, device=logp.device, dtype=torch.int32), logp
@@ -356,10 +365,10 @@ def sample_roots(
     else:
         padded = logp.new_empty((rows, width))
         _pad_roots[(triton.cdiv(padded.numel(), 128),)](logp, starts, padded, width, padded.numel(), 128)
-    cdf = torch.cumsum(torch.exp(padded), dim=-1)
+    cdf, thresholds = root_cdf(padded, uniforms)
     ordinals = torch.empty(rows, device=logp.device, dtype=torch.long)
     selected = logp.new_empty(rows)
-    _draw_roots[(rows,)](cdf, uniforms, starts, logp, ordinals, selected, width, 128)
+    _draw_roots[(rows,)](cdf, thresholds, starts, logp, ordinals, selected, width, 128)
     return ordinals, selected
 
 

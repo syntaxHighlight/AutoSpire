@@ -1142,7 +1142,7 @@ impl Campaign {
                 ScreenReward::Gold(gold)=>json!({"gold":gold}),
                 ScreenReward::Potion(p)=>json!({"potion":format!("POTION.{}",p.python_name())}),
                 ScreenReward::Card(cards)=>json!({"cards":cards.options.iter().enumerate().map(|(i,id)|json!({"id":format!("CARD.{}",card_model_entry(*id)), "upgraded":cards.upgraded.get(i).copied().unwrap_or(false)})).collect::<Vec<_>>()}),
-                ScreenReward::SpecialCard(c)=>json!({"special_card":card(c)}),
+                ScreenReward::SpecialCard(c)=>json!({"special_card":cards_public::instance(c, self.game.game_version)}),
                 ScreenReward::Relic{relic,..}|ScreenReward::ChestRelic(relic)=>json!({"relic":format!("RELIC.{}",relic.to_python_name())}),
                 ScreenReward::CardRemoval(count)=>json!({"remove_cards":count}),
             };

@@ -763,8 +763,17 @@ pub(super) fn project(
                             entities.push(Value::Object(reward_face(c, cref.clone(), ench)?));
                             relations.push(json!({"source": rf, "target": cref, "role": "offers"}));
                         }
-                    } else if group.get("special_card").is_some() {
-                        entities.push(Value::Object(row("reward", rf, "SpecialCardReward")));
+                    } else if let Some(card) = group.get("special_card") {
+                        // Taking a returned card selects the reward itself. Keep its face
+                        // outside the ordinal space of individually selectable cards.
+                        let cref = format!("{rf}:card");
+                        entities.push(Value::Object(row(
+                            "reward",
+                            rf.clone(),
+                            "SpecialCardReward",
+                        )));
+                        entities.push(Value::Object(offered_face(card, "reward", cref.clone())?));
+                        relations.push(json!({"source": rf, "target": cref, "role": "offers"}));
                     } else if group.get("remove_cards").is_some() {
                         entities.push(Value::Object(row("reward", rf, "CardRemovalReward")));
                     } else {
@@ -814,4 +823,50 @@ pub(super) fn project(
         entities,
         relations,
     })
+}
+
+#[cfg(test)]
+mod reward_tests {
+    use super::*;
+
+    #[test]
+    fn returned_cards_expose_their_faces_without_shifting_card_choices() {
+        let frame = json!({
+            "phase": "rewards",
+            "deck": [{}],
+            "legal": [{"reward": 2}, {"reward": 3}, {"reward": 4, "card": 0}],
+            "rewards": [
+                {"index": 2, "content": {"special_card": {"id":"CARD.BASH", "upgraded": true}}},
+                {"index": 3, "content": {"special_card": {"id":"CARD.BASH", "upgraded": false}}},
+                {"index": 4, "content": {"cards": [{"id":"CARD.STRIKE_IRONCLAD", "upgraded": false}]}}
+            ]
+        });
+        let index = ActionIndex::from_projection(&frame, &Value::Null, None, None).unwrap();
+        let rows = phase_entities(
+            &frame,
+            &Value::Null,
+            &CombatPilesSnapshot::default(),
+            &Value::Null,
+            &index,
+        )
+        .unwrap();
+        let face = |group: i64| {
+            let owner = format!("reward:{group}");
+            let edge = rows
+                .relations
+                .iter()
+                .find(|e| e["role"] == "offers" && e["source"] == owner)
+                .unwrap();
+            rows.entities
+                .iter()
+                .find(|e| e["ref"] == edge["target"])
+                .unwrap()
+        };
+        assert_eq!(face(2)["content_id"], "CARD.BASH");
+        assert_eq!(face(2)["upgraded"], true);
+        assert_eq!(face(3)["upgraded"], false);
+        assert_ne!(face(2)["ref"], face(3)["ref"]);
+        assert_eq!(face(4)["content_id"], "CARD.STRIKE_IRONCLAD");
+        assert_eq!(face(4)["ref"], index.groups[&(4, 0)]);
+    }
 }
