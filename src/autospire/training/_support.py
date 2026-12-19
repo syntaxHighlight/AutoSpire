@@ -15,7 +15,7 @@ from torch import nn
 
 from autospire.config import integer
 from autospire.json_types import JSONObject, JSONValue
-from autospire.training.checkpoint import _sync_directory
+from autospire.training.checkpoint import _sync_directory, verify_checkpoint_tensors
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
 from kernels.torch_device import cuda_active
 
@@ -137,30 +137,26 @@ def _write_json(path: Path, value: JSONValue, *, durable: bool = False) -> None:
 
 
 def _training_optimizer_state(model: nn.Module, optimizer: MoonlightOptimizer) -> dict[str, torch.Tensor]:
-    state = optimizer.state_tensors()
+    state = optimizer.state_tensors(training_checkpoint=True)
     if isinstance(model, SceneEncoderEMA):
         state.update((_EMA_PREFIX + name, value) for name, value in model.scene_ema_parameters().items())
     return state
-
-
-def _restore_scene_ema(model: nn.Module, state: Mapping[str, torch.Tensor]) -> None:
-    if isinstance(model, SceneEncoderEMA):
-        ema_state = {
-            key.removeprefix(_EMA_PREFIX): value for key, value in state.items() if key.startswith(_EMA_PREFIX)
-        }
-        if ema_state:
-            model.load_scene_ema_parameters(ema_state)
 
 
 def _optimizer(
     model: nn.Module, optimizer_configuration: JSONObject, state: Mapping[str, torch.Tensor],
     *, expected_updates: int | None = None,
 ) -> MoonlightOptimizer:
-    _restore_scene_ema(model, state)
+    teacher = model if isinstance(model, SceneEncoderEMA) else None
+    ema = {key.removeprefix(_EMA_PREFIX): value for key, value in state.items() if key.startswith(_EMA_PREFIX)}
+    verify_checkpoint_tensors(ema, teacher.scene_ema_sources() if teacher is not None else {}, prefix=_EMA_PREFIX)
     optimizer = make_optimizer(model, optimizer_configuration)
     optimizer.load_state_tensors(
-        {k: v for k, v in state.items() if not k.startswith(_EMA_PREFIX)}, expected_updates=expected_updates,
+        {k: v for k, v in state.items() if not k.startswith(_EMA_PREFIX)},
+        expected_updates=expected_updates, training_checkpoint=True,
     )
+    if teacher is not None:
+        teacher.load_scene_ema_parameters(ema)
     return optimizer
 
 

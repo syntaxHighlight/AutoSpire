@@ -321,15 +321,34 @@ def test_latest_ignores_abandoned_stages(tmp_path: Path) -> None:
     assert latest is not None and latest.metadata.completed_rounds == 1
 
 
-@pytest.mark.parametrize(("bad_step", "restored"), [(None, False), (0, True)])
-def test_online_resume_rejects_bad_optimizer_step_before_pruning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_step: int | None, restored: bool,
+@pytest.mark.parametrize(("damage", "restored", "key"), [
+    ("missing_step", False, "optimizer.step"),
+    ("wrong_step", True, "optimizer.step"),
+    ("missing_muon", False, "muon.scene.blocks.0.self_attention.qkv_proj.weight.v"),
+    ("missing_adamw", True, "adamw.scene_summary"),
+    ("missing_ema", False, "scene_encoder_ema"),
+    ("incomplete_ema", True, "scene_encoder_ema.entities.embedding.weight"),
+    ("extra_ema", False, "scene_encoder_ema.unexpected"),
+    ("ema_dtype", True, "scene_encoder_ema.entities.embedding.weight"),
+    ("ema_shape", False, "scene_encoder_ema.entities.embedding.weight"),
+    ("weight_dtype", True, "entities.embedding.weight"),
+    ("weight_shape", False, "entities.embedding.weight"),
+    (float("nan"), False, "entities.embedding.weight"),
+    (float("-inf"), True, "scene_encoder_ema.entities.embedding.weight"),
+    (float("inf"), False, "muon.scene.blocks.0.self_attention.qkv_proj.weight.v"),
+    (float("nan"), True, "adamw.scene_summary.m"),
+    (float("inf"), False, "adamw.scene_summary.v"),
+    (-1.0, True, "adamw.scene_summary.v"),
+])
+def test_online_resume_rejects_incomplete_training_state_before_loading_or_pruning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str | float, restored: bool, key: str,
 ) -> None:
+    import torch
     from test_online_training import _EMPTY_CATALOG, _base_fields, _default_model_config, _install_stub_collector
 
     from autospire.torch_model.recipe_runtime import recipe_policy
+    from autospire.training import online
     from autospire.training._support import _training_optimizer_state
-    from autospire.training.online import train_configured_online
     from autospire.training.optimizing import OptimizerConfigError, make_optimizer
 
     experiment = tmp_path / "experiment"
@@ -339,7 +358,9 @@ def test_online_resume_rejects_bad_optimizer_step_before_pruning(
     training = TrainingConfig.from_json(_base_fields())
     policy = recipe_policy(_EMPTY_CATALOG.plan.table_size, model, critic_move_count=2, device="cpu")
     settings = training.optimizer_configuration()
-    state = _training_optimizer_state(policy, make_optimizer(policy, settings))
+    optimizer = make_optimizer(policy, settings)
+    weights = policy.state_dict()
+    state = _training_optimizer_state(policy, optimizer)
 
     def publish(index: int) -> CheckpointMetadata:
         return save_checkpoint(
@@ -348,19 +369,95 @@ def test_online_resume_rejects_bad_optimizer_step_before_pruning(
                 "recipeVocabularyID": _EMPTY_CATALOG.vocabulary_id, "tableSize": _EMPTY_CATALOG.plan.table_size,
                 "criticMoveVocabularyID": "moves", "criticMoveCount": 2,
             },
-            weights=policy.state_dict(), optimizer_state=state, optimizer_updates=index, online_policy_id=f"policy:{index}",
+            weights=weights, optimizer_state=state, optimizer_updates=index, online_policy_id=f"policy:{index}",
         )
 
     publish(0)
-    if bad_step is None:
-        del state["optimizer.step"]
+    for parameter in policy.parameters():
+        parameter.grad = torch.ones_like(parameter)
+    optimizer.step()
+    policy.advance_scene_ema(0.9)
+    state = _training_optimizer_state(policy, optimizer)
+    if not isinstance(damage, str):
+        tensors = weights if key in weights else state
+        tensors[key].view(-1)[-1] = damage
+    elif damage in ("missing_step", "missing_muon", "incomplete_ema"):
+        del state[key]
+    elif damage == "wrong_step":
+        state[key].zero_()
+    elif damage in ("missing_adamw", "missing_ema"):
+        state = {name: value for name, value in state.items() if not name.startswith(f"{key}.")}
+    elif damage == "extra_ema":
+        state[key] = torch.zeros(1)
     else:
-        state["optimizer.step"].fill_(bad_step)
+        tensors = weights if damage.startswith("weight") else state
+        tensors[key] = tensors[key].half() if damage.endswith("dtype") else tensors[key].flatten()
     latest = publish(1)
 
-    with pytest.raises(OptimizerConfigError, match=r"optimizer\.step"):
-        asyncio.run(train_configured_online(model, training, experiment, emit=lambda _: None, restored=latest if restored else None))
+    target = recipe_policy(_EMPTY_CATALOG.plan.table_size, model, critic_move_count=2, device="cpu")
+    before = {name: value.clone() for name, value in target.state_dict().items()}
+    monkeypatch.setattr(online, "recipe_policy", lambda *args, **kwargs: target)
+    monkeypatch.setattr(online, "prune_checkpoints", lambda _: pytest.fail("Pruned before validating training state"))
+    error = OptimizerConfigError if key.startswith(("optimizer.", "muon.", "adamw.")) else CheckpointError
+    with pytest.raises(error, match=key):
+        asyncio.run(online.train_configured_online(
+            model, training, experiment, emit=lambda _: None, restored=latest if restored else None,
+        ))
+    torch.testing.assert_close(target.state_dict(), before, rtol=0, atol=0)
+    assert target._scene_teacher is None
     assert load_checkpoint(directory, 0).optimizer_state["optimizer.step"].item() == 0
+
+
+@pytest.mark.parametrize("updates", [0, 1])
+def test_training_checkpoint_resumes_ema_and_expert_updates_exactly(tmp_path: Path, updates: int) -> None:
+    import torch
+
+    from autospire.config import CharacterExpertsConfig
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.torch_model.recipe_runtime import recipe_policy
+    from autospire.training._support import _optimizer, _training_optimizer_state
+    from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
+
+    config = ModelConfig(
+        16, 2, 2, 1, "AB | C", embedding_width=8,
+        character_experts=CharacterExpertsConfig("AB", 8, 8, ("Silent", "Ironclad")),
+    )
+    settings = TrainingConfig.from_json(read_config(_RLOO_FIXTURE)).optimizer_configuration()
+
+    def update(model: RecipePolicy, optimizer: MoonlightOptimizer, character: str) -> None:
+        optimizer.zero_grad()
+        for name, parameter in model.named_parameters():
+            if ".character_experts." not in name or f".character_experts.{character}." in name:
+                parameter.grad = torch.ones_like(parameter)
+        optimizer.step()
+        model.advance_scene_ema(0.75)
+
+    policy = recipe_policy(8, config, device="cpu")
+    optimizer = make_optimizer(policy, settings)
+    policy.scene_ema_parameters()
+    if updates:
+        update(policy, optimizer, "Silent")
+    state = _training_optimizer_state(policy, optimizer)
+    assert state["optimizer.active_experts"].tolist() == [False, bool(updates)]
+    if updates:
+        assert policy.entities.projection is not None
+        assert not torch.equal(state["scene_encoder_ema.entities.projection.weight"], policy.entities.projection.weight)
+    save_checkpoint(
+        tmp_path, updates, model_configuration=config.to_json(), vocabulary={"tableSize": 8},
+        optimizer_configuration=settings, weights=policy.state_dict(), optimizer_state=state, optimizer_updates=updates,
+    )
+    loaded = load_checkpoint(tmp_path, updates, model_configuration=config.to_json())
+    resumed = recipe_policy(8, config, device="cpu")
+    restored_optimizer = _optimizer(resumed, settings, loaded.optimizer_state, expected_updates=loaded.metadata.optimizer_updates)
+    resumed.load_weights(loaded.weights)
+    torch.testing.assert_close(_training_optimizer_state(resumed, restored_optimizer), state, rtol=0, atol=0)
+
+    update(policy, optimizer, "Ironclad")
+    update(resumed, restored_optimizer, "Ironclad")
+    torch.testing.assert_close(resumed.state_dict(), policy.state_dict(), rtol=0, atol=0)
+    torch.testing.assert_close(
+        _training_optimizer_state(resumed, restored_optimizer), _training_optimizer_state(policy, optimizer), rtol=0, atol=0,
+    )
 
 
 def test_torch_checkpoint_resumes_moonlight_muon_update_exactly(tmp_path: Path) -> None:

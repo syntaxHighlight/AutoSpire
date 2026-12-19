@@ -300,10 +300,8 @@ class _SceneTeacher:
                 else:
                     layer.disable(release=True)
 
-    def weights(self) -> dict[str, torch.Tensor]:
-        result = {f"entities.{k}": v.detach().clone() for k, v in self.entities.state_dict().items()}
-        result.update({f"scene_encoder.{k}": v.detach().clone() for k, v in self.scene_encoder.state_dict().items()})
-        return result
+    def weight_views(self) -> dict[str, torch.Tensor]:
+        return {**self.entities.state_dict(prefix="entities."), **self.scene_encoder.state_dict(prefix="scene_encoder.")}
 
     def to(self, device: torch.device) -> None:
         if self.entities.embedding.weight.device != device:
@@ -829,8 +827,12 @@ class RecipePolicy(nn.Module):
         teacher.to(self.device)
         return teacher
 
+    def scene_ema_sources(self) -> dict[str, torch.Tensor]:
+        """Borrow live encoder tensors to check the EMA layout without initializing a teacher."""
+        return self._live_teacher().weight_views()
+
     def scene_ema_parameters(self) -> dict[str, torch.Tensor]:
-        return self._initialize_scene_teacher().weights()
+        return {key: value.clone() for key, value in self._initialize_scene_teacher().weight_views().items()}
 
     def load_scene_ema_parameters(self, weights: Mapping[str, torch.Tensor]) -> None:
         self._initialize_scene_teacher().load(weights, device=self.device)

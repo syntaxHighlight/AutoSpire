@@ -66,6 +66,7 @@ from autospire.training.checkpoint import (
     load_latest_checkpoint,
     prune_checkpoints,
     verify_checkpoint_compatibility,
+    verify_checkpoint_tensors,
 )
 from autospire.training.checkpoint_store import CheckpointStore
 from autospire.training.curriculum import CurriculumObservation, CurriculumState
@@ -403,10 +404,11 @@ async def train_configured_online(
                     materialize()
                     return PolicyVersion(0, 0, policy_id(0))
                 metadata = checkpoint.metadata
-                model.load_weights(checkpoint.weights)
+                verify_checkpoint_tensors(checkpoint.weights, model.state_dict())
                 optimizer = _optimizer(
                     model, optimizer_config, checkpoint.optimizer_state, expected_updates=metadata.optimizer_updates,
                 )
+                model.load_weights(checkpoint.weights)
                 materialize()
                 return PolicyVersion(
                     metadata.completed_rounds, metadata.optimizer_updates,

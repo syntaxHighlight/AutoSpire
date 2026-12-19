@@ -13,6 +13,7 @@ import tempfile
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from math import isfinite
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, BinaryIO, Self
@@ -307,6 +308,34 @@ def verify_checkpoint_compatibility(
             raise CheckpointError(
                 f"Checkpoint vocabulary mismatch ({', '.join(diffs)}): {metadata.directory}"
             )
+
+
+def valid_checkpoint_values(value: Tensor, *, nonnegative: bool = False) -> bool:
+    """Check CPU checkpoint values in one reduction without allocating a tensor-sized mask."""
+    if not value.is_floating_point() or not value.numel():
+        return True
+    low, high = value.aminmax()
+    minimum = float(low.item())
+    return isfinite(minimum) and isfinite(float(high.item())) and (not nonnegative or minimum >= 0)
+
+
+def verify_checkpoint_tensors(
+    tensors: Mapping[str, Tensor], expected: Mapping[str, Tensor], *, prefix: str = "",
+) -> None:
+    """Check layout and values before PyTorch can copy a partial state or implicitly cast weights."""
+    for name, target in expected.items():
+        value = tensors.get(name)
+        if value is None:
+            raise CheckpointError(f"Missing checkpoint tensor {prefix}{name}")
+        if value.shape != target.shape or value.dtype != target.dtype:
+            raise CheckpointError(
+                f"Checkpoint tensor {prefix}{name} has {value.dtype} {tuple(value.shape)}, "
+                f"expected {target.dtype} {tuple(target.shape)}"
+            )
+        if not valid_checkpoint_values(value):
+            raise CheckpointError(f"Nonfinite checkpoint tensor {prefix}{name}")
+    if extra := tensors.keys() - expected.keys():
+        raise CheckpointError(f"Unexpected checkpoint tensor {prefix}{min(extra)}")
 
 
 def _metadata(directory: Path, completed_rounds: int, manifest: JSONValue) -> CheckpointMetadata:

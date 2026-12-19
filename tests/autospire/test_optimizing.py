@@ -235,6 +235,45 @@ def test_resume_rejects_inconsistent_adamw_slots_before_replacing_live_state(
     torch.testing.assert_close(optimizer.state_tensors(), before, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize(("key", "replacement"), [
+    ("muon.0.weight.v", torch.ones(4)),
+    ("muon.0.weight.v", torch.ones((2, 2), dtype=torch.bfloat16)),
+    ("adamw.0.bias.m", torch.ones(1, 2)),
+    ("adamw.0.bias.v", torch.ones(2, dtype=torch.float64)),
+    ("muon.0.weight.v", torch.full((2, 2), float("-inf"))),
+    ("adamw.0.bias.m", torch.tensor([0.0, float("nan")])),
+    ("adamw.0.bias.v", torch.tensor([0.0, -1.0])),
+    ("adamw.0.weight.v", torch.ones((2, 2))),
+    ("muon.0.bias.v", torch.ones(2)),
+    ("muon.0.weight.m", torch.ones((2, 2))),
+    ("muon.unknown.v", torch.ones(2)),
+    ("other", torch.ones(2)),
+])
+def test_invalid_slot_does_not_replace_live_optimizer(key: str, replacement: torch.Tensor) -> None:
+    model = nn.Sequential(nn.Linear(2, 2))
+    optimizer = make_optimizer(model, _optimizer_settings({"warmupUpdates": 3}))
+    _assign_ones_grads(model)
+    optimizer.step()
+    broken = optimizer.state_tensors()
+    broken[key] = replacement
+    optimizer.step()
+    before = optimizer.state_tensors()
+    learning_rate = optimizer.learning_rate
+
+    with pytest.raises(OptimizerConfigError, match=key):
+        optimizer.load_state_tensors(broken, expected_updates=1)
+    torch.testing.assert_close(optimizer.state_tensors(), before, rtol=0, atol=0)
+    assert optimizer.learning_rate == learning_rate
+
+
+def test_initial_optimizer_rejects_even_an_isolated_muon_slot() -> None:
+    optimizer = make_optimizer(nn.Linear(2, 2), _optimizer_settings({}))
+    state = optimizer.state_tensors()
+    state["muon.weight.v"] = torch.ones(2, 2)
+    with pytest.raises(OptimizerConfigError, match=r"muon\.weight\.v"):
+        optimizer.load_state_tensors(state, expected_updates=0)
+
+
 def test_resume_allows_experts_with_fewer_updates_or_no_slots() -> None:
     experts = nn.ModuleList([nn.Linear(2, 2) for _ in range(3)])
     config = _optimizer_settings({})
@@ -254,6 +293,49 @@ def test_resume_allows_experts_with_fewer_updates_or_no_slots() -> None:
     resumed.step()
     assert resumed.step_count == 3
     assert resumed.state_tensors()["adamw.2.bias.step"].item() == 1
+
+
+def test_training_resume_requires_all_active_expert_layers_and_skips_frozen_parameters() -> None:
+    from autospire.training._support import _optimizer, _training_optimizer_state
+
+    config = _optimizer_settings({})
+    model = _Model()
+    model.output.requires_grad_(False)
+    model.get_submodule("scene.blocks.0").add_module("character_experts", nn.ModuleDict({
+        character: nn.Sequential(nn.Linear(2, 2), nn.Linear(2, 2)) for character in ("A", "B", "C")
+    }))
+    optimizer = make_optimizer(model, config)
+    for character in ("A", "B", "A"):
+        optimizer.zero_grad()
+        for name, param in model.named_parameters():
+            if param.requires_grad and (".character_experts." not in name or f".character_experts.{character}." in name):
+                param.grad = torch.ones_like(param)
+        optimizer.step()
+    state = _training_optimizer_state(model, optimizer)
+    assert not any(".character_experts.C." in key or ".output." in key for key in state)
+    restored = _optimizer(model, config, state, expected_updates=3)
+    torch.testing.assert_close(restored.state_tensors(), optimizer.state_tensors(), rtol=0, atol=0)
+
+    for removed in (".character_experts.B.", ".character_experts.A.0.", ".character_experts.A.1.bias."):
+        with pytest.raises(OptimizerConfigError, match="character_experts"):
+            _optimizer(model, config, {k: v for k, v in state.items() if removed not in k}, expected_updates=3)
+    for name in ("scene.blocks.0.bias", "scene.blocks.0.character_experts.A.1.bias"):
+        key = f"adamw.{name}.step"
+        with pytest.raises(OptimizerConfigError, match=key):
+            _optimizer(model, config, {**state, key: torch.tensor(1)}, expected_updates=3)
+
+    marker = "optimizer.active_experts"
+    for value in (None, torch.ones(2, dtype=torch.bool), torch.ones(3, dtype=torch.int64)):
+        broken = state.copy()
+        if value is None:
+            del broken[marker]
+        else:
+            broken[marker] = value
+        with pytest.raises(OptimizerConfigError, match=marker):
+            _optimizer(model, config, broken, expected_updates=3)
+    for active in ([True, True, True], [False, True, False]):
+        with pytest.raises(OptimizerConfigError, match="character_experts"):
+            _optimizer(model, config, {**state, marker: torch.tensor(active)}, expected_updates=3)
 
 
 def test_resume_constant_learning_rate_applies_updated_config_rate() -> None:

@@ -19,14 +19,17 @@ from autospire.config import (
     string,
 )
 from autospire.json_types import JSONObject
+from autospire.training.checkpoint import valid_checkpoint_values
 
 _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 _NS_COEFFS = (3.4445, -4.7750, 2.0315)
+_ACTIVE_EXPERTS = "optimizer.active_experts"
 LEARNING_RATE_SCHEDULE_FIELDS = (
     ("learningRateSchedule", "learning_rate_schedule"), ("warmupUpdates", "warmup_updates"),
     ("decayUpdates", "decay_updates"), ("minLearningRateRatio", "min_learning_rate_ratio"),
 )
 type _Schedule = Callable[[int], float]
+type _SlotGroup = tuple[Optimizer, nn.Parameter, dict[str, torch.Tensor]]
 
 
 class OptimizerConfigError(ValueError):
@@ -304,21 +307,12 @@ def _read_step(tensors: Mapping[str, torch.Tensor], key: str) -> int:
     return int(counter.item())
 
 
-def _validate_optimizer_steps(tensors: Mapping[str, torch.Tensor], expected_updates: int | None) -> int:
+def _optimizer_step(tensors: Mapping[str, torch.Tensor], expected_updates: int | None) -> int:
     step = _read_step(tensors, "optimizer.step")
     if step < 0:
         raise OptimizerConfigError("Expected a nonnegative optimizer.step")
     if expected_updates is not None and step != expected_updates:
         raise OptimizerConfigError(f"Checkpoint optimizer.step={step} differs from manifest updates={expected_updates}")
-
-    # AdamW creates all three slots on the first gradient. An inactive expert can have none.
-    for prefix in {key.rsplit(".", 1)[0] for key in tensors if key.startswith("adamw.")}:
-        local_step = _read_step(tensors, f"{prefix}.step")
-        if not 1 <= local_step <= step:
-            raise OptimizerConfigError(f"Checkpoint {prefix}.step={local_step} must be positive and at most optimizer.step={step}")
-        for moment in ("m", "v"):
-            if f"{prefix}.{moment}" not in tensors:
-                raise OptimizerConfigError(f"Missing AdamW slot {prefix}.{moment}")
     return step
 
 
@@ -353,16 +347,21 @@ class MoonlightOptimizer:
         critic_adamw_params: list[nn.Parameter] = []
         self._param_to_name: dict[int, str] = {}
         self._name_to_param: dict[str, nn.Parameter] = {}
+        self._muon_names = muon_names
+        self._expert_by_name: dict[str, str] = {}
         for name, param in model.named_parameters():
             if not param.requires_grad:
                 continue
             self._param_to_name[id(param)] = name
             self._name_to_param[name] = param
+            if ".character_experts." in name:
+                self._expert_by_name[name] = name.partition(".character_experts.")[2].partition(".")[0]
             is_critic = name == "critic" or name.startswith("critic.")
             if name in muon_names:
                 (critic_muon_params if is_critic else base_muon_params).append(param)
             else:
                 (critic_adamw_params if is_critic else base_adamw_params).append(param)
+        self._expert_characters = tuple(sorted(set(self._expert_by_name.values())))
 
         muon_groups = _optimizer_param_groups(base_muon_params, critic_muon_params, self._critic_lr_multiplier)
         adamw_groups = _optimizer_param_groups(base_adamw_params, critic_adamw_params, self._critic_lr_multiplier)
@@ -416,8 +415,16 @@ class MoonlightOptimizer:
             self.adamw.step()
         self.step_count += 1
 
-    def state_tensors(self) -> dict[str, torch.Tensor]:
-        return {name: value.clone() for name, value in self.state_views().items()}
+    def state_tensors(self, *, training_checkpoint: bool = False) -> dict[str, torch.Tensor]:
+        tensors = {name: value.clone() for name, value in self.state_views().items()}
+        if training_checkpoint and self._expert_characters:
+            # A separate presence bit survives loss of every slot for an active character.
+            active = {
+                character for name, character in self._expert_by_name.items()
+                if f"muon.{name}.v" in tensors or f"adamw.{name}.v" in tensors
+            }
+            tensors[_ACTIVE_EXPERTS] = torch.tensor([name in active for name in self._expert_characters], dtype=torch.bool)
+        return tensors
 
     def state_views(self) -> dict[str, torch.Tensor]:
         """Borrow live slots for a batched transaction snapshot."""
@@ -438,28 +445,81 @@ class MoonlightOptimizer:
                         tensors[f"adamw.{name}.{key}"] = value.detach()
         return tensors
 
+    def _validate_slots(
+        self, tensors: Mapping[str, torch.Tensor], step: int, *, training_checkpoint: bool, check_values: bool,
+    ) -> list[_SlotGroup]:
+        remaining = dict(tensors)
+        del remaining["optimizer.step"]
+        active: set[str] = set()
+        if training_checkpoint and self._expert_characters:
+            characters = self._expert_characters
+            mask = remaining.pop(_ACTIVE_EXPERTS, None)
+            if mask is None or mask.dtype != torch.bool or mask.shape != (len(characters),):
+                raise OptimizerConfigError(f"Expected {_ACTIVE_EXPERTS} to be a boolean vector for {characters}")
+            active = {name for name, used in zip(characters, mask.tolist(), strict=True) if used}
+            if not step and active:
+                raise OptimizerConfigError(f"Unexpected {_ACTIVE_EXPERTS} at optimizer.step=0")
+
+        groups: list[_SlotGroup] = []
+        counts: dict[str | None, int] = {None: step}
+        for name, param in self._name_to_param.items():
+            muon = name in self._muon_names
+            prefix = f"{'muon' if muon else 'adamw'}.{name}"
+            slots = ("v",) if muon else ("m", "v", "step")
+            character = self._expert_by_name.get(name)
+            # RLOO fills missing ordinary gradients with zeros. Only absent experts
+            # may skip a step. Generic optimizers and debug snapshots can be sparse.
+            if not step or (training_checkpoint and character is not None and character not in active):
+                continue
+            if not training_checkpoint and not any(f"{prefix}.{slot}" in remaining for slot in slots):
+                continue
+            if not muon:
+                local = _read_step(remaining, f"{prefix}.step")
+                if not 1 <= local <= step:
+                    raise OptimizerConfigError(f"Checkpoint {prefix}.step={local} must be in [1, {step}]")
+                if training_checkpoint and local != counts.setdefault(character, local):
+                    raise OptimizerConfigError(f"Checkpoint {prefix}.step={local}, expected {counts[character]}")
+            values: dict[str, torch.Tensor] = {}
+            for slot in slots:
+                key = f"{prefix}.{slot}"
+                value = remaining.pop(key, None)
+                if value is None:
+                    raise OptimizerConfigError(f"Missing optimizer slot {key}")
+                if slot != "step" and (value.shape != param.shape or value.dtype != torch.float32):
+                    raise OptimizerConfigError(
+                        f"Checkpoint {key} has {value.dtype} {tuple(value.shape)}, expected float32 {tuple(param.shape)}"
+                    )
+                second_moment = not muon and slot == "v"
+                if check_values and not valid_checkpoint_values(value, nonnegative=second_moment):
+                    required = "finite and nonnegative" if second_moment else "finite"
+                    raise OptimizerConfigError(f"Expected {key} to be {required}")
+                values[slot] = value
+            sub = self.muon if muon else self.adamw
+            assert sub is not None
+            groups.append((sub, param, values))
+        if remaining:
+            raise OptimizerConfigError(f"Unexpected optimizer slot {min(remaining)}")
+        return groups
+
     def load_state_tensors(
         self, tensors: Mapping[str, torch.Tensor], *, expected_updates: int | None = None, rollback_lr: float | None = None,
+        training_checkpoint: bool = False,
     ) -> None:
-        step = _validate_optimizer_steps(tensors, expected_updates)
+        step = _optimizer_step(tensors, expected_updates)
+        groups = self._validate_slots(
+            tensors, step, training_checkpoint=training_checkpoint, check_values=rollback_lr is None,
+        )
+        for _, param, slots in groups:
+            for slot, value in slots.items():
+                device = torch.device("cpu") if slot == "step" else param.device
+                slots[slot] = value.detach().to(device=device, copy=True)
         if self.muon is not None:
             self.muon.state.clear()
         if self.adamw is not None:
             self.adamw.state.clear()
         self.step_count = step
-        for full_key, value in tensors.items():
-            if full_key == "optimizer.step":
-                continue
-            prefix, rest = full_key.split(".", 1)
-            param_name, slot = rest.rsplit(".", 1)
-            param = self._name_to_param.get(param_name)
-            if param is None:
-                continue
-            sub = self.muon if prefix == "muon" else self.adamw if prefix == "adamw" else None
-            if sub is None:
-                continue
-            target_device = torch.device("cpu") if slot == "step" else param.device
-            sub.state[param][slot] = value.detach().to(device=target_device).clone()
+        for sub, param, slots in groups:
+            sub.state[param] = slots
         self._apply_lr(self._scheduled_lr(self.step_count) if rollback_lr is None else rollback_lr)
 
     def all_state_tensors(self) -> list[torch.Tensor]:
