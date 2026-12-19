@@ -21,4 +21,6 @@ Rust 受控阻塞与 Python NativeRollout 关闭、异常场景。
 
 ## 验证证据
 
-Rust 70 项中包括等待首结果时停止、归还交接帧、失败后禁止重试与补位。重建原生库后 `test_native_rollout.py` 和 `test_native_rollout_concurrency.py` 共 12 项通过。新增成功及异常返回时的阻塞借用测试，验证 stop 先唤醒、close 等借用排空，原有真实采集与生命周期检查通过。
+重建原生库后 `test_native_rollout.py` 和 `test_native_rollout_concurrency.py` 共 12 项通过，覆盖等待首结果时停止、失败后禁止重试与补位、成功及异常返回时排空借用。复查新增成功交接的已计费帧，验证停止时能重新申请全额预算。离线 Rust 测试合计 71 项通过。
+
+复查复现了取消后迟到的准备任务重新占用 Actor 槽。新增 10 个受控并发用例，覆盖准备阻塞、晚到的回调、排队反馈、异常和重复取消。修正后待结算任务及 Actor 回调都在释放槽位前完成，下一局可复用同一槽位。

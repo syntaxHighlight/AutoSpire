@@ -733,7 +733,7 @@ mod tests {
         let cfg = Config {
             workers: 1,
             capacity: 1,
-            budget: 1024,
+            budget: 16 * 1024,
             timeout_ms: 1000,
             max_steps: 1,
             retries,
@@ -750,6 +750,28 @@ mod tests {
             assert!(!result.ok);
             (run, vec![result])
         }
+    }
+
+    #[test]
+    fn stop_releases_a_successful_frame_in_transit() {
+        let vocab = Vocabulary::default();
+        let (run, mut done) = failed_opening(&vocab, 1);
+        // The pool returned the job to us. Substitute a successful charged
+        // publication before stop races the handoff back to the rollout.
+        let mut view = View::empty_for_test();
+        let cancel = AtomicBool::new(false);
+        let budget = run.state.lock().budget.clone();
+        let limit = run.state.lock().config.budget;
+        assert!(unsafe { view.charge(&budget, &cancel, Duration::ZERO) });
+        assert!(budget.reserve(limit, &cancel, Duration::ZERO).is_none());
+        run.state.lock().slots[0].flight.out.write(view);
+        done[0].ok = true;
+        training_rollout_stop(&run);
+        let mut state = run.state.lock();
+        state.accept(&mut done).unwrap();
+        assert_eq!(state.running, 0);
+        assert!(state.ready.is_empty());
+        assert!(budget.reserve(limit, &cancel, Duration::ZERO).is_some());
     }
 
     #[test]

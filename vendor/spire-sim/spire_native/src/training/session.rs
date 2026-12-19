@@ -108,6 +108,11 @@ impl Published {
 }
 
 impl View {
+    #[cfg(test)]
+    pub(super) fn empty_for_test() -> Self {
+        Settlement::new(None, None, 0).publish(Frame::default(), &NativeTrainingEngine::new(false))
+    }
+
     // Only the producing worker can access this freshly returned Arc. Charge
     // before publishing to the ready queue. A rejected result owns no frame.
     pub(super) unsafe fn charge(

@@ -193,6 +193,8 @@ Rust 按局核对决策修订和合法候选。每次 `SELECT_ONE`、`FINISH_SEL
 
 Rust 在强制链中逐步检查超时和取消，每个实质动作只返回一个已结算的后继。种子与预算按实质动作推进。引擎依据区间内持续可见的原生证据生成连续性和移除记录，按前后公开帧提供观测变化。只有确认原生胜负的终局提供完整回报。
 
+取消整轮采集时，Python 停止接收新任务和反馈，调用 `training_rollout_stop` 唤醒等待首个结果的线程。借用的帧描述符归还后关闭原生池，等待在途结算和 Actor 回调完成，再清理各局历史与槽位。更新 Python 采集器时须同步重建包含该入口的原生库。
+
 训练进度分别累计每幕实际进入的新地图节点和原生 Boss 胜场。首个决策前已进入的 Neow 不计楼层，后续实际旅行包括进入后两幕的起点。战斗胜利本身不增加楼层。A10 第三幕两次 Boss 胜利各计一次，击败第一位后再战败仍保留第一次胜场。一次策略动作含自动结算时，各步的里程碑都归到该动作。进度得分为各幕 `幕次 × (楼层数 + 10 × Boss 胜场)` 之和除以 191。
 
 C# 对拍使用 `recipe_route` 并按协议请求自动续行。`RecipeReply.successors` 依次记录显式动作与已确认的续行后继，附带分幕 `execution_progress`。[独立回执解码器](../src/autospire/recipe_wire.py)核对多段回执、停止原因与强制动作。 [原生推进](../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs) · [原生进度](../vendor/sts2-cli/src/Sts2Headless/AutoSpireProgress.cs)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from math import ceil
 from threading import Condition, Thread
@@ -12,6 +12,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 
 from autospire.engine.native_rollout import NativeRollout, Root
+from autospire.engine.rust_session import run_recipe_work
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.engine.transport import EngineError
 from autospire.host_workers import host_workers
@@ -111,43 +112,67 @@ async def capture(
     done_future: asyncio.Future[None] = loop.create_future()
     actor.set_producers(drain_producers)
 
-    def _set_done(exc: BaseException | None = None) -> None:
+    def _set_done() -> None:
         if not done_future.done():
-            if exc is not None:
-                done_future.set_exception(exc)
+            if error is not None:
+                done_future.set_exception(error)
             else:
                 done_future.set_result(None)
 
     def record_error(exc: BaseException) -> None:
-        nonlocal error
+        nonlocal error, stop_requested
         with cond:
-            if error is None:
-                error = exc
+            if stop_requested:
+                return
+            error = exc
+            stop_requested = True
             cond.notify_all()
-        loop.call_soon_threadsafe(_set_done, exc)
+        loop.call_soon_threadsafe(_set_done)
 
-    def submit_feedback() -> None:
-        nonlocal pending, leased, in_flight
+    def work_done() -> None:
+        nonlocal in_flight
         with cond:
-            feedback, pending = pending, None
-        assert feedback is not None
+            in_flight -= 1
+            if not in_flight:
+                cond.notify_all()
+
+    def worker_done(job: Future[None]) -> None:
         try:
-            engine.submit(*feedback)
-        except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
+            job.result()
+        except BaseException as exc:  # noqa: BLE001 - Forward settlement and feedback failures.
             record_error(exc)
         finally:
-            with cond:
-                leased -= len(feedback[0])
-                in_flight -= 1
-                cond.notify()
+            work_done()
+
+    def schedule[*Args](work: Callable[[*Args], None], *args: *Args) -> None:
+        nonlocal in_flight
+        with cond:
+            if stop_requested:
+                return
+            job = executor.submit(work, *args)
+            in_flight += 1
+            job.add_done_callback(worker_done)
+
+    def submit_feedback() -> None:
+        nonlocal pending, leased
+        with cond:
+            feedback, pending = pending, None
+            if stop_requested:
+                return
+        assert feedback is not None
+        engine.submit(*feedback)
+        with cond:
+            leased -= len(feedback[0])
+            cond.notify()
 
     def queue_feedback(roots: list[Root], samples: list[tuple[int, float] | str]) -> None:
-        nonlocal pending, in_flight
+        nonlocal pending
         with cond:
+            if stop_requested:
+                return
             if pending is None:
                 pending = roots, samples
-                in_flight += 1
-                executor.submit(submit_feedback)
+                schedule(submit_feedback)
             else:
                 pending[0].extend(roots)
                 pending[1].extend(samples)
@@ -155,12 +180,14 @@ async def capture(
     def handle_ended(ended: list[tuple[Root, _Attempt]]) -> None:
         try:
             for root, result in ended:
+                if stop_requested:
+                    return
                 lane = lanes[root.slot]
                 name = lane.slot.run_id
                 completed[name] = result, root.retry_reason
+                lane.finished = True
                 if finish is not None:
                     finish(name)
-                lane.finished = True
                 lane.ledger = None
                 lane.sample = None
                 if on_finished is not None:
@@ -176,9 +203,13 @@ async def capture(
         ended = []
         failed = []
         for root in batch:
+            if stop_requested:
+                break
             lane = lanes[root.slot]
             try:
                 lane.settle(root, vocabulary, critic is not None, audit)
+                if stop_requested:
+                    break
                 if root.failure is None and not root.view.outcome:
                     assert lane.ledger is not None
                     steps = lane.ledger.steps
@@ -198,52 +229,61 @@ async def capture(
 
     def process_sync(batch: list[Root]) -> None:
         nonlocal in_flight
-        try:
-            roots, prepared, ended, failures = settle(batch)
-            if failures:
-                queue_feedback([r for r, _ in failures], [reason for _, reason in failures])
-            if ended:
-                loop.call_soon_threadsafe(handle_ended, ended)
-            if not roots:
-                return
-            for root in roots:
-                if not root.position and root.attempt:
-                    actor.finish(lanes[root.slot].slot.run_id)
+        roots, prepared, ended, failures = settle(batch)
+        if stop_requested:
+            return
+        if failures:
+            queue_feedback([r for r, _ in failures], [reason for _, reason in failures])
+        if ended:
+            loop.call_soon_threadsafe(handle_ended, ended)
+        if not roots:
+            return
+        for root in roots:
+            if not root.position and root.attempt:
+                actor.finish(lanes[root.slot].slot.run_id)
 
-            def on_roots(results: list[tuple[int, Choice | str]]) -> None:
-                try:
-                    feedback: list[tuple[int, float] | str] = []
-                    selected = []
-                    for i, choice in results:
-                        root = roots[i]
-                        selected.append(root)
-                        if isinstance(choice, str):
-                            feedback.append(choice)
-                        else:
-                            lanes[root.slot].sample = choice
-                            feedback.append(choice[:2])
-                    queue_feedback(selected, feedback)
-                except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
-                    record_error(exc)
+        def on_roots(results: list[tuple[int, Choice | str]]) -> None:
+            try:
+                if stop_requested:
+                    return
+                feedback: list[tuple[int, float] | str] = []
+                selected = []
+                for i, choice in results:
+                    root = roots[i]
+                    selected.append(root)
+                    if isinstance(choice, str):
+                        feedback.append(choice)
+                    else:
+                        lanes[root.slot].sample = choice
+                        feedback.append(choice[:2])
+                queue_feedback(selected, feedback)
+            except BaseException as exc:  # noqa: BLE001 - Propagate callback error to capture().
+                record_error(exc)
+            finally:
+                work_done()
 
-            actor.submit_roots(
-                [lanes[r.slot].request() for r in roots], prepared,
-                on_roots=on_roots, on_error=record_error,
-            )
-        except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
+        def on_error(exc: BaseException) -> None:
             record_error(exc)
-        finally:
-            with cond:
-                in_flight -= 1
-                if not in_flight:
-                    cond.notify()
+            work_done()
+
+        items = [lanes[r.slot].request() for r in roots]
+        # Actor writes history before delivering exactly one completion. Its
+        # ownership can outlive this worker, or finish inline during submit.
+        with cond:
+            if stop_requested:
+                return
+            in_flight += 1
+        try:
+            actor.submit_roots(items, prepared, on_roots=on_roots, on_error=on_error)
+        except BaseException as exc:  # noqa: BLE001 - No callback when submission itself fails.
+            on_error(exc)
 
     def take_loop() -> None:
-        nonlocal leased, finished, in_flight, drain_producers
+        nonlocal leased, finished, drain_producers
         try:
             while True:
                 with cond:
-                    if error is not None or stop_requested:
+                    if stop_requested:
                         break
                     if engine.done:
                         if in_flight == 0:
@@ -258,6 +298,8 @@ async def capture(
                 # Let the Actor own the single batching deadline. A second
                 # wait in the engine delays settlement when producers drain.
                 batch = engine.take(width, wait_for_first=True)
+                if stop_requested:
+                    break
                 if not batch:
                     continue
                 # Rust refills terminal lanes immediately. Reclaim Actor slots
@@ -283,29 +325,39 @@ async def capture(
                 # and prepare_root() in parallel instead of serially on one thread.
                 stride = max(4, ceil(len(batch) / workers.settle))
                 for start in range(0, len(batch), stride):
-                    sub = batch[start:start + stride]
-                    with cond:
-                        in_flight += 1
-                    executor.submit(process_sync, sub)
+                    schedule(process_sync, batch[start:start + stride])
         except BaseException as exc:  # noqa: BLE001 - Propagate take thread error to capture().
-            if not stop_requested:
-                record_error(exc)
+            record_error(exc)
         finally:
-            loop.call_soon_threadsafe(_set_done, error)
+            loop.call_soon_threadsafe(_set_done)
+
+    def close_and_drain() -> None:
+        # Wake a blocking take first. No new admissions are possible once the
+        # take thread exits, but already submitted Actor work still owns slots.
+        try:
+            engine.close()
+        finally:
+            take_thread.join()
+            if drain_producers:
+                # Flush partial Actor batches without waiting for producers
+                # whose preparations have been cancelled.
+                actor.set_producers(0)
+            with cond:
+                cond.wait_for(lambda: in_flight == 0)
 
     take_thread = Thread(target=take_loop, name="autospire-take", daemon=True)
     take_thread.start()
     try:
         await done_future
-        await asyncio.to_thread(take_thread.join)
         return completed, dict(engine.stats())
     finally:
         with cond:
             stop_requested = True
             cond.notify_all()
-        await asyncio.to_thread(engine.close)
-        await asyncio.to_thread(take_thread.join)
-        if finish is not None:
-            for lane in lanes:
-                if not lane.finished:
-                    finish(lane.slot.run_id)
+        try:
+            await run_recipe_work(None, close_and_drain)
+        finally:
+            if finish is not None:
+                for lane in lanes:
+                    if not lane.finished:
+                        finish(lane.slot.run_id)
