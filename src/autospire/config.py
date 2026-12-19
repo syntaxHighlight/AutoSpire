@@ -602,12 +602,12 @@ class TrainingConfig:
                 prefix = string(seeds, "prefix")
                 count = integer(seeds, "count")
                 seeds = [f"{prefix}{index:02d}" for index in range(1, count + 1)]
-                evaluation_object = {**evaluation_object, "seeds": seeds}
             if not isinstance(seeds, list) or not seeds or not all(isinstance(seed, str) for seed in seeds):
                 raise ValueError("evaluation.seeds must be a nonempty seed list or an object with prefix and count")
             normalized = [normalize_seed(seed) for seed in cast(list[str], seeds)]
             if len(normalized) != len(set(normalized)) or any(not seed or seed.startswith("GRP-") for seed in normalized):
                 raise ValueError("evaluation.seeds need distinct nonempty held-out seeds")
+            evaluation_object = {**evaluation_object, "seeds": list[JSONValue](normalized)}
         characters = _rollout_characters(fields.get("rolloutCharacters"), string(engine, "character"))
         curriculum = None
         if (curriculum_fields := fields.get("curriculum")) is not None:

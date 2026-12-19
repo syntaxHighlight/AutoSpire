@@ -6,12 +6,14 @@ import json
 import os
 import tempfile
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import torch
 from torch import nn
 
+from autospire.config import integer
 from autospire.json_types import JSONObject, JSONValue
 from autospire.training.checkpoint import _sync_directory
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
@@ -20,6 +22,44 @@ from kernels.torch_device import cuda_active
 _MIB = 1024 * 1024
 _EMA_PREFIX = "scene_encoder_ema."
 type Emit = Callable[[JSONValue], None]
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyVersion:
+    completed_rounds: int
+    optimizer_updates: int
+    policy_id: str
+
+
+@dataclass(slots=True)
+class FloorStats:
+    count: int = 0
+    total: int = 0
+    maximum: int = 0
+
+    def add(self, floors: int) -> None:
+        self.count += 1
+        self.total += floors
+        self.maximum = max(self.maximum, floors)
+
+    def merge(self, group: FloorStats) -> None:
+        self.count += group.count
+        self.total += group.total
+        self.maximum = max(self.maximum, group.maximum)
+
+    @property
+    def mean(self) -> float | None:
+        return self.total / self.count if self.count else None
+
+    def to_json(self) -> JSONObject:
+        return {
+            "mean_floors_reached": self.mean,
+            "max_floors_reached": self.maximum if self.count else None,
+        }
+
+
+def target_batch_width(fields: JSONObject, concurrency: int) -> int:
+    return min(integer(fields, "rolloutBatchSize", concurrency), integer(fields, "onlineMaximumInFlight", concurrency))
 
 
 def materialize() -> None:

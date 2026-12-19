@@ -23,6 +23,7 @@ from autospire.runtime import require_free_threaded_runtime
 if TYPE_CHECKING:
     from autospire.storage import DashboardPublisher, RestoredCheckpoint, S3Backend
     from autospire.training.checkpoint import CheckpointMetadata
+    from autospire.training.publication import CheckpointMirror
 
 
 def emit(event: JSONValue) -> None:
@@ -217,7 +218,7 @@ def _experiment(args: argparse.Namespace) -> None:
 
 
 def _train(
-    model: Path, training: Path, directory: Path, mirror: object, debug: bool, *, publisher: DashboardPublisher | None = None,
+    model: Path, training: Path, directory: Path, mirror: Path | CheckpointMirror | None, debug: bool, *, publisher: DashboardPublisher | None = None,
     restored: CheckpointMetadata | None = None,
 ) -> None:
     from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES

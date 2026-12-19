@@ -91,6 +91,7 @@ class CheckpointMetadata:
     curriculum_state: JSONObject | None = None
     online_policy_id: str | None = None
     evaluated_round: int = 0
+    evaluation_receipts: JSONObject | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,9 +346,13 @@ def _metadata(directory: Path, completed_rounds: int, manifest: JSONValue) -> Ch
     evaluated_round = manifest.get("evaluated_round", 0)
     if type(evaluated_round) is not int or not 0 <= evaluated_round <= completed_rounds:
         raise malformed()
+    receipts = manifest.get("evaluation_receipts")
+    if receipts is not None and not isinstance(receipts, dict):
+        raise malformed()
+    _validate_receipts(receipts, completed_rounds, evaluated_round, online_policy_id)
     return CheckpointMetadata(
         directory, completed_rounds, model_configuration, optimizer_kind, vocabulary,
-        optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round,
+        optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, receipts,
     )
 
 
@@ -369,7 +374,22 @@ def _manifest(metadata: CheckpointMetadata) -> JSONObject:
         manifest["online_policy_id"] = metadata.online_policy_id
     if metadata.evaluated_round > 0:
         manifest["evaluated_round"] = metadata.evaluated_round
+    if metadata.evaluation_receipts is not None:
+        manifest["evaluation_receipts"] = metadata.evaluation_receipts
     return manifest
+
+
+def _validate_receipts(
+    receipts: JSONObject | None, completed: int, evaluated: int, policy_id: str | None,
+) -> None:
+    if receipts is None:
+        return
+    if evaluated == completed or policy_id is None or not receipts:
+        raise CheckpointError("Only a pending policy evaluation can carry receipts")
+    for report in receipts.values():
+        if (not isinstance(report, dict) or report.get("status") != "completed"
+                or report.get("policy_id") != policy_id or report.get("round") != completed):
+            raise CheckpointError("Evaluation receipt does not match the checkpoint policy and round")
 
 
 def _validate_progress(completed_rounds: int, curriculum_state: JSONObject | None, evaluated_round: int) -> None:
@@ -395,6 +415,9 @@ def verify_checkpoint_progress_update(previous: CheckpointMetadata, updated: Che
     if diffs:
         raise CheckpointError(f"Checkpoint optimizer configuration mismatch ({', '.join(diffs)}): {previous.directory}")
     _validate_progress(updated.completed_rounds, updated.curriculum_state, updated.evaluated_round)
+    _validate_receipts(
+        updated.evaluation_receipts, updated.completed_rounds, updated.evaluated_round, updated.online_policy_id,
+    )
     if updated.evaluated_round < previous.evaluated_round:
         raise CheckpointError(f"Checkpoint evaluated round cannot go backwards: {previous.directory}")
 
@@ -410,12 +433,13 @@ def _publish_progress(previous: CheckpointMetadata, updated: CheckpointMetadata)
 def update_checkpoint_progress(
     checkpoints_directory: Path, completed_rounds: int, *,
     online_policy_id: str, optimizer_updates: int, curriculum_state: JSONObject | None, evaluated_round: int,
+    evaluation_receipts: JSONObject | None = None,
 ) -> CheckpointMetadata:
     """Commit evaluation and curriculum under the experiment lock without rewriting tensors."""
     previous = read_checkpoint_metadata(checkpoints_directory, completed_rounds)
     updated = replace(
         previous, online_policy_id=online_policy_id, optimizer_updates=optimizer_updates,
-        curriculum_state=curriculum_state, evaluated_round=evaluated_round,
+        curriculum_state=curriculum_state, evaluated_round=evaluated_round, evaluation_receipts=evaluation_receipts,
     )
     _publish_progress(previous, updated)
     return updated
@@ -434,6 +458,7 @@ def save_checkpoint(
     curriculum_state: JSONObject | None = None,
     online_policy_id: str | None = None,
     evaluated_round: int = 0,
+    evaluation_receipts: JSONObject | None = None,
 ) -> CheckpointMetadata:
     """Atomically publish one round directory (tensors first, manifest last) under the experiment lock."""
     directory = _round_directory(checkpoints_directory, completed_rounds)
@@ -449,9 +474,10 @@ def save_checkpoint(
     if online_policy_id is not None and (not isinstance(online_policy_id, str) or not online_policy_id):
         raise CheckpointError("Invalid online policy identifier")
     _validate_progress(completed_rounds, curriculum_state, evaluated_round)
+    _validate_receipts(evaluation_receipts, completed_rounds, evaluated_round, online_policy_id)
     metadata = CheckpointMetadata(
         directory, completed_rounds, model_configuration, optimizer_kind, vocabulary,
-        optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round,
+        optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, evaluation_receipts,
     )
     checkpoints_directory.mkdir(parents=True, exist_ok=True)
     with _stage_checkpoint(directory) as stage:

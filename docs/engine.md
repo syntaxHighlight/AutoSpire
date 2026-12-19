@@ -128,6 +128,8 @@ Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前�
 
 在线采样将行为策略的摘要和可见实体按 BF16 写入[单轮缓冲](../src/autospire/torch_model/visible_round.py)。Learner 按历史长度规划 cohort，用冻结权重、缓存的可见行和因果历史估值。整轮优势和尺度就绪后释放缓冲，再跨 cohort 按角色合批。每批主干输出同时用于动作、价值和可选后继监督。每个联合微批次内，后继梯度只相对策略梯度做非对称 PCGrad 和限幅，随后合并缩放后的 Critic 梯度。Critic 头自身梯度保持原尺度。单组 PCGrad 直接使用元素数，多组在前向准备分段边界。策略和价值梯度的内积及平方范数与后继投影统计共享一次扫描。
 
+后继梯度与有效策略梯度内积为负时，先移除平行分量，再做一次正交化，避免两者量级相差很大时舍入残差占满限额。按各坐标 FP32 舍入精度判断整组投影是否可分辨，独立坐标上的微小正交信号仍参与限幅。策略决策数中，只有实际 FP32 优势乘以阶段权重非零，或该阶段熵系数非零的决策，才计入 `policy_objective_decision_count`。
+
 历史图按实测工作区估价。在有校准样本且没有分配压力时，最多使用总预算的五分之一，同时预留必要阶段和最大单例的空间。未保留的历史按原批次重算。L4 上 256 宽、32 维注意力头的 BF16 训练以 28,672 行为目标，按完整场景切块，短尾并入末块。连续输入且中间宽度为 672 的 FFN 在最多 35,840 行时融合输入投影与 SwiGLU，同时融合输出投影的输入梯度、SwiGLU 反向和偏置分块求和。
 
 | 配置位置 | 字段 | 默认值与含义 |
@@ -175,13 +177,17 @@ uv run --project . --locked autospire eval scene-l12-d256 --output held-out --co
 
 `train --debug-validation` 会在同版轮次按训练批次重算每个单步动作的 logP 并与在线采样记录比较（六角色模板容差为 `0.005`），并记录 `max_behavior_log_probability_error` 与 `selection_action_counts`。所有训练都检查归约目标、累积梯度及更新后的参数和优化器状态是否有限。只有调试模式在优化器步前复制参数和优化器状态用于内存回滚。正常训练若更新失败会中止，不发布该轮，续训须使用最近的有效检查点。
 
-训练在初始化、距上次保存满 10 分钟后的第一个完整轮次、评估触发课程晋升以及正常结束时原子发布检查点（`ExperimentLock` 独占锁 + 临时目录 `fsync` + `os.replace`），每个实验只保留最新一份 `round-N/`。按 `Ctrl+C` 或发送 `SIGINT` 会收尾当前更新、保存最近完整轮次并以状态码 `130` 退出。
+[在线训练](../src/autospire/training/online.py)由 Learner 线程执行整轮更新，[发布器](../src/autospire/training/publication.py)记录本地保存和镜像确认。初始化、距上次保存满 10 分钟后的第一个完整轮次、评估触发课程晋升以及正常结束时发布检查点。新轮在 `ExperimentLock` 下先写临时目录，完成 `fsync` 后原子发布。已发布的同轮同策略只替换 `checkpoint.json`，保留模型与优化器张量。本地只保留最新一份完整的 `round-N/`。
+
+按 `Ctrl+C` 或发送 `SIGINT` 会等待在途更新、保存最近完整轮次并以状态码 130 退出。镜像上次因限流未确认时，用已保存的文件补传。S3 跳过第 0 轮随机权重。镜像遇到缺件轮次时回退到上一完整版本，重新同步缺件轮次前先撤下已失效的清单，新清单最后发布。
+
+[训练内与独立评估](../src/autospire/training/evaluate.py)共用角色调度。训练在评估失败或被中断时保存已提交策略，保留上次完整的 `evaluated_round`。本轮完成的角色摘要随 `evaluation_receipts` 写入清单，无需复制轨迹。原目录或镜像恢复时，按策略、轮次、角色、进阶、随机数实现及留出种子、采样设置与决策预算核对，只补齐缺失目标。整轮评估完成后推进评估轮次与课程，并清除临时摘要。独立评估始终写入自己的输出目录。
 
 检查点格式为 `autospire-checkpoint-v3`。自注意力的 `qkv_proj.weight` 与 Muon 动量均按 Q、K、V 顺序存为 `(3W, W)`，Newton–Schulz 迭代和缩放仍逐个方阵计算。CUDA BF16 训练从 FP32 主参数生成投影和共享／角色合并的 FFN 副本，更新成功后刷新。副本不写入检查点。历史交叉注意力保留独立投影。
 
 `AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB` 优先于配置的 `trainingMemoryBudgetMiB`。训练按预算规划历史、冻结估值和联合前反向，联合批次同时计入主干与各头的激活内存。整轮累积完毕后分别裁剪两组梯度。
 
-`checkpoint.json` 以明文记录模型结构、优化器类型与词表身份。续训时核对模型结构、优化器类型、实体词表与 Critic 招式词表一致性（`model.load_weights(..., strict=True)`），不匹配时直接指出具体差异字段。恢复后从下一轮开始采集，沿用课程、优化器和后继 EMA 状态。调整模型形状应使用新实验目录。使用 `--checkpoint-store <持久目录>` 时，每次本地发布后单向镜像 `round-N/` 到持久目录（保留最近 2 份有效目录，忽略 `.DS_Store` 等无关文件），新会话通过 `autospire resume <运行名> --checkpoint-store <持久目录>` 在新工作目录恢复。本地原地续训直接使用 `checkpoints/` 中的检查点及 `model.json`、`training.json`，无需复制权重。
+`checkpoint.json` 以明文记录模型结构、优化器类型与词表身份。续训时核对模型结构、优化器类型、实体词表与 Critic 招式词表一致性（`model.load_weights(..., strict=True)`），不匹配时直接指出具体差异字段。在裁剪旧轮之前，还会核对全局 `optimizer.step` 与清单的更新次数，以及已激活 AdamW 参数的两个矩和局部步数。局部步数可以小于全局步数，未激活的专家可以没有槽。补齐到期评估后从下一轮开始采集，沿用课程、优化器和后继 EMA 状态。调整模型形状应使用新实验目录。使用 `--checkpoint-store <持久目录>` 时，每次本地发布后单向镜像 `round-N/` 到持久目录（保留最近 2 份有效目录，忽略 `.DS_Store` 等无关文件），新会话通过 `autospire resume <运行名> --checkpoint-store <持久目录>` 在新工作目录恢复。本地原地续训直接使用 `checkpoints/` 中的检查点及 `model.json`、`training.json`，无需复制权重。
 
 若要管理多个跨机实验，可在子命令前指定 `--storage <根目录>`，为每个实验使用 `<根目录>/<实验名>/checkpoints/` 和独立的 `runs/`。Colab 启动器会自动传入 Drive 上的根目录。 [存储与跨机恢复](colab.md#持久化与跨机续训)
 

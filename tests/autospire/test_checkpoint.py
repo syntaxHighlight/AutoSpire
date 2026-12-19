@@ -200,6 +200,30 @@ def test_checkpoint_progress_keeps_round_loadable_during_and_after_failed_replac
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
+@pytest.mark.parametrize(("policy", "completed", "evaluated"), [
+    ("discarded", 2, 1), ("session:1", 1, 1), ("session:1", 2, 2),
+])
+def test_checkpoint_rejects_receipts_outside_pending_evaluation(
+    tmp_path: Path, policy: str, completed: int, evaluated: int,
+) -> None:
+    saved = _publish_without_tensors(tmp_path, 2, optimizer_updates=1)
+    receipts: JSONObject = {"round-2-Ironclad": {"policy_id": policy, "round": completed, "status": "completed"}}
+    with pytest.raises(CheckpointError, match="receipt"):
+        update_checkpoint_progress(
+            tmp_path, 2, online_policy_id="session:1", optimizer_updates=1, curriculum_state=None,
+            evaluated_round=evaluated, evaluation_receipts=receipts,
+        )
+    assert read_checkpoint_metadata(tmp_path, 2) == saved
+
+    path = saved.directory / "checkpoint.json"
+    manifest = json.loads(path.read_bytes())
+    manifest.update(evaluation_receipts=receipts, evaluated_round=evaluated)
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(CheckpointError, match="receipt"):
+        read_checkpoint_metadata(tmp_path, 2)
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
 @pytest.mark.parametrize(("policy_id", "updates", "evaluated"), [
     ("different", 1, 2), ("session:1", 2, 2), ("session:1", 1, 0), ("session:1", 1, 3),
 ])
