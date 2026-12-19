@@ -94,7 +94,7 @@ def test_effect_amounts_fold_into_one_trainable_token(installed: InstalledVocabu
         assert grad is not None
         assert torch.count_nonzero(grad[ids["effect:operation:damage"]])
         assert torch.count_nonzero(grad[ids["effect:operation:apply_power"]])
-    assert installed.inspect({**card, "content_id": "CARD.UPROOT"}).row_count == 1
+    assert installed.inspect({**card, "content_id": "CARD.WOUND"}).row_count == 1
 
 
 def test_version_extensions_and_shared_operation(installed: InstalledVocabulary) -> None:
