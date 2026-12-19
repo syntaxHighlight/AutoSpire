@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, overload
 
 import numpy as np
 
-from autospire.critic_inputs import CriticDrawOrder, CriticEnemyMoves, CriticInputs
+from autospire.critic_inputs import CriticDrawOrder, CriticEnemyMoves, CriticInputs, CriticUnknownRooms
 from autospire.engine.native_ext import load_native_extension
 from autospire.engine.native_scene import NativePairs, _IntSeq
 from autospire.engine.training_vocabulary import SECTIONS
@@ -229,17 +229,27 @@ class BorrowedFrame:
         b1 = bisect_left(kinds, 1)
         b2 = bisect_left(kinds, 2, b1)
         b3 = bisect_left(kinds, 3, b2)
+        b4 = bisect_left(kinds, 4, b3)
+        b5 = bisect_left(kinds, 5, b4)
         draw = values[:b1]
         normal = values[b1:b2]
         elite = values[b2:b3]
-        moves = values[b3:bisect_left(kinds, 4, b3)]
+        moves = values[b3:b4]
+        rooms = values[b4:b5]
+        # Kind 5 marks a known empty pile. Room kinds occupy the low byte
+        # of a native u32 and borrow the same immutable frame as the row ids.
+        known_draw = bool(b1) or (b5 < len(values) and kinds[b5] == 5)
+        previews = None
+        if len(rooms):
+            room_kinds = rooms[:, 2:].view(np.uint8)[:, 0 if np.little_endian else -1]
+            previews = CriticUnknownRooms(rooms[:, 1], room_kinds)
         return CriticInputs(
             revision,
-            CriticDrawOrder(draw[:, 1], draw[:, 2]) if len(draw) else None,
+            CriticDrawOrder(draw[:, 1], draw[:, 2]) if known_draw else None,
             normal[:, 1] if len(normal) else None,
             elite[:, 1] if len(elite) else None,
             CriticEnemyMoves(moves[:, 1], moves[:, 2]) if len(moves) else None,
-            None,
+            previews,
         )
 
 

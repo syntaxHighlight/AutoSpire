@@ -1,0 +1,9 @@
+--- run_manager.rs
++++ run_manager.rs
+@@ -8327,5 +8327,5 @@
+     /// cs=event rs=shop). `current_room` is still the PREVIOUS room at this
+     /// point — the call runs before `enter_room` records the new one.
+-    fn build_unknown_room_blacklist(
++    pub fn build_unknown_room_blacklist(
+         &self,
+         coord: crate::map::MapCoord,

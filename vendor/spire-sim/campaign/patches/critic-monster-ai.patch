@@ -1,32 +1,33 @@
 --- monster_ai.rs
 +++ monster_ai.rs
-@@ -1827,7 +1827,42 @@
+@@ -1827,7 +1827,43 @@
          self.set_current_at(target);
      }
  
-+    /// AlphaHost's critic follows GetNextState at most eight times. Every living
-+    /// enemy consults one copy of the current combat's shared MonsterAi stream.
-+    /// The native state log includes the selected move as soon as it is rolled.
++    /// Predict one roll after the current move. Only diagnostics may evaluate
++    /// conditional branches against the pre-move board. Training stops there.
 +    pub fn project_critic_move(
 +        &self,
 +        rng: &mut DotNetRng,
-+        combat: &CombatState,
-+        owner: CreatureUid,
++        diagnostic: Option<(&CombatState, CreatureUid)>,
 +    ) -> Option<StateId> {
-+        let mut state = self.cur();
-+        let log = self.wire_move_log();
-+        for _ in 0..8 {
-+            let next = match state {
-+                MonsterState::Move(m) => m.follow_up?,
-+                MonsterState::ConditionalBranch(b) => b.branches.iter()
-+                    .find(|branch| branch.condition.resolve(combat, Some(owner), self.counter))?
-+                    .state_id,
-+                MonsterState::RandomBranch(b) => Self::resolve_random_branch_log(b, rng, &log),
++        let mut next = self.forced_next_state.or(self.current_move_opt()?.follow_up)?;
++        for _ in 0..self.states.len() {
++            next = match self.states.get(next)? {
++                MonsterState::Move(m) => return Some(m.id),
++                MonsterState::ConditionalBranch(b) => {
++                    let (combat, owner) = diagnostic?;
++                    b.branches.iter()
++                        .find(|branch| branch.condition.resolve(combat, Some(owner), self.counter))?
++                        .state_id
++                }
++                MonsterState::RandomBranch(b) => {
++                    if b.branches.is_empty() {
++                        return None;
++                    }
++                    Self::resolve_random_branch_log(b, rng, &self.wire_move_log())
++                }
 +            };
-+            state = self.states.get(next)?;
-+            if let MonsterState::Move(m) = state {
-+                return Some(m.id);
-+            }
 +        }
 +        None
 +    }
@@ -43,7 +44,7 @@
          // C# works in `float` throughout (RandomBranchState.cs:114-128): the
          // `Func<float>` weights, their `Sum`, `NextFloat(max)` and the
          // `num -= weight` walk. A draw within an ulp of a branch boundary
-@@ -1836,7 +1871,7 @@
+@@ -1836,7 +1872,7 @@
          let weights: SmallVec<[f32; 4]> = rb
              .branches
              .iter()

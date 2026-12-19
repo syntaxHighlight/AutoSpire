@@ -14,7 +14,7 @@ REV = "7d6d9e97d5a21e307c4afcd0b2d3eca1c4fecbbb"
 UPSTREAM = "https://github.com/tfriedel/spire-mentor.git"
 CRATES = ("sts2-core", "sts2-content", "sts2-srchash")
 PATCHES = {
-    "sts2-core/src/run_manager.rs": ("treasure-open.patch", "run_manager-ancient.patch", "empty-final-boss-rewards.patch", "chest-relic-on-entry.patch", "sphere-finish.patch", "wing-reward-roll.patch", "driftwood-manager.patch"),
+    "sts2-core/src/run_manager.rs": ("treasure-open.patch", "run_manager-ancient.patch", "empty-final-boss-rewards.patch", "chest-relic-on-entry.patch", "sphere-finish.patch", "wing-reward-roll.patch", "driftwood-manager.patch", "critic-room.patch"),
     "sts2-core/src/monster_ai.rs": ("critic-monster-ai.patch",),
     "sts2-core/src/card_effects.rs": ("batch-hand.patch",),
     "sts2-content/src/cards/fool/generate.rs": ("punch-joy.patch",),

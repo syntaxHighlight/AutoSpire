@@ -1242,16 +1242,10 @@ impl NativeTrainingEngine {
         observation.relations.extend(phase.relations);
         if let Some(version) = versions.future {
             if self.future_ver != Some(version) {
-                self.training_future = Arc::new(
-                    campaign
-                        .training_future()
-                        .into_iter()
-                        .filter(crate::training::frame::critic_future)
-                        .collect(),
-                );
+                self.training_future = Arc::new(campaign.training_future());
                 self.future_ver = Some(version);
             }
-            observation.critic = campaign.training_critic()?;
+            observation.critic = campaign.training_critic(&decision);
             observation.future = self.training_future.clone();
         }
         self.decisions += 1;
@@ -1462,20 +1456,49 @@ mod training_tests {
                     assert_eq!(observed.relations, *public["relations"].as_array().unwrap());
                     assert_eq!(observed.map_insert_pos, reference.map_insert_pos);
                     assert_eq!(observed.map_rel_insert_pos, reference.map_rel_insert_pos);
-                    let critic: Vec<_> = observed.critic.iter().chain(observed.future.iter()).map(|item|
-                    json!({"kind":item.kind,"symbol":item.symbol,"act":item.act,"order":item.order})).collect();
+                    // Diagnostics also include the selected move, the rest of the
+                    // draw pile and future acts. Only compare training projections.
+                    let critic: Vec<_> = observed
+                        .critic
+                        .iter()
+                        .chain(observed.future.iter())
+                        .filter_map(|row| match row {
+                            CriticRow::Draw { card, .. } => {
+                                Some(json!(["draw", format!("CARD.{card}")]))
+                            }
+                            CriticRow::Move { enemy, symbol } => {
+                                Some(json!(["move", enemy, symbol]))
+                            }
+                            CriticRow::Normal(id) => {
+                                Some(json!(["normal", format!("ENCOUNTER.{id}")]))
+                            }
+                            CriticRow::Elite(id) => {
+                                Some(json!(["elite", format!("ENCOUNTER.{id}")]))
+                            }
+                            CriticRow::EmptyDraw | CriticRow::Room { .. } => None,
+                        })
+                        .collect();
                     let expected: Vec<_> = frame["privileged"]
                         .as_array()
                         .unwrap()
                         .iter()
-                        .filter(|row| match row["kind"].as_str().unwrap() {
-                            "event" | "boss" | "ancient" => false,
-                            "normal" | "elite" => row["order"].as_u64().unwrap() < 3,
-                            _ => true,
+                        .filter_map(|row| {
+                            let order = row["order"].as_u64().unwrap();
+                            match row["kind"].as_str().unwrap() {
+                                "normal" | "elite" if row["act"] == 0 && order < 3 => {
+                                    Some(json!([row["kind"], row["symbol"]]))
+                                }
+                                "draw" if public["phase"] == "combat" && order < 8 => {
+                                    Some(json!(["draw", row["symbol"]]))
+                                }
+                                "stun_followup" | "next_roll" if public["phase"] == "combat" => {
+                                    Some(json!(["move", order, row["symbol"]]))
+                                }
+                                _ => None,
+                            }
                         })
-                        .cloned()
                         .collect();
-                    assert_eq!(critic, expected);
+                    assert_eq!(critic, expected, "step {step}");
                 }
             }
             boundary = direct.step_training(0).unwrap();

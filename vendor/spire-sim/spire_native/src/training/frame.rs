@@ -490,63 +490,64 @@ impl Frame {
     }
 }
 
-const ENCOUNTER_HORIZON: usize = 3;
-
-/// Project only the cached encounter queues. Draw and move rows arrive
-/// separately on every decision. Positions are never renumbered here.
-pub(crate) fn critic_future(row: &CriticRow) -> bool {
-    matches!(row.kind, "normal" | "elite") && row.order < ENCOUNTER_HORIZON
-}
-
-fn critic_rows<'a>(
+/// Column 7 is sorted by kind. A known empty draw pile has an explicit
+/// marker after the data rows, so it needs no fake definition or upgrade.
+fn critic_rows(
     v: &Vocabulary,
-    items: impl IntoIterator<Item = &'a CriticRow>,
+    split: &TrainingObservation,
     enemies: usize,
-) -> Vec<[u32; 3]> {
-    // Native order resets per act. Flatten each queue in act order, preserving
-    // missing symbols as zero slots before applying the Critic's horizon.
-    let mut queues = [Vec::new(), Vec::new(), Vec::new()];
-    let mut moves = Vec::new();
-    let mut act_offsets = [(0, 0usize); 3];
-    for item in items {
-        let order = item.order;
-        let symbol = item.symbol.as_str();
-        let kind = match item.kind {
-            "draw" => 0,
-            "normal" => 1,
-            "elite" => 2,
-            "selected_move" if order < enemies => {
-                let key = if symbol.ends_with(".STUNNED") && !v.moves.contains_key(symbol) {
-                    "STUNNED"
-                } else {
-                    symbol
-                };
-                if let Some(&move_id) = v.moves.get(key) {
-                    moves.push([3, order as u32, move_id]);
+    map: Option<&MapIndex>,
+) -> Result<Vec<[u32; 3]>, String> {
+    use sts2_core::runstate::RoomType;
+    let definition = |kind, name| {
+        // Index zero is reserved for an unavailable private definition.
+        v.ids
+            .get(&format!("def:{kind}.{name}"))
+            .copied()
+            .unwrap_or(0)
+    };
+    let mut rows = Vec::with_capacity(split.critic.len() + split.future.len());
+    let (draw, previews) = split.critic.split_at(
+        split
+            .critic
+            .partition_point(|row| matches!(row, CriticRow::Draw { .. })),
+    );
+    for item in draw.iter().chain(split.future.iter()).chain(previews) {
+        rows.push(match item {
+            CriticRow::Draw { card, level } => [0, definition("CARD", card), u32::from(*level)],
+            CriticRow::Normal(id) => [1, definition("ENCOUNTER", id), 0],
+            CriticRow::Elite(id) => [2, definition("ENCOUNTER", id), 0],
+            CriticRow::Move { enemy, symbol } => {
+                if *enemy >= enemies {
+                    return Err("Critic move has no public enemy row".into());
                 }
-                continue;
+                let Some(&index) = v.moves.get(symbol) else {
+                    continue;
+                };
+                [3, *enemy as u32, index]
             }
-            _ => continue,
-        };
-        let limit = if kind == 0 { 8 } else { ENCOUNTER_HORIZON };
-        let queue = &mut queues[kind];
-        let act = item.act;
-        let (last, base) = &mut act_offsets[kind];
-        if *last != act {
-            *last = act;
-            *base = queue.len();
-        }
-        let pos = base.saturating_add(order);
-        if pos < limit {
-            let def = v.ids.get(&format!("def:{symbol}")).copied().unwrap_or(0);
-            // The native draw and encounter queues publish no upgrade information.
-            if queue.len() <= pos {
-                queue.resize(pos + 1, [kind as u32, 0, 0]);
+            CriticRow::Room { action, kind } => {
+                let node = split
+                    .candidates
+                    .get(*action)
+                    .filter(|c| c.verb == "MOVE_TO_NODE")
+                    .and_then(|c| c.source.as_deref())
+                    .and_then(|source| map?.nodes.get(source))
+                    .ok_or("Critic preview has no legal public map node")?;
+                let room = match kind {
+                    RoomType::Event => 1,
+                    RoomType::Monster => 2,
+                    RoomType::Treasure => 3,
+                    RoomType::Shop => 4,
+                    RoomType::Elite => 5,
+                    _ => continue,
+                };
+                [4, *node, room]
             }
-            queue[pos] = [kind as u32, def, 0];
-        }
+            CriticRow::EmptyDraw => [5, 0, 0],
+        });
     }
-    queues.into_iter().flatten().chain(moves).collect()
+    Ok(rows)
 }
 
 type Record<'a> = (&'a Entity, Option<(&'a Rows, usize, usize)>);
@@ -777,7 +778,7 @@ pub(super) fn encode_after(
         out.candidate(v, &refs, &records, &previews, c)
             .map_err(|err| format!("Candidate {i}: {err}"))?;
     }
-    out.critic = critic_rows(v, split.critic.iter().chain(split.future.iter()), enemies);
+    out.critic = critic_rows(v, split, enemies, refs.map)?;
     out.deck = deck;
     out.map = map;
     Ok(out)
@@ -1034,96 +1035,62 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn projecting_future_encounters_keeps_cross_act_gaps_and_missing_symbols() {
-        let all = [
-            CriticRow {
-                kind: "event",
-                act: 0,
-                order: 0,
-                symbol: "".into(),
-            },
-            CriticRow {
-                kind: "normal",
-                act: 0,
-                order: 0,
-                symbol: "CARD.A".into(),
-            },
-            CriticRow {
-                kind: "normal",
-                act: 0,
-                order: 1,
-                symbol: "CARD.UNKNOWN".into(),
-            },
-            CriticRow {
-                kind: "elite",
-                act: 0,
-                order: 1,
-                symbol: "CARD.A".into(),
-            },
-            CriticRow {
-                kind: "normal",
-                act: 1,
-                order: 0,
-                symbol: "CARD.A".into(),
-            },
-            CriticRow {
-                kind: "normal",
-                act: 1,
-                order: 4,
-                symbol: "CARD.A".into(),
-            },
-            CriticRow {
-                kind: "elite",
-                act: 1,
-                order: 0,
-                symbol: "CARD.A".into(),
-            },
-            CriticRow {
-                kind: "boss",
-                act: 1,
-                order: 0,
-                symbol: "".into(),
-            },
-        ];
-        let projected = all.iter().filter(|r| critic_future(r)).collect::<Vec<_>>();
-        assert_eq!(projected.len(), 5);
-        assert_eq!(
-            critic_rows(&vocab(), projected, 0),
-            critic_rows(&vocab(), &all, 0)
+    fn critic_columns_keep_real_levels_sparse_enemy_rows_and_unknown_definitions() {
+        let mut v = vocab();
+        v.moves.insert("MOVE:TEST.NEXT".into(), 0);
+        v.ids.insert("def:ENCOUNTER.FIGHT".into(), 9);
+        let mut observed = split(
+            json!([{"entity_type":"enemy","ref":"a"}, {"entity_type":"enemy","ref":"b"}]),
+            json!([{"verb":"CANCEL","source_refs":[],"target_refs":[]}]),
         );
-    }
-
-    #[test]
-    fn privileged_queues_keep_gaps_and_normalize_stun() {
-        let items = [
-            CriticRow {
-                kind: "draw",
-                act: 0,
-                order: 0,
-                symbol: "CARD.A".into(),
+        observed.future = Arc::new(vec![
+            CriticRow::Normal("FIGHT"),
+            CriticRow::Elite("UNKNOWN"),
+        ]);
+        observed.critic = vec![
+            CriticRow::Draw {
+                card: "A",
+                level: 0,
             },
-            CriticRow {
-                kind: "draw",
-                act: 0,
-                order: 1,
-                symbol: "CARD.UNKNOWN".into(),
+            CriticRow::Draw {
+                card: "UNKNOWN",
+                level: 2,
             },
-            CriticRow {
-                kind: "draw",
-                act: 0,
-                order: 3,
-                symbol: "CARD.A".into(),
+            CriticRow::Draw {
+                card: "A",
+                level: 1,
             },
-            CriticRow {
-                kind: "selected_move",
-                act: 0,
-                order: 1,
-                symbol: "MOVE:TEST.STUNNED".into(),
+            CriticRow::Move {
+                enemy: 0,
+                symbol: "MOVE:TEST.UNKNOWN".into(),
+            },
+            CriticRow::Move {
+                enemy: 1,
+                symbol: "MOVE:TEST.NEXT".into(),
             },
         ];
         assert_eq!(
-            critic_rows(&vocab(), &items, 2),
-            [[0, 7, 0], [0, 0, 0], [0, 0, 0], [0, 7, 0], [3, 1, 1]]
+            encode(&observed, &v).unwrap().critic,
+            [
+                [0, 7, 0],
+                [0, 0, 2],
+                [0, 7, 1],
+                [1, 9, 0],
+                [2, 0, 0],
+                [3, 1, 0]
+            ]
+        );
+        observed.entities.pop();
+        assert!(encode(&observed, &v).err().unwrap().contains("enemy row"));
+        observed.critic = vec![CriticRow::EmptyDraw];
+        assert_eq!(
+            encode(&observed, &v).unwrap().critic,
+            [[1, 9, 0], [2, 0, 0], [5, 0, 0]]
+        );
+        observed.critic.clear();
+        assert_eq!(
+            encode(&observed, &v).unwrap().critic,
+            [[1, 9, 0], [2, 0, 0]]
         );
     }
 
@@ -1172,6 +1139,7 @@ pub(super) mod tests {
     fn map_origin_and_legal_coordinates_come_from_the_borrowed_snapshot() {
         use crate::sim::engine::StaticMap;
         use std::sync::Arc;
+        use sts2_core::runstate::RoomType;
         let v = vocab();
         let mut s = split(
             json!([]),
@@ -1188,7 +1156,12 @@ pub(super) mod tests {
         })
         };
         s.map = Some(map(5));
+        s.critic = vec![CriticRow::Room {
+            action: 0,
+            kind: RoomType::Shop,
+        }];
         let old = encode(&s, &v).unwrap();
+        assert_eq!(old.critic, [[4, 1, 4]]);
         assert_eq!(old.edges, [[0, 1, 4, -1], [1, 2, 5, -1]]);
         assert_eq!(old.operands, [[0, 4, 0, 2], [0, 5, 1, 3], [0, 6, 1, 4]]);
         s.entities.push(
@@ -1205,6 +1178,8 @@ pub(super) mod tests {
         ));
         assert_eq!(moved.edges, [[0, 2, 4, -1], [2, 3, 5, -1]]);
         assert_eq!(moved.operands[0], [0, 4, 0, 3]);
+        // The global action operand moved, but its local map row did not.
+        assert_eq!(moved.critic, old.critic);
         let mut next = map(6);
         let nodes = &mut Arc::get_mut(&mut next).unwrap().entities_maps;
         nodes[0].insert("current".into(), json!(false));
@@ -1223,6 +1198,14 @@ pub(super) mod tests {
             2
         );
         assert_ne!(new.map_span.unwrap().version, span.version);
+        s.critic = vec![CriticRow::Room {
+            action: 1,
+            kind: RoomType::Event,
+        }];
+        assert!(encode(&s, &v)
+            .err()
+            .unwrap()
+            .contains("legal public map node"));
     }
 
     #[test]

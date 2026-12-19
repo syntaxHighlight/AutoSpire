@@ -64,7 +64,7 @@ impl Campaign {
     }
 }
 
-pub use crate::privileged::CriticRow;
+pub use crate::critic::CriticRow;
 use crate::Candidate;
 use sts2_core::{Phase, RunAction};
 
@@ -162,14 +162,6 @@ impl Campaign {
 
     pub fn training_memory(&self) -> (Vec<Value>, Vec<Value>) {
         crate::memory_public::public_rows(&self.game)
-    }
-
-    pub fn training_critic(&self) -> Result<Vec<CriticRow>, String> {
-        privileged::combat(&self.game)
-    }
-
-    pub fn training_future(&self) -> Vec<CriticRow> {
-        privileged::future(&self.game)
     }
 
     pub fn training_decision(&self, deck_len: usize) -> Result<Decision, String> {

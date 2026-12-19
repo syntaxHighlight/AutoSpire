@@ -1,6 +1,7 @@
 mod action_inputs;
 mod actors_public;
 pub mod cards_public;
+mod critic;
 pub mod items_public;
 mod map_public;
 mod memory_public;
