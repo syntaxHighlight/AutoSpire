@@ -23,6 +23,10 @@ use std::sync::OnceLock;
 
 type SymbolHasher = std::hash::BuildHasherDefault<ahash::AHasher>;
 
+fn default_scaled_log_divisor() -> f64 {
+    4.0
+}
+
 #[derive(Default, Deserialize)]
 pub struct Vocabulary {
     #[serde(skip)]
@@ -36,6 +40,8 @@ pub struct Vocabulary {
     pub transforms: HashMap<String, String, SymbolHasher>,
     #[serde(default)]
     pub anchors: HashMap<String, Vec<f64>, SymbolHasher>,
+    #[serde(default = "default_scaled_log_divisor")]
+    pub scaled_log_divisor: f64,
     pub categories: HashSet<String, SymbolHasher>,
     pub effects: HashMap<String, Vec<BTreeMap<String, String>>>,
     pub sections: HashMap<String, u32>,
@@ -148,6 +154,9 @@ fn install(value: &[u8]) -> Result<Vocabulary, String> {
         || v.ids.values().collect::<HashSet<_>>().len() != n
     {
         return Err("Invalid embedding indices".into());
+    }
+    if !v.scaled_log_divisor.is_finite() || v.scaled_log_divisor <= 0.0 {
+        return Err("Invalid scaled_log_divisor".into());
     }
     for (name, values) in &v.anchors {
         if values.len() < 2

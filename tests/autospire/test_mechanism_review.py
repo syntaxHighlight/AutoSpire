@@ -49,7 +49,7 @@ def test_numeric_change_reuses_roles_but_trigger_change_requires_new_binding() -
     assert "RELIC.BOOK_OF_FIVE_RINGS" not in effects
 
 
-@pytest.mark.parametrize("change", ["game", "rule", "condition", "hidden_field"])
+@pytest.mark.parametrize("change", ["game", "rule", "bad_condition", "hidden_field"])
 def test_untrusted_review_is_rejected(tmp_path: Path, change: str) -> None:
     data = json.loads((ROOT / REVIEW).read_bytes())
     record = data["reviews"]["CARD.BASH"]
@@ -57,6 +57,8 @@ def test_untrusted_review_is_rejected(tmp_path: Path, change: str) -> None:
         data["game"] = "another build"
     elif change == "rule":
         record["rule"] = ""
+    elif change == "bad_condition":
+        record["effects"][0]["condition"] = "Bad Condition!"
     else:
         record["effects"][0][change] = "future_roll"
     (tmp_path / REVIEW).parent.mkdir(parents=True)
@@ -66,6 +68,20 @@ def test_untrusted_review_is_rejected(tmp_path: Path, change: str) -> None:
         reviewed_effects(tmp_path)
 
 
+def test_parameterless_effect_and_general_condition_are_accepted(tmp_path: Path) -> None:
+    data = json.loads((ROOT / REVIEW).read_bytes())
+    data["reviews"]["CARD.BASH"]["effects"] = [
+        {"operation": "exhaust", "trigger": "on_play", "target": "self", "condition": "enemy_intends_attack"},
+    ]
+    (tmp_path / REVIEW).parent.mkdir(parents=True)
+    (tmp_path / REVIEW).write_text(json.dumps(data))
+    (tmp_path / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
+    published = reviewed_effects(tmp_path)
+    assert published["CARD.BASH"] == [
+        {"operation": "exhaust", "trigger": "on_play", "target": "self", "condition": "enemy_intends_attack"},
+    ]
+
+
 def test_published_references_and_card_parameter_keys_exist_in_native_inventory() -> None:
     inventory = native_inventory(FORK, set())
     for key, effects in reviewed_effects(ROOT).items():
@@ -73,7 +89,7 @@ def test_published_references_and_card_parameter_keys_exist_in_native_inventory(
         for effect in effects:
             if effect["operation"] == "apply_power":
                 assert effect["object"] in inventory["power_parameters"]
-            if key.startswith("CARD."):
+            if key.startswith("CARD.") and "parameter" in effect:
                 assert all(effect["parameter"] in form for form in inventory["card_parameters"][key]), key
 
 
@@ -90,7 +106,8 @@ def test_review_matches_built_handlers_and_public_templates() -> None:
         assert f"fn {handler}(" in (build / "crates" / filename).read_text(), key
         forms = cards[key] if key.startswith("CARD.") else [items[key]]
         for effect in record["effects"]:
-            assert all(effect["parameter"] in form["stats"] for form in forms), key
+            if "parameter" in effect:
+                assert all(effect["parameter"] in form["stats"] for form in forms), key
 
 
 def test_review_plan_separates_current_evidence_from_legacy_tags(tmp_path: Path) -> None:

@@ -1,0 +1,391 @@
+schemaVersion: 1
+
+mechanisms:
+  enabled: true
+  reviewFile: data/static/v114-mechanisms.json
+
+numeric:
+  defaultTransform: scaled_signed_log
+  scaledLogDivisor: 4.0
+  linearFields:
+    - probability
+  naFields:
+    - cost
+  unknownFields:
+    - cost
+    - hp
+    - max_hp
+    - counter
+    - effect.amount
+  anchors:
+    small_cost: [0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 10.0]
+    combat_val: [0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 18.0, 28.0, 45.0, 75.0, 130.0, 250.0, 500.0]
+    economy: [0.0, 10.0, 25.0, 50.0, 100.0, 200.0, 400.0, 800.0]
+  profiles:
+    small_cost:
+      - cost
+      - star_cost
+      - base_star_cost
+      - energy
+      - max_energy
+      - stars
+      - upgrade_level
+      - hits
+      - act
+      - replay_count
+      - remaining_replays
+      - capacity
+      - slot
+      - available_arrows
+      - arrow_capacity
+      - cards_played_this_turn
+      - attacks_played_this_turn
+      - skills_played_this_turn
+      - powers_played_this_turn
+      - cards_discarded_this_turn
+      - cards_exhausted_this_turn
+      - energy_spent_this_turn
+      - stars_gained_this_turn
+      - orbs_channeled_this_combat
+      - melody_wah_this_turn
+      - melody_cho_this_turn
+      - melody_ki_this_turn
+      - unblocked_hits_this_turn
+      - unblocked_hits_last_player_turn
+      - hp_loss_events_this_combat
+      - instance_plays_this_turn
+      - instance_plays_last_player_turn
+      - hits_from_player_this_turn
+      - hits_from_allies_this_turn
+      - selected_count
+      - remaining_required
+      - min_total
+      - max_total
+      - enchantment_amount
+      - affliction_amount
+      - remaining_steps
+      - flashes_this_combat
+      - flashes_this_round
+      - stats.Cards
+    combat_val:
+      - hp
+      - max_hp
+      - block
+      - damage
+      - total_damage
+      - amount
+      - stacks
+      - counter
+      - count
+      - remaining
+      - displayed_block
+      - enchantment_block
+      - effect.amount
+      - round
+      - player_turn_number
+      - floor
+      - row
+      - col
+      - position
+      - x
+      - y
+      - draw_order
+      - min_position
+      - max_position
+      - ascension
+      - stats.Damage
+      - stats.Block
+      - stats.Magic
+      - stats.passive
+      - stats.evoke
+    economy:
+      - gold
+      - price
+      - stats.Gold
+  fields:
+    - hp
+    - max_hp
+    - block
+    - energy
+    - max_energy
+    - gold
+    - stars
+    - floor
+    - act
+    - round
+    - cost
+    - star_cost
+    - base_star_cost
+    - upgrade_level
+    - amount
+    - damage
+    - hits
+    - total_damage
+    - price
+    - count
+    - row
+    - col
+    - ascension
+    - capacity
+    - position
+    - slot
+    - counter
+    - stacks
+    - remaining
+    - replay_count
+    - enchantment_amount
+    - affliction_amount
+    - displayed_block
+    - enchantment_block
+    - instance_plays_this_turn
+    - instance_plays_last_player_turn
+    - remaining_replays
+    - flashes_this_combat
+    - flashes_this_round
+    - remaining_steps
+    - min_position
+    - max_position
+    - min_total
+    - max_total
+    - selected_count
+    - remaining_required
+    - x
+    - y
+    - draw_order
+    - probability
+    - arrow_capacity
+    - available_arrows
+    - hits_from_player_this_turn
+    - hits_from_allies_this_turn
+    - effect.amount
+    - cards_played_this_turn
+    - attacks_played_this_turn
+    - skills_played_this_turn
+    - powers_played_this_turn
+    - cards_discarded_this_turn
+    - cards_exhausted_this_turn
+    - energy_spent_this_turn
+    - stars_gained_this_turn
+    - orbs_channeled_this_combat
+    - melody_wah_this_turn
+    - melody_cho_this_turn
+    - melody_ki_this_turn
+    - unblocked_hits_this_turn
+    - unblocked_hits_last_player_turn
+    - hp_loss_events_this_combat
+    - player_turn_number
+
+kinds:
+  - player
+  - combat
+  - enemy
+  - summon
+  - map_node
+  - relic
+  - potion
+  - orb
+  - orb_slots
+  - power
+  - intent
+  - event
+  - event_state
+  - event_option
+  - rest_option
+  - reward
+  - reward_alternative
+  - shop_item
+  - bundle
+  - displayed_variable
+  - pile_summary
+  - card
+  - selection
+  - preview
+  - history_rule
+  - history_probability
+  - tool
+  - board_cell
+  - known_draw_position
+  - previous_intent
+  - effect
+
+flags:
+  - known
+  - revealed
+  - enabled
+  - upgraded
+  - x_cost
+  - stars_x
+  - retain
+  - exhaust_on_next_play
+  - current
+  - visited
+  - quest_marker
+  - complete
+  - order_known
+  - can_finish
+  - can_cancel
+  - order_matters
+  - repetition_allowed
+  - can_skip
+  - counter_visible
+  - lost_hp_this_turn
+  - free_travel
+  - unlimited_travel
+  - turn_end_in_hand
+  - is_melted
+  - needs_attack
+  - needs_skill
+  - needs_power
+  - used
+  - resolving_post_play
+  - history_from_start
+
+enums:
+  zone:
+    - deck
+    - hand
+    - draw_pile
+    - discard_pile
+    - exhaust_pile
+    - play
+    - reward
+    - shop
+    - selection
+    - treasure
+  room_type:
+    - Monster
+    - Elite
+    - RestSite
+    - Shop
+    - Treasure
+    - Event
+    - Unknown
+    - Boss
+    - Ancient
+    - Unassigned
+  rest:
+    - HEAL
+    - SMITH
+    - DIG
+    - LIFT
+    - COOK
+    - CLONE
+    - HATCH
+    - EVOLVE
+    - KINDLE
+    - MEND
+    - RESTORE
+  hp_display:
+    - Normal
+    - InfiniteWithNumbers
+    - InfiniteWithoutNumbers
+  relic_status:
+    - Normal
+    - Active
+    - Disabled
+  enchantment_status:
+    - Normal
+    - Disabled
+  operation:
+    - move
+    - discard
+    - upgrade
+    - enchant
+    - transform
+    - remove
+    - exhaust
+    - unknown
+  source:
+    - discard_pile
+    - hand
+    - deck
+    - unknown
+  destination:
+    - discard_pile
+    - exhaust_pile
+    - hand
+    - deck
+    - removed
+    - unknown
+  history_rule:
+    - question_previous_shop
+  history_probability:
+    - potion_drop
+    - question_room
+  scope:
+    - before_block
+    - Monster
+    - Elite
+    - Boss
+    - Event
+    - shop_allowed:Monster
+    - shop_allowed:Elite
+    - shop_allowed:Treasure
+    - shop_allowed:Shop
+    - shop_allowed:Event
+    - shop_blocked:Monster
+    - shop_blocked:Elite
+    - shop_blocked:Treasure
+    - shop_blocked:Shop
+    - shop_blocked:Event
+    - history_course_this_turn
+    - history_course_last_player_turn
+  hit_scope:
+    - guaranteed
+    - if_hit
+  shop_item:
+    - MerchantCardRemovalEntry
+  reward:
+    - GoldReward
+    - CardReward
+    - PotionReward
+    - RelicReward
+    - SpecialCardReward
+    - CardRemovalReward
+  tool:
+    - Small
+    - Big
+  board_cell:
+    - empty
+    - CrystalSphereCardReward
+    - CrystalSphereRelic
+    - CrystalSpherePotion
+    - CrystalSphereCurse
+    - CrystalSphereGold
+  event_state:
+    - CRYSTAL_SPHERE
+  reward_alternative:
+    - Skip
+    - SACRIFICE
+    - REROLL
+  facing:
+    - Left
+    - Right
+  rider_effect:
+    - None
+    - Sapping
+    - Violence
+    - Choking
+    - Energized
+    - Wisdom
+    - Chaos
+    - Expertise
+    - Curious
+    - Improvement
+  growth_scope:
+    - combat
+    - run
+  melodies:
+    - None
+    - Wah
+    - Cho
+    - Ki
+  intent_origin_slot:
+    - first
+    - second
+    - third
+    - fourth
+    - wriggler1
+    - wriggler2
+    - wriggler3
+    - wriggler4

@@ -12,6 +12,7 @@ struct TwoHot {
 struct Number {
     field: String,
     transform: String,
+    scaled_log_divisor: f64,
     value: Option<u32>,
     zero: Option<u32>,
     unknown: Option<u32>,
@@ -63,6 +64,11 @@ impl Projection {
                     .insert(value.to_owned(), id);
             }
         }
+        let scaled_log_divisor = if v.scaled_log_divisor > 0.0 {
+            v.scaled_log_divisor
+        } else {
+            4.0
+        };
         for (field, transform) in &v.transforms {
             let two_hot = transform.strip_prefix("two_hot:").and_then(|profile| {
                 let anchors = v.anchors.get(profile)?.clone();
@@ -74,6 +80,7 @@ impl Projection {
             let number = Number {
                 field: field.clone(),
                 transform: transform.clone(),
+                scaled_log_divisor,
                 value: v.ids.get(&format!("num:{field}")).copied(),
                 zero: v.ids.get(&format!("state:{field}:zero")).copied(),
                 unknown: v.ids.get(&format!("state:{field}:unknown")).copied(),
@@ -91,8 +98,13 @@ impl Projection {
             for effect in effects {
                 let symbols = effect
                     .iter()
+                    .filter(|(field, _)| field.as_str() != "parameter")
                     .map(|(field, value)| {
-                        let key = format!("effect:{field}:{value}");
+                        let key = if field == "object" {
+                            format!("def:{value}")
+                        } else {
+                            format!("effect:{field}:{value}")
+                        };
                         v.ids
                             .get(&key)
                             .copied()
@@ -129,6 +141,7 @@ impl Default for Rows {
 #[derive(Clone, Copy)]
 enum Reading<'a> {
     Value(&'a Value),
+    Absent,
     Unknown,
     Na,
 }
@@ -169,9 +182,9 @@ impl<'a> Reader<'a> {
             return Reading::Unknown;
         }
         match raw {
-            None => Reading::Na,
+            None => Reading::Absent,
             Some(x) => match x.get("value").unwrap_or(x) {
-                Value::Null => Reading::Unknown,
+                Value::Null => Reading::Absent,
                 value => Reading::Value(value),
             },
         }
@@ -184,7 +197,29 @@ fn visible(e: &Entity) -> bool {
         .all(|&k| e.get(k) != Some(&Value::Bool(false)))
 }
 
-fn stat<'a>(
+fn stat_entity<'a>(
+    e: &Reader,
+    stats: &Reader<'a>,
+    name: &str,
+    field: &str,
+    raw: Option<&'a Value>,
+) -> Reading<'a> {
+    if masked(e.applicable, field) {
+        return Reading::Na;
+    }
+    if masked(e.known, field) {
+        return Reading::Unknown;
+    }
+    if raw.is_none() || !visible(stats.entity) {
+        return Reading::Absent;
+    }
+    match stats.read(name, raw) {
+        Reading::Value(x) if !x.is_number() => Reading::Absent,
+        reading => reading,
+    }
+}
+
+fn stat_effect<'a>(
     e: &Reader,
     stats: &Reader<'a>,
     name: &str,
@@ -198,6 +233,7 @@ fn stat<'a>(
         return Reading::Unknown;
     }
     match stats.read(name, raw) {
+        Reading::Absent => Reading::Unknown,
         Reading::Value(x) if !x.is_number() => Reading::Unknown,
         reading => reading,
     }
@@ -273,6 +309,7 @@ impl Rows {
             Ok(())
         };
         let x = match reading {
+            Reading::Absent => return Ok(()),
             Reading::Na => return state(self, number.na, "na"),
             Reading::Unknown => return state(self, number.unknown, "unknown"),
             Reading::Value(value) => value
@@ -326,7 +363,7 @@ impl Rows {
         let weight = match transform.as_str() {
             "linear" => x,
             "signed_log" => x.signum() * x.abs().ln_1p(),
-            "scaled_signed_log" => x.signum() * x.abs().ln_1p() / 4.0,
+            "scaled_signed_log" => x.signum() * x.abs().ln_1p() / number.scaled_log_divisor,
             _ => return Err(format!("Unknown transform {transform} for {field}")),
         } as f32;
         if !weight.is_finite() {
@@ -385,7 +422,14 @@ impl Rows {
         let reader = Reader::new(e);
         if shown && kind == "card" {
             if let Some(cost) = p.numbers.get("cost") {
-                self.number(cost, reader.get("cost"))?;
+                let reading = match reader.get("cost") {
+                    Reading::Absent => match e.get("cost") {
+                        None => Reading::Na,
+                        Some(_) => Reading::Unknown,
+                    },
+                    other => other,
+                };
+                self.number(cost, reading)?;
             }
         }
         for (field, raw) in e {
@@ -435,13 +479,15 @@ impl Rows {
                             if let Some(number) = p.stats.get(name) {
                                 self.number(
                                     number,
-                                    stat(&reader, &values, name, &number.field, Some(value)),
+                                    stat_entity(&reader, &values, name, &number.field, Some(value)),
                                 )?;
                             }
                         }
                     }
                 }
                 _ if v.categories.contains(field) => match read() {
+                    Reading::Absent | Reading::Na => (),
+                    Reading::Unknown => self.category(p, field, "?"),
                     Reading::Value(Value::String(s)) => self.category(p, field, s),
                     Reading::Value(Value::Bool(b)) => {
                         self.category(p, field, if *b { "true" } else { "false" })
@@ -451,8 +497,17 @@ impl Rows {
                             self.category(p, field, s);
                         }
                     }
-                    _ => self.category(p, field, "?"),
+                    Reading::Value(_) => self.category(p, field, "?"),
                 },
+                ("enemy" | "summon", "hp" | "max_hp") => {
+                    if let Some(number) = p.numbers.get(field) {
+                        let reading = match read() {
+                            Reading::Absent => Reading::Unknown,
+                            other => other,
+                        };
+                        self.number(number, reading)?;
+                    }
+                }
                 _ if !field.contains('.') => {
                     if let Some(number) = p.numbers.get(field) {
                         self.number(number, read())?;
@@ -493,7 +548,9 @@ impl Rows {
             }
             if let (Some((name, field)), Some(number)) = (&effect.parameter, amount) {
                 let reading = match &stats {
-                    Some(values) => stat(&reader, values, name, field, values.entity.get(name)),
+                    Some(values) => {
+                        stat_effect(&reader, values, name, field, values.entity.get(name))
+                    }
                     _ => Reading::Unknown,
                 };
                 self.number(number, reading)?;
@@ -649,9 +706,10 @@ mod tests {
     fn effect_parameters_follow_their_own_public_fields() {
         let mut v = vocabulary(&[
             "effect:operation:damage",
-            "effect:parameter:Damage",
             "effect:operation:apply_power",
-            "effect:parameter:VulnerablePower",
+            "def:POWER.VULNERABLE_POWER",
+            "effect:operation:draw",
+            "effect:condition:enemy_intends_attack",
             "num:effect.amount",
             "state:effect.amount:unknown",
         ]);
@@ -666,32 +724,81 @@ mod tests {
                 .into(),
                 [
                     ("operation".into(), "apply_power".into()),
+                    ("object".into(), "POWER.VULNERABLE_POWER".into()),
                     ("parameter".into(), "VulnerablePower".into()),
+                ]
+                .into(),
+                [
+                    ("operation".into(), "draw".into()),
+                    ("condition".into(), "enemy_intends_attack".into()),
                 ]
                 .into(),
             ],
         );
         let mut e = json!({"entity_type":"card","content_id":"CARD.BASH","stats":{"Damage":8,"VulnerablePower":2}});
         let mut rows = Rows::default();
-        assert_eq!(rows.effects(&v, e.as_object().unwrap()).unwrap(), 2);
+        assert_eq!(rows.effects(&v, e.as_object().unwrap()).unwrap(), 3);
         e["stats"] = json!({"Damage":2,"VulnerablePower":8});
         rows.effects(&v, e.as_object().unwrap()).unwrap();
-        assert_eq!(rows.offsets, [0, 3, 6, 9, 12]);
-        assert_eq!(rows.indices, [0, 1, 4, 2, 3, 4, 0, 1, 4, 2, 3, 4]);
+        assert_eq!(rows.offsets, [0, 2, 5, 7, 9, 12, 14]);
+        // Row 0: damage + amount(8); Row 1: apply_power + def:VULNERABLE + amount(2); Row 2: parameterless draw + condition
+        assert_eq!(rows.indices, [0, 5, 2, 1, 5, 4, 3, 0, 5, 2, 1, 5, 4, 3]);
         assert_eq!(
             rows.weights,
-            [1., 1., 8., 1., 1., 2., 1., 1., 2., 1., 1., 8.]
+            [1., 8., 1., 1., 2., 1., 1., 1., 2., 1., 1., 8., 1., 1.]
         );
         e["known_masks"] = json!({"stats.Damage":false});
         rows.effects(&v, e.as_object().unwrap()).unwrap();
-        assert_eq!(rows.indices[12..], [0, 1, 5, 2, 3, 4]);
+        assert_eq!(rows.indices[14..], [0, 6, 2, 1, 5, 4, 3]);
         e["stats"] = json!({"Damage":[9,1]});
         e["known_masks"] = json!({});
         rows.effects(&v, e.as_object().unwrap()).unwrap();
-        assert_eq!(rows.indices[18..], [0, 1, 5, 2, 3, 5]);
+        assert_eq!(rows.indices[21..], [0, 6, 2, 1, 6, 4, 3]);
         e["revealed"] = json!(false);
         assert_eq!(rows.effects(&v, e.as_object().unwrap()).unwrap(), 0);
-        assert_eq!(rows.offsets.len(), 9);
+        assert_eq!(rows.offsets.len(), 13);
+    }
+
+    #[test]
+    fn absent_null_fields_emit_nothing_while_masked_fields_emit_unknown() {
+        let mut v = vocabulary(&[
+            "kind:card",
+            "kind:player",
+            "kind:enemy",
+            "state:cost:unknown",
+            "state:hp:unknown",
+            "cat:lost_hp_this_turn:?",
+        ]);
+        v.categories.insert("lost_hp_this_turn".into());
+        for field in ["cost", "hp", "affliction_amount", "enchantment_amount", "energy"] {
+            v.transforms.insert(field.into(), "linear".into());
+        }
+        let mut rows = Rows::default();
+        // Normal card with null affliction/enchantment amounts emits ONLY kind:card + state:cost:unknown (cost: null)
+        let card = json!({
+            "entity_type": "card",
+            "cost": null,
+            "affliction_amount": null,
+            "enchantment_amount": null
+        });
+        rows.entity(&v, card.as_object().unwrap()).unwrap();
+        assert_eq!(&rows.indices[0..rows.offsets[1] as usize], &[0, 3]);
+
+        // Out-of-combat player with null energy & lost_hp_this_turn emits ONLY kind:player
+        let player = json!({"entity_type": "player", "energy": null, "lost_hp_this_turn": null});
+        rows.entity(&v, player.as_object().unwrap()).unwrap();
+        assert_eq!(
+            &rows.indices[rows.offsets[1] as usize..rows.offsets[2] as usize],
+            &[1]
+        );
+
+        // Beaten sentinel enemy with hp: null emits kind:enemy + state:hp:unknown
+        let enemy = json!({"entity_type": "enemy", "hp": null});
+        rows.entity(&v, enemy.as_object().unwrap()).unwrap();
+        assert_eq!(
+            &rows.indices[rows.offsets[2] as usize..rows.offsets[3] as usize],
+            &[2, 4]
+        );
     }
 
     #[test]

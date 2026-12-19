@@ -18,9 +18,10 @@ RELEASE = FORK / "target/campaign/release"
 def vocabulary(path: Path) -> str:
     from autospire.engine.mechanism_review import reviewed_effects
     from autospire.engine.training_vocabulary import compile_vocabulary, native_catalog
+    from autospire.engine.vocab_policy import load_vocab_policy
 
     lib = ctypes.CDLL(str(RELEASE / ("libspire_native.dylib" if platform.system() == "Darwin" else "libspire_native.so")))
-    plan = compile_vocabulary(native_catalog(lib, FORK), reviewed_effects(ROOT))
+    plan = compile_vocabulary(native_catalog(lib, FORK), reviewed_effects(ROOT), load_vocab_policy(ROOT))
     path.write_bytes(plan.payload)
     return plan.vocabulary_id
 

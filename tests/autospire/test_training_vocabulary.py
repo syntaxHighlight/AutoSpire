@@ -10,6 +10,7 @@ from autospire.engine.native_rollout import NativeRollout
 from autospire.engine.native_rollout import install as install_rollout
 from autospire.engine.rust_session import _library_filename, _load_rust_library
 from autospire.engine.training_vocabulary import InstalledVocabulary, compile_vocabulary, native_catalog
+from autospire.engine.vocab_policy import load_vocab_policy
 from autospire.recipes import DecisionRecipes, RecipeRelation
 from autospire.representation.scene_layout import LEAF_FOLD_KINDS, scene_layout
 from autospire.representation.symbols import NATIVE_OPERATIONS, OPERATIONS, RELATIONS, ROLES
@@ -31,18 +32,19 @@ def test_plan_binds_semantics_not_source_order(monkeypatch: pytest.MonkeyPatch) 
     lib = _load_rust_library(str(LIB))
     catalog = native_catalog(lib, FORK)
     effects = reviewed_effects(ROOT)
-    plan = compile_vocabulary(catalog, effects)
+    policy = load_vocab_policy(ROOT)
+    plan = compile_vocabulary(catalog, effects, policy)
     catalog["definitions"].reverse()
-    assert plan == compile_vocabulary(catalog, dict(reversed(effects.items())))
+    assert plan == compile_vocabulary(catalog, dict(reversed(effects.items())), policy)
     with monkeypatch.context() as patch:
         patch.setitem(NATIVE_OPERATIONS, "CANCEL", "finish_selection")
-        assert plan.vocabulary_id != compile_vocabulary(catalog, effects).vocabulary_id
-    changed = compile_vocabulary(catalog, effects, transforms={"cost": "linear"})
+        assert plan.vocabulary_id != compile_vocabulary(catalog, effects, policy).vocabulary_id
+    changed = compile_vocabulary(catalog, effects, policy, transforms={"cost": "linear"})
     assert changed.vocabulary_id != plan.vocabulary_id
     effects["CARD.BASH"][0]["parameter"] = "VulnerablePower"
-    assert compile_vocabulary(catalog, effects).vocabulary_id != plan.vocabulary_id
+    assert compile_vocabulary(catalog, effects, policy).vocabulary_id != plan.vocabulary_id
     with pytest.raises(ValueError, match="ruleset"):
-        InstalledVocabulary(lib, compile_vocabulary({**catalog, "rules": "different"}, effects))
+        InstalledVocabulary(lib, compile_vocabulary({**catalog, "rules": "different"}, effects, policy))
 
 
 def test_native_fields_preserve_distinct_public_facts(installed: InstalledVocabulary) -> None:
@@ -171,31 +173,45 @@ def test_tier1_enums_and_fields_avoid_unknown_fallbacks(installed: InstalledVoca
         "used": True, "facing": "Right", "saved_card": {"content_id": "CARD.BASH"},
     })
 
-    # 7. Dead legacy & unreachable state/template symbols removed
+    # 7. Dead legacy & unreachable state/template symbols removed; effects reuse def:* and drop parameter:*
     assert not any(d.startswith("ACT.") for d in installed.definitions)
     assert len(OPERATIONS) == 20
     assert len(ROLES) == 6
     assert len(RELATIONS) == 19
     assert len(LEAF_FOLD_KINDS) == 4
-    assert "state:cost:na" in ids and "state:hp:na" not in ids
-    assert "state:cost:unknown" in ids and "state:hp:unknown" in ids
+    assert {k for k in ids if k.startswith("state:") and k.endswith(":na")} == {"state:cost:na"}
+    assert {k for k in ids if k.startswith("state:") and k.endswith(":unknown")} == {
+        "state:cost:unknown", "state:hp:unknown", "state:max_hp:unknown",
+        "state:counter:unknown", "state:effect.amount:unknown",
+    }
     assert "cat:available:true" not in ids and "cat:playable:true" not in ids and "cat:zone:offer" not in ids
+    assert not any(k.startswith("effect:object:") or k.startswith("effect:parameter:") for k in ids)
+    bash_rows = installed.inspect({"entity_type": "card", "content_id": "CARD.BASH", "cost": 2, "stats": {"Damage": 8, "VulnerablePower": 2}})
+    apply_row = bash_rows.indices[int(bash_rows.offsets[2]):int(bash_rows.offsets[3])]
+    assert ids["def:POWER.VULNERABLE_POWER"] in set(apply_row.tolist())
 
 
 def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: InstalledVocabulary) -> None:
     install_rollout(installed.lib)
     inv = {v: k for k, v in json.loads(installed.plan.payload)["ids"].items()}
-    allowed_masked = {
-        "cat:lost_hp_this_turn:?",
+    allowed_masked_cats = {
         "cat:order_matters:?",
         "cat:operation:?",
         "cat:source:?",
         "cat:destination:?",
     }
+    allowed_unknown_states = {
+        "state:cost:unknown",
+        "state:hp:unknown",
+        "state:max_hp:unknown",
+        "state:counter:unknown",
+        "state:effect.amount:unknown",
+    }
     chars = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
     starts = [(c, f"vocab-audit-test-{c}-{i}", 0) for c in chars for i in range(2)]
     rng = np.random.default_rng(123)
-    unexpected: set[str] = set()
+    unexpected_cats: set[str] = set()
+    unexpected_unknowns: set[str] = set()
     rollout = NativeRollout(
         installed, starts, workers=2, privileged=True,
         timeout_ms=10000, max_steps=80, retries=0, capacity=6,
@@ -207,21 +223,26 @@ def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: In
                 break
             submit_roots, submit_samples = [], []
             for root in roots:
+                if root.failure and root.failure != "budget":
+                    raise AssertionError(f"Unexpected rollout failure: {root.failure}")
                 if root.failure or root.view.outcome:
                     continue
                 decision = root.decision()
                 for part in decision.entities.parts:
                     for sid in np.asarray(part.indices).tolist():
                         sym = inv[sid]
-                        if sym.startswith("cat:") and sym.endswith(":?") and sym not in allowed_masked:
-                            unexpected.add(sym)
+                        if sym.startswith("cat:") and sym.endswith(":?") and sym not in allowed_masked_cats:
+                            unexpected_cats.add(sym)
+                        elif sym.startswith("state:") and sym.endswith(":unknown") and sym not in allowed_unknown_states:
+                            unexpected_unknowns.add(sym)
                 submit_roots.append(root)
                 submit_samples.append((int(rng.integers(0, len(decision.routes.actions))), 0.0))
             if submit_roots:
                 rollout.submit(submit_roots, submit_samples)
     finally:
         rollout.close()
-    assert unexpected == set(), f"Unexpected unknown category fallbacks: {sorted(unexpected)}"
+    assert unexpected_cats == set(), f"Unexpected unknown category fallbacks: {sorted(unexpected_cats)}"
+    assert unexpected_unknowns == set(), f"Unexpected state:*:unknown fallbacks: {sorted(unexpected_unknowns)}"
 
 
 def test_stratified_two_hot_and_scaled_signed_log_numeric_encoding(installed: InstalledVocabulary) -> None:
