@@ -5,11 +5,10 @@ from dataclasses import replace
 from random import Random
 from struct import pack
 
+import numpy as np
 import pytest
-from protobuf import Oneof
 
-from autospire import public_decision_pb as wire
-from autospire.recipes import DecisionRecipes
+from autospire.recipes import DecisionRecipes, RecipeAction, RecipeOperand, RecipeRelation, RecipeRoutes, RecipeRows
 from autospire.representation.packing import scene_capacity
 from autospire.representation.planning import PlanningCounts, RecipeDecisionWork, decision_columns, work_columns
 from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
@@ -263,23 +262,20 @@ def test_plan_batches_matches_bruteforce_oracle_on_small_random_tables() -> None
         ) == _solve_plan_bruteforce(candidates, budget_bytes), (case, budget_bytes, candidates)
 
 
-def _rows(*ids: int) -> wire.RecipeRows:
-    return wire.RecipeRows(
-        row_count=len(ids),
-        offsets_u32=pack(f"<{len(ids) + 1}I", *range(len(ids) + 1)),
-        indices_u32=pack(f"<{len(ids)}I", *ids),
+def _rows(*ids: int) -> RecipeRows:
+    return RecipeRows(
+        len(ids),
+        np.arange(len(ids) + 1, dtype=np.uint32),
+        np.array(ids, dtype=np.uint32),
+        None,
     )
 
 
 def _decode(
-    entities: wire.RecipeRows, routes: wire.RecipeRouteDomain, *relations: wire.RecipeRelation,
+    entities: RecipeRows, routes: RecipeRoutes, *relations: RecipeRelation,
     sections: Sequence[tuple[str, int]] = (),
 ) -> DecisionRecipes:
-    frame = wire.DecisionRecipes(revision="decision", vocabulary_id="test", entities=entities,
-                                 relations=list(relations), routes=routes,
-                                 sections=[wire.RecipeSection(collection=name, count=count) for name, count in sections])
-    return DecisionRecipes.from_wire(wire.DecisionRecipes.from_binary(frame.to_binary()),
-                                     revision="decision", table_size=8)
+    return DecisionRecipes("decision", entities, tuple(sections), tuple(relations), routes)
 
 
 def test_planning_record_matches_rust_sentinels_and_expands_all_work_columns() -> None:
@@ -320,7 +316,7 @@ def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_bounda
 
     device = default_device()
     model = RecipePolicy(8, 16, operations=("end",), roles=(), heads=2).to(device)
-    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")])
+    routes = RecipeRoutes((RecipeAction("end", 0, ()),))
     frames = [_decode(_rows(*(0,) * length), routes) for length in (254, 255)]
     prepared = [model.prepare_decision(frame) for frame in frames]
     steps = [RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), item, after=frame)
@@ -341,14 +337,14 @@ def test_successor_scene_estimate_matches_root_operands() -> None:
     from autospire.torch_model.recipe_policy import RecipePolicy
     from kernels.torch_device import default_device
 
-    operands = [wire.RecipeActionOperand(role="arg", value=Oneof(field="row", value=1)),
-                wire.RecipeActionOperand(role="arg", value=Oneof(field="scalar", value=3)),
-                wire.RecipeActionOperand(role="arg", value=Oneof(field="category", value="preview"))]
-    decision = _decode(_rows(*(0,) * 28), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="use"),
-        wire.RecipeActionRoute(operation="use", command_ordinal=1, operands=operands[:1]),
-        wire.RecipeActionRoute(operation="use", command_ordinal=2, operands=operands),
-    ]))
+    operands = (RecipeOperand("arg", "row", 1),
+                RecipeOperand("arg", "scalar", 3),
+                RecipeOperand("arg", "category", "preview"))
+    decision = _decode(_rows(*(0,) * 28), RecipeRoutes((
+        RecipeAction("use", 0, ()),
+        RecipeAction("use", 1, operands[:1]),
+        RecipeAction("use", 2, operands),
+    )))
     device = default_device()
     model = RecipePolicy(8, 16, operations=("use",), roles=("arg",), categories=("preview",), heads=2).to(device)
     targets = RecipeTargets((0,), decision.entities, (0,))
@@ -384,8 +380,8 @@ def test_mingru_history_budget_admits_heavy_prefix_and_rejects_larger_one() -> N
     from autospire.training.rloo import RLOOError, _Episode, _plan_recipe_update
     from kernels.torch_device import default_device
 
-    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait"),
-                                           wire.RecipeActionRoute(operation="wait", command_ordinal=1)])
+    routes = RecipeRoutes((RecipeAction("wait", 0, ()),
+                           RecipeAction("wait", 1, ())))
     before = _decode(_rows(*(1,) * 32), routes)
     after = _decode(_rows(*((2,) * 16 + (1,) * 16)), routes)
     step = RecipeStep(before, 0, RecipeTargets((), after.entities, ()), after=after)
@@ -431,7 +427,7 @@ def test_single_pass_planner_packs_character_experts_and_scales_with_budget(monk
     assert memory.triton_attention
 
     monkeypatch.setattr(RecipePolicy, "has_character_experts", property(lambda self: True))
-    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait", command_ordinal=i) for i in range(5)])
+    routes = RecipeRoutes(tuple(RecipeAction("wait", i, ()) for i in range(5)))
     frame = _decode(_rows(*(1,) * 52), routes)
     targets = RecipeTargets(tuple(range(52)), frame.entities, tuple(range(52)))
     private = CriticInputs(frame.revision, None, None, None, None, None)
@@ -481,7 +477,7 @@ def test_history_layout_reuses_pooling_plan_and_device_indices(monkeypatch: pyte
     from kernels.torch_device import default_device
 
     model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2).to(default_device())
-    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")])
+    routes = RecipeRoutes((RecipeAction("wait", 0, ()),))
     before, after = (_decode(_rows(1, row), routes) for row in (2, 3))
     step = RecipeStep(before, 0, RecipeTargets((), after.entities, ()), after=after)
     prepared = model.prepare_history_batch((((step,), 1), ((), 0)))
@@ -511,7 +507,7 @@ def test_visible_round_capacity_only_limits_frozen_batches() -> None:
 
     model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2, history_slots=2)
     memory = model.training_memory(0, 0)
-    frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")]))
+    frame = _decode(_rows(0, 1, 2), RecipeRoutes((RecipeAction("wait", 0, ()),)))
     step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
     private = CriticInputs(frame.revision, None, None, None, None, None)
     episode = _Episode(
@@ -545,7 +541,7 @@ def test_forced_value_steps_keep_exact_joint_and_frozen_budget_cuts() -> None:
 
     model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2, history_slots=2)
     memory = RecipeTrainingMemory(0, 0, 16, 2, 1, 32, 4, 2, 1, True, critic_layers=1)
-    frame = _decode(_rows(*(1,) * 30), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")]))
+    frame = _decode(_rows(*(1,) * 30), RecipeRoutes((RecipeAction("wait", 0, ()),)))
     step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
     private = CriticInputs(frame.revision, None, np.arange(2, dtype=np.uint32), None, None, None)
     episode = _Episode(
@@ -591,7 +587,7 @@ def test_round_planner_maps_sparse_mixed_experts_and_private_counts(monkeypatch:
 
     model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2, history_slots=2)
     monkeypatch.setattr(RecipePolicy, "has_character_experts", property(lambda self: True))
-    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")])
+    routes = RecipeRoutes((RecipeAction("wait", 0, ()),))
     frame = _decode(_rows(0, 1, 2), routes)
     steps = tuple(
         RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame, character=name)
@@ -679,7 +675,7 @@ def test_settled_columns_relocate_mixed_operands_and_interleaved_observations() 
     symbols = dict(operation_ids={"move": 0, "wait": 1}, role_ids={"target": 2, "source": 1, "rank": 3, "kind": 4},
                    category_ids={"card": 7})
     first, last = (
-        replace(_decode(_rows(*ids), wire.RecipeRouteDomain()), routes=RecipeRoutes(moves),
+        replace(_decode(_rows(*ids), RecipeRoutes(())), routes=RecipeRoutes(moves),
                 sections=(("player", 1), ("hand", len(ids) - 1)))
         for ids in ((1, 2), (1, 3, 4))
     )
@@ -703,7 +699,7 @@ def test_calibrated_history_graph_reuses_forward_and_preserves_vjp() -> None:
     from autospire.training.rloo import _CohortAdjoint, _Episode, _plan_recipe_update
 
     model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2)
-    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")])
+    routes = RecipeRoutes((RecipeAction("wait", 0, ()),))
     before, after = (_decode(_rows(1, row), routes) for row in (2, 3))
     step = RecipeStep(before, 0, RecipeTargets((), after.entities, ()), after=after)
     episode = _Episode(0, (step, step), (False, True), (False, False), (0., 0.), 1., 1., True)

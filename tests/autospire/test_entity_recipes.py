@@ -1,325 +1,126 @@
 from __future__ import annotations
 
-from struct import pack
-
 import numpy as np
 import pytest
-from protobuf import Oneof
 
-from autospire import public_decision_pb as wire
 from autospire.recipes import (
     DecisionRecipes,
-    RecipeError,
+    RecipeAction,
+    RecipeOperand,
+    RecipeRelation,
+    RecipeRoutes,
     RecipeRows,
     SegmentedRecipeRows,
+    _borrow_rows,
 )
 
 
-def _wire_rows(
-    offsets: tuple[int, ...], indices: tuple[int, ...] = (), coefficients: tuple[float, ...] | None = None,
-    *, offsets_narrow: bool = False, indices_narrow: bool = False, positions: tuple[int, ...] | None = None,
-) -> wire.RecipeRows:
-    offset_data = pack(f"<{len(offsets)}{'H' if offsets_narrow else 'I'}", *offsets)
-    index_data = pack(f"<{len(indices)}{'H' if indices_narrow else 'I'}", *indices)
-    return wire.RecipeRows(
+def _rows(
+    offsets: tuple[int, ...],
+    indices: tuple[int, ...] = (),
+    coefficients: tuple[float, ...] | None = None,
+    *,
+    offsets_narrow: bool = False,
+    indices_narrow: bool = False,
+    positions: tuple[int, ...] | None = None,
+) -> RecipeRows:
+    return RecipeRows(
         row_count=len(offsets) - 1,
-        offsets_u32=b"" if offsets_narrow else offset_data,
-        indices_u32=b"" if indices_narrow else index_data,
-        coefficients_f32=None if coefficients is None else pack(f"<{len(coefficients)}f", *coefficients),
-        offsets_u16=offset_data if offsets_narrow else None,
-        indices_u16=index_data if indices_narrow else None,
-        coefficient_positions_u32=None if positions is None else pack(f"<{len(positions)}I", *positions),
+        offsets=np.array(offsets, dtype=np.uint16) if offsets_narrow else np.array(offsets, dtype=np.uint32),
+        indices=np.array(indices, dtype=np.uint16) if indices_narrow else np.array(indices, dtype=np.uint32),
+        coefficients=None if coefficients is None else np.array(coefficients, dtype=np.float32),
+        coefficient_positions=None if positions is None else np.array(positions, dtype=np.uint32),
     )
 
 
-def test_recipe_rows_borrow_read_only_wire_buffers() -> None:
-    frame = _wire_rows((0, 3, 3, 4), (65536, 0, 65536, 3), (0.5, 1.0, -2.0, 0.0))
-    wire_rows = wire.RecipeRows.from_binary(frame.to_binary())
-    rows = RecipeRows.from_wire(wire_rows, 65537)
-
-    assert rows.row_count == 3
-    for decoded, buffer in ((rows.offsets, wire_rows.offsets_u32), (rows.indices, wire_rows.indices_u32),
-                            (rows.coefficients, wire_rows.coefficients_f32)):
-        assert decoded is not None
-        assert decoded.base is buffer
-        assert not decoded.flags.writeable
-    assert rows.offsets.tolist() == [0, 3, 3, 4]
-    assert rows.indices.tolist() == [65536, 0, 65536, 3]
-    assert rows.coefficients is not None
-    assert rows.coefficients.tolist() == [0.5, 1.0, -2.0, 0.0]
-
-    wire_rows.indices_u32 = pack("<I", 9)
-    assert rows.indices.tolist() == [65536, 0, 65536, 3]
-    implicit = _wire_rows((0,))
-    explicit = _wire_rows((0,), (), ())
-    assert RecipeRows.from_wire(wire.RecipeRows.from_binary(implicit.to_binary()), 1).coefficients is None
-    explicit_coefficients = RecipeRows.from_wire(wire.RecipeRows.from_binary(explicit.to_binary()), 1).coefficients
-    assert explicit_coefficients is not None and explicit_coefficients.size == 0
-
-
-@pytest.mark.parametrize(("offsets", "indices", "coefficients", "error"), [
-    (b"\x00" * 12, b"", None, "offset length"),
-    (b"\x00" * 16, b"\x00", None, "partial item"),
-    (pack("<4I", 1, 1, 2, 2), pack("<2I", 0, 1), None, "offsets must span"),
-    (pack("<4I", 0, 3, 1, 2), pack("<2I", 0, 1), None, "nondecreasing"),
-    (pack("<4I", 0, 1, 2, 2), pack("<I", 0), None, "offsets must span"),
-    (pack("<4I", 0, 1, 1, 1), pack("<I", 2), None, "outside the embedding table"),
-    (pack("<4I", 0, 1, 1, 1), pack("<I", 0), b"", "coefficient length"),
-    (pack("<4I", 0, 1, 1, 1), pack("<I", 0), pack("<f", float("nan")), "finite"),
-    (pack("<4I", 0, 1, 1, 1), pack("<I", 0), pack("<f", float("inf")), "finite"),
-])
-def test_recipe_rows_reject_invalid_wire_columns(
-    offsets: bytes, indices: bytes, coefficients: bytes | None, error: str,
-) -> None:
-    rows = wire.RecipeRows(row_count=3, offsets_u32=offsets, indices_u32=indices, coefficients_f32=coefficients)
-    with pytest.raises(RecipeError, match=error):
-        RecipeRows.from_wire(rows, 2)
-
-
-@pytest.mark.parametrize(("offsets_narrow", "indices_narrow"), [(True, False), (False, True), (True, True)])
-def test_packed_recipe_rows_borrow_independent_unsigned_widths_and_sparse_coefficients(
+@pytest.mark.parametrize(("offsets_narrow", "indices_narrow"), [(False, False), (True, False), (False, True), (True, True)])
+def test_recipe_rows_slice_preserves_independent_widths_and_sparse_coefficients(
     offsets_narrow: bool, indices_narrow: bool,
 ) -> None:
     index = 65535 if indices_narrow else 65536
-    original = _wire_rows((0, 1, 3), (index, 0, 1), (0.0, -1.5), offsets_narrow=offsets_narrow,
-                          indices_narrow=indices_narrow, positions=(0, 2))
-    message = wire.RecipeRows.from_binary(original.to_binary())
-    rows = RecipeRows.from_wire(message, index + 1)
+    rows = _rows(
+        (0, 1, 3, 3, 4), (index, 0, 1, 2), (0.0, -1.5),
+        offsets_narrow=offsets_narrow, indices_narrow=indices_narrow, positions=(0, 2),
+    )
+    assert rows.parts == (rows,)
+    assert rows._slice(0, rows.row_count) is rows
 
-    assert rows.indices.dtype == (np.uint16 if indices_narrow else np.uint32)
-    assert rows.offsets.dtype == (np.uint16 if offsets_narrow else np.uint32)
-    assert rows.indices.tolist() == [index, 0, 1]
-    assert rows.offsets.tolist() == [0, 1, 3]
-    assert rows.coefficients is not None and rows.coefficients.tolist() == [0.0, -1.5]
-    assert rows.coefficient_positions is not None and rows.coefficient_positions.tolist() == [0, 2]
-    for column, source in (
-        (rows.offsets, message.offsets_u16 if offsets_narrow else message.offsets_u32),
-        (rows.indices, message.indices_u16 if indices_narrow else message.indices_u32),
-        (rows.coefficients, message.coefficients_f32),
-        (rows.coefficient_positions, message.coefficient_positions_u32),
+    middle = rows._slice(1, 3)
+    assert middle.row_count == 2
+    assert middle.offsets.dtype == (np.uint16 if offsets_narrow else np.uint32)
+    assert middle.indices.dtype == (np.uint16 if indices_narrow else np.uint32)
+    assert middle.offsets.tolist() == [1, 3, 3]
+    assert middle.indices.tolist() == [0, 1]
+    assert middle.coefficients is not None and middle.coefficients.tolist() == [-1.5]
+    assert middle.coefficient_positions is not None and middle.coefficient_positions.tolist() == [2]
+    for parent, child in (
+        (rows.offsets, middle.offsets),
+        (rows.indices, middle.indices),
+        (rows.coefficients, middle.coefficients),
+        (rows.coefficient_positions, middle.coefficient_positions),
     ):
-        assert column.base is source and not column.flags.writeable
-
-
-def test_packed_recipe_rows_reject_conflicting_columns_and_partial_items() -> None:
-    row = _wire_rows((0, 1), (0,), offsets_narrow=True, indices_narrow=True)
-    row.offsets_u32 = pack("<2I", 0, 1)
-    with pytest.raises(RecipeError, match="both 16-bit and 32-bit"):
-        RecipeRows.from_wire(row, 1)
-    row.offsets_u32 = b""
-    row.indices_u32 = pack("<I", 0)
-    with pytest.raises(RecipeError, match="both 16-bit and 32-bit"):
-        RecipeRows.from_wire(row, 1)
-    row.indices_u32 = b""
-    row.indices_u16 = b"\x00"
-    with pytest.raises(RecipeError, match="indices have a partial item"):
-        RecipeRows.from_wire(row, 1)
-    row.offsets_u16 = b"\x00"
-    with pytest.raises(RecipeError, match="offset length"):
-        RecipeRows.from_wire(row, 1)
-
-
-@pytest.mark.parametrize(("positions", "coefficients", "error"), [
-    (b"\x00", (0.0,), "positions have a partial item"),
-    (pack("<I", 1), None, "positions require coefficients"),
-    (pack("<I", 1), (), "coefficient length"),
-    (pack("<I", 3), (0.0,), "within the term count"),
-    (pack("<2I", 1, 1), (0.0, -2.0), "strictly increasing"),
-    (pack("<2I", 1, 0), (0.0, -2.0), "strictly increasing"),
-    (pack("<I", 1), (float("nan"),), "finite"),
-    (pack("<I", 1), (1.0,), "nonunit"),
-])
-def test_packed_recipe_rows_reject_invalid_sparse_coefficients(
-    positions: bytes, coefficients: tuple[float, ...] | None, error: str,
-) -> None:
-    row = _wire_rows((0, 3), (0, 1, 2), coefficients, offsets_narrow=True, indices_narrow=True)
-    row.coefficient_positions_u32 = positions
-    with pytest.raises(RecipeError, match=error):
-        RecipeRows.from_wire(row, 3)
-
-
-def test_decision_recipes_bind_identity_and_validate_section_counts() -> None:
-    message = wire.DecisionRecipes(revision="step", vocabulary_id="table", entities=_wire_rows((0, 0)))
-
-    def decode() -> DecisionRecipes:
-        return DecisionRecipes.from_wire(message, revision="step", table_size=2)
-
-    assert decode().sections == ()
-    message.sections = [wire.RecipeSection(collection="first", count=0), wire.RecipeSection(collection="last", count=1)]
-    assert decode().sections == (("first", 0), ("last", 1))
-    message.sections[1].count = 2
-    with pytest.raises(RecipeError, match="section counts"):
-        decode()
-    message.sections[1].collection = "first"
-    with pytest.raises(RecipeError, match="unique nonempty"):
-        decode()
-    message.sections[1].collection = ""
-    with pytest.raises(RecipeError, match="unique nonempty"):
-        decode()
-    message.sections = []
-    message.entities = None
-    with pytest.raises(RecipeError, match="entities are missing"):
-        decode()
-    message.revision = "stale"
-    with pytest.raises(RecipeError, match="revision"):
-        decode()
-
-
-def test_decision_recipes_validate_relation_endpoints_and_preserve_position() -> None:
-    frame = wire.DecisionRecipes(
-        revision="step", vocabulary_id="table", entities=_wire_rows((0, 0, 0)),
-        relations=[
-            wire.RecipeRelation(source=0, target=1, kind="first", position=0),
-            wire.RecipeRelation(source=1, target=0, kind="second"),
-        ],
-    )
-    message = wire.DecisionRecipes.from_binary(frame.to_binary())
-
-    def decode() -> DecisionRecipes:
-        return DecisionRecipes.from_wire(message, revision="step", table_size=2)
-
-    assert [(edge.source, edge.target, edge.kind, edge.position) for edge in decode().relations] == [
-        (0, 1, "first", 0), (1, 0, "second", None),
-    ]
-    message.relations[0].kind = ""
-    with pytest.raises(RecipeError, match="kind is missing"):
-        decode()
-    message.relations[0].kind = "first"
-    message.relations[0].source = 2
-    with pytest.raises(RecipeError, match="endpoint"):
-        decode()
-    message.relations[0].source = 0
-    message.relations[0].target = 2**32 - 1
-    with pytest.raises(RecipeError, match="endpoint"):
-        decode()
-
-
-def _decode_reuse(frame: wire.DecisionRecipes, previous: DecisionRecipes | None = None) -> DecisionRecipes:
-    return DecisionRecipes.from_wire(wire.DecisionRecipes.from_binary(frame.to_binary()), revision=frame.revision,
-                                     table_size=8, previous=previous)
-
-
-def test_topology_reuse_rebases_edges_at_the_original_wire_position() -> None:
-    previous = _decode_reuse(wire.DecisionRecipes(
-        revision="base", vocabulary_id="table", entities=_wire_rows((0, 0, 0)),
-        relations=[wire.RecipeRelation(source=0, target=1, kind="map_child", position=0)],
-    ))
-    message = wire.DecisionRecipes(
-        revision="after", vocabulary_id="table", entities=_wire_rows((0, 0, 0, 0)),
-        sections=[wire.RecipeSection(collection="scene", count=3)],
-        relations=[wire.RecipeRelation(source=0, target=1, kind="context")],
-        base_revision="base",
-        reused_topology=wire.RecipeTopologyReuse(after_start=1, before_start=0, relation_count=1, row_delta=1),
-    )
-    relations = _decode_reuse(message, previous).relations
-    assert [(edge.source, edge.target, edge.kind, edge.position) for edge in relations] == [
-        (0, 1, "context", None), (1, 2, "map_child", 0),
-    ]
-    message.reused_topology.row_delta = -1
-    with pytest.raises(RecipeError, match="Invalid reused"):
-        _decode_reuse(message, previous)
-    message.reused_topology.relation_count = 2
-    with pytest.raises(RecipeError, match="outside the relation rows"):
-        _decode_reuse(message, previous)
-
-
-def _reuse_pair(*, packed: bool = False) -> tuple[DecisionRecipes, wire.DecisionRecipes]:
-    base = _decode_reuse(wire.DecisionRecipes(
-        revision="base", vocabulary_id="table",
-        entities=_wire_rows((0, 1, 3, 3, 4, 5), (0, 1, 2, 3, 4),
-                            (0.5, -1.0, 0.0, 2.0) if packed else (1.0, 0.5, -1.0, 0.0, 2.0),
-                            offsets_narrow=packed, indices_narrow=packed, positions=(1, 2, 3, 4) if packed else None),
-    ))
-    patch = wire.DecisionRecipes(
-        revision="patch", vocabulary_id="table", base_revision="base",
-        entities=_wire_rows((0, 1, 2), (6, 7)), sections=[wire.RecipeSection(collection="rows", count=6)],
-        reused_rows=[wire.RecipeReuse(after_start=1, before_start=1, row_count=2),
-                     wire.RecipeReuse(after_start=4, before_start=3, row_count=2)],
-        relations=[wire.RecipeRelation(source=3, target=5, kind="edge")],
-        routes=wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="select_one", operands=[
-            wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=5)),
-        ])]),
-    )
-    return base, patch
+        assert parent is not None and child is not None
+        assert np.shares_memory(parent, child)
 
 
 @pytest.mark.parametrize("packed", [False, True])
-def test_reused_rows_borrow_leaf_buffers_across_multiple_decisions(packed: bool) -> None:
-    base, patch = _reuse_pair(packed=packed)
-    patched = _decode_reuse(patch, base)
-    assert isinstance(patched.entities, SegmentedRecipeRows)
-    assert patched.entities.row_count == 6
-    assert [part.indices.tolist() for part in patched.entities.parts] == [[6], [1, 2], [7], [3, 4]]
-    assert patched.relations[0].target == 5
-    assert patched.routes is not None
-    assert patched.routes.actions[0].operands[0].value == 5
+def test_segmented_recipe_rows_borrow_leaf_views_across_parts(packed: bool) -> None:
+    base = _rows(
+        (0, 1, 3, 3, 4, 5), (0, 1, 2, 3, 4),
+        (0.5, -1.0, 0.0, 2.0) if packed else (1.0, 0.5, -1.0, 0.0, 2.0),
+        offsets_narrow=packed, indices_narrow=packed, positions=(1, 2, 3, 4) if packed else None,
+    )
+    fresh = _rows((0, 1, 2), (6, 7))
+    segmented = SegmentedRecipeRows(
+        6,
+        (fresh._slice(0, 1), base._slice(1, 3), fresh._slice(1, 2), base._slice(3, 5)),
+    )
+    assert segmented.row_count == 6
+    assert [part.indices.tolist() for part in segmented.parts] == [[6], [1, 2], [7], [3, 4]]
 
-    original, = base.entities.parts
-    weighted = patched.entities.parts[1]
+    weighted = segmented.parts[1]
     assert weighted.offsets.tolist() == [1, 3, 3]
-    assert original.coefficients is not None and weighted.coefficients is not None
-    for parent, child in ((original.indices, weighted.indices), (original.offsets, weighted.offsets),
-                          (original.coefficients, weighted.coefficients)):
+    assert base.coefficients is not None and weighted.coefficients is not None
+    for parent, child in ((base.indices, weighted.indices), (base.offsets, weighted.offsets),
+                          (base.coefficients, weighted.coefficients)):
         assert np.shares_memory(parent, child)
-        assert not child.flags.writeable
-    assert patched.entities.parts[0].indices.base is patched.entities.parts[2].indices.base
+    assert segmented.parts[0].indices.base is segmented.parts[2].indices.base
 
-    third = _decode_reuse(wire.DecisionRecipes(
-        revision="third", vocabulary_id="table", base_revision="patch", entities=_wire_rows((0, 1), (5,)),
-        sections=[wire.RecipeSection(collection="rows", count=4)],
-        reused_rows=[wire.RecipeReuse(after_start=0, before_start=2, row_count=3)],
-    ), patched)
-    assert isinstance(third.entities, SegmentedRecipeRows)
-    assert third.entities.parts[1] is patched.entities.parts[2]
-    del base, patched
-    assert [part.indices.tolist() for part in third.entities.parts] == [[], [7], [3], [5]]
-    assert [part.offsets.tolist() for part in third.entities.parts] == [[3, 3], [1, 2], [3, 4], [0, 1]]
-    assert third.entities.parts[2].coefficients is not None
-    assert third.entities.parts[2].coefficients.tolist() == [0.0]
+    borrowed = tuple(_borrow_rows(segmented, 2, 5))
+    assert borrowed[1] is segmented.parts[2]
+    assert [part.indices.tolist() for part in borrowed] == [[], [7], [3]]
+    assert [part.offsets.tolist() for part in borrowed] == [[3, 3], [1, 2], [3, 4]]
+    assert borrowed[2].coefficients is not None
+    assert borrowed[2].coefficients.tolist() == [0.0]
     if packed:
-        assert original.coefficient_positions is not None and weighted.coefficient_positions is not None
-        assert np.shares_memory(original.coefficient_positions, weighted.coefficient_positions)
+        assert base.coefficient_positions is not None and weighted.coefficient_positions is not None
+        assert np.shares_memory(base.coefficient_positions, weighted.coefficient_positions)
         assert weighted.coefficient_positions.tolist() == [1, 2]
-        assert third.entities.parts[2].coefficient_positions is not None
-        assert third.entities.parts[2].coefficient_positions.tolist() == [3]
+        assert borrowed[2].coefficient_positions is not None
+        assert borrowed[2].coefficient_positions.tolist() == [3]
 
 
-@pytest.mark.parametrize("base_revision", [None, "", "stale"])
-def test_reuse_requires_the_immediately_preceding_revision(base_revision: str | None) -> None:
-    base, patch = _reuse_pair()
-    if base_revision is None:
-        patch.clear_field("base_revision")
-    else:
-        patch.base_revision = base_revision
-    with pytest.raises(RecipeError, match="base revision|previous decision"):
-        _decode_reuse(patch, base)
-
-
-def test_reuse_validates_previous_decision_and_requires_logical_sections() -> None:
-    _, patch = _reuse_pair()
-    with pytest.raises(RecipeError, match="previous decision"):
-        _decode_reuse(patch)
-    base, _ = _reuse_pair()
-    patch.sections = []
-    with pytest.raises(RecipeError, match="logical section counts"):
-        _decode_reuse(patch, base)
-    patch.reused_rows = []
-    with pytest.raises(RecipeError, match="supplied together"):
-        _decode_reuse(patch, base)
-
-
-@pytest.mark.parametrize(("ranges", "error"), [
-    ([(1, 1, 0), (4, 3, 2)], "reuse range"),
-    ([(1, 1, 2), (6, 3, 1)], "reuse range"),
-    ([(1, 1, 2), (4, 4, 2)], "reuse range"),
-    ([(1, 1, 3), (3, 3, 2)], "reuse range"),
-    ([(1, 1, 3), (0, 0, 1)], "reuse range"),
-    ([(1, 1, 1), (4, 3, 2)], "supplied row count"),
-    ([(0, 1, 2), (2, 3, 1)], "supplied row count"),
-])
-def test_reuse_rejects_invalid_ranges_and_row_totals(ranges: list[tuple[int, int, int]], error: str) -> None:
-    base, patch = _reuse_pair()
-    patch.reused_rows = [wire.RecipeReuse(after_start=after, before_start=before, row_count=count)
-                         for after, before, count in ranges]
-    with pytest.raises(RecipeError, match=error):
-        _decode_reuse(patch, base)
+def test_decision_recipes_preserve_sections_relations_and_routes() -> None:
+    entities = _rows((0, 1, 2), (3, 4))
+    relations = (
+        RecipeRelation(source=0, target=1, kind="first", position=0),
+        RecipeRelation(source=1, target=0, kind="second", position=None),
+    )
+    routes = RecipeRoutes((
+        RecipeAction("select_one", 0, (RecipeOperand("source", "row", 1),)),
+        RecipeAction("finish_selection", 1, ()),
+    ))
+    decision = DecisionRecipes(
+        revision="step",
+        entities=entities,
+        sections=(("first", 1), ("last", 1)),
+        relations=relations,
+        routes=routes,
+    )
+    assert decision.revision == "step"
+    assert decision.sections == (("first", 1), ("last", 1))
+    assert [(e.source, e.target, e.kind, e.position) for e in decision.relations] == [
+        (0, 1, "first", 0), (1, 0, "second", None),
+    ]
+    assert decision.routes is routes
+    assert decision.routes.actions[0].operands[0] == RecipeOperand("source", "row", 1)

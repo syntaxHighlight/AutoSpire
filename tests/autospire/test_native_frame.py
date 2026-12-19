@@ -9,12 +9,18 @@ from weakref import ref
 import numpy as np
 import pytest
 
-from autospire import public_decision_pb as wire
 from autospire.engine import native_frame
 from autospire.engine.native_frame import NativeFrame, NativeTrajectory, View
 from autospire.engine.native_scene import NativePairs
-from autospire.recipe_wire import RecipeContinuity
+from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
+from autospire.recipe_wire import RecipeContinuity, RunStart
 from autospire.recipes import DecisionRecipes, RecipeError, RecipeRows, RecipeVocabulary
+
+
+def _vocab(vocab_id: str, table_size: int = 1) -> RecipeVocabulary:
+    stub = object.__new__(InstalledVocabulary)
+    stub.plan = FrozenVocabulary(vocab_id, b"{}", table_size, (), ())
+    return RecipeVocabulary(stub, table_size)
 
 
 class _Owner:
@@ -53,15 +59,14 @@ def test_section_and_continuity_pairs_are_values_independent_of_frame() -> None:
 
 @pytest.mark.parametrize(("outcome", "source"), [(1, "run_ended_victory"), (2, "run_ended_defeat")])
 def test_native_successor_binds_progress_and_continuity_to_the_settled_boundary(outcome: int, source: str) -> None:
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="test"), 1)
-    start = wire.RunStart(seed="start")
+    vocabulary = _vocab("test", 1)
+    start = RunStart(seed="start", character="", ascension=0)
     opening = _frame({0: [0, 0, 0], 5: [0, 0]})
     first = opening.decision("a")
     initial = opening.successor("test", first, run_start=start)
     assert initial._bind(vocabulary, None) == (first, None)
     assert initial.run_start is start and initial.completed is initial.victory is initial.outcome_source is None
-    assert initial.execution_progress is not None and initial.execution_progress.change is not None
-    assert initial.execution_progress.change.field == "zero"
+    assert initial.execution_progress is not None and initial.execution_progress.delta is None
 
     terminal = _frame({0: [0, 0], 8: [1, 0], 9: [0]})
     terminal.view.outcome = outcome
@@ -73,15 +78,14 @@ def test_native_successor_binds_progress_and_continuity_to_the_settled_boundary(
     assert receipt.completed is True and receipt.run_start is None
     assert receipt.victory == (outcome == 1) and receipt.outcome_source == source
     assert (receipt.native_steps, receipt.native_forced_steps, receipt.native_battles) == (44, 43, 2)
-    assert receipt.execution_progress is not None and receipt.execution_progress.change is not None
-    assert receipt.execution_progress.change.field == "delta"
-    delta = receipt.execution_progress.change.value
+    assert receipt.execution_progress is not None and receipt.execution_progress.delta is not None
+    delta = receipt.execution_progress.delta
     assert list(delta.floors_by_act) == [0, 1, 3] and list(delta.bosses_by_act) == [0, 1, 0]
     assert receipt._bind(vocabulary, first) == (final, RecipeContinuity("a", "b", ((1, 0),), (0,)))
     with pytest.raises(RecipeError, match="predecessor"):
         receipt._bind(vocabulary, opening.decision("foreign"))
     with pytest.raises(RecipeError, match="vocabulary"):
-        receipt._bind(RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="foreign"), 1), first)
+        receipt._bind(_vocab("foreign", 1), first)
 
 
 def test_native_continuity_borrows_both_columns_and_keeps_pair_semantics() -> None:

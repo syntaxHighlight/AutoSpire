@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
-from struct import pack
 from threading import Event, current_thread
 
+import numpy as np
 import pytest
 import torch
 
-from autospire import public_decision_pb as wire
 from autospire.config import ModelConfig
-from autospire.recipes import DecisionRecipes, RecipeAction, RecipeOperand, RecipeRoutes
+from autospire.recipes import DecisionRecipes, RecipeAction, RecipeOperand, RecipeRoutes, RecipeRows
 from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
 from autospire.torch_model.history import CausalCache
 from autospire.torch_model.recipe_policy import draw_key
@@ -20,15 +19,17 @@ from autospire.torch_model.recipe_runtime import BatchItem, Choice, RecipeActor,
 
 
 def _decision(vocabulary_id: str, table_size: int, revision: str, index: int) -> DecisionRecipes:
-    frame = wire.DecisionRecipes(
-        revision=revision, vocabulary_id=vocabulary_id,
-        entities=wire.RecipeRows(row_count=1, offsets_u32=pack("<II", 0, 1), indices_u32=pack("<I", index)),
-        routes=wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="end_turn", command_ordinal=0),
-            wire.RecipeActionRoute(operation="leave_room", command_ordinal=1),
-        ]),
+    del vocabulary_id, table_size
+    return DecisionRecipes(
+        revision,
+        RecipeRows(1, np.array([0, 1], dtype=np.uint32), np.array([index], dtype=np.uint32), None),
+        (),
+        (),
+        RecipeRoutes((
+            RecipeAction("end_turn", 0, ()),
+            RecipeAction("leave_room", 1, ()),
+        )),
     )
-    return DecisionRecipes.from_wire(frame, revision=revision, table_size=table_size)
 
 
 def _selection() -> DecisionRecipes:

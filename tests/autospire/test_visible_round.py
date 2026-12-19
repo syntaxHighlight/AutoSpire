@@ -6,9 +6,9 @@ import pytest
 import torch
 from test_recipe_critic import _decode, _moves, _rooms, _rows
 
-from autospire import public_decision_pb as wire
 from autospire.config import CriticConfig
 from autospire.critic_inputs import CriticInputs
+from autospire.recipes import RecipeAction, RecipeRoutes
 from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep, RecipeTargets
 from autospire.torch_model.visible_round import VisibleRound
 from autospire.training.critic_credit import CriticCreditStep
@@ -18,7 +18,7 @@ from autospire.training.rloo import RLOOOptions, Rollout, train_rloo
 def _step(model: RecipePolicy, *, combat: bool) -> RecipeStep:
     frame = _decode(
         _rows(0, 1, 2, 3),
-        wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]),
+        RecipeRoutes((RecipeAction("end", 0, ()),)),
         sections=(("context", 1), ("combat" if combat else "player", 1), ("enemies", 1), ("map_nodes", 1)),
     )
     return RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), model.prepare_decision(frame), after=frame)

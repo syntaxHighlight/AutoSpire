@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-from struct import pack
-
 import numpy as np
 import pytest
 import torch
 
-from autospire import public_decision_pb as wire
 from autospire.config import CharacterExpertsConfig
-from autospire.recipes import DecisionRecipes
+from autospire.recipes import DecisionRecipes, RecipeAction, RecipeRoutes, RecipeRows
 from autospire.torch_model.layers import (
     TransformerLayer,
     _CudaGraphCache,
@@ -25,25 +22,17 @@ from autospire.torch_model.recipe_policy import RecipePolicy
 
 
 def _make_decision(entities: list[int], action_count: int = 2, *, table_size: int = 32) -> DecisionRecipes:
-    rows = wire.RecipeRows(
-        row_count=len(entities),
-        offsets_u32=pack(f"<{len(entities) + 1}I", *range(len(entities) + 1)),
-        indices_u32=pack(f"<{len(entities)}I", *entities),
+    del table_size
+    rows = RecipeRows(
+        len(entities),
+        np.arange(len(entities) + 1, dtype=np.uint32),
+        np.array(entities, dtype=np.uint32),
+        None,
     )
-    actions = [wire.RecipeActionRoute(operation="end")]
+    actions = [RecipeAction("end", 0, ())]
     for i in range(1, action_count):
-        actions.append(wire.RecipeActionRoute(operation="play", command_ordinal=i))
-    frame = wire.DecisionRecipes(
-        revision="decision",
-        vocabulary_id="test",
-        entities=rows,
-        routes=wire.RecipeRouteDomain(actions=actions),
-    )
-    return DecisionRecipes.from_wire(
-        wire.DecisionRecipes.from_binary(frame.to_binary()),
-        revision="decision",
-        table_size=table_size,
-    )
+        actions.append(RecipeAction("play", i, ()))
+    return DecisionRecipes("decision", rows, (), (), RecipeRoutes(tuple(actions)))
 
 
 def test_tile_capacity_bucketing() -> None:
@@ -494,16 +483,18 @@ def test_whole_actor_capture_replay_seal_selection_and_refresh() -> None:
     with torch.cuda.stream(stream):
         model = _whole_policy("cuda")
         graphs = ActorGraphs(model, 32)
-        frame = wire.DecisionRecipes(
-            revision="choice", vocabulary_id="test",
-            entities=wire.RecipeRows(row_count=2, offsets_u32=pack("<III", 0, 1, 2), indices_u32=pack("<II", 1, 2)),
-            routes=wire.RecipeRouteDomain(actions=[
-                wire.RecipeActionRoute(operation="select_one", command_ordinal=0),
-                wire.RecipeActionRoute(operation="finish_selection", command_ordinal=1),
-                wire.RecipeActionRoute(operation="cancel", command_ordinal=2),
-            ]),
+        frame = DecisionRecipes(
+            "choice",
+            RecipeRows(2, np.array([0, 1, 2], dtype=np.uint32), np.array([1, 2], dtype=np.uint32), None),
+            (),
+            (),
+            RecipeRoutes((
+                RecipeAction("select_one", 0, ()),
+                RecipeAction("finish_selection", 1, ()),
+                RecipeAction("cancel", 2, ()),
+            )),
         )
-        choice = model.prepare_decision(DecisionRecipes.from_wire(frame, revision="choice", table_size=32), character="SILENT")
+        choice = model.prepare_decision(frame, character="SILENT")
         ordinary = model.prepare_decision(_make_decision([2, 5, 7]), character="IRONCLAD")
         visible = VisibleRound(model.device, 64, 2, 128)
         model.scene.begin_graph_warmup()

@@ -9,13 +9,12 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import replace
 from math import inf
 from pathlib import Path
-from struct import pack
 from threading import Event, Thread, current_thread, get_ident
 from unittest.mock import AsyncMock, Mock
 
+import numpy as np
 import pytest
 
-from autospire import public_decision_pb as wire
 from autospire.config import (
     MOONLIGHT_MUON_KIND,
     CriticConfig,
@@ -30,7 +29,7 @@ from autospire.engine import RunTarget
 from autospire.engine.session import EffectiveStart, EngineOptions, EnginePool
 from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
-from autospire.recipes import DecisionRecipes, RecipeVocabulary
+from autospire.recipes import DecisionRecipes, RecipeAction, RecipeRoutes, RecipeRows, RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts import recipe_collection
@@ -75,15 +74,17 @@ _VICTORY = ArchiveOutcome("victory", "native")
 
 
 def _decision(vocabulary_id: str, table_size: int, revision: str, index: int) -> DecisionRecipes:
-    frame = wire.DecisionRecipes(
-        revision=revision, vocabulary_id=vocabulary_id,
-        entities=wire.RecipeRows(row_count=1, offsets_u32=pack("<II", 0, 1), indices_u32=pack("<I", index)),
-        routes=wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="end_turn", command_ordinal=0),
-            wire.RecipeActionRoute(operation="leave_room", command_ordinal=1),
-        ]),
+    del vocabulary_id, table_size
+    return DecisionRecipes(
+        revision,
+        RecipeRows(1, np.array([0, 1], dtype=np.uint32), np.array([index], dtype=np.uint32), None),
+        (),
+        (),
+        RecipeRoutes((
+            RecipeAction("end_turn", 0, ()),
+            RecipeAction("leave_room", 1, ()),
+        )),
     )
-    return DecisionRecipes.from_wire(frame, revision=revision, table_size=table_size)
 
 
 def _base_fields(**overrides: JSONValue) -> JSONObject:
@@ -1124,7 +1125,7 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
         "evaluation": {"everyRounds": 2, "seeds": seeds},
     })
     version = PolicyVersion(2, 2, "session:2")
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = RecipeVocabulary(_EMPTY_CATALOG, 1)
     targets = (RunTarget("Ironclad", 1), RunTarget("Silent", 2))
 
     active = 0
@@ -1257,7 +1258,7 @@ def test_evaluate_recipes_restores_actor_width_and_producers_after_drain(tmp_pat
         "evaluation": {"everyRounds": 2, "seeds": ["EVAL01", "EVAL02"]},
     })
     version = PolicyVersion(2, 2, "session:2")
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = RecipeVocabulary(_EMPTY_CATALOG, 1)
     targets = (RunTarget("Ironclad", 0), RunTarget("Silent", 0))
 
     class StubCollector(RecipeCollector):

@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 from itertools import accumulate
-from struct import pack
 
 import numpy as np
 import pytest
 import torch
 
-from autospire import public_decision_pb as wire
-from autospire.recipes import DecisionRecipes, RecipeRows
+from autospire.recipes import DecisionRecipes, RecipeRows, SegmentedRecipeRows
 from autospire.torch_model.recipe_embedding import (
     EntityRecipeEncoder,
     split_packed_rows,
@@ -20,42 +18,32 @@ def _encode(encoder: EntityRecipeEncoder, rows: RecipeRows) -> torch.Tensor:
     return encoder.encode_prepared(encoder.prepare_batch((rows,)))
 
 
-def _wire_rows(
+def _rows(
     offsets: tuple[int, ...], indices: tuple[int, ...] = (), coefficients: tuple[float, ...] | None = None,
     *, offsets_narrow: bool = False, indices_narrow: bool = False, positions: tuple[int, ...] | None = None,
-) -> wire.RecipeRows:
-    offset_data = pack(f"<{len(offsets)}{'H' if offsets_narrow else 'I'}", *offsets)
-    index_data = pack(f"<{len(indices)}{'H' if indices_narrow else 'I'}", *indices)
-    return wire.RecipeRows(
-        row_count=len(offsets) - 1,
-        offsets_u32=b"" if offsets_narrow else offset_data,
-        indices_u32=b"" if indices_narrow else index_data,
-        coefficients_f32=None if coefficients is None else pack(f"<{len(coefficients)}f", *coefficients),
-        offsets_u16=offset_data if offsets_narrow else None,
-        indices_u16=index_data if indices_narrow else None,
-        coefficient_positions_u32=None if positions is None else pack(f"<{len(positions)}I", *positions),
+) -> RecipeRows:
+    return RecipeRows(
+        len(offsets) - 1,
+        np.array(offsets, dtype=np.uint16) if offsets_narrow else np.array(offsets, dtype=np.uint32),
+        np.array(indices, dtype=np.uint16) if indices_narrow else np.array(indices, dtype=np.uint32),
+        None if coefficients is None else np.array(coefficients, dtype=np.float32),
+        None if positions is None else np.array(positions, dtype=np.uint32),
     )
 
 
-def _decode_reuse(frame: wire.DecisionRecipes, previous: DecisionRecipes | None = None) -> DecisionRecipes:
-    return DecisionRecipes.from_wire(wire.DecisionRecipes.from_binary(frame.to_binary()), revision=frame.revision,
-                                     table_size=8, previous=previous)
-
-
-def _reuse_pair(*, packed: bool = False) -> tuple[DecisionRecipes, wire.DecisionRecipes]:
-    base = _decode_reuse(wire.DecisionRecipes(
-        revision="base", vocabulary_id="table",
-        entities=_wire_rows((0, 1, 3, 3, 4, 5), (0, 1, 2, 3, 4),
-                            (0.5, -1.0, 0.0, 2.0) if packed else (1.0, 0.5, -1.0, 0.0, 2.0),
-                            offsets_narrow=packed, indices_narrow=packed, positions=(1, 2, 3, 4) if packed else None),
-    ))
-    patch = wire.DecisionRecipes(
-        revision="patch", vocabulary_id="table", base_revision="base",
-        entities=_wire_rows((0, 1, 2), (6, 7)), sections=[wire.RecipeSection(collection="rows", count=6)],
-        reused_rows=[wire.RecipeReuse(after_start=1, before_start=1, row_count=2),
-                     wire.RecipeReuse(after_start=4, before_start=3, row_count=2)],
+def _reuse_pair(*, packed: bool = False) -> tuple[DecisionRecipes, DecisionRecipes]:
+    base_rows = _rows(
+        (0, 1, 3, 3, 4, 5), (0, 1, 2, 3, 4),
+        (0.5, -1.0, 0.0, 2.0) if packed else (1.0, 0.5, -1.0, 0.0, 2.0),
+        offsets_narrow=packed, indices_narrow=packed, positions=(1, 2, 3, 4) if packed else None,
     )
-    return base, patch
+    base = DecisionRecipes("base", base_rows, (), ())
+    new = _rows((0, 1, 2), (6, 7))
+    patched_rows = SegmentedRecipeRows(
+        6, (new._slice(0, 1), base_rows._slice(1, 3), new._slice(1, 2), base_rows._slice(3, 5)),
+    )
+    patched = DecisionRecipes("patch", patched_rows, (("rows", 6),), ())
+    return base, patched
 
 
 def test_weighted_projection_uses_embedding_precision_and_trains_both_weights() -> None:
@@ -131,8 +119,7 @@ def test_explicit_embedding_defaults_preserve_weights_and_output() -> None:
 @pytest.mark.parametrize("packed", [False, True])
 def test_recipe_encoder_batches_reused_weighted_and_unit_rows(precision: str, packed: bool) -> None:
     device = default_device()
-    base, patch = _reuse_pair(packed=packed)
-    patched = _decode_reuse(patch, base)
+    base, patched = _reuse_pair(packed=packed)
     encoder = EntityRecipeEncoder(8, 3, precision).to(device)
     with torch.no_grad():
         encoder.embedding.weight.copy_(torch.arange(24, dtype=torch.float32, device=device).reshape(8, 3) / 8)
@@ -152,8 +139,7 @@ def test_recipe_encoder_batches_reused_weighted_and_unit_rows(precision: str, pa
 
 def test_recipe_encoder_handles_single_narrow_sparse_and_implicit_unit_slices() -> None:
     device = default_device()
-    frame = _wire_rows((0, 2, 4), (0, 1, 2, 3), (0.0,), offsets_narrow=True, indices_narrow=True, positions=(1,))
-    raw = RecipeRows.from_wire(frame, 4)
+    raw = _rows((0, 2, 4), (0, 1, 2, 3), (0.0,), offsets_narrow=True, indices_narrow=True, positions=(1,))
     encoder = EntityRecipeEncoder(4, 2).to(device)
     with torch.no_grad():
         encoder.embedding.weight.copy_(torch.arange(8, dtype=torch.float32, device=device).reshape(4, 2))
@@ -166,12 +152,7 @@ def test_recipe_encoder_handles_single_narrow_sparse_and_implicit_unit_slices() 
         encoder.normalization(torch.tensor([[0.0, 1.0], [10.0, 12.0]], device=device)),
     )
 
-    prior = _decode_reuse(wire.DecisionRecipes(revision="base", vocabulary_id="table", entities=frame))
-    after = _decode_reuse(wire.DecisionRecipes(
-        revision="patch", vocabulary_id="table", base_revision="base", entities=_wire_rows((0,)),
-        sections=[wire.RecipeSection(collection="rows", count=1)],
-        reused_rows=[wire.RecipeReuse(before_start=1, row_count=1)],
-    ), prior)
+    after = DecisionRecipes("patch", raw._slice(1, 2), (("rows", 1),), ())
     unit = encoder.prepare_batch((after.entities,))
     assert unit.coefficients is None
     assert unit.offsets.tolist() == [0, 2]
@@ -192,9 +173,9 @@ def test_recipe_encoder_matches_reference_values_gradients_and_update(precision:
     )
     with torch.no_grad():
         encoder.embedding.weight.copy_(weights)
-    weighted = RecipeRows.from_wire(_wire_rows((0, 3, 3, 4), (1, 4, 1, 0), (0.35, -1.125, 1.0, 0.0)), 5)
-    empty = RecipeRows.from_wire(_wire_rows((0, 0)), 5)
-    unit = RecipeRows.from_wire(_wire_rows((0, 2, 3), (4, 2, 2)), 5)
+    weighted = _rows((0, 3, 3, 4), (1, 4, 1, 0), (0.35, -1.125, 1.0, 0.0))
+    empty = _rows((0, 0))
+    unit = _rows((0, 2, 3), (4, 2, 2))
     prepared = encoder.prepare_batch((weighted, empty, unit))
     assert prepared.row_counts == (3, 1, 2)
     single = encoder.prepare_batch((empty, weighted))
@@ -244,7 +225,7 @@ def test_recipe_encoder_matches_reference_values_gradients_and_update(precision:
 def test_all_empty_recipes_keep_batch_shape_and_zero_gradients() -> None:
     device = default_device()
     encoder = EntityRecipeEncoder(2, 3, torch.bfloat16).to(device)
-    empty_rows = RecipeRows.from_wire(_wire_rows((0, 0, 0)), 2)
+    empty_rows = _rows((0, 0, 0))
     batch = encoder.prepare_batch((empty_rows, empty_rows))
     assert encoder.encode_prepared(encoder.prepare_batch(())).shape == (0, 3)
     encoded = encoder.encode_prepared(batch)
@@ -264,8 +245,8 @@ def test_recipe_encoder_combines_retained_batches_and_preserves_empty_splits() -
     encoder = EntityRecipeEncoder(4, 2).to(device)
     with torch.no_grad():
         encoder.embedding.weight.copy_(torch.arange(8, dtype=torch.float32, device=device).reshape(4, 2))
-    weighted = RecipeRows.from_wire(_wire_rows((0, 2), (2, 0), (2.0, -1.0), offsets_narrow=True), 4)
-    unit = RecipeRows.from_wire(_wire_rows((0, 0, 1), (3,), indices_narrow=True), 4)
+    weighted = _rows((0, 2), (2, 0), (2.0, -1.0), offsets_narrow=True)
+    unit = _rows((0, 0, 1), (3,), indices_narrow=True)
     empty = encoder.prepare_batch(())
     first = encoder.prepare_batch((weighted,))
     last = encoder.prepare_batch((unit,))

@@ -1,28 +1,32 @@
-from struct import pack
+from dataclasses import replace
 
-from protobuf import Oneof
+import numpy as np
 
-from autospire import public_decision_pb as wire
-from autospire.recipes import DecisionRecipes
+from autospire.recipes import (
+    DecisionRecipes,
+    RecipeAction,
+    RecipeOperand,
+    RecipeRelation,
+    RecipeRoutes,
+    RecipeRows,
+)
 from autospire.representation.scene_layout import scene_layout
 
 
 def _decision(
     sections: tuple[tuple[str, int], ...], relations: tuple[tuple[int, int, str], ...],
-    routes: wire.RecipeRouteDomain,
+    routes: RecipeRoutes,
 ) -> DecisionRecipes:
     count = sum(size for _, size in sections)
-    frame = wire.DecisionRecipes(
-        revision="run", vocabulary_id="test",
-        entities=wire.RecipeRows(
-            row_count=count, offsets_u32=pack(f"<{count + 1}I", *range(count + 1)),
-            indices_u32=pack(f"<{count}I", *range(count)),
+    return DecisionRecipes(
+        revision="run",
+        entities=RecipeRows(
+            count, np.arange(count + 1, dtype=np.uint32), np.arange(count, dtype=np.uint32), None,
         ),
-        sections=[wire.RecipeSection(collection=name, count=size) for name, size in sections],
-        relations=[wire.RecipeRelation(source=source, target=target, kind=kind) for source, target, kind in relations],
+        sections=sections,
+        relations=tuple(RecipeRelation(source, target, kind, None) for source, target, kind in relations),
         routes=routes,
     )
-    return DecisionRecipes.from_wire(frame, revision="run", table_size=count)
 
 
 def test_map_travel_retains_reachable_map_nodes_and_native_action_keys() -> None:
@@ -30,20 +34,18 @@ def test_map_travel_retains_reachable_map_nodes_and_native_action_keys() -> None
     # operand (e.g. Flight / Boss-swap jump) so 4 is retained even when not a
     # descendant of origin, while 6 and 7 are only reachable from 4 if unanchored.
     edges = [(2, 3), (3, 5), (4, 6), (6, 7)]
-    frame = wire.DecisionRecipes(
-        revision="map", vocabulary_id="test",
-        entities=wire.RecipeRows(row_count=8, offsets_u32=pack("<9I", *range(9)), indices_u32=pack("<8I", *range(8))),
-        sections=[wire.RecipeSection(collection=name, count=count)
-                  for name, count in (("context", 1), ("player", 1), ("map_nodes", 6))],
-        relations=[wire.RecipeRelation(source=src, target=dst, kind="map_child") for src, dst in edges],
-        routes=wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="travel", command_ordinal=ordinal, operands=[
-                wire.RecipeActionOperand(role=role, value=Oneof(field=field, value=value))
+    decision = DecisionRecipes(
+        revision="map",
+        entities=RecipeRows(8, np.arange(9, dtype=np.uint32), np.arange(8, dtype=np.uint32), None),
+        sections=(("context", 1), ("player", 1), ("map_nodes", 6)),
+        relations=tuple(RecipeRelation(src, dst, "map_child", None) for src, dst in edges),
+        routes=RecipeRoutes(tuple(
+            RecipeAction("travel", ordinal, tuple(
+                RecipeOperand(role, field, value)
                 for role, field, value in (("map_node", "row", node), ("row", "scalar", floor), ("col", "scalar", col))
-            ]) for ordinal, (node, floor, col) in enumerate(((4, 3, 1), (3, 1, 3)))
-        ]),
+            )) for ordinal, (node, floor, col) in enumerate(((4, 3, 1), (3, 1, 3)))
+        )),
     )
-    decision = DecisionRecipes.from_wire(frame, revision="map", table_size=8)
     layout = scene_layout(decision)
     actor = layout.actor_encoding()
     # Without map_origin, roots 2 and 4 reach all 6 map nodes; all 8 rows stay visible.
@@ -67,8 +69,7 @@ def test_map_travel_retains_reachable_map_nodes_and_native_action_keys() -> None
     assert node_target.map_hops == 3
 
     # With map_origin=2, only origin 2, its descendants (3, 5), and legal operand 4 stay visible.
-    frame.relations.append(wire.RecipeRelation(source=0, target=2, kind="map_origin"))
-    current = DecisionRecipes.from_wire(frame, revision="map", table_size=8)
+    current = replace(decision, relations=(*decision.relations, RecipeRelation(0, 2, "map_origin", None)))
     anchored = scene_layout(current)
     assert anchored.retained == (0, 1, 2, 3, 4, 5)
     assert anchored.row_position(6) == -1
@@ -107,13 +108,13 @@ def test_combat_hides_map_and_deck_folds_intents_and_assigns_owner_tags() -> Non
         (15, 16, "map_child"),
         (16, 17, "map_child"),
     )
-    routes = wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="play_card", operands=[
-            wire.RecipeActionOperand(role="card", value=Oneof(field="row", value=4)),
-            wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=6)),
-            wire.RecipeActionOperand(role="target_preview", value=Oneof(field="row", value=14)),
-        ]),
-    ])
+    routes = RecipeRoutes((
+        RecipeAction("play_card", 0, (
+            RecipeOperand("card", "row", 4),
+            RecipeOperand("target", "row", 6),
+            RecipeOperand("target_preview", "row", 14),
+        )),
+    ))
     layout = scene_layout(_decision(sections, relations, routes))
     # Retained excludes deck(3), intents(8,9), parameters(12,13), target_preview(14), map_nodes(15,16,17).
     assert layout.retained == (0, 1, 2, 4, 5, 6, 7, 10, 11)
@@ -159,12 +160,10 @@ def test_noncombat_retains_deck_folds_leaves_and_respects_map_depth() -> None:
         ("parameters", 1),       # 7 (folded into upgrade_preview 6)
         ("map_nodes", 5),        # 8 (behind origin), 9 (origin), 10 (d=1), 11 (d=2), 12 (d=3)
     )
-    routes = wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="select_one", command_ordinal=i, operands=[
-            wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=row)),
-        ])
+    routes = RecipeRoutes(tuple(
+        RecipeAction("select_one", i, (RecipeOperand("source", "row", row),))
         for i, row in enumerate((4, 2))
-    ])
+    ))
     edges = (
         (0, 9, "map_origin"),
         (8, 9, "map_child"),
@@ -225,7 +224,7 @@ def test_two_level_owner_chain_assigns_non_orphaned_owner_tags_and_drops_hidden_
         (4, 5, "power"),
         (3, 6, "owner"),
     )
-    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end_turn")])
+    routes = RecipeRoutes((RecipeAction("end_turn", 0, ()),))
     layout = scene_layout(_decision(sections, edges, routes))
     # Hidden deck card 3 and its exclusive child 6 are both dropped; pet 4 and its power 5 remain.
     assert layout.retained == (0, 1, 2, 4, 5)

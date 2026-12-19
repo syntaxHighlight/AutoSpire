@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-from struct import pack
 from typing import Any
 
+import numpy as np
 import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from autospire import public_decision_pb as wire
 from autospire.config import CriticConfig
 from autospire.critic_inputs import CriticInputs
-from autospire.recipes import DecisionRecipes
+from autospire.recipes import DecisionRecipes, RecipeAction, RecipeRoutes, RecipeRows
 from autospire.torch_model.layers import TransformerStack, refresh_training_weights
 from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep, RecipeTargets
 
@@ -23,13 +22,13 @@ def _policy() -> RecipePolicy:
 
 
 def _step() -> RecipeStep:
-    frame = DecisionRecipes.from_wire(wire.DecisionRecipes(
-        revision="r", vocabulary_id="test",
-        entities=wire.RecipeRows(row_count=2, offsets_u32=pack("<3I", 0, 1, 2), indices_u32=pack("<2I", 1, 2)),
-        routes=wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="end"), wire.RecipeActionRoute(operation="leave", command_ordinal=1),
-        ]),
-    ), revision="r", table_size=32)
+    frame = DecisionRecipes(
+        "r",
+        RecipeRows(2, np.array([0, 1, 2], dtype=np.uint32), np.array([1, 2], dtype=np.uint32), None),
+        (),
+        (),
+        RecipeRoutes((RecipeAction("end", 0, ()), RecipeAction("leave", 1, ()))),
+    )
     return RecipeStep(frame, 0, RecipeTargets((0,), frame.entities, (1,)), after=frame)
 
 

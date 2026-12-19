@@ -4,17 +4,23 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from struct import pack
 
 import numpy as np
 import pytest
 import torch
-from protobuf import Oneof
 from torch import nn
 
-from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
-from autospire.recipes import DecisionRecipes, RecipeError, RecipeRowGroup
+from autospire.recipes import (
+    DecisionRecipes,
+    RecipeAction,
+    RecipeError,
+    RecipeOperand,
+    RecipeRelation,
+    RecipeRoutes,
+    RecipeRowGroup,
+    RecipeRows,
+)
 from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.representation.scene_layout import SceneEncoding, scene_layout
 from autospire.torch_model.history import CausalCache
@@ -47,23 +53,20 @@ def _value_and_grads(
     return value.detach(), grads
 
 
-def _rows(*ids: int) -> wire.RecipeRows:
-    return wire.RecipeRows(
-        row_count=len(ids),
-        offsets_u32=pack(f"<{len(ids) + 1}I", *range(len(ids) + 1)),
-        indices_u32=pack(f"<{len(ids)}I", *ids),
+def _rows(*ids: int) -> RecipeRows:
+    return RecipeRows(
+        len(ids),
+        np.arange(len(ids) + 1, dtype=np.uint32),
+        np.array(ids, dtype=np.uint32),
+        None,
     )
 
 
 def _decode(
-    entities: wire.RecipeRows, routes: wire.RecipeRouteDomain, *relations: wire.RecipeRelation,
+    entities: RecipeRows, routes: RecipeRoutes, *relations: RecipeRelation,
     sections: Sequence[tuple[str, int]] = (),
 ) -> DecisionRecipes:
-    frame = wire.DecisionRecipes(revision="decision", vocabulary_id="test", entities=entities,
-                                 relations=list(relations), routes=routes,
-                                 sections=[wire.RecipeSection(collection=name, count=count) for name, count in sections])
-    return DecisionRecipes.from_wire(wire.DecisionRecipes.from_binary(frame.to_binary()),
-                                     revision="decision", table_size=8)
+    return DecisionRecipes("decision", entities, tuple(sections), relations, routes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,15 +136,15 @@ def test_recipe_policy_scores_legal_routes_over_all_operand_kinds() -> None:
                          categories=("normal", "special"))
 
     def build(amount: int, mode: str) -> DecisionRecipes:
-        return _decode(_rows(1, 3), wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="wait"),
-            wire.RecipeActionRoute(operation="use", command_ordinal=1, operands=[
-                wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=0)),
-                wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=1)),
-                wire.RecipeActionOperand(role="amount", value=Oneof(field="scalar", value=amount)),
-                wire.RecipeActionOperand(role="mode", value=Oneof(field="category", value=mode)),
-            ]),
-        ]))
+        return _decode(_rows(1, 3), RecipeRoutes((
+            RecipeAction("wait", 0, ()),
+            RecipeAction("use", 1, (
+                RecipeOperand("source", "row", 0),
+                RecipeOperand("target", "row", 1),
+                RecipeOperand("amount", "scalar", amount),
+                RecipeOperand("mode", "category", mode),
+            )),
+        )))
 
     base = _decide(model, build(-2, "normal"))
     diff_scalar = _decide(model, build(3, "normal"))
@@ -155,13 +158,13 @@ def test_action_head_depends_on_post_backbone_context_and_non_operands() -> None
     torch.manual_seed(40)
     model = RecipePolicy(8, 8, operations=("use", "wait"), roles=("source", "target"), relation_kinds=("linked",))
     # Row 0 is a non-operand context/player row; rows 1, 2 are operands.
-    routes = wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="wait"),
-        wire.RecipeActionRoute(operation="use", command_ordinal=1, operands=[
-            wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=1)),
-            wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=2)),
-        ]),
-    ])
+    routes = RecipeRoutes((
+        RecipeAction("wait", 0, ()),
+        RecipeAction("use", 1, (
+            RecipeOperand("source", "row", 1),
+            RecipeOperand("target", "row", 2),
+        )),
+    ))
     frame_a = _decode(_rows(0, 1, 2), routes)
     frame_b = _decode(_rows(5, 1, 2), routes)
     state_a, state_b = _decide(model, frame_a), _decide(model, frame_b)
@@ -170,12 +173,12 @@ def test_action_head_depends_on_post_backbone_context_and_non_operands() -> None
 
     # The 2-layer SwiGLU action head expresses non-additive (source, target) interaction:
     # changing target shifts the relative preference between two distinct sources in the same frame.
-    interaction_routes = wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="use", command_ordinal=ordinal, operands=[
-            wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=src)),
-            wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=tgt)),
-        ]) for ordinal, (src, tgt) in enumerate(((0, 2), (1, 2), (0, 3), (1, 3)))
-    ])
+    interaction_routes = RecipeRoutes(tuple(
+        RecipeAction("use", ordinal, (
+            RecipeOperand("source", "row", src),
+            RecipeOperand("target", "row", tgt),
+        )) for ordinal, (src, tgt) in enumerate(((0, 2), (1, 2), (0, 3), (1, 3)))
+    ))
     lp = _decide(model, _decode(_rows(0, 1, 2, 3), interaction_routes)).root_log_probs
     diff_t1 = (lp[0] - lp[1]).item()
     diff_t2 = (lp[2] - lp[3]).item()
@@ -186,17 +189,13 @@ def test_action_head_depends_on_post_backbone_context_and_non_operands() -> None
 def test_combat_policy_and_successor_share_compact_rows_and_keep_action_addresses(precision: str) -> None:
     model = RecipePolicy(8, 8, operations=("use",), roles=("source",), relation_kinds=("parameter",),
                          compute_dtype=precision)
-    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(
-        operation="use", command_ordinal=0,
-        operands=[wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=5))],
-    ), *[
-        wire.RecipeActionRoute(
-            operation="use", command_ordinal=i, operands=[wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=row))],
-        ) for i, row in enumerate((8, 9), 1)
-    ]])
+    routes = RecipeRoutes((
+        RecipeAction("use", 0, (RecipeOperand("source", "row", 5),)),
+        *(RecipeAction("use", i, (RecipeOperand("source", "row", row),)) for i, row in enumerate((8, 9), 1)),
+    ))
     sections = (("context", 1), ("combat", 1), ("deck", 4), ("hand", 1), ("draw", 3), ("enemies", 1), ("parameters", 3))
     entities = _rows(0, 0, 1, 2, 3, 4, 5, 6, 7, 2, 3, 1, 2, 3)
-    edges = tuple(wire.RecipeRelation(source=source, target=target, kind="parameter")
+    edges = tuple(RecipeRelation(source, target, "parameter", None)
                   for source, target in ((2, 11), (5, 12), (2, 13), (6, 13)))
     frame = _decode(entities, routes, *edges, sections=sections)
     item = model.prepare_decision(frame)
@@ -228,23 +227,20 @@ def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_row
     torch.manual_seed(42)
     model = RecipePolicy(8, 4, operations=("move", "wait"), roles=("source", "target", "amount", "mode"),
                          categories=("normal",), relation_kinds=("linked",), compute_dtype=precision, schedule="AB | C")
-    route = wire.RecipeActionRoute(
-        operation="move", command_ordinal=0,
-        operands=[wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=0)),
-                  wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=1)),
-                  wire.RecipeActionOperand(role="amount", value=Oneof(field="scalar", value=-2)),
-                  wire.RecipeActionOperand(role="mode", value=Oneof(field="category", value="normal"))],
-    )
-    reversed_route = wire.RecipeActionRoute(
-        operation="move", command_ordinal=1,
-        operands=[wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=1)),
-                  wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=0))],
-    )
-    frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
-        route, reversed_route, wire.RecipeActionRoute(operation="wait", command_ordinal=2),
-    ]),
-                    wire.RecipeRelation(source=1, target=2, kind="linked", position=0))
-    after_frame = _decode(_rows(6, 7), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")]))
+    route = RecipeAction("move", 0, (
+        RecipeOperand("source", "row", 0),
+        RecipeOperand("target", "row", 1),
+        RecipeOperand("amount", "scalar", -2),
+        RecipeOperand("mode", "category", "normal"),
+    ))
+    reversed_route = RecipeAction("move", 1, (
+        RecipeOperand("source", "row", 1),
+        RecipeOperand("target", "row", 0),
+    ))
+    frame = _decode(_rows(0, 1, 2), RecipeRoutes((
+        route, reversed_route, RecipeAction("wait", 2, ()),
+    )), RecipeRelation(1, 2, "linked", 0))
+    after_frame = _decode(_rows(6, 7), RecipeRoutes((RecipeAction("wait", 0, ()),)))
     targets = RecipeTargets((1,), after_frame.entities, (0,))
     step = RecipeStep(frame, 0, targets, after=after_frame)
     reversed_step = RecipeStep(frame, 1, targets, after=after_frame)
@@ -287,13 +283,12 @@ def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_param
 
     model = RecipePolicy(8, 16, operations=("rest", "move"), roles=("from",), compute_dtype=precision,
                          heads=2, schedule="AB | C", history_layers=2, history_slots=2)
-    frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="rest"),
-        wire.RecipeActionRoute(operation="move", command_ordinal=1, operands=[
-            wire.RecipeActionOperand(role="from", value=Oneof(field="row", value=2))]),
-    ]))
+    frame = _decode(_rows(0, 1, 2), RecipeRoutes((
+        RecipeAction("rest", 0, ()),
+        RecipeAction("move", 1, (RecipeOperand("from", "row", 2),)),
+    )))
     prepared = model.prepare_decision(frame)
-    after_frame = _decode(_rows(5, 6, 7), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="rest")]))
+    after_frame = _decode(_rows(5, 6, 7), RecipeRoutes((RecipeAction("rest", 0, ()),)))
     targets = RecipeTargets((0,), after_frame.entities, (1,), (2,))
     steps = tuple(RecipeStep(frame, ordinal, targets, prepared, after=after_frame) for ordinal in (1, 0))
     zero = _decide(model, prepared)
@@ -303,7 +298,7 @@ def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_param
                      for state, step in zip((zero, with_history), steps, strict=True))
     assert not np.allclose(zero.root_log_probs.tolist(), with_history.root_log_probs.tolist())
     # A different observed successor first affects the following decision.
-    altered_frame = _decode(_rows(4, 6, 7), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="rest")]))
+    altered_frame = _decode(_rows(4, 6, 7), RecipeRoutes((RecipeAction("rest", 0, ()),)))
     altered_step = RecipeStep(frame, 1, RecipeTargets((0,), altered_frame.entities, (0,), (2,)),
                               prepared, after=altered_frame)
     alternative = _advance_history(model, None, altered_step)
@@ -374,13 +369,11 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
         assert layer.self_attention.num_heads == first_scene_block.self_attention.num_heads
         assert layer.feed_forward_in.weight is not first_scene_block.feed_forward_in.weight
 
-    frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="leave_room"),
-        wire.RecipeActionRoute(operation="play_card", command_ordinal=1, operands=[
-            wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=2)),
-        ]),
-    ]))
-    after_frame = _decode(_rows(5, 6, 7), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="leave_room")]))
+    frame = _decode(_rows(0, 1, 2), RecipeRoutes((
+        RecipeAction("leave_room", 0, ()),
+        RecipeAction("play_card", 1, (RecipeOperand("source", "row", 2),)),
+    )))
+    after_frame = _decode(_rows(5, 6, 7), RecipeRoutes((RecipeAction("leave_room", 0, ()),)))
     targets = RecipeTargets((0,), after_frame.entities, (1,), (2,))
     prepared = model.prepare_decision(frame)
     initial = _decide(model, prepared)
@@ -429,17 +422,17 @@ def test_native_preview_operand_distinguishes_otherwise_identical_targets() -> N
     torch.manual_seed(734)
     model = RecipePolicy(8, 8, operations=("use",), roles=("source", "target", "target_preview"))
 
-    def route(ordinal: int, target: int, preview: int) -> wire.RecipeActionRoute:
-        return wire.RecipeActionRoute(operation="use", command_ordinal=ordinal, operands=[
-            wire.RecipeActionOperand(role=name, value=Oneof(field="row", value=row))
+    def route(ordinal: int, target: int, preview: int) -> RecipeAction:
+        return RecipeAction("use", ordinal, tuple(
+            RecipeOperand(name, "row", row)
             for name, row in (("source", 0), ("target", target), ("target_preview", preview))
-        ])
+        ))
 
     # Both enemies have the same public content. Only the two published preview rows differ.
     def decision(reverse: bool) -> DecisionRecipes:
-        return _decode(_rows(0, 1, 1, 3, 4), wire.RecipeRouteDomain(actions=[
+        return _decode(_rows(0, 1, 1, 3, 4), RecipeRoutes((
             route(0, 1, 4 if reverse else 3), route(1, 2, 3 if reverse else 4),
-        ]))
+        )))
 
     first, second = decision(False), decision(True)
     left, right = _decide(model, first), _decide(model, second)
@@ -458,14 +451,14 @@ def test_map_travel_scores_use_native_ordinals_and_branch_keys(precision: str) -
                          relation_kinds=("map_child",), compute_dtype=precision)
 
     def frame(ids: tuple[int, ...], destinations: Sequence[tuple[int, int, int]]) -> DecisionRecipes:
-        routes = wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="travel", command_ordinal=ordinal, operands=[
-                wire.RecipeActionOperand(role="map_node", value=Oneof(field="row", value=node)),
-                wire.RecipeActionOperand(role="row", value=Oneof(field="scalar", value=floor)),
-                wire.RecipeActionOperand(role="col", value=Oneof(field="scalar", value=col)),
-            ]) for ordinal, (node, floor, col) in enumerate(destinations)
-        ])
-        edges = tuple(wire.RecipeRelation(source=source, target=target, kind="map_child")
+        routes = RecipeRoutes(tuple(
+            RecipeAction("travel", ordinal, (
+                RecipeOperand("map_node", "row", node),
+                RecipeOperand("row", "scalar", floor),
+                RecipeOperand("col", "scalar", col),
+            )) for ordinal, (node, floor, col) in enumerate(destinations)
+        ))
+        edges = tuple(RecipeRelation(source, target, "map_child", None)
                       for source, target in ((2, 3), (2, 4), (3, 6), (4, 7), (6, 8), (7, 9)))
         return _decode(_rows(*ids), routes, *edges, sections=(("context", 1), ("player", 1), ("map_nodes", 8)))
 
@@ -511,16 +504,16 @@ def test_combat_folds_nested_details_and_excludes_preview_values_from_state(prec
     model = RecipePolicy(8, 8, operations=("use",), roles=("source", "target", "target_preview"),
                          relation_kinds=("boss", "orb", "power", "parameter", "preview_target", "pet"),
                          compute_dtype=precision)
-    routes = wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="use", command_ordinal=ordinal, operands=[
-            wire.RecipeActionOperand(role=role, value=Oneof(field="row", value=row))
+    routes = RecipeRoutes(tuple(
+        RecipeAction("use", ordinal, tuple(
+            RecipeOperand(role, "row", row)
             for role, row in (("source", 3), ("target", target), ("target_preview", preview))
-        ])
+        ))
         for ordinal, (target, preview) in enumerate(((5, 10), (6, 11)))
-    ])
+    ))
     sections = (("context", 1), ("combat", 1), ("boss", 1), ("hand", 1), ("map_nodes", 1), ("enemies", 2),
                 ("powers", 1), ("pets", 1), ("parameters", 4), ("draw", 0))
-    edges = tuple(wire.RecipeRelation(source=source, target=target, kind=kind) for source, target, kind in (
+    edges = tuple(RecipeRelation(source, target, kind, None) for source, target, kind in (
         (0, 2, "boss"), (5, 7, "power"), (7, 9, "parameter"), (5, 8, "pet"),
         (3, 10, "parameter"), (3, 11, "parameter"), (10, 5, "preview_target"), (11, 6, "preview_target"),
     ))
@@ -571,10 +564,10 @@ def test_successor_ema_filters_visible_rows_unit_normalizes_and_detaches_target_
     torch.manual_seed(563)
     model = RecipePolicy(8, 8, operations=("end_turn",), roles=(), relation_kinds=("intent",),
                          compute_dtype=precision)
-    legal = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end_turn")])
+    legal = RecipeRoutes((RecipeAction("end_turn", 0, ()),))
     before = _decode(_rows(0, 1, 2, 3, 4), legal,
                      sections=(("context", 1), ("combat", 1), ("enemies", 1), ("deck", 1), ("draw", 1)))
-    after = _decode(_rows(0, 1, 2, 4, 5, 7), legal, wire.RecipeRelation(source=2, target=3, kind="intent"),
+    after = _decode(_rows(0, 1, 2, 4, 5, 7), legal, RecipeRelation(2, 3, "intent", None),
                     sections=(("context", 1), ("combat", 1), ("enemies", 1), ("intents", 1),
                               ("deck", 1), ("draw", 1)))
     # Include hidden deck row (3 -> 4) in targets: v8 filters it cleanly without asserting.
@@ -626,10 +619,10 @@ def test_noncombat_teacher_only_embeds_readout_rows_and_direct_relation_inputs()
     from autospire.torch_model.recipe_policy import _unit_rms_norm
 
     model = RecipePolicy(8, 8, operations=("end_turn",), roles=(), relation_kinds=("link",))
-    legal = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end_turn")])
+    legal = RecipeRoutes((RecipeAction("end_turn", 0, ()),))
     before = _decode(_rows(1, 2), legal)
-    after = _decode(_rows(1, 2, 3, 4), legal, wire.RecipeRelation(source=0, target=1, kind="intent"),
-                    wire.RecipeRelation(source=2, target=3, kind="intent"))
+    after = _decode(_rows(1, 2, 3, 4), legal, RecipeRelation(0, 1, "intent", None),
+                    RecipeRelation(2, 3, "intent", None))
     target = RecipeTargets((0, 1), after.entities, (0, 0))
     step = RecipeStep(before, 0, target, after=after)
     assert step.target_encoding is not None and step.target_encoding.input_rows == (0, 1)
@@ -643,14 +636,11 @@ def test_noncombat_teacher_only_embeds_readout_rows_and_direct_relation_inputs()
 def test_single_step_selections_use_the_action_head_history_and_successor() -> None:
     torch.manual_seed(123)
     model = RecipePolicy(8, 16, operations=("SELECT_ONE", "FINISH_SELECTION", "CANCEL"), roles=("target",), schedule="AB | C")
-    routes = wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="SELECT_ONE", command_ordinal=ordinal, operands=[
-            wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=ordinal)),
-        ]) for ordinal in (0, 1)
-    ] + [
-        wire.RecipeActionRoute(operation="FINISH_SELECTION", command_ordinal=2),
-        wire.RecipeActionRoute(operation="CANCEL", command_ordinal=3),
-    ])
+    routes = RecipeRoutes((
+        *(RecipeAction("SELECT_ONE", ordinal, (RecipeOperand("target", "row", ordinal),)) for ordinal in (0, 1)),
+        RecipeAction("FINISH_SELECTION", 2, ()),
+        RecipeAction("CANCEL", 3, ()),
+    ))
     frame = _decode(_rows(1, 2, 3), routes)
     after_frame = _decode(_rows(4, 5, 6), routes)
     prepared = model.prepare_decision(frame)
@@ -677,15 +667,15 @@ def test_bf16_frozen_batches_match_single_scores_across_reordered_boundaries() -
     model = RecipePolicy(8, 352, operations=("use",), roles=("source", "target"), relation_kinds=("preview_target",),
                          compute_dtype="bfloat16", heads=11, schedule="ABCD | E")
     frames = []
-    routes = wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="use", command_ordinal=i, operands=[
-            wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=i)),
-            wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=i + 1)),
-        ]) for i in range(6)
-    ])
+    routes = RecipeRoutes(tuple(
+        RecipeAction("use", i, (
+            RecipeOperand("source", "row", i),
+            RecipeOperand("target", "row", i + 1),
+        )) for i in range(6)
+    ))
     for length in (73, 112):
         frame = _decode(_rows(*(i % 8 for i in range(length))), routes, *(
-            wire.RecipeRelation(source=i % 8, target=i, kind="preview_target", position=i % 5) for i in range(length)
+            RecipeRelation(i % 8, i, "preview_target", i % 5) for i in range(length)
         ))
         frames.append(model.prepare_decision(frame))
     prepared = [frames[i % 2] for i in range(32)]
@@ -720,9 +710,10 @@ def test_policy_updates_non_expert_parameters_with_clipping_and_audit_tie(
 
     torch.manual_seed(236)
     model = RecipePolicy(8, 8, operations=("end", "use"), roles=(), critic=CriticConfig(layers=1))
-    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")])
+    actions = [RecipeAction("end", 0, ())]
     if choice:
-        routes.actions.append(wire.RecipeActionRoute(operation="use", command_ordinal=1))
+        actions.append(RecipeAction("use", 1, ()))
+    routes = RecipeRoutes(tuple(actions))
     frame = _decode(_rows(1, 2, 3), routes)
     targets = RecipeTargets((0,), frame.entities, (1,), (2,)) if choice else RecipeTargets((), frame.entities, ())
     step = RecipeStep(frame, 0, targets, after=frame)
@@ -777,13 +768,11 @@ def test_settled_history_batch_matches_single_step_pooling_through_prefix_vjp(in
     torch.manual_seed(735)
     model = RecipePolicy(8, 16, operations=("end", "cancel", "select_one"), roles=("target",),
                          compute_dtype=torch.bfloat16, heads=2, history_slots=2, history_layers=2)
-    routes = wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="end"),
-        wire.RecipeActionRoute(operation="cancel", command_ordinal=1),
-        wire.RecipeActionRoute(operation="select_one", command_ordinal=2, operands=[
-            wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=1)),
-        ]),
-    ])
+    routes = RecipeRoutes((
+        RecipeAction("end", 0, ()),
+        RecipeAction("cancel", 1, ()),
+        RecipeAction("select_one", 2, (RecipeOperand("target", "row", 1),)),
+    ))
     before = _decode(_rows(1, 2, 3), routes)
     after = _decode(_rows(4, 2, 5, 6), routes)
     empty = RecipeTargets((), before.entities, ())
@@ -830,21 +819,22 @@ def test_joint_recipe_gradients_match_single_steps_with_settled_history(precisio
     torch.manual_seed(42)
     model = RecipePolicy(8, 16, operations=("end", "use", "wait"), roles=("source", "target", "amount", "mode"),
                          categories=("normal",), compute_dtype=precision, heads=2, schedule="AB | C")
-    source = wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=1))
-    routes = wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="end"), wire.RecipeActionRoute(operation="use", command_ordinal=1, operands=[
+    source = RecipeOperand("source", "row", 1)
+    routes = RecipeRoutes((
+        RecipeAction("end", 0, ()),
+        RecipeAction("use", 1, (
             source, source,
-            wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=2)),
-            wire.RecipeActionOperand(role="amount", value=Oneof(field="scalar", value=-2)),
-            wire.RecipeActionOperand(role="mode", value=Oneof(field="category", value="normal")),
-        ]),
-    ])
+            RecipeOperand("target", "row", 2),
+            RecipeOperand("amount", "scalar", -2),
+            RecipeOperand("mode", "category", "normal"),
+        )),
+    ))
     frames = [_decode(_rows(*(1 + i % 7 for i in range(count))), routes) for count in (11, 12)]
-    pending = _decode(_rows(3, 4), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="use", operands=[source]),
-        wire.RecipeActionRoute(operation="end", command_ordinal=1),
-    ]))
-    forced = _decode(_rows(5), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")]))
+    pending = _decode(_rows(3, 4), RecipeRoutes((
+        RecipeAction("use", 0, (source,)),
+        RecipeAction("end", 1, ()),
+    )))
+    forced = _decode(_rows(5), RecipeRoutes((RecipeAction("wait", 0, ()),)))
     prepared = [model.prepare_decision(frame) for frame in (*frames, pending, forced)]
     steps = (
         RecipeStep(frames[0], 1, RecipeTargets((0,), frames[0].entities, (1,)), prepared[0], after=frames[0]),
@@ -986,13 +976,13 @@ def test_frozen_cache_matches_uncached_decisions_and_refreshes_on_load_weights()
     torch.manual_seed(123)
     model = RecipePolicy(16, 16, operations=("play", "end"), roles=("source", "target"),
                          relation_kinds=("linked",), compute_dtype=torch.bfloat16, heads=2, schedule="AB | C")
-    frame = _decode(_rows(1, 2, 3, 4), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="end"),
-        wire.RecipeActionRoute(operation="play", command_ordinal=1, operands=[
-            wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=0)),
-            wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=2)),
-        ]),
-    ]), wire.RecipeRelation(source=0, target=1, kind="linked"))
+    frame = _decode(_rows(1, 2, 3, 4), RecipeRoutes((
+        RecipeAction("end", 0, ()),
+        RecipeAction("play", 1, (
+            RecipeOperand("source", "row", 0),
+            RecipeOperand("target", "row", 2),
+        )),
+    )), RecipeRelation(0, 1, "linked", None))
     prepared = model.prepare_decision(frame)
     uncached = model.decisions((prepared, prepared), (None, None))
     model.enable_frozen_cache()
@@ -1021,13 +1011,11 @@ def test_frozen_cache_matches_uncached_decisions_and_refreshes_on_load_weights()
 def test_independent_successor_block_isolates_final_norm_from_difference_loss(schedule: str) -> None:
     torch.manual_seed(811)
     model = RecipePolicy(8, 16, operations=("move", "wait"), roles=("source",), heads=2, schedule=schedule)
-    frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="wait"),
-        wire.RecipeActionRoute(operation="move", command_ordinal=1, operands=[
-            wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=0)),
-        ]),
-    ]))
-    after_frame = _decode(_rows(4, 5, 6), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")]))
+    frame = _decode(_rows(0, 1, 2), RecipeRoutes((
+        RecipeAction("wait", 0, ()),
+        RecipeAction("move", 1, (RecipeOperand("source", "row", 0),)),
+    )))
+    after_frame = _decode(_rows(4, 5, 6), RecipeRoutes((RecipeAction("wait", 0, ()),)))
     step = RecipeStep(frame, 1, RecipeTargets((1,), after_frame.entities, (1,)), after=after_frame)
 
     def diff_only() -> torch.Tensor:
@@ -1084,7 +1072,7 @@ def test_critic_trunk_scale_preserves_forward_values_and_head_gradients() -> Non
 
     torch.manual_seed(20261218)
     model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2, schedule="AB | C")
-    frame = _decode(_rows(1, 2), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")]))
+    frame = _decode(_rows(1, 2), RecipeRoutes((RecipeAction("wait", 0, ()),)))
     step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
     assert not step.has_choice
     requests = (((step,), (0,), (False,), False),)
@@ -1240,11 +1228,11 @@ def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemet
     # End-to-end RLOO update populates PCGrad telemetry and respects difference_grad_cap=0.
     torch.manual_seed(812)
     model = RecipePolicy(8, 16, operations=("wait", "move"), roles=(), heads=2, schedule="AB | C")
-    frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="wait"),
-        wire.RecipeActionRoute(operation="move", command_ordinal=1),
-    ]))
-    after_frame = _decode(_rows(4, 5, 6), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")]))
+    frame = _decode(_rows(0, 1, 2), RecipeRoutes((
+        RecipeAction("wait", 0, ()),
+        RecipeAction("move", 1, ()),
+    )))
+    after_frame = _decode(_rows(4, 5, 6), RecipeRoutes((RecipeAction("wait", 0, ()),)))
     step0 = RecipeStep(frame, 0, RecipeTargets((1,), after_frame.entities, (1,)), after=after_frame)
     step1 = RecipeStep(frame, 1, RecipeTargets((1,), after_frame.entities, (1,)), after=after_frame)
     state = _decide(model, frame)
@@ -1285,18 +1273,18 @@ def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.Monkey
     torch.manual_seed(909)
     model = RecipePolicy(8, 16, operations=("wait", "move", "use"), roles=(), heads=2, schedule="A | B")
     frames = [
-        _decode(_rows(0, 1), wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="wait"),
-            wire.RecipeActionRoute(operation="move", command_ordinal=1),
-        ])),
-        _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="wait"),
-            wire.RecipeActionRoute(operation="move", command_ordinal=1),
-            wire.RecipeActionRoute(operation="use", command_ordinal=2),
-        ])),
-        _decode(_rows(0), wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="wait"),
-        ])),
+        _decode(_rows(0, 1), RecipeRoutes((
+            RecipeAction("wait", 0, ()),
+            RecipeAction("move", 1, ()),
+        ))),
+        _decode(_rows(0, 1, 2), RecipeRoutes((
+            RecipeAction("wait", 0, ()),
+            RecipeAction("move", 1, ()),
+            RecipeAction("use", 2, ()),
+        ))),
+        _decode(_rows(0), RecipeRoutes((
+            RecipeAction("wait", 0, ()),
+        ))),
     ]
     prepared = [model.prepare_decision(frame) for frame in frames]
     keys = [100 + i for i in range(len(prepared))]
@@ -1360,12 +1348,10 @@ def test_logit_softcap_and_exact_policy_entropy_match_across_sampling_and_traini
 
     frame = _decode(
         _rows(0, 1, 2),
-        wire.RecipeRouteDomain(
-            actions=[
-                wire.RecipeActionRoute(operation="wait"),
-                wire.RecipeActionRoute(operation="move", command_ordinal=1),
-            ],
-        ),
+        RecipeRoutes((
+            RecipeAction("wait", 0, ()),
+            RecipeAction("move", 1, ()),
+        )),
     )
     uncapped_state = _decide(uncapped, frame)
     capped_state = _decide(capped, frame)
@@ -1407,23 +1393,23 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
             assert f"scene.blocks.{block_idx}.character_experts.{char}.feed_forward_out.bias" not in muon_names
 
     frames = [
-        _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="wait"),
-            wire.RecipeActionRoute(operation="move", command_ordinal=1),
-        ])),
-        _decode(_rows(2, 3, 4, 5), wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="wait"),
-            wire.RecipeActionRoute(operation="move", command_ordinal=1),
-            wire.RecipeActionRoute(operation="use", command_ordinal=2),
-        ])),
-        _decode(_rows(5, 6), wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="wait"),
-            wire.RecipeActionRoute(operation="use", command_ordinal=1),
-        ])),
-        _decode(_rows(1, 4, 7), wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="wait"),
-            wire.RecipeActionRoute(operation="move", command_ordinal=1),
-        ])),
+        _decode(_rows(0, 1, 2), RecipeRoutes((
+            RecipeAction("wait", 0, ()),
+            RecipeAction("move", 1, ()),
+        ))),
+        _decode(_rows(2, 3, 4, 5), RecipeRoutes((
+            RecipeAction("wait", 0, ()),
+            RecipeAction("move", 1, ()),
+            RecipeAction("use", 2, ()),
+        ))),
+        _decode(_rows(5, 6), RecipeRoutes((
+            RecipeAction("wait", 0, ()),
+            RecipeAction("use", 1, ()),
+        ))),
+        _decode(_rows(1, 4, 7), RecipeRoutes((
+            RecipeAction("wait", 0, ()),
+            RecipeAction("move", 1, ()),
+        ))),
     ]
 
     with pytest.raises(RecipeError, match="requires a character"):
@@ -1507,14 +1493,14 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     }
     optimizer = make_optimizer(model, opt_config)
 
-    frame_a = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="wait"),
-        wire.RecipeActionRoute(operation="move", command_ordinal=1),
-    ]))
-    frame_b = _decode(_rows(2, 3, 4), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="wait"),
-        wire.RecipeActionRoute(operation="move", command_ordinal=1),
-    ]))
+    frame_a = _decode(_rows(0, 1, 2), RecipeRoutes((
+        RecipeAction("wait", 0, ()),
+        RecipeAction("move", 1, ()),
+    )))
+    frame_b = _decode(_rows(2, 3, 4), RecipeRoutes((
+        RecipeAction("wait", 0, ()),
+        RecipeAction("move", 1, ()),
+    )))
 
     def make_group(character: str, rewards: tuple[float, float]) -> list[Rollout[RecipeStep]]:
         rollouts = []
@@ -1687,17 +1673,19 @@ def test_root_batch_shares_one_column_upload_and_rebinds_on_replay(backend: str,
     ).to(backend)
     model.enable_frozen_cache()
     frame = _decode(
-        wire.RecipeRows(row_count=2, offsets_u32=pack("<3I", 0, 1, 2), indices_u32=pack("<2I", 2, 4),
-                        coefficients_f32=pack("<2f", 0.25, 1.5)),
-        wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="wait"),
-            wire.RecipeActionRoute(operation="move", command_ordinal=1, operands=[
-                wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=1)),
-            ]),
-        ]),
-        wire.RecipeRelation(source=0, target=1, kind="linked"),
+        RecipeRows(
+            2,
+            np.array([0, 1, 2], dtype=np.uint32),
+            np.array([2, 4], dtype=np.uint32),
+            np.array([0.25, 1.5], dtype=np.float32),
+        ),
+        RecipeRoutes((
+            RecipeAction("wait", 0, ()),
+            RecipeAction("move", 1, (RecipeOperand("source", "row", 1),)),
+        )),
+        RecipeRelation(0, 1, "linked", None),
     )
-    forced = _decode(_rows(1), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait")]))
+    forced = _decode(_rows(1), RecipeRoutes((RecipeAction("wait", 0, ()),)))
     items = [model.prepare_decision(item) for item in (frame, forced, frame)]
     keys = (43, 66, 78)
     step = RecipeStep(frame, 1, RecipeTargets((0,), frame.entities, (1,)), after=frame)
@@ -1774,19 +1762,13 @@ def test_prepare_training_batch_matches_direct_losses_and_gradients() -> None:
         relation_kinds=("preview_target",),
     )
     model.advance_scene_ema(0.5)
-    routes = wire.RecipeRouteDomain(
-        actions=[
-            wire.RecipeActionRoute(operation="end", command_ordinal=0),
-            wire.RecipeActionRoute(
-                operation="use",
-                command_ordinal=1,
-                operands=[wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=0))],
-            ),
-        ],
-    )
+    routes = RecipeRoutes((
+        RecipeAction("end", 0, ()),
+        RecipeAction("use", 1, (RecipeOperand("source", "row", 0),)),
+    ))
     frame = _decode(_rows(1, 2, 3), routes)
     targets = RecipeTargets((0, 1), frame.entities, (1, 2), (2,))
-    forced = _decode(_rows(4, 5), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]))
+    forced = _decode(_rows(4, 5), RecipeRoutes((RecipeAction("end", 0, ()),)))
     steps = (
         RecipeStep(frame, 1, targets, after=frame),
         RecipeStep(forced, 0, RecipeTargets((), forced.entities, ()), after=forced),

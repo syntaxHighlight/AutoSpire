@@ -3,17 +3,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 from itertools import accumulate
-from struct import pack
 
 import numpy as np
 import pytest
 import torch
 from numpy.typing import NDArray
-from protobuf import Oneof
 from torch import nn
 from torch.optim import AdamW
 
-from autospire import public_decision_pb as wire
 from autospire.config import DEFAULT_CRITIC_BINS, CharacterExpertsConfig, CriticConfig
 from autospire.critic_inputs import (
     CriticDrawOrder,
@@ -21,7 +18,14 @@ from autospire.critic_inputs import (
     CriticInputs,
     CriticUnknownRooms,
 )
-from autospire.recipes import DecisionRecipes
+from autospire.recipes import (
+    DecisionRecipes,
+    RecipeAction,
+    RecipeOperand,
+    RecipeRelation,
+    RecipeRoutes,
+    RecipeRows,
+)
 from autospire.representation.packing import (
     critic_private_record_count,
     critic_token_count,
@@ -353,23 +357,20 @@ def test_hl_gauss_targets_expected_value_and_cross_entropy_properties() -> None:
     assert torch.all(ce_opt < ce_unif).item()
 
 
-def _rows(*ids: int) -> wire.RecipeRows:
-    return wire.RecipeRows(
-        row_count=len(ids),
-        offsets_u32=pack(f"<{len(ids) + 1}I", *range(len(ids) + 1)),
-        indices_u32=pack(f"<{len(ids)}I", *ids),
+def _rows(*ids: int) -> RecipeRows:
+    return RecipeRows(
+        len(ids),
+        np.arange(len(ids) + 1, dtype=np.uint32),
+        np.array(ids, dtype=np.uint32),
+        None,
     )
 
 
 def _decode(
-    entities: wire.RecipeRows, routes: wire.RecipeRouteDomain, *relations: wire.RecipeRelation,
+    entities: RecipeRows, routes: RecipeRoutes, *relations: RecipeRelation,
     sections: Sequence[tuple[str, int]] = (),
 ) -> DecisionRecipes:
-    frame = wire.DecisionRecipes(revision="decision", vocabulary_id="test", entities=entities,
-                                 relations=list(relations), routes=routes,
-                                 sections=[wire.RecipeSection(collection=name, count=count) for name, count in sections])
-    return DecisionRecipes.from_wire(wire.DecisionRecipes.from_binary(frame.to_binary()),
-                                     revision="decision", table_size=8)
+    return DecisionRecipes("decision", entities, tuple(sections), relations, routes)
 
 
 def test_critic_conditions_query_on_character_in_original_batch_order() -> None:
@@ -381,7 +382,7 @@ def test_critic_conditions_query_on_character_in_original_batch_order() -> None:
     assert len(model.critic.transformer.blocks) == 4
     embedding = model.critic.character_embedding
     assert embedding is not None and embedding.weight.shape == (3, 16)
-    frame = _decode(_rows(1, 2), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]))
+    frame = _decode(_rows(1, 2), RecipeRoutes((RecipeAction("end", 0, ()),)))
     names = ("Silent", "Ironclad", "SILENT")
     steps = tuple(
         RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame, character=name) for name in names
@@ -416,7 +417,7 @@ def test_critic_reuses_visible_relation_encoded_scene_and_hidden_room_anchors(
 
     # Combat hides map_nodes(4,5) from scene tokens while unknown_rooms still references them.
     frame = _decode(
-        _rows(0, 1, 2, 3, 4, 5), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]),
+        _rows(0, 1, 2, 3, 4, 5), RecipeRoutes((RecipeAction("end", 0, ()),)),
         sections=(("context", 1), ("combat", 1), ("hand", 2), ("map_nodes", 2)),
     )
     step = RecipeStep(frame, 0, RecipeTargets((2,), frame.entities, (2,)), after=frame)
@@ -472,7 +473,7 @@ def test_critic_reuses_visible_relation_encoded_scene_and_hidden_room_anchors(
     assert torch.any(model.critic.readout.weight.grad != 0).item()
 
     # Swapping a power relation between two identical enemies must change the Critic value!
-    base_routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end_turn")])
+    base_routes = RecipeRoutes((RecipeAction("end_turn", 0, ()),))
     swap_model = RecipePolicy(
         8, 8, operations=("end_turn",), roles=(), relation_kinds=("power",), critic=CriticConfig(layers=1),
     ).to(device)
@@ -480,12 +481,12 @@ def test_critic_reuses_visible_relation_encoded_scene_and_hidden_room_anchors(
         swap_model.critic.readout.weight.mul_(100.0)
     # Player(0), Enemy A(1)=id2, Enemy B(2)=id2, Power X(3)=id5, Power Y(4)=id6
     f1 = _decode(_rows(0, 2, 2, 5, 6), base_routes,
-                 wire.RecipeRelation(source=0, target=3, kind="power"),
-                 wire.RecipeRelation(source=1, target=4, kind="power"),
+                 RecipeRelation(0, 3, "power", None),
+                 RecipeRelation(1, 4, "power", None),
                  sections=(("combat", 1), ("enemies", 2), ("powers", 2)))
     f2 = _decode(_rows(0, 2, 2, 5, 6), base_routes,
-                 wire.RecipeRelation(source=0, target=4, kind="power"),
-                 wire.RecipeRelation(source=1, target=3, kind="power"),
+                 RecipeRelation(0, 4, "power", None),
+                 RecipeRelation(1, 3, "power", None),
                  sections=(("combat", 1), ("enemies", 2), ("powers", 2)))
     s1 = RecipeStep(f1, 0, RecipeTargets((), f1.entities, ()), after=f1)
     s2 = RecipeStep(f2, 0, RecipeTargets((), f2.entities, ()), after=f2)
@@ -511,7 +512,7 @@ def test_recipe_critic_update_with_frozen_history_uses_configured_mc_targets() -
             sigma_ratio=config.hl_gauss_sigma_ratio,
         ).mean()
     frozen = {name: param.detach().clone() for name, param in model.named_parameters()}
-    frame = _decode(_rows(1, 2), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]))
+    frame = _decode(_rows(1, 2), RecipeRoutes((RecipeAction("end", 0, ()),)))
     step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
     private = CriticInputs(frame.revision, None, None, None, None, None)
     group = tuple(Rollout(
@@ -541,7 +542,7 @@ def test_critic_scale_controls_only_shared_trunk_gradients() -> None:
         8, 8, operations=("end",), roles=(), critic=CriticConfig(layers=2, readout_layers=2), critic_move_count=2,
     )
     frame = _decode(
-        _rows(0, 1, 2, 3, 4), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]),
+        _rows(0, 1, 2, 3, 4), RecipeRoutes((RecipeAction("end", 0, ()),)),
         sections=(("context", 1), ("combat", 1), ("enemies", 2), ("map_nodes", 1)),
     )
     step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
@@ -589,9 +590,7 @@ def test_frozen_critic_restores_mixed_hidden_and_visible_anchors() -> None:
     # Only map node 1 is a legal choice. Nodes 0 and 2 are hidden during combat.
     frame = _decode(
         _rows(0, 1, 2, 3, 4, 5),
-        wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="use", operands=[
-            wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=4)),
-        ])]),
+        RecipeRoutes((RecipeAction("use", 0, (RecipeOperand("target", "row", 4),)),)),
         sections=(("combat", 1), ("enemies", 2), ("map_nodes", 3)),
     )
     step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
@@ -616,7 +615,7 @@ def test_cuda_frozen_critic_projection_norm_matches_eager(monkeypatch: pytest.Mo
         8, 64, operations=("end",), roles=(), heads=2, schedule="AB | C",
         compute_dtype=torch.bfloat16, critic=CriticConfig(layers=2),
     ).cuda()
-    frame = _decode(_rows(1, 2, 3, 4), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")]))
+    frame = _decode(_rows(1, 2, 3, 4), RecipeRoutes((RecipeAction("end", 0, ()),)))
     step = RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame)
     private = CriticInputs(frame.revision, None, None, None, None, None)
     history = model.history.empty_history(torch.float32)

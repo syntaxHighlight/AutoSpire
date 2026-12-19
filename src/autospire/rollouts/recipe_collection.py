@@ -18,7 +18,6 @@ from types import TracebackType
 from typing import Protocol, Self, runtime_checkable
 from uuid import uuid4
 
-from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import RunTarget
 from autospire.engine.native_frame import BorrowedTrajectory
@@ -34,6 +33,7 @@ from autospire.engine.transport import CommandTrace, EngineError, EngineReply
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject
 from autospire.recipe_wire import (
+    ExecutionProgress,
     RecipeContinuity,
     RecipeWireReply,
     RecipeWireSuccessor,
@@ -129,15 +129,13 @@ class _Progress:
     floors: list[int] = field(default_factory=lambda: [0, 0, 0])
     bosses: list[int] = field(default_factory=lambda: [0, 0, 0])
 
-    def add(self, progress: wire.ExecutionProgress | None) -> bool:
+    def add(self, progress: ExecutionProgress | None) -> bool:
         if progress is None:
             self.known = False
             return False
-        change = progress.change
-        assert change is not None
-        if change.field == "zero":
+        delta = progress.delta
+        if delta is None:
             return False
-        delta = change.value
         floors, bosses = delta.floors_by_act, delta.bosses_by_act
         if len(floors) != 3 or len(bosses) != 3 or not (any(floors) or any(bosses)):
             raise RecipeError("Invalid recipe execution progress delta")

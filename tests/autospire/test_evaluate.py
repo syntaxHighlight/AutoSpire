@@ -124,26 +124,24 @@ def test_remote_eval_and_resume_use_the_restored_round_and_configuration(
 
 
 def test_greedy_sampling_picks_argmax_from_native_selection_actions() -> None:
+    import numpy as np
     import torch
-    from protobuf import Oneof
-    from test_recipe_critic import _decode, _rows
 
-    from autospire import public_decision_pb as wire
+    from autospire.recipes import DecisionRecipes, RecipeAction, RecipeOperand, RecipeRoutes, RecipeRows
     from autospire.torch_model.recipe_policy import RecipePolicy
 
     torch.manual_seed(7)
     model = RecipePolicy(8, 8, operations=("select_one", "finish_selection", "cancel"), roles=("source",))
-    frame = _decode(
-        _rows(0, 1, 2),
-        wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(
-                operation="select_one", command_ordinal=0,
-                operands=[wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=2))],
-            ),
-            wire.RecipeActionRoute(operation="finish_selection", command_ordinal=1),
-            wire.RecipeActionRoute(operation="cancel", command_ordinal=2),
-        ]),
-        sections=(("context", 1), ("selection", 1), ("deck", 1)),
+    frame = DecisionRecipes(
+        "decision",
+        RecipeRows(3, np.arange(4, dtype=np.uint32), np.array([0, 1, 2], dtype=np.uint32), None),
+        (("context", 1), ("selection", 1), ("deck", 1)),
+        (),
+        RecipeRoutes((
+            RecipeAction("select_one", 0, (RecipeOperand("source", "row", 2),)),
+            RecipeAction("finish_selection", 1, ()),
+            RecipeAction("cancel", 2, ()),
+        )),
     )
     prepared = model.prepare_decision(frame)
     decision = model.decisions((prepared,), (None,))[0]

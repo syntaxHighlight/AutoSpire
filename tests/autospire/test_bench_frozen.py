@@ -58,30 +58,26 @@ def test_frozen_replay_preserves_decisions_and_distinguishes_missing_width(tmp_p
 
 def test_probe_replays_real_sampler_with_synthetic_history_and_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
-    from struct import pack
 
-    from autospire import public_decision_pb as wire
     from autospire.bench_frozen import ProbeActor
-    from autospire.recipes import DecisionRecipes
+    from autospire.recipes import DecisionRecipes, RecipeAction, RecipeRoutes
     from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
     from autospire.torch_model.recipe_runtime import recipe_policy
 
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
     model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"))
-    rows = wire.RecipeRows(row_count=2, offsets_u32=pack("<III", 0, 1, 2), indices_u32=pack("<II", 1, 2))
-    initial = wire.DecisionRecipes(
-        vocabulary_id="test", revision="first", entities=rows,
-        routes=wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="leave_room", command_ordinal=0)]),
+    rows = RecipeRows(2, np.array([0, 1, 2], dtype=np.uint32), np.array([1, 2], dtype=np.uint32), None)
+    before = DecisionRecipes(
+        "first", rows, (), (),
+        RecipeRoutes((RecipeAction("leave_room", 0, ()),)),
     )
-    choice = wire.DecisionRecipes(
-        vocabulary_id="test", revision="next", entities=rows,
-        routes=wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="select_one", command_ordinal=0),
-            wire.RecipeActionRoute(operation="finish_selection", command_ordinal=1),
-        ]),
+    after = DecisionRecipes(
+        "next", rows, (), (),
+        RecipeRoutes((
+            RecipeAction("select_one", 0, ()),
+            RecipeAction("finish_selection", 1, ()),
+        )),
     )
-    before = DecisionRecipes.from_wire(initial, revision="first", table_size=8)
-    after = DecisionRecipes.from_wire(choice, revision="next", table_size=8)
     step = RecipeStep(before, 0, RecipeTargets((0, 1), after.entities, (0, 1)), after=after)
 
     async def exercise() -> None:

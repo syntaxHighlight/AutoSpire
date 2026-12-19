@@ -5,13 +5,11 @@ import json
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
-from struct import pack
 from typing import cast
 
+import numpy as np
 import pytest
-from protobuf import Oneof
 
-from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import RunTarget
 from autospire.engine.rust_session import RustEngineSession, run_recipe_work
@@ -24,8 +22,24 @@ from autospire.engine.session import (
 from autospire.engine.training_vocabulary import FrozenVocabulary, InstalledVocabulary
 from autospire.engine.transport import CommandTrace, EngineError, EngineReply
 from autospire.json_types import json_object
-from autospire.recipe_wire import RecipeWireReply
-from autospire.recipes import DecisionRecipes, RecipeError, RecipeVocabulary
+from autospire.recipe_wire import (
+    AdvanceStop,
+    ExecutionProgress,
+    ProgressByAct,
+    RecipeContinuity,
+    RecipeWireReply,
+    RecipeWireSuccessor,
+    ReplyKind,
+)
+from autospire.recipes import (
+    DecisionRecipes,
+    RecipeAction,
+    RecipeError,
+    RecipeOperand,
+    RecipeRoutes,
+    RecipeRows,
+    RecipeVocabulary,
+)
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 from autospire.rollouts import recipe_collection
@@ -50,10 +64,14 @@ from autospire.rollouts.trajectory import (
 from autospire.training.critic_credit import CriticCreditStep
 
 
-def _empty_catalog() -> InstalledVocabulary:
+def _empty_catalog(vocabulary_id: str = "TEST-VOCAB") -> InstalledVocabulary:
     stub = object.__new__(InstalledVocabulary)
-    stub.plan = FrozenVocabulary("TEST-VOCAB", b"{}", 1, (), ())
+    stub.plan = FrozenVocabulary(vocabulary_id, b"{}", 1, (), ())
     return stub
+
+
+def _vocab(vocabulary_id: str = "VOCAB", table_size: int = 1) -> RecipeVocabulary:
+    return RecipeVocabulary(_empty_catalog(vocabulary_id), table_size)
 
 
 class _FakeSession:
@@ -72,7 +90,7 @@ class _FakeSession:
 
 def test_collect_recipes_reports_finished_attempts_across_lanes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     catalog = _empty_catalog()
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
     finished: list[str] = []
     progress: list[tuple[int, str]] = []
 
@@ -114,7 +132,7 @@ def test_collect_recipes_respects_rollout_concurrency_and_shared_credits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     catalog = _empty_catalog()
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
 
     async def load_catalog(self: RecipeCollector) -> InstalledVocabulary:
         return catalog
@@ -167,39 +185,53 @@ def test_collect_recipes_respects_rollout_concurrency_and_shared_credits(
 def _frame(
     revision: str, *, commands: int, source: str | None = None,
     combat: bool = False, victory: bool = False,
-) -> wire.RecipeSuccessor:
-    proof = wire.RecipeContinuity(
-        from_revision=source, to_revision=revision, pairs=[wire.EntityContinuation(before=0, after=0)],
+    routes: RecipeRoutes | None = None,
+    execution_progress: ExecutionProgress | None = None,
+) -> RecipeWireSuccessor:
+    proof = RecipeContinuity(
+        from_revision=source, to_revision=revision, pairs=((0, 0),), removed_rows=(),
     ) if source is not None else None
-    return wire.RecipeSuccessor(
-        recipes=wire.DecisionRecipes(
-            revision=revision, vocabulary_id="VOCAB",
-            entities=wire.RecipeRows(row_count=1, offsets_u32=pack("<II", 0, 1), indices_u32=pack("<I", 0)),
-            sections=[wire.RecipeSection(collection="combat", count=1)] if combat else [],
-            routes=wire.RecipeRouteDomain(actions=[
-                wire.RecipeActionRoute(operation="choose_event_option", command_ordinal=i) for i in range(commands)
-            ]),
-        ),
-        entity_continuity=proof,
-        victory=victory if not commands else None,
+    decision = DecisionRecipes(
+        revision=revision,
+        entities=RecipeRows(1, np.array([0, 1], dtype=np.uint32), np.array([0], dtype=np.uint32), None),
+        sections=(("combat", 1),) if combat else (),
+        relations=(),
+        routes=routes if routes is not None else RecipeRoutes(tuple(
+            RecipeAction("choose_event_option", i, ()) for i in range(commands)
+        )),
+    )
+    return RecipeWireSuccessor(
+        _recipes=None,
+        revision=revision,
+        completed=None,
+        run_start=None,
+        execution_progress=execution_progress,
+        entity_continuity=None,
         outcome_source=("run_ended_victory" if victory else "run_ended_defeat") if not commands else None,
+        victory=victory if not commands else None,
+        collection_issues=(),
+        recovered_from=None,
+        _direct=("VOCAB", decision, proof),
     )
 
 
 def _settled(
-    vocabulary: RecipeVocabulary, frame: wire.RecipeSuccessor, previous: DecisionRecipes | None = None,
+    vocabulary: RecipeVocabulary, frame: RecipeWireSuccessor, previous: DecisionRecipes | None = None,
     *, forced: int = 0, battles: int = 0, critic: CriticInputs | None = None,
 ) -> RecipeWireReply:
     """Build a single native boundary with hand-authored evidence independent of the Rust adapter."""
-    reply = RecipeWireReply.read(wire.RecipeReply(successors=[frame]))
-    (decision, proof), = reply.bind_with_continuity(vocabulary, previous)
+    assert frame._direct is not None
+    _, decision, proof = frame._direct
     successor = replace(
-        reply.successors[0], _recipes=None, _direct=(vocabulary.message.vocabulary_id, decision, proof),
-        entity_continuity=None, completed=True if previous is not None else None,
-        execution_progress=frame.execution_progress or wire.ExecutionProgress(change=Oneof(field="zero", value=wire.EmptyFact())),
-        native_steps=forced + int(previous is not None), native_forced_steps=forced, native_battles=battles,
+        frame,
+        _direct=(vocabulary.message.vocabulary_id, decision, proof),
+        completed=True if previous is not None else None,
+        execution_progress=frame.execution_progress or ExecutionProgress(),
+        native_steps=forced + int(previous is not None),
+        native_forced_steps=forced,
+        native_battles=battles,
     )
-    return replace(reply, successors=(successor,), _critic_inputs=critic)
+    return RecipeWireReply(ReplyKind.DECISION, (successor,), None, None, None, _critic_inputs=critic)
 
 
 def _ledger(
@@ -240,14 +272,10 @@ def test_uniform_diagnostic_runs_smoke_without_native_archive_or_episode(
             target: RunTarget | None = None,
         ) -> StartedRecipeRun:
             assert not critic_inputs and target is None
-            opening = _frame("r0", commands=2)
-            assert opening.recipes is not None
-            opening.recipes.routes = wire.RecipeRouteDomain(actions=[
-                wire.RecipeActionRoute(operation="select_one", operands=[
-                    wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=0)),
-                ]),
-                wire.RecipeActionRoute(operation="finish_selection", command_ordinal=1),
-            ])
+            opening = _frame("r0", commands=2, routes=RecipeRoutes((
+                RecipeAction("select_one", 0, (RecipeOperand("source", "row", 0),)),
+                RecipeAction("finish_selection", 1, ()),
+            )))
             effective = EffectiveStart(seed, "CHARACTER.IRONCLAD", 0, options.act_pool, rng_mode=options.rng_mode,
                                        rng_implementation=NATIVE_RNG_IMPLEMENTATION)
             reply = _settled(vocabulary, opening)
@@ -289,7 +317,7 @@ def test_uniform_diagnostic_runs_smoke_without_native_archive_or_episode(
 
 @pytest.mark.parametrize("collect_critic_inputs", [False, True])
 def test_recipe_ledger_keeps_one_step_for_a_confirmed_forced_chain(collect_critic_inputs: bool) -> None:
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
     initial = _settled(vocabulary, _frame("r0", commands=2))
     opening, = initial.bind(vocabulary)
     ledger = _Ledger(opening, native_opening=initial.successors[0], audit=True, collect_critic_inputs=collect_critic_inputs)
@@ -318,7 +346,7 @@ def test_recipe_ledger_keeps_one_step_for_a_confirmed_forced_chain(collect_criti
 
 @pytest.mark.parametrize(("requested", "revision"), [(False, "r1"), (True, None), (True, "foreign")])
 def test_bad_critic_binding_cannot_advance_a_confirmed_boundary(requested: bool, revision: str | None) -> None:
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
     start = _settled(vocabulary, _frame("r0", commands=2))
     current, = start.bind(vocabulary)
     ledger = _Ledger(current, native_opening=start.successors[0], collect_critic_inputs=requested)
@@ -330,7 +358,7 @@ def test_bad_critic_binding_cannot_advance_a_confirmed_boundary(requested: bool,
 
 
 def test_unsettled_forced_boundary_is_never_offered_to_the_policy() -> None:
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
     ledger = _ledger(vocabulary)
     reply = _settled(vocabulary, _frame("r1", commands=1, source="r0"), ledger.current)
     with pytest.raises(RecipeError, match="action domain"):
@@ -341,54 +369,46 @@ def test_unsettled_forced_boundary_is_never_offered_to_the_policy() -> None:
 @pytest.mark.parametrize("keep_proof", [True, False])
 def test_settled_recipe_targets_follow_continuity_through_forced_steps(keep_proof: bool) -> None:
     def successor(
-        revision: str, indices: tuple[int, ...], commands: int, continuity: wire.RecipeContinuity | None = None,
+        revision: str, indices: tuple[int, ...], commands: int, continuity: RecipeContinuity | None = None,
         *, completed: bool | None = None,
-    ) -> wire.RecipeSuccessor:
+    ) -> RecipeWireSuccessor:
         rows = len(indices)
-        return wire.RecipeSuccessor(
-            recipes=wire.DecisionRecipes(
-                revision=revision, vocabulary_id="catalog",
-                entities=wire.RecipeRows(
-                    row_count=rows, offsets_u32=pack(f"<{rows + 1}I", *range(rows + 1)),
-                    indices_u32=pack(f"<{rows}I", *indices),
-                ),
-                routes=wire.RecipeRouteDomain(actions=[
-                    wire.RecipeActionRoute(operation="end_turn" if i == 0 else "leave_room", command_ordinal=i)
-                    for i in range(commands)
-                ]),
+        decision = DecisionRecipes(
+            revision=revision,
+            entities=RecipeRows(
+                rows, np.arange(rows + 1, dtype=np.uint32), np.array(indices, dtype=np.uint32), None,
             ),
-            completed=completed,
-            entity_continuity=continuity,
+            sections=(),
+            relations=(),
+            routes=RecipeRoutes(tuple(
+                RecipeAction("end_turn" if i == 0 else "leave_room", i, ()) for i in range(commands)
+            )),
+        )
+        return RecipeWireSuccessor(
+            _recipes=None, revision=revision, completed=completed, run_start=None,
+            execution_progress=None, entity_continuity=None, outcome_source=None, victory=None,
+            collection_issues=(), recovered_from=None, _direct=("catalog", decision, continuity),
         )
 
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="catalog"), 10)
+    vocabulary = _vocab("catalog", 10)
     initial = successor("before", (0, 1, 2, 3), 2)
     start = _settled(vocabulary, initial)
     opening, = start.bind(vocabulary)
     ledger = _Ledger(opening, native_opening=start.successors[0])
     # Independently compose the C# wire evidence for the two original commands.
-    first = wire.RecipeContinuity(
-        from_revision="before", to_revision="middle",
-        pairs=[wire.EntityContinuation(before=0, after=1), wire.EntityContinuation(before=1, after=0)],
-        removed_rows=[2],
+    first = RecipeContinuity("before", "middle", ((0, 1), (1, 0)), (2,))
+    second = RecipeContinuity("middle", "after", ((1, 1),), (0,))
+    oracle = RecipeWireReply(
+        ReplyKind.ACTION_ADVANCE,
+        (successor("middle", (4, 5), 1, first),
+         successor("after", (6, 7, 3), 2, second if keep_proof else None, completed=True)),
+        "middle", AdvanceStop.EXTERNAL, None,
     )
-    second = wire.RecipeContinuity(
-        from_revision="middle", to_revision="after",
-        pairs=[wire.EntityContinuation(before=1, after=1)], removed_rows=[0],
-    )
-    oracle = RecipeWireReply.read(wire.RecipeReply(
-        kind=wire.RecipeReply.Kind.ACTION_ADVANCE, start_revision="middle", stop="external",
-        successors=[successor("middle", (4, 5), 1, first),
-                    successor("after", (6, 7, 3), 2, second if keep_proof else None, completed=True)],
-    ))
     (_, before), (_, continuation) = oracle.bind_with_continuity(vocabulary, opening)
     assert before is not None
     expected = before.then(continuation) if continuation is not None else None
 
-    settled = wire.RecipeContinuity(
-        from_revision="before", to_revision="after",
-        pairs=[wire.EntityContinuation(before=0, after=1)], removed_rows=[2, 1],
-    ) if keep_proof else None
+    settled = RecipeContinuity("before", "after", ((0, 1),), (2, 1)) if keep_proof else None
     reply = _settled(vocabulary, successor("after", (6, 7, 3), 2, settled), opening, forced=1)
     (after, proof), = reply.bind_with_continuity(vocabulary, opening)
     assert proof == expected
@@ -410,25 +430,22 @@ def test_settled_recipe_targets_follow_continuity_through_forced_steps(keep_proo
 
 @pytest.mark.parametrize("victory", [False, True])
 def test_critic_credit_uses_progress_before_each_sample_and_counts_forced_boundaries(victory: bool) -> None:
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
 
-    def delta(floors: list[int], bosses: list[int]) -> wire.ExecutionProgress:
-        return wire.ExecutionProgress(change=Oneof(
-            field="delta", value=wire.ProgressByAct(floors_by_act=floors, bosses_by_act=bosses),
-        ))
+    def delta(floors: tuple[int, ...], bosses: tuple[int, ...]) -> ExecutionProgress:
+        return ExecutionProgress(delta=ProgressByAct(floors_by_act=floors, bosses_by_act=bosses))
 
-    opening = _frame("r0", commands=2, combat=True)
-    opening.execution_progress = delta([1, 0, 0], [0, 0, 0])
+    opening = _frame("r0", commands=2, combat=True, execution_progress=delta((1, 0, 0), (0, 0, 0)))
     start = _settled(vocabulary, opening, forced=1, battles=1)
     first, = start.bind(vocabulary)
     ledger = _Ledger(first, native_opening=start.successors[0], collect_critic_inputs=True)
     for i, (revision, commands, progress, forced, battles) in enumerate((
-        ("r1", 2, wire.ExecutionProgress(change=Oneof(field="zero", value=wire.EmptyFact())), 0, 0),
-        ("r3", 2, delta([0, 1, 0], [1, 0, 0]), 1, 1),
-        ("r4", 0, delta([0, 0, 0], [0, 1, 0]), 0, 0),
+        ("r1", 2, ExecutionProgress(), 0, 0),
+        ("r3", 2, delta((0, 1, 0), (1, 0, 0)), 1, 1),
+        ("r4", 0, delta((0, 0, 0), (0, 1, 0)), 0, 0),
     )):
-        successor = _frame(revision, commands=commands, combat=bool(commands), victory=victory)
-        successor.execution_progress = progress
+        successor = _frame(revision, commands=commands, combat=bool(commands), victory=victory,
+                           execution_progress=progress)
         reply = _settled(vocabulary, successor, ledger.current, forced=forced, battles=battles)
         (after, proof), = reply.bind_with_continuity(vocabulary, ledger.current)
         ledger.commit(after, reply.successors[0], proof, (1, -0.3), i + 1)
@@ -446,7 +463,7 @@ def test_critic_credit_uses_progress_before_each_sample_and_counts_forced_bounda
 
 @pytest.mark.parametrize("starts_in_combat", [False, True])
 def test_critic_credit_keeps_battle_ordinal_through_unsampled_fights(starts_in_combat: bool) -> None:
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
     start = _settled(vocabulary, _frame("r0", commands=2, combat=starts_in_combat), battles=int(starts_in_combat))
     opening, = start.bind(vocabulary)
     ledger = _Ledger(opening, native_opening=start.successors[0], collect_critic_inputs=True)
@@ -466,7 +483,7 @@ def test_critic_credit_keeps_battle_ordinal_through_unsampled_fights(starts_in_c
 
 @pytest.mark.parametrize("ordinal", [-1, 2, False])
 def test_collector_rejects_an_action_outside_the_published_domain(ordinal: int) -> None:
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
     ledger = _ledger(vocabulary, audit=True)
     decision = ledger.current
     session = cast(RustEngineSession, _FakeSession())
@@ -484,7 +501,7 @@ def test_collector_rejects_an_action_outside_the_published_domain(ordinal: int) 
 
 @pytest.mark.parametrize("probability", [float("nan"), float("inf"), 0.1])
 def test_recipe_policy_must_report_a_valid_behavior_probability(probability: float) -> None:
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
     ledger = _ledger(vocabulary, audit=True)
     decision = ledger.current
 
@@ -501,7 +518,7 @@ def test_recipe_policy_must_report_a_valid_behavior_probability(probability: flo
 
 
 def test_recipe_collection_propagates_policy_resource_failure() -> None:
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
     ledger = _ledger(vocabulary)
     decision = ledger.current
 
@@ -541,7 +558,7 @@ def test_recipe_qualification_retains_partial_scores_in_original_slot_order() ->
 
 
 def test_native_forced_steps_do_not_spend_policy_budget_or_shift_rng() -> None:
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
     ledger = _ledger(vocabulary, audit=True, forced=41)
     observed = []
 
@@ -575,7 +592,7 @@ def test_collector_prepares_only_next_policy_root_on_settlement_worker(
     from autospire.config import ModelConfig
     from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
     ledger = _ledger(vocabulary, character="CHARACTER.IRONCLAD")
     model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | B"), device="cpu")
     prepare, precompile = model.prepare_decision, model.scene_encoder.precompile
@@ -627,7 +644,7 @@ def test_collector_prepares_only_next_policy_root_on_settlement_worker(
 def test_native_settlement_publishes_only_confirmed_boundaries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str,
 ) -> None:
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
     options = EngineOptions(tmp_path)
     decisions: list[DecisionRecipes] = []
     observed = []
@@ -636,14 +653,14 @@ def test_native_settlement_publishes_only_confirmed_boundaries(
     def boundary(index: int) -> RecipeWireReply:
         terminal = ending == "opening" or index == 2 and ending in ("terminal", "mismatch")
         revision = f"r{index}"
-        frame = _frame(revision, commands=0 if terminal else 2, combat=not terminal,
-                       source=f"r{index - 1}" if index else None)
-        frame.execution_progress = wire.ExecutionProgress(change=Oneof(
-            field="delta", value=wire.ProgressByAct(
-                floors_by_act=[2, 0, 0] if not index else [0, 1, 0],
-                bosses_by_act=[1, 0, 0] if index == 1 else [0, 0, 0],
-            ),
-        ))
+        frame = _frame(
+            revision, commands=0 if terminal else 2, combat=not terminal,
+            source=f"r{index - 1}" if index else None,
+            execution_progress=ExecutionProgress(delta=ProgressByAct(
+                floors_by_act=(2, 0, 0) if not index else (0, 1, 0),
+                bosses_by_act=(1, 0, 0) if index == 1 else (0, 0, 0),
+            )),
+        )
         critic = None if terminal else CriticInputs(revision, None, None, None, None, None)
         previous = decisions[-1] if decisions else None
         reply = _settled(
@@ -757,7 +774,7 @@ def test_native_settlement_publishes_only_confirmed_boundaries(
 def test_native_settlement_drains_worker_before_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
     from threading import Event, get_ident
 
-    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    vocabulary = _vocab("VOCAB")
     ledger = _ledger(vocabulary)
     body = _settled(vocabulary, _frame("r1", source="r0", commands=0), ledger.current)
 

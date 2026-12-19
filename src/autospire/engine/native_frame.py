@@ -9,16 +9,20 @@ from struct import Struct
 from typing import TYPE_CHECKING, Any, overload
 
 import numpy as np
-from protobuf import Oneof
 
-from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticDrawOrder, CriticEnemyMoves, CriticInputs
 from autospire.engine.native_ext import load_native_extension
 from autospire.engine.native_scene import NativePairs, _IntSeq
 from autospire.engine.training_vocabulary import SECTIONS
 from autospire.engine.transport import EngineError
 from autospire.json_types import JSONObject
-from autospire.recipe_wire import RecipeContinuity, RecipeWireSuccessor
+from autospire.recipe_wire import (
+    ExecutionProgress,
+    ProgressByAct,
+    RecipeContinuity,
+    RecipeWireSuccessor,
+    RunStart,
+)
 from autospire.recipes import (
     BorrowedRecipeRows,
     DecisionRecipes,
@@ -57,12 +61,12 @@ class View(ct.Structure):
         ("battles", ct.c_uint32),
     ]
 
-    def progress(self) -> wire.ExecutionProgress:
+    def progress(self) -> ExecutionProgress:
         if any(self.floors) or any(self.bosses):
-            return wire.ExecutionProgress(change=Oneof(field="delta", value=wire.ProgressByAct(
-                floors_by_act=list(self.floors), bosses_by_act=list(self.bosses),
-            )))
-        return wire.ExecutionProgress(change=Oneof(field="zero", value=wire.EmptyFact()))
+            return ExecutionProgress(delta=ProgressByAct(
+                floors_by_act=tuple(self.floors), bosses_by_act=tuple(self.bosses),
+            ))
+        return ExecutionProgress()
 
 
 def install(lib: ct.CDLL) -> None:
@@ -199,7 +203,7 @@ class BorrowedFrame:
         return RecipeContinuity(previous, revision, pairs, removed)
 
     def successor(
-        self, vocabulary_id: str, decision: DecisionRecipes, *, run_start: wire.RunStart | None = None,
+        self, vocabulary_id: str, decision: DecisionRecipes, *, run_start: RunStart | None = None,
     ) -> RecipeWireSuccessor:
         """Bind the public observation and the evidence for the entire native settlement."""
         view = self.view

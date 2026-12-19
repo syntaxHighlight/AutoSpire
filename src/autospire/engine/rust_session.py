@@ -16,7 +16,6 @@ from time import perf_counter
 from types import TracebackType
 from typing import Self
 
-from autospire import public_decision_pb as wire
 from autospire.engine import RunTarget, native_frame, native_pool
 from autospire.engine.native_frame import NativeFrame, NativeTrajectory
 from autospire.engine.native_pool import NativePool
@@ -27,7 +26,7 @@ from autospire.engine.session import (
 )
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.engine.transport import CommandTrace, EngineError, EngineReply
-from autospire.recipe_wire import RecipeWireReply
+from autospire.recipe_wire import RecipeWireReply, ReplyKind, RunStart
 from autospire.recipes import DecisionRecipes
 from autospire.rng import NATIVE_RNG_IMPLEMENTATION
 
@@ -231,7 +230,7 @@ class RustEngineSession:
         )
 
     async def install_recipe_vocabulary(
-        self, vocabulary: InstalledVocabulary | wire.RecipeVocabulary, *, critic_inputs: bool = False
+        self, vocabulary: InstalledVocabulary, *, critic_inputs: bool = False
     ) -> None:
         if not isinstance(vocabulary, InstalledVocabulary) or vocabulary.lib is not self._lib:
             raise EngineError("Expected a vocabulary installed in this simulator")
@@ -267,14 +266,14 @@ class RustEngineSession:
         return frame
 
     def _decode_boundary(
-        self, frame: NativeFrame, *, previous: str | None = None, run_start: wire.RunStart | None = None,
+        self, frame: NativeFrame, *, previous: str | None = None, run_start: RunStart | None = None,
     ) -> tuple[DecisionRecipes, RecipeWireReply]:
         assert self._vocab is not None
         decision = frame.decision(f"rust:{next(_revisions)}", previous)
         successor = frame.successor(self._vocab.vocabulary_id, decision, run_start=run_start)
         critic = frame.critic(decision.revision) if self._collect_critic and not frame.view.outcome else None
         return decision, RecipeWireReply(
-            kind=wire.RecipeReply.Kind.DECISION, successors=(successor,),
+            kind=ReplyKind.DECISION, successors=(successor,),
             start_revision=None, stop=None, failure=None, _critic_inputs=critic,
         )
 
@@ -295,7 +294,7 @@ class RustEngineSession:
             command = (effective.character.removeprefix("CHARACTER."), seed, effective.ascension)
             self._frame = await self._advance(command)
             self._step_seq = 0
-            run_start = wire.RunStart(
+            run_start = RunStart(
                 seed=effective.seed, character=effective.character, ascension=effective.ascension,
                 act_pool=effective.act_pool, rng_mode=effective.rng_mode, rng_implementation=effective.rng_implementation,
             )

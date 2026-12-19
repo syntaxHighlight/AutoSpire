@@ -7,9 +7,9 @@ import torch
 from test_recipe_critic import _decode, _moves, _rooms, _rows
 from test_visible_round import _model, _step
 
-from autospire import public_decision_pb as wire
 from autospire.config import CharacterExpertsConfig, CriticConfig
 from autospire.critic_inputs import CriticInputs
+from autospire.recipes import RecipeAction, RecipeRoutes
 from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep, RecipeTargets
 from autospire.torch_model.visible_round import VisibleRound
 from autospire.training import rloo
@@ -23,9 +23,9 @@ def test_joint_backward_scales_only_critic_contribution_to_the_trunk() -> None:
     model = RecipePolicy(
         16, 32, operations=("end", "leave"), roles=(), schedule="AB | C", heads=2, critic=CriticConfig(layers=3),
     ).to(default_device())
-    frame = _decode(_rows(1, 2), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="end"), wire.RecipeActionRoute(operation="leave", command_ordinal=1),
-    ]))
+    frame = _decode(_rows(1, 2), RecipeRoutes((
+        RecipeAction("end", 0, ()), RecipeAction("leave", 1, ()),
+    )))
     private = CriticInputs(frame.revision, None, None, None, None, None)
     credit = (CriticCreditStep(0.0, False, 0), CriticCreditStep(0.1, True, 1), CriticCreditStep(0.2, True, 1))
     group = tuple(
@@ -91,9 +91,9 @@ def test_joint_update_packs_prefetched_actor_batches_by_expert_across_history_co
         8, 16, operations=("end", "leave"), roles=(), schedule="AB | C", heads=2, history_slots=2,
         critic=CriticConfig(layers=1), character_experts=CharacterExpertsConfig("B", 8, 8, ("Ironclad", "Silent")),
     )
-    frame = _decode(_rows(1, 2), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="end"), wire.RecipeActionRoute(operation="leave", command_ordinal=1),
-    ]))
+    frame = _decode(_rows(1, 2), RecipeRoutes((
+        RecipeAction("end", 0, ()), RecipeAction("leave", 1, ()),
+    )))
     private = CriticInputs(frame.revision, None, None, None, None, None)
     groups = []
     for index, (length, character) in enumerate(((4, "Silent"), (2, "Ironclad"), (4, "Ironclad"), (2, "Silent"))):
@@ -192,9 +192,9 @@ def test_same_learner_refreshes_frozen_behavior_across_updates() -> None:
         8, 16, operations=("end", "leave"), roles=(), heads=2, history_slots=2, critic=CriticConfig(layers=1),
     )
     optimizer = torch.optim.Adam(model.parameters(), lr=0.0005)
-    frame = _decode(_rows(1, 2), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="end"), wire.RecipeActionRoute(operation="leave", command_ordinal=1),
-    ]))
+    frame = _decode(_rows(1, 2), RecipeRoutes((
+        RecipeAction("end", 0, ()), RecipeAction("leave", 1, ()),
+    )))
     prepared = model.prepare_decision(frame)
     private = CriticInputs(frame.revision, None, None, None, None, None)
     steps = tuple(RecipeStep(frame, i, RecipeTargets((0,), frame.entities, (0,)), prepared, after=frame) for i in (0, 1))
@@ -225,9 +225,9 @@ def test_training_tiles_keep_actor_and_critic_rows_and_gradients_in_order() -> N
         16, 16, operations=("end", "leave"), roles=(), schedule="AB | C", heads=2, critic=CriticConfig(layers=3),
     )
     frames = [
-        _decode(_rows(*range(length)), wire.RecipeRouteDomain(actions=[
-            wire.RecipeActionRoute(operation="end"), wire.RecipeActionRoute(operation="leave", command_ordinal=1),
-        ]))
+        _decode(_rows(*range(length)), RecipeRoutes((
+            RecipeAction("end", 0, ()), RecipeAction("leave", 1, ()),
+        )))
         for length in (3, 1, 4, 2, 5, 3)
     ]
     steps = tuple(
