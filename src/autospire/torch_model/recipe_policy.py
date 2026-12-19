@@ -349,8 +349,29 @@ class _ScenePack:
 class PreparedCriticInputs:
     packed_visible: torch.Tensor
     batch: PreparedCriticBatch
-    packed_enemy_anchors: torch.Tensor | None
-    packed_room_anchors: torch.Tensor | None
+    enemy_indices: torch.Tensor | None = None
+    room_visible_src: torch.Tensor | None = None
+    room_hidden: torch.Tensor | None = None
+    room_order: torch.Tensor | None = None
+
+    @property
+    def packed_enemy_anchors(self) -> torch.Tensor | None:
+        if self.enemy_indices is None:
+            return None
+        return self.packed_visible.index_select(0, self.enemy_indices)
+
+    @property
+    def packed_room_anchors(self) -> torch.Tensor | None:
+        visible = (
+            self.packed_visible.index_select(0, self.room_visible_src)
+            if self.room_visible_src is not None else None
+        )
+        if self.room_hidden is None:
+            return visible
+        if visible is None:
+            return self.room_hidden
+        assert self.room_order is not None
+        return torch.cat((visible, self.room_hidden)).index_select(0, self.room_order)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -621,7 +642,7 @@ class RecipePolicy(nn.Module):
         )
 
     @contextmanager
-    def frozen_weights(self, *, history_only: bool = False) -> Generator[None]:
+    def frozen_weights(self, *, history_only: bool = False, critic_only: bool = False) -> Generator[None]:
         """Use one immutable parameter snapshot across learner microbatches."""
         with torch.no_grad():
             if self._frozen_cache_valid:
@@ -634,6 +655,17 @@ class RecipePolicy(nn.Module):
                     yield
                 finally:
                     self._clear_history_cache(release=False)
+                return
+            if critic_only:
+                self._refresh_history_cache()
+                self._refresh_critic_cache()
+                self._frozen_cache_valid = True
+                try:
+                    yield
+                finally:
+                    self._frozen_cache_valid = False
+                    self._clear_history_cache(release=False)
+                    self._clear_critic_cache(release=False)
                 return
             try:
                 self.enable_frozen_cache()
@@ -668,14 +700,30 @@ class RecipePolicy(nn.Module):
         if release:
             self._frozen_removed = None
 
+    def _refresh_critic_cache(self) -> None:
+        with torch.inference_mode(False), torch.no_grad():
+            if self.device.type == "cuda":
+                for layer in self.critic.projections:
+                    layer.refresh(self.entities.compute_dtype)
+            critic_blocks = self.critic.transformer.blocks
+            count = len(critic_blocks) if self.device.type == "cuda" else len(critic_blocks) - 1
+            for index in range(count):
+                critic_blocks[index].refresh_projections(self.entities.compute_dtype, critic=True)
+
+    def _clear_critic_cache(self, *, release: bool) -> None:
+        for layer in self.critic.projections:
+            layer.disable(release=release)
+        for block in self.critic.transformer.blocks:
+            block.disable_projections(release=release)
+
     def _clear_frozen_cache(self, *, release: bool = False) -> None:
         self._frozen_cache_valid = False
         self._clear_history_cache(release=release)
-        for layer in (*self.scene_encoder.projections, self.action_scorer_in, *self.critic.projections):
+        for layer in (*self.scene_encoder.projections, self.action_scorer_in):
             layer.disable(release=release)
-        for stack in (self.scene, self.critic.transformer):
-            for block in stack.blocks:
-                block.disable_projections(release=release)
+        for block in self.scene.blocks:
+            block.disable_projections(release=release)
+        self._clear_critic_cache(release=release)
 
     def _release_frozen_cache(self) -> None:
         self._clear_frozen_cache(release=True)
@@ -686,12 +734,9 @@ class RecipePolicy(nn.Module):
     def _refresh_non_scene_cache(self) -> None:
         self._refresh_history_cache()
         if self.device.type == "cuda":
-            for layer in (*self.scene_encoder.projections, self.action_scorer_in, *self.critic.projections):
+            for layer in (*self.scene_encoder.projections, self.action_scorer_in):
                 layer.refresh(self.entities.compute_dtype)
-        critic_blocks = self.critic.transformer.blocks
-        count = len(critic_blocks) if self.device.type == "cuda" else len(critic_blocks) - 1
-        for index in range(count):
-            critic_blocks[index].refresh_projections(self.entities.compute_dtype, critic=True)
+        self._refresh_critic_cache()
 
     def _refresh_frozen_cache(self) -> None:
         with torch.inference_mode(False), torch.no_grad():
@@ -875,6 +920,7 @@ class RecipePolicy(nn.Module):
         settled: tuple[list[int], list[int], PackedSettledBatch] | None,
         *, resident: bool = False,
         raw_settled: tuple[list[int], list[int], Sequence[RecipeStep]] | None = None,
+        plan: PackedScenePlan | None = None,
     ) -> PreparedRootBatch:
         layouts = [item.encoding for item in items]
         if resident:
@@ -882,8 +928,9 @@ class RecipePolicy(nn.Module):
             scene = PreparedScene(scene_starts, None, [], None, [], None, None, [])
         else:
             scene = self.scene_encoder.prepare(layouts)
-        characters = [self.resolve_character(item.character) for item in items] if self.has_character_experts else None
-        plan = plan_scene_gather(layouts, scene.starts, self.history.slots, characters=characters)
+        if plan is None:
+            characters = [self.resolve_character(item.character) for item in items] if self.has_character_experts else None
+            plan = plan_scene_gather(layouts, scene.starts, self.history.slots, characters=characters)
         if resident:
             sampling = RootSampling(max(len(item.actions.operations) for item in items), 0, None, None, _root_uniforms(keys))
             fused = use_scene_kernels(self.device)
@@ -1535,29 +1582,36 @@ class RecipePolicy(nn.Module):
             packed_visible = policy_norm(self.scene.final_norm, select_rows(source, visible))
             if trunk_grad_scale is not None:
                 packed_visible = _ScaleGrad.apply(packed_visible, trunk_grad_scale)
-        packed_enemy_anchors = packed_visible.index_select(0, enemies) if len(enemies) else None
-        packed_room_anchors = packed_visible.index_select(0, rooms) if len(rooms) else None
+        enemy_indices = enemies if len(enemies) else None
+        room_visible_src = rooms if len(rooms) else None
+        room_hidden: torch.Tensor | None = None
         if hidden_batch is not None:
             with torch.no_grad():
-                hidden = self.entities.encode_prepared(hidden_batch, uploaded).float()
-            if packed_room_anchors is None:
-                packed_room_anchors = hidden
-            else:
-                packed_room_anchors = torch.cat((packed_room_anchors, hidden)).index_select(0, order)
+                room_hidden = self.entities.encode_prepared(hidden_batch, uploaded).float()
+        room_order = order if room_visible_src is not None and room_hidden is not None else None
 
         return PreparedCriticInputs(
             packed_visible=packed_visible,
             batch=plan.layout.bind(device, uploaded),
-            packed_enemy_anchors=packed_enemy_anchors,
-            packed_room_anchors=packed_room_anchors,
+            enemy_indices=enemy_indices,
+            room_visible_src=room_visible_src,
+            room_hidden=room_hidden,
+            room_order=room_order,
         )
 
     def _critic_from_prepared(
         self, prepared: PreparedCriticInputs, packed_readouts: torch.Tensor,
     ) -> torch.Tensor:
+        extra: dict[str, torch.Tensor] = {}
+        if prepared.enemy_indices is not None:
+            extra["enemy_indices"] = prepared.enemy_indices
+        if prepared.room_visible_src is not None:
+            extra["room_visible_src"] = prepared.room_visible_src
+        if prepared.room_order is not None:
+            extra["room_order"] = prepared.room_order
         return self.critic.forward_prepared(
-            prepared.batch, prepared.packed_visible, prepared.packed_enemy_anchors, prepared.packed_room_anchors,
-            packed_readouts, self.entities.embedding,
+            prepared.batch, prepared.packed_visible, None, prepared.room_hidden,
+            packed_readouts, self.entities.embedding, **extra,
         )
 
     def _training_attention(self, plan: PackedScenePlan) -> tuple[tuple[int, PackedSceneAttention], ...]:

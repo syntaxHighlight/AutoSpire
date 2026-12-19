@@ -205,10 +205,10 @@ class CriticHead(nn.Module):
             return self._project(self.definition_projection, values)
         return values.float()
 
-    def _anchors_packed(self, vectors: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
+    def _anchors_projected(self, projected: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
         # Row identity distinguishes otherwise identical public entities.
         positions = torch.log1p(rows.float())[:, None]
-        return self._project(self.entity_projection, vectors) + self._project(self.anchor_position, positions)
+        return projected + self._project(self.anchor_position, positions)
 
     def prepare_batch(
         self, visible_starts: Sequence[int], history_count_per_decision: int, inputs: Sequence[CriticInputs],
@@ -287,14 +287,23 @@ class CriticHead(nn.Module):
     def forward_prepared(
         self, batch: PreparedCriticBatch, packed_visible: torch.Tensor, packed_enemy_anchors: torch.Tensor | None,
         packed_room_anchors: torch.Tensor | None, packed_histories: torch.Tensor, definition_embedding: nn.Embedding,
+        *, enemy_indices: torch.Tensor | None = None, room_visible_src: torch.Tensor | None = None,
+        room_order: torch.Tensor | None = None,
     ) -> torch.Tensor:
         packed = batch.packed
+        token_dtype = self._compute_dtype if packed_visible.is_cuda else torch.float32
         queries = self.query.expand(len(packed.lengths), self.query.shape[1])
         if self.character_embedding is not None:
             queries = queries + self.character_embedding(batch.character_ids)
-        values = [queries, self._project(self.availability, batch.availability)]
+        values = [queries.to(token_dtype), self._project(self.availability, batch.availability)]
+        proj_visible = (
+            self._project(self.entity_projection, packed_visible)
+            if packed.public_slots is not None or enemy_indices is not None or room_visible_src is not None
+            else None
+        )
         if packed.public_slots is not None:
-            values.append(self._project(self.entity_projection, packed_visible))
+            assert proj_visible is not None
+            values.append(proj_visible)
         if packed.history_slots is not None:
             values.append(self._project(self.history_projection, packed_histories))
 
@@ -312,20 +321,34 @@ class CriticHead(nn.Module):
                 encounters = definition_embedding(encounter_ids).float()
                 records.append(self._definition(encounters) + self.encounter_position(encounter_pos))
             if packed.enemy_local_rows is not None:
-                assert packed_enemy_anchors is not None
+                if enemy_indices is not None:
+                    assert proj_visible is not None
+                    enemy_proj = proj_visible.index_select(0, enemy_indices)
+                else:
+                    assert packed_enemy_anchors is not None
+                    enemy_proj = self._project(self.entity_projection, packed_enemy_anchors)
                 records.append(
-                    self._anchors_packed(packed_enemy_anchors, enemies) + self.enemy_move(moves)
+                    self._anchors_projected(enemy_proj, enemies) + self.enemy_move(moves)
                 )
             if packed.room_local_rows is not None:
-                assert packed_room_anchors is not None
+                if room_visible_src is not None:
+                    assert proj_visible is not None
+                    room_proj = proj_visible.index_select(0, room_visible_src)
+                    if packed_room_anchors is not None:
+                        hidden_proj = self._project(self.entity_projection, packed_room_anchors)
+                        assert room_order is not None
+                        room_proj = torch.cat((room_proj, hidden_proj), dim=0).index_select(0, room_order)
+                else:
+                    assert packed_room_anchors is not None
+                    room_proj = self._project(self.entity_projection, packed_room_anchors)
                 records.append(
-                    self._anchors_packed(packed_room_anchors, rooms) + self.room_kind(kinds - 1)
+                    self._anchors_projected(room_proj, rooms) + self.room_kind(kinds - 1)
                 )
             # Bind attributes to each position or public anchor before reducing the records.
             features = F.gelu(torch.cat(records, dim=0))
             pooled = features.new_zeros((packed.private_counts.size, features.shape[1]), dtype=torch.float32)
             pooled.index_add_(0, batch.owners, features)
-            values.append(pooled / batch.counts + self.token_kind(batch.kinds))
+            values.append((pooled / batch.counts + self.token_kind(batch.kinds)).to(token_dtype))
 
         tokens = torch.cat(values, dim=0)[batch.gather]
         context = self.transformer.packed_tiles(tokens, batch.tiles, compute_dtype=self._compute_dtype)

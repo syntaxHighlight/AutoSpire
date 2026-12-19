@@ -509,6 +509,7 @@ class RecipeActor:
             roots.append(inputs)
             draws.append(draw_key(item.key))
         root_items = [item.prepared for item in roots]
+        reused_plan = None
         # The static history kernel accepts at most one new step per slot.
         if roots[0].slot is not None and max(lengths, default=0) <= 1:
             raw_settled = (active, lengths, flat_steps) if active else None
@@ -521,9 +522,10 @@ class RecipeActor:
             static = self.graphs.prepare(root_plan, slots)
             if static is not None:
                 return _PreparedBatch(roots, draws, root_plan, root_seconds, static)
+            reused_plan = root_plan.plan
         # Keep capacity misses on the packing worker too.
         settled = (active, lengths, self.model.prepare_settled_steps(flat_steps)) if active else None
-        root_plan = self.model.prepare_root_batch(root_items, draws, settled, resident=False)
+        root_plan = self.model.prepare_root_batch(root_items, draws, settled, resident=False, plan=reused_plan)
         return _PreparedBatch(roots, draws, root_plan, root_seconds)
 
     @torch.inference_mode()

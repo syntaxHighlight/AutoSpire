@@ -110,11 +110,17 @@ class _CriticRLOOModel[Step: RLOOStep](RLOOModel[Step], Protocol):
 
 @runtime_checkable
 class _FrozenWeightsModel(Protocol):
-    def frozen_weights(self, *, history_only: bool = False) -> AbstractContextManager[None]: ...
+    def frozen_weights(self, *, history_only: bool = False, critic_only: bool = False) -> AbstractContextManager[None]: ...
 
 
-def _frozen_forward(model: object, *, history_only: bool = False) -> AbstractContextManager[None]:
-    return model.frozen_weights(history_only=history_only) if isinstance(model, _FrozenWeightsModel) else torch.no_grad()
+def _frozen_forward(
+    model: object, *, history_only: bool = False, critic_only: bool = False,
+) -> AbstractContextManager[None]:
+    if not isinstance(model, _FrozenWeightsModel):
+        return torch.no_grad()
+    if critic_only:
+        return model.frozen_weights(history_only=history_only, critic_only=True)
+    return model.frozen_weights(history_only=history_only)
 
 
 @runtime_checkable
@@ -795,7 +801,7 @@ def _frozen_credit[Step: RLOOStep](
     if executor is not None and visible_round is not None and isinstance(model, _PrefetchCriticModel):
         batches = chain.from_iterable(cohort.critic_batches for cohort in plan.cohorts)
         prepared_batches = executor.map(_prefetch_critic, repeat(model), repeat(visible_round), batches, buffersize=1)
-    with _frozen_forward(model):
+    with _frozen_forward(model, critic_only=visible_round is not None and not debug_validation):
         for cohort in plan.cohorts:
             history = None if histories is None else next(histories)
             adjoint = _CohortAdjoint.prepare(
@@ -940,6 +946,9 @@ def _gradient_norm(grads: Sequence[torch.Tensor]) -> float:
         raise RLOOError("Nonfinite RLOO gradient")
     if peak == 0.0:
         return 0.0
+    if 1e-18 <= peak <= 1e18:
+        norms = torch.stack(torch._foreach_norm(nonempty))
+        return sqrt(sum(n * n for n in cast(list[float], norms.cpu().tolist())))
     normalizer = max(peak, 2**-126)
     inv_root = normalizer**-0.5
     # Preserve host double precision for the final sum and subnormal clipping.
