@@ -58,14 +58,16 @@ cards_discarded_this_turn cards_exhausted_this_turn energy_spent_this_turn stars
 orbs_channeled_this_combat melody_wah_this_turn melody_cho_this_turn melody_ki_this_turn
 unblocked_hits_this_turn unblocked_hits_last_player_turn hp_loss_events_this_combat player_turn_number
 """.split()
+_NA_NUMERIC_FIELDS = frozenset(("cost",))
+_UNKNOWN_NUMERIC_FIELDS = frozenset(("cost", "hp", "max_hp", "counter", "effect.amount"))
 _FLAGS = """
 known revealed enabled upgraded x_cost stars_x retain exhaust_on_next_play current visited quest_marker complete
-order_known available playable can_finish can_cancel order_matters repetition_allowed can_skip counter_visible
+order_known can_finish can_cancel order_matters repetition_allowed can_skip counter_visible
 lost_hp_this_turn free_travel unlimited_travel turn_end_in_hand is_melted needs_attack needs_skill needs_power used
 resolving_post_play history_from_start
 """.split()
 _ENUMS = {
-    "zone": "deck hand draw_pile discard_pile exhaust_pile play reward shop offer selection treasure",
+    "zone": "deck hand draw_pile discard_pile exhaust_pile play reward shop selection treasure",
     "room_type": "Monster Elite RestSite Shop Treasure Event Unknown Boss Ancient Unassigned",
     "rest": "HEAL SMITH DIG LIFT COOK CLONE HATCH EVOLVE KINDLE MEND RESTORE",
     "hp_display": "Normal InfiniteWithNumbers InfiniteWithoutNumbers",
@@ -149,7 +151,12 @@ def compile_vocabulary(
             numeric[field] = "two_hot:economy"
         else:
             numeric[field] = "scaled_signed_log"
-    for name in catalog["stats"]:
+    stat_names = set(catalog["stats"])
+    for records in effects.values():
+        for record in records:
+            if (parameter := record.get("parameter")) is not None:
+                stat_names.add(parameter)
+    for name in sorted(stat_names):
         field = f"stats.{name}"
         if field in _SMALL_COST_FIELDS:
             numeric[field] = "two_hot:small_cost"
@@ -178,7 +185,11 @@ def compile_vocabulary(
         features.update(f"cat:{key}:{value}" for value in values | {"?"})
     for field, transform in numeric.items():
         features.add(f"num:{field}")
-        features.update(f"state:{field}:{state}" for state in ("unknown", "zero", "na"))
+        features.add(f"state:{field}:zero")
+        if field in _NA_NUMERIC_FIELDS:
+            features.add(f"state:{field}:na")
+        if field in _UNKNOWN_NUMERIC_FIELDS or field.startswith("stats."):
+            features.add(f"state:{field}:unknown")
         if transform.startswith("two_hot:"):
             profile = transform.removeprefix("two_hot:")
             if profile not in _TWO_HOT_ANCHORS:

@@ -66,7 +66,12 @@ fn catalog() -> Value {
         .chain(c.items.values())
     {
         if let Some(values) = face.get("stats").and_then(Value::as_object) {
-            stats.extend(values.keys());
+            stats.extend(
+                values
+                    .iter()
+                    .filter(|(_, v)| v.is_number())
+                    .map(|(k, _)| k.as_str()),
+            );
         }
         for field in [
             "card_type",

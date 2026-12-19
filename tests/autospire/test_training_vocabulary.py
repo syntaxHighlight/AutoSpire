@@ -171,12 +171,15 @@ def test_tier1_enums_and_fields_avoid_unknown_fallbacks(installed: InstalledVoca
         "used": True, "facing": "Right", "saved_card": {"content_id": "CARD.BASH"},
     })
 
-    # 7. Tier 2.3 dead legacy symbols removed
+    # 7. Dead legacy & unreachable state/template symbols removed
     assert not any(d.startswith("ACT.") for d in installed.definitions)
     assert len(OPERATIONS) == 20
     assert len(ROLES) == 6
     assert len(RELATIONS) == 19
     assert len(LEAF_FOLD_KINDS) == 4
+    assert "state:cost:na" in ids and "state:hp:na" not in ids
+    assert "state:cost:unknown" in ids and "state:hp:unknown" in ids and "state:gold:unknown" not in ids
+    assert "cat:available:true" not in ids and "cat:playable:true" not in ids and "cat:zone:offer" not in ids
 
 
 def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: InstalledVocabulary) -> None:
