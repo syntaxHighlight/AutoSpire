@@ -1,0 +1,88 @@
+name: Cleanup Old GHCR Images
+
+on:
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      keep_sha_tags:
+        description: "Number of recent SHA-tagged image versions to keep"
+        type: number
+        default: 5
+      dry_run:
+        description: "List versions that would be deleted without deleting"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Prune stale GHCR package versions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          PACKAGE: ${{ github.event.repository.name }}
+          KEEP_SHA_TAGS: ${{ inputs.keep_sha_tags || 5 }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          owner = os.environ["OWNER"]
+          pkg = os.environ["PACKAGE"].lower()
+          keep_sha = max(1, int(os.environ.get("KEEP_SHA_TAGS", "5")))
+          dry_run = os.environ.get("DRY_RUN", "false").lower() == "true"
+          protected_tags = {"latest", "cu132", "cu126"}
+
+          def gh_api(endpoint, method="GET"):
+              cmd = ["gh", "api", "-X", method, endpoint]
+              if method == "GET":
+                  cmd.extend(["--paginate"])
+              return subprocess.run(cmd, capture_output=True, text=True)
+
+          base = None
+          versions = None
+          for kind in ("users", "orgs"):
+              ep = f"/{kind}/{owner}/packages/container/{pkg}/versions?per_page=100"
+              res = gh_api(ep)
+              if res.returncode == 0:
+                  base = f"/{kind}/{owner}/packages/container/{pkg}/versions"
+                  versions = json.loads(res.stdout)
+                  break
+
+          if versions is None:
+              print(f"Package {owner}/{pkg} not found or inaccessible; nothing to clean.")
+              sys.exit(0)
+
+          versions.sort(key=lambda v: v.get("created_at", ""), reverse=True)
+          to_delete = []
+          kept_sha = 0
+          for ver in versions:
+              tags = set(ver.get("metadata", {}).get("container", {}).get("tags", []))
+              if tags & protected_tags:
+                  continue
+              if tags:
+                  if kept_sha < keep_sha:
+                      kept_sha += 1
+                      continue
+                  to_delete.append((ver["id"], sorted(tags)))
+              else:
+                  to_delete.append((ver["id"], ["<untagged>"]))
+
+          print(f"Total versions: {len(versions)}, scheduled for deletion: {len(to_delete)}, dry_run={dry_run}")
+          for vid, tags in to_delete:
+              print(f"  {'[dry-run] ' if dry_run else ''}delete version {vid}: {', '.join(tags)}")
+              if not dry_run:
+                  res = gh_api(f"{base}/{vid}", method="DELETE")
+                  if res.returncode != 0:
+                      print(f"    failed to delete {vid}: {res.stderr.strip()}", file=sys.stderr)
+                      sys.exit(1)
+          PY

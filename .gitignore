@@ -49,3 +49,6 @@ obj/
 # Agents
 .agents/*
 .wrangler/
+
+# Generated dashboard worker asset (synced from src/autospire/training/dashboard_ui.html)
+/deploy/dashboard-worker/public/index.html
