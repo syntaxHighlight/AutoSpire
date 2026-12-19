@@ -17,7 +17,7 @@ from autospire.engine.session import EngineOptions
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.representation.packing import pack_settled_steps
 from autospire.representation.recipe_steps import OperandRoutes
-from autospire.representation.symbols import CATEGORIES, OPERATIONS, ROLES, validate_symbols
+from autospire.representation.symbols import OPERATIONS, ROLES, validate_symbols
 from autospire.rollouts import recipe_collection
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.torch_model.scene_encoder import _scene_bucket, pad_scene
@@ -112,7 +112,6 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
 
     settled = pack_settled_steps(
         ledger.steps, operation_ids=validate_symbols(OPERATIONS), role_ids=validate_symbols(ROLES),
-        category_ids=validate_symbols(CATEGORIES),
     )
     active, lengths = [0, 2, 3], [1, 1, 1]
     history = prepare_static_history_direct((active, lengths, ledger.steps), batch, out=_out(static_history_layout(batch)))

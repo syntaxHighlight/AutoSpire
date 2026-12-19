@@ -105,10 +105,10 @@ def test_action_rows_and_previews_use_distinct_reordered_spans() -> None:
                             (), RecipeRoutes((play, end)))
     roles = {"source": 0, "target_preview": 1, "amount": 2}
     ops = {"play": 0, "end": 1}
-    long = prepare_decision(frame, operation_ids=ops, role_ids=roles, category_ids={})
+    long = prepare_decision(frame, operation_ids=ops, role_ids=roles)
     single = replace(frame, entities=_rows(7), sections=(("context", 1),),
                      routes=RecipeRoutes((replace(end, command_ordinal=0),)))
-    short = prepare_decision(single, operation_ids=ops, role_ids=roles, category_ids={})
+    short = prepare_decision(single, operation_ids=ops, role_ids=roles)
     keys, outputs = ((3, 4), (4, 7), (0, 3)), ((8, 11), (0, 4), (4, 8))
     batch = pack_decision_actions((short, long, long), keys, outputs, entity_offset=2)
     assert batch.root_starts == (0, 1, 3, 5)

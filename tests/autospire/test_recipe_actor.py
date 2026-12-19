@@ -724,14 +724,13 @@ def test_actor_history_records_cover_selection_removals_and_mixed_operands(devic
     torch.manual_seed(713)
     model = RecipePolicy(
         16, 64,
-        operations=("play_card", "select_one", "cancel", "finish_selection"),
-        roles=("target", "row", "col"),
-        categories=("room",),
+        operations=("travel", "select_one", "cancel", "finish_selection"),
+        roles=("map_node", "target", "row", "col"),
         compute_dtype="bfloat16", heads=4, schedule="A | B", history_slots=4, history_layers=2,
     ).to(device)
-    action = RecipeAction("play_card", 0, (
-        RecipeOperand("target", "row", 1), RecipeOperand("row", "scalar", -3),
-        RecipeOperand("col", "category", "room"),
+    action = RecipeAction("travel", 0, (
+        RecipeOperand("map_node", "row", 1), RecipeOperand("row", "scalar", -3),
+        RecipeOperand("col", "scalar", 7),
     ))
     routes = RecipeRoutes((
         action, RecipeAction("select_one", 1, (RecipeOperand("target", "row", 0),)),
@@ -757,9 +756,10 @@ def test_actor_history_records_cover_selection_removals_and_mixed_operands(devic
     assert sorted([*actions[:, 0], *changes[:, 0]]) == list(range(len(steps) + packed.boundaries[-1]))
     assert actions[:, 1].tolist() == [model._operation_ids[routes.actions[i].operation] for i in (0, 1, 2, 3, 0)]
     assert actions[:, 2:].tolist() == [[0, 3], [3, 4], [4, 4], [4, 4], [4, 7]]
-    assert operands.reshape(-1, 3)[:, 0].tolist() == [0, 1, 2, 0, 0, 1, 2]
-    assert operands.reshape(-1, 3)[:, 2].tolist() == [
-        0, -3, model._category_ids["room"], packed.offsets[2], packed.offsets[-3], -3, model._category_ids["room"],
+    # Settled travel keeps its absolute column, even when its only branch has rank zero.
+    assert operands.reshape(-1, 3).tolist() == [
+        [0, 0, 0], [1, 2, -3], [1, 3, 7], [0, 1, packed.offsets[2]],
+        [0, 0, packed.offsets[-3]], [1, 2, -3], [1, 3, 7],
     ]
     assert np.count_nonzero(changes[:, 1] == -1) == 2
     history = model.history.prepare_steps(packed.boundaries, records=plan)

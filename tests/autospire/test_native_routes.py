@@ -20,23 +20,20 @@ from autospire.representation.recipe_steps import (
     RecipeStep,
     RecipeTargets,
 )
-from autospire.representation.symbols import CATEGORIES, OPERATIONS, ROLES, validate_symbols
+from autospire.representation.symbols import OPERATIONS, ROLES, validate_symbols
 
 ROOT = Path(__file__).resolve().parents[2]
 FORK = ROOT / "vendor" / "spire-sim"
 
 
 def _prepared(decision: DecisionRecipes) -> PreparedRecipeDecision:
-    return prepare_decision(
-        decision, operation_ids=validate_symbols(OPERATIONS), role_ids=validate_symbols(ROLES),
-        category_ids=validate_symbols(CATEGORIES),
-    )
+    return prepare_decision(decision, operation_ids=validate_symbols(OPERATIONS), role_ids=validate_symbols(ROLES))
 
 
 def _routes(actual: ActionRoutes, reference: ActionRoutes) -> None:
     assert isinstance(actual.operations, np.ndarray) and not actual.operations.flags.writeable
     np.testing.assert_array_equal(actual.operations, reference.operations)
-    for name in ("row", "scalar", "category", "position", "preview"):
+    for name in ("row", "preview", "scalar", "position"):
         for column in ("owners", "roles", "values"):
             actual_column = getattr(getattr(actual, name), column)
             expected_column = getattr(getattr(reference, name), column)

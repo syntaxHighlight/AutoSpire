@@ -5,7 +5,9 @@
 //! `_spire_native.so` with `gil_used = false`.
 
 use crate::training::{
-    routes::{action_columns, append_routes, select_rows_raw, Symbols as RouteSymbols},
+    routes::{
+        action_columns, append_routes, select_rows_raw, Symbols as RouteSymbols, ACTION_KINDS,
+    },
     scene::{Layout, Symbols},
     session::Published,
     settle::{settle_native_step, SettledNative},
@@ -204,7 +206,7 @@ fn pack_static_actions_into<'py>(
     root_owners: PyReadonlyArray1<'py, i64>,
     output_starts: PyReadonlyArray1<'py, i64>,
     uniforms: PyReadonlyArray1<'py, f32>,
-    kind_sizes: [usize; 5],
+    kind_sizes: [usize; ACTION_KINDS],
     batch: usize,
     sampling_width: usize,
     max_choices: usize,
@@ -427,8 +429,6 @@ fn pack_settled_steps_direct_into<'py>(
             row_roles: kinds[0].1,
             scalar_roles: kinds[2].1,
             scalar_values: kinds[2].2,
-            cat_roles: kinds[3].1,
-            cat_values: kinds[3].2,
             csr_offsets: step.2.as_slice()?,
             csr_indices: step.3.as_slice()?,
             csr_coeffs: coeffs,

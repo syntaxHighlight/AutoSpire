@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 _OPERATIONS = validate_symbols(OPERATIONS)
 _ROLES = validate_symbols(ROLES)
-_ROUTE_COUNTS = Struct("=5i")
+_ROUTE_COUNTS = Struct("=4i")
 _EMPTY = OperandRoutes((), (), ())
 
 
@@ -70,8 +70,8 @@ def action_routes(
 def route_columns(buffer: NDArray[np.int32]) -> ActionRoutes:
     sizes = _ROUTE_COUNTS.unpack_from(buffer)
     cursor = buffer.size - 3 * sum(sizes)
-    operations = buffer[5:cursor]
-    groups = [_EMPTY] * 5
+    operations = buffer[len(sizes):cursor]
+    groups = [_EMPTY] * len(sizes)
     for i, size in enumerate(sizes):
         if size:
             start = cursor
@@ -79,15 +79,15 @@ def route_columns(buffer: NDArray[np.int32]) -> ActionRoutes:
             groups[i] = OperandRoutes(
                 buffer[start:start + size], buffer[start + size:start + 2 * size], buffer[start + 2 * size:cursor],
             )
-    row, preview, scalar, category, position = groups
-    return ActionRoutes(operations, row, scalar, category, position, preview, _native=buffer)
+    row, preview, scalar, position = groups
+    return ActionRoutes(operations, row, scalar, position, preview, _native=buffer)
 
 
 def compact_actions(routes: ActionRoutes) -> NDArray[np.int32] | None:
     """Borrow native routes or encode standalone decisions in the same column order."""
     if routes._native is not None:
         return routes._native
-    groups = routes.row, routes.preview, routes.scalar, routes.category, routes.position
+    groups = routes.row, routes.preview, routes.scalar, routes.position
     sizes = [len(group.owners) for group in groups]
     columns = [sizes, routes.operations]
     for group, size in zip(groups, sizes, strict=True):

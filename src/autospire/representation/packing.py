@@ -149,7 +149,6 @@ def build_action_routes(
     *,
     operation_ids: Mapping[str, int],
     role_ids: Mapping[str, int],
-    category_ids: Mapping[str, int],
     settled_rows: Sequence[int] = (),
     scene: SceneLayout | None = None,
     encoding: SceneEncoding | None = None,
@@ -164,25 +163,23 @@ def build_action_routes(
         row = settled_rows[owner] if settled_rows else 0
         should_rank_travel = rank_travel and encoding is not None and action.operation == "travel"
         if should_rank_travel:
-            coordinates = {operand.role: int(operand.value) for operand in action.operands if operand.kind == "scalar"}
+            coordinates = {operand.role: operand.value for operand in action.operands if operand.kind == "scalar"}
             travel.append((coordinates["row"], coordinates["col"], owner))
         for operand in action.operands:
             if should_rank_travel and operand.role == "col":
                 continue
-            if operand.kind == "category":
-                operands["category"].append((owner, role_ids[operand.role], category_ids[str(operand.value)]))
-            elif operand.kind == "row" and settled_rows:
+            if operand.kind == "row" and settled_rows:
                 operands["row"].append((owner, role_ids[operand.role], row))
                 row += 1
             elif operand.kind == "row" and scene is not None and encoding is not None:
-                native = int(operand.value)
+                native = operand.value
                 scene_pos = scene.row_position(native)
                 if scene_pos >= 0:
                     operands["row"].append((owner, role_ids[operand.role], scene_pos))
                 else:
                     operands["preview"].append((owner, role_ids[operand.role], encoding.input_position(native)))
             else:
-                operands[operand.kind].append((owner, role_ids[operand.role], int(operand.value)))
+                operands[operand.kind].append((owner, role_ids[operand.role], operand.value))
 
     for _, floor in groupby(sorted(travel), key=lambda candidate: candidate[0]):
         operands["position"].extend((owner, role_ids["col"], rank) for rank, (_, _, owner) in enumerate(floor))
@@ -194,9 +191,7 @@ def build_action_routes(
         owners, roles, values = zip(*rows, strict=True)
         return OperandRoutes(owners, roles, values)
 
-    return ActionRoutes(
-        tuple(operations), route("row"), route("scalar"), route("category"), route("position"), route("preview"),
-    )
+    return ActionRoutes(tuple(operations), route("row"), route("scalar"), route("position"), route("preview"))
 
 
 def prepare_decision(
@@ -204,7 +199,6 @@ def prepare_decision(
     *,
     operation_ids: Mapping[str, int],
     role_ids: Mapping[str, int],
-    category_ids: Mapping[str, int],
     layout: SceneLayout | None = None,
     encoding: SceneEncoding | None = None,
     noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
@@ -217,9 +211,7 @@ def prepare_decision(
     scene = layout or scene_layout(decision, noncombat_map_depth=noncombat_map_depth)
     encoding = encoding or scene.actor_encoding()
     actions = native_routes.action_routes(decision, operation_ids, role_ids, scene, encoding) or build_action_routes(
-        routes.actions,
-        operation_ids=operation_ids, role_ids=role_ids, category_ids=category_ids,
-        scene=scene, encoding=encoding,
+        routes.actions, operation_ids=operation_ids, role_ids=role_ids, scene=scene, encoding=encoding,
     )
     rows = decision.entities if encoding.input_rows is None else None
     if isinstance(rows, BorrowedRecipeRows):
@@ -234,7 +226,7 @@ def prepare_decision(
         entities = PreparedRecipeBatch((rows.row_count,), rows.indices, rows.offsets, rows.coefficients)
     else:
         entities = prepare_recipe_batch((scene_recipe_rows(decision.entities, encoding),))
-    symbols = operation_ids, role_ids, category_ids
+    symbols = operation_ids, role_ids
     return PreparedRecipeDecision(decision, entities, actions, scene, encoding, symbols, character)
 
 
@@ -242,13 +234,11 @@ def settled_action(prepared: PreparedRecipeDecision, ordinal: int) -> ActionRout
     """Settled row operands index the compact before rows, including preview operands."""
     domain = prepared.decision.routes
     assert domain is not None
-    operations, roles, categories = prepared.symbol_ids
+    operations, roles = prepared.symbol_ids
     if native := native_routes.action_routes(prepared.decision, operations, roles, ordinal=ordinal):
         return native
     action = domain.actions[ordinal]
-    return build_action_routes(
-        (action,), operation_ids=operations, role_ids=roles, category_ids=categories, settled_rows=(0,),
-    )
+    return build_action_routes((action,), operation_ids=operations, role_ids=roles, settled_rows=(0,))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -346,7 +336,7 @@ def _pack_routes(
     sizes = []
     # Keep the transfer order used by _encode_action_routes. All views below
     # share one contiguous buffer, even when policy scenes are reordered.
-    for kind in ("row", "preview", "scalar", "category", "position"):
+    for kind in ("row", "preview", "scalar", "position"):
         size = 0
         for i, (item, key, out) in enumerate(zip(items, key_spans, output_spans, strict=True)):
             route: OperandRoutes = getattr(item, kind)
@@ -373,8 +363,8 @@ def _pack_routes(
             buffer[start + operands:stop + operands], buffer[start + 2 * operands:stop + 2 * operands], buffer[start:stop],
         ))
         start = stop
-    row, preview, scalar, category, position = routes
-    return ActionRoutes(buffer[:roots], row, scalar, category, position, preview, packed=buffer)
+    row, preview, scalar, position = routes
+    return ActionRoutes(buffer[:roots], row, scalar, position, preview, packed=buffer)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -384,8 +374,6 @@ class PackedSuccessorPlan:
     row_base_indices: tuple[int, ...]
     scalar_roles: tuple[int, ...]
     scalar_values: tuple[int, ...]
-    cat_roles: tuple[int, ...]
-    cat_ids: tuple[int, ...]
     starts: tuple[int, ...]
     gather: NDArray[np.int32]
 
@@ -401,7 +389,6 @@ def plan_successor_pack(
     entity_offset: int,
     operation_ids: Mapping[str, int],
     role_ids: Mapping[str, int],
-    category_ids: Mapping[str, int],
 ) -> PackedSuccessorPlan:
     """Plan pool layout and gather indices for action-conditioned successor scenes."""
     actor_pos = {idx: pos for pos, idx in enumerate(actor_indices)}
@@ -410,10 +397,8 @@ def plan_successor_pack(
     row_base_idx: list[int] = []
     scalar_roles: list[int] = []
     scalar_vals: list[int] = []
-    cat_roles: list[int] = []
-    cat_ids: list[int] = []
     # Per-decision specs: (base_lo, base_hi, [(kind_code, local_index), ...])
-    # kind_code: 1=op, 2=row_op, 3=scalar_op, 4=cat_op
+    # kind_code: 1=op, 2=row_op, 3=scalar_op
     per_dec_specs: list[tuple[int, int, list[tuple[int, int]]]] = []
     succ_starts = [0]
     total_rows = 0
@@ -433,19 +418,15 @@ def plan_successor_pack(
                 continue
             role_id = role_ids[operand.role]
             if operand.kind == "row":
-                scene_pos = item.scene.row_position(int(operand.value))
+                scene_pos = item.scene.row_position(operand.value)
                 assert scene_pos >= 0
                 extras.append((2, len(row_roles)))
                 row_roles.append(role_id)
                 row_base_idx.append(lo + entity_offset + scene_pos)
-            elif operand.kind == "scalar":
+            else:
                 extras.append((3, len(scalar_roles)))
                 scalar_roles.append(role_id)
-                scalar_vals.append(int(operand.value))
-            else:
-                extras.append((4, len(cat_roles)))
-                cat_roles.append(role_id)
-                cat_ids.append(category_ids[str(operand.value)])
+                scalar_vals.append(operand.value)
 
         per_dec_specs.append((lo, hi, extras))
         total_rows += (hi - lo) + len(extras)
@@ -453,10 +434,7 @@ def plan_successor_pack(
 
     pool_offsets: dict[int, int] = {}
     cursor = base_length
-    for kind_code, length in (
-        (1, len(op_ids)), (2, len(row_roles)), (3, len(scalar_roles)),
-        (4, len(cat_roles)),
-    ):
+    for kind_code, length in enumerate((len(op_ids), len(row_roles), len(scalar_roles)), start=1):
         if length:
             pool_offsets[kind_code] = cursor
             cursor += length
@@ -478,8 +456,6 @@ def plan_successor_pack(
         row_base_indices=tuple(row_base_idx),
         scalar_roles=tuple(scalar_roles),
         scalar_values=tuple(scalar_vals),
-        cat_roles=tuple(cat_roles),
-        cat_ids=tuple(cat_ids),
         starts=tuple(succ_starts),
         gather=gather,
     )
@@ -524,14 +500,14 @@ def history_records(batch: PackedSettledBatch) -> HistoryRecords:
     actions[:, 0] = starts[:-1]
     actions[:, 1] = routes.operations
     # The settled domain uses absolute scalar travel coordinates, not ranked positions.
-    parts = routes.row, routes.scalar, routes.category
+    parts = routes.row, routes.scalar
     assert routes.packed is not None
     values, owners, roles = routes.packed[count:].reshape(3, -1)
     operands = np.empty((len(owners), 3), dtype=np.int64)
     if len(owners):
         actions[:, 3] = np.cumsum(np.bincount(owners, minlength=count))
         actions[1:, 2] = actions[:-1, 3]
-        operands[:, 0] = np.repeat(np.arange(3), [len(route.owners) for route in parts])
+        operands[:, 0] = np.repeat(np.arange(len(parts)), [len(route.owners) for route in parts])
         operands[:, 1] = roles
         operands[:, 2] = values
         operands = operands[owners.argsort(kind="stable")]
@@ -552,7 +528,7 @@ def _settled_routes(actions: Sequence[ActionRoutes], starts: Sequence[int]) -> A
     owners = []
     roles = []
     ends = [len(actions)]
-    for kind in ("row", "scalar", "category"):
+    for kind in ("row", "scalar"):
         local = list(map(attrgetter(kind + ".roles"), actions))
         counts = np.fromiter(map(len, local), dtype=np.int64, count=len(actions))
         size = int(counts.sum())
@@ -570,11 +546,11 @@ def _settled_routes(actions: Sequence[ActionRoutes], starts: Sequence[int]) -> A
     buffer = np.concatenate((*values, *owners, *roles))
     buffer.setflags(write=False)
     count = ends[-1] - len(actions)
-    row, scalar, category = (
+    row, scalar = (
         OperandRoutes(buffer[a + count:b + count], buffer[a + 2 * count:b + 2 * count], buffer[a:b])
         for a, b in zip(ends[:-1], ends[1:], strict=True)
     )
-    return ActionRoutes(buffer[:len(actions)], row, scalar, category, OperandRoutes((), (), ()), packed=buffer)
+    return ActionRoutes(buffer[:len(actions)], row, scalar, packed=buffer)
 
 
 def pack_settled_steps(
@@ -582,18 +558,15 @@ def pack_settled_steps(
     *,
     operation_ids: Mapping[str, int],
     role_ids: Mapping[str, int],
-    category_ids: Mapping[str, int],
 ) -> PackedSettledBatch:
     groups = [group for step in steps for group in (step.history_before, step.history_after)]
-    plan = plan_settled_steps(
-        steps, groups, operation_ids=operation_ids, role_ids=role_ids, category_ids=category_ids,
-    )
+    plan = plan_settled_steps(steps, groups, operation_ids=operation_ids, role_ids=role_ids)
     return PackedSettledBatch(prepare_recipe_batch(groups), *plan)
 
 
 def plan_settled_steps(
     steps: Sequence[RecipeStep], groups: Sequence[RecipeRowGroup],
-    *, operation_ids: Mapping[str, int], role_ids: Mapping[str, int], category_ids: Mapping[str, int],
+    *, operation_ids: Mapping[str, int], role_ids: Mapping[str, int],
 ) -> SettledPlan:
     """Plan row references before allocating the destination recipe and index columns."""
     offsets = tuple(accumulate(map(attrgetter("row_count"), groups), initial=0))
@@ -601,8 +574,7 @@ def plan_settled_steps(
     if None in actions:
         actions = [
             action or build_action_routes(
-                (step.action,), operation_ids=operation_ids, role_ids=role_ids, category_ids=category_ids,
-                settled_rows=(0,),
+                (step.action,), operation_ids=operation_ids, role_ids=role_ids, settled_rows=(0,),
             )
             for action, step in zip(actions, steps, strict=True)
         ]

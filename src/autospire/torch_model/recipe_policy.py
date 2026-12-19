@@ -493,7 +493,7 @@ def _entropy_from_log_probs(log_probs: torch.Tensor) -> torch.Tensor:
 
 
 def _embedding_rows(table: nn.Embedding, rows: torch.Tensor) -> torch.Tensor:
-    # Dense role, category and control tables have no padding or frequency scaling.
+    # Dense role and control tables have no padding or frequency scaling.
     return table.weight.index_select(0, rows) if rows.is_cuda else table(rows)
 
 
@@ -526,7 +526,6 @@ class RecipePolicy(nn.Module):
 
     def __init__(
         self, table_size: int, width: int, *, operations: Sequence[str], roles: Sequence[str],
-        categories: Sequence[str] = (), relation_kinds: Sequence[str] = (),
         compute_dtype: torch.dtype | str = torch.float32, heads: int = 1, schedule: str = "A | B",
         feed_forward: int | None = None,
         history_slots: int = 1, history_layers: int = 1,
@@ -549,14 +548,12 @@ class RecipePolicy(nn.Module):
         role_ids = validate_symbols(roles)
         self._operation_ids = _NATIVE_OPS if op_ids == _NATIVE_OPS else op_ids
         self._role_ids = _NATIVE_ROLES if role_ids == _NATIVE_ROLES else role_ids
-        self._category_ids = validate_symbols(categories)
         self.noncombat_map_depth = noncombat_map_depth
         self.logit_softcap = logit_softcap
         self.scene_encoder = SceneEncoder(width)
         self._scene_teacher: _SceneTeacher | None = None
         self.operation_embeddings = nn.Embedding(len(operations), width)
         self.role_embeddings = nn.Embedding(len(roles), width)
-        self.category_embeddings = nn.Embedding(len(categories), width)
         self.scalar_weight = nn.Parameter(torch.randn(width) * width**-0.5)
         self.position_weight = nn.Parameter(torch.randn(width) * width**-0.5)
 
@@ -806,7 +803,7 @@ class RecipePolicy(nn.Module):
     ) -> PreparedRecipeDecision:
         resolved_character = self.resolve_character(character) if self.has_character_experts else character
         return prepare_decision(
-            decision, operation_ids=self._operation_ids, role_ids=self._role_ids, category_ids=self._category_ids,
+            decision, operation_ids=self._operation_ids, role_ids=self._role_ids,
             layout=layout, encoding=encoding, noncombat_map_depth=self.noncombat_map_depth,
             character=resolved_character,
         )
@@ -855,13 +852,11 @@ class RecipePolicy(nn.Module):
             return select_rows(source, indices).float()
         if kind == "scalar":
             return indices[:, None].float() * self.scalar_weight.float()
-        if kind == "position":
-            width = self.entities.width
-            return (
-                sinusoidal_positions(max_operand + 1, width, torch.float32, device=indices.device)[indices]
-                * self.position_weight.float()
-            )
-        return _embedding_rows(self.category_embeddings, indices).float()
+        assert kind == "position"
+        return (
+            sinusoidal_positions(max_operand + 1, self.entities.width, torch.float32, device=indices.device)[indices]
+            * self.position_weight.float()
+        )
 
     def _operand_tokens(
         self, kind: str, roles: torch.Tensor, indices: torch.Tensor, max_operand: int,
@@ -884,7 +879,6 @@ class RecipePolicy(nn.Module):
             ("row", routes.row, row_source),
             ("preview", routes.preview, preview_source),
             ("scalar", routes.scalar, None),
-            ("category", routes.category, None),
             ("position", routes.position, None),
         ):
             if len(route.owners):
@@ -1072,7 +1066,7 @@ class RecipePolicy(nn.Module):
     ) -> torch.Tensor:
         """Gather action-conditioned successor scenes from the prepared training columns."""
         device = self.device
-        ops, r_roles, r_vals, s_roles, s_vals, c_roles, c_vals, gather_idx = columns
+        ops, r_roles, r_vals, s_roles, s_vals, gather_idx = columns
         base_fp32 = base.float()
         width = self.entities.width
 
@@ -1083,8 +1077,6 @@ class RecipePolicy(nn.Module):
             pool_parts.append(self._operand_tokens("row", r_roles, r_vals, 0, base_fp32))
         if plan.scalar_roles:
             pool_parts.append(self._operand_tokens("scalar", s_roles, s_vals, 0))
-        if plan.cat_roles:
-            pool_parts.append(self._operand_tokens("category", c_roles, c_vals, 0))
         pool_parts.append(torch.zeros((1, width), dtype=torch.float32, device=device))
 
         return select_rows(torch.cat(pool_parts, dim=0), gather_idx)
@@ -1294,7 +1286,7 @@ class RecipePolicy(nn.Module):
             values = (columns[prepared.position_values] if columns else
                       to_device(prepared.position_values, encoded.device, dtype=torch.float32))
         records = settled_records(
-            encoded, self.operation_embeddings.weight, self.role_embeddings.weight, self.category_embeddings.weight,
+            encoded, self.operation_embeddings.weight, self.role_embeddings.weight,
             self.scalar_weight, self.position_weight, actions, operands, changes,
             before, after, removed, values,
         )
@@ -1353,9 +1345,7 @@ class RecipePolicy(nn.Module):
 
     def prepare_settled_steps(self, steps: Sequence[RecipeStep]) -> PackedSettledBatch:
         """Pure-CPU NumPy packing for settled history steps (safe to run on worker threads)."""
-        return pack_settled_steps(
-            steps, operation_ids=self._operation_ids, role_ids=self._role_ids, category_ids=self._category_ids,
-        )
+        return pack_settled_steps(steps, operation_ids=self._operation_ids, role_ids=self._role_ids)
 
     def _settled_vectors(self, steps: Sequence[RecipeStep]) -> torch.Tensor:
         return self._encode_settled_vectors(self.prepare_settled_steps(steps))
@@ -1395,9 +1385,7 @@ class RecipePolicy(nn.Module):
         if not steps:
             return _PreparedHistoryBatch(lengths, None, None, None)
         groups = list(chain.from_iterable(map(attrgetter("history_before", "history_after"), steps)))
-        plan = plan_settled_steps(
-            steps, groups, operation_ids=self._operation_ids, role_ids=self._role_ids, category_ids=self._category_ids,
-        )
+        plan = plan_settled_steps(steps, groups, operation_ids=self._operation_ids, role_ids=self._role_ids)
         history = self.history.prepare_steps(plan.boundaries)
         layout = self.history.prepare_episodes(lengths)
         slab = native_slab.pack(
@@ -1429,7 +1417,7 @@ class RecipePolicy(nn.Module):
             return True
         modules = (
             self.history, self.history_before, self.history_after, self.entities,
-            self.operation_embeddings, self.role_embeddings, self.category_embeddings,
+            self.operation_embeddings, self.role_embeddings,
         )
         return any(param.requires_grad for module in modules for param in module.parameters())
 
@@ -1704,8 +1692,7 @@ class RecipePolicy(nn.Module):
             succ_plan = plan_successor_pack(
                 plan.starts[-1], plan.output_spans, actor, successor, prepared_decisions,
                 [row[0] for row in metadata],
-                entity_offset=self._entity_offset, operation_ids=self._operation_ids,
-                role_ids=self._role_ids, category_ids=self._category_ids,
+                entity_offset=self._entity_offset, operation_ids=self._operation_ids, role_ids=self._role_ids,
             )
             teacher = self._prepare_teacher_targets([metadata[i][0] for i in successor])
             positions: list[int] = []
@@ -1723,8 +1710,7 @@ class RecipePolicy(nn.Module):
             succ_arrays = tuple(
                 np.asarray(arr, dtype=np.int64) for arr in (
                     succ_plan.op_ids, succ_plan.row_roles, succ_plan.row_base_indices,
-                    succ_plan.scalar_roles, succ_plan.scalar_values, succ_plan.cat_roles,
-                    succ_plan.cat_ids, succ_plan.gather, positions, owners, counts,
+                    succ_plan.scalar_roles, succ_plan.scalar_values, succ_plan.gather, positions, owners, counts,
                 )
             )
             succ_slab = native_slab.pack(device, tuple(arr if len(arr) else None for arr in succ_arrays))

@@ -10,7 +10,7 @@ pub(crate) fn pack_static_actions_into(
     root_owners: &[i64],
     output_starts: &[i64],
     uniforms: &[f32],
-    kind_sizes: [usize; 5],
+    kind_sizes: [usize; super::routes::ACTION_KINDS],
     batch: usize,
     sampling_width: usize,
     max_choices: usize,
@@ -90,7 +90,7 @@ pub(crate) fn pack_static_actions_into(
             running += cnt;
             out_pairs[base + 3] = running;
         }
-        // Stable scatter by kind 0..5, preserving exact order within each owner.
+        // Stable scatter by kind, preserving exact order within each owner.
         let mut offset = 0usize;
         for (kind, &sz) in kind_sizes.iter().enumerate() {
             let kind_i32 = kind as i32;
@@ -505,8 +505,6 @@ pub(crate) struct DirectSettledStep<'a> {
     pub row_roles: &'a [i32],
     pub scalar_roles: &'a [i32],
     pub scalar_values: &'a [i32],
-    pub cat_roles: &'a [i32],
-    pub cat_values: &'a [i32],
     pub csr_offsets: &'a [u32],
     pub csr_indices: &'a [u32],
     pub csr_coeffs: Option<&'a [f32]>,
@@ -596,9 +594,7 @@ pub(crate) fn pack_settled_steps_direct_into(
                 return false;
             }
         }
-        if step.scalar_roles.len() != step.scalar_values.len()
-            || step.cat_roles.len() != step.cat_values.len()
-        {
+        if step.scalar_roles.len() != step.scalar_values.len() {
             return false;
         }
         if step.before_pos.rows() != old as usize || step.after_pos.rows() != new as usize {
@@ -608,7 +604,7 @@ pub(crate) fn pack_settled_steps_direct_into(
         total_terms += step.csr_indices.len();
         total_before += (old + removed) as usize;
         total_after += new as usize;
-        total_operands += step.row_roles.len() + step.scalar_roles.len() + step.cat_roles.len();
+        total_operands += step.row_roles.len() + step.scalar_roles.len();
         decoded.push(rec);
     }
     if total_before > side
@@ -651,7 +647,7 @@ pub(crate) fn pack_settled_steps_direct_into(
     for (i, (step, rec)) in steps.iter().zip(&decoded).enumerate() {
         let [operands_cnt, old, new, removed] = rec.map(|n| n as usize);
         let step_rows = operands_cnt + old + removed + new;
-        let step_ops = step.row_roles.len() + step.scalar_roles.len() + step.cat_roles.len();
+        let step_ops = step.row_roles.len() + step.scalar_roles.len();
 
         // Action descriptor: [dest, op, op_start, op_stop].
         let ab = i * 4;
@@ -660,7 +656,7 @@ pub(crate) fn pack_settled_steps_direct_into(
         out_actions[ab + 2] = op_cursor as i32;
         out_actions[ab + 3] = (op_cursor + step_ops) as i32;
 
-        // Operands in stable kind order: 0=row, 1=scalar, 2=category.
+        // Settled operands keep the original row references and scalar values.
         for (j, &role) in step.row_roles.iter().enumerate() {
             let ob = op_cursor * 3;
             out_operands[ob] = 0;
@@ -671,13 +667,6 @@ pub(crate) fn pack_settled_steps_direct_into(
         for (&role, &val) in step.scalar_roles.iter().zip(step.scalar_values) {
             let ob = op_cursor * 3;
             out_operands[ob] = 1;
-            out_operands[ob + 1] = role;
-            out_operands[ob + 2] = val;
-            op_cursor += 1;
-        }
-        for (&role, &val) in step.cat_roles.iter().zip(step.cat_values) {
-            let ob = op_cursor * 3;
-            out_operands[ob] = 2;
             out_operands[ob + 1] = role;
             out_operands[ob + 2] = val;
             op_cursor += 1;
@@ -1026,7 +1015,7 @@ mod tests {
 
     #[test]
     fn pack_actions_stable_kind_order_and_dummy_tail() {
-        // 2 actions, 3 operands across kinds [1, 0, 1, 0, 1]
+        // 2 actions, 3 operands across kinds [1, 0, 1, 1]
         // packed = [ops(2), values(3), owners(3), roles(3)]
         let packed = [10, 20, 100, 200, 300, 1, 0, 1, 5, 6, 7];
         let root_starts = [0, 2];
@@ -1043,7 +1032,7 @@ mod tests {
             &root_owners,
             &output_starts,
             &uniforms,
-            [1, 0, 1, 0, 1],
+            [1, 0, 1, 1],
             4,
             2,
             64,
@@ -1056,9 +1045,9 @@ mod tests {
         assert_eq!(draws[0], 0.25);
         // action 0 has 1 operand (idx 1 -> kind 2, role 6, val 200)
         assert_eq!(&pairs[0..4], &[10, 42, 0, 1]);
-        // action 1 has 2 operands (idx 0 -> kind 0, role 5, val 100; idx 2 -> kind 4, role 7, val 300)
+        // action 1 has 2 operands (idx 0 -> kind 0, role 5, val 100; idx 2 -> kind 3, role 7, val 300)
         assert_eq!(&pairs[4..8], &[20, 42, 1, 3]);
-        assert_eq!(&args[0..9], &[2, 6, 200, 0, 5, 100, 4, 7, 300]);
+        assert_eq!(&args[0..9], &[2, 6, 200, 0, 5, 100, 3, 7, 300]);
     }
 
     #[test]
@@ -1086,11 +1075,10 @@ mod tests {
         let item0 = DirectActionItem {
             operations: &[10, 20],
             kinds: [
-                (&[1], &[5], &[3]),        // row: local 3 -> out_start(42)+entity_offset(2)+3 = 47
-                (&[], &[], &[]),           // preview
-                (&[0], &[6], &[200]),      // scalar
-                (&[], &[], &[]),           // category
-                (&[1], &[7], &[300]),      // position
+                (&[1], &[5], &[3]),   // row: local 3 -> out_start(42)+entity_offset(2)+3 = 47
+                (&[], &[], &[]),      // preview
+                (&[0], &[6], &[200]), // scalar
+                (&[1], &[7], &[300]), // position
             ],
             key_start: 0,
             key_stop: 10,
@@ -1121,7 +1109,7 @@ mod tests {
         assert_eq!(draws[0], 0.25);
         assert_eq!(&pairs[0..4], &[10, 42, 0, 1]);
         assert_eq!(&pairs[4..8], &[20, 42, 1, 3]);
-        assert_eq!(&args[0..9], &[2, 6, 200, 0, 5, 47, 4, 7, 300]);
+        assert_eq!(&args[0..9], &[2, 6, 200, 0, 5, 47, 3, 7, 300]);
     }
 
     #[test]
@@ -1140,8 +1128,6 @@ mod tests {
             row_roles: &[5, 7],
             scalar_roles: &[6],
             scalar_values: &[42],
-            cat_roles: &[],
-            cat_values: &[],
             csr_offsets: &[0, 1, 2, 3, 4, 5],
             csr_indices: &[10, 11, 12, 13, 14],
             csr_coeffs: Some(&[1.0, 2.0, 3.0, 4.0, 5.0]),

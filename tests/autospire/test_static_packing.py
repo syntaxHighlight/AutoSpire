@@ -50,7 +50,7 @@ from kernels.torch_scene_attention import PackedSceneAttention
 
 def _action_policy() -> RecipePolicy:
     return RecipePolicy(
-        8, 64, operations=("wait", "use"), roles=("source", "target"), categories=("a", "b"),
+        8, 64, operations=("wait", "use"), roles=("source", "target"),
         logit_softcap=2.0,
     )
 
@@ -64,7 +64,7 @@ def _action_decision(model: RecipePolicy, count: int):
     return replace(item, actions=replace(
         item.actions,
         row=OperandRoutes((0, 1), (0, 1), (0, 1)), preview=OperandRoutes((1,), (1,), (0,)),
-        category=OperandRoutes((1,), (0,), (1,)), scalar=OperandRoutes((0,), (1,), (-5,)),
+        scalar=OperandRoutes((0, 1), (1, 0), (-5, 1)),
         position=OperandRoutes((1,), (1,), (3,)),
     ))
 
@@ -86,7 +86,7 @@ def test_root_routes_static_padding_and_overflow() -> None:
     ])
     np.testing.assert_array_equal(arguments.reshape(-1, 3)[:6], [
         [0, 0, start + model._entity_offset], [2, 1, -5],
-        [0, 1, start + model._entity_offset + 1], [1, 1, root.scene.starts[1]], [3, 0, 1], [4, 1, 3],
+        [0, 1, start + model._entity_offset + 1], [1, 1, root.scene.starts[1]], [2, 0, 1], [3, 1, 3],
     ])
     full = prepare_actions(model.prepare_root_batch([forced] * 16, list(range(16)), None), 16)
     assert full is not None and [x.size for x in full] == [x.size for x in padded]
@@ -412,8 +412,7 @@ def test_pack_static_actions_native_matches_numpy() -> None:
     routes = SimpleNamespace(
         operations=ops, packed=packed,
         row=SimpleNamespace(values=vals[0:1]), preview=SimpleNamespace(values=vals[1:2]),
-        scalar=SimpleNamespace(values=vals[2:3]), category=SimpleNamespace(values=vals[3:4]),
-        position=SimpleNamespace(values=vals[4:5]),
+        scalar=SimpleNamespace(values=vals[2:4]), position=SimpleNamespace(values=vals[4:5]),
     )
     plan = SimpleNamespace(
         routes=routes, root_starts=np.array([0, 2, 3], dtype=np.int64),
@@ -487,12 +486,11 @@ def test_pack_settled_steps_direct_matches_reference() -> None:
 
     from autospire.representation.packing import history_records, pack_settled_steps
     from autospire.representation.recipe_steps import ActionRoutes, ObservedSectionRows, OperandRoutes
-    from autospire.representation.symbols import CATEGORIES, OPERATIONS, ROLES
+    from autospire.representation.symbols import OPERATIONS, ROLES
 
     pack_rec = Struct("=4q").pack
     op_ids = validate_symbols(OPERATIONS)
     role_ids = validate_symbols(ROLES)
-    cat_ids = validate_symbols(CATEGORIES)
 
     # Step 0: operands=1, old=2, new=1, removed=1 -> 5 rows
     csr0 = RecipeRows(
@@ -510,8 +508,6 @@ def test_pack_settled_steps_direct_matches_reference() -> None:
         np.array([3], dtype=np.int64),
         OperandRoutes(np.array([0], dtype=np.int64), np.array([2], dtype=np.int64), np.array([0], dtype=np.int64)),
         OperandRoutes(np.array([0], dtype=np.int64), np.array([4], dtype=np.int64), np.array([17], dtype=np.int64)),
-        OperandRoutes((), (), ()),
-        OperandRoutes((), (), ()),
     )
     step0 = SimpleNamespace(
         history_record=pack_rec(1, 2, 1, 1),
@@ -535,9 +531,7 @@ def test_pack_settled_steps_direct_matches_reference() -> None:
     act1 = ActionRoutes(
         np.array([5], dtype=np.int64),
         OperandRoutes((), (), ()),
-        OperandRoutes((), (), ()),
         OperandRoutes(np.array([0], dtype=np.int64), np.array([1], dtype=np.int64), np.array([2], dtype=np.int64)),
-        OperandRoutes((), (), ()),
     )
     step1 = SimpleNamespace(
         history_record=pack_rec(0, 1, 2, 0),
@@ -551,7 +545,7 @@ def test_pack_settled_steps_direct_matches_reference() -> None:
     steps = (step0, step1)
     active = [0, 3]
     batch = 4
-    packed = pack_settled_steps(steps, operation_ids=op_ids, role_ids=role_ids, category_ids=cat_ids)  # type: ignore[arg-type]
+    packed = pack_settled_steps(steps, operation_ids=op_ids, role_ids=role_ids)  # type: ignore[arg-type]
     records = history_records(packed)
     ref = prepare_static_history((active, [1, 1], packed), batch, records=records, out=None)
     assert ref is not None
@@ -577,16 +571,12 @@ def test_pack_static_actions_direct_matches_reference() -> None:
         np.array([3, 7], dtype=np.int64),
         OperandRoutes(np.array([1], dtype=np.int64), np.array([1], dtype=np.int64), np.array([2], dtype=np.int64)),
         OperandRoutes(np.array([0], dtype=np.int64), np.array([3], dtype=np.int64), np.array([30], dtype=np.int64)),
-        OperandRoutes(np.array([1], dtype=np.int64), np.array([4], dtype=np.int64), np.array([40], dtype=np.int64)),
         OperandRoutes(np.array([0], dtype=np.int64), np.array([5], dtype=np.int64), np.array([50], dtype=np.int64)),
         OperandRoutes(np.array([0], dtype=np.int64), np.array([2], dtype=np.int64), np.array([1], dtype=np.int64)),
     )
     act1 = ActionRoutes(
         np.array([11], dtype=np.int64),
         OperandRoutes(np.array([0], dtype=np.int64), np.array([1], dtype=np.int64), np.array([0], dtype=np.int64)),
-        OperandRoutes((), (), ()),
-        OperandRoutes((), (), ()),
-        OperandRoutes((), (), ()),
         OperandRoutes((), (), ()),
     )
     items = (SimpleNamespace(actions=act0), SimpleNamespace(actions=act1))
@@ -611,7 +601,7 @@ def test_pack_static_actions_direct_matches_reference() -> None:
     bad_item = SimpleNamespace(actions=ActionRoutes(
         np.array([3], dtype=np.int64),
         OperandRoutes(np.array([0], dtype=np.int64), np.array([1], dtype=np.int64), np.array([99], dtype=np.int64)),
-        OperandRoutes((), (), ()), OperandRoutes((), (), ()), OperandRoutes((), (), ()), OperandRoutes((), (), ()),
+        OperandRoutes((), (), ()),
     ))
     with pytest.raises(RecipeError, match="Row reference outside local span"):
         prepare_actions_direct(

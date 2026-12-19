@@ -44,6 +44,7 @@ def test_parameter_breakdown_matches_model_weights(
     })
     vocabulary_size, move_count = 5111, 21
     model = recipe_policy(vocabulary_size, config, critic_move_count=move_count)
+    assert "category_embeddings.weight" not in model.state_dict()
     weights = {name: param.numel() for name, param in model.named_parameters() if param.requires_grad}
     expected = parameter_breakdown(config, training=True, vocabulary_size=vocabulary_size, critic_move_count=move_count)
 
@@ -54,7 +55,7 @@ def test_parameter_breakdown_matches_model_weights(
         "action_slots": ("scene_summary",),
         "actor_scene": ("scene.",),
         "action_scoring": (
-            "operation_embeddings.", "role_embeddings.", "category_embeddings.",
+            "operation_embeddings.", "role_embeddings.",
             "scalar_weight", "position_weight",
             "action_scorer_in.", "action_scorer_out.",
         ),

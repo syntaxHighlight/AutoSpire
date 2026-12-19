@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -112,8 +112,8 @@ class RecipeRelation:
 @dataclass(frozen=True, slots=True)
 class RecipeOperand:
     role: str
-    kind: str
-    value: int | str
+    kind: Literal["row", "scalar"]
+    value: int
 
 
 @dataclass(frozen=True, slots=True)

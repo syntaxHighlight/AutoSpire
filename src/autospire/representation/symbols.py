@@ -5,7 +5,6 @@ from collections.abc import Sequence
 from autospire.recipes import RecipeError
 
 ROLES = ("col", "map_node", "row", "source", "target", "target_preview")
-CATEGORIES: tuple[str, ...] = ()
 RELATIONS = (
     "bundle_card", "effect", "intent", "known_draw_before", "map_child", "map_origin", "orb", "owner",
     "parameter", "pet", "potion", "power", "previous_intent", "preview_target", "relic", "reward_card",

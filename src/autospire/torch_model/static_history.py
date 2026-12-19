@@ -211,7 +211,7 @@ def advance_static_history(
     indices, offsets, coefficients, source, target, actions, operands, changes, positions, starts, advance = columns
     encoded = model.entities.encode_static(indices, offsets, coefficients)
     records = settled_records(
-        encoded, model.operation_embeddings.weight, model.role_embeddings.weight, model.category_embeddings.weight,
+        encoded, model.operation_embeddings.weight, model.role_embeddings.weight,
         model.scalar_weight, model.position_weight, actions, operands, changes,
         model.project(model.history_before, encoded.index_select(0, source)),
         model.project(model.history_after, encoded.index_select(0, target)),

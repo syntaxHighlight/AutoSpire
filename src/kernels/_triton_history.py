@@ -10,7 +10,7 @@ from triton.language.extra.cuda import libdevice  # type: ignore
 
 @triton.jit
 def _records(
-    Encoded, Operations, Roles, Categories, Scalar, Position, Actions, Operands,
+    Encoded, Operations, Roles, Scalar, Position, Actions, Operands,
     Changes, Before, After, Removed, Values, Out, N, N_BEFORE,
     D: tl.constexpr, BLOCK: tl.constexpr,
 ):
@@ -36,10 +36,8 @@ def _records(
             value = tl.load(Operands + 3 * j + 2)
             if kind == 0:
                 operand = tl.load(Encoded + value * D + d, mask, 0.).to(tl.float32)
-            elif kind == 1:
-                operand = value.to(tl.float32) * scale
             else:
-                operand = tl.load(Categories + value * D + d, mask, 0.).to(tl.float32)
+                operand = value.to(tl.float32) * scale
             out += libdevice.tanh(tl.load(Roles + role * D + d, mask, 0.).to(tl.float32) + operand)
     else:
         row = i - N
@@ -59,7 +57,7 @@ def _records(
 
 
 def settled_records(
-    encoded: torch.Tensor, operations: torch.Tensor, roles: torch.Tensor, categories: torch.Tensor,
+    encoded: torch.Tensor, operations: torch.Tensor, roles: torch.Tensor,
     scalar: torch.Tensor, position: torch.Tensor,
     actions: torch.Tensor, operands: torch.Tensor, changes: torch.Tensor,
     before: torch.Tensor, after: torch.Tensor, removed: torch.Tensor, values: torch.Tensor,
@@ -73,7 +71,7 @@ def settled_records(
     out = allocate((rows, width))
     if out.numel():
         _records[(rows,)](
-            encoded.contiguous(), operations.contiguous(), roles.contiguous(), categories.contiguous(),
+            encoded.contiguous(), operations.contiguous(), roles.contiguous(),
             scalar.contiguous(), position.contiguous(),
             actions.contiguous(), operands.contiguous(), changes.contiguous(),
             before.contiguous(), after.contiguous(), removed.contiguous(), values.contiguous(),

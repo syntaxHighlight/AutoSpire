@@ -332,16 +332,16 @@ def test_successor_scene_estimate_matches_root_operands() -> None:
     from autospire.torch_model.recipe_policy import RecipePolicy
     from kernels.torch_device import default_device
 
-    operands = (RecipeOperand("arg", "row", 1),
-                RecipeOperand("arg", "scalar", 3),
-                RecipeOperand("arg", "category", "preview"))
+    operands = (RecipeOperand("source", "row", 1),
+                RecipeOperand("row", "scalar", 3),
+                RecipeOperand("target", "row", 2))
     decision = _decode(_rows(*(0,) * 28), RecipeRoutes((
         RecipeAction("use", 0, ()),
         RecipeAction("use", 1, operands[:1]),
         RecipeAction("use", 2, operands),
     )))
     device = default_device()
-    model = RecipePolicy(8, 16, operations=("use",), roles=("arg",), categories=("preview",), heads=2).to(device)
+    model = RecipePolicy(8, 16, operations=("use",), roles=("source", "row", "target"), heads=2).to(device)
     targets = RecipeTargets((0,), decision.entities, (0,))
     prepared = model.prepare_decision(decision)
     steps = tuple(RecipeStep(decision, i, targets, prepared, after=decision) for i in range(3))
@@ -748,28 +748,29 @@ def test_settled_columns_relocate_mixed_operands_and_interleaved_observations() 
     moves = (
         RecipeAction("move", 0, (
             RecipeOperand("source", "row", 1), RecipeOperand("target", "row", 0),
-            RecipeOperand("rank", "scalar", -2), RecipeOperand("kind", "category", "card"),
+            RecipeOperand("row", "scalar", -2), RecipeOperand("col", "scalar", 7),
         )),
         RecipeAction("wait", 1, ()),
     )
-    symbols = dict(operation_ids={"move": 0, "wait": 1}, role_ids={"target": 2, "source": 1, "rank": 3, "kind": 4},
-                   category_ids={"card": 7})
+    operations = {"move": 0, "wait": 1}
+    roles = {"target": 2, "source": 1, "row": 3, "col": 4}
     first, last = (
         replace(_decode(_rows(*ids), RecipeRoutes(())), routes=RecipeRoutes(moves),
                 sections=(("player", 1), ("hand", len(ids) - 1)))
         for ids in ((1, 2), (1, 3, 4))
     )
-    changed = RecipeStep(first, 0, RecipeTargets((), last.entities, (), (1,)), after=last,
-                         history_action=build_action_routes((moves[0],), settled_rows=(0,), **symbols))
+    action = build_action_routes((moves[0],), settled_rows=(0,), operation_ids=operations, role_ids=roles)
+    changed = RecipeStep(first, 0, RecipeTargets((), last.entities, (), (1,)), after=last, history_action=action)
     quiet = RecipeStep(last, 1, RecipeTargets((), last.entities, ()), after=last)
-    batch = pack_settled_steps((changed, quiet, changed), **symbols)
+    batch = pack_settled_steps((changed, quiet, changed), operation_ids=operations, role_ids=roles)
     assert batch.offsets == (0, 4, 6, 6, 6, 10, 12)
     assert batch.boundaries == (0, 4, 4, 8)
     np.testing.assert_array_equal(batch.routes.row.owners, [0, 0, 2, 2])
     np.testing.assert_array_equal(batch.routes.row.roles, [1, 2, 1, 2])
     np.testing.assert_array_equal(batch.routes.row.values, [0, 1, 6, 7])
-    np.testing.assert_array_equal(batch.routes.scalar.values, [-2, -2])
-    np.testing.assert_array_equal(batch.routes.category.values, [7, 7])
+    np.testing.assert_array_equal(batch.routes.scalar.owners, [0, 0, 2, 2])
+    np.testing.assert_array_equal(batch.routes.scalar.roles, [3, 4, 3, 4])
+    np.testing.assert_array_equal(batch.routes.scalar.values, [-2, 7, -2, 7])
     np.testing.assert_array_equal(batch.position_values, np.log1p(np.array([[1, 0], [1, 0], [1, 1]] * 2, np.float32)))
 
 def test_calibrated_history_graph_reuses_forward_and_preserves_vjp() -> None:

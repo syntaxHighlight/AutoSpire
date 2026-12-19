@@ -99,8 +99,7 @@ class ActionRoutes:
     operations: IndexColumn
     row: OperandRoutes
     scalar: OperandRoutes
-    category: OperandRoutes
-    position: OperandRoutes
+    position: OperandRoutes = OperandRoutes((), (), ())
     preview: OperandRoutes = OperandRoutes((), (), ())
     packed: NDArray[np.int64] | None = field(default=None, repr=False, compare=False)
     _native: NDArray[np.int32] | None = field(default=None, repr=False, compare=False)
@@ -113,7 +112,7 @@ class PreparedRecipeDecision:
     actions: ActionRoutes
     scene: SceneLayout
     encoding: SceneEncoding
-    symbol_ids: tuple[Mapping[str, int], Mapping[str, int], Mapping[str, int]] = field(repr=False)
+    symbol_ids: tuple[Mapping[str, int], Mapping[str, int]] = field(repr=False)
     character: str | None = None
 
 
@@ -324,7 +323,7 @@ class RecipeStep:
                 return
 
         action = self.action
-        operands = tuple(int(operand.value) for operand in action.operands if operand.kind == "row")
+        operands = tuple(operand.value for operand in action.operands if operand.kind == "row")
         after_scene = scene_layout(self.after, noncombat_map_depth=scene.noncombat_map_depth)
         b_full = scene.retained is None
         a_full = after_scene.retained is None

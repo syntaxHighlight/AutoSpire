@@ -12,7 +12,7 @@ from autospire.engine.rust_session import _library_filename, _load_rust_library
 from autospire.engine.training_vocabulary import InstalledVocabulary, compile_vocabulary, native_catalog
 from autospire.recipes import DecisionRecipes, RecipeRelation
 from autospire.representation.scene_layout import LEAF_FOLD_KINDS, scene_layout
-from autospire.representation.symbols import CATEGORIES, NATIVE_OPERATIONS, OPERATIONS, RELATIONS, ROLES
+from autospire.representation.symbols import NATIVE_OPERATIONS, OPERATIONS, RELATIONS, ROLES
 from autospire.torch_model.recipe_embedding import EntityRecipeEncoder
 from autospire.torch_model.scene_encoder import SceneEncoder
 
@@ -175,7 +175,6 @@ def test_tier1_enums_and_fields_avoid_unknown_fallbacks(installed: InstalledVoca
     assert not any(d.startswith("ACT.") for d in installed.definitions)
     assert len(OPERATIONS) == 20
     assert len(ROLES) == 6
-    assert len(CATEGORIES) == 0
     assert len(RELATIONS) == 19
     assert len(LEAF_FOLD_KINDS) == 4
 

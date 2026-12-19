@@ -374,7 +374,7 @@ def sample_roots(
 
 @triton.jit
 def _root_pairs(
-    Context, Keys, Operations, Roles, Categories, Scalar, Position, Pairs, Arguments, Out,
+    Context, Keys, Operations, Roles, Scalar, Position, Pairs, Arguments, Out,
     D: tl.constexpr, BLOCK: tl.constexpr,
 ):
     row = tl.program_id(0)
@@ -396,8 +396,6 @@ def _root_pairs(
             operand = tl.load(Keys + value * D + d, mask, 0.).to(tl.float32)
         elif kind == 2:
             operand = value.to(tl.float32) * tl.load(Scalar + d, mask, 0.).to(tl.float32)
-        elif kind == 3:
-            operand = tl.load(Categories + value * D + d, mask, 0.).to(tl.float32)
         else:
             angle = value * tl.exp((d // 2).to(tl.float32) * (-18.420680743952367 / D))
             embedding = tl.where(d % 2 == 0, tl.sin(angle), tl.cos(angle))
@@ -410,14 +408,14 @@ def _root_pairs(
 
 def root_pairs(
     context: torch.Tensor, keys: torch.Tensor, operations: torch.Tensor, roles: torch.Tensor,
-    categories: torch.Tensor, scalar: torch.Tensor, position: torch.Tensor, pairs: torch.Tensor, arguments: torch.Tensor,
+    scalar: torch.Tensor, position: torch.Tensor, pairs: torch.Tensor, arguments: torch.Tensor,
 ) -> torch.Tensor:
     """Assemble one [action, summary] row per program, without an operand scatter."""
     width = context.shape[1]
     rows = pairs.numel() // 4
     out = context.new_empty((rows, 2 * width), dtype=torch.float32)
     _root_pairs[(rows,)](
-        context.contiguous(), keys.contiguous(), operations, roles, categories, scalar, position, pairs, arguments,
+        context.contiguous(), keys.contiguous(), operations, roles, scalar, position, pairs, arguments,
         out, width, triton.next_power_of_2(width),
     )
     return out

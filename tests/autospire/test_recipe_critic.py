@@ -410,7 +410,7 @@ def test_critic_reuses_visible_relation_encoded_scene_and_hidden_room_anchors(
 ) -> None:
     device = default_device()
     torch.manual_seed(901)
-    model = RecipePolicy(8, 8, operations=("end",), roles=(), relation_kinds=("power",), critic=CriticConfig(layers=1)).to(device)
+    model = RecipePolicy(8, 8, operations=("end",), roles=(), critic=CriticConfig(layers=1)).to(device)
     # Amplify readout weights so small relation-encoded differences are clearly resolved.
     with torch.no_grad():
         model.critic.readout.weight.mul_(50.0)
@@ -476,7 +476,7 @@ def test_critic_reuses_visible_relation_encoded_scene_and_hidden_room_anchors(
     # Swapping a power relation between two identical enemies must change the Critic value!
     base_routes = RecipeRoutes((RecipeAction("end_turn", 0, ()),))
     swap_model = RecipePolicy(
-        8, 8, operations=("end_turn",), roles=(), relation_kinds=("power",), critic=CriticConfig(layers=1),
+        8, 8, operations=("end_turn",), roles=(), critic=CriticConfig(layers=1),
     ).to(device)
     with torch.no_grad():
         swap_model.critic.readout.weight.mul_(100.0)

@@ -40,9 +40,10 @@ def test_map_travel_retains_reachable_map_nodes_and_native_action_keys() -> None
         sections=(("context", 1), ("player", 1), ("map_nodes", 6)),
         relations=tuple(RecipeRelation(src, dst, "map_child", None) for src, dst in edges),
         routes=RecipeRoutes(tuple(
-            RecipeAction("travel", ordinal, tuple(
-                RecipeOperand(role, field, value)
-                for role, field, value in (("map_node", "row", node), ("row", "scalar", floor), ("col", "scalar", col))
+            RecipeAction("travel", ordinal, (
+                RecipeOperand("map_node", "row", node),
+                RecipeOperand("row", "scalar", floor),
+                RecipeOperand("col", "scalar", col),
             )) for ordinal, (node, floor, col) in enumerate(((4, 3, 1), (3, 1, 3)))
         )),
     )

@@ -47,6 +47,7 @@ def prepare_actions(
     routes = plan.routes
     packed = routes.packed
     assert packed is not None
+    kind_sizes = (len(routes.row.values), len(routes.preview.values), len(routes.scalar.values), len(routes.position.values))
     if out is not None:
         try:
             ext = load_native_extension()
@@ -57,10 +58,6 @@ def prepare_actions(
             root_owners = np.ascontiguousarray(plan.root_owners, dtype=np.int64)
             output_starts = np.ascontiguousarray(plan.output_starts, dtype=np.int64)
             uniforms = np.ascontiguousarray(root.sampling.uniforms, dtype=np.float32)
-            kind_sizes = (
-                len(routes.row.values), len(routes.preview.values), len(routes.scalar.values),
-                len(routes.category.values), len(routes.position.values),
-            )
             ok = ext.pack_static_actions_into(
                 packed, root_starts, root_owners, output_starts, uniforms,
                 kind_sizes, batch, root.sampling.width, _sampling_width(batch),
@@ -98,8 +95,7 @@ def prepare_actions(
     pairs[:actions, 1] = plan.output_starts[plan.root_owners]
     if operands:
         order = np.argsort(owners, stable=True)
-        sizes = [len(r.values) for r in (routes.row, routes.preview, routes.scalar, routes.category, routes.position)]
-        kinds = np.repeat(np.arange(5, dtype=np.int32), sizes)
+        kinds = np.repeat(np.arange(len(kind_sizes), dtype=np.int32), kind_sizes)
         arguments[:operands, 0] = kinds[order]
         arguments[:operands, 1] = roles[order]
         arguments[:operands, 2] = values[order]
@@ -154,7 +150,7 @@ def sample_actions(
 
     pairs, arguments, starts, draws = columns
     inputs = root_pairs(
-        context, keys, model.operation_embeddings.weight, model.role_embeddings.weight, model.category_embeddings.weight,
+        context, keys, model.operation_embeddings.weight, model.role_embeddings.weight,
         model.scalar_weight, model.position_weight, pairs, arguments,
     )
     logp = decision_log_probs(

@@ -3,7 +3,7 @@
 from autospire.config import ModelConfig, scene_feed_forward_width
 
 from .scene_layout import LEAF_FOLD_KINDS
-from .symbols import CATEGORIES, OPERATIONS, ROLES
+from .symbols import OPERATIONS, ROLES
 
 
 def _affine(inputs: int, outputs: int) -> int:
@@ -50,7 +50,7 @@ def parameter_breakdown(
         + history_readout
     )
     action_scoring = (
-        (len(OPERATIONS) + len(ROLES) + len(CATEGORIES) + 2) * width
+        (len(OPERATIONS) + len(ROLES) + 2) * width
         + _affine(2 * width, 2 * width) + _affine(width, 1)
     )
     successor_scene = (

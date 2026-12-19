@@ -9,18 +9,19 @@ pub(crate) struct Symbols {
     pub(crate) col: i32,
 }
 
-// Column order matches the static Actor and the eager operand encoder.
-// Category has no native records, but keeps its slot in the common layout.
-type Groups = [Vec<[i32; 3]>; 5];
+// Column order matches the static Actor and the eager operand encoder:
+// visible rows, previews, scalars, and map positions.
+pub(crate) const ACTION_KINDS: usize = 4;
+type Groups = [Vec<[i32; 3]>; ACTION_KINDS];
 
-pub(crate) fn routes(
+fn routes(
     frame: &Frame,
     layout: Option<&Layout>,
     symbols: &Symbols,
     ordinal: Option<usize>,
     output: &mut [i32],
 ) -> Option<()> {
-    let (counts, data) = output.split_at_mut_checked(5)?;
+    let (counts, data) = output.split_at_mut_checked(ACTION_KINDS)?;
     counts.fill(0);
     let operations = &frame.operations;
     let (ops, mut operands) = data.split_at_mut_checked(if ordinal.is_some() {
@@ -89,7 +90,7 @@ pub(crate) fn routes(
             floor = Some(row);
             rank = 0;
         }
-        groups[4].push([n as i32, symbols.col, rank]);
+        groups[3].push([n as i32, symbols.col, rank]);
         rank += 1;
     }
     for (count, group) in counts.iter_mut().zip(groups) {
@@ -118,26 +119,26 @@ pub(crate) fn append_routes(
         frame.operations.len()
     };
     let start = out.len();
-    out.resize(start + 5 + count + 3 * frame.operands.len(), 0);
+    let head = start + ACTION_KINDS;
+    out.resize(head + count + 3 * frame.operands.len(), 0);
     routes(frame, layout, symbols, ordinal, &mut out[start..])?;
-    let used = 5 + count + 3 * out[start..start + 5].iter().sum::<i32>() as usize;
-    out.truncate(start + used);
+    out.truncate(head + count + 3 * out[start..head].iter().sum::<i32>() as usize);
     Some(())
 }
 
-pub(crate) type ActionKinds<'a> = [(&'a [i32], &'a [i32], &'a [i32]); 5];
+pub(crate) type ActionKinds<'a> = [(&'a [i32], &'a [i32], &'a [i32]); ACTION_KINDS];
 
-/// Five counts precede operations and (owner, role, value) columns per kind.
+/// Kind counts precede operations and (owner, role, value) columns per kind.
 /// Both the root and the settled action consume this buffer without copying.
 #[cfg(feature = "python")]
 pub(crate) fn action_columns(raw: &[i32]) -> Option<(&[i32], ActionKinds<'_>)> {
-    let (counts, data) = raw.split_at_checked(5)?;
+    let (counts, data) = raw.split_at_checked(ACTION_KINDS)?;
     let operands = counts.iter().map(|&n| i64::from(n)).sum::<i64>();
     let width = data
         .len()
         .checked_sub(usize::try_from(3 * operands).ok()?)?;
     let (operations, mut operands) = data.split_at(width);
-    let mut kinds = [(&[][..], &[][..], &[][..]); 5];
+    let mut kinds = [(&[][..], &[][..], &[][..]); ACTION_KINDS];
     for (kind, &count) in kinds.iter_mut().zip(counts) {
         let n = usize::try_from(count).ok()?;
         *kind = (
@@ -147,26 +148,6 @@ pub(crate) fn action_columns(raw: &[i32]) -> Option<(&[i32], ActionKinds<'_>)> {
         );
     }
     Some((operations, kinds))
-}
-
-// Safety: caller keeps frame and layout alive and lends a unique output buffer.
-#[no_mangle]
-pub(super) unsafe extern "C" fn training_action_routes(
-    frame: &Published,
-    layout: *const Layout,
-    symbols: &Symbols,
-    ordinal: i64,
-    output: *mut i32,
-    size: usize,
-) -> bool {
-    routes(
-        &frame.frame,
-        layout.as_ref(),
-        symbols,
-        usize::try_from(ordinal).ok(),
-        slice::from_raw_parts_mut(output, size),
-    )
-    .is_some()
 }
 
 // A single allocation owns both spans: offsets, indices, then f32 coefficients.
@@ -338,11 +319,11 @@ mod tests {
             row: 3,
             col: 4,
         };
-        let mut out = [0; 15];
+        let mut out = [0; 14];
         routes(&f, None, &s, Some(1), &mut out).unwrap();
-        assert_eq!(out, [2, 0, 1, 0, 0, 6, 0, 0, 2, 4, 0, 1, 0, 3, 9]);
+        assert_eq!(out, [2, 0, 1, 0, 6, 0, 0, 2, 4, 0, 1, 0, 3, 9]);
         routes(&f, None, &s, Some(0), &mut out).unwrap();
-        assert_eq!(&out[..9], &[1, 0, 0, 0, 0, 5, 0, 1, 0]);
+        assert_eq!(&out[..8], &[1, 0, 0, 0, 5, 0, 1, 0]);
         assert!(routes(&f, None, &s, Some(2), &mut out).is_none());
     }
 }

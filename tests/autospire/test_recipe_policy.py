@@ -132,31 +132,29 @@ def _successor_targets(model: RecipePolicy, steps: Sequence[RecipeStep]) -> list
 
 def test_recipe_policy_scores_legal_routes_over_all_operand_kinds() -> None:
     torch.manual_seed(12)
-    model = RecipePolicy(8, 8, operations=("use", "wait"), roles=("source", "target", "amount", "mode"),
-                         categories=("normal", "special"))
+    model = RecipePolicy(8, 8, operations=("use", "wait"), roles=("source", "target", "amount"))
 
-    def build(amount: int, mode: str) -> DecisionRecipes:
-        return _decode(_rows(1, 3), RecipeRoutes((
+    def build(amount: int, target: int) -> DecisionRecipes:
+        return _decode(_rows(1, 3, 5), RecipeRoutes((
             RecipeAction("wait", 0, ()),
             RecipeAction("use", 1, (
                 RecipeOperand("source", "row", 0),
-                RecipeOperand("target", "row", 1),
+                RecipeOperand("target", "row", target),
                 RecipeOperand("amount", "scalar", amount),
-                RecipeOperand("mode", "category", mode),
             )),
         )))
 
-    base = _decide(model, build(-2, "normal"))
-    diff_scalar = _decide(model, build(3, "normal"))
-    diff_category = _decide(model, build(-2, "special"))
+    base = _decide(model, build(-2, 1))
+    diff_scalar = _decide(model, build(3, 1))
+    diff_target = _decide(model, build(-2, 2))
     assert torch.logsumexp(base.root_log_probs, dim=0).item() == pytest.approx(0.0, abs=1e-6)
     assert not torch.allclose(base.root_log_probs, diff_scalar.root_log_probs, atol=1e-5)
-    assert not torch.allclose(base.root_log_probs, diff_category.root_log_probs, atol=1e-5)
+    assert not torch.allclose(base.root_log_probs, diff_target.root_log_probs, atol=1e-5)
 
 
 def test_action_head_depends_on_post_backbone_context_and_non_operands() -> None:
     torch.manual_seed(40)
-    model = RecipePolicy(8, 8, operations=("use", "wait"), roles=("source", "target"), relation_kinds=("linked",))
+    model = RecipePolicy(8, 8, operations=("use", "wait"), roles=("source", "target"))
     # Row 0 is a non-operand context/player row; rows 1, 2 are operands.
     routes = RecipeRoutes((
         RecipeAction("wait", 0, ()),
@@ -187,8 +185,7 @@ def test_action_head_depends_on_post_backbone_context_and_non_operands() -> None
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_combat_policy_and_successor_share_compact_rows_and_keep_action_addresses(precision: str) -> None:
-    model = RecipePolicy(8, 8, operations=("use",), roles=("source",), relation_kinds=("parameter",),
-                         compute_dtype=precision)
+    model = RecipePolicy(8, 8, operations=("use",), roles=("source",), compute_dtype=precision)
     routes = RecipeRoutes((
         RecipeAction("use", 0, (RecipeOperand("source", "row", 5),)),
         *(RecipeAction("use", i, (RecipeOperand("source", "row", row),)) for i, row in enumerate((8, 9), 1)),
@@ -225,21 +222,34 @@ def test_combat_policy_and_successor_share_compact_rows_and_keep_action_addresse
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_rows(precision: str) -> None:
     torch.manual_seed(42)
-    model = RecipePolicy(8, 4, operations=("move", "wait"), roles=("source", "target", "amount", "mode"),
-                         categories=("normal",), relation_kinds=("linked",), compute_dtype=precision, schedule="AB | C")
+    model = RecipePolicy(8, 4, operations=("move", "wait"), roles=("source", "target", "amount"),
+                         compute_dtype=precision, schedule="AB | C")
     route = RecipeAction("move", 0, (
         RecipeOperand("source", "row", 0),
         RecipeOperand("target", "row", 1),
         RecipeOperand("amount", "scalar", -2),
-        RecipeOperand("mode", "category", "normal"),
     ))
     reversed_route = RecipeAction("move", 1, (
         RecipeOperand("source", "row", 1),
         RecipeOperand("target", "row", 0),
     ))
-    frame = _decode(_rows(0, 1, 2), RecipeRoutes((
+    intent = RecipeRelation(1, 2, "intent", 0)
+    power = RecipeRelation(0, 3, "power", None)
+    frame = _decode(_rows(0, 1, 2, 3), RecipeRoutes((
         route, reversed_route, RecipeAction("wait", 2, ()),
-    )), RecipeRelation(1, 2, "linked", 0))
+    )), intent, power)
+    state = _decide(model, frame)
+    assert state.prepared.scene.retained == (0, 1, 3)
+    # Folding changes the enemy key. Ownership tags only affect the player and its power.
+    without_intent = _decide(model, replace(frame, relations=(power,)))
+    without_power = _decide(model, replace(frame, relations=(intent,)))
+    torch.testing.assert_close(state.entity_keys[[0, 3]], without_intent.entity_keys[[0, 3]])
+    torch.testing.assert_close(state.entity_keys[1], without_power.entity_keys[1])
+    assert not torch.allclose(state.entity_keys[1], without_intent.entity_keys[1])
+    for row in (0, 3):
+        assert not torch.allclose(state.entity_keys[row], without_power.entity_keys[row])
+    for control in (without_intent, without_power):
+        assert not torch.allclose(state.root_log_probs, control.root_log_probs)
     after_frame = _decode(_rows(6, 7), RecipeRoutes((RecipeAction("wait", 0, ()),)))
     targets = RecipeTargets((1,), after_frame.entities, (0,))
     step = RecipeStep(frame, 0, targets, after=after_frame)
@@ -256,7 +266,7 @@ def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_row
     assert reversed_loss is not None and bool(torch.isfinite(reversed_loss).item())
     assert actual_loss.item() != pytest.approx(reversed_loss.item(), abs=1e-5)
     detached_entities = _np(detached["entities.embedding.weight"])
-    assert np.any(detached_entities[:3])
+    assert np.any(detached_entities[:4], axis=1).all()
     np.testing.assert_array_equal(detached_entities[6:], 0)
     assert torch.linalg.vector_norm(detached["scene_summary"]).item() > 0
     assert torch.linalg.vector_norm(detached["successor_out.weight"]).item() > 0
@@ -264,8 +274,13 @@ def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_row
         assert torch.linalg.vector_norm(detached[f"scene.blocks.{block_idx}.feed_forward_in.weight"]).item() > 0
 
     _, policy_grad = _value_and_grads(model, lambda: -_action_logp(model, _decide(model, frame), 0))
-    for table in ("operation_embeddings", "role_embeddings", "category_embeddings"):
+    for table in ("operation_embeddings", "role_embeddings"):
         assert np.any(_np(policy_grad[f"{table}.weight"])), table
+    for gradients in (detached, policy_grad):
+        for name in ("fold_projection.weight", "fold_kind_scale.weight", "fold_kind_bias.weight",
+                     "relation_position", "owner_tag_weight"):
+            grad = gradients[f"scene_encoder.{name}"]
+            assert torch.isfinite(grad).all() and grad.any(), name
     assert np.any(_np(policy_grad["scene_encoder.output_norm.weight"]))
     assert np.any(_np(policy_grad["scalar_weight"]))
     assert torch.linalg.vector_norm(policy_grad["scene_summary"]).item() > 0
@@ -448,7 +463,7 @@ def test_native_preview_operand_distinguishes_otherwise_identical_targets() -> N
 def test_map_travel_scores_use_native_ordinals_and_branch_keys(precision: str) -> None:
     torch.manual_seed(655)
     model = RecipePolicy(8, 8, operations=("travel",), roles=("map_node", "row", "col"),
-                         relation_kinds=("map_child",), compute_dtype=precision)
+                         compute_dtype=precision)
 
     def frame(ids: tuple[int, ...], destinations: Sequence[tuple[int, int, int]]) -> DecisionRecipes:
         routes = RecipeRoutes(tuple(
@@ -502,7 +517,6 @@ def test_map_travel_scores_use_native_ordinals_and_branch_keys(precision: str) -
 def test_combat_folds_nested_details_and_excludes_preview_values_from_state(precision: str) -> None:
     torch.manual_seed(912)
     model = RecipePolicy(8, 8, operations=("use",), roles=("source", "target", "target_preview"),
-                         relation_kinds=("boss", "orb", "power", "parameter", "preview_target", "pet"),
                          compute_dtype=precision)
     routes = RecipeRoutes(tuple(
         RecipeAction("use", ordinal, tuple(
@@ -559,11 +573,11 @@ def test_combat_folds_nested_details_and_excludes_preview_values_from_state(prec
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_successor_ema_filters_visible_rows_unit_normalizes_and_detaches_target_side(precision: str) -> None:
+    from autospire.representation.planning import PlanningCounts
     from autospire.torch_model.recipe_policy import _unit_rms_norm
 
     torch.manual_seed(563)
-    model = RecipePolicy(8, 8, operations=("end_turn",), roles=(), relation_kinds=("intent",),
-                         compute_dtype=precision)
+    model = RecipePolicy(8, 8, operations=("end_turn",), roles=(), compute_dtype=precision)
     legal = RecipeRoutes((RecipeAction("end_turn", 0, ()),))
     before = _decode(_rows(0, 1, 2, 3, 4), legal,
                      sections=(("context", 1), ("combat", 1), ("enemies", 1), ("deck", 1), ("draw", 1)))
@@ -581,7 +595,9 @@ def test_successor_ema_filters_visible_rows_unit_normalizes_and_detaches_target_
     rms = torch.sqrt(torch.mean(original * original, dim=-1))
     np.testing.assert_allclose(_np(rms), np.ones(original.shape[0]), atol=1e-5)
     work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(True,))
-    assert (work.teacher_rows, work.successor_readout_rows) == (3, 2)
+    assert (work.scene_rows, work.successor_rows, work.root_score_bytes) == (6, 7, 0)
+    assert PlanningCounts.columns(step.planning, 1).successor_readout_rows.item() == 2
+    assert step.target_recipes is not None and step.target_recipes.row_count == 3
     assert step.target_encoding is not None and step.target_encoding.input_rows == (1, 2, 3)
     native = scene_layout(after)
     dense = SceneEncoding(native.row_count, None, native.retained, native.folds, native.owner_tags)
@@ -618,7 +634,7 @@ def test_successor_ema_filters_visible_rows_unit_normalizes_and_detaches_target_
 def test_noncombat_teacher_only_embeds_readout_rows_and_direct_relation_inputs() -> None:
     from autospire.torch_model.recipe_policy import _unit_rms_norm
 
-    model = RecipePolicy(8, 8, operations=("end_turn",), roles=(), relation_kinds=("link",))
+    model = RecipePolicy(8, 8, operations=("end_turn",), roles=())
     legal = RecipeRoutes((RecipeAction("end_turn", 0, ()),))
     before = _decode(_rows(1, 2), legal)
     after = _decode(_rows(1, 2, 3, 4), legal, RecipeRelation(0, 1, "intent", None),
@@ -664,7 +680,7 @@ def test_single_step_selections_use_the_action_head_history_and_successor() -> N
 
 def test_bf16_frozen_batches_match_single_scores_across_reordered_boundaries() -> None:
     torch.manual_seed(43)
-    model = RecipePolicy(8, 352, operations=("use",), roles=("source", "target"), relation_kinds=("preview_target",),
+    model = RecipePolicy(8, 352, operations=("use",), roles=("source", "target"),
                          compute_dtype="bfloat16", heads=11, schedule="ABCD | E")
     frames = []
     routes = RecipeRoutes(tuple(
@@ -817,16 +833,16 @@ def test_settled_history_batch_matches_single_step_pooling_through_prefix_vjp(in
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_joint_recipe_gradients_match_single_steps_with_settled_history(precision: str) -> None:
     torch.manual_seed(42)
-    model = RecipePolicy(8, 16, operations=("end", "use", "wait"), roles=("source", "target", "amount", "mode"),
-                         categories=("normal",), compute_dtype=precision, heads=2, schedule="AB | C")
+    model = RecipePolicy(8, 16, operations=("end", "use", "wait"), roles=("source", "target", "row", "col"),
+                         compute_dtype=precision, heads=2, schedule="AB | C")
     source = RecipeOperand("source", "row", 1)
     routes = RecipeRoutes((
         RecipeAction("end", 0, ()),
         RecipeAction("use", 1, (
             source, source,
             RecipeOperand("target", "row", 2),
-            RecipeOperand("amount", "scalar", -2),
-            RecipeOperand("mode", "category", "normal"),
+            RecipeOperand("row", "scalar", -2),
+            RecipeOperand("col", "scalar", 7),
         )),
     ))
     frames = [_decode(_rows(*(1 + i % 7 for i in range(count))), routes) for count in (11, 12)]
@@ -975,14 +991,14 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: t
 def test_frozen_cache_matches_uncached_decisions_and_refreshes_on_load_weights() -> None:
     torch.manual_seed(123)
     model = RecipePolicy(16, 16, operations=("play", "end"), roles=("source", "target"),
-                         relation_kinds=("linked",), compute_dtype=torch.bfloat16, heads=2, schedule="AB | C")
+                         compute_dtype=torch.bfloat16, heads=2, schedule="AB | C")
     frame = _decode(_rows(1, 2, 3, 4), RecipeRoutes((
         RecipeAction("end", 0, ()),
         RecipeAction("play", 1, (
             RecipeOperand("source", "row", 0),
             RecipeOperand("target", "row", 2),
         )),
-    )), RecipeRelation(0, 1, "linked", None))
+    )), RecipeRelation(0, 1, "parameter", None))
     prepared = model.prepare_decision(frame)
     uncached = model.decisions((prepared, prepared), (None, None))
     model.enable_frozen_cache()
@@ -1005,6 +1021,7 @@ def test_frozen_cache_matches_uncached_decisions_and_refreshes_on_load_weights()
     _, grads = _value_and_grads(model, lambda: torch.sum(model.decisions((prepared,), (None,))[0].root_log_probs))
     assert bool(torch.any(grads["scene.blocks.0.self_attention.qkv_proj.weight"].chunk(3)[0] != 0).item())
     assert bool(torch.any(grads["operation_embeddings.weight"] != 0).item())
+    assert bool(grads["scene_encoder.fold_projection.weight"].any())
 
 
 @pytest.mark.parametrize("schedule", ["AB | C", "AB | CD"])
@@ -1701,7 +1718,7 @@ def test_root_batch_shares_one_column_upload_and_rebinds_on_replay(backend: str,
         pytest.skip("CUDA required")
     torch.manual_seed(601)
     model = RecipePolicy(
-        8, 32, operations=("wait", "move"), roles=("source",), relation_kinds=("linked",),
+        8, 32, operations=("wait", "move"), roles=("source",),
         compute_dtype=torch.bfloat16 if backend == "cuda" else torch.float32,
     ).to(backend)
     model.enable_frozen_cache()
@@ -1716,7 +1733,7 @@ def test_root_batch_shares_one_column_upload_and_rebinds_on_replay(backend: str,
             RecipeAction("wait", 0, ()),
             RecipeAction("move", 1, (RecipeOperand("source", "row", 1),)),
         )),
-        RecipeRelation(0, 1, "linked", None),
+        RecipeRelation(0, 1, "power", None),
     )
     forced = _decode(_rows(1), RecipeRoutes((RecipeAction("wait", 0, ()),)))
     items = [model.prepare_decision(item) for item in (frame, forced, frame)]
@@ -1730,6 +1747,7 @@ def test_root_batch_shares_one_column_upload_and_rebinds_on_replay(backend: str,
         monkeypatch.setattr(torch_device._pinned, "acquire", lambda target: (torch.empty_like(target), Mock()))
 
     plan = model.prepare_root_batch(items, keys, settled)
+    assert plan.scene.owner is not None
     histories = model._advance_histories_prepared((None,) * 3, *settled, plan.history)
     baseline = model.decisions(items, histories, root=plan)
     expected = model.sample_roots_arrays(baseline, keys)
@@ -1790,10 +1808,7 @@ def test_prepare_training_batch_matches_direct_losses_and_gradients() -> None:
     from unittest.mock import patch
 
     torch.manual_seed(314)
-    model = RecipePolicy(
-        8, 8, operations=("end", "use"), roles=("source",), categories=("card",),
-        relation_kinds=("preview_target",),
-    )
+    model = RecipePolicy(8, 8, operations=("end", "use"), roles=("source",))
     model.advance_scene_ema(0.5)
     routes = RecipeRoutes((
         RecipeAction("end", 0, ()),

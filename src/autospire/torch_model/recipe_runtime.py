@@ -25,7 +25,7 @@ from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject
 from autospire.recipes import DecisionRecipes, RecipeError
 from autospire.representation.recipe_steps import PreparedRecipeDecision, RecipeStep
-from autospire.representation.symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
+from autospire.representation.symbols import OPERATIONS, ROLES
 from kernels.torch_device import DeviceExecutor, default_device
 
 from .actor_graph import MAX_GRAPH_MAP_EDGES, ActorGraphs, InFlight, StaticRoot
@@ -47,8 +47,8 @@ def recipe_policy(
     device: torch.device | str | None = None,
 ) -> RecipePolicy:
     model = RecipePolicy(
-        table_size, config.width, operations=OPERATIONS, roles=ROLES, categories=CATEGORIES,
-        relation_kinds=RELATIONS, compute_dtype=config.precision, heads=config.heads, schedule=config.scene_schedule,
+        table_size, config.width, operations=OPERATIONS, roles=ROLES,
+        compute_dtype=config.precision, heads=config.heads, schedule=config.scene_schedule,
         history_slots=config.history_slots, history_layers=config.history_layers, feed_forward=config.feed_forward_width,
         critic=config.critic, critic_move_count=critic_move_count,
         character_experts=config.character_experts,
