@@ -9,14 +9,16 @@ from struct import Struct
 from typing import TYPE_CHECKING, Any, overload
 
 import numpy as np
+from protobuf import Oneof
 
+from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticDrawOrder, CriticEnemyMoves, CriticInputs
 from autospire.engine.native_ext import load_native_extension
 from autospire.engine.native_scene import NativePairs, _IntSeq
 from autospire.engine.training_vocabulary import SECTIONS
 from autospire.engine.transport import EngineError
 from autospire.json_types import JSONObject
-from autospire.recipe_wire import RecipeContinuity
+from autospire.recipe_wire import RecipeContinuity, RecipeWireSuccessor
 from autospire.recipes import (
     BorrowedRecipeRows,
     DecisionRecipes,
@@ -54,6 +56,13 @@ class View(ct.Structure):
         ("bosses", ct.c_uint32 * 3),
         ("battles", ct.c_uint32),
     ]
+
+    def progress(self) -> wire.ExecutionProgress:
+        if any(self.floors) or any(self.bosses):
+            return wire.ExecutionProgress(change=Oneof(field="delta", value=wire.ProgressByAct(
+                floors_by_act=list(self.floors), bosses_by_act=list(self.bosses),
+            )))
+        return wire.ExecutionProgress(change=Oneof(field="zero", value=wire.EmptyFact()))
 
 
 def install(lib: ct.CDLL) -> None:
@@ -188,6 +197,24 @@ class BorrowedFrame:
         column = self.column(8)
         pairs = NativePairs(column[::2], column[1::2]) if column.size else ()
         return RecipeContinuity(previous, revision, pairs, removed)
+
+    def successor(
+        self, vocabulary_id: str, decision: DecisionRecipes, *, run_start: wire.RunStart | None = None,
+    ) -> RecipeWireSuccessor:
+        """Bind the public observation and the evidence for the entire native settlement."""
+        view = self.view
+        observed = decision.native_observed
+        continuity = self.continuity(observed[0], decision.revision) if observed is not None else None
+        source = None
+        if view.outcome:
+            source = "run_ended_victory" if view.outcome == 1 else "run_ended_defeat"
+        return RecipeWireSuccessor(
+            _recipes=None, revision=decision.revision, completed=True if observed is not None else None,
+            run_start=run_start, execution_progress=view.progress(), native_steps=view.native_steps,
+            native_forced_steps=view.forced_steps, native_battles=view.battles, entity_continuity=None,
+            outcome_source=source, victory=view.outcome == 1 if view.outcome else None,
+            collection_issues=(), recovered_from=None, _direct=(vocabulary_id, decision, continuity),
+        )
 
     def critic(self, revision: str) -> CriticInputs:
         values = self.column(7, 3)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from math import isfinite
 from pathlib import Path
@@ -72,26 +71,6 @@ class EffectiveStart:
 class StartedRecipeRun(EngineReply):
     effective: EffectiveStart
     reused: bool
-
-
-class StartFailure(EngineError):
-    """Failure at an original slot's start boundary."""
-
-    def __init__(self, reply: EngineReply, *, warm: bool, detail: str | None = None) -> None:
-        frame = reply.body if isinstance(reply.body, dict) else {"type": reply.trace.response_type}
-        message = frame.get("message")
-        super().__init__(detail or (message if isinstance(message, str) and message else "expected initial native decision"))
-        self.frame = frame
-        self.trace = reply.trace
-        self.may_retry_cold = (
-            warm and frame.get("type") == "error"
-            and frame.get("error_kind") == "fault"
-            and frame.get("error_code") == "reuse_unavailable"
-            and frame.get("start_attempted") is False
-        )
-        self.outcome_unknown = not self.may_retry_cold and not (
-            frame.get("type") == "error" and frame.get("error_kind") == "rejection"
-        )
 
 
 class EngineSession:
@@ -214,7 +193,7 @@ class EnginePool:
             for session in idle:
                 tasks.create_task(session.close())
             for lease in tuple(self._leased):
-                tasks.create_task(lease._retire())
+                tasks.create_task(lease.release())
         await self._drained.wait()
         if self._native is not None:
             await self._native.close()
@@ -239,8 +218,6 @@ class EngineLease:
         self._session = session
         self._release_task: asyncio.Task[None] | None = None
         self._start_attempted = False
-        self._replace_lock = asyncio.Lock()
-        self.warm_start_failure: StartFailure | None = None
 
     @property
     def session(self) -> RustEngineSession:
@@ -252,43 +229,17 @@ class EngineLease:
         self, seed: str, vocabulary: RecipeVocabulary, *, critic_inputs: bool = False,
         target: RunTarget | None = None,
     ) -> StartedRecipeRun:
-        async def start(session: RustEngineSession) -> StartedRecipeRun:
-            await session.install_recipe_vocabulary(vocabulary.message, critic_inputs=critic_inputs)
-            return await session.start_recipe_run(seed, reuse=session.can_reuse, target=target)
-        return await self._start(start)
-
-    async def _start[T](self, start: Callable[[RustEngineSession], Awaitable[T]]) -> T:
         session = self.session
         if self._start_attempted:
             raise EngineError("engine lease already attempted its original slot")
         self._start_attempted = True
-        try:
-            return await start(session)
-        except StartFailure as failure:
-            if not failure.may_retry_cold:
-                raise
-            self.warm_start_failure = failure
-            async with self._replace_lock:
-                _ = self.session
-                if self._pool._closed:
-                    raise EngineError("engine pool closed before the cold fallback") from failure
-                self._session = await self._pool._launch()
-            return await start(self.session)
+        await session.install_recipe_vocabulary(vocabulary.message, critic_inputs=critic_inputs)
+        return await session.start_recipe_run(seed, reuse=session.can_reuse, target=target)
 
     async def release(self, *, reuse: bool = False) -> None:
         if self._release_task is None:
-            self._release_task = asyncio.create_task(self._release(reuse=reuse))
+            self._release_task = asyncio.create_task(self._pool._release(self, reuse=reuse))
         await asyncio.shield(self._release_task)
-
-    async def _release(self, *, reuse: bool) -> None:
-        async with self._replace_lock:
-            await self._pool._release(self, reuse=reuse)
-
-    async def _retire(self) -> None:
-        async with self._replace_lock:
-            if self._release_task is None:
-                await self._session.retire()
-        await self.release()
 
     async def __aenter__(self) -> Self:
         return self

@@ -43,9 +43,9 @@ def test_native_ledger_borrows_continuity_without_iterating_and_matches_audit() 
         assert proof is not None and isinstance(proof.pairs, NativePairs)
         compact = _Ledger(before, native_opening=initial)
         with patch.object(NativePairs, "__iter__", side_effect=AssertionError):
-            compact.commit(after, receipt, proof, (0, -0.5), 1, None)
+            compact.commit(after, receipt, proof, (0, -0.5), 1)
         audit = _Ledger(before, audit=True, native_opening=initial)
-        audit.commit(after, receipt, proof, (0, -0.5), 1, None)
+        audit.commit(after, receipt, proof, (0, -0.5), 1)
         audit.audit_behavior()
     finally:
         rollout.close()

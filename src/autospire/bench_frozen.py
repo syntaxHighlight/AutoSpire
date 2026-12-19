@@ -250,7 +250,7 @@ async def measure_frozen(
                     )
                     finished = perf_counter() - started
                     row = attempt.row
-                    if attempt.run is None or row["stop"] != "terminal" or row.get("warm_start_failure"):
+                    if attempt.run is None or row["stop"] != "terminal":
                         raise ValueError(f"Frozen workload did not finish: {row}")
                     steps = attempt.run.steps
                     timings = row["timings"]

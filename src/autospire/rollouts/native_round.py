@@ -19,7 +19,7 @@ from autospire.json_types import JSONObject
 from autospire.recipes import RecipeError, RecipeVocabulary
 
 from .qualification import GrpoGroupPlan, GrpoSlot
-from .recipe_collection import RecipeEpisode, RecipeSample, _Attempt, _Ledger, _milliseconds
+from .recipe_collection import RecipeSample, _Attempt, _Ledger, _milliseconds
 
 if TYPE_CHECKING:
     from autospire.torch_model.recipe_runtime import BatchItem, Choice, RecipeActor
@@ -50,7 +50,7 @@ class _Lane:
         else:
             assert self.ledger is not None and self.sample is not None
             decision, continuity = receipt._bind(vocab, self.ledger.current)
-            self.ledger.commit(decision, receipt, continuity, self.sample, root.position, None)
+            self.ledger.commit(decision, receipt, continuity, self.sample, root.position)
         self.sample = None
         if privileged:
             self.ledger.current_critic_inputs = root.critic()
@@ -74,23 +74,10 @@ class _Lane:
                 row["stop"] = "budget"
             return _Attempt(row)
         ledger = self.ledger
-        assert ledger is not None and ledger.outcome is not None
-        row["counts"] = {
-            "substantive": ledger.substantive, "trusted_successors": ledger.count,
-            "native_steps": ledger.native_steps, "native_forced_steps": ledger.native_forced_steps,
-        }
-        row["last_verified_native_step"] = {"revision": ledger.count, "native_revision": ledger.current.revision}
-        trajectory = root.trajectory(ledger.steps)
-        logps = trajectory.logps(ledger.steps)
-        if ledger.evidence is not None:
-            ledger.audit_behavior()
-            if logps != tuple(ledger.logps):
-                raise RecipeError("Native trajectory disagrees with sampled behavior")
-        move_id, count = critic or (None, 0)
-        return _Attempt(row, RecipeEpisode(
-            self.slot.run_id, tuple(ledger.steps), logps, ledger.outcome, ledger.progress.total(),
-            start.ascension, self.plan.policy_id, None if ledger.critic_inputs is None else tuple(ledger.critic_inputs),
-            move_id, count, None if ledger.critic_credit is None else tuple(ledger.critic_credit), trajectory,
+        assert ledger is not None
+        ledger.summarize(row)
+        return _Attempt(row, ledger.episode(
+            self.slot.run_id, start.ascension, self.plan.policy_id, critic, root.trajectory(ledger.steps),
         ))
 
 

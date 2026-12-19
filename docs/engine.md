@@ -86,7 +86,7 @@ uv run --project . --locked autospire collect smoke-01 EXAMPLE-SEED --budget 120
 
 `--lanes` 默认为 1，`--budget` 默认为训练配置中的 `engine.decisionBudget`。
 
-C# 对拍引擎声明 `ready.run_reuse_version=2`、`ready.automatic_advance_version=2` 与 `ready.run_progress_scope="per_run_v1"`。上一局停在已知原生命令边界时，下一局可以用 `start_run` 的 `reuse_process:true` 请求清场续开，沿用同一进程的静态目录与已安装配方词表。若暖启回执为 `reuse_unavailable` 且证明 `start_attempted:false`，采集器退役该进程并允许同一槽冷开一次。未确认动作、失联或启动结果不明会退役进程并保留原槽结果。 [结算与复用规格](../specs/grpo-engine-lifecycle-20261122.md)
+C# 对拍引擎声明 `ready.run_reuse_version=2`、`ready.automatic_advance_version=2` 与 `ready.run_progress_scope="per_run_v1"`。对拍端可在已知命令边界通过 `start_run` 的 `reuse_process:true` 请求复用进程。训练和评估直接调用 Rust，会话与批采集共享[原生帧解码](../src/autospire/engine/native_frame.py)，均无 C# 暖启或冷开重试。
 
 ## 同步 RLOO 与 GAE 训练
 
@@ -191,11 +191,11 @@ uv run --project . --locked autospire eval scene-l12-d256 --output held-out --co
 
 Rust 按局核对决策修订和合法候选。每次 `SELECT_ONE`、`FINISH_SELECTION` 或 `CANCEL` 都是独立原生命令。非终局只有一个候选时自动推进，包括选满后唯一的确认动作。存在多个候选时发布新决策并独立采样。每个实质决策计入 `decisionBudget`，动作与强制结算后的公开变化共同推进 MinGRU 历史。
 
-强制链逐步检查超时和取消。引擎依据区间内持续可见的原生证据生成连续性和移除记录，按前后公开帧提供观测变化。只有确认原生胜负的终局提供完整回报。
+Rust 在强制链中逐步检查超时和取消，每个实质动作只返回一个已结算的后继。种子与预算按实质动作推进。引擎依据区间内持续可见的原生证据生成连续性和移除记录，按前后公开帧提供观测变化。只有确认原生胜负的终局提供完整回报。
 
 训练进度分别累计每幕实际进入的新地图节点和原生 Boss 胜场。首个决策前已进入的 Neow 不计楼层，后续实际旅行包括进入后两幕的起点。战斗胜利本身不增加楼层。A10 第三幕两次 Boss 胜利各计一次，击败第一位后再战败仍保留第一次胜场。一次策略动作含自动结算时，各步的里程碑都归到该动作。进度得分为各幕 `幕次 × (楼层数 + 10 × Boss 胜场)` 之和除以 191。
 
-C# 对拍路径用 `recipe_route` 提交当前修订的动作，并按同一批容量请求自动续行。Protobuf 回执 `RecipeReply.successors` 按原生顺序记录显式动作和已确认的续行后继，并附带 `execution_progress`（按幕记录正式进入的地图节点数与 Boss 胜场）。续行故障时，采集器保留已确认前缀并退役该会话。 [原生推进](../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs) · [原生进度](../vendor/sts2-cli/src/Sts2Headless/AutoSpireProgress.cs) · [会话入口](../src/autospire/engine/session.py)
+C# 对拍使用 `recipe_route` 并按协议请求自动续行。`RecipeReply.successors` 依次记录显式动作与已确认的续行后继，附带分幕 `execution_progress`。[独立回执解码器](../src/autospire/recipe_wire.py)核对多段回执、停止原因与强制动作。 [原生推进](../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs) · [原生进度](../vendor/sts2-cli/src/Sts2Headless/AutoSpireProgress.cs)
 
 战斗中手牌、牌堆与战斗候选的实例键仅在当前决策有效，跨修订关联来自引擎发布的实体连续性证据。 [原生洗牌和引用](../specs/scene-action-schema-20261117/native-audit/ordered-continuity.md)
 

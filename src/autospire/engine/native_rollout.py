@@ -12,7 +12,6 @@ from weakref import finalize
 
 from autospire.engine.native_frame import BorrowedFrame, BorrowedTrajectory, View
 from autospire.engine.native_pool import rust_frame_budget_bytes
-from autospire.engine.rust_session import _progress, _source
 from autospire.engine.transport import EngineError
 from autospire.recipe_wire import RecipeWireSuccessor
 
@@ -119,17 +118,7 @@ class Root:
         return self._decision
 
     def successor(self) -> RecipeWireSuccessor:
-        before, rev, view = self._previous, self._revision, self.view
-        decision = self.decision()
-        continuity = self._frame.continuity(before, rev) if before else None
-        return RecipeWireSuccessor(
-            _recipes=None, revision=rev, completed=True if before else None, run_start=None,
-            execution_progress=_progress(view), native_steps=view.native_steps,
-            native_forced_steps=view.forced_steps, native_battles=view.battles,
-            entity_continuity=None, outcome_source=_source(view),
-            victory=view.outcome == 1 if view.outcome else None, collection_issues=(), recovered_from=None,
-            _direct=(self._run.vocabulary.vocabulary_id, decision, continuity),
-        )
+        return self._frame.successor(self._run.vocabulary.vocabulary_id, self.decision())
 
     def critic(self) -> CriticInputs | None:
         if self._run.privileged and not self.failure and not self.view.outcome:

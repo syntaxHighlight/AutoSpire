@@ -9,19 +9,16 @@ import platform
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
-from functools import cache
+from functools import cache, partial
 from itertools import count
 from pathlib import Path
 from time import perf_counter
 from types import TracebackType
 from typing import Self
 
-from protobuf import Oneof
-
 from autospire import public_decision_pb as wire
-from autospire.critic_inputs import CriticInputs
 from autospire.engine import RunTarget, native_frame, native_pool
-from autospire.engine.native_frame import NativeFrame, NativeTrajectory, View
+from autospire.engine.native_frame import NativeFrame, NativeTrajectory
 from autospire.engine.native_pool import NativePool
 from autospire.engine.session import (
     EffectiveStart,
@@ -30,12 +27,8 @@ from autospire.engine.session import (
 )
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.engine.transport import CommandTrace, EngineError, EngineReply
-from autospire.recipe_wire import (
-    RecipeWireReply,
-    RecipeWireSuccessor,
-)
+from autospire.recipe_wire import RecipeWireReply
 from autospire.recipes import DecisionRecipes
-from autospire.representation.recipe_steps import forced_recipe_action
 from autospire.rng import NATIVE_RNG_IMPLEMENTATION
 
 _revisions = count()
@@ -101,8 +94,6 @@ def _load_rust_library(lib_path: str) -> ctypes.CDLL:
 
 class RustEngineSession:
     """In-process Rust simulator session drop-in compatible with EngineSession."""
-
-    native_settlement = True
 
     def __init__(self, options: EngineOptions, repository: Path, fork: Path, pool: NativePool, *, owns_pool: bool) -> None:
         self._pool = pool
@@ -275,21 +266,17 @@ class RustEngineSession:
         self._behavior = None
         return frame
 
-    async def _publish(self, command: int | tuple[str, str, int]) -> DecisionRecipes:
-        self._confirmed_run = False
-        self._current = None
-        self._trajectory = None
-        self._behavior = None
-        self._frame = await self._advance(command)
-        self._current = await asyncio.to_thread(self._frame.decision, f"rust:{next(_revisions)}")
-        self._confirmed_run = True
-        return self._current
-
-    def _critic(self, decision: DecisionRecipes) -> CriticInputs | None:
-        assert self._frame is not None
-        if self._collect_critic and not self._frame.view.outcome and forced_recipe_action(decision) is None:
-            return self._frame.critic(decision.revision)
-        return None
+    def _decode_boundary(
+        self, frame: NativeFrame, *, previous: str | None = None, run_start: wire.RunStart | None = None,
+    ) -> tuple[DecisionRecipes, RecipeWireReply]:
+        assert self._vocab is not None
+        decision = frame.decision(f"rust:{next(_revisions)}", previous)
+        successor = frame.successor(self._vocab.vocabulary_id, decision, run_start=run_start)
+        critic = frame.critic(decision.revision) if self._collect_critic and not frame.view.outcome else None
+        return decision, RecipeWireReply(
+            kind=wire.RecipeReply.Kind.DECISION, successors=(successor,),
+            start_revision=None, stop=None, failure=None, _critic_inputs=critic,
+        )
 
     async def start_recipe_run(
         self,
@@ -301,54 +288,18 @@ class RustEngineSession:
         async with self._lock:
             if self._vocab is None:
                 raise EngineError("RustEngineSession requires install_recipe_vocabulary before start_recipe_run")
-            raw_char = (self.options.character if target is None else target.character).upper().removeprefix("CHARACTER.")
-            ascension = (self.options.ascension if target is None else target.ascension) or 0
+            effective = await self.probe_start(seed, target=target)
             started = perf_counter()
-            decision = await self._publish((raw_char, seed, ascension))
+            self._confirmed_run = False
+            self.release_run()
+            command = (effective.character.removeprefix("CHARACTER."), seed, effective.ascension)
+            self._frame = await self._advance(command)
             self._step_seq = 0
-            rev = decision.revision
-            critic = await asyncio.to_thread(self._critic, decision)
-            assert self._frame is not None
-            view = self._frame.view
-            char_full = f"CHARACTER.{raw_char}"
             run_start = wire.RunStart(
-                seed=seed,
-                character=char_full,
-                ascension=int(ascension),
-                act_pool=self.options.act_pool,
-                rng_mode=self.options.rng_mode,
-                rng_implementation=NATIVE_RNG_IMPLEMENTATION,
+                seed=effective.seed, character=effective.character, ascension=effective.ascension,
+                act_pool=effective.act_pool, rng_mode=effective.rng_mode, rng_implementation=effective.rng_implementation,
             )
-            successor = RecipeWireSuccessor(
-                _recipes=None,
-                revision=rev,
-                completed=None,
-                run_start=run_start,
-                execution_progress=_progress(view),
-                native_steps=view.native_steps, native_forced_steps=view.forced_steps, native_battles=view.battles,
-                entity_continuity=None,
-                outcome_source=_source(view),
-                victory=view.outcome == 1 if view.outcome else None,
-                collection_issues=(),
-                recovered_from=None,
-                _direct=(self._vocab.vocabulary_id, decision, None),
-            )
-            reply = RecipeWireReply(
-                kind=wire.RecipeReply.Kind.DECISION,
-                successors=(successor,),
-                start_revision=None,
-                stop=None,
-                failure=None,
-                _critic_inputs=critic,
-            )
-            effective = EffectiveStart(
-                seed,
-                char_full,
-                int(ascension),
-                self.options.act_pool,
-                rng_mode=self.options.rng_mode,
-                rng_implementation=NATIVE_RNG_IMPLEMENTATION,
-            )
+            self._current, reply = await run_recipe_work(None, partial(self._decode_boundary, self._frame, run_start=run_start))
             trace = CommandTrace(
                 command="start_run",
                 sequence=0,
@@ -365,14 +316,7 @@ class RustEngineSession:
                 self._reuse_count += 1
             return StartedRecipeRun(reply, b"", trace, effective, reuse)
 
-    async def send_recipe_action(
-        self,
-        revision: str,
-        route: int,
-        *,
-        max_steps: int | None = None,
-    ) -> EngineReply:
-        _ = max_steps
+    async def send_recipe_action(self, revision: str, route: int) -> EngineReply:
         return await self.consume_recipe_action(revision, route, lambda reply: reply, executor=None)
 
     def _action(self, revision: str, route: int) -> DecisionRecipes:
@@ -396,10 +340,9 @@ class RustEngineSession:
             self._confirmed_run = False
             self._frame = frame = await self._advance(route)
             self._step_seq += 1
-            next_revision = f"rust:{next(_revisions)}"
 
             def finish() -> tuple[DecisionRecipes, T]:
-                decision, reply = self._decode_action(frame, current, next_revision)
+                decision, reply = self._decode_boundary(frame, previous=current.revision)
                 trace = CommandTrace(
                     command="action",
                     sequence=self._step_seq,
@@ -418,56 +361,3 @@ class RustEngineSession:
             self._current = decision
             self._confirmed_run = True
             return result
-
-    def _decode_action(
-        self, frame: NativeFrame, current: DecisionRecipes, revision: str,
-    ) -> tuple[DecisionRecipes, RecipeWireReply]:
-        decision = frame.decision(revision, previous=current.revision)
-        successor = self._successor(current.revision, decision, frame)
-        reply = RecipeWireReply(
-            kind=wire.RecipeReply.Kind.DECISION,
-            successors=(successor,),
-            start_revision=None,
-            stop=None,
-            failure=None,
-            _critic_inputs=self._critic(decision),
-        )
-        return decision, reply
-
-    def _successor(
-        self, revision: str, decision: DecisionRecipes, frame: NativeFrame,
-    ) -> RecipeWireSuccessor:
-        assert self._vocab is not None
-        rev = decision.revision
-        continuity = frame.continuity(revision, rev)
-        view = frame.view
-        return RecipeWireSuccessor(
-            _recipes=None,
-            revision=rev,
-            completed=True,
-            run_start=None,
-            execution_progress=_progress(view),
-            native_steps=view.native_steps,
-            native_forced_steps=view.forced_steps,
-            native_battles=view.battles,
-            entity_continuity=None,
-            outcome_source=_source(view),
-            victory=view.outcome == 1 if view.outcome else None,
-            collection_issues=(),
-            recovered_from=None,
-            _direct=(self._vocab.vocabulary_id, decision, continuity),
-        )
-
-
-def _source(view: View) -> str | None:
-    if not view.outcome:
-        return None
-    return "run_ended_victory" if view.outcome == 1 else "run_ended_defeat"
-
-
-def _progress(view: View) -> wire.ExecutionProgress:
-    if any(view.floors) or any(view.bosses):
-        return wire.ExecutionProgress(change=Oneof(field="delta", value=wire.ProgressByAct(
-            floors_by_act=list(view.floors), bosses_by_act=list(view.bosses),
-        )))
-    return wire.ExecutionProgress(change=Oneof(field="zero", value=wire.EmptyFact()))

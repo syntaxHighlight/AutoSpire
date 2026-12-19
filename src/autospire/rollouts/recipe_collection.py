@@ -21,8 +21,9 @@ from uuid import uuid4
 from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import RunTarget
+from autospire.engine.native_frame import BorrowedTrajectory
 from autospire.engine.native_scene import NativePairs, _IntSeq
-from autospire.engine.rust_session import RustEngineSession, run_recipe_work
+from autospire.engine.rust_session import RustEngineSession
 from autospire.engine.session import (
     EngineOptions,
     EnginePool,
@@ -31,9 +32,8 @@ from autospire.engine.session import (
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.engine.transport import CommandTrace, EngineError, EngineReply
 from autospire.host_workers import host_workers
-from autospire.json_types import JSONObject, JSONValue
+from autospire.json_types import JSONObject
 from autospire.recipe_wire import (
-    AdvanceStop,
     RecipeContinuity,
     RecipeWireReply,
     RecipeWireSuccessor,
@@ -44,7 +44,6 @@ from autospire.representation.recipe_steps import (
     PreparedRecipeDecision,
     RecipeStep,
     RecipeTargets,
-    forced_recipe_action,
 )
 from autospire.representation.scene_layout import SceneLayout
 from autospire.rng import NATIVE_RNG_IMPLEMENTATION
@@ -125,21 +124,12 @@ class RecipeEvaluation:
 
 
 @dataclass(slots=True)
-class _Pending:
-    decision: DecisionRecipes
-    sample: RecipeSample
-    continuity: RecipeContinuity | None
-    critic_inputs: CriticInputs | None
-    critic_credit: CriticCreditStep | None
-
-
-@dataclass(slots=True)
 class _Progress:
     known: bool = True
     floors: list[int] = field(default_factory=lambda: [0, 0, 0])
     bosses: list[int] = field(default_factory=lambda: [0, 0, 0])
 
-    def add(self, progress: wire.ExecutionProgress | None, *, aggregate: bool) -> bool:
+    def add(self, progress: wire.ExecutionProgress | None) -> bool:
         if progress is None:
             self.known = False
             return False
@@ -149,9 +139,7 @@ class _Progress:
             return False
         delta = change.value
         floors, bosses = delta.floors_by_act, delta.bosses_by_act
-        if (len(floors) != 3 or len(bosses) != 3
-                or not (any(floors) or any(bosses))
-                or not aggregate and (sum(floors) > 1 or sum(bosses) > 1 or any(floors) and any(bosses) and floors != bosses)):
+        if len(floors) != 3 or len(bosses) != 3 or not (any(floors) or any(bosses)):
             raise RecipeError("Invalid recipe execution progress delta")
         for act in range(3):
             self.floors[act] += floors[act]
@@ -167,42 +155,35 @@ class _Progress:
 
 
 class _Ledger:
-    """Commit one history step per settled action. Only chunked transports need a pending action."""
+    """Commit one policy step at each native boundary after the opening."""
 
     def __init__(
-        self, current: DecisionRecipes, *, audit: bool = False, collect_critic_inputs: bool = False,
-        record_steps: bool = True, character: str | None = None, native_opening: RecipeWireSuccessor | None = None,
+        self, current: DecisionRecipes, *, native_opening: RecipeWireSuccessor, audit: bool = False,
+        collect_critic_inputs: bool = False, record_steps: bool = True, character: str | None = None,
     ) -> None:
-        self.current = current
         self.character = character
-        self.native_settlement = native_opening is not None
-        self.forced = None if self.native_settlement else forced_recipe_action(current)
         self.native_steps = self.native_forced_steps = 0
-        self.seen = {current.revision}
+        self.seen: set[str] = set()
         self.steps: list[RecipeStep] = []
         self.logps: list[float] = []
         self._record_steps = record_steps
         self.critic_inputs: list[CriticInputs | None] | None = [] if collect_critic_inputs else None
         self.critic_credit: list[CriticCreditStep] | None = [] if collect_critic_inputs else None
-        self._in_combat = collect_critic_inputs and ("combat", 1) in current.sections
-        self._battle = 0 if self.native_settlement else int(self._in_combat)
+        self._battle = 0
         self._score_before = 0.0
         self.current_critic_inputs: CriticInputs | None = None
-        self.pending: _Pending | None = None
         self.substantive = 0
         self.progress = _Progress()
         self.outcome: ArchiveOutcome | None = None
-        self.evidence: list[JSONValue] | None = [] if audit else None
-        self.initial_revision = current.revision
+        self.evidence: list[JSONObject] | None = [] if audit else None
         self.timings: defaultdict[str, float] = defaultdict(float)
-
-        if native_opening is not None:
-            self._check_domain(current, native_opening)
-            self._advance(current, native_opening)
+        if native_opening.recovered_from is not None:
+            raise RecipeError("Native recipe start has recovered execution")
+        self._advance(current, native_opening)
 
     @property
     def count(self) -> int:
-        return len(self.seen) - 1 + self.native_forced_steps
+        return self.substantive + self.native_forced_steps
 
     def trace(self, trace: CommandTrace) -> None:
         self.timings["native_response_bytes"] += trace.response_bytes
@@ -214,16 +195,12 @@ class _Ledger:
                 if (name.startswith("recipe_") or name == "public_columns_ms") and isinstance(value, (int, float)):
                     self.timings["native_" + name] += value
 
-    @staticmethod
-    def _check_domain(after: DecisionRecipes, receipt: RecipeWireSuccessor) -> None:
-        if receipt.completed is False and receipt.victory is not None:
-            raise RecipeError("Pending recipe action published a terminal outcome")
-        assert after.routes is not None
-        if bool(after.routes.actions) != (receipt.victory is None):
-            raise RecipeError("Recipe action domain disagrees with the native outcome")
-
     def _advance(self, after: DecisionRecipes, receipt: RecipeWireSuccessor) -> None:
-        progress_changed = self.progress.add(receipt.execution_progress, aggregate=self.native_settlement)
+        assert after.routes is not None
+        choices = len(after.routes.actions)
+        if choices == 1 or bool(choices) != (receipt.victory is None):
+            raise RecipeError("Recipe action domain disagrees with the native outcome")
+        progress_changed = self.progress.add(receipt.execution_progress)
         if self.critic_credit is not None:
             if not self.progress.known:
                 self.critic_credit = None
@@ -232,12 +209,7 @@ class _Ledger:
                     progress = self.progress.total()
                     assert progress is not None
                     self._score_before = native_progress_score(progress)
-                in_combat = ("combat", 1) in after.sections
-                if self.native_settlement:
-                    self._battle += receipt.native_battles
-                elif in_combat and not self._in_combat:
-                    self._battle += 1
-                self._in_combat = in_combat
+                self._battle += receipt.native_battles
         self.native_steps += receipt.native_steps
         self.native_forced_steps += receipt.native_forced_steps
         self.current = after
@@ -245,11 +217,10 @@ class _Ledger:
         if receipt.victory is not None:
             assert receipt.outcome_source is not None
             self.outcome = ArchiveOutcome("victory" if receipt.victory else "defeat", receipt.outcome_source)
-        self.forced = forced_recipe_action(after) if not self.native_settlement and self.outcome is None else None
 
     def _record(
         self, decision: DecisionRecipes, sample: RecipeSample, proof: RecipeContinuity | None,
-        critic_inputs: CriticInputs | None, credit: CriticCreditStep | None,
+        credit: CriticCreditStep | None,
     ) -> None:
         pairs = proof.pairs if proof is not None else ()
         native = self.current.native_frame is not None and decision.native_frame is not None
@@ -272,115 +243,96 @@ class _Ledger:
             history_action=settled_action(prepared, ordinal) if prepared is not None else None,
             character=self.character,
         ))
-        if not self.native_settlement or self.evidence is not None:
+        if self.evidence is not None:
             self.logps.append(probability)
         if self.critic_inputs is not None:
-            self.critic_inputs.append(critic_inputs)
+            self.critic_inputs.append(self.current_critic_inputs)
         if self.critic_credit is not None:
             assert credit is not None
             self.critic_credit.append(credit)
 
     def commit(
         self, after: DecisionRecipes, receipt: RecipeWireSuccessor, continuity: RecipeContinuity | None,
-        sample: RecipeSample | None, sequence: int, automatic_index: int | None,
+        sample: RecipeSample, sequence: int,
     ) -> None:
         before = self.current
         if after.revision in self.seen or receipt.recovered_from is not None or receipt.run_start is not None:
             raise RecipeError("Recipe action has no unique direct successor in this run")
-        self._check_domain(after, receipt)
-        if sample is not None:
-            route, logp = sample[:2]
-            credit = None
-            if self._record_steps and self.critic_credit is not None:
-                credit = CriticCreditStep(self._score_before, self._in_combat, self._battle)
-            self._advance(after, receipt)
-            self.substantive += 1
-            if self._record_steps:
-                if self.forced is None:
-                    self._record(before, sample, continuity, self.current_critic_inputs, credit)
-                else:
-                    self.pending = _Pending(
-                        before, sample, continuity, self.current_critic_inputs, credit,
-                    )
-        else:
-            if self.forced is None:
-                raise RecipeError("Native advance crossed a substantive recipe decision")
-            route = self.forced
-            logp = None
-            self._advance(after, receipt)
-            if self.pending is not None:
-                pending = self.pending
-                proof = pending.continuity
-                pending.continuity = proof.then(continuity) if proof is not None and continuity is not None else None
-                if self.forced is None:
-                    self._record(pending.decision, pending.sample, pending.continuity, pending.critic_inputs,
-                                 pending.critic_credit)
-                    self.pending = None
+        credit = None
+        if self._record_steps and self.critic_credit is not None:
+            credit = CriticCreditStep(self._score_before, ("combat", 1) in before.sections, self._battle)
+        self._advance(after, receipt)
+        self.substantive += 1
+        if self._record_steps:
+            self._record(before, sample, continuity, credit)
         if self.evidence is not None:
             self.evidence.append({
                 "before": before.revision, "after": after.revision, "sequence": sequence,
-                "automatic_index": automatic_index, "route": route,
-                "behavior_logp": logp, "completed": receipt.completed,
+                "route": sample[0], "behavior_logp": sample[1],
             })
 
     def audit_behavior(self) -> None:
         """Independently compare settled training positions to the recorded native submissions."""
         assert self.evidence is not None
-        recorded = [record for record in self.evidence if isinstance(record, dict) and record["behavior_logp"] is not None]
-        # An interrupted final action can still await its forced suffix.
-        if self.pending is not None:
-            recorded = recorded[:-1]
-        for step, logp, record in zip(self.steps, self.logps, recorded, strict=True):
-            if (record["before"] != step.decision.revision or record["route"] != step.command_ordinal
-                    or record["behavior_logp"] != logp):
+        for index, (step, logp, record) in enumerate(zip(self.steps, self.logps, self.evidence, strict=True), 1):
+            if (record["sequence"] != index or record["before"] != step.decision.revision or record["after"] != step.after.revision
+                    or record["route"] != step.command_ordinal or record["behavior_logp"] != logp):
                 raise RecipeError("Recorded recipe behavior disagrees with settled history")
+
+    def summarize(self, row: JSONObject) -> None:
+        row["counts"] = {
+            "substantive": self.substantive, "trusted_successors": self.count,
+            "native_steps": self.native_steps, "native_forced_steps": self.native_forced_steps,
+        }
+        row["last_verified_native_step"] = {"revision": self.count, "native_revision": self.current.revision}
+
+    def episode(
+        self, run_id: str, ascension: int, policy_id: str, critic: tuple[str, int] | None, trajectory: BorrowedTrajectory,
+    ) -> RecipeEpisode:
+        assert self.outcome is not None
+        logps = trajectory.logps(self.steps)
+        if self.evidence is not None:
+            self.audit_behavior()
+            if logps != tuple(self.logps):
+                raise RecipeError("Native trajectory disagrees with sampled behavior")
+        move_id, count = critic or (None, 0)
+        return RecipeEpisode(
+            run_id, tuple(self.steps), logps, self.outcome, self.progress.total(), ascension, policy_id,
+            None if self.critic_inputs is None else tuple(self.critic_inputs), move_id, count,
+            None if self.critic_credit is None else tuple(self.critic_credit), trajectory,
+        )
 
 
 def _opening_ledger(
-    opening: StartedRecipeRun, vocabulary: RecipeVocabulary, *, native: bool, audit: bool,
-    critic_inputs: bool, record_steps: bool = True,
+    opening: StartedRecipeRun, vocabulary: RecipeVocabulary, *, audit: bool, critic_inputs: bool, record_steps: bool,
 ) -> _Ledger:
-    assert isinstance(opening.body, RecipeWireReply)
-    (current, _), = opening.body.bind_with_continuity(vocabulary)
-    initial = opening.body.successors[0]
-    if initial.recovered_from is not None:
-        raise RecipeError("Native recipe start has recovered execution")
+    initial, = opening.body.successors
+    current, _ = initial._bind(vocabulary, None)
     ledger = _Ledger(
         current, audit=audit, collect_critic_inputs=critic_inputs, record_steps=record_steps,
-        character=opening.effective.character, native_opening=initial if native else None,
+        character=opening.effective.character, native_opening=initial,
     )
     ledger.trace(opening.trace)
     return ledger
 
 
 def _settle_reply(
-    body: RecipeWireReply, vocabulary: RecipeVocabulary, ledger: _Ledger, sample: RecipeSample | None,
+    body: RecipeWireReply, vocabulary: RecipeVocabulary, ledger: _Ledger, sample: RecipeSample,
     sequence: int, move_count: int,
     budget: int, prepare_root: PrepareRoot | None,
 ) -> tuple[float, tuple[str, str | None] | None, PreparedRoot | None]:
     started = perf_counter()
-    bound = body.bind_with_continuity(vocabulary, ledger.current)
+    successor, = body.successors
+    after, proof = successor._bind(vocabulary, ledger.current)
     critic_inputs = body.bind_critic_inputs(
-        vocabulary, bound[-1][0], requested=ledger.critic_inputs is not None, move_count=move_count,
+        vocabulary, after, requested=ledger.critic_inputs is not None, move_count=move_count,
     )
-    if ledger.native_settlement:
-        (after, proof), = bound
-        ledger.commit(after, body.successors[0], proof, sample, sequence, None)
-    else:
-        for index, ((after, proof), successor) in enumerate(zip(bound, body.successors, strict=True)):
-            ledger.commit(after, successor, proof, None if index else sample, sequence,
-                          index - 1 if index else None)
+    ledger.commit(after, successor, proof, sample, sequence)
     ledger.current_critic_inputs = critic_inputs
     elapsed = _milliseconds(started)
-    if body.failure is not None:
-        return elapsed, ("interrupted", body.failure.message), None
-    if body.stop is AdvanceStop.NO_PROGRESS:
-        return elapsed, ("interrupted", "automatic recipe advance made no progress"), None
-    if issues := next((s.collection_issues for s in body.successors if s.collection_issues), ()):
-        return elapsed, ("policy_failure", ", ".join(issues)), None
     if ledger.outcome is not None:
         return elapsed, ("terminal", None), None
-    if prepare_root is None or ledger.forced is not None or ledger.substantive >= budget:
+    if prepare_root is None or ledger.substantive >= budget:
         return elapsed, None, None
     layout = ledger.steps[-1].after_scene if ledger.steps else None
     try:
@@ -407,21 +359,17 @@ def _validate_sample(decision: DecisionRecipes, sample: RecipeSample) -> None:
 async def _play(
     session: RustEngineSession, ledger: _Ledger, vocabulary: RecipeVocabulary, run_id: str,
     budget: int, choose: RecipeChooser, seed_for: Callable[[int], int],
-    *, host_executor: ThreadPoolExecutor | None = None, character: str | None = None,
-    settlement_timeout: float = 120,
+    *, host_executor: ThreadPoolExecutor | None = None,
 ) -> tuple[str, str | None]:
-    native_session = session if ledger.native_settlement else None
     if ledger.outcome is not None:
         return "terminal", None
 
-    # A transport chunk can end mid-settlement. Only policy decisions spend
-    # budget or advance the seed stream, including after a forced opening.
     preparing = choose if isinstance(choose, _PreparingChooser) else None
     prepare_root = preparing.prepare_root if preparing is not None else None
     # The native engine checks the submitted ordinal and trajectory probability.
     # Keep Python validation for audited runs and caller-supplied policies.
     validate_sample = True
-    if native_session is not None and ledger.evidence is None:
+    if ledger.evidence is None:
         if preparing is not None:
             from autospire.torch_model.recipe_runtime import RecipeActor
 
@@ -429,64 +377,36 @@ async def _play(
         else:
             validate_sample = choose is not _uniform_recipe
     prepared = None
-    continuation = 32
 
     def settle(reply: EngineReply) -> tuple[float, tuple[str, str | None] | None, PreparedRoot | None]:
         ledger.trace(reply.trace)
-        body = reply.body
-        if isinstance(body, dict):
-            if body == {"type": "abandon_result", "outcome": "abandoned"}:
-                return 0.0, ("abandoned", None), None
-            if body.get("type") == "error":
-                stop = "rejected" if body.get("error_kind") == "rejection" else "interrupted"
-                return 0.0, (stop, str(body.get("message", "native action failed"))), None
-        if not isinstance(body, RecipeWireReply) or body.kind not in (
-            wire.RecipeReply.Kind.DECISION, wire.RecipeReply.Kind.ACTION_ADVANCE,
-        ):
-            raise RecipeError("Expected native action recipe receipt")
-        if len(body.successors) - 1 > continuation:
-            raise RecipeError("Native recipe continuation exceeds the requested budget")
         return _settle_reply(
-            body, vocabulary, ledger, sample, reply.trace.sequence,
+            reply.body, vocabulary, ledger, sample, reply.trace.sequence,
             session.critic_move_count, budget, prepare_root,
         )
 
-    deadline = perf_counter() + settlement_timeout
-    while ledger.substantive < budget or ledger.forced is not None:
-        sample = None
-        if ledger.forced is None:
-            started = perf_counter()
-            try:
-                seed = seed_for(ledger.substantive)
-                if preparing is not None:
-                    sample = await preparing(
-                        run_id, ledger.current, ledger.steps, seed, character=character, prepared=prepared,
-                    )
-                else:
-                    sample = await choose(run_id, ledger.current, ledger.steps, seed, character=character)
-                if validate_sample:
-                    _validate_sample(ledger.current, sample)
-                route = sample[0]
-            except (EngineError, PolicyResourceError):
-                raise
-            except Exception as error:  # noqa: BLE001 - a caller policy failure applies only to its slot
-                return "policy_failure", str(error) or type(error).__name__
-            finally:
-                ledger.timings["policy_ms"] += _milliseconds(started)
-            deadline = perf_counter() + settlement_timeout
-        else:
-            if perf_counter() >= deadline:
-                return "interrupted", "automatic recipe settlement timed out"
-            route = ledger.forced
-        if native_session is not None:
-            assert sample is not None
-            native_session.record_behavior(sample[1])
-            elapsed, stop, prepared = await native_session.consume_recipe_action(
-                ledger.current.revision, route, settle, executor=host_executor,
-            )
-        else:
-            reply = await session.send_recipe_action(ledger.current.revision, route, max_steps=continuation)
-            elapsed, stop, prepared = await run_recipe_work(host_executor, partial(settle, reply))
+    while ledger.substantive < budget:
+        started = perf_counter()
+        try:
+            seed = seed_for(ledger.substantive)
+            if preparing is not None:
+                sample = await preparing(
+                    run_id, ledger.current, ledger.steps, seed, character=ledger.character, prepared=prepared,
+                )
+            else:
+                sample = await choose(run_id, ledger.current, ledger.steps, seed, character=ledger.character)
+            if validate_sample:
+                _validate_sample(ledger.current, sample)
+        except (EngineError, PolicyResourceError):
+            raise
+        except Exception as error:  # noqa: BLE001 - a caller policy failure applies only to its slot
+            return "policy_failure", str(error) or type(error).__name__
+        finally:
+            ledger.timings["policy_ms"] += _milliseconds(started)
+        session.record_behavior(sample[1])
+        elapsed, stop, prepared = await session.consume_recipe_action(
+            ledger.current.revision, sample[0], settle, executor=host_executor,
+        )
         ledger.timings["recipe_binding_and_settlement_ms"] += elapsed
         if stop is not None:
             return stop
@@ -660,7 +580,7 @@ class RecipeCollector:
                     seed, vocabulary, critic_inputs=self._collect_critic_inputs, target=target,
                 )
                 session = lease.session
-                move_id, move_count = self._register_critic_vocabulary(session) if self._collect_critic_inputs else (None, 0)
+                critic = self._register_critic_vocabulary(session) if self._collect_critic_inputs else None
                 effective = opening.effective
                 if plan is not None and effective != plan.start:
                     raise CollectionError("Native recipe start disagrees with the GRPO plan")
@@ -668,49 +588,26 @@ class RecipeCollector:
                     seed=effective.seed, character=effective.character, ascension=effective.ascension,
                     reuse_started=opening.reused,
                 )
-                if lease.warm_start_failure is not None:
-                    row["cold_process_ready"] = True
-                    row["warm_start_failure"] = str(lease.warm_start_failure)
-                native_session = session if getattr(session, "native_settlement", False) else None
                 ledger = _opening_ledger(
-                    opening, vocabulary, native=native_session is not None, audit=debug_validation,
+                    opening, vocabulary, audit=debug_validation,
                     critic_inputs=self._collect_critic_inputs, record_steps=not diagnostic or debug_validation,
                 )
-                assert isinstance(opening.body, RecipeWireReply)
-                initial = opening.body.successors[0]
                 try:
                     ledger.current_critic_inputs = opening.body.bind_critic_inputs(
                         vocabulary, ledger.current, requested=self._collect_critic_inputs, move_count=session.critic_move_count,
                     )
-                    if initial.collection_issues:
-                        stop, detail = "policy_failure", ", ".join(initial.collection_issues)
-                    else:
-                        if native_session is not None and not diagnostic:
-                            native_session.begin_trajectory()
-                        stop, detail = await _play(
-                            session, ledger, vocabulary, run_id, budget, choose, seed_for,
-                            host_executor=self._host_executor, character=effective.character,
-                            settlement_timeout=self.options.timeout,
-                        )
-                    if debug_validation:
+                    if not diagnostic:
+                        session.begin_trajectory()
+                    stop, detail = await _play(
+                        session, ledger, vocabulary, run_id, budget, choose, seed_for, host_executor=self._host_executor,
+                    )
+                    if debug_validation and (diagnostic or stop != "terminal"):
                         ledger.audit_behavior()
                 except (EngineError, OSError, ValueError) as error:
                     stop, detail = "interrupted", str(error)
                 row.update(stop=stop, failure=detail)
                 if stop == "terminal" and not diagnostic:
-                    assert ledger.outcome is not None
-                    inputs = None if ledger.critic_inputs is None else tuple(ledger.critic_inputs)
-                    trajectory = native_session.take_trajectory() if native_session is not None else None
-                    logps = trajectory.logps(ledger.steps) if trajectory is not None else tuple(ledger.logps)
-                    if debug_validation and trajectory is not None and logps != tuple(ledger.logps):
-                        raise RecipeError("Native trajectory disagrees with sampled behavior")
-                    result.run = RecipeEpisode(
-                        run_id, tuple(ledger.steps), logps, ledger.outcome,
-                        ledger.progress.total(), effective.ascension, policy_id,
-                        inputs, move_id, move_count,
-                        None if ledger.critic_credit is None else tuple(ledger.critic_credit),
-                        trajectory,
-                    )
+                    result.run = ledger.episode(run_id, effective.ascension, policy_id, critic, session.take_trajectory())
                 retained = stop != "interrupted" and session.can_reuse
             finally:
                 await lease.release(reuse=retained)
@@ -726,11 +623,7 @@ class RecipeCollector:
             row["wall_ms"] = _milliseconds(started)
             if ledger is not None:
                 row["timings"] = dict(ledger.timings)
-                counts: JSONObject = {"substantive": ledger.substantive, "trusted_successors": ledger.count}
-                if ledger.native_settlement:
-                    counts.update(native_steps=ledger.native_steps, native_forced_steps=ledger.native_forced_steps)
-                row["counts"] = counts
-                row["last_verified_native_step"] = {"revision": ledger.count, "native_revision": ledger.current.revision}
+                ledger.summarize(row)
         return result
 
     async def collect_recipes(

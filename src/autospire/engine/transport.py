@@ -7,8 +7,6 @@ from dataclasses import dataclass
 from autospire.json_types import JSONObject
 from autospire.recipe_wire import RecipeWireReply
 
-type ReplyBody = JSONObject | RecipeWireReply
-
 
 class EngineError(RuntimeError):
     """The native channel cannot make the requested transition."""
@@ -29,12 +27,6 @@ class CommandTrace:
 
 @dataclass(frozen=True, slots=True)
 class EngineReply:
-    body: ReplyBody
+    body: RecipeWireReply
     payload: bytes
     trace: CommandTrace
-
-    @property
-    def frame(self) -> JSONObject:
-        if not isinstance(self.body, dict):
-            raise EngineError(f"expected a control reply, got {self.trace.response_type}")
-        return self.body

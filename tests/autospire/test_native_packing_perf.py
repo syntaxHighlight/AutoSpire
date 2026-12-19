@@ -70,7 +70,7 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
             receipt = root.successor()
             assert receipt._direct is not None
             _, after, proof = receipt._direct
-            ledger.commit(after, receipt, proof, (0, -0.5, item), root.position, None)
+            ledger.commit(after, receipt, proof, (0, -0.5, item), root.position)
     finally:
         run.close()
 

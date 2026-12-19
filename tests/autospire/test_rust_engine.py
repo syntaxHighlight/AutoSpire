@@ -229,6 +229,42 @@ def test_published_buffers_and_execution_authority(rust_vocab: RecipeVocabulary)
     asyncio.run(exercise())
 
 
+def test_cancelled_opening_drains_decode_before_retirement(
+    rust_vocab: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from threading import Event
+
+    async def exercise() -> None:
+        loop = asyncio.get_running_loop()
+        entered, release = asyncio.Event(), Event()
+        options = EngineOptions(fork=RUST_FORK, repository=REPO_ROOT)
+        async with await RustEngineSession.launch(options) as session:
+            await session.install_recipe_vocabulary(rust_vocab.message, critic_inputs=True)
+            decode = session._decode_boundary
+
+            def paused(*args, **kwargs):
+                loop.call_soon_threadsafe(entered.set)
+                assert release.wait(5)
+                return decode(*args, **kwargs)
+
+            monkeypatch.setattr(session, "_decode_boundary", paused)
+            start = asyncio.create_task(session.start_recipe_run("cancel-opening"))
+            try:
+                await asyncio.wait_for(entered.wait(), 3)
+                start.cancel()
+                retiring = asyncio.create_task(session.retire())
+                await asyncio.sleep(0)
+                assert not start.done() and not retiring.done() and not session.can_reuse
+            finally:
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await start
+            await retiring
+            assert not session.is_running
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("ending", ["success", "failure", "cancel", "cancel_failure"])
 def test_native_action_waits_for_consumer_before_publishing_or_retiring(
     rust_vocab: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch, ending: str,
@@ -248,11 +284,11 @@ def test_native_action_waits_for_consumer_before_publishing_or_retiring(
             root, = start.body.bind(rust_vocab)
             session.begin_trajectory()
             session.record_behavior(-0.125)
-            decode = session._decode_action
+            decode = session._decode_boundary
 
-            def observe_decode(*args):
+            def observe_decode(*args, **kwargs):
                 calls.append(("decode", get_ident()))
-                return decode(*args)
+                return decode(*args, **kwargs)
 
             def consume(reply):
                 calls.append(("consume", get_ident()))
@@ -263,7 +299,7 @@ def test_native_action_waits_for_consumer_before_publishing_or_retiring(
                 after, = reply.body.bind(rust_vocab, root)
                 return after
 
-            monkeypatch.setattr(session, "_decode_action", observe_decode)
+            monkeypatch.setattr(session, "_decode_boundary", observe_decode)
             with ThreadPoolExecutor(max_workers=1) as executor:
                 worker = executor.submit(get_ident).result()
                 task = asyncio.create_task(session.consume_recipe_action(
@@ -410,8 +446,8 @@ def test_single_step_selection_registers_native_operation_and_observed_rows(
             assert not isinstance(reply.body, dict)
             result = reply.body.bind(rust_vocab, root)[0]
             assert result.native_frame and reply.trace.response_bytes == result.native_frame.nbytes
-            ledger = _Ledger(root)
-            ledger.commit(result, reply.body.successors[0], None, (ordinal, -1.0), 1, None)
+            ledger = _Ledger(root, native_opening=start.body.successors[0])
+            ledger.commit(result, reply.body.successors[0], None, (ordinal, -1.0), 1)
             step, = ledger.steps
             assert step.observed == _observed_sections(root, result)
             assert step.action.operation == operation
