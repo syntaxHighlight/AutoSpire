@@ -1,6 +1,5 @@
 """Thin one-way mirror of completed round-N/ checkpoints for cross-machine persistence."""
 
-import json
 import os
 import shutil
 import tempfile
@@ -15,8 +14,11 @@ from autospire.training.checkpoint import (
     CheckpointError,
     CheckpointMetadata,
     _checkpoint_rounds,
+    _publish_progress,
     _round_directory,
+    _stage_checkpoint,
     _sync_directory,
+    _write_json,
     read_checkpoint_metadata,
 )
 
@@ -36,21 +38,12 @@ def _copy_durable(source: Path, destination: Path) -> None:
         os.fsync(outgoing.fileno())
 
 
-def _write_json(path: Path, value: JSONObject) -> None:
-    data = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
-    pending = path.with_name(f".{path.name}.tmp")
-    with pending.open("wb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(pending, path)
-
-
 def save_configuration(directory: Path, model: JSONObject, training: JSONObject) -> None:
     """Both in-place runs and remote mirrors can be evaluated and resumed by name."""
     directory.mkdir(parents=True, exist_ok=True)
     _write_json(directory / "model.json", model)
     _write_json(directory / "training.json", training)
+    _sync_directory(directory)
 
 
 def _valid_round(store: Path, completed_rounds: int) -> CheckpointMetadata | None:
@@ -91,15 +84,15 @@ class CheckpointStore:
         del reason
         self.directory.mkdir(parents=True, exist_ok=True)
         destination = _round_directory(self.directory, checkpoint.completed_rounds)
-        if destination.exists():
-            shutil.rmtree(destination)
-        destination.mkdir()
-        # Copy tensors first and write checkpoint.json last so partial copies are ignored on restore.
-        for name in (_WEIGHTS, _OPTIMIZER):
-            _copy_durable(checkpoint.directory / name, destination / name)
         if not all((self.directory / name).is_file() for name in ("model.json", "training.json")):
             save_configuration(self.directory, checkpoint.model_configuration, self.training)
-        _copy_durable(checkpoint.directory / _MANIFEST, destination / _MANIFEST)
+        if os.path.lexists(destination):
+            previous = read_checkpoint_metadata(self.directory, checkpoint.completed_rounds)
+            _publish_progress(previous, checkpoint)
+        else:
+            with _stage_checkpoint(destination) as stage:
+                for name in (_WEIGHTS, _OPTIMIZER, _MANIFEST):
+                    _copy_durable(checkpoint.directory / name, stage / name)
         _prune_older(self.directory, checkpoint.completed_rounds)
         return True
 

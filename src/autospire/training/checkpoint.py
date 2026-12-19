@@ -10,8 +10,9 @@ import re
 import shutil
 import stat
 import tempfile
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, BinaryIO, Self
@@ -232,6 +233,37 @@ def _sync_directory(directory: Path) -> None:
         os.close(descriptor)
 
 
+def _write_json(path: Path, value: JSONObject) -> None:
+    data = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete_on_close=False) as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+        stream.close()
+        os.replace(Path(stream.name), path)
+
+
+@contextmanager
+def _stage_checkpoint(directory: Path) -> Generator[Path]:
+    """Commit a new round by a single rename, keeping unfinished copies out of discovery."""
+    if os.path.lexists(directory):
+        raise CheckpointExistsError(f"Checkpoint already exists: {directory}")
+    stage = Path(tempfile.mkdtemp(prefix=".checkpoint-", dir=directory.parent))
+    try:
+        yield stage
+        _sync_directory(stage)
+        try:
+            os.replace(stage, directory)
+        except OSError as error:
+            if error.errno in (errno.EEXIST, errno.ENOTEMPTY):
+                raise CheckpointExistsError(f"Checkpoint already exists: {directory}") from error
+            raise
+        _sync_directory(directory.parent)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+
+
 def _diff_objects(actual: JSONObject, expected: JSONObject, prefix: str = "") -> list[str]:
     diffs: list[str] = []
     for key in sorted(set(actual) | set(expected)):
@@ -319,6 +351,76 @@ def _metadata(directory: Path, completed_rounds: int, manifest: JSONValue) -> Ch
     )
 
 
+def _manifest(metadata: CheckpointMetadata) -> JSONObject:
+    manifest: JSONObject = {
+        "format": _FORMAT,
+        "completed_rounds": metadata.completed_rounds,
+        "model": metadata.model_configuration,
+        "vocabulary": metadata.vocabulary,
+        "optimizer": {
+            "kind": metadata.optimizer_kind,
+            "configuration": metadata.optimizer_configuration,
+            "updates": metadata.optimizer_updates,
+        },
+    }
+    if metadata.curriculum_state is not None:
+        manifest["curriculum_state"] = metadata.curriculum_state
+    if metadata.online_policy_id is not None:
+        manifest["online_policy_id"] = metadata.online_policy_id
+    if metadata.evaluated_round > 0:
+        manifest["evaluated_round"] = metadata.evaluated_round
+    return manifest
+
+
+def _validate_progress(completed_rounds: int, curriculum_state: JSONObject | None, evaluated_round: int) -> None:
+    if curriculum_state is not None and not isinstance(curriculum_state, dict):
+        raise CheckpointError("Checkpoint curriculum state must be an object")
+    if type(evaluated_round) is not int or not 0 <= evaluated_round <= completed_rounds:
+        raise CheckpointError("Checkpoint evaluated round must be between zero and the completed round")
+
+
+def verify_checkpoint_progress_update(previous: CheckpointMetadata, updated: CheckpointMetadata) -> None:
+    """Only evaluation and curriculum may change for a published policy and round."""
+    if (
+        previous.completed_rounds != updated.completed_rounds
+        or previous.online_policy_id is None or previous.online_policy_id != updated.online_policy_id
+        or type(updated.optimizer_updates) is not int or previous.optimizer_updates != updated.optimizer_updates
+    ):
+        raise CheckpointError(f"Checkpoint round, policy ID or optimizer updates mismatch: {previous.directory}")
+    verify_checkpoint_compatibility(
+        previous, model_configuration=updated.model_configuration, optimizer_kind=updated.optimizer_kind,
+        vocabulary=updated.vocabulary,
+    )
+    diffs = _diff_objects(previous.optimizer_configuration, updated.optimizer_configuration)
+    if diffs:
+        raise CheckpointError(f"Checkpoint optimizer configuration mismatch ({', '.join(diffs)}): {previous.directory}")
+    _validate_progress(updated.completed_rounds, updated.curriculum_state, updated.evaluated_round)
+    if updated.evaluated_round < previous.evaluated_round:
+        raise CheckpointError(f"Checkpoint evaluated round cannot go backwards: {previous.directory}")
+
+
+def _publish_progress(previous: CheckpointMetadata, updated: CheckpointMetadata) -> None:
+    verify_checkpoint_progress_update(previous, updated)
+    if not all((previous.directory / name).is_file(follow_symlinks=False) for name in (_WEIGHTS, _OPTIMIZER)):
+        raise CheckpointError(f"Missing checkpoint tensors: {previous.directory}")
+    _write_json(previous.directory / _MANIFEST, _manifest(updated))
+    _sync_directory(previous.directory)
+
+
+def update_checkpoint_progress(
+    checkpoints_directory: Path, completed_rounds: int, *,
+    online_policy_id: str, optimizer_updates: int, curriculum_state: JSONObject | None, evaluated_round: int,
+) -> CheckpointMetadata:
+    """Commit evaluation and curriculum under the experiment lock without rewriting tensors."""
+    previous = read_checkpoint_metadata(checkpoints_directory, completed_rounds)
+    updated = replace(
+        previous, online_policy_id=online_policy_id, optimizer_updates=optimizer_updates,
+        curriculum_state=curriculum_state, evaluated_round=evaluated_round,
+    )
+    _publish_progress(previous, updated)
+    return updated
+
+
 def save_checkpoint(
     checkpoints_directory: Path,
     completed_rounds: int,
@@ -332,7 +434,6 @@ def save_checkpoint(
     curriculum_state: JSONObject | None = None,
     online_policy_id: str | None = None,
     evaluated_round: int = 0,
-    overwrite: bool = False,
 ) -> CheckpointMetadata:
     """Atomically publish one round directory (tensors first, manifest last) under the experiment lock."""
     directory = _round_directory(checkpoints_directory, completed_rounds)
@@ -345,69 +446,19 @@ def save_checkpoint(
         raise CheckpointError("Checkpoint optimizer configuration requires a nonempty kind")
     if type(optimizer_updates) is not int or not 0 <= optimizer_updates <= completed_rounds:
         raise CheckpointError("Checkpoint optimizer updates must be between zero and the completed round")
-    if curriculum_state is not None and not isinstance(curriculum_state, dict):
-        raise CheckpointError("Checkpoint curriculum state must be an object")
     if online_policy_id is not None and (not isinstance(online_policy_id, str) or not online_policy_id):
         raise CheckpointError("Invalid online policy identifier")
-    if type(evaluated_round) is not int or not 0 <= evaluated_round <= completed_rounds:
-        raise CheckpointError("Checkpoint evaluated round must be between zero and the completed round")
+    _validate_progress(completed_rounds, curriculum_state, evaluated_round)
+    metadata = CheckpointMetadata(
+        directory, completed_rounds, model_configuration, optimizer_kind, vocabulary,
+        optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round,
+    )
     checkpoints_directory.mkdir(parents=True, exist_ok=True)
-    if not overwrite and os.path.lexists(directory):
-        raise CheckpointExistsError(f"Checkpoint already exists: {directory}")
-    stage = Path(tempfile.mkdtemp(prefix=".checkpoint-", dir=checkpoints_directory))
-    backup: Path | None = None
-    try:
+    with _stage_checkpoint(directory) as stage:
         _write_arrays(stage / _WEIGHTS, weights)
         _write_arrays(stage / _OPTIMIZER, optimizer_state)
-        manifest: JSONObject = {
-            "format": _FORMAT,
-            "completed_rounds": completed_rounds,
-            "model": model_configuration,
-            "vocabulary": vocabulary,
-            "optimizer": {
-                "kind": optimizer_kind,
-                "configuration": optimizer_configuration,
-                "updates": optimizer_updates,
-            },
-        }
-        if curriculum_state is not None:
-            manifest["curriculum_state"] = curriculum_state
-        if online_policy_id is not None:
-            manifest["online_policy_id"] = online_policy_id
-        if evaluated_round > 0:
-            manifest["evaluated_round"] = evaluated_round
-        payload = json.dumps(manifest, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
-        with (stage / _MANIFEST).open("xb") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        _sync_directory(stage)
-        if overwrite and os.path.lexists(directory):
-            backup = Path(tempfile.mkdtemp(prefix=".checkpoint-old-", dir=checkpoints_directory))
-            backup.rmdir()
-            os.replace(directory, backup)
-        try:
-            os.replace(stage, directory)
-        except OSError as error:
-            if backup is not None and backup.exists() and not os.path.lexists(directory):
-                os.replace(backup, directory)
-                backup = None
-            if error.errno in (errno.EEXIST, errno.ENOTEMPTY):
-                raise CheckpointExistsError(f"Checkpoint already exists: {directory}") from error
-            raise
-        if backup is not None and backup.exists():
-            shutil.rmtree(backup)
-            backup = None
-        _sync_directory(checkpoints_directory)
-        return CheckpointMetadata(
-            directory, completed_rounds, model_configuration, optimizer_kind, vocabulary,
-            optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round,
-        )
-    finally:
-        if stage.exists():
-            shutil.rmtree(stage)
-        if backup is not None and backup.exists():
-            shutil.rmtree(backup)
+        _write_json(stage / _MANIFEST, _manifest(metadata))
+    return metadata
 
 
 def read_checkpoint_metadata(checkpoints_directory: Path, completed_rounds: int) -> CheckpointMetadata:

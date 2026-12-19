@@ -413,13 +413,23 @@ class MoonlightOptimizer:
                         tensors[f"adamw.{name}.{key}"] = value.detach()
         return tensors
 
-    def load_state_tensors(self, tensors: Mapping[str, torch.Tensor], *, rollback_lr: float | None = None) -> None:
+    def load_state_tensors(
+        self, tensors: Mapping[str, torch.Tensor], *, expected_updates: int | None = None, rollback_lr: float | None = None,
+    ) -> None:
+        # The schedule uses the global step. Experts can have fewer updates or no slots at all.
+        step_tensor = tensors.get("optimizer.step")
+        if step_tensor is None or step_tensor.ndim != 0 or step_tensor.dtype != torch.int64:
+            raise OptimizerConfigError("Expected optimizer.step to be a scalar int64 tensor")
+        step = int(step_tensor.item())
+        if step < 0:
+            raise OptimizerConfigError("Expected a nonnegative optimizer.step")
+        if expected_updates is not None and step != expected_updates:
+            raise OptimizerConfigError(f"Checkpoint optimizer.step={step} differs from manifest updates={expected_updates}")
         if self.muon is not None:
             self.muon.state.clear()
         if self.adamw is not None:
             self.adamw.state.clear()
-        step_tensor = tensors.get("optimizer.step")
-        self.step_count = int(step_tensor.item()) if step_tensor is not None else 0
+        self.step_count = step
         for full_key, value in tensors.items():
             if full_key == "optimizer.step":
                 continue

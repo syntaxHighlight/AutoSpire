@@ -1,6 +1,8 @@
+import asyncio
 import errno
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -24,6 +26,7 @@ from autospire.training.checkpoint import (
     prune_checkpoints,
     read_checkpoint_metadata,
     save_checkpoint,
+    update_checkpoint_progress,
 )
 
 MODEL: JSONObject = ModelConfig(16, 2, 4, 1, "A | B").to_json()
@@ -111,8 +114,12 @@ def test_failed_publish_leaves_last_round_and_no_leftover_stage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     original = _publish_without_tensors(tmp_path, 0)
+    real_replace = checkpoint.os.replace
 
     def fail_replace(source: Path, destination: Path) -> None:
+        if destination != tmp_path / "round-1":
+            real_replace(source, destination)
+            return
         assert (source / "checkpoint.json").is_file()
         assert destination.name == "round-1"
         raise OSError(errno.EIO, "simulated rename failure")
@@ -146,38 +153,69 @@ def test_prune_checkpoints_removes_only_earlier_rounds(tmp_path: Path) -> None:
     assert sorted(item.name for item in tmp_path.iterdir()) == ["notes.txt", "round-2", "round-3"]
 
 
-@pytest.mark.usefixtures("stub_tensor_io")
-def test_save_checkpoint_overwrite_restores_backup_on_replace_failure(
+def test_checkpoint_progress_keeps_round_loadable_during_and_after_failed_replace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import torch
+
     original = save_checkpoint(
         tmp_path, 1, model_configuration=MODEL, vocabulary=VOCABULARY,
-        optimizer_configuration=OPTIMIZER, weights={}, optimizer_state={},
-        optimizer_updates=1, online_policy_id="session:original", evaluated_round=0,
+        optimizer_configuration=OPTIMIZER, weights={"w": torch.ones(2)}, optimizer_state={"optimizer.step": torch.tensor(1)},
+        optimizer_updates=1, online_policy_id="session:1",
     )
-    real_replace = checkpoint.os.replace
-    failed_once = False
+    tensors = {file: file.stat() for file in original.directory.glob("*.safetensors")}
+    manifest = original.directory / "checkpoint.json"
+    state: JSONObject = {"progress": {"Ironclad": 1}}
 
-    def fail_stage_replace(source: Path, destination: Path) -> None:
-        nonlocal failed_once
-        if not failed_once and source.name.startswith(".checkpoint-") and destination.name == "round-1":
-            failed_once = True
-            raise OSError(errno.EIO, "simulated overwrite failure")
-        real_replace(source, destination)
+    def update() -> CheckpointMetadata:
+        return update_checkpoint_progress(
+            tmp_path, 1, online_policy_id="session:1", optimizer_updates=1, curriculum_state=state, evaluated_round=1,
+        )
+
+    def verify_latest(expected: CheckpointMetadata) -> None:
+        loaded = load_latest_checkpoint(tmp_path)
+        assert loaded is not None and loaded.metadata == expected
+        torch.testing.assert_close(loaded.weights["w"], torch.ones(2))
+        assert loaded.optimizer_state["optimizer.step"].item() == 1
+        for path, before in tensors.items():
+            after = path.stat()
+            assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+    def fail_replace(source: Path, destination: Path) -> None:
+        assert destination == manifest
+        assert json.loads(source.read_bytes())["evaluated_round"] == 1
+        verify_latest(original)
+        raise OSError(errno.EIO, "simulated manifest failure")
 
     with monkeypatch.context() as context:
-        context.setattr(checkpoint.os, "replace", fail_stage_replace)
-        with pytest.raises(OSError, match="simulated overwrite failure"):
-            save_checkpoint(
-                tmp_path, 1, model_configuration=MODEL, vocabulary=VOCABULARY,
-                optimizer_configuration=OPTIMIZER, weights={}, optimizer_state={},
-                optimizer_updates=1, online_policy_id="session:updated", evaluated_round=1,
-                overwrite=True,
-            )
+        context.setattr(checkpoint.os, "replace", fail_replace)
+        with pytest.raises(OSError, match="simulated manifest failure"):
+            update()
 
-    assert failed_once
-    assert sorted(item.name for item in tmp_path.iterdir()) == ["round-1"]
-    assert read_checkpoint_metadata(tmp_path, 1) == original
+    assert set(original.directory.iterdir()) == {manifest, *tensors}
+    verify_latest(original)
+    updated = update()
+    assert updated == replace(original, curriculum_state=state, evaluated_round=1)
+    verify_latest(updated)
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+@pytest.mark.parametrize(("policy_id", "updates", "evaluated"), [
+    ("different", 1, 2), ("session:1", 2, 2), ("session:1", 1, 0), ("session:1", 1, 3),
+])
+def test_checkpoint_progress_rejects_changed_identity_or_invalid_evaluation(
+    tmp_path: Path, policy_id: str, updates: int, evaluated: int,
+) -> None:
+    _publish_without_tensors(tmp_path, 2, optimizer_updates=1)
+    previous = update_checkpoint_progress(
+        tmp_path, 2, online_policy_id="session:1", optimizer_updates=1, curriculum_state=None, evaluated_round=1,
+    )
+    with pytest.raises(CheckpointError):
+        update_checkpoint_progress(
+            tmp_path, 2, online_policy_id=policy_id, optimizer_updates=updates,
+            curriculum_state=None, evaluated_round=evaluated,
+        )
+    assert read_checkpoint_metadata(tmp_path, 2) == previous
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
@@ -192,7 +230,7 @@ def test_changing_timeout_rounds_or_learning_rate_resumes_cleanly(tmp_path: Path
         optimizer_configuration=initial_training.optimizer_configuration(),
         weights={},
         optimizer_state={},
-        optimizer_updates=2,
+        optimizer_updates=2, online_policy_id="policy:2",
     )
 
     # Cross-machine / schedule adjustments do not block resume.
@@ -211,20 +249,11 @@ def test_changing_timeout_rounds_or_learning_rate_resumes_cleanly(tmp_path: Path
     assert resumed is not None
     assert resumed.metadata == saved
 
-    # Persisting evaluated_round on the same round with overwrite=True replaces atomically without error.
-    evaluated = save_checkpoint(
-        tmp_path, 2,
-        model_configuration=MODEL,
-        vocabulary=VOCABULARY,
-        optimizer_configuration=initial_training.optimizer_configuration(),
-        weights={},
-        optimizer_state={},
-        optimizer_updates=2,
-        evaluated_round=2,
-        overwrite=True,
+    evaluated = update_checkpoint_progress(
+        tmp_path, 2, online_policy_id="policy:2", optimizer_updates=2, curriculum_state=None, evaluated_round=2,
     )
-    assert evaluated.evaluated_round == 2
-    assert read_checkpoint_metadata(tmp_path, 2).evaluated_round == 2
+    assert evaluated == replace(saved, evaluated_round=2)
+    assert read_checkpoint_metadata(tmp_path, 2) == evaluated
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
@@ -266,6 +295,48 @@ def test_latest_ignores_abandoned_stages(tmp_path: Path) -> None:
     assert read_checkpoint_metadata(tmp_path, 0).completed_rounds == 0
     latest = load_latest_checkpoint(tmp_path)
     assert latest is not None and latest.metadata.completed_rounds == 1
+
+
+@pytest.mark.parametrize(("bad_step", "restored"), [(None, False), (0, True)])
+def test_online_resume_rejects_bad_optimizer_step_before_pruning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_step: int | None, restored: bool,
+) -> None:
+    from test_online_training import _EMPTY_CATALOG, _base_fields, _default_model_config, _install_stub_collector
+
+    from autospire.torch_model.recipe_runtime import recipe_policy
+    from autospire.training._support import _training_optimizer_state
+    from autospire.training.online import train_configured_online
+    from autospire.training.optimizing import OptimizerConfigError, make_optimizer
+
+    experiment = tmp_path / "experiment"
+    directory = experiment / "checkpoints"
+    _install_stub_collector(monkeypatch, checkpoints=directory, critic_move_id=lambda: "moves")
+    model = _default_model_config()
+    training = TrainingConfig.from_json(_base_fields())
+    policy = recipe_policy(_EMPTY_CATALOG.plan.table_size, model, critic_move_count=2, device="cpu")
+    settings = training.optimizer_configuration()
+    state = _training_optimizer_state(policy, make_optimizer(policy, settings))
+
+    def publish(index: int) -> CheckpointMetadata:
+        return save_checkpoint(
+            directory, index, model_configuration=model.to_json(), optimizer_configuration=settings,
+            vocabulary={
+                "recipeVocabularyID": _EMPTY_CATALOG.vocabulary_id, "tableSize": _EMPTY_CATALOG.plan.table_size,
+                "criticMoveVocabularyID": "moves", "criticMoveCount": 2,
+            },
+            weights=policy.state_dict(), optimizer_state=state, optimizer_updates=index, online_policy_id=f"policy:{index}",
+        )
+
+    publish(0)
+    if bad_step is None:
+        del state["optimizer.step"]
+    else:
+        state["optimizer.step"].fill_(bad_step)
+    latest = publish(1)
+
+    with pytest.raises(OptimizerConfigError, match=r"optimizer\.step"):
+        asyncio.run(train_configured_online(model, training, experiment, emit=lambda _: None, restored=latest if restored else None))
+    assert load_checkpoint(directory, 0).optimizer_state["optimizer.step"].item() == 0
 
 
 def test_torch_checkpoint_resumes_moonlight_muon_update_exactly(tmp_path: Path) -> None:

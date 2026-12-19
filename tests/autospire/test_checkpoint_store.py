@@ -15,6 +15,7 @@ from autospire.training.checkpoint import (
     CheckpointError,
     CheckpointMetadata,
     save_checkpoint,
+    update_checkpoint_progress,
 )
 from autospire.training.checkpoint_store import CheckpointStore, restore_checkpoint
 
@@ -67,22 +68,22 @@ def test_interrupted_upload_preserves_the_previous_round(
     assert store.sync(first)
 
     copy = checkpoint_store._copy_durable
-    target = durable / "round-2" / "optimizer.safetensors"
-
     def interrupt(source: Path, destination: Path) -> None:
-        if destination == target:
+        if source == second.directory / "optimizer.safetensors":
             destination.write_bytes(b"interrupted")
             raise OSError("upload interrupted")
         copy(source, destination)
 
-    monkeypatch.setattr(checkpoint_store, "_copy_durable", interrupt)
-    with pytest.raises(OSError, match="upload interrupted"):
-        store.sync(second)
-    assert target.read_bytes() == b"interrupted"
-    assert not (durable / "round-2" / "checkpoint.json").exists()
+    with monkeypatch.context() as context:
+        context.setattr(checkpoint_store, "_copy_durable", interrupt)
+        with pytest.raises(OSError, match="upload interrupted"):
+            store.sync(second)
+    assert {path.name for path in durable.iterdir() if path.is_dir()} == {"round-1"}
 
     restored = restore_checkpoint(durable, tmp_path / "recovered")
     assert restored == replace(first, directory=restored.directory)
+    assert store.sync(second)
+    assert checkpoint_store.latest_complete_checkpoint(durable).completed_rounds == 2
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
@@ -114,7 +115,7 @@ def test_store_ignores_ds_store_and_unrelated_files_and_keeps_two_complete_round
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
-def test_store_sync_overwrites_same_round_in_place(tmp_path: Path) -> None:
+def test_store_sync_same_round_preserves_existing_tensors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     local, durable = tmp_path / "local", tmp_path / "store"
     store = CheckpointStore(durable, local, _TRAINING)
     first = _save(local, 1)
@@ -123,24 +124,74 @@ def test_store_sync_overwrites_same_round_in_place(tmp_path: Path) -> None:
     assert store.sync(initial_round_2)
 
     curriculum: JSONObject = {"progress": {"Ironclad": {"ascension": 1, "consecutivePasses": 0}}}
-    overwritten = save_checkpoint(
-        local / "checkpoints", 2,
-        model_configuration={"width": 16},
-        vocabulary=_VOCAB,
-        optimizer_configuration=_OPTIMIZER,
-        weights={}, optimizer_state={}, optimizer_updates=2,
-        curriculum_state=curriculum,
-        online_policy_id="sess:2",
-        evaluated_round=2,
-        overwrite=True,
+    updated = update_checkpoint_progress(
+        local / "checkpoints", 2, online_policy_id="sess:2", optimizer_updates=2,
+        curriculum_state=curriculum, evaluated_round=2,
     )
-    assert store.sync(overwritten)
+
+    def reject_tensor_copy(source: Path, destination: Path) -> None:
+        pytest.fail(f"Unexpected copy {source} to {destination}")
+
+    with monkeypatch.context() as context:
+        context.setattr(checkpoint_store, "_copy_durable", reject_tensor_copy)
+        assert store.sync(updated)
     assert {path.name for path in durable.iterdir() if path.is_dir()} == {"round-1", "round-2"}
 
     restored = restore_checkpoint(durable, tmp_path / "recovered")
-    assert restored == replace(overwritten, directory=restored.directory)
+    assert restored == replace(updated, directory=restored.directory)
     assert restored.evaluated_round == 2
     assert restored.curriculum_state == curriculum
+
+
+def test_store_failed_progress_update_keeps_only_copy_recoverable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+
+    local, durable = tmp_path / "local", tmp_path / "store"
+    store = CheckpointStore(durable, local, _TRAINING)
+    original = save_checkpoint(
+        local / "checkpoints", 1, model_configuration={"width": 16}, vocabulary=_VOCAB, optimizer_configuration=_OPTIMIZER,
+        weights={"w": torch.ones(2)}, optimizer_state={"optimizer.step": torch.tensor(1)},
+        optimizer_updates=1, online_policy_id="sess:1",
+    )
+    assert store.sync(original)
+    updated = update_checkpoint_progress(
+        local / "checkpoints", 1, online_policy_id="sess:1", optimizer_updates=1, curriculum_state=None, evaluated_round=1,
+    )
+
+    def fail_replace(source: Path, destination: Path) -> None:
+        assert destination == durable / "round-1" / "checkpoint.json"
+        assert checkpoint_store.latest_complete_checkpoint(durable).evaluated_round == 0
+        raise OSError("mirror interrupted")
+
+    with monkeypatch.context() as context:
+        context.setattr(checkpoint.os, "replace", fail_replace)
+        with pytest.raises(OSError, match="mirror interrupted"):
+            store.sync(updated)
+    recovered = restore_checkpoint(durable, tmp_path / "recovered")
+    assert recovered == replace(original, directory=recovered.directory)
+    loaded = checkpoint.load_checkpoint_tensors(recovered)
+    torch.testing.assert_close(loaded.weights["w"], torch.ones(2))
+    assert loaded.optimizer_state["optimizer.step"].item() == 1
+    assert store.sync(updated)
+    assert checkpoint_store.latest_complete_checkpoint(durable).evaluated_round == 1
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_store_rejects_progress_for_a_different_policy_or_configuration(tmp_path: Path) -> None:
+    local, durable = tmp_path / "local", tmp_path / "store"
+    store = CheckpointStore(durable, local, _TRAINING)
+    original = _save(local, 1)
+    assert store.sync(original)
+    for changed in (
+        replace(original, online_policy_id="other"),
+        replace(original, optimizer_updates=0),
+        replace(original, vocabulary={"tableSize": 200}),
+        replace(original, model_configuration={"width": 32}),
+        replace(original, optimizer_configuration={**_OPTIMIZER, "learningRate": 0.01}),
+    ):
+        with pytest.raises(CheckpointError, match="mismatch"):
+            store.sync(changed)
+    assert checkpoint_store.latest_complete_checkpoint(durable) == replace(original, directory=durable / "round-1")
 
 
 @pytest.mark.usefixtures("stub_tensor_io")

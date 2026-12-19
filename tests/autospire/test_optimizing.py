@@ -12,6 +12,7 @@ from autospire.training.optimizing import (
     CompanionAdamW,
     MoonlightMuon,
     MoonlightOptimizer,
+    OptimizerConfigError,
     make_optimizer,
     muon_parameter_names,
 )
@@ -195,6 +196,40 @@ def test_moonlight_resumes_shared_schedule_from_optimizer_state() -> None:
     observed_state, expected_state = restored.state_tensors(), optimizer.state_tensors()
     assert observed_state.keys() == expected_state.keys()
     assert all(torch.equal(value, expected_state[key]) for key, value in observed_state.items())
+
+
+@pytest.mark.parametrize("step", [None, torch.tensor(1.0), torch.tensor([1]), torch.tensor(-1), torch.tensor(2)])
+def test_resume_rejects_invalid_optimizer_step_before_replacing_live_state(step: torch.Tensor | None) -> None:
+    model = _Model()
+    optimizer = make_optimizer(model, _optimizer_settings({}))
+    _assign_ones_grads(model)
+    optimizer.step()
+    before = optimizer.state_tensors()
+
+    with pytest.raises(OptimizerConfigError, match=r"optimizer\.step"):
+        optimizer.load_state_tensors({} if step is None else {"optimizer.step": step}, expected_updates=1)
+    torch.testing.assert_close(optimizer.state_tensors(), before, rtol=0, atol=0)
+
+
+def test_resume_allows_experts_with_fewer_updates_or_no_slots() -> None:
+    experts = nn.ModuleList([nn.Linear(2, 2) for _ in range(3)])
+    config = _optimizer_settings({})
+    optimizer = make_optimizer(experts, config)
+    _assign_ones_grads(experts[0])
+    optimizer.step()
+    _assign_ones_grads(experts[1])
+    optimizer.step()
+    state = optimizer.state_tensors()
+    assert state["adamw.1.bias.step"].item() == 1
+    assert not any(".2." in key for key in state)
+
+    resumed = make_optimizer(experts, config)
+    resumed.load_state_tensors(state, expected_updates=2)
+    torch.testing.assert_close(resumed.state_tensors(), state, rtol=0, atol=0)
+    _assign_ones_grads(experts[2])
+    resumed.step()
+    assert resumed.step_count == 3
+    assert resumed.state_tensors()["adamw.2.bias.step"].item() == 1
 
 
 def test_resume_constant_learning_rate_applies_updated_config_rate() -> None:

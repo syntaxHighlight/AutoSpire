@@ -64,9 +64,11 @@ from autospire.training.checkpoint import (
     CheckpointMetadata,
     ExperimentLock,
     _sync_directory,
+    load_checkpoint_tensors,
     load_latest_checkpoint,
     prune_checkpoints,
     save_checkpoint,
+    update_checkpoint_progress,
     verify_checkpoint_compatibility,
 )
 from autospire.training.checkpoint_store import CheckpointStore, save_configuration
@@ -199,17 +201,18 @@ class _OnlineBatch:
 
 async def train_online(
     model_path: Path, training_path: Path, experiment: Path, *, emit: Emit, debug_validation: bool = False,
-    checkpoint_store: Any = None,
+    checkpoint_store: Any = None, restored: CheckpointMetadata | None = None,
 ) -> None:
     await train_configured_online(
         ModelConfig.from_json(read_config(model_path)), TrainingConfig.from_json(read_config(training_path)),
-        experiment, emit=emit, debug_validation=debug_validation, checkpoint_store=checkpoint_store,
+        experiment, emit=emit, debug_validation=debug_validation, checkpoint_store=checkpoint_store, restored=restored,
     )
 
 
 async def train_configured_online(
     model_config: ModelConfig, configuration: TrainingConfig, experiment: Path,
     *, emit: Emit, debug_validation: bool = False, checkpoint_store: Any = None,
+    restored: CheckpointMetadata | None = None,
 ) -> None:
     from autospire.rollouts.recipe_collection import RecipeCollector
 
@@ -278,10 +281,18 @@ async def train_configured_online(
         async def run_learner[Result](work: Callable[[], Result]) -> Result:
             return await asyncio.get_running_loop().run_in_executor(learner, work)
 
-        checkpoint = await run_learner(partial(
-            load_latest_checkpoint,
-            checkpoints, model_configuration=model_configuration, optimizer_kind=optimizer_kind,
-        ))
+        if restored is None:
+            checkpoint = await run_learner(partial(
+                load_latest_checkpoint,
+                checkpoints, model_configuration=model_configuration, optimizer_kind=optimizer_kind,
+            ))
+        else:
+            if restored.directory.parent != checkpoints:
+                raise ValueError("Restored checkpoint must belong to the locked experiment")
+            verify_checkpoint_compatibility(
+                restored, model_configuration=model_configuration, optimizer_kind=optimizer_kind,
+            )
+            checkpoint = await run_learner(partial(load_checkpoint_tensors, restored))
         if checkpoint is None and any(evidence.glob("attempt-*")):
             raise ValueError(f"Rollout attempts exist without a published checkpoint in {experiment}")
         attempts = _attempt_directories(evidence)
@@ -326,7 +337,9 @@ async def train_configured_online(
                     return _PolicyVersion(0, 0, policy_id(0))
                 metadata = checkpoint.metadata
                 model.load_weights(checkpoint.weights)
-                optimizer = _optimizer(model, optimizer_config, checkpoint.optimizer_state)
+                optimizer = _optimizer(
+                    model, optimizer_config, checkpoint.optimizer_state, expected_updates=metadata.optimizer_updates,
+                )
                 materialize()
                 return _PolicyVersion(
                     metadata.completed_rounds, metadata.optimizer_updates,
@@ -349,7 +362,14 @@ async def train_configured_online(
                 await run_learner(partial(prune_checkpoints, checkpoint.metadata))
             checkpoint = None
 
-            def save(current: _TrainingState, current_evaluated_round: int, overwrite: bool) -> CheckpointMetadata:
+            def save(current: _TrainingState, current_evaluated_round: int, same_round: bool) -> CheckpointMetadata:
+                progress = current.curriculum.to_json() if curriculum_enabled else None
+                if same_round:
+                    return update_checkpoint_progress(
+                        checkpoints, current.version.completed_rounds, online_policy_id=current.version.policy_id,
+                        optimizer_updates=current.version.optimizer_updates, curriculum_state=progress,
+                        evaluated_round=current_evaluated_round,
+                    )
                 state = _training_optimizer_state(model, optimizer)
                 if store is None and current.version.completed_rounds == 0:
                     save_configuration(checkpoints, model_configuration, fields)
@@ -358,10 +378,9 @@ async def train_configured_online(
                     model_configuration=model_configuration,
                     vocabulary=checkpoint_vocabulary, optimizer_configuration=optimizer_config,
                     weights=model.state_dict(), optimizer_state=state, optimizer_updates=current.version.optimizer_updates,
-                    curriculum_state=current.curriculum.to_json() if curriculum_enabled else None,
+                    curriculum_state=progress,
                     online_policy_id=current.version.policy_id,
                     evaluated_round=current_evaluated_round,
-                    overwrite=overwrite,
                 )
                 prune_checkpoints(saved)
                 return saved
@@ -372,8 +391,8 @@ async def train_configured_online(
                         and evaluated_round == last_saved_evaluated_round):
                     return None, 0.0
                 saving = perf_counter()
-                overwrite = current.version.completed_rounds == last_saved_round
-                saved = await run_learner(partial(save, current, evaluated_round, overwrite))
+                same_round = current.version.completed_rounds == last_saved_round
+                saved = await run_learner(partial(save, current, evaluated_round, same_round))
                 last_saved_round = saved.completed_rounds
                 last_saved_evaluated_round = saved.evaluated_round
                 last_saved_at = perf_counter()

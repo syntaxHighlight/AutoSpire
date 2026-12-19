@@ -114,10 +114,13 @@ def _restore_scene_ema(model: nn.Module, state: Mapping[str, torch.Tensor]) -> N
 
 def _optimizer(
     model: nn.Module, optimizer_configuration: JSONObject, state: Mapping[str, torch.Tensor],
+    *, expected_updates: int | None = None,
 ) -> MoonlightOptimizer:
     _restore_scene_ema(model, state)
     optimizer = make_optimizer(model, optimizer_configuration)
-    optimizer.load_state_tensors({k: v for k, v in state.items() if not k.startswith(_EMA_PREFIX)})
+    optimizer.load_state_tensors(
+        {k: v for k, v in state.items() if not k.startswith(_EMA_PREFIX)}, expected_updates=expected_updates,
+    )
     return optimizer
 
 
