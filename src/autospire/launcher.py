@@ -12,9 +12,11 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import ExitStack
 from itertools import cycle
@@ -23,7 +25,15 @@ from time import sleep
 from typing import Never
 from uuid import uuid4
 
+from autospire.json_types import load_json
+from autospire.storage import StorageLocation, parse_storage
+from autospire.training import DASHBOARD_EVENT_TYPES
+
 ROOT = Path(__file__).resolve().parents[2]
+_S3_SETTINGS = (
+    "AUTOSPIRE_S3_ENDPOINT", "AUTOSPIRE_S3_REGION",
+    "AUTOSPIRE_S3_ACCESS_KEY_ID", "AUTOSPIRE_S3_SECRET_ACCESS_KEY",
+)
 
 
 def load_dotenv(path: Path) -> None:
@@ -59,13 +69,16 @@ def parse_gpu_targets(value: str) -> tuple[str, ...]:
     return items
 
 
-def is_remote_storage(value: str | None) -> bool:
-    return bool(value and value.strip().startswith("s3://"))
+def _setup_env() -> dict[str, str]:
+    return {
+        key: value for key, value in os.environ.items()
+        if key != "AUTOSPIRE_STORAGE" and not key.startswith(("AUTOSPIRE_S3_", "AWS_"))
+    }
 
 
 def allocated(name: str) -> bool:
     """A timeout can leave a server-side assignment without a local name ([?])."""
-    result = subprocess.run(["colab", "sessions"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(["colab", "sessions"], env=_setup_env(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
     if result.returncode == 0:
         names = re.findall(r"^\[([^\]]+)\] .* \| Hardware:", result.stdout, re.MULTILINE)
         if name in names:
@@ -79,7 +92,7 @@ def acquire(devices: tuple[str, ...], attempts: int, timeout: float, retry_delay
     """Retry only GPU allocation. Never replay a job."""
     if not shutil.which("colab"):
         raise SystemExit("Install with 'uv tool install google-colab-cli==0.8.1' and sign in with 'colab sessions'.")
-    env = {**os.environ, "COLAB_CLI_REQUEST_TIMEOUT": str(timeout), "COLAB_CLI_ASSIGN_RETRIES": "0"}
+    env = {**_setup_env(), "COLAB_CLI_REQUEST_TIMEOUT": str(timeout), "COLAB_CLI_ASSIGN_RETRIES": "0"}
     candidates = cycle(devices)
     for attempt in range(1, attempts + 1):
         target = next(candidates)
@@ -117,7 +130,7 @@ def acquire(devices: tuple[str, ...], attempts: int, timeout: float, retry_delay
 
 def release(session: str) -> None:
     try:
-        if subprocess.run(["colab", "stop", "-s", session], timeout=60).returncode == 0:
+        if subprocess.run(["colab", "stop", "-s", session], env=_setup_env(), timeout=60).returncode == 0:
             return
     except (OSError, subprocess.TimeoutExpired):
         pass
@@ -130,27 +143,73 @@ def run_local(command: list[str]) -> Never:
     lock.parent.mkdir(parents=True, exist_ok=True)
     with lock.open("ab") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
-        subprocess.run(["bash", "scripts/prepare_colab.sh", "local"], cwd=ROOT, check=True)
+        subprocess.run(["bash", "scripts/prepare_colab.sh", "local"], cwd=ROOT, env=_setup_env(), check=True)
     os.chdir(ROOT)
     os.execv(".venv/bin/autospire", ["autospire", *command])
 
 
-def execute_colab(session: str, ref: str, command: list[str], *, storage: str | None = None) -> int:
-    # The CLI transports data as JSON. No shell interpolation or generated program.
-    job = json.dumps([ref, command])
-    argv = ["colab", "exec", "-s", session, "--timeout", "0", "--env", f"AUTOSPIRE_JOB={job}"]
-    if storage:
-        argv.extend(["--env", f"AUTOSPIRE_STORAGE={storage}"])
-        for key, value in sorted(os.environ.items()):
-            if key.startswith("AUTOSPIRE_S3_"):
-                argv.extend(["--env", f"{key}={value}"])
-    argv.extend(["-f", str(ROOT / "scripts/colab_vm.py")])
+def execute_colab(session: str, ref: str, command: list[str], *, storage: StorageLocation | None) -> int:
+    job: dict[str, object] = {"ref": ref, "command": command, "storage": storage.raw if storage else None}
+    settings = {}
+    if storage and storage.is_remote:
+        settings = {key: os.environ[key] for key in _S3_SETTINGS if key in os.environ}
+    if not settings:
+        return _stream_job(session, job)
+
+    # colab exec logs both --env and stdin as notebook code. Upload data separately
+    # into a private VM directory outside Drive and the checkout.
+    job["settings_id"] = str(uuid4())
+    directory = f"/content/autospire-s3-{job['settings_id']}"
+    setup = ["colab", "exec", "-s", session]
+    subprocess.run(setup, input=f"import os\nos.mkdir({directory!r}, 0o700)\n", text=True, env=_setup_env(), check=True)
+    succeeded = False
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as stream:
+            json.dump(settings, stream)
+            stream.flush()
+            # An HTTP failure can include the runtime's proxy token in the URL.
+            upload = subprocess.run(
+                ["colab", "upload", "-s", session, stream.name, f"{directory}/settings.json"],
+                env=_setup_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            if upload.returncode:
+                print(f"colab upload failed (exit {upload.returncode})", file=sys.stderr)
+                return upload.returncode
+        code = _stream_job(session, job)
+        succeeded = code == 0
+        return code
+    finally:
+        # The VM consumes and removes the file before checkout. A failed upload
+        # or a disconnect before the VM script starts can leave it behind.
+        if not succeeded:
+            cleanup = f"import os, shutil\nif os.path.isdir({directory!r}): shutil.rmtree({directory!r})\n"
+            try:
+                subprocess.run(setup, input=cleanup, text=True, env=_setup_env(), check=True, timeout=60)
+            except (OSError, subprocess.SubprocessError):
+                print(f"Check temporary directory {directory} in Colab session {session}.", file=sys.stderr)
+
+
+def _is_dashboard_event(line: str) -> bool:
+    if not line.lstrip().startswith("{"):
+        return False
+    try:
+        event = load_json(line)
+    except ValueError:
+        return False
+    return isinstance(event, dict) and event.get("type") in DASHBOARD_EVENT_TYPES
+
+
+def _stream_job(session: str, job: dict[str, object]) -> int:
+    argv = [
+        "colab", "exec", "-s", session, "--timeout", "0", "--env", f"AUTOSPIRE_JOB={json.dumps(job)}",
+        "-f", str(ROOT / "scripts/colab_vm.py"),
+    ]
     directory = ROOT / ".local/runs/train" / f"colab-{time.strftime('%Y%m%d-%H%M%S')}-{uuid4().hex[:6]}"
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True) as process, ExitStack() as files:
+    with subprocess.Popen(argv, env=_setup_env(), stdout=subprocess.PIPE, text=True) as process, ExitStack() as files:
         assert process.stdout is not None
         log = None
         for line in process.stdout:
-            if line.startswith('{"type":"rloo_'):
+            if _is_dashboard_event(line):
                 if log is None:
                     directory.mkdir(parents=True)
                     log = files.enter_context((directory / "events.jsonl").open("x", buffering=1))
@@ -174,7 +233,9 @@ def dispatch(
 ) -> int:
     if not command:
         raise ValueError("expected a command to run (e.g. train, resume, eval, bench)")
-    remote_storage = storage if is_remote_storage(storage) else None
+    location = parse_storage(storage)
+    if storage is not None and location is None:
+        raise ValueError("--storage requires a non-empty directory or S3 URI")
     if session is not None:
         if gpu is not None:
             raise ValueError("--session cannot be used with --gpu")
@@ -182,12 +243,12 @@ def dispatch(
             raise ValueError("--keep-session cannot be used with --session")
         if not session.strip():
             raise ValueError("expected a non-empty session name")
-        return execute_colab(session, ref, command, storage=remote_storage)
+        return execute_colab(session, ref, command, storage=location)
     assert gpu is not None
     if gpu == ("local",):
         if keep_session:
             raise ValueError("--keep-session requires a Colab GPU")
-        return run_local(command)
+        return run_local(["--storage", location.raw, *command] if location else command)
     try:
         timeout = request_timeout if request_timeout is not None else float(os.getenv("COLAB_CLI_REQUEST_TIMEOUT") or 180)
     except ValueError as error:
@@ -199,15 +260,18 @@ def dispatch(
     allocated_session = acquire(gpu, max_retries, timeout, retry_delay)
     ready = False
     try:
-        if remote_storage is None:
-            subprocess.run(["colab", "drivemount", "-s", allocated_session, "/content/drive"], check=True)
+        if not location or not location.is_remote:
+            subprocess.run(["colab", "drivemount", "-s", allocated_session, "/content/drive"], env=_setup_env(), check=True)
         ready = True
-        return execute_colab(allocated_session, ref, command, storage=remote_storage)
+        return execute_colab(allocated_session, ref, command, storage=location)
     finally:
         if keep_session and ready:
+            reuse = ["autospire", "--session", allocated_session]
+            if location:
+                reuse.extend(["--storage", location.raw])
             print(
                 f"Keeping session {allocated_session}.\n"
-                f"Reuse:   autospire --session {allocated_session} <command>\n"
+                f"Reuse:   {shlex.join(reuse)} <command>\n"
                 f"Release: colab stop -s {allocated_session}",
                 file=sys.stderr,
                 flush=True,

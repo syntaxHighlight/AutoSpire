@@ -27,9 +27,9 @@ async function readGzipJson(object) {
   return new Response(decompressed).json();
 }
 
-async function handleRuns(bucket) {
+async function handleRuns(bucket, root, prefix) {
   const now = Date.now() / 1000;
-  const listed = await listAllObjects(bucket, "dashboard/meta/");
+  const listed = await listAllObjects(bucket, `${prefix}dashboard/meta/`);
   const entries = await Promise.all(
     listed
       .filter((obj) => obj.key.endsWith(".json"))
@@ -53,13 +53,13 @@ async function handleRuns(bucket) {
     .filter((row) => row !== null)
     .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0) || String(b.id).localeCompare(String(a.id)));
   return jsonResponse({
-    root: "r2://autospire",
+    root,
     server_time: now,
     runs,
   });
 }
 
-async function handleSeries(bucket, url) {
+async function handleSeries(bucket, url, prefix) {
   const rawRuns = url.searchParams.get("runs") || "";
   const runIds = rawRuns
     .split(",")
@@ -68,7 +68,8 @@ async function handleSeries(bucket, url) {
 
   const pairs = await Promise.all(
     runIds.map(async (id) => {
-      const gz = await bucket.get(`dashboard/runs/${id}.json.gz`);
+      const key = `${prefix}dashboard/runs/${id}.json`;
+      const gz = await bucket.get(`${key}.gz`);
       if (gz) {
         try {
           return [id, await readGzipJson(gz)];
@@ -76,7 +77,7 @@ async function handleSeries(bucket, url) {
           return null;
         }
       }
-      const plain = await bucket.get(`dashboard/runs/${id}.json`);
+      const plain = await bucket.get(key);
       if (plain) {
         try {
           return [id, await plain.json()];
@@ -101,11 +102,18 @@ export default {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return jsonResponse({ error: "Method not allowed" }, 405);
     }
-    if (url.pathname === "/api/runs") {
-      return handleRuns(env.AUTOSPIRE_BUCKET);
-    }
-    if (url.pathname === "/api/series") {
-      return handleSeries(env.AUTOSPIRE_BUCKET, url);
+    if (url.pathname === "/api/runs" || url.pathname === "/api/series") {
+      // Preserve object-key spelling (including spaces) just like parse_storage.
+      const uri = env.AUTOSPIRE_STORAGE?.trim().replace(/\/+$/, "");
+      const match = /^s3:\/\/([a-zA-Z0-9][a-zA-Z0-9._-]{1,61}[a-zA-Z0-9])(?:\/+(.*))?$/.exec(uri);
+      if (!match) return jsonResponse({ error: "Expected AUTOSPIRE_STORAGE=s3://bucket[/prefix]" }, 500);
+      const [, bucket, path] = match;
+      const prefix = path ? `${path}/` : "";
+      const displayPath = path && /\s$/.test(path) ? prefix : path;
+      const root = displayPath ? `s3://${bucket}/${displayPath}` : `s3://${bucket}`;
+      return url.pathname === "/api/runs"
+        ? handleRuns(env.AUTOSPIRE_BUCKET, root, prefix)
+        : handleSeries(env.AUTOSPIRE_BUCKET, url, prefix);
     }
     return env.ASSETS.fetch(request);
   },

@@ -5,16 +5,18 @@
 ## 1. 准备 R2 存储桶与环境变量
 
 1. 在 Cloudflare 控制台创建一个 R2 存储桶（例如 `autospire`），并生成具备该存储桶读写权限的 **R2 API Token**（Access Key ID 与 Secret Access Key）。
-2. 在运行机器（AutoDL、本机或发起 Colab 的控制端）注入以下环境变量，或写入仓库根目录的 `.env`（**切勿写入镜像或提交到 Git**）：
+2. 在运行机器（AutoDL、本机或发起 Colab 的控制端）通过环境变量或仓库根目录的 `.env` 提供设置。下面的示例使用 `.env` 格式。请限制文件的读取权限，避免把凭据写进 shell 历史、镜像或 Git。
 
-```sh
-export AUTOSPIRE_STORAGE="s3://autospire"
-export AUTOSPIRE_S3_ENDPOINT="https://<你的 Account ID>.r2.cloudflarestorage.com"
-export AUTOSPIRE_S3_ACCESS_KEY_ID="<你的 Access Key ID>"
-export AUTOSPIRE_S3_SECRET_ACCESS_KEY="<你的 Secret Access Key>"
+```dotenv
+AUTOSPIRE_STORAGE=s3://autospire
+AUTOSPIRE_S3_ENDPOINT=https://<你的 Account ID>.r2.cloudflarestorage.com
+AUTOSPIRE_S3_ACCESS_KEY_ID=<你的 Access Key ID>
+AUTOSPIRE_S3_SECRET_ACCESS_KEY=<你的 Secret Access Key>
 # 可选，Cloudflare R2 默认为 auto
-# export AUTOSPIRE_S3_REGION="auto"
+# AUTOSPIRE_S3_REGION=auto
 ```
+
+同一个桶内可以用 `s3://autospire/team/a` 这样的前缀隔离实验。下文所有对象键都相对于这个存储根。子命令前的 `--storage` 优先于环境变量和 `.env`。删除前用相同的 `--storage` 运行 `storage ls` 核对目标。
 
 ## 2. 各平台运行命令
 
@@ -25,8 +27,7 @@ export AUTOSPIRE_S3_SECRET_ACCESS_KEY="<你的 Secret Access Key>"
   autospire --storage s3://autospire eval R1 --count 32 --greedy
   autospire --storage s3://autospire bench online autodl-route-b-01 --rounds 10 --fixed-openings --gpu-telemetry
   ```
-- **Colab（跳过 Google Drive 授权，全自动无人值守）**：
-  只要本机已设置上述 `AUTOSPIRE_STORAGE` 和 `AUTOSPIRE_S3_*`（可直接写入 `.env`）或显式传 `--storage s3://autospire`，`autospire` 会自动跳过 `colab drivemount` 并将 `AUTOSPIRE_S3_*` 透传到 VM：
+- **Colab** 使用 S3 时跳过 Google Drive 授权。控制端通过临时文件传递上面列出的四项 S3 设置，VM 在 Git 检出前读完并清理文件，最终运行 `autospire` 时才将设置加入进程环境。只选择可信的会话和 `--ref`。详见[跨机续训](colab.md#持久化与跨机续训)。
   ```sh
   uv run --no-default-groups autospire --gpu G4,A100,L4 --storage s3://autospire resume R1
   ```
@@ -65,10 +66,11 @@ export AUTOSPIRE_S3_SECRET_ACCESS_KEY="<你的 Secret Access Key>"
 
 [deploy/dashboard-worker](../deploy/dashboard-worker/) 与本地 `autospire dashboard` 共用同一份 [dashboard_ui.html](../src/autospire/training/dashboard_ui.html)。
 
+在 [wrangler.jsonc](../deploy/dashboard-worker/wrangler.jsonc) 里把 `r2_buckets` 中的 `bucket_name` 设为实际桶名，`vars.AUTOSPIRE_STORAGE` 设为与训练端相同的完整 URI。例如桶名为 `autospire`、存储根为 `s3://autospire/team/a` 时，面板从 `team/a/dashboard/meta/` 和 `team/a/dashboard/runs/` 读取。Worker 通过桶绑定访问对象，无需设置 S3 凭据。
+
 ```sh
 cd deploy/dashboard-worker
 ./sync-ui.sh
-# 使用 Cloudflare CLI (cf) 或 Wrangler 部署（先确保 wrangler.jsonc 中 bucket_name 与你的 R2 桶名一致）
 npx wrangler deploy
 ```
 

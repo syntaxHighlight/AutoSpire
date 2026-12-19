@@ -136,6 +136,8 @@ def test_parse_storage_distinguishes_local_and_s3() -> None:
     assert parse_storage("  ") is None
     local = parse_storage("/root/autodl-tmp/AutoSpire")
     assert local is not None and not local.is_remote and local.path == Path("/root/autodl-tmp/AutoSpire")
+    drive = parse_storage("/content/drive/MyDrive/Team /")
+    assert drive is not None and parse_storage(drive.display()) == drive
 
     bare = parse_storage("s3://autospire")
     assert bare is not None and bare.is_remote and bare.bucket == "autospire" and bare.prefix == ""
@@ -425,6 +427,37 @@ def test_storage_rm_only_deletes_panels_with_confirmed_ownership(monkeypatch: py
 
     assert main(["--storage", "s3://bucket/sub", "storage", "rm", "R1", "--yes"]) == 0
     assert fake.objects == keep
+
+
+def test_storage_requires_a_target_and_examples_use_s3(capsys: pytest.CaptureFixture[str]) -> None:
+    from autospire.cli import main
+
+    assert main(["storage", "ls"]) == 1
+    assert "s3://autospire" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("selected", ["team/a/", "team /", " /"])
+def test_storage_cleanup_is_confined_to_the_explicit_prefix(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], selected: str,
+) -> None:
+    from autospire.cli import main
+
+    fake = FakeS3Client()
+    monkeypatch.setattr("autospire.storage._make_s3_client", lambda *, timeout: fake)
+    monkeypatch.setenv("AUTOSPIRE_STORAGE", "s3://bucket")
+    for prefix in ("", "team/", "team/ab/", selected):
+        fake.objects[("bucket", f"{prefix}experiments/R1/events.json")] = b"{}"
+        fake.objects[("bucket", f"{prefix}bench/trial/benchmark.json")] = b"{}"
+        for key in ("bench--trial", "R1--train", "R2--train"):
+            fake.objects[("bucket", f"{prefix}dashboard/meta/{key}.json")] = b'{"experiment":"R1"}'
+            fake.objects[("bucket", f"{prefix}dashboard/runs/{key}.json.gz")] = b"series"
+    expected = {key: value for key, value in fake.objects.items() if not key[1].startswith(selected)}
+    assert main(["--storage", f"s3://bucket/{selected}", "storage", "ls", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    for action in (["rm", "R1", "--yes"], ["rm-bench", "trial", "--yes"], ["rm-panel", "R2--train"]):
+        assert main(["--storage", listed["storage"], "storage", *action]) == 0
+    assert fake.objects == expected
+    assert all(key.startswith(selected) for batch in fake.batch_deletes for key in batch)
 
 
 def test_s3_batch_upload_dir_and_delete_files(tmp_path: Path) -> None:

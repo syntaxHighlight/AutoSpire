@@ -255,12 +255,15 @@ def _try_launcher(argv: list[str]) -> int | None:
     prefix: list[str] = []
     command: list[str] = []
     i = 0
-    takes_value = {"--gpu", "-s", "--session", "--ref", "--max-retries", "--retry-delay", "--request-timeout", "--storage"}
+    project_options = {"--storage", "--config"}
+    takes_value = project_options | {"--gpu", "-s", "--session", "--ref", "--max-retries", "--retry-delay", "--request-timeout"}
     while i < len(argv):
         tok = argv[i]
         if tok == "--":
-            command = argv[i + 1:]
-            break
+            # The effective storage also controls mounting and credential delivery.
+            takes_value = project_options
+            i += 1
+            continue
         if tok in takes_value:
             prefix.append(tok)
             if i + 1 < len(argv):
@@ -286,11 +289,12 @@ def _try_launcher(argv: list[str]) -> int | None:
     lp.add_argument("--retry-delay", type=float, default=5.0)
     lp.add_argument("--request-timeout", type=float)
     lp.add_argument("--storage", default=os.environ.get("AUTOSPIRE_STORAGE") or None)
+    lp.add_argument("--config")
     largs = lp.parse_args(prefix)
     if largs.gpu is None and largs.session is None:
         lp.error("launcher options (--keep-session, --ref, --max-retries, --retry-delay, --request-timeout) require --gpu or --session")
-    if largs.gpu == ("local",) and largs.storage and "--storage" not in command:
-        command = ["--storage", largs.storage, *command]
+    if command and largs.config is not None:
+        command = ["--config", largs.config, *command]
     try:
         return dispatch(
             gpu=largs.gpu,
@@ -318,7 +322,7 @@ def _storage_command(args: argparse.Namespace) -> int:
 
     location = parse_storage(args.storage)
     if location is None:
-        raise ValueError("Specify --storage or set AUTOSPIRE_STORAGE (e.g. r2:autospire)")
+        raise ValueError("Specify --storage or set AUTOSPIRE_STORAGE (e.g. s3://autospire)")
     action = args.storage_action
     if action == "ls":
         summary = list_storage(location)

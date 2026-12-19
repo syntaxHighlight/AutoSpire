@@ -2,11 +2,13 @@
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 
@@ -34,6 +36,31 @@ log = Path(__file__).with_name("commands")
 cmd = sys.argv[1:]
 with log.open("a") as out:
     print(json.dumps(cmd), file=out)
+assert not any(key.startswith(("AUTOSPIRE_S3_", "AWS_")) for key in os.environ)
+assert "AUTOSPIRE_STORAGE" not in os.environ
+vm = log.parent / "vm"
+vm.mkdir(exist_ok=True)
+if cmd[0] == "exec" and "-f" not in cmd:
+    source = sys.stdin.read()
+    with (log.parent / "history").open("a") as out:
+        print(source, file=out)
+    exec(source.replace("/content/", f"{vm}/"))
+    sys.exit(0)
+if cmd[0] == "upload":
+    source = Path(cmd[-2])
+    target = vm / Path(cmd[-1]).relative_to("/content")
+    assert source.stat().st_mode & 0o777 == 0o600
+    assert target.parent.stat().st_mode & 0o777 == 0o700
+    target.write_bytes(source.read_bytes())
+    if os.getenv("FAIL") == "upload":
+        print("Upload failed: https://example.invalid?colab-runtime-proxy-token=fake-stdout-token")
+        print("Upload failed: https://example.invalid?colab-runtime-proxy-token=fake-stderr-token", file=sys.stderr)
+if cmd[0] == "exec" and os.getenv("FAIL") != "exec":
+    job = json.loads(cmd[6].removeprefix("AUTOSPIRE_JOB="))
+    if "settings_id" in job:
+        path = vm / f"autospire-s3-{job['settings_id']}" / "settings.json"
+        path.rename(log.parent / "received")
+        path.parent.rmdir()
 if cmd[0] == "new":
     assert os.environ["COLAB_CLI_ASSIGN_RETRIES"] == "0"
     assert float(os.environ["COLAB_CLI_REQUEST_TIMEOUT"]) == float(os.getenv("EXPECTED_TIMEOUT", "8"))
@@ -50,7 +77,7 @@ if cmd[0] == "sessions":
         print(f"[{os.getenv('SESSION', name)}] test-endpoint | Hardware: G4 | Shape: STANDARD | Variant: GPU")
 if cmd[0] == "exec" and not os.getenv("NO_EVENTS"):
     print("Setup done")
-    print('{"type":"rloo_round_committed","round":1,"summary":{}}')
+    print(os.getenv("EVENTS", '{"type":"rloo_round_committed","round":1,"summary":{}}'))
 if cmd[0] == os.getenv("FAIL"):
     sys.exit(4)
 ''')
@@ -76,12 +103,33 @@ def test_gpu_cycle_forwards_argv_once_and_releases(controller: Path, monkeypatch
     assert all(c[2] == calls[4][2] for c in calls[5:])
     execute = calls[6]
     assert execute[3:6] == ["--timeout", "0", "--env"]
-    assert json.loads(execute[6].removeprefix("AUTOSPIRE_JOB=")) == ["x", cmd]
+    assert json.loads(execute[6].removeprefix("AUTOSPIRE_JOB=")) == {"ref": "x", "command": cmd, "storage": None}
     journal, = (controller / ".local/runs/train").glob("*/events.jsonl")
     assert json.loads(journal.read_text())["round"] == 1
     row, = RunStore(journal.parent.parent).list_runs()
     assert row["latest_round"] == 1
     assert not (controller / ".venv").exists()
+
+
+def test_streamed_evaluations_ignore_field_order_and_pass_other_output_through(
+    controller: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    restored = json.dumps({
+        "type": "rloo_evaluation_restored", "round": 32, "character": "Ironclad", "verified_terminal_runs": 4, "wins": 1,
+    }, sort_keys=True, separators=(",", ":"))
+    completed = json.dumps({
+        "type": "rloo_evaluation", "round": 32, "character": "Silent", "verified_terminal_runs": 2, "wins": 2,
+    }, separators=(",", ":"))
+    lines = [restored, '{"type":"rloo_evaluation",', '{"message":"rloo_evaluation"}', "still running", completed]
+    monkeypatch.setenv("EVENTS", "\n".join(lines))
+    assert cli.main(["--session", "mine", "resume", "R1"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["Setup done", *lines]
+    journal, = (controller / ".local/runs/train").glob("*/events.jsonl")
+    assert journal.read_text().splitlines() == [restored, completed]
+    key = journal.parent.name
+    series = RunStore(journal.parent.parent).get_series([key])[key]
+    assert series["eval_steps"] == [32]
+    assert series["eval_metrics"]["eval/win_rate"] == [0.5]
 
 
 @pytest.mark.parametrize("action", ["drivemount", "exec"])
@@ -129,18 +177,93 @@ def test_keep_session_still_releases_if_drivemount_fails(controller: Path, monke
     assert [c[0] for c in commands(controller)] == ["new", "drivemount", "stop"]
 
 
-def test_remote_storage_skips_drivemount_and_forwards_s3_env(
-    controller: Path, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("storage", ["/content/drive/MyDrive/Team A's archive", "s3://bucket/team /", "s3://bucket/ /"])
+def test_keep_session_reuse_hint_preserves_the_selected_storage(
+    controller: Path, capsys: pytest.CaptureFixture[str], storage: str,
 ) -> None:
-    monkeypatch.setenv("AUTOSPIRE_S3_ENDPOINT", "https://example.r2.cloudflarestorage.com")
-    monkeypatch.setenv("AUTOSPIRE_S3_REGION", "auto")
-    assert cli.main(["--gpu", "L4", "--storage", "s3://autospire", "resume", "R1"]) == 0
+    assert cli.main(["--storage", storage, "--gpu", "L4", "--keep-session", "storage", "ls"]) == 0
+    hint, = (line for line in capsys.readouterr().err.splitlines() if line.startswith("Reuse:"))
+    reuse = shlex.split(hint)[1:-1]
+    assert reuse == ["autospire", "--session", commands(controller)[0][2], "--storage", storage]
+    assert cli.main([*reuse[1:], "storage", "rm", "R1", "--yes"]) == 0
+    jobs = [json.loads(c[6].removeprefix("AUTOSPIRE_JOB=")) for c in commands(controller) if c[0] == "exec"]
+    assert [job["storage"] for job in jobs] == [storage, storage]
+
+
+@pytest.mark.parametrize("device", [["--session", "mine"], ["--gpu", "L4"]])
+@pytest.mark.parametrize("source", ["environment", "explicit", "forwarded"])
+def test_drive_storage_preserves_the_delete_target(
+    controller: Path, monkeypatch: pytest.MonkeyPatch, device: list[str], source: str,
+) -> None:
+    storage = "/content/drive/MyDrive/Team A"
+    monkeypatch.setenv("AUTOSPIRE_STORAGE", storage if source == "environment" else "s3://other-bucket")
+    monkeypatch.setenv("AUTOSPIRE_S3_SECRET_ACCESS_KEY", "placeholder-secret")
+    options = {
+        "environment": [],
+        "explicit": ["--storage", storage],
+        "forwarded": ["--", "--config", "cfg.yaml", f"--storage={storage}"],
+    }[source]
+    action = ["storage", "rm", "R1", "--yes"]
+    assert cli.main([*device, *options, *action]) == 0
     calls = commands(controller)
-    assert [c[0] for c in calls] == ["new", "exec", "stop"]
-    exec_call = calls[1]
-    assert "AUTOSPIRE_STORAGE=s3://autospire" in exec_call
-    assert "AUTOSPIRE_S3_ENDPOINT=https://example.r2.cloudflarestorage.com" in exec_call
-    assert "AUTOSPIRE_S3_REGION=auto" in exec_call
+    assert [c[0] for c in calls] == (["exec"] if device[0] == "--session" else ["new", "drivemount", "exec", "stop"])
+    execute = next(call for call in calls if call[0] == "exec")
+    job = json.loads(execute[6].removeprefix("AUTOSPIRE_JOB="))
+    assert job["storage"] == storage
+    assert job["command"] == (["--config", "cfg.yaml", *action] if source == "forwarded" else action)
+    assert "placeholder-secret" not in str(calls)
+
+
+@pytest.mark.parametrize("device", [["-s", "mine"], ["--gpu", "L4"]])
+def test_remote_storage_skips_drivemount_and_forwards_s3_settings_privately(
+    controller: Path, monkeypatch: pytest.MonkeyPatch, device: list[str], capsys: pytest.CaptureFixture[str],
+) -> None:
+    settings = {
+        "AUTOSPIRE_S3_ENDPOINT": "https://example.invalid",
+        "AUTOSPIRE_S3_REGION": "us-east-1",
+        "AUTOSPIRE_S3_ACCESS_KEY_ID": "placeholder-id",
+        "AUTOSPIRE_S3_SECRET_ACCESS_KEY": "placeholder-secret; $HOME '",
+    }
+    for key, value in settings.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("AUTOSPIRE_S3_UNRELATED", "private")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "ambient")
+    storage = "s3://autospire/team/training /"
+    assert cli.main([*device, "--storage", storage, "resume", "R1"]) == 0
+    calls = commands(controller)
+    steps = ["exec", "upload", "exec"]
+    assert [c[0] for c in calls] == (steps if device[0] == "-s" else ["new", *steps, "stop"])
+    setup, upload, execute = [call for call in calls if call[0] in ("exec", "upload")]
+    assert setup[2] == upload[2] == execute[2]
+    assert not Path(upload[-2]).exists()
+    assert not list((controller / "vm").iterdir())
+    assert json.loads((controller / "received").read_text()) == settings
+    job = json.loads(execute[6].removeprefix("AUTOSPIRE_JOB="))
+    assert job["storage"] == storage and job["command"] == ["resume", "R1"]
+    history = (controller / "history").read_text()
+    captured = capsys.readouterr()
+    for value in settings.values():
+        assert value not in str(calls) + history + captured.out + captured.err
+
+
+@pytest.mark.parametrize("fail", ["upload", "exec"])
+def test_failure_removes_staged_settings_on_borrowed_vm(
+    controller: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], fail: str,
+) -> None:
+    monkeypatch.setenv("FAIL", fail)
+    monkeypatch.setenv("AUTOSPIRE_S3_SECRET_ACCESS_KEY", "placeholder-secret")
+    args = ["--session", "mine", "--storage", "s3://bucket", "train", "R1"]
+    assert cli.main(args) == 4
+    output = capfd.readouterr()
+    assert "fake-stdout-token" not in output.out + output.err
+    assert "fake-stderr-token" not in output.out + output.err
+    if fail == "upload":
+        assert output.err.strip() == "colab upload failed (exit 4)"
+    calls = commands(controller)
+    assert not any(c[0] == "stop" for c in calls)
+    assert not Path(next(c for c in calls if c[0] == "upload")[-2]).exists()
+    assert not list((controller / "vm").iterdir())
+    assert "placeholder-secret" not in str(calls) + (controller / "history").read_text()
 
 
 def test_dotenv_loaded_without_overriding_existing_env(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -155,10 +278,12 @@ def test_dotenv_loaded_without_overriding_existing_env(controller: Path, monkeyp
     try:
         assert cli.main(["--gpu", "L4", "resume", "R1"]) == 0
         calls = commands(controller)
-        assert [c[0] for c in calls] == ["new", "exec", "stop"]
-        assert "AUTOSPIRE_STORAGE=s3://autospire" in calls[1]
-        assert "AUTOSPIRE_S3_ENDPOINT=https://example.r2.cloudflarestorage.com" in calls[1]
-        assert "AUTOSPIRE_S3_REGION=us-east-1" in calls[1]
+        assert [c[0] for c in calls] == ["new", "exec", "upload", "exec", "stop"]
+        assert json.loads(calls[3][6].removeprefix("AUTOSPIRE_JOB="))["storage"] == "s3://autospire"
+        assert json.loads((controller / "received").read_text()) == {
+            "AUTOSPIRE_S3_ENDPOINT": "https://example.r2.cloudflarestorage.com",
+            "AUTOSPIRE_S3_REGION": "us-east-1",
+        }
     finally:
         os.environ.pop("AUTOSPIRE_STORAGE", None)
         os.environ.pop("AUTOSPIRE_S3_ENDPOINT", None)
@@ -240,6 +365,8 @@ def test_exhausted_gpu_requests_exit_without_starting_locally(controller: Path, 
     ["--gpu", "A100:bad"], ["--gpu", "L4:high-mem"], ["--session", "s", "--gpu", "L4"], ["--session", ""],
     ["--session", "s", "--keep-session"], ["--gpu", "local", "--keep-session"],
     ["--request-timeout", "nan"], ["--max-retries", "0"], ["--retry-delay", "-1"], ["--retry-delay", "nan"],
+    ["--gpu", "L4", "--storage", "s3://"], ["--gpu", "L4", "--storage", "s3:///prefix"],
+    ["--gpu", "L4", "--storage", ""], ["--session", "mine", "--storage", "   "],
 ])
 def test_invalid_allocations_never_touch_colab(controller: Path, args: list[str]) -> None:
     with pytest.raises(SystemExit):
@@ -256,51 +383,82 @@ def test_missing_colab_exits_without_starting_locally(monkeypatch: pytest.Monkey
     local.assert_not_called()
 
 
-def test_local_cli_takes_over_after_one_setup(controller: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("storage", [None, "s3://bucket/team", "s3://bucket/team /", "s3://bucket/ /", "/mnt/team drive"])
+def test_local_cli_takes_over_after_one_setup(controller: Path, monkeypatch: pytest.MonkeyPatch, storage: str | None) -> None:
     monkeypatch.chdir(controller)
     monkeypatch.setenv("COLAB_CLI_REQUEST_TIMEOUT", "unused")
     monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
+    monkeypatch.setenv("AUTOSPIRE_S3_SECRET_ACCESS_KEY", "placeholder-secret")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "placeholder-id")
     run = Mock()
     execute = Mock(side_effect=SystemExit(0))
     monkeypatch.setattr(launcher.subprocess, "run", run)
     monkeypatch.setattr(launcher.os, "execv", execute)
+    action = ["storage", "rm", "R", "--yes"] if storage else ["resume", "R"]
+    args = ["--storage", storage, *action] if storage else action
     with pytest.raises(SystemExit) as result:
-        cli.main(["--gpu", "local", "resume", "R"])
+        cli.main(["--gpu", "local", *args])
     assert result.value.code == 0
-    run.assert_called_once_with(["bash", "scripts/prepare_colab.sh", "local"], cwd=controller, check=True)
-    execute.assert_called_once_with(".venv/bin/autospire", ["autospire", "resume", "R"])
+    run.assert_called_once()
+    assert run.call_args.args[0] == ["bash", "scripts/prepare_colab.sh", "local"]
+    assert run.call_args.kwargs["cwd"] == controller and run.call_args.kwargs["check"]
+    assert "AUTOSPIRE_S3_SECRET_ACCESS_KEY" not in run.call_args.kwargs["env"]
+    assert "AWS_ACCESS_KEY_ID" not in run.call_args.kwargs["env"]
+    assert os.environ["AUTOSPIRE_S3_SECRET_ACCESS_KEY"] == "placeholder-secret"
+    execute.assert_called_once_with(".venv/bin/autospire", ["autospire", *args])
 
 
-def test_vm_requires_drive_and_uses_checked_out_cli_without_shell(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+@pytest.mark.parametrize("storage", [None, "/content/drive/MyDrive/Team A", "s3://bucket/team /", "s3://bucket/ /"])
+def test_vm_settings_only_reach_the_checked_out_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], storage: str | None,
 ) -> None:
-    monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
-    run = Mock()
+    monkeypatch.setenv("AUTOSPIRE_STORAGE", "s3://stale")
+    monkeypatch.setenv("AUTOSPIRE_S3_SECRET_ACCESS_KEY", "stale")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "stale")
+    remote = bool(storage and storage.startswith("s3://"))
+    settings_id = str(uuid4()) if remote else None
+    directory = tmp_path / f"autospire-s3-{settings_id}"
+    if remote:
+        directory.mkdir()
+        (directory / "settings.json").write_text(json.dumps({"AUTOSPIRE_S3_SECRET_ACCESS_KEY": "placeholder-secret"}))
+
+    def git(cmd: list[str], *, env: dict[str, str], **kwargs: object) -> str:
+        assert cmd[0] == "git"
+        assert not directory.exists()
+        assert not {"AUTOSPIRE_STORAGE", "AUTOSPIRE_S3_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}.intersection(env)
+        return "f00\n"
+
+    run = Mock(side_effect=git)
     monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "f00\n")
+    monkeypatch.setattr(subprocess, "check_output", git)
     cmd = ["train", "R1", "--training", "a b; $USER.yaml"]
-    with pytest.raises(RuntimeError, match="Mount Drive"):
-        run_vm("main", cmd, tmp_path)
-    run.assert_not_called()
-    (tmp_path / "drive/MyDrive").mkdir(parents=True)
+    if not remote:
+        with pytest.raises(RuntimeError, match="Mount Drive"):
+            run_vm("main", cmd, tmp_path, storage=storage)
+        run.assert_not_called()
+        (tmp_path / "drive/MyDrive").mkdir(parents=True)
     repo = tmp_path / "autospire"
     (repo / "scripts").mkdir(parents=True)
-    (repo / "scripts/prepare_colab.sh").write_text('test "$1" = cuda\n')
+    (repo / "scripts/prepare_colab.sh").write_text(
+        'set -e\ntest "$1" = cuda\ntest -z "$AUTOSPIRE_S3_SECRET_ACCESS_KEY$AUTOSPIRE_STORAGE$AWS_SESSION_TOKEN"\n'
+    )
     trainer = repo / ".venv/bin/autospire"
     trainer.parent.mkdir(parents=True)
     trainer.write_text(
         f"#!{sys.executable}\nimport json, os, sys\n"
+        f'assert os.environ.get("AUTOSPIRE_S3_SECRET_ACCESS_KEY") == {("placeholder-secret" if remote else None)!r}\n'
+        'assert "AWS_SESSION_TOKEN" not in os.environ\n'
         'print(json.dumps([sys.argv[1:],os.environ["AUTOSPIRE_REVISION"],os.environ["AUTOSPIRE_DEVICE"]]))\n'
         'sys.exit(9)\n'
     )
     trainer.chmod(0o700)
     with pytest.raises(SystemExit) as result:
-        run_vm("main", cmd, tmp_path)
+        run_vm("main", cmd, tmp_path, storage=storage, settings_id=settings_id)
     assert result.value.code == 9
     assert run.call_args_list[-2].args[0][-1] == "main"
     assert run.call_args.args[0] == ["git", "checkout", "--detach", "FETCH_HEAD"]
     args, commit, device = json.loads(capsys.readouterr().out.splitlines()[-1])
-    assert args == ["--storage", str(tmp_path / "drive/MyDrive/AutoSpire"), *cmd]
+    assert args == ["--storage", storage or str(tmp_path / "drive/MyDrive/AutoSpire"), *cmd]
     assert commit == "f00" and device == "cuda"
 
 

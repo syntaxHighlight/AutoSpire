@@ -69,9 +69,12 @@ class StorageLocation:
     def display(self) -> str:
         if self.kind == "s3":
             assert self.bucket is not None
-            return f"s3://{self.bucket}/{self.prefix}" if self.prefix else f"s3://{self.bucket}"
-        assert self.path is not None
-        return str(self.path)
+            root = f"s3://{self.bucket}/{self.prefix}" if self.prefix else f"s3://{self.bucket}"
+        else:
+            assert self.path is not None
+            root = str(self.path)
+        # Keep a trailing space inside the last path component when this value is reused.
+        return f"{root}/" if root[-1].isspace() else root
 
 
 def parse_storage(value: str | Path | None) -> StorageLocation | None:
@@ -81,7 +84,7 @@ def parse_storage(value: str | Path | None) -> StorageLocation | None:
     if not raw:
         return None
     if raw.startswith("s3://"):
-        remainder = raw.removeprefix("s3://").strip("/")
+        remainder = raw.removeprefix("s3://")
         bucket, _, prefix = remainder.partition("/")
         prefix = prefix.strip("/")
         if not bucket or not _S3_BUCKET_RE.fullmatch(bucket):
