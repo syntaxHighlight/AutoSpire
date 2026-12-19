@@ -3,11 +3,11 @@ import sys
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from autospire.bench_online import format_run_summary, summarize_online
+from autospire.bench_online import format_ab_summary, format_run_summary, summarize_online
 
 pytestmark = pytest.mark.slow
 
@@ -283,6 +283,66 @@ def test_drain_excluded_but_still_validated(tmp_path: Path) -> None:
         summarize_online(tmp_path, 1, 1)
 
 
+def test_ab_requires_same_measured_window_and_group_size(tmp_path: Path) -> None:
+    _run(tmp_path)
+    base = summarize_online(tmp_path, 1, 0)
+    shifted = summarize_online(tmp_path, 0, 1)
+    assert base["opening_sha256"] == shifted["opening_sha256"]
+    assert base["measured_rounds"] == shifted["measured_rounds"] == 2
+    assert base["committed_policy_decisions"] != shifted["committed_policy_decisions"]
+    for candidate in (shifted, summarize_online(tmp_path, 1, 1), summarize_online(tmp_path, 0, 0)):
+        with pytest.raises(ValueError, match="window"):
+            format_ab_summary("base", base, "candidate", candidate)
+    for field in ("group_size", "groups_per_round"):
+        different_group = {**base, "configuration": {**base["configuration"], field: 4}}
+        with pytest.raises(ValueError, match=field):
+            format_ab_summary("base", base, "candidate", different_group)
+    stale = {**base, "measured_rounds": 1}
+    with pytest.raises(ValueError, match="window"):
+        format_ab_summary("base", stale, "candidate", stale)
+    with pytest.raises(ValueError, match="opening"):
+        format_ab_summary("base", base, "candidate", {**base, "opening_sha256": "different"})
+    with pytest.raises(ValueError, match="opening"):
+        format_ab_summary("base", {**base, "opening_sha256": None}, "candidate", {**base, "opening_sha256": None})
+    full_run = {"window": {"utilization.gpu": 95}}
+    with pytest.raises(ValueError, match="GPU"):
+        format_ab_summary("base", base, "candidate", base, full_run, full_run)
+
+
+@pytest.mark.parametrize("flags", [[], ["--gpu-telemetry"]])
+def test_environment_telemetry_uses_one_benchmark_window(tmp_path, monkeypatch, flags):
+    from autospire import bench_gpu, benchmark
+
+    monkeypatch.setenv("AUTOSPIRE_GPU_TELEMETRY", "1")
+    monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
+    samples = {"fields": ["utilization.gpu"], "samples": [[1, 99], [3, 12], [5, 90]]}
+    monitor = Mock(return_value=nullcontext(samples))
+    monkeypatch.setattr(bench_gpu, "monitor_gpu", monitor)
+    monkeypatch.setattr(bench_gpu, "perf_counter", iter([0, 2, 2, 4, 4, 6]).__next__)
+    configured = benchmark.online.train_configured_online
+
+    class TrainingStarted(Exception):
+        pass
+
+    # Enter the actual training contexts to detect a second monitor, then replace game execution.
+    monkeypatch.setattr(benchmark.online, "_round_json_writer", Mock(side_effect=TrainingStarted))
+
+    async def train(model, config, root, *, emit):
+        with pytest.raises(TrainingStarted):
+            await configured(model, config, root, emit=emit)
+        for event in _run(root):
+            emit(event)
+
+    monkeypatch.setattr(benchmark.online, "train_configured_online", train)
+    root = tmp_path / "online"
+    benchmark.main(["online", str(root), "--rounds", "3", "--warmup", "1", "--drain", "1", *flags])
+    monitor.assert_called_once()
+    gpu = json.loads((root / "gpu-summary.json").read_bytes())
+    bench = json.loads((root / "benchmark.json").read_bytes())
+    assert gpu["window"] == {"samples": 1, "utilization.gpu": 12}
+    assert "gpu_util" in format_ab_summary("a", bench, "b", bench, gpu, gpu)
+
+
 def test_visible_summary_and_nonoverlapping_update_clock(tmp_path: Path) -> None:
     events = _run(tmp_path)
     for event in (e for e in events if e["type"] == "rloo_round_committed"):
@@ -351,6 +411,7 @@ def test_autospire_bench_summarize_ab(tmp_path: Path, capsys: pytest.CaptureFixt
     cand_dir.mkdir()
     base = {
         "opening_sha256": "abcdef0123456789",
+        "configuration": {"group_size": 2, "groups_per_round": 1, "rounds": 10},
         "measured_rounds": 6, "warmup_rounds": 3, "drain_rounds": 1,
         "committed_policy_decisions_per_second": 1500.0,
         "update_decisions_per_second": 1600.0,

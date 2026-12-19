@@ -262,9 +262,9 @@ def test_archived_ab_comparison_with_and_without_events(tmp_path: Path) -> None:
         root = tmp_path / "ab" / side
         root.mkdir(parents=True)
         (root / "benchmark.json").write_text(json.dumps({
-            "configuration": {"rounds": 1},
+            "configuration": {"rounds": 1, "group_size": 4, "groups_per_round": 2},
             "rounds": [{"round": 1, "round_peak_active_bytes": 3 * 1024**3, "mean_progress": 0.3}],
-            "measured_rounds": 1, "capture_decisions_per_second": 1200,
+            "warmup_rounds": 0, "drain_rounds": 0, "measured_rounds": 1, "capture_decisions_per_second": 1200,
         }))
     _write_events(tmp_path / "ab/cand/events.jsonl", [_sample_round(1)])
     store = RunStore(tmp_path)
@@ -272,6 +272,10 @@ def test_archived_ab_comparison_with_and_without_events(tmp_path: Path) -> None:
     assert set(runs) == {"ab/base", "ab/cand"}
     assert not runs["ab/base"]["active"]
     assert runs["ab/cand"]["benchmark"]["capture_decisions_per_second"] == 1200
+    for row in runs.values():
+        bench = row["benchmark"]
+        assert (bench["warmup_rounds"], bench["measured_rounds"], bench["drain_rounds"]) == (0, 1, 0)
+        assert (bench["groups_per_round"], bench["group_size"]) == (2, 4)
     (tmp_path / "ab/base/gpu-summary.json").write_text('{"window":{"utilization.gpu":84.2}}')
     assert next(r for r in store.list_runs() if r["id"] == "ab/base")["gpu"]["utilization.gpu"] == 84.2
     series = store.get_series(list(runs))
@@ -289,6 +293,57 @@ def test_standalone_eval_uses_checkpoint_round(tmp_path: Path) -> None:
     assert row["latest_round"] == 32
     assert row["round_count"] == 0
     assert row["latest_eval_by_char"]["铁甲战士"]["win_rate"] == 0.25
+
+
+def test_partial_evaluation_survives_restore_replay_and_restart(tmp_path: Path) -> None:
+    from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
+
+    path = tmp_path / "resume/events.jsonl"
+    start = {"type": "rloo_started", "completed_rounds": 32, "rounds": 128}
+    restored = {
+        "type": "rloo_evaluation_restored", "round": 32, "character": "Ironclad", "target_ascension": 2,
+        "verified_terminal_runs": 4, "known_scores": 2, "wins": 1, "act1_boss_wins": 1,
+        "mean_floors_reached": 10, "mean_remaining_progress": 0.2,
+    }
+    completed = {
+        "type": "rloo_evaluation", "round": 32, "character": "Silent", "ascension": 1,
+        "verified_terminal_runs": 2, "known_scores": 1, "wins": 2, "act1_boss_wins": 1,
+        "mean_floors_reached": 40, "mean_remaining_progress": 0.8,
+    }
+    # A new workspace has the checkpoint receipt, but none of the original session's events.
+    _write_events(path, [ev for ev in (start, restored) if ev["type"] not in TRANSIENT_TRAINING_EVENT_TYPES])
+    store = RunStore(tmp_path)
+    assert store.list_runs()[0]["latest_eval_by_char"]["铁甲战士"]["ascension"] == 2
+    _write_events(path, [start, restored, completed, restored, completed], append=True)
+    result = store.get_series(["resume"])["resume"]
+    assert result["eval_steps"] == [32]
+    assert result["eval_metrics"] == {
+        "eval/win_rate": [0.5], "eval/act1_boss_win_rate": [pytest.approx(2 / 3)],
+        "eval/mean_floors": [20], "eval/mean_progress": [pytest.approx(0.4)],
+    }
+    assert all(char["steps"] == [32] for char in result["eval_chars"].values())
+    # Replaying a receipt from the previous panel must not erase the current one.
+    next_panel = {**restored, "round": 64, "mean_floors_reached": 25}
+    _write_events(path, [_sample_round(64), next_panel, restored], append=True)
+    result = store.get_series(["resume"])["resume"]
+    assert result["eval_steps"] == [32, 64]
+    assert result["eval_chars"]["铁甲战士"]["steps"] == [32, 64]
+    assert result["latest_eval_by_char"]["铁甲战士"]["round"] == 64
+    assert store.list_runs()[0]["latest_eval"] == {"round": 64, "mean_floors": 25}
+    assert RunStore(tmp_path).get_series(["resume"])["resume"] == result
+    _write_events(path, [start, restored], append=True)
+    assert store.get_series(["resume"])["resume"]["eval_steps"] == [32]
+    assert store.list_runs()[0]["latest_eval"] == {"round": 32, "mean_floors": 20}
+
+
+def test_single_target_restored_evaluation_replaces_the_whole_result(tmp_path: Path) -> None:
+    path = tmp_path / "solo/events.jsonl"
+    restored = {"type": "rloo_evaluation_restored", "round": 5, "verified_terminal_runs": 3, "wins": 2}
+    _write_events(path, [restored, restored])
+    store = RunStore(tmp_path)
+    assert store.get_series(["solo"])["solo"]["eval_metrics"]["eval/win_rate"] == [pytest.approx(2 / 3)]
+    _write_events(path, [{**restored, "type": "rloo_evaluation", "verified_terminal_runs": 0, "wins": 0}], append=True)
+    assert store.get_series(["solo"])["solo"]["eval_metrics"]["eval/win_rate"] == [None]
 
 
 def test_rollback_rounds_truncate_abandoned_branch(tmp_path: Path) -> None:

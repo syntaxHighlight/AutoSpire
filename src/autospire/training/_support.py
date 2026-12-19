@@ -17,7 +17,7 @@ from autospire.config import integer
 from autospire.json_types import JSONObject, JSONValue
 from autospire.training.checkpoint import _sync_directory, verify_checkpoint_tensors
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
-from kernels.torch_device import cuda_active
+from kernels.torch_device import cuda_active, default_device
 
 _MIB = 1024 * 1024
 _EMA_PREFIX = "scene_encoder_ema."
@@ -71,52 +71,61 @@ _round_peak_bytes = 0
 
 
 def memory_active() -> int:
-    return int(torch.cuda.memory_allocated()) if cuda_active() else 0
+    device = default_device()
+    return int(torch.cuda.memory_allocated(device)) if device.type == "cuda" else 0
 
 
 def memory_cache() -> int:
-    return int(torch.cuda.memory_reserved()) if cuda_active() else 0
+    device = default_device()
+    return int(torch.cuda.memory_reserved(device)) if device.type == "cuda" else 0
 
 
 def memory_peak() -> int:
-    if not cuda_active():
+    device = default_device()
+    if device.type != "cuda":
         return 0
-    return max(_round_peak_bytes, int(torch.cuda.max_memory_allocated()))
+    return max(_round_peak_bytes, int(torch.cuda.max_memory_allocated(device)))
 
 
 def reset_memory_peak() -> None:
     global _round_peak_bytes
     _round_peak_bytes = 0
-    if cuda_active():
-        torch.cuda.reset_peak_memory_stats()
+    device = default_device()
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
 
 
 def sample_memory_peak() -> int:
     """Return current CUDA peak bytes, preserve round-wide peak, and reset peak stats."""
     global _round_peak_bytes
-    if not cuda_active():
+    device = default_device()
+    if device.type != "cuda":
         return 0
-    peak = int(torch.cuda.max_memory_allocated())
+    peak = int(torch.cuda.max_memory_allocated(device))
     if peak > _round_peak_bytes:
         _round_peak_bytes = peak
-    torch.cuda.reset_peak_memory_stats()
+    torch.cuda.reset_peak_memory_stats(device)
     return peak
 
 
 def memory_alloc_retries() -> int:
-    if not cuda_active():
+    device = default_device()
+    if device.type != "cuda":
         return 0
-    return int(torch.cuda.memory_stats().get("num_alloc_retries", 0))
+    return int(torch.cuda.memory_stats(device).get("num_alloc_retries", 0))
 
 
 def memory_device_total() -> int:
-    if not cuda_active():
+    device = default_device()
+    if device.type != "cuda":
         return 0
-    return int(torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory)
+    return int(torch.cuda.get_device_properties(device).total_memory)
 
 
 @runtime_checkable
 class SceneEncoderEMA(Protocol):
+    def scene_ema_sources(self) -> dict[str, torch.Tensor]: ...
+
     def scene_ema_parameters(self) -> dict[str, torch.Tensor]: ...
 
     def load_scene_ema_parameters(self, weights: Mapping[str, torch.Tensor]) -> None: ...

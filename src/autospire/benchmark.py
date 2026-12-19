@@ -161,6 +161,7 @@ def main(
         parser.error("provide --seed in [0, 2**63) or set trainingSeed in --training")
 
     if args.mode == "online":
+        args.gpu_telemetry = args.gpu_telemetry or os.getenv("AUTOSPIRE_GPU_TELEMETRY") == "1"
         if args.concurrency is None:
             args.concurrency = integer(fields, "rolloutConcurrency") if "rolloutConcurrency" in fields else 4
         if args.batch is None:

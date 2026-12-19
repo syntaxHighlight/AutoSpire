@@ -979,19 +979,8 @@ function renderKpiStrip() {
   let html = '';
   if (primary) {
     const k = primary.kpi || {};
-    const evalChars = Object.values(primary.latest_eval_by_char || {});
-    let evalFloors = null, evalRound = null;
-    if (evalChars.length) {
-      let fSum = 0, wSum = 0;
-      for (const ec of evalChars) {
-        if (ec.mean_floors != null && ec.valid_runs > 0) {
-          fSum += ec.mean_floors * ec.valid_runs;
-          wSum += ec.valid_runs;
-          evalRound = Math.max(evalRound || 0, ec.round || 0);
-        }
-      }
-      if (wSum > 0) evalFloors = fSum / wSum;
-    }
+    const evalFloors = primary.latest_eval?.mean_floors;
+    const evalRound = primary.latest_eval?.round;
     const cards = [
       { label: '当前轮次', val: `R${primary.latest_round}`, sub: primary.target_rounds ? `目标 ${primary.target_rounds} · 用时 ${fmtDuration(k.elapsed_seconds)}` : `用时 ${fmtDuration(k.elapsed_seconds)}` },
       { label: k.terminal_runs != null ? '训练均层 · ' + k.terminal_runs + ' 终局' : '训练均层', val: fmtVal(k.mean_floors, 'num1'), sub: `本轮最高 ${fmtVal(k.max_floors, 'int')} 层` },
@@ -1018,11 +1007,14 @@ function renderBenchTable() {
   const runs = state.runs.filter(r => state.selected.includes(r.id) && Object.keys(r.benchmark).length);
   let html = '';
   if (runs.length && ['overview', 'sys'].includes(state.tab)) {
-    const mismatch = new Set(runs.map(r => r.benchmark.opening_sha256).filter(Boolean)).size > 1;
+    const fields = ['opening_sha256', 'warmup_rounds', 'measured_rounds', 'drain_rounds', 'groups_per_round', 'group_size'];
+    const mismatch = runs.length > 1 && runs.some(({benchmark: b}) =>
+      fields.some(key => b[key] == null || b[key] !== runs[0].benchmark[key]));
     const rows = runs.map(r => {
       const b = r.benchmark, g = r.gpu;
       return `<tr><td>${esc(r.name)}</td><td>${esc(String(b.opening_sha256 || '').slice(0,12))}</td>
-        <td>${fmtVal(b.measured_rounds,'int')}</td>
+        <td>${fmtVal(b.warmup_rounds,'int')} / ${fmtVal(b.measured_rounds,'int')} / ${fmtVal(b.drain_rounds,'int')}</td>
+        <td>${fmtVal(b.groups_per_round,'int')} × ${fmtVal(b.group_size,'int')}</td>
         <td>${fmtVal(b.committed_policy_decisions_per_second,'num1')}</td>
         <td>${fmtVal(b.capture_decisions_per_second,'num1')}</td>
         <td>${fmtVal(b.update_decisions_per_second,'num1')}</td>
@@ -1032,8 +1024,8 @@ function renderBenchTable() {
     }).join('');
     html = `<div class="section-card" style="overflow-x:auto">
       <div class="section-head"><div class="section-title">基准测量窗口 · 吞吐 (dec/s) 与 GPU 均值</div>
-      ${mismatch ? '开局不同，结果不可直接对照' : ''}</div>
-      <table class="eval-table"><thead><tr><th>实验</th><th>开局摘要</th><th>轮数</th><th>提交</th><th>采集</th>
+      ${mismatch ? '开局、测量窗口或组配置不同或缺失，结果不可直接对照' : ''}</div>
+      <table class="eval-table"><thead><tr><th>实验</th><th>开局摘要</th><th>预热 / 测量 / 排除尾轮</th><th>组数 × 每组局数</th><th>提交</th><th>采集</th>
       <th>更新</th><th>利用率 (%)</th><th>显存 (MiB)</th><th>功耗 (W)</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
   if (html === state.lastBenchHtml) return;

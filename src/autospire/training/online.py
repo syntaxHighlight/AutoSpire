@@ -3,11 +3,10 @@
 import asyncio
 import gc
 import json
-import os
 from collections import Counter, defaultdict, deque
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -271,9 +270,12 @@ async def train_online(
     model_path: Path, training_path: Path, experiment: Path, *, emit: Emit, debug_validation: bool = False,
     checkpoint_store: Path | CheckpointMirror | None = None, restored: CheckpointMetadata | None = None,
 ) -> None:
+    from autospire.bench_gpu import training_gpu
+
     await train_configured_online(
         ModelConfig.from_json(read_config(model_path)), TrainingConfig.from_json(read_config(training_path)),
         experiment, emit=emit, debug_validation=debug_validation, checkpoint_store=checkpoint_store, restored=restored,
+        telemetry=training_gpu(experiment),
     )
 
 
@@ -281,6 +283,7 @@ async def train_configured_online(
     model_config: ModelConfig, configuration: TrainingConfig, experiment: Path,
     *, emit: Emit, debug_validation: bool = False, checkpoint_store: Path | CheckpointMirror | None = None,
     restored: CheckpointMetadata | None = None,
+    telemetry: AbstractContextManager[Callable[[], JSONObject] | None] | None = None,
 ) -> None:
     from autospire.rollouts.recipe_collection import RecipeCollector
 
@@ -326,15 +329,10 @@ async def train_configured_online(
     )
     _configure_memory()
 
-    telemetry = nullcontext()
-    if os.getenv("AUTOSPIRE_GPU_TELEMETRY") == "1":
-        from autospire.bench_gpu import training_gpu
-
-        telemetry = training_gpu(experiment)
     notify = emit
     with (
         ExperimentLock(experiment),
-        telemetry as gpu_snapshot,
+        telemetry if telemetry is not None else nullcontext() as gpu_snapshot,
         _round_json_writer(groups_per_round) as write_evidence,
         (experiment / "events.jsonl").open("ab", buffering=0) as events,
         DeviceExecutor("autospire-learner", default_device()) as learner,

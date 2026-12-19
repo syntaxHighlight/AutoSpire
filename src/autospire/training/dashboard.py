@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from autospire.training import DASHBOARD_EVENT_TYPES
 from autospire.training._labels import character_label
 
 _GPU_FIELDS = ("utilization.gpu", "memory.used", "power.draw")
@@ -35,12 +36,7 @@ _CONFIG_FIELDS = (
 )
 
 # Byte markers checked before json.loads so ~83% of lines (rloo_group) are skipped cheaply.
-_INTERESTING_EVENT_MARKERS = (
-    b'"rloo_started"',
-    b'"rloo_round_committed"',
-    b'"rloo_evaluation"',
-    b'"rloo_checkpoint_synced"',
-)
+_INTERESTING_EVENT_MARKERS = tuple(f'"{kind}"'.encode() for kind in DASHBOARD_EVENT_TYPES)
 
 _OPTIMIZATION_FIELDS = (
     ("policy_loss", "opt/policy_loss"),
@@ -135,7 +131,7 @@ class _CharEvalEntry:
     valid: float | None = None
     wins: float | None = None
     boss_wins: float | None = None
-    boss_denom: float | None = None
+    known: float | None = None
     mean_floors: float | None = None
     max_floors: float | None = None
     progress: float | None = None
@@ -159,9 +155,8 @@ class _RunCache:
     train_char_wins: dict[str, list[float | None]] = field(default_factory=dict)
     train_char_boss: dict[str, list[float | None]] = field(default_factory=dict)
     eval_steps: list[int] = field(default_factory=list)
-    eval_step_index: dict[int, int] = field(default_factory=dict)
     eval_metrics: dict[str, list[float | None]] = field(default_factory=dict)
-    eval_char_entries: dict[int, dict[str, _CharEvalEntry]] = field(default_factory=dict)
+    eval_char_entries: dict[int, dict[str | None, _CharEvalEntry]] = field(default_factory=dict)
     eval_char_series: dict[str, dict[str, Any]] = field(default_factory=dict)
     latest_eval_by_char: dict[str, dict[str, Any]] = field(default_factory=dict)
     latest_kpi: dict[str, Any] = field(default_factory=dict)
@@ -184,7 +179,6 @@ class _RunCache:
         self.train_char_wins.clear()
         self.train_char_boss.clear()
         self.eval_steps.clear()
-        self.eval_step_index.clear()
         self.eval_metrics.clear()
         self.eval_char_entries.clear()
         self.eval_char_series.clear()
@@ -212,16 +206,20 @@ class _RunCache:
 
         self.benchmark = {
             k: _finite(data.get(k)) for k in (
-                "measured_rounds", "committed_policy_decisions_per_second",
+                "warmup_rounds", "measured_rounds", "drain_rounds", "committed_policy_decisions_per_second",
                 "capture_decisions_per_second", "update_decisions_per_second",
             )
         }
         self.benchmark["opening_sha256"] = data.get("opening_sha256")
+        config = data.get("configuration")
+        if isinstance(config, dict):
+            self.benchmark["group_size"] = _finite(config.get("group_size"))
+            self.benchmark["groups_per_round"] = _finite(config.get("groups_per_round"))
         # Online events are richer and authoritative when both files are present.
         if self.path.name == "benchmark.json":
             self.reset(stat.st_dev, stat.st_ino)
-            if isinstance(data.get("configuration"), dict):
-                self._ingest_started(data["configuration"])
+            if isinstance(config, dict):
+                self._ingest_started(config)
             rows = data.get("rounds")
             if isinstance(rows, list):
                 for row in rows:
@@ -273,7 +271,7 @@ class _RunCache:
             self._ingest_round(event)
         elif kind == "rloo_checkpoint_synced" and type(event.get("round")) is int:
             self.synced_round = event["round"]
-        elif kind == "rloo_evaluation":
+        elif kind in ("rloo_evaluation", "rloo_evaluation_restored"):
             self._ingest_evaluation(event)
 
     def _ingest_started(self, event: dict[str, Any]) -> None:
@@ -307,8 +305,8 @@ class _RunCache:
     def _char_eval_summary(step: int, entry: _CharEvalEntry) -> dict[str, Any]:
         win_rate = entry.wins / entry.valid if (entry.valid is not None and entry.valid > 0 and entry.wins is not None) else None
         boss_rate = (
-            entry.boss_wins / entry.boss_denom
-            if (entry.boss_denom is not None and entry.boss_denom > 0 and entry.boss_wins is not None)
+            entry.boss_wins / entry.known
+            if (entry.known is not None and entry.known > 0 and entry.boss_wins is not None)
             else None
         )
         return {
@@ -326,7 +324,6 @@ class _RunCache:
         ecut = bisect_left(self.eval_steps, cutoff_step)
         if ecut < len(self.eval_steps):
             for removed_step in self.eval_steps[ecut:]:
-                self.eval_step_index.pop(removed_step, None)
                 self.eval_char_entries.pop(removed_step, None)
             del self.eval_steps[ecut:]
             for series in self.eval_metrics.values():
@@ -498,14 +495,13 @@ class _RunCache:
         }
 
     def _ensure_eval_slot(self, step: int) -> int:
-        slot = self.eval_step_index.get(step)
-        if slot is not None:
+        # A receipt can be replayed after newer results. Only training restarts truncate history.
+        slot = bisect_left(self.eval_steps, step)
+        if slot < len(self.eval_steps) and self.eval_steps[slot] == step:
             return slot
-        slot = len(self.eval_steps)
-        self.eval_steps.append(step)
-        self.eval_step_index[step] = slot
+        self.eval_steps.insert(slot, step)
         for series in self.eval_metrics.values():
-            series.append(None)
+            series.insert(slot, None)
         return slot
 
     def _set_eval_metric(self, key: str, slot: int, value: float | None) -> None:
@@ -533,15 +529,17 @@ class _RunCache:
                 if entry.wins is not None:
                     wins += entry.wins
                     has_wins = True
+            # Progress, floors and bosses are only recorded for runs with known milestones.
+            if entry.known is not None and entry.known > 0:
                 if entry.mean_floors is not None:
-                    floor_weight += entry.valid
-                    floor_sum += entry.mean_floors * entry.valid
+                    floor_weight += entry.known
+                    floor_sum += entry.mean_floors * entry.known
                 if entry.progress is not None:
-                    progress_weight += entry.valid
-                    progress_sum += entry.progress * entry.valid
-            if entry.boss_denom is not None and entry.boss_denom > 0 and entry.boss_wins is not None:
-                boss_denom += entry.boss_denom
-                boss_wins += entry.boss_wins
+                    progress_weight += entry.known
+                    progress_sum += entry.progress * entry.known
+                if entry.boss_wins is not None:
+                    boss_denom += entry.known
+                    boss_wins += entry.boss_wins
 
         self._set_eval_metric("eval/win_rate", slot, wins / valid if (valid > 0 and has_wins) else None)
         self._set_eval_metric("eval/mean_floors", slot, floor_sum / floor_weight if floor_weight > 0 else None)
@@ -552,69 +550,45 @@ class _RunCache:
         step = event.get("round")
         if type(step) is not int:
             return
-        if self.eval_steps and step < self.eval_steps[-1]:
-            self._truncate_evals_from(step + 1)
-        slot = self._ensure_eval_slot(step)
         valid = _finite(event.get("verified_terminal_runs"))
-        wins = _finite(event.get("wins"))
-        boss = _finite(event.get("act1_boss_wins"))
         known = _finite(event.get("known_scores"))
-        boss_denom = known if known is not None else valid
-        mean_floors = _finite(event.get("mean_floors_reached"))
-        max_floors = _finite(event.get("max_floors_reached"))
-        progress = _finite(event.get("mean_remaining_progress"))
         character = event.get("character")
-
-        if isinstance(character, str):
-            label = character_label(character)
-            ascension = _finite(event.get("ascension"))
-            if ascension is None:
-                ascension = _finite(event.get("target_ascension"))
-            entry = _CharEvalEntry(
-                valid=valid,
-                wins=wins,
-                boss_wins=boss,
-                boss_denom=boss_denom,
-                mean_floors=mean_floors,
-                max_floors=max_floors,
-                progress=progress,
-                ascension=ascension,
-            )
-            self.eval_char_entries.setdefault(step, {})[label] = entry
-            summary = self._char_eval_summary(step, entry)
-            self.latest_eval_by_char[label] = summary
-
-            cs = self.eval_char_series.setdefault(
-                label, {"steps": [], "floors": [], "win_rate": [], "boss_rate": [], "ascension": []},
-            )
-            if cs["steps"] and cs["steps"][-1] == step:
-                cs["floors"][-1] = mean_floors
-                cs["win_rate"][-1] = summary["win_rate"]
-                cs["boss_rate"][-1] = summary["boss_rate"]
-                cs["ascension"][-1] = ascension
-            else:
-                if cs["steps"] and step < cs["steps"][-1]:
-                    ccut = bisect_left(cs["steps"], step)
-                    for field_name in ("steps", "floors", "win_rate", "boss_rate", "ascension"):
-                        del cs[field_name][ccut:]
-                cs["steps"].append(step)
-                cs["floors"].append(mean_floors)
-                cs["win_rate"].append(summary["win_rate"])
-                cs["boss_rate"].append(summary["boss_rate"])
-                cs["ascension"].append(ascension)
-
-            self._recompute_eval_aggregate(step, slot)
+        label = character_label(character) if isinstance(character, str) else None
+        ascension = _finite(event.get("ascension"))
+        entry = _CharEvalEntry(
+            valid=valid,
+            wins=_finite(event.get("wins")),
+            boss_wins=_finite(event.get("act1_boss_wins")),
+            known=known if known is not None else valid,
+            mean_floors=_finite(event.get("mean_floors_reached")),
+            max_floors=_finite(event.get("max_floors_reached")),
+            progress=_finite(event.get("mean_remaining_progress")),
+            ascension=ascension if ascension is not None else _finite(event.get("target_ascension")),
+        )
+        entries = self.eval_char_entries.setdefault(step, {})
+        if entries.get(label) == entry:
+            return
+        entries[label] = entry
+        self._recompute_eval_aggregate(step, self._ensure_eval_slot(step))
+        if label is None:
             return
 
-        # Direct aggregate evaluation event (single-character runs)
-        if valid is not None and valid > 0 and wins is not None:
-            self._set_eval_metric("eval/win_rate", slot, wins / valid)
-        if mean_floors is not None:
-            self._set_eval_metric("eval/mean_floors", slot, mean_floors)
-        if boss_denom is not None and boss_denom > 0 and boss is not None:
-            self._set_eval_metric("eval/act1_boss_win_rate", slot, boss / boss_denom)
-        if progress is not None:
-            self._set_eval_metric("eval/mean_progress", slot, progress)
+        summary = self._char_eval_summary(step, entry)
+        cs = self.eval_char_series.setdefault(
+            label, {"steps": [], "floors": [], "win_rate": [], "boss_rate": [], "ascension": []},
+        )
+        index = bisect_left(cs["steps"], step)
+        replace = index < len(cs["steps"]) and cs["steps"][index] == step
+        for key, value in (
+            ("steps", step), ("floors", entry.mean_floors), ("win_rate", summary["win_rate"]),
+            ("boss_rate", summary["boss_rate"]), ("ascension", entry.ascension),
+        ):
+            if replace:
+                cs[key][index] = value
+            else:
+                cs[key].insert(index, value)
+        if step == cs["steps"][-1]:
+            self.latest_eval_by_char[label] = summary
 
     def summary_payload(self, now: float) -> dict[str, Any]:
         return {
@@ -633,6 +607,9 @@ class _RunCache:
             "file_bytes": self.size,
             "config": self.config,
             "kpi": self.latest_kpi,
+            "latest_eval": {
+                "round": self.eval_steps[-1], "mean_floors": self.eval_metrics["eval/mean_floors"][-1],
+            } if self.eval_steps else None,
             "latest_eval_by_char": self.latest_eval_by_char,
         }
 

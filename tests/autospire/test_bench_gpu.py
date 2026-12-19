@@ -1,8 +1,82 @@
-import pytest
+from io import StringIO
+from types import SimpleNamespace
+from unittest.mock import Mock
 
-from autospire.bench_gpu import analyze, coverage, utilization
+import pytest
+import torch
+
+from autospire.bench_gpu import analyze, coverage, monitor_gpu, training_gpu, utilization
+from autospire.training import _support
 
 pytestmark = pytest.mark.slow
+
+
+@pytest.mark.parametrize(("device", "prefix"), [("cuda:1", ""), ("cuda", "GPU-")])
+def test_monitor_uses_cuda_device_uuid_after_visible_device_remapping(monkeypatch, device, prefix):
+    uuid = "12345678-abcd-4321-9876-abcdef123456"
+    monkeypatch.setenv("AUTOSPIRE_DEVICE", device)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "7,3")
+    properties = Mock(return_value=SimpleNamespace(uuid=prefix + uuid))
+    monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
+    process = Mock(stdout=StringIO("53, N/A, 76.1, 1024, 1500\n"))
+    launch = Mock(return_value=process)
+    monkeypatch.setattr("autospire.bench_gpu.subprocess.Popen", launch)
+    with monitor_gpu() as gpu:
+        pass
+    properties.assert_called_once_with(torch.device(device))
+    command = launch.call_args.args[0]
+    assert command[command.index("-i") + 1] == "GPU-" + uuid
+    assert gpu["samples"][0][1:] == [53, None, 76.1, 1024, 1500]
+
+
+@pytest.mark.parametrize(("device", "uuid"), [("cpu", None), ("cuda:1", None), ("cuda:1", "MIG-unavailable")])
+def test_monitor_refuses_to_sample_an_unrelated_gpu(monkeypatch, device, uuid):
+    monkeypatch.setenv("AUTOSPIRE_DEVICE", device)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _: SimpleNamespace(uuid=uuid))
+    monkeypatch.setattr("autospire.bench_gpu.subprocess.Popen", lambda *_a, **_kw: pytest.fail("unidentified GPU"))
+    with pytest.raises(RuntimeError, match="telemetry"), monitor_gpu():
+        pytest.fail("unmeasurable telemetry")
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError("nvidia-smi"), RuntimeError("missing UUID")])
+def test_automatic_training_telemetry_can_be_unavailable(monkeypatch, tmp_path, failure):
+    monkeypatch.setenv("AUTOSPIRE_DEVICE", "cuda:1")
+    monkeypatch.setenv("AUTOSPIRE_REVISION", "stub")
+    monkeypatch.delenv("AUTOSPIRE_GPU_TELEMETRY", raising=False)
+    monitor = Mock(side_effect=failure)
+    monkeypatch.setattr("autospire.bench_gpu.monitor_gpu", monitor)
+    with pytest.warns(RuntimeWarning, match="GPU telemetry"), training_gpu(tmp_path) as snapshot:
+        assert snapshot is None
+    assert not (tmp_path / "gpu-summary.json").exists()
+    monkeypatch.setenv("AUTOSPIRE_GPU_TELEMETRY", "1")
+    with pytest.raises(type(failure)), training_gpu(tmp_path):
+        pytest.fail("explicit monitoring must fail")
+    monkeypatch.setenv("AUTOSPIRE_GPU_TELEMETRY", "0")
+    with training_gpu(tmp_path) as snapshot:
+        assert snapshot is None
+    assert monitor.call_count == 2
+
+
+def test_memory_stats_follow_explicit_device_on_host_and_learner(monkeypatch):
+    monkeypatch.setenv("AUTOSPIRE_DEVICE", "cuda:1")
+    device = torch.device("cuda:1")
+    monkeypatch.setattr(_support, "_round_peak_bytes", 0)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda d=None: 12 if d == device else 1)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda d=None: 16 if d == device else 2)
+    peaks = iter([22, 18])
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda d=None: next(peaks) if d == device else 3)
+    monkeypatch.setattr(torch.cuda, "memory_stats", lambda d=None: {"num_alloc_retries": 7 if d == device else 4})
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda d: SimpleNamespace(total_memory=64 if d == device else 32))
+    resets = []
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", resets.append)
+    assert _support.memory_active() == 12
+    assert _support.memory_cache() == 16
+    assert _support.memory_alloc_retries() == 7
+    assert _support.memory_device_total() == 64
+    _support.reset_memory_peak()
+    assert _support.sample_memory_peak() == _support.memory_peak() == 22
+    assert resets == [device, device]
 
 
 def test_samples_overlap_once_and_preserve_unavailable_metrics():

@@ -5,28 +5,39 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import warnings
 from collections import Counter
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
 from statistics import fmean
 from threading import Thread
 from time import perf_counter
 from typing import Any
 from unittest.mock import patch
+from uuid import UUID
 
 import torch
 
 from autospire.torch_model.layers import _CudaGraphCache
 from autospire.training import online
-from kernels.torch_device import pinned_slabs
+from kernels.torch_device import default_device, pinned_slabs
 
 
 @contextmanager
 def monitor_gpu() -> Any:
+    device = default_device()
+    if device.type != "cuda":
+        raise RuntimeError(f"GPU telemetry requires CUDA training, got {device}")
+    # CUDA ordinals can be reordered by CUDA_VISIBLE_DEVICES and need not match nvidia-smi.
+    uuid = getattr(torch.cuda.get_device_properties(device), "uuid", None)
+    try:
+        gpu_id = "GPU-" + str(UUID(str(uuid).removeprefix("GPU-")))
+    except ValueError as error:
+        raise RuntimeError(f"GPU telemetry cannot identify a physical GPU for {device}") from error
     fields = ["utilization.gpu", "utilization.memory", "power.draw", "memory.used", "clocks.sm"]
     data: list[list[float | None]] = []
     process = subprocess.Popen(
-        ["nvidia-smi", "-i", "0", "--query-gpu=" + ",".join(fields), "--format=csv,noheader,nounits", "-lms", "200"],
+        ["nvidia-smi", "-i", gpu_id, "--query-gpu=" + ",".join(fields), "--format=csv,noheader,nounits", "-lms", "200"],
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -116,7 +127,9 @@ class GpuTelemetryRecorder:
 def save_gpu_summary(path: Path, data: dict[str, Any]) -> dict[str, Any]:
     gpu = data["gpu"]
     if data["rounds"]:
-        result = analyze(data, json.loads((path / "benchmark.json").read_bytes()))
+        benchmark = json.loads((path / "benchmark.json").read_bytes())
+        result = analyze(data, benchmark)
+        result["measurement"] = {k: benchmark[k] for k in ("warmup_rounds", "measured_rounds", "drain_rounds")}
     else:
         result = {}
         for trial in sorted(path.glob("trial-*.json")):
@@ -182,10 +195,25 @@ def analyze(data: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
 @contextmanager
 def training_gpu(path: Path) -> Any:
     """Consume each sample once, keeping running totals for long training sessions."""
+    setting = os.getenv("AUTOSPIRE_GPU_TELEMETRY")
+    automatic = setting is None and os.getenv("AUTOSPIRE_REVISION") and default_device().type == "cuda"
+    if setting != "1" and not automatic:
+        yield None
+        return
     totals: Counter[str] = Counter()
     counts: Counter[str] = Counter()
     count = 0
-    with monitor_gpu() as telemetry:
+    with ExitStack() as stack:
+        # Only monitor startup is optional. Never catch errors from the training body.
+        try:
+            telemetry = stack.enter_context(monitor_gpu())
+        except (OSError, RuntimeError) as error:
+            if not automatic:
+                raise
+            warnings.warn(f"GPU telemetry unavailable: {error}", RuntimeWarning, stacklevel=2)
+            yield None
+            return
+
         def snapshot() -> dict[str, Any]:
             nonlocal count
             samples = telemetry["samples"]
@@ -204,6 +232,12 @@ def training_gpu(path: Path) -> Any:
         try:
             yield snapshot
         finally:
+            stack.close()
             snapshot()
-            window = {name: totals[name] / n if n else None for name, n in counts.items()}
-            (path / "gpu-summary.json").write_text(json.dumps({"window": {"samples": count, **window}}) + "\n")
+            if count:
+                window = {name: totals[name] / n if n else None for name, n in counts.items()}
+                (path / "gpu-summary.json").write_text(json.dumps({"window": {"samples": count, **window}}) + "\n")
+        if not count:
+            if not automatic:
+                raise RuntimeError("No GPU telemetry collected")
+            warnings.warn("No GPU telemetry collected", RuntimeWarning, stacklevel=2)

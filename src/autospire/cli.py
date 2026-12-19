@@ -19,6 +19,7 @@ from uuid import uuid4
 from autospire.json_types import JSONValue
 from autospire.presets import PROJECT_CONFIG, preset_paths
 from autospire.runtime import require_free_threaded_runtime
+from autospire.training import DASHBOARD_EVENT_TYPES, TRANSIENT_TRAINING_EVENT_TYPES
 
 if TYPE_CHECKING:
     from autospire.storage import DashboardPublisher, RestoredCheckpoint, S3Backend
@@ -74,9 +75,7 @@ def _collect(args: argparse.Namespace) -> int:
 
 
 def _live_event(event: JSONValue) -> None:
-    if isinstance(event, dict) and event.get("type") in (
-        "rloo_started", "rloo_round_committed", "rloo_evaluation", "rloo_checkpoint_synced",
-    ):
+    if isinstance(event, dict) and event.get("type") in DASHBOARD_EVENT_TYPES:
         emit(event)
 
 
@@ -221,13 +220,10 @@ def _train(
     model: Path, training: Path, directory: Path, mirror: Path | CheckpointMirror | None, debug: bool, *, publisher: DashboardPublisher | None = None,
     restored: CheckpointMetadata | None = None,
 ) -> None:
-    from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
     from autospire.training.console import TrainingConsole
     from autospire.training.online import train_online
 
     json_stdout = not (sys.stdout.isatty() and sys.stderr.isatty())
-    if os.environ.get("AUTOSPIRE_REVISION") and os.environ.get("AUTOSPIRE_DEVICE") == "cuda":
-        os.environ.setdefault("AUTOSPIRE_GPU_TELEMETRY", "1")
     send = _live_event if os.environ.get("AUTOSPIRE_REVISION") else emit
     with TrainingConsole() as console:
         def report(event: JSONValue) -> None:
@@ -236,10 +232,8 @@ def _train(
                 kind = event.get("type")
                 if json_stdout and kind not in TRANSIENT_TRAINING_EVENT_TYPES:
                     send(event)
-                if publisher is not None and kind in (
-                    "rloo_started", "rloo_round_committed", "rloo_evaluation", "rloo_checkpoint_synced",
-                ):
-                    publisher.notify(force=kind in ("rloo_started", "rloo_evaluation", "rloo_checkpoint_synced"))
+                if publisher is not None and kind in DASHBOARD_EVENT_TYPES:
+                    publisher.notify(force=kind != "rloo_round_committed")
 
         asyncio.run(train_online(
             model, training, directory, emit=report, debug_validation=debug,

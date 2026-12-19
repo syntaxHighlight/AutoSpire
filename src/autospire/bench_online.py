@@ -278,6 +278,14 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
     }
 
 
+def _gpu_window(bench: Row, gpu: Row | None) -> Row:
+    if gpu is None:
+        return {}
+    if gpu.get("measurement") != {k: bench[k] for k in ("warmup_rounds", "measured_rounds", "drain_rounds")}:
+        raise ValueError("GPU telemetry does not match the benchmark window")
+    return gpu["window"]
+
+
 def format_run_summary(label: str, bench: Row, gpu_summary: Row | None = None, setup: Row | None = None) -> str:
     """Format one completed online benchmark run into a compact multi-line report."""
     env = (setup or {}).get("environment") or bench.get("environment") or {}
@@ -286,7 +294,7 @@ def format_run_summary(label: str, bench: Row, gpu_summary: Row | None = None, s
     description = f"{device} ({hardware})" if hardware else device
     mem = bench.get("memory") or {}
     vis = bench.get("critic_visible")
-    win = (gpu_summary or {}).get("window") or {}
+    win = _gpu_window(bench, gpu_summary)
     upd_gpu = (gpu_summary or {}).get("updates") or {}
     gib = 1024**3
     lines = [
@@ -335,11 +343,22 @@ def format_ab_summary(
     base_gpu: Row | None = None,
     cand_gpu: Row | None = None,
 ) -> str:
-    """Format a paired same-VM A/B comparison after checking identical opening sequences."""
-    if base_bench.get("opening_sha256") != cand_bench.get("opening_sha256"):
+    """Compare identical opening sequences, measured commit windows and group sizes."""
+    if string(base_bench, "opening_sha256") != string(cand_bench, "opening_sha256"):
         raise ValueError(
-            f"A/B opening mismatch: base={base_bench.get('opening_sha256')} != cand={cand_bench.get('opening_sha256')}"
+            f"A/B opening mismatch: base={base_bench['opening_sha256']} != cand={cand_bench['opening_sha256']}"
         )
+    base_config = json_object(base_bench.get("configuration"), "base configuration")
+    cand_config = json_object(cand_bench.get("configuration"), "candidate configuration")
+    for field, minimum in (("groups_per_round", 1), ("group_size", 2)):
+        if integer(base_config, field, minimum=minimum) != integer(cand_config, field, minimum=minimum):
+            raise ValueError(f"A/B {field} mismatch: base={base_config[field]} != cand={cand_config[field]}")
+    for field, minimum in (("warmup_rounds", 0), ("measured_rounds", 1), ("drain_rounds", 0)):
+        if integer(base_bench, field, minimum=minimum) != integer(cand_bench, field, minimum=minimum):
+            raise ValueError(f"A/B window mismatch for {field}: base={base_bench[field]} != cand={cand_bench[field]}")
+    rounds = base_bench["warmup_rounds"] + base_bench["measured_rounds"] + base_bench["drain_rounds"]
+    if any(integer(config, "rounds") != rounds for config in (base_config, cand_config)):
+        raise ValueError("A/B window inconsistent with configured rounds")
 
     def pct(old: float, new: float) -> str:
         return f"{((new - old) / old) * 100:+.1f}%" if old else "n/a"
@@ -352,8 +371,8 @@ def format_ab_summary(
         ("update_s (sum)", base_bench["update_seconds"], cand_bench["update_seconds"]),
         ("capture_s (sum)", base_bench["capture_seconds"], cand_bench["capture_seconds"]),
     ]
-    b_gpu = ((base_gpu or {}).get("window") or {}).get("utilization.gpu")
-    c_gpu = ((cand_gpu or {}).get("window") or {}).get("utilization.gpu")
+    b_gpu = _gpu_window(base_bench, base_gpu).get("utilization.gpu")
+    c_gpu = _gpu_window(cand_bench, cand_gpu).get("utilization.gpu")
     if b_gpu is not None and c_gpu is not None:
         rows.append(("gpu_util % (window)", float(b_gpu), float(c_gpu)))
 
