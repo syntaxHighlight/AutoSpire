@@ -27,9 +27,9 @@ if TYPE_CHECKING:
     from autospire.representation.recipe_steps import ActionRoutes
 
 _RELATION_IDS = validate_symbols(RELATIONS)
-SYMBOLS = (ct.c_int32 * 28)(
+SYMBOLS = (ct.c_int32 * 19)(
     SECTIONS.index("combat"), SECTIONS.index("deck"), SECTIONS.index("map_nodes"), ROLES.index("target_preview"),
-    *(RELATIONS.index(k) for k in ("map_origin", "map_child", "preview_target", "target_damage", "target_highlight")),
+    *(RELATIONS.index(k) for k in ("map_origin", "map_child", "preview_target", "target_damage")),
     *(RELATIONS.index(k) for k in sorted(OWNER_BIND_KINDS)), *(RELATIONS.index(k) for k in LEAF_FOLD_KINDS),
     OPERATIONS.index("travel"), ROLES.index("row"), ROLES.index("col"),
 )

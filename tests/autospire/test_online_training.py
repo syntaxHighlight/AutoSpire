@@ -80,7 +80,7 @@ def _decision(vocabulary_id: str, table_size: int, revision: str, index: int) ->
         entities=wire.RecipeRows(row_count=1, offsets_u32=pack("<II", 0, 1), indices_u32=pack("<I", index)),
         routes=wire.RecipeRouteDomain(actions=[
             wire.RecipeActionRoute(operation="end_turn", command_ordinal=0),
-            wire.RecipeActionRoute(operation="leave", command_ordinal=1),
+            wire.RecipeActionRoute(operation="leave_room", command_ordinal=1),
         ]),
     )
     return DecisionRecipes.from_wire(frame, revision=revision, table_size=table_size)

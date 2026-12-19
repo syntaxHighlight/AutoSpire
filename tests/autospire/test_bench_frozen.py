@@ -71,7 +71,7 @@ def test_probe_replays_real_sampler_with_synthetic_history_and_selection(monkeyp
     rows = wire.RecipeRows(row_count=2, offsets_u32=pack("<III", 0, 1, 2), indices_u32=pack("<II", 1, 2))
     initial = wire.DecisionRecipes(
         vocabulary_id="test", revision="first", entities=rows,
-        routes=wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="leave", command_ordinal=0)]),
+        routes=wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="leave_room", command_ordinal=0)]),
     )
     choice = wire.DecisionRecipes(
         vocabulary_id="test", revision="next", entities=rows,

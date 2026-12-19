@@ -177,9 +177,9 @@ def test_noncombat_retains_deck_folds_leaves_and_respects_map_depth() -> None:
         (9, 10, "map_child"),
         (10, 11, "map_child"),
         (11, 12, "map_child"),
-        (5, 4, "candidate"),
-        (4, 2, "card_group"),
-        (2, 6, "upgrade_preview"),
+        (5, 4, "selected"),
+        (4, 2, "owner"),
+        (2, 6, "effect"),
         (6, 7, "parameter"),
     )
     decision = _decision(sections, edges, routes)
@@ -196,8 +196,8 @@ def test_noncombat_retains_deck_folds_leaves_and_respects_map_depth() -> None:
         (actor.input_position(2), actor.input_position(6)),
     )
     assert {(e.source, e.target, e.kind) for e in actor.relations} == {
-        (actor.input_position(5), actor.input_position(4), "candidate"),
-        (actor.input_position(4), actor.input_position(2), "card_group"),
+        (actor.input_position(5), actor.input_position(4), "selected"),
+        (actor.input_position(4), actor.input_position(2), "owner"),
     }
     # Deck card 2 target encoding pulls its 2-level fold chain (6, 7) and 1-hop card_group(4).
     card_target = depth2.target_encoding((2,))
@@ -233,7 +233,7 @@ def test_two_level_owner_chain_assigns_non_orphaned_owner_tags_and_drops_hidden_
     edges = (
         (1, 4, "pet"),
         (4, 5, "power"),
-        (3, 6, "card_group"),
+        (3, 6, "owner"),
     )
     routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end_turn")])
     layout = scene_layout(_decision(sections, edges, routes))

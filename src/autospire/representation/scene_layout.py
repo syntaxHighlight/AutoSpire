@@ -17,21 +17,13 @@ if TYPE_CHECKING:
     from autospire.engine.native_scene import NativeScene
 
 LEAF_FOLD_KINDS = (
-    "affliction",
     "effect",
-    "enchantment",
-    "enchantment_preview",
-    "held_card",
-    "hover_card",
     "intent",
     "parameter",
-    "transform_preview",
-    "unupgraded_preview",
-    "upgrade_preview",
 )
 OWNER_BIND_KINDS = frozenset(("orb", "pet", "potion", "power", "relic"))
 _LEAF_FOLD_SET = frozenset(LEAF_FOLD_KINDS)
-_PREVIEW_EDGES = frozenset(("preview_target", "target_damage", "target_highlight"))
+_PREVIEW_EDGES = frozenset(("preview_target", "target_damage"))
 _MAP_TRAVEL_HOPS = 3
 
 

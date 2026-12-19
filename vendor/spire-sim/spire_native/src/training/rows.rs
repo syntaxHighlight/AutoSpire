@@ -284,11 +284,26 @@ impl Rows {
     }
 
     fn content(&mut self, p: &Projection, kind: &str, id: &str) -> Result<(), String> {
+        if kind == "event_option" {
+            if let Some(&sym) = p.categories.get("option").and_then(|ids| ids.get(id)) {
+                self.push(sym, 1.);
+                return Ok(());
+            }
+            if let Some((_, entry)) = id.rsplit_once(".options.") {
+                if let Some(&sym) = p.definitions.get(&format!("RELIC.{entry}")) {
+                    self.push(sym, 1.);
+                    return Ok(());
+                }
+            }
+            self.category(p, "option", id);
+            return Ok(());
+        }
         let field = match kind {
             "map_node" => "room_type",
             "displayed_variable" => "variable",
             "rest_option" => "rest",
-            "event_option" => "option",
+            "event_state" => "event_state",
+            "history_rule" if id.contains('.') => return self.symbol(&p.definitions, "def:", id),
             "reward" | "shop_item" if !id.contains('.') => kind,
             "history_rule"
             | "history_probability"
@@ -338,6 +353,23 @@ impl Rows {
                 ("displayed_variable", "names") | ("map_node", "encounter") => {
                     if let Reading::Value(Value::String(id)) = read() {
                         self.symbol(&p.definitions, "def:", id)?;
+                    }
+                }
+                ("card" | "history_rule", "enchantment" | "affliction") => {
+                    if let Reading::Value(Value::String(id)) = read() {
+                        self.symbol(&p.definitions, "def:", id)?;
+                    }
+                }
+                ("card", "rider_effect") => {
+                    if let Reading::Value(Value::String(s)) = read() {
+                        self.category(p, "rider_effect", s);
+                    }
+                }
+                ("power", "saved_card") => {
+                    if let Reading::Value(Value::Object(card)) = read() {
+                        if let Some(id) = card.get("content_id").and_then(Value::as_str) {
+                            self.symbol(&p.definitions, "def:", id)?;
+                        }
                     }
                 }
                 (_, "stats") => {
@@ -604,5 +636,66 @@ mod tests {
         e["revealed"] = json!(false);
         assert_eq!(rows.effects(&v, e.as_object().unwrap()).unwrap(), 0);
         assert_eq!(rows.offsets.len(), 9);
+    }
+
+    #[test]
+    fn resolves_enchantment_affliction_event_options_history_rule_and_saved_card() {
+        let mut v = vocabulary(&[
+            "kind:card",
+            "kind:event_option",
+            "kind:history_rule",
+            "kind:power",
+            "def:CARD.BASH",
+            "def:ENCHANTMENT.SHARP",
+            "def:AFFLICTION.BOUND",
+            "def:RELIC.SILVER_CRUCIBLE",
+            "def:POWER.NIGHTMARE_POWER",
+            "cat:option:PROCEED",
+            "cat:option:?",
+            "cat:history_rule:question_previous_shop",
+            "cat:history_rule:?",
+        ]);
+        v.categories = ["option", "history_rule"].map(String::from).into_iter().collect();
+        let mut rows = Rows::default();
+
+        let card = json!({
+            "entity_type": "card",
+            "content_id": "CARD.BASH",
+            "enchantment": "ENCHANTMENT.SHARP",
+            "affliction": "AFFLICTION.BOUND"
+        });
+        rows.entity(&v, card.as_object().unwrap()).unwrap();
+        let mut card_ids = rows.indices[rows.offsets[0] as usize..rows.offsets[1] as usize].to_vec();
+        card_ids.sort_unstable();
+        assert_eq!(card_ids, [0, 4, 5, 6]);
+
+        let neow_opt = json!({
+            "entity_type": "event_option",
+            "content_id": "NEOW.pages.INITIAL.options.SILVER_CRUCIBLE"
+        });
+        rows.entity(&v, neow_opt.as_object().unwrap()).unwrap();
+        assert_eq!(rows.indices[rows.offsets[1] as usize..rows.offsets[2] as usize], [1, 7]);
+
+        let proceed = json!({"entity_type": "event_option", "content_id": "PROCEED"});
+        rows.entity(&v, proceed.as_object().unwrap()).unwrap();
+        assert_eq!(rows.indices[rows.offsets[2] as usize..rows.offsets[3] as usize], [1, 9]);
+
+        let history_card = json!({"entity_type": "history_rule", "content_id": "CARD.BASH"});
+        rows.entity(&v, history_card.as_object().unwrap()).unwrap();
+        assert_eq!(rows.indices[rows.offsets[3] as usize..rows.offsets[4] as usize], [2, 4]);
+
+        let history_shop = json!({"entity_type": "history_rule", "content_id": "question_previous_shop"});
+        rows.entity(&v, history_shop.as_object().unwrap()).unwrap();
+        assert_eq!(rows.indices[rows.offsets[4] as usize..rows.offsets[5] as usize], [2, 11]);
+
+        let nightmare = json!({
+            "entity_type": "power",
+            "content_id": "POWER.NIGHTMARE_POWER",
+            "saved_card": {"content_id": "CARD.BASH"}
+        });
+        rows.entity(&v, nightmare.as_object().unwrap()).unwrap();
+        let mut nm_ids = rows.indices[rows.offsets[5] as usize..rows.offsets[6] as usize].to_vec();
+        nm_ids.sort_unstable();
+        assert_eq!(nm_ids, [3, 4, 8]);
     }
 }

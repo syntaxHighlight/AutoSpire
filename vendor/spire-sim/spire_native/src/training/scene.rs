@@ -4,6 +4,8 @@ pub(crate) mod ffi;
 use super::frame::Frame;
 use std::{collections::VecDeque, ops::Range};
 
+pub(crate) const FOLD_KINDS: usize = 3;
+
 #[repr(C)]
 pub(crate) struct Symbols {
     combat: u32,
@@ -14,9 +16,8 @@ pub(crate) struct Symbols {
     child: i32,
     preview_target: i32,
     damage: i32,
-    highlight: i32,
     owners: [i32; 5],
-    folds: [i32; 11],
+    folds: [i32; FOLD_KINDS],
     routes: super::routes::Symbols,
 }
 
@@ -38,7 +39,7 @@ pub(crate) struct Layout {
     pub(crate) retained: Option<Vec<i64>>,
     pub(crate) actions: Vec<i64>,
     pub(crate) graph: Graph,
-    pub(crate) fold_ids: [i32; 11],
+    pub(crate) fold_ids: [i32; FOLD_KINDS],
 }
 
 pub(crate) struct Encoding {
@@ -169,7 +170,7 @@ impl Layout {
                 hidden[a as usize] = true;
             } else if combat && k == symbols.damage {
                 hidden[b as usize] = true;
-            } else if !(combat && k == symbols.highlight) {
+            } else {
                 incoming[b as usize] += 1;
                 relations.push(edge);
             }
@@ -406,9 +407,8 @@ mod tests {
         child: 6,
         preview_target: 7,
         damage: 8,
-        highlight: 9,
         owners: [10, 11, 12, 13, 14],
-        folds: [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
+        folds: [15, 16, 17],
         routes: crate::training::routes::Symbols {
             travel: 26,
             row: 27,

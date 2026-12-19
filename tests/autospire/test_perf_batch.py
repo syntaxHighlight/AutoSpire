@@ -13,7 +13,7 @@ from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 
 def _frame() -> DecisionRecipes:
     rows = RecipeRows(1, np.array([0, 1], np.uint32), np.array([1], np.uint32), None)
-    actions = RecipeRoutes((RecipeAction("end_turn", 0, ()), RecipeAction("leave", 1, ())))
+    actions = RecipeRoutes((RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ())))
     return DecisionRecipes("scene", rows, (), (), actions)
 
 

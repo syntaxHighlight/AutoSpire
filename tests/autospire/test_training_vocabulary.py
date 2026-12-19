@@ -6,11 +6,13 @@ import pytest
 import torch
 
 from autospire.engine.mechanism_review import reviewed_effects
+from autospire.engine.native_rollout import NativeRollout
+from autospire.engine.native_rollout import install as install_rollout
 from autospire.engine.rust_session import _library_filename, _load_rust_library
 from autospire.engine.training_vocabulary import InstalledVocabulary, compile_vocabulary, native_catalog
 from autospire.recipes import DecisionRecipes, RecipeRelation
-from autospire.representation.scene_layout import scene_layout
-from autospire.representation.symbols import NATIVE_OPERATIONS
+from autospire.representation.scene_layout import LEAF_FOLD_KINDS, scene_layout
+from autospire.representation.symbols import CATEGORIES, NATIVE_OPERATIONS, OPERATIONS, RELATIONS, ROLES
 from autospire.torch_model.recipe_embedding import EntityRecipeEncoder
 from autospire.torch_model.scene_encoder import SceneEncoder
 
@@ -95,3 +97,116 @@ def test_version_extensions_and_shared_operation(installed: InstalledVocabulary)
         effect = rows.indices[rows.offsets[1]:rows.offsets[2]]
         assert {ids["effect:operation:damage"], ids["effect:trigger:" + trigger]} <= set(effect)
         assert ids["def:" + source] not in effect
+
+
+def test_tier1_enums_and_fields_avoid_unknown_fallbacks(installed: InstalledVocabulary) -> None:
+    ids = json.loads(installed.plan.payload)["ids"]
+    inv = {v: k for k, v in ids.items()}
+
+    def symbols(record: dict[str, object]) -> set[str]:
+        rows = installed.inspect(record)
+        return {inv[int(idx)] for idx in rows.indices[:int(rows.offsets[1])]}
+
+    # 1. history_probability scopes are distinct and never collapse to cat:scope:?
+    for scope in ("Monster", "Elite", "Boss", "Event", "shop_allowed:Monster", "shop_blocked:Shop"):
+        syms = symbols({"entity_type": "history_probability", "content_id": "question_room", "scope": scope, "probability": 0.25})
+        assert f"cat:scope:{scope}" in syms
+        assert "cat:scope:?" not in syms
+
+    # 2. history_rule supports both HistoryCourse card defs and question_previous_shop
+    hc = symbols({"entity_type": "history_rule", "content_id": "CARD.STRIKE_IRONCLAD", "scope": "history_course_this_turn"})
+    assert {"def:CARD.STRIKE_IRONCLAD", "cat:scope:history_course_this_turn"} <= hc
+
+    # 3. event_option resolves Neow/Ancient relic options to def:RELIC.*, plus PROCEED and Doll Room titles
+    neow = symbols({"entity_type": "event_option", "content_id": "NEOW.pages.INITIAL.options.SILVER_CRUCIBLE"})
+    assert "def:RELIC.SILVER_CRUCIBLE" in neow and "cat:option:?" not in neow
+    assert "cat:option:PROCEED" in symbols({"entity_type": "event_option", "content_id": "PROCEED"})
+    assert "cat:option:Bing Bong" in symbols({"entity_type": "event_option", "content_id": "Bing Bong"})
+
+    # 4. relic status, treasure zone, shop removal
+    for status in ("Active", "Disabled"):
+        relic = symbols({"entity_type": "relic", "content_id": "RELIC.BURNING_BLOOD", "relic_status": status, "zone": "treasure"})
+        assert {f"cat:relic_status:{status}", "cat:zone:treasure"} <= relic
+    removal = symbols({"entity_type": "shop_item", "content_id": "MerchantCardRemovalEntry", "price": 75})
+    assert "cat:shop_item:MerchantCardRemovalEntry" in removal and "cat:shop_item:?" not in removal
+
+    # 5. card enchantment, affliction, live block, rider, growth, melodies
+    card = symbols({
+        "entity_type": "card", "content_id": "CARD.BASH", "cost": 2,
+        "enchantment": "ENCHANTMENT.SHARP", "enchantment_amount": 3, "enchantment_status": "Normal",
+        "affliction": "AFFLICTION.BOUND", "affliction_amount": 1,
+        "displayed_block": 7, "enchantment_block": 4,
+        "rider_effect": "Violence", "growth_scope": "combat", "melodies": ["Wah", "Ki"], "turn_end_in_hand": True,
+    })
+    assert {
+        "def:ENCHANTMENT.SHARP", "def:AFFLICTION.BOUND", "cat:enchantment_status:Normal",
+        "num:displayed_block", "num:enchantment_block", "cat:rider_effect:Violence",
+        "cat:growth_scope:combat", "cat:melodies:Wah", "cat:melodies:Ki", "cat:turn_end_in_hand:true",
+    } <= card
+
+    # 6. tools, board_cell, reward_alternative, event_state, known_draw_position, power.saved_card
+    for tool in ("Small", "Big"):
+        assert f"cat:tool:{tool}" in symbols({"entity_type": "tool", "content_id": tool})
+    assert "cat:board_cell:CrystalSphereRelic" in symbols({"entity_type": "board_cell", "content_id": "CrystalSphereRelic"})
+    for alt in ("Skip", "SACRIFICE", "REROLL"):
+        assert f"cat:reward_alternative:{alt}" in symbols({"entity_type": "reward_alternative", "content_id": alt})
+    assert {"cat:event_state:CRYSTAL_SPHERE", "num:remaining_steps"} <= symbols(
+        {"entity_type": "event_state", "content_id": "CRYSTAL_SPHERE", "remaining_steps": 3},
+    )
+    assert {"num:min_position", "num:max_position"} <= symbols(
+        {"entity_type": "known_draw_position", "min_position": 1, "max_position": 4, "draw_order": 0},
+    )
+    assert {"def:CARD.BASH", "cat:used:true", "cat:facing:Right"} <= symbols({
+        "entity_type": "power", "content_id": "POWER.NIGHTMARE_POWER",
+        "used": True, "facing": "Right", "saved_card": {"content_id": "CARD.BASH"},
+    })
+
+    # 7. Tier 2.3 dead legacy symbols removed
+    assert not any(d.startswith("ACT.") for d in installed.definitions)
+    assert len(OPERATIONS) == 20
+    assert len(ROLES) == 6
+    assert len(CATEGORIES) == 0
+    assert len(RELATIONS) == 18
+    assert len(LEAF_FOLD_KINDS) == 3
+
+
+def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: InstalledVocabulary) -> None:
+    install_rollout(installed.lib)
+    inv = {v: k for k, v in json.loads(installed.plan.payload)["ids"].items()}
+    allowed_masked = {
+        "cat:lost_hp_this_turn:?",
+        "cat:order_matters:?",
+        "cat:operation:?",
+        "cat:source:?",
+        "cat:destination:?",
+    }
+    chars = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
+    starts = [(c, f"vocab-audit-test-{c}-{i}", 0) for c in chars for i in range(2)]
+    rng = np.random.default_rng(123)
+    unexpected: set[str] = set()
+    rollout = NativeRollout(
+        installed, starts, workers=2, privileged=True,
+        timeout_ms=10000, max_steps=80, retries=0, capacity=6,
+    )
+    try:
+        while not rollout.done:
+            roots = rollout.take(6, wait_ms=5000, wait_for_first=True)
+            if not roots:
+                break
+            submit_roots, submit_samples = [], []
+            for root in roots:
+                if root.failure or root.view.outcome:
+                    continue
+                decision = root.decision()
+                for part in decision.entities.parts:
+                    for sid in np.asarray(part.indices).tolist():
+                        sym = inv[sid]
+                        if sym.startswith("cat:") and sym.endswith(":?") and sym not in allowed_masked:
+                            unexpected.add(sym)
+                submit_roots.append(root)
+                submit_samples.append((int(rng.integers(0, len(decision.routes.actions))), 0.0))
+            if submit_roots:
+                rollout.submit(submit_roots, submit_samples)
+    finally:
+        rollout.close()
+    assert unexpected == set(), f"Unexpected unknown category fallbacks: {sorted(unexpected)}"

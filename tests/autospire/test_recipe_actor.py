@@ -25,7 +25,7 @@ def _decision(vocabulary_id: str, table_size: int, revision: str, index: int) ->
         entities=wire.RecipeRows(row_count=1, offsets_u32=pack("<II", 0, 1), indices_u32=pack("<I", index)),
         routes=wire.RecipeRouteDomain(actions=[
             wire.RecipeActionRoute(operation="end_turn", command_ordinal=0),
-            wire.RecipeActionRoute(operation="leave", command_ordinal=1),
+            wire.RecipeActionRoute(operation="leave_room", command_ordinal=1),
         ]),
     )
     return DecisionRecipes.from_wire(frame, revision=revision, table_size=table_size)
@@ -718,11 +718,19 @@ def test_actor_history_records_cover_selection_removals_and_mixed_operands(devic
     def rows(*terms):
         return RecipeRows(len(terms), np.arange(len(terms) + 1, dtype=np.uint32), np.array(terms, np.uint32), None)
 
+    from autospire.torch_model.recipe_policy import RecipePolicy
+
     torch.manual_seed(713)
-    model = recipe_policy(16, ModelConfig(64, 4, 4, 2, "A | B", "bfloat16"), device=device)
-    action = RecipeAction("use", 0, (
-        RecipeOperand("target", "row", 1), RecipeOperand("x", "scalar", -3),
-        RecipeOperand("leave_scope", "category", "room"),
+    model = RecipePolicy(
+        16, 64,
+        operations=("play_card", "select_one", "cancel", "finish_selection"),
+        roles=("target", "row", "col"),
+        categories=("room",),
+        compute_dtype="bfloat16", heads=4, schedule="A | B", history_slots=4, history_layers=2,
+    ).to(device)
+    action = RecipeAction("play_card", 0, (
+        RecipeOperand("target", "row", 1), RecipeOperand("row", "scalar", -3),
+        RecipeOperand("col", "category", "room"),
     ))
     routes = RecipeRoutes((
         action, RecipeAction("select_one", 1, (RecipeOperand("target", "row", 0),)),

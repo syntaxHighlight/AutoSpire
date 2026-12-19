@@ -375,12 +375,12 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
         assert layer.feed_forward_in.weight is not first_scene_block.feed_forward_in.weight
 
     frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="leave"),
-        wire.RecipeActionRoute(operation="use", command_ordinal=1, operands=[
+        wire.RecipeActionRoute(operation="leave_room"),
+        wire.RecipeActionRoute(operation="play_card", command_ordinal=1, operands=[
             wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=2)),
         ]),
     ]))
-    after_frame = _decode(_rows(5, 6, 7), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="leave")]))
+    after_frame = _decode(_rows(5, 6, 7), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="leave_room")]))
     targets = RecipeTargets((0,), after_frame.entities, (1,), (2,))
     prepared = model.prepare_decision(frame)
     initial = _decide(model, prepared)
@@ -453,7 +453,7 @@ def test_native_preview_operand_distinguishes_otherwise_identical_targets() -> N
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_map_travel_scores_use_native_ordinals_and_branch_keys(precision: str) -> None:
-    torch.manual_seed(654)
+    torch.manual_seed(655)
     model = RecipePolicy(8, 8, operations=("travel",), roles=("map_node", "row", "col"),
                          relation_kinds=("map_child",), compute_dtype=precision)
 

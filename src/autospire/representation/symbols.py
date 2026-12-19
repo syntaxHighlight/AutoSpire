@@ -4,16 +4,13 @@ from collections.abc import Sequence
 
 from autospire.recipes import RecipeError
 
-OPERATIONS = ("buy", "choose", "discard", "divine", "end_turn", "leave", "open_chest",
-              "skip_reward", "take_reward", "travel", "use")
-ROLES = ("bundle", "choice", "col", "leave_scope", "map_node", "reward", "reward_alternative",
-         "reward_card", "row", "shop_entry", "source", "target", "target_preview", "tool", "x", "y")
-CATEGORIES = ("big", "rewards", "room", "small")
-RELATIONS = ("affliction", "alternative", "boss", "bundle_card", "candidate", "card_group", "choice_candidate",
-             "choice_card", "choice_cell", "enchantment", "enchantment_preview", "event", "held_card", "hover_card", "intent",
-             "map_child", "orb", "parameter", "pet", "potion", "power", "preview_target", "relic", "reward_card",
-             "sly_gold_candidate", "target_damage", "target_highlight", "transform_preview", "unupgraded_preview",
-             "upgrade_preview")
+ROLES = ("col", "map_node", "row", "source", "target", "target_preview")
+CATEGORIES: tuple[str, ...] = ()
+RELATIONS = (
+    "bundle_card", "effect", "intent", "known_draw_before", "map_child", "map_origin", "orb", "owner",
+    "parameter", "pet", "potion", "power", "preview_target", "relic", "reward_card", "selected", "target",
+    "target_damage",
+)
 
 # Each native control keeps its own scoring identity, including finish_selection and cancel.
 NATIVE_VERBS = """
@@ -22,8 +19,7 @@ DISCARD_POTION DIVINE_CELL END_TURN FINISH_SELECTION LEAVE_REWARDS LEAVE_ROOM MO
 OPEN_CHEST PLAY_CARD SELECT_BUNDLE SELECT_ONE TAKE_CARD_REWARD TAKE_REWARD TAKE_TREASURE_RELIC USE_POTION
 """.split()
 NATIVE_OPERATIONS: dict[str, str] = {verb: "travel" if verb == "MOVE_TO_NODE" else verb.lower() for verb in NATIVE_VERBS}
-OPERATIONS = tuple(dict.fromkeys((*OPERATIONS, *NATIVE_OPERATIONS.values())))
-RELATIONS += ("effect", "map_origin", "known_draw_before", "owner", "selected", "target")
+OPERATIONS = tuple(dict.fromkeys(NATIVE_OPERATIONS.values()))
 
 
 def validate_symbols(values: Sequence[str]) -> dict[str, int]:

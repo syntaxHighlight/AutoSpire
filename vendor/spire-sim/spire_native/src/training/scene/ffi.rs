@@ -63,7 +63,7 @@ impl Storage {
             .extend(rows.unwrap_or_default().iter().map(|&row| row as i32));
     }
 
-    fn edges(&mut self, edges: &[Edge], folds: Option<&[i32; 11]>, compile: bool) {
+    fn edges(&mut self, edges: &[Edge], folds: Option<&[i32; super::FOLD_KINDS]>, compile: bool) {
         self.data.push(edges.len() as i32);
         for i in 0..4 {
             self.data.extend(edges.iter().map(|e| e[i]));
@@ -83,7 +83,7 @@ impl Storage {
         }
     }
 
-    pub(crate) fn graph(&mut self, graph: &Graph, compile: Option<&[i32; 11]>) {
+    pub(crate) fn graph(&mut self, graph: &Graph, compile: Option<&[i32; super::FOLD_KINDS]>) {
         self.data.push(graph.folds.len() as i32);
         for level in &graph.folds {
             self.edges(level, compile, compile.is_some());

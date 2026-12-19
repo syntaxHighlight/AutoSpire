@@ -159,7 +159,7 @@ def _mixed_scenes() -> tuple[SceneEncoding, ...]:
         (
             (RecipeRelation(2, 3, "parameter", 1), RecipeRelation(2, 4, "intent", None)),
             (RecipeRelation(1, 2, "effect", 0),),
-            (RecipeRelation(0, 1, "upgrade_preview", 4),),
+            (RecipeRelation(0, 1, "intent", 4),),
         ),
         (RecipeRelation(0, 5, "power", 1), RecipeRelation(0, 6, "power", 0)),
         owner_tags=((0, 0), (5, 0), (5, 1), (6, 1)),

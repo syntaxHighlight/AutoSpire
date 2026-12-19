@@ -27,31 +27,54 @@ history_rule history_probability tool board_cell known_draw_position previous_in
 _NUMERIC = """
 hp max_hp block energy max_energy gold stars floor act round cost star_cost base_star_cost upgrade_level amount
 damage hits total_damage price count row col ascension capacity position slot counter stacks remaining replay_count
-enchantment_amount affliction_amount min_total max_total selected_count remaining_required x y draw_order probability
+enchantment_amount affliction_amount displayed_block enchantment_block instance_plays_this_turn
+instance_plays_last_player_turn remaining_replays flashes_this_combat flashes_this_round remaining_steps
+min_position max_position min_total max_total selected_count remaining_required x y draw_order probability
 arrow_capacity available_arrows hits_from_player_this_turn hits_from_allies_this_turn effect.amount
+cards_played_this_turn attacks_played_this_turn skills_played_this_turn powers_played_this_turn
+cards_discarded_this_turn cards_exhausted_this_turn energy_spent_this_turn stars_gained_this_turn
+orbs_channeled_this_combat melody_wah_this_turn melody_cho_this_turn melody_ki_this_turn
+unblocked_hits_this_turn unblocked_hits_last_player_turn hp_loss_events_this_combat player_turn_number
 """.split()
 _FLAGS = """
 known revealed enabled upgraded x_cost stars_x retain exhaust_on_next_play current visited quest_marker complete
 order_known available playable can_finish can_cancel order_matters repetition_allowed can_skip counter_visible
-free_travel lost_hp_this_turn
+lost_hp_this_turn free_travel unlimited_travel turn_end_in_hand is_melted needs_attack needs_skill needs_power used
+resolving_post_play history_from_start
 """.split()
 _ENUMS = {
-    "zone": "deck hand draw_pile discard_pile exhaust_pile play reward shop offer selection",
+    "zone": "deck hand draw_pile discard_pile exhaust_pile play reward shop offer selection treasure",
     "room_type": "Monster Elite RestSite Shop Treasure Event Unknown Boss Ancient Unassigned",
     "rest": "HEAL SMITH DIG LIFT COOK CLONE HATCH EVOLVE KINDLE MEND RESTORE",
     "hp_display": "Normal InfiniteWithNumbers InfiniteWithoutNumbers",
+    "relic_status": "Normal Active Disabled",
+    "enchantment_status": "Normal Disabled",
     "operation": "move discard upgrade enchant transform remove exhaust unknown",
     "source": "discard_pile hand deck unknown",
     "destination": "discard_pile exhaust_pile hand deck removed unknown",
     "history_rule": "question_previous_shop",
     "history_probability": "potion_drop question_room",
-    "scope": "before_block monster elite boss combat event shop treasure",
+    "scope": (
+        "before_block Monster Elite Boss Event "
+        "shop_allowed:Monster shop_allowed:Elite shop_allowed:Treasure shop_allowed:Shop shop_allowed:Event "
+        "shop_blocked:Monster shop_blocked:Elite shop_blocked:Treasure shop_blocked:Shop shop_blocked:Event "
+        "history_course_this_turn history_course_last_player_turn"
+    ),
     "hit_scope": "guaranteed if_hit",
-    "shop_item": "Removal CardRemoval",
-    "reward": "GoldReward CardReward PotionReward RelicReward SpecialCardReward",
-    "tool": "big small",
-    "board_cell": "empty revealed hidden",
-    "reward_alternative": "gold card relic potion",
+    "shop_item": "MerchantCardRemovalEntry",
+    "reward": "GoldReward CardReward PotionReward RelicReward SpecialCardReward CardRemovalReward",
+    "tool": "Small Big",
+    "board_cell": (
+        "empty CrystalSphereCardReward CrystalSphereRelic CrystalSpherePotion "
+        "CrystalSphereCurse CrystalSphereGold"
+    ),
+    "event_state": "CRYSTAL_SPHERE",
+    "reward_alternative": "Skip SACRIFICE REROLL",
+    "facing": "Left Right",
+    "rider_effect": "None Sapping Violence Choking Energized Wisdom Chaos Expertise Curious Improvement",
+    "growth_scope": "combat run",
+    "melodies": "None Wah Cho Ki",
+    "intent_origin_slot": "first second third fourth wriggler1 wriggler2 wriggler3 wriggler4",
 }
 
 
@@ -64,7 +87,9 @@ def native_catalog(lib: ct.CDLL, fork: Path) -> dict[str, Any]:
     for identity in ("game", "adapter"):
         if catalog[identity] != inventory[identity]:
             raise ValueError(f"Rust library and installed snapshots disagree on {identity}")
-    definitions = set(catalog["definitions"]) | inventory["sources"].keys()
+    definitions = (set(catalog["definitions"]) | inventory["sources"].keys()) - {
+        key for key in inventory["sources"] if key.startswith("ACT.")
+    }
     catalog["definitions"] = sorted(definitions)
     catalog["moves"] = inventory["critic_moves"]
     catalog["categories"]["intent"] = inventory["intents"]
@@ -98,6 +123,10 @@ def compile_vocabulary(
             raise ValueError(f"Unknown numeric fields: {sorted(unknown)}")
         numeric.update(transforms)
     categories = {key: set(values) for key, values in catalog["categories"].items()}
+    page_keys = categories.setdefault("page_key", set())
+    for definition in definitions:
+        if definition.startswith("EVENT."):
+            page_keys.add(f"{definition.removeprefix('EVENT.')}.pages.INITIAL")
     for key, domain in _ENUMS.items():
         categories.setdefault(key, set()).update(domain.split())
     for key in _FLAGS:

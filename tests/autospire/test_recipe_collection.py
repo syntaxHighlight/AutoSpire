@@ -177,7 +177,7 @@ def _frame(
             entities=wire.RecipeRows(row_count=1, offsets_u32=pack("<II", 0, 1), indices_u32=pack("<I", 0)),
             sections=[wire.RecipeSection(collection="combat", count=1)] if combat else [],
             routes=wire.RecipeRouteDomain(actions=[
-                wire.RecipeActionRoute(operation="choose", command_ordinal=i) for i in range(commands)
+                wire.RecipeActionRoute(operation="choose_event_option", command_ordinal=i) for i in range(commands)
             ]),
         ),
         entity_continuity=proof,
@@ -353,7 +353,7 @@ def test_settled_recipe_targets_follow_continuity_through_forced_steps(keep_proo
                     indices_u32=pack(f"<{rows}I", *indices),
                 ),
                 routes=wire.RecipeRouteDomain(actions=[
-                    wire.RecipeActionRoute(operation="end_turn" if i == 0 else "leave", command_ordinal=i)
+                    wire.RecipeActionRoute(operation="end_turn" if i == 0 else "leave_room", command_ordinal=i)
                     for i in range(commands)
                 ]),
             ),

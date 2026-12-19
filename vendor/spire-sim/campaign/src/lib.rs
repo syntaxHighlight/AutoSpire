@@ -30,7 +30,11 @@ pub const GAME: &str = "ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46
 /// Use the same public IDs as live rows. Upstream keeps version extensions
 /// separate from frozen registries used by its own trained models.
 pub fn training_model_ids() -> Vec<String> {
-    use sts2_core::{cards::CardId, EventId, MonsterKind, PotionKind, PowerKind, RelicId};
+    use sts2_core::{
+        card_afflictions::CardAfflictionKind,
+        cards::{CardId, EnchantmentId},
+        EventId, MonsterKind, PotionKind, PowerKind, RelicId,
+    };
 
     let version = GameVersion::V0_114_0;
     let mut ids = Vec::new();
@@ -52,6 +56,34 @@ pub fn training_model_ids() -> Vec<String> {
     }
     for kind in EventId::all().iter().chain(&EventId::V0113_ONLY) {
         ids.push(format!("EVENT.{}", privileged::model_entry(kind.python_name())));
+    }
+    for kind in EnchantmentId::ALL {
+        ids.push(format!("ENCHANTMENT.{}", kind.python_name()));
+    }
+    for kind in [
+        CardAfflictionKind::Bound,
+        CardAfflictionKind::Devoured,
+        CardAfflictionKind::Entangled,
+        CardAfflictionKind::Galvanized,
+        CardAfflictionKind::Hexed,
+        CardAfflictionKind::Ringing,
+        CardAfflictionKind::Smog,
+        CardAfflictionKind::Weighted,
+        CardAfflictionKind::Tainted,
+    ] {
+        // Exhaustive match so any newly added upstream variant fails to compile until listed above.
+        let _exhaustive = match kind {
+            CardAfflictionKind::Bound
+            | CardAfflictionKind::Devoured
+            | CardAfflictionKind::Entangled
+            | CardAfflictionKind::Galvanized
+            | CardAfflictionKind::Hexed
+            | CardAfflictionKind::Ringing
+            | CardAfflictionKind::Smog
+            | CardAfflictionKind::Weighted
+            | CardAfflictionKind::Tainted => (),
+        };
+        ids.push(format!("AFFLICTION.{kind:?}").to_uppercase());
     }
     for orb in ["LIGHTNING", "FROST", "PLASMA", "DARK", "GLASS"] {
         ids.push(format!("ORB.{orb}_ORB"));

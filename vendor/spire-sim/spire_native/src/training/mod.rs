@@ -72,6 +72,9 @@ fn catalog() -> Value {
             "target_type",
             "keywords",
             "card_family",
+            "growth_scope",
+            "melodies",
+            "rider_effect",
             "usage",
             "relic_status",
         ] {
@@ -92,10 +95,29 @@ fn catalog() -> Value {
             .entry("variable")
             .or_default()
             .extend(vars.iter().map(String::as_str));
+        if key == "PROCEED.title" || key == "PROCEED.description" {
+            categories.entry("option").or_default().insert("PROCEED");
+        }
+        if key == "TRIAL.trialFormat" {
+            categories
+                .entry("page_key")
+                .or_default()
+                .insert("TRIAL.trialFormat");
+        }
         if let Some((name, _)) = key.rsplit_once('.') {
             if name.contains(".options.") {
                 categories.entry("option").or_default().insert(name);
+            } else if name.contains(".pages.") {
+                categories.entry("page_key").or_default().insert(name);
             }
+        }
+    }
+    for (title, cid) in &c.event_names {
+        if matches!(
+            cid.as_str(),
+            "RELIC.BING_BONG" | "RELIC.MR_STRUGGLES" | "RELIC.DAUGHTER_OF_THE_WIND"
+        ) {
+            categories.entry("option").or_default().insert(title.as_str());
         }
     }
     json!({"game":GAME, "adapter":ADAPTER,"rules":env!("SPIRE_RULESET_SHA256"),
