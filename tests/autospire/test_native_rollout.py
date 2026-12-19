@@ -1,7 +1,10 @@
-"""Exercise the round scheduler and its borrowed data with the real simulator."""
+"""Exercise the round scheduler and its borrowed data."""
 
+from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 from pathlib import Path
+from threading import Event
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -22,6 +25,49 @@ def vocabulary() -> InstalledVocabulary:
     if not library.is_file():
         pytest.skip("compiled libspire_native not present")
     return InstalledVocabulary.load(_load_rust_library(str(library)), ROOT, FORK)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_close_wakes_take_before_draining_borrows(failed: bool) -> None:
+    entered, stopped, awakened, resume = Event(), Event(), Event(), Event()
+
+    def take(*args: object) -> int:
+        entered.set()
+        assert stopped.wait(5)
+        awakened.set()
+        assert resume.wait(5)
+        return -1 if failed else 0
+
+    lib = Mock()
+    lib.training_rollout_new.return_value = 42
+    lib.training_rollout_take.side_effect = take
+    lib.training_rollout_stop.side_effect = lambda _: stopped.set()
+    lib.training_error.return_value = b"take failed"
+    run = NativeRollout(
+        Mock(lib=lib), [("SILENT", "blocked", 0)], workers=1, capacity=1,
+        privileged=False, max_steps=1, timeout_ms=5000,
+    )
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        pending = executor.submit(run.take, 1, wait_for_first=True)
+        try:
+            assert entered.wait(2)
+            close = executor.submit(run.close)
+            assert awakened.wait(2), "close must signal stop before waiting for take"
+            assert not close.done()
+            lib.training_rollout_close.assert_not_called()
+            with pytest.raises(EngineError, match="closed"):
+                run.take(1)
+        finally:
+            stopped.set()
+            resume.set()
+        if failed:
+            with pytest.raises(EngineError, match="take failed"):
+                pending.result(timeout=2)
+        else:
+            assert pending.result(timeout=2) == []
+        close.result(timeout=2)
+    lib.training_rollout_stop.assert_called_once_with(42)
+    lib.training_rollout_close.assert_called_once_with(42)
 
 
 def test_atomic_feedback_retry_refill_and_lifetime(vocabulary: InstalledVocabulary) -> None:
@@ -298,7 +344,6 @@ def test_replenishment_reuses_slot_before_terminal_settlement(
     vocabulary: InstalledVocabulary, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncio
-    from threading import Event
 
     from autospire.config import ModelConfig
     from autospire.engine.session import EngineOptions

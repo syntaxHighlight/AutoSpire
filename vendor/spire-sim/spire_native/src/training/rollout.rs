@@ -2,7 +2,7 @@
 //! handle and immutable vocabulary. A take transfers exclusive access back.
 use super::{
     fail,
-    pool::{self, Job, Pool},
+    pool::{self, Job, Pool, Wait},
     session::View,
     training_error,
     trajectory::Trajectory,
@@ -250,6 +250,7 @@ pub struct Rollout {
 
 struct RolloutState {
     pool: *mut Pool,
+    stopped: bool,
     vocab: *const Vocabulary,
     config: Config,
     // Jobs and leased FFI views must remain stable across streaming refills.
@@ -267,7 +268,15 @@ struct RolloutState {
 }
 
 impl RolloutState {
+    fn ensure_running(&self) -> Result<(), String> {
+        if self.stopped {
+            return Err("Native rollout stopped".into());
+        }
+        Ok(())
+    }
+
     unsafe fn extend(&mut self, starts: &[Start]) -> Result<(), String> {
+        self.ensure_running()?;
         for start in starts {
             let id = self.slots.len();
             let handle = sim_create(1);
@@ -345,6 +354,14 @@ impl RolloutState {
         for result in done.drain(..) {
             let id = self.ids[&(result.handle as usize)];
             let slot = &mut self.slots[id];
+            if self.stopped {
+                // Stop raced the handoff between pool.take and this lock.
+                // These completions no longer belong to the pool at close.
+                if result.ok {
+                    unsafe { super::session::training_drop_frame(slot.flight.out.as_mut_ptr()) };
+                }
+                continue;
+            }
             let status = if result.ok {
                 slot.accept(self.arena.active(id), &mut self.stats)
             } else {
@@ -432,6 +449,7 @@ impl RolloutState {
     }
 
     fn submit(&mut self, samples: &[Sample]) -> Result<(), String> {
+        self.ensure_running()?;
         // Validate the whole batch before relinquishing any root.
         for (i, s) in samples.iter().enumerate() {
             if samples[..i].iter().any(|old| old.slot == s.slot) {
@@ -476,6 +494,7 @@ impl RolloutState {
 
     fn close(&mut self) {
         if !self.pool.is_null() {
+            self.stopped = true;
             self.snapshot();
             unsafe {
                 pool::training_pool_close(self.pool);
@@ -498,12 +517,12 @@ impl Rollout {
         let mut done = Vec::<pool::Done>::with_capacity(width);
         let mut deadline = None;
         let mut state = self.state.lock();
-        while state.ready.len() < width && state.running > 0 {
+        while !state.stopped && state.ready.len() < width && state.running > 0 {
             let limit = if (state.leased == 0 || wait_for_first) && state.ready.is_empty() {
-                None
+                Wait::First
             } else {
                 let start = deadline.get_or_insert_with(Instant::now);
-                Some(wait.saturating_sub(start.elapsed()))
+                Wait::Timed(wait.saturating_sub(start.elapsed()))
             };
             let pool = state.pool;
             let capacity = width - state.ready.len();
@@ -517,6 +536,9 @@ impl Rollout {
                 done.set_len(count);
             }
             state.accept(&mut done)?;
+        }
+        if state.stopped {
+            return Ok(0);
         }
         state.drain(out, width)
     }
@@ -548,6 +570,7 @@ pub unsafe extern "C" fn training_rollout_new(
     }
     let mut run = RolloutState {
         pool,
+        stopped: false,
         vocab,
         config: cfg,
         slots: Vec::with_capacity(count),
@@ -678,6 +701,16 @@ pub unsafe extern "C" fn training_rollout_set_active_workers(run: &Rollout, limi
 }
 
 #[no_mangle]
+pub extern "C" fn training_rollout_stop(run: &Rollout) {
+    let mut state = run.state.lock();
+    if !state.stopped {
+        state.stopped = true;
+        // Cancel and wake takers without freeing their pool or slot buffers.
+        unsafe { pool::training_pool_stop(state.pool) };
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn training_rollout_close(run: &Rollout) {
     run.state.lock().close();
 }
@@ -685,4 +718,68 @@ pub extern "C" fn training_rollout_close(run: &Rollout) {
 #[no_mangle]
 pub unsafe extern "C" fn training_rollout_drop(run: *mut Rollout) {
     drop(Box::from_raw(run));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failed_opening(vocab: &Vocabulary, retries: usize) -> (Box<Rollout>, Vec<pool::Done>) {
+        let starts = [0, 1].map(|ascension| Start {
+            character: c"\xff".as_ptr(), // Fail before running a game.
+            seed: c"seed".as_ptr(),
+            ascension,
+        });
+        let cfg = Config {
+            workers: 1,
+            capacity: 1,
+            budget: 1024,
+            timeout_ms: 1000,
+            max_steps: 1,
+            retries,
+            privileged: false,
+        };
+        unsafe {
+            let run = training_rollout_new(vocab, starts.as_ptr(), starts.len(), cfg);
+            assert!(!run.is_null());
+            let run = Box::from_raw(run);
+            let pool = run.state.lock().pool;
+            let mut result = MaybeUninit::uninit();
+            assert_eq!(pool::training_pool_take(pool, result.as_mut_ptr(), 1), 1);
+            let result = result.assume_init();
+            assert!(!result.ok);
+            (run, vec![result])
+        }
+    }
+
+    #[test]
+    fn stop_during_handoff_does_not_retry_or_accept_feedback() {
+        let vocab = Vocabulary::default();
+        let (run, mut done) = failed_opening(&vocab, 1);
+        training_rollout_stop(&run);
+        let mut state = run.state.lock();
+        state.accept(&mut done).unwrap();
+        assert_eq!(state.running, 0);
+        assert_eq!(state.slots[0].attempt, 0);
+        assert_eq!(state.stats.submissions, 1);
+        assert!(state.submit(&[]).is_err());
+        assert!(unsafe { state.extend(&[]) }.is_err());
+    }
+
+    #[test]
+    fn stop_before_draining_a_failure_does_not_refill() {
+        let vocab = Vocabulary::default();
+        let (run, mut done) = failed_opening(&vocab, 0);
+        run.state.lock().accept(&mut done).unwrap();
+        assert_eq!(run.state.lock().ready.len(), 1);
+        training_rollout_stop(&run);
+        let mut out = MaybeUninit::uninit();
+        assert_eq!(
+            run.take(out.as_mut_ptr(), 1, Duration::ZERO, true).unwrap(),
+            0
+        );
+        let state = run.state.lock();
+        assert_eq!(state.next, 1);
+        assert_eq!(state.stats.submissions, 1);
+    }
 }

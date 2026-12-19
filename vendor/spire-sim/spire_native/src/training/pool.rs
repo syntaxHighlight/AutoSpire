@@ -3,11 +3,11 @@
 //! cancellation flag can be touched concurrently, via training_cancel.
 use super::{fail, session, training_error, Vocabulary};
 use crate::SimHandle;
+use parking_lot::{Condvar, Mutex, MutexGuard};
 use session::View;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
-use parking_lot::{Condvar, Mutex};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -234,6 +234,14 @@ struct Queue {
     results: Condvar,
 }
 
+pub(super) enum Wait {
+    // Session requests must each return their borrow, even after cancellation.
+    Drain,
+    // A rollout can leave unfinished jobs with the pool for exclusive close.
+    First,
+    Timed(Duration),
+}
+
 impl Queue {
     fn work(&self) {
         loop {
@@ -275,6 +283,24 @@ impl Queue {
         self.work.notify_all();
         self.results.notify_all();
         self.budget.released.notify_all();
+    }
+
+    fn wait_for_results(&self, state: &mut MutexGuard<'_, State>, wait: Wait) {
+        let start = Instant::now();
+        while state.ready.is_empty() && !state.jobs.is_empty() && !state.rollout_failure {
+            if state.stopped && !matches!(wait, Wait::Drain) {
+                break;
+            }
+            if let Wait::Timed(timeout) = wait {
+                let remaining = timeout.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    break;
+                }
+                self.results.wait_for(state, remaining);
+            } else {
+                self.results.wait(state);
+            }
+        }
     }
 }
 
@@ -395,32 +421,14 @@ pub unsafe extern "C" fn training_pool_take(
     out: *mut Done,
     capacity: usize,
 ) -> usize {
-    take(&*pool, out, capacity, None)
+    take(&*pool, out, capacity, Wait::Drain)
 }
 
-pub(super) unsafe fn take(
-    pool: &Pool,
-    out: *mut Done,
-    capacity: usize,
-    wait: Option<Duration>,
-) -> usize {
+pub(super) unsafe fn take(pool: &Pool, out: *mut Done, capacity: usize, wait: Wait) -> usize {
     let queue = &pool.queue;
     let mut state = queue.state.lock();
-    let start = Instant::now();
-    while capacity != 0
-        && state.ready.is_empty()
-        && !state.jobs.is_empty()
-        && !state.rollout_failure
-    {
-        if let Some(timeout) = wait {
-            let remaining = timeout.saturating_sub(start.elapsed());
-            if remaining.is_zero() {
-                break;
-            }
-            queue.results.wait_for(&mut state, remaining);
-        } else {
-            queue.results.wait(&mut state);
-        }
+    if capacity != 0 {
+        queue.wait_for_results(&mut state, wait);
     }
     let n = capacity.min(state.ready.len());
     for i in 0..n {
@@ -500,6 +508,39 @@ mod tests {
     }
 
     #[test]
+    fn stop_wakes_a_rollout_before_any_worker_returns() {
+        let v = Vocabulary::default();
+        let mut request = Request::new();
+        let pool = Pool {
+            queue: Arc::default(),
+            capacity: 1,
+            threads: Vec::new(),
+        };
+        assert!(unsafe { training_pool_submit(&pool, &request.job(&v), 1) });
+        let (entered, waiting) = std::sync::mpsc::sync_channel(0);
+        let (returned, result) = std::sync::mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut state = pool.queue.state.lock();
+                // Stop cannot acquire the mutex until wait releases it.
+                entered.send(()).unwrap();
+                pool.queue.wait_for_results(&mut state, Wait::First);
+                returned.send(()).unwrap();
+            });
+            waiting.recv().unwrap();
+            unsafe { training_pool_stop(&pool) };
+            let wake = result.recv_timeout(Duration::from_secs(2));
+            if wake.is_err() {
+                // Unblock the scoped thread even if the stop predicate regresses.
+                pool.set_rollout_failure(true);
+            }
+            wake.expect("blocked waiting for a completion after stop");
+        });
+        assert!(request.cancel.load(Ordering::Acquire));
+        assert_eq!(pool.queue.state.lock().jobs.len(), 1);
+    }
+
+    #[test]
     fn scheduler_failure_interrupts_a_wait_with_unfinished_jobs() {
         let v = Vocabulary::default();
         let mut request = Request::new();
@@ -513,10 +554,8 @@ mod tests {
         let wait = || {
             let mut done = MaybeUninit::uninit();
             let start = Instant::now();
-            assert_eq!(
-                unsafe { take(&pool, done.as_mut_ptr(), 1, Some(Duration::from_secs(2))) },
-                0
-            );
+            let timeout = Wait::Timed(Duration::from_secs(2));
+            assert_eq!(unsafe { take(&pool, done.as_mut_ptr(), 1, timeout) }, 0);
             assert!(start.elapsed() < Duration::from_secs(1));
         };
         thread::scope(|scope| {

@@ -81,8 +81,9 @@ def install(lib: ct.CDLL) -> None:
     lib.training_rollout_stats.restype = _Stats
     lib.training_rollout_set_active_workers.argtypes = [ptr, _Size]
     lib.training_rollout_set_active_workers.restype = None
-    lib.training_rollout_close.argtypes = [ptr]
-    lib.training_rollout_close.restype = None
+    for op in (lib.training_rollout_stop, lib.training_rollout_close):
+        op.argtypes = [ptr]
+        op.restype = None
     name = "training_rollout_drop"
     setattr(lib, name, ct.PYFUNCTYPE(None, ptr)((name, lib)))
 
@@ -245,7 +246,12 @@ class NativeRollout:
 
     def close(self) -> None:
         with self._lifetime:
-            self._closed = True
+            if not self._closed:
+                self._closed = True
+                # Wake a take waiting for its first result. Keep the pool and
+                # slot descriptors until every borrower has finished copying.
+                self.lib.training_rollout_stop(self._ptr)
+                self._lifetime.notify_all()
             self._lifetime.wait_for(lambda: not self._active)
             self.lib.training_rollout_close(self._ptr)
 
