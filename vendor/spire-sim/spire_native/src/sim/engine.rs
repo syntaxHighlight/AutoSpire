@@ -1019,8 +1019,11 @@ pub(crate) enum TrainingStep {
 /// automatic boundary. A changed map has no rows in common with the root.
 pub(crate) struct ForcedStep {
     pub progress: StepProgress,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub act: u32,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub floor: u32,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub in_combat: bool,
     pub map_version: Option<u64>,
     pub enemies: EnemyEvidence,

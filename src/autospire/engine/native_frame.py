@@ -40,6 +40,9 @@ _PAIR = Struct("=II")
 _COLUMN_TYPES = {dtype: np.dtype(dtype).str for dtype in (np.uint32, np.int32, np.float32)}
 
 
+_ZERO_PROGRESS = ExecutionProgress()
+
+
 class _Column(ct.Structure):
     _fields_ = [("data", ct.c_void_p), ("size", ct.c_size_t)]
 
@@ -65,7 +68,7 @@ class View(ct.Structure):
             return ExecutionProgress(delta=ProgressByAct(
                 floors_by_act=tuple(self.floors), bosses_by_act=tuple(self.bosses),
             ))
-        return ExecutionProgress()
+        return _ZERO_PROGRESS
 
 
 def install(lib: ct.CDLL) -> None:
