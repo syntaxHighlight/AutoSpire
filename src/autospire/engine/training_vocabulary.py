@@ -25,6 +25,27 @@ player combat enemy summon map_node relic potion orb orb_slots power intent even
 rest_option reward reward_alternative shop_item bundle displayed_variable pile_summary card selection preview
 history_rule history_probability tool board_cell known_draw_position previous_intent effect
 """.split()
+_TWO_HOT_ANCHORS: dict[str, tuple[float, ...]] = {
+    "small_cost": (0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 10.0),
+    "combat_val": (0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 18.0, 28.0, 45.0, 75.0, 130.0, 250.0, 500.0),
+    "economy": (0.0, 10.0, 25.0, 50.0, 100.0, 200.0, 400.0, 800.0),
+}
+_SMALL_COST_FIELDS = frozenset("""
+cost star_cost base_star_cost energy max_energy stars upgrade_level hits act replay_count remaining_replays
+capacity slot available_arrows arrow_capacity cards_played_this_turn attacks_played_this_turn
+skills_played_this_turn powers_played_this_turn cards_discarded_this_turn cards_exhausted_this_turn
+energy_spent_this_turn stars_gained_this_turn orbs_channeled_this_combat melody_wah_this_turn
+melody_cho_this_turn melody_ki_this_turn unblocked_hits_this_turn unblocked_hits_last_player_turn
+hp_loss_events_this_combat instance_plays_this_turn instance_plays_last_player_turn
+hits_from_player_this_turn hits_from_allies_this_turn selected_count remaining_required min_total max_total
+enchantment_amount affliction_amount remaining_steps flashes_this_combat flashes_this_round stats.Cards
+""".split())
+_COMBAT_VAL_FIELDS = frozenset("""
+hp max_hp block damage total_damage amount stacks counter count remaining displayed_block enchantment_block
+effect.amount round player_turn_number floor row col position x y draw_order min_position max_position
+ascension stats.Damage stats.Block stats.Magic stats.passive stats.evoke
+""".split())
+_ECONOMY_FIELDS = frozenset(("gold", "price", "stats.Gold"))
 _NUMERIC = """
 hp max_hp block energy max_energy gold stars floor act round cost star_cost base_star_cost upgrade_level amount
 damage hits total_damage price count row col ascension capacity position slot counter stacks remaining replay_count
@@ -116,9 +137,28 @@ def compile_vocabulary(
     missing = effects.keys() - set(definitions)
     if missing:
         raise ValueError(f"Effect sources absent from native catalog: {sorted(missing)}")
-    numeric: dict[str, str] = dict.fromkeys(_NUMERIC, "signed_log")
-    numeric.update({f"stats.{name}": "signed_log" for name in catalog["stats"]})
-    numeric["probability"] = "linear"
+    numeric: dict[str, str] = {}
+    for field in _NUMERIC:
+        if field == "probability":
+            numeric[field] = "linear"
+        elif field in _SMALL_COST_FIELDS:
+            numeric[field] = "two_hot:small_cost"
+        elif field in _COMBAT_VAL_FIELDS:
+            numeric[field] = "two_hot:combat_val"
+        elif field in _ECONOMY_FIELDS:
+            numeric[field] = "two_hot:economy"
+        else:
+            numeric[field] = "scaled_signed_log"
+    for name in catalog["stats"]:
+        field = f"stats.{name}"
+        if field in _SMALL_COST_FIELDS:
+            numeric[field] = "two_hot:small_cost"
+        elif field in _COMBAT_VAL_FIELDS:
+            numeric[field] = "two_hot:combat_val"
+        elif field in _ECONOMY_FIELDS:
+            numeric[field] = "two_hot:economy"
+        else:
+            numeric[field] = "scaled_signed_log"
     if transforms:
         if unknown := transforms.keys() - numeric.keys():
             raise ValueError(f"Unknown numeric fields: {sorted(unknown)}")
@@ -136,9 +176,14 @@ def compile_vocabulary(
     features = {f"kind:{kind}" for kind in _KINDS}
     for key, values in categories.items():
         features.update(f"cat:{key}:{value}" for value in values | {"?"})
-    for field in numeric:
+    for field, transform in numeric.items():
         features.add(f"num:{field}")
         features.update(f"state:{field}:{state}" for state in ("unknown", "zero", "na"))
+        if transform.startswith("two_hot:"):
+            profile = transform.removeprefix("two_hot:")
+            if profile not in _TWO_HOT_ANCHORS:
+                raise ValueError(f"Unknown two_hot anchor profile {profile!r} for {field}")
+            features.update(f"num:{field}:bin:{k}" for k in range(len(_TWO_HOT_ANCHORS[profile])))
     for records in effects.values():
         for record in records:
             features.update(f"effect:{key}:{value}" for key, value in record.items())
@@ -148,7 +193,9 @@ def compile_vocabulary(
     plan = {
         "game": catalog["game"], "adapter": catalog["adapter"], "rules": catalog["rules"],
         "ids": dict(zip(symbols, range(1, len(symbols) + 1), strict=True)),
-        "transforms": numeric, "categories": sorted(categories), "effects": effects,
+        "transforms": numeric,
+        "anchors": {name: list(vals) for name, vals in _TWO_HOT_ANCHORS.items()},
+        "categories": sorted(categories), "effects": effects,
         "sections": {name: i for i, name in enumerate(SECTIONS)},
         "roles": {name: i for i, name in enumerate(ROLES)},
         "relations": {name: i for i, name in enumerate(RELATIONS)},

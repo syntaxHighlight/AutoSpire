@@ -34,6 +34,8 @@ pub struct Vocabulary {
     pub rules: String,
     pub ids: HashMap<String, u32, SymbolHasher>,
     pub transforms: HashMap<String, String, SymbolHasher>,
+    #[serde(default)]
+    pub anchors: HashMap<String, Vec<f64>, SymbolHasher>,
     pub categories: HashSet<String, SymbolHasher>,
     pub effects: HashMap<String, Vec<BTreeMap<String, String>>>,
     pub sections: HashMap<String, u32>,
@@ -142,8 +144,25 @@ fn install(value: &[u8]) -> Result<Vocabulary, String> {
     {
         return Err("Invalid embedding indices".into());
     }
+    for (name, values) in &v.anchors {
+        if values.len() < 2
+            || values.iter().any(|x| !x.is_finite())
+            || values.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(format!("Invalid two_hot anchor profile {name}"));
+        }
+    }
     for (field, transform) in &v.transforms {
-        if !matches!(transform.as_str(), "linear" | "signed_log") {
+        if let Some(profile) = transform.strip_prefix("two_hot:") {
+            if !v.anchors.contains_key(profile) {
+                return Err(format!(
+                    "Unknown two_hot anchor profile {profile} for {field}"
+                ));
+            }
+        } else if !matches!(
+            transform.as_str(),
+            "linear" | "signed_log" | "scaled_signed_log"
+        ) {
             return Err(format!("Unknown numeric transform {field}: {transform}"));
         }
     }

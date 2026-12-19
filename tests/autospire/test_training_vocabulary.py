@@ -73,7 +73,15 @@ def test_effect_amounts_fold_into_one_trainable_token(installed: InstalledVocabu
             segment = slice(*rows.offsets[i:i+2])
             terms = dict(zip(rows.indices[segment], rows.coefficients[segment], strict=True))
             assert ids["effect:operation:" + op] in terms
-            assert terms[ids["num:effect.amount"]] == pytest.approx(np.log1p(value))
+            if value == 2:
+                assert terms[ids["num:effect.amount:bin:2"]] == pytest.approx(1.0)
+            elif value == 3:
+                assert terms[ids["num:effect.amount:bin:3"]] == pytest.approx(1.0)
+            elif value == 8:
+                assert terms[ids["num:effect.amount:bin:5"]] == pytest.approx(1.0)
+            elif value == 10:
+                assert terms[ids["num:effect.amount:bin:5"]] == pytest.approx(0.5)
+                assert terms[ids["num:effect.amount:bin:6"]] == pytest.approx(0.5)
         edges = (RecipeRelation(0, 1, "effect", 0), RecipeRelation(0, 2, "effect", 1))
         layout = scene_layout(DecisionRecipes("r", rows, (("hand", 1), ("effects", 2)), edges))
         assert layout.token_count == 1
@@ -140,8 +148,10 @@ def test_tier1_enums_and_fields_avoid_unknown_fallbacks(installed: InstalledVoca
     })
     assert {
         "def:ENCHANTMENT.SHARP", "def:AFFLICTION.BOUND", "cat:enchantment_status:Normal",
-        "num:displayed_block", "num:enchantment_block", "cat:rider_effect:Violence",
-        "cat:growth_scope:combat", "cat:melodies:Wah", "cat:melodies:Ki", "cat:turn_end_in_hand:true",
+        "num:displayed_block:bin:4", "num:displayed_block:bin:5",
+        "num:enchantment_block:bin:3", "num:enchantment_block:bin:4",
+        "cat:rider_effect:Violence", "cat:growth_scope:combat",
+        "cat:melodies:Wah", "cat:melodies:Ki", "cat:turn_end_in_hand:true",
     } <= card
 
     # 6. tools, board_cell, reward_alternative, event_state, known_draw_position, power.saved_card
@@ -150,10 +160,10 @@ def test_tier1_enums_and_fields_avoid_unknown_fallbacks(installed: InstalledVoca
     assert "cat:board_cell:CrystalSphereRelic" in symbols({"entity_type": "board_cell", "content_id": "CrystalSphereRelic"})
     for alt in ("Skip", "SACRIFICE", "REROLL"):
         assert f"cat:reward_alternative:{alt}" in symbols({"entity_type": "reward_alternative", "content_id": alt})
-    assert {"cat:event_state:CRYSTAL_SPHERE", "num:remaining_steps"} <= symbols(
+    assert {"cat:event_state:CRYSTAL_SPHERE", "num:remaining_steps:bin:3"} <= symbols(
         {"entity_type": "event_state", "content_id": "CRYSTAL_SPHERE", "remaining_steps": 3},
     )
-    assert {"num:min_position", "num:max_position"} <= symbols(
+    assert {"num:min_position:bin:1", "num:max_position:bin:3", "num:max_position:bin:4"} <= symbols(
         {"entity_type": "known_draw_position", "min_position": 1, "max_position": 4, "draw_order": 0},
     )
     assert {"def:CARD.BASH", "cat:used:true", "cat:facing:Right"} <= symbols({
@@ -210,3 +220,38 @@ def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: In
     finally:
         rollout.close()
     assert unexpected == set(), f"Unexpected unknown category fallbacks: {sorted(unexpected)}"
+
+
+def test_stratified_two_hot_and_scaled_signed_log_numeric_encoding(installed: InstalledVocabulary) -> None:
+    plan = json.loads(installed.plan.payload)
+    ids = plan["ids"]
+
+    def terms(record: dict[str, object]) -> dict[int, float]:
+        rows = installed.inspect(record)
+        assert rows.coefficients is not None
+        end = int(rows.offsets[1])
+        return dict(zip(rows.indices[:end].tolist(), rows.coefficients[:end].tolist(), strict=True))
+
+    # small_cost: exact anchor hit cost=2 -> 1-hot bin:2
+    card = terms({"entity_type": "card", "content_id": "CARD.BASH", "cost": 2})
+    assert card[ids["num:cost:bin:2"]] == pytest.approx(1.0)
+    assert ids["num:cost"] not in card
+
+    # economy: interior interpolation gold=150 between 100 (bin:4) and 200 (bin:5)
+    player = terms({"entity_type": "player", "gold": 150, "hp": 600})
+    assert player[ids["num:gold:bin:4"]] == pytest.approx(0.5)
+    assert player[ids["num:gold:bin:5"]] == pytest.approx(0.5)
+    # combat_val overflow: hp=600 > 500 (bin:13) -> bin:13 (1.0) + num:hp (ln1p(100))
+    assert player[ids["num:hp:bin:13"]] == pytest.approx(1.0)
+    assert player[ids["num:hp"]] == pytest.approx(np.log1p(100.0))
+
+    # combat_val negative underflow: amount=-2 -> bin:0 (1.0) + num:amount (-ln1p(2))
+    power = terms({"entity_type": "power", "content_id": "POWER.STRENGTH_POWER", "amount": -2})
+    assert power[ids["num:amount:bin:0"]] == pytest.approx(1.0)
+    assert power[ids["num:amount"]] == pytest.approx(-np.log1p(2.0))
+
+    # long-tail stats.* uses scaled_signed_log: ln1p(x) / 4.0
+    long_tail = next(k for k, v in plan["transforms"].items() if k.startswith("stats.") and v == "scaled_signed_log")
+    stat_name = long_tail.removeprefix("stats.")
+    stat_terms = terms({"entity_type": "card", "content_id": "CARD.BASH", "stats": {stat_name: 15}})
+    assert stat_terms[ids[f"num:{long_tail}"]] == pytest.approx(np.log1p(15.0) / 4.0)

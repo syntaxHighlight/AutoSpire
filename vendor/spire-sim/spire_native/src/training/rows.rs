@@ -4,6 +4,11 @@ use serde_json::{Map, Value};
 type Entity = Map<String, Value>;
 type Table<T> = std::collections::HashMap<String, T, super::SymbolHasher>;
 
+struct TwoHot {
+    anchors: Vec<f64>,
+    bins: Vec<Option<u32>>,
+}
+
 struct Number {
     field: String,
     transform: String,
@@ -11,6 +16,7 @@ struct Number {
     zero: Option<u32>,
     unknown: Option<u32>,
     na: Option<u32>,
+    two_hot: Option<TwoHot>,
 }
 
 struct Effect {
@@ -58,6 +64,13 @@ impl Projection {
             }
         }
         for (field, transform) in &v.transforms {
+            let two_hot = transform.strip_prefix("two_hot:").and_then(|profile| {
+                let anchors = v.anchors.get(profile)?.clone();
+                let bins = (0..anchors.len())
+                    .map(|k| v.ids.get(&format!("num:{field}:bin:{k}")).copied())
+                    .collect();
+                Some(TwoHot { anchors, bins })
+            });
             let number = Number {
                 field: field.clone(),
                 transform: transform.clone(),
@@ -65,6 +78,7 @@ impl Projection {
                 zero: v.ids.get(&format!("state:{field}:zero")).copied(),
                 unknown: v.ids.get(&format!("state:{field}:unknown")).copied(),
                 na: v.ids.get(&format!("state:{field}:na")).copied(),
+                two_hot,
             };
             if let Some(name) = field.strip_prefix("stats.") {
                 p.stats.insert(name.to_owned(), number);
@@ -268,9 +282,51 @@ impl Rows {
         if x == 0. {
             return state(self, number.zero, "zero");
         }
+        if !x.is_finite() {
+            return Err(format!("Unrepresentable training weight for {field}"));
+        }
+        if let Some(th) = &number.two_hot {
+            let anchors = &th.anchors;
+            let last = anchors.len() - 1;
+            let bin = |k: usize| {
+                th.bins[k].ok_or_else(|| format!("Unknown training symbol num:{field}:bin:{k}"))
+            };
+            if x < anchors[0] {
+                let id = number
+                    .value
+                    .ok_or_else(|| format!("Unknown training number {field}"))?;
+                self.push(bin(0)?, 1.);
+                self.push(id, -((anchors[0] - x).ln_1p()) as f32);
+                return Ok(());
+            }
+            if x > anchors[last] {
+                let id = number
+                    .value
+                    .ok_or_else(|| format!("Unknown training number {field}"))?;
+                self.push(bin(last)?, 1.);
+                self.push(id, ((x - anchors[last]).ln_1p()) as f32);
+                return Ok(());
+            }
+            let pos = anchors.partition_point(|&a| a < x);
+            if pos < anchors.len() && (anchors[pos] - x).abs() <= 1e-9 {
+                self.push(bin(pos)?, 1.);
+                return Ok(());
+            }
+            let lo = pos - 1;
+            if (x - anchors[lo]).abs() <= 1e-9 {
+                self.push(bin(lo)?, 1.);
+                return Ok(());
+            }
+            let hi = pos;
+            let t = ((x - anchors[lo]) / (anchors[hi] - anchors[lo])) as f32;
+            self.push(bin(lo)?, 1. - t);
+            self.push(bin(hi)?, t);
+            return Ok(());
+        }
         let weight = match transform.as_str() {
             "linear" => x,
             "signed_log" => x.signum() * x.abs().ln_1p(),
+            "scaled_signed_log" => x.signum() * x.abs().ln_1p() / 4.0,
             _ => return Err(format!("Unknown transform {transform} for {field}")),
         } as f32;
         if !weight.is_finite() {
@@ -697,5 +753,72 @@ mod tests {
         let mut nm_ids = rows.indices[rows.offsets[5] as usize..rows.offsets[6] as usize].to_vec();
         nm_ids.sort_unstable();
         assert_eq!(nm_ids, [3, 4, 8]);
+    }
+
+    #[test]
+    fn two_hot_and_scaled_signed_log_encode_exact_interpolated_and_out_of_range() {
+        let mut v = Vocabulary::default();
+        v.anchors.insert("small".into(), vec![0.0, 2.0, 6.0]);
+        v.transforms.insert("hp".into(), "two_hot:small".into());
+        v.transforms
+            .insert("stats.Extra".into(), "scaled_signed_log".into());
+        for (i, key) in [
+            "kind:enemy",
+            "num:hp",
+            "state:hp:zero",
+            "num:hp:bin:0",
+            "num:hp:bin:1",
+            "num:hp:bin:2",
+            "num:stats.Extra",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            v.ids.insert(key.into(), i as u32);
+        }
+        let mut rows = Rows::default();
+        // Exact anchor hit: hp = 2 -> 1-hot bin:1
+        let exact = json!({"entity_type": "enemy", "hp": 2});
+        rows.entity(&v, exact.as_object().unwrap()).unwrap();
+        assert_eq!(&rows.indices[..], &[0, 4]);
+        assert_eq!(&rows.weights[..], &[1.0, 1.0]);
+
+        // Interior interpolation: hp = 3 -> 0.75 * bin:1 + 0.25 * bin:2
+        rows = Rows::default();
+        let interp = json!({"entity_type": "enemy", "hp": 3});
+        rows.entity(&v, interp.as_object().unwrap()).unwrap();
+        assert_eq!(&rows.indices[..], &[0, 4, 5]);
+        assert!((rows.weights[1] - 0.75).abs() < 1e-6);
+        assert!((rows.weights[2] - 0.25).abs() < 1e-6);
+
+        // Positive overflow: hp = 10 -> bin:2 (1.0) + num:hp (ln1p(4))
+        rows = Rows::default();
+        let over = json!({"entity_type": "enemy", "hp": 10});
+        rows.entity(&v, over.as_object().unwrap()).unwrap();
+        assert_eq!(&rows.indices[..], &[0, 5, 1]);
+        assert_eq!(rows.weights[1], 1.0);
+        assert!((rows.weights[2] - 4.0f32.ln_1p()).abs() < 1e-6);
+
+        // Negative underflow: hp = -3 -> bin:0 (1.0) + num:hp (-ln1p(3))
+        rows = Rows::default();
+        let under = json!({"entity_type": "enemy", "hp": -3});
+        rows.entity(&v, under.as_object().unwrap()).unwrap();
+        assert_eq!(&rows.indices[..], &[0, 3, 1]);
+        assert_eq!(rows.weights[1], 1.0);
+        assert!((rows.weights[2] + 3.0f32.ln_1p()).abs() < 1e-6);
+
+        // Zero state: hp = 0 -> state:hp:zero (1.0)
+        rows = Rows::default();
+        let zero = json!({"entity_type": "enemy", "hp": 0});
+        rows.entity(&v, zero.as_object().unwrap()).unwrap();
+        assert_eq!(&rows.indices[..], &[0, 2]);
+        assert_eq!(&rows.weights[..], &[1.0, 1.0]);
+
+        // scaled_signed_log: stats.Extra = 15 -> ln1p(15) / 4
+        rows = Rows::default();
+        let extra = json!({"entity_type": "enemy", "stats": {"Extra": 15}});
+        rows.entity(&v, extra.as_object().unwrap()).unwrap();
+        assert_eq!(&rows.indices[..], &[0, 6]);
+        assert!((rows.weights[1] - (15.0f64.ln_1p() / 4.0) as f32).abs() < 1e-6);
     }
 }
