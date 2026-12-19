@@ -29,7 +29,7 @@ def _write_collect_project(tmp_path: Path) -> tuple[Path, Path, Path]:
     fork = tmp_path / "fork"
     engine = {
         "fork": str(fork), "character": "Silent", "ascension": 7,
-        "locale": "zh", "decisionBudget": 37, "timeoutSeconds": 45,
+        "decisionBudget": 37, "timeoutSeconds": 45,
     }
     (tmp_path / "training.json").write_text(json.dumps({**fields, "engine": engine}))
     project = tmp_path / "autospire.yaml"
@@ -53,7 +53,6 @@ def test_collect_uses_the_training_engine_settings(
         assert options.character == "Silent"
         assert options.ascension == 7
         assert options.act_pool == "standard_unlocked"
-        assert options.locale == "zh"
         assert options.timeout == 45
         assert output == archive
         assert list(seeds) == ["CASE01", "CASE02"]

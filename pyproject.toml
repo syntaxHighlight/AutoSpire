@@ -20,7 +20,6 @@ autospire = "autospire.cli:main"
 [dependency-groups]
 train = [
   "numpy==2.5.5",
-  "protobuf-py==0.7.0",
   "rich==15.0.0",
   "ruamel.yaml==0.19.1",
   "torch==2.15.0",
@@ -48,7 +47,7 @@ markers = [
 [tool.ruff]
 target-version = "py314"
 line-length = 128
-extend-exclude = ["src/autospire/*_pb.py", "vendor"]
+extend-exclude = ["vendor"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "BLE", "PLC", "PYI"]
@@ -56,4 +55,3 @@ ignore = ["E501", "PLC0415", "SIM108", "SIM905"]
 
 [tool.ty.src]
 include = ["src"]
-exclude = ["src/autospire/*_pb.py"]

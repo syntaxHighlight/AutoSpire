@@ -11,11 +11,10 @@
   "differenceWeight": 0.5,
   "behaviorLogProbabilityTolerance": 0.005,
   "engine": {
-    "fork": "vendor/sts2-cli",
+    "fork": "vendor/spire-sim",
     "character": "Ironclad",
     "ascension": 0,
     "actPool": "standard_unlocked",
-    "locale": "en",
     "decisionBudget": 1500,
     "timeoutSeconds": 120
   },

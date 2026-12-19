@@ -63,10 +63,6 @@ async def run_recipe_work[T](
         raise
 
 
-def is_rust_sim_fork(fork: Path) -> bool:
-    return (fork / "tools" / "build_campaign.py").is_file()
-
-
 def _library_filename() -> str:
     return "libspire_native.dylib" if platform.system() == "Darwin" else "libspire_native.so"
 

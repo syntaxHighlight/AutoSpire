@@ -30,15 +30,14 @@ class EngineOptions:
     character: str = "Ironclad"
     ascension: int | None = None
     act_pool: str = STANDARD_ACT_POOL
-    locale: str = "en"
     timeout: float = 120
     rng_mode: str = EXACT_RNG_MODE
     command_timing: bool = False
 
     def __post_init__(self) -> None:
         require_rng_mode(self.rng_mode)
-        if not self.character.strip() or not self.locale.strip() or self.act_pool != STANDARD_ACT_POOL:
-            raise ValueError("engine character, locale and act pool must be valid")
+        if not self.character.strip() or self.act_pool != STANDARD_ACT_POOL:
+            raise ValueError("engine character and act pool must be valid")
         if self.ascension is not None and (type(self.ascension) is not int or not 0 <= self.ascension <= 10):
             raise ValueError("engine ascension must be an integer from 0 through 10")
         if not isfinite(self.timeout) or self.timeout <= 0:
@@ -49,7 +48,6 @@ class EngineOptions:
         return cls(
             fork=Path(string(engine, "fork")),
             character=string(engine, "character"), act_pool=string(engine, "actPool", STANDARD_ACT_POOL),
-            locale=string(engine, "locale"),
             ascension=integer(engine, "ascension", minimum=0) if engine.get("ascension") is not None else None,
             timeout=real(engine, "timeoutSeconds"),
             rng_mode=string(engine, "rngMode"),
@@ -78,12 +76,8 @@ class EngineSession:
 
     @classmethod
     async def launch(cls, options: EngineOptions) -> RustEngineSession:
-        repository = options.repository.resolve(strict=True)
-        fork = (repository / options.fork).resolve(strict=True)
-        from autospire.engine.rust_session import RustEngineSession, is_rust_sim_fork
+        from autospire.engine.rust_session import RustEngineSession
 
-        if not is_rust_sim_fork(fork):
-            raise EngineError(f"Engine fork must be a Rust spire-sim checkout: {fork}")
         return await RustEngineSession.launch(options)
 
 
@@ -146,12 +140,8 @@ class EnginePool:
         return self._native.stats() if self._native is not None else {}
 
     async def _launch(self) -> RustEngineSession:
-        repository = self.options.repository.resolve(strict=True)
-        fork = (repository / self.options.fork).resolve(strict=True)
-        from autospire.engine.rust_session import RustEngineSession, is_rust_sim_fork
+        from autospire.engine.rust_session import RustEngineSession
 
-        if not is_rust_sim_fork(fork):
-            raise EngineError(f"Engine fork must be a Rust spire-sim checkout: {fork}")
         if self._native is None:
             self._native = RustEngineSession.create_pool(self.options, self._capacity)
         return await RustEngineSession.launch(self.options, pool=self._native)

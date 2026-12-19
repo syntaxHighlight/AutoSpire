@@ -17,7 +17,6 @@ from autospire.engine.rust_session import (
     RustEngineSession,
     _library_filename,
     _load_rust_library,
-    is_rust_sim_fork,
 )
 from autospire.engine.session import EngineOptions, EngineSession
 from autospire.engine.training_vocabulary import InstalledVocabulary
@@ -43,10 +42,9 @@ def rust_vocab() -> RecipeVocabulary:
     return RecipeVocabulary(installed, installed.plan.table_size)
 
 
-def test_is_rust_sim_fork_detection() -> None:
-    assert is_rust_sim_fork(RUST_FORK) is True
-    assert is_rust_sim_fork(REPO_ROOT / "vendor" / "sts2-cli") is False
-    assert is_rust_sim_fork(REPO_ROOT / "nonexistent-dir") is False
+def test_missing_compiled_library_is_reported(tmp_path: Path) -> None:
+    with pytest.raises(EngineError, match="missing compiled Rust simulator library"):
+        asyncio.run(EngineSession.launch(EngineOptions(fork=tmp_path)))
 
 
 def test_move_vocabulary_loaded_from_v0114_actors(rust_vocab: RecipeVocabulary) -> None:

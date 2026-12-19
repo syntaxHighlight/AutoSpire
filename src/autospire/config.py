@@ -584,7 +584,7 @@ class TrainingConfig:
         if not real(fields, "behaviorLogProbabilityTolerance"):
             raise ValueError("behaviorLogProbabilityTolerance must be positive")
         _optimizer_configuration(fields)
-        for key in ("fork", "character", "locale"):
+        for key in ("fork", "character"):
             string(engine, key)
         ascension = _optional_integer(engine, "ascension", minimum=0)
         if ascension is not None and ascension > 10:

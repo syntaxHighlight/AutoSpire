@@ -62,7 +62,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
       exit 1; \
     fi
 
-# Keep only the compiled native extension artifact for the runtime stage.
+# Keep the shared library and its Python module alias together.
 RUN mkdir -p /opt/native \
     && cp -a vendor/spire-sim/target/campaign/release/libspire_native.so /opt/native/ \
     && cp -a vendor/spire-sim/target/campaign/release/_spire_native.so /opt/native/
@@ -108,16 +108,31 @@ COPY --from=builder /workspace/AutoSpire/configs /workspace/AutoSpire/configs
 COPY --from=builder /workspace/AutoSpire/scripts /workspace/AutoSpire/scripts
 COPY --from=builder /workspace/AutoSpire/pyproject.toml /workspace/AutoSpire/uv.lock /workspace/AutoSpire/.python-version /workspace/AutoSpire/
 COPY --from=builder /opt/native/ /workspace/AutoSpire/vendor/spire-sim/target/campaign/release/
+COPY --from=builder /workspace/AutoSpire/vendor/spire-sim/versions/*.json /workspace/AutoSpire/vendor/spire-sim/versions/
+COPY --from=builder /workspace/AutoSpire/vendor/spire-sim/spire_native/src/sim/mod.rs /workspace/AutoSpire/vendor/spire-sim/spire_native/src/sim/
+COPY data/static/v114-mechanisms.json /workspace/AutoSpire/data/static/
 
 WORKDIR /workspace/AutoSpire
 
-# Verify free-threaded CPython, PyTorch, and the PyO3 native extension at build time.
-RUN python -c "import autospire, torch; \
-from autospire.runtime import require_free_threaded_runtime; \
-from autospire.engine.native_ext import load_native_extension; \
-require_free_threaded_runtime(); \
-load_native_extension(); \
-print('AutoSpire image ready:', torch.__version__, 'cuda=', torch.version.cuda)"
+# Exercise the same catalog loading path as training, without requiring a GPU.
+RUN AUTOSPIRE_DEVICE=cpu python - <<'PY'
+import asyncio
+from pathlib import Path
+import torch
+from autospire.runtime import require_free_threaded_runtime
+from autospire.engine.native_ext import load_native_extension
+from autospire.engine.session import EngineOptions
+from autospire.rollouts.recipe_collection import RecipeCollector
+
+async def smoke():
+    async with RecipeCollector(EngineOptions(fork=Path("vendor/spire-sim")), concurrency=1) as collector:
+        catalog = await collector.load_catalog()
+        print("AutoSpire image ready", torch.__version__, torch.version.cuda, len(catalog.definitions))
+
+require_free_threaded_runtime()
+load_native_extension()
+asyncio.run(smoke())
+PY
 
 EXPOSE 22
 # Leave ENTRYPOINT unset so AutoDL and other GPU platforms can inject their startup hooks.
