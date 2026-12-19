@@ -1,7 +1,7 @@
 ---
 id: perf-066
 title: 融合 Learner Residual+RMSNorm 与 PCGrad、升级 Varlen 注意力并完成第 3 轮 L4 验收
-status: blocked
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [perf-065]
@@ -40,3 +40,5 @@ depends_on: [perf-065]
 单台 L4 默认 15794 MiB，计量期 2–3 个策略批、单 History cohort 和单 Critic 批。Lag 1 / Lag 0 为 1242.1 / 913.7 决策/s。热态固定回放中位 1.253 s，三次裁剪前梯度最大相对差 0.01481%，最小余弦 0.9999999890，同版本行为审计通过。正式点 7680 局全终局，零失败、重试、截断和递归异常。Lag 1 活动率 47.0%，8 组 Kineto 1430 个活动。吞吐、回放和诊断目标未过，前置 perf-065 仍阻塞。
 
 本机 952 通过、94 跳过，Metal 两进程续训、五角色评估和恢复通过。L4 专项复测 233 通过、30 跳过，权重专项文件 8 通过。已停机并核实无活动会话。[报告](../reports/native-rollout-round3-20261214.md) · [逐轮数据](../reports/native-rollout-round3-20261214.json)
+
+2026-12-19：12-14 旧 20M 吞吐预估门槛未达标且已被后续架构演进取代，按维护者确认取消。

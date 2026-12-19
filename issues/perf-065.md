@@ -1,7 +1,7 @@
 ---
 id: perf-065
 title: 合并 Critic 单遍前向反传并落地物理合并 QKV/FFN 权重与轮级 BF16 计算副本
-status: blocked
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [perf-064]
@@ -34,3 +34,5 @@ R4 `r4-learner` 剖析显示，单个 8× 融合策略微批仍有 **1,500 个 C
 本单三项专项通过。固定三层 Critic 对拍覆盖全参数梯度、loss、解释方差和 History 梯度；多 epoch 和预算分批保留两遍路径。合并 QKV 的 Muon 权重与动量逐位一致。共享／专家 FFN 在 BF16 计算副本中合并，连续微批未观察到投影主参数重复转换或拼接。v3 检查点续训、非有限更新和 BF16 副本溢出回滚通过。前置 [perf-064](perf-064.md) 仍未通过，保留 blocked。
 
 本机 952 通过、94 跳过，Metal 两进程续训、五角色评估和恢复通过。L4 专项复测 233 通过、30 跳过，权重专项文件 8 通过。已停机并核实无活动会话。[报告](../reports/native-rollout-round3-20261214.md) · [逐轮数据](../reports/native-rollout-round3-20261214.json)
+
+2026-12-19：自身专项验收已通过；因上游性能门槛 `perf-064` 取消且旧路线已被后续演进取代，按维护者确认随同取消。

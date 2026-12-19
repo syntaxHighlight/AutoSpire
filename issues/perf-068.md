@@ -1,7 +1,7 @@
 ---
 id: perf-068
 title: 第 4 轮 L4 可选优化（B1 流式组池 / B3 规模档位）与中程收敛对照验收
-status: blocked
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [perf-066, perf-067]
@@ -41,3 +41,5 @@ depends_on: [perf-066, perf-067]
 - 中程三档 934.7、1,266.4、1,543.2 决策/s。六项指标均有限，末十轮解释方差均恢复为正，流式裁剪和 KL 更高。单种子未见明显退化，无法证明长期等价。全矩阵 300 次更新、22,080 个终局，零失败、重试、截断、丢局。
 - [L4 推荐配置](https://github.com/syntaxHighlight/AutoSpire/blob/4ec255925f5b664cce55b2e12692b130e76bf69a/configs/training/rloo-l4-50.yaml)采用 16×4 streaming/2。未验证 32×4 中程或长期课程，不切换通用默认。Ruff、ty、pytest（972 通过、95 跳过）和 Metal 续训、评估、恢复、流式回归通过。18 份结果 SHA-256 一致，已停机并确认无活动会话。[实测报告](../reports/native-rollout-round4-20261214.md) · [完整摘要](../reports/native-rollout-round4-20261214.json)
 - 通用默认切换缺少依据，perf-066 和 perf-067 仍阻塞，保持 blocked。此前上传问题已解除。
+
+2026-12-19：12-14 旧 20M 吞吐预估门槛未达标且已被后续架构演进取代，按维护者确认取消。

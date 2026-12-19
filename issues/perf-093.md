@@ -1,7 +1,7 @@
 ---
 id: perf-093
 title: L4 端到端验收、torch.profiler 复核与第 2 轮报告落盘
-status: in-progress
+status: cancelled
 depends_on: [perf-089, perf-090, perf-091, perf-092]
 category: enhancement
 ---
@@ -26,3 +26,5 @@ category: enhancement
 额外归一化对照的第 87 和 90 轮各有一局两次达到步数上限，未通过每轮 128 局合格的核对，详见[完整窗口对照](../reports/v9-perf-round2-20261218.md#归一化完整窗口对照)。
 
 [采集探针](../reports/v9-perf-round2-20261218.md#采集阶段的独立计时)测得 Python 结算每千决策消耗 696.93 ms 线程 CPU 时间，其中场景布局与目标编码视图占 203.49 ms。正式窗口采集阶段 GPU 利用率 31.86%，联合更新 96.99%。其余耗时不变时，还需从采集节省约 65.34 ms/千决策。
+
+2026-12-19：12-18 v9 第 2 轮吞吐预估门槛未达标，且 12-19 模型结构与词表已重构需重新剖析，按维护者确认取消。

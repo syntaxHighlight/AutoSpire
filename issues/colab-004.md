@@ -1,7 +1,7 @@
 ---
 id: colab-004
 title: 定期同步完整检查点并在新 Colab 会话续训
-status: blocked
+status: cancelled
 category: enhancement
 depends_on: [colab-003]
 ---
@@ -25,3 +25,5 @@ L4 正式模型在第 0 和第 2 轮的本地同步分别耗时 1.17 秒和 2.24
 同步已接入每满 10 分钟后的首个已提交轮次。维护者暂停 GPU 验收。取得支持原生 BF16 的新会话后，从 Drive 恢复第 2 轮、提交第 3 轮，并在一次覆盖同步周期的运行中确认定时发布和耗时。
 
 **2026-12-14 复核后仍受阻。** [第四轮报告](../reports/cuda-end-to-end-training-round4-20261213.md)记录了 Metal 跨进程恢复。仍缺 Drive 定时同步耗时和新 Colab GPU 会话从完整副本续训的证据。需在获授权的持久存储与新会话中完成这两项验证。
+
+2026-12-19：Drive 持久存储路线已被 R2/S3 替代，按维护者确认取消。

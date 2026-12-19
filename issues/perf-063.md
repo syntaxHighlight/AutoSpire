@@ -1,7 +1,7 @@
 ---
 id: perf-063
 title: 实现槽位常驻 GPU History 池与 Whole-Actor Single CUDA Graph 及 Ping-Pong 双缓冲
-status: blocked
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [perf-062]
@@ -42,3 +42,5 @@ R4 `bench_root.py` 显示，30 决策根批的真实 GPU 计算仅 **1.37–1.74
 独立诊断中 499 个根批有 122 个未通过 History 容量检查。扩大静态 History 缓冲后，固定根批整图热态命中由 3/24 升至 24/24，平均 2.339 ms。固定输入对各自参考动作 100% 一致，最大 logP 绝对差 0.00010562。单角色、混合、尾批、多选、双缓冲、捕获封存、回退和原址刷新通过。专项条件已满足，受 perf-062 阻塞。
 
 修复后 L4 目标测试 114 通过。本地 ruff、ty 通过，pytest 941 通过、80 跳过，Metal 续训、五角色评估和恢复通过。替代首台 404 已释放，换名重试成功，验收后已停机并确认无活动会话。[报告](../reports/native-rollout-round2-20261214.md) · [JSON](../reports/native-rollout-round2-20261214.json)
+
+2026-12-19：自身专项验收已通过；因上游性能门槛 `perf-062` 取消且旧路线已被后续演进取代，按维护者确认随同取消。

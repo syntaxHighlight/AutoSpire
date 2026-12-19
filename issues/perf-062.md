@@ -1,7 +1,7 @@
 ---
 id: perf-062
 title: 落地 Rust 原生 Rollout Engine、RoundArena 与 Direct-to-Pinned-Slab 打包器并完成第 1 轮 L4 验收
-status: in-progress
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [perf-061]
@@ -51,3 +51,5 @@ depends_on: [perf-061]
 - 等待与前缀执行期间释放状态锁，普通根和多选独立交还。移除四个半批限制。八组短扫后 12 vCPU 默认改为 3/4/1，等待 2 ms。均宽 15.53 / 13.28，打包重叠率 56.1% / 80.2%，仍低于目标。
 - 按设备与容量分桶复用锁页槽，保护异步读和 Graph 捕获。64 槽四路物理回收 3.91–5.37 ms，未达到 1 ms。历史打包 39.75 ms 达标，规划 15.72 ms 仍超标。
 - Rust 38 项通过并重建 release，ruff、ty 通过，pytest 914 通过、66 跳过。Metal 两进程续训、五角色评估与恢复通过。已停止唯一 L4 并核实零活动会话。排除项、基线专项补测和剩余风险见报告。
+
+2026-12-19：12-14 旧 20M 吞吐预估门槛未达标且已被后续架构演进取代，按维护者确认取消。

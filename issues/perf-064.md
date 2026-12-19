@@ -1,7 +1,7 @@
 ---
 id: perf-064
 title: 主线接入 Actor GPU 驻留 H 复用给 Learner Critic 并完成第 2 轮 L4 验收
-status: blocked
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [perf-063]
@@ -41,3 +41,5 @@ Learner 中 `targets.critic_inputs` 耗时 **397 ms/轮**，其唯一目的是�
 同台 L4 两版 Lag 0/1 各 3 个种子。修复后 Lag 1 为 1,326.0 决策/s，低于 2,200。Lag 0 为 885.5。零失败、重试、截断和递归异常，峰值在 8 GiB 内。根批热态 2.339 ms，Critic 输入由 398.655 降至 45.037 ms。Lag 0 融合档 8 对拍 154,732 行，最大绝对差 0.02588055，相对 L2 0.00154539，严格一致性未过。Lag 1 解释方差均值由 -0.011703 变为 -0.012787，尚不能证明无退化。硬验收保持开放。
 
 修复后 L4 目标测试 114 通过。本地 ruff、ty 通过，pytest 941 通过、80 跳过，Metal 续训、五角色评估和恢复通过。替代首台 404 已释放，换名重试成功，验收后已停机并确认无活动会话。[报告](../reports/native-rollout-round2-20261214.md) · [JSON](../reports/native-rollout-round2-20261214.json)
+
+2026-12-19：12-14 旧 20M 吞吐预估门槛未达标且已被后续架构演进取代，按维护者确认取消。

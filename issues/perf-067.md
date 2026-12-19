@@ -1,7 +1,7 @@
 ---
 id: perf-067
 title: 新增可选流式组池开关（rolloutSchedule: streaming）与组级策略版本滞后控制
-status: blocked
+status: cancelled
 category: enhancement
 triage: ready-for-agent
 depends_on: [perf-062]
@@ -36,3 +36,5 @@ depends_on: [perf-062]
 ### 重新授权后的 L4 验收
 
 SM89 目标测试 116 通过、1 项 MPS 专用跳过，含 VisibleRound 双流快照、ActorGraphs 和流式软栅栏。18 点全部排空，22,080 局终局，零失败、重试、截断、丢局。未发现需修复的 CUDA 调度缺陷。测试退出时有 Triton nanobind 引用泄漏警告。专项验收完成，perf-062 仍为 in-progress，保留 blocked。
+
+2026-12-19：自身专项验收已通过；因上游性能门槛 `perf-062` 取消且旧路线已被后续演进取代，按维护者确认随同取消。
