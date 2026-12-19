@@ -6,7 +6,7 @@ AutoSpire 默认使用进程内 Rust 模拟器 [`vendor/spire-sim`](../vendor/sp
 python3 vendor/spire-sim/tools/build_campaign.py
 ```
 
-当 `engine.fork` 指向 `vendor/spire-sim` 时，[`EngineSession.launch`](../src/autospire/engine/session.py) 与 `EnginePool` 自动分派至 [`RustEngineSession`](../src/autospire/engine/rust_session.py)。 [Colab 与跨机运行说明](colab.md) · [Rust 模拟器集成规格](../specs/rust-simulator-v0114-20261211.md)
+`engine.fork` 指向含已编译库和版本资料的模拟器目录，默认是 `vendor/spire-sim`。[`EngineSession.launch`](../src/autospire/engine/session.py) 与 `EnginePool` 均使用 [`RustEngineSession`](../src/autospire/engine/rust_session.py)。 [Colab 与跨机运行说明](colab.md) · [Rust 模拟器集成规格](../specs/rust-simulator-v0114-20261211.md)
 
 ## Rust 训练边界
 
@@ -20,7 +20,7 @@ python3 vendor/spire-sim/tools/build_campaign.py
 
 [Slab 打包器](../src/autospire/engine/native_slab.py)将整数列和权重写入 PyTorch 分配的连续主机内存，CPU 使用普通主机内存。CUDA 按设备和 2 的幂容量复用锁页槽，传输对象和主机视图均已释放且最后一次异步拷贝的事件已完成才可覆盖。CUDA Graph 捕获与锁页分配、池内事件查询互斥。设备线程只绑定已准备好的列，Actor 的 CUDA 流优先级为 -1，Learner 为 0。
 
-CUDA 原生训练按并发数预留 FP32 MinGRU 状态和读出，重试和终局时回收槽位。BF16 [Actor 整图](../src/autospire/torch_model/actor_graph.py)常规桶容量为 4、8、16、24、32、48、64 个根决策。密集批次超过常规列容量或单个决策超过 64 个候选动作时，按需启用 128 容量的图桶。该桶按整列 2,048 个动作位置预留单个决策的采样宽度，填充段也占用位置。整图实际请求数仍不超过 64，采样批宽受 `rolloutBatchSize` 限制。[运行时](../src/autospire/torch_model/recipe_runtime.py)为每桶分配的主机缓冲槽数为准备线程数加 2，最少 4 个。打包线程可在设备重放上一批时写下一批。图内使用定长 CSR、最多三级折叠和三跳地图传播。超出容量或需要重建多步历史的批次通过同一状态池直接执行。多选与其他动作共用同一采样图。独立评估和 CPU 训练按局持有历史。
+CUDA 原生训练按并发数预留 FP32 MinGRU 状态和读出，重试和终局时回收槽位。BF16 [Actor 整图](../src/autospire/torch_model/actor_graph.py)常规桶容量为 4、8、16、24、32、48、64 个根决策。密集批次超过常规列容量或单个决策超过 64 个候选动作时，按需启用 128 容量的图桶。该桶按整列 2,048 个动作位置预留单个决策的采样宽度，填充段也占用位置。整图实际请求数仍不超过 64，采样批宽受 `rolloutBatchSize` 限制。[运行时](../src/autospire/torch_model/recipe_runtime.py)为每桶分配的主机缓冲槽数为准备线程数加 2，最少 4 个。打包线程可在设备重放上一批时写下一批。图内使用定长 CSR、单层叶子折叠和最多三跳地图传播。超出容量或需要重建多步历史的批次通过同一状态池直接执行。多选与其他动作共用同一采样图。独立评估和 CPU 训练按局持有历史。
 
 更新原生库后按上方命令重新构建。当前训练 ABI 和规则指纹已变化，旧检查点不能续训。强制步骤不占策略预算，超时或取消在步骤之间检查，失败的局不能作为终局。在线训练的组摘要和轮末指标由单个后台线程按顺序写入，提交事件可能早于文件可读，退出训练前排空。检查点仍同步落盘。
 
@@ -37,7 +37,7 @@ CUDA 原生训练按并发数预留 FP32 MinGRU 状态和读出，重试和终�
 
 ### C# 构建与执行（仅本地对拍需要）
 
-新环境需要 .NET 9 SDK 和固定版本的游戏文件。运行 `vendor/sts2-cli/setup.sh /path/to/game/data` 将原版 `sts2.dll` 及其依赖复制到 `vendor/sts2-cli/lib/`。可将 `9.0.20` 运行时安装到项目内（`--runtime dotnet --version 9.0.20 --install-dir "$PWD/.local/runtime/dotnet" --no-path`），或省略训练配置中的 `engine.dotnet` 自动使用 `PATH` 中的 `dotnet`。
+新环境需要 .NET 9 SDK 和固定版本的游戏文件。运行 `vendor/sts2-cli/setup.sh /path/to/game/data` 将原版 `sts2.dll` 及其依赖复制到 `vendor/sts2-cli/lib/`。可将 `9.0.20` 运行时安装到项目内（`--runtime dotnet --version 9.0.20 --install-dir "$PWD/.local/runtime/dotnet" --no-path`），也可在下方检查命令中直接指定已安装的 `dotnet` 运行时。
 
 从主仓库根目录执行构建：
 
@@ -49,7 +49,7 @@ export NUGET_PACKAGES="$PWD/.local/cache/nuget"
 dotnet build -c Release "$engine/src/Sts2Headless/Sts2Headless.csproj"
 ```
 
-C# 对拍引擎采用 Protobuf 协议，由 Python 会话传入 `--protobuf --public-decisions` 启动。stdin 命令使用 `google.protobuf.Struct`，stdout 回复使用 `PublicReply`（控制面 `control` 与在线配方 `recipe`，另可携带 `critic_inputs`）。双向帧均以 varint32 为长度前缀，消息体上限为 64 MiB。 [传输契约](../specs/scene-action-schema-20261117/protobuf.md) · [配方契约](../specs/rust-training-batches-20261212.md)
+C# 对拍引擎采用 Protobuf 协议，独立检查程序可传入 `--protobuf --public-decisions` 启动。stdin 命令使用 `google.protobuf.Struct`，stdout 回复使用 `PublicReply`（控制面 `control` 与在线配方 `recipe`，另可携带 `critic_inputs`）。双向帧均以 varint32 为长度前缀，消息体上限为 64 MiB。 [传输契约](../specs/scene-action-schema-20261117/protobuf.md) · [配方契约](../specs/rust-training-batches-20261212.md)
 
 ## 实际运行的游戏程序集与计时
 
@@ -59,7 +59,7 @@ C# 对拍引擎采用 Protobuf 协议，由 Python 会话传入 `--protobuf --pu
 
 ## 开局与精确 RNG
 
-所有开局均使用 `standard_unlocked` 独立空档模式，按种子从全解锁幕池选择首幕；`start_run` 与 `autospire_grpo_start` 使用精确 RNG 模式 `exact`（实现身份 `native_v1`）。引擎拒绝不支持的 RNG 模式。首个成功回复的顶层 `run_start` 返回实际种子、角色、进阶、幕池和 RNG 模式。 [RNG 架构决定](adr/0007-engine-rng-modes.md)
+训练使用 `standard_unlocked` 和精确 RNG 模式 `exact`（实现身份 `native_v1`）。每局按种子从全解锁幕池选择首幕。独立会话在 `StartedRecipeRun.effective` 返回实际种子、角色、进阶、幕池和 RNG 模式。每次开局或提交一个动作只产生一个[结算后继](../src/autospire/recipe_wire.py)。 [RNG 架构决定](adr/0007-engine-rng-modes.md)
 
 ## 命令配置
 
@@ -96,7 +96,7 @@ C# 对拍引擎声明 `ready.run_reuse_version=2`、`ready.automatic_advance_ver
 
 `autospire model-info` 只读显示模型面板，包括精度、模型结构及各模块的参数量和占比。添加 `--vocabulary-from <检查点目录>` 可从权重文件头读取词表大小，计算完整参数量。未提供词表时，面板只统计形状已知的参数。
 
-默认模型 [scene-l12-d256](../configs/models/scene-l12-d256.yaml) 的策略主干有 12 层，宽度 256，8 个注意力头。前六层共享，后六层的前馈网络各有宽度 224 的共享分支和宽度 448 的角色分支。六个角色各有一套专家，每个样本只激活对应角色。独立后继块、2 层 MinGRU 和 4 层 Critic 均单独计数。按 3,723 行实体词表和 330 项敌招词表计算，训练模型共 26,872,212 个参数，单角色激活 16,515,732 个。
+默认模型 [scene-l12-d256](../configs/models/scene-l12-d256.yaml) 的策略主干有 12 层，宽度 256，8 个注意力头。前六层共享，后六层的前馈网络各有宽度 224 的共享分支和宽度 448 的角色分支。六个角色各有一套专家，每个样本只激活对应角色。独立后继块、2 层 MinGRU 和 4 层 Critic 均单独计数。按当前 4,909 行实体词表和 330 项敌招词表计算，训练模型共 27,026,324 个参数，单角色激活 16,669,844 个。
 
 `autospire preview` 从 YAML 或 JSON 导出 Netron 可读的模块结构图，默认保存到 `.local/previews/<模型名>-training.netron`。用 `--view sampling` 查看在线采样路径，加 `--extra preview` 和 `--open` 在浏览器打开本机 Netron，导出无需启动引擎或加载模型权重。 [Netron](https://github.com/lutzroeder/netron)
 
@@ -120,11 +120,15 @@ uv run --project . --locked autospire train scene-l12-d256
 
 Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前应用 RMSNorm，末层残差后再应用一次 RMSNorm。CUDA BF16 模式下，层间残差、按需读出层、场景及 EMA 教师、历史、动作和价值头的重型投影采用 BF16。RMSNorm 和注意力内部累加、主干最终输出、最终 logits、HL-Gauss、损失和 PCGrad 归约保留 FP32。MinGRU 的投影和层间序列采用 BF16，递推和反向累加使用 FP32，带梯度的扫描保留未舍入前态。主参数与优化器状态保持 FP32。每次设备调用把多个场景的有效 token 连续打包，由 `int32` 偏移标记场景边界并隔离注意力。 [模型实现](../src/autospire/torch_model/recipe_policy.py) · [注意力实现](../src/kernels/torch_scene_attention.py) · [现行架构决定](adr/0013-unified-route-b.md)
 
-场景按当前决策类型划分可见域：战斗场景隐藏 `map_nodes` 与永久 `deck`，保留活牌堆、敌人、能力、药水、遗物、充能球与宠物；地图旅行场景保留全部可达 `map_nodes`；其余非战斗场景保留永久 `deck` 与 `noncombatMapDepth`（默认 `2`，`0` 表示隐藏）控制的前方可达地图节点。所有场景以度归一化与有界位置调制将 10 类纯叶子属性折叠进宿主实体；每个单步动作都读取主干归一化输出 `H` 与单 `scene_summary` 槽，经 2 层 SwiGLU 交互头评分。后继段使用主干外独立薄块（如 `"[A-L] | M"`，竖线两侧不可复用同一字母块）及独立 `successor_norm`/`successor_out`，在主干出口经非对称 PCGrad + `differenceGradCap` 平衡辅助梯度。 [架构决定](adr/0013-unified-route-b.md)
+战斗场景保留活牌堆、敌人、能力、药水、遗物、充能球与宠物。默认隐藏 `map_nodes`、永久 `deck` 和 `run_memory`，但保留动作引用所需的行。目标预览仅供打分。地图旅行场景保留全部可达的 `map_nodes`。其他非战斗场景保留永久 `deck`，用 `noncombatMapDepth` 控制前方可达地图节点的深度，默认为 2，设为 0 时隐藏。
+
+`effect`、`intent`、`parameter` 和 `previous_intent` 四类叶子只折叠一层。归属关系使用共享的局部标签，地图沿可见的 `map_child` 边双向传播。动作按操作、行引用和标量编码，读取主干归一化输出 `H` 与单个 `scene_summary` 槽，经两层 SwiGLU 交互头评分。归一化时单独保留一个最大项，用 `log1p` 计算其余项的贡献。采样使用 FP64 累计分布，避免强偏好下的尾部候选因舍入而丢失。
+
+后继段使用主干外独立薄块（如 `"[A-L] | M"`，竖线两侧不可复用同一字母块）及独立 `successor_norm`/`successor_out`，在主干出口经非对称 PCGrad + `differenceGradCap` 平衡辅助梯度。 [架构决定](adr/0013-unified-route-b.md)
 
 ### 特权 Critic 与主要配置
 
-启用角色专家时，Critic 把角色嵌入加到价值查询。它读取公开摘要、可见实体、历史和特权列（真实抽牌序列、遭遇前缀、敌招与合法问号房预览），通过 HL-Gauss 分类分布预测剩余进度。特权列不进入策略。
+启用角色专家时，Critic 把角色嵌入加到价值查询。它读取公开摘要、可见实体、历史和特权列（真实抽牌序列、遭遇前缀、敌招与合法问号房预览），通过 HL-Gauss 分类分布预测剩余进度。特权列不进入策略。抽牌保留真实升级等级，已知空牌堆与未知状态分开编码。普通和精英遭遇各取本幕将要抽取的前缀。下一招和眩晕后的确定招式在隔离的随机状态中推演，无法确定时留空。问号房只预览当前合法的标准地图选项。
 
 在线采样将行为策略的摘要和可见实体按 BF16 写入[单轮缓冲](../src/autospire/torch_model/visible_round.py)。Learner 按历史长度规划 cohort，用冻结权重、缓存的可见行和因果历史估值。整轮优势和尺度就绪后释放缓冲，再跨 cohort 按角色合批。每批主干输出同时用于动作、价值和可选后继监督。每个联合微批次内，后继梯度只相对策略梯度做非对称 PCGrad 和限幅，随后合并缩放后的 Critic 梯度。Critic 头自身梯度保持原尺度。单组 PCGrad 直接使用元素数，多组在前向准备分段边界。策略和价值梯度的内积及平方范数与后继投影统计共享一次扫描。
 
@@ -137,7 +141,7 @@ Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前�
 | 模型 | `sceneLayers` | 场景层执行顺序，如 `"[A-L] \| M"`。左侧为主干，右侧为独立薄后继块，两侧不可共享字母。 |
 | 模型 | `noncombatMapDepth` | 非战斗场景保留的前方可达地图跳数，默认 `2`，`0` 表示隐藏。 |
 | 模型 | `logitSoftcap` | 默认关闭。设为正数 $C$ 后在单步动作打分 `log_softmax` 前施加 $C\tanh(z/C)$，采样与训练对称生效。 |
-| 模型 | `embeddingWidth`、`embeddingPrecision`、`embeddingNormalization` | 词表宽度与加权聚合精度默认跟随场景，归一化默认 `rmsnorm`，也可设 `none`。 |
+| 模型 | `embeddingWidth`、`embeddingPrecision` | 词表宽度与加权聚合精度默认跟随场景，输出使用 RMSNorm。 |
 | 模型 | `historySlots`、`historyLayers`、`historyWidth`、`historyHeads` | 各历史槽独立递推，共享 MinGRU 权重，出口经 `RMSNorm + Linear` 投影到场景宽度。 |
 | 模型 `critic` | `layers`、`bins`、`hlGaussSigmaRatio`、`readoutHiddenWidth`、`readoutLayers` | 默认 4 层、51 桶，高斯标准差为桶宽的 1.25 倍。六角色模板读出用 2 个隐藏层。 |
 | 训练 | `groupsPerRound`、`groupSize`、`rolloutConcurrency` | 开局数、每组局数、采样并发上限。 |
@@ -170,10 +174,11 @@ uv run --project . --locked autospire eval scene-l12-d256 --output held-out --co
 
 轮次事件和 `rollouts/attempt-*/metrics.json` 共用 `summary`。按提交决策总数与提交间隔总和计算吞吐。
 
-- `rloo_group` 可比较同种子各局。胜率和平均楼层只使用合格终局，预算耗尽另计。
+- `rloo_group` 记录同种子组的局数、胜场、楼层和进度。整轮批处理统计在 `metrics.json` 的 `onlineRecipeBatching` 中查看。
+- 面板按轮次和角色合并 `rloo_evaluation_restored` 与 `rloo_evaluation`。通关率按已确认的终局数加权，楼层、进度和首领胜场按有分数的局数加权。
 - `credit_diagnostics` 按战斗和局外记录归一化前的 `advantage_rms` 和价值预测统计。`by_progress` 按决策前进度分桶，解释方差参照整局 MC 目标。
 - `critic_visible` 记录保存、复用与对拍行数。`critic_trunk_grad_cos` 和 `critic_trunk_grad_ratio` 比较主干出口处缩放后的价值梯度与策略梯度。两组梯度的裁剪前范数及裁剪系数分别见 `actor_gradient_norm`、`actor_gradient_clip_scale` 和 `critic_gradient_norm`、`critic_gradient_clip_scale`。
-- Colab 正式训练和续训用 `AUTOSPIRE_GPU_TELEMETRY=1` 启用 NVIDIA 采样。`summary.gpu` 覆盖上一次采样汇总至本轮提交之间的时间，首轮包含初始化。`gpu-summary.json` 汇总整个训练进程的样本。基准的 GPU 均值沿用其测量窗口。
+- Colab 或镜像设置 `AUTOSPIRE_REVISION` 且训练设备为 CUDA 时，默认按设备 UUID 采样。自动监控无法启动时会告警并继续训练。`AUTOSPIRE_GPU_TELEMETRY=0` 关闭采样，设为 1 时要求监控可用。`summary.gpu` 覆盖上一次汇总至本轮提交的时间，首轮包含初始化。`gpu-summary.json` 汇总整个训练进程的样本。基准单独采样，只比较测量窗口一致的结果。
 
 `train --debug-validation` 会在同版轮次按训练批次重算每个单步动作的 logP 并与在线采样记录比较（六角色模板容差为 `0.005`），并记录 `max_behavior_log_probability_error` 与 `selection_action_counts`。所有训练都检查归约目标、累积梯度及更新后的参数和优化器状态是否有限。只有调试模式在优化器步前复制参数和优化器状态用于内存回滚。正常训练若更新失败会中止，不发布该轮，续训须使用最近的有效检查点。
 
@@ -185,9 +190,11 @@ uv run --project . --locked autospire eval scene-l12-d256 --output held-out --co
 
 检查点格式为 `autospire-checkpoint-v3`。自注意力的 `qkv_proj.weight` 与 Muon 动量均按 Q、K、V 顺序存为 `(3W, W)`，Newton–Schulz 迭代和缩放仍逐个方阵计算。CUDA BF16 训练从 FP32 主参数生成投影和共享／角色合并的 FFN 副本，更新成功后刷新。副本不写入检查点。历史交叉注意力保留独立投影。
 
-`AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB` 优先于配置的 `trainingMemoryBudgetMiB`。训练按预算规划历史、冻结估值和联合前反向，联合批次同时计入主干与各头的激活内存。整轮累积完毕后分别裁剪两组梯度。
+`AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB` 优先于配置的 `trainingMemoryBudgetMiB`。训练按预算规划历史、冻结估值和联合前反向，联合批次同时计入主干、各头和候选动作的激活内存。CPU 历史池按最长序列估算填充后的 FP32 K/V。预算用于选择分批切点，实际进程峰值还受临时分配和缓存影响。整轮累积完毕后分别裁剪两组梯度。
 
-`checkpoint.json` 以明文记录模型结构、优化器类型与词表身份。续训时核对模型结构、优化器类型、实体词表与 Critic 招式词表一致性（`model.load_weights(..., strict=True)`），不匹配时直接指出具体差异字段。在裁剪旧轮之前，还会核对全局 `optimizer.step` 与清单的更新次数，以及已激活 AdamW 参数的两个矩和局部步数。局部步数可以小于全局步数，未激活的专家可以没有槽。补齐到期评估后从下一轮开始采集，沿用课程、优化器和后继 EMA 状态。调整模型形状应使用新实验目录。使用 `--checkpoint-store <持久目录>` 时，每次本地发布后单向镜像 `round-N/` 到持久目录（保留最近 2 份有效目录，忽略 `.DS_Store` 等无关文件），新会话通过 `autospire resume <运行名> --checkpoint-store <持久目录>` 在新工作目录恢复。本地原地续训直接使用 `checkpoints/` 中的检查点及 `model.json`、`training.json`，无需复制权重。
+`checkpoint.json` 以明文记录模型结构、优化器类型与词表身份。续训时核对模型结构、优化器类型、实体词表与 Critic 招式词表一致性（`model.load_weights(..., strict=True)`），不匹配时直接指出具体差异字段。在写入恢复状态和裁剪旧轮之前，还会核对全局 `optimizer.step` 与清单的更新次数、主权重、完整的后继 EMA、AdamW 的两个矩和局部步数、Muon 动量及各张量的形状、类型和数值有效性。浮点张量必须有限，AdamW 二阶矩还必须非负。局部步数可以小于全局步数。专家模型按角色名排序保存 `optimizer.active_experts`，未激活的专家可以没有槽。原生规则指纹、动作参数和检查点状态均有变更，旧实验不迁移。
+
+补齐到期评估后从下一轮开始采集，沿用课程、优化器和后继 EMA 状态。调整模型形状应使用新实验目录。使用 `--checkpoint-store <持久目录>` 时，每次本地发布后单向镜像 `round-N/` 到持久目录（保留最近 2 份有效目录，忽略 `.DS_Store` 等无关文件），新会话通过 `autospire resume <运行名> --checkpoint-store <持久目录>` 在新工作目录恢复。本地原地续训直接使用 `checkpoints/` 中的检查点及 `model.json`、`training.json`，无需复制权重。
 
 若要管理多个跨机实验，可在子命令前指定 `--storage <根目录>`，为每个实验使用 `<根目录>/<实验名>/checkpoints/` 和独立的 `runs/`。Colab 启动器会自动传入 Drive 上的根目录。 [存储与跨机恢复](colab.md#持久化与跨机续训)
 
@@ -203,7 +210,7 @@ Rust 在强制链中逐步检查超时和取消，每个实质动作只返回一
 
 训练进度分别累计每幕实际进入的新地图节点和原生 Boss 胜场。首个决策前已进入的 Neow 不计楼层，后续实际旅行包括进入后两幕的起点。战斗胜利本身不增加楼层。A10 第三幕两次 Boss 胜利各计一次，击败第一位后再战败仍保留第一次胜场。一次策略动作含自动结算时，各步的里程碑都归到该动作。进度得分为各幕 `幕次 × (楼层数 + 10 × Boss 胜场)` 之和除以 191。
 
-C# 对拍使用 `recipe_route` 并按协议请求自动续行。`RecipeReply.successors` 依次记录显式动作与已确认的续行后继，附带分幕 `execution_progress`。[独立回执解码器](../src/autospire/recipe_wire.py)核对多段回执、停止原因与强制动作。 [原生推进](../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs) · [原生进度](../vendor/sts2-cli/src/Sts2Headless/AutoSpireProgress.cs)
+C# 对拍使用 `recipe_route` 并按协议请求自动续行。`RecipeReply.successors` 依次记录显式动作与已确认的续行后继，附带分幕 `execution_progress`。多段回执仅用于独立 C# 对拍。 [原生推进](../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs) · [原生进度](../vendor/sts2-cli/src/Sts2Headless/AutoSpireProgress.cs)
 
 战斗中手牌、牌堆与战斗候选的实例键仅在当前决策有效，跨修订关联来自引擎发布的实体连续性证据。 [原生洗牌和引用](../specs/scene-action-schema-20261117/native-audit/ordered-continuity.md)
 
@@ -234,10 +241,10 @@ dotnet build -c Release tests/Operations.Checks/Operations.Checks.csproj
 "$runtime" tests/Operations.Checks/bin/Release/net9.0/Operations.Checks.dll "$engine" hover_cards
 ```
 
-跨进程 Python 原生配方与会话回归从主仓根运行：
+回到主仓根目录，使用已构建的 Rust 扩展核对会话、采集池和整轮调度。
 
 ```sh
-AUTOSPIRE_NATIVE_TESTS=1 uv run --project . --locked python -m pytest -q tests/autospire/test_native_recipe_session.py tests/autospire/test_engine.py
+uv run --project . --locked python -m pytest -q tests/autospire/test_rust_engine.py tests/autospire/test_native_pool.py tests/autospire/test_native_rollout.py tests/autospire/test_recipe_collection.py
 ```
 
 ## 子模块迁移

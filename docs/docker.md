@@ -9,7 +9,7 @@
 | `ghcr.io/syntaxhighlight/autospire:cu132`（同 `:latest`） | PyTorch 2.15.0 / CUDA 13.2 | 驱动 `>= 580`（`nvidia-smi` 显示 CUDA `>= 13.0`） | 主线默认版本，通过 CUDA 13.x 次版本兼容支持 CUDA 13.0+ 宿主机 |
 | `ghcr.io/syntaxhighlight/autospire:cu126` | PyTorch 2.14.1 / CUDA 12.6 | `nvidia-smi` 显示 CUDA `>= 12.6` | 兼容 AutoDL 等平台上驱动版本早于 580 的 CUDA 12.x 宿主机 |
 
-- 推送到 `main` 且改动涉及 `Dockerfile`、依赖锁文件、`src/`、`configs/` 或 `vendor/spire-sim/` 时，工作流会自动构建并推送 `:cu132` 与 `:latest`。
+- 推送到 `main` 且改动涉及 `Dockerfile`、依赖锁文件、`src/`、`configs/`、`scripts/`、`data/static/v114-mechanisms.json` 或 `vendor/spire-sim/` 时，工作流会自动构建并推送 `:cu132` 与 `:latest`。
 - 需要 `:cu126` 时，在 GitHub 仓库的 **Actions → Build CUDA Docker Image → Run workflow** 中选择 `torch_cuda = cu126` 手动触发即可。
 - 首次推送到 GHCR 后，如果希望 AutoDL 无需凭据直接拉取，可在 GitHub Packages 页面将该镜像的可见性设为 **Public**（或使用带 `read:packages` 权限的 PAT）。
 
@@ -41,6 +41,8 @@ autospire --storage /root/autodl-tmp/AutoSpire eval R1 --count 32 --greedy
 ```
 
 镜像内已预置 `AUTOSPIRE_DEVICE=cuda`、`PYTHON_GIL=0`、`TRITON_DEFAULT_FP_FUSION=1`、`OMP_NUM_THREADS=1`、`MKL_NUM_THREADS=1` 与 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`，可直接调用 `autospire`。
+
+运行阶段保留原生库、版本快照、模拟器版本常量和审核后的机制表。构建时在 CPU 上打开采集会话并加载词表，验证 Python、PyO3 与词表所需文件。CUDA 核函数仍需在目标 GPU 上验证。
 
 ## 本地手工构建（可选）
 

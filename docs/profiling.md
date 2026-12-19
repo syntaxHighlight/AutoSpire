@@ -28,7 +28,7 @@ uv run --project . --locked --group profiling vizviewer "$out/python.json"
 
 ## C# 对拍引擎
 
-仅在运行 C# 引擎时，用 `pgrep -P "$training_pid" dotnet` 查找引擎 PID，选一台正在采集的引擎。训练进程若设置了 `TMPDIR`，采样工具使用同一值。以下命令采集 6 秒并生成独占栈报告。
+在线训练在 Python 进程内调用 Rust。单独运行 [C# 对拍](engine.md#原生检查)时，用 `dotnet tool run dotnet-trace ps` 找到正在执行的 Sts2Headless 进程，将其 PID 赋给 `engine_pid`。对拍进程若设置了 `TMPDIR`，采样工具使用同一值。以下命令采集 6 秒并生成独占栈报告。
 
 ```sh
 dotnet tool restore
@@ -38,7 +38,7 @@ dotnet tool run dotnet-trace collect --process-id "$engine_pid" \
 dotnet tool run dotnet-trace report "$out/engine.nettrace" topN --number 20
 ```
 
-如需查看单条命令的分段墙钟，可给训练进程设置 `AUTOSPIRE_COMMAND_TIMING=1` 或运行 `autospire train --debug-validation` / `autospire collect --debug-validation`。 [.NET EventPipe 采集文档](https://learn.microsoft.com/en-us/dotnet/core/diagnostics/dotnet-trace)
+如需查看单条 C# 命令的分段墙钟，可给独立对拍进程设置 `AUTOSPIRE_COMMAND_TIMING=1`。Rust 会话可用 `autospire collect <运行名> <种子> --debug-validation` 查看推进与编码计时。 [.NET EventPipe 采集文档](https://learn.microsoft.com/en-us/dotnet/core/diagnostics/dotnet-trace)
 
 ## PyTorch 更新耗时
 
@@ -49,6 +49,6 @@ uv run --project . --locked autospire bench online .local/runs/profile/update \
   --groups 1 --rounds 3 --warmup 1 --drain 1 --profile-update
 ```
 
-在输出目录查看 `self_cpu_time_total.txt`。CUDA 上还会生成 `self_device_time_total.txt`。两个表分别按主机和设备上的算子自身耗时排序，整轮吞吐以 `benchmark.json` 中的稳态测量为准。
+在输出目录查看 `self_cpu_time_total.txt`。CUDA 上还会生成 `self_device_time_total.txt`。两个表分别按主机和设备上的算子自身耗时排序，整轮吞吐以 `benchmark.json` 中的稳态测量为准。对照实验需匹配实际测量轮次、组数、组大小和开局。`--timeline` 记录独立诊断运行。`--gpu-telemetry` 按训练设备的 UUID 选择物理卡，使用 CPU 或无法识别 UUID 时请省略该选项，并确保未设置 `AUTOSPIRE_GPU_TELEMETRY=1`。
 
 单独剖析更新时，可用 `scripts/bench_learner.py <新目录> --seed 42`。脚本采集两轮，复用第二轮数据比较不同分批方案，并单独执行一次行为概率审计。每次回放恢复相同的模型和优化器状态。
