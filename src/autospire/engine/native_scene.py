@@ -27,8 +27,9 @@ if TYPE_CHECKING:
     from autospire.representation.recipe_steps import ActionRoutes
 
 _RELATION_IDS = validate_symbols(RELATIONS)
-SYMBOLS = (ct.c_int32 * 19)(
-    SECTIONS.index("combat"), SECTIONS.index("deck"), SECTIONS.index("map_nodes"), ROLES.index("target_preview"),
+SYMBOLS = (ct.c_int32 * 27)(
+    SECTIONS.index("combat"), SECTIONS.index("deck"), SECTIONS.index("map_nodes"), SECTIONS.index("run_memory"),
+    ROLES.index("target_preview"),
     *(RELATIONS.index(k) for k in ("map_origin", "map_child", "preview_target", "target_damage")),
     *(RELATIONS.index(k) for k in sorted(OWNER_BIND_KINDS)), *(RELATIONS.index(k) for k in LEAF_FOLD_KINDS),
     OPERATIONS.index("travel"), ROLES.index("row"), ROLES.index("col"),
@@ -218,29 +219,19 @@ class _Reader:
         count = total_rows if inputs is None else len(inputs)
         start = self.offset
         data, pos = self.data, self.pos
-        folds, depths = [], []
-        p = 0
-        for _ in range(self.scalar()):
-            level = self.edges(5)
-            folds.append(level)
-            i, n = level.start, level._count
-            # The fifth column contains the compact fold kind.
-            depths.append((data[i:i + n], data[i + n:i + 2*n], data[i + 4*n:i + 5*n], pos[p:p + n]))
-            p += n
-        relations = self.edges(4)
-        i, n = relations.start, relations._count
-        assert p + n == pos.size
+        folds = self.edges(5)
+        i, n = folds.start, folds._count
+        assert n == pos.size
+        fold = (data[i:i + n], data[i + n:i + 2*n], data[i + 4*n:i + 5*n], pos) if n else None
         max_tag, hops = self.scalar(), self.scalar()
         tags, edges = self.pairs(), self.pairs()
         compiled = _CompiledSceneEdges(
-            _RELATION_IDS, tuple(depths),
+            fold,
             tags.first if tags is not None else None, tags.second if tags is not None else None, max_tag,
             edges.first if edges is not None else None, edges.second if edges is not None else None, hops,
-            data[i:i + n] if n else None, data[i + n:i + 2*n] if n else None,
-            data[i + 2*n:i + 3*n] if n else None, pos[p:] if n else None,
         )
         return SceneEncoding(
-            count, inputs, outputs, tuple(folds), relations if n else (), tags or (), edges or (), hops,
+            count, inputs, outputs, folds if n else (), tags or (), edges or (), hops,
             compiled, inputs.array if inputs is not None else None, (count, data[start:self.offset], pos),
         )
 
@@ -283,8 +274,7 @@ def scene_layout_from_raw(
     reader = _Reader(frame, view)
     retained, positions, actions = reader.rows(), reader.rows(), reader.rows()
     assert positions is not None and actions is not None
-    layout_folds = tuple(reader.edges(4) for _ in range(reader.scalar()))
-    layout_relations = reader.edges(4)
+    layout_folds = reader.edges(4)
     reader.scalar()  # Maximum owner tag is needed only for the compiled graph.
     layout_hops = reader.scalar()
     layout_tags, layout_map_edges = reader.pairs(), reader.pairs()
@@ -305,7 +295,7 @@ def scene_layout_from_raw(
             reader.offset += csr.size
     assert reader.offset == reader.data.size
     return SceneLayout(
-        count, retained, positions, layout_folds, layout_relations, layout_tags or (), layout_map_edges or (),
+        count, retained, positions, layout_folds, layout_tags or (), layout_map_edges or (),
         layout_hops, _IntSet(actions.array), depth, NativeScene(frame, view, count, actor_encoding, routes, rows),
     )
 

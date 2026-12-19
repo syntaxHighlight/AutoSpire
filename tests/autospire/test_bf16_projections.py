@@ -138,7 +138,7 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
     weights = dict(model.named_parameters())
     assert all(p.dtype == torch.float32 for p in weights.values())
     for name in (
-        "entities.projection", "scene_encoder.relation_source", "critic.entity_projection", "critic.definition_projection",
+        "entities.projection", "scene_encoder.output_norm", "critic.entity_projection", "critic.definition_projection",
         "critic.readout_hidden.2", "critic.readout", "history.mingru.layers.0", "history.pooling_attention.key_proj",
         "history.readout", "action_scorer_in", "action_scorer_out", "successor_out",
     ):
@@ -158,7 +158,7 @@ def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients
     teacher = learner._scene_teacher
     assert teacher is not None
     layout = SceneEncoding(
-        4, None, None, ((RecipeRelation(0, 3, "intent", 1),),), (RecipeRelation(0, 1, "linked", 1),),
+        4, None, None, (RecipeRelation(0, 3, "intent", 1),),
         map_edges=((1, 2),), map_hops=2,
     )
     plan = actor.scene_encoder.prepare([layout])

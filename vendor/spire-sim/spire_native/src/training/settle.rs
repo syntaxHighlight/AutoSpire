@@ -139,9 +139,7 @@ pub(crate) unsafe fn settle_native_step(
         has_target = true;
         let target_enc = published_after_layout.target(&visible_target_rows);
         teacher_row_count = target_enc.inputs.as_ref().map_or(after_row_count, Vec::len) as u32;
-        let fold_sum: usize = target_enc.graph.folds.iter().map(Vec::len).sum();
-        teacher_message_count = (target_enc.graph.relations.len() * 2
-            + fold_sum
+        teacher_message_count = (target_enc.graph.folds.len()
             + target_enc.graph.map.len() * 2 * target_enc.graph.hops)
             as u32;
 

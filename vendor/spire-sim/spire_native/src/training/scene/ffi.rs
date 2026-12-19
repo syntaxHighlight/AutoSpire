@@ -84,11 +84,7 @@ impl Storage {
     }
 
     pub(crate) fn graph(&mut self, graph: &Graph, compile: Option<&[i32; super::FOLD_KINDS]>) {
-        self.data.push(graph.folds.len() as i32);
-        for level in &graph.folds {
-            self.edges(level, compile, compile.is_some());
-        }
-        self.edges(&graph.relations, None, compile.is_some());
+        self.edges(&graph.folds, compile, compile.is_some());
         self.data
             .push(graph.tags.iter().map(|t| t[1] as i32).max().unwrap_or(-1));
         self.data.push(graph.hops as i32);
@@ -114,8 +110,6 @@ impl Storage {
             + layout.actor_inputs.as_ref().map_or(0, bytes)
             + layout.retained.as_ref().map_or(0, bytes)
             + bytes(&graph.folds)
-            + graph.folds.iter().map(bytes).sum::<usize>()
-            + bytes(&graph.relations)
             + bytes(&graph.tags)
             + bytes(&graph.map)
     }

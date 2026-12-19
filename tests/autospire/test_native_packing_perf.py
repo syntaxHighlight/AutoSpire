@@ -64,7 +64,10 @@ def test_native_actor_columns_match_eager_for_travel_and_combat() -> None:
             assert all(not col.flags.writeable and col.flags.c_contiguous for col in (*graph[1:], routes))
             assert np.shares_memory(item.actions.operations, routes)
             edges = item.encoding._compiled_edges
-            assert edges is not None and np.shares_memory(edges.rel_src, graph[1])
+            assert edges is not None and any(
+                c is not None and np.shares_memory(c, graph[1])
+                for c in (edges.fold[0] if edges.fold is not None else None, edges.map_src, edges.tag_rows)
+            )
             run.submit([root], [(0, -0.5)])
             root, = run.take(1, 5000)
             receipt = root.successor()

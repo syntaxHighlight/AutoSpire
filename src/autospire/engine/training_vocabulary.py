@@ -17,7 +17,8 @@ from autospire.representation.symbols import NATIVE_OPERATIONS, OPERATIONS, RELA
 
 SECTIONS = tuple("""
 player combat enemies map_nodes relics potions orbs powers intents pets event choices rewards shop parameters
-piles hand draw_pile discard_pile exhaust_pile deck play cards bundle_cards memory selection previews effects other
+piles hand draw_pile discard_pile exhaust_pile deck play cards bundle_cards memory run_memory selection previews
+effects other
 """.split())
 _KINDS = """
 player combat enemy summon map_node relic potion orb orb_slots power intent event event_state event_option

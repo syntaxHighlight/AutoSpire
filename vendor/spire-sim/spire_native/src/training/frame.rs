@@ -254,9 +254,15 @@ fn section(e: &Entity) -> Result<&'static str, String> {
             "reward" | "reward_alternative" => "rewards",
             "shop_item" => "shop",
             "displayed_variable" => "parameters",
-            "history_rule" | "history_probability" | "previous_intent" | "known_draw_position" => {
-                "memory"
+            "history_probability" => "run_memory",
+            "history_rule" => {
+                if e.get("content_id").and_then(Value::as_str) == Some("question_previous_shop") {
+                    "run_memory"
+                } else {
+                    "memory"
+                }
             }
+            "previous_intent" | "known_draw_position" => "memory",
             _ => "other",
         },
     )
@@ -713,13 +719,15 @@ pub(super) fn encode_after(
         let e = records[i].0;
         let kind = e["entity_type"].as_str().ok_or("Invalid entity_type")?;
         if let Some(owner) = e.get("owner_ref").and_then(Value::as_str) {
-            let relation = match kind {
-                "displayed_variable" => "parameter",
-                "intent" | "orb" | "potion" | "power" | "relic" => kind,
-                "summon" => "pet",
-                _ => "owner",
-            };
-            out.edge(v, resolve(&refs, owner)?, row as u32, relation, -1)?;
+            if !(kind == "card" && owner == "player") {
+                let relation = match kind {
+                    "displayed_variable" => "parameter",
+                    "intent" | "orb" | "potion" | "power" | "previous_intent" | "relic" => kind,
+                    "summon" => "pet",
+                    _ => "owner",
+                };
+                out.edge(v, resolve(&refs, owner)?, row as u32, relation, -1)?;
+            }
         } else if kind == "summon" {
             out.edge(v, player, row as u32, "pet", -1)?;
         }

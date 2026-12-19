@@ -123,8 +123,7 @@ def planning_record(step: RecipeStep, action: RecipeAction) -> bytes:
         teacher_auxiliary_rows=teacher.message_count if teacher is not None else 0,
         critic_entity_rows=encoding.row_count,
         critic_stage_messages=max(
-            len(encoding.owner_tags), 2 * len(encoding.map_edges), 2 * len(encoding.relations),
-            max(map(len, encoding.folds), default=0),
+            len(encoding.owner_tags), 2 * len(encoding.map_edges), len(encoding.folds),
         ),
         critic_message_count=messages + len(encoding.owner_tags),
     ).pack()

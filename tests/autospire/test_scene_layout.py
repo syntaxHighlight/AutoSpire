@@ -132,21 +132,15 @@ def test_combat_hides_map_and_deck_folds_intents_and_assigns_owner_tags() -> Non
     assert actor.input_rows == (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14)
     assert actor.input_position(14) == 12
     assert layout.row_position(14) == -1
-    assert len(actor.folds) == 1
-    assert {(e.source, e.target, e.kind) for e in actor.folds[0]} == {
+    assert {(e.source, e.target, e.kind) for e in actor.folds} == {
         (actor.input_position(4), actor.input_position(12), "parameter"),
         (actor.input_position(6), actor.input_position(8), "intent"),
         (actor.input_position(7), actor.input_position(9), "intent"),
     }
-    # Preview edges are excluded from retained relations; power edges remain.
-    assert {(e.source, e.target, e.kind) for e in actor.relations} == {
-        (actor.input_position(1), actor.input_position(10), "power"),
-        (actor.input_position(6), actor.input_position(11), "power"),
-    }
 
-    # Target encoding for enemy 6 pulls its folded intent(8) and 1-hop power(11), not enemy 7 or deck.
+    # Target encoding for enemy 6 pulls its folded intent(8) only (owner_tag is self-contained).
     enemy_target = layout.target_encoding((6,))
-    assert enemy_target.input_rows == (6, 8, 11)
+    assert enemy_target.input_rows == (6, 8)
     assert enemy_target.output_rows == (0,)
     # Target encoding for live hand card 4 pulls its folded parameter(12) only.
     hand_target = layout.target_encoding((4,))
@@ -190,18 +184,14 @@ def test_noncombat_retains_deck_folds_leaves_and_respects_map_depth() -> None:
     assert depth2.map_edges == ((9, 10), (10, 11))
     assert depth2.map_hops == 2
     actor = depth2.actor_encoding()
-    assert actor.input_rows == (0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11)
-    assert tuple((fold[0].source, fold[0].target) for fold in actor.folds) == (
-        (actor.input_position(6), actor.input_position(7)),
+    # 1-level fold: effect(2->6) folds 6 into 2; nested parameter(6->7) is not a 1-hop leaf of a visible node.
+    assert actor.input_rows == (0, 1, 2, 3, 4, 5, 6, 9, 10, 11)
+    assert tuple((fold.source, fold.target) for fold in actor.folds) == (
         (actor.input_position(2), actor.input_position(6)),
     )
-    assert {(e.source, e.target, e.kind) for e in actor.relations} == {
-        (actor.input_position(5), actor.input_position(4), "selected"),
-        (actor.input_position(4), actor.input_position(2), "owner"),
-    }
-    # Deck card 2 target encoding pulls its 2-level fold chain (6, 7) and 1-hop card_group(4).
+    # Deck card 2 target encoding pulls its 1-level fold (6).
     card_target = depth2.target_encoding((2,))
-    assert card_target.input_rows == (2, 4, 6, 7)
+    assert card_target.input_rows == (2, 6)
     assert card_target.output_rows == (0,)
 
     # noncombat_map_depth=0 hides all map nodes when none are action operands.
@@ -241,10 +231,10 @@ def test_two_level_owner_chain_assigns_non_orphaned_owner_tags_and_drops_hidden_
     assert layout.retained == (0, 1, 2, 4, 5)
     # Pet 4 carries BOTH tag 0 (from player 1) and tag 1 (for its own power 5) -> zero orphaned tags!
     assert layout.owner_tags == ((1, 0), (4, 0), (4, 1), (5, 1))
-    # Target encoding for power 5 pulls pet 4 and keeps pet 4's matching tag 1.
+    # Target encoding for power 5 keeps its own owner_tag 1.
     power_target = layout.target_encoding((5,))
-    assert power_target.input_rows == (4, 5)
-    assert (0, 1) in power_target.owner_tags and (1, 1) in power_target.owner_tags
+    assert power_target.input_rows == (5,)
+    assert (0, 1) in power_target.owner_tags
 
 
 def test_fold_levels_do_not_retain_completed_edges() -> None:
@@ -258,6 +248,6 @@ def test_fold_levels_do_not_retain_completed_edges() -> None:
 
     edge = Edge(1, 2, "effect", None)
     reference = ref(edge)
-    assert _leaf_folds([edge], set(), set()) == ((edge,),)
+    assert _leaf_folds([edge], set(), set()) == (edge,)
     del edge
     assert reference() is None

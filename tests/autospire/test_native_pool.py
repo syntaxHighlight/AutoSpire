@@ -136,7 +136,10 @@ def test_pool_reclaims_derived_columns_after_cross_thread_release(vocabulary: Re
         if kind == "scene":
             edges = scene_layout(decision).actor_encoding()._compiled_edges
             assert edges is not None
-            return next(c for c in (edges.rel_src, edges.map_src, edges.tag_rows) if c is not None)[:1]
+            return next(
+                c for c in (edges.fold[0] if edges.fold is not None else None, edges.map_src, edges.tag_rows)
+                if c is not None
+            )[:1]
         if kind == "selected":
             selected = select_rows(decision, np.array([0], dtype=np.int32))
             assert selected is not None

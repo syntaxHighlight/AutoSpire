@@ -539,7 +539,7 @@ class RecipePolicy(nn.Module):
         self._category_ids = validate_symbols(categories)
         self.noncombat_map_depth = noncombat_map_depth
         self.logit_softcap = logit_softcap
-        self.scene_encoder = SceneEncoder(width, validate_symbols(relation_kinds))
+        self.scene_encoder = SceneEncoder(width)
         self._scene_teacher: _SceneTeacher | None = None
         self.operation_embeddings = nn.Embedding(len(operations), width)
         self.role_embeddings = nn.Embedding(len(roles), width)
@@ -911,7 +911,7 @@ class RecipePolicy(nn.Module):
         layouts = [item.encoding for item in items]
         if resident:
             scene_starts = tuple(accumulate((layout.row_count for layout in layouts), initial=0))
-            scene = PreparedScene(scene_starts, None, [], None, [], [], None, [], None)
+            scene = PreparedScene(scene_starts, None, [], None, [], None, None, [])
         else:
             scene = self.scene_encoder.prepare(layouts)
         characters = [self.resolve_character(item.character) for item in items] if self.has_character_experts else None

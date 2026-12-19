@@ -20,7 +20,7 @@ from autospire.representation.packing import (
 )
 from autospire.representation.recipe_steps import OperandRoutes
 from autospire.representation.scene_layout import SceneEncoding
-from autospire.representation.symbols import RELATIONS, validate_symbols
+from autospire.representation.symbols import validate_symbols
 from autospire.torch_model.actor_graph import _ACTOR_GRAPH_BUCKETS
 from autospire.torch_model.layers import (
     pack_static_scene_tiles,
@@ -154,18 +154,18 @@ def test_static_action_graph_replays_tail_and_refreshed_weights(bucket: int, cho
 # ---------------------------------------------------------------------------
 
 def _mixed_scenes() -> tuple[SceneEncoding, ...]:
-    nested = SceneEncoding(
+    folded = SceneEncoding(
         7, None, None,
         (
-            (RecipeRelation(2, 3, "parameter", 1), RecipeRelation(2, 4, "intent", None)),
-            (RecipeRelation(1, 2, "effect", 0),),
-            (RecipeRelation(0, 1, "intent", 4),),
+            RecipeRelation(2, 3, "parameter", 1),
+            RecipeRelation(2, 4, "intent", None),
+            RecipeRelation(1, 2, "effect", 0),
+            RecipeRelation(0, 1, "previous_intent", 4),
         ),
-        (RecipeRelation(0, 5, "power", 1), RecipeRelation(0, 6, "power", 0)),
         owner_tags=((0, 0), (5, 0), (5, 1), (6, 1)),
     )
-    travel = SceneEncoding(4, None, None, (), (), map_edges=((0, 1), (0, 2), (1, 3)), map_hops=3)
-    return (nested, replace(travel, map_hops=1), replace(travel, map_hops=2), travel)
+    travel = SceneEncoding(4, None, None, (), map_edges=((0, 1), (0, 2), (1, 3)), map_hops=3)
+    return (folded, replace(travel, map_hops=1), replace(travel, map_hops=2), travel)
 
 
 def _scene_columns(scene: PreparedScene, device: torch.device) -> DeviceColumns:
@@ -178,14 +178,14 @@ def _scene_columns(scene: PreparedScene, device: torch.device) -> DeviceColumns:
 
 @pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
 @pytest.mark.parametrize("layouts", [
-    _mixed_scenes(), (SceneEncoding(3, None, None, (), ()),),
-    (SceneEncoding(3, None, None, (), (), owner_tags=((1, 3),)),),
+    _mixed_scenes(), (SceneEncoding(3, None, None, ()),),
+    (SceneEncoding(3, None, None, (), owner_tags=((1, 3),)),),
     (_mixed_scenes()[-1],),
 ])
 @torch.no_grad()
 def test_static_scene_matches_dynamic(dtype: torch.dtype, layouts: tuple[SceneEncoding, ...]) -> None:
     torch.manual_seed(613)
-    encoder = SceneEncoder(32, {"power": 0} if any(layout.relations for layout in layouts) else {})
+    encoder = SceneEncoder(32)
     encoder.fold_kind_bias.weight.normal_()
     encoder.fold_kind_scale.weight.normal_()
     scene = encoder.prepare(layouts)
@@ -199,18 +199,17 @@ def test_static_scene_matches_dynamic(dtype: torch.dtype, layouts: tuple[SceneEn
 
 
 def test_static_scene_rejects_overflow_without_truncating_edges() -> None:
-    encoder = SceneEncoder(32, {"power": 0})
-    nested, _, _, travel = _mixed_scenes()
+    encoder = SceneEncoder(32)
+    folded, _, _, travel = _mixed_scenes()
     for oversized in (
         replace(travel, map_hops=4),
-        replace(nested, folds=nested.folds + nested.folds[:1]),
-        replace(nested, owner_tags=((0, 64),)),
-        replace(nested, relations=tuple(nested.relations) * 17),
-        replace(nested, owner_tags=nested.owner_tags * 5),
+        replace(folded, owner_tags=((0, 64),)),
+        replace(folded, folds=folded.folds * 17),
+        replace(folded, owner_tags=folded.owner_tags * 10),
         replace(travel, map_edges=travel.map_edges * 33),
     ):
         assert pad_scene(encoder.prepare([oversized]), 64) is None
-    assert pad_scene(encoder.prepare([nested]), nested.row_count) is None
+    assert pad_scene(encoder.prepare([folded]), folded.row_count) is None
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA Graph required")
@@ -220,9 +219,9 @@ def test_static_scene_replay_changes_message_depth_and_owners() -> None:
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream):
-        encoder = SceneEncoder(64, {"power": 0}).to(device)
+        encoder = SceneEncoder(64).to(device)
         rows = torch.randn(64, 64, device=device, dtype=torch.bfloat16)
-        initial = pad_scene(encoder.prepare([SceneEncoding(3, None, None, (), ())]), len(rows))
+        initial = pad_scene(encoder.prepare([SceneEncoding(3, None, None, ())]), len(rows))
         assert initial is not None
         columns = _scene_columns(initial, device)
         encoder.encode_prepared(initial, rows, columns)
@@ -458,18 +457,16 @@ def test_actor_graph_dense_buckets() -> None:
 
 
 def test_pack_static_scene_direct_matches_prepare_and_pad() -> None:
-    encoder = SceneEncoder(width=16, relation_ids=validate_symbols(RELATIONS))
+    encoder = SceneEncoder(width=16)
     layouts = [
         SceneEncoding(
             row_count=12, input_rows=None, output_rows=None,
-            folds=((RecipeRelation(0, 1, "effect", 0), RecipeRelation(0, 2, "parameter", 1)),),
-            relations=(RecipeRelation(3, 4, "target_damage", 0),),
+            folds=(RecipeRelation(0, 1, "effect", 0), RecipeRelation(0, 2, "parameter", 1)),
             owner_tags=((5, 1), (6, 2)), map_edges=((7, 8), (8, 9)), map_hops=2,
         ),
         SceneEncoding(
             row_count=10, input_rows=None, output_rows=None,
-            folds=((RecipeRelation(1, 2, "intent", 0),),),
-            relations=(RecipeRelation(2, 3, "preview_target", 0),),
+            folds=(RecipeRelation(1, 2, "intent", 0),),
             owner_tags=((4, 0),), map_edges=((5, 6),), map_hops=1,
         ),
     ]

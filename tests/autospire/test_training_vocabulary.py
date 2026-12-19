@@ -64,7 +64,7 @@ def test_effect_amounts_fold_into_one_trainable_token(installed: InstalledVocabu
     ids = json.loads(installed.plan.payload)["ids"]
     card = {"entity_type": "card", "content_id": "CARD.BASH", "cost": 2}
     encoder = EntityRecipeEncoder(installed.plan.table_size, 16)
-    scene = SceneEncoder(16, {"effect": 0})
+    scene = SceneEncoder(16)
     for damage, vulnerable in ((8, 2), (2, 8), (10, 3)):
         rows = installed.inspect({**card, "stats": {"Damage": damage, "VulnerablePower": vulnerable}})
         assert rows.row_count == 3
@@ -166,8 +166,8 @@ def test_tier1_enums_and_fields_avoid_unknown_fallbacks(installed: InstalledVoca
     assert len(OPERATIONS) == 20
     assert len(ROLES) == 6
     assert len(CATEGORIES) == 0
-    assert len(RELATIONS) == 18
-    assert len(LEAF_FOLD_KINDS) == 3
+    assert len(RELATIONS) == 19
+    assert len(LEAF_FOLD_KINDS) == 4
 
 
 def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: InstalledVocabulary) -> None:

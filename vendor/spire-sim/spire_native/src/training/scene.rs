@@ -4,19 +4,21 @@ pub(crate) mod ffi;
 use super::frame::Frame;
 use std::{collections::VecDeque, ops::Range};
 
-pub(crate) const FOLD_KINDS: usize = 3;
+pub(crate) const FOLD_KINDS: usize = 4;
+pub(crate) const OWNER_KINDS: usize = 11;
 
 #[repr(C)]
 pub(crate) struct Symbols {
     combat: u32,
     deck: u32,
     map_nodes: u32,
+    run_memory: u32,
     pub(crate) preview: i32,
     origin: i32,
     child: i32,
     preview_target: i32,
     damage: i32,
-    owners: [i32; 5],
+    owners: [i32; OWNER_KINDS],
     folds: [i32; FOLD_KINDS],
     routes: super::routes::Symbols,
 }
@@ -26,8 +28,7 @@ type Pair = [i64; 2];
 
 #[derive(Default)]
 pub(crate) struct Graph {
-    pub(crate) folds: Vec<Vec<Edge>>,
-    pub(crate) relations: Vec<Edge>,
+    pub(crate) folds: Vec<Edge>,
     pub(crate) tags: Vec<Pair>,
     pub(crate) map: Vec<Pair>,
     pub(crate) hops: usize,
@@ -122,7 +123,7 @@ impl Layout {
     pub(super) fn new(frame: &Frame, symbols: &Symbols, depth: usize) -> Self {
         let n = frame.rows.offsets.len() - 1;
         let mut combat = false;
-        let (mut nodes, mut deck) = (0..0, 0..0);
+        let (mut nodes, mut deck, mut run_memory) = (0..0, 0..0, 0..0);
         let mut start = 0;
         for &[kind, count] in &frame.sections {
             let end = start + count as usize;
@@ -134,6 +135,9 @@ impl Layout {
             }
             if kind == symbols.map_nodes {
                 nodes = start..end;
+            }
+            if kind == symbols.run_memory {
+                run_memory = start..end;
             }
             start = end;
         }
@@ -150,7 +154,7 @@ impl Layout {
         }
         let mut hidden = vec![false; n];
         if combat {
-            for i in nodes.clone().chain(deck) {
+            for i in nodes.clone().chain(deck).chain(run_memory) {
                 hidden[i] = !operands[i];
             }
             for i in 0..n {
@@ -203,7 +207,7 @@ impl Layout {
             }
         }
 
-        let folded: Vec<_> = relations
+        let folds: Vec<_> = relations
             .iter()
             .copied()
             .filter(|&[a, b, k, _]| {
@@ -215,29 +219,8 @@ impl Layout {
                     && symbols.folds.contains(&k)
             })
             .collect();
-        // Process leaves first, preserving frame order within every level.
-        let mut pending = vec![0usize; n];
-        for &[a, b, _, _] in &folded {
-            pending[a as usize] += 1;
+        for &[_, b, _, _] in &folds {
             hidden[b as usize] = true;
-        }
-        let mut folds = vec![];
-        let mut left = folded.len();
-        while left > 0 {
-            let level: Vec<_> = folded
-                .iter()
-                .copied()
-                .filter(|e| pending[e[1] as usize] == 0)
-                .collect();
-            if level.is_empty() {
-                break;
-            } // A malformed cycle has no leaf.
-            for &[a, b, _, _] in &level {
-                pending[a as usize] -= 1;
-                pending[b as usize] = usize::MAX;
-            }
-            left -= level.len();
-            folds.push(level);
         }
         relations.retain(|e| !hidden[e[0] as usize] && !hidden[e[1] as usize]);
         relations.sort_by_key(|e| (e[0], e[1]));
@@ -271,7 +254,6 @@ impl Layout {
         let actions = selected(&operands);
         let graph = Graph {
             folds,
-            relations,
             tags,
             map,
             hops,
@@ -296,34 +278,24 @@ impl Layout {
         for &r in rows.iter().chain(actions) {
             needed[r as usize] = true;
         }
-        // Exactly one relation hop, followed by the complete active map, then
-        // every fold feeding those rows in reverse topological order.
-        if actions.is_empty() {
-            let readouts = needed.clone();
-            for &[a, b, _, _] in &self.graph.relations {
-                if readouts[a as usize] || readouts[b as usize] {
-                    needed[a as usize] = true;
-                    needed[b as usize] = true;
-                }
-            }
-            if self.graph.map.iter().flatten().any(|&r| needed[r as usize]) {
-                for &r in self.graph.map.iter().flatten() {
-                    needed[r as usize] = true;
-                }
+        // Include the active map if touched, then every 1-level fold feeding those rows.
+        if actions.is_empty()
+            && self.graph.map.iter().flatten().any(|&r| needed[r as usize])
+        {
+            for &r in self.graph.map.iter().flatten() {
+                needed[r as usize] = true;
             }
         }
-        for level in self.graph.folds.iter().rev() {
-            for &[a, b, _, _] in level {
-                if needed[a as usize] {
-                    needed[b as usize] = true;
-                }
+        for &[a, b, _, _] in &self.graph.folds {
+            if needed[a as usize] {
+                needed[b as usize] = true;
             }
         }
         needed
     }
 
     pub(super) fn actor(&self) -> Encoding {
-        self.encode(self.retained.as_deref(), self.actor_inputs.clone(), true)
+        self.encode(self.retained.as_deref(), self.actor_inputs.clone())
     }
 
     pub(super) fn target(&self, rows: &[i64]) -> Encoding {
@@ -331,40 +303,21 @@ impl Layout {
         self.encode(
             Some(rows),
             inputs.contains(&false).then(|| selected(&inputs)),
-            false,
         )
     }
 
-    fn encode(&self, rows: Option<&[i64]>, inputs: Option<Vec<i64>>, actor: bool) -> Encoding {
+    fn encode(&self, rows: Option<&[i64]>, inputs: Option<Vec<i64>>) -> Encoding {
         let n = self.positions.len();
         let positions = inputs.as_ref().map(|r| positions(n, r));
         let pos = |r: i64| positions.as_ref().map_or(r, |p| p[r as usize]);
         let remap = |[a, b, k, p]: Edge| [pos(a as i64) as i32, pos(b as i64) as i32, k, p];
-        let mut readouts = vec![actor; n];
-        for &row in rows.unwrap_or_default() {
-            readouts[row as usize] = true;
-        }
-        let relations = self
-            .graph
-            .relations
-            .iter()
-            .copied()
-            .filter(|e| readouts[e[0] as usize] || readouts[e[1] as usize])
-            .map(remap)
-            .collect();
         let folds = self
             .graph
             .folds
             .iter()
-            .map(|level| {
-                level
-                    .iter()
-                    .copied()
-                    .filter(|e| pos(e[0] as i64) >= 0)
-                    .map(remap)
-                    .collect::<Vec<_>>()
-            })
-            .filter(|level| !level.is_empty())
+            .copied()
+            .filter(|e| pos(e[0] as i64) >= 0)
+            .map(remap)
             .collect();
         let tags = self
             .graph
@@ -385,7 +338,6 @@ impl Layout {
             outputs,
             graph: Graph {
                 folds,
-                relations,
                 tags,
                 map,
                 hops,
@@ -402,13 +354,14 @@ mod tests {
         combat: 1,
         deck: 2,
         map_nodes: 3,
+        run_memory: 9,
         preview: 4,
         origin: 5,
         child: 6,
         preview_target: 7,
         damage: 8,
-        owners: [10, 11, 12, 13, 14],
-        folds: [15, 16, 17],
+        owners: [10, 11, 12, 13, 14, 19, 20, 21, 22, 23, 24],
+        folds: [15, 16, 17, 18],
         routes: crate::training::routes::Symbols {
             travel: 26,
             row: 27,
@@ -417,17 +370,16 @@ mod tests {
     };
 
     #[test]
-    fn combat_prunes_dead_details_but_folds_hidden_preview() {
+    fn combat_prunes_dead_details_and_run_memory_but_folds_hidden_preview() {
         let mut frame = Frame::default();
         frame.rows.offsets.resize(11, 0);
-        frame.sections = vec![[1, 1], [2, 1], [0, 8]];
+        frame.sections = vec![[1, 1], [2, 1], [9, 1], [0, 7]];
         frame.edges = vec![
-            [1, 2, 15, -1],
-            [2, 3, 16, -1],
+            [1, 3, 15, -1],
             [0, 4, 10, -1],
             [4, 5, 11, -1],
             [4, 6, 15, 0],
-            [6, 7, 16, 1],
+            [4, 7, 16, 1],
             [8, 4, 7, -1],
             [8, 9, 15, -1],
         ];
@@ -439,13 +391,13 @@ mod tests {
         assert_eq!(actor.inputs.unwrap(), [0, 4, 5, 6, 7, 8, 9]);
         assert_eq!(
             actor.graph.folds,
-            [vec![[3, 4, 16, 1], [5, 6, 15, -1]], vec![[1, 3, 15, 0]]]
+            vec![[1, 3, 15, 0], [1, 4, 16, 1], [5, 6, 15, -1]]
         );
-        let target = layout.target(&[5]);
-        assert_eq!(target.inputs.unwrap(), [4, 5, 6, 7]);
-        assert_eq!(target.outputs.unwrap(), [1]);
-        assert_eq!(target.graph.relations, [[0, 1, 11, -1]]);
-        assert_eq!(target.graph.tags, [[0, 0], [0, 1], [1, 1]]);
+        let target = layout.target(&[4]);
+        assert_eq!(target.inputs.unwrap(), [4, 6, 7]);
+        assert_eq!(target.outputs.unwrap(), [0]);
+        assert_eq!(target.graph.folds, vec![[0, 1, 15, 0], [0, 2, 16, 1]]);
+        assert_eq!(target.graph.tags, [[0, 0], [0, 1]]);
     }
 
     #[test]

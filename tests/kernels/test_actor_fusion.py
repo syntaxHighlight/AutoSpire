@@ -173,8 +173,6 @@ def test_empty_actor_inputs() -> None:
     rows = x[:0]
     assert actor.fold_input(x, indices, indices, empty, x, x[0]).shape == (0, 7)
     torch.testing.assert_close(actor.scatter_silu(x, rows, indices, empty), x)
-    updates = actor.relations(x, x, indices, indices, indices, empty, empty, empty, x, x[0], x[1])
-    torch.testing.assert_close(updates, torch.zeros_like(x))
     assert actor.norm(rows, None, torch.nn.RMSNorm(7).cuda(), torch.bfloat16).shape == (0, 7)
     output = torch.nn.Linear(7, 1).cuda()
     assert actor.decision_log_probs(rows.repeat(1, 2), output, indices, None).shape == (0,)
@@ -215,11 +213,10 @@ def test_scene_training_matches_eager_for_every_parameter(monkeypatch: pytest.Mo
     torch.manual_seed(211)
     scene = SceneEncoding(
         7, None, None,
-        ((RecipeRelation(1, 5, "intent", 2), RecipeRelation(1, 6, "parameter", 1)),),
-        (RecipeRelation(1, 2, "power", 1), RecipeRelation(1, 4, "power", 3), RecipeRelation(2, 4, "power", 2)),
+        (RecipeRelation(1, 5, "intent", 2), RecipeRelation(1, 6, "parameter", 1)),
         owner_tags=((0, 1), (1, 0)), map_edges=((1, 2), (1, 3), (2, 4)), map_hops=2,
     )
-    encoder = SceneEncoder(67, {"power": 0, "intent": 1, "parameter": 2}).cuda()
+    encoder = SceneEncoder(67).cuda()
     entities = torch.randn((67, 14), device="cuda", dtype=dtype).T.requires_grad_()
     inputs = (entities, *encoder.parameters())
     grad = torch.randn_like(entities)
@@ -258,7 +255,7 @@ def test_scene_edge_gradients_with_repeated_endpoints() -> None:
             torch.testing.assert_close(a, e, atol=2e-5, rtol=2e-5)
 
     x, y = variable(33, 3), variable(33, 3)
-    emb, w, rev = variable(33, 2), variable(33), variable(33)
+    emb, w = variable(33, 2), variable(33)
     pos, ss, ts = variable(5), variable(5), variable(5)
     bias = emb[kinds] + pos[:, None] * w
     check(
@@ -271,15 +268,6 @@ def test_scene_edge_gradients_with_repeated_endpoints() -> None:
     check(
         actor.scatter_silu(x, up, src, ss, kinds=kinds, bias=emb, down=down, children=tgt, child_scale=ts),
         update.index_add(0, tgt, F.silu(down) * ts[:, None]), x, up, down, emb, ss, ts,
-    )
-
-    bias = emb[kinds] + pos[:, None] * w
-    forward = (x[src] + y[tgt] + bias).tanh() * ss[:, None]
-    reverse = (x[tgt] + y[src] + bias + rev).tanh() * ts[:, None]
-    check(
-        actor.relations(x, y, src, tgt, kinds, pos, ss, ts, emb, w, rev),
-        torch.zeros_like(x).index_add(0, src, forward).index_add(0, tgt, reverse),
-        x, y, pos, ss, ts, emb, w, rev,
     )
     norm = torch.nn.RMSNorm(33, eps=1e-5).cuda()
     check(actor.norm(x, y, norm, torch.float32), norm(x + y), x, y, norm.weight)

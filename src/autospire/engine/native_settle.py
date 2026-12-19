@@ -61,8 +61,7 @@ def settle_step(
     stage_max = max(
         len(encoding.owner_tags),
         2 * len(encoding.map_edges),
-        2 * len(encoding.relations),
-        max(map(len, encoding.folds), default=0),
+        len(encoding.folds),
     )
     before_stats = (
         scene.token_count,

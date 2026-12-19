@@ -3,7 +3,7 @@
 from autospire.config import ModelConfig, scene_feed_forward_width
 
 from .scene_layout import LEAF_FOLD_KINDS
-from .symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
+from .symbols import CATEGORIES, OPERATIONS, ROLES
 
 
 def _affine(inputs: int, outputs: int) -> int:
@@ -38,8 +38,8 @@ def parameter_breakdown(
     else:
         actor_scene = len(actor_blocks) * block + width
     scene_encoding = (
-        (len(RELATIONS) + 2 * len(LEAF_FOLD_KINDS) + 4) * width  # relations + FiLM fold kind scale/bias + biases/norm
-        + 5 * width**2  # relation_source/target + map_up/down + shared fold_projection
+        (2 * len(LEAF_FOLD_KINDS) + 3) * width  # FiLM fold kind scale/bias + fold_position + owner_tag_weight + output_norm
+        + 3 * width**2  # map_up/down + shared fold_projection
     )
     pooling_attention = 2 * history_width * (history_width + width)
     history_readout = history_width + _affine(history_width, width)  # readout_norm + readout Linear

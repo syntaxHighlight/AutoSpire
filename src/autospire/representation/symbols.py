@@ -8,8 +8,8 @@ ROLES = ("col", "map_node", "row", "source", "target", "target_preview")
 CATEGORIES: tuple[str, ...] = ()
 RELATIONS = (
     "bundle_card", "effect", "intent", "known_draw_before", "map_child", "map_origin", "orb", "owner",
-    "parameter", "pet", "potion", "power", "preview_target", "relic", "reward_card", "selected", "target",
-    "target_damage",
+    "parameter", "pet", "potion", "power", "previous_intent", "preview_target", "relic", "reward_card",
+    "selected", "target", "target_damage",
 )
 
 # Each native control keeps its own scoring identity, including finish_selection and cancel.

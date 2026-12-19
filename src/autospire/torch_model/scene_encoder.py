@@ -1,4 +1,4 @@
-"""Normalized leaf folding (shared projection + FiLM), owner-tag binding, bidirectional relations, and map propagation."""
+"""Normalized 1-level leaf folding (shared projection + FiLM), owner-tag binding, and map propagation."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from torch import nn
 
 from autospire.engine.native_batch import Segment, relocate
 from autospire.representation.scene_layout import LEAF_FOLD_KINDS, SceneEncoding, _CompiledSceneEdges
-from autospire.representation.symbols import RELATIONS, validate_symbols
 from kernels.actor import use_scene_kernels
 from kernels.torch_device import DeviceColumns, to_device
 
@@ -26,22 +25,19 @@ _FOLD_KIND_IDS = {kind: idx for idx, kind in enumerate(LEAF_FOLD_KINDS)}
 _OWNER_TAGS = 64
 
 
-def _compile_scene_edges(layout: SceneEncoding, relation_ids: dict[str, int]) -> _CompiledSceneEdges:
+def _compile_scene_edges(layout: SceneEncoding) -> _CompiledSceneEdges:
     cached = layout._compiled_edges
-    if isinstance(cached, _CompiledSceneEdges) and cached.relation_ids == relation_ids:
+    if isinstance(cached, _CompiledSceneEdges):
         return cached
-    kind_ids_map = _FOLD_KIND_IDS
-    fold_depths: list[tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32], NDArray[np.float32]] | None] = []
-    for level in layout.folds:
-        if not level:
-            fold_depths.append(None)
-            continue
-        n = len(level)
-        src = np.fromiter((e.source for e in level), dtype=np.int32, count=n)
-        tgt = np.fromiter((e.target for e in level), dtype=np.int32, count=n)
-        knd = np.fromiter((kind_ids_map[e.kind] for e in level), dtype=np.int32, count=n)
-        pos = np.fromiter((0 if e.position is None else e.position + 1 for e in level), dtype=np.float32, count=n)
-        fold_depths.append((src, tgt, knd, (pos / (1.0 + pos)).astype(np.float32)))
+    if layout.folds:
+        n = len(layout.folds)
+        src = np.fromiter((e.source for e in layout.folds), dtype=np.int32, count=n)
+        tgt = np.fromiter((e.target for e in layout.folds), dtype=np.int32, count=n)
+        knd = np.fromiter((_FOLD_KIND_IDS[e.kind] for e in layout.folds), dtype=np.int32, count=n)
+        pos = np.fromiter((0 if e.position is None else e.position + 1 for e in layout.folds), dtype=np.float32, count=n)
+        fold = (src, tgt, knd, (pos / (1.0 + pos)).astype(np.float32))
+    else:
+        fold = None
 
     if layout.owner_tags:
         n_tags = len(layout.owner_tags)
@@ -59,32 +55,14 @@ def _compile_scene_edges(layout: SceneEncoding, relation_ids: dict[str, int]) ->
     else:
         map_src = map_dst = None
 
-    if layout.relations:
-        n_rel = len(layout.relations)
-        rel_src = np.fromiter((e.source for e in layout.relations), dtype=np.int32, count=n_rel)
-        rel_tgt = np.fromiter((e.target for e in layout.relations), dtype=np.int32, count=n_rel)
-        rel_kind = np.fromiter((relation_ids[e.kind] for e in layout.relations), dtype=np.int32, count=n_rel)
-        rpos = np.fromiter(
-            (0 if e.position is None else e.position + 1 for e in layout.relations), dtype=np.float32, count=n_rel,
-        )
-        rel_pos_mod = (rpos / (1.0 + rpos)).astype(np.float32)
-    else:
-        rel_src = rel_tgt = rel_kind = None
-        rel_pos_mod = None
-
     compiled = _CompiledSceneEdges(
-        relation_ids=relation_ids,
-        fold_depths=tuple(fold_depths),
+        fold=fold,
         tag_rows=tag_rows,
         tag_vals=tag_vals,
         max_tag=max_tag,
         map_src=map_src,
         map_dst=map_dst,
         map_hops=layout.map_hops if map_src is not None else 0,
-        rel_src=rel_src,
-        rel_tgt=rel_tgt,
-        rel_kind=rel_kind,
-        rel_pos_mod=rel_pos_mod,
     )
     object.__setattr__(layout, "_compiled_edges", compiled)
     return compiled
@@ -114,10 +92,9 @@ class PreparedScene:
     lengths: list[int]
     weights: NDArray[np.float32] | None
     sizes: list[int]
-    folds: list[tuple[int, int, int, int, int]]
+    fold: tuple[int, int, int, int, int] | None
     owner: tuple[int, int, int] | None
     maps: list[tuple[int, int, int, int]]
-    relations: tuple[int, int, int, int, int, int, int] | None
     map_rows: int | None = None
 
 
@@ -138,22 +115,15 @@ def _scene_bucket(rows: int) -> PreparedScene:
         sizes.extend([capacity] * floats)
         return i, f
 
-    # Most folds are first-level parameters. Reserve smaller, independent
-    # levels for nested previews, and enough map edges for a lone travel step.
-    folds = []
-    for capacity in (max(16, rows * 3 // 8), max(8, rows // 16), max(8, rows // 32)):
-        i, f = stage(capacity, 3, 2)
-        folds.append((i, i + 1, i + 2, f, f + 1))
-    i, _ = stage(max(16, rows // 4), 2, 0)
+    i, f = stage(max(16, rows * 3 // 8), 3, 2)
+    fold = (i, i + 1, i + 2, f, f + 1)
+    i, _ = stage(max(16, rows // 2), 2, 0)
     owner = (i, i + 1, _OWNER_TAGS)
     maps = []
     for _hop in range(3):
         i, f = stage(static_map_capacity(rows), 2, 2)
         maps.append((i, i + 1, f, f + 1))
-    edges = max(16, rows // 2)
-    i, f = stage(edges, 3, 3)
-    relations = (i, i + 1, i + 2, f, f + 1, f + 2, edges)
-    return PreparedScene((0, rows), None, lengths, None, sizes, folds, owner, maps, relations)
+    return PreparedScene((0, rows), None, lengths, None, sizes, fold, owner, maps)
 
 
 def pad_scene(
@@ -167,18 +137,17 @@ def pad_scene(
     """
     shape = _scene_bucket(rows)
     if (scene.map_rows is not None or scene.starts[-1] >= rows
-            or len(scene.folds) > len(shape.folds) or len(scene.maps) > len(shape.maps)
+            or len(scene.maps) > len(shape.maps)
             or (scene.owner is not None and scene.owner[2] > _OWNER_TAGS)):
         return None
-    assert shape.owner is not None and shape.relations is not None
-    stages = [
-        *((src, dst, 3) for src, dst in zip(scene.folds, shape.folds, strict=False)),
+    assert shape.fold is not None and shape.owner is not None
+    stages: list[tuple[tuple[int, ...], tuple[int, ...], int]] = [
         *((src, dst, 2) for src, dst in zip(scene.maps, shape.maps, strict=False)),
     ]
+    if scene.fold is not None:
+        stages.append((scene.fold, shape.fold, 3))
     if scene.owner is not None:
         stages.append((scene.owner[:2], shape.owner[:2], 2))
-    if scene.relations is not None:
-        stages.append((scene.relations[:6], shape.relations[:6], 3))
     if any(scene.lengths[src[0]] > shape.lengths[dst[0]] for src, dst, _ in stages):
         return None
 
@@ -209,20 +178,13 @@ def pad_scene(
 
 
 class SceneEncoder(nn.Module):
-    def __init__(self, width: int, relation_ids: dict[str, int]) -> None:
+    def __init__(self, width: int) -> None:
         super().__init__()
-        self._relation_ids = relation_ids
-        self._native_relations = relation_ids == validate_symbols(RELATIONS)
         self._width = width
         self._sinusoidal_cache: torch.Tensor | None = None
         scale = width**-0.5
-        self.relation_embeddings = nn.Embedding(len(relation_ids), width)
-        self.relation_source = FrozenLinear(width, width, bias=False)
-        self.relation_target = FrozenLinear(width, width, bias=False)
-        self.reverse_relation_bias = nn.Parameter(torch.randn(width) * scale)
         self.relation_position = nn.Parameter(torch.randn(width) * scale)
         self.owner_tag_weight = nn.Parameter(torch.randn(width) * scale)
-        # Single shared fold projection with per-kind FiLM modulation collapses up to 10 GEMMs/depth into 1.
         self.fold_projection = FrozenLinear(width, width, bias=False)
         self.fold_kind_scale = nn.Embedding(len(LEAF_FOLD_KINDS), width)
         self.fold_kind_bias = nn.Embedding(len(LEAF_FOLD_KINDS), width)
@@ -235,12 +197,12 @@ class SceneEncoder(nn.Module):
 
     @property
     def projections(self) -> tuple[FrozenLinear, ...]:
-        return self.fold_projection, self.map_up, self.map_down, self.relation_source, self.relation_target
+        return self.fold_projection, self.map_up, self.map_down
 
     def precompile(self, layout: SceneEncoding) -> None:
         """Pre-pack a scene's edge arrays on CPU worker threads before GPU batching."""
-        if not self._native_relations or layout._native_graph is None:
-            _compile_scene_edges(layout, self._relation_ids)
+        if layout._native_graph is None:
+            _compile_scene_edges(layout)
 
     def _owner_tag_table(self, length: int, device: torch.device) -> torch.Tensor:
         cached = self._sinusoidal_cache
@@ -258,7 +220,7 @@ class SceneEncoder(nn.Module):
     def encode_raw(
         self, layouts: Sequence[SceneEncoding], entities: torch.Tensor,
     ) -> tuple[torch.Tensor, tuple[int, ...]]:
-        """Encode leaf folds, owner tags, map topology, bidirectional relations, and output norm."""
+        """Encode 1-level leaf folds, owner tags, map topology, and output norm."""
         return self.encode_prepared(self.prepare(layouts), entities)
 
     def prepare_static_into(
@@ -272,10 +234,8 @@ class SceneEncoder(nn.Module):
             ext = load_native_extension()
         except FileNotFoundError:
             return None
-        # Rust already compiled the native graph in its published frame.
-        # Custom vocabularies and standalone scenes use the eager reference.
         graphs = [layout._native_graph for layout in layouts]
-        if not self._native_relations or None in graphs:
+        if None in graphs:
             return pad_scene(self.prepare(layouts), rows, out=out)
         ok = ext.pack_static_scene_into(rows, graphs, out[0], out[1])
         if not ok:
@@ -287,9 +247,8 @@ class SceneEncoder(nn.Module):
         starts = tuple(accumulate((layout.row_count for layout in layouts), initial=0))
         total_rows = starts[-1]
         scene_spans = tuple(zip(starts[:-1], starts[1:], strict=True))
-        compiled_list = [_compile_scene_edges(layout, self._relation_ids) for layout in layouts]
+        compiled_list = [_compile_scene_edges(layout) for layout in layouts]
 
-        # Plan all stages first. Rust relocates the indices directly into transfer order.
         spans: list[Segment] = []
         lengths: list[int] = []
         floats: list[list[NDArray[np.float32]] | tuple[int, float]] = []
@@ -300,32 +259,27 @@ class SceneEncoder(nn.Module):
             return len(lengths) - 1
 
         def add_flt(parts: list[NDArray[np.float32]] | tuple[int, float]) -> int:
-            # A tuple denotes degree weights derived from a relocated index column.
             floats.append(parts)
             return len(floats) - 1
 
-        # 1. Leaf fold depths
-        max_depth = max((len(c.fold_depths) for c in compiled_list), default=0)
-        fold_specs: list[tuple[int, int, int, int, int]] = []
-        for depth in range(max_depth):
-            src_parts: list[Segment] = []
-            tgt_parts: list[Segment] = []
-            knd_parts: list[Segment] = []
-            pos_parts: list[NDArray[np.float32]] = []
-            for comp, (start, stop) in zip(compiled_list, scene_spans, strict=True):
-                if depth < len(comp.fold_depths):
-                    level = comp.fold_depths[depth]
-                    if level is not None:
-                        s_arr, t_arr, k_arr, p_arr = level
-                        src_parts.append((s_arr, start, stop))
-                        tgt_parts.append((t_arr, start, stop))
-                        knd_parts.append((k_arr, 0, -1))
-                        pos_parts.append(p_arr)
-            if src_parts:
-                source = add_int(src_parts)
-                fold_specs.append((
-                    source, add_int(tgt_parts), add_int(knd_parts), add_flt(pos_parts), add_flt((source, 1.0)),
-                ))
+        # 1. Single-level leaf folds
+        src_parts: list[Segment] = []
+        tgt_parts: list[Segment] = []
+        knd_parts: list[Segment] = []
+        pos_parts: list[NDArray[np.float32]] = []
+        for comp, (start, stop) in zip(compiled_list, scene_spans, strict=True):
+            if comp.fold is not None:
+                s_arr, t_arr, k_arr, p_arr = comp.fold
+                src_parts.append((s_arr, start, stop))
+                tgt_parts.append((t_arr, start, stop))
+                knd_parts.append((k_arr, 0, -1))
+                pos_parts.append(p_arr)
+        fold_spec: tuple[int, int, int, int, int] | None = None
+        if src_parts:
+            source = add_int(src_parts)
+            fold_spec = (
+                source, add_int(tgt_parts), add_int(knd_parts), add_flt(pos_parts), add_flt((source, 1.0)),
+            )
 
         # 2. Owner tags
         tag_row_parts: list[Segment] = []
@@ -345,8 +299,6 @@ class SceneEncoder(nn.Module):
         max_hops = max((c.map_hops for c in compiled_list), default=0)
         map_specs: list[tuple[int, int, int, int]] = []
         for hop in range(max_hops):
-            # Until some scene finishes propagation the topology and degree
-            # weights are identical. Reuse their packed device buffers.
             if hop and all(comp.map_hops != hop for comp in compiled_list):
                 map_specs.append(map_specs[-1])
                 continue
@@ -359,25 +311,6 @@ class SceneEncoder(nn.Module):
             if p_parts:
                 parent, child = add_int(p_parts), add_int(c_parts)
                 map_specs.append((parent, child, add_flt((parent, 0.5)), add_flt((child, 0.5))))
-
-        # 4. Bidirectional relations
-        rel_src_parts: list[Segment] = []
-        rel_tgt_parts: list[Segment] = []
-        rel_knd_parts: list[Segment] = []
-        rel_pos_parts: list[NDArray[np.float32]] = []
-        for comp, (start, stop) in zip(compiled_list, scene_spans, strict=True):
-            if comp.rel_src is not None and comp.rel_tgt is not None and comp.rel_kind is not None and comp.rel_pos_mod is not None:
-                rel_src_parts.append((comp.rel_src, start, stop))
-                rel_tgt_parts.append((comp.rel_tgt, start, stop))
-                rel_knd_parts.append((comp.rel_kind, 0, -1))
-                rel_pos_parts.append(comp.rel_pos_mod)
-        rel_spec: tuple[int, int, int, int, int, int, int] | None = None
-        if rel_src_parts:
-            source, target = add_int(rel_src_parts), add_int(rel_tgt_parts)
-            rel_spec = (
-                source, target, add_int(rel_knd_parts), add_flt(rel_pos_parts),
-                add_flt((source, 0.5)), add_flt((target, 0.5)), lengths[source],
-            )
 
         indices = packed_weights = None
         sizes: list[int] = []
@@ -397,7 +330,7 @@ class SceneEncoder(nn.Module):
                         parts.extend(spec)
                         sizes.append(sum(arr.size for arr in spec))
                 packed_weights = np.concatenate(parts)
-        return PreparedScene(starts, indices, lengths, packed_weights, sizes, fold_specs, owner_spec, map_specs, rel_spec)
+        return PreparedScene(starts, indices, lengths, packed_weights, sizes, fold_spec, owner_spec, map_specs)
 
     def prepare_training(self, layouts: Sequence[SceneEncoding]) -> PreparedScene:
         """Keep sparse multi-hop propagation off unrelated rows of the learner slab."""
@@ -405,8 +338,6 @@ class SceneEncoder(nn.Module):
         total = scene.starts[-1]
         if len(scene.maps) < 2 or scene.lengths[scene.maps[0][0]] * 4 > total:
             return scene
-        # Hop zero contains all later endpoints. Relocate each shared column
-        # once, retaining the original edge order and degree normalization.
         assert scene.indices is not None
         offsets = tuple(accumulate(scene.lengths, initial=0))
         first, second = scene.maps[0][:2]
@@ -438,12 +369,8 @@ class SceneEncoder(nn.Module):
         if prepared.weights is not None:
             weights = columns[prepared.weights] if columns else to_device(prepared.weights, device, dtype=torch.float32)
             flt_t = weights.split(prepared.sizes)
-        fold_specs, owner_spec = prepared.folds, prepared.owner
-        map_specs, rel_spec = prepared.maps, prepared.relations
-        if not self.relation_embeddings.num_embeddings:
-            rel_spec = None
+        fold_spec, owner_spec, map_specs = prepared.fold, prepared.owner, prepared.maps
 
-        # Keep the accumulated messages in FP32. CUDA projections alone use the scene dtype.
         dtype = entities.dtype
         projection_dtype = dtype if entities.is_cuda else torch.float32
 
@@ -454,19 +381,19 @@ class SceneEncoder(nn.Module):
 
             cur = cur.contiguous()
 
-        if fold_specs:
+        if fold_spec is not None:
+            i_src, i_tgt, i_kind, f_pos, f_scale = fold_spec
             rel_pos_w = self.relation_position.float()
-            for i_src, i_tgt, i_kind, f_pos, f_scale in fold_specs:
-                kind_idx = int_t[i_kind]
-                if fused:
-                    inputs = _triton_actor.fold_input(
-                        cur, int_t[i_tgt], kind_idx, flt_t[f_pos], self.fold_kind_scale.weight, rel_pos_w,
-                    )
-                    cur = _triton_actor.scatter_silu(
-                        cur, policy_linear(self.fold_projection, inputs.to(projection_dtype)), int_t[i_src], flt_t[f_scale],
-                        kinds=kind_idx, bias=self.fold_kind_bias.weight,
-                    )
-                    continue
+            kind_idx = int_t[i_kind]
+            if fused:
+                inputs = _triton_actor.fold_input(
+                    cur, int_t[i_tgt], kind_idx, flt_t[f_pos], self.fold_kind_scale.weight, rel_pos_w,
+                )
+                cur = _triton_actor.scatter_silu(
+                    cur, policy_linear(self.fold_projection, inputs.to(projection_dtype)), int_t[i_src], flt_t[f_scale],
+                    kinds=kind_idx, bias=self.fold_kind_bias.weight,
+                )
+            else:
                 order = 1.0 + self.fold_kind_scale(kind_idx).float() + flt_t[f_pos][:, None] * rel_pos_w
                 inputs = select_rows(cur, int_t[i_tgt]) * order
                 projected = policy_linear(self.fold_projection, inputs.to(projection_dtype))
@@ -477,7 +404,6 @@ class SceneEncoder(nn.Module):
             i_rows, i_tags, table_len = owner_spec
             table = self._owner_tag_table(table_len, device)
             if fused and not torch.is_grad_enabled():
-                # Casting, contiguous conversion or a fold already produced private storage.
                 if cur is entities:
                     cur = cur.clone()
                 _triton_actor.add_owner_tags_(cur, int_t[i_rows], int_t[i_tags], table, self.owner_tag_weight)
@@ -506,39 +432,7 @@ class SceneEncoder(nn.Module):
             cur = full.index_copy(0, int_t[prepared.map_rows], cur)
 
         if fused:
-            residual = None
-            if rel_spec is not None:
-                i_src, i_tgt, i_kind, f_pos, f_ss, f_ts, _ = rel_spec
-                inputs = cur.to(projection_dtype)
-                residual = _triton_actor.relations(
-                    policy_linear(self.relation_source, inputs), policy_linear(self.relation_target, inputs),
-                    int_t[i_src], int_t[i_tgt], int_t[i_kind], flt_t[f_pos], flt_t[f_ss], flt_t[f_ts],
-                    self.relation_embeddings.weight, self.relation_position, self.reverse_relation_bias,
-                )
-            return _triton_actor.norm(cur, residual, self.output_norm, dtype), starts
-
-        if rel_spec is not None:
-            i_src, i_tgt, i_kind, f_pos, f_ss, f_ts, edge_count = rel_spec
-            src_idx, tgt_idx, kind_idx = int_t[i_src], int_t[i_tgt], int_t[i_kind]
-            bias = self.relation_embeddings(kind_idx).float() + flt_t[f_pos][:, None] * self.relation_position.float()
-            if projection_dtype == torch.bfloat16 or total_rows <= 2 * edge_count:
-                # Accumulate repeated endpoints before rounding their projection gradients.
-                inputs = cur.to(projection_dtype)
-                all_src = policy_linear(self.relation_source, inputs).float()
-                all_tgt = policy_linear(self.relation_target, inputs).float()
-                fwd_sum = select_rows(all_src, src_idx) + select_rows(all_tgt, tgt_idx)
-                bwd_sum = select_rows(all_src, tgt_idx) + select_rows(all_tgt, src_idx)
-            else:
-                both = torch.cat((select_rows(cur, src_idx), select_rows(cur, tgt_idx)), dim=0)
-                proj_s = policy_linear(self.relation_source, both)
-                proj_t = policy_linear(self.relation_target, both)
-                fwd_sum = proj_s[:edge_count] + proj_t[edge_count:]
-                bwd_sum = proj_s[edge_count:] + proj_t[:edge_count]
-            msg_fwd = torch.tanh(fwd_sum + bias) * flt_t[f_ss][:, None]
-            msg_bwd = torch.tanh(bwd_sum + bias + self.reverse_relation_bias.float()) * flt_t[f_ts][:, None]
-            update = torch.zeros((total_rows, width), dtype=torch.float32, device=device)
-            update.index_add_(0, torch.cat((src_idx, tgt_idx), dim=0), torch.cat((msg_fwd, msg_bwd), dim=0))
-            cur = cur + update
+            return _triton_actor.norm(cur, None, self.output_norm, dtype), starts
 
         cur = policy_norm(self.output_norm, cur)
         return cur.to(dtype), starts

@@ -615,7 +615,6 @@ fn cached_map_relocates_rows_and_requires_uninterrupted_visibility() {
         cached.edges,
         [
             [0, 2, 4, -1],
-            [0, 4, 6, -1],
             [2, 3, 5, -1],
             [4, 5, 1, -1],
             [5, 1, 2, -1]

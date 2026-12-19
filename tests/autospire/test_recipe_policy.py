@@ -270,7 +270,7 @@ def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_row
     _, policy_grad = _value_and_grads(model, lambda: -_action_logp(model, _decide(model, frame), 0))
     for table in ("operation_embeddings", "role_embeddings", "category_embeddings"):
         assert np.any(_np(policy_grad[f"{table}.weight"])), table
-    assert np.any(_np(policy_grad["scene_encoder.relation_embeddings.weight"]))
+    assert np.any(_np(policy_grad["scene_encoder.output_norm.weight"]))
     assert np.any(_np(policy_grad["scalar_weight"]))
     assert torch.linalg.vector_norm(policy_grad["scene_summary"]).item() > 0
     assert torch.linalg.vector_norm(policy_grad["action_scorer_in.weight"]).item() > 0
@@ -538,8 +538,8 @@ def test_combat_folds_nested_details_and_excludes_preview_values_from_state(prec
     assert first.prepared.scene.row_position(5) == 4
     encoding = first.prepared.encoding
     assert first.prepared.entities.row_count == 12
-    assert not torch.allclose(first.entity_keys[encoding.input_position(5)],
-                              changed_detail.entity_keys[encoding.input_position(5)])
+    assert not torch.allclose(first.entity_keys[encoding.input_position(7)],
+                              changed_detail.entity_keys[encoding.input_position(7)])
     assert torch.equal(first.entity_keys[encoding.input_position(6)],
                        changed_detail.entity_keys[encoding.input_position(6)])
     assert torch.equal(first.context_tokens, changed_preview.context_tokens)
@@ -556,7 +556,7 @@ def test_combat_folds_nested_details_and_excludes_preview_values_from_state(prec
     decision = first.prepared.decision
     assert decision.routes is not None
     dense_encoding = SceneEncoding(
-        native.row_count, None, native.retained, native.folds, native.relations,
+        native.row_count, None, native.retained, native.folds,
         native.owner_tags, native.map_edges, native.map_hops,
     )
     dense = _decide(model, model.prepare_decision(decision, layout=native, encoding=dense_encoding))
@@ -591,7 +591,7 @@ def test_successor_ema_filters_visible_rows_unit_normalizes_and_detaches_target_
     assert (work.teacher_rows, work.successor_readout_rows) == (3, 2)
     assert step.target_encoding is not None and step.target_encoding.input_rows == (1, 2, 3)
     native = scene_layout(after)
-    dense = SceneEncoding(native.row_count, None, native.retained, native.folds, native.relations, native.owner_tags)
+    dense = SceneEncoding(native.row_count, None, native.retained, native.folds, native.owner_tags)
     full, = _encode_scene_tokens(model, (dense,), _encode_entities(model, after.entities))
     positions = tuple(native.row_position(row) for row in step.visible_target_rows)
     expected_targets = _unit_rms_norm(full[torch.tensor(positions, dtype=torch.long, device=full.device)].float())
@@ -628,12 +628,12 @@ def test_noncombat_teacher_only_embeds_readout_rows_and_direct_relation_inputs()
     model = RecipePolicy(8, 8, operations=("end_turn",), roles=(), relation_kinds=("link",))
     legal = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end_turn")])
     before = _decode(_rows(1, 2), legal)
-    after = _decode(_rows(1, 2, 3, 4), legal, wire.RecipeRelation(source=0, target=1, kind="link"),
-                    wire.RecipeRelation(source=1, target=2, kind="link"))
+    after = _decode(_rows(1, 2, 3, 4), legal, wire.RecipeRelation(source=0, target=1, kind="intent"),
+                    wire.RecipeRelation(source=2, target=3, kind="intent"))
     target = RecipeTargets((0, 1), after.entities, (0, 0))
     step = RecipeStep(before, 0, target, after=after)
     assert step.target_encoding is not None and step.target_encoding.input_rows == (0, 1)
-    assert step.target_encoding.message_count == 2
+    assert step.target_encoding.message_count == 1
     target_values, = _successor_targets(model, (step,))
     full, = _encode_scene_tokens(model, (scene_layout(after).actor_encoding(),), _encode_entities(model, after.entities))
     expected = _unit_rms_norm(full[0].expand(2, 8).float())

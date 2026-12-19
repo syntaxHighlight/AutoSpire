@@ -124,10 +124,12 @@ def test_action_rows_and_previews_use_distinct_reordered_spans() -> None:
 
 
 def test_relation_fold_and_map_relocation_matches_separate_scenes() -> None:
-    model = SceneEncoder(8, {"power": 0})
-    child = SceneEncoding(4, None, None, ((RecipeRelation(0, 1, "intent", 0),),),
-                          (RecipeRelation(1, 2, "power", 1),), ((1, 0), (2, 0)), ((2, 3),), 2)
-    lone = SceneEncoding(1, None, None, (), ())
+    model = SceneEncoder(8)
+    child = SceneEncoding(
+        4, None, None, (RecipeRelation(0, 1, "intent", 0),),
+        ((1, 0), (2, 0)), ((2, 3),), 2,
+    )
+    lone = SceneEncoding(1, None, None, ())
     inputs = torch.arange(72, dtype=torch.float32).reshape(9, 8) / 17
     layouts = (child, lone, child)
     actual, starts = model.encode_raw(layouts, inputs)

@@ -6,7 +6,6 @@ import numpy as np
 
 from autospire.recipes import DecisionRecipes
 from autospire.representation.scene_layout import SceneEncoding, scene_layout
-from autospire.representation.symbols import RELATIONS, validate_symbols
 from autospire.torch_model.scene_encoder import _compile_scene_edges
 
 
@@ -14,16 +13,15 @@ def _encoding(actual: SceneEncoding, reference: SceneEncoding) -> None:
     assert actual == reference
     assert actual.message_count == reference.message_count
     compiled = actual._compiled_edges
-    ids = validate_symbols(RELATIONS)
-    assert compiled is not None and compiled is _compile_scene_edges(actual, ids)
-    expected = _compile_scene_edges(reference, ids)
+    assert compiled is not None and compiled is _compile_scene_edges(actual)
+    expected = _compile_scene_edges(reference)
     for field in fields(expected):
         value, other = getattr(compiled, field.name), getattr(expected, field.name)
-        if field.name == "fold_depths":
-            for level, target in zip(value, other, strict=True):
-                for column, wanted in zip(level, target, strict=True):
-                    assert not column.flags.writeable and column.flags.c_contiguous
-                    np.testing.assert_array_equal(column, wanted, strict=True)
+        if field.name == "fold" and value is not None:
+            assert other is not None
+            for column, wanted in zip(value, other, strict=True):
+                assert not column.flags.writeable and column.flags.c_contiguous
+                np.testing.assert_array_equal(column, wanted, strict=True)
         elif isinstance(value, np.ndarray):
             assert not value.flags.writeable and value.flags.c_contiguous
             np.testing.assert_array_equal(value, other, strict=True, err_msg=field.name)
@@ -75,7 +73,9 @@ def test_compiled_slice_keeps_closed_rollout_alive() -> None:
         compiled = actor._compiled_edges
         assert compiled is not None
         column = next(
-            array for array in (compiled.rel_src, compiled.map_src, compiled.tag_rows)
+            array for array in (
+                compiled.fold[0] if compiled.fold is not None else None, compiled.map_src, compiled.tag_rows,
+            )
             if array is not None
         )[:1]
         expected = column.copy()

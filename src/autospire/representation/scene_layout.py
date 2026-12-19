@@ -20,8 +20,12 @@ LEAF_FOLD_KINDS = (
     "effect",
     "intent",
     "parameter",
+    "previous_intent",
 )
-OWNER_BIND_KINDS = frozenset(("orb", "pet", "potion", "power", "relic"))
+OWNER_BIND_KINDS = frozenset((
+    "bundle_card", "known_draw_before", "orb", "owner", "pet", "potion",
+    "power", "relic", "reward_card", "selected", "target",
+))
 _LEAF_FOLD_SET = frozenset(LEAF_FOLD_KINDS)
 _PREVIEW_EDGES = frozenset(("preview_target", "target_damage"))
 _MAP_TRAVEL_HOPS = 3
@@ -39,21 +43,15 @@ def section_ranges(sections: Sequence[tuple[str, int]]) -> dict[str, range]:
 
 @dataclass(frozen=True, slots=True)
 class _CompiledSceneEdges:
-    """Contiguous scene columns keyed by the model relation vocabulary."""
+    """Contiguous scene columns for 1-level folds, owner tags, and map hops."""
 
-    relation_ids: dict[str, int]
-
-    fold_depths: tuple[tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32], NDArray[np.float32]] | None, ...]
+    fold: tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32], NDArray[np.float32]] | None
     tag_rows: NDArray[np.int32] | None
     tag_vals: NDArray[np.int32] | None
     max_tag: int
     map_src: NDArray[np.int32] | None
     map_dst: NDArray[np.int32] | None
     map_hops: int
-    rel_src: NDArray[np.int32] | None
-    rel_tgt: NDArray[np.int32] | None
-    rel_kind: NDArray[np.int32] | None
-    rel_pos_mod: NDArray[np.float32] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,8 +59,7 @@ class SceneEncoding:
     row_count: int
     input_rows: Sequence[int] | None
     output_rows: Sequence[int] | None
-    folds: tuple[Sequence[RecipeRelation], ...]
-    relations: Sequence[RecipeRelation]
+    folds: Sequence[RecipeRelation]
     owner_tags: Sequence[tuple[int, int]] = ()
     map_edges: Sequence[tuple[int, int]] = ()
     map_hops: int = 0
@@ -77,11 +74,7 @@ class SceneEncoding:
 
     @property
     def message_count(self) -> int:
-        return (
-            len(self.relations) * 2
-            + sum(map(len, self.folds))
-            + len(self.map_edges) * 2 * self.map_hops
-        )
+        return len(self.folds) + len(self.map_edges) * 2 * self.map_hops
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,8 +82,7 @@ class SceneLayout:
     row_count: int
     retained: Sequence[int] | None
     positions: Sequence[int]
-    folds: tuple[Sequence[RecipeRelation], ...]
-    relations: Sequence[RecipeRelation]
+    folds: Sequence[RecipeRelation]
     owner_tags: Sequence[tuple[int, int]] = ()
     map_edges: Sequence[tuple[int, int]] = ()
     map_hops: int = 0
@@ -110,7 +102,7 @@ class SceneLayout:
             return self._native.actor
         if self.retained is None:
             return SceneEncoding(
-                self.row_count, None, None, self.folds, self.relations,
+                self.row_count, None, None, self.folds,
                 self.owner_tags, self.map_edges, self.map_hops,
             )
         return self._encoding(self.retained, self.action_rows)
@@ -124,18 +116,10 @@ class SceneLayout:
     def _encoding(
         self, output_rows: Sequence[int], action_rows: AbstractSet[int] = frozenset(),
     ) -> SceneEncoding:
-        readouts = set(output_rows) | action_rows
-        # Bidirectional relations read pre-message rows, so a 1-hop neighborhood
-        # of `readouts` suffices to make every output row match full actor encoding.
-        relations = tuple(
-            edge for edge in self.relations if edge.source in readouts or edge.target in readouts
-        )
-        inputs = set(readouts)
-        for edge in relations:
-            inputs.add(edge.source)
-            inputs.add(edge.target)
+        inputs = set(output_rows)
+        inputs.update(action_rows)
 
-        # Map propagation runs multi-hop message passing before relations.
+        # Map propagation runs multi-hop message passing.
         # Include the full visible map subgraph whenever any needed input touches it.
         map_nodes_in_edges = {row for edge in self.map_edges for row in edge}
         if self.map_edges and (inputs & map_nodes_in_edges):
@@ -146,19 +130,14 @@ class SceneLayout:
             active_map_edges = ()
             active_map_hops = 0
 
-        folds = []
-        for level in reversed(self.folds):
-            needed = tuple(edge for edge in level if edge.source in inputs)
-            inputs.update(edge.target for edge in needed)
-            if needed:
-                folds.append(needed)
-        ordered_folds = tuple(reversed(folds))
+        needed_folds = tuple(edge for edge in self.folds if edge.source in inputs)
+        inputs.update(edge.target for edge in needed_folds)
 
         active_tags = tuple((row, tag) for row, tag in self.owner_tags if row in inputs)
         input_rows = tuple(sorted(inputs)) if len(inputs) < self.row_count else None
         if input_rows is None:
             return SceneEncoding(
-                self.row_count, None, output_rows, ordered_folds, relations,
+                self.row_count, None, output_rows, needed_folds,
                 active_tags, active_map_edges, active_map_hops,
             )
         positions = {row: index for index, row in enumerate(input_rows)}
@@ -170,8 +149,7 @@ class SceneLayout:
             len(input_rows),
             input_rows,
             tuple(map(positions.__getitem__, output_rows)),
-            tuple(tuple(map(remap, edges)) for edges in ordered_folds),
-            tuple(map(remap, relations)),
+            tuple(map(remap, needed_folds)),
             tuple((positions[row], tag) for row, tag in active_tags),
             tuple((positions[src], positions[dst]) for src, dst in active_map_edges),
             active_map_hops,
@@ -221,44 +199,23 @@ def _visible_map_nodes(
     return visible
 
 
-def _fold_level(target: int, details: dict[int, list[RecipeRelation]], levels: dict[int, int]) -> int:
-    # A recursive local function would retain every edge until cyclic GC.
-    if target not in levels:
-        children = (_fold_level(edge.target, details, levels) for edge in details.get(target, ()))
-        levels[target] = 1 + max(children, default=-1)
-    return levels[target]
-
-
 def _leaf_folds(
     relations: Sequence[RecipeRelation], hidden: set[int], operands: set[int],
     *, active_hidden: frozenset[int] = frozenset(),
-) -> tuple[tuple[RecipeRelation, ...], ...]:
+) -> tuple[RecipeRelation, ...]:
     incoming: defaultdict[int, list[RecipeRelation]] = defaultdict(list)
     for edge in relations:
         incoming[edge.target].append(edge)
 
     dead_owners = hidden - active_hidden
-    folded = tuple(
-        edges[0] for target, edges in incoming.items()
-        if len(edges) == 1
-        and target not in hidden
-        and target not in operands
-        and edges[0].source not in dead_owners
-        and edges[0].kind in _LEAF_FOLD_SET
+    return tuple(
+        edge for edge in relations
+        if len(incoming[edge.target]) == 1
+        and edge.target not in hidden
+        and edge.target not in operands
+        and edge.source not in dead_owners
+        and edge.kind in _LEAF_FOLD_SET
     )
-    if not folded:
-        return ()
-
-    details: defaultdict[int, list[RecipeRelation]] = defaultdict(list)
-    for edge in folded:
-        details[edge.source].append(edge)
-
-    bottom_up: defaultdict[int, list[RecipeRelation]] = defaultdict(list)
-    levels: dict[int, int] = {}
-
-    for edge in folded:
-        bottom_up[_fold_level(edge.target, details, levels)].append(edge)
-    return tuple(tuple(bottom_up[index]) for index in range(len(bottom_up)))
 
 
 def _owner_tags(relations: Sequence[RecipeRelation]) -> tuple[tuple[int, int], ...]:
@@ -291,6 +248,7 @@ def scene_layout(
     combat = sections.get("combat")
     deck = sections.get("deck")
     map_nodes = sections.get("map_nodes", range(0))
+    run_memory = sections.get("run_memory", range(0))
 
     other_relations: list[RecipeRelation] = []
     map_edges: list[RecipeRelation] = []
@@ -315,8 +273,9 @@ def scene_layout(
     relations: Sequence[RecipeRelation] = other_relations
 
     if combat is not None:
-        # Combat keeps live piles (hand/draw/discard/exhaust) and hides map_nodes and permanent deck.
+        # Combat keeps live piles (hand/draw/discard/exhaust) and hides map_nodes, permanent deck, and run_memory.
         hidden.update(row for row in map_nodes if row not in operands)
+        hidden.update(row for row in run_memory if row not in operands)
         if deck is not None:
             hidden.update(row for row in deck if row not in operands)
         previews = frozenset(
@@ -362,10 +321,9 @@ def scene_layout(
                     hidden.add(target)
                     changed = True
 
-    # Fold pure leaf attributes across ALL scenes uniformly.
+    # Fold pure 1-level leaf attributes across ALL scenes uniformly.
     folds = _leaf_folds(relations, hidden, operands, active_hidden=frozenset(preview_operands))
-    folded_targets = {edge.target for level in folds for edge in level}
-    hidden.update(folded_targets)
+    hidden.update(edge.target for edge in folds)
 
     retained_relations = tuple(
         sorted(
@@ -378,7 +336,7 @@ def scene_layout(
     if not hidden and not folds and not visible_map_edges:
         return SceneLayout(
             row_count, None, tuple(range(row_count)),
-            (), retained_relations, owner_tags, (), 0, frozenset(operands | preview_operands),
+            (), owner_tags, (), 0, frozenset(operands | preview_operands),
             noncombat_map_depth,
         )
 
@@ -388,6 +346,6 @@ def scene_layout(
         positions[row] = position
     return SceneLayout(
         row_count, retained, tuple(positions),
-        folds, retained_relations, owner_tags, visible_map_edges, map_hops,
+        folds, owner_tags, visible_map_edges, map_hops,
         frozenset(operands | preview_operands), noncombat_map_depth,
     )

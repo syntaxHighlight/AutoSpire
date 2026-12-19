@@ -298,28 +298,21 @@ pub(crate) fn pack_static_scene_into(
 ) -> Option<bool> {
     const OWNER_TAGS: i32 = 64;
     let mut total_rows = 0usize;
-    let mut fold_levels = [Vec::new(), Vec::new(), Vec::new()];
+    let mut folds = Vec::new();
     let mut owners = Vec::new();
     let mut maps = [Vec::new(), Vec::new(), Vec::new()];
-    let mut relations = Vec::new();
-    for &(size, mut raw, mut modulation) in graphs {
+    for &(size, mut raw, modulation) in graphs {
         let base = i32::try_from(total_rows).ok()?;
         total_rows = total_rows.checked_add(size)?;
-        let depth = usize::try_from(*raw.split_off_first()?).ok()?;
-        if total_rows >= rows || depth > fold_levels.len() {
+        if total_rows >= rows {
             return Some(false);
         }
-        for level in &mut fold_levels[..depth] {
-            let [src, dst, _, _, kind] = columns(&mut raw)?;
-            let positions = modulation.split_off(..src.len())?;
-            level.push((src, dst, kind, positions, base));
-        }
-        let [src, dst, kind, _] = columns(&mut raw)?;
+        let [src, dst, _, _, kind] = columns(&mut raw)?;
         if src.len() != modulation.len() {
             return None;
         }
         if !src.is_empty() {
-            relations.push((src, dst, kind, modulation, base));
+            folds.push((src, dst, kind, modulation, base));
         }
         let max_tag = *raw.split_off_first()?;
         let hops = usize::try_from(*raw.split_off_first()?).ok()?;
@@ -339,16 +332,13 @@ pub(crate) fn pack_static_scene_into(
         }
     }
 
-    let f_caps = [(rows * 3 / 8).max(16), (rows / 16).max(8), (rows / 32).max(8)];
-    let o_cap = (rows / 4).max(16);
+    let f_cap = (rows * 3 / 8).max(16);
+    let o_cap = (rows / 2).max(16);
     let m_cap = (rows / 4).max(96);
-    let r_cap = (rows / 2).max(16);
 
-    for (lvl, &cap) in fold_levels.iter().zip(&f_caps) {
-        let cnt: usize = lvl.iter().map(|p| p.0.len()).sum();
-        if cnt > cap {
-            return Some(false);
-        }
+    let f_cnt: usize = folds.iter().map(|p| p.0.len()).sum();
+    if f_cnt > f_cap {
+        return Some(false);
     }
     let o_cnt: usize = owners.iter().map(|p| p.0.len()).sum();
     if o_cnt > o_cap {
@@ -360,13 +350,9 @@ pub(crate) fn pack_static_scene_into(
             return Some(false);
         }
     }
-    let r_cnt: usize = relations.iter().map(|p| p.0.len()).sum();
-    if r_cnt > r_cap {
-        return Some(false);
-    }
 
-    let need_i = 3 * (f_caps[0] + f_caps[1] + f_caps[2]) + 2 * o_cap + 6 * m_cap + 3 * r_cap;
-    let need_f = 2 * (f_caps[0] + f_caps[1] + f_caps[2]) + 6 * m_cap + 3 * r_cap;
+    let need_i = 3 * f_cap + 2 * o_cap + 6 * m_cap;
+    let need_f = 2 * f_cap + 6 * m_cap;
     if out_edges.len() < need_i || out_weights.len() < need_f {
         return Some(false);
     }
@@ -378,17 +364,16 @@ pub(crate) fn pack_static_scene_into(
     let mut i_off = 0usize;
     let mut f_off = 0usize;
 
-    // 1. Fold levels (3 levels, each: 3 int cols [src, tgt, kind], 2 float cols [pos_mod, 1/sqrt(deg[src])])
-    for (d, &cap) in f_caps.iter().enumerate() {
+    // 1. Single-level leaf folds (3 int cols [src, tgt, kind], 2 float cols [pos_mod, 1/sqrt(deg[src])])
+    {
         let src_off = i_off;
-        let tgt_off = i_off + cap;
-        let knd_off = i_off + 2 * cap;
+        let tgt_off = i_off + f_cap;
+        let knd_off = i_off + 2 * f_cap;
         let pos_off = f_off;
-        let deg_off = f_off + cap;
-        let parts = &fold_levels[d];
-        if !parts.is_empty() {
+        let deg_off = f_off + f_cap;
+        if !folds.is_empty() {
             let mut cur = 0usize;
-            for &(s, t, k, p, b) in parts {
+            for &(s, t, k, p, b) in &folds {
                 for idx in 0..s.len() {
                     let sv = s[idx] + b;
                     out_edges[src_off + cur] = sv;
@@ -407,8 +392,8 @@ pub(crate) fn pack_static_scene_into(
                 deg[out_edges[src_off + idx] as usize] = 0;
             }
         }
-        i_off += 3 * cap;
-        f_off += 2 * cap;
+        i_off += 3 * f_cap;
+        f_off += 2 * f_cap;
     }
 
     // 2. Owner tags (2 int cols [tag_rows, tag_vals]; tag_rows sentinel = rows - 1)
@@ -466,42 +451,7 @@ pub(crate) fn pack_static_scene_into(
         i_off += 2 * m_cap;
         f_off += 2 * m_cap;
     }
-
-    // 4. Bidirectional relations (3 int cols [src, tgt, kind], 3 float cols [pos_mod, 0.5/sqrt(deg[src]), 0.5/sqrt(deg[tgt])])
-    {
-        let src_off = i_off;
-        let tgt_off = i_off + r_cap;
-        let knd_off = i_off + 2 * r_cap;
-        let pos_off = f_off;
-        let ds_off = f_off + r_cap;
-        let dt_off = f_off + 2 * r_cap;
-        let mut cur = 0usize;
-        for &(s, t, k, p, b) in &relations {
-            for idx in 0..s.len() {
-                let sv = s[idx] + b;
-                out_edges[src_off + cur] = sv;
-                out_edges[tgt_off + cur] = t[idx] + b;
-                out_edges[knd_off + cur] = k[idx];
-                out_weights[pos_off + cur] = p[idx];
-                deg[sv as usize] += 1;
-                cur += 1;
-            }
-        }
-        for idx in 0..cur {
-            let sv = out_edges[src_off + idx] as usize;
-            out_weights[ds_off + idx] = 0.5f32 / (deg[sv] as f32).sqrt();
-        }
-        for idx in 0..cur {
-            deg[out_edges[src_off + idx] as usize] = 0;
-        }
-        for idx in 0..cur {
-            deg[out_edges[tgt_off + idx] as usize] += 1;
-        }
-        for idx in 0..cur {
-            let tv = out_edges[tgt_off + idx] as usize;
-            out_weights[dt_off + idx] = 0.5f32 / (deg[tv] as f32).sqrt();
-        }
-    }
+    let _ = (i_off, f_off);
     Some(true)
 }
 
