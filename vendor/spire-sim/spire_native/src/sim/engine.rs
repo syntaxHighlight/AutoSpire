@@ -1,12 +1,9 @@
-use crate::enc::frames::clean_entity;
-use crate::enc::vocab::EncAssets;
 use crate::sim::phase_entities::phase_entities;
 use crate::sim::public_cards::{combat_piles, deck, DeckSnapshot};
 use crate::sim::public_items::owned as owned_items;
 use crate::sim::public_memory::memory_view;
 use crate::sim::training_actions::{decision_sections, training_candidates, Candidate};
 use crate::sim::{ADAPTER, GAME};
-use ahash::AHashSet;
 use serde_json::{json, Map, Value};
 use spire_campaign::training::{CriticRow, StepProgress};
 use spire_campaign::{handle, init_registries, Campaign};
@@ -19,19 +16,12 @@ static STATIC_MAP_GEN: AtomicU64 = AtomicU64::new(1);
 
 pub struct StaticDeck {
     pub entities_maps: Vec<Map<String, Value>>,
-    pub pile_summary: Option<Map<String, Value>>,
-    pub card_refs: AHashSet<String>,
-    pub card_count: i64,
-    pub entities_json: Vec<u8>,
 }
 
 pub struct StaticMap {
     pub unique_id: u64,
     pub entities_maps: Vec<Map<String, Value>>,
     pub relations: Vec<(String, String, String)>,
-    pub node_refs: AHashSet<String>,
-    pub entities_json: Vec<u8>,
-    pub relations_json: Vec<u8>,
 }
 
 /// Training supervision only. Keep instance IDs outside the public observation.
@@ -128,136 +118,43 @@ impl SplitFrame {
     }
 }
 
-fn serialize_maps_comma_joined(maps: &[Map<String, Value>]) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(maps.len() * 256);
-    for (i, m) in maps.iter().enumerate() {
-        if i > 0 {
-            buf.push(b',');
-        }
-        serde_json::to_writer(&mut buf, m).unwrap();
-    }
-    buf
+fn static_entities(entities: &[Value]) -> Vec<Map<String, Value>> {
+    entities
+        .iter()
+        .filter_map(Value::as_object)
+        .cloned()
+        .collect()
 }
 
-fn build_static_deck(
-    snap: &DeckSnapshot,
-    clean_assets: Option<&EncAssets>,
-    serialize: bool,
-) -> Arc<StaticDeck> {
-    let mut entities_maps = Vec::with_capacity(snap.entities.len());
-    let mut pile_summary = None;
-    let mut card_refs = AHashSet::new();
-    let mut card_count = 0i64;
-    for ent in &snap.entities {
-        if let Some(m) = ent.as_object() {
-            let cm = if let Some(assets) = clean_assets {
-                clean_entity(assets, m, false, true)
-            } else {
-                m.clone()
-            };
-            let et = cm.get("entity_type").and_then(|v| v.as_str()).unwrap_or("");
-            if et == "card" && cm.get("zone").and_then(|v| v.as_str()) == Some("deck") {
-                card_count += 1;
-                if let Some(rf) = cm
-                    .get("ref")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                {
-                    card_refs.insert(rf.to_owned());
-                }
-            } else if et == "pile_summary"
-                && cm.get("zone").and_then(|v| v.as_str()) == Some("deck")
-            {
-                pile_summary = Some(cm.clone());
-            }
-            entities_maps.push(cm);
-        }
-    }
-    let entities_json = if serialize {
-        serialize_maps_comma_joined(&entities_maps)
-    } else {
-        Vec::new()
-    };
+fn build_static_deck(snap: &DeckSnapshot) -> Arc<StaticDeck> {
     Arc::new(StaticDeck {
-        entities_maps,
-        pile_summary,
-        card_refs,
-        card_count,
-        entities_json,
+        entities_maps: static_entities(&snap.entities),
     })
 }
 
-fn build_static_map(
-    map_val: &Value,
-    clean_assets: Option<&EncAssets>,
-    serialize: bool,
-) -> Arc<StaticMap> {
-    let mut entities_maps = Vec::new();
-    let mut node_refs = AHashSet::new();
-    if let Some(arr) = map_val.get("entities").and_then(|v| v.as_array()) {
-        entities_maps.reserve(arr.len());
-        for ent in arr {
-            if let Some(m) = ent.as_object() {
-                let cm = if let Some(assets) = clean_assets {
-                    clean_entity(assets, m, false, true)
-                } else {
-                    m.clone()
-                };
-                if cm.get("entity_type").and_then(|v| v.as_str()) == Some("map_node") {
-                    if let Some(rf) = cm
-                        .get("ref")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                    {
-                        node_refs.insert(rf.to_owned());
-                    }
-                }
-                entities_maps.push(cm);
-            }
-        }
-    }
+fn build_static_map(map_val: &Value) -> Arc<StaticMap> {
+    let entities_maps = map_val
+        .get("entities")
+        .and_then(Value::as_array)
+        .map(|entities| static_entities(entities))
+        .unwrap_or_default();
     let mut relations = Vec::new();
-    let mut rel_maps = Vec::new();
-    if let Some(arr) = map_val.get("relations").and_then(|v| v.as_array()) {
+    if let Some(arr) = map_val.get("relations").and_then(Value::as_array) {
         relations.reserve(arr.len());
-        if serialize {
-            rel_maps.reserve(arr.len());
-        }
         for rv in arr {
             if let (Some(s), Some(t), Some(r)) = (
-                rv.get("source").and_then(|v| v.as_str()),
-                rv.get("target").and_then(|v| v.as_str()),
-                rv.get("role").and_then(|v| v.as_str()),
+                rv.get("source").and_then(Value::as_str),
+                rv.get("target").and_then(Value::as_str),
+                rv.get("role").and_then(Value::as_str),
             ) {
                 relations.push((s.to_owned(), t.to_owned(), r.to_owned()));
-                if !serialize {
-                    continue;
-                }
-                let mut m = Map::new();
-                m.insert("role".into(), json!(r));
-                m.insert("source".into(), json!(s));
-                m.insert("target".into(), json!(t));
-                rel_maps.push(m);
             }
         }
     }
-    let entities_json = if serialize {
-        serialize_maps_comma_joined(&entities_maps)
-    } else {
-        Vec::new()
-    };
-    let relations_json = if serialize {
-        serialize_maps_comma_joined(&rel_maps)
-    } else {
-        Vec::new()
-    };
     Arc::new(StaticMap {
         unique_id: STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed),
         entities_maps,
         relations,
-        node_refs,
-        entities_json,
-        relations_json,
     })
 }
 
@@ -319,8 +216,6 @@ pub struct NativeTrainingEngine {
     map_static: Option<Arc<StaticMap>>,
     future_ver: Option<u64>,
     future_cache: Option<Vec<Value>>,
-    /// When set, `deck_cache.entities` and `map_cache["entities"]` are pre-cleaned once per version.
-    pub clean_assets: Option<Arc<EncAssets>>,
 }
 
 impl NativeTrainingEngine {
@@ -351,16 +246,7 @@ impl NativeTrainingEngine {
             map_static: None,
             future_ver: None,
             future_cache: None,
-            clean_assets: None,
         }
-    }
-
-    pub fn set_clean_assets(&mut self, assets: Arc<EncAssets>) {
-        self.clean_assets = Some(assets);
-        self.deck_ver = None;
-        self.deck_static = None;
-        self.map_ver = None;
-        self.map_static = None;
     }
 
     pub fn activate(&self) {
@@ -397,35 +283,16 @@ impl NativeTrainingEngine {
             if let Some(dv) = versions.get("deck").and_then(|v| v.as_u64()) {
                 if self.deck_ver != Some(dv) {
                     let raw_deck = packet["deck"].as_array().ok_or("Missing deck in packet")?;
-                    let mut snap = deck(raw_deck)?;
-                    self.deck_static =
-                        Some(build_static_deck(&snap, self.clean_assets.as_deref(), true));
-                    if let Some(ref assets) = self.clean_assets {
-                        for ent in &mut snap.entities {
-                            if let Some(m) = ent.as_object() {
-                                *ent = Value::Object(clean_entity(assets, m, false, true));
-                            }
-                        }
-                    }
+                    let snap = deck(raw_deck)?;
+                    self.deck_static = Some(build_static_deck(&snap));
                     self.deck_cache = Some(snap);
                     self.deck_ver = Some(dv);
                 }
             }
             if let Some(mv) = versions.get("map").and_then(|v| v.as_u64()) {
                 if self.map_ver != Some(mv) {
-                    let mut mc = packet["map"].clone();
-                    self.map_static =
-                        Some(build_static_map(&mc, self.clean_assets.as_deref(), true));
-                    if let Some(ref assets) = self.clean_assets {
-                        if let Some(arr) = mc.get_mut("entities").and_then(|v| v.as_array_mut()) {
-                            for ent in arr.iter_mut() {
-                                if let Some(m) = ent.as_object() {
-                                    *ent = Value::Object(clean_entity(assets, m, false, true));
-                                }
-                            }
-                        }
-                    }
-                    self.map_cache = Some(mc);
+                    self.map_static = Some(build_static_map(&packet["map"]));
+                    self.map_cache = Some(packet["map"].clone());
                     self.map_ver = Some(mv);
                 }
             }
@@ -933,30 +800,13 @@ impl NativeTrainingEngine {
         self.future_ver = None;
         let packet = handle(&mut self.current, &mut self.slots, &req)?;
         if let Some(raw_deck) = packet.get("deck").and_then(|v| v.as_array()) {
-            let mut snap = deck(raw_deck)?;
-            self.deck_static = Some(build_static_deck(&snap, self.clean_assets.as_deref(), true));
-            if let Some(ref assets) = self.clean_assets {
-                for ent in &mut snap.entities {
-                    if let Some(m) = ent.as_object() {
-                        *ent = Value::Object(clean_entity(assets, m, false, true));
-                    }
-                }
-            }
+            let snap = deck(raw_deck)?;
+            self.deck_static = Some(build_static_deck(&snap));
             self.deck_cache = Some(snap);
         }
         if let Some(m) = packet.get("map") {
-            let mut mc = m.clone();
-            self.map_static = Some(build_static_map(&mc, self.clean_assets.as_deref(), true));
-            if let Some(ref assets) = self.clean_assets {
-                if let Some(arr) = mc.get_mut("entities").and_then(|v| v.as_array_mut()) {
-                    for ent in arr.iter_mut() {
-                        if let Some(mp) = ent.as_object() {
-                            *ent = Value::Object(clean_entity(assets, mp, false, true));
-                        }
-                    }
-                }
-            }
-            self.map_cache = Some(mc);
+            self.map_static = Some(build_static_map(m));
+            self.map_cache = Some(m.clone());
         }
         let init = if mode == "resume_fight" {
             "fight-resume-v1"
@@ -1286,7 +1136,7 @@ impl NativeTrainingEngine {
         let versions = campaign.training_versions(self.privileged);
         if self.deck_ver != Some(versions.deck) {
             let snapshot = deck(&campaign.training_deck())?;
-            self.deck_static = Some(build_static_deck(&snapshot, None, false));
+            self.deck_static = Some(build_static_deck(&snapshot));
             self.deck_cache = Some(snapshot);
             self.deck_ver = Some(versions.deck);
         }
@@ -1338,7 +1188,7 @@ impl NativeTrainingEngine {
             }));
         }
         if self.map_ver != Some(versions.map) {
-            self.map_static = Some(build_static_map(&campaign.training_map(), None, false));
+            self.map_static = Some(build_static_map(&campaign.training_map()));
             self.map_ver = Some(versions.map);
         }
         let mut observation = TrainingObservation {
@@ -1413,6 +1263,51 @@ impl NativeTrainingEngine {
 #[cfg(test)]
 mod training_tests {
     use super::*;
+    use ahash::AHashSet;
+
+    #[test]
+    fn treasure_keeps_relic_leave_and_potion_choices_in_the_policy() {
+        use sts2_core::{runstate::ScreenReward::ChestRelic, PotionKind, RelicId};
+
+        let mut engine = NativeTrainingEngine::new(false);
+        engine.reset_training("SILENT", "GRP-97730-3-2", 0).unwrap();
+        let game = &mut engine.current.as_mut().unwrap().game;
+        game.debug_open_reward_screen(vec![ChestRelic(RelicId::Anchor)]);
+        assert!(game.run_state.add_potion_to_belt(PotionKind::FirePotion));
+
+        let check = |engine: &mut NativeTrainingEngine, expected: &[(&str, Option<&str>)]| {
+            let TrainingStep::Observed(step) = engine
+                .training_observation(StepProgress::default())
+                .unwrap()
+            else {
+                panic!("A chest with alternatives must wait for a player choice");
+            };
+            let choices: Vec<_> = step
+                .candidates
+                .iter()
+                .map(|c| (c.verb.as_str(), c.source.as_deref()))
+                .collect();
+            assert_eq!(choices, expected);
+        };
+        let take = ("TAKE_TREASURE_RELIC", Some("treasure:0"));
+        let leave = ("LEAVE_ROOM", None);
+        let discard = ("DISCARD_POTION", Some("potion:0"));
+        check(&mut engine, &[take, leave, discard]);
+
+        let game = &mut engine.current.as_mut().unwrap().game;
+        game.run_state.potions[0] = PotionKind::FruitJuice;
+        let drink = ("USE_POTION", Some("potion:0"));
+        check(&mut engine, &[take, leave, drink, discard]);
+
+        let game = &mut engine.current.as_mut().unwrap().game;
+        game.run_state.remove_potion_from_belt(0);
+        game.debug_open_reward_screen(vec![
+            ChestRelic(RelicId::Anchor),
+            ChestRelic(RelicId::Vajra),
+        ]);
+        let other = ("TAKE_TREASURE_RELIC", Some("treasure:1"));
+        check(&mut engine, &[take, other, leave]);
+    }
 
     #[test]
     fn claws_binds_deck_instances_while_the_original_room_remains_active() {
@@ -1511,11 +1406,6 @@ mod training_tests {
                     let (deck, map) = (
                         observed.deck.as_ref().unwrap(),
                         observed.map.as_ref().unwrap(),
-                    );
-                    assert!(
-                        deck.entities_json.is_empty()
-                            && map.entities_json.is_empty()
-                            && map.relations_json.is_empty()
                     );
                     assert_eq!(
                         deck.entities_maps,

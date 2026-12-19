@@ -76,7 +76,7 @@ pub struct Stats {
 struct RoundArena {
     // Give each path a stable allocation: the learner may read a terminal
     // trajectory while the scheduler mutates another slot in this vector.
-    paths: Vec<Option<Arc<Trajectory>>>,
+    paths: Vec<Arc<Trajectory>>,
     retired: Vec<Arc<Trajectory>>,
 }
 
@@ -102,7 +102,7 @@ pub extern "C" fn training_rollout_reclaim_stats() -> ReclaimStats {
 impl RoundArena {
     fn active(&mut self, id: usize) -> &mut Trajectory {
         // Only an active slot is writable. Terminal slots never re-enter the pool.
-        Arc::get_mut(self.paths[id].as_mut().expect("active trajectory slot")).unwrap()
+        Arc::get_mut(&mut self.paths[id]).unwrap()
     }
 
     fn reclaim(self) {
@@ -253,7 +253,7 @@ struct RolloutState {
     stopped: bool,
     vocab: *const Vocabulary,
     config: Config,
-    // Jobs and leased FFI views must remain stable across streaming refills.
+    // Workers and leased FFI views borrow slot buffers while other slots change.
     #[allow(clippy::vec_box)]
     slots: Vec<Box<Slot>>,
     ids: HashMap<usize, usize>,
@@ -273,38 +273,6 @@ impl RolloutState {
             return Err("Native rollout stopped".into());
         }
         Ok(())
-    }
-
-    unsafe fn extend(&mut self, starts: &[Start]) -> Result<(), String> {
-        self.ensure_running()?;
-        for start in starts {
-            let id = self.slots.len();
-            let handle = sim_create(1);
-            self.ids.insert(handle as usize, id);
-            self.arena.paths.push(Some(Arc::default()));
-            self.slots.push(Box::new(Slot {
-                handle,
-                character: CStr::from_ptr(start.character).to_owned(),
-                seed: CStr::from_ptr(start.seed).to_owned(),
-                ascension: start.ascension,
-                flight: Flight {
-                    cancel: AtomicBool::new(false),
-                    before: None,
-                    out: MaybeUninit::uninit(),
-                    error: [0; 1024],
-                    route: 0,
-                    logp: 0.,
-                },
-                attempt: 0,
-                position: 0,
-                leased: false,
-                failure: None,
-                retry_reason: None,
-            }));
-        }
-        let mut jobs = Vec::new();
-        self.refill(&mut jobs);
-        self.dispatch(&jobs)
     }
 
     fn dispatch(&mut self, jobs: &[Job]) -> Result<(), String> {
@@ -341,9 +309,9 @@ impl RolloutState {
         slot.attempt += 1;
         slot.position = 0;
         slot.flight.before = None;
-        if let Some(old) = self.arena.paths[id].replace(Arc::default()) {
-            self.arena.retired.push(old);
-        }
+        self.arena
+            .retired
+            .push(std::mem::take(&mut self.arena.paths[id]));
         jobs.push(slot.job(self.vocab, &self.config));
     }
 
@@ -402,7 +370,7 @@ impl RolloutState {
                 trajectory: if slot.leased || slot.failure.is_some() {
                     ptr::null()
                 } else {
-                    self.arena.paths[id].as_ref().map_or(ptr::null(), Arc::as_ptr)
+                    Arc::as_ptr(&self.arena.paths[id])
                 },
                 failure: slot.failure.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
                 retry_reason: slot
@@ -574,8 +542,11 @@ pub unsafe extern "C" fn training_rollout_new(
         vocab,
         config: cfg,
         slots: Vec::with_capacity(count),
-        ids: HashMap::new(),
-        arena: RoundArena::default(),
+        ids: HashMap::with_capacity(count),
+        arena: RoundArena {
+            paths: Vec::with_capacity(count),
+            retired: Vec::new(),
+        },
         budget: (*pool).budget().clone(),
         ready: VecDeque::new(),
         next: 0,
@@ -584,7 +555,34 @@ pub unsafe extern "C" fn training_rollout_new(
         finished: 0,
         stats: Stats::default(),
     };
-    match run.extend(std::slice::from_raw_parts(starts, count)) {
+    for start in std::slice::from_raw_parts(starts, count) {
+        let id = run.slots.len();
+        let handle = sim_create(1);
+        run.ids.insert(handle as usize, id);
+        run.arena.paths.push(Arc::default());
+        run.slots.push(Box::new(Slot {
+            handle,
+            character: CStr::from_ptr(start.character).to_owned(),
+            seed: CStr::from_ptr(start.seed).to_owned(),
+            ascension: start.ascension,
+            flight: Flight {
+                cancel: AtomicBool::new(false),
+                before: None,
+                out: MaybeUninit::uninit(),
+                error: [0; 1024],
+                route: 0,
+                logp: 0.,
+            },
+            attempt: 0,
+            position: 0,
+            leased: false,
+            failure: None,
+            retry_reason: None,
+        }));
+    }
+    let mut jobs = Vec::new();
+    run.refill(&mut jobs);
+    match run.dispatch(&jobs) {
         Ok(()) => Box::into_raw(Box::new(Rollout {
             state: Mutex::new(run),
         })),
@@ -592,62 +590,6 @@ pub unsafe extern "C" fn training_rollout_new(
             fail(e);
             ptr::null_mut()
         }
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn training_rollout_extend(
-    run: &Rollout,
-    starts: *const Start,
-    count: usize,
-) -> bool {
-    match run
-        .state
-        .lock()
-        .extend(std::slice::from_raw_parts(starts, count))
-    {
-        Ok(()) => true,
-        Err(e) => {
-            fail(e);
-            false
-        }
-    }
-}
-
-/// Release committed terminal trajectories so a long-lived streaming pool keeps
-/// its Rust frame budget bounded across arbitrarily many rounds.
-#[no_mangle]
-pub unsafe extern "C" fn training_rollout_release_slots(
-    run: &Rollout,
-    slots: *const usize,
-    count: usize,
-) {
-    if count == 0 || slots.is_null() {
-        return;
-    }
-    let reclaimed = {
-        let mut state = run.state.lock();
-        let ids = std::slice::from_raw_parts(slots, count);
-        let mut drop_list = Vec::with_capacity(ids.len() + state.arena.retired.len());
-        for &id in ids {
-            if id < state.arena.paths.len() {
-                if let Some(path) = state.arena.paths[id].take() {
-                    drop_list.push(path);
-                }
-                if id < state.slots.len() {
-                    state.slots[id].flight.before = None;
-                }
-            }
-        }
-        drop_list.extend(state.arena.retired.drain(..));
-        drop_list
-    };
-    if !reclaimed.is_empty() {
-        RoundArena {
-            paths: Vec::new(),
-            retired: reclaimed,
-        }
-        .release();
     }
 }
 
@@ -785,7 +727,6 @@ mod tests {
         assert_eq!(state.slots[0].attempt, 0);
         assert_eq!(state.stats.submissions, 1);
         assert!(state.submit(&[]).is_err());
-        assert!(unsafe { state.extend(&[]) }.is_err());
     }
 
     #[test]

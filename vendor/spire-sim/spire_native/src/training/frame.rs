@@ -1184,9 +1184,7 @@ pub(super) mod tests {
                 json!({"entity_type":"map_node","ref":"a","current":true,"visited":true,"col":1,"floor":2}),
                 json!({"entity_type":"map_node","ref":"b","current":false,"visited":false,"col":4,"floor":3})
             ].into_iter().map(|e|e.as_object().unwrap().clone()).collect(),
-            node_refs: ahash::AHashSet::new(),
             relations: vec![("a".into(),"b".into(),"map_edge".into())],
-            entities_json: vec![], relations_json: vec![]
         })
         };
         s.map = Some(map(5));
@@ -1245,7 +1243,6 @@ pub(super) mod tests {
         let deck = |damage| {
             Arc::new(StaticDeck {
             entities_maps:vec![json!({"entity_type":"card","ref":"d","zone":"deck","content_id":"CARD.A","damage":damage}).as_object().unwrap().clone()],
-            pile_summary:None, card_refs:ahash::AHashSet::new(), card_count:1, entities_json:vec![]
         })
         };
         let v = vocabulary(40);

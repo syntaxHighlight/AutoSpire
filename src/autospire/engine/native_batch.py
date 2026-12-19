@@ -28,13 +28,6 @@ class _Span(ct.Structure):
     ]
 
 
-class _Scene(ct.Structure):
-    _fields_ = [
-        ("readout", ct.c_size_t), ("start", ct.c_size_t), ("stop", ct.c_size_t),
-        ("rows", ct.c_void_p), ("count", ct.c_size_t),
-    ]
-
-
 def install(lib: ct.CDLL) -> None:
     global _library
     lib.spire_pack_csr.argtypes = [ct.POINTER(_Part), ct.c_size_t, ct.c_void_p, ct.c_void_p, ct.c_void_p]
@@ -47,8 +40,6 @@ def install(lib: ct.CDLL) -> None:
     lib.spire_relocate.restype = ct.c_size_t
     lib.spire_history_indices.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t]
     lib.spire_history_indices.restype = ct.c_bool
-    lib.spire_scene_gather.argtypes = [ct.POINTER(_Scene), ct.c_size_t, ct.c_size_t, ct.c_void_p, ct.c_size_t]
-    lib.spire_scene_gather.restype = ct.c_size_t
     lib.training_ready_new.argtypes = []
     lib.training_ready_new.restype = ct.c_void_p
     lib.training_ready_drop.argtypes = [ct.c_void_p]

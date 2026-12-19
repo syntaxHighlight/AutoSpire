@@ -857,7 +857,6 @@ pub(crate) fn training_candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pool::rollout_state::controller_for;
 
     #[test]
     fn from_action_maps_swap_potion_take_relic_and_sacrifice_in_card_select() {
@@ -878,26 +877,5 @@ mod tests {
         let sac = from_action(&json!("sacrifice_card_reward"), 0, &cs_frame, &index, 0).unwrap();
         assert_eq!(sac.verb, "CHOOSE_REWARD_ALTERNATIVE");
         assert_eq!(sac.source.as_deref(), Some("reward:alternative:SACRIFICE"));
-    }
-
-    #[test]
-    fn treasure_controller_yields_on_usable_potion_or_multiple_relics() {
-        let single_with_discard = vec![
-            json!({"verb": "TAKE_TREASURE_RELIC", "candidate_ref": "c0"}),
-            json!({"verb": "DISCARD_POTION", "candidate_ref": "c1"}),
-        ];
-        assert_eq!(controller_for("treasure", &single_with_discard), Some("treasure_controller"));
-
-        let with_use_potion = vec![
-            json!({"verb": "TAKE_TREASURE_RELIC", "candidate_ref": "c0"}),
-            json!({"verb": "USE_POTION", "candidate_ref": "c1"}),
-        ];
-        assert_eq!(controller_for("treasure", &with_use_potion), None);
-
-        let multi_relic = vec![
-            json!({"verb": "TAKE_TREASURE_RELIC", "candidate_ref": "c0"}),
-            json!({"verb": "TAKE_TREASURE_RELIC", "candidate_ref": "c1"}),
-        ];
-        assert_eq!(controller_for("treasure", &multi_relic), None);
     }
 }

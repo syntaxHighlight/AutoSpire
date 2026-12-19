@@ -570,9 +570,6 @@ fn cached_map_relocates_rows_and_requires_uninterrupted_visibility() {
             unique_id: version,
             entities_maps: nodes.into(),
             relations: vec![("a".into(), "b".into(), "map_edge".into())],
-            node_refs: ahash::AHashSet::new(),
-            entities_json: Vec::new(),
-            relations_json: Vec::new(),
         })
     };
     let mut v = vocab();
