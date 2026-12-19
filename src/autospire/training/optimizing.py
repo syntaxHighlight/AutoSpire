@@ -297,6 +297,31 @@ def _optimizer_param_groups(
     return groups
 
 
+def _read_step(tensors: Mapping[str, torch.Tensor], key: str) -> int:
+    counter = tensors.get(key)
+    if counter is None or counter.ndim != 0 or counter.dtype != torch.int64:
+        raise OptimizerConfigError(f"Expected {key} to be a scalar int64 tensor")
+    return int(counter.item())
+
+
+def _validate_optimizer_steps(tensors: Mapping[str, torch.Tensor], expected_updates: int | None) -> int:
+    step = _read_step(tensors, "optimizer.step")
+    if step < 0:
+        raise OptimizerConfigError("Expected a nonnegative optimizer.step")
+    if expected_updates is not None and step != expected_updates:
+        raise OptimizerConfigError(f"Checkpoint optimizer.step={step} differs from manifest updates={expected_updates}")
+
+    # AdamW creates all three slots on the first gradient. An inactive expert can have none.
+    for prefix in {key.rsplit(".", 1)[0] for key in tensors if key.startswith("adamw.")}:
+        local_step = _read_step(tensors, f"{prefix}.step")
+        if not 1 <= local_step <= step:
+            raise OptimizerConfigError(f"Checkpoint {prefix}.step={local_step} must be positive and at most optimizer.step={step}")
+        for moment in ("m", "v"):
+            if f"{prefix}.{moment}" not in tensors:
+                raise OptimizerConfigError(f"Missing AdamW slot {prefix}.{moment}")
+    return step
+
+
 class MoonlightOptimizer:
     """Composite scheduled Moonlight Muon + companion AdamW optimizer with name-keyed state persistence."""
 
@@ -416,15 +441,7 @@ class MoonlightOptimizer:
     def load_state_tensors(
         self, tensors: Mapping[str, torch.Tensor], *, expected_updates: int | None = None, rollback_lr: float | None = None,
     ) -> None:
-        # The schedule uses the global step. Experts can have fewer updates or no slots at all.
-        step_tensor = tensors.get("optimizer.step")
-        if step_tensor is None or step_tensor.ndim != 0 or step_tensor.dtype != torch.int64:
-            raise OptimizerConfigError("Expected optimizer.step to be a scalar int64 tensor")
-        step = int(step_tensor.item())
-        if step < 0:
-            raise OptimizerConfigError("Expected a nonnegative optimizer.step")
-        if expected_updates is not None and step != expected_updates:
-            raise OptimizerConfigError(f"Checkpoint optimizer.step={step} differs from manifest updates={expected_updates}")
+        step = _validate_optimizer_steps(tensors, expected_updates)
         if self.muon is not None:
             self.muon.state.clear()
         if self.adamw is not None:

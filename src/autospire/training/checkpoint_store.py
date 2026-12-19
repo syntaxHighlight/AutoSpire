@@ -23,6 +23,7 @@ from autospire.training.checkpoint import (
 )
 
 _COPY_BLOCK = 1024 * 1024
+_CHECKPOINT_FILES = (_WEIGHTS, _OPTIMIZER, _MANIFEST)
 
 
 def _require_distinct(store: Path, experiment: Path) -> None:
@@ -38,6 +39,38 @@ def _copy_durable(source: Path, destination: Path) -> None:
         os.fsync(outgoing.fileno())
 
 
+def _copy_round(source: Path, destination: Path) -> None:
+    for name in _CHECKPOINT_FILES:
+        _copy_durable(source / name, destination / name)
+
+
+def _incomplete_round(directory: Path) -> bool:
+    if not directory.is_dir(follow_symlinks=False):
+        raise CheckpointError(f"Checkpoint is not a directory: {directory}")
+    members = [entry for entry in directory.iterdir() if entry.name in _CHECKPOINT_FILES]
+    for entry in members:
+        if not entry.is_file(follow_symlinks=False):
+            raise CheckpointError(f"Checkpoint entry is not a regular file: {entry}")
+    return len(members) != len(_CHECKPOINT_FILES)
+
+
+def _repair_round(source: Path, destination: Path) -> None:
+    """Stage the whole copy before replacing only checkpoint files in an incomplete directory."""
+    with tempfile.TemporaryDirectory(prefix=".checkpoint-repair-", dir=destination.parent) as temporary:
+        stage = Path(temporary)
+        _copy_round(source, stage)
+        _sync_directory(stage)
+        # Retire any stale commit marker before a missing tensor can make the round discoverable.
+        manifest = destination / _MANIFEST
+        manifest.unlink(missing_ok=True)
+        _sync_directory(destination)
+        for name in (_WEIGHTS, _OPTIMIZER):
+            os.replace(stage / name, destination / name)
+        _sync_directory(destination)
+        os.replace(stage / _MANIFEST, manifest)
+        _sync_directory(destination)
+
+
 def save_configuration(directory: Path, model: JSONObject, training: JSONObject) -> None:
     """Both in-place runs and remote mirrors can be evaluated and resumed by name."""
     directory.mkdir(parents=True, exist_ok=True)
@@ -48,7 +81,7 @@ def save_configuration(directory: Path, model: JSONObject, training: JSONObject)
 
 def _valid_round(store: Path, completed_rounds: int) -> CheckpointMetadata | None:
     directory = _round_directory(store, completed_rounds)
-    if not all((directory / name).is_file() for name in (_WEIGHTS, _OPTIMIZER, _MANIFEST)):
+    if not all((directory / name).is_file() for name in _CHECKPOINT_FILES):
         return None
     try:
         return read_checkpoint_metadata(store, completed_rounds)
@@ -86,13 +119,14 @@ class CheckpointStore:
         destination = _round_directory(self.directory, checkpoint.completed_rounds)
         if not all((self.directory / name).is_file() for name in ("model.json", "training.json")):
             save_configuration(self.directory, checkpoint.model_configuration, self.training)
-        if os.path.lexists(destination):
+        if not os.path.lexists(destination):
+            with _stage_checkpoint(destination) as stage:
+                _copy_round(checkpoint.directory, stage)
+        elif _incomplete_round(destination):
+            _repair_round(checkpoint.directory, destination)
+        else:
             previous = read_checkpoint_metadata(self.directory, checkpoint.completed_rounds)
             _publish_progress(previous, checkpoint)
-        else:
-            with _stage_checkpoint(destination) as stage:
-                for name in (_WEIGHTS, _OPTIMIZER, _MANIFEST):
-                    _copy_durable(checkpoint.directory / name, stage / name)
         _prune_older(self.directory, checkpoint.completed_rounds)
         return True
 
@@ -122,8 +156,7 @@ def restore_checkpoint(store: Path, experiment: Path) -> CheckpointMetadata:
     try:
         target = _round_directory(stage / "checkpoints", completed_rounds)
         target.mkdir(parents=True)
-        for name in (_WEIGHTS, _OPTIMIZER, _MANIFEST):
-            _copy_durable(metadata.directory / name, target / name)
+        _copy_round(metadata.directory, target)
         for config_name in ("model.json", "training.json"):
             source = store / config_name
             if source.is_file():

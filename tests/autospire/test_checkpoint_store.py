@@ -87,6 +87,80 @@ def test_interrupted_upload_preserves_the_previous_round(
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
+@pytest.mark.parametrize("missing", ["checkpoint.json", "optimizer.safetensors"])
+def test_republish_skipped_partial_round_after_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str,
+) -> None:
+    local, durable, resumed = (tmp_path / name for name in ("local", "store", "resumed"))
+    store = CheckpointStore(durable, local, _TRAINING)
+    assert store.sync(_save(local, 1))
+    assert store.sync(_save(local, 2))
+    partial = durable / "round-2"
+    (partial / missing).unlink()
+    (partial / "model.safetensors").write_bytes(b"old")
+    note = partial / "notes.txt"
+    note.write_text("unrelated")
+    assert restore_checkpoint(durable, resumed).completed_rounds == 1
+    retry = CheckpointStore(durable, resumed, _TRAINING)
+    second = _save(resumed, 2)
+    copy = checkpoint_store._copy_durable
+
+    def interrupt(source: Path, destination: Path) -> None:
+        if source.name == "checkpoint.json":
+            raise OSError("copy interrupted")
+        copy(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpoint_store, "_copy_durable", interrupt)
+        with pytest.raises(OSError, match="copy interrupted"):
+            retry.sync(second)
+    assert (partial / "model.safetensors").read_bytes() == b"old"
+    assert checkpoint_store.latest_complete_checkpoint(durable).completed_rounds == 1
+    publish = checkpoint_store.os.replace
+
+    def interrupt_publish(source: Path, destination: Path) -> None:
+        if destination.parent == partial:
+            assert not (partial / "checkpoint.json").exists()
+        if destination == partial / "checkpoint.json":
+            raise OSError("manifest interrupted")
+        publish(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpoint_store.os, "replace", interrupt_publish)
+        with pytest.raises(OSError, match="manifest interrupted"):
+            retry.sync(second)
+    assert restore_checkpoint(durable, tmp_path / "fallback").completed_rounds == 1
+    assert retry.sync(second)
+    restored = restore_checkpoint(durable, tmp_path / "verified")
+    assert restored == replace(second, directory=restored.directory)
+    for name in ("model.safetensors", "optimizer.safetensors"):
+        assert (restored.directory / name).read_bytes() == (second.directory / name).read_bytes()
+    assert note.read_text() == "unrelated"
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+@pytest.mark.parametrize("member", [None, "checkpoint.json"])
+def test_store_does_not_repair_through_symlinks(tmp_path: Path, member: str | None) -> None:
+    local, durable, outside = (tmp_path / name for name in ("local", "store", "outside"))
+    store = CheckpointStore(durable, local, _TRAINING)
+    assert store.sync(_save(local, 1))
+    outside.mkdir()
+    target = outside / "important"
+    target.write_bytes(b"unrelated")
+    partial = durable / "round-2"
+    if member is None:
+        partial.symlink_to(outside, target_is_directory=True)
+    else:
+        partial.mkdir()
+        (partial / member).symlink_to(target)
+
+    with pytest.raises(CheckpointError):
+        store.sync(_save(local, 2))
+    assert list(outside.iterdir()) == [target] and target.read_bytes() == b"unrelated"
+    assert checkpoint_store.latest_complete_checkpoint(durable).completed_rounds == 1
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
 def test_store_ignores_ds_store_and_unrelated_files_and_keeps_two_complete_rounds(tmp_path: Path) -> None:
     local, durable = tmp_path / "local", tmp_path / "store"
     durable.mkdir()

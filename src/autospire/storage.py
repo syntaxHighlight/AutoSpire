@@ -34,6 +34,7 @@ from autospire.training.checkpoint import (
 
 _S3_BUCKET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,61}[A-Za-z0-9]$")
 _ROUND_DIR_RE = re.compile(r"^round-(\d+)$")
+_CHECKPOINT_FILES = frozenset((_WEIGHTS, _OPTIMIZER, _MANIFEST))
 _DEFAULT_BATCH_WORKERS = 4
 
 
@@ -346,12 +347,15 @@ def _remote_round_numbers(backend: S3Backend, prefix: str) -> list[int]:
     return sorted(rounds, reverse=True)
 
 
-def _remote_round_complete(backend: S3Backend, prefix: str, round_number: int) -> bool:
-    files = {
+def _remote_round_files(backend: S3Backend, prefix: str, round_number: int) -> set[str]:
+    return {
         str(entry.get("Name", ""))
         for entry in backend.list_entries(f"{prefix}/round-{round_number}", files_only=True)
     }
-    return all(name in files for name in (_WEIGHTS, _OPTIMIZER, _MANIFEST))
+
+
+def _remote_round_complete(backend: S3Backend, prefix: str, round_number: int) -> bool:
+    return _CHECKPOINT_FILES.issubset(_remote_round_files(backend, prefix, round_number))
 
 
 def remote_experiment_exists(backend: S3Backend, experiment: str) -> bool:
@@ -380,7 +384,7 @@ class S3CheckpointStore:
         self._last_sync_at: float | None = None
 
     def sync(self, checkpoint: CheckpointMetadata, *, reason: str = "periodic") -> bool:
-        if reason == "initial":
+        if checkpoint.completed_rounds == 0:
             return False
         if (
             reason == "periodic"
@@ -389,15 +393,19 @@ class S3CheckpointStore:
         ):
             return False
         round_prefix = f"{self.prefix}/round-{checkpoint.completed_rounds}"
-        if self._published is not None and self._published.completed_rounds == checkpoint.completed_rounds:
+        files = _remote_round_files(self.backend, self.prefix, checkpoint.completed_rounds)
+        if not _CHECKPOINT_FILES.issubset(files):
+            # A stale marker could otherwise expose replacement tensors before their new manifest commits.
+            if _MANIFEST in files:
+                self.backend.delete_file(f"{round_prefix}/{_MANIFEST}")
+            self._upload_round(checkpoint, round_prefix)
+        elif self._published is not None and self._published.completed_rounds == checkpoint.completed_rounds:
             verify_checkpoint_progress_update(self._published, checkpoint)
-        elif _remote_round_complete(self.backend, self.prefix, checkpoint.completed_rounds):
+        else:
             # A reopened store may already contain this round, even before its first sync here.
             manifest = load_json(self.backend.read_bytes(f"{round_prefix}/{_MANIFEST}"))
             previous = _metadata(checkpoint.directory, checkpoint.completed_rounds, manifest)
             verify_checkpoint_progress_update(previous, checkpoint)
-        else:
-            self._upload_round(checkpoint, round_prefix)
         self.backend.upload_file(checkpoint.directory / _MANIFEST, f"{round_prefix}/{_MANIFEST}")
         self._published = checkpoint
         self._prune_older(checkpoint.completed_rounds)

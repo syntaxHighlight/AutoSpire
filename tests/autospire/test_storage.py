@@ -166,8 +166,11 @@ def test_s3_checkpoint_sync_skips_initial_throttles_periodic_and_restores(
     store = S3CheckpointStore(backend, "R1", {"rounds": 100}, min_interval_seconds=1800.0)
     local_ckpts = tmp_path / "local_ckpts"
 
-    # Initial round-0 startup burst must be skipped remotely.
-    assert store.sync(_make_local_checkpoint(local_ckpts, 0), reason="initial") is False
+    # An interruption before the first commit must not publish the random initialization.
+    initial = _make_local_checkpoint(local_ckpts, 0)
+    assert store.sync(initial, reason="initial") is False
+    assert store.sync(initial, reason="interrupt") is False
+    assert not fake.uploads
     assert not remote_experiment_exists(backend, "R1")
 
     # First periodic sync succeeds; immediate second periodic sync is throttled.
@@ -204,6 +207,49 @@ def test_s3_checkpoint_sync_skips_initial_throttles_periodic_and_restores(
     assert restored.training_path == restored_dir / "training.json" and restored.training_path.is_file()
     assert restored.metadata.directory == restored_dir / "checkpoints/round-3"
     assert (restored.metadata.directory / _WEIGHTS).read_bytes() == _WEIGHTS.encode()
+
+
+@pytest.mark.parametrize("reopen", [False, True])
+def test_s3_republishing_a_partial_round_invalidates_the_stale_manifest_before_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen: bool,
+) -> None:
+    fake = FakeS3Client()
+    location = parse_storage("s3://bucket")
+    assert location is not None
+    backend = S3Backend(location, client=fake)
+    store = S3CheckpointStore(backend, "R1", {"rounds": 10})
+    assert store.sync(_make_local_checkpoint(tmp_path / "local", 1), reason="final")
+    assert store.sync(_make_local_checkpoint(tmp_path / "local", 2), reason="final")
+    prefix = "experiments/R1/checkpoints/round-2"
+    del fake.objects[("bucket", f"{prefix}/{_OPTIMIZER}")]
+    fake.objects[("bucket", f"{prefix}/{_WEIGHTS}")] = b"stale"
+    fake.objects[("bucket", f"{prefix}/notes.txt")] = b"unrelated"
+    restored = restore_remote_checkpoint(backend, "R1", tmp_path / "resume")
+    assert restored.metadata.completed_rounds == 1
+    if reopen:
+        store = S3CheckpointStore(backend, "R1", {"rounds": 10}, restored=restored.metadata)
+    retry = _make_local_checkpoint(restored.metadata.directory.parent, 2)
+    upload = backend.upload_file
+
+    def interrupt(path: Path, relpath: str) -> None:
+        if path.name == _MANIFEST:
+            raise StorageError("manifest interrupted")
+        assert ("bucket", f"{prefix}/{_MANIFEST}") not in fake.objects
+        upload(path, relpath)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend, "upload_file", interrupt)
+        with pytest.raises(StorageError, match="manifest interrupted"):
+            store.sync(retry, reason="final")
+    fallback = restore_remote_checkpoint(backend, "R1", tmp_path / "fallback")
+    assert fallback.metadata.completed_rounds == 1
+    assert ("bucket", f"{prefix}/{_MANIFEST}") not in fake.objects
+    assert store.sync(retry, reason="interrupt")
+    final = restore_remote_checkpoint(backend, "R1", tmp_path / "verified").metadata
+    assert final == replace(retry, directory=final.directory)
+    for name in (_WEIGHTS, _OPTIMIZER):
+        assert (final.directory / name).read_bytes() == (retry.directory / name).read_bytes()
+    assert fake.objects[("bucket", f"{prefix}/notes.txt")] == b"unrelated"
 
 
 @pytest.mark.parametrize("reopen", [False, True])

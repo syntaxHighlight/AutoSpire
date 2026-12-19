@@ -211,6 +211,30 @@ def test_resume_rejects_invalid_optimizer_step_before_replacing_live_state(step:
     torch.testing.assert_close(optimizer.state_tensors(), before, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize(("slot", "value"), [
+    ("step", None), ("step", torch.tensor(0)), ("step", torch.tensor(2)),
+    ("step", torch.tensor(1.0)), ("step", torch.tensor([1])), ("m", None), ("v", None),
+])
+def test_resume_rejects_inconsistent_adamw_slots_before_replacing_live_state(
+    slot: str, value: torch.Tensor | None,
+) -> None:
+    model = nn.Sequential(nn.Linear(2, 2))
+    optimizer = make_optimizer(model, _optimizer_settings({}))
+    _assign_ones_grads(model)
+    optimizer.step()
+    before = optimizer.state_tensors()
+    broken = before.copy()
+    key = f"adamw.0.bias.{slot}"
+    if value is None:
+        del broken[key]
+    else:
+        broken[key] = value
+
+    with pytest.raises(OptimizerConfigError, match=rf"adamw\.0\.bias\.{slot}"):
+        optimizer.load_state_tensors(broken, expected_updates=1)
+    torch.testing.assert_close(optimizer.state_tensors(), before, rtol=0, atol=0)
+
+
 def test_resume_allows_experts_with_fewer_updates_or_no_slots() -> None:
     experts = nn.ModuleList([nn.Linear(2, 2) for _ in range(3)])
     config = _optimizer_settings({})
