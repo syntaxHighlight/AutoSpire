@@ -72,8 +72,8 @@ def test_history_and_scene_planners_respect_monotonicity_and_triton_scaling() ->
     assert abs((two - fixed) - 2 * (one - fixed)) <= 1
 
     # Triton O(L) ignores quadratic attention pairs; non-Triton charges pairs.
-    low_pairs = RecipeDecisionWork(0, 0, 64, 64 * 64, 0, critic_tokens=64, critic_pool_records=12)
-    high_pairs = RecipeDecisionWork(0, 0, 64, 256 * 256, 0, critic_tokens=64, critic_pool_records=12)
+    low_pairs = RecipeDecisionWork(0, 0, 64, 64 * 64, critic_tokens=64, critic_pool_records=12)
+    high_pairs = RecipeDecisionWork(0, 0, 64, 256 * 256, critic_tokens=64, critic_pool_records=12)
     triton_low = memory.plan_scenes((low_pairs,), resident_bytes=0, budget_bytes=1 << 60)
     triton_high = memory.plan_scenes((high_pairs,), resident_bytes=0, budget_bytes=1 << 60)
     assert triton_low is not None and triton_high is not None
@@ -129,7 +129,7 @@ def test_greedy_scene_and_critic_invariants_on_random_sequences(triton: bool) ->
         n = rng.randint(1, 20)
         seq = tuple(
             RecipeDecisionWork(
-                10, 8, rng.randint(8, 128), rng.randint(64, 4096), rng.randint(0, 16),
+                10, 8, rng.randint(8, 128), rng.randint(64, 4096), root_score_bytes=rng.randint(0, 16) * 32 * memory.width,
                 critic_tokens=rng.randint(8, 128), successor_rows=rng.randint(0, 128),
                 successor_pairs=rng.randint(0, 4096), critic_pool_records=rng.randint(0, 32),
             )
@@ -282,30 +282,25 @@ def test_planning_record_matches_rust_sentinels_and_expands_all_work_columns() -
     import numpy as np
 
     # Same wire sample as settle.rs::planning_record_matches_python_sentinels.
-    record = pack("=13I", *range(1, 14))
+    record = pack("=6I", *range(1, 7))
     counts = PlanningCounts(
-        history_rows=1, history_pool_rows=2, public_rows=3, auxiliary_rows=4, policy_rows=5,
-        roots=6, successor_suffix_rows=7, successor_readout_rows=8, teacher_rows=9, teacher_auxiliary_rows=10,
-        critic_entity_rows=11, critic_stage_messages=12, critic_message_count=13,
+        history_rows=1, history_pool_rows=2, public_rows=3, roots=4, successor_suffix_rows=5, successor_readout_rows=6,
     )
     assert counts.pack() == record
     work = decision_columns(
-        record + record + counts._replace(successor_readout_rows=0).pack(),
-        np.array([True, True, False]), np.array([True, False, True]), slots=26, width=16,
+        record * 3 + counts._replace(successor_readout_rows=0).pack(),
+        np.array([True, True, False, False]), np.array([True, False, True, True]), slots=26, width=16,
     )
     full = RecipeDecisionWork(
-        history_rows=1, history_pool_rows=2, scene_rows=29, scene_pairs=32**2, scene_auxiliary_rows=25,
-        successor_rows=36, successor_pairs=64**2, public_rows=3, successor_readout_rows=8,
-        teacher_rows=9, teacher_auxiliary_rows=10, root_score_bytes=3072,
-        critic_entity_rows=11, critic_stage_messages=12, critic_message_count=13,
+        history_rows=1, history_pool_rows=2, scene_rows=29, scene_pairs=32**2,
+        successor_rows=34, successor_pairs=64**2, public_rows=3, root_score_bytes=2048,
     )
-    policy_only = replace(
-        full, scene_auxiliary_rows=9, successor_rows=0, successor_pairs=0, successor_readout_rows=0,
-        teacher_rows=0, teacher_auxiliary_rows=0,
-    )
-    inactive = replace(policy_only, scene_rows=0, scene_pairs=0, scene_auxiliary_rows=0, root_score_bytes=0)
+    policy_only = replace(full, successor_rows=0, successor_pairs=0)
+    successor_only = replace(full, root_score_bytes=0)
+    inactive = replace(policy_only, scene_rows=0, scene_pairs=0, root_score_bytes=0)
     assert work.flags.c_contiguous and work.dtype == np.int64
-    np.testing.assert_array_equal(work, work_columns((full, policy_only, inactive)))
+    assert work.shape == (10, 4)
+    np.testing.assert_array_equal(work, work_columns((full, policy_only, successor_only, inactive)))
 
 
 def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_boundary() -> None:
@@ -363,14 +358,99 @@ def test_successor_scene_estimate_matches_root_operands() -> None:
 
 def test_joint_batch_prices_trunk_and_critic_activations_together() -> None:
     memory = RecipeTrainingMemory(0, 0, 16, 2, 2, 32, 4, 1, 1, True, critic_layers=4)
-    shape = RecipeDecisionWork(1, 1, 6, 32**2, 0, critic_tokens=7, critic_pool_records=3)
+    shape = RecipeDecisionWork(1, 1, 6, 32**2, critic_tokens=7, critic_pool_records=3)
     trunk = memory.plan_scenes((replace(shape, critic_tokens=0, critic_pool_records=0),),
                                resident_bytes=0, budget_bytes=1 << 60)
     critic = memory.plan_critic((shape,), resident_bytes=0, budget_bytes=1 << 60)
     assert trunk and critic
+    scored = replace(shape, root_score_bytes=64 * 32 * memory.width)
+    assert memory.plan_critic((scored,), resident_bytes=0, budget_bytes=critic[0].peak_bytes) == critic
     budget = trunk[0].peak_bytes + critic[0].peak_bytes
     assert memory.plan_scenes((shape,), resident_bytes=0, budget_bytes=budget) is not None
     assert memory.plan_scenes((shape,), resident_bytes=0, budget_bytes=budget - 1) is None
+
+
+def test_candidate_scoring_changes_joint_peak_and_cuts_without_charging_frozen_critic() -> None:
+    from autospire.critic_inputs import CriticInputs
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.training.rloo import _Episode, _plan_recipe_update
+    from autospire.training.rloo_math import CriticEpisodeData
+
+    model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2)
+    memory = model.training_memory(0, 0)
+
+    def plan(candidates: int, limit: int = 1 << 30, estimate: RecipeTrainingMemory = memory):
+        routes = RecipeRoutes(tuple(RecipeAction("wait", i, ()) for i in range(candidates)))
+        frame = _decode(_rows(0, 1, 2), routes)
+        step = RecipeStep(frame, 0, RecipeTargets((0,), frame.entities, (0,)), after=frame)
+        private = CriticInputs(frame.revision, None, None, None, None, None)
+        episode = _Episode(
+            0, (step,) * 2, (True,) * 2, (True,) * 2, (0.,) * 2, 1., 1., True,
+            CriticEpisodeData((private,) * 2, (), 0., (0.,) * 2),
+        )
+        return _plan_recipe_update(model, [episode], memory=estimate, budget_bytes=limit, optimizer_peak_bytes=0)
+
+    few, many = plan(2), plan(64)
+    assert many.peak_bytes - few.peak_bytes == 2 * (64 - 2) * 32 * memory.width
+    assert few.cohorts[0].critic_features == many.cohorts[0].critic_features
+    assert len(plan(2, few.peak_bytes).shared_batches) == 1
+    split = plan(64, few.peak_bytes)
+    assert [batch.blocks[0].positions for batch in split.shared_batches] == [(0,), (1,)]
+    assert split.peak_bytes <= few.peak_bytes
+
+    calibrator = memory.make_calibrator()
+    calibrated = plan(64, estimate=replace(memory, calibrator=calibrator))
+    joint, = calibrated.shared_batches
+    assert joint.features[3] == 2 * 64 * 32 * memory.width
+    resident = memory.history_resident_bytes(1, 1) + memory.history_layout_bytes(1, 1, 1)
+    assert joint.peak_bytes == resident + calibrator.actor.predict_bytes(joint.features)
+
+
+def test_history_pool_width_changes_round_peak_and_cuts_only_for_padded_attention() -> None:
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.training.rloo import _Episode, _plan_recipe_update
+
+    model = RecipePolicy(8, 16, operations=("wait",), roles=(), history_slots=2, history_width=32)
+    memory = model.training_memory(0, 0)
+    assert memory.history_pool_pads_keys
+    forced = RecipeRoutes((RecipeAction("wait", 0, ()),))
+    choice = RecipeRoutes((*forced.actions, RecipeAction("wait", 1, ())))
+
+    def plan(changes: tuple[int, int, int], limit: int = 1 << 30, estimate: RecipeTrainingMemory = memory):
+        # Each changed row contributes a before and an after record, in addition to the action.
+        values = [1] * 6
+        frame = _decode(_rows(*values), forced)
+        steps = []
+        for i, count in enumerate(changes):
+            values[:count] = [i + 2] * count
+            after = _decode(_rows(*values), choice if i == 2 else forced)
+            steps.append(RecipeStep(frame, 0, RecipeTargets((), after.entities, ()), after=after))
+            frame = after
+        steps.append(RecipeStep(frame, 0, RecipeTargets((), frame.entities, ()), after=frame))
+        episodes = [
+            _Episode(i, tuple(steps), (False, False, False, True), (False,) * 4, (0.,) * 4, 1., 1., True)
+            for i in range(2)
+        ]
+        return _plan_recipe_update(model, episodes, memory=estimate, budget_bytes=limit, optimizer_peak_bytes=0)
+
+    # All three rounds pool 30 records in 6 steps with an identical MinGRU scan.
+    uniform, short, long = plan((2, 2, 2)), plan((1, 2, 3)), plan((0, 0, 6))
+    assert uniform.cohorts[0].history_features == (60, 12, 0)
+    assert short.cohorts[0].history_features == (60, 12, 6 * 7)
+    assert long.cohorts[0].history_features == (60, 12, 6 * 13)
+    assert short.peak_bytes - uniform.peak_bytes == 6 * 7 * 2 * 4 * 32
+    assert long.peak_bytes - short.peak_bytes == 6 * (13 - 7) * 2 * 4 * 32
+    assert len(plan((1, 2, 3), short.peak_bytes).cohorts) == 1
+    split = plan((0, 0, 6), short.peak_bytes)
+    assert len(split.cohorts) == 2 and split.peak_bytes <= short.peak_bytes
+    packed = plan((0, 0, 6), short.peak_bytes, replace(memory, history_pool_pads_keys=False))
+    assert len(packed.cohorts) == 1 and packed.peak_bytes == uniform.peak_bytes
+
+    calibrator = memory.make_calibrator()
+    calibrated = plan((0, 0, 6), estimate=replace(memory, calibrator=calibrator))
+    cohort, = calibrated.cohorts
+    resident = memory.history_resident_bytes(2, 3) + memory.history_layout_bytes(30, 6, 30)
+    assert calibrated.peak_bytes == resident + calibrator.history.predict_bytes(cohort.history_features)
 
 
 def test_mingru_history_budget_admits_heavy_prefix_and_rejects_larger_one() -> None:
@@ -551,7 +631,7 @@ def test_forced_value_steps_keep_exact_joint_and_frozen_budget_cuts() -> None:
 
     # 30 entities + summary + 2 history slots cross the 32-row attention boundary.
     # One private group contributes 3 extra tokens and 2 pooled records.
-    scene, _, pairs = memory.actor_prior()
+    scene, _, pairs, _ = memory.actor_prior()
     token, record, attention = memory.critic_prior()
     critic = int(token * 36 + record * 2 + attention * 36**2)
     joint = int(scene * 33 + pairs * 64**2) + critic
@@ -567,7 +647,7 @@ def test_forced_value_steps_keep_exact_joint_and_frozen_budget_cuts() -> None:
     exact = plan(budget)
     assert exact.peak_bytes == budget
     assert [batch.blocks[0].positions for batch in exact.shared_batches] == [(0, 1), (2, 3), (4,)]
-    assert exact.shared_batches[0].features == (66, 0, 2 * 64**2, 72, 4, 2 * 36**2)
+    assert exact.shared_batches[0].features == (66, 0, 2 * 64**2, 0, 72, 4, 2 * 36**2)
     frozen, = exact.cohorts
     assert [blocks[0].positions for blocks in frozen.critic_batches] == [(0, 1, 2), (3, 4)]
     assert frozen.critic_features == ((108, 6, 3 * 36**2), (72, 4, 2 * 36**2))
@@ -707,7 +787,7 @@ def test_calibrated_history_graph_reuses_forward_and_preserves_vjp() -> None:
     cal = memory.make_calibrator()
     budget = 512 << 20
     assert cal.history_headroom(budget, 0) == 0
-    cal.history.observe((100_000., 1000.), 100 << 20)
+    cal.history.observe((100_000., 1000., 0.), 100 << 20)
     assert cal.history_headroom(budget, 0) == budget // 5
     assert cal.history_headroom(budget, budget + 10) == 0
     assert cal.history_headroom(budget, budget - 10) == 10
@@ -729,7 +809,7 @@ def test_calibrated_history_graph_reuses_forward_and_preserves_vjp() -> None:
         grads.append({name: p.grad.clone() for name, p in model.named_parameters() if p.grad is not None})
     assert "history.readout.weight" in grads[1]
     torch.testing.assert_close(grads[0], grads[1])
-    cal.observe("history", (100_000., 1000.), base_bytes=0, peak_bytes=100 << 20, retries_delta=1)
+    cal.observe("history", (100_000., 1000., 0.), base_bytes=0, peak_bytes=100 << 20, retries_delta=1)
     assert cal.history_headroom(budget, 0) == 0
 
 

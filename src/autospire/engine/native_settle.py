@@ -28,7 +28,6 @@ _SYMBOLS_I32 = np.asarray(SYMBOLS, dtype=np.int32)
 def settle_step(
     step: RecipeStep,
     scene: SceneLayout,
-    encoding: SceneEncoding,
 ) -> tuple[
     SceneLayout,
     SceneEncoding | None,
@@ -57,20 +56,6 @@ def settle_step(
         return None
     ext = load_native_extension(before_frame._lib._name)
 
-    messages = encoding.message_count
-    stage_max = max(
-        len(encoding.owner_tags),
-        2 * len(encoding.map_edges),
-        len(encoding.folds),
-    )
-    before_stats = (
-        scene.token_count,
-        encoding.row_count,
-        messages,
-        stage_max,
-        messages + len(encoding.owner_tags),
-    )
-
     try:
         settled = ext.settle_step(
             int(before_frame.view.owner),
@@ -79,7 +64,6 @@ def settle_step(
             _SYMBOLS_I32,
             scene.noncombat_map_depth,
             step.command_ordinal,
-            before_stats,
         )
     except ValueError as exc:
         raise RecipeError(str(exc)) from exc

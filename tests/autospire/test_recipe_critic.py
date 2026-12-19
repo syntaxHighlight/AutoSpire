@@ -462,7 +462,8 @@ def test_critic_reuses_visible_relation_encoded_scene_and_hidden_room_anchors(
     assert seen_visible_rows == [True]
     assert prediction is not None and prediction.shape == (1, model.critic.bins)
     work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(False,))
-    assert (work.scene_rows, work.scene_pairs, work.scene_auxiliary_rows, work.public_rows) == (0, 0, 0, 5)
+    assert (work.scene_rows, work.scene_pairs, work.root_score_bytes, work.public_rows) == (0, 0, 0, 5)
+    assert work.critic_tokens == work.critic_pool_records == 0
 
     # A forced step receives value supervision through the shared Actor trunk.
     prediction.sum().backward()

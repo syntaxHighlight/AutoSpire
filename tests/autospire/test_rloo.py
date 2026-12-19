@@ -101,7 +101,7 @@ class _Model(nn.Module):
         self, steps: Sequence[_Step], *, include_policy: Sequence[bool], include_difference: Sequence[bool],
     ) -> tuple[RecipeDecisionWork, ...]:
         return tuple(RecipeDecisionWork(1, step.history_pool_rows, step.scene_rows * (int(policy) + int(difference)),
-                                        0, int(difference), root_score_bytes=step.root_score_bytes if policy else 0)
+                                        0, root_score_bytes=step.root_score_bytes if policy else 0)
                      for step, policy, difference in zip(steps, include_policy, include_difference, strict=True))
 
     def training_memory(self, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
@@ -116,7 +116,7 @@ def _scene_budget(model: _Model, *, rows: int, episodes: int, longest: int, crit
     gradient_bytes = 4 * sum(parameter.numel() for parameter in model.parameters() if parameter.requires_grad)
     memory = model.training_memory(0, gradient_bytes)
     resident_bytes = memory.history_resident_bytes(episodes, longest)
-    shapes = (RecipeDecisionWork(0, 0, rows, 0, 0),) + (RecipeDecisionWork(0, 0, 0, 0, 0, critic_tokens=3),) * critic_decisions
+    shapes = (RecipeDecisionWork(0, 0, rows, 0),) + (RecipeDecisionWork(0, 0, 0, 0, critic_tokens=3),) * critic_decisions
     planned = memory.plan_scenes(shapes, resident_bytes=resident_bytes, budget_bytes=1 << 60)
     assert planned is not None
     return planned[0].peak_bytes
@@ -1039,14 +1039,22 @@ def test_rloo_reuses_bounded_histories_with_exact_gradients() -> None:
     expected_loss.backward()
     baseline_optimizer.step()
 
-    budget = _scene_budget(model, rows=96, episodes=3, longest=2)
-    result = train_rloo(model, optimizer, groups, auxiliary=auxiliary,
-                        options=RLOOOptions(difference_weight=1, policy_reduction="episodeSum"),
-                        training_memory_budget_bytes=budget)
+    options = RLOOOptions(difference_weight=1, policy_reduction="episodeSum")
+    scene_budget = _scene_budget(model, rows=96, episodes=3, longest=2)
+    # The long prefix pools [120, 1, 1] records. Its padded K/V exceed a single scene's workspace.
+    memory = model.training_memory(0, sum(p.nbytes for p in model.parameters()))
+    history, _ = memory.history_peak(1, 3, 3, 3, 120, pool_rows=122)
+    budget = history + memory.history_resident_bytes(1, 2) + memory.history_resident_bytes(1, 1)
+    assert budget > scene_budget
+    for limit in (scene_budget, budget - 1):
+        with pytest.raises(RLOOError, match="cannot fit episode 0 with its causal history"):
+            train_rloo(model, optimizer, groups, auxiliary=auxiliary, options=options, training_memory_budget_bytes=limit)
+    assert model._history_calls == model._batch_calls == 0
+    result = train_rloo(model, optimizer, groups, auxiliary=auxiliary, options=options, training_memory_budget_bytes=budget)
     assert result.history_adjoint_cohort_count == 2
     assert result.device_batch_count >= 3
     assert result.multi_episode_batch_count == 1
-    assert result.estimated_peak_active_bytes is not None and result.estimated_peak_active_bytes <= budget
+    assert result.estimated_peak_active_bytes == budget
     assert result.loss == pytest.approx(expected_loss.item())
     assert result.max_behavior_log_probability_error is None
     assert result.actor_gradient_norm is result.actor_gradient_clip_scale is None

@@ -32,7 +32,7 @@ from autospire.training._support import (
     sample_memory_peak,
 )
 from autospire.training.batch_planning import BatchCandidate, plan_batches
-from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory
+from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory, critic_feature_columns, joint_feature_columns
 from autospire.training.credit_diagnostics import CreditDiagnostics
 from autospire.training.critic_credit import policy_advantages
 from autospire.training.optimizing import MoonlightOptimizer
@@ -213,7 +213,7 @@ class _RecipeCohort[Step: RLOOStep]:
     episodes: tuple[_Block[Step], ...]
     critic_batches: tuple[tuple[_Block[Step], ...], ...]
     critic_features: tuple[tuple[float, float, float], ...]
-    history_features: tuple[float, float]
+    history_features: tuple[float, float, float]
     retain_history: bool = False
 
 
@@ -430,19 +430,15 @@ def _plan_actor_batches[Step: RLOOStep](
         offset = 0
         for blocks, cut in zip(work.pack(group, cuts), cuts, strict=True):
             chunk = shapes[:, offset:cut.stop]
-            features = (
-                float(chunk[WORK_COLUMN.scene_rows].sum()), float(chunk[WORK_COLUMN.successor_rows].sum()),
-                float(chunk[WORK_COLUMN.scene_pairs].sum() + chunk[WORK_COLUMN.successor_pairs].sum()),
-                *_critic_features(chunk),
-            )
+            features = tuple(float(column.sum()) for column in joint_feature_columns(chunk))
             planned.append(_ActorBatch(blocks, cut.peak_bytes, features, _private_inputs(blocks) or None))
             offset = cut.stop
     return tuple(planned)
 
 
 def _critic_features(shapes: Column) -> tuple[float, float, float]:
-    tokens = shapes[WORK_COLUMN.critic_tokens]
-    return float(tokens.sum()), float(shapes[WORK_COLUMN.critic_pool_records].sum()), float((tokens * tokens).sum())
+    tokens, records, pairs = critic_feature_columns(shapes)
+    return float(tokens.sum()), float(records.sum()), float(pairs.sum())
 
 
 def _plan_recipe_update[Step: RLOOStep](
@@ -488,8 +484,11 @@ def _plan_recipe_update[Step: RLOOStep](
         peak = max(peak, batch.peak_bytes + resident)
         cohorts.append(_RecipeCohort(
             tuple(item.block for item in items), work.pack(indices, cuts), tuple(features),
-            (float(sum(item.history_rows + item.history_pool_rows for item in items)),
-             float(len(items) * memory.history_slots * items[-1].block.history_length)),
+            memory.history_features(
+                len(items), items[-1].block.history_length, sum(item.history_rows for item in items),
+                sum(item.block.history_length for item in items), max(item.history_pool_length for item in items),
+                pool_rows=sum(item.history_pool_rows for item in items),
+            ),
         ))
     # Charge retained graphs to both passes. Use the calibrated full history
     # workspace as an upper estimate, including the scan's temporary buffers.

@@ -20,6 +20,29 @@ type StageName = Literal["actor", "critic", "history"]
 _MIN_OBSERVATION_BYTES = 16 << 20
 
 
+def critic_feature_columns(columns: Column) -> tuple[Column, Column, Column]:
+    tokens = columns[WORK_COLUMN.critic_tokens]
+    return tokens, columns[WORK_COLUMN.critic_pool_records], tokens * tokens
+
+
+def joint_feature_columns(columns: Column) -> tuple[Column, ...]:
+    """Keep the sweep and the observed batch totals in the same order as their priors."""
+    return (
+        columns[WORK_COLUMN.scene_rows],
+        columns[WORK_COLUMN.successor_rows],
+        columns[WORK_COLUMN.scene_pairs] + columns[WORK_COLUMN.successor_pairs],
+        columns[WORK_COLUMN.root_score_bytes],
+        *critic_feature_columns(columns),
+    )
+
+
+def _workspace(weights: Sequence[float], features: Sequence[Column]) -> NDArray[np.float64]:
+    workspace = np.zeros_like(features[0], dtype=np.float64)
+    for weight, column in zip(weights, features, strict=True):
+        workspace += weight * column
+    return workspace
+
+
 class OnlineStageModel:
     """Prior-anchored Bayesian Ridge RLS estimator with asymmetric upper-envelope margin."""
 
@@ -165,12 +188,13 @@ class RecipeTrainingMemory:
         residual = self.scene_compute_bytes if self.triton_attention else 4
         return (8 + 2 * residual) * self.width + self.scene_compute_bytes * (6 * self.width + 4 * hidden) + 4 * self.heads
 
-    def actor_prior(self) -> tuple[float, float, float]:
+    def actor_prior(self) -> tuple[float, float, float, float]:
         per_layer = self._layer_bytes(self.scene_hidden)
         w_scene = float(max(1, self.scene_layers) * per_layer + 32 * self.width)
         w_succ = float(max(1, self.successor_layers) * per_layer + 48 * self.width)
         w_pair = 0.0 if self.triton_attention else float(16 * self.heads * max(1, self.scene_layers))
-        return (w_scene, w_succ, w_pair)
+        # Candidate scoring is already expressed in bytes.
+        return (w_scene, w_succ, w_pair, 1.0)
 
     def critic_prior(self) -> tuple[float, float, float]:
         ffn = self.critic_feed_forward or self.scene_hidden
@@ -180,11 +204,11 @@ class RecipeTrainingMemory:
         w_pair = 0.0 if self.triton_attention else float(16 * self.heads * max(1, self.critic_layers))
         return (w_token, w_record, w_pair)
 
-    def history_prior(self) -> tuple[float, float]:
+    def history_prior(self) -> tuple[float, float, float]:
         hw = self.history_width or self.width
         w_row = float(48 * self.width + 16 * hw)
         w_cell = float(max(1, self.history_layers) * 48 * hw + 16 * self.width)
-        return (w_row, w_cell)
+        return (w_row, w_cell, float(2 * 4 * hw))
 
     def make_calibrator(self) -> MemoryCalibrator:
         return MemoryCalibrator(self.actor_prior() + self.critic_prior(), self.critic_prior(), self.history_prior())
@@ -194,25 +218,7 @@ class RecipeTrainingMemory:
         # estimate uses a separate calibration and never prices this graph.
         weights = (self.calibrator.actor.weights() if self.calibrator is not None
                    else self.actor_prior() + self.critic_prior())
-        scene, successor, pairs, token, record, attention = weights
-        tokens = columns[WORK_COLUMN.critic_tokens]
-        return (
-            scene * columns[WORK_COLUMN.scene_rows] + successor * columns[WORK_COLUMN.successor_rows]
-            + pairs * (columns[WORK_COLUMN.scene_pairs] + columns[WORK_COLUMN.successor_pairs])
-            + token * tokens + record * columns[WORK_COLUMN.critic_pool_records] + attention * tokens ** 2
-        )
-
-    def _critic_weights(self) -> tuple[float, float, float]:
-        if self.calibrator is not None:
-            w = self.calibrator.critic.weights()
-            return (w[0], w[1], w[2])
-        return self.critic_prior()
-
-    def _history_weights(self) -> tuple[float, float]:
-        if self.calibrator is not None:
-            w = self.calibrator.history.weights()
-            return (w[0], w[1])
-        return self.history_prior()
+        return _workspace(weights, joint_feature_columns(columns))
 
     def history_resident_bytes[T: (int, Column)](self, episodes: T, longest: T) -> T:
         return cast(T, 8 * episodes * (longest + 1) * self.history_slots * self.width)
@@ -220,15 +226,24 @@ class RecipeTrainingMemory:
     def history_layout_bytes(self, rows: int, steps: int, pool_rows: int) -> int:
         return 64 * rows + 96 * pool_rows + (64 + 8 * self.history_slots) * steps
 
+    def history_features[T: (int, Column)](
+        self, episodes: T, longest: T, rows: T, steps: T, pool_length: T, *, pool_rows: T,
+    ) -> tuple[T, T, T]:
+        # Uniform pools slice the original tensors. Ragged CPU pools gather
+        # both K and V into full [steps, longest pool, history width] FP32 buffers.
+        keys = steps * pool_length if self.history_pool_pads_keys else pool_rows
+        return cast(tuple[T, T, T], (rows + pool_rows, episodes * self.history_slots * longest, keys * (keys > pool_rows)))
+
     def history_peak[T: (int, Column)](
         self, episodes: T, longest: T, rows: T, steps: T, pool_length: T, *,
         pool_rows: T,
     ) -> tuple[T, T]:
-        w_row, w_cell = self._history_weights()
-        scan_batches = episodes * self.history_slots * (longest > 0)
-        scan_cells = scan_batches * longest
+        w_row, w_cell, w_key = self.calibrator.history.weights() if self.calibrator is not None else self.history_prior()
+        records, scan_cells, gathered_keys = self.history_features(
+            episodes, longest, rows, steps, pool_length, pool_rows=pool_rows,
+        )
         resident = self.history_resident_bytes(episodes, longest)
-        raw_ws = w_row * (rows + pool_rows) + w_cell * scan_cells
+        raw_ws = w_row * records + w_cell * scan_cells + w_key * gathered_keys
         if isinstance(raw_ws, np.ndarray):
             workspace: Count = np.ceil(raw_ws).astype(np.int64)
         else:
@@ -243,9 +258,8 @@ class RecipeTrainingMemory:
         return self.step_base + np.ceil(workspace).astype(np.int64)
 
     def critic_workspace(self, columns: Column) -> NDArray[np.float64]:
-        w_token, w_record, w_pair = self._critic_weights()
-        tokens = columns[WORK_COLUMN.critic_tokens]
-        return w_token * tokens + w_record * columns[WORK_COLUMN.critic_pool_records] + w_pair * (tokens * tokens)
+        weights = self.calibrator.critic.weights() if self.calibrator is not None else self.critic_prior()
+        return _workspace(weights, critic_feature_columns(columns))
 
     def plan_scenes(
         self, shapes: Sequence[RecipeDecisionWork] | Column, *, resident_bytes: int, budget_bytes: int,

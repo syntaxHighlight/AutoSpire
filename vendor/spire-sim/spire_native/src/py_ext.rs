@@ -157,7 +157,6 @@ impl PySettledStep {
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn settle_step<'py>(
     py: Python<'py>,
     before_frame_ptr: usize,
@@ -166,7 +165,6 @@ fn settle_step<'py>(
     symbols: PyReadonlyArray1<'py, i32>,
     depth: usize,
     command_ordinal: usize,
-    before_encoding_stats: [u32; 5],
 ) -> PyResult<PySettledStep> {
     if before_frame_ptr == 0 || after_frame_ptr == 0 || before_layout_ptr == 0 {
         return Err(PyValueError::new_err("Null native frame or layout pointer"));
@@ -191,7 +189,6 @@ fn settle_step<'py>(
             sym_ref,
             depth,
             command_ordinal,
-            before_encoding_stats,
         )
     });
     settled

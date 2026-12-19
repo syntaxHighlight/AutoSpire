@@ -300,7 +300,7 @@ class RecipeStep:
         ):
             from autospire.engine.native_settle import settle_step as native_settle_step
 
-            fused = native_settle_step(self, scene, encoding)
+            fused = native_settle_step(self, scene)
             if fused is not None:
                 (
                     after_scene, target_encoding, target_recipes,

@@ -38,16 +38,9 @@ enum PlanningField {
     HistoryRows,
     HistoryPoolRows,
     PublicRows,
-    AuxiliaryRows,
-    PolicyRows,
     Roots,
     SuccessorSuffixRows,
     SuccessorReadoutRows,
-    TeacherRows,
-    TeacherAuxiliaryRows,
-    CriticEntityRows,
-    CriticStageMessages,
-    CriticMessageCount,
     Count,
 }
 
@@ -83,7 +76,6 @@ pub(crate) struct SettledNative {
     pub(crate) planning_record: PlanningRecord,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn settle_native_step(
     before: &Published,
     after: &Published,
@@ -91,7 +83,6 @@ pub(crate) unsafe fn settle_native_step(
     symbols: &Symbols,
     depth: usize,
     command_ordinal: usize,
-    before_encoding_stats: [u32; 5],
 ) -> Result<SettledNative, String> {
     if command_ordinal >= before.frame.operations.len() {
         return Err("Invalid native action".into());
@@ -132,16 +123,9 @@ pub(crate) unsafe fn settle_native_step(
     let mut target_csr_len = 0usize;
     let mut target_csr_count = 0usize;
     let mut target_csr_full = false;
-    let mut teacher_row_count = 0u32;
-    let mut teacher_message_count = 0u32;
-
     if !visible_target_rows.is_empty() {
         has_target = true;
         let target_enc = published_after_layout.target(&visible_target_rows);
-        teacher_row_count = target_enc.inputs.as_ref().map_or(after_row_count, Vec::len) as u32;
-        teacher_message_count = (target_enc.graph.folds.len()
-            + target_enc.graph.map.len() * 2 * target_enc.graph.hops)
-            as u32;
 
         if let Some(inputs) = &target_enc.inputs {
             let selected = select_indices(&after.frame.rows, inputs)
@@ -220,8 +204,10 @@ pub(crate) unsafe fn settle_native_step(
 
     // 7. Capture public planning counts. Private Critic counts join at round planning.
     use PlanningField::*;
-    let [tokens, enc_row_count, messages, stage_max, msg_plus_tags] = before_encoding_stats;
-    let roots = before.frame.operations.len() as u32;
+    let tokens = before_layout
+        .retained
+        .as_ref()
+        .map_or(b_pos.len(), Vec::len);
     let planning_record = pack_planning([
         (
             HistoryRows,
@@ -231,23 +217,13 @@ pub(crate) unsafe fn settle_native_step(
             HistoryPoolRows,
             (1 + obs_before_len + obs_after_len + removed_len) as u32,
         ),
-        (PublicRows, tokens + 1),
-        (
-            AuxiliaryRows,
-            messages + enc_row_count.saturating_sub(tokens),
-        ),
-        (PolicyRows, 2 * roots + before.frame.operands.len() as u32),
-        (Roots, roots),
+        (PublicRows, (tokens + 1) as u32),
+        (Roots, before.frame.operations.len() as u32),
         (SuccessorSuffixRows, (1 + non_preview_operands) as u32),
         (
             SuccessorReadoutRows,
             (visible_before_rows.len() + visible_removed_rows.len()) as u32,
         ),
-        (TeacherRows, teacher_row_count),
-        (TeacherAuxiliaryRows, teacher_message_count),
-        (CriticEntityRows, enc_row_count),
-        (CriticStageMessages, stage_max),
-        (CriticMessageCount, msg_plus_tags),
     ]);
 
     Ok(SettledNative {
@@ -276,22 +252,15 @@ fn planning_record_matches_python_sentinels() {
     use PlanningField::*;
     // Distinct values for every field, including counts that often coincide on real frames.
     let record = pack_planning([
-        (Roots, 6),
+        (Roots, 4),
         (HistoryRows, 1),
         (HistoryPoolRows, 2),
         (PublicRows, 3),
-        (AuxiliaryRows, 4),
-        (PolicyRows, 5),
-        (SuccessorSuffixRows, 7),
-        (SuccessorReadoutRows, 8),
-        (TeacherRows, 9),
-        (TeacherAuxiliaryRows, 10),
-        (CriticEntityRows, 11),
-        (CriticStageMessages, 12),
-        (CriticMessageCount, 13),
+        (SuccessorSuffixRows, 5),
+        (SuccessorReadoutRows, 6),
     ]);
     assert_eq!(
         record.as_slice(),
-        (1u32..=13).flat_map(u32::to_ne_bytes).collect::<Vec<_>>()
+        (1u32..=6).flat_map(u32::to_ne_bytes).collect::<Vec<_>>()
     );
 }
