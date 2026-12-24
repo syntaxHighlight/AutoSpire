@@ -1,6 +1,6 @@
 # 规格：全仓代码审查、Rust 模拟器、训练词表与运维链路修复
 
-> **状态**：已发布（Published / Ready for Implementation）  
+> **状态**：已完成（Implemented & Verified）  
 > **审查基点**：`v1.0.0..HEAD`（`8ece4f13`）+ 全仓库扩展审查（模型/内核/RLOO/引擎/存储/CLI/Bench/CI/Rust 热路径与补丁/Dashboard/C# Bridge）  
 > **关联文档**：[系统架构](../docs/architecture.md) · [领域术语表](../GLOSSARY.md) · [ADR-0001 引擎与桥接](../docs/adr/0001-rust-sim-and-thin-csharp-bridge.md) · [ADR-0002 无状态配方策略](../docs/adr/0002-stateless-markov-recipe-policy.md) · [ADR-0003 信用分配与特权 Critic](../docs/adr/0003-rloo-combat-gae-and-privileged-critic.md)
 
@@ -66,11 +66,11 @@
 
 ## 测试与验收
 
-- [ ] (`SC-1`–`SC-5`) 词表包含 16 个能力数值与 19 个玩家计数器；`rows.rs` ↔ `schema.rs` 契约测试通过；`ENNUI`/`act1_variant`/`previous_intent`/`ShowOff`/`Dowsing`/`v115-mechanisms.json`/`offered()` 均已修复。
-- [ ] (`SC-6`–`SC-8`, `SC-15`–`SC-16`) `DualWield`/`Florescence`/`Anguish+`/`Mimic`/`Splash`/`CrystalSphere`/`Pantograph` 与 Rust UAF/FFI/panic 修复全部通过 `build_campaign.py --test` 且 0 warning。
-- [ ] (`SC-9`, `SC-13`–`SC-14`) CUDA 跨流事件同步、Phase B 权重缓存、`RecipeActor` slab 释放、`console.py` 交互渲染、`evaluate`/`checkpoint` 与 `representation/` 测试全绿。
-- [ ] (`SC-17`–`SC-19`) `cli/play.py` 远端恢复与安全测试、`resume --rounds` 持久化、`storage.py`、3.14t 并发与 `bench/` 测试全绿。
-- [ ] (`SC-10`–`SC-12`, `SC-20`) Worker JWT RS256 校验与 Range 单测全绿，`sync-ui.sh` 零漂移，`test_dashboard.py` 与 `test_model_preview.py` 全绿。
-- [ ] (`SC-21`) `Dockerfile`、`scripts/`、`.github/workflows/` 与 `build_campaign.py` 检查全绿。
-- [ ] (`SC-22`) `dotnet build tools/sts2-bridge/Sts2Bridge.sln -c Release` 通过，`test_sts2_bridge.py` 与 `test_play_server.py` 端到端对齐通过。
-- [ ] (`task-008`) 重编 `_spire_native.so` 后全量 `ruff`、`ty`、CPU `pytest`（0 failed）、Rust test、Worker test 全绿，且空白上下文独立审查无未解决 P0/P1 缺陷。
+- [x] (`SC-1`–`SC-5`) 词表包含 16 个能力数值与 19 个玩家计数器；`rows.rs` ↔ `schema.rs` 契约测试通过；`ENNUI`/`act1_variant`/`previous_intent`/`ShowOff`/`Dowsing`/`v115-mechanisms.json`/`offered()` 均已修复。
+- [x] (`SC-6`–`SC-8`, `SC-15`–`SC-16`) `DualWield`/`Florescence`/`Anguish+`/`Mimic`/`Splash`/`CrystalSphere`/`Pantograph` 与 Rust UAF/FFI/panic 修复全部通过 `build_campaign.py --test` 且 0 warning。
+- [x] (`SC-9`, `SC-13`–`SC-14`) CUDA 跨流事件同步、Phase B 权重缓存、`RecipeActor` slab 释放、`console.py` 交互渲染、`evaluate`/`checkpoint` 与 `representation/` 测试全绿。
+- [x] (`SC-17`–`SC-19`) `cli/play.py` 远端恢复与安全测试、`resume --rounds` 持久化、`storage.py`、3.14t 并发与 `bench/` 测试全绿。
+- [x] (`SC-10`–`SC-12`, `SC-20`) Worker JWT RS256 校验与 Range 单测全绿，`sync-ui.sh` 零漂移，`test_dashboard.py` 与 `test_model_preview.py` 全绿。
+- [x] (`SC-21`) `Dockerfile`、`scripts/`、`.github/workflows/` 与 `build_campaign.py` 检查全绿。
+- [x] (`SC-22`) `dotnet build tools/sts2-bridge/Sts2Bridge.sln -c Release` 通过，`test_sts2_bridge.py` 与 `test_play_server.py` 端到端对齐通过。
+- [x] (`task-008`) 重编 `_spire_native.so` 后全量 `ruff`、`ty`、CPU `pytest`（0 failed）、Rust test、Worker test 全绿，且空白上下文独立审查无未解决 P0/P1 缺陷。
