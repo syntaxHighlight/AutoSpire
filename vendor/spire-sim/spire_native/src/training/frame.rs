@@ -264,7 +264,7 @@ fn section(e: &Entity) -> Result<&'static str, String> {
             "potion" => "potions",
             "relic" => "relics",
             "event" | "event_state" => "event",
-            "event_option" | "rest_option" | "bundle" | "tool" | "board_cell" => "choices",
+            "event_option" | "rest_option" | "bundle" => "choices",
             "reward" | "reward_alternative" => "rewards",
             "shop_item" => "shop",
             "displayed_variable" => "parameters",
@@ -483,9 +483,6 @@ impl Frame {
         } else {
             None
         };
-        if verb == "DIVINE_CELL" && targets.len() != 1 {
-            return Err("DIVINE_CELL requires one target".into());
-        }
         for t in targets {
             let target = resolve(refs, t)?;
             self.operand(v, "target", false, target as i32)?;

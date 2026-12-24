@@ -46,7 +46,7 @@ fn forced_opening_has_no_predecessor_or_chunk_boundary() {
             if calls < 100 {
                 // No training vocabulary entry for this intermediate entity.
                 s.entities.push(
-                    json!({"entity_type":"tool","ref":"t"})
+                    json!({"entity_type":"event_option","ref":"t"})
                         .as_object()
                         .unwrap()
                         .clone(),

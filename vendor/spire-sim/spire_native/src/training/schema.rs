@@ -133,7 +133,6 @@ define_symbol_enum! {
         ChooseRestOption => "choose_rest_option",
         ChooseRewardAlternative => "choose_reward_alternative",
         DiscardPotion => "discard_potion",
-        DivineCell => "divine_cell",
         EndTurn => "end_turn",
         FinishSelection => "finish_selection",
         LeaveRewards => "leave_rewards",
@@ -157,7 +156,6 @@ pub(crate) const NATIVE_VERBS: &[(&str, Operation)] = &[
     ("CHOOSE_REST_OPTION", Operation::ChooseRestOption),
     ("CHOOSE_REWARD_ALTERNATIVE", Operation::ChooseRewardAlternative),
     ("DISCARD_POTION", Operation::DiscardPotion),
-    ("DIVINE_CELL", Operation::DivineCell),
     ("END_TURN", Operation::EndTurn),
     ("FINISH_SELECTION", Operation::FinishSelection),
     ("LEAVE_REWARDS", Operation::LeaveRewards),
@@ -257,8 +255,6 @@ pub(crate) const ENTITY_KINDS: &[&str] = &[
     "preview",
     "history_rule",
     "history_probability",
-    "tool",
-    "board_cell",
     "known_draw_position",
     "previous_intent",
     "effect",
@@ -436,19 +432,6 @@ pub(crate) const ENUM_CATEGORIES: &[(&str, &[&str])] = &[
             "CardRemovalReward",
         ],
     ),
-    ("tool", &["Small", "Big"]),
-    (
-        "board_cell",
-        &[
-            "empty",
-            "CrystalSphereCardReward",
-            "CrystalSphereRelic",
-            "CrystalSpherePotion",
-            "CrystalSphereCurse",
-            "CrystalSphereGold",
-        ],
-    ),
-    ("event_state", &["CRYSTAL_SPHERE"]),
     ("reward_alternative", &["Skip", "SACRIFICE", "REROLL"]),
     ("facing", &["Left", "Right"]),
     (
@@ -1714,8 +1697,8 @@ mod tests {
         assert_eq!(val["sections"].as_array().unwrap().len(), 31);
         assert_eq!(val["roles"].as_array().unwrap().len(), 6);
         assert_eq!(val["relations"].as_array().unwrap().len(), 19);
-        assert_eq!(val["operations"].as_array().unwrap().len(), 20);
-        assert_eq!(val["native_verbs"].as_array().unwrap().len(), 20);
+        assert_eq!(val["operations"].as_array().unwrap().len(), 19);
+        assert_eq!(val["native_verbs"].as_array().unwrap().len(), 19);
         assert_eq!(val["digest"].as_str().unwrap().len(), 64);
     }
 

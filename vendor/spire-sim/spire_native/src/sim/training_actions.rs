@@ -450,22 +450,6 @@ fn from_action(
         let rf = format!("bundle:{b}");
         return Ok(candidate("SELECT_BUNDLE", rf.clone(), Some(rf), None));
     }
-    if let Some(div) = obj.get("divine").and_then(|v| v.as_array()) {
-        let tool = div[0].as_str().unwrap_or("");
-        if !matches!(tool, "Small" | "Big") {
-            return Err(format!("Unknown divination tool {tool:?}"));
-        }
-        let x = div[1].as_i64().unwrap_or(0);
-        let y = div[2].as_i64().unwrap_or(0);
-        let source = format!("tool:{tool}");
-        let target = format!("cell:{x}:{y}");
-        return Ok(candidate(
-            "DIVINE_CELL",
-            format!("{tool}:{target}"),
-            Some(source),
-            Some(target),
-        ));
-    }
     if let Some(col) = obj.get("move").and_then(|v| v.as_i64()) {
         let target_row = obj
             .get("row")

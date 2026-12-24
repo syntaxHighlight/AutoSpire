@@ -527,10 +527,15 @@ pub(crate) struct CompiledGraph {
     pub(crate) cold_piles: Vec<i32>,
     pub(crate) cold_lens: Vec<i32>,
     pub(crate) cold_members: Vec<i32>,
+    pub(crate) hot_rows: Vec<i32>,
 }
 
 impl CompiledGraph {
-    pub(crate) fn from_graph(graph: &Graph, fold_ids: Option<&[i32]>) -> Self {
+    pub(crate) fn from_graph(
+        graph: &Graph,
+        fold_ids: Option<&[i32]>,
+        hot_rows: Vec<i32>,
+    ) -> Self {
         let f_len = graph.folds.len();
         let mut fold_src = Vec::with_capacity(f_len);
         let mut fold_dst = Vec::with_capacity(f_len);
@@ -613,6 +618,7 @@ impl CompiledGraph {
             cold_piles,
             cold_lens,
             cold_members,
+            hot_rows,
         }
     }
 
@@ -631,6 +637,7 @@ impl CompiledGraph {
             + vec_bytes(&self.cold_piles)
             + vec_bytes(&self.cold_lens)
             + vec_bytes(&self.cold_members)
+            + vec_bytes(&self.hot_rows)
     }
 }
 
@@ -656,7 +663,11 @@ impl CompiledEncoding {
             .as_ref()
             .map(|r| r.iter().map(|&x| x as i32).collect::<Vec<_>>());
         let row_count = inputs.as_ref().map_or(total_rows, Vec::len);
-        let graph = CompiledGraph::from_graph(&encoding.graph, Some(fold_ids));
+        let hot_rows = match &outputs {
+            Some(rows) => rows.clone(),
+            None => (0..row_count as i32).collect(),
+        };
+        let graph = CompiledGraph::from_graph(&encoding.graph, Some(fold_ids), hot_rows);
         Self {
             row_count,
             inputs,
@@ -693,7 +704,7 @@ impl CompiledLayout {
     pub(crate) fn root(frame: &Frame, policy: &ScenePolicy, depth: usize) -> Result<Self, String> {
         let layout = Layout::new(frame, policy, depth);
         let actor_enc = layout.actor();
-        let layout_graph = CompiledGraph::from_graph(&layout.graph, None);
+        let layout_graph = CompiledGraph::from_graph(&layout.graph, None, Vec::new());
         let actor = Arc::new(CompiledEncoding::from_encoding(
             &actor_enc,
             &layout.fold_ids,

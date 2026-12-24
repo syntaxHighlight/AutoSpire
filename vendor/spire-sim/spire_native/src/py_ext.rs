@@ -261,6 +261,59 @@ fn schema_metadata() -> &'static str {
     schema_metadata_json()
 }
 
+#[pyfunction]
+fn crystal_sphere_pick(
+    hidden_cells: Vec<(i32, i32)>,
+    shown_cells: Vec<(i32, i32, String)>,
+    remaining: u32,
+    total: u32,
+) -> PyResult<Option<(i32, i32)>> {
+    use sts2_content::events::crystal_sphere_digger::{pick, ItemClass, SphereView};
+
+    if remaining > total {
+        return Err(PyValueError::new_err(format!(
+            "remaining ({remaining}) exceeds total ({total})"
+        )));
+    }
+    let mut hidden: u128 = 0;
+    for (x, y) in hidden_cells {
+        if !(0..11).contains(&x) || !(0..11).contains(&y) {
+            return Err(PyValueError::new_err(format!(
+                "hidden cell ({x}, {y}) out of 0..11 range"
+            )));
+        }
+        hidden |= 1u128 << (x * 11 + y);
+    }
+    let mut shown = Vec::with_capacity(shown_cells.len());
+    for (x, y, class) in shown_cells {
+        if !(0..11).contains(&x) || !(0..11).contains(&y) {
+            return Err(PyValueError::new_err(format!(
+                "shown cell ({x}, {y}) out of 0..11 range"
+            )));
+        }
+        let item = match class.as_str() {
+            "Relic" | "CrystalSphereRelic" => ItemClass::Relic,
+            "Potion" | "CrystalSpherePotion" => ItemClass::Potion,
+            "Card" | "CrystalSphereCardReward" => ItemClass::Card,
+            "Curse" | "CrystalSphereCurse" => ItemClass::Curse,
+            "Gold" | "CrystalSphereGold" => ItemClass::Gold,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "Unknown crystal sphere item class: {other:?}"
+                )));
+            }
+        };
+        shown.push(((x, y), item));
+    }
+    let view = SphereView {
+        hidden,
+        shown,
+        remaining,
+        total,
+    };
+    Ok(pick(&view))
+}
+
 #[pyclass(frozen, name = "PyFrame")]
 pub struct PyFrame {
     pub(crate) inner: Arc<Published>,
@@ -2608,7 +2661,7 @@ fn pack_dynamic_scene<'py>(
         Vec<usize>,
         Option<(usize, usize, usize, usize, usize)>,
         Option<(usize, usize, usize, usize, usize)>,
-        Option<(usize, usize, usize)>,
+        Option<(usize, usize, usize, usize, usize, usize, usize)>,
         Vec<usize>,
     )>,
 > {
@@ -2782,19 +2835,22 @@ fn plan_critic_anchors_native<'py>(
     Bound<'py, PyArray1<i32>>,
     Bound<'py, PyArray1<i32>>,
     Vec<(usize, Vec<i32>)>,
+    Bound<'py, PyArray1<i32>>,
+    Bound<'py, PyArray1<u32>>,
+    Vec<(usize, Vec<i32>)>,
 )> {
     let n = entries.len();
     let mut erows_owned: Vec<Option<Vec<u32>>> = Vec::with_capacity(n);
     let mut mrows_owned: Vec<Option<Vec<u32>>> = Vec::with_capacity(n);
     let mut pos_owned: Vec<Option<Vec<i32>>> = Vec::with_capacity(n);
-    let mut offs: Vec<(i32, i32)> = Vec::with_capacity(n);
+    let mut offs: Vec<(i32, i32, u32)> = Vec::with_capacity(n);
 
     for entry in &entries {
         let Some((py_frame, py_scene)) = entry else {
             erows_owned.push(None);
             mrows_owned.push(None);
             pos_owned.push(None);
-            offs.push((0, 0));
+            offs.push((0, 0, 0));
             continue;
         };
         let frame = &py_frame.inner.frame;
@@ -2802,12 +2858,14 @@ fn plan_critic_anchors_native<'py>(
 
         let mut enemy_off = 0i32;
         let mut map_off = 0i32;
+        let mut map_len = 0u32;
         let mut offset = 0i32;
         for &[sec_id, sec_len] in &frame.sections {
             if sec_id == enemies_section_id {
                 enemy_off = offset;
             } else if sec_id == map_nodes_section_id {
                 map_off = offset;
+                map_len = sec_len;
             }
             offset += sec_len as i32;
         }
@@ -2827,7 +2885,7 @@ fn plan_critic_anchors_native<'py>(
         } else {
             Some(layout.positions.clone())
         });
-        offs.push((enemy_off, map_off));
+        offs.push((enemy_off, map_off, map_len));
     }
 
     let mut entry_refs = Vec::with_capacity(n);
@@ -2837,6 +2895,7 @@ fn plan_critic_anchors_native<'py>(
             offs[i].0,
             mrows_owned[i].as_deref(),
             offs[i].1,
+            offs[i].2,
             pos_owned[i].as_deref(),
         ));
     }
@@ -2849,6 +2908,9 @@ fn plan_critic_anchors_native<'py>(
         out.room_visible_src.into_pyarray(py),
         out.room_order.into_pyarray(py),
         out.hidden_rooms,
+        out.hidden_map_counts.into_pyarray(py),
+        out.hidden_map_local_rows.into_pyarray(py),
+        out.hidden_map_nodes,
     ))
 }
 
@@ -2868,6 +2930,7 @@ fn _spire_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_function(wrap_pyfunction!(abi_info, m)?)?;
     m.add_function(wrap_pyfunction!(schema_metadata, m)?)?;
+    m.add_function(wrap_pyfunction!(crystal_sphere_pick, m)?)?;
     m.add_function(wrap_pyfunction!(training_catalog, m)?)?;
     m.add_function(wrap_pyfunction!(make_test_frame, m)?)?;
     m.add_function(wrap_pyfunction!(encode_public_frame, m)?)?;

@@ -598,23 +598,6 @@ pub(super) fn project(
             r.insert("cards".into(), Value::Array(faces));
             entities.push(Value::Object(r));
         }
-    } else if phase == "crystal_sphere" {
-        let s = &frame["sphere"];
-        entities.push(json!({
-            "entity_type": "event_state",
-            "content_id": "CRYSTAL_SPHERE",
-            "remaining_steps": s["remaining"]
-        }));
-        for name in ["Small", "Big"] {
-            entities.push(json!({
-                "ref": format!("tool:{name}"),
-                "entity_type": "tool",
-                "content_id": name
-            }));
-        }
-        if let Some(cells) = s["cells"].as_array() {
-            entities.extend(cells.iter().cloned());
-        }
     } else if phase == "event" {
         entities = event_rows(frame, room_inputs)?;
     } else if matches!(phase, "shop" | "rewards" | "rest_site" | "treasure") {

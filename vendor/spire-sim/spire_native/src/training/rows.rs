@@ -812,11 +812,7 @@ impl Rows {
             "event_state" => "event_state",
             "history_rule" if id.contains('.') => return self.symbol(&p.definitions, "def:", id),
             "reward" | "shop_item" if !id.contains('.') => kind,
-            "history_rule"
-            | "history_probability"
-            | "tool"
-            | "board_cell"
-            | "reward_alternative" => kind,
+            "history_rule" | "history_probability" | "reward_alternative" => kind,
             "reward" | "shop_item" => return self.symbol(&p.definitions, "def:", id),
             _ if is_source(kind) => return self.symbol(&p.definitions, "def:", id),
             _ => return Ok(()),

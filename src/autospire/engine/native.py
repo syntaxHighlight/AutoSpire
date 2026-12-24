@@ -54,6 +54,19 @@ def load_native_extension(fork: str | Path | None = None) -> ModuleType:
     return _load_module(so_path.resolve())
 
 
+def crystal_sphere_pick(
+    hidden_cells: list[tuple[int, int]],
+    shown_cells: list[tuple[int, int, str]],
+    remaining: int,
+    total: int,
+    *,
+    fork: str | Path | None = None,
+) -> tuple[int, int] | None:
+    """Recommend the next Big-tool cell for the Crystal Sphere minigame."""
+    ext = load_native_extension(fork)
+    return ext.crystal_sphere_pick(hidden_cells, shown_cells, remaining, total)
+
+
 @cache
 def _load_module(so_path: Path) -> ModuleType:
     loader = importlib.machinery.ExtensionFileLoader("_spire_native", str(so_path))

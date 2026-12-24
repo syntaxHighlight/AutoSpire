@@ -10,7 +10,6 @@ mod section_cache;
 pub mod training;
 
 use serde_json::{json, Value};
-use sts2_content::events::crystal_sphere::{CrystalSphereTool, InteractiveSphere, GRID_SIZE};
 use sts2_content::run_callbacks::{
     initialize_run_setup, new_run_manager_for_character_with_ascension,
 };
@@ -108,7 +107,6 @@ pub struct Campaign {
     deck_selected: Vec<usize>,
     combat_selected: Vec<u8>,
     shop_removal: bool,
-    sphere: Option<InteractiveSphere>,
 }
 
 #[derive(Clone, Copy)]
@@ -136,11 +134,6 @@ enum Candidate {
     BuyRemoval,
     ChestRelic(usize),
     LeaveChest,
-    Divine {
-        x: i32,
-        y: i32,
-        tool: CrystalSphereTool,
-    },
 }
 impl Candidate {
     fn view(self) -> Value {
@@ -154,7 +147,6 @@ impl Candidate {
             Self::ConfirmGrant | Self::ConfirmDeck | Self::ConfirmCombat => json!("confirm"),
             Self::CombatSelect(i) => json!({"choose":i}),
             Self::DeckPick(raw, _) => action(raw),
-            Self::Divine { x, y, tool } => json!({"divine":[format!("{tool:?}"),x,y]}),
             Self::BuyRemoval => json!("buy_removal"),
             Self::ChestRelic(i) => json!({"chest_relic":i}),
             Self::LeaveChest => json!("leave_room"),
@@ -255,7 +247,6 @@ impl Campaign {
             deck_selected: Vec::new(),
             combat_selected: Vec::new(),
             shop_removal: false,
-            sphere: None,
         })
     }
     fn chest(&self) -> Option<Vec<usize>> {
@@ -335,19 +326,6 @@ impl Campaign {
     }
 
     fn compute_candidates(&self) -> Vec<Candidate> {
-        if let Some(s) = &self.sphere {
-            let mut moves = Vec::new();
-            for x in 0..GRID_SIZE {
-                for y in 0..GRID_SIZE {
-                    if s.board.is_hidden(x, y) {
-                        for tool in [CrystalSphereTool::Small, CrystalSphereTool::Big] {
-                            moves.push(Candidate::Divine { x, y, tool });
-                        }
-                    }
-                }
-            }
-            return moves;
-        }
         if let Some(a) = self.selected {
             return vec![Candidate::Confirm(a)];
         }
@@ -678,21 +656,6 @@ impl Campaign {
             None
         };
         match a {
-            Candidate::Raw(RunAction::EventChoice { idx })
-                if self.game.run_state.current_event == Some(sts2_core::EventId::CrystalSphere) =>
-            {
-                self.sphere = Some(
-                    InteractiveSphere::begin(&mut self.game.run_state, idx)
-                        .ok_or("Invalid sphere option")?,
-                );
-            }
-            Candidate::Divine { x, y, tool } => {
-                let board = self.sphere.as_mut().ok_or("Missing sphere")?;
-                if let Some(rewards) = board.click(&mut self.game.run_state, x, y, tool) {
-                    self.sphere = None;
-                    self.game.complete_crystal_sphere(rewards);
-                }
-            }
             Candidate::Raw(raw) => self.apply_rule(raw)?,
             Candidate::Select(raw) => self.selected = Some(raw),
             Candidate::BuyRemoval => self.shop_removal = true,
@@ -972,9 +935,7 @@ impl Campaign {
     fn decision_phase(&self, actions: &[Candidate]) -> &'static str {
         let phase = self.game.phase();
         let rs = &self.game.run_state;
-        if self.sphere.is_some() {
-            "crystal_sphere"
-        } else if self.chest().is_some() {
+        if self.chest().is_some() {
             "treasure"
         } else if !rs.pending_potion_swaps.is_empty() {
             "rewards"
@@ -1017,32 +978,6 @@ impl Campaign {
     fn room_facts(&self, actions: &[Candidate]) -> Value {
         let rs = &self.game.run_state;
         let phase = self.game.phase();
-        let sphere = self.sphere.as_ref().map(|s| {
-            let view = s.board.view(s.total);
-            use sts2_content::events::crystal_sphere_digger::ItemClass;
-            let mut items = [[None; GRID_SIZE as usize]; GRID_SIZE as usize];
-            for ((x,y), item) in view.shown { items[x as usize][y as usize] = Some(item); }
-            let mut cells = Vec::new();
-            for x in 0..GRID_SIZE {
-                for y in 0..GRID_SIZE {
-                    let revealed = !s.board.is_hidden(x,y);
-                    let mut cell = json!({"ref":format!("cell:{x}:{y}"),"entity_type":"board_cell","x":x,"y":y,"revealed":revealed,"known":revealed});
-                    if revealed {
-                        let name = match items[x as usize][y as usize] {
-                            Some(ItemClass::Card) => "CrystalSphereCardReward",
-                            Some(ItemClass::Relic) => "CrystalSphereRelic",
-                            Some(ItemClass::Potion) => "CrystalSpherePotion",
-                            Some(ItemClass::Curse) => "CrystalSphereCurse",
-                            Some(ItemClass::Gold) => "CrystalSphereGold",
-                            None => "empty",
-                        };
-                        cell["content_id"] = json!(name);
-                    }
-                    cells.push(cell);
-                }
-            }
-            json!({"remaining":view.remaining,"total":view.total,"cells":cells})
-        });
         let options = if phase == Phase::Event && rs.total_floor == 0 {
             rs.neow_offers.as_ref().map(|o| {
                 [
@@ -1092,7 +1027,7 @@ impl Campaign {
             json!({"index":v.index,"content":content})
             }).collect::<Vec<_>>())
         };
-        let mut facts = json!({"sphere":sphere, "event":ancient.map(|a|format!("{a:?}")).or_else(|| rs.current_event.as_ref().map(|x|format!("{x:?}"))),
+        let mut facts = json!({"event":ancient.map(|a|format!("{a:?}")).or_else(|| rs.current_event.as_ref().map(|x|format!("{x:?}"))),
             "ancient_offers":ancient_offers,"rest_options":rest_options,"neow":options,"rewards":rewards});
         facts["legal"] = Value::Array(actions.iter().enumerate().map(|(i,&a)|self.public_action(i,a)).collect());
         facts
@@ -1260,5 +1195,12 @@ mod confirm_grant_test {
         assert_eq!(sel["maximum"].as_u64(), Some(2));
         assert_eq!(sel["picked"], json!([0]));
         assert_eq!(sel["deck_options"], json!([0, 1]));
+    }
+
+    #[test]
+    fn campaign_reset_enables_crystal_sphere_digger_without_screen() {
+        let c = Campaign::reset("CHARACTER.IRONCLAD", "digger-flag-test", 0).expect("campaign");
+        assert!(c.game.run_state.crystal_sphere_digger);
+        assert!(!c.game.run_state.crystal_sphere_screen);
     }
 }

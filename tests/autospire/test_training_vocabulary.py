@@ -154,15 +154,9 @@ def test_tier1_enums_and_fields_avoid_unknown_fallbacks(installed: InstalledVoca
         "cat:melodies:Wah", "cat:melodies:Ki", "cat:turn_end_in_hand:true",
     } <= card
 
-    # 6. tools, board_cell, reward_alternative, event_state, known_draw_position, power.saved_card
-    for tool in ("Small", "Big"):
-        assert f"cat:tool:{tool}" in symbols({"entity_type": "tool", "content_id": tool})
-    assert "cat:board_cell:CrystalSphereRelic" in symbols({"entity_type": "board_cell", "content_id": "CrystalSphereRelic"})
+    # 6. reward_alternative, known_draw_position, power.saved_card
     for alt in ("Skip", "SACRIFICE", "REROLL"):
         assert f"cat:reward_alternative:{alt}" in symbols({"entity_type": "reward_alternative", "content_id": alt})
-    assert {"cat:event_state:CRYSTAL_SPHERE", "num:remaining_steps:bin:3"} <= symbols(
-        {"entity_type": "event_state", "content_id": "CRYSTAL_SPHERE", "remaining_steps": 3},
-    )
     assert {"num:min_position:bin:1", "num:max_position:bin:3", "num:max_position:bin:4"} <= symbols(
         {"entity_type": "known_draw_position", "min_position": 1, "max_position": 4, "draw_order": 0},
     )
@@ -173,7 +167,7 @@ def test_tier1_enums_and_fields_avoid_unknown_fallbacks(installed: InstalledVoca
 
     # 7. Dead legacy & unreachable state/template symbols removed; effects reuse def:* and drop parameter:*
     assert not any(d.startswith("ACT.") for d in installed.definitions)
-    assert len(OPERATIONS) == 20
+    assert len(OPERATIONS) == 19
     assert len(ROLES) == 6
     assert len(RELATIONS) == 19
     assert len(LEAF_FOLD_KINDS) == 5
