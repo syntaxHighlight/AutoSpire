@@ -37,7 +37,7 @@ _INTERESTING_EVENT_MARKERS = tuple(f'"{kind}"'.encode() for kind in DASHBOARD_EV
 
 _HANDLED_SUMMARY_KEYS = frozenset({
     "mean_floors_reached", "max_floors_reached", "mean_progress", "valid_runs", "planned_runs",
-    "wins", "act1_boss_wins", "eligible_groups", "tied_groups", "terminal_runs", "budget_exhausted",
+    "wins", "act1_boss_wins", "act2_boss_wins", "eligible_groups", "tied_groups", "terminal_runs", "budget_exhausted",
     "capture_seconds", "update_seconds", "cpu_utilization", "gpu", "credit_diagnostics", "by_opening",
     "did_update", "optimizer_updates", "round",
     *(src for src, _ in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS)),
@@ -158,7 +158,7 @@ def _downsample_indices(length: int, max_points: int | None, values: list[float 
     return deduped
 
 
-_TRAIN_CHAR_FIELDS = ("floors", "win_rate", "boss_rate")
+_TRAIN_CHAR_FIELDS = ("floors", "win_rate", "boss_rate", "share")
 _CHAR_EVAL_FIELDS = ("valid", "wins", "boss_wins", "known", "mean_floors", "max_floors", "progress", "ascension")
 
 
@@ -538,8 +538,10 @@ class RunCache:
         if valid is not None and valid > 0:
             wins = _finite(summary.get("wins"))
             boss = _finite(summary.get("act1_boss_wins"))
+            boss2 = _finite(summary.get("act2_boss_wins"))
             values["core/win_rate"] = wins / valid if wins is not None else None
             values["core/act1_boss_win_rate"] = boss / valid if boss is not None else None
+            values["core/act2_boss_win_rate"] = boss2 / valid if boss2 is not None else None
 
         for src, dst in (*_OPTIMIZATION_FIELDS, *_CRITIC_FIELDS, *_SIGNAL_FIELDS):
             values[dst] = _finite(summary.get(src))
@@ -614,10 +616,12 @@ class RunCache:
                 if (of := _finite(opening.get("mean_floors_reached"))) is not None:
                     b[3] += ov
                     b[4] += of * ov
+            total_char_valid = sum(b[0] for b in by_char.values())
             for label, (cv, cw, cb, fw, fs) in by_char.items():
                 char_vals["floors"][label] = fs / fw if fw > 0 else None
                 char_vals["win_rate"][label] = cw / cv
                 char_vals["boss_rate"][label] = cb / cv
+                char_vals["share"][label] = cv / total_char_valid if total_char_valid > 0 else None
 
         for field_name in _TRAIN_CHAR_FIELDS:
             store = self.train_chars[field_name]

@@ -749,6 +749,13 @@ function renderConfigPanel() {
   const c = primary.config;
   const fmtCfgVal = (v) => {
     if (Array.isArray(v)) return v.join(', ');
+    if (v && typeof v === 'object') {
+      if ('combatTarget' in v && 'betweenCombatTarget' in v) {
+        const lr = v.dualLr != null ? ` (lr=${v.dualLr})` : '';
+        return `战 ${v.combatTarget} / 非战 ${v.betweenCombatTarget}${lr}`;
+      }
+      return Object.entries(v).map(([k, val]) => `${k}=${val}`).join(', ');
+    }
     if (typeof v === 'string' && Object.prototype.hasOwnProperty.call(CONFIG_VALUE_LABELS, v)) {
       return CONFIG_VALUE_LABELS[v];
     }
@@ -769,7 +776,7 @@ function renderConfigPanel() {
     ['Actor 梯度上限', c.max_grad_norm],
     ['Critic 梯度上限', c.critic_max_grad_norm],
     ['Critic 主干梯度缩放', c.critic_trunk_grad_scale],
-    ...pairRow('Critic 权重 / λ / 相对权重', c.critic_value_weight, c.critic_lambda, '/'),
+    ...pairRow('Critic 权重 / 宏步 λ', c.critic_value_weight, c.critic_lambda, '/'),
     ...pairRow('策略权重 (战/非战)', c.combat_policy_weight, c.between_combat_policy_weight, '/'),
     ...pairRow('熵权 (战/非战)', c.combat_entropy_weight, c.between_combat_entropy_weight, '/'),
     ['Logit Softcap', c.logit_softcap],

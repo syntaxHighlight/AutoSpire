@@ -39,7 +39,6 @@ from autospire.rollouts.trajectory import act_floor_fractions
 from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
-from autospire.torch_model.successor import effective_difference_weight
 from autospire.torch_model.visible_round import VisibleRound
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 from autospire.training._support import (
@@ -56,6 +55,7 @@ from autospire.training._support import (
     reset_memory_peak,
 )
 from autospire.training.adaptive_entropy import AdaptiveEntropyState
+from autospire.training.adaptive_schedules import AdaptiveScheduleState
 from autospire.training.batching import MemoryCalibrator
 from autospire.training.checkpoint import (
     CheckpointMetadata,
@@ -310,6 +310,7 @@ async def train_online(
     model_path: Path, training_path: Path, experiment: Path, *, emit: Emit, debug_validation: bool = False,
     checkpoint_store: Path | CheckpointMirror | None = None, restored: CheckpointMetadata | None = None,
     checkpoint_every_rounds: int | None = None,
+    checkpoint_archive_every_rounds: int = 512,
 ) -> None:
     from autospire.gpu_telemetry import training_gpu
 
@@ -317,6 +318,7 @@ async def train_online(
         ModelConfig.from_json(read_config(model_path)), TrainingConfig.from_json(read_config(training_path)),
         experiment, emit=emit, debug_validation=debug_validation, checkpoint_store=checkpoint_store, restored=restored,
         telemetry=training_gpu(experiment), checkpoint_every_rounds=checkpoint_every_rounds,
+        checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
     )
 
 
@@ -326,6 +328,7 @@ async def train_configured_online(
     restored: CheckpointMetadata | None = None,
     telemetry: AbstractContextManager[Callable[[], JSONObject] | None] | None = None,
     checkpoint_every_rounds: int | None = None,
+    checkpoint_archive_every_rounds: int = 512,
 ) -> None:
     from autospire.rollouts.recipe_collection import RecipeCollector
 
@@ -421,7 +424,7 @@ async def train_configured_online(
                 "critic_lambda": options.critic_lambda,
                 "critic_relative_loss_weight": options.critic_relative_loss_weight,
                 "combat_lambda": options.combat_lambda,
-                "beta_decay_progress": options.beta_decay_progress,
+                "beta_target_ev": options.beta_target_ev,
                 "floor_anneal_threshold": options.floor_anneal_threshold,
                 "combat_policy_weight": options.combat_policy_weight,
                 "between_combat_policy_weight": options.between_combat_policy_weight,
@@ -431,13 +434,12 @@ async def train_configured_online(
                 "ppo_epochs": options.ppo_epochs,
                 **({"target_kl": options.target_kl} if options.target_kl is not None else {}),
                 **(
-                    {
-                        "difference_anneal_start_round": options.difference_anneal_start_round,
-                        "difference_anneal_end_round": options.difference_anneal_end_round,
-                    }
-                    if options.difference_anneal_start_round is not None
+                    {"difference_min_cold_start_rounds": options.difference_min_cold_start_rounds}
+                    if options.difference_min_cold_start_rounds is not None
                     else {}
                 ),
+                "difference_anneal_rounds": options.difference_anneal_rounds,
+                "difference_conflict_threshold": options.difference_conflict_threshold,
                 **(
                     {"adaptive_entropy": options.adaptive_entropy.to_json()}
                     if options.adaptive_entropy is not None
@@ -533,18 +535,25 @@ async def train_configured_online(
                             else options.adaptive_entropy.between_combat_min
                         ),
                     )
+            initial_adaptive_schedules = (
+                AdaptiveScheduleState.from_json(metadata.adaptive_schedule_state)
+                if metadata is not None and metadata.adaptive_schedule_state is not None
+                else AdaptiveScheduleState.initial()
+            )
             training_state = TrainingState(
                 version, CurriculumState.initial(configuration) if metadata is None else _resume_curriculum(metadata, configuration),
                 learner.ready(), 0 if metadata is None else metadata.evaluated_round,
                 None if metadata is None else metadata.evaluation_receipts,
                 act_clear_rates=initial_clear_rates,
                 adaptive_entropy=initial_adaptive_entropy,
+                adaptive_schedules=initial_adaptive_schedules,
             )
             publisher = CheckpointPublisher(
                 directory=checkpoints, mirror=store, learner=learner, emit=emit, model=model, optimizer=optimizer,
                 model_configuration=model_configuration, vocabulary=checkpoint_vocabulary,
                 optimizer_configuration=optimizer_config, configuration=configuration, local=metadata, confirmed=restored,
                 checkpoint_every_rounds=checkpoint_every_rounds,
+                checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
             )
             if metadata is None:
                 await publisher.publish(training_state, "initial")
@@ -605,6 +614,7 @@ async def train_configured_online(
                     "difference_weight": options.difference_weight,
                     "difference_grad_cap": options.difference_grad_cap,
                     "scene_encoder_ema_decay": options.scene_encoder_ema_decay,
+                    "checkpoint_archive_every_rounds": checkpoint_archive_every_rounds,
                     "parameter_count": sum(value.numel() for value in model.parameters()),
                     **(
                         {"active_parameter_count": model.active_parameter_count()}
@@ -737,7 +747,9 @@ async def train_configured_online(
                             floor_anneal_threshold=options.floor_anneal_threshold,
                             efficiency_penalty=options.efficiency_penalty,
                         )
-                        plan_opts = _round_options(raw.round_index, options, raw.behavior.adaptive_entropy)
+                        plan_opts = _round_options(
+                            raw.round_index, options, raw.behavior.adaptive_entropy, raw.behavior.adaptive_schedules,
+                        )
                         precomputed: object | None = None
                         if groups or (plan_opts.difference_enabled and auxiliary):
                             precomputed = prepare_round_work(
@@ -777,7 +789,9 @@ async def train_configured_online(
                     off_policy = current.optimizer_updates != batch.behavior.optimizer_updates
                     summary = batch.summary
 
-                    round_opts = _round_options(round_index, options, state.adaptive_entropy)
+                    round_opts = _round_options(
+                        round_index, options, state.adaptive_entropy, state.adaptive_schedules,
+                    )
                     if not batch.groups and (not round_opts.difference_enabled or not any(
                         steps.has_any_visible_targets if isinstance(steps, NativeEpisodeSteps)
                         else any(step.has_visible_targets for step in steps)
@@ -833,6 +847,15 @@ async def train_configured_online(
                         if state.adaptive_entropy is not None
                         else None
                     )
+                    next_adaptive_schedules = state.adaptive_schedules.update(
+                        round_index,
+                        diff_grad_cos=metrics.difference_grad_cos,
+                        diff_grad_conflict=metrics.difference_grad_conflict_fraction,
+                        critic_ev=metrics.critic_explained_variance,
+                        progress_evs=_extract_progress_evs(metrics.credit_diagnostics),
+                        min_cold_start_rounds=options.difference_min_cold_start_rounds,
+                        conflict_threshold=options.difference_conflict_threshold,
+                    )
                     updated = replace(
                         state,
                         version=PolicyVersion(round_index, updates, policy_id(updates) if metrics.did_update else current.policy_id),
@@ -841,6 +864,7 @@ async def train_configured_online(
                         evaluation_receipts=None,
                         act_clear_rates=next_clear_rates,
                         adaptive_entropy=next_adaptive_entropy,
+                        adaptive_schedules=next_adaptive_schedules,
                     )
                     saved, checkpoint_seconds = None, 0.0
                     if not _evaluation_due(configuration, round_index):
@@ -960,6 +984,7 @@ class _OpeningOutcomes:
     valid_runs: int = 0
     wins: int = 0
     act1_boss_wins: int = 0
+    act2_boss_wins: int = 0
     floors: FloorStats = field(default_factory=FloorStats)
 
 
@@ -976,17 +1001,38 @@ class _GroupOutcome:
     act1_boss_wins: int
     floors: FloorStats
     mean_decisions: float | None = None
+    act2_boss_wins: int = 0
+
+
+def _extract_progress_evs(
+    credit_diagnostics: JSONObject,
+) -> tuple[float | None, float | None, float | None, float | None] | None:
+    by_progress = credit_diagnostics.get("by_progress")
+    if not isinstance(by_progress, dict):
+        return None
+    vals: list[float | None] = []
+    for label in ("0-5%", "5-15%", "15-50%", "50%+"):
+        bucket = by_progress.get(label)
+        ev = bucket.get("critic_explained_variance") if isinstance(bucket, dict) else None
+        vals.append(float(ev) if isinstance(ev, (int, float)) and not isinstance(ev, bool) else None)
+    return (vals[0], vals[1], vals[2], vals[3])
 
 
 def _round_options(
-    round_index: int, options: RLOOOptions, adaptive_entropy: AdaptiveEntropyState | None,
+    round_index: int,
+    options: RLOOOptions,
+    adaptive_entropy: AdaptiveEntropyState | None,
+    adaptive_schedules: AdaptiveScheduleState | None = None,
 ) -> RLOOOptions:
-    eff_diff_w = effective_difference_weight(
+    schedules = adaptive_schedules if adaptive_schedules is not None else AdaptiveScheduleState.initial()
+    eff_diff_w = schedules.effective_difference_weight(
         round_index,
-        options.difference_weight,
-        options.difference_anneal_start_round,
-        options.difference_anneal_end_round,
+        base_weight=options.difference_weight,
+        min_cold_start_rounds=options.difference_min_cold_start_rounds,
+        anneal_rounds=options.difference_anneal_rounds,
     )
+    eff_critic_lambda = schedules.effective_critic_lambda(options.critic_lambda)
+    progress_betas = schedules.progress_betas(target_ev=options.beta_target_ev)
     combat_ent = adaptive_entropy.combat_alpha if adaptive_entropy is not None else options.combat_entropy_weight
     between_ent = (
         adaptive_entropy.between_combat_alpha
@@ -995,6 +1041,8 @@ def _round_options(
     )
     if (
         eff_diff_w == options.difference_weight
+        and eff_critic_lambda == options.critic_lambda
+        and progress_betas == options.progress_betas
         and combat_ent == options.combat_entropy_weight
         and between_ent == options.between_combat_entropy_weight
     ):
@@ -1002,6 +1050,8 @@ def _round_options(
     return replace(
         options,
         difference_weight=eff_diff_w,
+        critic_lambda=eff_critic_lambda,
+        progress_betas=progress_betas,
         combat_entropy_weight=combat_ent,
         between_combat_entropy_weight=between_ent,
     )
@@ -1060,7 +1110,7 @@ def _group_objectives(
 ) -> list[Rollout[RecipeStep]]:
     scores = []
     group_floors = FloorStats()
-    group_wins = group_act1_boss_wins = group_decisions = 0
+    group_wins = group_act1_boss_wins = group_act2_boss_wins = group_decisions = 0
     group = []
     eligible = collection.scores is not None
     r1, r2, r3 = act_clear_rates.rates(plan.start.character) if act_clear_rates is not None else (0.0, 0.0, 0.0)
@@ -1089,6 +1139,7 @@ def _group_objectives(
         scores.append(reward)
         group_wins += int(victory)
         group_act1_boss_wins += int(boss_cleared[0])
+        group_act2_boss_wins += int(boss_cleared[1])
         group_floors.add(sum(episode.progress.floors_by_act))
         group_decisions += len(episode.steps)
         if eligible:
@@ -1107,7 +1158,7 @@ def _group_objectives(
     mean_dec = group_decisions / len(scores) if scores else None
     outcomes.append(_GroupOutcome(
         directory, plan.start, len(collection.reports), eligible, scores, group_wins, group_act1_boss_wins,
-        group_floors, mean_dec,
+        group_floors, mean_dec, act2_boss_wins=group_act2_boss_wins,
     ))
     return group
 
@@ -1121,20 +1172,24 @@ def _round_summary(
     observations: list[CurriculumObservation] = []
     floors = FloorStats()
     by_opening: defaultdict[tuple[str, int], _OpeningOutcomes] = defaultdict(_OpeningOutcomes)
-    planned_runs = wins = act1_boss_wins = 0
+    planned_runs = wins = act1_boss_wins = act2_boss_wins = 0
     for index, result in enumerate(outcomes, 1):
         directory, start, eligible = result.directory, result.start, result.eligible
         scores, group_floors = result.scores, result.floors
-        group_wins, group_act1_boss_wins = result.wins, result.act1_boss_wins
+        group_wins, group_act1_boss_wins, group_act2_boss_wins = (
+            result.wins, result.act1_boss_wins, result.act2_boss_wins,
+        )
         opening = by_opening[start.character, start.ascension]
         group_sd = pstdev(scores) if len(scores) > 1 else None
         planned_runs += result.planned_runs
         wins += group_wins
         act1_boss_wins += group_act1_boss_wins
+        act2_boss_wins += group_act2_boss_wins
         opening.planned_runs += result.planned_runs
         opening.valid_runs += len(scores)
         opening.wins += group_wins
         opening.act1_boss_wins += group_act1_boss_wins
+        opening.act2_boss_wins += group_act2_boss_wins
         floors.merge(group_floors)
         opening.floors.merge(group_floors)
         all_scores.extend(scores)
@@ -1143,7 +1198,8 @@ def _round_summary(
             "path": str(directory), "game_seed": start.seed,
             "character": start.character, "ascension": start.ascension,
             "planned_runs": result.planned_runs, "valid_runs": len(scores), "wins": group_wins,
-            "act1_boss_wins": group_act1_boss_wins, "mean_progress": sum(scores) / len(scores) if scores else None,
+            "act1_boss_wins": group_act1_boss_wins, "act2_boss_wins": group_act2_boss_wins,
+            "mean_progress": sum(scores) / len(scores) if scores else None,
             "score_sd": group_sd, **group_floors.to_json(),
         })
         if eligible:
@@ -1155,11 +1211,13 @@ def _round_summary(
                 RunTarget(start.character, start.ascension), group_wins, len(scores), result.mean_decisions,
             ))
     summary: JSONObject = {
-        "planned_runs": planned_runs, "valid_runs": len(all_scores), "wins": wins, "act1_boss_wins": act1_boss_wins,
+        "planned_runs": planned_runs, "valid_runs": len(all_scores), "wins": wins,
+        "act1_boss_wins": act1_boss_wins, "act2_boss_wins": act2_boss_wins,
         **floors.to_json(),
         "by_opening": [
             {"character": character, "ascension": ascension, "planned_runs": opening.planned_runs,
              "valid_runs": opening.valid_runs, "wins": opening.wins, "act1_boss_wins": opening.act1_boss_wins,
+             "act2_boss_wins": opening.act2_boss_wins,
              **opening.floors.to_json()}
             for (character, ascension), opening in by_opening.items()
         ],

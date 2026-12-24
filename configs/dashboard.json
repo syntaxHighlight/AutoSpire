@@ -25,6 +25,7 @@
       ["difference_grad_conflict_fraction", "opt/difference_grad_conflict"],
       ["difference_grad_raw_ratio", "opt/difference_grad_raw_ratio"],
       ["difference_grad_effective_ratio", "opt/difference_grad_effective_ratio"],
+      ["effective_difference_weight", "opt/effective_difference_weight"],
       ["learning_rate", "opt/learning_rate"]
     ],
     "critic": [
@@ -33,7 +34,8 @@
       ["critic_between_combat_value_loss", "critic/between_combat_value_loss"],
       ["critic_explained_variance", "critic/explained_variance"],
       ["critic_combat_explained_variance", "critic/combat_explained_variance"],
-      ["critic_between_combat_explained_variance", "critic/between_combat_explained_variance"]
+      ["critic_between_combat_explained_variance", "critic/between_combat_explained_variance"],
+      ["effective_critic_lambda", "critic/effective_critic_lambda"]
     ],
     "signal": [
       ["combat_entropy", "signal/combat_entropy"],
@@ -42,7 +44,8 @@
       ["between_combat_mean_prob", "signal/between_combat_mean_prob"],
       ["mean_within_group_score_sd", "signal/within_group_sd"],
       ["mean_abs_advantage", "signal/mean_abs_advantage"],
-      ["nonzero_advantage_fraction", "signal/nonzero_advantage_fraction"]
+      ["nonzero_advantage_fraction", "signal/nonzero_advantage_fraction"],
+      ["between_causal_beta", "signal/between_causal_beta"]
     ],
     "gpu": ["utilization.gpu", "memory.used", "power.draw"],
     "namespace_rules": [
@@ -72,10 +75,10 @@
   "charts": [
     { "id": "core_floors", "tab": "core", "overview": true, "title": "训练平均层数", "kind": "round", "key": "core/mean_floors", "fmt": "num1", "y_min": 0 },
     { "id": "core_boss", "tab": "core", "overview": true, "title": "训练首幕首领胜率", "kind": "round", "key": "core/act1_boss_win_rate", "fmt": "pct", "y_bounds": [0, 1] },
+    { "id": "core_boss2", "tab": "core", "title": "训练二幕首领胜率", "kind": "round", "key": "core/act2_boss_win_rate", "fmt": "pct", "y_bounds": [0, 1] },
     { "id": "core_win", "tab": "core", "overview": true, "title": "训练通关率", "kind": "round", "key": "core/win_rate", "fmt": "pct", "y_bounds": [0, 1] },
     { "id": "core_max", "tab": "core", "title": "训练最高层数", "kind": "round", "key": "core/max_floors", "fmt": "int", "y_min": 0, "smoothable": false },
-    { "id": "core_prog", "tab": "core", "title": "平均剩余进度", "kind": "round", "key": "core/mean_progress", "fmt": "num3", "y_bounds": [0, 1] },
-    { "id": "core_min_group", "tab": "core", "title": "组内最小有效局数", "kind": "round", "key": "extra/min_valid_group_size", "fmt": "int", "y_min": 0, "smoothable": false },
+    { "id": "core_prog", "tab": "core", "title": "训练平均回报", "kind": "round", "key": "core/mean_progress", "fmt": "num3", "y_bounds": [0, 1] },
 
     { "id": "eval_floors", "tab": "eval", "overview": true, "title": "留出评估平均层数", "kind": "eval", "key": "eval/mean_floors", "fmt": "num1", "y_min": 0, "smoothable": false },
     { "id": "eval_char_floors", "tab": "eval", "overview": true, "title": "留出评估分角色均层", "kind": "eval_char", "field": "floors", "fmt": "num1", "y_min": 0, "smoothable": false },
@@ -84,11 +87,12 @@
     { "id": "eval_char_boss", "tab": "eval", "title": "留出评估分角色首领胜率", "kind": "eval_char", "field": "boss_rate", "fmt": "pct", "y_bounds": [0, 1], "smoothable": false },
     { "id": "eval_char_win", "tab": "eval", "title": "留出评估分角色通关率", "kind": "eval_char", "field": "win_rate", "fmt": "pct", "y_bounds": [0, 1], "smoothable": false },
     { "id": "eval_char_asc", "tab": "eval", "title": "留出评估分角色当前进阶", "kind": "eval_char", "field": "ascension", "fmt": "int", "y_min": 0, "smoothable": false },
-    { "id": "eval_prog", "tab": "eval", "title": "留出评估平均剩余进度", "kind": "eval", "key": "eval/mean_progress", "fmt": "num3", "y_bounds": [0, 1], "smoothable": false },
+    { "id": "eval_prog", "tab": "eval", "title": "留出评估平均回报", "kind": "eval", "key": "eval/mean_progress", "fmt": "num3", "y_bounds": [0, 1], "smoothable": false },
 
     { "id": "tr_char_floors", "tab": "chars", "title": "分角色训练均层", "kind": "train_char", "field": "floors", "fmt": "num1", "y_min": 0 },
     { "id": "tr_char_boss", "tab": "chars", "title": "分角色训练首领胜率", "kind": "train_char", "field": "boss_rate", "fmt": "pct", "y_bounds": [0, 1] },
     { "id": "tr_char_win", "tab": "chars", "title": "分角色训练通关率", "kind": "train_char", "field": "win_rate", "fmt": "pct", "y_bounds": [0, 1] },
+    { "id": "tr_char_share", "tab": "chars", "title": "分角色训练采样份额", "kind": "train_char", "field": "share", "fmt": "pct", "y_bounds": [0, 1] },
 
     { "id": "opt_diff", "tab": "opt", "overview": true, "title": "后继预测损失", "kind": "round", "key": "opt/difference_loss", "fmt": "num4", "y_min": 0 },
     { "id": "opt_policy", "tab": "opt", "title": "策略损失", "kind": "round", "key": "opt/policy_loss", "fmt": "num4" },
@@ -120,9 +124,7 @@
     { "id": "cr_q2_ev", "tab": "critic", "title": "Critic q2 解释方差", "kind": "round", "key": "critic/critic_q2_ev", "fmt": "num3" },
     { "id": "cr_q3_ev", "tab": "critic", "title": "Critic q3 解释方差", "kind": "round", "key": "critic/critic_q3_ev", "fmt": "num3" },
     { "id": "cr_lr", "tab": "critic", "title": "Critic 学习率", "kind": "round", "key": "critic/critic_learning_rate", "fmt": "sci", "y_min": 0, "smoothable": false },
-    { "id": "cr_dec", "tab": "critic", "title": "Critic 总决策数", "kind": "round", "key": "critic/critic_decisions", "fmt": "int", "y_min": 0, "smoothable": false },
-    { "id": "cr_cdec", "tab": "critic", "title": "Critic 战斗决策数", "kind": "round", "key": "critic/critic_combat_decisions", "fmt": "int", "y_min": 0, "smoothable": false },
-    { "id": "cr_bdec", "tab": "critic", "title": "Critic 非战斗决策数", "kind": "round", "key": "critic/critic_between_combat_decisions", "fmt": "int", "y_min": 0, "smoothable": false },
+    { "id": "cr_eff_lambda", "tab": "critic", "title": "Critic 有效宏步 λ", "kind": "round", "key": "critic/effective_critic_lambda", "fmt": "num3", "y_bounds": [0, 1] },
 
     { "id": "sig_bent", "tab": "signal", "overview": true, "title": "非战斗策略熵 (nats)", "kind": "round", "key": "signal/between_combat_entropy", "fmt": "num3", "y_min": 0 },
     { "id": "sig_cent", "tab": "signal", "title": "战斗策略熵 (nats)", "kind": "round", "key": "signal/combat_entropy", "fmt": "num3", "y_min": 0 },
@@ -134,8 +136,7 @@
     { "id": "sig_cprob", "tab": "signal", "title": "战斗平均选择概率", "kind": "round", "key": "signal/combat_mean_prob", "fmt": "pct", "y_bounds": [0, 1] },
     { "id": "sig_sd", "tab": "signal", "title": "组内得分标准差", "kind": "round", "key": "signal/within_group_sd", "fmt": "num4", "y_min": 0 },
     { "id": "sig_adv", "tab": "signal", "title": "优势绝对值均值", "kind": "round", "key": "signal/mean_abs_advantage", "fmt": "num4", "y_min": 0 },
-    { "id": "sig_nz", "tab": "signal", "title": "非零优势占比", "kind": "round", "key": "signal/nonzero_advantage_fraction", "fmt": "pct", "y_bounds": [0, 1] },
-    { "id": "sig_active", "tab": "signal", "title": "有效策略决策占比", "kind": "round", "key": "extra/policy_active_decision_fraction", "fmt": "pct", "y_bounds": [0, 1] },
+    { "id": "sig_beta", "tab": "signal", "title": "战间因果基线权重 β", "kind": "round", "key": "signal/between_causal_beta", "fmt": "num3", "y_bounds": [0, 1] },
     { "id": "sig_tie", "tab": "signal", "title": "平局组占比", "kind": "round", "key": "signal/tied_groups", "fmt": "pct", "y_bounds": [0, 1] },
 
     { "id": "sys_dps", "tab": "sys", "overview": true, "title": "提交吞吐 (dec/s)", "kind": "round", "key": "sys/throughput_dec_s", "fmt": "num1", "y_min": 0 },
@@ -158,10 +159,10 @@
     ["credit", "advantage_rms", "分阶段优势 RMS", "num4"],
     ["credit", "decision_count", "分阶段有效策略决策数", "int"],
     ["critic", "critic_count", "Critic 样本数", "int"],
-    ["critic", "critic_prediction_mean", "预测剩余回报均值", "num4"],
-    ["critic", "critic_prediction_std", "预测剩余回报标准差", "num4"],
-    ["critic", "critic_target_mean", "整局 MC 目标均值", "num4"],
-    ["critic", "critic_target_std", "整局 MC 目标标准差", "num4"],
+    ["critic", "critic_prediction_mean", "预测整局价值均值 V(s)", "num4"],
+    ["critic", "critic_prediction_std", "预测整局价值标准差 V(s)", "num4"],
+    ["critic", "critic_target_mean", "终局目标均值 Y", "num4"],
+    ["critic", "critic_target_std", "终局目标标准差 Y", "num4"],
     ["critic", "critic_bias", "预测偏差（预测 − 目标）", "num4"],
     ["critic", "critic_mae", "预测平均绝对误差", "num4"]
   ],
@@ -170,7 +171,6 @@
     { "id": "cnt_progress", "tab": "critic", "title": "按决策前进度分组的 Critic 样本数", "kind": "by_progress", "field": "critic_count", "fmt": "int", "y_min": 0, "smoothable": false }
   ],
   "config_labels": {
-    "async_pipeline_lag": "异步流水线 Lag",
     "ppo_clip_eps": "PPO 裁剪 ε",
     "ppo_epochs": "PPO 更新轮数",
     "target_kl": "PPO 目标 KL 上限",
@@ -179,12 +179,13 @@
     "decay_updates": "衰减步数",
     "min_learning_rate_ratio": "最低学习率比例",
     "critic_relative_loss_weight": "Critic 相对损失权重",
-    "beta_decay_progress": "因果基线衰减进度",
+    "beta_target_ev": "因果基线目标 EV",
     "floor_anneal_threshold": "楼层退火阈值",
-    "difference_anneal_start_round": "后继退火起始轮次",
-    "difference_anneal_end_round": "后继退火结束轮次",
+    "difference_min_cold_start_rounds": "后继最小冷启动轮次",
+    "difference_anneal_rounds": "后继退火窗口轮次",
+    "difference_conflict_threshold": "后继梯度冲突阈值",
+    "checkpoint_archive_every_rounds": "里程碑存档间隔",
     "efficiency_penalty": "步数效率惩罚",
-    "critic_value_reduction": "Critic 损失归约",
     "critic_learning_rate_multiplier": "Critic 学习率倍率",
     "precision": "计算精度",
     "training_memory_budget_mib": "训练显存预算 (MiB)",

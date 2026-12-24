@@ -1525,11 +1525,11 @@ def test_round_floor_metrics_weight_valid_runs_and_split_opening_ascensions(tmp_
     assert summary["max_floors_reached"] == 46
     assert summary["by_opening"] == [
         {"character": "Ironclad", "ascension": 1, "planned_runs": 4, "valid_runs": 3, "wins": 1,
-         "act1_boss_wins": 1, "mean_floors_reached": 53 / 3, "max_floors_reached": 46},
+         "act1_boss_wins": 1, "act2_boss_wins": 1, "mean_floors_reached": 53 / 3, "max_floors_reached": 46},
         {"character": "Ironclad", "ascension": 2, "planned_runs": 2, "valid_runs": 1, "wins": 0,
-         "act1_boss_wins": 0, "mean_floors_reached": 0.0, "max_floors_reached": 0},
+         "act1_boss_wins": 0, "act2_boss_wins": 0, "mean_floors_reached": 0.0, "max_floors_reached": 0},
         {"character": "Silent", "ascension": 1, "planned_runs": 2, "valid_runs": 0, "wins": 0,
-         "act1_boss_wins": 0, "mean_floors_reached": None, "max_floors_reached": None},
+         "act1_boss_wins": 0, "act2_boss_wins": 0, "mean_floors_reached": None, "max_floors_reached": None},
     ]
 
 
