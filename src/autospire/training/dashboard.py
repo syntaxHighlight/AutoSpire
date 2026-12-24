@@ -97,6 +97,12 @@ class RunStore:
             cache.refresh()
             model_cfg = cache.model_configuration
             run_dir = path.parent
+        reflected_path = run_dir / "model-graph.json"
+        if reflected_path.is_file():
+            try:
+                return reflected_path.read_bytes()
+            except OSError:
+                pass
         if model_cfg is None:
             model_json = run_dir / "checkpoints" / "model.json"
             if model_json.is_file():

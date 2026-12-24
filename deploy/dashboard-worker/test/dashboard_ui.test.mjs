@@ -192,8 +192,10 @@ test("rawTraceMax slider controls raw traces by series count, enables series foc
   assert.equal(DASHBOARD_CFG.charts.find((c) => c.id === "sys_budget").smoothable, false);
 });
 
-test("layoutModelGraph parses architecture modules into topological layers and edges with zero Netron dependency", () => {
+test("layoutModelGraph parses architecture modules into topological layers and edges with Dagre CDN and sidebar ckpt tab", () => {
   assert.equal(UI_HTML.toLowerCase().includes("netron"), false, "UI must not reference Netron");
+  assert.equal(UI_HTML.includes("@dagrejs/dagre"), true, "UI must load Dagre layout library");
+  assert.equal(UI_HTML.includes("ckptModal"), false, "Checkpoint download must live in left sidebar tab instead of modal");
   const ctx = loadUiSandbox();
   const sample = {
     metadata: [{ name: "Trainable parameters", value: "71,796,585" }],

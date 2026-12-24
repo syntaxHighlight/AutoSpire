@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Any
 
 from autospire.config import ModelConfig, scene_feed_forward_width
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
@@ -164,5 +165,119 @@ def render_model_preview(
         "metadata": metadata,
         "modules": [{"inputs": list[JSONValue](_port(name) for name in inputs),
                      "outputs": list[JSONValue](_port(name) for name in outputs), "nodes": nodes}],
+    }
+    return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+
+
+_DEFAULT_REFLECT_EDGES: tuple[tuple[str, str, str], ...] = (
+    ("entities", "scene_encoder", "entity_tokens"),
+    ("scene_encoder", "scene", "scene_tokens"),
+    ("root_parameters", "scene", "scene_summary"),
+    ("scene", "action_head", "actor_residual"),
+    ("operation_embeddings", "action_head", "op_emb"),
+    ("role_embeddings", "action_head", "role_emb"),
+    ("scene", "successor_head", "actor_residual"),
+    ("scene", "critic", "actor_residual"),
+)
+
+
+def _describe_submodule(mod: Any) -> str:
+    cls = type(mod).__name__
+    if hasattr(mod, "num_embeddings") and hasattr(mod, "embedding_dim"):
+        return f"{cls}({mod.num_embeddings}×{mod.embedding_dim})"
+    if hasattr(mod, "in_features") and hasattr(mod, "out_features"):
+        return f"{cls}({mod.in_features}→{mod.out_features})"
+    if hasattr(mod, "__len__"):
+        try:
+            return f"{cls}(len={len(mod)})"
+        except TypeError:
+            pass
+    return cls
+
+
+def reflect_model_graph(
+    module: Any,
+    title: str,
+    *,
+    extra_metadata: dict[str, str] | None = None,
+) -> str:
+    """Reflect a live PyTorch nn.Module into a structured architecture JSON graph."""
+    seen_total: set[int] = set()
+    total_params = 0
+    for p in module.parameters():
+        pid = id(p)
+        if pid not in seen_total:
+            seen_total.add(pid)
+            total_params += int(p.numel())
+
+    def _param_count(m: Any) -> int:
+        seen: set[int] = set()
+        acc = 0
+        for p in m.parameters():
+            pid = id(p)
+            if pid not in seen:
+                seen.add(pid)
+                acc += int(p.numel())
+        return acc
+
+    raw_items: list[tuple[str, str, int, list[tuple[str, JSONValue]]]] = []
+    root_params = list(module.named_parameters(recurse=False))
+    if root_params:
+        r_count = sum(int(p.numel()) for _, p in root_params)
+        r_attrs: list[tuple[str, JSONValue]] = [
+            ("parameters", [f"{n}: {tuple(p.shape)}" for n, p in root_params]),
+        ]
+        raw_items.append(("root_parameters", "Root Parameters", r_count, r_attrs))
+
+    for child_name, child_mod in module.named_children():
+        c_count = _param_count(child_mod)
+        sub_summaries: list[JSONValue] = []
+        for sn, sm in child_mod.named_children():
+            sc = _param_count(sm)
+            sub_summaries.append(f"{sn}: {_describe_submodule(sm)} ({sc:,})")
+        attrs: list[tuple[str, JSONValue]] = [("class", type(child_mod).__name__)]
+        if sub_summaries:
+            attrs.append(("submodules", sub_summaries))
+        else:
+            attrs.append(("shape", _describe_submodule(child_mod)))
+        raw_items.append((child_name, type(child_mod).__name__, c_count, attrs))
+
+    present = {name for name, _, _, _ in raw_items}
+    in_map: dict[str, list[str]] = {name: [] for name in present}
+    out_map: dict[str, list[str]] = {name: [] for name in present}
+    for src, dst, tensor in _DEFAULT_REFLECT_EDGES:
+        if src in present and dst in present:
+            tname = f"{src}->{dst}:{tensor}"
+            out_map[src].append(tname)
+            in_map[dst].append(tname)
+
+    nodes: list[JSONValue] = []
+    for name, kind, count, attrs in raw_items:
+        share = f"{count / total_params:.2%}" if total_params > 0 else "0.00%"
+        full_attrs = dict(attrs)
+        full_attrs["parameter_count"] = f"{count:,}"
+        full_attrs["parameter_share"] = share
+        nodes.append(_node(
+            name, kind,
+            tuple(in_map.get(name, ())),
+            tuple(out_map.get(name, ())),
+            **full_attrs,
+        ))
+
+    metadata: list[JSONValue] = [
+        {"name": "Trainable parameters", "value": f"{total_params:,}"},
+        {"name": "Reflected modules", "value": str(len(raw_items))},
+        {"name": "Source", "value": f"PyTorch {type(module).__name__} reflection"},
+    ]
+    if extra_metadata:
+        for k, v in extra_metadata.items():
+            metadata.append({"name": k, "value": v})
+
+    document: JSONObject = {
+        "format": "autospire-architecture-v1",
+        "producer": "AutoSpire",
+        "description": f"{title} (reflected)",
+        "metadata": metadata,
+        "modules": [{"inputs": [], "outputs": [], "nodes": nodes}],
     }
     return json.dumps(document, ensure_ascii=False, indent=2) + "\n"

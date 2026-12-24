@@ -498,6 +498,18 @@ async def train_configured_online(
                 plan_memory = replace(
                     model.training_memory(0, plan_grad_bytes), calibrator=memory_calibrator,
                 )
+                try:
+                    from autospire.representation.preview import reflect_model_graph
+
+                    extra_meta: dict[str, str] = {}
+                    if model_config.character_experts is not None:
+                        extra_meta["Active parameters per character"] = f"{model.active_parameter_count():,}"
+                    (experiment / "model-graph.json").write_text(
+                        reflect_model_graph(model, experiment.name, extra_metadata=extra_meta),
+                        encoding="utf-8",
+                    )
+                except OSError:
+                    pass
                 emit({
                     "type": "rloo_started", "policy_id": version.policy_id,
                     "experiment_dir": str(experiment.resolve()), "rounds": rounds,

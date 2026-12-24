@@ -168,3 +168,31 @@ def test_preview_renders_character_expert_metadata_and_scene_attributes(tmp_path
     assert scene["character_expert_width"] == 48
     assert scene["character_expert_active_width"] == 96
     assert scene["character_experts"] == ["Ironclad", "Silent", "Defect"]
+
+
+def test_reflect_model_graph_matches_real_recipe_policy_parameters() -> None:
+    from autospire.config import ModelConfig
+    from autospire.representation.preview import reflect_model_graph
+    from autospire.torch_model.recipe_runtime import recipe_policy
+
+    cfg = ModelConfig.from_json({
+        "width": 32, "heads": 2, "sceneLayers": "AB | C", "precision": "float32",
+        "critic": {"layers": 1, "readoutLayers": 1},
+    })
+    model = recipe_policy(64, cfg, critic_move_count=16)
+    expected_total = sum(p.numel() for p in model.parameters())
+
+    doc = json.loads(reflect_model_graph(model, "unit-test"))
+    assert doc["format"] == "autospire-architecture-v1"
+    meta = {m["name"]: m["value"] for m in doc["metadata"]}
+    assert meta["Trainable parameters"] == f"{expected_total:,}"
+
+    nodes = doc["modules"][0]["nodes"]
+    reflected_sum = 0
+    kinds = set()
+    for n in nodes:
+        kinds.add(n["type"]["name"])
+        attrs = {a["name"]: a["value"] for a in n["attributes"]}
+        reflected_sum += int(attrs["parameter_count"].replace(",", ""))
+    assert reflected_sum == expected_total
+    assert {"EntityRecipeEncoder", "TransformerStack", "ActionHead", "CriticHead", "SuccessorHead"} <= kinds

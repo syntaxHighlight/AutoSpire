@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AutoSpire 训练面板</title>
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/@dagrejs/dagre@1.1.4/dist/dagre.min.js"></script>
 <style>
 :root {
   color-scheme: dark;
@@ -142,17 +143,13 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .attr-table td { padding: 4px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
 .attr-table td:first-child { color: var(--muted); padding-right: 10px; white-space: nowrap; }
 .attr-table td:last-child { color: var(--text); word-break: break-word; text-align: right; font-variant-numeric: tabular-nums; }
-.modal-backdrop { position: fixed; inset: 0; background: var(--backdrop); display: none; align-items: center; justify-content: center; z-index: 60; padding: 16px; }
-.modal-backdrop.open { display: flex; }
-.modal-card { width: min(620px, 100%); max-height: 82vh; overflow-y: auto; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 16px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 12px; }
-.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.ckpt-round { background: var(--bg-card); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
-.ckpt-group-label { font-size: 11px; color: var(--muted); font-weight: 600; }
-.ckpt-files { display: flex; flex-wrap: wrap; gap: 8px; }
-.ckpt-link { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text); text-decoration: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+.ckpt-round { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.ckpt-group-label { font-size: 10px; color: var(--muted); font-weight: 600; }
+.ckpt-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.ckpt-link { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text); text-decoration: none; font-size: 11px; font-variant-numeric: tabular-nums; }
 .ckpt-link.primary { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .ckpt-link:hover { background: var(--bg-hover); }
-.ckpt-code { background: var(--bg-card); border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--muted); overflow-x: auto; white-space: nowrap; }
+.ckpt-code { background: var(--bg-card); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; color: var(--muted); overflow-x: auto; white-space: nowrap; }
 .run-meta { margin-top: 6px; display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .run-meta span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .prog-bar { margin-top: 5px; height: 3px; background: var(--border); border-radius: 99px; overflow: hidden; }
@@ -161,11 +158,18 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .cfg-resizer::after { content: ''; width: 32px; height: 2px; border-radius: 99px; background: var(--border); transition: background 0.12s; }
 .cfg-resizer:hover::after, .cfg-resizer.dragging::after { background: var(--accent); }
 .cfg-panel { height: var(--cfg-h, 240px); min-height: 88px; max-height: 75%; flex: 0 0 auto; padding: 8px 12px 10px; overflow-y: auto; background: var(--bg-elev); }
-.cfg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
-.cfg-title { font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: 0.4px; }
-.cfg-dl-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font-size: 11px; cursor: pointer; transition: background 0.12s, border-color 0.12s; }
-.cfg-dl-btn:hover { background: var(--bg-hover); border-color: var(--accent-border); }
-.cfg-dl-btn svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.cfg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.side-tabs { display: inline-flex; gap: 3px; background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 2px; }
+.side-tab { background: transparent; color: var(--muted); border: none; border-radius: 5px; padding: 3px 9px; font-size: 11px; font-weight: 600; cursor: pointer; transition: background 0.12s, color 0.12s; }
+.side-tab:hover { color: var(--text); }
+.side-tab.active { background: var(--accent-soft); color: var(--accent); }
+.side-refresh-btn { background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 6px; padding: 2px 7px; font-size: 11px; cursor: pointer; }
+.side-refresh-btn:hover { color: var(--text); background: var(--bg-hover); }
+.ckpt-side-wrap { position: relative; display: flex; flex-direction: column; gap: 8px; }
+.ckpt-blur-box { filter: blur(4px); pointer-events: none; user-select: none; opacity: 0.72; display: flex; flex-direction: column; gap: 8px; }
+.ckpt-auth-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 8px; }
+.ckpt-auth-card { background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; padding: 12px; box-shadow: var(--shadow); display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; max-width: 100%; }
+.ckpt-auth-card p { font-size: 11px; color: var(--muted); line-height: 1.45; }
 .cfg-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; font-size: 11px; }
 .cfg-k { color: var(--muted); white-space: nowrap; }
 .cfg-v { color: var(--text); text-align: right; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -268,13 +272,14 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
     <div class="cfg-resizer" id="cfgResizer" style="display:none" title="拖动调整配置区高度"></div>
     <div class="cfg-panel" id="cfgPanel" style="display:none">
       <div class="cfg-head">
-        <div class="cfg-title">当前实验配置</div>
-        <button class="cfg-dl-btn" id="downloadCkptBtn" style="display:none" title="下载当前实验检查点" aria-label="下载检查点">
-          <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          <span>检查点</span>
-        </button>
+        <div class="side-tabs">
+          <button type="button" class="side-tab active" id="sideTabCfg">配置</button>
+          <button type="button" class="side-tab" id="sideTabCkpt">检查点</button>
+        </div>
+        <button type="button" class="side-refresh-btn" id="ckptRefreshBtn" style="display:none" title="刷新检查点列表">刷新</button>
       </div>
       <div class="cfg-grid" id="cfgGrid"></div>
+      <div class="ckpt-side-wrap" id="ckptSideBody" style="display:none"></div>
     </div>
   </aside>
   <div class="resizer" id="resizer" title="拖动调整侧栏宽度"></div>
@@ -470,6 +475,7 @@ const state = {
   selected: [],
   seriesByRun: {},
   tab: 'overview',
+  sideTab: 'cfg',
   smoothing: 0.60,
   rawTraceMax: (() => {
     const saved = parseInt(localStorage.getItem('autospire.rawTraceMax') ?? '2', 10);
@@ -776,6 +782,7 @@ function renderConfigPanel() {
   }
   grid.innerHTML = rows.map(([k, v]) => `<div class="cfg-k">${esc(k)}</div><div class="cfg-v" title="${esc(v)}">${esc(v)}</div>`).join('');
   panel.scrollTop = prevTop;
+  syncSidePanelTabs();
 }
 
 function renderKpiStrip() {
@@ -1183,11 +1190,107 @@ function fmtBytes(n) {
   return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
 }
 
-function updateDownloadButton() {
-  const btn = document.getElementById('downloadCkptBtn');
+function syncSidePanelTabs(forceCkptReload = false) {
+  const cfgBtn = document.getElementById('sideTabCfg');
+  const ckptBtn = document.getElementById('sideTabCkpt');
+  const refBtn = document.getElementById('ckptRefreshBtn');
+  const cfgGrid = document.getElementById('cfgGrid');
+  const ckptBody = document.getElementById('ckptSideBody');
+  if (!cfgBtn || !ckptBtn || !cfgGrid || !ckptBody) return;
+  const isCkpt = state.sideTab === 'ckpt';
+  cfgBtn.classList.toggle('active', !isCkpt);
+  ckptBtn.classList.toggle('active', isCkpt);
+  cfgGrid.style.display = isCkpt ? 'none' : '';
+  ckptBody.style.display = isCkpt ? '' : 'none';
+  if (refBtn) refBtn.style.display = isCkpt ? '' : 'none';
+  if (isCkpt) loadSidebarCheckpoints(forceCkptReload);
+}
+
+let _lastCkptExp = '';
+async function loadSidebarCheckpoints(force = false) {
+  const bodyEl = document.getElementById('ckptSideBody');
+  if (!bodyEl) return;
   const primary = state.runs.find(r => r.id === state.selected[0]);
-  const show = Boolean(primary && !(primary.benchmark && Object.keys(primary.benchmark).length > 0));
-  btn.style.display = show ? '' : 'none';
+  if (!primary) {
+    bodyEl.innerHTML = '<div class="empty" style="padding:16px">请在上方选择一个实验</div>';
+    _lastCkptExp = '';
+    return;
+  }
+  if (primary.benchmark && Object.keys(primary.benchmark).length > 0) {
+    bodyEl.innerHTML = '<div class="empty" style="padding:16px">基准运行不包含检查点</div>';
+    _lastCkptExp = primary.id;
+    return;
+  }
+  const exp = primary.experiment || primary.id;
+  if (!force && _lastCkptExp === exp && bodyEl.childElementCount > 0) return;
+  _lastCkptExp = exp;
+  bodyEl.innerHTML = '<div class="empty" style="padding:16px">正在查询检查点…</div>';
+  const listUrl = `/api/checkpoints?exp=${encodeURIComponent(exp)}`;
+  try {
+    const res = await fetch(listUrl, { redirect: 'manual', credentials: 'same-origin' });
+    const ct = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
+    const needsAuth = res.type === 'opaqueredirect' || res.status === 0 || res.status === 401 || res.status === 403
+      || (res.ok && ct && !ct.includes('application/json'));
+    if (needsAuth) {
+      const authUrl = `/api/checkpoint-auth?exp=${encodeURIComponent(exp)}`;
+      const rHint = primary.synced_round || primary.latest_round || 0;
+      bodyEl.innerHTML = `
+        <div class="ckpt-blur-box" aria-hidden="true">
+          <div class="ckpt-round">
+            <strong>Round ${esc(rHint)}</strong>
+            <div class="ckpt-group-label">推理最小包</div>
+            <div class="ckpt-files">
+              <span class="ckpt-link primary">model.pt (274 MB)</span>
+              <span class="ckpt-link primary">checkpoint.json (4 KB)</span>
+              <span class="ckpt-link primary">model.json (1 KB)</span>
+            </div>
+            <div class="ckpt-group-label">续训完整包补充</div>
+            <div class="ckpt-files">
+              <span class="ckpt-link">optimizer.pt (548 MB)</span>
+              <span class="ckpt-link">training.json (2 KB)</span>
+            </div>
+          </div>
+        </div>
+        <div class="ckpt-auth-overlay">
+          <div class="ckpt-auth-card">
+            <p>需要通过 GitHub / Cloudflare Access 鉴权以解锁检查点下载</p>
+            <a class="ckpt-link primary" href="${esc(authUrl)}">通过 GitHub 登录解锁</a>
+          </div>
+        </div>`;
+      return;
+    }
+    if (!res.ok) {
+      bodyEl.innerHTML = `<div class="ckpt-round"><div class="ckpt-group-label">本地实验目录</div><div class="ckpt-code">${esc(primary.path || '')}</div></div>`;
+      return;
+    }
+    const data = await res.json();
+    const shared = Array.isArray(data.shared_files) ? data.shared_files : [];
+    const rounds = Array.isArray(data.rounds) ? data.rounds : [];
+    if (!rounds.length && !shared.length) {
+      bodyEl.innerHTML = '<div class="empty" style="padding:16px">未找到该实验的检查点文件</div>';
+      return;
+    }
+    const linkOf = (f, primaryStyle) => {
+      const href = `/api/checkpoint-file?exp=${encodeURIComponent(exp)}&file=${encodeURIComponent(f.path)}`;
+      return `<a class="ckpt-link${primaryStyle ? ' primary' : ''}" href="${esc(href)}" download>${esc(f.name)} <span>(${fmtBytes(f.size)})</span></a>`;
+    };
+    const sharedInfer = shared.filter(f => f.role === 'inference');
+    const sharedResume = shared.filter(f => f.role !== 'inference');
+    const html = rounds.map(r => {
+      const inferFiles = r.files.filter(f => f.role === 'inference').concat(sharedInfer);
+      const resumeFiles = r.files.filter(f => f.role !== 'inference').concat(sharedResume);
+      return `
+        <div class="ckpt-round">
+          <strong>Round ${esc(r.round)}</strong>
+          <div class="ckpt-group-label">推理最小包</div>
+          <div class="ckpt-files">${inferFiles.map(f => linkOf(f, true)).join('') || '<span class="status-pill">无</span>'}</div>
+          ${resumeFiles.length ? `<div class="ckpt-group-label">续训完整包</div><div class="ckpt-files">${resumeFiles.map(f => linkOf(f, false)).join('')}</div>` : ''}
+        </div>`;
+    }).join('');
+    bodyEl.innerHTML = html + `<div class="ckpt-code">autospire resume ${esc(exp)} --storage s3://autospire</div>`;
+  } catch (err) {
+    bodyEl.innerHTML = `<div class="empty" style="padding:16px">查询失败：${esc(err)}</div>`;
+  }
 }
 
 function layoutModelGraph(doc) {
@@ -1284,28 +1387,60 @@ function renderModelInspector(graph) {
 function mountModelGraph(graph) {
   const host = document.getElementById('modelGraphHost');
   if (!host) return;
-  const nodeW = 216, nodeH = 66, gapX = 24, gapY = 44;
-  const maxCols = Math.max(1, ...graph.layers.map(l => l.length));
-  const canvasW = Math.max(480, maxCols * nodeW + (maxCols - 1) * gapX);
-  const canvasH = Math.max(120, graph.layers.length * nodeH + Math.max(0, graph.layers.length - 1) * gapY);
+  const nodeW = 216, nodeH = 66, gapX = 28, gapY = 46;
   const pos = new Map();
-  graph.layers.forEach((layer, rowIdx) => {
-    const rowW = layer.length * nodeW + (layer.length - 1) * gapX;
-    const startX = (canvasW - rowW) / 2;
-    const y = rowIdx * (nodeH + gapY);
-    layer.forEach((node, colIdx) => {
-      pos.set(node.idx, { x: startX + colIdx * (nodeW + gapX), y });
-    });
-  });
+  let canvasW = 480, canvasH = 140;
+  let paths = '';
 
-  const paths = graph.edges.map((e) => {
-    const a = pos.get(e.from), b = pos.get(e.to);
-    if (!a || !b) return '';
-    const x1 = a.x + nodeW / 2, y1 = a.y + nodeH;
-    const x2 = b.x + nodeW / 2, y2 = b.y;
-    const cy = (y1 + y2) / 2;
-    return `<path d="M ${x1} ${y1} C ${x1} ${cy}, ${x2} ${cy}, ${x2} ${y2}" fill="none" stroke="var(--border)" stroke-width="1.6" marker-end="url(#dagArrow)"/>`;
-  }).join('');
+  if (typeof window.dagre !== 'undefined' && window.dagre && window.dagre.graphlib) {
+    const g = new window.dagre.graphlib.Graph();
+    g.setGraph({ rankdir: 'TB', nodesep: gapX, ranksep: gapY, marginx: 16, marginy: 16 });
+    g.setDefaultEdgeLabel(() => ({}));
+    for (const node of graph.nodes) {
+      g.setNode(String(node.idx), { width: nodeW, height: nodeH });
+    }
+    for (const e of graph.edges) {
+      g.setEdge(String(e.from), String(e.to));
+    }
+    window.dagre.layout(g);
+    const gl = g.graph();
+    canvasW = Math.max(480, Math.ceil(gl.width || 480));
+    canvasH = Math.max(140, Math.ceil(gl.height || 140));
+    for (const node of graph.nodes) {
+      const dn = g.node(String(node.idx));
+      pos.set(node.idx, { x: dn.x - nodeW / 2, y: dn.y - nodeH / 2 });
+    }
+    paths = graph.edges.map((e) => {
+      const de = g.edge(String(e.from), String(e.to));
+      const pts = de && Array.isArray(de.points) ? de.points : [];
+      if (pts.length < 2) return '';
+      let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+      for (let i = 1; i < pts.length; i++) {
+        d += ` L ${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)}`;
+      }
+      return `<path d="${d}" fill="none" stroke="var(--border)" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#dagArrow)"/>`;
+    }).join('');
+  } else {
+    const maxCols = Math.max(1, ...graph.layers.map(l => l.length));
+    canvasW = Math.max(480, maxCols * nodeW + (maxCols - 1) * gapX);
+    canvasH = Math.max(140, graph.layers.length * nodeH + Math.max(0, graph.layers.length - 1) * gapY);
+    graph.layers.forEach((layer, rowIdx) => {
+      const rowW = layer.length * nodeW + (layer.length - 1) * gapX;
+      const startX = (canvasW - rowW) / 2;
+      const y = rowIdx * (nodeH + gapY);
+      layer.forEach((node, colIdx) => {
+        pos.set(node.idx, { x: startX + colIdx * (nodeW + gapX), y });
+      });
+    });
+    paths = graph.edges.map((e) => {
+      const a = pos.get(e.from), b = pos.get(e.to);
+      if (!a || !b) return '';
+      const x1 = a.x + nodeW / 2, y1 = a.y + nodeH;
+      const x2 = b.x + nodeW / 2, y2 = b.y;
+      const cy = (y1 + y2) / 2;
+      return `<path d="M ${x1} ${y1} C ${x1} ${cy}, ${x2} ${cy}, ${x2} ${y2}" fill="none" stroke="var(--border)" stroke-width="1.6" marker-end="url(#dagArrow)"/>`;
+    }).join('');
+  }
 
   const defaultIdx = graph.nodes.findIndex(n => n.kind.includes('Scene Transformer'));
   _selectedModelNode = defaultIdx >= 0 ? defaultIdx : 0;
@@ -1411,7 +1546,6 @@ function renderCharts() {
   const prevScrollTop = contentEl.scrollTop;
   const grid = document.getElementById('chartsGrid');
   const modelWrap = document.getElementById('modelPanelWrap');
-  updateDownloadButton();
   if (state.tab === 'model') {
     disposeCharts();
     grid.style.display = 'none';
@@ -1766,89 +1900,17 @@ rawTraceSlider.addEventListener('input', (e) => {
   localStorage.setItem('autospire.rawTraceMax', String(state.rawTraceMax));
   renderCharts();
 });
-function ensureCkptModal() {
-  let modal = document.getElementById('ckptModal');
-  if (modal) return modal;
-  modal = document.createElement('div');
-  modal.id = 'ckptModal';
-  modal.className = 'modal-backdrop';
-  modal.innerHTML = '<div class="modal-card"><div class="modal-head"><strong id="ckptModalTitle">检查点下载</strong><button class="btn" id="ckptModalClose">关闭</button></div><div id="ckptModalBody"></div></div>';
-  document.body.appendChild(modal);
-  modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.remove('open'); });
-  const closeBtn = modal.querySelector('#ckptModalClose');
-  if (closeBtn) closeBtn.addEventListener('click', () => modal.classList.remove('open'));
-  return modal;
-}
-async function openCheckpointModal() {
-  const primary = state.runs.find(r => r.id === state.selected[0]);
-  if (!primary) return;
-  const exp = primary.experiment || primary.id;
-  const modal = ensureCkptModal();
-  const titleEl = modal.querySelector('#ckptModalTitle');
-  const bodyEl = modal.querySelector('#ckptModalBody');
-  if (titleEl) titleEl.textContent = `检查点下载 · ${exp}`;
-  if (bodyEl) bodyEl.innerHTML = '<div class="empty">正在查询可用检查点…</div>';
-  modal.classList.add('open');
-  const listUrl = `/api/checkpoints?exp=${encodeURIComponent(exp)}`;
-  try {
-    const res = await fetch(listUrl, { redirect: 'manual', credentials: 'same-origin' });
-    const ct = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
-    const needsAuth = res.type === 'opaqueredirect' || res.status === 0 || res.status === 401 || res.status === 403
-      || (res.ok && ct && !ct.includes('application/json'));
-    if (needsAuth) {
-      const authUrl = `/api/checkpoint-auth?exp=${encodeURIComponent(exp)}`;
-      if (bodyEl) {
-        bodyEl.innerHTML = `
-          <div class="ckpt-round">
-            <div>需要通过 Cloudflare Access（GitHub）完成登录后才能下载权重文件，登录完成后会自动跳回本页并打开下载列表。</div>
-            <div class="ckpt-files">
-              <a class="ckpt-link primary" href="${esc(authUrl)}">前往 GitHub / Access 登录</a>
-              <button type="button" class="btn" id="ckptRetryBtn">我已登录，重新加载</button>
-            </div>
-          </div>`;
-        const retryBtn = bodyEl.querySelector('#ckptRetryBtn');
-        if (retryBtn) retryBtn.addEventListener('click', openCheckpointModal);
-      }
-      return;
-    }
-    if (!res.ok) {
-      if (bodyEl) {
-        bodyEl.innerHTML = `<div class="ckpt-round">当前环境不支持网页直下（本地面板请直接访问目录：<code>${esc(primary.path || '')}</code>）。</div>`;
-      }
-      return;
-    }
-    const data = await res.json();
-    const shared = Array.isArray(data.shared_files) ? data.shared_files : [];
-    const rounds = Array.isArray(data.rounds) ? data.rounds : [];
-    if (!rounds.length && !shared.length) {
-      if (bodyEl) bodyEl.innerHTML = '<div class="empty">未在对象存储中找到该实验的检查点文件</div>';
-      return;
-    }
-    const linkOf = (f, primaryStyle) => {
-      const href = `/api/checkpoint-file?exp=${encodeURIComponent(exp)}&file=${encodeURIComponent(f.path)}`;
-      return `<a class="ckpt-link${primaryStyle ? ' primary' : ''}" href="${esc(href)}" download>${esc(f.name)} <span>(${fmtBytes(f.size)})</span></a>`;
-    };
-    const sharedInfer = shared.filter(f => f.role === 'inference');
-    const sharedResume = shared.filter(f => f.role !== 'inference');
-    const html = rounds.map(r => {
-      const inferFiles = r.files.filter(f => f.role === 'inference').concat(sharedInfer);
-      const resumeFiles = r.files.filter(f => f.role !== 'inference').concat(sharedResume);
-      return `
-        <div class="ckpt-round">
-          <strong>Round ${esc(r.round)}</strong>
-          <div class="ckpt-group-label">推理最小包（实机观战 / 评估推荐）</div>
-          <div class="ckpt-files">${inferFiles.map(f => linkOf(f, true)).join('') || '<span class="status-pill">无</span>'}</div>
-          ${resumeFiles.length ? `<div class="ckpt-group-label">续训完整包补充（含优化器状态）</div><div class="ckpt-files">${resumeFiles.map(f => linkOf(f, false)).join('')}</div>` : ''}
-        </div>`;
-    }).join('');
-    if (bodyEl) {
-      bodyEl.innerHTML = html + `<div class="ckpt-code">autospire resume ${esc(exp)} --storage s3://autospire</div>`;
-    }
-  } catch (err) {
-    if (bodyEl) bodyEl.innerHTML = `<div class="empty">查询失败：${esc(err)}</div>`;
-  }
-}
-document.getElementById('downloadCkptBtn').addEventListener('click', openCheckpointModal);
+document.getElementById('sideTabCfg').addEventListener('click', () => {
+  state.sideTab = 'cfg';
+  syncSidePanelTabs();
+});
+document.getElementById('sideTabCkpt').addEventListener('click', () => {
+  state.sideTab = 'ckpt';
+  syncSidePanelTabs();
+});
+document.getElementById('ckptRefreshBtn').addEventListener('click', () => {
+  loadSidebarCheckpoints(true);
+});
 const colsSelect = document.getElementById('colsSelect');
 colsSelect.value = state.cols;
 colsSelect.addEventListener('change', (e) => {
@@ -1907,9 +1969,9 @@ loadDashboardConfig().then(async () => {
     if (match) {
       state.selected = [match.id];
       renderSidebar();
-      updateDownloadButton();
     }
-    openCheckpointModal();
+    state.sideTab = 'ckpt';
+    syncSidePanelTabs(true);
   }
 });
 </script>

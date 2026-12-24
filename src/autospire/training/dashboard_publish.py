@@ -266,6 +266,14 @@ class DashboardPublisher:
     def _try_upload_model_preview(self) -> None:
         if self._cache is None:
             return
+        reflected_path = self.directory / "model-graph.json"
+        if reflected_path.is_file():
+            try:
+                self.backend.upload_bytes(reflected_path.read_bytes(), f"dashboard/models/{self.key}.json")
+                self._model_preview_uploaded = True
+                return
+            except (OSError, StorageError):
+                pass
         model_cfg = self._cache.model_configuration
         if model_cfg is None:
             model_json = self.directory / "checkpoints" / "model.json"
