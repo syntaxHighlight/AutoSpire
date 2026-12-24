@@ -2,7 +2,6 @@ using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
-using MegaCrit.Sts2.Core.Models.Characters;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Runs;
@@ -38,9 +37,8 @@ public sealed class HeadlessSession
         state.ExtraFields.StartedWithNeow = true;
         manager.GenerateRooms();
         manager.Launch();
-        manager.FinalizeStartingRelics().GetAwaiter().GetResult();
-        manager.EnterAct(0).GetAwaiter().GetResult();
-        HeadlessBootstrap.SyncContext.Drain();
+        HeadlessBootstrap.SyncContext.Run(manager.FinalizeStartingRelics());
+        HeadlessBootstrap.SyncContext.Run(manager.EnterAct(0));
 
         _lastState = PublicStateExporter.Export(state);
         return _lastState;
@@ -54,7 +52,7 @@ public sealed class HeadlessSession
             throw new ArgumentOutOfRangeException(nameof(actionIndex), $"Action {actionIndex} out of range (0..{_lastState.Candidates.Count - 1})");
 
         var candidate = _lastState.Candidates[actionIndex];
-        var (ok, err) = GameActionExecutor.Execute(_runState, candidate);
+        var (ok, err) = HeadlessBootstrap.SyncContext.Run(GameActionExecutor.ExecuteAsync(_runState, candidate));
         if (!ok)
             throw new InvalidOperationException(err ?? "Action execution failed");
 
@@ -76,6 +74,6 @@ public sealed class HeadlessSession
         var key = name.Trim().ToUpperInvariant().Replace("CHARACTER.", "");
         return ModelDb.All
             .OfType<CharacterModel>()
-            .FirstOrDefault(c => c.Id.ToString().Equals($"CHARACTER.{key}", StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(c => c.IsPlayable && c.Id.ToString().Equals($"CHARACTER.{key}", StringComparison.OrdinalIgnoreCase));
     }
 }

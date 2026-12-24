@@ -24,4 +24,44 @@ public sealed class InlineSynchronizationContext : SynchronizationContext
         }
         return count;
     }
+
+    /// <summary>
+    /// Pumps posted continuations until <paramref name="task"/> completes, preventing
+    /// single-threaded SynchronizationContext deadlocks from blocking .GetAwaiter().GetResult().
+    /// </summary>
+    public void Run(Task task, int maxIdleSpins = 10_000)
+    {
+        var prev = Current;
+        SetSynchronizationContext(this);
+        try
+        {
+            int idle = 0;
+            while (!task.IsCompleted)
+            {
+                if (Drain() > 0)
+                {
+                    idle = 0;
+                }
+                else
+                {
+                    idle++;
+                    if (idle > maxIdleSpins)
+                        throw new TimeoutException("InlineSynchronizationContext.Run timed out waiting for task completion.");
+                    Thread.Sleep(1);
+                }
+            }
+            Drain();
+            task.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            SetSynchronizationContext(prev);
+        }
+    }
+
+    public T Run<T>(Task<T> task, int maxIdleSpins = 10_000)
+    {
+        Run((Task)task, maxIdleSpins);
+        return task.GetAwaiter().GetResult();
+    }
 }

@@ -31,7 +31,34 @@ public sealed class BridgeHttpClient : IDisposable
         using var resp = await _http.PostAsync($"{_baseUrl}/decide", content, ct);
         if (!resp.IsSuccessStatusCode) return null;
         var body = await resp.Content.ReadAsStringAsync(ct);
-        return JsonSerializer.Deserialize<DecideResponse>(body);
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return null;
+            if (!doc.RootElement.TryGetProperty("action_index", out var idxProp) ||
+                idxProp.ValueKind != JsonValueKind.Number ||
+                !idxProp.TryGetInt32(out var actionIndex))
+                return null;
+
+            var label = doc.RootElement.TryGetProperty("action_label", out var lblProp) &&
+                        lblProp.ValueKind == JsonValueKind.String
+                ? lblProp.GetString() ?? ""
+                : "";
+            var stepDelayMs = doc.RootElement.TryGetProperty("step_delay_ms", out var delayProp) &&
+                              delayProp.ValueKind == JsonValueKind.Number &&
+                              delayProp.TryGetInt32(out var d)
+                ? d
+                : 0;
+            var paused = doc.RootElement.TryGetProperty("paused", out var pausedProp) &&
+                         pausedProp.ValueKind == JsonValueKind.True;
+
+            return new DecideResponse(actionIndex, label, stepDelayMs, paused);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     public void Dispose() => _http.Dispose();

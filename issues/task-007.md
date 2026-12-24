@@ -1,7 +1,7 @@
 ---
 id: task-007
 title: 对齐 C# Sts2Bridge 契约并修复 Headless/LiveMod/GodotStubs/setup.sh
-status: todo
+status: done
 depends_on: [task-002]
 category: bug
 spec: specs/v1-post-review-remediation.md

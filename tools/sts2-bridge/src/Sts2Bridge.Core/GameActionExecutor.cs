@@ -1,5 +1,6 @@
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Runs;
@@ -12,41 +13,95 @@ namespace Sts2Bridge.Core;
 /// </summary>
 public static class GameActionExecutor
 {
-    public static (bool Ok, string? Error) Execute(RunState runState, CandidateAction action) =>
-        ExecuteAsync(runState, action).GetAwaiter().GetResult();
+    public static (bool Ok, string? Error) Execute(
+        RunState runState,
+        CandidateAction action,
+        Action<Task>? pump = null)
+    {
+        var task = ExecuteAsync(runState, action);
+        if (pump != null)
+        {
+            pump(task);
+        }
+        return task.GetAwaiter().GetResult();
+    }
 
     public static async Task<(bool Ok, string? Error)> ExecuteAsync(RunState runState, CandidateAction action)
     {
+        if (runState.Players.Count == 0)
+            return (false, "RunState has no players");
+
         var player = runState.Players[0];
         var combat = CombatManager.Instance.IsInProgress ? CombatManager.Instance.DebugOnlyGetState() : null;
 
         switch (action.Kind)
         {
-            case "play_card":
+            case "PLAY_CARD":
             {
                 if (combat == null || player.PlayerCombatState == null)
                     return (false, "Not in combat");
-                var hand = player.PlayerCombatState.Hand.Cards;
-                var cardIdx = action.OptionIndex ?? -1;
+                var pcs = player.PlayerCombatState;
+                var hand = pcs.Hand.Cards;
+                var cardIdx = action.OptionIndex ?? ParseTrailingIndex(action.CardRef ?? action.SourceRef);
                 if (cardIdx < 0 || cardIdx >= hand.Count)
                     return (false, $"Invalid hand index: {cardIdx}");
                 var card = hand[cardIdx];
+                if (!string.IsNullOrEmpty(action.CardId) &&
+                    !string.Equals(card.Id.ToString(), action.CardId, StringComparison.Ordinal))
+                    return (false, $"Card mismatch at hand:{cardIdx}: expected {action.CardId}, found {card.Id}");
                 if (!card.CanPlay())
                     return (false, $"Card {card.Id} is not playable");
 
-                MegaCrit.Sts2.Core.Entities.Creatures.Creature? target = null;
-                if (card.TargetType == TargetType.AnyEnemy)
+                Creature? target = null;
+                switch (card.TargetType)
                 {
-                    var enemies = combat.Enemies.Where(e => e.IsAlive).ToList();
-                    var tIdx = ParseTrailingIndex(action.TargetRef);
-                    if (tIdx < 0 || tIdx >= enemies.Count)
-                        return (false, $"Invalid enemy target: {action.TargetRef}");
-                    target = enemies[tIdx];
+                    case TargetType.AnyEnemy:
+                    {
+                        var (resolved, err) = ResolveEnemyTarget(combat, action.TargetRef, action.TargetId);
+                        if (resolved == null) return (false, err);
+                        if (!card.CanPlayTargeting(resolved))
+                            return (false, $"Card {card.Id} cannot target {action.TargetRef}");
+                        target = resolved;
+                        break;
+                    }
+                    case TargetType.Osty:
+                    {
+                        var (resolved, err) = ResolvePetTarget(pcs, action.TargetRef, action.TargetId);
+                        if (resolved == null) return (false, err);
+                        if (!card.CanPlayTargeting(resolved))
+                            return (false, $"Card {card.Id} cannot target {action.TargetRef}");
+                        target = resolved;
+                        break;
+                    }
+                    case TargetType.AnyAlly:
+                    {
+                        if (string.Equals(action.TargetRef, "player", StringComparison.Ordinal))
+                        {
+                            target = player.Creature;
+                        }
+                        else
+                        {
+                            var (resolved, err) = ResolvePetTarget(pcs, action.TargetRef, action.TargetId);
+                            if (resolved == null) return (false, err);
+                            target = resolved;
+                        }
+                        if (!card.CanPlayTargeting(target))
+                            return (false, $"Card {card.Id} cannot target {action.TargetRef}");
+                        break;
+                    }
+                    case TargetType.AnyPlayer:
+                    {
+                        target = player.Creature;
+                        if (!card.CanPlayTargeting(target))
+                            return (false, $"Card {card.Id} cannot target player");
+                        break;
+                    }
                 }
+
                 RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(new PlayCardAction(card, target));
                 return (true, null);
             }
-            case "end_turn":
+            case "END_TURN":
             {
                 if (combat == null)
                     return (false, "Not in combat");
@@ -54,17 +109,99 @@ public static class GameActionExecutor
                     new EndPlayerTurnAction(player, combat.RoundNumber));
                 return (true, null);
             }
-            case "choose_map_node":
+            case "USE_POTION":
+            {
+                var slot = action.PotionSlot ?? ParseTrailingIndex(action.SourceRef);
+                if (slot < 0 || slot >= player.PotionSlots.Count)
+                    return (false, $"Invalid potion slot: {slot}");
+                var pot = player.PotionSlots[slot];
+                if (pot == null)
+                    return (false, $"Empty potion slot: {slot}");
+                if (!string.IsNullOrEmpty(action.CardId) &&
+                    !string.Equals(pot.Id.ToString(), action.CardId, StringComparison.Ordinal))
+                    return (false, $"Potion mismatch at slot {slot}: expected {action.CardId}, found {pot.Id}");
+
+                Creature? target = null;
+                if (pot.TargetType == TargetType.AnyEnemy)
+                {
+                    if (combat == null) return (false, "Not in combat");
+                    var (resolved, err) = ResolveEnemyTarget(combat, action.TargetRef, action.TargetId);
+                    if (resolved == null) return (false, err);
+                    target = resolved;
+                }
+                else if (pot.TargetType is TargetType.AnyPlayer or TargetType.AnyAlly or TargetType.Self)
+                {
+                    target = player.Creature;
+                }
+
+                RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(
+                    new UsePotionAction(pot, target, combat != null));
+                return (true, null);
+            }
+            case "DISCARD_POTION":
+            {
+                var slot = action.PotionSlot ?? ParseTrailingIndex(action.SourceRef);
+                if (slot < 0 || slot >= player.PotionSlots.Count)
+                    return (false, $"Invalid potion slot: {slot}");
+                var pot = player.PotionSlots[slot];
+                if (pot == null)
+                    return (false, $"Empty potion slot: {slot}");
+                if (!string.IsNullOrEmpty(action.CardId) &&
+                    !string.Equals(pot.Id.ToString(), action.CardId, StringComparison.Ordinal))
+                    return (false, $"Potion mismatch at slot {slot}: expected {action.CardId}, found {pot.Id}");
+
+                RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(
+                    new DiscardPotionGameAction(player, (uint)slot, combat != null));
+                return (true, null);
+            }
+            case "MOVE_TO_NODE":
             {
                 if (action.Coord is not { Length: 2 })
                     return (false, "Missing map coordinates");
-                var coord = new MapCoord { col = (byte)action.Coord[0], row = (byte)action.Coord[1] };
+                var coord = new MapCoord(action.Coord[0], action.Coord[1]);
                 await RunManager.Instance.EnterMapCoord(coord);
                 return (true, null);
             }
             default:
                 return (false, $"Unsupported action kind: {action.Kind}");
         }
+    }
+
+    private static (Creature? Target, string? Error) ResolveEnemyTarget(
+        CombatState combat,
+        string? targetRef,
+        string? expectedId)
+    {
+        if (string.IsNullOrEmpty(targetRef) || !targetRef.StartsWith("enemy:", StringComparison.Ordinal))
+            return (null, $"Invalid enemy target ref: {targetRef}");
+        var enemies = (combat.HittableEnemies ?? combat.Enemies).Where(e => e.IsAlive).ToList();
+        var tIdx = ParseTrailingIndex(targetRef);
+        if (tIdx < 0 || tIdx >= enemies.Count)
+            return (null, $"Invalid enemy target: {targetRef}");
+        var enemy = enemies[tIdx];
+        if (!string.IsNullOrEmpty(expectedId) &&
+            !string.Equals(enemy.Monster?.Id.ToString(), expectedId, StringComparison.Ordinal))
+            return (null, $"Enemy mismatch at {targetRef}: expected {expectedId}, found {enemy.Monster?.Id}");
+        return (enemy, null);
+    }
+
+    private static (Creature? Target, string? Error) ResolvePetTarget(
+        MegaCrit.Sts2.Core.Entities.Players.PlayerCombatState pcs,
+        string? targetRef,
+        string? expectedId)
+    {
+        if (string.IsNullOrEmpty(targetRef) || !targetRef.StartsWith("pet:", StringComparison.Ordinal))
+            return (null, $"Invalid pet target ref: {targetRef}");
+        var pIdx = ParseTrailingIndex(targetRef);
+        if (pcs.Pets == null || pIdx < 0 || pIdx >= pcs.Pets.Count)
+            return (null, $"Invalid pet target: {targetRef}");
+        var pet = pcs.Pets[pIdx];
+        if (!pet.IsAlive)
+            return (null, $"Pet target is not alive: {targetRef}");
+        if (!string.IsNullOrEmpty(expectedId) &&
+            !string.Equals(pet.Monster?.Id.ToString(), expectedId, StringComparison.Ordinal))
+            return (null, $"Pet mismatch at {targetRef}: expected {expectedId}, found {pet.Monster?.Id}");
+        return (pet, null);
     }
 
     private static int ParseTrailingIndex(string? r)

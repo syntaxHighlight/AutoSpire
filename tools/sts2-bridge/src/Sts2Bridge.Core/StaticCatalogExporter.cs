@@ -26,8 +26,9 @@ public static class StaticCatalogExporter
             var id = model.Id.ToString();
             switch (model)
             {
-                case CharacterModel:
-                    characters.Add(id);
+                case CharacterModel character:
+                    if (character.IsPlayable)
+                        characters.Add(id);
                     break;
                 case CardModel card:
                     cards[id] = new Dictionary<string, object?>

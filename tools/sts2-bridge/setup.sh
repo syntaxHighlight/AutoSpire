@@ -12,10 +12,14 @@ if [ ! -f "$GAME_DIR/sts2.dll" ]; then
 fi
 
 LIB_DIR="$SCRIPT_DIR/lib"
-mkdir -p "$LIB_DIR"
+mkdir -p -- "$LIB_DIR"
 
-DLLS=(
+REQUIRED_DLLS=(
   sts2.dll
+  0Harmony.dll
+)
+
+OPTIONAL_DLLS=(
   SmartFormat.dll
   SmartFormat.ZString.dll
   Sentry.dll
@@ -23,13 +27,20 @@ DLLS=(
   Steamworks.NET.dll
   MonoMod.Backports.dll
   MonoMod.ILHelpers.dll
-  0Harmony.dll
   System.IO.Hashing.dll
 )
 
-for dll in "${DLLS[@]}"; do
+for dll in "${REQUIRED_DLLS[@]}"; do
+  if [ ! -f "$GAME_DIR/$dll" ]; then
+    echo "Error: required DLL not found in $GAME_DIR: $dll" >&2
+    exit 1
+  fi
+  cp -f -- "$GAME_DIR/$dll" "$LIB_DIR/$dll"
+done
+
+for dll in "${OPTIONAL_DLLS[@]}"; do
   if [ -f "$GAME_DIR/$dll" ]; then
-    cp -f "$GAME_DIR/$dll" "$LIB_DIR/$dll"
+    cp -f -- "$GAME_DIR/$dll" "$LIB_DIR/$dll"
   fi
 done
 

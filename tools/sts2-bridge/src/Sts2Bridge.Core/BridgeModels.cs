@@ -16,8 +16,12 @@ public sealed record CandidateAction(
     [property: JsonPropertyName("index")] int Index,
     [property: JsonPropertyName("kind")] string Kind,
     [property: JsonPropertyName("label")] string Label,
+    [property: JsonPropertyName("source_ref")] string? SourceRef = null,
     [property: JsonPropertyName("card_ref")] string? CardRef = null,
     [property: JsonPropertyName("target_ref")] string? TargetRef = null,
+    [property: JsonPropertyName("map_node_ref")] string? MapNodeRef = null,
+    [property: JsonPropertyName("card_id")] string? CardId = null,
+    [property: JsonPropertyName("target_id")] string? TargetId = null,
     [property: JsonPropertyName("potion_slot")] int? PotionSlot = null,
     [property: JsonPropertyName("option_index")] int? OptionIndex = null,
     [property: JsonPropertyName("coord")] int[]? Coord = null
