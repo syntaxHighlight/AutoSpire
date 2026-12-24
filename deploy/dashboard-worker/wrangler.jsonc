@@ -3,7 +3,7 @@
   "name": "autospire-dashboard",
   "main": "src/index.mjs",
   "compatibility_date": "2026-12-17",
-  "workers_dev": false,
+  "workers_dev": true,
   "vars": {
     "AUTOSPIRE_STORAGE": "s3://autospire"
   },
