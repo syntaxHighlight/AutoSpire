@@ -161,7 +161,11 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .cfg-resizer::after { content: ''; width: 32px; height: 2px; border-radius: 99px; background: var(--border); transition: background 0.12s; }
 .cfg-resizer:hover::after, .cfg-resizer.dragging::after { background: var(--accent); }
 .cfg-panel { height: var(--cfg-h, 240px); min-height: 88px; max-height: 75%; flex: 0 0 auto; padding: 8px 12px 10px; overflow-y: auto; background: var(--bg-elev); }
-.cfg-title { font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: 0.4px; margin-bottom: 6px; }
+.cfg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.cfg-title { font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: 0.4px; }
+.cfg-dl-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font-size: 11px; cursor: pointer; transition: background 0.12s, border-color 0.12s; }
+.cfg-dl-btn:hover { background: var(--bg-hover); border-color: var(--accent-border); }
+.cfg-dl-btn svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .cfg-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; font-size: 11px; }
 .cfg-k { color: var(--muted); white-space: nowrap; }
 .cfg-v { color: var(--text); text-align: right; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -183,7 +187,7 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .icon-btn.spinning svg { animation: spin 0.75s linear infinite; }
 .status-pill { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .settings-wrap { position: relative; }
-.settings-popover { position: absolute; right: 0; top: calc(100% + 8px); width: 248px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; padding: 12px; box-shadow: var(--shadow); display: none; flex-direction: column; gap: 10px; z-index: 40; }
+.settings-popover { position: fixed; left: 12px; top: 52px; width: 256px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; padding: 12px; box-shadow: var(--shadow); display: none; flex-direction: column; gap: 10px; z-index: 50; }
 .settings-popover.open { display: flex; }
 .ctrl { display: flex; align-items: center; justify-content: space-between; gap: 8px; white-space: nowrap; font-size: 12px; color: var(--muted); }
 .ctrl-right { display: flex; align-items: center; gap: 6px; }
@@ -242,7 +246,13 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
   <aside class="sidebar" id="sidebar">
     <div class="brand">
       <h1><span class="dot-logo"></span>AutoSpire 面板</h1>
-      <div style="display:flex;gap:6px;align-items:center">
+      <div style="display:flex;gap:5px;align-items:center">
+        <button class="icon-btn" id="refreshBtn" title="立即刷新" aria-label="立即刷新">
+          <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        </button>
+        <button class="icon-btn" id="settingsBtn" title="显示与平滑设置" aria-label="显示与平滑设置">
+          <svg viewBox="0 0 24 24"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
+        </button>
         <button class="icon-btn" id="themeBtn" title="切换深浅色模式" aria-label="切换深浅色模式"></button>
         <button class="icon-btn mobile-close-btn" id="closeDrawerBtn" title="关闭实验列表" aria-label="关闭实验列表">
           <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -257,7 +267,13 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
     <div class="run-list" id="runList"></div>
     <div class="cfg-resizer" id="cfgResizer" style="display:none" title="拖动调整配置区高度"></div>
     <div class="cfg-panel" id="cfgPanel" style="display:none">
-      <div class="cfg-title">当前实验配置</div>
+      <div class="cfg-head">
+        <div class="cfg-title">当前实验配置</div>
+        <button class="cfg-dl-btn" id="downloadCkptBtn" style="display:none" title="下载当前实验检查点" aria-label="下载检查点">
+          <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>检查点</span>
+        </button>
+      </div>
       <div class="cfg-grid" id="cfgGrid"></div>
     </div>
   </aside>
@@ -273,57 +289,42 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
       </div>
       <div class="top-actions">
         <span id="statusText" class="status-pill"></span>
-        <button class="icon-btn" id="downloadCkptBtn" style="display:none" title="下载检查点" aria-label="下载检查点">
-          <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        </button>
         <button class="icon-btn warn" id="resetZoomBtn" style="display:none" title="重置图表缩放" aria-label="重置图表缩放">
           <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
         </button>
-        <button class="icon-btn" id="refreshBtn" title="立即刷新" aria-label="立即刷新">
-          <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-        </button>
-        <div class="settings-wrap">
-          <button class="icon-btn" id="settingsBtn" title="显示与平滑设置" aria-label="显示与平滑设置">
-            <svg viewBox="0 0 24 24"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
-          </button>
-          <div class="settings-popover" id="settingsPopover">
-            <label class="ctrl">平滑
-              <span class="ctrl-right"><input id="smoothSlider" type="range" min="0" max="0.95" step="0.05" value="0.60"><span class="val-num" id="smoothVal">0.60</span></span>
-            </label>
-            <label class="ctrl">原始轨迹
-              <select id="rawTraceSelect" title="多曲线背景原始轨迹显示策略">
-                <option value="auto" selected>自动 (≤2条)</option>
-                <option value="always">始终显示</option>
-                <option value="off">关闭</option>
-              </select>
-            </label>
-            <label class="ctrl">列数
-              <select id="colsSelect" title="每行图表列数">
-                <option value="auto" selected>自动</option>
-                <option value="1">1列</option>
-                <option value="2">2列</option>
-                <option value="3">3列</option>
-              </select>
-            </label>
-            <label class="ctrl">高度
-              <select id="heightSelect" title="单图高度">
-                <option value="210">紧凑</option>
-                <option value="250" selected>标准</option>
-                <option value="330">宽大</option>
-              </select>
-            </label>
-            <label class="ctrl">自动刷新
-              <select id="pollSelect">
-                <option value="5000" selected>5s</option>
-                <option value="15000">15s</option>
-                <option value="30000">30s</option>
-                <option value="0">暂停</option>
-              </select>
-            </label>
-          </div>
-        </div>
       </div>
     </header>
+    <div class="settings-popover" id="settingsPopover">
+      <label class="ctrl">平滑
+        <span class="ctrl-right"><input id="smoothSlider" type="range" min="0" max="0.95" step="0.05" value="0.60"><span class="val-num" id="smoothVal">0.60</span></span>
+      </label>
+      <label class="ctrl" title="曲线数不超过该阈值时显示原始轨迹（0=关，9=全部）">原始轨迹
+        <span class="ctrl-right"><input id="rawTraceSlider" type="range" min="0" max="9" step="1" value="2"><span class="val-num" id="rawTraceVal">≤2</span></span>
+      </label>
+      <label class="ctrl">列数
+        <select id="colsSelect" title="每行图表列数">
+          <option value="auto" selected>自动</option>
+          <option value="1">1列</option>
+          <option value="2">2列</option>
+          <option value="3">3列</option>
+        </select>
+      </label>
+      <label class="ctrl">高度
+        <select id="heightSelect" title="单图高度">
+          <option value="210">紧凑</option>
+          <option value="250" selected>标准</option>
+          <option value="330">宽大</option>
+        </select>
+      </label>
+      <label class="ctrl">自动刷新
+        <select id="pollSelect">
+          <option value="5000" selected>5s</option>
+          <option value="15000">15s</option>
+          <option value="30000">30s</option>
+          <option value="0">暂停</option>
+        </select>
+      </label>
+    </div>
     <div class="content" id="content">
       <div class="kpi-strip" id="kpiStrip"></div>
       <div id="benchTableWrap"></div>
@@ -470,7 +471,10 @@ const state = {
   seriesByRun: {},
   tab: 'overview',
   smoothing: 0.60,
-  rawTraceMode: localStorage.getItem('autospire.rawTraceMode') || 'auto',
+  rawTraceMax: (() => {
+    const saved = parseInt(localStorage.getItem('autospire.rawTraceMax') ?? '2', 10);
+    return Number.isFinite(saved) ? Math.max(0, Math.min(9, saved)) : 2;
+  })(),
   search: '',
   cols: localStorage.getItem('autospire.cols') || 'auto',
   chartHeight: parseInt(localStorage.getItem('autospire.chartHeight') || '250', 10),
@@ -887,7 +891,7 @@ function disposeCharts() {
 }
 
 function computeChartDataSig(spec, series, theme, isMobile, widthBucket = 0) {
-  const parts = [spec.id, theme, isMobile ? 1 : 0, widthBucket, state.smoothing, state.rawTraceMode, state.selected.join(',')];
+  const parts = [spec.id, theme, isMobile ? 1 : 0, widthBucket, state.smoothing, state.rawTraceMax, state.selected.join(',')];
   for (const s of series) {
     const n = s.xs ? s.xs.length : 0;
     let sumX = 0, sumY = 0, finiteCount = 0, lastFiniteY = '';
@@ -942,9 +946,7 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
   const [textCol, mutedCol, gridCol, borderCol, tipBg] =
     ['--text', '--muted', '--grid', '--border', '--tooltip-bg'].map(resolveCssColor);
   const alpha = spec.smoothable === false ? 0 : state.smoothing;
-  const showRaw = alpha > 0 && (
-    state.rawTraceMode === 'always' || (state.rawTraceMode === 'auto' && series.length <= 2)
-  );
+  const showRaw = alpha > 0 && (state.rawTraceMax >= 9 || series.length <= state.rawTraceMax);
 
   const ecSeries = [];
   const legendNames = [];
@@ -1726,6 +1728,13 @@ settingsBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   const open = settingsPopover.classList.toggle('open');
   settingsBtn.classList.toggle('active', open);
+  if (open && settingsBtn.getBoundingClientRect) {
+    const rect = settingsBtn.getBoundingClientRect();
+    const popW = 256;
+    const vw = typeof window.innerWidth === 'number' ? window.innerWidth : 1280;
+    settingsPopover.style.top = Math.round(rect.bottom + 8) + 'px';
+    settingsPopover.style.left = Math.max(8, Math.min(Math.round(rect.left), vw - popW - 8)) + 'px';
+  }
 });
 document.addEventListener('click', (e) => {
   if (!settingsPopover.contains(e.target) && e.target !== settingsBtn) {
@@ -1742,11 +1751,19 @@ document.getElementById('smoothSlider').addEventListener('input', (e) => {
   document.getElementById('smoothVal').textContent = state.smoothing.toFixed(2);
   renderCharts();
 });
-const rawTraceSelect = document.getElementById('rawTraceSelect');
-rawTraceSelect.value = state.rawTraceMode;
-rawTraceSelect.addEventListener('change', (e) => {
-  state.rawTraceMode = e.target.value;
-  localStorage.setItem('autospire.rawTraceMode', state.rawTraceMode);
+function fmtRawTraceMax(v) {
+  if (v <= 0) return '关';
+  if (v >= 9) return '全部';
+  return '≤' + v;
+}
+const rawTraceSlider = document.getElementById('rawTraceSlider');
+const rawTraceVal = document.getElementById('rawTraceVal');
+rawTraceSlider.value = String(state.rawTraceMax);
+rawTraceVal.textContent = fmtRawTraceMax(state.rawTraceMax);
+rawTraceSlider.addEventListener('input', (e) => {
+  state.rawTraceMax = parseInt(e.target.value, 10) || 0;
+  rawTraceVal.textContent = fmtRawTraceMax(state.rawTraceMax);
+  localStorage.setItem('autospire.rawTraceMax', String(state.rawTraceMax));
   renderCharts();
 });
 function ensureCkptModal() {
