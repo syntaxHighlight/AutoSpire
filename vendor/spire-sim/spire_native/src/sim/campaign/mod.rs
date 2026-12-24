@@ -427,17 +427,7 @@ impl Campaign {
                     let first = &rs.pending_deck_transforms[0];
                     rs.pending_deck_transforms
                         .iter()
-                        .enumerate()
-                        .take_while(|(n, next)| {
-                            if *next == first {
-                                return true;
-                            }
-                            let mut same_batch = first.clone();
-                            same_batch.event_stream_roll = first
-                                .event_stream_roll
-                                .map(|(event, skip)| (event, skip + *n as u32));
-                            **next == same_batch
-                        })
+                        .take_while(|next| first.same_select(next))
                         .count()
                 }
                 RunAction::UpgradeDeckCard { .. } => rs.pending_deck_upgrades as usize,
@@ -555,7 +545,7 @@ impl Campaign {
         let rs = &self.game.run_state;
         match action {
             RunAction::RemoveDeckCard { .. } => rs.removal_offer_order(),
-            RunAction::TransformDeckCard { .. } => self.game.transform_eligible_deck_indices(),
+            RunAction::TransformDeckCard { .. } => self.game.transform_pick_deck_indices(),
             RunAction::EnchantDeckCard { .. } => self.game.enchant_eligible_deck_indices(),
             RunAction::UpgradeDeckCard { .. } => rs
                 .master_deck
@@ -600,16 +590,9 @@ impl Campaign {
         {
             choices = offers;
         }
-        for (n, &original) in choices.iter().enumerate() {
-            let shifts = matches!(
-                kind,
-                RunAction::RemoveDeckCard { .. } | RunAction::TransformDeckCard { .. }
-            );
-            let current = if shifts {
-                original - choices[..n].iter().filter(|&&old| old < original).count()
-            } else {
-                original
-            };
+        let mut remaining = choices;
+        while !remaining.is_empty() {
+            let current = remaining.remove(0);
             let idx = self
                 .deck_indices(kind)
                 .iter()
@@ -622,7 +605,19 @@ impl Campaign {
                 RunAction::UpgradeDeckCard { .. } => RunAction::UpgradeDeckCard { idx },
                 _ => return Err("Invalid pending deck operation".into()),
             };
+            let picked_before = self.game.run_state.deck_select_picked.len();
             self.apply_rule(cmd)?;
+            let immediate_removal = matches!(
+                kind,
+                RunAction::RemoveDeckCard { .. } | RunAction::TransformDeckCard { .. }
+            ) && self.game.run_state.deck_select_picked.len() == picked_before;
+            if immediate_removal {
+                for pending in &mut remaining {
+                    if *pending > current {
+                        *pending -= 1;
+                    }
+                }
+            }
         }
         if partial_choice && self.game.run_state.pending_deck_enchants.first() == batch.as_ref() {
             self.game.decline_optional_deck_enchants();
@@ -799,7 +794,7 @@ impl Campaign {
             }
             Some(RunAction::TransformDeckCard { idx }) => self
                 .game
-                .transform_eligible_deck_indices()
+                .transform_pick_deck_indices()
                 .get(idx)
                 .copied(),
             Some(RunAction::ShopRemoveCard { deck_idx }) => Some(deck_idx),
@@ -1235,5 +1230,62 @@ mod confirm_grant_test {
         c.advance(reroll_idx)
             .expect("RerollReward must advance cleanly without InvalidForPhase");
         assert!(!c.game.card_reward_options().is_empty());
+    }
+
+    #[test]
+    fn campaign_deferred_multi_transform_with_gap_confirms_without_losing_indices() {
+        use sts2_core::runstate::PendingDeckTransform;
+
+        init_registries();
+        for pick_order in [[0usize, 2usize], [3usize, 0usize]] {
+            let mut c =
+                Campaign::reset("CHARACTER.IRONCLAD", "multi-transform-gap", 0).expect("campaign");
+            while c.game.phase() != Phase::MapChoice {
+                c.advance(0).expect("advance to map");
+            }
+            // Deck layout with an ineligible non-Basic card at index 1 creating a gap:
+            // eligible basic indices = [0, 2, 3].
+            c.game.run_state.master_deck = vec![
+                mk_card(9601, CardId::StrikeIronclad),
+                mk_card(9602, CardId::Anger),
+                mk_card(9603, CardId::DefendIronclad),
+                mk_card(9604, CardId::Bash),
+            ];
+            let entry = PendingDeckTransform {
+                basic_only: true,
+                fixed_target: Some(mk_card(9699, CardId::PommelStrike)),
+                event_stream_roll: None,
+                post_hp_loss: 0,
+                upgrade: false,
+            };
+            c.game.run_state.pending_deck_transforms = vec![entry.clone(), entry];
+            *c.cached_candidates.borrow_mut() = None;
+
+            for target_deck_idx in pick_order {
+                let idx = c
+                    .candidates()
+                    .iter()
+                    .position(|a| matches!(a, Candidate::DeckPick(_, d) if *d == target_deck_idx))
+                    .expect("expected DeckPick candidate");
+                c.advance(idx).expect("pick deck card");
+            }
+            let confirm_idx = c
+                .candidates()
+                .iter()
+                .position(|a| matches!(a, Candidate::ConfirmDeck))
+                .expect("expected ConfirmDeck");
+            c.advance(confirm_idx)
+                .expect("deferred pick-2 transform with gap must confirm cleanly");
+            assert!(c.game.run_state.pending_deck_transforms.is_empty());
+            assert!(c.game.run_state.deck_select_picked.is_empty());
+            let transformed_count = c
+                .game
+                .run_state
+                .master_deck
+                .iter()
+                .filter(|card| card.card_id == CardId::PommelStrike)
+                .count();
+            assert_eq!(transformed_count, 2);
+        }
     }
 }
