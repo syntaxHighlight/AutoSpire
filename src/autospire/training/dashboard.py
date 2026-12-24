@@ -11,7 +11,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
 
@@ -96,6 +96,7 @@ class RunStore:
                 self._runs[run_id] = cache
             cache.refresh()
             model_cfg = cache.model_configuration
+            config = dict(cache.config)
             run_dir = path.parent
         reflected_path = run_dir / "model-graph.json"
         if reflected_path.is_file():
@@ -114,8 +115,31 @@ class RunStore:
                     model_cfg = None
         if model_cfg is None:
             return None
+        vocab_sizes: tuple[int, int] | None = None
+        ckpt_dir = run_dir / "checkpoints"
+        if ckpt_dir.is_dir():
+            rounds = sorted(
+                (p for p in ckpt_dir.iterdir() if p.is_dir() and p.name.startswith("round-")),
+                key=lambda p: int(p.name[6:]) if p.name[6:].isdigit() else -1,
+                reverse=True,
+            )
+            for rdir in rounds:
+                manifest_path = rdir / "checkpoint.json"
+                if manifest_path.is_file():
+                    try:
+                        from autospire.representation.preview import preview_vocabulary_sizes
+
+                        vocab_sizes = preview_vocabulary_sizes(rdir, include_critic=True)
+                        break
+                    except (OSError, ValueError):
+                        pass
+        if vocab_sizes is None:
+            ts = config.get("vocabulary_size")
+            mc = config.get("critic_move_count")
+            if type(ts) is int and ts >= 1 and type(mc) is int and mc >= 0:
+                vocab_sizes = (ts, mc)
         try:
-            return render_model_graph_bytes(model_cfg, run_id)
+            return render_model_graph_bytes(model_cfg, run_id, vocabulary_sizes=vocab_sizes)
         except ValueError:
             return None
 
@@ -137,7 +161,7 @@ def dispatch_get(store: RunStore, raw_path: str) -> tuple[HTTPStatus, str, bytes
         return HTTPStatus.OK, "application/json; charset=utf-8", DASHBOARD_CONFIG_PATH.read_bytes()
     if parsed.path == "/api/runs":
         payload = {"root": str(store.root), "server_time": time.time(), "runs": store.list_runs()}
-        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         return HTTPStatus.OK, "application/json; charset=utf-8", body
     if parsed.path == "/api/series":
         qs = parse_qs(parsed.query)
@@ -151,22 +175,23 @@ def dispatch_get(store: RunStore, raw_path: str) -> tuple[HTTPStatus, str, bytes
             except ValueError:
                 max_points = 1500
         payload = {"series": store.get_series(run_ids, max_points=max_points)}
-        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         return HTTPStatus.OK, "application/json; charset=utf-8", body
     if parsed.path.startswith("/api/model-preview/") and parsed.path.endswith(".json"):
-        run_id = parsed.path[len("/api/model-preview/"):-len(".json")]
+        run_id = unquote(parsed.path[len("/api/model-preview/"):-len(".json")])
         preview = store.get_model_preview(run_id) if run_id and ".." not in run_id else None
         if preview is None:
-            body = json.dumps({"error": "Model preview not available"}, separators=(",", ":")).encode("utf-8")
+            body = json.dumps({"error": "Model preview not available"}, separators=(",", ":"), allow_nan=False).encode("utf-8")
             return HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", body
         return HTTPStatus.OK, "application/json; charset=utf-8", preview
     if parsed.path == "/api/checkpoints" or parsed.path == "/api/checkpoint-file":
         body = json.dumps(
             {"error": "Checkpoint download is available on S3/R2 dashboard deployments"},
             separators=(",", ":"),
+            allow_nan=False,
         ).encode("utf-8")
         return HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", body
-    body = json.dumps({"error": "Not found"}, separators=(",", ":")).encode("utf-8")
+    body = json.dumps({"error": "Not found"}, separators=(",", ":"), allow_nan=False).encode("utf-8")
     return HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", body
 
 

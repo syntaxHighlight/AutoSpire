@@ -600,7 +600,7 @@ function buildChartSeries(spec) {
           label: multiRun ? `${ch} · ${runId}` : ch,
           xs: isEval ? bag[ch].steps : data.round_steps,
           ys,
-          color: multiRun ? baseColor : (CHAR_COLORS[ch] || baseColor),
+          color: multiRun ? baseColor : (Object.hasOwn(CHAR_COLORS, ch) ? CHAR_COLORS[ch] : baseColor),
           ...(isEval ? { points: true } : {}),
         });
       }
@@ -729,12 +729,11 @@ function renderConfigPanel() {
   const resizer = document.getElementById('cfgResizer');
   const grid = document.getElementById('cfgGrid');
   const primary = state.runs.find(r => r.id === state.selected[0]);
-  const cfgSig = primary && primary.config && Object.keys(primary.config).length
-    ? primary.id + ':' + JSON.stringify(primary.config)
-    : '';
+  const hasCfg = !!(primary && primary.config && Object.keys(primary.config).length);
+  const cfgSig = primary ? primary.id + ':' + JSON.stringify(primary.config || {}) : '';
   if (cfgSig === state.lastCfgSig) return;
   state.lastCfgSig = cfgSig;
-  if (!cfgSig) {
+  if (!primary) {
     panel.style.display = 'none';
     if (resizer) resizer.style.display = 'none';
     return;
@@ -742,6 +741,11 @@ function renderConfigPanel() {
   const prevTop = panel.scrollTop;
   panel.style.display = 'block';
   if (resizer) resizer.style.display = 'flex';
+  if (!hasCfg) {
+    grid.innerHTML = '<div style="font-size:11px;color:var(--muted);padding:4px 0">暂无配置元数据</div>';
+    syncSidePanelTabs();
+    return;
+  }
   const c = primary.config;
   const fmtCfgVal = (v) => {
     if (Array.isArray(v)) return v.join(', ');
@@ -875,7 +879,7 @@ function renderEvalTable() {
     if (map && Object.keys(map).length) {
       const rowsHtml = sortedChars(map).map(ch => {
         const e = map[ch];
-        const col = CHAR_COLORS[ch] || 'var(--accent)';
+        const col = Object.hasOwn(CHAR_COLORS, ch) ? CHAR_COLORS[ch] : 'var(--accent)';
         return `<tr>
           <td><span class="char-pill"><span class="char-dot" style="background:${col}"></span>${esc(ch)}</span></td>
           <td>R${esc(e.round)}</td><td>A${esc(e.ascension)}</td>
@@ -1176,7 +1180,7 @@ function getEffectiveCharts() {
     const slash = key.indexOf('/');
     const prefix = slash > 0 ? key.slice(0, slash) : '';
     const suffix = slash > 0 ? key.slice(slash + 1) : key;
-    const tab = validTabs.has(prefix) ? prefix : 'sys';
+    const tab = validTabs.has(prefix) ? prefix : (prefix === 'by_progress' ? 'critic' : 'sys');
     const title = METRIC_LABELS[key] || METRIC_LABELS[suffix] || suffix;
     const spec = { id: 'auto:' + key, tab, title, kind: 'round', key, fmt: 'num4' };
     for (const rule of FORMAT_RULES) {
@@ -1627,11 +1631,25 @@ function mountModelGraph(graph) {
   `;
   const fitWrap = host.querySelector('#modelDagFit');
   const dagInner = host.querySelector('#modelDagInner');
-  if (fitWrap && dagInner && fitWrap.clientWidth > 0 && canvasW > fitWrap.clientWidth) {
-    const scale = Math.max(0.45, fitWrap.clientWidth / canvasW);
-    dagInner.style.transform = `scale(${scale.toFixed(4)})`;
-    fitWrap.style.height = Math.ceil(canvasH * scale) + 'px';
-  }
+  const applyDagScale = () => {
+    if (!fitWrap || !dagInner) return;
+    const availW = fitWrap.clientWidth;
+    if (availW > 0 && canvasW > availW) {
+      const scale = Math.max(0.45, availW / canvasW);
+      dagInner.style.transform = `scale(${scale.toFixed(4)})`;
+      fitWrap.style.height = Math.ceil(canvasH * scale) + 'px';
+      fitWrap.style.overflowX = canvasW * scale > availW + 1 ? 'auto' : 'hidden';
+    } else {
+      dagInner.style.transform = '';
+      fitWrap.style.height = canvasH + 'px';
+      fitWrap.style.overflowX = 'hidden';
+    }
+  };
+  applyDagScale();
+  if (window._dagResizeCleanup) window._dagResizeCleanup();
+  const onDagResize = () => applyDagScale();
+  window.addEventListener('resize', onDagResize);
+  window._dagResizeCleanup = () => window.removeEventListener('resize', onDagResize);
   for (const btn of host.querySelectorAll('.model-node')) {
     btn.addEventListener('click', () => {
       _selectedModelNode = parseInt(btn.getAttribute('data-node-idx'), 10) || 0;
@@ -2097,6 +2115,7 @@ loadDashboardConfig().then(async () => {
     if (match) {
       state.selected = [match.id];
       renderSidebar();
+      await fetchSeriesAndRender();
     }
     state.sideTab = 'ckpt';
     syncSidePanelTabs(true);

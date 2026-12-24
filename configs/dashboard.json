@@ -155,7 +155,8 @@
     ["critic", "critic_mae", "预测平均绝对误差", "num4"]
   ],
   "progress_charts": [
-    { "id": "ev_progress", "tab": "critic", "title": "按决策前进度分组的 Critic EV", "kind": "by_progress", "field": "critic_explained_variance", "fmt": "num3" }
+    { "id": "ev_progress", "tab": "critic", "title": "按决策前进度分组的 Critic EV", "kind": "by_progress", "field": "critic_explained_variance", "fmt": "num3" },
+    { "id": "cnt_progress", "tab": "critic", "title": "按决策前进度分组的 Critic 样本数", "kind": "by_progress", "field": "critic_count", "fmt": "int", "y_min": 0, "smoothable": false }
   ],
   "config_labels": {
     "async_pipeline_lag": "异步流水线 Lag",

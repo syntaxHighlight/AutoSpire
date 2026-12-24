@@ -616,3 +616,72 @@ def test_dashboard_imports_without_ruamel() -> None:
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+def test_task005_run_metrics_and_dashboard_edge_cases(tmp_path: Path) -> None:
+    from autospire.storage import StorageError
+    from autospire.training.dashboard import RunStore, dispatch_get
+    from autospire.training.dashboard_publish import DashboardPublisher, publish_model_preview_from_remote
+    from autospire.training.run_metrics import RunCache, _downsample_indices
+
+    # 1. _downsample_indices with max_points == 2 must not ZeroDivisionError
+    assert _downsample_indices(5, 2, [1.0, 2.0, 3.0, 4.0, 5.0]) == [0, 4]
+
+    # 2. _ingest_started sanitizes NaN/Inf and series_payload guards sparse round_metrics
+    events = tmp_path / "run with space" / "events.jsonl"
+    _write_events(events, [
+        {"type": "rloo_started", "rounds": 10, "bad_nan": float("nan"), "bad_inf": float("inf"), "ok_lr": 1e-4},
+    ])
+    cache = RunCache(run_id="run with space", path=events)
+    assert cache.refresh()
+    assert "bad_nan" not in cache.config
+    assert "bad_inf" not in cache.config
+    assert cache.config["ok_lr"] == pytest.approx(1e-4)
+    cache.seed_from_snapshot({"round_steps": [1, 2, 3], "round_metrics": {"core/mean_floors": [5.0]}})
+    series = cache.series_payload(max_points=None)
+    assert series["round_metrics"]["core/mean_floors"] == [5.0, None, None]
+
+    # 3. URL-decoded run_id on /api/model-preview/<run>.json
+    (events.parent / "model-graph.json").write_text('{"modules":[]}', encoding="utf-8")
+    store = RunStore(tmp_path)
+    status, _, body = dispatch_get(store, "/api/model-preview/run%20with%20space.json")
+    assert status == HTTPStatus.OK
+    assert body == b'{"modules":[]}'
+
+    # 4. publish_model_preview_from_remote uses list_prefixes
+    uploaded: dict[str, bytes] = {}
+
+    class _FakeBackend:
+        def read_bytes_optional(self, key: str) -> bytes | None:
+            if key == "experiments/E1/checkpoints/model.json":
+                return json.dumps({
+                    "width": 64, "heads": 2, "sceneLayers": "A|B",
+                    "critic": {"layers": 1, "hlGaussSigmaRatio": 1.25},
+                }).encode("utf-8")
+            if key == "experiments/E1/checkpoints/round-12/checkpoint.json":
+                return json.dumps({"vocabulary": {"tableSize": 100, "criticMoveCount": 12}}).encode("utf-8")
+            return None
+
+        def list_prefixes(self, prefix: str) -> list[str]:
+            assert prefix == "experiments/E1/checkpoints"
+            return ["round-4", "round-12"]
+
+        def upload_bytes(self, data: bytes, key: str) -> None:
+            uploaded[key] = data
+
+    assert publish_model_preview_from_remote(_FakeBackend(), "E1") is True  # ty: ignore[invalid-argument-type]
+    assert "dashboard/models/E1.json" in uploaded
+
+    # 5. DashboardPublisher.close() fallback catches StorageError when thread was never started
+    class _FailingBackend:
+        def target(self, rel: str) -> str:
+            return f"s3://bucket/{rel}"
+
+        def read_bytes_optional(self, _key: str) -> bytes | None:
+            return None
+
+        def upload_json(self, _data: object, _key: str, *, gzip_compress: bool = False) -> None:
+            raise StorageError("transient upload failure")
+
+    pub = DashboardPublisher(_FailingBackend(), "E1", "r1", events.parent, seed_existing=False)  # ty: ignore[invalid-argument-type]
+    pub.close()  # must not raise

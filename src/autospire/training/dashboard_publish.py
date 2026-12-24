@@ -7,6 +7,7 @@ import json
 import sys
 import threading
 import time
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -38,19 +39,17 @@ def publish_model_preview_from_remote(backend: S3Backend, experiment: str) -> bo
     if not isinstance(model_cfg, dict):
         return False
     vocab_sizes: tuple[int, int] | None = None
-    keys = backend.list_files(f"experiments/{experiment}/checkpoints/")
+    prefixes = backend.list_prefixes(f"experiments/{experiment}/checkpoints")
     ckpt_rounds: list[tuple[int, str]] = []
-    for k in keys:
-        if k.endswith("/checkpoint.json"):
-            parts = k.split("/")
-            for part in parts:
-                if part.startswith("round-") and part[6:].isdigit():
-                    ckpt_rounds.append((int(part[6:]), k))
-                    break
+    for round_dir in prefixes:
+        if round_dir.startswith("round-") and round_dir[6:].isdigit():
+            ckpt_rounds.append((int(round_dir[6:]), f"experiments/{experiment}/checkpoints/{round_dir}/checkpoint.json"))
     if ckpt_rounds:
         ckpt_rounds.sort(reverse=True)
-        raw_ckpt = backend.read_bytes_optional(ckpt_rounds[0][1])
-        if raw_ckpt is not None:
+        for _, ckpt_key in ckpt_rounds:
+            raw_ckpt = backend.read_bytes_optional(ckpt_key)
+            if raw_ckpt is None:
+                continue
             manifest = json.loads(raw_ckpt.decode("utf-8"))
             vocab = manifest.get("vocabulary") if isinstance(manifest, dict) else None
             if isinstance(vocab, dict):
@@ -58,6 +57,7 @@ def publish_model_preview_from_remote(backend: S3Backend, experiment: str) -> bo
                 mc = vocab.get("criticMoveCount")
                 if type(ts) is int and ts >= 1 and type(mc) is int and mc >= 0:
                     vocab_sizes = (ts, mc)
+                    break
     payload = render_model_graph_bytes(model_cfg, experiment, vocabulary_sizes=vocab_sizes)
     key = dashboard_run_key(experiment)
     backend.upload_bytes(payload, f"dashboard/models/{key}.json")
@@ -175,7 +175,10 @@ class DashboardPublisher:
             self._thread.join(timeout=60.0)
             self._thread = None
         else:
-            self._publish_once()
+            try:
+                self._publish_once()
+            except (OSError, StorageError, ValueError) as error:
+                print(f"[storage] dashboard snapshot upload failed: {error}", file=sys.stderr, flush=True)
 
     def _loop(self) -> None:
         while True:
@@ -235,7 +238,7 @@ class DashboardPublisher:
                         prior_meta = json.loads(raw_meta.decode("utf-8"))
                     if isinstance(prior_series, dict):
                         cache.seed_from_snapshot(prior_series, prior_meta if isinstance(prior_meta, dict) else None)
-                except (ValueError, KeyError, gzip.BadGzipFile, EOFError):
+                except (ValueError, KeyError, TypeError, gzip.BadGzipFile, zlib.error, EOFError):
                     pass
             self._cache = cache
         if not self._cache.refresh():
@@ -247,6 +250,8 @@ class DashboardPublisher:
             tuple(sorted(self._cache.archive_stats.items())),
         )
         if stamp == self._last_published_stamp:
+            if not self._model_preview_uploaded:
+                self._try_upload_model_preview()
             return
         now = time.time()
         summary = self._cache.summary_payload(now)

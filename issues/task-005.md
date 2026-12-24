@@ -1,7 +1,7 @@
 ---
 id: task-005
 title: 加固 Cloudflare Dashboard Worker JWT 鉴权并修复本地/远端面板与文档
-status: todo
+status: done
 depends_on: []
 category: bug
 spec: specs/v1-post-review-remediation.md

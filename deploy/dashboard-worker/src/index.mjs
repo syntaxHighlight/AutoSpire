@@ -1,8 +1,10 @@
 const MIN_ACTIVE_WINDOW_SECONDS = 900;
 const SAFE_RUN_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const SAFE_CHECKPOINT_FILE = /^(?:model\.json|training\.json|round-\d+\/(?:checkpoint\.json|model\.pt|optimizer\.pt))$/;
-const SAFE_ARCHIVE_FILE = /^runs\/[a-zA-Z0-9._-]+\/events\.jsonl\.gz$/;
+const SAFE_ARCHIVE_FILE = /^runs\/[a-zA-Z0-9][a-zA-Z0-9._-]*\/events\.jsonl\.gz$/;
 const INFERENCE_FILES = new Set(["model.pt", "checkpoint.json", "model.json"]);
+const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
+const jwksCache = new Map();
 
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -30,16 +32,117 @@ function activeWindowSeconds(meta) {
   return Math.max(MIN_ACTIVE_WINDOW_SECONDS, cadence * 2.5);
 }
 
-function requireCheckpointAccess(request, env) {
+function base64UrlDecode(str) {
+  const normalized = str.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4));
+  const binary = atob(normalized + pad);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function decodeJwtJson(part) {
+  return JSON.parse(new TextDecoder().decode(base64UrlDecode(part)));
+}
+
+async function fetchJwksKeys(teamDomain, forceRefresh = false) {
+  const now = Date.now();
+  const cached = jwksCache.get(teamDomain);
+  if (!forceRefresh && cached && now - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
+    return cached.keys;
+  }
+  const resp = await fetch(`https://${teamDomain}/cdn-cgi/access/certs`, {
+    headers: { accept: "application/json" },
+  });
+  if (!resp.ok) {
+    throw new Error(`JWKS fetch failed: ${resp.status}`);
+  }
+  const body = await resp.json();
+  const keys = new Map();
+  if (Array.isArray(body?.keys)) {
+    for (const jwk of body.keys) {
+      if (jwk?.kty !== "RSA" || typeof jwk.kid !== "string" || !jwk.kid) continue;
+      try {
+        const cryptoKey = await crypto.subtle.importKey(
+          "jwk",
+          jwk,
+          { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+          false,
+          ["verify"],
+        );
+        keys.set(jwk.kid, cryptoKey);
+      } catch {
+        // Ignore malformed JWK entries
+      }
+    }
+  }
+  jwksCache.set(teamDomain, { keys, fetchedAt: now });
+  return keys;
+}
+
+async function verifyAccessJwt(token, teamDomain, expectedAud) {
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts.some((p) => !p)) return false;
+  const [headerB64, payloadB64, sigB64] = parts;
+  let header;
+  let payload;
+  let signature;
+  try {
+    header = decodeJwtJson(headerB64);
+    payload = decodeJwtJson(payloadB64);
+    signature = base64UrlDecode(sigB64);
+  } catch {
+    return false;
+  }
+  if (header?.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) {
+    return false;
+  }
+  const expectedIssuer = `https://${teamDomain}`;
+  if (payload?.iss !== expectedIssuer) return false;
+  const audMatch = Array.isArray(payload.aud)
+    ? payload.aud.includes(expectedAud)
+    : payload.aud === expectedAud;
+  if (!audMatch) return false;
+  const now = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== "number" || payload.exp <= now) return false;
+  if (payload.nbf !== undefined && (typeof payload.nbf !== "number" || payload.nbf > now)) {
+    return false;
+  }
+  try {
+    let keys = await fetchJwksKeys(teamDomain, false);
+    let key = keys.get(header.kid);
+    if (!key) {
+      keys = await fetchJwksKeys(teamDomain, true);
+      key = keys.get(header.kid);
+    }
+    if (!key) return false;
+    const signedData = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+    return await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, signature, signedData);
+  } catch {
+    return false;
+  }
+}
+
+async function requireCheckpointAccess(request, env) {
   if (env.ALLOW_UNAUTHENTICATED_CHECKPOINT_DOWNLOAD === "true") {
     return null;
   }
-  const email = request.headers.get("cf-access-authenticated-user-email");
-  const jwt = request.headers.get("cf-access-jwt-assertion");
-  if (email || jwt) {
-    return null;
+  const teamDomain = env.CF_ACCESS_TEAM_DOMAIN?.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  const expectedAud = env.CF_ACCESS_AUD?.trim();
+  if (!teamDomain || !expectedAud) {
+    return jsonResponse({ error: "Cloudflare Access authentication required" }, 401);
   }
-  return jsonResponse({ error: "Cloudflare Access authentication required" }, 401);
+  const jwt = request.headers.get("cf-access-jwt-assertion")?.trim();
+  if (!jwt) {
+    return jsonResponse({ error: "Cloudflare Access authentication required" }, 401);
+  }
+  const valid = await verifyAccessJwt(jwt, teamDomain, expectedAud);
+  if (!valid) {
+    return jsonResponse({ error: "Invalid Cloudflare Access token" }, 401);
+  }
+  return null;
 }
 
 async function listAllObjects(bucket, prefix) {
@@ -193,7 +296,7 @@ async function handleCheckpoints(bucket, url, prefix) {
   const archivedLogs = [];
   for (const obj of runObjects) {
     const rel = `runs/${obj.key.slice(runsPrefix.length)}`;
-    if (!SAFE_ARCHIVE_FILE.test(rel)) continue;
+    if (!SAFE_ARCHIVE_FILE.test(rel) || rel.includes("..")) continue;
     const runId = rel.split("/")[1];
     archivedLogs.push({
       run_id: runId,
@@ -210,7 +313,7 @@ async function handleCheckpointFile(bucket, request, url, prefix) {
   const exp = (url.searchParams.get("exp") || "").trim();
   const rel = (url.searchParams.get("file") || "").trim();
   const isCkpt = SAFE_CHECKPOINT_FILE.test(rel);
-  const isArchive = SAFE_ARCHIVE_FILE.test(rel);
+  const isArchive = SAFE_ARCHIVE_FILE.test(rel) && !rel.includes("..");
   if (!exp || !SAFE_RUN_ID.test(exp) || exp.includes("..") || (!isCkpt && !isArchive)) {
     return jsonResponse({ error: "Invalid checkpoint file request" }, 400);
   }
@@ -242,11 +345,28 @@ async function handleCheckpointFile(bucket, request, url, prefix) {
   };
   let status = 200;
   if (obj.range && typeof obj.size === "number") {
-    const offset = obj.range.offset ?? 0;
-    const length = obj.range.length ?? (obj.size - offset);
-    headers["content-range"] = `bytes ${offset}-${offset + length - 1}/${obj.size}`;
-    headers["content-length"] = String(length);
-    status = 206;
+    if (obj.size === 0) {
+      headers["content-length"] = "0";
+    } else {
+      let offset;
+      let length;
+      if (typeof obj.range.suffix === "number") {
+        const suffix = Math.max(0, Math.min(obj.range.suffix, obj.size));
+        offset = obj.size - suffix;
+        length = suffix;
+      } else {
+        offset = obj.range.offset ?? 0;
+        length = obj.range.length ?? Math.max(0, obj.size - offset);
+      }
+      if (length > 0 && offset >= 0 && offset < obj.size) {
+        const clampedLength = Math.min(length, obj.size - offset);
+        headers["content-range"] = `bytes ${offset}-${offset + clampedLength - 1}/${obj.size}`;
+        headers["content-length"] = String(clampedLength);
+        status = 206;
+      } else {
+        headers["content-length"] = "0";
+      }
+    }
   } else if (typeof obj.size === "number") {
     headers["content-length"] = String(obj.size);
   }
@@ -286,7 +406,7 @@ export default {
         const runId = url.pathname.slice("/api/model-preview/".length, -".json".length);
         return handleModelPreview(env.AUTOSPIRE_BUCKET, request, runId, prefix);
       }
-      const denied = requireCheckpointAccess(request, env);
+      const denied = await requireCheckpointAccess(request, env);
       if (denied) return denied;
       if (url.pathname === "/api/checkpoint-auth") {
         const exp = (url.searchParams.get("exp") || "").trim();

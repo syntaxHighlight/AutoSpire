@@ -115,6 +115,8 @@ def _downsample_indices(length: int, max_points: int | None, values: list[float 
     if values is not None and len(values) == length:
         finite_pts = [(i, v) for i, v in enumerate(values) if v is not None]
         if len(finite_pts) > max_points:
+            if max_points == 2:
+                return [finite_pts[0][0], finite_pts[-1][0]]
             # Largest-Triangle-Three-Buckets (LTTB) preserves peaks and trend shape.
             selected: list[int] = [finite_pts[0][0]]
             bucket_size = (len(finite_pts) - 2) / (max_points - 2)
@@ -383,10 +385,24 @@ class RunCache:
         for key, value in event.items():
             if key in _IGNORED_STARTED_KEYS or value is None:
                 continue
-            if isinstance(value, (str, int, float, bool)) or (
-                isinstance(value, list) and all(isinstance(item, (str, int, float, bool)) for item in value)
-            ):
+            if isinstance(value, (bool, str)) or type(value) is int:
                 self.config[key] = value
+            elif isinstance(value, float):
+                if (finite_val := _finite(value)) is not None:
+                    self.config[key] = finite_val
+            elif isinstance(value, list) and all(isinstance(item, (str, int, float, bool)) for item in value):
+                sanitized: list[str | int | float | bool] = []
+                valid_list = True
+                for item in value:
+                    if isinstance(item, (bool, str)) or type(item) is int:
+                        sanitized.append(item)
+                    elif isinstance(item, float):
+                        if (finite_item := _finite(item)) is None:
+                            valid_list = False
+                            break
+                        sanitized.append(finite_item)
+                if valid_list:
+                    self.config[key] = sanitized
 
     def _rebuild_latest_kpi(self) -> None:
         if not self.round_steps:
@@ -676,18 +692,27 @@ class RunCache:
         eval_chars: dict[str, dict[str, Any]] = {}
         for char_name, cs in eval_char_series.items():
             ci = _downsample_indices(len(cs["steps"]), max_points)
-            eval_chars[char_name] = {k: [vals[i] for i in ci] for k, vals in cs.items()}
+            eval_chars[char_name] = {k: [vals[i] if i < len(vals) else None for i in ci] for k, vals in cs.items()}
         return {
             "id": self.run_id,
             "round_steps": [self.round_steps[i] for i in r_idx],
             "round_elapsed": [self.round_elapsed[i] if i < len(self.round_elapsed) else None for i in r_idx],
-            "round_metrics": {key: [vals[i] for i in r_idx] for key, vals in self.round_metrics.items()},
+            "round_metrics": {
+                key: [vals[i] if i < len(vals) else None for i in r_idx]
+                for key, vals in self.round_metrics.items()
+            },
             "train_chars": {
-                field_name: {c: [vals[i] for i in r_idx] for c, vals in store.items()}
+                field_name: {
+                    c: [vals[i] if i < len(vals) else None for i in r_idx]
+                    for c, vals in store.items()
+                }
                 for field_name, store in self.train_chars.items()
             },
             "eval_steps": [eval_steps[i] for i in e_idx],
-            "eval_metrics": {key: [vals[i] for i in e_idx] for key, vals in eval_metrics.items()},
+            "eval_metrics": {
+                key: [vals[i] if i < len(vals) else None for i in e_idx]
+                for key, vals in eval_metrics.items()
+            },
             "eval_chars": eval_chars,
             "eval_char_entries": {
                 str(step): [[label, asdict(entry)] for label, entry in entries.items()]
