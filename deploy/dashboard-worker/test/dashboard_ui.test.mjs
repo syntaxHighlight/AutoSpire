@@ -227,3 +227,27 @@ test("layoutModelGraph parses architecture modules into topological layers and e
   assert.equal(graph.nodes[0].paramCount, "1,651,968");
   assert.equal(graph.nodes[0].paramShare, "2.30%");
 });
+
+test("single-chart download uses custom mySaveImage, sidebar hosts settings block, and buildRunCsv exports full columns", () => {
+  assert.equal(UI_HTML.includes('id="sideSettings"'), true, "Settings must be embedded in left sidebar");
+  assert.equal(UI_HTML.includes('id="settingsPopover"'), false, "Settings popover must be removed");
+  const ctx = loadUiSandbox();
+  const opt = ctx.makeEChartOption(
+    { id: "core_win", title: "训练通关率", fmt: "pct" },
+    [{ label: "R1", xs: [1, 2], ys: [0.2, 0.5], color: "--c-run-0" }],
+    { containerWidth: 480 },
+  );
+  assert.equal(opt.toolbox.feature.saveAsImage, undefined, "Built-in saveAsImage must be replaced so echarts.connect does not download all charts");
+  assert.equal(typeof opt.toolbox.feature.mySaveImage.onclick, "function");
+
+  const csv = ctx.buildRunCsv({
+    round_steps: [1, 2],
+    round_elapsed: [12.5, 25.0],
+    round_metrics: { "core/win_rate": [0.1, 0.25], "core/mean_floors": [18.5, 22.0] },
+    train_chars: { win_rate: { 铁甲战士: [0.2, 0.4] } },
+  });
+  const lines = csv.trim().split("\n");
+  assert.equal(lines[0], "round,elapsed_s,core/mean_floors,core/win_rate,char/win_rate/铁甲战士");
+  assert.equal(lines[1], "1,12.5,18.5,0.1,0.2");
+  assert.equal(lines[2], "2,25,22,0.25,0.4");
+});

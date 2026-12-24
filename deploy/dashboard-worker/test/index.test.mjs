@@ -110,6 +110,9 @@ test("serves public model preview and protects checkpoint endpoints fail-closed"
         return key === "dashboard/models/R1.json" ? { size: 12 } : null;
       },
       async list({ prefix }) {
+        if (prefix === "experiments/R1/runs/") {
+          return { objects: [{ key: "experiments/R1/runs/train-01/events.jsonl.gz", size: 512 }] };
+        }
         assert.equal(prefix, "experiments/R1/checkpoints/");
         return {
           objects: [
@@ -143,6 +146,8 @@ test("serves public model preview and protects checkpoint endpoints fail-closed"
   assert.equal(listJson.rounds[0].round, 64);
   assert.equal(listJson.rounds[0].files.find((f) => f.name === "model.pt").role, "inference");
   assert.equal(listJson.rounds[0].files.find((f) => f.name === "optimizer.pt").role, "resume");
+  assert.equal(listJson.archived_logs.length, 1);
+  assert.equal(listJson.archived_logs[0].path, "runs/train-01/events.jsonl.gz");
 
   // Path traversal rejected -> 400
   const bad = await worker.fetch(new Request("https://dashboard.invalid/api/checkpoint-file?exp=R1&file=../secret", { headers: authedHeaders }), env);

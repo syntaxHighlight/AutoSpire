@@ -1,6 +1,7 @@
-const MIN_ACTIVE_WINDOW_SECONDS = 600;
+const MIN_ACTIVE_WINDOW_SECONDS = 900;
 const SAFE_RUN_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const SAFE_CHECKPOINT_FILE = /^(?:model\.json|training\.json|round-\d+\/(?:checkpoint\.json|model\.pt|optimizer\.pt))$/;
+const SAFE_ARCHIVE_FILE = /^runs\/[a-zA-Z0-9._-]+\/events\.jsonl\.gz$/;
 const INFERENCE_FILES = new Set(["model.pt", "checkpoint.json", "model.json"]);
 
 function jsonResponse(payload, status = 200) {
@@ -186,17 +187,37 @@ async function handleCheckpoints(bucket, url, prefix) {
       files: files.sort((a, b) => a.name.localeCompare(b.name)),
     }));
   sharedFiles.sort((a, b) => a.name.localeCompare(b.name));
-  return jsonResponse({ experiment: exp, shared_files: sharedFiles, rounds });
+
+  const runsPrefix = `${prefix}experiments/${exp}/runs/`;
+  const runObjects = await listAllObjects(bucket, runsPrefix);
+  const archivedLogs = [];
+  for (const obj of runObjects) {
+    const rel = `runs/${obj.key.slice(runsPrefix.length)}`;
+    if (!SAFE_ARCHIVE_FILE.test(rel)) continue;
+    const runId = rel.split("/")[1];
+    archivedLogs.push({
+      run_id: runId,
+      name: "events.jsonl.gz",
+      path: rel,
+      size: typeof obj.size === "number" ? obj.size : 0,
+    });
+  }
+  archivedLogs.sort((a, b) => b.run_id.localeCompare(a.run_id));
+  return jsonResponse({ experiment: exp, shared_files: sharedFiles, rounds, archived_logs: archivedLogs });
 }
 
 async function handleCheckpointFile(bucket, request, url, prefix) {
   const exp = (url.searchParams.get("exp") || "").trim();
   const rel = (url.searchParams.get("file") || "").trim();
-  if (!exp || !SAFE_RUN_ID.test(exp) || exp.includes("..") || !SAFE_CHECKPOINT_FILE.test(rel)) {
+  const isCkpt = SAFE_CHECKPOINT_FILE.test(rel);
+  const isArchive = SAFE_ARCHIVE_FILE.test(rel);
+  if (!exp || !SAFE_RUN_ID.test(exp) || exp.includes("..") || (!isCkpt && !isArchive)) {
     return jsonResponse({ error: "Invalid checkpoint file request" }, 400);
   }
-  const key = `${prefix}experiments/${exp}/checkpoints/${rel}`;
-  const flatName = `${exp}-${rel.replace("/", "-")}`;
+  const key = isCkpt
+    ? `${prefix}experiments/${exp}/checkpoints/${rel}`
+    : `${prefix}experiments/${exp}/${rel}`;
+  const flatName = `${exp}-${rel.replaceAll("/", "-")}`;
   if (request.method === "HEAD") {
     const head = await bucket.head(key);
     if (!head) return jsonResponse({ error: "Checkpoint file not found" }, 404);

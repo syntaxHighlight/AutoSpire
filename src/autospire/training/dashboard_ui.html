@@ -138,7 +138,8 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .model-io-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .model-io-row.bottom { margin-top: 10px; margin-bottom: 0; }
 .model-io-chip { font-size: 11px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.model-inspector { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.model-inspector { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; text-align: left; }
+.attr-list { display: flex; flex-direction: column; gap: 3px; text-align: right; }
 .attr-table { width: 100%; border-collapse: collapse; font-size: 11px; }
 .attr-table td { padding: 4px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
 .attr-table td:first-child { color: var(--muted); padding-right: 10px; white-space: nowrap; }
@@ -190,9 +191,15 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 @keyframes spin { to { transform: rotate(360deg); } }
 .icon-btn.spinning svg { animation: spin 0.75s linear infinite; }
 .status-pill { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.settings-wrap { position: relative; }
-.settings-popover { position: fixed; left: 12px; top: 52px; width: 256px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; padding: 12px; box-shadow: var(--shadow); display: none; flex-direction: column; gap: 10px; z-index: 50; }
-.settings-popover.open { display: flex; }
+.side-settings { border-top: 1px solid var(--border); background: var(--bg-elev); padding: 7px 12px 9px; flex-shrink: 0; }
+.side-settings summary { font-size: 11px; font-weight: 700; color: var(--muted); cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; user-select: none; }
+.side-settings summary::-webkit-details-marker { display: none; }
+.side-settings summary::after { content: '▾'; font-size: 11px; transition: transform 0.15s; }
+.side-settings:not([open]) summary::after { transform: rotate(-90deg); }
+.side-settings-body { margin-top: 8px; display: flex; flex-direction: column; gap: 7px; }
+.side-settings-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.side-settings-row .ctrl { flex-direction: column; align-items: stretch; gap: 3px; font-size: 10px; }
+.side-settings-row select { width: 100%; padding: 3px 5px; font-size: 11px; }
 .ctrl { display: flex; align-items: center; justify-content: space-between; gap: 8px; white-space: nowrap; font-size: 12px; color: var(--muted); }
 .ctrl-right { display: flex; align-items: center; gap: 6px; }
 .ctrl input[type="range"] { width: 92px; accent-color: var(--accent); }
@@ -254,9 +261,6 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
         <button class="icon-btn" id="refreshBtn" title="立即刷新" aria-label="立即刷新">
           <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
         </button>
-        <button class="icon-btn" id="settingsBtn" title="显示与平滑设置" aria-label="显示与平滑设置">
-          <svg viewBox="0 0 24 24"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
-        </button>
         <button class="icon-btn" id="themeBtn" title="切换深浅色模式" aria-label="切换深浅色模式"></button>
         <button class="icon-btn mobile-close-btn" id="closeDrawerBtn" title="关闭实验列表" aria-label="关闭实验列表">
           <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -269,14 +273,50 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
       <input id="runSearch" type="text" placeholder="筛选实验名称...">
     </div>
     <div class="run-list" id="runList"></div>
+    <details class="side-settings" id="sideSettings" open>
+      <summary>显示设置</summary>
+      <div class="side-settings-body">
+        <label class="ctrl">平滑
+          <span class="ctrl-right"><input id="smoothSlider" type="range" min="0" max="0.95" step="0.05" value="0.60"><span class="val-num" id="smoothVal">0.60</span></span>
+        </label>
+        <label class="ctrl" title="曲线数不超过该阈值时显示原始轨迹（0=关，9=全部）">原始轨迹
+          <span class="ctrl-right"><input id="rawTraceSlider" type="range" min="0" max="9" step="1" value="2"><span class="val-num" id="rawTraceVal">≤2</span></span>
+        </label>
+        <div class="side-settings-row">
+          <label class="ctrl">列数
+            <select id="colsSelect" title="每行图表列数">
+              <option value="auto" selected>自动</option>
+              <option value="1">1列</option>
+              <option value="2">2列</option>
+              <option value="3">3列</option>
+            </select>
+          </label>
+          <label class="ctrl">高度
+            <select id="heightSelect" title="单图高度">
+              <option value="210">紧凑</option>
+              <option value="250" selected>标准</option>
+              <option value="330">宽大</option>
+            </select>
+          </label>
+          <label class="ctrl">刷新
+            <select id="pollSelect">
+              <option value="5000" selected>5s</option>
+              <option value="15000">15s</option>
+              <option value="30000">30s</option>
+              <option value="0">暂停</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    </details>
     <div class="cfg-resizer" id="cfgResizer" style="display:none" title="拖动调整配置区高度"></div>
     <div class="cfg-panel" id="cfgPanel" style="display:none">
       <div class="cfg-head">
         <div class="side-tabs">
           <button type="button" class="side-tab active" id="sideTabCfg">配置</button>
-          <button type="button" class="side-tab" id="sideTabCkpt">检查点</button>
+          <button type="button" class="side-tab" id="sideTabCkpt">下载</button>
         </div>
-        <button type="button" class="side-refresh-btn" id="ckptRefreshBtn" style="display:none" title="刷新检查点列表">刷新</button>
+        <button type="button" class="side-refresh-btn" id="ckptRefreshBtn" style="display:none" title="刷新下载列表">刷新</button>
       </div>
       <div class="cfg-grid" id="cfgGrid"></div>
       <div class="ckpt-side-wrap" id="ckptSideBody" style="display:none"></div>
@@ -299,37 +339,6 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
         </button>
       </div>
     </header>
-    <div class="settings-popover" id="settingsPopover">
-      <label class="ctrl">平滑
-        <span class="ctrl-right"><input id="smoothSlider" type="range" min="0" max="0.95" step="0.05" value="0.60"><span class="val-num" id="smoothVal">0.60</span></span>
-      </label>
-      <label class="ctrl" title="曲线数不超过该阈值时显示原始轨迹（0=关，9=全部）">原始轨迹
-        <span class="ctrl-right"><input id="rawTraceSlider" type="range" min="0" max="9" step="1" value="2"><span class="val-num" id="rawTraceVal">≤2</span></span>
-      </label>
-      <label class="ctrl">列数
-        <select id="colsSelect" title="每行图表列数">
-          <option value="auto" selected>自动</option>
-          <option value="1">1列</option>
-          <option value="2">2列</option>
-          <option value="3">3列</option>
-        </select>
-      </label>
-      <label class="ctrl">高度
-        <select id="heightSelect" title="单图高度">
-          <option value="210">紧凑</option>
-          <option value="250" selected>标准</option>
-          <option value="330">宽大</option>
-        </select>
-      </label>
-      <label class="ctrl">自动刷新
-        <select id="pollSelect">
-          <option value="5000" selected>5s</option>
-          <option value="15000">15s</option>
-          <option value="30000">30s</option>
-          <option value="0">暂停</option>
-        </select>
-      </label>
-    </div>
     <div class="content" id="content">
       <div class="kpi-strip" id="kpiStrip"></div>
       <div id="benchTableWrap"></div>
@@ -1012,7 +1021,7 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
       },
     },
     legend: showLegend ? {
-      show: true, type: 'plain', top: 0, left: 0, width: availW, itemWidth: 12, itemHeight: 6, itemGap: 10,
+      show: true, type: 'plain', top: 0, left: 0, width: availW, itemWidth: 10, itemHeight: 6, itemGap: 8,
       textStyle: { color: mutedCol, fontSize: 11 }, data: legendNames,
       ...(legendSelected ? { selected: legendSelected } : {}),
     } : { show: false },
@@ -1020,7 +1029,12 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
       right: 2, top: -4, itemSize: 13, iconStyle: { borderColor: mutedCol },
       feature: {
         dataZoom: { yAxisIndex: 'none', title: { zoom: '框选缩放', back: '还原缩放' } },
-        saveAsImage: { title: '保存图片', pixelRatio: 2 },
+        mySaveImage: {
+          show: true,
+          title: '保存当前图片',
+          icon: 'path://M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3',
+          onclick: () => exportSingleChart(spec),
+        },
       },
     },
     grid: { left: 56, right: 16, top: showLegend ? (legendRows * 20 + 14) : 20, bottom: 24 },
@@ -1182,6 +1196,75 @@ function getEffectiveCharts() {
   return CHARTS.concat(extras);
 }
 
+function exportSingleChart(spec) {
+  const entry = state.charts.get(spec.id);
+  if (!entry || !entry.chart) return;
+  const dataUrl = entry.chart.getDataURL({
+    type: 'png',
+    pixelRatio: 2,
+    backgroundColor: resolveCssColor('--bg-card'),
+  });
+  const a = document.createElement('a');
+  a.href = dataUrl;
+  a.download = `${spec.id}.png`;
+  document.body.appendChild(a);
+  a.click();
+  if (a.parentNode) a.parentNode.removeChild(a);
+}
+
+function buildRunCsv(series) {
+  const steps = Array.isArray(series?.round_steps) ? series.round_steps : [];
+  const elapsed = Array.isArray(series?.round_elapsed) ? series.round_elapsed : [];
+  const metrics = series?.round_metrics && typeof series.round_metrics === 'object' ? series.round_metrics : {};
+  const metricKeys = Object.keys(metrics).sort();
+  const trainChars = series?.train_chars && typeof series.train_chars === 'object' ? series.train_chars : {};
+  const charCols = [];
+  for (const field of Object.keys(trainChars).sort()) {
+    const byChar = trainChars[field] || {};
+    for (const ch of Object.keys(byChar).sort()) {
+      charCols.push({ header: `char/${field}/${ch}`, values: byChar[ch] });
+    }
+  }
+  const csvEsc = (v) => {
+    if (v === null || v === undefined) return '';
+    const s = String(v);
+    return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  };
+  const headers = ['round', 'elapsed_s', ...metricKeys, ...charCols.map(c => c.header)];
+  const lines = [headers.map(csvEsc).join(',')];
+  for (let i = 0; i < steps.length; i++) {
+    const row = [
+      steps[i],
+      i < elapsed.length ? elapsed[i] : '',
+      ...metricKeys.map(k => (Array.isArray(metrics[k]) && i < metrics[k].length ? metrics[k][i] : '')),
+      ...charCols.map(c => (Array.isArray(c.values) && i < c.values.length ? c.values[i] : '')),
+    ];
+    lines.push(row.map(csvEsc).join(','));
+  }
+  return lines.join('\n') + '\n';
+}
+
+function downloadTextFile(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  if (a.parentNode) a.parentNode.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function fetchFullRunSeries(runId) {
+  const res = await fetch(`/api/series?runs=${encodeURIComponent(runId)}&max_points=0`);
+  if (res.ok) {
+    const data = await res.json();
+    if (data?.series && data.series[runId]) return data.series[runId];
+  }
+  return state.seriesByRun[runId] || null;
+}
+
 function fmtBytes(n) {
   if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return '—';
   if (n < 1024) return n + ' B';
@@ -1224,7 +1307,44 @@ async function loadSidebarCheckpoints(force = false) {
   const exp = primary.experiment || primary.id;
   if (!force && _lastCkptExp === exp && bodyEl.childElementCount > 0) return;
   _lastCkptExp = exp;
-  bodyEl.innerHTML = '<div class="empty" style="padding:16px">正在查询检查点…</div>';
+
+  const rawDataCard = `
+    <div class="ckpt-round">
+      <div class="ckpt-group-label">训练指标原数据（公开秒下）</div>
+      <div class="ckpt-files">
+        <button type="button" class="ckpt-link primary" id="exportCsvBtn">导出 CSV</button>
+        <button type="button" class="ckpt-link" id="exportJsonBtn">导出列式 JSON</button>
+      </div>
+    </div>`;
+  bodyEl.innerHTML = rawDataCard + '<div id="ckptRemoteBox"><div class="empty" style="padding:12px">正在查询检查点…</div></div>';
+
+  const csvBtn = bodyEl.querySelector('#exportCsvBtn');
+  if (csvBtn) {
+    csvBtn.addEventListener('click', async () => {
+      csvBtn.textContent = '生成中…';
+      try {
+        const s = await fetchFullRunSeries(primary.id);
+        if (s) downloadTextFile(`${exp}-metrics.csv`, buildRunCsv(s), 'text/csv;charset=utf-8');
+      } finally {
+        csvBtn.textContent = '导出 CSV';
+      }
+    });
+  }
+  const jsonBtn = bodyEl.querySelector('#exportJsonBtn');
+  if (jsonBtn) {
+    jsonBtn.addEventListener('click', async () => {
+      jsonBtn.textContent = '下载中…';
+      try {
+        const s = await fetchFullRunSeries(primary.id);
+        if (s) downloadTextFile(`${exp}-series.json`, JSON.stringify(s), 'application/json;charset=utf-8');
+      } finally {
+        jsonBtn.textContent = '导出列式 JSON';
+      }
+    });
+  }
+
+  const remoteBox = bodyEl.querySelector('#ckptRemoteBox');
+  if (!remoteBox) return;
   const listUrl = `/api/checkpoints?exp=${encodeURIComponent(exp)}`;
   try {
     const res = await fetch(listUrl, { redirect: 'manual', credentials: 'same-origin' });
@@ -1234,40 +1354,43 @@ async function loadSidebarCheckpoints(force = false) {
     if (needsAuth) {
       const authUrl = `/api/checkpoint-auth?exp=${encodeURIComponent(exp)}`;
       const rHint = primary.synced_round || primary.latest_round || 0;
-      bodyEl.innerHTML = `
-        <div class="ckpt-blur-box" aria-hidden="true">
-          <div class="ckpt-round">
-            <strong>Round ${esc(rHint)}</strong>
-            <div class="ckpt-group-label">推理最小包</div>
-            <div class="ckpt-files">
-              <span class="ckpt-link primary">model.pt (274 MB)</span>
-              <span class="ckpt-link primary">checkpoint.json (4 KB)</span>
-              <span class="ckpt-link primary">model.json (1 KB)</span>
-            </div>
-            <div class="ckpt-group-label">续训完整包补充</div>
-            <div class="ckpt-files">
-              <span class="ckpt-link">optimizer.pt (548 MB)</span>
-              <span class="ckpt-link">training.json (2 KB)</span>
+      remoteBox.innerHTML = `
+        <div class="ckpt-side-wrap">
+          <div class="ckpt-blur-box" aria-hidden="true">
+            <div class="ckpt-round">
+              <strong>Round ${esc(rHint)}</strong>
+              <div class="ckpt-group-label">推理最小包</div>
+              <div class="ckpt-files">
+                <span class="ckpt-link primary">model.pt (274 MB)</span>
+                <span class="ckpt-link primary">checkpoint.json (4 KB)</span>
+                <span class="ckpt-link primary">model.json (1 KB)</span>
+              </div>
+              <div class="ckpt-group-label">续训完整包</div>
+              <div class="ckpt-files">
+                <span class="ckpt-link">optimizer.pt (548 MB)</span>
+                <span class="ckpt-link">training.json (2 KB)</span>
+              </div>
             </div>
           </div>
-        </div>
-        <div class="ckpt-auth-overlay">
-          <div class="ckpt-auth-card">
-            <p>需要通过 GitHub / Cloudflare Access 鉴权以解锁检查点下载</p>
-            <a class="ckpt-link primary" href="${esc(authUrl)}">通过 GitHub 登录解锁</a>
+          <div class="ckpt-auth-overlay">
+            <div class="ckpt-auth-card">
+              <p>需要通过 GitHub / Cloudflare Access 鉴权以解锁检查点下载</p>
+              <a class="ckpt-link primary" href="${esc(authUrl)}">通过 GitHub 登录解锁</a>
+            </div>
           </div>
         </div>`;
       return;
     }
     if (!res.ok) {
-      bodyEl.innerHTML = `<div class="ckpt-round"><div class="ckpt-group-label">本地实验目录</div><div class="ckpt-code">${esc(primary.path || '')}</div></div>`;
+      remoteBox.innerHTML = `<div class="ckpt-round"><div class="ckpt-group-label">本地实验目录</div><div class="ckpt-code">${esc(primary.path || '')}</div></div>`;
       return;
     }
     const data = await res.json();
     const shared = Array.isArray(data.shared_files) ? data.shared_files : [];
     const rounds = Array.isArray(data.rounds) ? data.rounds : [];
-    if (!rounds.length && !shared.length) {
-      bodyEl.innerHTML = '<div class="empty" style="padding:16px">未找到该实验的检查点文件</div>';
+    const logs = Array.isArray(data.archived_logs) ? data.archived_logs : [];
+    if (!rounds.length && !shared.length && !logs.length) {
+      remoteBox.innerHTML = '<div class="empty" style="padding:12px">未找到检查点文件</div>';
       return;
     }
     const linkOf = (f, primaryStyle) => {
@@ -1287,9 +1410,14 @@ async function loadSidebarCheckpoints(force = false) {
           ${resumeFiles.length ? `<div class="ckpt-group-label">续训完整包</div><div class="ckpt-files">${resumeFiles.map(f => linkOf(f, false)).join('')}</div>` : ''}
         </div>`;
     }).join('');
-    bodyEl.innerHTML = html + `<div class="ckpt-code">autospire resume ${esc(exp)} --storage s3://autospire</div>`;
+    const logsHtml = logs.length ? `
+      <div class="ckpt-round">
+        <div class="ckpt-group-label">归档原始事件流</div>
+        <div class="ckpt-files">${logs.map(l => linkOf({ name: `${l.run_id} (${l.name})`, path: l.path, size: l.size }, false)).join('')}</div>
+      </div>` : '';
+    remoteBox.innerHTML = html + logsHtml + `<div class="ckpt-code">autospire resume ${esc(exp)} --storage s3://autospire</div>`;
   } catch (err) {
-    bodyEl.innerHTML = `<div class="empty" style="padding:16px">查询失败：${esc(err)}</div>`;
+    remoteBox.innerHTML = `<div class="empty" style="padding:12px">查询失败：${esc(err)}</div>`;
   }
 }
 
@@ -1367,18 +1495,25 @@ function renderModelInspector(graph) {
     insp.innerHTML = '<div class="empty">无节点信息</div>';
     return;
   }
-  const fmtAttr = (v) => (Array.isArray(v) ? v.join(', ') : (v && typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')));
+  const shortTensor = (t) => (String(t).includes(':') ? String(t).split(':').pop() : String(t));
+  const fmtAttrHtml = (v) => {
+    if (Array.isArray(v)) {
+      return `<div class="attr-list">${v.map(item => `<div>${esc(item)}</div>`).join('')}</div>`;
+    }
+    if (v && typeof v === 'object') return esc(JSON.stringify(v));
+    return esc(String(v ?? ''));
+  };
   insp.innerHTML = `
     <div>
       <div class="model-node-type">${esc(node.kind)}</div>
       <div class="section-title" style="margin-top:2px">${esc(node.name)}</div>
     </div>
-    ${node.inputs.length ? `<div><div class="ckpt-group-label">输入</div><div class="model-io-row" style="margin:4px 0 0">${node.inputs.map(t => `<span class="model-io-chip">${esc(t)}</span>`).join('')}</div></div>` : ''}
-    ${node.outputs.length ? `<div><div class="ckpt-group-label">输出</div><div class="model-io-row" style="margin:4px 0 0">${node.outputs.map(t => `<span class="model-io-chip">${esc(t)}</span>`).join('')}</div></div>` : ''}
+    ${node.inputs.length ? `<div><div class="ckpt-group-label">输入</div><div class="model-io-row" style="margin:4px 0 0">${node.inputs.map(t => `<span class="model-io-chip" title="${esc(t)}">${esc(shortTensor(t))}</span>`).join('')}</div></div>` : ''}
+    ${node.outputs.length ? `<div><div class="ckpt-group-label">输出</div><div class="model-io-row" style="margin:4px 0 0">${node.outputs.map(t => `<span class="model-io-chip" title="${esc(t)}">${esc(shortTensor(t))}</span>`).join('')}</div></div>` : ''}
     <div>
       <div class="ckpt-group-label" style="margin-bottom:4px">属性与参数</div>
       <table class="attr-table">
-        ${node.attributes.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(fmtAttr(a.value))}</td></tr>`).join('')}
+        ${node.attributes.map(a => `<tr><td>${esc(a.name)}</td><td>${fmtAttrHtml(a.value)}</td></tr>`).join('')}
       </table>
     </div>
   `;
@@ -1387,7 +1522,8 @@ function renderModelInspector(graph) {
 function mountModelGraph(graph) {
   const host = document.getElementById('modelGraphHost');
   if (!host) return;
-  const nodeW = 216, nodeH = 66, gapX = 28, gapY = 46;
+  host.classList.remove('empty');
+  const nodeW = 192, nodeH = 62, gapX = 20, gapY = 40;
   const pos = new Map();
   let canvasW = 480, canvasH = 140;
   let paths = '';
@@ -1475,18 +1611,27 @@ function mountModelGraph(graph) {
     <div class="model-layout">
       <div class="model-canvas-wrap">
         ${graph.inputs.length ? `<div class="model-io-row"><span class="ckpt-group-label" style="align-self:center">输入：</span>${graph.inputs.map(t => `<span class="model-io-chip">${esc(t)}</span>`).join('')}</div>` : ''}
-        <div class="model-dag" style="width:${canvasW}px;height:${canvasH}px">
-          <svg class="model-svg" width="${canvasW}" height="${canvasH}">
-            <defs><marker id="dagArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)"/></marker></defs>
-            ${paths}
-          </svg>
-          ${nodesHtml}
+        <div class="model-dag-fit" id="modelDagFit" style="height:${canvasH}px">
+          <div class="model-dag" id="modelDagInner" style="width:${canvasW}px;height:${canvasH}px;transform-origin:top left">
+            <svg class="model-svg" width="${canvasW}" height="${canvasH}">
+              <defs><marker id="dagArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)"/></marker></defs>
+              ${paths}
+            </svg>
+            ${nodesHtml}
+          </div>
         </div>
         ${graph.outputs.length ? `<div class="model-io-row bottom"><span class="ckpt-group-label" style="align-self:center">输出：</span>${graph.outputs.map(t => `<span class="model-io-chip">${esc(t)}</span>`).join('')}</div>` : ''}
       </div>
       <div class="model-inspector" id="modelInspector"></div>
     </div>
   `;
+  const fitWrap = host.querySelector('#modelDagFit');
+  const dagInner = host.querySelector('#modelDagInner');
+  if (fitWrap && dagInner && fitWrap.clientWidth > 0 && canvasW > fitWrap.clientWidth) {
+    const scale = Math.max(0.45, fitWrap.clientWidth / canvasW);
+    dagInner.style.transform = `scale(${scale.toFixed(4)})`;
+    fitWrap.style.height = Math.ceil(canvasH * scale) + 'px';
+  }
   for (const btn of host.querySelectorAll('.model-node')) {
     btn.addEventListener('click', () => {
       _selectedModelNode = parseInt(btn.getAttribute('data-node-idx'), 10) || 0;
@@ -1546,15 +1691,18 @@ function renderCharts() {
   const prevScrollTop = contentEl.scrollTop;
   const grid = document.getElementById('chartsGrid');
   const modelWrap = document.getElementById('modelPanelWrap');
+  const resetZoomBtn = document.getElementById('resetZoomBtn');
   if (state.tab === 'model') {
     disposeCharts();
     grid.style.display = 'none';
     modelWrap.style.display = '';
+    if (resetZoomBtn) resetZoomBtn.style.display = 'none';
     renderModelTab();
     return;
   }
   modelWrap.style.display = 'none';
   grid.style.display = '';
+  if (resetZoomBtn) resetZoomBtn.style.display = state.zoomRange ? '' : 'none';
   if (!state.selected.length) {
     disposeCharts();
     grid.innerHTML = '<div class="empty">请在左侧选择一个或多个实验</div>';
@@ -1855,26 +2003,6 @@ document.getElementById('closeDrawerBtn').addEventListener('click', () => {
 });
 document.getElementById('drawerBackdrop').addEventListener('click', () => {
   document.getElementById('appRoot').classList.remove('drawer-open');
-});
-const settingsBtn = document.getElementById('settingsBtn');
-const settingsPopover = document.getElementById('settingsPopover');
-settingsBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
-  const open = settingsPopover.classList.toggle('open');
-  settingsBtn.classList.toggle('active', open);
-  if (open && settingsBtn.getBoundingClientRect) {
-    const rect = settingsBtn.getBoundingClientRect();
-    const popW = 256;
-    const vw = typeof window.innerWidth === 'number' ? window.innerWidth : 1280;
-    settingsPopover.style.top = Math.round(rect.bottom + 8) + 'px';
-    settingsPopover.style.left = Math.max(8, Math.min(Math.round(rect.left), vw - popW - 8)) + 'px';
-  }
-});
-document.addEventListener('click', (e) => {
-  if (!settingsPopover.contains(e.target) && e.target !== settingsBtn) {
-    settingsPopover.classList.remove('open');
-    settingsBtn.classList.remove('active');
-  }
 });
 document.getElementById('runSearch').addEventListener('input', (e) => {
   state.search = e.target.value;
