@@ -183,3 +183,37 @@ test("rawTraceMode auto hides raw traces on 6-series charts, enables series focu
   assert.equal(DASHBOARD_CFG.charts.find((c) => c.id === "sys_terminal").smoothable, false);
   assert.equal(DASHBOARD_CFG.charts.find((c) => c.id === "sys_budget").smoothable, false);
 });
+
+test("layoutNetronGraph parses .netron modules into topological layers and edges with zero external Netron iframe", () => {
+  assert.equal(UI_HTML.includes("/netron/index.html"), false, "UI must not depend on external /netron/index.html iframe");
+  const ctx = loadUiSandbox();
+  const sample = {
+    metadata: [{ name: "Trainable parameters", value: "71,796,585" }],
+    modules: [{
+      inputs: [{ name: "public_entity_recipes" }],
+      outputs: [{ name: "action_scores" }],
+      nodes: [
+        {
+          name: "Public entities", type: { name: "Entity Embedding" },
+          inputs: [{ name: "public_entity_recipes" }], outputs: [{ name: "entity_tokens" }],
+          attributes: [{ name: "parameter_count", value: "1,651,968" }, { name: "parameter_share", value: "2.30%" }],
+        },
+        {
+          name: "Public scene", type: { name: "Scene Transformer" },
+          inputs: [{ name: "entity_tokens" }], outputs: [{ name: "actor_residual" }],
+          attributes: [{ name: "layers", value: 16 }],
+        },
+        {
+          name: "Action route scoring", type: { name: "SwiGLU MLP" },
+          inputs: [{ name: "actor_residual" }], outputs: [{ name: "action_scores" }],
+          attributes: [],
+        },
+      ],
+    }],
+  };
+  const graph = ctx.layoutNetronGraph(sample);
+  assert.equal(graph.layers.length, 3);
+  assert.equal(graph.edges.length, 2);
+  assert.equal(graph.nodes[0].paramCount, "1,651,968");
+  assert.equal(graph.nodes[0].paramShare, "2.30%");
+});

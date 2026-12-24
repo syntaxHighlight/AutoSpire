@@ -17,18 +17,6 @@ from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
 
 _DEFAULT_ROOT = Path(".local/runs/train")
 _UI_HTML_PATH = Path(__file__).with_name("dashboard_ui.html")
-_NETRON_ALLOWED_FILES = frozenset({
-    "index.html", "index.js", "grapher.css", "favicon.ico", "icon.png",
-    "view.js", "json.js", "xml.js", "protobuf.js", "hdf5.js", "grapher.js", "browser.js",
-    "base.js", "text.js", "flatbuffers.js", "flexbuffers.js", "zip.js", "tar.js", "python.js",
-})
-_NETRON_MIME_TYPES = {
-    ".html": "text/html; charset=utf-8",
-    ".js": "text/javascript; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".png": "image/png",
-    ".ico": "image/x-icon",
-}
 
 
 class RunStore:
@@ -171,22 +159,6 @@ def dispatch_get(store: RunStore, raw_path: str) -> tuple[HTTPStatus, str, bytes
             {"error": "Checkpoint download is available on S3/R2 dashboard deployments"},
             separators=(",", ":"),
         ).encode("utf-8")
-        return HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", body
-    if parsed.path == "/netron" or parsed.path.startswith("/netron/"):
-        rel = parsed.path[len("/netron/"):] if parsed.path.startswith("/netron/") else "index.html"
-        if not rel:
-            rel = "index.html"
-        if rel in _NETRON_ALLOWED_FILES:
-            try:
-                import netron  # type: ignore[import-not-found]
-
-                asset_path = Path(netron.__file__).parent / rel
-                if asset_path.is_file():
-                    mime = _NETRON_MIME_TYPES.get(asset_path.suffix.lower(), "application/octet-stream")
-                    return HTTPStatus.OK, mime, asset_path.read_bytes()
-            except ImportError:
-                pass
-        body = json.dumps({"error": "Netron asset not available (install --extra preview)"}, separators=(",", ":")).encode("utf-8")
         return HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", body
     body = json.dumps({"error": "Not found"}, separators=(",", ":")).encode("utf-8")
     return HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", body
