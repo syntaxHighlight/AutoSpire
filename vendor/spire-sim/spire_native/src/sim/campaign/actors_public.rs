@@ -578,6 +578,10 @@ fn push_powers_typed(
                 row.counter = Some(n);
                 row.stat_overrides[0] = Some(("PlaysRemaining", f64::from(n)));
             }
+            "ENNUI" => {
+                row.counter = Some(counter);
+                row.stat_overrides[0] = Some(("Cards", f64::from(counter)));
+            }
             _ => {}
         }
         rows.push(TypedEntity::Power(row));

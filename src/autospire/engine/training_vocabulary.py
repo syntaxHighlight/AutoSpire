@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 from autospire.engine.native import load_native_extension
+from autospire.json_types import JSONObject
 from autospire.recipes import RecipeRows
 from autospire.representation.scene_schema import SECTIONS
 
@@ -224,10 +225,44 @@ class InstalledVocabulary:
         )
 
 
+def vocabulary_symbols(vocabulary: InstalledVocabulary) -> tuple[str, ...]:
+    """Return the ordered 1-based entity symbol table (indices 1..table_size-1) for a vocabulary."""
+    payload = json.loads(vocabulary.plan.payload.decode("utf-8"))
+    ids = payload["ids"]
+    inv = {int(idx): str(sym) for sym, idx in ids.items()}
+    expected = vocabulary.table_size - 1
+    if len(inv) != expected:
+        raise ValueError(f"Vocabulary symbol table length {len(inv)} does not match table_size - 1 ({expected})")
+    return tuple(inv[i] for i in range(1, vocabulary.table_size))
+
+
+def checkpoint_vocabulary_metadata(
+    vocabulary: InstalledVocabulary, move_id: str, critic_move_count: int,
+) -> JSONObject:
+    """Build self-describing checkpoint vocabulary metadata including ordered symbols and critic moves."""
+    meta: JSONObject = {
+        "recipeVocabularyID": vocabulary.vocabulary_id,
+        "tableSize": vocabulary.table_size,
+        "criticMoveVocabularyID": move_id,
+        "criticMoveCount": critic_move_count,
+    }
+    try:
+        payload = json.loads(vocabulary.plan.payload.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        payload = None
+    if isinstance(payload, dict) and isinstance(payload.get("ids"), dict):
+        meta["symbols"] = list(vocabulary_symbols(vocabulary))
+    if vocabulary.moves:
+        meta["moves"] = list(vocabulary.moves)
+    return meta
+
+
 __all__ = [
     "SECTIONS",
     "FrozenVocabulary",
     "InstalledVocabulary",
+    "checkpoint_vocabulary_metadata",
     "native_inventory",
     "reviewed_effects",
+    "vocabulary_symbols",
 ]

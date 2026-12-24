@@ -29,6 +29,7 @@ from autospire.config import (
     read_config,
 )
 from autospire.engine import EffectiveStart, EngineOptions, RunTarget
+from autospire.engine.training_vocabulary import checkpoint_vocabulary_metadata, vocabulary_symbols
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject, JSONValue, write_json
 from autospire.representation.recipe_steps import RecipeStep
@@ -60,6 +61,7 @@ from autospire.training.checkpoint import (
     load_checkpoint_tensors,
     load_latest_checkpoint,
     prune_checkpoints,
+    remap_checkpoint_vocabulary,
     verify_checkpoint_compatibility,
     verify_checkpoint_tensors,
 )
@@ -402,12 +404,9 @@ async def train_configured_online(
             catalog = await collector.load_catalog()
             vocabulary = recipe_vocabulary(catalog)
             move_id, critic_move_count = await collector.bind_critic_vocabulary(vocabulary)
-            checkpoint_vocabulary: JSONObject = {
-                "recipeVocabularyID": vocabulary.message.vocabulary_id,
-                "tableSize": vocabulary.table_size,
-                "criticMoveVocabularyID": move_id,
-                "criticMoveCount": critic_move_count,
-            }
+            checkpoint_vocabulary = checkpoint_vocabulary_metadata(
+                vocabulary.message, move_id, critic_move_count,
+            )
             critic_settings: JSONObject = {
                 "critic_move_vocabulary_id": move_id, "critic_move_count": critic_move_count,
                 "critic_bins": model_config.critic.bins,
@@ -440,11 +439,39 @@ async def train_configured_online(
                     materialize()
                     return PolicyVersion(0, 0, policy_id(0))
                 metadata = checkpoint.metadata
-                verify_checkpoint_tensors(checkpoint.weights, model.state_dict())
+                weights = checkpoint.weights
+                opt_state = checkpoint.optimizer_state
+                if "symbols" in checkpoint_vocabulary and (
+                    metadata.vocabulary.get("recipeVocabularyID") != vocabulary.message.vocabulary_id
+                    or metadata.vocabulary.get("tableSize") != vocabulary.table_size
+                    or metadata.vocabulary.get("criticMoveVocabularyID") != move_id
+                    or metadata.vocabulary.get("criticMoveCount") != critic_move_count
+                ):
+                    weights, remapped_opt, report = remap_checkpoint_vocabulary(
+                        weights,
+                        opt_state,
+                        old_vocabulary=metadata.vocabulary,
+                        new_symbols=vocabulary_symbols(vocabulary.message),
+                        new_moves=vocabulary.message.moves,
+                        expected_weights=model.state_dict(),
+                    )
+                    assert remapped_opt is not None
+                    opt_state = remapped_opt
+                    if report.migrated:
+                        emit({
+                            "type": "vocabulary_migrated",
+                            "round": metadata.completed_rounds,
+                            "old_table_size": report.old_table_size,
+                            "new_table_size": report.new_table_size,
+                            "preserved": report.preserved,
+                            "added": list(report.added),
+                            "dropped": list(report.dropped),
+                        })
+                verify_checkpoint_tensors(weights, model.state_dict())
                 optimizer = _optimizer(
-                    model, optimizer_config, checkpoint.optimizer_state, expected_updates=metadata.optimizer_updates,
+                    model, optimizer_config, opt_state, expected_updates=metadata.optimizer_updates,
                 )
-                model.load_weights(checkpoint.weights)
+                model.load_weights(weights)
                 materialize()
                 return PolicyVersion(
                     metadata.completed_rounds, metadata.optimizer_updates,

@@ -51,23 +51,24 @@ pub(super) fn rules(id: &str) -> Option<(bool, Hits, bool)> {
         "FLECHETTES" | "HELIX_DRILL" | "LUNAR_BLAST" | "MY_SHINIES" |
         "PULL_FROM_BELOW" | "RADIATE" | "RATTLE" | "RHYTHM_STRIKE" |
         "TEAR_ASUNDER" => (false, Hits::Calculated, false),
-        "BEAT_INTO_SHAPE" | "BLIGHT_STRIKE" | "BONE_SHARDS" | "ECHOING_SLASH" |
+        "BEAT_INTO_SHAPE" | "BLIGHT_STRIKE" | "BONE_SHARDS" |
         "FEED" | "FETCH" | "FISTICUFFS" | "FLATTEN" |
         "HAND_OF_GREED" | "HIGH_FIVE" | "KNOCKOUT_BLOW" | "MAD_SCIENCE" |
         "MEMENTO_MORI" | "OMNISLICE" | "PACTS_END" | "POKE" |
         "RIGHT_HAND_HAND" | "SIC_EM" | "SNAP" | "SUNDER" |
-        "THE_HUNT" | "TIMBER" => (false, Hits::Unknown, false),
+        "THE_HUNT" | "TIMBER" => (false, Hits::Fixed([1,1]), false),
+        "ECHOING_SLASH" => (false, Hits::Unknown, false),
         "BLOSSOM_SHOT" | "DIVINE_SHOT" | "HEAVY_SHOT" | "HOBBLING_SHOT" |
-        "QUICK_SHOT" | "RAIN_SHOT" | "SKY_SHOT" | "THE_SHOT" => (false, Hits::Unknown, true),
+        "QUICK_SHOT" | "RAIN_SHOT" | "SKY_SHOT" | "THE_SHOT" |
+        "FOOLISH_SHOT" | "TRICK_SHOT" => (false, Hits::Arrow, true),
         "CELESTIAL_MIGHT" | "PECK" | "SWORD_BOOMERANG" => (false, Hits::Fixed([3,4]), false),
         "CONFLAGRATION" | "RICOCHET" => (false, Hits::Fixed([4,5]), false),
         "ERADICATE" | "SKEWER" | "VOLLEY" | "WHIRLWIND" => (false, Hits::Energy, false),
         "EXTERMINATE" => (false, Hits::Fixed([4,4]), false),
-        "FOOLISH_SHOT" | "TRICK_SHOT" => (false, Hits::Arrow, true),
         "GUNK_UP" => (false, Hits::Fixed([3,3]), false),
         "HEAVENLY_DRILL" => (false, Hits::Drill, false),
         "MELODIC_SHOT" => (false, Hits::Calculated, true),
-        "PERFECTED_STRIKE" | "PROTECTOR" | "SQUEEZE" | "UNLEASH" => (true, Hits::Unknown, false),
+        "PERFECTED_STRIKE" | "PROTECTOR" | "SQUEEZE" | "UNLEASH" => (true, Hits::Fixed([1,1]), false),
         "REPEAT_SHOT" => (false, Hits::Energy, true),
         "SEVEN_STARS" => (false, Hits::Fixed([7,7]), false),
         "SPITE" => (false, Hits::Fixed([2,3]), false),

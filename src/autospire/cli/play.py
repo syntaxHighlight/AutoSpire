@@ -250,10 +250,10 @@ def _run_play(args: argparse.Namespace) -> int:
     from autospire.config import ModelConfig
     from autospire.engine import critic_move_vocabulary
     from autospire.engine.native import load_native_extension
-    from autospire.engine.training_vocabulary import InstalledVocabulary
+    from autospire.engine.training_vocabulary import InstalledVocabulary, vocabulary_symbols
     from autospire.storage import S3Backend, parse_storage
     from autospire.torch_model.recipe_runtime import recipe_policy
-    from autospire.training.checkpoint import load_checkpoint
+    from autospire.training.checkpoint import load_checkpoint, remap_checkpoint_vocabulary
     from autospire.training.checkpoint_store import latest_complete_checkpoint, restore_remote_checkpoint
 
     fork = Path("vendor/spire-sim")
@@ -278,7 +278,21 @@ def _run_play(args: argparse.Namespace) -> int:
         model_cfg = ModelConfig.from_json(ckpt.metadata.model_configuration)
         device = torch.device(args.device)
         model = recipe_policy(vocab.table_size, model_cfg, critic_move_count=move_count).to(device)
-        model.load_weights(ckpt.weights)
+        weights = ckpt.weights
+        if (
+            ckpt.metadata.vocabulary.get("recipeVocabularyID") != vocab.vocabulary_id
+            or ckpt.metadata.vocabulary.get("tableSize") != vocab.table_size
+            or ckpt.metadata.vocabulary.get("criticMoveCount") != move_count
+        ):
+            weights, _, _ = remap_checkpoint_vocabulary(
+                weights,
+                None,
+                old_vocabulary=ckpt.metadata.vocabulary,
+                new_symbols=vocabulary_symbols(vocab),
+                new_moves=vocab.moves,
+                expected_weights=model.state_dict(),
+            )
+        model.load_weights(weights)
         model.eval()
         model.publish_compute_weights("all")
 

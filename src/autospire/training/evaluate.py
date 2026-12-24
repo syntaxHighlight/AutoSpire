@@ -10,6 +10,7 @@ from pathlib import Path
 
 from autospire.config import ModelConfig, TrainingConfig, read_config, string
 from autospire.engine import EngineOptions, RunTarget
+from autospire.engine.training_vocabulary import vocabulary_symbols
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json, write_json
 from autospire.recipes import RecipeVocabulary
 from autospire.rollouts import recipe_collection
@@ -19,7 +20,13 @@ from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 from autospire.training._support import Emit, FloorStats, PolicyVersion, _configure_memory
-from autospire.training.checkpoint import _WEIGHTS, _load_arrays, _sync_directory, verify_checkpoint_compatibility
+from autospire.training.checkpoint import (
+    _WEIGHTS,
+    _load_arrays,
+    _sync_directory,
+    remap_checkpoint_vocabulary,
+    verify_checkpoint_compatibility,
+)
 from autospire.training.checkpoint_store import (
     RestoredCheckpoint,
     latest_complete_checkpoint,
@@ -64,7 +71,21 @@ async def evaluate_checkpoint(
 
         def load_policy() -> RecipePolicy:
             model = recipe_policy(vocabulary.table_size, model_config, critic_move_count=move_count)
-            return model.load_weights(_load_arrays(metadata.directory / _WEIGHTS))
+            weights = _load_arrays(metadata.directory / _WEIGHTS)
+            if (
+                metadata.vocabulary.get("recipeVocabularyID") != vocabulary.message.vocabulary_id
+                or metadata.vocabulary.get("tableSize") != vocabulary.table_size
+                or metadata.vocabulary.get("criticMoveCount") != move_count
+            ):
+                weights, _, _ = remap_checkpoint_vocabulary(
+                    weights,
+                    None,
+                    old_vocabulary=metadata.vocabulary,
+                    new_symbols=vocabulary_symbols(vocabulary.message),
+                    new_moves=vocabulary.message.moves,
+                    expected_weights=model.state_dict(),
+                )
+            return model.load_weights(weights)
 
         async with RecipeActor(
             load_policy, width=min(config.rollout.target_batch_width, concurrency), concurrency=concurrency,

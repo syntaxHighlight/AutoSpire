@@ -197,6 +197,11 @@ impl<'a> AttackPreviews<'a> {
                 };
                 let base = if card.card_id == CardId::TheTower {
                     calc.expect("The Tower live base")
+                } else if card.card_id == CardId::Anguish
+                    && card.upgraded
+                    && c.game_version >= sts2_core::GameVersion::V0_115_0
+                {
+                    (live.base / 7).saturating_mul(8)
                 } else {
                     live.base
                 };

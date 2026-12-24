@@ -52,7 +52,8 @@ pub fn printed_block(id: &str, upgraded: bool) -> Option<(i32, u32)> {
                 (5, 8)
             }
         }
-        "CHO_FIRM" | "CHO_LIMBS" | "IRON_WAVE" | "SECOND_WIND" | "TORIC_TOUGHNESS" => {
+        "CHO_FIRM" | "CHO_LIMBS" | "HARMONIC_SHIELD" | "IRON_WAVE" | "SECOND_WIND"
+        | "TORIC_TOUGHNESS" => {
             if upgraded {
                 (7, 8)
             } else {
@@ -111,7 +112,7 @@ pub fn printed_block(id: &str, upgraded: bool) -> Option<(i32, u32)> {
                 (8, 8)
             }
         }
-        "CHO_KI" | "EVIL_EYE" | "GATHER_LIGHT" | "GRAVE_WARDEN" | "GROWTH" | "SHRUG_IT_OFF"
+        "CHO_KI" | "EVIL_EYE" | "GATHER_LIGHT" | "GRAVE_WARDEN" | "SHRUG_IT_OFF"
         | "SURVIVOR" => {
             if upgraded {
                 (11, 8)
@@ -119,7 +120,7 @@ pub fn printed_block(id: &str, upgraded: bool) -> Option<(i32, u32)> {
                 (8, 8)
             }
         }
-        "BONE_SHARDS" | "CONSTELLATION" | "LEAP" | "PARTICLE_WALL" => {
+        "BONE_SHARDS" | "CONSTELLATION" | "GROWTH" | "LEAP" | "PARTICLE_WALL" => {
             if upgraded {
                 (12, 8)
             } else {
@@ -205,9 +206,9 @@ pub fn printed_block(id: &str, upgraded: bool) -> Option<(i32, u32)> {
         }
         "CHO_CHORUS" => {
             if upgraded {
-                (18, 8)
-            } else {
                 (14, 8)
+            } else {
+                (10, 8)
             }
         }
         "JEST" => {

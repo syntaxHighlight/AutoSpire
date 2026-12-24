@@ -4367,13 +4367,13 @@
     },
     "CARD.HARMONIC_SHIELD": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#CARD.HARMONIC_SHIELD",
+      "rule": "sts2-content/src/cards/fool/melody.rs#play_harmonic_shield",
       "effects": [
         {
           "operation": "gain_block",
           "trigger": "on_play",
           "target": "self",
-          "parameter": "CalculatedBlock"
+          "parameter": "Block"
         }
       ]
     },
@@ -6381,7 +6381,7 @@
     },
     "CARD.OPTIMISM": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#CARD.OPTIMISM",
+      "rule": "sts2-content/src/cards/fool/basic.rs#play_optimism",
       "effects": [
         {
           "operation": "exhaust",
@@ -6393,7 +6393,7 @@
           "operation": "draw",
           "trigger": "on_play",
           "target": "self",
-          "condition": "if_exhausted"
+          "parameter": "Cards"
         }
       ]
     },
@@ -8050,6 +8050,13 @@
           "target": "self",
           "object": "POWER.AIM_POWER",
           "parameter": "AimPower"
+        },
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.SHOW_OFF_POWER",
+          "parameter": "ShowOffPower"
         }
       ]
     },
@@ -9680,14 +9687,15 @@
       ]
     },
     "CARD.TUNE": {
-      "status": "partial",
-      "rule": "spire-codex:v0.114.0#CARD.TUNE",
+      "status": "reviewed",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
         {
-          "operation": "upgrade_card",
-          "trigger": "passive",
-          "target": "hand",
-          "parameter": "Cards"
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.TUNE_POWER",
+          "parameter": "TunePower"
         }
       ]
     },
@@ -9984,12 +9992,19 @@
     },
     "CARD.VIOLENT_CHORD": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#CARD.VIOLENT_CHORD",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.VIOLENT_CHORD_POWER",
+          "parameter": "ViolentChordPower"
+        },
         {
           "operation": "damage",
           "trigger": "passive",
-          "target": "all_enemies",
+          "target": "random_enemy",
           "parameter": "ViolentChordPower"
         }
       ]
@@ -14433,12 +14448,13 @@
     },
     "POWER.TUNE_POWER": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#POWER.TUNE_POWER",
+      "rule": "sts2-core/src/fool.rs#after_card_played_power",
       "effects": [
         {
-          "operation": "upgrade_card",
-          "trigger": "passive",
-          "target": "hand"
+          "operation": "apply_power",
+          "trigger": "on_play_card",
+          "target": "self",
+          "object": "POWER.AIM_POWER"
         }
       ]
     },
@@ -14517,12 +14533,12 @@
     },
     "POWER.VIOLENT_CHORD_POWER": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#POWER.VIOLENT_CHORD_POWER",
+      "rule": "sts2-core/src/fool.rs#after_card_played_power",
       "effects": [
         {
           "operation": "damage",
           "trigger": "passive",
-          "target": "all_enemies"
+          "target": "random_enemy"
         }
       ]
     },
