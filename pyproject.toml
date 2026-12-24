@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling==1.30.1"]
+build-backend = "hatchling.build"
+
+[project]
+name = "autospire"
+version = "1.0.0"
+description = "Slay the Spire 2 collection, replay and PyTorch training"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "boto3>=1.45.3",
+]
+
+[project.optional-dependencies]
+preview = ["netron==9.3.8"]
+
+[project.scripts]
+autospire = "autospire.cli:main"
+
+[dependency-groups]
+train = [
+  "numpy==2.5.5",
+  "rich==15.0.0",
+  "ruamel.yaml==0.19.1",
+  "torch==2.15.0",
+]
+dev = [
+  "pytest==9.2.0",
+  "ruff==0.17.6",
+  "ty==1.3.0",
+]
+planning-oracle = ["z3-solver==5.4.1.0"]
+
+[tool.uv]
+default-groups = ["dev", "train"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/autospire", "src/kernels"]
+
+[tool.pytest.ini_options]
+addopts = "-m 'not slow'"
+markers = [
+  "slow: slow benchmark and script smoke tests",
+]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 128
+extend-exclude = ["vendor"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "BLE", "PLC", "PYI"]
+ignore = ["E501", "PLC0415", "SIM108", "SIM905"]
+
+[tool.ty.src]
+include = ["src"]
+exclude = ["src/kernels/_triton_*.py"]

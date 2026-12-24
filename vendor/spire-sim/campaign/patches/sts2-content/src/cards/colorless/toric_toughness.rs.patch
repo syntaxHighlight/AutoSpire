@@ -1,0 +1,26 @@
+--- a/sts2-content/src/cards/colorless/toric_toughness.rs
++++ b/sts2-content/src/cards/colorless/toric_toughness.rs
+@@ -37,6 +37,12 @@
+     let block = current_block(state);
+     // Store the Frail/Dexterity-modified amount actually gained (C#'s
+     // `blockAmount`), not the raw base — see doc-comment above.
++    let ctx = sts2_core::hooks::BlockCtx {
++        target: sts2_core::hooks::CreatureRef::Player,
++        props: sts2_core::hooks::ValueProps::MOVE,
++        card_source: sts2_core::card_effects::resolving_card_uid(state),
++    };
++    let (base, mult) = sts2_core::hooks::modify_block_parts(state, block, &ctx);
+     let gained = gain_block_player(state, block);
+     let Some(uid) = state.player.creature_uid else {
+         return EffectResult::Resolved;
+@@ -58,6 +64,10 @@
+     {
+         if let Some(p) = state.powers.get_mut_by_id(new_id) {
+             p.counter = gained;
++            let numerator = (i64::from(base) * mult.num).max(0);
++            if numerator % mult.den != 0 {
++                state.combat_log.toric_block_values.push((sts2_core::PowerUid(new_id), numerator, mult.den));
++            }
+         }
+     }
+     EffectResult::Resolved

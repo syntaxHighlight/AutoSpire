@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RollForward>Major</RollForward>
+    <Sts2LibDir Condition="'$(Sts2LibDir)' == ''">$(MSBuildThisFileDirectory)lib</Sts2LibDir>
+    <Sts2AssemblyPath Condition="'$(Sts2AssemblyPath)' == ''">$(Sts2LibDir)/sts2.dll</Sts2AssemblyPath>
+  </PropertyGroup>
+</Project>

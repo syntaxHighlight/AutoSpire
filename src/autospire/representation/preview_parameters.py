@@ -1,0 +1,70 @@
+"""Count the parameters of a recipe policy via zero-allocation PyTorch meta tensors."""
+
+from __future__ import annotations
+
+import torch
+
+from autospire.config import ModelConfig
+
+_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("embedding", ("entities.",)),
+    ("scene_encoding", ("scene_encoder.",)),
+    ("action_slots", ("scene_summary",)),
+    ("actor_scene", ("scene.",)),
+    (
+        "action_scoring",
+        (
+            "operation_embeddings.",
+            "role_embeddings.",
+            "scalar_weight",
+            "position_weight",
+            "action_head.",
+        ),
+    ),
+    ("successor_scene", ("successor_head.", "removed")),
+    ("critic", ("critic.",)),
+)
+
+
+def _group_for_name(name: str) -> str:
+    for group, prefixes in _GROUPS:
+        if name.startswith(prefixes):
+            return group
+    raise KeyError(f"Unclassified RecipePolicy parameter {name!r}")
+
+
+def parameter_breakdown(
+    config: ModelConfig, *, training: bool, vocabulary_size: int = 0, critic_move_count: int = 0,
+    active_only: bool = False,
+) -> dict[str, int]:
+    """Instantiate RecipePolicy on torch.device('meta') and attribute every unique trainable weight."""
+    from autospire.torch_model.recipe_runtime import recipe_policy
+
+    with torch.device("meta"):
+        model = recipe_policy(
+            vocabulary_size,
+            config,
+            critic_move_count=critic_move_count,
+            device=torch.device("meta"),
+        )
+
+    counts = {group: 0 for group, _ in _GROUPS}
+    seen_ids: set[int] = set()
+    experts = config.character_experts
+    active_marker = f".character_experts.{experts.characters[0]}." if experts is not None else None
+
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        pid = id(param)
+        if pid in seen_ids:
+            continue
+        seen_ids.add(pid)
+        group = _group_for_name(name)
+        if not training and group in ("successor_scene", "critic"):
+            continue
+        if active_only and active_marker is not None and ".character_experts." in name and active_marker not in name:
+            continue
+        counts[group] += int(param.numel())
+
+    return counts

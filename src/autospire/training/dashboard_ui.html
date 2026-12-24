@@ -1,0 +1,1487 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoSpire 训练面板</title>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"></script>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: rgb(7, 10, 15);
+  --bg-elev: rgb(13, 17, 22);
+  --bg-card: rgb(19, 24, 30);
+  --bg-hover: rgb(27, 33, 40);
+  --border: rgb(39, 45, 53);
+  --border-subtle: rgb(29, 34, 40);
+  --text: rgb(230, 234, 239);
+  --muted: rgb(145, 153, 164);
+  --accent: rgb(56, 184, 246);
+  --accent-soft: rgba(56, 184, 246, 0.14);
+  --accent-border: rgba(56, 184, 246, 0.38);
+  --green: rgb(96, 196, 115);
+  --green-soft: rgba(96, 196, 115, 0.16);
+  --warn-soft: rgba(221, 167, 52, 0.15);
+  --warn-border: rgba(221, 167, 52, 0.42);
+  --grid: rgba(152, 159, 168, 0.13);
+  --axis: rgb(139, 147, 157);
+  --tooltip-bg: rgba(11, 16, 21, 0.96);
+  --backdrop: rgba(1, 2, 3, 0.62);
+  --shadow: 0 12px 32px rgba(0, 0, 1, 0.45);
+  --c-run-0: rgb(56, 184, 246);
+  --c-run-1: rgb(222, 161, 50);
+  --c-run-2: rgb(103, 195, 119);
+  --c-run-3: rgb(248, 125, 124);
+  --c-run-4: rgb(187, 148, 244);
+  --c-run-5: rgb(0, 197, 186);
+  --c-run-6: rgb(232, 133, 191);
+  --c-run-7: rgb(179, 185, 79);
+  --c-char-ironclad: rgb(248, 126, 119);
+  --c-char-silent: rgb(103, 195, 119);
+  --c-char-defect: rgb(56, 184, 246);
+  --c-char-regent: rgb(221, 167, 52);
+  --c-char-necrobinder: rgb(187, 148, 244);
+  --c-char-fool: rgb(0, 197, 186);
+  --sidebar-w: 296px;
+  --chart-h: 250px;
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: rgb(243, 245, 248);
+  --bg-elev: rgb(252, 253, 255);
+  --bg-card: rgb(255, 255, 255);
+  --bg-hover: rgb(233, 237, 242);
+  --border: rgb(213, 218, 224);
+  --border-subtle: rgb(225, 229, 234);
+  --text: rgb(18, 25, 33);
+  --muted: rgb(92, 100, 111);
+  --accent: rgb(0, 119, 191);
+  --accent-soft: rgba(0, 119, 191, 0.11);
+  --accent-border: rgba(0, 119, 191, 0.34);
+  --green: rgb(0, 128, 43);
+  --green-soft: rgba(0, 128, 43, 0.14);
+  --warn-soft: rgba(211, 153, 0, 0.16);
+  --warn-border: rgba(178, 122, 0, 0.42);
+  --grid: rgba(27, 34, 43, 0.08);
+  --axis: rgb(92, 100, 111);
+  --tooltip-bg: rgba(255, 255, 255, 0.97);
+  --backdrop: rgba(13, 18, 24, 0.38);
+  --shadow: 0 10px 28px rgba(16, 23, 31, 0.14);
+  --c-run-0: rgb(0, 119, 191);
+  --c-run-1: rgb(172, 100, 0);
+  --c-run-2: rgb(10, 130, 52);
+  --c-run-3: rgb(189, 56, 58);
+  --c-run-4: rgb(129, 82, 186);
+  --c-run-5: rgb(0, 130, 124);
+  --c-run-6: rgb(176, 66, 133);
+  --c-run-7: rgb(114, 121, 0);
+  --c-char-ironclad: rgb(189, 56, 56);
+  --c-char-silent: rgb(10, 130, 52);
+  --c-char-defect: rgb(0, 119, 191);
+  --c-char-regent: rgb(168, 103, 0);
+  --c-char-necrobinder: rgb(129, 82, 186);
+  --c-char-fool: rgb(0, 130, 124);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif; font-size: 13px; -webkit-font-smoothing: antialiased; }
+.app { display: flex; height: 100vh; overflow: hidden; }
+.sidebar { width: var(--sidebar-w); min-width: 220px; max-width: 560px; flex-shrink: 0; background: var(--bg-elev); border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
+.app.collapsed .sidebar, .app.collapsed .resizer { display: none; }
+.resizer { width: 5px; flex-shrink: 0; cursor: col-resize; background: transparent; transition: background 0.12s; margin-left: -2px; z-index: 10; }
+.resizer:hover, .resizer.dragging { background: var(--accent); opacity: 0.65; }
+.brand { padding: 13px 14px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.brand h1 { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
+.brand .dot-logo { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); flex-shrink: 0; }
+.root-hint { font-size: 11px; color: var(--muted); padding: 0 14px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.search-box { padding: 10px 12px; border-bottom: 1px solid var(--border); position: relative; }
+.search-box .search-icon { position: absolute; left: 20px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; display: inline-flex; }
+.search-box input { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px 6px 28px; font-size: 12px; outline: none; }
+.search-box input:focus { border-color: var(--accent); }
+.run-list { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.run-item { border: 1px solid var(--border); background: var(--bg-card); border-radius: 8px; padding: 9px 10px; cursor: pointer; min-width: 0; overflow: hidden; transition: border-color 0.12s, background 0.12s; }
+.run-item:hover { background: var(--bg-hover); }
+.run-item.selected { border-color: var(--accent); }
+.run-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.run-head input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+.run-swatch { width: 9px; height: 9px; border-radius: 3px; flex-shrink: 0; }
+.run-name { font-weight: 600; font-size: 12px; min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge { font-size: 10px; padding: 1px 6px; border-radius: 99px; font-weight: 600; flex-shrink: 0; }
+.badge.live { background: var(--green-soft); color: var(--green); }
+.badge.idle { background: var(--bg-hover); color: var(--muted); }
+.run-meta { margin-top: 6px; display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.run-meta span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prog-bar { margin-top: 5px; height: 3px; background: var(--border); border-radius: 99px; overflow: hidden; }
+.prog-fill { height: 100%; background: var(--accent); border-radius: 99px; }
+.cfg-resizer { height: 7px; flex-shrink: 0; cursor: row-resize; background: var(--bg-elev); border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: center; user-select: none; touch-action: none; }
+.cfg-resizer::after { content: ''; width: 32px; height: 2px; border-radius: 99px; background: var(--border); transition: background 0.12s; }
+.cfg-resizer:hover::after, .cfg-resizer.dragging::after { background: var(--accent); }
+.cfg-panel { height: var(--cfg-h, 240px); min-height: 88px; max-height: 75%; flex: 0 0 auto; padding: 8px 12px 10px; overflow-y: auto; background: var(--bg-elev); }
+.cfg-title { font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: 0.4px; margin-bottom: 6px; }
+.cfg-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; font-size: 11px; }
+.cfg-k { color: var(--muted); white-space: nowrap; }
+.cfg-v { color: var(--text); text-align: right; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.topbar { background: var(--bg-elev); border-bottom: 1px solid var(--border); padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; position: relative; z-index: 20; }
+.top-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding: 1px 0; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab { background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: 7px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; flex-shrink: 0; transition: background 0.12s, color 0.12s; }
+.tab:hover { color: var(--text); background: var(--bg-hover); }
+.tab.active { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
+.top-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border-radius: 7px; background: var(--bg-card); color: var(--text); border: 1px solid var(--border); cursor: pointer; flex-shrink: 0; transition: background 0.12s, border-color 0.12s, color 0.12s; }
+.icon-btn:hover { background: var(--bg-hover); border-color: var(--accent-border); }
+.icon-btn.active { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+.icon-btn.warn, .btn.warn { border-color: var(--accent); color: var(--accent); }
+.icon-btn svg, .svg-ico { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.icon-btn.spinning svg { animation: spin 0.75s linear infinite; }
+.status-pill { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.settings-wrap { position: relative; }
+.settings-popover { position: absolute; right: 0; top: calc(100% + 8px); width: 248px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; padding: 12px; box-shadow: var(--shadow); display: none; flex-direction: column; gap: 10px; z-index: 40; }
+.settings-popover.open { display: flex; }
+.ctrl { display: flex; align-items: center; justify-content: space-between; gap: 8px; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.ctrl-right { display: flex; align-items: center; gap: 6px; }
+.ctrl input[type="range"] { width: 92px; accent-color: var(--accent); }
+.ctrl select, .btn { background: var(--bg-card); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 4px 8px; font-size: 12px; cursor: pointer; }
+.btn:hover { background: var(--bg-hover); }
+.val-num { font-variant-numeric: tabular-nums; min-width: 30px; text-align: right; color: var(--text); font-weight: 600; }
+.drawer-backdrop { display: none; position: fixed; inset: 0; background: var(--backdrop); z-index: 30; }
+.mobile-close-btn { display: none; }
+.content { flex: 1; overflow-y: auto; padding: 14px 16px 28px; display: flex; flex-direction: column; gap: 14px; }
+.kpi-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.kpi { background: var(--bg-card); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; min-width: 0; }
+.kpi-label { font-size: 11px; color: var(--muted); }
+.kpi-value { margin-top: 4px; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.3px; }
+.kpi-sub { margin-top: 2px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.section-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; overflow-x: auto; }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.section-title { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eval-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.eval-table th, .eval-table td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--border-subtle); white-space: nowrap; }
+.eval-table th:first-child, .eval-table td:first-child { text-align: left; position: sticky; left: 0; background: var(--bg-card); z-index: 1; }
+.eval-table th { color: var(--muted); font-weight: 600; font-size: 11px; }
+.eval-table tr:last-child td { border-bottom: none; }
+.char-pill { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.char-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.charts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 12px; }
+.charts-grid.cols-1 { grid-template-columns: 1fr; }
+.charts-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.charts-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.chart-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.chart-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-latest { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--accent); flex-shrink: 0; }
+.echart-box { width: 100%; height: var(--chart-h); }
+.empty { text-align: center; padding: 48px 20px; color: var(--muted); }
+.cdn-warn { background: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--text); border-radius: 8px; padding: 10px 12px; font-size: 12px; }
+@media (max-width: 900px) {
+  .app { height: 100dvh; }
+  .sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: min(84vw, 320px) !important; max-width: none; z-index: 35; transform: translateX(-100%); transition: transform 0.2s ease; box-shadow: var(--shadow); }
+  .app.drawer-open .sidebar { transform: translateX(0); }
+  .app.drawer-open .drawer-backdrop { display: block; }
+  .app.collapsed .sidebar { display: flex; }
+  .mobile-close-btn { display: inline-flex; }
+  .resizer, .status-pill { display: none; }
+  .content { padding: 10px 10px 24px; gap: 10px; }
+  .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .kpi-value { font-size: 17px; }
+  .charts-grid, .charts-grid.cols-2, .charts-grid.cols-3 { grid-template-columns: 1fr; gap: 10px; }
+  .chart-card { padding: 9px 10px 6px; }
+}
+</style>
+</head>
+<body>
+<div class="app" id="appRoot">
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <h1><span class="dot-logo"></span>AutoSpire 面板</h1>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button class="icon-btn" id="themeBtn" title="切换深浅色模式" aria-label="切换深浅色模式"></button>
+        <button class="icon-btn mobile-close-btn" id="closeDrawerBtn" title="关闭实验列表" aria-label="关闭实验列表">
+          <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="root-hint" id="rootHint" title="">加载目录中...</div>
+    <div class="search-box">
+      <span class="search-icon"><svg class="svg-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></span>
+      <input id="runSearch" type="text" placeholder="筛选实验名称...">
+    </div>
+    <div class="run-list" id="runList"></div>
+    <div class="cfg-resizer" id="cfgResizer" style="display:none" title="拖动调整配置区高度"></div>
+    <div class="cfg-panel" id="cfgPanel" style="display:none">
+      <div class="cfg-title">当前实验配置</div>
+      <div class="cfg-grid" id="cfgGrid"></div>
+    </div>
+  </aside>
+  <div class="resizer" id="resizer" title="拖动调整侧栏宽度"></div>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="top-left">
+        <button class="icon-btn" id="toggleSidebarBtn" title="展开或收起实验列表" aria-label="展开或收起实验列表">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+        <nav class="tabs" id="tabs"></nav>
+      </div>
+      <div class="top-actions">
+        <span id="statusText" class="status-pill"></span>
+        <button class="icon-btn warn" id="resetZoomBtn" style="display:none" title="重置图表缩放" aria-label="重置图表缩放">
+          <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+        </button>
+        <button class="icon-btn" id="refreshBtn" title="立即刷新" aria-label="立即刷新">
+          <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        </button>
+        <div class="settings-wrap">
+          <button class="icon-btn" id="settingsBtn" title="显示与平滑设置" aria-label="显示与平滑设置">
+            <svg viewBox="0 0 24 24"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
+          </button>
+          <div class="settings-popover" id="settingsPopover">
+            <label class="ctrl">平滑
+              <span class="ctrl-right"><input id="smoothSlider" type="range" min="0" max="0.95" step="0.05" value="0.60"><span class="val-num" id="smoothVal">0.60</span></span>
+            </label>
+            <label class="ctrl">列数
+              <select id="colsSelect" title="每行图表列数">
+                <option value="auto" selected>自动</option>
+                <option value="1">1列</option>
+                <option value="2">2列</option>
+                <option value="3">3列</option>
+              </select>
+            </label>
+            <label class="ctrl">高度
+              <select id="heightSelect" title="单图高度">
+                <option value="210">紧凑</option>
+                <option value="250" selected>标准</option>
+                <option value="330">宽大</option>
+              </select>
+            </label>
+            <label class="ctrl">自动刷新
+              <select id="pollSelect">
+                <option value="5000" selected>5s</option>
+                <option value="15000">15s</option>
+                <option value="30000">30s</option>
+                <option value="0">暂停</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </div>
+    </header>
+    <div class="content" id="content">
+      <div class="kpi-strip" id="kpiStrip"></div>
+      <div id="benchTableWrap"></div>
+      <div id="evalTableWrap"></div>
+      <div class="charts-grid" id="chartsGrid"></div>
+    </div>
+  </main>
+</div>
+
+<script>
+const RUN_COLOR_VARS = [
+  '--c-run-0', '--c-run-1', '--c-run-2', '--c-run-3',
+  '--c-run-4', '--c-run-5', '--c-run-6', '--c-run-7',
+];
+const CHAR_COLOR_VARS = {
+  '铁甲战士': '--c-char-ironclad',
+  '静默猎手': '--c-char-silent',
+  '故障机器人': '--c-char-defect',
+  '储君': '--c-char-regent',
+  '亡灵契约师': '--c-char-necrobinder',
+  '愚者': '--c-char-fool',
+};
+const CHAR_ORDER = Object.keys(CHAR_COLOR_VARS);
+const _colorCache = new Map();
+
+function resolveCssColor(varOrColor) {
+  if (_colorCache.has(varOrColor)) return _colorCache.get(varOrColor);
+  const key = varOrColor.replace(/^var\((.+)\)$/, '$1');
+  const resolved = key.startsWith('--')
+    ? getComputedStyle(document.documentElement).getPropertyValue(key).trim()
+    : key;
+  _colorCache.set(varOrColor, resolved);
+  return resolved;
+}
+
+function sortedChars(bag) {
+  return CHAR_ORDER.filter(c => bag[c]).concat(Object.keys(bag).filter(c => !CHAR_ORDER.includes(c)));
+}
+
+const RUN_COLORS = RUN_COLOR_VARS.map(v => `var(${v})`);
+const CHAR_COLORS = Object.fromEntries(Object.entries(CHAR_COLOR_VARS).map(([k, v]) => [k, `var(${v})`]));
+
+const ICON_SUN = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+const ICON_MOON = '<svg viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+
+function syncThemeIcon() {
+  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+  document.getElementById('themeBtn').innerHTML = isLight ? ICON_MOON : ICON_SUN;
+}
+
+function lttbIndices(xs, ys, maxPoints) {
+  const n = xs.length;
+  if (!maxPoints || maxPoints < 2 || n <= maxPoints) {
+    return Array.from({ length: n }, (_, i) => i);
+  }
+  const finite = [];
+  for (let i = 0; i < n; i++) {
+    if (ys[i] != null && Number.isFinite(ys[i])) finite.push(i);
+  }
+  if (finite.length <= maxPoints) {
+    return Array.from({ length: n }, (_, i) => i);
+  }
+  const out = [finite[0]];
+  const bucketSize = (finite.length - 2) / (maxPoints - 2);
+  let aIdx = finite[0];
+  for (let b = 0; b < maxPoints - 2; b++) {
+    const start = Math.floor(b * bucketSize) + 1;
+    const end = Math.min(Math.floor((b + 1) * bucketSize) + 1, finite.length - 1);
+    const nStart = end;
+    const nEnd = Math.min(Math.floor((b + 2) * bucketSize) + 1, finite.length);
+    let avgX = 0, avgY = 0;
+    const count = Math.max(1, nEnd - nStart);
+    for (let k = nStart; k < nEnd; k++) {
+      avgX += xs[finite[k]];
+      avgY += ys[finite[k]];
+    }
+    avgX /= count;
+    avgY /= count;
+    const ax = xs[aIdx], ay = ys[aIdx];
+    let bestArea = -1, bestIdx = finite[start];
+    for (let k = start; k < end; k++) {
+      const i = finite[k];
+      const area = Math.abs((ax - avgX) * (ys[i] - ay) - (ax - xs[i]) * (avgY - ay));
+      if (area > bestArea) { bestArea = area; bestIdx = i; }
+    }
+    if (bestIdx !== out[out.length - 1]) out.push(bestIdx);
+    aIdx = bestIdx;
+  }
+  const last = finite[finite.length - 1];
+  if (out[out.length - 1] !== last) out.push(last);
+  return out;
+}
+
+let TABS = [
+  { id: 'overview', label: '总览' },
+  { id: 'core', label: '核心进展' },
+  { id: 'eval', label: '留出评估' },
+  { id: 'chars', label: '分角色训练' },
+  { id: 'opt', label: '优化与损失' },
+  { id: 'critic', label: 'Critic' },
+  { id: 'credit', label: '优势与信用' },
+  { id: 'signal', label: '信号质量' },
+  { id: 'sys', label: '系统监控' },
+];
+let CHARTS = [];
+let FORMAT_RULES = [];
+let CONFIG_LABELS = {};
+let CONFIG_VALUE_LABELS = {};
+let CONFIG_HIDDEN = new Set();
+let METRIC_LABELS = {};
+
+async function loadDashboardConfig() {
+  try {
+    const res = await fetch('/dashboard-config.json', { cache: 'no-store' });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const cfg = await res.json();
+    if (Array.isArray(cfg.tabs) && cfg.tabs.length) TABS = cfg.tabs;
+    const charts = Array.isArray(cfg.charts) ? cfg.charts.slice() : [];
+    for (const [tab, field, title, fmt = 'num4', overview = false] of (cfg.credit_charts || [])) {
+      charts.push({ id: tab + '_' + field, kind: 'credit', tab, field, title, fmt, overview });
+    }
+    for (const spec of (cfg.progress_charts || [])) {
+      charts.push(spec);
+    }
+    CHARTS = charts;
+    FORMAT_RULES = Array.isArray(cfg.format_rules) ? cfg.format_rules : [];
+    CONFIG_LABELS = cfg.config_labels || {};
+    CONFIG_VALUE_LABELS = cfg.config_value_labels || {};
+    CONFIG_HIDDEN = new Set(Array.isArray(cfg.config_hidden) ? cfg.config_hidden : []);
+    METRIC_LABELS = cfg.metric_labels || {};
+  } catch (err) {
+    console.error('Failed to load dashboard-config.json:', err);
+    const statusEl = document.getElementById('statusText');
+    if (statusEl) statusEl.textContent = '配置加载失败';
+  }
+}
+
+const state = {
+  runs: [],
+  selected: [],
+  seriesByRun: {},
+  tab: 'overview',
+  smoothing: 0.60,
+  search: '',
+  cols: localStorage.getItem('autospire.cols') || 'auto',
+  chartHeight: parseInt(localStorage.getItem('autospire.chartHeight') || '250', 10),
+  pollMs: 5000,
+  pollTimer: null,
+  charts: new Map(), // spec.id -> { card, latestEl, box, chart, spec, dataSig, theme, legendSelected, lastPointer, isPointerInside, isInteracting, pendingUpdate }
+  zoomRange: null, // { start, end } in percent (0-100)
+  refreshing: false,
+  seriesSeq: 0,
+  lastSeriesStamp: '',
+  lastSidebarSig: '',
+  lastCfgSig: '',
+  lastKpiHtml: '',
+  lastBenchHtml: '',
+  lastEvalHtml: '',
+  connectedChartIds: '',
+};
+
+function getChartInstances() {
+  return Array.from(state.charts.values(), entry => entry.chart);
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function fmtVal(v, kind) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  switch (kind) {
+    case 'pct': return (v * 100).toFixed(1) + '%';
+    case 'int': return String(Math.round(v));
+    case 'num1': return v.toFixed(1);
+    case 'num3': return v.toFixed(3);
+    case 'num4': return v.toFixed(4);
+    case 'gib': return v.toFixed(2) + ' GiB';
+    case 'sec': return v.toFixed(2) + 's';
+    case 'sci': return v === 0 ? '0' : v.toExponential(2);
+    default: return v.toFixed(2);
+  }
+}
+
+function fmtDuration(sec) {
+  if (!Number.isFinite(sec) || sec <= 0) return '—';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+function ema(values, alpha) {
+  if (!alpha || alpha <= 0) return values.slice();
+  const out = new Array(values.length);
+  let last = null;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (v === null || v === undefined || !Number.isFinite(v)) {
+      out[i] = null;
+      continue;
+    }
+    last = last === null ? v : alpha * last + (1 - alpha) * v;
+    out[i] = last;
+  }
+  return out;
+}
+
+function runColor(runId) {
+  const s = String(runId ?? '');
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return RUN_COLORS[(h >>> 0) % RUN_COLORS.length];
+}
+
+function buildChartSeries(spec) {
+  const series = [];
+  const multiRun = state.selected.length > 1;
+  for (const runId of state.selected) {
+    const data = state.seriesByRun[runId];
+    if (!data) continue;
+    const baseColor = runColor(runId);
+    if (spec.kind === 'credit' || spec.kind === 'by_progress') {
+      const buckets = spec.kind === 'by_progress' ? ['0-5%', '5-15%', '15-50%', '50%+'] : ['combat', 'between_combat'];
+      const phases = spec.tab === 'credit' ? { combat: '战斗 GAE', between_combat: '局外 RLOO' } :
+        { combat: '战斗', between_combat: '局外' };
+      for (const bucket of buckets) {
+        const ys = data.round_metrics[spec.kind + '/' + bucket + '/' + spec.field];
+        if (!ys || !ys.some(Number.isFinite)) continue;
+        const name = phases[bucket] ?? bucket;
+        series.push({ label: multiRun ? name + ' · ' + runId : name, xs: data.round_steps, ys, points: true,
+          color: RUN_COLORS[series.length % RUN_COLORS.length] });
+      }
+    } else if (spec.kind === 'round') {
+      const ys = data.round_metrics[spec.key];
+      if (!ys || !ys.some(v => v !== null)) continue;
+      series.push({ label: multiRun ? runId : spec.title, xs: data.round_steps, ys, color: baseColor });
+    } else if (spec.kind === 'eval') {
+      const ys = data.eval_metrics[spec.key];
+      if (!ys || !ys.some(v => v !== null)) continue;
+      series.push({ label: multiRun ? runId : spec.title, xs: data.eval_steps, ys, color: baseColor, points: true });
+    } else if (spec.kind === 'train_char' || spec.kind === 'eval_char') {
+      const isEval = spec.kind === 'eval_char';
+      const bag = isEval ? (data.eval_chars || {}) : (data.train_chars[spec.field] || {});
+      for (const ch of sortedChars(bag)) {
+        const ys = isEval ? bag[ch]?.[spec.field] : bag[ch];
+        if (!ys || !ys.some(v => v !== null)) continue;
+        series.push({
+          label: multiRun ? `${ch} · ${runId}` : ch,
+          xs: isEval ? bag[ch].steps : data.round_steps,
+          ys,
+          color: multiRun ? baseColor : (CHAR_COLORS[ch] || baseColor),
+          ...(isEval ? { points: true } : {}),
+        });
+      }
+    }
+  }
+  return series;
+}
+
+function renderTabs() {
+  const el = document.getElementById('tabs');
+  el.innerHTML = '';
+  for (const t of TABS) {
+    const btn = document.createElement('button');
+    btn.className = 'tab' + (state.tab === t.id ? ' active' : '');
+    btn.textContent = t.label;
+    btn.onclick = () => { state.tab = t.id; renderTabs(); renderMain(); };
+    el.appendChild(btn);
+  }
+}
+
+function fmtParams(n) {
+  if (n == null || !Number.isFinite(Number(n))) return '';
+  const v = Number(n);
+  if (v >= 1e6) return (v / 1e6).toFixed(1) + 'M';
+  if (v >= 1e3) return (v / 1e3).toFixed(0) + 'K';
+  return String(Math.round(v));
+}
+
+function formatModelScale(c) {
+  if (!c) return { spec: '', active: '', total: '', params: '', short: '', detail: '' };
+  const spec = c.model_spec || '';
+  const active = c.active_parameter_count != null ? fmtParams(c.active_parameter_count) : '';
+  const total = c.parameter_count != null ? fmtParams(c.parameter_count) : '';
+  const params = active && total ? `${active} / ${total}` : (total || active);
+  const compactSpec = spec ? spec.replace(/·H\d+$/, '') : '';
+  const shortParts = [];
+  if (compactSpec) shortParts.push(compactSpec);
+  if (active || total) shortParts.push(active || total);
+  const short = shortParts.join(' · ');
+  const detailParts = [];
+  if (spec) detailParts.push(spec);
+  if (c.model_moe_layers != null) detailParts.push(`MoE ${c.model_moe_layers}L`);
+  if (c.model_critic_layers != null) detailParts.push(`Critic ${c.model_critic_layers}L`);
+  return { spec, active, total, params, short, detail: detailParts.join(' · ') };
+}
+
+function renderSidebar() {
+  const list = document.getElementById('runList');
+  const q = state.search.trim().toLowerCase();
+  const filtered = state.runs.filter(r => !q || r.name.toLowerCase().includes(q));
+  const sig = JSON.stringify([
+    q,
+    state.selected,
+    filtered.map(r => [
+      r.id, r.name, r.active, r.latest_round, r.target_rounds, r.synced_round,
+      r.round_count, r.eval_count,
+      r.config && r.config.model_spec,
+      r.config && r.config.active_parameter_count,
+      r.config && r.config.parameter_count,
+      r.kpi && r.kpi.mean_floors, r.kpi && r.kpi.act1_boss_win_rate,
+      r.benchmark && r.benchmark.measured_rounds,
+      r.benchmark && r.benchmark.committed_policy_decisions_per_second,
+      runColor(r.id),
+    ]),
+  ]);
+  if (sig === state.lastSidebarSig) {
+    renderConfigPanel();
+    return;
+  }
+  state.lastSidebarSig = sig;
+  const prevTop = list.scrollTop;
+  list.innerHTML = '';
+  if (!filtered.length) {
+    list.innerHTML = '<div class="empty" style="padding:20px">未发现匹配的训练、评估或基准记录</div>';
+  }
+  for (const r of filtered) {
+    const checked = state.selected.includes(r.id);
+    const card = document.createElement('div');
+    card.className = 'run-item' + (checked ? ' selected' : '');
+    const pct = r.target_rounds ? Math.min(100, (r.latest_round / r.target_rounds) * 100) : 0;
+    const fl = fmtVal(r.kpi && r.kpi.mean_floors, 'num1');
+    const boss = fmtVal(r.kpi && r.kpi.act1_boss_win_rate, 'pct');
+    const ms = formatModelScale(r.config);
+    const msTip = [ms.detail, ms.params].filter(Boolean).join(' · ');
+    card.innerHTML = `
+      <div class="run-head">
+        <input type="checkbox" ${checked ? 'checked' : ''}>
+        <span class="run-swatch" style="background:${runColor(r.id)}"></span>
+        <span class="run-name" title="${esc(r.name)}">${esc(r.name)}</span>
+        <span class="badge ${r.active ? 'live' : 'idle'}">${r.active ? '近期更新' : '无近期更新'}</span>
+      </div>
+      <div class="run-meta">
+        <span title="${esc(msTip)}">R${esc(r.latest_round)}${r.target_rounds ? ' / ' + esc(r.target_rounds) : ''}${ms.short ? ' · ' + esc(ms.short) : ''}</span>
+        <span>${r.synced_round != null ? '已同步 R' + esc(r.synced_round) :
+          r.benchmark?.measured_rounds != null ? fmtVal(r.benchmark.committed_policy_decisions_per_second,'num1') + ' dec/s' :
+          r.eval_count && !r.round_count ? '独立评估' : '层 ' + fl + ' · 首领 ' + boss}</span>
+      </div>
+      ${r.target_rounds ? `<div class="prog-bar"><div class="prog-fill" style="width:${pct.toFixed(1)}%"></div></div>` : ''}
+    `;
+    card.onclick = (e) => {
+      const idx = state.selected.indexOf(r.id);
+      if (e.target.tagName === 'INPUT' || e.metaKey || e.ctrlKey) {
+        if (idx >= 0) state.selected.splice(idx, 1);
+        else state.selected.push(r.id);
+      } else {
+        if (idx >= 0 && state.selected.length > 1) state.selected.splice(idx, 1);
+        else if (idx < 0) state.selected.push(r.id);
+      }
+      if (!state.selected.length && state.runs.length) state.selected = [r.id];
+      state.lastSeriesStamp = '';
+      renderSidebar();
+      fetchSeriesAndRender().catch((err) => {
+        console.error('Failed to fetch series:', err);
+        const statusEl = document.getElementById('statusText');
+        if (statusEl) statusEl.textContent = '加载失败';
+      });
+    };
+    list.appendChild(card);
+  }
+  list.scrollTop = prevTop;
+  renderConfigPanel();
+}
+
+function renderConfigPanel() {
+  const panel = document.getElementById('cfgPanel');
+  const resizer = document.getElementById('cfgResizer');
+  const grid = document.getElementById('cfgGrid');
+  const primary = state.runs.find(r => r.id === state.selected[0]);
+  const cfgSig = primary && primary.config && Object.keys(primary.config).length
+    ? primary.id + ':' + JSON.stringify(primary.config)
+    : '';
+  if (cfgSig === state.lastCfgSig) return;
+  state.lastCfgSig = cfgSig;
+  if (!cfgSig) {
+    panel.style.display = 'none';
+    if (resizer) resizer.style.display = 'none';
+    return;
+  }
+  const prevTop = panel.scrollTop;
+  panel.style.display = 'block';
+  if (resizer) resizer.style.display = 'flex';
+  const c = primary.config;
+  const fmtCfgVal = (v) => {
+    if (Array.isArray(v)) return v.join(', ');
+    if (typeof v === 'string' && Object.prototype.hasOwnProperty.call(CONFIG_VALUE_LABELS, v)) {
+      return CONFIG_VALUE_LABELS[v];
+    }
+    return v;
+  };
+  const ms = formatModelScale(c);
+  const pairRow = (label, a, b, sep) => (a != null || b != null) ? [[label, `${a ?? '—'} ${sep} ${b ?? '—'}`]] : [];
+  const rows = [
+    ...(ms.detail ? [['模型结构', ms.detail]] : []),
+    ...(ms.params ? [['参数量 (活跃/总)', ms.params]] : []),
+    ['优化器', fmtCfgVal(c.optimizer)],
+    ['学习率', c.learning_rate],
+    ['环境并发', c.rollout_concurrency],
+    ...pairRow('每轮组数 × 每组局数', c.groups_per_round, c.group_size, '×'),
+    ['战斗 GAE λ', c.combat_lambda],
+    ['优势归一化下限', c.advantage_norm_floor],
+    ['策略损失归约', fmtCfgVal(c.policy_reduction)],
+    ['Actor 梯度上限', c.max_grad_norm],
+    ['Critic 梯度上限', c.critic_max_grad_norm],
+    ['Critic 主干梯度缩放', c.critic_trunk_grad_scale],
+    ['HL-Gauss σ 比例', c.critic_hl_gauss_sigma_ratio],
+    ...pairRow('Critic 权重 / 桶数', c.critic_value_weight, c.critic_bins, '/'),
+    ...pairRow('熵权 (战/非战)', c.combat_entropy_weight, c.between_combat_entropy_weight, '/'),
+    ['Logit Softcap', c.logit_softcap],
+    ...pairRow('后继权重/上限', c.difference_weight, c.difference_grad_cap, '/'),
+    ['场景编码器 EMA 衰减', c.scene_encoder_ema_decay],
+    ['角色数', Array.isArray(c.rollout_characters) ? c.rollout_characters.length : 1],
+  ].filter(([, v]) => v !== undefined && v !== null);
+  const knownCfgKeys = new Set([
+    'optimizer', 'learning_rate', 'rollout_concurrency', 'groups_per_round', 'group_size',
+    'combat_lambda', 'advantage_norm_floor', 'policy_reduction', 'max_grad_norm',
+    'critic_max_grad_norm', 'critic_trunk_grad_scale', 'critic_hl_gauss_sigma_ratio',
+    'critic_value_weight', 'critic_bins', 'combat_entropy_weight', 'between_combat_entropy_weight',
+    'logit_softcap', 'difference_weight', 'difference_grad_cap', 'scene_encoder_ema_decay',
+    'rollout_characters', 'rounds', 'training_seed', 'character', 'ascension', 'critic_move_count',
+    'model_spec', 'model_layers', 'model_width', 'model_heads', 'model_moe_layers', 'model_critic_layers',
+    'parameter_count', 'active_parameter_count',
+  ]);
+  for (const key of Object.keys(c).sort()) {
+    if (knownCfgKeys.has(key) || CONFIG_HIDDEN.has(key)) continue;
+    const val = c[key];
+    if (val === undefined || val === null) continue;
+    rows.push([CONFIG_LABELS[key] || key, fmtCfgVal(val)]);
+  }
+  grid.innerHTML = rows.map(([k, v]) => `<div class="cfg-k">${esc(k)}</div><div class="cfg-v" title="${esc(v)}">${esc(v)}</div>`).join('');
+  panel.scrollTop = prevTop;
+}
+
+function renderKpiStrip() {
+  const el = document.getElementById('kpiStrip');
+  const primary = state.runs.find(r => r.id === state.selected[0]);
+  let html = '';
+  if (primary) {
+    const k = primary.kpi || {};
+    const evalFloors = primary.latest_eval?.mean_floors;
+    const evalRound = primary.latest_eval?.round;
+    const ms = formatModelScale(primary.config);
+    const modelSub = ms.active && ms.total
+      ? `活跃 ${ms.active} / 总 ${ms.total}${primary.config?.model_moe_layers != null ? ' · MoE ' + primary.config.model_moe_layers + 'L' : ''}`
+      : (ms.total ? `总参数 ${ms.total}` : ms.detail);
+    const cards = [
+      { label: '当前轮次', val: `R${esc(primary.latest_round)}`, sub: primary.target_rounds ? `目标 ${esc(primary.target_rounds)} · 用时 ${fmtDuration(k.elapsed_seconds)}` : `用时 ${fmtDuration(k.elapsed_seconds)}` },
+      ...(ms.spec || ms.params ? [{ label: '模型规模', val: esc(ms.spec || ms.params), sub: esc(modelSub) }] : []),
+      { label: k.terminal_runs != null ? '训练均层 · ' + esc(k.terminal_runs) + ' 终局' : '训练均层', val: fmtVal(k.mean_floors, 'num1'), sub: `本轮最高 ${fmtVal(k.max_floors, 'int')} 层` },
+      { label: '首幕首领胜率', val: fmtVal(k.act1_boss_win_rate, 'pct'), sub: `通关率 ${fmtVal(k.win_rate, 'pct')}` },
+      { label: '留出评估均层', val: fmtVal(evalFloors, 'num1'), sub: evalRound != null ? `最近评估 R${esc(evalRound)}` : '暂无评估' },
+      { label: '提交吞吐', val: fmtVal(k.throughput_dec_s, 'num1'), sub: 'dec/s' },
+      { label: 'GPU 峰值显存', val: fmtVal(k.gpu_peak_gib, 'gib'), sub: `Critic EV ${fmtVal(k.critic_ev, 'num3')}` },
+    ];
+    html = cards.map(c => `
+      <div class="kpi">
+        <div class="kpi-label">${c.label}</div>
+        <div class="kpi-value">${c.val}</div>
+        <div class="kpi-sub">${c.sub}</div>
+      </div>
+    `).join('');
+  }
+  if (html === state.lastKpiHtml) return;
+  state.lastKpiHtml = html;
+  el.innerHTML = html;
+}
+
+function setHtmlPreservingScroll(wrap, html, lastKey) {
+  if (html === state[lastKey]) return;
+  const prevScrollLeft = wrap.querySelector('.section-card')?.scrollLeft || 0;
+  state[lastKey] = html;
+  wrap.innerHTML = html;
+  const nextCard = wrap.querySelector('.section-card');
+  if (nextCard && prevScrollLeft) nextCard.scrollLeft = prevScrollLeft;
+}
+
+function renderBenchTable() {
+  const wrap = document.getElementById('benchTableWrap');
+  const runs = state.runs.filter(r => state.selected.includes(r.id) && r.benchmark && Object.keys(r.benchmark).length);
+  let html = '';
+  if (runs.length && ['overview', 'sys'].includes(state.tab)) {
+    const fields = ['opening_sha256', 'warmup_rounds', 'measured_rounds', 'drain_rounds', 'groups_per_round', 'group_size'];
+    const mismatch = runs.length > 1 && runs.some(({benchmark: b}) =>
+      fields.some(key => b[key] == null || b[key] !== runs[0].benchmark[key]));
+    const rows = runs.map(r => {
+      const b = r.benchmark || {}, g = r.gpu || {};
+      return `<tr><td>${esc(r.name)}</td><td>${esc(String(b.opening_sha256 || '').slice(0,12))}</td>
+        <td>${fmtVal(b.warmup_rounds,'int')} / ${fmtVal(b.measured_rounds,'int')} / ${fmtVal(b.drain_rounds,'int')}</td>
+        <td>${fmtVal(b.groups_per_round,'int')} × ${fmtVal(b.group_size,'int')}</td>
+        <td>${fmtVal(b.committed_policy_decisions_per_second,'num1')}</td>
+        <td>${fmtVal(b.capture_decisions_per_second,'num1')}</td>
+        <td>${fmtVal(b.update_decisions_per_second,'num1')}</td>
+        <td>${fmtVal(g['utilization.gpu'],'num1')}</td>
+        <td>${fmtVal(g['memory.used'],'int')}</td>
+        <td>${fmtVal(g['power.draw'],'num1')}</td></tr>`;
+    }).join('');
+    html = `<div class="section-card" style="overflow-x:auto">
+      <div class="section-head"><div class="section-title">基准测量窗口 · 吞吐 (dec/s) 与 GPU 均值</div>
+      ${mismatch ? '开局、测量窗口或组配置不同或缺失，结果不可直接对照' : ''}</div>
+      <table class="eval-table"><thead><tr><th>实验</th><th>开局摘要</th><th>预热 / 测量 / 排除尾轮</th><th>组数 × 每组局数</th><th>提交</th><th>采集</th>
+      <th>更新</th><th>利用率 (%)</th><th>显存 (MiB)</th><th>功耗 (W)</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+  setHtmlPreservingScroll(wrap, html, 'lastBenchHtml');
+}
+
+function renderEvalTable() {
+  const wrap = document.getElementById('evalTableWrap');
+  let html = '';
+  if (state.tab === 'overview' || state.tab === 'eval') {
+    const primary = state.runs.find(r => r.id === state.selected[0]);
+    const map = primary && primary.latest_eval_by_char;
+    if (map && Object.keys(map).length) {
+      const rowsHtml = sortedChars(map).map(ch => {
+        const e = map[ch];
+        const col = CHAR_COLORS[ch] || 'var(--accent)';
+        return `<tr>
+          <td><span class="char-pill"><span class="char-dot" style="background:${col}"></span>${esc(ch)}</span></td>
+          <td>R${esc(e.round)}</td><td>A${esc(e.ascension)}</td>
+          <td>${fmtVal(e.mean_floors, 'num1')}</td><td>${fmtVal(e.max_floors, 'int')}</td>
+          <td>${fmtVal(e.boss_rate, 'pct')}</td><td>${fmtVal(e.win_rate, 'pct')} (${esc(e.wins)}/${esc(e.valid_runs)})</td>
+        </tr>`;
+      }).join('');
+      html = `<div class="section-card">
+        <div class="section-head">
+          <div class="section-title" title="${esc(primary.name)}">最新留出评估 · ${esc(primary.name)}</div>
+          <span style="font-size:11px;color:var(--muted);flex-shrink:0">按角色独立评估</span>
+        </div>
+        <table class="eval-table">
+          <thead><tr><th>角色</th><th>评估轮次</th><th>进阶</th><th>平均层数</th><th>最高层数</th><th>首幕首领胜率</th><th>通关率</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table></div>`;
+    }
+  }
+  setHtmlPreservingScroll(wrap, html, 'lastEvalHtml');
+}
+
+function disposeCharts() {
+  for (const entry of state.charts.values()) {
+    try { entry.chart.dispose(); } catch (_) {}
+    if (entry.card && entry.card.parentNode) entry.card.parentNode.removeChild(entry.card);
+  }
+  state.charts.clear();
+  state.connectedChartIds = '';
+}
+
+function computeChartDataSig(spec, series, theme, isMobile, widthBucket = 0) {
+  const parts = [spec.id, theme, isMobile ? 1 : 0, widthBucket, state.smoothing, state.selected.join(',')];
+  for (const s of series) {
+    const n = s.xs ? s.xs.length : 0;
+    let sumX = 0, sumY = 0, finiteCount = 0, lastFiniteY = '';
+    for (let i = 0; i < n; i++) {
+      const x = s.xs[i];
+      const y = s.ys[i];
+      if (Number.isFinite(x)) sumX += x * ((i % 7) + 1);
+      if (y != null && Number.isFinite(y)) {
+        sumY += y * ((i % 11) + 1);
+        finiteCount++;
+        lastFiniteY = y;
+      }
+    }
+    parts.push(
+      s.label, s.color, s.points ? 1 : 0, n, finiteCount,
+      n ? s.xs[0] : '', n ? s.xs[n - 1] : '',
+      sumX.toFixed(3), sumY.toPrecision(12),
+      typeof lastFiniteY === 'number' ? lastFiniteY.toPrecision(12) : '',
+    );
+  }
+  return parts.join('|');
+}
+
+function estimateLegendRows(names, availableWidth) {
+  if (!names || names.length <= 1) return 0;
+  const maxW = Math.max(120, availableWidth || 300);
+  let rows = 1;
+  let curW = 0;
+  for (const name of names) {
+    let textW = 0;
+    for (const ch of String(name)) {
+      textW += ch.charCodeAt(0) > 127 ? 11.5 : 6.6;
+    }
+    const itemW = 12 + 5 + textW + 10;
+    if (curW > 0 && curW + itemW > maxW) {
+      rows++;
+      curW = itemW;
+    } else {
+      curW += itemW;
+    }
+  }
+  return rows;
+}
+
+function makeLineSeries(name, data, color, opts) {
+  return { name, type: 'line', data, animation: false, itemStyle: { color }, ...opts };
+}
+
+function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected = null, containerWidth = 0 } = {}) {
+  const isMobile = window.matchMedia('(max-width: 900px)').matches;
+  const targetPoints = isMobile ? 280 : 720;
+  const [textCol, mutedCol, gridCol, borderCol, tipBg] =
+    ['--text', '--muted', '--grid', '--border', '--tooltip-bg'].map(resolveCssColor);
+  const alpha = spec.smoothable === false ? 0 : state.smoothing;
+
+  const ecSeries = [];
+  const legendNames = [];
+  for (const s of series) {
+    const color = resolveCssColor(s.color);
+    const fullSm = alpha > 0 ? ema(s.ys, alpha) : s.ys;
+    const indices = lttbIndices(s.xs, fullSm, targetPoints);
+    const smoothPairs = [], rawPairs = [];
+    let validCount = 0, hasIsolatedPoint = false;
+    for (let k = 0; k < indices.length; k++) {
+      const i = indices[k], x = s.xs[i], y = s.ys[i];
+      if (y != null && Number.isFinite(y)) {
+        validCount++;
+        if ((k === 0 || s.ys[indices[k - 1]] == null) && (k === indices.length - 1 || s.ys[indices[k + 1]] == null)) {
+          hasIsolatedPoint = true;
+        }
+      }
+      rawPairs.push([x, y]);
+      smoothPairs.push([x, fullSm[i]]);
+    }
+    const sparse = validCount <= 40;
+    if (alpha > 0) {
+      ecSeries.push(makeLineSeries(s.label + ' (原始)', rawPairs, color, {
+        showSymbol: false, silent: true, lineStyle: { width: 1, color, opacity: 0.22 }, tooltip: { show: false },
+      }));
+    }
+    legendNames.push(s.label);
+    ecSeries.push(makeLineSeries(s.label, alpha > 0 ? smoothPairs : rawPairs, color, {
+      showSymbol: (Boolean(s.points) && sparse) || validCount === 1 || (hasIsolatedPoint && sparse),
+      symbolSize: sparse ? 5 : 4,
+      lineStyle: { width: 1.85, color },
+      emphasis: { focus: 'none', lineStyle: { width: 2.4, color } },
+    }));
+  }
+
+  const showLegend = legendNames.length > 1;
+  const availW = Math.max(120, (containerWidth || (isMobile ? 340 : 480)) - 92);
+  const legendRows = showLegend ? estimateLegendRows(legendNames, availW) : 0;
+
+  return {
+    backgroundColor: 'transparent',
+    animation: false,
+    tooltip: {
+      trigger: 'axis', backgroundColor: tipBg, borderColor: borderCol, borderWidth: 1,
+      textStyle: { color: textCol, fontSize: 11 },
+      axisPointer: { type: 'cross', lineStyle: { color: mutedCol, type: 'dashed' }, crossStyle: { color: mutedCol } },
+      formatter: (params) => {
+        if (!Array.isArray(params) || !params.length) return '';
+        const lines = [`<div style="font-weight:700;margin-bottom:4px">R${esc(params[0].axisValue)}</div>`];
+        for (const p of params) {
+          if (String(p.seriesName).endsWith(' (原始)')) continue;
+          const v = Array.isArray(p.value) ? p.value[1] : p.value;
+          lines.push(`<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker}${esc(p.seriesName)}</span><strong style="font-variant-numeric:tabular-nums">${fmtVal(v, spec.fmt)}</strong></div>`);
+        }
+        return lines.join('');
+      },
+    },
+    legend: showLegend ? {
+      show: true, type: 'plain', top: 0, left: 0, width: availW, itemWidth: 12, itemHeight: 6, itemGap: 10,
+      textStyle: { color: mutedCol, fontSize: 11 }, data: legendNames,
+      ...(legendSelected ? { selected: legendSelected } : {}),
+    } : { show: false },
+    toolbox: {
+      right: 2, top: -4, itemSize: 13, iconStyle: { borderColor: mutedCol },
+      feature: {
+        dataZoom: { yAxisIndex: 'none', title: { zoom: '框选缩放', back: '还原缩放' } },
+        saveAsImage: { title: '保存图片', pixelRatio: 2 },
+      },
+    },
+    grid: { left: 56, right: 16, top: showLegend ? (legendRows * 20 + 14) : 20, bottom: 24 },
+    xAxis: {
+      type: 'value', min: 'dataMin', max: 'dataMax',
+      axisLine: { lineStyle: { color: borderCol } },
+      axisLabel: { color: mutedCol, fontSize: 10, formatter: v => 'R' + Math.round(v) },
+      splitLine: { lineStyle: { color: gridCol } },
+    },
+    yAxis: buildYAxis(spec, mutedCol, gridCol),
+    ...(includeDataZoom ? {
+      dataZoom: isMobile ? [] : [{
+        type: 'inside', xAxisIndex: 0, filterMode: 'none',
+        start: state.zoomRange ? state.zoomRange.start : 0,
+        end: state.zoomRange ? state.zoomRange.end : 100,
+      }],
+    } : {}),
+    series: ecSeries,
+  };
+}
+
+function buildYAxis(spec, mutedCol, gridCol) {
+  const bounds = Array.isArray(spec.y_bounds) && spec.y_bounds.length === 2
+    ? spec.y_bounds
+    : (spec.fmt === 'pct' ? [0, 1] : null);
+  const hardMin = typeof spec.y_min === 'number' ? spec.y_min : null;
+  const hardMax = typeof spec.y_max === 'number' ? spec.y_max : null;
+  const clampLo = (padded, dataMin) => {
+    let r = padded;
+    if (bounds != null && dataMin >= bounds[0] && r < bounds[0]) r = bounds[0];
+    if (hardMin != null && dataMin >= hardMin && r < hardMin) r = hardMin;
+    return Math.min(r, dataMin);
+  };
+  const clampHi = (padded, dataMax) => {
+    let r = padded;
+    if (bounds != null && dataMax <= bounds[1] && r > bounds[1]) r = bounds[1];
+    if (hardMax != null && dataMax <= hardMax && r > hardMax) r = hardMax;
+    return Math.max(r, dataMax);
+  };
+  return {
+    type: 'value',
+    scale: true,
+    min: (v) => {
+      if (!Number.isFinite(v.min) || !Number.isFinite(v.max)) return hardMin ?? (bounds ? bounds[0] : 0);
+      const span = v.max - v.min;
+      if (span <= 1e-12) {
+        if (hardMin != null && v.min >= hardMin) return hardMin;
+        if (v.min === 0) return clampLo(0, 0);
+        const pad = Math.max(Math.abs(v.min) * 0.15, 1e-6);
+        return clampLo(v.min - pad, v.min);
+      }
+      return clampLo(v.min - span * 0.1, v.min);
+    },
+    max: (v) => {
+      if (!Number.isFinite(v.min) || !Number.isFinite(v.max)) return hardMax ?? (bounds ? bounds[1] : 1);
+      const span = v.max - v.min;
+      if (span <= 1e-12) {
+        if (v.max === 0) return clampHi(bounds ? Math.min(bounds[1], 0.1) : 1, 0);
+        if (hardMin === 0 && v.max > 0) return clampHi(v.max * 1.25, v.max);
+        const pad = Math.max(Math.abs(v.max) * 0.15, 1e-6);
+        return clampHi(v.max + pad, v.max);
+      }
+      return clampHi(v.max + span * 0.1, v.max);
+    },
+    axisLine: { show: false },
+    axisLabel: { color: mutedCol, fontSize: 10, formatter: v => fmtVal(v, spec.fmt) },
+    splitLine: { lineStyle: { color: gridCol } },
+  };
+}
+
+function applyGridLayout(doResize = true) {
+  const grid = document.getElementById('chartsGrid');
+  grid.classList.remove('cols-1', 'cols-2', 'cols-3');
+  if (state.cols !== 'auto') grid.classList.add('cols-' + state.cols);
+  document.documentElement.style.setProperty('--chart-h', state.chartHeight + 'px');
+  if (doResize) {
+    for (const inst of getChartInstances()) inst.resize();
+  }
+}
+
+function applyChartUpdate(entry, update) {
+  entry.chart.setOption(update.option, { notMerge: false, replaceMerge: ['series', 'legend'] });
+  entry.dataSig = update.dataSig;
+  entry.theme = update.theme;
+  if (entry.isPointerInside && entry.lastPointer) {
+    entry.chart.dispatchAction({ type: 'showTip', x: entry.lastPointer.x, y: entry.lastPointer.y });
+  }
+}
+
+function releaseChartInteractions() {
+  for (const entry of state.charts.values()) {
+    if (!entry.isInteracting) continue;
+    entry.isInteracting = false;
+    if (entry.pendingUpdate) {
+      const pending = entry.pendingUpdate;
+      entry.pendingUpdate = null;
+      applyChartUpdate(entry, pending);
+    }
+  }
+}
+window.addEventListener('pointerup', releaseChartInteractions);
+window.addEventListener('pointercancel', releaseChartInteractions);
+window.addEventListener('blur', releaseChartInteractions);
+
+function getEffectiveCharts() {
+  const knownRoundKeys = new Set();
+  const knownCreditFields = new Set();
+  const knownProgressFields = new Set();
+  for (const c of CHARTS) {
+    if (c.kind === 'round' && c.key) knownRoundKeys.add(c.key);
+    if (c.kind === 'credit' && c.field) knownCreditFields.add(c.field);
+    if (c.kind === 'by_progress' && c.field) knownProgressFields.add(c.field);
+  }
+  const extraKeys = new Set();
+  for (const runId of state.selected) {
+    const data = state.seriesByRun[runId];
+    if (!data || !data.round_metrics) continue;
+    for (const [key, ys] of Object.entries(data.round_metrics)) {
+      if (knownRoundKeys.has(key)) continue;
+      if (key.startsWith('credit/')) {
+        const parts = key.split('/');
+        if (parts.length === 3 && knownCreditFields.has(parts[2])) continue;
+      }
+      if (key.startsWith('by_progress/')) {
+        const parts = key.split('/');
+        if (parts.length === 3 && knownProgressFields.has(parts[2])) continue;
+      }
+      if (Array.isArray(ys) && ys.some(v => v !== null && Number.isFinite(v))) {
+        extraKeys.add(key);
+      }
+    }
+  }
+  if (!extraKeys.size) return CHARTS;
+  const validTabs = new Set(TABS.map(t => t.id).filter(id => id !== 'overview' && id !== 'eval' && id !== 'chars'));
+  const extras = Array.from(extraKeys).sort().map(key => {
+    const slash = key.indexOf('/');
+    const prefix = slash > 0 ? key.slice(0, slash) : '';
+    const suffix = slash > 0 ? key.slice(slash + 1) : key;
+    const tab = validTabs.has(prefix) ? prefix : 'sys';
+    const title = METRIC_LABELS[key] || METRIC_LABELS[suffix] || suffix;
+    const spec = { id: 'auto:' + key, tab, title, kind: 'round', key, fmt: 'num4' };
+    for (const rule of FORMAT_RULES) {
+      const matched = (rule.match_contains && suffix.includes(rule.match_contains))
+        || (rule.match_suffix && suffix.endsWith(rule.match_suffix));
+      if (matched) {
+        if (rule.fmt) spec.fmt = rule.fmt;
+        if (typeof rule.smoothable === 'boolean') spec.smoothable = rule.smoothable;
+        if (typeof rule.y_min === 'number') spec.y_min = rule.y_min;
+        if (typeof rule.y_max === 'number') spec.y_max = rule.y_max;
+        if (Array.isArray(rule.y_bounds)) spec.y_bounds = rule.y_bounds;
+        break;
+      }
+    }
+    return spec;
+  });
+  return CHARTS.concat(extras);
+}
+
+function renderCharts() {
+  const contentEl = document.getElementById('content');
+  const prevScrollTop = contentEl.scrollTop;
+  const grid = document.getElementById('chartsGrid');
+  if (!state.selected.length) {
+    disposeCharts();
+    grid.innerHTML = '<div class="empty">请在左侧选择一个或多个实验</div>';
+    return;
+  }
+  if (typeof window.echarts === 'undefined') {
+    disposeCharts();
+    grid.innerHTML = '<div class="cdn-warn">未能加载 ECharts CDN（https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js），请检查网络连接。</div>';
+    return;
+  }
+  applyGridLayout(false);
+  const allCharts = getEffectiveCharts();
+  const specs = state.tab === 'overview'
+    ? allCharts.filter(c => c.overview)
+    : allCharts.filter(c => c.tab === state.tab);
+
+  const activeItems = [];
+  for (const spec of specs) {
+    const series = buildChartSeries(spec);
+    if (series.length) activeItems.push({ spec, series });
+  }
+  if (!activeItems.length) {
+    disposeCharts();
+    grid.innerHTML = '<div class="empty">所选实验暂无该页指标</div>';
+    return;
+  }
+
+  for (const placeholder of grid.querySelectorAll(':scope > .empty, :scope > .cdn-warn')) {
+    placeholder.remove();
+  }
+
+  const activeIds = new Set(activeItems.map(item => item.spec.id));
+  for (const [id, entry] of Array.from(state.charts.entries())) {
+    if (!activeIds.has(id)) {
+      try { entry.chart.dispose(); } catch (_) {}
+      if (entry.card.parentNode) entry.card.parentNode.removeChild(entry.card);
+      state.charts.delete(id);
+    }
+  }
+
+  const theme = document.documentElement.getAttribute('data-theme') || 'dark';
+  const isMobile = window.matchMedia('(max-width: 900px)').matches;
+
+  for (let idx = 0; idx < activeItems.length; idx++) {
+    const { spec, series } = activeItems[idx];
+    let latestText = '';
+    if (series.length === 1) {
+      const ys = series[0].ys;
+      for (let i = ys.length - 1; i >= 0; i--) {
+        if (ys[i] !== null) { latestText = fmtVal(ys[i], spec.fmt); break; }
+      }
+    }
+    let entry = state.charts.get(spec.id);
+    if (!entry) {
+      const card = document.createElement('div');
+      card.className = 'chart-card';
+      card.innerHTML = `
+        <div class="chart-head">
+          <div class="chart-title">${esc(spec.title)}</div>
+          <div class="chart-latest">${latestText}</div>
+        </div>
+        <div class="echart-box"></div>
+      `;
+      const refNode = grid.children[idx] || null;
+      grid.insertBefore(card, refNode);
+      const latestEl = card.querySelector('.chart-latest');
+      const box = card.querySelector('.echart-box');
+      const containerWidth = box.clientWidth || grid.clientWidth || 0;
+      const widthBucket = Math.round(containerWidth / 40);
+      const dataSig = computeChartDataSig(spec, series, theme, isMobile, widthBucket);
+      const chart = echarts.init(box, null, { renderer: 'canvas' });
+      chart.group = 'autospire';
+      entry = {
+        card,
+        latestEl,
+        box,
+        chart,
+        spec,
+        dataSig,
+        theme,
+        legendSelected: null,
+        lastPointer: null,
+        isPointerInside: false,
+        isInteracting: false,
+        pendingUpdate: null,
+      };
+      box.addEventListener('pointermove', (e) => {
+        const rect = box.getBoundingClientRect();
+        entry.isPointerInside = true;
+        entry.lastPointer = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      });
+      box.addEventListener('pointerleave', () => {
+        entry.isPointerInside = false;
+        entry.lastPointer = null;
+      });
+      box.addEventListener('pointerdown', () => {
+        entry.isInteracting = true;
+      });
+      chart.on('legendselectchanged', (ev) => {
+        entry.legendSelected = ev.selected || null;
+      });
+      chart.on('datazoom', (ev) => {
+        const batch = ev.batch && ev.batch[0] ? ev.batch[0] : ev;
+        if (typeof batch.start === 'number' && typeof batch.end === 'number') {
+          const zoomed = batch.start > 0.5 || batch.end < 99.5;
+          state.zoomRange = zoomed ? { start: batch.start, end: batch.end } : null;
+          document.getElementById('resetZoomBtn').style.display = zoomed ? 'inline-flex' : 'none';
+        }
+      });
+      chart.setOption(makeEChartOption(spec, series, { includeDataZoom: true, containerWidth }), true);
+      state.charts.set(spec.id, entry);
+    } else {
+      if (entry.latestEl.textContent !== latestText) {
+        entry.latestEl.textContent = latestText;
+      }
+      if (grid.children[idx] !== entry.card) {
+        grid.insertBefore(entry.card, grid.children[idx] || null);
+      }
+      const containerWidth = entry.box.clientWidth || grid.clientWidth || 0;
+      const widthBucket = Math.round(containerWidth / 40);
+      const dataSig = computeChartDataSig(spec, series, theme, isMobile, widthBucket);
+      if (entry.dataSig !== dataSig) {
+        const option = makeEChartOption(spec, series, {
+          includeDataZoom: false,
+          legendSelected: entry.legendSelected,
+          containerWidth,
+        });
+        const update = { option, dataSig, theme };
+        if (entry.isInteracting) {
+          entry.pendingUpdate = update;
+        } else {
+          applyChartUpdate(entry, update);
+        }
+      }
+    }
+  }
+
+  const idsKey = activeItems.map(item => item.spec.id).join(',');
+  if (idsKey !== state.connectedChartIds) {
+    state.connectedChartIds = idsKey;
+    echarts.connect('autospire');
+  }
+  if (Math.abs(contentEl.scrollTop - prevScrollTop) > 1) {
+    contentEl.scrollTop = prevScrollTop;
+  }
+}
+
+function renderMain() {
+  renderKpiStrip();
+  renderBenchTable();
+  renderEvalTable();
+  renderCharts();
+}
+
+async function fetchSeriesAndRender() {
+  if (!state.selected.length) { renderMain(); return; }
+  const seq = ++state.seriesSeq;
+  const q = encodeURIComponent(state.selected.join(','));
+  const maxPts = window.matchMedia('(max-width: 900px)').matches ? 480 : 1200;
+  const res = await fetch(`/api/series?runs=${q}&max_points=${maxPts}`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`/api/series HTTP ${res.status}`);
+  const data = await res.json();
+  if (seq !== state.seriesSeq) return;
+  if (!data || typeof data.series !== 'object') throw new Error('Invalid /api/series payload');
+  state.seriesByRun = data.series;
+  renderMain();
+}
+
+function buildSeriesStamp() {
+  return state.selected.map((id) => {
+    const r = state.runs.find(item => item.id === id);
+    return r ? `${id}:${r.updated_at ?? ''}:${r.latest_round ?? ''}:${r.file_bytes ?? ''}` : id;
+  }).join('|');
+}
+
+async function refreshAll() {
+  if (state.refreshing) return;
+  state.refreshing = true;
+  const refreshBtn = document.getElementById('refreshBtn');
+  refreshBtn.classList.add('spinning');
+  try {
+    if (CHARTS.length === 0) {
+      await loadDashboardConfig();
+      if (CHARTS.length > 0) renderTabs();
+    }
+    const res = await fetch('/api/runs', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`/api/runs HTTP ${res.status}`);
+    const data = await res.json();
+    if (!data || !Array.isArray(data.runs)) throw new Error('Invalid /api/runs payload');
+    const hint = document.getElementById('rootHint');
+    hint.textContent = data.root || '';
+    hint.title = data.root || '';
+    state.runs = data.runs;
+    const validIds = new Set(state.runs.map(r => r.id));
+    state.selected = state.selected.filter(id => validIds.has(id));
+    if (!state.selected.length && state.runs.length) {
+      state.selected = [state.runs[0].id];
+    }
+    renderSidebar();
+    const stamp = buildSeriesStamp();
+    if (stamp !== state.lastSeriesStamp || state.selected.some(id => !state.seriesByRun[id])) {
+      await fetchSeriesAndRender();
+      state.lastSeriesStamp = stamp;
+    } else {
+      renderKpiStrip();
+      renderBenchTable();
+      renderEvalTable();
+    }
+    const now = new Date();
+    document.getElementById('statusText').textContent = now.toTimeString().slice(0, 8);
+  } catch (err) {
+    console.error('Dashboard refresh failed:', err);
+    document.getElementById('statusText').textContent = '刷新失败';
+  } finally {
+    state.refreshing = false;
+    refreshBtn.classList.remove('spinning');
+  }
+}
+
+function resetPoll() {
+  if (state.pollTimer) clearInterval(state.pollTimer);
+  state.pollTimer = state.pollMs > 0 ? setInterval(refreshAll, state.pollMs) : null;
+}
+
+function bindDragResize({ resizerId, cssVar, storageKey, defaultVal, minVal, maxVal, cursor, computeVal, readFinal }) {
+  const saved = parseInt(localStorage.getItem(storageKey) || String(defaultVal), 10);
+  if (saved >= minVal && saved <= maxVal) document.documentElement.style.setProperty(cssVar, saved + 'px');
+  const resizer = document.getElementById(resizerId);
+  if (!resizer) return;
+  let dragging = false;
+  const stop = () => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.classList.remove('dragging');
+    document.body.style.cursor = '';
+    const v = Math.round(readFinal());
+    if (v >= minVal) localStorage.setItem(storageKey, String(v));
+  };
+  resizer.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    resizer.classList.add('dragging');
+    document.body.style.cursor = cursor;
+    e.preventDefault();
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    document.documentElement.style.setProperty(cssVar, computeVal(e) + 'px');
+  });
+  window.addEventListener('pointerup', stop);
+  window.addEventListener('pointercancel', stop);
+}
+
+bindDragResize({
+  resizerId: 'resizer', cssVar: '--sidebar-w', storageKey: 'autospire.sidebarW',
+  defaultVal: 296, minVal: 220, maxVal: 560, cursor: 'col-resize',
+  computeVal: (e) => Math.max(220, Math.min(560, e.clientX)),
+  readFinal: () => document.getElementById('sidebar').getBoundingClientRect().width,
+});
+
+(function initCfgResize() {
+  const sidebar = document.getElementById('sidebar');
+  if (!sidebar) return;
+  bindDragResize({
+    resizerId: 'cfgResizer', cssVar: '--cfg-h', storageKey: 'autospire.cfgH',
+    defaultVal: 240, minVal: 88, maxVal: 720, cursor: 'row-resize',
+    computeVal: (e) => {
+      const rect = sidebar.getBoundingClientRect();
+      return Math.max(88, Math.min(Math.max(140, Math.floor(rect.height * 0.72)), Math.round(rect.bottom - e.clientY)));
+    },
+    readFinal: () => document.getElementById('cfgPanel')?.getBoundingClientRect().height || 0,
+  });
+})();
+
+let _resizeRaf = 0;
+const gridResizeObserver = new ResizeObserver(() => {
+  if (_resizeRaf) return;
+  _resizeRaf = requestAnimationFrame(() => {
+    _resizeRaf = 0;
+    for (const inst of getChartInstances()) inst.resize();
+    if (state.charts.size) renderCharts();
+  });
+});
+gridResizeObserver.observe(document.getElementById('content'));
+
+document.getElementById('toggleSidebarBtn').addEventListener('click', () => {
+  const root = document.getElementById('appRoot');
+  if (window.matchMedia('(max-width: 900px)').matches) {
+    root.classList.toggle('drawer-open');
+  } else {
+    root.classList.toggle('collapsed');
+    requestAnimationFrame(() => {
+      for (const inst of getChartInstances()) inst.resize();
+    });
+  }
+});
+document.getElementById('closeDrawerBtn').addEventListener('click', () => {
+  document.getElementById('appRoot').classList.remove('drawer-open');
+});
+document.getElementById('drawerBackdrop').addEventListener('click', () => {
+  document.getElementById('appRoot').classList.remove('drawer-open');
+});
+const settingsBtn = document.getElementById('settingsBtn');
+const settingsPopover = document.getElementById('settingsPopover');
+settingsBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const open = settingsPopover.classList.toggle('open');
+  settingsBtn.classList.toggle('active', open);
+});
+document.addEventListener('click', (e) => {
+  if (!settingsPopover.contains(e.target) && e.target !== settingsBtn) {
+    settingsPopover.classList.remove('open');
+    settingsBtn.classList.remove('active');
+  }
+});
+document.getElementById('runSearch').addEventListener('input', (e) => {
+  state.search = e.target.value;
+  renderSidebar();
+});
+document.getElementById('smoothSlider').addEventListener('input', (e) => {
+  state.smoothing = parseFloat(e.target.value);
+  document.getElementById('smoothVal').textContent = state.smoothing.toFixed(2);
+  renderCharts();
+});
+const colsSelect = document.getElementById('colsSelect');
+colsSelect.value = state.cols;
+colsSelect.addEventListener('change', (e) => {
+  state.cols = e.target.value;
+  localStorage.setItem('autospire.cols', state.cols);
+  applyGridLayout();
+  renderCharts();
+});
+const heightSelect = document.getElementById('heightSelect');
+heightSelect.value = String(state.chartHeight);
+heightSelect.addEventListener('change', (e) => {
+  state.chartHeight = parseInt(e.target.value, 10);
+  localStorage.setItem('autospire.chartHeight', String(state.chartHeight));
+  applyGridLayout();
+});
+document.getElementById('pollSelect').addEventListener('change', (e) => {
+  state.pollMs = parseInt(e.target.value, 10);
+  resetPoll();
+});
+document.getElementById('refreshBtn').addEventListener('click', refreshAll);
+document.getElementById('resetZoomBtn').addEventListener('click', () => {
+  state.zoomRange = null;
+  document.getElementById('resetZoomBtn').style.display = 'none';
+  for (const inst of getChartInstances()) {
+    inst.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
+  }
+});
+document.getElementById('themeBtn').addEventListener('click', () => {
+  const cur = document.documentElement.getAttribute('data-theme');
+  const next = cur === 'light' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem('autospire.theme', next);
+  _colorCache.clear();
+  syncThemeIcon();
+  renderCharts();
+});
+const savedTheme = localStorage.getItem('autospire.theme');
+if (savedTheme === 'light') document.documentElement.setAttribute('data-theme', 'light');
+syncThemeIcon();
+
+loadDashboardConfig().then(() => {
+  renderTabs();
+  refreshAll();
+  resetPoll();
+});
+</script>
+</body>
+</html>

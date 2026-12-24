@@ -1,0 +1,270 @@
+--- a/sts2-core/src/lib.rs
++++ b/sts2-core/src/lib.rs
+@@ -1451,6 +1451,9 @@
+ #[derive(Clone)]
+ pub struct RelicStore {
+     relics: Vec<Relic>,
++    public_flashes: Vec<(RelicKind, u16, u32, u32)>,
++    pub public_side_start_round: Option<u16>,
++    pub ripple_basin_active: bool,
+     owned: RelicKindSet,
+     plan: relic_effects::channels::RelicPlan,
+ }
+@@ -1494,6 +1497,23 @@
+ }
+ 
+ impl RelicStore {
++    /// AlphaHost counts RelicModel.Flash once per call, scoped to the combat and round.
++    pub fn record_public_flash(&mut self, kind: RelicKind, round: u16) {
++        if let Some((_, last, combat_count, round_count)) =
++            self.public_flashes.iter_mut().find(|entry| entry.0 == kind) {
++            *combat_count += 1;
++            *round_count = if *last == round { *round_count + 1 } else { 1 };
++            *last = round;
++        } else {
++            self.public_flashes.push((kind, round, 1, 1));
++        }
++    }
++
++    pub fn public_flash_counts(&self, kind: RelicKind, round: u16) -> (u32, u32) {
++        self.public_flashes.iter().find(|entry| entry.0 == kind)
++            .map_or((0, 0), |&(_, last, total, count)| (total, if last == round { count } else { 0 }))
++    }
++
+     /// Empty store.
+     #[inline]
+     #[must_use]
+@@ -1501,6 +1521,9 @@
+         Self {
+             relics: Vec::new(),
+             owned: RelicKindSet::EMPTY,
++            public_flashes: Vec::new(),
++            public_side_start_round: None,
++            ripple_basin_active: false,
+             plan: relic_effects::channels::RelicPlan::EMPTY_STORE,
+         }
+     }
+@@ -1657,6 +1680,9 @@
+         let mut store = Self {
+             relics,
+             owned: RelicKindSet::EMPTY,
++            public_flashes: Vec::new(),
++            public_side_start_round: None,
++            ripple_basin_active: false,
+             plan: relic_effects::channels::RelicPlan::EMPTY_STORE,
+         };
+         store.rebuild();
+@@ -1769,6 +1795,8 @@
+ pub struct PlayerCombatState {
+     pub hand: SmallVec<[CardUid; 16]>,
+     pub draw: SmallVec<[CardUid; 32]>,
++    /// Facts licensed by visible CardPileCmd placements. Reading the hidden permutation is unnecessary.
++    pub public_draw: crate::cards::PublicDrawKnowledge,
+     pub discard: SmallVec<[CardUid; 32]>,
+     pub exhaust: SmallVec<[CardUid; 32]>,
+     pub play: SmallVec<[CardUid; 8]>,
+@@ -2228,6 +2256,7 @@
+             discard,
+             exhaust,
+             play,
++            public_draw,
+             pinned_top,
+             pinned_bottom,
+             deferred_draw_order,
+@@ -2269,6 +2298,7 @@
+             discard: clone_copy_sv(discard),
+             exhaust: clone_copy_sv(exhaust),
+             play: clone_copy_sv(play),
++            public_draw: public_draw.clone(),
+             pinned_top: clone_copy_sv(pinned_top),
+             pinned_bottom: clone_copy_sv(pinned_bottom),
+             deferred_draw_order: *deferred_draw_order,
+@@ -2762,6 +2792,8 @@
+     /// auto-plays it — mirroring C# `CardCmd.AutoPlay` taking the `CardModel`
+     /// reference directly and replaying it regardless of pile.
+     AutoPlaySkillFromHand,
++    /// EntropyPower's selected hand cards transform in selection order.
++    EntropyTransformFromHand,
+ }
+ 
+ impl ChoiceKind {
+@@ -2805,6 +2837,7 @@
+         Self::CloneChosenCardNextTurn,
+         Self::RetainAtTurnEnd,
+         Self::AutoPlaySkillFromHand,
++        Self::EntropyTransformFromHand,
+     ];
+ 
+     /// This variant's position in [`Self::ALL`].
+@@ -2845,6 +2878,7 @@
+             Self::CloneChosenCardNextTurn => 28,
+             Self::RetainAtTurnEnd => 29,
+             Self::AutoPlaySkillFromHand => 30,
++            Self::EntropyTransformFromHand => 31,
+         }
+     }
+ }
+@@ -4110,10 +4144,27 @@
+     pub auto_played: bool,
+     /// Player-chosen enemy target index, if any (manual single-target plays).
+     pub target: Option<u8>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
++pub struct PublicCombatCounts {
++    pub draw_at_side_start: u16,
++    pub hp_losses_at_side_start: u32,
++    pub unblocked_total: u32,
++    pub unblocked_at_side_start: u32,
++    pub unblocked_at_player_start: u32,
++    pub hits_last_player_turn: u32,
++    pub orbs: u32,
++    pub auto_finished: u32,
++    pub doom: u32,
++    pub started: [u32; 6],
++    pub finished: [u32; 6],
+ }
+ 
+ #[derive(Debug, PartialEq, Eq, Default)]
+ pub struct TurnEvents {
++    pub public_counts: PublicCombatCounts,
++    pub toric_block_values: smallvec::SmallVec<[(PowerUid, i64, i64); 2]>,
+     /// v0.111.0 (GH #803): extra player turns taken this combat. C#
+     /// `CombatManager.SwitchSides` (v0.111.0 Combat/CombatManager.cs:1866-1888)
+     /// runs `PlayerCombatState.IncrementTurnNumber()` for a player taking an
+@@ -4657,6 +4708,8 @@
+     /// a display side-channel, not a parity surface. Cleared at combat start
+     /// with the rest of `TurnEvents`; recording must therefore be re-asserted
+     /// per combat, exactly like `record_card_play_log`.
++    /// Public displays recorded when enemies began acting, promoted after their side ended.
++    pub public_enemy_memory: crate::monster_ai::PublicEnemyMemory,
+     pub event_log: crate::event_log::EventLog,
+     /// `true` while an AUTO-PLAYED card's `OnPlay` is dispatching (Mayhem /
+     /// Havoc / Cascade / Catastrophe / DistilledChaos / HistoryCourse …). C#
+@@ -4744,6 +4797,8 @@
+     #[inline]
+     fn clone(&self) -> Self {
+         let Self {
++            public_counts,
++            toric_block_values,
+             extra_turns_taken_this_combat,
+             taking_extra_turn,
+             pendulum_ticked_this_combat,
+@@ -4805,6 +4860,7 @@
+             card_play_log,
+             record_card_play_log,
+             event_log,
++            public_enemy_memory,
+             resolving_auto_play,
+             rupture_deferred_strength,
+             cardless_player_damage,
+@@ -4814,6 +4870,8 @@
+             dread_knowledge_choice_opened,
+         } = self;
+         Self {
++            public_counts: *public_counts,
++            toric_block_values: toric_block_values.clone(),
+             extra_turns_taken_this_combat: *extra_turns_taken_this_combat,
+             taking_extra_turn: *taking_extra_turn,
+             pendulum_ticked_this_combat: *pendulum_ticked_this_combat,
+@@ -4877,6 +4935,7 @@
+             card_play_log: card_play_log.clone(),
+             record_card_play_log: *record_card_play_log,
+             event_log: event_log.clone(),
++            public_enemy_memory: public_enemy_memory.clone(),
+             resolving_auto_play: *resolving_auto_play,
+             rupture_deferred_strength: rupture_deferred_strength.clone(),
+             cardless_player_damage: *cardless_player_damage,
+@@ -5628,6 +5687,9 @@
+     /// the state digests only when non-default, so v0.107.1 hashes are
+     /// unchanged.
+     pub game_version: GameVersion,
++    /// Uses a direct ICardSelector, like the native RL host's SetTestSelector.
++    /// The default game UI signals a player-choice pause instead.
++    pub direct_card_selector: bool,
+ 
+     /// The run's game mode (GH #1346), copied from `RunState::game_mode` by
+     /// every run→combat builder like [`Self::ascension`]. C#
+@@ -5865,6 +5927,7 @@
+             player_won,
+             ascension,
+             game_version,
++            direct_card_selector,
+             game_mode,
+             dominion,
+             master_deck,
+@@ -5928,6 +5991,7 @@
+             player_won: *player_won,
+             ascension: *ascension,
+             game_version: *game_version,
++            direct_card_selector: *direct_card_selector,
+             game_mode: *game_mode,
+             dominion: *dominion,
+             master_deck: master_deck.clone(),
+@@ -6013,6 +6077,7 @@
+             player_won: false,
+ 
+             ascension: 0,
++            direct_card_selector: false,
+             game_version: GameVersion::V0_107_1,
+             master_deck: Vec::new(),
+             last_added_card: None,
+@@ -6083,6 +6148,9 @@
+             // C# `RedSkull.AfterCurrentHpChanged` fires on a CURRENT-hp change
+             // of any creature (RedSkull.cs:59-65, GH #2065);
+             // `Creature::gain_max_hp` bumps current HP alongside max, so the
++            if is_player {
++                crate::relic_effects::meat_on_the_bone::current_hp_changed(self);
++            }
+             // 50% threshold must be re-probed (mirror of the `creature_heal`
+             // re-probe).
+             if crate::relic_effects::helpers::player_owns_relic(self, crate::RelicKind::RedSkull) {
+@@ -6283,6 +6351,7 @@
+         // read `state.player.current_hp` see the heal.
+         if self.player.creature_uid == Some(uid) {
+             self.player.current_hp = creature.current_hp;
++            crate::relic_effects::meat_on_the_bone::current_hp_changed(self);
+             // C# `RedSkull.AfterCurrentHpChanged` fires on EVERY player HP
+             // change — including a heal that lifts HP back above the 50%
+             // threshold, which removes the +3 Strength. Rust previously only
+@@ -9767,6 +9836,7 @@
+         if self.player.hand.len() <= 1 {
+             if let Some(uid) = self.player.hand.first().copied() {
+                 self.player.hand.remove(0);
++                self.player.public_draw.placed(uid,true,self.player.draw.len());
+                 self.player.draw.insert(0, uid);
+                 // Pin top-of-draw so MCTS PIMC re-shuffles preserve the
+                 // next-drawn guarantee (mirrors `resolve_putback_choice`).
+@@ -12001,8 +12071,10 @@
+             // position callers (TheInsatiable LIQUIFY, Entomancer Dazed
+             // flood) advance the Shuffle stream the harness reads.
+             let insert_at = self.run_rng.shuffle.next_int(0, len as i32) as usize;
++            self.player.public_draw.unknown_added(len);
+             self.player.draw.insert(insert_at, uid);
+         } else {
++            self.player.public_draw.placed(uid,true,self.player.draw.len());
+             self.player.draw.insert(0, uid);
+             // Definite-position insert at draw-top — same "player watched
+             // it land on top" class as Headbutt/CosmicIndifference/
+@@ -12893,6 +12965,13 @@
+                 ChoiceKind::CloneChosenCardNextTurn => {
+                     resolve_clone_chosen_card_next_turn(state, &pc, selection);
+                 }
++                ChoiceKind::EntropyTransformFromHand => {
++                    for &index in selection {
++                        if let Some(uid) = pc.options.get(usize::from(index)).and_then(|o| o.card_uid) {
++                            let _ = card_effects::transform_card_to_random(state, uid);
++                        }
++                    }
++                }
+                 ChoiceKind::DiscardFromHand => {
+                     resolve_discard_from_hand(state, &pc, selection);
+                 }
+@@ -14880,6 +14959,7 @@
+         crate::cards::PileKind::Play => false,
+     };
+     if removed {
++        state.player.public_draw.placed(uid,true,state.player.draw.len());
+         state.player.draw.insert(0, uid);
+         // Bead `sts2-rs-o6xw`: Headbutt-style resolvers know the
+         // exact destination position. Pin the inserted card so that

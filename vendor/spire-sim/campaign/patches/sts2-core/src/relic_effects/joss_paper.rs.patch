@@ -1,0 +1,10 @@
+--- a/sts2-core/src/relic_effects/joss_paper.rs
++++ b/sts2-core/src/relic_effects/joss_paper.rs
+@@ -71,6 +71,7 @@
+     if count < JOSS_PAPER_EXHAUST_THRESHOLD {
+         return;
+     }
++    state.relics.record_public_flash(crate::RelicKind::JossPaper, state.round);
+     let draws = (count / JOSS_PAPER_EXHAUST_THRESHOLD) * JOSS_PAPER_CARDS;
+     if state.game_version >= crate::GameVersion::V0_113_0 {
+         if let Some(r) = joss_paper_relic_mut(state) {

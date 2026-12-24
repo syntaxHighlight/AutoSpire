@@ -1,0 +1,12 @@
+--- a/sts2-core/src/relic_effects/pendulum.rs
++++ b/sts2-core/src/relic_effects/pendulum.rs
+@@ -84,6 +84,9 @@
+         return EffectResult::NotImplemented;
+     };
+     relic.counter = relic.counter.saturating_add(1) % PENDULUM_TURNS;
++    if relic.counter == 0 {
++        state.relics.record_public_flash(crate::RelicKind::Pendulum, state.round);
++    }
+     state.combat_log.pendulum_ticked_this_combat = true;
+     EffectResult::Resolved
+ }

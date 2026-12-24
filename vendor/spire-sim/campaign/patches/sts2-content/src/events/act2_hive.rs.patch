@@ -1,0 +1,11 @@
+--- a/sts2-content/src/events/act2_hive.rs
++++ b/sts2-content/src/events/act2_hive.rs
+@@ -59,7 +59,7 @@
+ /// (`CrystalSphere.cs:44-47`), so 51..=99. `BeginEvent` builds the Rng and
+ /// runs `CalculateVars` before any option is shown, and nothing else draws
+ /// from it until an option is taken, so re-deriving it is exact.
+-fn crystal_sphere_rng_and_cost(state: &RunState) -> (sts2_core::dotnet_rng::Rng, i32) {
++pub(super) fn crystal_sphere_rng_and_cost(state: &RunState) -> (sts2_core::dotnet_rng::Rng, i32) {
+     let mut rng = state.rng.named(CRYSTAL_SPHERE_STREAM);
+     let cost = CRYSTAL_SPHERE_BASE_COST + rng.next_int_exclusive(1, 50);
+     (rng, cost)

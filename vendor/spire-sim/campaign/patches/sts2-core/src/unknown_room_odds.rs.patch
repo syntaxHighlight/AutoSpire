@@ -1,0 +1,43 @@
+--- a/sts2-core/src/unknown_room_odds.rs
++++ b/sts2-core/src/unknown_room_odds.rs
+@@ -244,6 +244,13 @@
+     ///    (`crate::run_rng_set::RunRngSet::unknown_map_point`).
+     ///
+     /// Bead `sts2-rs-khzyk` (P9.2.f bounded slice).
++    pub fn public_question_event_only(&self) -> bool {
++        self.lantern_key_redirects_to_war_historian() ||
++            self.relics.contains(&crate::RelicId::GoldenCompass) &&
++            self.current_act_map.as_ref().is_some_and(|map| !map.restored && !map.points.is_empty() &&
++                map.points.iter().all(|point| point.coord.col == 3))
++    }
++
+     pub fn resolve_unknown_room(&mut self, blacklist: BTreeSet<RoomType>) -> RoomType {
+         // Default candidate set: monster + treasure + shop + event,
+         // minus blacklist. Elite is intentionally absent — its base
+@@ -276,8 +283,24 @@
+         }
+ 
+         // Roll.
+-        self.unknown_map_point_odds
+-            .roll(&mut self.rng.unknown_map_point, &room_types)
++        let picked = self.unknown_map_point_odds.roll(&mut self.rng.unknown_map_point, &room_types);
++        // OddsHistory follows only the public blacklist, Juzu, Lantern Key and the visible golden map.
++        // Native public observations do not use the private outcome or contents of any future room.
++        let base = [0.1, -1.0, 0.02, 0.03];
++        if self.observed_question_act != self.act_index {
++            self.observed_question_chances = base;
++            self.observed_question_act = self.act_index;
++        }
++        let event_only = self.public_question_event_only();
++        for (i, kind) in [RoomType::Monster,RoomType::Elite,RoomType::Treasure,RoomType::Shop].into_iter().enumerate() {
++            if picked == kind {
++                self.observed_question_chances[i] = base[i];
++            } else if !event_only && !blacklist.contains(&kind)
++                && !(kind == RoomType::Monster && self.relics.contains(&crate::RelicId::JuzuBracelet)) {
++                self.observed_question_chances[i] += base[i];
++            }
++        }
++        picked
+     }
+ }
+ 

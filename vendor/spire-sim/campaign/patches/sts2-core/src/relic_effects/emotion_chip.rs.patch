@@ -1,0 +1,26 @@
+--- a/sts2-core/src/relic_effects/emotion_chip.rs
++++ b/sts2-core/src/relic_effects/emotion_chip.rs
+@@ -102,6 +102,9 @@
+     recorded: bool,
+     was_fully_blocked: bool,
+ ) {
++    if !was_fully_blocked {
++        state.combat_log.public_counts.unblocked_total += 1;
++    }
+     if !recorded || was_fully_blocked {
+         return;
+     }
+@@ -170,7 +173,12 @@
+     let cables = state.game_version >= crate::GameVersion::V0_111_0
+         && player_owns_relic(state, crate::RelicKind::GoldPlatedCables);
+     for (n, idx) in filled.into_iter().enumerate() {
+-        let count = if n == 0 && cables { 2 } else { 1 };
++        let count = if n == 0 && cables && !crate::combat_loop::is_over_or_ending(state) {
++            state.relics.record_public_flash(crate::RelicKind::GoldPlatedCables, state.round);
++            2
++        } else {
++            1
++        };
+         for _ in 0..count {
+             crate::orbs::trigger_orb_passive_at(state, idx);
+         }

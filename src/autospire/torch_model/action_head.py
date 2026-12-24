@@ -1,0 +1,439 @@
+"""Action encoding, cross-action attention, decision scoring, and root sampling."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from itertools import accumulate, pairwise
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from numpy.typing import NDArray
+from torch import nn
+
+from autospire.engine import packing as native_slab
+from autospire.engine.packing import IndexColumn
+from autospire.representation.packing import PackedActionBatch, pack_decision_actions
+from autospire.representation.recipe_steps import ActionRoutes, PreparedRecipeDecision
+from kernels.actor import root_cdf, use_actor_kernels
+from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
+from kernels.torch_scene_attention import PackedSceneAttention, can_use_varlen_attention, varlen_self_attention
+
+from .frozen_weights import FrozenLinear
+from .layers import policy_linear, policy_norm, select_rows, sinusoidal_positions
+
+
+def _mix64(value: int) -> int:
+    z = (value + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return (z ^ (z >> 31)) & 0xFFFFFFFFFFFFFFFF
+
+
+def draw_key(key: int) -> int:
+    """Derive a single 64-bit action sampling key from the decision key."""
+    return _mix64((key + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF)
+
+
+def uniform_from_key(key: int) -> float:
+    """Map an integer RNG key deterministically to a uniform float in [0, 1)."""
+    return (_mix64(key & 0xFFFFFFFFFFFFFFFF) >> 11) * (1.0 / (1 << 53))
+
+
+def _root_uniforms(keys: Sequence[int], *, uniform_fn: Callable[[int], float] = uniform_from_key) -> NDArray[np.float32]:
+    # Store distance from the nearer endpoint in the shared FP32 slab.
+    # Tiny upper-tail draws stay distinct instead of rounding to 1. Greedy is -1.
+    draws = (uniform_fn(key) for key in keys)
+    return np.fromiter((u - 1.0 if 0.5 < u < 1.0 else u for u in draws), dtype=np.float32, count=len(keys))
+
+
+@dataclass(frozen=True, slots=True)
+class RootSampling:
+    width: int
+    first: int
+    gather: NDArray[np.int64] | None
+    last: NDArray[np.int64] | None
+    uniforms: NDArray[np.float32]
+    draws: tuple[torch.Tensor, torch.Tensor] | None = None
+    uploaded: DeviceColumns | None = None
+
+
+def _root_sampling(
+    counts: Sequence[int], starts: Sequence[int], sentinel: int, keys: Sequence[int], *,
+    uniform_fn: Callable[[int], float] = uniform_from_key,
+) -> RootSampling:
+    width = max(counts)
+    gather = last = None
+    if min(counts) != width or any(start != starts[0] + i * width for i, start in enumerate(starts)):
+        last = np.asarray(counts, dtype=np.int64) - 1
+        columns = np.arange(width, dtype=np.int64)
+        gather = np.asarray(starts, dtype=np.int64)[:, None] + columns
+        gather[columns > last[:, None]] = sentinel
+    return RootSampling(width, starts[0], gather, last, _root_uniforms(keys, uniform_fn=uniform_fn))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class RecipePolicyDecision:
+    _packed_log_probs: torch.Tensor
+    _root_start: int
+    _root_stop: int
+    prepared: PreparedRecipeDecision
+    _packed_context: torch.Tensor
+    _out_start: int
+    _out_stop: int
+    _packed_keys: torch.Tensor
+    _key_start: int
+    _key_stop: int
+    _packed_root_entropies: torch.Tensor | None = None
+    _decision_index: int = 0
+
+    @property
+    def root_log_probs(self) -> torch.Tensor:
+        return self._packed_log_probs[self._root_start:self._root_stop]
+
+    @property
+    def context_tokens(self) -> torch.Tensor:
+        return self._packed_context[self._out_start:self._out_stop]
+
+    @property
+    def entity_keys(self) -> torch.Tensor:
+        return self._packed_keys[self._key_start:self._key_stop]
+
+    @property
+    def command_ordinals(self) -> range:
+        return range(self._root_stop - self._root_start)
+
+
+def _apply_logit_softcap(scores: torch.Tensor, cap: float | None) -> torch.Tensor:
+    return scores if cap is None else cap * torch.tanh(scores / cap)
+
+
+def _entropy_from_log_probs(log_probs: torch.Tensor) -> torch.Tensor:
+    probs = torch.exp(log_probs)
+    zero = torch.zeros((), dtype=log_probs.dtype, device=log_probs.device)
+    return -torch.sum(torch.where(probs > 0, probs * log_probs, zero))
+
+
+def _embedding_rows(table: nn.Embedding, rows: torch.Tensor) -> torch.Tensor:
+    # Dense role and control tables have no padding or frequency scaling.
+    return table.weight.index_select(0, rows) if rows.is_cuda else table(rows)
+
+
+def _root_segment_log_softmax(scores: torch.Tensor, owners: torch.Tensor, count: int) -> torch.Tensor:
+    maximum = torch.full((count,), -float("inf"), dtype=scores.dtype, device=scores.device)
+    maximum.scatter_reduce_(0, owners, scores.detach(), reduce="amax", include_self=True)
+    # Keep exactly one unit mass out of each sum. Gather its score with
+    # gradients so the winner's derivative also retains the small tail.
+    rows = torch.arange(scores.numel(), device=scores.device)
+    candidates = torch.where(scores == select_rows(maximum, owners), rows, 0)
+    pivot = rows.new_zeros(count).scatter_reduce_(0, owners, candidates, reduce="amax")
+    winner = select_rows(pivot, owners)
+    # The pivot's own difference is identically zero. Mask its backward
+    # path too, avoiding cancellation of two unit gradients in index_add.
+    is_winner = rows == winner
+    shifted = (scores - select_rows(scores, winner)).masked_fill(is_winner, 0.0)
+    tails = torch.zeros_like(maximum)
+    tails.index_add_(0, owners, torch.exp(shifted).masked_fill(is_winner, 0.0))
+    return shifted - select_rows(torch.log1p(tails), owners)
+
+
+class CrossActionAttention(nn.Module):
+    """1-layer lightweight residual self-attention across legal actions within each decision."""
+
+    def __init__(self, width: int, heads: int) -> None:
+        super().__init__()
+        self.width = width
+        self.heads = heads
+        self.head_width = width // heads
+        self.norm = nn.RMSNorm(width, eps=1e-5)
+        self.qkv = FrozenLinear(width, 3 * width, bias=False)
+        self.out = FrozenLinear(width, width, bias=False)
+        with torch.no_grad():
+            self.out.weight.zero_()
+
+    def forward(
+        self, hidden: torch.Tensor, *, root_starts: Sequence[int] | NDArray[np.int64], compute_dtype: torch.dtype,
+        cu_seqlens: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if hidden.shape[0] == 0:
+            return hidden
+        proj_dtype = compute_dtype if hidden.is_cuda else torch.float32
+        normed = policy_norm(self.norm, hidden.float())
+        qkv = policy_linear(self.qkv, normed.to(proj_dtype)).reshape(-1, 3, self.heads, self.head_width)
+        starts = tuple(root_starts.tolist()) if isinstance(root_starts, np.ndarray) else tuple(int(x) for x in root_starts)
+        if cu_seqlens is not None and can_use_varlen_attention(qkv.device, qkv.dtype, self.head_width):
+            max_seqlen = max((b - a for a, b in pairwise(starts)), default=0)
+            attended = varlen_self_attention(qkv, cu_seqlens, max_seqlen).reshape(-1, self.width)
+        else:
+            attend = PackedSceneAttention.for_layout(
+                starts, head_width=self.head_width, dtype=qkv.dtype, device=qkv.device,
+            ).bind()
+            attended = attend(qkv).reshape(-1, self.width)
+        return hidden + policy_linear(self.out, attended.to(proj_dtype)).float()
+
+    def forward_static(
+        self, hidden: torch.Tensor, starts: torch.Tensor, *, max_choices: int, compute_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """CUDA-Graph-safe segmented self-attention using on-device segment bounds."""
+        total_actions = hidden.shape[0]
+        if total_actions == 0:
+            return hidden
+        device = hidden.device
+        proj_dtype = compute_dtype if hidden.is_cuda else torch.float32
+        normed = policy_norm(self.norm, hidden.float())
+        qkv = policy_linear(self.qkv, normed.to(proj_dtype)).reshape(total_actions, 3, self.heads, self.head_width)
+        if use_actor_kernels(device) and self.head_width % 8 == 0 and proj_dtype in (torch.bfloat16, torch.float16):
+            attended = varlen_self_attention(qkv, starts, max_choices).reshape(total_actions, self.width)
+            return hidden + policy_linear(self.out, attended.to(proj_dtype)).float()
+        seg_starts = starts[:-1].long()
+        seg_lens = (starts[1:] - starts[:-1]).long()
+        pos = torch.arange(max_choices, device=device, dtype=torch.long)[None, :]
+        valid = pos < seg_lens[:, None]
+        local = torch.minimum(pos, (seg_lens - 1).clamp_min(0)[:, None])
+        gather_idx = (seg_starts[:, None] + local).clamp(0, total_actions - 1)
+        gathered = qkv[gather_idx]  # [B, K, 3, H, D]
+        q, k, v = (t.transpose(1, 2) for t in gathered.unbind(2))  # each [B, H, K, D]
+        attended = F.scaled_dot_product_attention(q, k, v, attn_mask=valid[:, None, None, :])
+        attended = attended.transpose(1, 2).reshape(-1, self.width)
+        flat = torch.zeros((total_actions + 1, self.width), dtype=attended.dtype, device=device)
+        scatter_idx = torch.where(valid, gather_idx, total_actions).reshape(-1)
+        flat.index_copy_(0, scatter_idx, attended)
+        return hidden + policy_linear(self.out, flat[:total_actions].to(proj_dtype)).float()
+
+
+def operand_values(
+    kind: str, indices: torch.Tensor, max_operand: int, *, width: int,
+    scalar_weight: torch.Tensor, position_weight: torch.Tensor, source: torch.Tensor | None = None,
+) -> torch.Tensor:
+    if kind in ("row", "preview"):
+        assert source is not None
+        return select_rows(source, indices).float()
+    if kind == "scalar":
+        return indices[:, None].float() * scalar_weight.float()
+    assert kind == "position"
+    return (
+        sinusoidal_positions(max_operand + 1, width, torch.float32, device=indices.device)[indices]
+        * position_weight.float()
+    )
+
+
+def operand_tokens(
+    kind: str, roles: torch.Tensor, indices: torch.Tensor, max_operand: int, *,
+    role_embeddings: nn.Embedding, width: int, scalar_weight: torch.Tensor, position_weight: torch.Tensor,
+    source: torch.Tensor | None = None,
+) -> torch.Tensor:
+    values = operand_values(
+        kind, indices, max_operand, width=width,
+        scalar_weight=scalar_weight, position_weight=position_weight, source=source,
+    )
+    return torch.tanh(_embedding_rows(role_embeddings, roles).float() + values)
+
+
+def encode_action_routes(
+    routes: ActionRoutes, *, device: torch.device, width: int,
+    operation_embeddings: nn.Embedding, role_embeddings: nn.Embedding,
+    scalar_weight: torch.Tensor, position_weight: torch.Tensor,
+    row_source: torch.Tensor, preview_source: torch.Tensor | None = None,
+    uploaded: DeviceColumns | None = None,
+) -> torch.Tensor:
+    """Encode operations and all role-typed operands in one role lookup, one tanh, and one scatter."""
+    active: list[tuple[str, IndexColumn, torch.Tensor | None]] = []
+    owner_parts: list[IndexColumn] = []
+    role_parts: list[IndexColumn] = []
+    value_arrays: list[IndexColumn] = [routes.operations]
+    for kind, route, source in (
+        ("row", routes.row, row_source),
+        ("preview", routes.preview, preview_source),
+        ("scalar", routes.scalar, None),
+        ("position", routes.position, None),
+    ):
+        if len(route.owners):
+            active.append((kind, route.values, source))
+            owner_parts.append(route.owners)
+            role_parts.append(route.roles)
+            value_arrays.append(route.values)
+    if not active:
+        op_idx = uploaded[routes.packed] if uploaded else to_device(routes.operations, device, dtype=torch.long)
+        return select_rows(operation_embeddings.weight, op_idx).float()
+    if routes.packed is not None:
+        sizes = [len(values) for values in value_arrays]
+        count = sum(sizes[1:])
+        packed = uploaded[routes.packed] if uploaded else to_device(routes.packed, device, dtype=torch.long)
+        transferred = packed.split((*sizes, count, count))
+    else:
+        all_owners_np = np.concatenate([np.asarray(part, dtype=np.int64) for part in owner_parts])
+        all_roles_np = np.concatenate([np.asarray(part, dtype=np.int64) for part in role_parts])
+        transferred = pack_indices_to_device((*value_arrays, all_owners_np, all_roles_np), device, dtype=torch.long)
+    roots = select_rows(operation_embeddings.weight, transferred[0]).float()
+    all_owners = transferred[-2]
+    all_roles = transferred[-1]
+    val_tensors = [
+        operand_values(
+            kind, transferred[1 + idx_i], int(max(raw_vals)) if kind == "position" else 0,
+            width=width, scalar_weight=scalar_weight, position_weight=position_weight, source=source,
+        )
+        for idx_i, (kind, raw_vals, source) in enumerate(active)
+    ]
+    all_values = val_tensors[0] if len(val_tensors) == 1 else torch.cat(val_tensors, dim=0)
+    all_tokens = torch.tanh(_embedding_rows(role_embeddings, all_roles).float() + all_values)
+    return roots.index_add(0, all_owners, all_tokens)
+
+
+class ActionHead(nn.Module):
+    """Interactive action scorer over contextualized scene rows."""
+
+    def __init__(self, width: int, heads: int, *, logit_softcap: float | None = None) -> None:
+        super().__init__()
+        self.width = width
+        self.logit_softcap = logit_softcap
+        self.scorer_in = FrozenLinear(2 * width, 2 * width)
+        self.cross_attn = CrossActionAttention(width, heads)
+        self.scorer_out = nn.Linear(width, 1)
+        with torch.no_grad():
+            self.scorer_out.weight.mul_(0.1)
+            self.scorer_out.bias.zero_()
+
+    def score_static(
+        self, inputs: torch.Tensor, starts: torch.Tensor, *, max_choices: int, compute_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        proj_dtype = compute_dtype if inputs.is_cuda else torch.float32
+        projected = policy_linear(self.scorer_in, inputs.to(proj_dtype))
+        gate, up = projected.float().chunk(2, dim=-1)
+        hidden = F.silu(gate) * up
+        hidden = self.cross_attn.forward_static(
+            hidden, starts, max_choices=max_choices, compute_dtype=compute_dtype,
+        )
+        raw_scores = F.linear(
+            hidden, self.scorer_out.weight.float(), self.scorer_out.bias.float(),
+        ).squeeze(-1)
+        return _apply_logit_softcap(raw_scores, self.logit_softcap)
+
+    def score_decisions(
+        self,
+        items: Sequence[PreparedRecipeDecision], *, device: torch.device,
+        compute_dtype: torch.dtype, entity_offset: int,
+        final_norm: nn.RMSNorm, operation_embeddings: nn.Embedding, role_embeddings: nn.Embedding,
+        scalar_weight: torch.Tensor, position_weight: torch.Tensor,
+        packed_keys: torch.Tensor, key_spans: Sequence[tuple[int, int]],
+        packed_output: torch.Tensor, output_spans: Sequence[tuple[int, int]],
+        compute_entropy: bool = False, packed_actions: PackedActionBatch | None = None,
+        uploaded: DeviceColumns | None = None,
+    ) -> tuple[RecipePolicyDecision, ...]:
+        if not items:
+            return ()
+        context_packed = policy_norm(final_norm, packed_output.float())
+        if packed_actions is None:
+            packed_actions = pack_decision_actions(items, key_spans, output_spans, entity_offset=entity_offset)
+            slab = native_slab.pack(device, (
+                packed_actions.output_starts, packed_actions.root_owners, packed_actions.root_starts, packed_actions.routes.packed,
+            ))
+            if slab is not None:
+                uploaded = slab.transfer.bind(device)
+        fused = use_actor_kernels(device)
+        columns = (packed_actions.output_starts, packed_actions.root_owners)
+        if uploaded:
+            output_starts_t, owners = uploaded[packed_actions.output_starts], uploaded[packed_actions.root_owners]
+        else:
+            output_starts_t, owners, *_ = pack_indices_to_device(
+                (*columns, packed_actions.root_starts) if fused else columns, device, dtype=torch.long,
+            )
+        summaries = select_rows(context_packed, output_starts_t)
+        action_vecs = encode_action_routes(
+            packed_actions.routes, device=device, width=self.width,
+            operation_embeddings=operation_embeddings, role_embeddings=role_embeddings,
+            scalar_weight=scalar_weight, position_weight=position_weight,
+            row_source=context_packed, preview_source=packed_keys, uploaded=uploaded,
+        )
+        pair = torch.cat((action_vecs, select_rows(summaries, owners)), dim=-1)
+        proj_dtype = compute_dtype if pair.is_cuda else torch.float32
+        projected = policy_linear(self.scorer_in, pair.to(proj_dtype))
+        gate, up = projected.float().chunk(2, dim=-1)
+        hidden = F.silu(gate) * up
+        cu_actions = None if uploaded is None else uploaded[packed_actions.root_starts].to(torch.int32)
+        hidden = self.cross_attn(
+            hidden, root_starts=packed_actions.root_starts, compute_dtype=compute_dtype, cu_seqlens=cu_actions,
+        )
+        raw_scores = F.linear(
+            hidden, self.scorer_out.weight.float(), self.scorer_out.bias.float(),
+        ).squeeze(-1)
+        scores = _apply_logit_softcap(raw_scores, self.logit_softcap)
+        packed_log_probs = _root_segment_log_softmax(scores, owners, len(items))
+        packed_entropies: torch.Tensor | None = None
+        if compute_entropy:
+            root_probs = torch.exp(packed_log_probs)
+            zero = torch.zeros((), dtype=torch.float32, device=device)
+            neg_p_lp = -torch.where(root_probs > 0, root_probs * packed_log_probs, zero)
+            packed_entropies = torch.zeros((len(items),), dtype=torch.float32, device=device)
+            packed_entropies.index_add_(0, owners, neg_p_lp)
+        root_starts = packed_actions.root_starts
+        return tuple(
+            RecipePolicyDecision(
+                packed_log_probs, root_starts[i], root_starts[i + 1], item,
+                context_packed, out_start, out_stop, packed_keys, key_start, key_stop,
+                packed_entropies, i,
+            )
+            for i, (item, (out_start, out_stop), (key_start, key_stop)) in enumerate(
+                zip(items, output_spans, key_spans, strict=True),
+            )
+        )
+
+
+def sample_roots_arrays(
+    states: Sequence[RecipePolicyDecision], keys: Sequence[int], *,
+    device: torch.device, prepared: RootSampling | None = None, greedy: bool = False,
+    uniform_fn: Callable[[int], float] = uniform_from_key,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Vectorized batch-width-invariant root sampling without host synchronization."""
+    n_items = len(states)
+    if len(keys) != n_items:
+        raise ValueError("Expected one RNG key per decision state")
+    if not n_items:
+        return (
+            torch.zeros((0,), dtype=torch.int32, device=device),
+            torch.zeros((0,), dtype=torch.float32, device=device),
+        )
+    packed = states[0]._packed_log_probs
+    if prepared is None:
+        counts = [len(state.command_ordinals) for state in states]
+        if all(state._packed_log_probs is packed for state in states):
+            starts = [state._root_start for state in states]
+        else:
+            packed = torch.cat([state.root_log_probs for state in states], dim=0)
+            starts = list(accumulate(counts[:-1], initial=0))
+        prepared = _root_sampling(counts, starts, len(packed), keys, uniform_fn=uniform_fn)
+    if prepared.draws is not None and not greedy:
+        from kernels._triton_actor import sample_roots
+
+        return sample_roots(packed, *prepared.draws, prepared.width)
+    max_len = prepared.width
+    # The fused upload omits gather/last. Greedy eager still needs both for ragged argmax.
+    uploaded = None if prepared.draws is not None else prepared.uploaded
+    if prepared.gather is None:
+        padded = packed.narrow(0, prepared.first, n_items * max_len).view(n_items, max_len)
+        last_valid = None
+    elif max_len == 1:
+        index = uploaded[prepared.gather] if uploaded else to_device(prepared.gather, device, dtype=torch.long)
+        padded = packed[index.reshape(n_items, 1)]
+        last_valid = None
+    else:
+        assert prepared.last is not None
+        if uploaded is not None:
+            gather_flat, last_valid = uploaded[prepared.gather], uploaded[prepared.last]
+        else:
+            gather_flat, last_valid = pack_indices_to_device(
+                (prepared.gather.reshape(-1), prepared.last), device, dtype=torch.long,
+            )
+        buf = torch.cat((packed, torch.full((1,), -float("inf"), dtype=torch.float32, device=device)), dim=0)
+        padded = buf[gather_flat.reshape(n_items, max_len)]
+    if max_len == 1:
+        return torch.zeros((n_items,), dtype=torch.int32, device=device), padded[:, 0]
+    if greedy:
+        indices = padded.argmax(dim=-1)
+        return indices.to(torch.int32), padded.gather(1, indices[:, None]).squeeze(1)
+    uniforms = uploaded[prepared.uniforms] if uploaded else to_device(prepared.uniforms, device, dtype=torch.float32)
+    cdf, thresholds = root_cdf(padded, uniforms)
+    # Count entries before the first strict hit. Roundoff can leave no hit.
+    indices = (cdf <= thresholds[:, None]).sum(dim=-1)
+    indices = indices.clamp_max_(max_len - 1) if last_valid is None else torch.minimum(indices, last_valid)
+    return indices, padded.gather(1, indices[:, None]).squeeze(1)

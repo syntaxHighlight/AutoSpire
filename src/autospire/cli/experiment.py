@@ -1,0 +1,288 @@
+"""Experiment lifecycle subcommands (`train`, `resume`, `eval`)."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import shutil
+import sys
+from contextlib import ExitStack, nullcontext
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from autospire.cli.common import (
+    _run_directory,
+    add_config_option,
+    add_dashboard_storage_option,
+    add_device_options,
+    add_storage_option,
+    add_upload_interval_options,
+    emit,
+    environment_integer,
+    live_event,
+    resolve_storage_backends,
+)
+from autospire.config import preset_paths
+from autospire.json_types import JSONValue
+from autospire.runtime import require_free_threaded_runtime
+from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
+
+if TYPE_CHECKING:
+    from autospire.storage import S3Backend
+    from autospire.training.checkpoint import CheckpointMetadata
+    from autospire.training.checkpoint_store import RestoredCheckpoint
+    from autospire.training.dashboard_publish import DashboardPublisher
+    from autospire.training.publication import CheckpointMirror
+
+
+def _restore(store: Path | S3Backend, name: str, directory: Path) -> RestoredCheckpoint:
+    from autospire.training.checkpoint_store import RestoredCheckpoint, restore_checkpoint, restore_remote_checkpoint
+
+    if isinstance(store, Path):
+        restored = RestoredCheckpoint(restore_checkpoint(store, directory), directory)
+        source = str(store)
+    else:
+        restored = restore_remote_checkpoint(store, name, directory)
+        source = store.target(f"experiments/{name}/checkpoints")
+    print(f"Restored round {restored.metadata.completed_rounds} from {source}", file=sys.stderr)
+    return restored
+
+
+def _train(
+    model: Path, training: Path, directory: Path, mirror: Path | CheckpointMirror | None, debug: bool, *,
+    publisher: DashboardPublisher | None = None,
+    restored: CheckpointMetadata | None = None,
+    checkpoint_every_rounds: int | None = None,
+) -> None:
+    from autospire.training.console import TrainingConsole
+    from autospire.training.online import train_online
+
+    json_stdout = not (sys.stdout.isatty() and sys.stderr.isatty())
+    send = live_event if os.environ.get("AUTOSPIRE_REVISION") else emit
+    with TrainingConsole() as console:
+        def report(event: JSONValue) -> None:
+            console.handle(event)
+            if isinstance(event, dict):
+                kind = event.get("type")
+                if json_stdout and kind not in TRANSIENT_TRAINING_EVENT_TYPES:
+                    send(event)
+                if publisher is not None:
+                    publisher.notify_event(event)
+
+        asyncio.run(train_online(
+            model, training, directory, emit=report, debug_validation=debug,
+            checkpoint_store=mirror, restored=restored,
+            checkpoint_every_rounds=checkpoint_every_rounds,
+        ))
+
+
+def _experiment(args: argparse.Namespace) -> None:
+    from autospire.config import read_config
+    from autospire.storage import archive_run_to_remote, validate_experiment_name
+    from autospire.training.checkpoint import ExperimentLock
+    from autospire.training.checkpoint_store import (
+        S3CheckpointStore,
+        latest_complete_checkpoint,
+        remote_experiment_exists,
+    )
+    from autospire.training.dashboard_publish import DashboardPublisher
+
+    name: str = args.experiment
+    directory = _run_directory("train", name)
+    mirror: Path | None = args.checkpoint_store
+    run_id = f"{args.command}-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
+    archive: Path | None = None
+    ctx = resolve_storage_backends(args.storage, getattr(args, "dashboard_storage", None))
+    storage = ctx.storage
+    remote = ctx.archive_remote
+
+    if storage is not None:
+        name = validate_experiment_name(name)
+        if mirror is not None:
+            raise ValueError("--storage already provides a checkpoint store")
+        directory = directory.with_name(f"{name}-{run_id}")
+        if not storage.is_remote:
+            assert ctx.local_root is not None
+            base = ctx.local_root / name
+            mirror = base / "checkpoints"
+            archive = base / "runs" / run_id
+
+    if args.command == "eval":
+        from autospire.training.evaluate import evaluate_checkpoint
+
+        # Panel writers use local hard links and directory fsync. Publish ordinary
+        # files to mounted storage only once the evaluation is complete.
+        output = args.output or (directory if storage else directory / "eval" / run_id)
+        remote_output = f"experiments/{name}/eval/{run_id}"
+        with ExitStack() as cleanup:
+            if remote is not None:
+                restored_dir = directory.with_name(f"{directory.name}-ckpt")
+                source = _restore(remote, name, restored_dir)
+                cleanup.callback(shutil.rmtree, restored_dir)
+                print(f"Evaluation: {remote.target(remote_output)}", file=sys.stderr)
+            else:
+                source = mirror or directory / "checkpoints"
+                print(f"Evaluation: {archive or output}", file=sys.stderr)
+            asyncio.run(evaluate_checkpoint(
+                source, output, characters=args.character, ascension=args.ascension,
+                seed_prefix=args.seed_prefix, count=args.count, emit=emit, greedy=args.greedy,
+            ))
+            if remote is not None:
+                remote.upload_dir(output, remote_output)
+            elif archive:
+                shutil.copytree(output, archive, copy_function=shutil.copyfile)
+        return
+
+    raw_dash = getattr(args, "dashboard_every_rounds", None)
+    if raw_dash is None:
+        env_dash = environment_integer("AUTOSPIRE_DASHBOARD_EVERY_ROUNDS")
+        dashboard_every_rounds = 32 if env_dash is None else env_dash
+    else:
+        dashboard_every_rounds = int(raw_dash)
+    if dashboard_every_rounds < 0:
+        raise ValueError("--dashboard-every-rounds must be >= 0")
+    raw_ckpt = getattr(args, "checkpoint_every_rounds", None)
+    if raw_ckpt is None:
+        env_ckpt = environment_integer("AUTOSPIRE_CHECKPOINT_EVERY_ROUNDS")
+        checkpoint_every_rounds = 64 if env_ckpt is None else env_ckpt
+    else:
+        checkpoint_every_rounds = int(raw_ckpt)
+    if checkpoint_every_rounds < 0:
+        raise ValueError("--checkpoint-every-rounds must be >= 0")
+
+    metadata: CheckpointMetadata | None = None
+    store: Path | None = None if remote is not None else (mirror or directory / "checkpoints")
+    # Separate working directories may still refer to the same persistent store.
+    if remote is not None:
+        lock_key = sha256(remote.target(f"experiments/{name}/checkpoints").encode("utf-8")).hexdigest()
+        lock: Any = ExperimentLock(Path(".local/runtime/locks") / lock_key)
+    elif mirror is not None:
+        assert store is not None
+        lock_key = sha256(os.fsencode(store.resolve())).hexdigest()
+        lock = ExperimentLock(Path(".local/runtime/locks") / lock_key)
+    else:
+        lock = nullcontext()
+
+    with lock:
+        if args.command == "train":
+            already_exists = (
+                remote_experiment_exists(remote, name) if remote is not None else (store is not None and store.exists())
+            )
+            if already_exists or (directory / "checkpoints").exists():
+                raise ValueError(f"Experiment already exists. Use resume {name} or choose a new name.")
+            paths = preset_paths(args.config, model=args.model, training=args.training)
+            model, training = paths["model"], paths["training"]
+        elif remote is not None or mirror is not None:
+            if directory.exists():
+                directory = directory.with_name(f"{directory.name}-{run_id}")
+            if remote is not None:
+                restored = _restore(remote, name, directory)
+            else:
+                assert store is not None
+                restored = _restore(store, name, directory)
+            model, training, metadata = restored.model_path, restored.training_path, restored.metadata
+        else:
+            assert store is not None
+            latest_complete_checkpoint(store)
+            model, training = store / "model.json", store / "training.json"
+
+        sync_training = False
+        if args.command == "resume" and getattr(args, "rounds", None) is not None:
+            from autospire.json_types import write_json
+
+            target_rounds = int(args.rounds)
+            if metadata is not None:
+                completed = metadata.completed_rounds
+            else:
+                assert store is not None
+                completed = latest_complete_checkpoint(store).completed_rounds
+            if target_rounds <= completed:
+                raise ValueError(
+                    f"--rounds ({target_rounds}) must be greater than completed rounds ({completed})"
+                )
+            training_data = dict(read_config(training))
+            training_data["rounds"] = target_rounds
+            directory.mkdir(parents=True, exist_ok=True)
+            training = directory / "training.json"
+            write_json(training, training_data, durable=True, overwrite=True, sort_keys=True)
+            sync_training = True
+
+        version = {"commit": os.environ.get("AUTOSPIRE_REVISION"), "mode": args.command, "run": name, "run_id": run_id}
+        if remote is not None:
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
+            train_mirror: Path | CheckpointMirror | None = S3CheckpointStore(
+                remote, name, read_config(training), restored=metadata, sync_training=sync_training,
+            )
+        else:
+            if archive:
+                archive.mkdir(parents=True)
+                (archive / "version.json").write_text(json.dumps(version), encoding="utf-8")
+            train_mirror = mirror
+
+        publisher: DashboardPublisher | None = None
+        if ctx.dashboard_remote is not None:
+            directory.mkdir(parents=True, exist_ok=True)
+            exp_label = name if (remote is not None or storage is not None) else (Path(name).name or "train")
+            display_path = None if remote is not None else str(archive or directory)
+            publisher = DashboardPublisher(
+                ctx.dashboard_remote, exp_label, run_id, directory,
+                display_path=display_path,
+                every_rounds=dashboard_every_rounds,
+                seed_existing=(args.command == "resume"),
+            )
+            publisher.start()
+        try:
+            _train(
+                model, training, directory, train_mirror, args.debug_validation,
+                publisher=publisher, restored=metadata, checkpoint_every_rounds=checkpoint_every_rounds,
+            )
+        finally:
+            if publisher is not None:
+                publisher.close()
+            if remote is not None:
+                archive_run_to_remote(remote, name, run_id, directory)
+            elif archive:
+                for filename in ("events.jsonl", "gpu-summary.json"):
+                    if (directory / filename).is_file():
+                        shutil.copyfile(directory / filename, archive / filename)
+
+
+def _run_experiment(args: argparse.Namespace) -> int:
+    require_free_threaded_runtime()
+    _experiment(args)
+    return 0
+
+
+def register(subparsers: Any) -> None:
+    train = subparsers.add_parser("train", help="start a new online training experiment")
+    resume = subparsers.add_parser("resume", help="continue the latest checkpoint with its saved configuration")
+    evaluate = subparsers.add_parser("eval", help="evaluate the latest complete checkpoint on fixed openings")
+    for subcommand in (train, resume, evaluate):
+        subcommand.add_argument("experiment", help="experiment name or local directory")
+        subcommand.add_argument("--checkpoint-store", type=Path, help="external checkpoint directory for cross-machine runs")
+        add_storage_option(subcommand)
+        add_device_options(subcommand)
+        subcommand.set_defaults(handler=_run_experiment)
+    for subcommand in (train, resume):
+        subcommand.add_argument("--debug-validation", action="store_true", help="enable deep consistency and behavior logP checks")
+        add_dashboard_storage_option(subcommand)
+        add_upload_interval_options(subcommand)
+    add_config_option(train)
+    train.add_argument("--model", type=Path, help="override the project model configuration")
+    train.add_argument("--training", type=Path, help="override the project training configuration")
+    resume.add_argument(
+        "--rounds", type=int,
+        help="override target total rounds when resuming (must exceed completed rounds)",
+    )
+    evaluate.add_argument("--output", type=Path, help="new results directory, defaults to a fresh evaluation run")
+    evaluate.add_argument("--character", action="append", help="repeat for multiple characters (default: training roster)")
+    evaluate.add_argument("--ascension", type=int, choices=range(11), default=0)
+    evaluate.add_argument("--seed-prefix", default="AUTOSPIRE-EVAL-", help="held-out seed prefix (default: AUTOSPIRE-EVAL-)")
+    evaluate.add_argument("--count", type=int, default=32, help="seeds per character (default: 32)")
+    evaluate.add_argument("--greedy", action="store_true", help="choose the highest-probability action at each decision")

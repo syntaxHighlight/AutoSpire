@@ -1,0 +1,222 @@
+"""Precision boundaries across online history, replay, the EMA teacher and the value head."""
+
+from copy import deepcopy
+
+import numpy as np
+import pytest
+import torch
+import torch.nn.functional as F
+
+from autospire.config import CriticConfig
+from autospire.critic_inputs import CriticDrawOrder, CriticInputs
+from autospire.recipes import DecisionRecipes, RecipeAction, RecipeOperand, RecipeRelation
+from autospire.representation.scene_layout import SceneEncoding
+from autospire.torch_model.actor_graph import install_actor_weights
+from autospire.torch_model.critic import hl_gauss_cross_entropy
+from autospire.torch_model.recipe_policy import RecipePolicy
+from kernels.torch_affine_scan import affine_scan_with_carry
+from kernels.torch_device import ColumnTransfer, cuda_graph_capture
+
+pytestmark = pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
+])
+
+
+@pytest.mark.parametrize("final_only", [False, True])
+def test_bf16_scan_keeps_unrounded_carry_and_adjoint(device: str, final_only: bool) -> None:
+    torch.manual_seed(84)
+    # Interleaved gate and candidate with a partial final tile. The first lane
+    # loses almost all its signal if a step rounds the carry back to BF16.
+    pairs = torch.randn((2, 17, 2 * 137), device=device, dtype=torch.bfloat16)
+    pairs[:, :, 0] = -10
+    pairs[:, :, 137] = 0.5
+    initial = torch.randn((2, 137), device=device)
+    initial[:, 0] = 1.001
+    pairs.requires_grad_()
+    initial.requires_grad_()
+    actual, carry = affine_scan_with_carry(*pairs.chunk(2, dim=-1), initial)
+
+    gate, candidate = pairs.float().chunk(2, dim=-1)
+    state = initial
+    trajectory = []
+    for g, c in zip(gate.unbind(1), candidate.unbind(1), strict=True):
+        positive = torch.where(c >= 0, c + 0.5, c.sigmoid())
+        state = (-g).sigmoid() * state + g.sigmoid() * positive
+        trajectory.append(state)
+    expected = torch.stack(trajectory, dim=1).bfloat16()
+    assert actual.dtype == torch.bfloat16 and carry.dtype == torch.float32
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(carry, state, atol=1e-5, rtol=1e-5)
+    assert (carry[:, 0] > 1.0009).all()
+    probe = torch.randn_like(actual)
+    last = torch.randn_like(carry)
+
+    def gradients(sequence: torch.Tensor, final: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        loss = (final * last).sum()
+        if not final_only:
+            loss = loss + (sequence.float() * probe.float()).sum()
+        return torch.autograd.grad(loss, (pairs, initial))
+
+    projected_grad, state_grad = gradients(actual, carry)
+    expected_projected, expected_state = gradients(expected, state)
+    assert projected_grad.dtype == torch.bfloat16 and state_grad.dtype == torch.float32
+    torch.testing.assert_close(projected_grad, expected_projected, atol=1e-5, rtol=0.008)
+    torch.testing.assert_close(state_grad, expected_state, atol=1e-5, rtol=1e-5)
+
+
+def test_gate_gradient_uses_fp32_carry_when_bf16_hidden_equals_next_candidate(device: str) -> None:
+    gate = torch.zeros(1, 2, 1, device=device, dtype=torch.bfloat16, requires_grad=True)
+    values = torch.tensor([[[1.5078125], [0.5]]], device=device, dtype=torch.bfloat16)
+    sequence, _ = affine_scan_with_carry(gate, values, torch.zeros(1, 1, device=device))
+    assert sequence[0, 0, 0] == 1.
+    gradient, = torch.autograd.grad(sequence[0, 1, 0], gate)
+    assert gradient[0, 1, 0] == -0.0009765625
+
+
+def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
+    device: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.representation.scene_schema import OPERATIONS, ROLES
+    from tests.autospire.conftest import native_decision, native_step
+
+    torch.manual_seed(942)
+    model = RecipePolicy(
+        32, 32, operations=OPERATIONS, roles=ROLES,
+        heads=4, schedule="AB | C", embedding_width=24, embedding_precision="float32",
+        compute_dtype=torch.bfloat16,
+        critic=CriticConfig(layers=2, readout_layers=2, readout_hidden_width=48, bins=11),
+    ).to(device)
+    actions = (RecipeAction("end_turn", 0, ()), RecipeAction("play_card", 1, (RecipeOperand("source", "row", 1),)))
+
+    frames: list[DecisionRecipes] = []
+    for i in range(4):
+        prev = frames[-1] if frames else None
+        frames.append(native_decision(
+            str(i), [[0], [i + 1], [7]],
+            sections=(("hand", 3),),
+            relations=(RecipeRelation(1, 2, "parameter", 1),),
+            actions=actions,
+            previous=prev,
+            pairs=((1, 1),) if prev is not None else None,
+        ))
+    steps = tuple(
+        native_step(before, after, 1)
+        for before, after in zip(frames[:-1], frames[1:], strict=True)
+    )
+    private = tuple(
+        CriticInputs(f.revision, CriticDrawOrder(np.array([2], np.uint32), np.array([1], np.uint32)), None, None, None, None)
+        for f in frames[:-1]
+    )
+    model.scene_ema_parameters()
+    recorded = []
+    with model.frozen_weights():
+        for current in frames[:-1]:
+            decision, = model.decisions((model.prepare_decision(current),))
+            recorded.append(decision.root_log_probs[1])
+
+    # Inspect actual matmul inputs. All linear calls except the two final logit
+    # projections should use BF16 on CUDA, including detached teacher calls.
+    calls = []
+    linear = F.linear
+
+    def observe(inputs: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
+        calls.append((weight.shape[0], weight.dtype, inputs.dtype, torch.is_grad_enabled()))
+        return linear(inputs, weight, bias)
+
+    monkeypatch.setattr(F, "linear", observe)
+    outputs = model.training_batch_losses(
+        ((steps, (0, 1, 2), (True, True, True), True),), critic_inputs=private,
+    )
+    assert outputs.critic_logits is not None
+    assert all(column.dtype == torch.float32 for column in outputs)
+    assert (outputs.log_probs - torch.stack(recorded)).abs().max() < 0.005
+    if device == "cuda":
+        assert any(not grad for _, _, _, grad in calls)
+        for rows, weight_dtype, input_dtype, _ in calls:
+            expected = torch.float32 if rows in (1, model.critic.readout.out_features) else torch.bfloat16
+            assert weight_dtype == input_dtype == expected
+
+    value_loss = hl_gauss_cross_entropy(outputs.critic_logits, torch.tensor([0.1, 0.5, 0.9], device=device))
+    assert value_loss.dtype == torch.float32
+    (value_loss.sum() + outputs.differences.sum() - outputs.log_probs.sum()).backward()
+    weights = dict(model.named_parameters())
+    assert all(p.dtype == torch.float32 for p in weights.values())
+    for name in (
+        "entities.projection", "scene_encoder.output_norm", "scene_encoder.fold_projection",
+        "critic.entity_projection", "critic.definition_projection",
+        "critic.readout_hidden.2", "critic.readout",
+        "action_head.scorer_in", "action_head.scorer_out", "successor_head.out",
+    ):
+        grad = weights[f"{name}.weight"].grad
+        assert grad is not None and grad.dtype == torch.float32 and torch.isfinite(grad).all() and grad.any(), name
+
+
+@torch.no_grad()
+def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients(device: str) -> None:
+    torch.manual_seed(268)
+    learner = RecipePolicy(
+        8, 32, operations=("wait",), roles=(), heads=4, compute_dtype=torch.bfloat16,
+    ).to(device)
+    actor = deepcopy(learner)
+    actor.enable_frozen_cache()
+    original = learner.scene_ema_parameters()
+    teacher = learner.successor_head._teacher
+    assert teacher is not None
+    layout = SceneEncoding(
+        4, None, None, (RecipeRelation(0, 3, "intent", 1),),
+        _cold_groups=((0, (1, 2)),),
+    )
+    plan = actor.scene_encoder.prepare([layout])
+    columns = ColumnTransfer((plan.indices,), (plan.weights,)).bind(actor.device) if device == "cuda" else None
+    inputs = torch.randn(4, 32, device=device, dtype=torch.bfloat16)
+
+    def snapshot_pointers() -> list[int]:
+        copies = []
+        for layer in (
+            *actor.scene_encoder.projections, *teacher.scene_encoder.projections, *actor.critic.projections,
+            actor.action_head.scorer_in,
+        ):
+            assert layer.weight.dtype == torch.float32
+            if device == "cuda":
+                assert layer.frozen_weight is not None and layer.frozen_weight.dtype == torch.bfloat16
+                assert torch.equal(layer.frozen_weight, layer.weight.bfloat16())
+                copies.append(layer.frozen_weight.data_ptr())
+        return copies
+
+    pointers = snapshot_pointers()
+    initial = actor.scene_encoder.encode_prepared(plan, inputs, columns)[0]
+    if device == "cuda":
+        graph = torch.cuda.CUDAGraph()
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            actor.scene_encoder.encode_prepared(plan, inputs, columns)
+        torch.cuda.current_stream().wait_stream(stream)
+        with cuda_graph_capture(), torch.cuda.graph(graph, stream=stream):
+            actual = actor.scene_encoder.encode_prepared(plan, inputs, columns)[0]
+
+    for layer in learner.scene_encoder.projections:
+        layer.weight.neg_()
+    learner.refresh_training_weights()
+    install_actor_weights(actor, learner)
+    learner.advance_scene_ema(0.)
+    assert snapshot_pointers() == pointers
+    if device == "cuda":
+        graph.replay()
+    else:
+        actual = actor.scene_encoder.encode_prepared(plan, inputs, columns)[0]
+    expected = learner.scene_encoder.encode_prepared(plan, inputs, columns)[0]
+    assert not torch.equal(expected, initial)
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(teacher.scene_encoder.encode_prepared(plan, inputs, columns)[0], expected)
+    learner.load_scene_ema_parameters(original)
+    assert snapshot_pointers() == pointers
+    torch.testing.assert_close(teacher.scene_encoder.encode_prepared(plan, inputs, columns)[0], initial)
+
+    with torch.enable_grad():
+        encoded, cold, _ = actor.scene_encoder.encode_scene_prepared(plan, inputs, columns)
+        loss = (encoded * torch.randn_like(encoded)).sum() + (cold * torch.randn_like(cold)).sum()
+        loss.backward()
+    for layer in actor.scene_encoder.projections:
+        grad = layer.weight.grad
+        assert grad is not None and grad.dtype == torch.float32 and grad.any()

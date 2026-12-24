@@ -1,0 +1,7 @@
+{
+  "id": "autospire.sts2bridge.livemod",
+  "name": "AutoSpire Live Bridge",
+  "version": "0.1.0",
+  "description": "Connects live Steam Slay the Spire 2 (v0.115.0) to local `autospire play` for AI play and human spectating.",
+  "assembly": "Sts2Bridge.LiveMod.dll"
+}

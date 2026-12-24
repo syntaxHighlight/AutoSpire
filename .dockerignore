@@ -1,0 +1,16 @@
+.git
+.github
+.env
+.env.*
+.venv
+.local
+.agents
+.pytest_cache
+.ruff_cache
+**/__pycache__
+**/*.pyc
+vendor/spire-sim/target
+vendor/sts2-cli
+reports
+issues
+specs

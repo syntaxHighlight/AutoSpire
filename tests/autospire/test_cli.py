@@ -1,0 +1,476 @@
+import argparse
+import asyncio
+import json
+import signal
+import sys
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+from autospire.cli import _run_directory, main
+from autospire.config import read_config
+from autospire.engine import EngineOptions
+from autospire.json_types import JSONObject, JSONValue
+from autospire.rollouts import recipe_collection
+from autospire.training import dashboard
+from autospire.training.checkpoint import CheckpointMetadata
+
+
+@pytest.mark.parametrize("category", ["train", "collect"])
+def test_run_names_use_category_and_preserve_explicit_paths(category: str, tmp_path: Path) -> None:
+    assert _run_directory(category, "sample") == Path(".local/runs") / category / "sample"
+    for value in ("./sample", "runs/sample", "sample/", str(tmp_path / "sample"), ".", ".."):
+        assert _run_directory(category, value) == Path(value)
+
+
+def _write_collect_project(tmp_path: Path) -> tuple[Path, Path, Path]:
+    fields = read_config(Path(__file__).with_name("fixtures") / "rloo.json")
+    fork = tmp_path / "fork"
+    engine = {
+        "fork": str(fork), "character": "Silent", "ascension": 7,
+        "decisionBudget": 37, "timeoutSeconds": 45,
+    }
+    (tmp_path / "training.json").write_text(json.dumps({**fields, "engine": engine}))
+    project = tmp_path / "autospire.yaml"
+    project.write_text("model: missing-model.yaml\ntraining: training.json\n")
+    return project, tmp_path / "archive", fork
+
+
+def test_collect_uses_the_training_engine_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    project, archive, fork = _write_collect_project(tmp_path)
+
+    for key in ("AUTOSPIRE_CHARACTER", "AUTOSPIRE_ASCENSION"):
+        monkeypatch.delenv(key, raising=False)
+
+    async def collect(
+        options: EngineOptions, *, output: Path, seeds: Sequence[str], lanes: int, decision_budget: int,
+        debug_validation: bool,
+    ) -> JSONObject:
+        assert options.fork == fork
+        assert options.character == "Silent"
+        assert options.ascension == 7
+        assert options.timeout == 45
+        assert output == archive
+        assert list(seeds) == ["CASE01", "CASE02"]
+        assert lanes == 1
+        assert decision_budget == 37
+        assert not debug_validation
+        return {"failed_episodes": 0, "completed_episodes": 2}
+
+    monkeypatch.setattr(recipe_collection, "collect_recipe_diagnostic", collect)
+    assert main(["collect", str(archive), "CASE01", "CASE02", "--config", str(project)]) == 0
+    assert json.loads(capsys.readouterr().out)["completed_episodes"] == 2
+
+
+def test_collect_applies_env_overrides_and_returns_nonzero_on_failed_episodes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    project, archive, _ = _write_collect_project(tmp_path)
+    monkeypatch.setenv("AUTOSPIRE_CHARACTER", "Defect")
+    monkeypatch.setenv("AUTOSPIRE_ASCENSION", "5")
+
+    async def collect(
+        options: EngineOptions, *, output: Path, seeds: Sequence[str], lanes: int, decision_budget: int,
+        debug_validation: bool,
+    ) -> JSONObject:
+        assert options.character == "Defect"
+        assert options.ascension == 5
+        return {"failed_episodes": 2, "completed_episodes": 0}
+
+    monkeypatch.setattr(recipe_collection, "collect_recipe_diagnostic", collect)
+    assert main(["collect", str(archive), "CASE01", "--config", str(project)]) == 1
+    assert json.loads(capsys.readouterr().out)["failed_episodes"] == 2
+
+    monkeypatch.setenv("AUTOSPIRE_ASCENSION", "not-an-int")
+    assert main(["collect", str(archive), "CASE01", "--config", str(project)]) == 1
+    assert "AUTOSPIRE_ASCENSION must be an integer" in capsys.readouterr().err
+
+
+def test_dashboard_dispatches_default_and_explicit_arguments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[Path | None, str, int, bool]] = []
+
+    def serve(
+        root: Path | None = None, *, host: str = "127.0.0.1", port: int = 7860, open_browser: bool = False,
+    ) -> None:
+        calls.append((root, host, port, open_browser))
+
+    monkeypatch.setattr(dashboard, "serve_dashboard", serve)
+    assert main(["dashboard"]) == 0
+    runs_dir = tmp_path / "runs"
+    assert main(["dashboard", "--dir", str(runs_dir), "--host", "0.0.0.0", "--port", "8899", "--open"]) == 0
+    assert calls == [
+        (None, "127.0.0.1", 7860, False),
+        (runs_dir, "0.0.0.0", 8899, True),
+    ]
+
+
+def test_train_sends_progress_only_to_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from autospire.training.console import TrainingConsole
+
+    rollout: JSONObject = {"type": "rloo_rollout_progress", "round": 1, "completed_runs": 2, "planned_runs": 3}
+    evaluation: JSONObject = {"type": "rloo_evaluation_progress", "round": 1, "completed_runs": 1, "attempts": 2}
+    result: JSONObject = {"type": "rloo_evaluation", "round": 1, "verified_terminal_runs": 1}
+    displayed: list[JSONValue] = []
+
+    async def train_online(
+        model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
+        checkpoint_store: Path | None, restored: CheckpointMetadata | None,
+        checkpoint_every_rounds: int | None = None,
+    ) -> None:
+        assert checkpoint_store is None and restored is None
+        emit(rollout)
+        emit(evaluation)
+        emit(result)
+
+    online = ModuleType("autospire.training.online")
+    monkeypatch.setattr(online, "train_online", train_online, raising=False)
+    monkeypatch.setitem(sys.modules, online.__name__, online)
+    monkeypatch.setattr(TrainingConsole, "handle", lambda self, event: displayed.append(event))
+    assert main(["train", str(tmp_path / "experiment"), "--model", "model.yaml", "--training", "training.yaml"]) == 0
+    assert displayed == [rollout, evaluation, result]
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [result]
+
+
+def test_train_handles_sigint_and_exits_after_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    cleaned_up = False
+
+    async def train_online(
+        model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
+        checkpoint_store: Path | None, restored: CheckpointMetadata | None,
+        checkpoint_every_rounds: int | None = None,
+    ) -> None:
+        nonlocal cleaned_up
+        assert checkpoint_store is None and restored is None
+        asyncio.get_running_loop().call_soon(signal.raise_signal, signal.SIGINT)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaned_up = True
+
+    online = ModuleType("autospire.training.online")
+    monkeypatch.setattr(online, "train_online", train_online, raising=False)
+    monkeypatch.setitem(sys.modules, online.__name__, online)
+
+    assert main(["train", str(tmp_path / "experiment"), "--model", "model.yaml", "--training", "training.yaml"]) == 130
+    assert cleaned_up
+    output = capsys.readouterr()
+    assert not output.out
+    assert "training interrupted" in output.err
+
+
+def test_model_info_uses_project_model_without_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = tmp_path / "configs"
+    config.mkdir()
+    (config / "autospire.yaml").write_text("model: model.yaml\ntraining: missing.yaml\n")
+    (config / "model.yaml").write_text(
+        "width: 16\nheads: 2\nsceneLayers: A | B\ncritic: {}\n"
+        "noncombatMapDepth: 3\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    before = set(tmp_path.rglob("*"))
+
+    assert main(["model-info"]) == 0
+    output = capsys.readouterr().out
+    for field in ("Model", "known parameters", "float32", "Scene encoding", "Critic"):
+        assert field in output
+    assert "Visibility · scene-scoped · noncombatMapDepth 3 · norm rmsnorm" in output
+    assert set(tmp_path.rglob("*")) == before
+
+
+def test_model_info_model_override_and_checkpoint_vocabulary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    project = tmp_path / "project.yaml"
+    project.write_text("model: missing.yaml\ntraining: missing.yaml\n")
+    model = tmp_path / "model.yaml"
+    model.write_text("width: 16\nheads: 2\nsceneLayers: A | B\ncritic: {}\n")
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    (checkpoint / "checkpoint.json").write_text(
+        json.dumps({"vocabulary": {"tableSize": 128, "criticMoveCount": 17}}), encoding="utf-8",
+    )
+
+    assert main(["model-info", "--config", str(project), "--model", str(model),
+                 "--vocabulary-from", str(checkpoint)]) == 0
+    output = capsys.readouterr().out
+    assert "parameters" in output
+    assert "known parameters" not in output
+    assert "%" in output
+    assert "128 entity rows" in output
+    assert "17 enemy moves" in output
+
+
+def test_local_train_with_remote_dashboard_storage_decouples_checkpoints_and_panel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire import storage as storage_mod
+    from autospire.training import dashboard_publish as publish_mod
+
+    monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
+    monkeypatch.delenv("AUTOSPIRE_DASHBOARD_STORAGE", raising=False)
+    events: list[str] = []
+    created: list[dict[str, object]] = []
+
+    class FakeBackend:
+        def __init__(self, location: storage_mod.StorageLocation) -> None:
+            self.location = location
+
+    class FakePublisher:
+        def __init__(
+            self, backend: FakeBackend, experiment: str, run_id: str, directory: Path, *,
+            display_path: str | None = None, every_rounds: int = 32, seed_existing: bool = True,
+        ) -> None:
+            created.append({
+                "bucket": backend.location.bucket,
+                "experiment": experiment,
+                "directory": directory,
+                "display_path": display_path,
+                "every_rounds": every_rounds,
+                "seed_existing": seed_existing,
+            })
+
+        def start(self) -> None:
+            events.append("start")
+
+        def notify_event(self, event: dict[str, object]) -> None:
+            events.append(f"event:{event.get('type')}")
+
+        def close(self) -> None:
+            events.append("close")
+
+    seen_ckpt_every: list[int | None] = []
+
+    async def train_online(
+        model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
+        checkpoint_store: Path | None, restored: CheckpointMetadata | None,
+        checkpoint_every_rounds: int | None = None,
+    ) -> None:
+        assert checkpoint_store is None and restored is None
+        seen_ckpt_every.append(checkpoint_every_rounds)
+        emit({"type": "rloo_round_committed", "round": 1, "summary": {}})
+
+    online = ModuleType("autospire.training.online")
+    monkeypatch.setattr(online, "train_online", train_online, raising=False)
+    monkeypatch.setitem(sys.modules, online.__name__, online)
+    monkeypatch.setattr(storage_mod, "S3Backend", FakeBackend)
+    monkeypatch.setattr(publish_mod, "DashboardPublisher", FakePublisher)
+
+    exp_dir = tmp_path / "local-exp"
+    assert main([
+        "train", str(exp_dir), "--dashboard-storage", "s3://panel-bucket",
+        "--model", "model.yaml", "--training", "training.yaml",
+    ]) == 0
+    assert created == [{
+        "bucket": "panel-bucket",
+        "experiment": "local-exp",
+        "directory": exp_dir,
+        "display_path": str(exp_dir),
+        "every_rounds": 32,
+        "seed_existing": False,
+    }]
+    assert seen_ckpt_every == [64]
+    assert events == ["start", "event:rloo_round_committed", "close"]
+
+    created.clear()
+    seen_ckpt_every.clear()
+    assert main([
+        "train", str(exp_dir), "--dashboard-storage", "s3://panel-bucket",
+        "--dashboard-every-rounds", "16", "--checkpoint-every-rounds", "32",
+        "--model", "model.yaml", "--training", "training.yaml",
+    ]) == 0
+    assert created[0]["every_rounds"] == 16
+    assert seen_ckpt_every == [32]
+
+
+def test_bench_passes_decoupled_dashboard_remote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire import bench as benchmark
+    from autospire import storage as storage_mod
+
+    monkeypatch.delenv("AUTOSPIRE_STORAGE", raising=False)
+    monkeypatch.delenv("AUTOSPIRE_DASHBOARD_STORAGE", raising=False)
+    calls: list[dict[str, object]] = []
+
+    class FakeBackend:
+        def __init__(self, location: storage_mod.StorageLocation) -> None:
+            self.location = location
+
+    def fake_bench(
+        args: object,
+        *,
+        parser: object,
+        project_config: Path = Path("configs/autospire.yaml"),
+        emit: Callable[[JSONValue], None] = lambda _: None,
+        archive_root: Path | None = None,
+        archive_remote: object = None,
+        dashboard_remote: object = None,
+    ) -> None:
+        calls.append({
+            "args": args,
+            "archive_root": archive_root,
+            "archive_remote": archive_remote,
+            "dashboard_remote": dashboard_remote,
+        })
+
+    monkeypatch.setattr(storage_mod, "S3Backend", FakeBackend)
+    monkeypatch.setattr(benchmark, "run_benchmark", fake_bench)
+
+    local_root = tmp_path / "archive"
+    assert main(["bench", "online", "b1", "--storage", str(local_root), "--dashboard-storage", "s3://panel-only"]) == 0
+    parsed = calls[-1]["args"]
+    assert isinstance(parsed, argparse.Namespace)
+    assert parsed.mode == "online"
+    assert parsed.output == Path("b1")
+    assert calls[-1]["archive_root"] == local_root / "bench"
+    assert calls[-1]["archive_remote"] is None
+    assert isinstance(calls[-1]["dashboard_remote"], FakeBackend)
+    assert calls[-1]["dashboard_remote"].location.bucket == "panel-only"
+
+    assert main(["bench", "online", "b2", "--storage", "s3://ckpt-only", "--dashboard-storage", "none"]) == 0
+    parsed2 = calls[-1]["args"]
+    assert isinstance(parsed2, argparse.Namespace)
+    assert parsed2.output == Path("b2")
+    assert isinstance(calls[-1]["archive_remote"], FakeBackend)
+    assert calls[-1]["archive_remote"].location.bucket == "ckpt-only"
+    assert calls[-1]["dashboard_remote"] is None
+
+
+def test_bench_help_runs_without_torch_installed() -> None:
+    import os
+    import subprocess
+
+    repo = Path(__file__).resolve().parents[2]
+    code = (
+        "import sys; sys.modules['torch'] = None; "
+        "from autospire.cli import main; "
+        "raise SystemExit(main(['bench', '--help']))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=repo,
+        env={**os.environ, "PYTHONPATH": str(repo / "src")},
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    for flag in ("--rounds", "--warmup", "--timeline"):
+        assert flag in result.stdout
+
+
+def test_python_module_cli_help() -> None:
+    import os
+    import subprocess
+
+    repo = Path(__file__).resolve().parents[2]
+    result = subprocess.run(
+        [sys.executable, "-m", "autospire.cli", "--help"],
+        cwd=repo,
+        env={**os.environ, "PYTHONPATH": str(repo / "src")},
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "autospire" in result.stdout and "bench" in result.stdout
+
+
+def test_root_parser_has_no_top_level_options_and_subcommands_own_device_and_scoped_flags(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from autospire.cli import build_parser
+
+    root_help = build_parser().format_help()
+    for flag in ("--gpu", "--session", "--storage", "--dashboard-storage", "--config"):
+        assert flag not in root_help
+    assert "acquire" in root_help
+
+    def sub_help(*tokens: str) -> str:
+        with pytest.raises(SystemExit) as exc:
+            build_parser().parse_args([*tokens, "--help"])
+        assert exc.value.code == 0
+        return capsys.readouterr().out
+
+    acquire_help = sub_help("acquire")
+    assert "--gpu" in acquire_help and "--mount-drive" in acquire_help and "--session" not in acquire_help
+    train_help = sub_help("train")
+    assert "--gpu" in train_help and "--config" in train_help and "--storage" in train_help and "--dashboard-storage" in train_help
+    resume_help = sub_help("resume")
+    assert "--gpu" in resume_help and "--storage" in resume_help and "--dashboard-storage" in resume_help and "--config" not in resume_help
+    eval_help = sub_help("eval")
+    assert "--gpu" in eval_help and "--storage" in eval_help and "--config" not in eval_help and "--dashboard-storage" not in eval_help
+    storage_ls_help = sub_help("storage", "ls")
+    assert "--gpu" in storage_ls_help and "--storage" in storage_ls_help and "--config" not in storage_ls_help
+    model_info_help = sub_help("model-info")
+    assert "--gpu" in model_info_help and "--config" in model_info_help and "--storage" not in model_info_help
+    dashboard_help = sub_help("dashboard")
+    assert "--gpu" not in dashboard_help and "--config" not in dashboard_help and "--storage" not in dashboard_help
+
+    for bad_argv in (["--storage", "s3://x", "train", "R1"], ["--gpu", "L4", "train", "R1"]):
+        with pytest.raises(SystemExit) as exc:
+            main(bad_argv)
+        assert exc.value.code == 2
+
+
+def test_strip_device_options_matches_registered_device_flags() -> None:
+    from autospire.cli.common import _device_flag_sets, add_allocation_options, add_device_options, strip_device_options
+
+    probe = argparse.ArgumentParser(add_help=False)
+    add_device_options(probe)
+    expected_value = {opt for a in probe._actions if a.nargs != 0 for opt in a.option_strings}
+    expected_bool = {opt for a in probe._actions if a.nargs == 0 for opt in a.option_strings}
+    value_flags, bool_flags = _device_flag_sets()
+    assert value_flags == expected_value
+    assert bool_flags == expected_bool
+
+    alloc_probe = argparse.ArgumentParser(add_help=False)
+    add_allocation_options(alloc_probe, use_defaults=True)
+    alloc_flags = {opt for a in alloc_probe._actions for opt in a.option_strings}
+    assert alloc_flags <= value_flags
+
+    stripped = strip_device_options([
+        "train", "R1", "--gpu", "L4", "--keep-session", "--ref=dev", "--max-retries", "3", "--storage", "s3://b",
+    ])
+    assert stripped == ["train", "R1", "--storage", "s3://b"]
+
+
+def test_strip_device_options_handles_attached_short_session_and_double_dash() -> None:
+    from autospire.cli.common import strip_device_options
+
+    assert strip_device_options(["train", "exp1", "-sfoo", "--", "--gpu", "L4", "-sbar"]) == [
+        "train", "exp1", "--", "--gpu", "L4", "-sbar",
+    ]
+
+
+def test_cli_parses_storage_watch_and_resume_rounds() -> None:
+    from autospire.cli import build_parser
+
+    parser = build_parser()
+    watch_args = parser.parse_args([
+        "storage", "watch", "exp1", "--storage", "s3://autospire",
+        "--target-rounds", "4096", "--interval", "30", "--stall-timeout", "600", "--once", "--json",
+    ])
+    assert watch_args.command == "storage"
+    assert watch_args.storage_action == "watch"
+    assert watch_args.target == "exp1"
+    assert watch_args.target_rounds == 4096
+    assert watch_args.interval == 30.0
+    assert watch_args.stall_timeout == 600.0
+    assert watch_args.once is True
+    assert watch_args.json is True
+
+    resume_args = parser.parse_args(["resume", "exp1", "--rounds", "8192", "--storage", "s3://autospire"])
+    assert resume_args.command == "resume"
+    assert resume_args.experiment == "exp1"
+    assert resume_args.rounds == 8192

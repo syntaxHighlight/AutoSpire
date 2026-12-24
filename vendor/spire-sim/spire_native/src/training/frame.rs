@@ -1,0 +1,1865 @@
+//! One revision. Borrow both Arc-backed sections and dynamic records until the
+//! local row numbers, edges and legal operands have all been resolved.
+use super::pool::Charge;
+use super::{rows::Rows, Vocabulary};
+use crate::sim::engine::{StaticDeck, StaticMap, TrainingObservation};
+use crate::sim::public_cards::TypedCombatCard;
+use crate::sim::training_actions::Candidate;
+use crate::sim::typed::TypedEntity;
+use serde_json::{Map, Value};
+use crate::sim::campaign::training::CriticRow;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Weak};
+
+type Entity = Map<String, Value>;
+// The simulator emits a contiguous, immutable section of map nodes. Node
+// positions and topology are local to its version, not to a decision.
+#[derive(Default)]
+struct MapIndex {
+    nodes: HashMap<String, u32, super::SymbolHasher>,
+    origins: Vec<u32>,
+    edges: Vec<[i32; 4]>,
+}
+
+impl MapIndex {
+    fn build(map: &StaticMap, v: &Vocabulary) -> Result<Self, String> {
+        let mut index = Self::default();
+        index.nodes.reserve(map.entities_maps.len());
+        for (i, node) in map.entities_maps.iter().enumerate() {
+            let name = node
+                .get("ref")
+                .and_then(Value::as_str)
+                .ok_or("Missing map reference")?;
+            if index.nodes.insert(name.to_owned(), i as u32).is_some() {
+                return Err(format!("Duplicate public reference {name}"));
+            }
+            if node.get("current") == Some(&Value::Bool(true)) {
+                index.origins.push(i as u32);
+            }
+        }
+        let local = |name: &str| {
+            index
+                .nodes
+                .get(name)
+                .copied()
+                .ok_or_else(|| format!("Unresolved public reference {name}"))
+        };
+        index.edges.reserve(map.relations.len());
+        for (src, dst, role) in &map.relations {
+            let kind = if role == "map_edge" {
+                "map_child"
+            } else {
+                role
+            };
+            index.edges.push([
+                local(src)? as i32,
+                local(dst)? as i32,
+                id(&v.relations, kind, "relation")? as i32,
+                -1,
+            ]);
+        }
+        Ok(index)
+    }
+
+    fn heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        (self.nodes.capacity() * 8).div_ceil(7) * (size_of::<(String, u32)>() + 1)
+            + self.nodes.keys().map(String::capacity).sum::<usize>()
+            + self.origins.capacity() * size_of::<u32>()
+            + self.edges.capacity() * size_of::<[i32; 4]>()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct MapSpan {
+    pub version: u64,
+    pub first: u32,
+    pub count: u32,
+}
+
+#[derive(Default)]
+struct Refs<'a> {
+    dynamic: HashMap<&'a str, u32, super::SymbolHasher>,
+    map: Option<&'a MapIndex>,
+    nodes: &'a [Entity],
+    first: usize,
+}
+
+impl Refs<'_> {
+    // Dynamic records omit the map section. Their positions on either side
+    // of the gap must still match published rows, including appended bundles.
+    fn row(&self, index: usize) -> u32 {
+        (if index >= self.first {
+            index + self.nodes.len()
+        } else {
+            index
+        }) as u32
+    }
+
+    fn entity_ref<'a>(&'a self, records: &'a [Record<'a>], row: usize) -> Option<&'a Entity> {
+        if row < self.first {
+            records[row].as_entity()
+        } else if let Some(node) = self.nodes.get(row - self.first) {
+            Some(node)
+        } else {
+            records[row - self.nodes.len()].as_entity()
+        }
+    }
+
+    fn target_type<'a>(&'a self, records: &'a [Record<'a>], row: usize) -> Option<&'a str> {
+        if row < self.first {
+            records[row].target_type()
+        } else if let Some(node) = self.nodes.get(row - self.first) {
+            node.get("target_type").and_then(Value::as_str)
+        } else {
+            records[row - self.nodes.len()].target_type()
+        }
+    }
+}
+
+// Keep transformed rows only, never the engine's snapshots or dynamic records.
+// Weak identity survives address recycling and follows the engine version gate.
+struct StaticRows<T> {
+    map_index: Option<MapIndex>,
+    source: Weak<T>,
+    vocabulary: Arc<()>,
+    rows: Rows,
+    starts: Vec<usize>,
+    charge: Option<Charge>,
+}
+
+impl<T> StaticRows<T> {
+    fn prepare(
+        source: Option<&Arc<T>>,
+        previous: Option<&Arc<Self>>,
+        vocabulary: &Vocabulary,
+        entities: impl FnOnce(&T) -> &[Entity],
+        index: impl FnOnce(&T) -> Result<Option<MapIndex>, String>,
+    ) -> Result<Option<Arc<Self>>, String> {
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        let version = Arc::downgrade(source);
+        if let Some(old) = previous.filter(|old| {
+            old.source.ptr_eq(&version) && Arc::ptr_eq(&old.vocabulary, &vocabulary.identity)
+        }) {
+            return Ok(Some(old.clone()));
+        }
+        let mut rows = Rows::default();
+        let mut starts = vec![0];
+        for e in entities(source) {
+            rows.entity(vocabulary, e)?;
+            rows.effects(vocabulary, e)?;
+            starts.push(rows.offsets.len() - 1);
+        }
+        Ok(Some(Arc::new(Self {
+            map_index: index(source)?,
+            source: version,
+            vocabulary: vocabulary.identity.clone(),
+            rows,
+            starts,
+            charge: None,
+        })))
+    }
+
+    fn new_bytes(cache: &Option<Arc<Self>>) -> usize {
+        use std::mem::size_of;
+        let Some(new) = cache.as_ref().filter(|rows| rows.charge.is_none()) else {
+            return 0;
+        };
+        size_of::<Self>()
+            + new.map_index.as_ref().map_or(0, MapIndex::heap_bytes)
+            + (2 + new.starts.capacity()) * size_of::<usize>()
+            + (new.rows.offsets.capacity()
+                + new.rows.indices.capacity()
+                + new.rows.weights.capacity())
+                * 4
+    }
+
+    fn assign(cache: &mut Option<Arc<Self>>, charge: &mut Charge) {
+        let bytes = Self::new_bytes(cache);
+        if bytes != 0 {
+            // Only an unpublished version can be uncharged.
+            Arc::get_mut(cache.as_mut().unwrap()).unwrap().charge = Some(charge.split(bytes));
+        }
+    }
+
+    fn span(&self, i: usize) -> (&Rows, usize, usize) {
+        (&self.rows, self.starts[i], self.starts[i + 1])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum StableKey {
+    Player,
+    Enemy { encounter: u64, uid: u32 },
+}
+
+#[derive(Default)]
+pub struct Frame {
+    deck: Option<Arc<StaticRows<StaticDeck>>>,
+    map: Option<Arc<StaticRows<StaticMap>>>,
+    pub rows: Rows,
+    pub sections: Vec<[u32; 2]>,
+    pub edges: Vec<[i32; 4]>,
+    pub operations: Vec<u32>,
+    pub operands: Vec<[i32; 4]>,
+    pub(super) stable: HashMap<StableKey, u32>,
+    pub(super) map_span: Option<MapSpan>,
+    pub(super) removed: Vec<StableKey>,
+    pub critic: Vec<[u32; 3]>,
+    pub in_combat: bool,
+    pub act: u32,
+    pub floor: u32,
+    pub outcome: u32,
+    pub player_hp_fraction: f32,
+}
+
+fn id<S: std::hash::BuildHasher>(ids: &HashMap<String, u32, S>, name: &str, what: &str) -> Result<u32, String> {
+    ids.get(name)
+        .copied()
+        .ok_or_else(|| format!("Unknown training {what} {name}"))
+}
+
+fn resolve(refs: &Refs, name: &str) -> Result<u32, String> {
+    refs.dynamic
+        .get(name)
+        .copied()
+        .or_else(|| refs.map?.nodes.get(name).map(|&i| refs.first as u32 + i))
+        .ok_or_else(|| format!("Unresolved public reference {name}"))
+}
+
+fn number(e: &Entity, field: &str) -> Result<u32, String> {
+    e.get(field)
+        .and_then(Value::as_u64)
+        .and_then(|n| n.try_into().ok())
+        .ok_or_else(|| format!("Expected unsigned {field}"))
+}
+
+fn section(e: &Entity) -> Result<&'static str, String> {
+    Ok(
+        match e
+            .get("entity_type")
+            .and_then(Value::as_str)
+            .ok_or("Missing entity_type")?
+        {
+            "player" => "player",
+            "enemy" => "enemies",
+            "map_node" => "map_nodes",
+            "map_summary" => "map_summary",
+            "card" => match e.get("zone").and_then(Value::as_str) {
+                Some("deck") => "deck",
+                Some("hand") => "hand",
+                Some("play") => "play",
+                Some("draw_pile") => "draw_pile",
+                Some("discard_pile") => "discard_pile",
+                Some("exhaust_pile") => "exhaust_pile",
+                _ => "cards",
+            },
+            "pile_summary" => "piles",
+            "orb" | "orb_slots" => "orbs",
+            "power" => "powers",
+            "intent" => "intents",
+            "summon" => "pets",
+            "potion" => "potions",
+            "relic" => "relics",
+            "event" | "event_state" => "event",
+            "event_option" | "rest_option" | "bundle" | "tool" | "board_cell" => "choices",
+            "reward" | "reward_alternative" => "rewards",
+            "shop_item" => "shop",
+            "displayed_variable" => "parameters",
+            "history_probability" => "run_memory",
+            "history_rule" => {
+                if e.get("content_id").and_then(Value::as_str) == Some("question_previous_shop") {
+                    "run_memory"
+                } else {
+                    "memory"
+                }
+            }
+            "previous_intent" | "known_draw_position" => "memory",
+            _ => "other",
+        },
+    )
+}
+
+impl Frame {
+    pub(super) fn new_static_bytes(&self) -> usize {
+        StaticRows::new_bytes(&self.deck) + StaticRows::new_bytes(&self.map)
+    }
+
+    pub(super) fn charge_static(&mut self, charge: &mut Charge) {
+        StaticRows::assign(&mut self.deck, charge);
+        StaticRows::assign(&mut self.map, charge);
+    }
+
+    fn count(&self) -> u32 {
+        (self.rows.offsets.len() - 1) as u32
+    }
+
+    fn section(&mut self, v: &Vocabulary, name: &str, start: u32) -> Result<(), String> {
+        if self.count() > start {
+            self.sections
+                .push([id(&v.sections, name, "section")?, self.count() - start]);
+        }
+        Ok(())
+    }
+
+    fn edge(
+        &mut self,
+        v: &Vocabulary,
+        src: u32,
+        dst: u32,
+        kind: &str,
+        pos: i32,
+    ) -> Result<(), String> {
+        self.edges.push([
+            src as i32,
+            dst as i32,
+            id(&v.relations, kind, "relation")? as i32,
+            pos,
+        ]);
+        Ok(())
+    }
+
+    fn relation(
+        &mut self,
+        v: &Vocabulary,
+        refs: &Refs,
+        src: &str,
+        dst: &str,
+        role: &str,
+        pos: Option<i32>,
+    ) -> Result<(), String> {
+        let kind = match role {
+            "map_edge" => "map_child",
+            "offers" => "reward_card",
+            other => other,
+        };
+        self.edge(v, resolve(refs, src)?, resolve(refs, dst)?, kind, pos.unwrap_or(-1))
+    }
+
+    fn selection(&mut self, v: &Vocabulary, refs: &Refs, context: &Entity) -> Result<(), String> {
+        let start = self.count();
+        let mut record = context.clone();
+        record.insert("entity_type".into(), Value::from("selection"));
+        self.rows.entity(v, &record)?;
+        self.section(v, "selection", start)?;
+        let selected = context
+            .get("selected_refs")
+            .and_then(Value::as_array)
+            .ok_or("Missing selected_refs")?;
+        let count = number(context, "selected_count")?;
+        if selected.len() != count as usize {
+            return Err("Inconsistent selected_count".into());
+        }
+        for (pos, name) in selected.iter().enumerate() {
+            let row = resolve(refs, name.as_str().ok_or("Invalid selected_ref")?)?;
+            self.edge(v, start, row, "selected", pos as i32)?;
+        }
+        Ok(())
+    }
+
+    fn operand(
+        &mut self,
+        v: &Vocabulary,
+        role: &str,
+        scalar: bool,
+        value: i32,
+    ) -> Result<(), String> {
+        self.operands.push([
+            self.operations.len() as i32 - 1,
+            id(&v.roles, role, "role")? as i32,
+            scalar as i32,
+            value,
+        ]);
+        Ok(())
+    }
+
+    fn attachments(
+        &mut self,
+        v: &Vocabulary,
+        refs: &Refs,
+        records: &[Record],
+        scratch: &Rows,
+    ) -> Result<HashMap<(u32, u32), u32>, String> {
+        let mut previews = HashMap::new();
+        let start = self.count();
+        for (src, rec) in records.iter().enumerate() {
+            let Some(items) = rec.public_previews() else {
+                continue;
+            };
+            for item in items {
+                let row = self.count();
+                let mut preview = item.as_object().ok_or("Invalid public preview")?.clone();
+                preview.insert("entity_type".into(), Value::from("preview"));
+                self.rows.entity(v, &preview)?;
+                let src = refs.row(src);
+                self.edge(v, src, row, "target_damage", -1)?;
+                for name in item["target_refs"]
+                    .as_array()
+                    .ok_or("Missing preview targets")?
+                {
+                    let dst = resolve(&refs, name.as_str().ok_or("Invalid preview target")?)?;
+                    if previews.insert((src, dst), row).is_some() {
+                        return Err("Ambiguous source-target preview".into());
+                    }
+                    self.edge(v, row, dst, "preview_target", -1)?;
+                }
+            }
+        }
+        self.section(v, "previews", start)?;
+        let start = self.count();
+        for (src, rec) in records.iter().enumerate() {
+            let first = self.count();
+            let n = match *rec {
+                Record::Json(_, Some((rows, s, end))) => {
+                    self.rows.append(rows, s + 1, end)?;
+                    end - s - 1
+                }
+                Record::Json(e, None) => self.rows.effects(v, e)?,
+                Record::CombatCard(_, Some((eff_s, eff_end))) => {
+                    self.rows.append(scratch, eff_s, eff_end)?;
+                    eff_end - eff_s
+                }
+                Record::CombatCard(c, None) => self.rows.combat_card_effects(v, c)?,
+                Record::Typed(e) => self.rows.encode_typed_entity_effects(v, e)?,
+                Record::PileSummary(_, _, _) => 0,
+            };
+            for pos in 0..n {
+                self.edge(v, refs.row(src), first + pos as u32, "effect", pos as i32)?;
+            }
+        }
+        self.section(v, "effects", start)?;
+        Ok(previews)
+    }
+
+    fn candidate(
+        &mut self,
+        v: &Vocabulary,
+        refs: &Refs,
+        entities: &[Record],
+        previews: &HashMap<(u32, u32), u32>,
+        c: &Candidate,
+    ) -> Result<(), String> {
+        let verb = c.verb.as_str();
+        self.operations.push(id(&v.verbs, verb, "verb")?);
+        let sources = c.source.as_slice();
+        let targets = c.target.as_slice();
+        let control = matches!(
+            verb,
+            "END_TURN"
+                | "FINISH_SELECTION"
+                | "CANCEL"
+                | "OPEN_CHEST"
+                | "LEAVE_REWARDS"
+                | "LEAVE_ROOM"
+        );
+        if sources.len() != usize::from(!control) {
+            return Err(format!("Invalid source count for {verb}"));
+        }
+        let source = if let Some(s) = sources.first() {
+            let row = resolve(refs, s)?;
+            if verb == "PLAY_CARD"
+                && refs.target_type(entities, row as usize) == Some("AnyEnemy")
+                && targets.len() != 1
+            {
+                return Err("PLAY_CARD requires one enemy target".into());
+            }
+            if verb == "MOVE_TO_NODE" {
+                let e = refs.entity_ref(entities, row as usize).ok_or("Missing map node entity")?;
+                self.operand(v, "map_node", false, row as i32)?;
+                for (role, field) in [("row", "floor"), ("col", "col")] {
+                    let n = e
+                        .get(field)
+                        .and_then(Value::as_i64)
+                        .and_then(|n| n.try_into().ok())
+                        .ok_or_else(|| format!("Missing travel {field}"))?;
+                    self.operand(v, role, true, n)?;
+                }
+            } else {
+                self.operand(v, "source", false, row as i32)?;
+            }
+            Some(row)
+        } else {
+            None
+        };
+        if verb == "DIVINE_CELL" && targets.len() != 1 {
+            return Err("DIVINE_CELL requires one target".into());
+        }
+        for t in targets {
+            let target = resolve(refs, t)?;
+            self.operand(v, "target", false, target as i32)?;
+        }
+        // Candidate previews are a subset of the card's public previews.
+        // RandomEnemy moves hits to the candidate; the original row retains it.
+        if let Some(items) = &c.previews {
+            let src = source.ok_or("Missing preview source")?;
+            for p in items {
+                for t in p["target_refs"]
+                    .as_array()
+                    .ok_or("Missing preview targets")?
+                {
+                    if c.target.as_ref().is_some_and(|target| t != target) {
+                        return Err("Mismatched preview target".into());
+                    }
+                    let dst = resolve(refs, t.as_str().ok_or("Invalid preview target")?)?;
+                    let row = previews
+                        .get(&(src, dst))
+                        .ok_or("Missing source-target preview")?;
+                    self.operand(v, "target_preview", false, *row as i32)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Column 7 is sorted by kind. A known empty draw pile has an explicit
+/// marker after the data rows, so it needs no fake definition or upgrade.
+fn critic_rows(
+    v: &Vocabulary,
+    split: &TrainingObservation,
+    enemies: usize,
+    map: Option<&MapIndex>,
+) -> Result<Vec<[u32; 3]>, String> {
+    use sts2_core::runstate::RoomType;
+    let p = v.projection();
+    let mut rows = Vec::with_capacity(split.critic.len() + split.future.len());
+    let (draw, previews) = split.critic.split_at(
+        split
+            .critic
+            .partition_point(|row| matches!(row, CriticRow::Draw { .. })),
+    );
+    for item in draw.iter().chain(split.future.iter()).chain(previews) {
+        rows.push(match item {
+            CriticRow::Draw { card, level } => [0, p.card_defs.get(*card).copied().unwrap_or(0), u32::from(*level)],
+            CriticRow::Normal(id) => [1, p.encounter_defs.get(*id).copied().unwrap_or(0), 0],
+            CriticRow::Elite(id) => [2, p.encounter_defs.get(*id).copied().unwrap_or(0), 0],
+            CriticRow::Move { enemy, symbol } => {
+                if *enemy >= enemies {
+                    return Err("Critic move has no public enemy row".into());
+                }
+                let Some(&index) = v.moves.get(symbol) else {
+                    continue;
+                };
+                [3, *enemy as u32, index]
+            }
+            CriticRow::Room { action, kind } => {
+                let node = split
+                    .candidates
+                    .get(*action)
+                    .filter(|c| c.verb == "MOVE_TO_NODE")
+                    .and_then(|c| c.source.as_deref())
+                    .and_then(|source| map?.nodes.get(source))
+                    .ok_or("Critic preview has no legal public map node")?;
+                let room = match kind {
+                    RoomType::Event => 1,
+                    RoomType::Monster => 2,
+                    RoomType::Treasure => 3,
+                    RoomType::Shop => 4,
+                    RoomType::Elite => 5,
+                    _ => continue,
+                };
+                [4, *node, room]
+            }
+            CriticRow::EmptyDraw => [5, 0, 0],
+        });
+    }
+    Ok(rows)
+}
+
+#[derive(Clone, Copy)]
+enum Record<'a> {
+    Json(&'a Entity, Option<(&'a Rows, usize, usize)>),
+    CombatCard(&'a TypedCombatCard, Option<(usize, usize)>),
+    Typed(&'a TypedEntity),
+    PileSummary(&'static str, usize, bool),
+}
+
+impl<'a> Record<'a> {
+    fn as_entity(&self) -> Option<&'a Entity> {
+        match *self {
+            Record::Json(e, _) => Some(e),
+            _ => None,
+        }
+    }
+
+    fn target_type(&self) -> Option<&'a str> {
+        match *self {
+            Record::Json(e, _) => e.get("target_type").and_then(Value::as_str),
+            Record::CombatCard(c, _) => Some(c.target_type),
+            Record::Typed(_) | Record::PileSummary(_, _, _) => None,
+        }
+    }
+
+    fn public_previews(&self) -> Option<&'a [Value]> {
+        match *self {
+            Record::Json(e, _) => e.get("public_previews").and_then(Value::as_array).map(Vec::as_slice),
+            Record::CombatCard(c, _) => c.previews.as_ref().and_then(Value::as_array).map(Vec::as_slice),
+            Record::Typed(_) | Record::PileSummary(_, _, _) => None,
+        }
+    }
+
+    fn section_name(&self) -> Result<&'static str, String> {
+        match *self {
+            Record::Json(e, _) => section(e),
+            Record::CombatCard(c, _) => Ok(c.zone),
+            Record::Typed(e) => Ok(e.section_name()),
+            Record::PileSummary(_, _, _) => Ok("piles"),
+        }
+    }
+
+    fn reference(&self) -> Option<&'a str> {
+        match *self {
+            Record::Json(e, _) => e.get("ref").and_then(Value::as_str),
+            Record::CombatCard(c, _) => Some(c.reference.as_str()),
+            Record::Typed(e) => e.reference(),
+            Record::PileSummary(_, _, _) => None,
+        }
+    }
+}
+
+fn rows_span_hash(rows: &Rows, start: usize, end: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = ahash::AHasher::default();
+    (end - start).hash(&mut h);
+    let base = rows.offsets[start] as usize;
+    for r in start..end {
+        (rows.offsets[r + 1] - rows.offsets[r]).hash(&mut h);
+    }
+    let stop = rows.offsets[end] as usize;
+    rows.indices[base..stop].hash(&mut h);
+    for &w in &rows.weights[base..stop] {
+        w.to_bits().hash(&mut h);
+    }
+    h.finish()
+}
+
+fn rows_span_eq(
+    a: &Rows,
+    a_start: usize,
+    a_end: usize,
+    b: &Rows,
+    b_start: usize,
+    b_end: usize,
+) -> bool {
+    if a_end - a_start != b_end - b_start {
+        return false;
+    }
+    let a_base = a.offsets[a_start] as usize;
+    let b_base = b.offsets[b_start] as usize;
+    let a_stop = a.offsets[a_end] as usize;
+    let b_stop = b.offsets[b_end] as usize;
+    if a_stop - a_base != b_stop - b_base {
+        return false;
+    }
+    for i in 0..(a_end - a_start) {
+        let al = a.offsets[a_start + i + 1] - a.offsets[a_start + i];
+        let bl = b.offsets[b_start + i + 1] - b.offsets[b_start + i];
+        if al != bl {
+            return false;
+        }
+    }
+    if a.indices[a_base..a_stop] != b.indices[b_base..b_stop] {
+        return false;
+    }
+    a.weights[a_base..a_stop]
+        .iter()
+        .zip(&b.weights[b_base..b_stop])
+        .all(|(&x, &y)| x.to_bits() == y.to_bits())
+}
+
+fn collect_pinned_refs<'a>(split: &'a TrainingObservation) -> HashSet<&'a str, super::SymbolHasher> {
+    let mut pinned = HashSet::<&'a str, super::SymbolHasher>::default();
+    for c in split.candidates.iter() {
+        if let Some(s) = c.source.as_deref() {
+            pinned.insert(s);
+        }
+        if let Some(t) = c.target.as_deref() {
+            pinned.insert(t);
+        }
+        if let Some(previews) = &c.previews {
+            for p in previews {
+                if let Some(targets) = p.get("target_refs").and_then(Value::as_array) {
+                    for t in targets {
+                        if let Some(s) = t.as_str() {
+                            pinned.insert(s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for r in &split.relations {
+        pinned.insert(r.source.as_str());
+        pinned.insert(r.target.as_str());
+    }
+    if let Some(selected) = split
+        .selection
+        .get("selected_refs")
+        .and_then(Value::as_array)
+    {
+        for s in selected {
+            if let Some(name) = s.as_str() {
+                pinned.insert(name);
+            }
+        }
+    }
+    for e in &split.typed_entities {
+        if let Some(owner) = e.owner_ref() {
+            pinned.insert(owner);
+        }
+    }
+    for e in &split.entities {
+        if let Some(owner) = e.get("owner_ref").and_then(Value::as_str) {
+            pinned.insert(owner);
+        }
+        if let Some(previews) = e.get("public_previews").and_then(Value::as_array) {
+            for p in previews {
+                if let Some(targets) = p.get("target_refs").and_then(Value::as_array) {
+                    for t in targets {
+                        if let Some(s) = t.as_str() {
+                            pinned.insert(s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pinned
+}
+
+type RecordGroup<'a> = (&'static str, Vec<Record<'a>>);
+
+fn section_index(name: &str) -> usize {
+    match name {
+        "player" => 0,
+        "enemies" => 1,
+        "map_nodes" => 2,
+        "map_summary" => 3,
+        "deck" => 4,
+        "hand" => 5,
+        "play" => 6,
+        "draw_pile" => 7,
+        "discard_pile" => 8,
+        "exhaust_pile" => 9,
+        "cards" => 10,
+        "piles" => 11,
+        "orbs" => 12,
+        "powers" => 13,
+        "intents" => 14,
+        "pets" => 15,
+        "potions" => 16,
+        "relics" => 17,
+        "event" => 18,
+        "choices" => 19,
+        "rewards" => 20,
+        "shop" => 21,
+        "parameters" => 22,
+        "run_memory" => 23,
+        "memory" => 24,
+        _ => 25,
+    }
+}
+
+// Keep first-seen section order and native order within each section.
+fn grouped_records<'a>(
+    split: &'a TrainingObservation,
+    deck_rows: Option<&'a StaticRows<StaticDeck>>,
+) -> Result<Vec<RecordGroup<'a>>, String> {
+    let dynamic = &split.entities;
+    let mut groups = Vec::<RecordGroup>::with_capacity(16);
+    let mut slot = [u8::MAX; 26];
+    fn push_rec<'a>(
+        groups: &mut Vec<RecordGroup<'a>>,
+        slot: &mut [u8; 26],
+        entry: Record<'a>,
+    ) -> Result<(), String> {
+        let name = entry.section_name()?;
+        let idx = section_index(name);
+        let pos = slot[idx];
+        if pos != u8::MAX {
+            groups[pos as usize].1.push(entry);
+        } else {
+            slot[idx] = groups.len() as u8;
+            let mut items = Vec::with_capacity(8);
+            items.push(entry);
+            groups.push((name, items));
+        }
+        Ok(())
+    }
+    if !split.typed_entities.is_empty() {
+        let typed = &split.typed_entities;
+        for i in 0..=typed.len() {
+            if i == split.deck_insert_pos {
+                if let Some(deck) = &split.deck {
+                    for (index, e) in deck.entities_maps.iter().enumerate() {
+                        push_rec(
+                            &mut groups,
+                            &mut slot,
+                            Record::Json(e, deck_rows.map(|rows| rows.span(index))),
+                        )?;
+                    }
+                }
+            }
+            if i == split.combat_insert_pos && !split.combat_piles.summaries.is_empty() {
+                let mut card_cursor = 0usize;
+                for &(zone, count, ordered) in &split.combat_piles.summaries {
+                    for card in &split.combat_piles.cards[card_cursor..card_cursor + count] {
+                        push_rec(&mut groups, &mut slot, Record::CombatCard(card, None))?;
+                    }
+                    card_cursor += count;
+                    push_rec(&mut groups, &mut slot, Record::PileSummary(zone, count, ordered))?;
+                }
+            }
+            if i == split.map_insert_pos {
+                if split
+                    .map
+                    .as_ref()
+                    .is_some_and(|m| !m.entities_maps.is_empty())
+                {
+                    slot[section_index("map_nodes")] = groups.len() as u8;
+                    groups.push(("map_nodes", Vec::new()));
+                }
+                for item in dynamic {
+                    push_rec(&mut groups, &mut slot, Record::Json(item, None))?;
+                }
+            }
+            if let Some(item) = typed.get(i) {
+                push_rec(&mut groups, &mut slot, Record::Typed(item))?;
+            }
+        }
+        return Ok(groups);
+    }
+    for i in 0..=dynamic.len() {
+        if i == split.deck_insert_pos {
+            if let Some(deck) = &split.deck {
+                for (index, e) in deck.entities_maps.iter().enumerate() {
+                    push_rec(&mut groups, &mut slot, Record::Json(e, deck_rows.map(|rows| rows.span(index))))?;
+                }
+            }
+        }
+        if i == split.combat_insert_pos && !split.combat_piles.summaries.is_empty() {
+            let mut card_cursor = 0usize;
+            for &(zone, count, ordered) in &split.combat_piles.summaries {
+                for card in &split.combat_piles.cards[card_cursor..card_cursor + count] {
+                    push_rec(&mut groups, &mut slot, Record::CombatCard(card, None))?;
+                }
+                card_cursor += count;
+                push_rec(&mut groups, &mut slot, Record::PileSummary(zone, count, ordered))?;
+            }
+        }
+        if i == split.map_insert_pos
+            && split
+                .map
+                .as_ref()
+                .is_some_and(|m| !m.entities_maps.is_empty())
+        {
+            slot[section_index("map_nodes")] = groups.len() as u8;
+            groups.push(("map_nodes", Vec::new()));
+        }
+        if let Some(item) = dynamic.get(i) {
+            push_rec(&mut groups, &mut slot, Record::Json(item, None))?;
+        }
+    }
+    Ok(groups)
+}
+
+#[cfg(test)]
+pub fn encode(split: &TrainingObservation, v: &Vocabulary) -> Result<Frame, String> {
+    encode_after(split, v, None)
+}
+
+pub(super) fn encode_after(
+    split: &TrainingObservation,
+    v: &Vocabulary,
+    previous: Option<&Frame>,
+) -> Result<Frame, String> {
+    let mut out = Frame {
+        player_hp_fraction: -1.0,
+        ..Frame::default()
+    };
+    let candidates = &split.candidates;
+    if let Some(victory) = split.victory {
+        if !candidates.is_empty() {
+            return Err("Terminal with legal candidates".into());
+        }
+        out.outcome = if victory { 1 } else { 2 };
+        return Ok(out);
+    }
+    if candidates.is_empty() {
+        return Err("Empty legal domain at a decision".into());
+    }
+    if let Some(prev) = previous {
+        out.rows.offsets.reserve(prev.rows.offsets.len());
+        out.rows.indices.reserve(prev.rows.indices.len());
+        out.rows.weights.reserve(prev.rows.weights.len());
+        out.edges.reserve(prev.edges.len());
+        out.operations.reserve(candidates.len());
+        out.operands.reserve(prev.operands.len());
+    } else {
+        out.rows.offsets.reserve(128);
+        out.rows.indices.reserve(1024);
+        out.rows.weights.reserve(1024);
+        out.edges.reserve(128);
+        out.operations.reserve(candidates.len());
+        out.operands.reserve(candidates.len() * 2);
+    }
+
+    let deck = StaticRows::prepare(
+        split.deck.as_ref(),
+        previous.and_then(|f| f.deck.as_ref()),
+        v,
+        |d| &d.entities_maps,
+        |_| Ok(None),
+    )?;
+    let map = StaticRows::prepare(
+        split.map.as_ref(),
+        previous.and_then(|f| f.map.as_ref()),
+        v,
+        |m| &m.entities_maps,
+        |m| MapIndex::build(m, v).map(Some),
+    )?;
+    let mut records = Vec::new();
+    let mut refs = Refs {
+        map: map.as_ref().and_then(|m| m.map_index.as_ref()),
+        nodes: split
+            .map
+            .as_deref()
+            .map_or(&[], |m| m.entities_maps.as_slice()),
+        ..Default::default()
+    };
+    out.map_span = split.map.as_ref().map(|m| MapSpan {
+        version: m.unique_id,
+        first: 0,
+        count: m.entities_maps.len() as u32,
+    });
+    let mut enemies = 0;
+    let enemy_key = |&uid: &u32| StableKey::Enemy {
+        encounter: split.enemies.encounter,
+        uid,
+    };
+    out.removed
+        .extend(split.enemies.removed.iter().map(enemy_key));
+    let policy = v.scene_policy();
+    let pinned_refs = if policy.count_fold_sections.is_empty() {
+        HashSet::default()
+    } else {
+        collect_pinned_refs(split)
+    };
+    let mut scratch = Rows::default();
+    for (name, items) in grouped_records(split, deck.as_deref())? {
+        let start = out.count();
+        if name == "map_nodes" {
+            let cache = map.as_ref().ok_or("Missing static map")?;
+            refs.first = start as usize;
+            out.map_span.as_mut().unwrap().first = start;
+            out.rows.append(&cache.rows, 0, refs.nodes.len())?;
+            out.section(v, name, start)?;
+            continue;
+        }
+        let first = items[0];
+        if name == "enemies" {
+            enemies = items.len();
+        }
+        let fold_section = !policy.count_fold_sections.is_empty()
+            && v.sections
+                .get(name)
+                .is_some_and(|sec_id| policy.count_fold_sections.contains(sec_id));
+        if fold_section {
+            enum CardSpan<'a> {
+                Cached(&'a Rows, usize, usize),
+                Scratch(usize, usize),
+            }
+            enum FoldedSlot<'a> {
+                Pinned(Record<'a>),
+                Group {
+                    rec: Record<'a>,
+                    span: CardSpan<'a>,
+                    count: usize,
+                    extra_refs: Vec<&'a str>,
+                },
+            }
+            let mut slots: Vec<FoldedSlot<'_>> = Vec::with_capacity(items.len());
+            let mut groups: Vec<(u64, usize)> = Vec::with_capacity(items.len());
+            for rec in items {
+                let is_pinned = matches!(rec, Record::PileSummary(..))
+                    || rec.reference().is_some_and(|r| pinned_refs.contains(r))
+                    || rec.public_previews().is_some_and(|p| !p.is_empty())
+                    || rec.as_entity().is_some_and(|e| {
+                        e.get("owner_ref")
+                            .and_then(Value::as_str)
+                            .is_some_and(|o| o != "player")
+                    })
+                    || matches!(rec, Record::CombatCard(c, _) if c.position.is_some());
+                if is_pinned {
+                    slots.push(FoldedSlot::Pinned(rec));
+                    continue;
+                }
+                let (span, h, used_scratch) = match rec {
+                    Record::Json(_, Some((rows, s, end))) => {
+                        let h = rows_span_hash(rows, s, end);
+                        (CardSpan::Cached(rows, s, end), h, false)
+                    }
+                    Record::Json(e, None) => {
+                        let s = scratch.offsets.len() - 1;
+                        scratch.entity(v, e)?;
+                        scratch.effects(v, e)?;
+                        let end = scratch.offsets.len() - 1;
+                        let h = rows_span_hash(&scratch, s, end);
+                        (CardSpan::Scratch(s, end), h, true)
+                    }
+                    Record::CombatCard(c, _) => {
+                        let s = scratch.offsets.len() - 1;
+                        scratch.combat_card(v, c)?;
+                        scratch.combat_card_effects(v, c)?;
+                        let end = scratch.offsets.len() - 1;
+                        let h = rows_span_hash(&scratch, s, end);
+                        (CardSpan::Scratch(s, end), h, true)
+                    }
+                    Record::Typed(e) => {
+                        let s = scratch.offsets.len() - 1;
+                        scratch.encode_typed_entity(v, e)?;
+                        scratch.encode_typed_entity_effects(v, e)?;
+                        let end = scratch.offsets.len() - 1;
+                        let h = rows_span_hash(&scratch, s, end);
+                        (CardSpan::Scratch(s, end), h, true)
+                    }
+                    Record::PileSummary(..) => unreachable!(),
+                };
+                let (cur_rows, cur_s, cur_end) = match span {
+                    CardSpan::Cached(r, s, e) => (r, s, e),
+                    CardSpan::Scratch(s, e) => (&scratch, s, e),
+                };
+                let matched = groups.iter().find_map(|&(gh, slot_idx)| {
+                    if gh != h {
+                        return None;
+                    }
+                    let FoldedSlot::Group { span: gspan, .. } = &slots[slot_idx] else {
+                        return None;
+                    };
+                    let (gr, gs, ge) = match *gspan {
+                        CardSpan::Cached(r, s, e) => (r, s, e),
+                        CardSpan::Scratch(s, e) => (&scratch, s, e),
+                    };
+                    rows_span_eq(cur_rows, cur_s, cur_end, gr, gs, ge).then_some(slot_idx)
+                });
+                if let Some(slot_idx) = matched {
+                    if used_scratch {
+                        scratch.truncate_rows(cur_s);
+                    }
+                    if let FoldedSlot::Group {
+                        count, extra_refs, ..
+                    } = &mut slots[slot_idx]
+                    {
+                        *count += 1;
+                        if let Some(key) = rec.reference() {
+                            extra_refs.push(key);
+                        }
+                    }
+                } else {
+                    let slot_idx = slots.len();
+                    groups.push((h, slot_idx));
+                    slots.push(FoldedSlot::Group {
+                        rec,
+                        span,
+                        count: 1,
+                        extra_refs: Vec::new(),
+                    });
+                }
+            }
+            for slot in slots {
+                let row = out.count();
+                match slot {
+                    FoldedSlot::Pinned(rec) => {
+                        match rec {
+                            Record::Json(e, cached) => {
+                                if let Some(key) = e.get("ref").and_then(Value::as_str) {
+                                    if refs.dynamic.insert(key, row).is_some()
+                                        || refs.map.is_some_and(|m| m.nodes.contains_key(key))
+                                    {
+                                        return Err(format!("Duplicate public reference {key}"));
+                                    }
+                                }
+                                if let Some((rows, s, _)) = cached {
+                                    out.rows.append(rows, s, s + 1)?;
+                                } else {
+                                    out.rows.entity(v, e)?;
+                                }
+                                out.rows.append_count_to_last(v, 1)?;
+                            }
+                            Record::CombatCard(c, _) => {
+                                let key = c.reference.as_str();
+                                if refs.dynamic.insert(key, row).is_some()
+                                    || refs.map.is_some_and(|m| m.nodes.contains_key(key))
+                                {
+                                    return Err(format!("Duplicate public reference {key}"));
+                                }
+                                out.rows.combat_card(v, c)?;
+                                out.rows.append_count_to_last(v, 1)?;
+                            }
+                            Record::Typed(e) => {
+                                if let Some(key) = e.reference() {
+                                    if refs.dynamic.insert(key, row).is_some()
+                                        || refs.map.is_some_and(|m| m.nodes.contains_key(key))
+                                    {
+                                        return Err(format!("Duplicate public reference {key}"));
+                                    }
+                                }
+                                out.rows.encode_typed_entity(v, e)?;
+                                out.rows.append_count_to_last(v, 1)?;
+                            }
+                            Record::PileSummary(zone, count, ordered) => {
+                                out.rows.pile_summary(v, zone, count, ordered)?;
+                            }
+                        }
+                        records.push(rec);
+                    }
+                    FoldedSlot::Group {
+                        rec,
+                        span,
+                        count,
+                        extra_refs,
+                    } => {
+                        if let Some(key) = rec.reference() {
+                            if refs.dynamic.insert(key, row).is_some()
+                                || refs.map.is_some_and(|m| m.nodes.contains_key(key))
+                            {
+                                return Err(format!("Duplicate public reference {key}"));
+                            }
+                        }
+                        for key in extra_refs {
+                            if refs.dynamic.insert(key, row).is_some()
+                                || refs.map.is_some_and(|m| m.nodes.contains_key(key))
+                            {
+                                return Err(format!("Duplicate public reference {key}"));
+                            }
+                        }
+                        let rec = match (rec, span) {
+                            (Record::CombatCard(c, _), CardSpan::Scratch(s, end)) => {
+                                out.rows.append(&scratch, s, s + 1)?;
+                                Record::CombatCard(c, Some((s + 1, end)))
+                            }
+                            (r, CardSpan::Cached(rows, s, _)) => {
+                                out.rows.append(rows, s, s + 1)?;
+                                r
+                            }
+                            (r, CardSpan::Scratch(s, _)) => {
+                                out.rows.append(&scratch, s, s + 1)?;
+                                r
+                            }
+                        };
+                        out.rows.append_count_to_last(v, count)?;
+                        records.push(rec);
+                    }
+                }
+            }
+        } else {
+            for rec in items {
+                let row = out.count();
+                match rec {
+                    Record::Json(e, cached) => {
+                        if name == "enemies" && e.get("known") == Some(&Value::Bool(true)) {
+                            let pos = number(e, "position")? as usize;
+                            if let Some(uid) = split.enemies.active.get(pos) {
+                                out.stable.insert(enemy_key(uid), row);
+                            }
+                        }
+                        if let Some(key) = e.get("ref").and_then(Value::as_str) {
+                            if refs.dynamic.insert(key, row).is_some()
+                                || refs.map.is_some_and(|m| m.nodes.contains_key(key))
+                            {
+                                return Err(format!("Duplicate public reference {key}"));
+                            }
+                        }
+                        if let Some((rows, start, _)) = cached {
+                            out.rows.append(rows, start, start + 1)?;
+                        } else {
+                            out.rows.entity(v, e)?;
+                        }
+                    }
+                    Record::CombatCard(c, _) => {
+                        let key = c.reference.as_str();
+                        if refs.dynamic.insert(key, row).is_some()
+                            || refs.map.is_some_and(|m| m.nodes.contains_key(key))
+                        {
+                            return Err(format!("Duplicate public reference {key}"));
+                        }
+                        out.rows.combat_card(v, c)?;
+                    }
+                    Record::Typed(e) => {
+                        if let TypedEntity::Enemy(enemy) = e {
+                            if enemy.known {
+                                if let Some(uid) = split.enemies.active.get(enemy.position) {
+                                    out.stable.insert(enemy_key(uid), row);
+                                }
+                            }
+                        }
+                        if let Some(key) = e.reference() {
+                            if refs.dynamic.insert(key, row).is_some()
+                                || refs.map.is_some_and(|m| m.nodes.contains_key(key))
+                            {
+                                return Err(format!("Duplicate public reference {key}"));
+                            }
+                        }
+                        out.rows.encode_typed_entity(v, e)?;
+                    }
+                    Record::PileSummary(zone, count, ordered) => {
+                        out.rows.pile_summary(v, zone, count, ordered)?;
+                    }
+                }
+                records.push(rec);
+            }
+        }
+        out.section(v, name, start)?;
+        if name == "player" {
+            out.stable.insert(StableKey::Player, start);
+            match first {
+                Record::Typed(TypedEntity::Player(pl)) => {
+                    out.act = u32::from(pl.act);
+                    out.floor = pl.floor as u32;
+                    out.player_hp_fraction = if pl.max_hp > 0 {
+                        (f64::from(pl.hp) / f64::from(pl.max_hp)).clamp(0.0, 1.0) as f32
+                    } else {
+                        -1.0
+                    };
+                }
+                Record::Json(player, _) => {
+                    out.act = number(player, "act")?;
+                    out.floor = number(player, "floor")?;
+                    out.player_hp_fraction = match (
+                        player.get("hp").and_then(Value::as_f64),
+                        player.get("max_hp").and_then(Value::as_f64),
+                    ) {
+                        (Some(hp), Some(max_hp)) if max_hp > 0.0 => {
+                            (hp / max_hp).clamp(0.0, 1.0) as f32
+                        }
+                        _ => -1.0,
+                    };
+                }
+                _ => return Err("Missing player entity".into()),
+            }
+            out.in_combat = split.in_combat;
+            if out.in_combat {
+                static COMBAT: TypedEntity = TypedEntity::Combat;
+                let marker = out.count();
+                out.rows.push_kind(v, "combat")?;
+                records.push(Record::Typed(&COMBAT));
+                out.section(v, "combat", marker)?;
+            }
+        }
+    }
+    if let Some(summary) = split.map.as_ref().and_then(|m| m.summary.as_ref()) {
+        let start = out.count();
+        out.rows.entity(v, summary)?;
+        records.push(Record::Json(summary, None));
+        out.section(v, "map_summary", start)?;
+    }
+    let player = resolve(&refs, "player")?;
+    let start = out.count();
+    let base = records.len();
+    for i in 0..=base {
+        if i == refs.first {
+            if let Some(index) = refs.map {
+                for &node in &index.origins {
+                    out.edge(v, player, i as u32 + node, "map_origin", -1)?;
+                }
+            }
+        }
+        if i == base {
+            break;
+        }
+        let row = refs.row(i);
+        if let Record::Typed(e) = records[i] {
+            if let Some((owner, relation)) = e.owner_relation() {
+                out.edge(v, resolve(&refs, owner)?, row as u32, relation, -1)?;
+            }
+            continue;
+        }
+        let Some(e) = records[i].as_entity() else {
+            continue;
+        };
+        let kind = e["entity_type"].as_str().ok_or("Invalid entity_type")?;
+        if let Some(owner) = e.get("owner_ref").and_then(Value::as_str) {
+            if !(kind == "card" && owner == "player") {
+                let relation = match kind {
+                    "displayed_variable" => "parameter",
+                    "intent" | "orb" | "potion" | "power" | "previous_intent" | "relic" => kind,
+                    "summon" => "pet",
+                    _ => "owner",
+                };
+                out.edge(v, resolve(&refs, owner)?, row as u32, relation, -1)?;
+            }
+        } else if kind == "summon" {
+            out.edge(v, player, row as u32, "pet", -1)?;
+        }
+        if kind == "bundle" {
+            for (pos, card) in e["cards"]
+                .as_array()
+                .ok_or("Missing bundle cards")?
+                .iter()
+                .enumerate()
+            {
+                let face = card.as_object().ok_or("Invalid bundle card")?;
+                out.edge(v, row as u32, out.count(), "bundle_card", pos as i32)?;
+                out.rows.entity(v, face)?;
+                records.push(Record::Json(face, None));
+            }
+        }
+    }
+    out.section(v, "bundle_cards", start)?;
+    let rels = &split.relations;
+    for i in 0..=rels.len() {
+        if i == split.map_rel_insert_pos {
+            if let Some(index) = refs.map {
+                let base = refs.first as i32;
+                out.edges.extend(
+                    index
+                        .edges
+                        .iter()
+                        .map(|&[src, dst, kind, pos]| [base + src, base + dst, kind, pos]),
+                );
+            }
+        }
+        if let Some(r) = rels.get(i) {
+            out.relation(v, &refs, &r.source, &r.target, r.role, r.position)?;
+        }
+    }
+    if let Some(context) = split.selection.as_object() {
+        out.selection(v, &refs, context)?;
+    }
+    let previews = out.attachments(v, &refs, &records, &scratch)?;
+    for (i, c) in candidates.iter().enumerate() {
+        out.candidate(v, &refs, &records, &previews, c)
+            .map_err(|err| format!("Candidate {i}: {err}"))?;
+    }
+    out.critic = critic_rows(v, split, enemies, refs.map)?;
+    out.deck = deck;
+    out.map = map;
+    Ok(out)
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use serde_json::json;
+
+    pub(in crate::training) fn vocab() -> Vocabulary {
+        fn table(keys: &[&str]) -> HashMap<String, u32, crate::training::SymbolHasher> {
+            keys.iter()
+                .enumerate()
+                .map(|(i, k)| (k.to_string(), i as u32 + 1))
+                .collect()
+        }
+        Vocabulary {
+            ids: table(&[
+                "kind:player",
+                "kind:enemy",
+                "kind:card",
+                "kind:preview",
+                "kind:selection",
+                "num:damage",
+                "def:CARD.A",
+                "kind:map_node",
+            ])
+            .into_iter()
+            .collect(),
+            transforms: [("damage".into(), "linear".into())].into_iter().collect(),
+            verbs: table(&[
+                "PLAY_CARD",
+                "FINISH_SELECTION",
+                "CANCEL",
+                "SELECT_ONE",
+                "MOVE_TO_NODE",
+            ]),
+            sections: table(&[
+                "player",
+                "enemies",
+                "hand",
+                "previews",
+                "selection",
+                "map_nodes",
+            ]),
+            relations: table(&[
+                "target_damage",
+                "preview_target",
+                "selected",
+                "map_origin",
+                "map_child",
+            ]),
+            roles: table(&[
+                "source",
+                "target",
+                "target_preview",
+                "map_node",
+                "row",
+                "col",
+            ]),
+            moves: table(&["STUNNED"]),
+            scene_policy: crate::training::scene::ScenePolicyJson {
+                version: 1,
+                cold_pool_slots: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    pub(in crate::training) fn test_candidate(c: &Value) -> Candidate {
+        Candidate {
+            verb: c["verb"].as_str().unwrap().into(),
+            slot: String::new(),
+            source: c["source_refs"][0].as_str().map(str::to_owned),
+            target: c["target_refs"][0].as_str().map(str::to_owned),
+            previews: c["public_previews"].as_array().cloned(),
+            hits: c.get("hits").cloned(),
+        }
+    }
+
+    pub(in crate::training) fn split(entities: Value, candidates: Value) -> TrainingObservation {
+        let mut records = vec![
+            json!({"entity_type":"player","ref":"player","act":1,"floor":2})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ];
+        records.extend(
+            entities
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e.as_object().unwrap().clone()),
+        );
+        TrainingObservation {
+            entities: records,
+            candidates: Arc::new(
+                candidates
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(test_candidate)
+                    .collect(),
+            ),
+            deck_insert_pos: 1,
+            map_insert_pos: 1,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn target_preview_follows_operands_not_candidate_order() {
+        let v = vocab();
+        let a = json!({"target_refs":["a"],"damage":6});
+        let b = json!({"target_refs":["b"],"damage":9});
+        let mut s = split(
+            json!([
+                {"entity_type":"enemy","ref":"a"},{"entity_type":"enemy","ref":"b"},
+                {"entity_type":"card","zone":"hand","ref":"card:0","target_type":"AnyEnemy","public_previews":[a,b]}
+            ]),
+            json!([
+                {"verb":"PLAY_CARD","source_refs":["card:0"],"target_refs":["b"],"public_previews":[b]},
+                {"verb":"PLAY_CARD","source_refs":["card:0"],"target_refs":["a"],"public_previews":[a]}
+            ]),
+        );
+        let out = encode(&s, &v).unwrap();
+        assert_eq!(out.stable, HashMap::from([(StableKey::Player, 0)]));
+        assert_eq!(
+            out.operands,
+            [
+                [0, 1, 0, 3],
+                [0, 2, 0, 2],
+                [0, 3, 0, 5],
+                [1, 1, 0, 3],
+                [1, 2, 0, 1],
+                [1, 3, 0, 4]
+            ]
+        );
+        assert_eq!(out.rows.weights[out.rows.offsets[6] as usize - 1], 9.);
+        assert_eq!(out.rows.weights[out.rows.offsets[5] as usize - 1], 6.);
+        Arc::make_mut(&mut s.candidates)[0].target = None;
+        assert!(encode(&s, &v).is_err());
+        Arc::make_mut(&mut s.candidates)[0].verb = "UNKNOWN".into();
+        assert!(encode(&s, &v).err().unwrap().contains("UNKNOWN"));
+    }
+
+    #[test]
+    fn selection_entity_keeps_bounds_controls_and_ordered_edges() {
+        let mut v = vocab();
+        for field in ["min_total", "max_total", "selected_count"] {
+            v.transforms.insert(field.into(), "linear".into());
+        }
+        v.categories
+            .extend(["can_cancel".into(), "can_finish".into()]);
+        for (i, name) in [
+            "state:min_total:zero",
+            "num:max_total",
+            "num:selected_count",
+            "cat:can_cancel:true",
+            "cat:can_finish:true",
+            "state:selected_count:zero",
+        ]
+        .iter()
+        .enumerate()
+        {
+            v.ids.insert((*name).into(), i as u32 + 9);
+        }
+        let mut s = split(
+            json!([
+                {"entity_type":"card","zone":"hand","ref":"a"},{"entity_type":"card","zone":"hand","ref":"b"}
+            ]),
+            json!([
+                {"verb":"FINISH_SELECTION","source_refs":[],"target_refs":[]},
+                {"verb":"CANCEL","source_refs":[],"target_refs":[]}
+            ]),
+        );
+        s.selection = json!({"min_total":0,"max_total":2,"can_cancel":true,"can_finish":true,"selected_refs":["b","a"],"selected_count":2});
+        let out = encode(&s, &v).unwrap();
+        assert_eq!(out.sections.last(), Some(&[5, 1]));
+        let terms = out
+            .rows
+            .indices
+            .iter()
+            .copied()
+            .zip(out.rows.weights.iter().copied())
+            .skip(out.rows.offsets[3] as usize)
+            .collect::<Vec<_>>();
+        for term in [(5, 1.), (9, 1.), (10, 2.), (11, 2.), (12, 1.), (13, 1.)] {
+            assert!(terms.contains(&term));
+        }
+        assert_eq!(out.edges, [[3, 2, 3, 0], [3, 1, 3, 1]]);
+        assert_eq!(out.operations, [2, 3]);
+        s.selection["selected_count"] = json!(0);
+        assert!(encode(&s, &v).is_err());
+        s.selection["selected_refs"] = json!([]);
+        let empty = encode(&s, &v).unwrap();
+        assert!(empty.rows.indices.contains(&14));
+        assert!(empty.edges.is_empty());
+    }
+
+    #[test]
+    fn critic_columns_keep_real_levels_sparse_enemy_rows_and_unknown_definitions() {
+        let mut v = vocab();
+        v.moves.insert("MOVE:TEST.NEXT".into(), 0);
+        v.ids.insert("def:ENCOUNTER.FIGHT".into(), 9);
+        let mut observed = split(
+            json!([{"entity_type":"enemy","ref":"a"}, {"entity_type":"enemy","ref":"b"}]),
+            json!([{"verb":"CANCEL","source_refs":[],"target_refs":[]}]),
+        );
+        observed.future = Arc::new(vec![
+            CriticRow::Normal("FIGHT"),
+            CriticRow::Elite("UNKNOWN"),
+        ]);
+        observed.critic = vec![
+            CriticRow::Draw {
+                card: "A",
+                level: 0,
+            },
+            CriticRow::Draw {
+                card: "UNKNOWN",
+                level: 2,
+            },
+            CriticRow::Draw {
+                card: "A",
+                level: 1,
+            },
+            CriticRow::Move {
+                enemy: 0,
+                symbol: "MOVE:TEST.UNKNOWN".into(),
+            },
+            CriticRow::Move {
+                enemy: 1,
+                symbol: "MOVE:TEST.NEXT".into(),
+            },
+        ];
+        assert_eq!(
+            encode(&observed, &v).unwrap().critic,
+            [
+                [0, 7, 0],
+                [0, 0, 2],
+                [0, 7, 1],
+                [1, 9, 0],
+                [2, 0, 0],
+                [3, 1, 0]
+            ]
+        );
+        observed.entities.pop();
+        assert!(encode(&observed, &v).err().unwrap().contains("enemy row"));
+        observed.critic = vec![CriticRow::EmptyDraw];
+        assert_eq!(
+            encode(&observed, &v).unwrap().critic,
+            [[1, 9, 0], [2, 0, 0], [5, 0, 0]]
+        );
+        observed.critic.clear();
+        assert_eq!(
+            encode(&observed, &v).unwrap().critic,
+            [[1, 9, 0], [2, 0, 0]]
+        );
+    }
+
+    #[test]
+    fn enemy_identity_survives_reordering_but_not_concealment_or_a_new_encounter() {
+        let v = vocab();
+        let mut s = split(
+            json!([
+                {"entity_type":"enemy","ref":"creature:1","known":true,"position":0},
+                {"entity_type":"enemy","ref":"creature:2","known":true,"position":1}
+            ]),
+            json!([{"verb":"CANCEL","source_refs":[],"target_refs":[]}]),
+        );
+        s.enemies.encounter = 1;
+        s.enemies.active = vec![13, 18];
+        let first = encode(&s, &v).unwrap();
+        s.enemies.active.swap(0, 1);
+        let next = encode(&s, &v).unwrap();
+        let key = StableKey::Enemy {
+            encounter: 1,
+            uid: 13,
+        };
+        assert_eq!(first.stable[&key], 1);
+        assert_eq!(next.stable[&key], 2);
+        s.entities[2]["known"] = json!(false);
+        let hidden = encode(&s, &v).unwrap();
+        assert!(!hidden.stable.contains_key(&key));
+        assert!(hidden.removed.is_empty());
+        s.entities.pop();
+        s.enemies.active.pop();
+        s.enemies.removed.push(13);
+        let gone = encode(&s, &v).unwrap();
+        assert_eq!(gone.removed, [key]);
+        s.enemies.encounter = 2;
+        s.enemies.removed.clear();
+        assert!(!encode(&s, &v)
+            .unwrap()
+            .stable
+            .contains_key(&StableKey::Enemy {
+                encounter: 1,
+                uid: 18
+            }));
+    }
+
+    #[test]
+    fn map_origin_and_legal_coordinates_come_from_the_borrowed_snapshot() {
+        use crate::sim::engine::StaticMap;
+        use std::sync::Arc;
+        use sts2_core::runstate::RoomType;
+        let v = vocab();
+        let mut s = split(
+            json!([]),
+            json!([{"verb":"MOVE_TO_NODE","source_refs":["b"],"target_refs":[]}]),
+        );
+        let map = |unique_id| {
+            Arc::new(StaticMap {
+            unique_id,
+            entities_maps: vec![
+                json!({"entity_type":"map_node","ref":"a","current":true,"visited":true,"col":1,"floor":2}),
+                json!({"entity_type":"map_node","ref":"b","current":false,"visited":false,"col":4,"floor":3})
+            ].into_iter().map(|e|e.as_object().unwrap().clone()).collect(),
+            relations: vec![("a".into(),"b".into(),"map_edge".into())],
+            summary: None,
+        })
+        };
+        s.map = Some(map(5));
+        s.critic = vec![CriticRow::Room {
+            action: 0,
+            kind: RoomType::Shop,
+        }];
+        let old = encode(&s, &v).unwrap();
+        assert_eq!(old.critic, [[4, 1, 4]]);
+        assert_eq!(old.edges, [[0, 1, 4, -1], [1, 2, 5, -1]]);
+        assert_eq!(old.operands, [[0, 4, 0, 2], [0, 5, 1, 3], [0, 6, 1, 4]]);
+        s.entities.push(
+            json!({"entity_type":"enemy","ref":"e"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        s.map_insert_pos = 2;
+        let moved = encode_after(&s, &v, Some(&old)).unwrap();
+        assert!(Arc::ptr_eq(
+            old.map.as_ref().unwrap(),
+            moved.map.as_ref().unwrap()
+        ));
+        assert_eq!(moved.edges, [[0, 2, 4, -1], [2, 3, 5, -1]]);
+        assert_eq!(moved.operands[0], [0, 4, 0, 3]);
+        // The global action operand moved, but its local map row did not.
+        assert_eq!(moved.critic, old.critic);
+        let mut next = map(6);
+        let nodes = &mut Arc::get_mut(&mut next).unwrap().entities_maps;
+        nodes[0].insert("current".into(), json!(false));
+        nodes[1].insert("current".into(), json!(true));
+        s.map = Some(next);
+        let new = encode_after(&s, &v, Some(&moved)).unwrap();
+        assert!(!Arc::ptr_eq(
+            new.map.as_ref().unwrap(),
+            moved.map.as_ref().unwrap()
+        ));
+        assert_eq!(new.edges[0], [0, 3, 4, -1]);
+        let span = old.map_span.unwrap();
+        assert_eq!(span.version, 5);
+        assert_eq!(
+            span.first + old.map.as_ref().unwrap().map_index.as_ref().unwrap().nodes["b"],
+            2
+        );
+        assert_ne!(new.map_span.unwrap().version, span.version);
+        s.critic = vec![CriticRow::Room {
+            action: 1,
+            kind: RoomType::Event,
+        }];
+        assert!(encode(&s, &v)
+            .err()
+            .unwrap()
+            .contains("legal public map node"));
+    }
+
+    #[test]
+    fn deck_recipes_reuse_only_the_same_vocabulary_and_snapshot() {
+        let vocabulary = |id| {
+            let mut v = vocab();
+            v.ids.insert("def:CARD.A".into(), id);
+            v.ids.insert("effect:operation:damage".into(), 30);
+            v.sections.insert("deck".into(), 20);
+            v.sections.insert("effects".into(), 21);
+            v.relations.insert("effect".into(), 22);
+            v.effects.insert(
+                "CARD.A".into(),
+                vec![[("operation".into(), "damage".into())].into()],
+            );
+            v
+        };
+        let deck = |damage| {
+            Arc::new(StaticDeck {
+            entities_maps:vec![json!({"entity_type":"card","ref":"d","zone":"deck","content_id":"CARD.A","damage":damage}).as_object().unwrap().clone()],
+        })
+        };
+        let v = vocabulary(40);
+        let mut s = split(
+            json!([{"entity_type":"card","ref":"h","zone":"hand","damage":9}]),
+            json!([{"verb":"PLAY_CARD","source_refs":["h"],"target_refs":[]}]),
+        );
+        s.deck = Some(deck(7));
+        let old = encode(&s, &v).unwrap();
+        s.entities[1]["damage"] = json!(14);
+        let next = encode_after(&s, &v, Some(&old)).unwrap();
+        assert!(Arc::ptr_eq(
+            next.deck.as_ref().unwrap(),
+            old.deck.as_ref().unwrap()
+        ));
+        assert_eq!(next.rows.offsets, [0, 1, 4, 6, 7]);
+        assert_eq!(next.rows.indices, [1, 3, 40, 6, 3, 6, 30]);
+        assert_eq!(next.rows.weights, [1., 1., 1., 7., 1., 14., 1.]);
+        assert_eq!(next.edges, [[1, 3, 22, 0]]);
+        let changed = encode_after(&s, &vocabulary(45), Some(&next)).unwrap();
+        assert_eq!(changed.rows.indices[2], 45);
+        s.deck = Some(deck(11));
+        let updated = encode_after(&s, &v, Some(&next)).unwrap();
+        assert_eq!(updated.rows.weights[3], 11.);
+        assert_eq!(old.rows.weights, [1., 1., 1., 7., 1., 9., 1.]);
+        assert!(old.deck.as_ref().unwrap().source.upgrade().is_none());
+    }
+
+    #[test]
+    fn no_candidates_is_not_a_loss() {
+        let v = vocab();
+        let mut s = split(json!([]), json!([]));
+        assert!(encode(&s, &v).is_err());
+        s.entities.clear();
+        assert!(encode(&s, &v).is_err());
+        s.victory = Some(false);
+        let out = encode(&s, &v).unwrap();
+        assert_eq!(out.outcome, 2);
+        assert_eq!(out.count(), 0);
+    }
+
+    #[test]
+    fn count_folding_merges_identical_unpinned_cards_and_keeps_pinned_cards_separate() {
+        let mut v = vocab();
+        v.ids.insert("num:count".into(), 30);
+        v.ids.insert("effect:operation:damage".into(), 31);
+        v.transforms.insert("count".into(), "linear".into());
+        v.sections.insert("deck".into(), 20);
+        v.sections.insert("effects".into(), 21);
+        v.relations.insert("effect".into(), 22);
+        v.effects.insert(
+            "CARD.A".into(),
+            vec![[("operation".into(), "damage".into())].into()],
+        );
+        v.scene_policy.version = 1;
+        v.scene_policy.cold_pool_slots = 4;
+        v.scene_policy.count_fold_sections = vec![20];
+
+        let mut s = split(
+            json!([]),
+            json!([{"verb":"SELECT_ONE","source_refs":["d4"],"target_refs":[]}]),
+        );
+        s.deck = Some(Arc::new(StaticDeck {
+            entities_maps: vec![
+                json!({"entity_type":"card","ref":"d0","zone":"deck","content_id":"CARD.A","damage":6}).as_object().unwrap().clone(),
+                json!({"entity_type":"card","ref":"d1","zone":"deck","content_id":"CARD.A","damage":6}).as_object().unwrap().clone(),
+                json!({"entity_type":"card","ref":"d2","zone":"deck","content_id":"CARD.A","damage":9}).as_object().unwrap().clone(),
+                json!({"entity_type":"card","ref":"d3","zone":"deck","content_id":"CARD.A","damage":6}).as_object().unwrap().clone(),
+                json!({"entity_type":"card","ref":"d4","zone":"deck","content_id":"CARD.A","damage":6}).as_object().unwrap().clone(),
+            ],
+        }));
+
+        let out = encode(&s, &v).unwrap();
+        // Sections: player (1), deck (3: folded d0+d1+d3 count=3, d2 count=1, pinned d4 count=1), effects (3)
+        assert_eq!(out.sections, [[1, 1], [20, 3], [21, 3]]);
+        // Candidate SELECT_ONE resolves to pinned d4 at row 3
+        assert_eq!(out.operands, [[0, 1, 0, 3]]);
+        // Verify count feature (id=30) on each of the 3 deck rows: 3.0, 1.0, 1.0
+        let count_on_row = |row: usize| -> f32 {
+            let a = out.rows.offsets[row] as usize;
+            let b = out.rows.offsets[row + 1] as usize;
+            let pos = out.rows.indices[a..b].iter().position(|&id| id == 30).unwrap();
+            out.rows.weights[a + pos]
+        };
+        assert_eq!(count_on_row(1), 3.0);
+        assert_eq!(count_on_row(2), 1.0);
+        assert_eq!(count_on_row(3), 1.0);
+        // Verify 3 effect edges (one per emitted deck row, not 5)
+        assert_eq!(out.edges, [[1, 4, 22, 0], [2, 5, 22, 0], [3, 6, 22, 0]]);
+
+        // Duplicate ref inside a folded group must still error
+        s.deck = Some(Arc::new(StaticDeck {
+            entities_maps: vec![
+                json!({"entity_type":"card","ref":"d0","zone":"deck","content_id":"CARD.A","damage":6}).as_object().unwrap().clone(),
+                json!({"entity_type":"card","ref":"d0","zone":"deck","content_id":"CARD.A","damage":6}).as_object().unwrap().clone(),
+                json!({"entity_type":"card","ref":"d4","zone":"deck","content_id":"CARD.A","damage":6}).as_object().unwrap().clone(),
+            ],
+        }));
+        assert!(encode(&s, &v).err().unwrap().contains("Duplicate public reference d0"));
+    }
+
+    #[test]
+    fn map_summary_keeps_records_aligned_with_row_indices() {
+        let mut v = vocab();
+        v.ids.insert("kind:map_node".into(), 90);
+        v.ids.insert("kind:map_summary".into(), 91);
+        v.sections.insert("map_summary".into(), 25);
+        v.sections.insert("map_nodes".into(), 26);
+        let mut s = split(
+            json!([]),
+            json!([{"verb":"SELECT_ONE","source_refs":["player"],"target_refs":[]}]),
+        );
+        s.map = Some(Arc::new(StaticMap {
+            unique_id: 1,
+            entities_maps: vec![
+                json!({"entity_type":"map_node","ref":"m0","row":0,"col":0})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ],
+            relations: Vec::new(),
+            summary: Some(
+                json!({"entity_type":"map_summary","ref":"map_summary"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        }));
+        let out = encode(&s, &v).unwrap();
+        // player (row 0), map_nodes (row 1), map_summary (row 2)
+        assert_eq!(out.count(), 3);
+        assert!(out.sections.iter().any(|&[sec, cnt]| sec == 25 && cnt == 1));
+    }
+}

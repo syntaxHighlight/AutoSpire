@@ -1,0 +1,10 @@
+--- a/sts2-content/src/cards/fool/arrows.rs
++++ b/sts2-content/src/cards/fool/arrows.rs
+@@ -269,6 +269,7 @@
+ fn discard_to_draw_top(state: &mut CombatState, uid: CardUid) {
+     if let Some(pos) = state.player.discard.iter().position(|u| *u == uid) {
+         state.player.discard.remove(pos);
++        state.player.public_draw.placed(uid,true,state.player.draw.len());
+         state.player.draw.insert(0, uid);
+         sts2_core::cards::pin_top(&mut state.player, uid);
+     }

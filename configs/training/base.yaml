@@ -1,0 +1,53 @@
+# 六角色共用策略训练公共基础配置（由 rloo-*.yaml 通过 extends 继承）
+rounds: 2560
+groupSize: 4
+trainingSeed: 20261205
+
+rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
+curriculum:
+  maxAscension: 10
+  promotionWinRate: 0.5
+  consecutivePasses: 2
+  frontierMinFraction: 0.5
+  retentionFraction: 0.25
+  roleSampling:
+    explorationFraction: 0.25
+    groupsPerWindow: 8
+
+rolloutBatchSize: 64
+behaviorLogProbabilityTolerance: 0.005
+
+criticLearningRateMultiplier: 2.0
+weightDecay: 0.01
+maxGradNorm: 3.0
+criticMaxGradNorm: 1.5
+criticTrunkGradScale: 0.5
+# WSD (Warmup-Stable-Decay)：长训/续训期间保持 Warmup + Constant，后期精调收口时再单独退火
+learningRateSchedule: constant
+warmupUpdates: 32
+
+advantageNormFloor: 0.02
+combatEntropyWeight: 0.0025
+betweenCombatEntropyWeight: 0.006
+
+criticValueWeight: 1.0
+criticAuxWeight: 0.25
+combatLambda: 0.95
+victoryWeight: 0.25
+efficiencyPenalty: 0.03
+
+differenceWeight: 1.0
+differenceGradCap: 0.2
+sceneEncoderEmaDecay: 0.98
+
+engine:
+  fork: vendor/spire-sim
+  character: Ironclad
+  ascension: 0
+  decisionBudget: 1500
+  timeoutSeconds: 120
+
+evaluation:
+  everyRounds: 128
+  greedy: true
+  seeds: {prefix: rloo-all-characters, count: 64}

@@ -1,0 +1,184 @@
+"""Describe the configured architecture for Netron's native graph viewer."""
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from autospire.config import ModelConfig, scene_feed_forward_width
+from autospire.json_types import JSONObject, JSONValue, json_object, load_json
+
+from .preview_parameters import parameter_breakdown
+from .scene_schema import default_scene_schema
+
+
+def preview_vocabulary_sizes(checkpoint: Path, *, include_critic: bool) -> tuple[int, int]:
+    """Read the two vocabulary dimensions from checkpoint.json without loading tensors or PyTorch."""
+    manifest_path = checkpoint / "checkpoint.json"
+    manifest = json_object(load_json(manifest_path.read_bytes()), str(manifest_path))
+    vocabulary = json_object(manifest.get("vocabulary"), f"{manifest_path}:vocabulary")
+
+    def count(key: str, *, minimum: int) -> int:
+        value = vocabulary.get(key)
+        if type(value) is not int or value < minimum:
+            raise ValueError(f"Invalid {key!r} in {manifest_path}")
+        return value
+
+    return count("tableSize", minimum=1), count("criticMoveCount", minimum=0) if include_critic else 0
+
+
+def _port(name: str) -> JSONObject:
+    return {"name": name, "value": [name]}
+
+
+def _node(
+    name: str, kind: str, inputs: tuple[str, ...], outputs: str | tuple[str, ...], **attributes: JSONValue,
+) -> JSONObject:
+    return {
+        "name": name, "type": {"name": kind},
+        "inputs": [_port(value) for value in inputs],
+        "outputs": [_port(value) for value in ((outputs,) if isinstance(outputs, str) else outputs)],
+        "attributes": [{"name": key, "value": value} for key, value in attributes.items()],
+    }
+
+
+def _readout(widths: tuple[int, ...]) -> str:
+    return f"GELU MLP: {len(widths)} × {widths[0]}" if widths else "Linear"
+
+
+def render_model_preview(
+    config: ModelConfig, title: str, *, training: bool, vocabulary_sizes: tuple[int, int] | None = None,
+) -> str:
+    width = config.width
+    scene_hidden = scene_feed_forward_width(width, config.feed_forward_width)
+    vocabulary_size, critic_move_count = vocabulary_sizes or (0, 0)
+    counts = parameter_breakdown(config, training=training, vocabulary_size=vocabulary_size,
+                                 critic_move_count=critic_move_count)
+    total = sum(counts.values())
+    sizes = {key: {"parameter_count": f"{count:,}", "parameter_share": f"{count / total:.2%}"}
+             for key, count in counts.items()}
+    if vocabulary_sizes is None:
+        sizes["embedding"]["unbound_parameters"] = f"{config.embedding_width or width} × entity vocabulary rows"
+        if training:
+            sizes["critic"]["unbound_parameters"] = f"{width} × enemy move vocabulary rows"
+    metadata: list[JSONValue] = [
+        {"name": "Trainable parameters" if vocabulary_sizes is not None else "Known trainable parameters",
+         "value": f"{total:,}"},
+        {"name": "Parameter share basis", "value": "Unique parameters in this view" if vocabulary_sizes is not None
+         else "Known unique parameters in this view. Bind vocabulary sizes for the full count."},
+        {"name": "Architecture digest", "value": config.architecture_digest[:16]},
+    ]
+    if config.character_experts is not None:
+        active_total = sum(parameter_breakdown(
+            config, training=training, vocabulary_size=vocabulary_size,
+            critic_move_count=critic_move_count, active_only=True,
+        ).values())
+        metadata.insert(1, {
+            "name": "Active parameters per character" if vocabulary_sizes is not None else "Known active parameters per character",
+            "value": f"{active_total:,}",
+        })
+    if vocabulary_sizes is not None:
+        metadata.append({"name": "Entity vocabulary rows", "value": f"{vocabulary_size:,}"})
+        if training:
+            metadata.append({"name": "Enemy move vocabulary rows", "value": f"{critic_move_count:,}"})
+    scene_attributes: JSONObject = {
+        "width": width,
+        "heads": config.heads, "head_width": width // config.heads,
+        "feed_forward_width": scene_hidden,
+        "activation": "SwiGLU", "normalization": "Pre-RMSNorm", "compute_precision": config.precision,
+    }
+    inputs = ["public_entity_recipes", "legal_action_routes"]
+    outputs = ["action_scores"]
+    policy_attributes: JSONObject = {
+        "readout": "SwiGLU projection + 1-layer Cross-Action Self-Attention + Linear readout",
+        "operand_fusion": "Operation + role-typed contextual H[operand] + combat target_preview (also folded into hand tokens)",
+        "travel": "Score each legal native route using its floor, left-to-right rank on that floor and contextual map node",
+        **({"logit_softcap": config.logit_softcap} if config.logit_softcap is not None else {}),
+    }
+    actor_scene_attributes: JSONObject = dict(scene_attributes)
+    if (experts := config.character_experts) is not None:
+        actor_scene_attributes.update(
+            character_expert_layers=experts.layers,
+            character_expert_shared_width=experts.shared_width,
+            character_expert_width=experts.expert_width,
+            character_expert_active_width=experts.shared_width + experts.expert_width,
+            character_experts=list(experts.characters),
+        )
+    schema = default_scene_schema()
+    encoded_outputs = ("scene_tokens", "preview_keys", "scene_row_mapping") if training else ("scene_tokens", "preview_keys")
+    nodes: list[JSONValue] = [
+        _node("Public entities", "Entity Embedding", ("public_entity_recipes",), "entity_tokens",
+              embedding_width=config.embedding_width or width, output_width=width,
+              compute_precision=config.embedding_precision or config.precision,
+              normalization="rmsnorm", **sizes["embedding"]),
+        _node("Public scene encoding", "Scene Encoder",
+              ("entity_tokens", "public_entity_recipes", "legal_action_routes"), encoded_outputs,
+              schema_digest=schema.digest[:16],
+              combat_hidden_sections=list(schema.combat_hidden_sections),
+              noncombat_map_depth=config.noncombat_map_depth,
+              leaf_folds=list(schema.leaf_fold_kinds),
+              owner_bind_kinds=list(schema.owner_bind_kinds),
+              cold_pool_slots=schema.cold_pool_slots,
+              combat_cold_sections=list(schema.combat_cold_sections),
+              noncombat_cold_sections=list(schema.noncombat_cold_sections),
+              count_fold_sections=list(schema.count_fold_sections),
+              relations="Single-level leaf folds, typed/directed owner bindings, and 1-layer Cross-Attention cold-pile pooling",
+              map_propagation="Deterministic full-Act reverse DP summary (map_summary)",
+              **sizes["scene_encoding"]),
+        _node("Scene summary slot", "Learned Token", (), "scene_summary", slots=["summary"],
+              **sizes["action_slots"]),
+        _node("Public scene", "Scene Transformer", ("scene_tokens", "scene_summary"),
+              "actor_residual", weight_set="scene", schedule=config.actor_scene_layers, layers=config.scene_layers,
+              distinct_blocks=len(set(config.actor_scene_layers)), **actor_scene_attributes, **sizes["actor_scene"]),
+        _node("Action route scoring", "SwiGLU MLP", ("actor_residual", "preview_keys", "legal_action_routes"),
+              "action_scores", **policy_attributes, **sizes["action_scoring"]),
+    ]
+    if training:
+        inputs.extend(("committed_action", "privileged_columns"))
+        critic = config.critic
+        critic_outputs = ("remaining_progress", "act_remaining_progress", "post_battle_hp")
+        outputs.extend(("predicted_entity_rows", *critic_outputs))
+        nodes.extend((
+            _node("Append committed action", "Action Tokens", ("actor_residual", "committed_action"),
+                  "augmented_scene", tokens="Native operation and typed contextual operands"),
+            _node("Action-conditioned successor", "Thin Successor Transformer", ("augmented_scene",), "conditioned_scene",
+                  weight_set="successor", schedule=config.successor_scene_layers, layers=len(config.successor_scene_layers),
+                  gradient_balancing="Asymmetric PCGrad + relative gradient norm cap at trunk boundary H",
+                  **scene_attributes, **sizes["successor_scene"]),
+            _node("Successor entity prediction", "Entity Rows", ("conditioned_scene", "scene_row_mapping"),
+                  "predicted_entity_rows", readout="Independent RMSNorm + Linear head against unit-RMS EMA visible targets",
+                  output_width=width),
+            _node("Privileged value estimation", "Critic Transformer",
+                  ("actor_residual", "privileged_columns"), critic_outputs,
+                  weight_set="critic", width=width, query="Learned value token" if experts is None else "Character-conditioned value token",
+                  hl_gauss_sigma_ratio=critic.hl_gauss_sigma_ratio,
+                  distribution=f"HL-Gauss ({critic.bins} bins over [0, 1])", bins=critic.bins,
+                  readout=_readout((critic.readout_hidden_width or scene_hidden,) * critic.readout_layers),
+                  layers=critic.layers, heads=config.heads, feed_forward_width=scene_hidden,
+                  compute_precision=config.precision, readout_layer_precision="float32",
+                  activation="SwiGLU", normalization="Pre-RMSNorm", **sizes["critic"]),
+        ))
+
+    # Netron detects native messages by the signature at the start of the file.
+    document: JSONObject = {
+        "signature": "netron:autospire", "format": "AutoSpire Architecture", "producer": "AutoSpire",
+        "description": f"{title} ({'training' if training else 'sampling'})",
+        "metadata": metadata,
+        "modules": [{"inputs": list[JSONValue](_port(name) for name in inputs),
+                     "outputs": list[JSONValue](_port(name) for name in outputs), "nodes": nodes}],
+    }
+    return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+
+
+def open_model_preview(document: str) -> None:
+    try:
+        import netron  # ty: ignore[import-not-found]  # Optional 'preview' extra.
+    except ModuleNotFoundError as error:
+        if error.name != "netron":
+            raise
+        raise RuntimeError("Install the preview extra to open Netron (uv run --extra preview … --open)") from error
+
+    # Netron serves companion files from the model directory. Give it an isolated source.
+    with TemporaryDirectory(prefix="autospire-netron-") as directory:
+        netron.serve(str(Path(directory) / "model.netron"), data=bytearray(document, "utf-8"),
+                     address=("127.0.0.1", 0), browse=True)
+        netron.wait()

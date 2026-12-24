@@ -1,0 +1,530 @@
+"""Unit tests for CUDA Graph helpers, in-place frozen-cache refresh, and CUDA parity."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import torch
+
+from autospire.config import CharacterExpertsConfig
+from autospire.recipes import DecisionRecipes, RecipeAction
+from autospire.torch_model.layers import (
+    TransformerLayer,
+    _CudaGraphCache,
+    _prepare_grouped_slices,
+    cuda_graph_enabled,
+    pack_static_grouped_slices,
+)
+from autospire.torch_model.recipe_policy import RecipePolicy
+
+
+def _make_decision(entities: list[int], action_count: int = 2, *, table_size: int = 32) -> DecisionRecipes:
+    from tests.autospire.conftest import native_decision
+
+    del table_size
+    actions = [RecipeAction("end_turn", 0, ())]
+    for i in range(1, action_count):
+        actions.append(RecipeAction("play_card", i, ()))
+    return native_decision("decision", [[e] for e in entities], actions=tuple(actions))
+
+
+@pytest.mark.parametrize("order", [(1,), (3, 0), (2, 1, 3), (2, 3, 0, 1)])
+def test_pack_static_grouped_slices_padding_and_permutation(order: tuple[int, ...]) -> None:
+    char_index = {str(i): i for i in range(4)}
+    slices = [(str(i), j * 9, (j + 1) * 9) for j, i in enumerate(order)]
+    groups, experts = pack_static_grouped_slices(slices, char_index, bucket_len=64)
+    assert groups.shape == (64,) and experts.shape == (4,)
+    assert np.all(groups[:-1] <= groups[1:])
+    expected = [i for i in order for _ in range(9)] + [order[-1]] * (64 - 9 * len(order))
+    np.testing.assert_array_equal(experts[groups], expected)
+
+
+def test_cuda_graph_key_and_lru_cache() -> None:
+    k1 = (128, 6, (0, 1), False, 0)
+    k2 = (256, 12, (0, 1), False, 0)
+    k3 = (128, 16, (0, 1), False, 0)
+
+    cache = _CudaGraphCache(max_entries=2)
+    assert cache.get(k1) is None
+    cache.put(k1, "g1")
+    cache.put(k2, "g2")
+    assert len(cache) == 2
+    # Touch k1 so k2 becomes LRU.
+    assert cache.get(k1) == "g1"
+    cache.put(k3, "g3")
+    assert len(cache) == 2
+    assert cache.get(k2) is None
+    assert cache.get(k1) == "g1"
+    assert cache.get(k3) == "g3"
+    assert cache.evictions == 1
+    cache.clear()
+    assert len(cache) == 0
+
+
+def test_cuda_graph_env_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AUTOSPIRE_CUDA_GRAPH", raising=False)
+    monkeypatch.delenv("AUTOSPIRE_CUDA_TRITON_KERNELS", raising=False)
+    assert cuda_graph_enabled()
+
+    monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "0")
+    assert not cuda_graph_enabled()
+
+    monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "0")
+    assert not cuda_graph_enabled()
+
+
+def test_refresh_frozen_cache_updates_in_place_preserving_data_ptrs() -> None:
+    torch.manual_seed(42)
+    chars = ("IRONCLAD", "SILENT", "DEFECT", "WATCHER")
+    policy = RecipePolicy(
+        16, 16,
+        operations=("play", "end"),
+        roles=("source",),
+        compute_dtype=torch.bfloat16,
+        heads=2,
+        schedule="AB | C",
+        character_experts=CharacterExpertsConfig(
+            layers="B", shared_width=16, expert_width=8, characters=chars,
+        ),
+    )
+
+    block = policy.scene.blocks[1]
+    # Rounding each bias separately would lose the residual before cancellation.
+    with torch.no_grad():
+        block.feed_forward_out.bias.fill_(1.003)
+        block.character_experts[chars[0]].feed_forward_out.bias.fill_(-1.)
+
+    # Enable inside inference_mode to ensure frozen tensors are never inference tensors.
+    with torch.inference_mode():
+        policy.enable_frozen_cache()
+
+    qkv_weights = [b.self_attention.qkv_proj.frozen_weight for b in policy.scene.blocks]
+    assert all(w is not None for w in qkv_weights)
+    assert block.compute_weights is not None and block.compute_weights.frozen_ffn is not None
+
+    qkv_ptrs = [t.data_ptr() for t in qkv_weights if t is not None]
+    op_ptr = policy.operation_embeddings.weight.data_ptr()
+
+    def check_ffn() -> tuple[int, ...]:
+        assert block.compute_weights is not None
+        table = block.compute_weights.frozen_ffn
+        assert table is not None
+        stacked = (*table.inputs, *table.outputs)
+        assert all(t.is_contiguous() and not t.is_inference() for t in stacked)
+        assert table.char_index == {name: i for i, name in enumerate(chars)}
+        ptrs = [t.data_ptr() for t in stacked]
+        for i, name in enumerate(chars):
+            inputs, outputs = table.for_character(name)
+            expected_in, expected_out = block.fused_ffn_parameters(name)
+            bias = block.feed_forward_out.bias + block.character_experts[name].feed_forward_out.bias
+            assert torch.equal(outputs[1], bias.bfloat16())
+            for actual, rows, expected in zip((*inputs, *outputs), stacked, (*expected_in, *expected_out), strict=True):
+                assert actual.data_ptr() == rows[i].data_ptr()
+                ptrs.append(actual.data_ptr())
+                torch.testing.assert_close(actual, expected.bfloat16(), atol=0, rtol=0)
+        return tuple(ptrs)
+
+    ffn_ptrs = check_ffn()
+    first_qkv = policy.scene.blocks[0].self_attention.qkv_proj.frozen_weight
+    assert first_qkv is not None
+    old_qkv_clone = first_qkv.clone()
+    expert_ffn = block.compute_weights.frozen_ffn
+    assert expert_ffn is not None
+    old_stacked_clone = expert_ffn.inputs[0].clone()
+
+    # Simulate round boundary: disable_frozen_cache -> weight update -> enable_frozen_cache.
+    policy.disable_frozen_cache()
+    assert not policy._frozen_cache_valid
+    with torch.no_grad():
+        for param in policy.parameters():
+            param.mul_(0.5).add_(0.05)
+    policy.enable_frozen_cache()
+    assert policy._frozen_cache_valid
+
+    cur_qkvs = [b.self_attention.qkv_proj.frozen_weight for b in policy.scene.blocks]
+    assert [t.data_ptr() for t in cur_qkvs if t is not None] == qkv_ptrs
+    assert policy.operation_embeddings.weight.data_ptr() == op_ptr
+    assert check_ffn() == ffn_ptrs
+    assert cur_qkvs[0] is not None and not torch.equal(old_qkv_clone, cur_qkvs[0])
+    assert not torch.equal(old_stacked_clone, expert_ffn.inputs[0])
+
+    # Also verify load_weights() refreshes in-place while preserving pointers.
+    updated_state = {name: val.detach().clone() * 0.25 for name, val in policy.state_dict().items()}
+    policy.load_weights(updated_state, strict=True)
+    assert check_ffn() == ffn_ptrs
+    assert [b.self_attention.qkv_proj.frozen_weight.data_ptr() for b in policy.scene.blocks if b.self_attention.qkv_proj.frozen_weight is not None] == qkv_ptrs
+    assert policy.operation_embeddings.weight.data_ptr() == op_ptr
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_graph_expert_routing_across_tiles_and_padding() -> None:
+    from kernels._triton_cuda import triton_grouped_linear
+
+    torch.manual_seed(17)
+    x = torch.randn((96, 64), device="cuda", dtype=torch.bfloat16)
+    weights = torch.randn((5, 64, 64), device="cuda", dtype=x.dtype) * 0.125
+    bias = torch.randn((5, 64), device="cuda", dtype=x.dtype)
+    index = {str(i): i for i in range(5)}
+    groups = torch.zeros(96, dtype=torch.int32, device="cuda")
+    experts = torch.zeros(5, dtype=torch.int32, device="cuda")
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        triton_grouped_linear(x, weights, bias, groups, experts)
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        out = triton_grouped_linear(x, weights, bias, groups, experts)
+
+    for slices in [
+        (("2", 0, 76),),
+        (("4", 0, 7), ("0", 7, 11), ("3", 11, 64), ("1", 64, 89)),
+        (("1", 0, 40), ("4", 40, 55)),
+    ]:
+        ids, order = pack_static_grouped_slices(slices, index, bucket_len=len(x))
+        groups.copy_(torch.from_numpy(ids))
+        experts.copy_(torch.from_numpy(order))
+        graph.replay()
+        expected = torch.empty_like(x)
+        for name, start, stop in (*slices[:-1], (*slices[-1][:2], len(x))):
+            i = index[name]
+            expected[start:stop] = x[start:stop].float() @ weights[i].float() + bias[i].float()
+        torch.testing.assert_close(out, expected, atol=0.001, rtol=0.01)
+        weights.mul_(0.5)
+        bias.add_(0.25)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_cuda_graph_mixed_characters_and_weight_update_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    with torch.cuda.stream(torch.cuda.Stream()), torch.inference_mode():
+        _check_mixed_graph_replay()
+
+
+def _check_mixed_graph_replay() -> None:
+    from autospire.torch_model.actor_graph import ActorGraphs
+
+    torch.manual_seed(99)
+    device = torch.device("cuda")
+    chars = ("IRONCLAD", "SILENT", "DEFECT", "WATCHER")
+    from autospire.representation.scene_schema import OPERATIONS, ROLES
+
+    policy = RecipePolicy(
+        32, 64,
+        operations=OPERATIONS,
+        roles=ROLES,
+        compute_dtype=torch.bfloat16,
+        heads=4,
+        schedule="ABC | D",
+        character_experts=CharacterExpertsConfig(
+            layers="BC", shared_width=64, expert_width=32, characters=chars,
+        ),
+    ).to(device).eval()
+    with torch.no_grad():
+        for block in policy.scene.blocks:
+            if isinstance(block, TransformerLayer) and block.has_character_experts:
+                for j, name in enumerate(chars):
+                    expert = block.character_experts[name]
+                    expert.feed_forward_out.bias[j] = 0.25
+    policy.enable_frozen_cache()
+
+    frames = [_make_decision(list(range(1, 5 + i)), table_size=32) for i in range(4)]
+
+    graphs = ActorGraphs(policy)
+
+    def run_pair(batch_chars: tuple[str, ...]) -> torch.Tensor:
+        items = [policy.prepare_decision(frames[i % len(frames)], character=char)
+                 for i, char in enumerate(batch_chars)]
+        size = len(items)
+        slots = list(range(size))
+        keys = [0 if i % 2 else 3 for i in slots]
+        eager = policy.decisions(items)
+        actions, expected = policy.sample_roots_arrays(eager, keys)
+        root = policy.prepare_root_batch(items, keys, resident=True)
+        plan = graphs.prepare(root)
+        assert plan is not None
+        samples = graphs.sample(plan, items, None)
+        assert samples is not None
+        assert [s[0] for s in samples] == actions.tolist()
+        actual = torch.tensor([s[1] for s in samples])
+        assert torch.isfinite(actual).all()
+        torch.testing.assert_close(actual, expected.cpu(), atol=0.005, rtol=0)
+        return actual
+
+    run_pair(("IRONCLAD",) * 2)
+    assert policy.scene.cuda_graph_stats()["captures"] == 1
+    for group in (("SILENT", "DEFECT"), ("IRONCLAD", "WATCHER"), ("WATCHER", "SILENT")):
+        run_pair(group)
+    before = run_pair(chars)
+    run_pair(chars[::-1])
+    stats = policy.scene.cuda_graph_stats()
+    assert stats["captures"] == stats["misses"] == 1 and stats["hits"] == 5
+
+    policy.scene.seal_cuda_graphs()
+    for group in (("SILENT",) * 4, ("WATCHER", "IRONCLAD") * 2, ("DEFECT", "IRONCLAD", "SILENT", "DEFECT")):
+        run_pair(group)
+    # No graph was captured for larger batches.
+    tail = [policy.prepare_decision(frames[0], character="WATCHER")] * 12
+    slots = list(range(len(tail)))
+    assert graphs.prepare(policy.prepare_root_batch(tail, slots, resident=True)) is None
+
+    policy.disable_frozen_cache()
+    for param in policy.parameters():
+        param.mul_(0.8).add_(0.02)
+    policy.enable_frozen_cache()
+    after = run_pair(chars)
+    assert not torch.allclose(before, after)
+    stats = policy.scene.cuda_graph_stats()
+    assert stats["captures"] == stats["misses"] == 1
+    assert stats["hits"] == 9 and stats["fallbacks"] == 1
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 0), (2, 0, 1)])
+def test_frozen_expert_selection_preserves_active_order(order: tuple[int, ...]) -> None:
+    slices = [(str(i), j*j, (j+1)**2) for j, i in enumerate(order)]
+    rows = slices[-1][2]
+    plan = _prepare_grouped_slices(slices, torch.device("cpu"), {str(i): i for i in range(3)}, rows + 5)
+    assert plan.expert_ids[plan.group_ids].tolist() == [
+        int(name) for name, start, stop in slices for _ in range(start, stop)
+    ] + [order[-1]] * 5
+    assert plan.group_ids.untyped_storage().data_ptr() == plan.expert_ids.untyped_storage().data_ptr()
+
+
+def test_permanent_seal() -> None:
+    cache = _CudaGraphCache(max_entries=1)
+    a = (32, 16, (0,), False, 0)
+    cache.put(a, "ready")
+    cache.seal()
+    assert cache.replay_only
+    assert cache.get(a) == "ready"
+    cache.clear()
+    assert cache.get(a) is None and cache.replay_only
+    assert cache.stats()["captures"] == 1
+
+
+def _whole_policy(device: str) -> RecipePolicy:
+    from autospire.representation.scene_schema import OPERATIONS, ROLES
+
+    policy = RecipePolicy(
+        32, 64, operations=OPERATIONS,
+        roles=ROLES, compute_dtype=torch.bfloat16, heads=4, schedule="AB | C",
+        character_experts=CharacterExpertsConfig(
+            layers="B", shared_width=64, expert_width=32, characters=("IRONCLAD", "SILENT"),
+        ),
+    ).to(device).eval()
+    policy.enable_frozen_cache()
+    return policy
+
+
+@pytest.fixture
+def cpu_actor_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from autospire.torch_model.actor_graph import _Host
+
+    # Exercise the actual slab layout on CPU, including reinterpretation of FP32 fields.
+    def _cpu_allocate(layout: tuple[tuple[int, torch.dtype], ...], batch: int) -> _Host:
+        words = sum(n for n, _ in layout)
+        inputs = torch.empty(words, dtype=torch.int32)
+        raw = inputs.numpy()
+        views: list[np.ndarray] = []
+        offset = 0
+        for length, dtype in layout:
+            part = raw[offset:offset + length]
+            views.append(part.view(np.float32) if dtype == torch.float32 else part)
+            offset += length
+        return _Host(inputs, torch.empty((2, batch), dtype=torch.float32), Mock(), tuple(views))
+
+    monkeypatch.setattr(_Host, "allocate", _cpu_allocate)
+
+
+def test_whole_actor_double_buffer_and_visible_permutation(cpu_actor_host: None) -> None:
+    from autospire.torch_model.actor_graph import ActorGraphs
+
+    model = _whole_policy("cpu")
+    graphs = ActorGraphs(model, host_slots=2)
+    items = [model.prepare_decision(_make_decision(list(range(i + 2))), character=char)
+             for i, char in enumerate(("SILENT", "IRONCLAD", "SILENT"))]
+    root = model.prepare_root_batch(items, [42, 43, 44], resident=True)
+    first = graphs.prepare(root)
+    assert first is not None
+    saved = first.host.inputs.clone()
+    second = graphs.prepare(root)
+    assert second is not None and second.host is not first.host
+    torch.testing.assert_close(first.host.inputs, saved)
+    columns = saved.split([size for size, _ in first.layout])
+    np.testing.assert_array_equal(columns[-1].view(torch.float32)[:3].numpy(), root.sampling.uniforms)
+    assert root.plan.output_spans == ((0, 3), (8, 12), (3, 8))
+    graphs.release(first)
+    third = graphs.prepare(root)
+    assert third is not None and third.host is first.host
+    assert graphs.prepare(root) is None
+
+
+def test_whole_actor_resident_csr(cpu_actor_host: None, monkeypatch: pytest.MonkeyPatch) -> None:
+
+    from autospire.torch_model import recipe_policy
+    from autospire.torch_model.actor_graph import ActorGraphs
+    from tests.autospire.conftest import native_decision
+
+    model = _whole_policy("cpu")
+    graphs = ActorGraphs(model)
+    frame = _make_decision([4, 7])
+    mixed = native_decision(
+        "mixed", [[], [1, 2, 6]], coefficients=[0.5, 1.0, -1.0],
+        actions=(RecipeAction("end_turn", 0, ()), RecipeAction("play_card", 1, ())),
+    )
+    items = [model.prepare_decision(f, character="SILENT") for f in (mixed, frame, mixed)]
+    keys = [0, 1, 2]
+    eager = model.prepare_root_batch(items, keys)
+    with monkeypatch.context() as patch:
+        patch.setattr(recipe_policy, "concat_prepared_recipe_batches", lambda _: pytest.fail("intermediate CSR"))
+        root = model.prepare_root_batch(items, keys, resident=True)
+        static = graphs.prepare(root)
+    assert static is not None
+    cols = static.host.inputs.split([size for size, _ in static.layout])
+    assert cols[0][:8].tolist() == [1, 2, 6, 4, 7, 1, 2, 6]
+    assert cols[1][:6].tolist() == [0, 0, 3, 4, 5, 5]
+    assert cols[1][6:].eq(8).all()
+    assert cols[2].view(torch.float32)[:8].tolist() == [0.5, 1, -1, 1, 1, 0.5, 1, -1]
+    torch.testing.assert_close(model._encoded_entities(items, root), model._encoded_entities(items, eager))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
+def test_whole_actor_capture_replay_seal_selection_and_refresh() -> None:
+    from autospire.torch_model.actor_graph import ActorGraphs
+    from autospire.torch_model.visible_round import VisibleRound
+
+    torch.manual_seed(214)
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        model = _whole_policy("cuda")
+        graphs = ActorGraphs(model)
+        from tests.autospire.conftest import native_decision
+
+        frame = native_decision(
+            "choice",
+            [[1], [2]],
+            actions=(
+                RecipeAction("select_one", 0, ()),
+                RecipeAction("finish_selection", 1, ()),
+                RecipeAction("cancel", 2, ()),
+            ),
+        )
+        choice = model.prepare_decision(frame, character="SILENT")
+        ordinary = model.prepare_decision(_make_decision([2, 5, 7]), character="IRONCLAD")
+        visible = VisibleRound(model.device, 64, 128)
+        for i, items in enumerate(([choice], [ordinary, choice, ordinary], [ordinary] * 4)):
+            keys = list(range(len(items)))
+            root = model.prepare_root_batch(items, keys, resident=True)
+            static = graphs.prepare(root)
+            assert static is not None
+            reference = model.decisions(items)
+            expected, logps = model.sample_roots_arrays(reference, keys)
+            samples = graphs.sample(static, items, visible)
+            assert samples is not None
+            assert [s[0] for s in samples] == expected.tolist()
+            torch.testing.assert_close(torch.tensor([s[1] for s in samples]), logps.cpu(), atol=.005, rtol=0)
+            assert [s[2] for s in samples] == items
+            if i == 0:
+                model.scene.seal_cuda_graphs()
+                model.operation_embeddings.weight.mul_(0.1)
+                model.entities.embedding.weight.add_(0.1)
+                model.publish_compute_weights("all")
+        root = model.prepare_root_batch([ordinary] * 5, list(range(5)), resident=True)
+        assert graphs.prepare(root) is None
+        stats = model.scene.cuda_graph_stats()
+        assert stats["captures"] == 1 and stats["hits"] == 2 and stats["fallbacks"] == 1
+
+        # A second replay may overwrite the device slab before the host
+        # reads the first draw. Both results and visible rows must survive.
+        first = model.prepare_root_batch([choice], [0], resident=True)
+        second = model.prepare_root_batch([ordinary], [1], resident=True)
+        a = graphs.prepare(first)
+        b = graphs.prepare(second)
+        assert a is not None and b is not None and a.host is not b.host
+        offset = visible.used
+        first_flight = graphs.launch(a, [choice], visible)
+        assert first_flight is not None
+        expected_draw = first_flight.entry.outputs[0][:, 0].clone()
+        expected_rows = first_flight.entry.outputs[1][:visible.used - offset].bfloat16().clone()
+        second_flight = graphs.launch(b, [ordinary], visible)
+        assert second_flight is not None and second_flight.entry is first_flight.entry
+        saved = graphs.finish(first_flight)[0]
+        assert graphs.finish(second_flight)[0][2] is ordinary
+        assert saved[2] is choice and saved[:2] == tuple(expected_draw.tolist())
+        torch.testing.assert_close(visible.rows[offset:offset + len(expected_rows)], expected_rows)
+        assert not a.host.busy and not b.host.busy
+
+
+def test_actor_graphs_prepare_skips_busy_host_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.torch_model import actor_graph as ag
+    from autospire.torch_model.actor_graph import ActorGraphs
+
+    def cpu_host(layout: tuple[tuple[int, torch.dtype], ...], batch: int) -> ag._Host:
+        inputs = torch.empty(sum(n for n, _ in layout), dtype=torch.int32)
+        results = torch.empty((2, batch), dtype=torch.float32)
+        raw = inputs.numpy()
+        views, offset = [], 0
+        for length, dtype in layout:
+            part = raw[offset:offset + length]
+            views.append(part.view(np.float32) if dtype == torch.float32 else part)
+            offset += length
+        return ag._Host(inputs, results, None, tuple(views))  # type: ignore[arg-type]
+
+    monkeypatch.setenv("AUTOSPIRE_CUDA_GRAPH", "1")
+    monkeypatch.setattr(ag._Host, "allocate", staticmethod(cpu_host))
+    model = _whole_policy("cpu")
+    graphs = ActorGraphs(model, host_slots=2)
+    item = model.prepare_decision(_make_decision([1, 2]), character="IRONCLAD")
+    root = model.prepare_root_batch([item], [0], resident=True)
+
+    first = graphs.prepare(root)
+    assert first is not None and first.slot_index == 0 and first.host.busy
+
+    # Slot 0 is claimed by prepare(); next prepare() must claim slot 1.
+    second = graphs.prepare(root)
+    assert second is not None and second.slot_index == 1 and second.host.busy
+
+    # If both slots are busy, prepare safely falls back to None.
+    assert graphs.prepare(root) is None
+
+    # Once slot 0 is released, it becomes available again.
+    graphs.release(first)
+    third = graphs.prepare(root)
+    assert third is not None and third.slot_index == 0
+    graphs.release(second)
+    graphs.release(third)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
+def test_greedy_ragged_eager_and_graph_share_first_max_and_replay() -> None:
+    from autospire.torch_model.actor_graph import ActorGraphs
+
+    with torch.cuda.stream(torch.cuda.Stream()):
+        model = _whole_policy("cuda")
+        graphs = ActorGraphs(model)
+        items = [model.prepare_decision(_make_decision([i, i + 1], i + 1), character="IRONCLAD") for i in range(3)]
+        slots = [0, 1, 2]
+        eager = model.prepare_root_batch(items, slots).bind(model.device)
+        states = model.decisions(items, root=eager)
+        indices, logps = model.sample_roots_arrays(states, slots, prepared=eager.sampling, greedy=True)
+        assert indices.tolist() == [int(state.root_log_probs.argmax()) for state in states]
+        root = model.prepare_root_batch(items, slots, resident=True)
+        sampled = graphs.prepare(root)
+        assert sampled is not None
+        assert graphs.sample(sampled, items, None) is not None
+        model.scene.seal_cuda_graphs()
+        root.sampling.uniforms.fill(-1)
+        greedy = graphs.prepare(root)
+        assert greedy is not None
+        result = graphs.sample(greedy, items, None)
+        assert result is not None
+        assert [ordinal for ordinal, _, _ in result] == indices.tolist()
+        torch.testing.assert_close(torch.tensor([p for _, p, _ in result]), logps.cpu(), atol=0.005, rtol=0)
+        assert model.scene.cuda_graph_stats()["captures"] == 1

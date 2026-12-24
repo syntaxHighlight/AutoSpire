@@ -1,0 +1,14 @@
+--- a/sts2-content/src/cards/fool/misc.rs
++++ b/sts2-content/src/cards/fool/misc.rs
+@@ -23,6 +23,11 @@
+ 
+ /// `Anguish.cs`: `CalculatedDamage` = 6 (+1) + 6 (+1) x Sadness generated
+ /// this combat.
++pub(crate) fn anguish_damage(state: &CombatState, upgraded: bool) -> i32 {
++    let per = 6 + i32::from(upgraded);
++    per.saturating_add(per.saturating_mul(sadness_generated_this_combat(state)))
++}
++
+ pub(crate) fn play_anguish(state: &mut CombatState, t: Option<CreatureUid>) -> EffectResult {
+     let t = t.expect("Anguish: AnyEnemy-targeted");
+     // v0.115.0 Anguish.cs: `CalculationBase` and `ExtraDamage` upgrade by

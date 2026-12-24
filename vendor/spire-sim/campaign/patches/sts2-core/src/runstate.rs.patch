@@ -1,0 +1,154 @@
+--- a/sts2-core/src/runstate.rs
++++ b/sts2-core/src/runstate.rs
+@@ -1488,6 +1488,11 @@
+     /// firing site. `count_pets`-style listeners that walk the player's
+     /// relic list read from here. Defaults to empty.
+     pub relics: Vec<RelicId>,
++    pub reloaded_lava_rock: bool,
++    pub reloaded_pollinous: bool,
++    pub relic_floors: BTreeMap<RelicId, i32>,
++    pub archaic_cards: Option<(Card, Card)>,
++    pub orobas_relics: Option<(RelicId, RelicId)>,
+ 
+     /// Transient slot set by [`Self::accept_relic_reward`] to the
+     /// id of the relic *just* added to [`Self::relics`], for the
+@@ -1873,6 +1878,9 @@
+     /// player may take another. [`Self::rest_site_options`] filters these
+     /// out. Cleared on every room entry.
+     pub rest_site_taken: Vec<RestSiteOption>,
++    /// The native Regal Pillow display resets on the rest-site heal callback.
++    pub public_rested_here: bool,
++    pub pending_planisphere_combat_flash: bool,
+ 
+     /// The rest-site option list as it stood when the visit's first option
+     /// was picked. C# builds it once per visit (`RestSiteSynchronizer
+@@ -2097,6 +2105,8 @@
+     /// TooFull potion reward is simply never obtained) — parity sweeps
+     /// stay byte-identical; agent hosts opt in. GH #252.
+     pub interactive_potion_swap: bool,
++    /// This host installs the native direct selection provider for card choices.
++    pub direct_card_selector: bool,
+ 
+     /// Potion-reward kinds awaiting an interactive full-belt swap
+     /// decision, oldest first (only ever non-empty when
+@@ -2422,6 +2432,11 @@
+     /// [`Self::resolve_unknown_room`]. Bead `sts2-rs-khzyk` (P9.2.f
+     /// bounded slice).
+     pub unknown_map_point_odds: crate::unknown_room_odds::UnknownMapPointOdds,
++    /// Public-only AlphaHost observer. It sees roll outcomes, never engine RNG words or hidden odds.
++    pub observed_potion_chance: f32,
++    pub observed_question_act: u8,
++    pub observed_question_chances: [f32; 4],
++    pub previous_point_had_shop: bool,
+ 
+     /// Open run-side card-choice prompt. `Some(..)` means the run loop
+     /// is parked waiting for the player (or MCTS) to pick from the
+@@ -2749,6 +2764,11 @@
+             card_reward_enchantments: Vec::new(),
+             card_slate_not_card_reward: false,
+             relics: Vec::new(),
++            reloaded_lava_rock: false,
++            reloaded_pollinous: false,
++            relic_floors: BTreeMap::new(),
++            archaic_cards: None,
++            orobas_relics: None,
+             last_obtained_relic: None,
+             last_combat_gold_proportion: 1.0,
+             pending_extra_reward_gold: Vec::new(),
+@@ -2796,6 +2816,8 @@
+             elite_combats_this_act: 0,
+             interactive_card_removal: false,
+             rest_site_taken: Vec::new(),
++            public_rested_here: false,
++            pending_planisphere_combat_flash: false,
+             rest_site_offered: Vec::new(),
+             pending_deck_removals: 0,
+             pending_removal_basic_tag: None,
+@@ -2818,6 +2840,7 @@
+             pending_claws_selection: None,
+             pending_deck_enchants: Vec::new(),
+             interactive_potion_swap: false,
++            direct_card_selector: false,
+             pending_potion_swaps: Vec::new(),
+             potions_overflow_dropped: 0,
+             direct_event_relic_grant: false,
+@@ -2865,6 +2888,10 @@
+             // Bead `sts2-rs-khzyk` (P9.2.f): default-construct the
+             // unknown-room pity-odds at Python's base values.
+             unknown_map_point_odds: crate::unknown_room_odds::UnknownMapPointOdds::new(),
++            observed_potion_chance: 0.4,
++            observed_question_act: 1,
++            observed_question_chances: [0.1, -1.0, 0.02, 0.03],
++            previous_point_had_shop: false,
+             // Bead `sts2-rs-70anj.3.13`: pending-choice slot defaults
+             // to `None` (no open prompt); callers (Toolbox,
+             // ChoicesParadox, event rooms) open it via
+@@ -3135,6 +3162,7 @@
+         if self.visited_map_coords.contains(&coord) {
+             return false;
+         }
++        self.previous_point_had_shop = room_type == Some(RoomType::Shop);
+         self.visited_map_coords.push(coord);
+         self.act_floor = coord.row + 1;
+         self.total_floor += 1;
+@@ -3532,9 +3560,12 @@
+             let _ = self.add_visited_coord(coord, Some(mpt), Some(room_type));
+         }
+         self.rest_site_taken.clear();
++        self.public_rested_here = false;
++        self.pending_planisphere_combat_flash = false;
+         self.rest_site_offered.clear();
+         self.crystal_sphere_reward_rng = None;
+         self.current_room = Some(room);
++        self.previous_point_had_shop |= room_type == RoomType::Shop;
+         self.in_ancient_room = false;
+         if let Some(f) = before_hook {
+             f(self);
+@@ -4148,6 +4179,7 @@
+     /// — callers compose the full do_room_rest semantics. Bead
+     /// `sts2-rs-70anj.3.17`.
+     pub fn rest_site_heal(&mut self, base: i32) -> i32 {
++        self.public_rested_here = true;
+         let amount = self.compute_rest_site_heal_amount(base).max(0);
+         let healed = if amount == 0 {
+             0
+@@ -5486,11 +5518,15 @@
+     /// flat boss pool. Pickup side effects are applied at the pick site.
+     #[must_use]
+     pub fn roll_boss_relic_offers(&self) -> Vec<RelicId> {
+-        use crate::run_room_gen::AncientId;
+         // `act_index` (1-based) names the act whose boss just died; the
+         // Ancient belongs to the NEXT act, whose 0-based index equals the
+         // 1-based `act_index` value.
+-        let next_act = self.act_index as usize;
++        self.ancient_offers_for_act(self.act_index as usize)
++    }
++
++    /// Roll the options when the Ancient room in this zero-based act opens.
++    pub fn ancient_offers_for_act(&self, next_act: usize) -> Vec<RelicId> {
++        use crate::run_room_gen::AncientId;
+         let Some(gen) = self.generated_rooms.get(next_act) else {
+             return Vec::new();
+         };
+@@ -5950,6 +5986,7 @@
+     /// relic.modify_card_being_added_to_deck(self, card)`. Bead
+     /// `sts2-rs-9wx7`.
+     pub fn modify_card_being_added_to_deck(&mut self, card: &mut Card) {
++        card.set_combat_var(crate::cards::VarKey::FloorAddedToDeck, self.game_floor());
+         // A deck card carries the run's game build's numbers (cost, damage,
+         // block, type, target, keywords), whichever factory minted it: run-side
+         // code reads deck cards directly (deck view, enchant / transform /
+@@ -6126,8 +6163,11 @@
+             return true;
+         }
+         let is_elite = room_type == RoomType::Elite;
+-        self.potion_reward_odds
+-            .roll(&mut self.rng.rewards, is_elite, force)
++        let dropped = self.potion_reward_odds.roll(&mut self.rng.rewards, is_elite, force);
++        if !force {
++            self.observed_potion_chance += if dropped { -0.1 } else { 0.1 };
++        }
++        dropped
+     }
+ 
+     /// Add `delta` to [`Self::gold`]. Mirrors Python

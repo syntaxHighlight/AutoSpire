@@ -1,0 +1,33 @@
+--- a/sts2-content/src/relics/common.rs
++++ b/sts2-content/src/relics/common.rs
+@@ -654,6 +654,7 @@
+     // routed through gain_block_player which hard-codes
+     // ValueProps::MOVE → Frail folded the 7 down to 5. Bead
+     // `sts2-rs-hnx1a` (same shape as 38pae / 7iag9 / jpq2s).
++    state.relics.record_public_flash(sts2_core::RelicKind::Permafrost, state.round);
+     let block_ctx = BlockCtx {
+         target: CreatureRef::Player,
+         props: ValueProps::MOVE.union(ValueProps::UNPOWERED),
+@@ -761,6 +762,7 @@
+         return EffectResult::NotImplemented;
+     }
+     state.relics[idx].counter = 0;
++    state.relics.record_public_flash(sts2_core::RelicKind::VenerableTeaSet, state.round);
+     state.gain_energy(VENERABLE_TEA_SET_ENERGY);
+     EffectResult::Resolved
+ }
+@@ -785,10 +787,12 @@
+         .entry(RelicId::BookOfFiveRings)
+         .or_insert(0);
+     *counter += 1;
+-    if *counter < BOOK_OF_FIVE_RINGS_CARDS_THRESHOLD {
++    if *counter % BOOK_OF_FIVE_RINGS_CARDS_THRESHOLD != 0 {
+         return EffectResult::Resolved;
+     }
+-    *counter = 0;
++    if rs.game_version < sts2_core::GameVersion::V0_114_0 {
++        *counter = 0;
++    }
+     if rs.current_hp <= 0 {
+         return EffectResult::Resolved;
+     }

@@ -1,0 +1,18 @@
+--- a/sts2-core/src/relic_effects/lizard_tail.rs
++++ b/sts2-core/src/relic_effects/lizard_tail.rs
+@@ -48,6 +48,7 @@
+     let Some(creature_idx) = state.creatures.iter().position(|c| c.id == uid.0) else {
+         return EffectResult::NotImplemented;
+     };
++    state.relics.record_public_flash(crate::RelicKind::LizardTail, state.round);
+     state.relics[relic_idx].counter = 1;
+     // The lethal hit's 0-HP `AfterCurrentHpChanged` ran before `ShouldDie`
+     // (see `red_skull_probe_at_death`).
+@@ -58,6 +59,7 @@
+     let revive = (max_hp.saturating_mul(50) / 100).max(1).min(max_hp);
+     state.creatures[creature_idx].current_hp = revive;
+     state.player.current_hp = revive;
++    crate::relic_effects::meat_on_the_bone::current_hp_changed(state);
+     // C# heals via `CreatureCmd.Heal`, which raises the player HP-changed
+     // hooks — RedSkull re-probes its 50% threshold on every player HP
+     // change (same re-probe `CombatState::creature_heal` performs).

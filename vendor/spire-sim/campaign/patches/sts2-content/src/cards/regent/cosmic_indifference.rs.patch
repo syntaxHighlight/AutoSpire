@@ -1,0 +1,10 @@
+--- a/sts2-content/src/cards/regent/cosmic_indifference.rs
++++ b/sts2-content/src/cards/regent/cosmic_indifference.rs
+@@ -39,6 +39,7 @@
+         // move the lone card (if any) to draw-top, no choice surfaced.
+         if let Some(uid) = state.player.discard.first().copied() {
+             state.player.discard.remove(0);
++            state.player.public_draw.placed(uid,true,state.player.draw.len());
+             state.player.draw.insert(0, uid);
+             // Pin top-of-draw so MCTS PIMC re-shuffles preserve the
+             // next-drawn guarantee (mirrors Headbutt's fast path / the

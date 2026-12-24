@@ -1,0 +1,91 @@
+--- a/sts2-content/src/relics/shop_event.rs
++++ b/sts2-content/src/relics/shop_event.rs
+@@ -1330,6 +1330,7 @@
+             .card_uid
+             .is_none_or(|uid| paels_legion_pending(uid) == counter);
+     if latched {
++        state.relics.record_public_flash(RelicKind::PaelsLegion, state.round);
+         state.relics[idx].counter = PAELS_LEGION_TURNS;
+         EffectResult::Resolved
+     } else {
+@@ -1458,6 +1459,8 @@
+     };
+     let old = rs.relics[slot];
+     rs.relics[slot] = old.refined_starter().unwrap_or(RelicId::Circlet);
++    rs.orobas_relics = Some((old, rs.relics[slot]));
++    rs.relic_floors.insert(rs.relics[slot], rs.game_floor());
+     if !rs.relics.contains(&old) {
+         rs.relic_counters.remove(&old);
+     }
+@@ -1594,6 +1597,7 @@
+     }
+     // C# `Sai.cs` declares `BlockVar(7m, ValueProp.Unpowered)` —
+     // bypass Frail/Dexterity (bead `sts2-rs-dko39`).
++    state.relics.record_public_flash(sts2_core::RelicKind::Sai, state.round);
+     gain_block_player_unpowered(state, SAI_BLOCK);
+     EffectResult::Resolved
+ }
+@@ -1663,6 +1667,7 @@
+         // card-effect draw, so `Hook.ShouldDraw` vetoes it under NoDraw
+         // (CardPileCmd.cs:826-830): the 4th card of a Battle Trance turn
+         // draws nothing (act23 Ironclad:1012).
++        state.relics.record_public_flash(RelicKind::IronClub, state.round);
+         let _ = state.draw_into_hand_card_effect(1);
+         EffectResult::Resolved
+     } else {
+@@ -1760,6 +1765,7 @@
+     if state.pending_choice.is_some() {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(sts2_core::RelicKind::ToastyMittens, state.round);
+     if state.player.hand.is_empty() {
+         if let Some(player_uid) = state.player.creature_uid {
+             apply_power_to_creature(
+@@ -2375,6 +2381,7 @@
+         return EffectResult::NotImplemented;
+     };
+     relic.counter |= 0b01;
++    state.relics.record_public_flash(sts2_core::RelicKind::MusicBox, state.round);
+     state.combat_log.music_box_card_being_played = None;
+     // C# `cardPlay.Card.CreateClone()` (MusicBox.cs:77): a new instance, so
+     // no inherited play-history stamp (Ironclad-6161-a0-act2#b0).
+@@ -2435,6 +2442,7 @@
+     if !state.relics.owns(RelicKind::Crossbow) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(sts2_core::RelicKind::Crossbow, state.round);
+     generate_free_attack_in_hand(state);
+     EffectResult::Resolved
+ }
+@@ -2485,6 +2493,7 @@
+         return EffectResult::NotImplemented;
+     }
+     state.gold -= cost;
++    state.relics.record_public_flash(sts2_core::RelicKind::SealOfGold, state.round);
+     state.gain_energy(SEAL_OF_GOLD_ENERGY);
+     EffectResult::Resolved
+ }
+@@ -4028,6 +4037,7 @@
+     if state.relics[relic_idx].counter != 0 {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(sts2_core::RelicKind::Toolbox, state.round);
+     let ids = crate::cards::colorless::distinct_colorless_modifier_ids(state, TOOLBOX_CARDS);
+     if ids.is_empty() {
+         return EffectResult::NotImplemented;
+@@ -4099,6 +4109,7 @@
+     let Some(character) = state.player.character else {
+         return EffectResult::NotImplemented;
+     };
++    state.relics.record_public_flash(RelicKind::ChoicesParadox, state.round);
+     // C# `CardFactory.GetDistinctForCombat(Owner, CardPool.GetUnlockedCards(..),
+     // Cards(5), Rng.CombatCardGeneration)` (ChoicesParadox.cs AfterPlayerTurnStart):
+     // an UnstableShuffle of the whole fight pool on CombatCardGeneration, take 5.
+@@ -4778,6 +4789,7 @@
+     };
+     replacement.uid = original.uid;
+     replacement.enchantments = original.enchantments;
++    rs.archaic_cards = Some((original, replacement));
+     let _ = rs.transform_specific_cards(&[idx], vec![replacement]);
+     EffectResult::Resolved
+ }

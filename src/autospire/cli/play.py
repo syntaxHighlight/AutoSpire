@@ -1,0 +1,317 @@
+"""Local live inference and human-spectator server (`autospire play ...`)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+import time
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from autospire.cli.common import add_storage_option
+
+_SPECTATOR_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>AutoSpire Live Spectator</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0f1117; color: #e6edf3; margin: 24px; }
+  .card { background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
+  button { background: #238636; color: #fff; border: none; border-radius: 6px; padding: 8px 14px; cursor: pointer; font-weight: 600; }
+  button.sec { background: #30363d; }
+  .bar { background: #21262d; border-radius: 4px; overflow: hidden; height: 18px; margin: 4px 0; }
+  .fill { background: #58a6ff; height: 100%; }
+  .muted { color: #8b949e; font-size: 13px; }
+</style>
+</head>
+<body>
+<h2>AutoSpire Live Spectator</h2>
+<div class="card row">
+  <button onclick="ctrl({paused: !window._paused})" id="btnPause">Pause</button>
+  <button class="sec" onclick="ctrl({step: true})">Single Step</button>
+  <label class="muted">Delay (ms): <input id="delay" type="number" value="600" style="width:72px" onchange="ctrl({step_delay_ms: Number(this.value)})" /></label>
+  <span id="status" class="muted">Waiting for game...</span>
+</div>
+<div class="card" id="summary">No decisions yet.</div>
+<div class="card" id="topk"></div>
+<script>
+window._paused = false;
+async function ctrl(body) {
+  await fetch('/control', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  refresh();
+}
+async function refresh() {
+  const r = await fetch('/state');
+  const d = await r.json();
+  window._paused = !!d.paused;
+  document.getElementById('btnPause').textContent = d.paused ? 'Resume' : 'Pause';
+  const delayInput = document.getElementById('delay');
+  if (document.activeElement !== delayInput) delayInput.value = d.step_delay_ms;
+  document.getElementById('status').textContent = d.paused ? 'PAUSED' : 'RUNNING';
+  if (!d.latest) return;
+  const p = d.latest.progress || {};
+  const c = d.latest.critic || {};
+  document.getElementById('summary').innerHTML =
+    `<b>${p.character || '?'}</b> A${p.ascension ?? 0} · Act ${p.act ?? 1} Floor ${p.floor ?? 0} · HP ${p.hp ?? 0}/${p.max_hp ?? 0} · Gold ${p.gold ?? 0}<br>` +
+    `<span class="muted">Chosen: <b>${d.latest.action_label}</b> | Critic value: ${(c.value ?? 0).toFixed(3)}</span>`;
+  document.getElementById('topk').innerHTML = '<b>Top-K Candidates</b>' + (d.latest.top_k || []).map(it =>
+    `<div>${it.label} (${(it.prob * 100).toFixed(1)}%)<div class="bar"><div class="fill" style="width:${(it.prob*100).toFixed(1)}%"></div></div></div>`
+  ).join('');
+}
+setInterval(refresh, 750);
+refresh();
+</script>
+</body>
+</html>"""
+
+
+def score_public_frame(
+    model: Any, frame: Any, character: str | None, *, ext: Any = None
+) -> tuple[list[float], float | None]:
+    """Run real RecipePolicy inference on an encoded PyFrame."""
+    import torch
+
+    from autospire.engine.rollout import BorrowedFrame
+
+    decision = frame if hasattr(frame, "routes") else BorrowedFrame(frame, owner=None, ext=ext).decision("live")
+    with torch.inference_mode():
+        prepared = model.prepare_decision(decision, character=character)
+        (decision_out,) = model.decisions((prepared,), online=True)
+        logits = decision_out.root_log_probs.detach().float().cpu().tolist()
+    return [float(x) for x in logits], None
+
+
+class LivePlayController:
+    """Thread-safe inference and spectator control state for `autospire play`."""
+
+    def __init__(
+        self,
+        ext: Any,
+        vocab: Any,
+        decide_fn: Any,
+        *,
+        greedy: bool = True,
+        temperature: float = 1.0,
+        step_delay_ms: int = 600,
+        paused: bool = False,
+    ) -> None:
+        self._ext = ext
+        self._vocab = vocab
+        self._decide_fn = decide_fn
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self.greedy = greedy
+        self.temperature = max(1e-4, float(temperature))
+        self.step_delay_ms = max(0, int(step_delay_ms))
+        self.paused = bool(paused)
+        self._step_tokens = 0
+        self.latest: dict[str, Any] | None = None
+        self.history: deque[dict[str, Any]] = deque(maxlen=64)
+
+    def control(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._cond:
+            if "paused" in payload:
+                self.paused = bool(payload["paused"])
+            if "step_delay_ms" in payload:
+                self.step_delay_ms = max(0, int(payload["step_delay_ms"]))
+            if "greedy" in payload:
+                self.greedy = bool(payload["greedy"])
+            if payload.get("step"):
+                self._step_tokens += 1
+            self._cond.notify_all()
+            return self.status()
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "paused": self.paused,
+            "step_delay_ms": self.step_delay_ms,
+            "greedy": self.greedy,
+            "latest": self.latest,
+            "history_count": len(self.history),
+        }
+
+    def decide(self, public_state: dict[str, Any]) -> dict[str, Any]:
+        with self._cond:
+            delay_ms = self.step_delay_ms
+            if self.paused and self._step_tokens <= 0:
+                return {
+                    "action_index": -1,
+                    "action_label": "PAUSED",
+                    "step_delay_ms": delay_ms,
+                    "paused": True,
+                    "top_k": [],
+                    "critic": {"value": None},
+                    "progress": public_state.get("progress") or {},
+                }
+            if self._step_tokens > 0:
+                self._step_tokens -= 1
+            greedy = self.greedy
+            temperature = self.temperature
+
+        candidates = public_state.get("candidates") or []
+        if not isinstance(candidates, list) or not candidates:
+            raise ValueError("Public state payload contains no legal candidates")
+
+        frame = self._ext.encode_public_frame(self._vocab._raw, json.dumps(public_state, ensure_ascii=False))
+        progress = public_state.get("progress") or {}
+        character = progress.get("character") if isinstance(progress, dict) else None
+        logits, value = self._decide_fn(frame, len(candidates), character)
+        import torch
+
+        scores = torch.as_tensor(logits, dtype=torch.float32)[: len(candidates)]
+        probs = torch.softmax(scores / temperature, dim=0)
+        if greedy:
+            chosen = int(torch.argmax(probs).item())
+        else:
+            chosen = int(torch.multinomial(probs, 1).item())
+
+        order = torch.argsort(probs, descending=True)[: min(5, len(candidates))]
+        top_k = [
+            {
+                "index": int(i.item()),
+                "label": str(candidates[int(i.item())].get("label", f"action_{int(i.item())}")),
+                "prob": float(probs[int(i.item())].item()),
+            }
+            for i in order
+        ]
+        result = {
+            "action_index": chosen,
+            "action_label": str(candidates[chosen].get("label", f"action_{chosen}")),
+            "top_k": top_k,
+            "critic": {"value": None if value is None else float(value)},
+            "progress": progress,
+            "paused": self.paused,
+            "step_delay_ms": delay_ms,
+            "timestamp": time.time(),
+        }
+        with self._lock:
+            self.latest = result
+            self.history.append(result)
+        return result
+
+
+def make_play_server(controller: LivePlayController, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            del format, args
+
+        def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if self.path == "/":
+                raw = _SPECTATOR_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if self.path == "/state":
+                self._send_json(200, controller.status())
+                return
+            self._send_json(404, {"error": "not found"})
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8"))
+                if not isinstance(body, dict):
+                    raise ValueError("JSON body must be an object")
+                if self.path == "/decide":
+                    self._send_json(200, controller.decide(body))
+                    return
+                if self.path == "/control":
+                    self._send_json(200, controller.control(body))
+                    return
+                self._send_json(404, {"error": "not found"})
+            except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+                self._send_json(400, {"error": str(exc)})
+
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def _run_play(args: argparse.Namespace) -> int:
+    import tempfile
+
+    import torch
+
+    from autospire.config import ModelConfig
+    from autospire.engine import critic_move_vocabulary
+    from autospire.engine.native import load_native_extension
+    from autospire.engine.training_vocabulary import InstalledVocabulary
+    from autospire.storage import S3Backend, parse_storage
+    from autospire.torch_model.recipe_runtime import recipe_policy
+    from autospire.training.checkpoint import load_checkpoint
+    from autospire.training.checkpoint_store import latest_complete_checkpoint, restore_remote_checkpoint
+
+    fork = Path("vendor/spire-sim")
+    ext = load_native_extension(fork)
+    vocab = InstalledVocabulary.load(ext, Path("."), fork)
+    _, move_count = critic_move_vocabulary(vocab)
+
+    loc = parse_storage(args.storage)
+    tmp_dir: tempfile.TemporaryDirectory[str] | None = None
+    try:
+        if loc is not None and loc.is_remote:
+            tmp_dir = tempfile.TemporaryDirectory(prefix="autospire-play-")
+            restored = restore_remote_checkpoint(S3Backend(loc), args.checkpoint, Path(tmp_dir.name))
+            ckpt = load_checkpoint(Path(tmp_dir.name) / "checkpoints", restored.metadata.completed_rounds)
+        else:
+            ckpt_root = Path(args.checkpoint)
+            if (ckpt_root / "checkpoints").is_dir():
+                ckpt_root = ckpt_root / "checkpoints"
+            meta = latest_complete_checkpoint(ckpt_root)
+            ckpt = load_checkpoint(ckpt_root, meta.completed_rounds)
+
+        model_cfg = ModelConfig.from_json(ckpt.metadata.model_configuration)
+        device = torch.device(args.device)
+        model = recipe_policy(vocab.table_size, model_cfg, critic_move_count=move_count).to(device)
+        model.load_weights(ckpt.weights)
+        model.eval()
+        model.publish_compute_weights("all")
+
+        def decide_fn(frame: Any, _n_actions: int, character: str | None) -> tuple[list[float], float | None]:
+            return score_public_frame(model, frame, character)
+
+        controller = LivePlayController(
+            ext, vocab, decide_fn,
+            greedy=args.greedy, temperature=args.temperature,
+            step_delay_ms=args.step_delay_ms, paused=args.paused,
+        )
+        server = make_play_server(controller, args.host, args.port)
+        print(f"AutoSpire live spectator listening on http://{args.host}:{args.port}/", flush=True)
+        try:
+            server.serve_forever()
+        finally:
+            server.server_close()
+    finally:
+        if tmp_dir is not None:
+            tmp_dir.cleanup()
+    return 0
+
+
+def register(subparsers: Any) -> None:
+    play = subparsers.add_parser("play", help="serve a checkpoint over localhost HTTP for live Steam STS2 play and spectating")
+    play.add_argument("checkpoint", help="experiment name (with --storage) or local checkpoint directory")
+    add_storage_option(play)
+    play.add_argument("--host", default="127.0.0.1", help="bind host (default: 127.0.0.1)")
+    play.add_argument("--port", type=int, default=8765, help="bind port (default: 8765)")
+    play.add_argument("--greedy", action="store_true", default=True, help="pick argmax action (default: true)")
+    play.add_argument("--sample", dest="greedy", action="store_false", help="sample actions from policy distribution")
+    play.add_argument("--temperature", type=float, default=1.0, help="sampling temperature (default: 1.0)")
+    play.add_argument("--step-delay-ms", type=int, default=600, help="delay between actions in ms (default: 600)")
+    play.add_argument("--paused", action="store_true", help="start in paused state for single-step spectating")
+    play.add_argument("--device", default="cpu", help="torch device (default: cpu)")
+    play.set_defaults(handler=_run_play)

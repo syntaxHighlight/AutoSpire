@@ -1,0 +1,74 @@
+--- a/sts2-content/src/relics/event_reward.rs
++++ b/sts2-content/src/relics/event_reward.rs
+@@ -705,6 +705,7 @@
+     if !player_owns(state, RelicKind::FakeAnchor) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(sts2_core::RelicKind::FakeAnchor, state.round);
+     gain_block_player_unpowered(state, 4);
+     EffectResult::Resolved
+ }
+@@ -891,6 +892,7 @@
+     let Some(player_uid) = state.player.creature_uid else {
+         return EffectResult::NotImplemented;
+     };
++    state.relics.record_public_flash(RelicKind::EmberTea, state.round);
+     apply_power_to_creature(state, player_uid, PowerKind::Strength, 2);
+     EffectResult::Resolved
+ }
+@@ -999,6 +1001,7 @@
+         return EffectResult::NotImplemented;
+     }
+     state.relics[idx].counter = 0;
++    state.relics.record_public_flash(sts2_core::RelicKind::FakeVenerableTeaSet, state.round);
+     state.gain_energy(FAKE_VENERABLE_TEA_SET_ENERGY);
+     EffectResult::Resolved
+ }
+@@ -1269,6 +1272,7 @@
+     else {
+         return EffectResult::NotImplemented;
+     };
++    state.relics.record_public_flash(RelicKind::HistoryCourse, state.round);
+     // C# `CardCmd.AutoPlay(card.CreateDupe())`: synthesize a dupe card
+     // instance and play it for free. Many handlers read the originating
+     // card's stats off the top of the play pile (`current_card_damage` /
+@@ -1475,6 +1479,7 @@
+     }
+     // v0.107.1 amount = PlayerCombatState.TurnNumber; == round_no() until
+     // extra-turn support lands (see doc above).
++    state.relics.record_public_flash(sts2_core::RelicKind::MrStruggles, state.round);
+     let damage = i32::from(state.turn_number());
+     if damage <= 0 {
+         return EffectResult::NotImplemented;
+@@ -1503,6 +1508,7 @@
+     if card.card_type != sts2_core::cards::CardType::Power {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(RelicKind::LostWisp, state.round);
+     let _ = deal_damage_to_all_alive_enemies(state, 8, ValueProps::UNPOWERED, None);
+     EffectResult::Resolved
+ }
+@@ -1609,6 +1615,7 @@
+     if !fired {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(RelicKind::TeaOfDiscourtesy, state.round);
+     for _ in 0..2 {
+         let dazed =
+             crate::cards::status::card_from_spec(&crate::cards::status_specs_generated::dazed());
+@@ -1691,6 +1698,7 @@
+     if !player_owns(state, RelicKind::ForgottenSoul) {
+         return EffectResult::NotImplemented;
+     }
++    state.relics.record_public_flash(RelicKind::ForgottenSoul, state.round);
+     let Some(target_uid) = state.get_random_enemy() else {
+         return EffectResult::NotImplemented;
+     };
+@@ -2595,6 +2603,7 @@
+     relic.counter = relic.counter.saturating_add(1);
+     if relic.counter >= POLLINOUS_CORE_TURNS {
+         relic.counter = 0;
++        state.relics.record_public_flash(sts2_core::RelicKind::PollinousCore, state.round);
+     }
+     EffectResult::Resolved
+ }

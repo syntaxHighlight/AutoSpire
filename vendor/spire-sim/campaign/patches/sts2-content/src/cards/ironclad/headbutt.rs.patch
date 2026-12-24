@@ -1,0 +1,10 @@
+--- a/sts2-content/src/cards/ironclad/headbutt.rs
++++ b/sts2-content/src/cards/ironclad/headbutt.rs
+@@ -35,6 +35,7 @@
+         // to the top of the draw pile, no choice surfaced.
+         if let Some(uid) = state.player.discard.first().copied() {
+             state.player.discard.remove(0);
++            state.player.public_draw.placed(uid,true,state.player.draw.len());
+             state.player.draw.insert(0, uid);
+             // Pin top-of-draw so MCTS PIMC re-shuffles preserve the
+             // next-drawn guarantee (mirrors the >=2-discard `PutBack`

@@ -1,0 +1,463 @@
+"""Atomic RLOO checkpoints and the exclusive experiment lock."""
+
+from __future__ import annotations
+
+import errno
+import fcntl
+import os
+import re
+import shutil
+import stat
+import tempfile
+from collections.abc import Collection, Generator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from math import isfinite
+from pathlib import Path
+from types import TracebackType
+from typing import TYPE_CHECKING, BinaryIO, Self
+
+from autospire.json_types import JSONObject, JSONValue, _sync_directory, load_json, write_json
+
+if TYPE_CHECKING:
+    from torch import Tensor
+
+_FORMAT = "autospire-checkpoint-v4"
+MANIFEST_NAME = _MANIFEST = "checkpoint.json"
+WEIGHTS_NAME = _WEIGHTS = "model.pt"
+OPTIMIZER_NAME = _OPTIMIZER = "optimizer.pt"
+_ROUND_NAME = re.compile(r"round-(0|[1-9][0-9]*)")
+
+
+class CheckpointError(ValueError):
+    """Checkpoint metadata, compatibility, or tensor loading failed."""
+
+
+class CheckpointExistsError(CheckpointError):
+    """The requested round already has an entry."""
+
+
+class ExperimentLockedError(CheckpointError):
+    """Another trainer is operating on the experiment."""
+
+
+class ExperimentLock:
+    """Keep one trainer in control from startup through shutdown."""
+
+    def __init__(self, experiment_directory: Path) -> None:
+        self.directory = experiment_directory
+        self._descriptor: int | None = None
+
+    def __enter__(self) -> Self:
+        if self._descriptor is not None:
+            raise RuntimeError("The experiment lock is already held by this context")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        path = self.directory / "train.lock"
+        descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise CheckpointError(f"Experiment lock is not a regular file: {path}")
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise ExperimentLockedError(f"Another trainer holds the experiment lock: {path}") from error
+        except BaseException:
+            os.close(descriptor)
+            raise
+        self._descriptor = descriptor
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        if self._descriptor is not None:
+            os.close(self._descriptor)
+            self._descriptor = None
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointMetadata:
+    directory: Path
+    completed_rounds: int
+    model_configuration: JSONObject
+    vocabulary: JSONObject
+    optimizer_configuration: JSONObject
+    optimizer_updates: int
+    curriculum_state: JSONObject | None = None
+    online_policy_id: str | None = None
+    evaluated_round: int = 0
+    evaluation_receipts: JSONObject | None = None
+    format: str = _FORMAT
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedCheckpoint:
+    metadata: CheckpointMetadata
+    weights: dict[str, Tensor]
+    optimizer_state: dict[str, Tensor]
+
+
+def round_directory(checkpoints_directory: Path, completed_rounds: int) -> Path:
+    if type(completed_rounds) is not int or completed_rounds < 0:
+        raise CheckpointError("Checkpoint round must be a nonnegative integer")
+    return checkpoints_directory / f"round-{completed_rounds}"
+
+
+_round_directory = round_directory
+
+
+def _open_regular(path: Path) -> BinaryIO:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise CheckpointError(f"Checkpoint entry is not a regular file: {path}")
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def _write_arrays(path: Path, arrays: Mapping[str, Tensor]) -> None:
+    import torch
+
+    payload = {name: tensor.detach().cpu().contiguous() for name, tensor in arrays.items()}
+    with path.open("xb") as stream:
+        torch.save(payload, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _load_arrays(path: Path) -> dict[str, Tensor]:
+    import torch
+
+    try:
+        with _open_regular(path) as stream:
+            loaded = torch.load(stream, map_location="cpu", weights_only=True)
+    except CheckpointError:
+        raise
+    except Exception as error:
+        raise CheckpointError(f"Could not load checkpoint tensors: {path}") from error
+    if not isinstance(loaded, dict) or not all(
+        isinstance(name, str) and isinstance(value, torch.Tensor)
+        for name, value in loaded.items()
+    ):
+        raise CheckpointError(f"Invalid checkpoint tensor mapping: {path}")
+    return loaded
+
+
+@contextmanager
+def stage_checkpoint(directory: Path) -> Generator[Path]:
+    """Commit a new round by a single rename, keeping unfinished copies out of discovery."""
+    if os.path.lexists(directory):
+        raise CheckpointExistsError(f"Checkpoint already exists: {directory}")
+    stage = Path(tempfile.mkdtemp(prefix=".checkpoint-", dir=directory.parent))
+    try:
+        yield stage
+        _sync_directory(stage)
+        try:
+            os.replace(stage, directory)
+        except OSError as error:
+            if error.errno in (errno.EEXIST, errno.ENOTEMPTY):
+                raise CheckpointExistsError(f"Checkpoint already exists: {directory}") from error
+            raise
+        _sync_directory(directory.parent)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+
+
+def verify_checkpoint_compatibility(
+    metadata: CheckpointMetadata,
+    *,
+    model_configuration: JSONObject | None = None,
+    vocabulary: JSONObject | None = None,
+) -> None:
+    """Verify checkpoint format version compatibility."""
+    del model_configuration, vocabulary
+    if metadata.format != _FORMAT:
+        raise CheckpointError(
+            f"Checkpoint format mismatch (checkpoint={metadata.format!r}, expected={_FORMAT!r}): {metadata.directory}"
+        )
+
+
+def valid_checkpoint_values(value: Tensor, *, nonnegative: bool = False) -> bool:
+    """Check CPU checkpoint values in one reduction without allocating a tensor-sized mask."""
+    if not value.is_floating_point() or not value.numel():
+        return True
+    low, high = value.aminmax()
+    minimum = float(low.item())
+    return isfinite(minimum) and isfinite(float(high.item())) and (not nonnegative or minimum >= 0)
+
+
+def verify_checkpoint_tensors(
+    tensors: Mapping[str, Tensor], expected: Mapping[str, Tensor], *, prefix: str = "",
+) -> None:
+    """Check layout and values before PyTorch can copy a partial state or implicitly cast weights."""
+    for name, target in expected.items():
+        value = tensors.get(name)
+        if value is None:
+            raise CheckpointError(f"Missing checkpoint tensor {prefix}{name}")
+        if value.shape != target.shape or value.dtype != target.dtype:
+            raise CheckpointError(
+                f"Checkpoint tensor {prefix}{name} has {value.dtype} {tuple(value.shape)}, "
+                f"expected {target.dtype} {tuple(target.shape)}"
+            )
+        if not valid_checkpoint_values(value):
+            raise CheckpointError(f"Nonfinite checkpoint tensor {prefix}{name}")
+    if extra := tensors.keys() - expected.keys():
+        raise CheckpointError(f"Unexpected checkpoint tensor {prefix}{min(extra)}")
+
+
+def parse_checkpoint_metadata(directory: Path, completed_rounds: int, manifest: JSONValue) -> CheckpointMetadata:
+    def malformed() -> CheckpointError:
+        return CheckpointError(f"Invalid checkpoint metadata: {directory}")
+
+    if not isinstance(manifest, dict) or not isinstance(fmt := manifest.get("format"), str) or fmt != _FORMAT:
+        raise malformed()
+    declared_round = manifest.get("completed_rounds")
+    model_configuration = manifest.get("model")
+    vocabulary = manifest.get("vocabulary")
+    optimizer = manifest.get("optimizer")
+    if (
+        type(declared_round) is not int or declared_round != completed_rounds
+        or not isinstance(model_configuration, dict)
+        or not isinstance(vocabulary, dict)
+        or not isinstance(optimizer, dict)
+    ):
+        raise malformed()
+    optimizer_configuration = optimizer.get("configuration")
+    optimizer_updates = optimizer.get("updates")
+    if (
+        not isinstance(optimizer_configuration, dict)
+        or type(optimizer_updates) is not int or optimizer_updates < 0 or (completed_rounds == 0 and optimizer_updates > 0)
+    ):
+        raise malformed()
+    curriculum_state = None
+    if "curriculum_state" in manifest:
+        curriculum_state = manifest["curriculum_state"]
+        if not isinstance(curriculum_state, dict):
+            raise malformed()
+    online_policy_id = manifest.get("online_policy_id")
+    if online_policy_id is not None and (not isinstance(online_policy_id, str) or not online_policy_id):
+        raise malformed()
+    evaluated_round = manifest.get("evaluated_round", 0)
+    if type(evaluated_round) is not int or not 0 <= evaluated_round <= completed_rounds:
+        raise malformed()
+    receipts = manifest.get("evaluation_receipts")
+    if receipts is not None and not isinstance(receipts, dict):
+        raise malformed()
+    _validate_receipts(receipts, completed_rounds, evaluated_round, online_policy_id)
+    return CheckpointMetadata(
+        directory, completed_rounds, model_configuration, vocabulary,
+        optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, receipts,
+        format=fmt,
+    )
+
+
+def _manifest(metadata: CheckpointMetadata) -> JSONObject:
+    manifest: JSONObject = {
+        "format": _FORMAT,
+        "completed_rounds": metadata.completed_rounds,
+        "model": metadata.model_configuration,
+        "vocabulary": metadata.vocabulary,
+        "optimizer": {
+            "configuration": metadata.optimizer_configuration,
+            "updates": metadata.optimizer_updates,
+        },
+    }
+    if metadata.curriculum_state is not None:
+        manifest["curriculum_state"] = metadata.curriculum_state
+    if metadata.online_policy_id is not None:
+        manifest["online_policy_id"] = metadata.online_policy_id
+    if metadata.evaluated_round > 0:
+        manifest["evaluated_round"] = metadata.evaluated_round
+    if metadata.evaluation_receipts is not None:
+        manifest["evaluation_receipts"] = metadata.evaluation_receipts
+    return manifest
+
+
+def _validate_receipts(
+    receipts: JSONObject | None, completed: int, evaluated: int, policy_id: str | None,
+) -> None:
+    if receipts is None:
+        return
+    if evaluated == completed or policy_id is None or not receipts:
+        raise CheckpointError("Only a pending policy evaluation can carry receipts")
+    for report in receipts.values():
+        if (not isinstance(report, dict) or report.get("status") != "completed"
+                or report.get("policy_id") != policy_id or report.get("round") != completed):
+            raise CheckpointError("Evaluation receipt does not match the checkpoint policy and round")
+
+
+def _validate_progress(completed_rounds: int, curriculum_state: JSONObject | None, evaluated_round: int) -> None:
+    if curriculum_state is not None and not isinstance(curriculum_state, dict):
+        raise CheckpointError("Checkpoint curriculum state must be an object")
+    if type(evaluated_round) is not int or not 0 <= evaluated_round <= completed_rounds:
+        raise CheckpointError("Checkpoint evaluated round must be between zero and the completed round")
+
+
+def verify_checkpoint_progress_update(previous: CheckpointMetadata, updated: CheckpointMetadata) -> None:
+    """Only evaluation and curriculum may change for a published policy and round."""
+    if (
+        previous.completed_rounds != updated.completed_rounds
+        or previous.online_policy_id is None or previous.online_policy_id != updated.online_policy_id
+        or type(updated.optimizer_updates) is not int or previous.optimizer_updates != updated.optimizer_updates
+    ):
+        raise CheckpointError(f"Checkpoint round, policy ID or optimizer updates mismatch: {previous.directory}")
+    verify_checkpoint_compatibility(
+        previous, model_configuration=updated.model_configuration, vocabulary=updated.vocabulary,
+    )
+    if previous.optimizer_configuration != updated.optimizer_configuration:
+        raise CheckpointError(f"Checkpoint optimizer configuration mismatch: {previous.directory}")
+    _validate_progress(updated.completed_rounds, updated.curriculum_state, updated.evaluated_round)
+    _validate_receipts(
+        updated.evaluation_receipts, updated.completed_rounds, updated.evaluated_round, updated.online_policy_id,
+    )
+    if updated.evaluated_round < previous.evaluated_round:
+        raise CheckpointError(f"Checkpoint evaluated round cannot go backwards: {previous.directory}")
+
+
+def publish_progress(previous: CheckpointMetadata, updated: CheckpointMetadata) -> None:
+    verify_checkpoint_progress_update(previous, updated)
+    if not all((previous.directory / name).is_file(follow_symlinks=False) for name in (_WEIGHTS, _OPTIMIZER)):
+        raise CheckpointError(f"Missing checkpoint tensors: {previous.directory}")
+    write_json(previous.directory / _MANIFEST, _manifest(updated), durable=True, overwrite=True, sort_keys=True)
+
+
+def update_checkpoint_progress(
+    checkpoints_directory: Path, completed_rounds: int, *,
+    online_policy_id: str, optimizer_updates: int, curriculum_state: JSONObject | None, evaluated_round: int,
+    evaluation_receipts: JSONObject | None = None,
+) -> CheckpointMetadata:
+    """Commit evaluation and curriculum under the experiment lock without rewriting tensors."""
+    previous = read_checkpoint_metadata(checkpoints_directory, completed_rounds)
+    updated = replace(
+        previous, online_policy_id=online_policy_id, optimizer_updates=optimizer_updates,
+        curriculum_state=curriculum_state, evaluated_round=evaluated_round, evaluation_receipts=evaluation_receipts,
+    )
+    publish_progress(previous, updated)
+    return updated
+
+
+def save_checkpoint(
+    checkpoints_directory: Path,
+    completed_rounds: int,
+    *,
+    model_configuration: JSONObject,
+    vocabulary: JSONObject,
+    optimizer_configuration: JSONObject,
+    weights: Mapping[str, Tensor],
+    optimizer_state: Mapping[str, Tensor],
+    optimizer_updates: int = 0,
+    curriculum_state: JSONObject | None = None,
+    online_policy_id: str | None = None,
+    evaluated_round: int = 0,
+    evaluation_receipts: JSONObject | None = None,
+) -> CheckpointMetadata:
+    """Atomically publish one round directory (tensors first, manifest last) under the experiment lock."""
+    directory = _round_directory(checkpoints_directory, completed_rounds)
+    if not isinstance(model_configuration, dict) or not isinstance(vocabulary, dict):
+        raise CheckpointError("Checkpoint model configuration and vocabulary must be objects")
+    if not isinstance(optimizer_configuration, dict):
+        raise CheckpointError("Checkpoint optimizer configuration must be an object")
+    if type(optimizer_updates) is not int or optimizer_updates < 0 or (completed_rounds == 0 and optimizer_updates > 0):
+        raise CheckpointError("Checkpoint optimizer updates must be a non-negative integer (and zero at round 0)")
+    if online_policy_id is not None and (not isinstance(online_policy_id, str) or not online_policy_id):
+        raise CheckpointError("Invalid online policy identifier")
+    _validate_progress(completed_rounds, curriculum_state, evaluated_round)
+    _validate_receipts(evaluation_receipts, completed_rounds, evaluated_round, online_policy_id)
+    metadata = CheckpointMetadata(
+        directory, completed_rounds, model_configuration, vocabulary,
+        optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, evaluation_receipts,
+    )
+    checkpoints_directory.mkdir(parents=True, exist_ok=True)
+    with stage_checkpoint(directory) as stage:
+        _write_arrays(stage / _WEIGHTS, weights)
+        _write_arrays(stage / _OPTIMIZER, optimizer_state)
+        write_json(stage / _MANIFEST, _manifest(metadata), durable=True, overwrite=True, sort_keys=True)
+    return metadata
+
+
+def read_checkpoint_metadata(checkpoints_directory: Path, completed_rounds: int) -> CheckpointMetadata:
+    """Read and validate the manifest without opening PyTorch or the tensor files."""
+    directory = _round_directory(checkpoints_directory, completed_rounds)
+    try:
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            raise CheckpointError(f"Checkpoint is not a directory: {directory}")
+        with _open_regular(directory / _MANIFEST) as stream:
+            manifest = load_json(stream.read())
+    except (OSError, ValueError) as error:
+        raise CheckpointError(f"Could not read checkpoint manifest: {directory}") from error
+    return parse_checkpoint_metadata(directory, completed_rounds, manifest)
+
+
+def load_checkpoint_tensors(metadata: CheckpointMetadata) -> LoadedCheckpoint:
+    """Load tensors using already validated checkpoint metadata."""
+    return LoadedCheckpoint(
+        metadata,
+        _load_arrays(metadata.directory / _WEIGHTS),
+        _load_arrays(metadata.directory / _OPTIMIZER),
+    )
+
+
+def load_checkpoint(
+    checkpoints_directory: Path,
+    completed_rounds: int,
+    *,
+    model_configuration: JSONObject | None = None,
+    vocabulary: JSONObject | None = None,
+) -> LoadedCheckpoint:
+    metadata = read_checkpoint_metadata(checkpoints_directory, completed_rounds)
+    verify_checkpoint_compatibility(
+        metadata,
+        model_configuration=model_configuration,
+        vocabulary=vocabulary,
+    )
+    return load_checkpoint_tensors(metadata)
+
+
+def checkpoint_rounds(checkpoints_directory: Path) -> list[int]:
+    return [
+        int(match[1])
+        for entry in checkpoints_directory.iterdir()
+        if (match := _ROUND_NAME.fullmatch(entry.name)) is not None and entry.is_dir()
+    ]
+
+
+def prune_checkpoints(checkpoint: CheckpointMetadata, *, keep_rounds: Collection[int] = ()) -> None:
+    """Retire earlier checkpoints after durable publication, under the experiment lock."""
+    parent = checkpoint.directory.parent
+    protected = frozenset(keep_rounds)
+    earlier = [
+        round_index
+        for round_index in checkpoint_rounds(parent)
+        if round_index < checkpoint.completed_rounds and round_index not in protected
+    ]
+    for round_index in earlier:
+        shutil.rmtree(_round_directory(parent, round_index))
+    if earlier:
+        _sync_directory(parent)
+
+
+def load_latest_checkpoint(
+    checkpoints_directory: Path,
+    *,
+    model_configuration: JSONObject | None = None,
+    vocabulary: JSONObject | None = None,
+) -> LoadedCheckpoint | None:
+    """Recover the latest published round. Abandoned stages are ignored."""
+    try:
+        rounds = checkpoint_rounds(checkpoints_directory)
+    except FileNotFoundError:
+        return None
+    if not rounds:
+        return None
+    return load_checkpoint(
+        checkpoints_directory,
+        max(rounds),
+        model_configuration=model_configuration,
+        vocabulary=vocabulary,
+    )

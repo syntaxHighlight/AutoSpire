@@ -1,0 +1,128 @@
+"""Route B credit and phase weighting across full same-seed groups."""
+
+from dataclasses import dataclass, replace
+from math import sqrt
+
+import pytest
+
+from autospire.critic_inputs import CriticInputs
+from autospire.training.critic_credit import CriticCreditStep, policy_advantages
+from autospire.training.rloo_math import (
+    RLOOError,
+    RLOOOptions,
+    Rollout,
+    build_policy_advantages,
+    compute_policy_scales,
+    prepare_episodes,
+)
+
+
+@dataclass(frozen=True)
+class _Step:
+    has_choice: bool
+    targets: tuple[float, ...] = ()
+
+
+def _run(score: float) -> Rollout[_Step]:
+    return Rollout(
+        (_Step(True), _Step(False), _Step(True)),
+        score, (),
+        critic_inputs=tuple(CriticInputs(str(i), None, None, None, None, None) for i in range(3)),
+        critic_credit=(CriticCreditStep(0.0, False), CriticCreditStep(0.1, True, 1), CriticCreditStep(0.2, True, 1)),
+    )
+
+
+def test_training_defaults_keep_critic_active_with_independent_clipping() -> None:
+    options = RLOOOptions.from_config({"behaviorLogProbabilityTolerance": 1e-3})
+    assert options.critic_value_weight > 0
+    assert (options.max_grad_norm, options.critic_max_grad_norm, options.critic_trunk_grad_scale) == (3.0, 1.5, 0.5)
+    assert not options.difference_enabled
+
+
+def test_config_can_isolate_critic_trunk_gradient_without_disabling_head_updates() -> None:
+    options = RLOOOptions.from_config({
+        "behaviorLogProbabilityTolerance": 1e-3, "maxGradNorm": 2.0,
+        "criticMaxGradNorm": 0.75, "criticTrunkGradScale": 0.0,
+    })
+    assert options.critic_value_weight > 0
+    assert (options.max_grad_norm, options.critic_max_grad_norm, options.critic_trunk_grad_scale) == (2.0, 0.75, 0.0)
+
+
+def test_rloo_uses_peer_returns_and_true_remaining_progress_for_the_critic() -> None:
+    options = RLOOOptions(critic_value_weight=1.0)
+    group = (_run(0.2), _run(0.5), _run(0.9))
+    tie = (_run(0.4), _run(0.4))
+    episodes, ties, decisions = prepare_episodes((group, tie), (), options, debug_validation=False)
+    assert (ties, decisions) == (1, 10)
+    assert [e.advantage for e in episodes] == pytest.approx([-0.5, -0.05, 0.55, 0, 0])
+    assert episodes[1].critic is not None
+    assert episodes[1].critic.mc_targets == pytest.approx((0.5, 0.4, 0.3))
+    assert all(e.policy_signal and e.choices == (True, False, True) for e in episodes)
+    assert episodes[-1].critic is not None
+    assert episodes[-1].critic.mc_targets == pytest.approx((0.4, 0.3, 0.2))
+
+
+def test_tied_group_preserves_opposite_combat_signals_and_zero_noncombat_advantages() -> None:
+    options = RLOOOptions(critic_value_weight=1.0, advantage_norm_floor=0.01)
+    episodes, ties, _ = prepare_episodes(((_run(0.4), _run(0.4)),), (), options, debug_validation=False)
+    assert ties == 1
+    raw = {}
+    for episode, last_value in zip(episodes, (0.1, 0.3), strict=True):
+        data = episode.critic
+        assert data is not None
+        raw[episode.index] = policy_advantages(
+            data.credit, (0.8, 0.0, last_value), score=data.score,
+            combat_lambda=options.combat_lambda, rloo_advantage=episode.advantage,
+        )
+    scaled = build_policy_advantages(episodes, raw, options)
+    assert scaled[0][0] == scaled[1][0] == 0.0
+    assert (scaled[0][2], scaled[1][2]) == pytest.approx((1.0, -1.0))
+
+
+def test_phase_normalization_excludes_forced_steps_and_applies_floor_independently() -> None:
+    options = RLOOOptions(critic_value_weight=1, advantage_norm_floor=0.1)
+    episodes, ties, decisions = prepare_episodes(((_run(0.52), _run(0.5)),), (), options, debug_validation=False)
+    assert (ties, decisions) == (0, 4)
+    # The forced decisions have large magnitude but contribute to neither policy denominator.
+    raw = {0: (0.02, 10.0, 0.2), 1: (-0.02, 5.0, -0.4)}
+    scaled = build_policy_advantages(episodes, raw, options)
+    rms = sqrt((0.2 ** 2 + 0.4 ** 2) / 2)
+    assert scaled[0][0] == pytest.approx(0.2)
+    assert scaled[1][0] == pytest.approx(-0.2)
+    assert scaled[0][2] == pytest.approx(0.2 / rms)
+    assert scaled[1][2] == pytest.approx(-0.4 / rms)
+    scales = compute_policy_scales(episodes, options)
+    assert scales.combat_policy == scales.between_policy == 0.25
+    with pytest.raises(RLOOError, match="advantage per settled step"):
+        build_policy_advantages(episodes, {0: raw[0]}, options)
+
+
+def test_group_requires_a_finite_peer_for_leave_one_out_credit() -> None:
+    options = RLOOOptions(critic_value_weight=1)
+    for group in ((_run(0.5),), (_run(0.5), _run(float("nan")))):
+        with pytest.raises(RLOOError, match="at least two finite"):
+            prepare_episodes((group,), (), options, debug_validation=False)
+
+
+@pytest.mark.parametrize("entropy", [0.0, 1e-12])
+def test_zero_rloo_advantages_still_count_in_the_policy_denominators(entropy: float) -> None:
+    options = RLOOOptions(
+        critic_value_weight=1.0, advantage_norm_floor=0.01, combat_entropy_weight=entropy,
+        difference_weight=0.1,
+    )
+    # One run equals the mean of its two peers. Two more tie in a separate group.
+    group = (_run(0.25), _run(0.5), _run(0.75))
+    tie = tuple(replace(_run(0.5), steps=(_Step(True), _Step(False), _Step(False))) for _ in range(2))
+    # A discarded run can still supply successor targets, never policy decisions.
+    auxiliary = ((_Step(True, (1.0,)),),)
+    episodes, ties, decisions = prepare_episodes((group, tie), auxiliary, options, debug_validation=False)
+    assert ties == 1 and decisions == 8
+    raw = {e.index: (e.advantage, 0.0, combat) for e, combat in zip(episodes[:-1], (-0.1, 0, 0.1, 0, 0), strict=True)}
+    advantages = build_policy_advantages(episodes, raw, options)
+    assert advantages[0][0] == pytest.approx(-sqrt(5 / 2))
+    assert advantages[2][2] == pytest.approx(sqrt(3 / 2))
+    scales = compute_policy_scales(episodes, options)
+    assert scales.combat_policy == pytest.approx(0.5 / 3)
+    assert scales.between_policy == pytest.approx(0.5 / 5)
+    assert not any(episodes[-1].choices)
+    assert all(advantages[i][0] == 0 for i in (1, 3, 4))

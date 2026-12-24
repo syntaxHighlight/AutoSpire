@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import test from "node:test";
+import vm from "node:vm";
+
+const REPO_ROOT = resolve(import.meta.dirname, "../../..");
+const UI_HTML = readFileSync(resolve(REPO_ROOT, "src/autospire/training/dashboard_ui.html"), "utf-8");
+const DASHBOARD_CFG = JSON.parse(readFileSync(resolve(REPO_ROOT, "configs/dashboard.json"), "utf-8"));
+
+function loadUiSandbox() {
+  const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(UI_HTML);
+  assert.ok(scriptMatch, "Expected inline <script> in dashboard_ui.html");
+  const cssVars = {
+    "--text": "rgb(230, 234, 239)",
+    "--muted": "rgb(145, 153, 164)",
+    "--grid": "rgba(152, 159, 168, 0.13)",
+    "--border": "rgb(39, 45, 53)",
+    "--tooltip-bg": "rgba(11, 16, 21, 0.96)",
+    "--c-run-0": "rgb(56, 184, 246)",
+    "--c-run-1": "rgb(222, 161, 50)",
+    "--c-char-ironclad": "rgb(248, 126, 119)",
+    "--c-char-silent": "rgb(103, 195, 119)",
+    "--c-char-defect": "rgb(56, 184, 246)",
+    "--c-char-regent": "rgb(221, 167, 52)",
+    "--c-char-necrobinder": "rgb(187, 148, 244)",
+    "--c-char-fool": "rgb(0, 197, 186)",
+  };
+  const noopEl = () => ({
+    style: {},
+    classList: { add() {}, remove() {}, toggle() { return false; } },
+    addEventListener() {},
+    appendChild() {},
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    getBoundingClientRect() { return { width: 400, height: 300, left: 0, top: 0, bottom: 300 }; },
+    contains() { return false; },
+  });
+  const elements = new Map();
+  const document = {
+    documentElement: {
+      style: { setProperty() {} },
+      getAttribute() { return "dark"; },
+      setAttribute() {},
+    },
+    body: { style: {}, appendChild() {} },
+    createElement() { return noopEl(); },
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, noopEl());
+      return elements.get(id);
+    },
+    addEventListener() {},
+  };
+  const windowObj = {
+    matchMedia() { return { matches: false }; },
+    addEventListener() {},
+  };
+  const sandbox = {
+    window: windowObj,
+    document,
+    localStorage: { getItem() { return null; }, setItem() {} },
+    getComputedStyle(el) {
+      if (el === document.documentElement) {
+        return { getPropertyValue(k) { return cssVars[k] || ""; } };
+      }
+      return { color: el.style?.color || "" };
+    },
+    ResizeObserver: class { observe() {} },
+    requestAnimationFrame(fn) { return setTimeout(fn, 0); },
+    fetch: async (url) => ({
+      ok: true,
+      json: async () => (String(url).includes("/api/runs") ? { root: "", runs: [] } : DASHBOARD_CFG),
+    }),
+    console,
+    setInterval() { return 1; },
+    clearInterval() {},
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    scriptMatch[1] + "\n;globalThis.__test = { state, setConfig(c) { FORMAT_RULES = c.format_rules; CHARTS = []; } };",
+    sandbox,
+  );
+  return sandbox;
+}
+
+test("resolveCssColor emits ZRender-safe rgb/rgba strings and UI contains zero oklch", () => {
+  assert.equal(UI_HTML.includes("oklch("), false, "dashboard_ui.html must not contain oklch() colors");
+  const ctx = loadUiSandbox();
+  const solid = ctx.resolveCssColor("--c-run-0");
+  assert.match(solid, /^rgb\(\d+, \d+, \d+\)$/);
+  const wrapped = ctx.resolveCssColor("var(--c-char-ironclad)");
+  assert.match(wrapped, /^rgb\(\d+, \d+, \d+\)$/);
+  const translucent = ctx.resolveCssColor("--grid");
+  assert.match(translucent, /^rgba\(\d+, \d+, \d+, 0\.13\)$/);
+  assert.equal(ctx.resolveCssColor("#123456"), "#123456");
+});
+
+test("buildYAxis never clips real data or inverts min > max", () => {
+  const ctx = loadUiSandbox();
+  // Negative data on a y_min: 0 chart must not clip or invert
+  const axis0 = ctx.buildYAxis({ fmt: "num3", y_min: 0 }, "#888", "#333");
+  const lo0 = axis0.min({ min: -5, max: -2 });
+  const hi0 = axis0.max({ min: -5, max: -2 });
+  assert.ok(lo0 <= -5 && hi0 >= -2 && lo0 < hi0, `Got [${lo0}, ${hi0}]`);
+
+  // Data exceeding y_bounds [0, 1] must not clip
+  const axisPct = ctx.buildYAxis({ fmt: "pct", y_bounds: [0, 1] }, "#888", "#333");
+  const loP = axisPct.min({ min: 0.2, max: 1.4 });
+  const hiP = axisPct.max({ min: 0.2, max: 1.4 });
+  assert.ok(loP >= 0 && loP <= 0.2 && hiP >= 1.4, `Got [${loP}, ${hiP}]`);
+
+  // Normal [0, 1] data clamps padding to [0, 1]
+  const loN = axisPct.min({ min: 0.01, max: 0.99 });
+  const hiN = axisPct.max({ min: 0.01, max: 0.99 });
+  assert.equal(loN, 0);
+  assert.equal(hiN, 1);
+});
+
+test("makeEChartOption outputs zero oklch colors, explicit emphasis color, and multi-row legend on narrow width", () => {
+  const ctx = loadUiSandbox();
+  const series = ["铁甲战士", "静默猎手", "故障机器人", "储君", "亡灵契约师", "愚者"].map((ch, idx) => ({
+    label: ch,
+    xs: [1, 2, 3, 4, 5],
+    ys: [10 + idx, 12 + idx, 11 + idx, 14 + idx, 15 + idx],
+    color: `var(--c-char-ironclad)`,
+    points: true,
+  }));
+  const opt = ctx.makeEChartOption(
+    { id: "eval_char_floors", title: "留出评估分角色均层", fmt: "num1", smoothable: false },
+    series,
+    { containerWidth: 360 },
+  );
+  const serialized = JSON.stringify(opt);
+  assert.equal(serialized.includes("oklch("), false, "Option must not contain raw oklch() colors");
+  assert.equal(opt.legend.show, true);
+  assert.equal(opt.legend.type, "plain");
+  assert.equal(opt.legend.width, 268);
+  assert.ok(opt.grid.top >= 54, `Expected multi-row grid.top >= 54 for 360px width, got ${opt.grid.top}`);
+  for (const s of opt.series) {
+    assert.match(s.lineStyle.color, /^rgb/);
+    if (s.emphasis?.lineStyle) {
+      assert.match(s.emphasis.lineStyle.color, /^rgb/);
+    }
+  }
+});
+
+test("getEffectiveCharts applies format_rules to unknown metrics", () => {
+  const ctx = loadUiSandbox();
+  ctx.__test.setConfig(DASHBOARD_CFG);
+  ctx.__test.state.selected = ["run1"];
+  ctx.__test.state.seriesByRun = {
+    run1: {
+      round_metrics: {
+        "opt/custom_learning_rate": [1e-4, 2e-4],
+        "signal/custom_win_rate": [0.1, 0.2],
+      },
+    },
+  };
+  const charts = ctx.getEffectiveCharts();
+  const byKey = Object.fromEntries(charts.map((c) => [c.key, c]));
+  assert.equal(byKey["opt/custom_learning_rate"].fmt, "sci");
+  assert.equal(byKey["opt/custom_learning_rate"].smoothable, false);
+  assert.equal(byKey["signal/custom_win_rate"].fmt, "pct");
+  assert.deepEqual(byKey["signal/custom_win_rate"].y_bounds, [0, 1]);
+});

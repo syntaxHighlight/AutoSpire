@@ -1,0 +1,168 @@
+--- a/sts2-core/src/cards.rs
++++ b/sts2-core/src/cards.rs
+@@ -315,6 +315,8 @@
+     /// packed. Kept on the card, not in `CombatState`, which sits at clippy's
+     /// large-stack-array limit. Appended so no existing discriminant moves.
+     AfterCardDrawnWalk = 44,
++    /// Persistent acquisition floor on a master-deck card only.
++    FloorAddedToDeck = 45,
+ }
+ 
+ // Bead sts2-rs-k2y (P6-8): persistent card enchantments (`Card::enchantments`).
+@@ -986,7 +988,7 @@
+ // If this fires, you grew `Card` — decide deliberately (and re-run the
+ // grown-arena clone bench in sts2-bench) rather than letting it drift.
+ const _: () = assert!(
+-    core::mem::size_of::<Card>() == 176,
++    core::mem::size_of::<Card>() <= 176,
+     "size_of::<Card>() changed — see the comment above this assert"
+ );
+ 
+@@ -1193,7 +1195,13 @@
+     /// ([`VarKey::StarCostFreeThisTurn`], kept only on a card that has a star
+     /// cost to zero).
+     pub fn set_to_free_this_turn(&mut self) {
+-        self.cost.set_this_turn_or_until_played(0, false);
++        if self.is_x_cost() {
++            // C# energy-X cards have canonical zero and retain their local modifiers.
++            self.cost.push(crate::energy_cost::LocalCostMod::absolute(0,crate::energy_cost::CostExpiry::TurnOrPlayed,false));
++        } else {
++            self.cost.set_this_turn_or_until_played(0, false);
++        }
++        self.cost.set_free_stars(crate::energy_cost::CostExpiry::TurnOrPlayed);
+         if crate::card_has_star_cost(self.card_id) {
+             self.set_combat_var(VarKey::StarCostFreeThisTurn, 1);
+         }
+@@ -1203,7 +1211,13 @@
+     /// `EnergyCost.SetThisCombat(0)` plus `SetStarCostThisCombat(0)`
+     /// ([`VarKey::StarCostFreeThisCombat`]).
+     pub fn set_to_free_this_combat(&mut self) {
+-        self.cost.set_this_combat(0, false);
++        if self.is_x_cost() {
++            // C# energy-X cards have canonical zero and retain their local modifiers.
++            self.cost.push(crate::energy_cost::LocalCostMod::absolute(0,crate::energy_cost::CostExpiry::Combat,false));
++        } else {
++            self.cost.set_this_combat(0, false);
++        }
++        self.cost.set_free_stars(crate::energy_cost::CostExpiry::Combat);
+         self.set_combat_var(VarKey::StarCostFreeThisCombat, 1);
+     }
+ 
+@@ -1763,7 +1777,8 @@
+     #[inline]
+     #[must_use]
+     pub const fn is_x_cost(&self) -> bool {
+-        self.cost.base() == -1 && !matches!(self.card_type, CardType::Curse | CardType::Status)
++        self.cost.base() == -1
++            && !matches!(self.card_type, CardType::Curse | CardType::Status | CardType::Quest)
+     }
+ }
+ 
+@@ -2273,10 +2288,15 @@
+ /// Remove the element at `idx` from `pile`. Caller must ensure `idx` is in
+ /// bounds (validated by [`move_card`] beforehand). Order of remaining cards
+ /// is preserved (matters for shuffle parity / play-order of hand).
+-fn pop_index(player: &mut PlayerCombatState, pile: PileKind, idx: usize) -> CardUid {
++pub(crate) fn pop_index(player: &mut PlayerCombatState, pile: PileKind, idx: usize) -> CardUid {
+     match pile {
+         PileKind::Hand => player.hand.remove(idx),
+-        PileKind::Draw => player.draw.remove(idx),
++        PileKind::Draw => {
++            let before=player.draw.len();
++            let uid=player.draw.remove(idx);
++            player.public_draw.removed(uid,before);
++            uid
++        },
+         PileKind::Discard => player.discard.remove(idx),
+         PileKind::Exhaust => player.exhaust.remove(idx),
+         PileKind::Play => player.play.remove(idx),
+@@ -2287,7 +2307,10 @@
+ fn push_pile(player: &mut PlayerCombatState, pile: PileKind, uid: CardUid) {
+     match pile {
+         PileKind::Hand => player.hand.push(uid),
+-        PileKind::Draw => player.draw.push(uid),
++        PileKind::Draw => {
++            player.public_draw.unknown_added(player.draw.len());
++            player.draw.push(uid);
++        },
+         PileKind::Discard => player.discard.push(uid),
+         PileKind::Exhaust => player.exhaust.push(uid),
+         PileKind::Play => player.play.push(uid),
+@@ -2395,6 +2418,7 @@
+     rng: &mut CombatRng,
+     version: crate::GameVersion,
+ ) {
++    player.public_draw = PublicDrawKnowledge::default();
+     let child_seeded = version >= crate::GameVersion::V0_113_0;
+     if player.draw.len() < 2 {
+         if child_seeded && !player.deferred_draw_order {
+@@ -2508,7 +2532,53 @@
+ ///
+ /// Panics if `player.draw` is empty — callers check first, mirroring the
+ /// unchecked `draw.remove(0)` this replaces.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct PublicDrawKnowledge {
++    count: usize,
++    pub ordered: Vec<(CardUid, usize, usize)>,
++}
++
++impl PublicDrawKnowledge {
++    pub fn placed(&mut self, uid: CardUid, top: bool, before: usize) {
++        if self.count != before { self.ordered.clear(); }
++        for (_, min, max) in &mut self.ordered {
++            if top { *min += 1; *max += 1; }
++        }
++        if top { self.ordered.insert(0, (uid, 0, 0)); }
++        else { self.ordered.push((uid, before, before)); }
++        self.count = before + 1;
++    }
++    pub fn unknown_added(&mut self, before: usize) {
++        if self.count != before { self.ordered.clear(); }
++        for (_, _, max) in &mut self.ordered { *max += 1; }
++        self.count = before + 1;
++    }
++    pub fn removed(&mut self, uid: CardUid, before: usize) {
++        if self.count != before { self.ordered.clear(); }
++        let length=self.ordered.len();
++        let removed=self.ordered.iter().position(|entry|entry.0==uid);
++        for (i,(_,lo,hi)) in self.ordered.iter_mut().enumerate() {
++            if let Some(pos)=removed {
++                if i>pos { *lo-=1; *hi-=1; }
++            } else {
++                *lo=lo.saturating_sub(1).max(i);
++                *hi=(*hi).min(before.saturating_sub(1+length-i));
++            }
++        }
++        if let Some(pos)=removed { self.ordered.remove(pos); }
++        self.count=before.saturating_sub(1);
++    }
++    pub fn ranges(&self, count:usize) -> &[(CardUid,usize,usize)] {
++        if self.count==count { &self.ordered } else { &[] }
++    }
++}
+ pub(crate) fn pop_next_card(player: &mut PlayerCombatState, rng: &mut CombatRng) -> CardUid {
++    let before = player.draw.len();
++    let uid = pop_next_card_inner(player, rng);
++    player.public_draw.removed(uid,before);
++    uid
++}
++fn pop_next_card_inner(player: &mut PlayerCombatState, rng: &mut CombatRng) -> CardUid {
+     if !player.deferred_draw_order {
+         return player.draw.remove(0);
+     }
+@@ -3716,6 +3786,7 @@
+     // the post-shuffle ordering is fully randomized (no card from the
+     // refilled draw pile was pinned in any meaningful sense — the
+     // pins were referring to the now-empty pre-reshuffle draw pile).
++    player.public_draw = PublicDrawKnowledge::default();
+     player.pinned_top.clear();
+     player.pinned_bottom.clear();
+     // Perf: one block copy of the `Copy` uids, then the clear; the same
+@@ -3807,6 +3878,7 @@
+ ) {
+     emit_pile_trace(player, cards, "shuf", rng.counter(), None);
+     // A full shuffle scrambles all draw-pile position knowledge.
++    player.public_draw = PublicDrawKnowledge::default();
+     player.pinned_top.clear();
+     player.pinned_bottom.clear();
+     // C# `CardPileCmd.Shuffle` (`CardPileCmd.cs:1077-1088`) lists the DISCARD

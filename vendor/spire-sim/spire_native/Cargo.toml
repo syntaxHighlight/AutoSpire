@@ -1,0 +1,26 @@
+[package]
+name = "spire-native"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "spire_native"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+python = ["dep:pyo3", "dep:numpy"]
+
+[dependencies]
+sts2-core = { path = "../crates/sts2-core" }
+sts2-content = { path = "../crates/sts2-content" }
+serde.workspace = true
+serde_json.workspace = true
+ahash.workspace = true
+mimalloc.workspace = true
+parking_lot.workspace = true
+pyo3 = { workspace = true, optional = true }
+numpy = { workspace = true, optional = true }
+
+[build-dependencies]
+pyo3-build-config.workspace = true

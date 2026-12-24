@@ -1,0 +1,805 @@
+#![cfg_attr(not(feature = "python"), allow(dead_code))]
+//! Single-pass out-buffer packing kernels for static Actor CUDA Graph host slabs.
+//! Model layout and pinned memory ownership stay 100% in Python; Rust performs
+//! zero-intermediate-allocation integer/float scatter directly into caller buffers.
+
+use super::{batch::pack_csr_into, scene::CompiledGraph};
+
+pub const STATIC_SCENE_BUCKETS: &[usize] = &[32, 64, 128, 192, 256, 384, 512];
+
+pub fn scene_capacity(rows: usize) -> usize {
+    if rows == 0 {
+        return 0;
+    }
+    for &b in STATIC_SCENE_BUCKETS {
+        if rows <= b {
+            return b;
+        }
+    }
+    let bit_len = (usize::BITS - rows.leading_zeros()) as usize;
+    let q_mask = (1usize << (bit_len - 4)) - 1;
+    (rows + q_mask) & !q_mask
+}
+
+pub(crate) struct DynamicScene {
+    pub(crate) starts: Vec<usize>,
+    pub(crate) indices: Vec<i64>,
+    pub(crate) lengths: Vec<usize>,
+    pub(crate) weights: Vec<f32>,
+    pub(crate) sizes: Vec<usize>,
+    pub(crate) fold_spec: Option<(usize, usize, usize, usize, usize)>,
+    pub(crate) owner_spec: Option<(usize, usize, usize, usize, usize)>,
+    pub(crate) cold_spec: Option<(usize, usize, usize)>,
+    pub(crate) cold_kv_starts: Vec<usize>,
+}
+
+pub(crate) fn pack_dynamic_scene(graphs: &[(usize, &CompiledGraph)]) -> Option<DynamicScene> {
+    let mut starts = Vec::with_capacity(graphs.len() + 1);
+    starts.push(0usize);
+    let mut total_rows = 0usize;
+    let mut folds = Vec::new();
+    let mut owners = Vec::new();
+    let mut colds = Vec::new();
+    let mut max_tag: i32 = -1;
+
+    for &(size, g) in graphs {
+        let base = i64::try_from(total_rows).ok()?;
+        total_rows = total_rows.checked_add(size)?;
+        starts.push(total_rows);
+        if !g.fold_src.is_empty() {
+            folds.push((
+                g.fold_src.as_slice(),
+                g.fold_dst.as_slice(),
+                g.fold_type.as_slice(),
+                g.fold_mod.as_slice(),
+                base,
+            ));
+        }
+        if !g.tag_rows.is_empty() {
+            owners.push((
+                g.tag_rows.as_slice(),
+                g.tag_values.as_slice(),
+                g.tag_slots.as_slice(),
+                g.tag_mod.as_slice(),
+                base,
+            ));
+            if g.max_tag > max_tag {
+                max_tag = g.max_tag;
+            }
+        }
+        if !g.cold_piles.is_empty() {
+            colds.push((
+                g.cold_piles.as_slice(),
+                g.cold_lens.as_slice(),
+                g.cold_members.as_slice(),
+                base,
+            ));
+        }
+    }
+
+    let mut indices: Vec<i64> = Vec::new();
+    let mut lengths: Vec<usize> = Vec::new();
+    let mut weights: Vec<f32> = Vec::new();
+    let mut sizes: Vec<usize> = Vec::new();
+    let mut deg = vec![0u32; total_rows.max(1)];
+
+    // 1. Single-level leaf folds
+    let fold_spec = if !folds.is_empty() {
+        let f_cnt: usize = folds.iter().map(|p| p.0.len()).sum();
+        let src_col = lengths.len();
+        let src_start = indices.len();
+        indices.reserve(3 * f_cnt);
+        weights.reserve(2 * f_cnt);
+        for &(s, _, _, _, b) in &folds {
+            for &v in s {
+                let sv = i64::from(v) + b;
+                indices.push(sv);
+                deg[sv as usize] += 1;
+            }
+        }
+        lengths.push(f_cnt);
+        let tgt_col = lengths.len();
+        for &(_, t, _, _, b) in &folds {
+            for &v in t {
+                indices.push(i64::from(v) + b);
+            }
+        }
+        lengths.push(f_cnt);
+        let knd_col = lengths.len();
+        for &(_, _, k, _, _) in &folds {
+            for &v in k {
+                indices.push(i64::from(v));
+            }
+        }
+        lengths.push(f_cnt);
+        let pos_col = sizes.len();
+        for &(_, _, _, p, _) in &folds {
+            weights.extend_from_slice(p);
+        }
+        sizes.push(f_cnt);
+        let scale_col = sizes.len();
+        for idx in src_start..src_start + f_cnt {
+            let sv = indices[idx] as usize;
+            weights.push(1.0f32 / (deg[sv] as f32).sqrt());
+        }
+        for idx in src_start..src_start + f_cnt {
+            deg[indices[idx] as usize] = 0;
+        }
+        sizes.push(f_cnt);
+        Some((src_col, tgt_col, knd_col, pos_col, scale_col))
+    } else {
+        None
+    };
+
+    // 2. Typed & directed owner bindings
+    let owner_spec = if !owners.is_empty() {
+        let o_cnt: usize = owners.iter().map(|p| p.0.len()).sum();
+        indices.reserve(3 * o_cnt);
+        weights.reserve(o_cnt);
+        let row_col = lengths.len();
+        for &(tr, _, _, _, b) in &owners {
+            for &v in tr {
+                indices.push(i64::from(v) + b);
+            }
+        }
+        lengths.push(o_cnt);
+        let val_col = lengths.len();
+        for &(_, tv, _, _, _) in &owners {
+            for &v in tv {
+                indices.push(i64::from(v));
+            }
+        }
+        lengths.push(o_cnt);
+        let slot_col = lengths.len();
+        for &(_, _, ts, _, _) in &owners {
+            for &v in ts {
+                indices.push(i64::from(v));
+            }
+        }
+        lengths.push(o_cnt);
+        let pos_col = sizes.len();
+        for &(_, _, _, tp, _) in &owners {
+            weights.extend_from_slice(tp);
+        }
+        sizes.push(o_cnt);
+        Some((row_col, val_col, slot_col, pos_col, (max_tag + 1) as usize))
+    } else {
+        None
+    };
+
+    // 3. Cold-pile pooling groups
+    let mut cold_kv_starts = Vec::new();
+    let cold_spec = if !colds.is_empty() {
+        let g_cnt: usize = colds.iter().map(|p| p.0.len()).sum();
+        let m_cnt: usize = colds.iter().map(|p| p.2.len()).sum();
+        indices.reserve(m_cnt + g_cnt);
+        let members_col = lengths.len();
+        for &(_, _, members, b) in &colds {
+            for &v in members {
+                indices.push(i64::from(v) + b);
+            }
+        }
+        lengths.push(m_cnt);
+        let piles_col = lengths.len();
+        cold_kv_starts.reserve(g_cnt + 1);
+        cold_kv_starts.push(0usize);
+        let mut running = 0usize;
+        for &(piles, glens, _, _) in &colds {
+            for (&p, &gl) in piles.iter().zip(glens) {
+                indices.push(i64::from(p));
+                running += gl as usize;
+                cold_kv_starts.push(running);
+            }
+        }
+        lengths.push(g_cnt);
+        Some((members_col, piles_col, g_cnt))
+    } else {
+        None
+    };
+
+    Some(DynamicScene {
+        starts,
+        indices,
+        lengths,
+        weights,
+        sizes,
+        fold_spec,
+        owner_spec,
+        cold_spec,
+        cold_kv_starts,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pack_static_scene_into(
+    rows: usize,
+    f_cap: usize,
+    o_cap: usize,
+    owner_tags: i32,
+    cold_group_cap: usize,
+    cold_member_cap: usize,
+    graphs: &[(usize, &CompiledGraph)],
+    out_edges: &mut [i32],
+    out_weights: &mut [f32],
+) -> Option<bool> {
+    let mut total_rows = 0usize;
+    let mut folds = Vec::new();
+    let mut owners = Vec::new();
+    let mut colds = Vec::new();
+    let mut max_tag: i32 = -1;
+
+    for &(size, g) in graphs {
+        let base = i32::try_from(total_rows).ok()?;
+        total_rows = total_rows.checked_add(size)?;
+        if !g.fold_src.is_empty() {
+            folds.push((
+                g.fold_src.as_slice(),
+                g.fold_dst.as_slice(),
+                g.fold_type.as_slice(),
+                g.fold_mod.as_slice(),
+                base,
+            ));
+        }
+        if !g.tag_rows.is_empty() {
+            owners.push((
+                g.tag_rows.as_slice(),
+                g.tag_values.as_slice(),
+                g.tag_slots.as_slice(),
+                g.tag_mod.as_slice(),
+                base,
+            ));
+            if g.max_tag > max_tag {
+                max_tag = g.max_tag;
+            }
+        }
+        if !g.cold_piles.is_empty() {
+            colds.push((
+                g.cold_piles.as_slice(),
+                g.cold_lens.as_slice(),
+                g.cold_members.as_slice(),
+                base,
+            ));
+        }
+    }
+    if total_rows >= rows || max_tag >= owner_tags {
+        return Some(false);
+    }
+
+    let f_cnt: usize = folds.iter().map(|p| p.0.len()).sum();
+    if f_cnt > f_cap {
+        return Some(false);
+    }
+    let o_cnt: usize = owners.iter().map(|p| p.0.len()).sum();
+    if o_cnt > o_cap {
+        return Some(false);
+    }
+    let cg_cnt: usize = colds.iter().map(|p| p.0.len()).sum();
+    let cm_cnt: usize = colds.iter().map(|p| p.2.len()).sum();
+    if cg_cnt > cold_group_cap || cm_cnt > cold_member_cap {
+        return Some(false);
+    }
+
+    let need_i = 3 * f_cap + 3 * o_cap + cold_member_cap + cold_group_cap + (cold_group_cap + 1);
+    let need_f = 2 * f_cap + o_cap;
+    if out_edges.len() < need_i || out_weights.len() < need_f {
+        return Some(false);
+    }
+
+    out_edges[..need_i].fill(0);
+    out_weights[..need_f].fill(0.0);
+
+    let mut deg = vec![0u32; total_rows.max(1)];
+    let mut i_off = 0usize;
+    let mut f_off = 0usize;
+
+    // 1. Single-level leaf folds (3 int cols [src, tgt, kind], 2 float cols [pos_mod, 1/sqrt(deg[src])])
+    {
+        let src_off = i_off;
+        let tgt_off = i_off + f_cap;
+        let knd_off = i_off + 2 * f_cap;
+        let pos_off = f_off;
+        let deg_off = f_off + f_cap;
+        if !folds.is_empty() {
+            let mut cur = 0usize;
+            for &(s, t, k, p, b) in &folds {
+                for idx in 0..s.len() {
+                    let sv = s[idx] + b;
+                    out_edges[src_off + cur] = sv;
+                    out_edges[tgt_off + cur] = t[idx] + b;
+                    out_edges[knd_off + cur] = k[idx];
+                    out_weights[pos_off + cur] = p[idx];
+                    deg[sv as usize] += 1;
+                    cur += 1;
+                }
+            }
+            for idx in 0..cur {
+                let sv = out_edges[src_off + idx] as usize;
+                out_weights[deg_off + idx] = 1.0f32 / (deg[sv] as f32).sqrt();
+            }
+            for idx in 0..cur {
+                deg[out_edges[src_off + idx] as usize] = 0;
+            }
+        }
+        i_off += 3 * f_cap;
+        f_off += 2 * f_cap;
+    }
+
+    // 2. Typed & directed owner bindings (3 int cols [tag_rows, tag_vals, tag_slots], 1 float col [tag_pos_mod])
+    let o_row_off = i_off;
+    let o_val_off = i_off + o_cap;
+    let o_slot_off = i_off + 2 * o_cap;
+    let o_pos_off = f_off;
+    out_edges[o_row_off..o_row_off + o_cap].fill((rows - 1) as i32);
+    {
+        let mut cur = 0usize;
+        for &(tr, tv, ts, tp, b) in &owners {
+            for idx in 0..tr.len() {
+                out_edges[o_row_off + cur] = tr[idx] + b;
+                out_edges[o_val_off + cur] = tv[idx];
+                out_edges[o_slot_off + cur] = ts[idx];
+                out_weights[o_pos_off + cur] = tp[idx];
+                cur += 1;
+            }
+        }
+    }
+    // 3. Cold-pile pooling groups (3 int cols: members[cold_member_cap], pile_ids[cold_group_cap], kv_starts[cold_group_cap + 1])
+    i_off += 3 * o_cap;
+    let c_mem_off = i_off;
+    let c_pile_off = c_mem_off + cold_member_cap;
+    let c_start_off = c_pile_off + cold_group_cap;
+    let mut mem_cur = 0usize;
+    let mut grp_cur = 0usize;
+    out_edges[c_start_off] = 0;
+    for &(piles, glens, members, b) in &colds {
+        for &m in members {
+            out_edges[c_mem_off + mem_cur] = m + b;
+            mem_cur += 1;
+        }
+        for (&p, &gl) in piles.iter().zip(glens) {
+            out_edges[c_pile_off + grp_cur] = p;
+            let prev = out_edges[c_start_off + grp_cur];
+            out_edges[c_start_off + grp_cur + 1] = prev + gl;
+            grp_cur += 1;
+        }
+    }
+    let final_mem = mem_cur as i32;
+    out_edges[c_start_off + grp_cur + 1..c_start_off + cold_group_cap + 1].fill(final_mem);
+    let _ = f_off;
+    Some(true)
+}
+
+pub(crate) struct DirectActionItem<'a> {
+    pub operations: &'a [i32],
+    pub kinds: super::routes::ActionKinds<'a>,
+    pub key_start: i64,
+    pub key_stop: i64,
+    pub out_start: i64,
+    pub out_stop: i64,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pack_static_actions_direct_into(
+    items: &[DirectActionItem<'_>],
+    entity_offset: i64,
+    uniforms: &[f32],
+    batch: usize,
+    action_cap: usize,
+    operand_cap: usize,
+    out_pairs: &mut [i32],
+    out_arguments: &mut [i32],
+    out_starts: &mut [i32],
+    out_draws: &mut [f32],
+) -> Result<bool, &'static str> {
+    let count = items.len();
+    if count > batch
+        || uniforms.len() < count
+        || out_pairs.len() < action_cap * 4
+        || out_arguments.len() < operand_cap * 3
+        || out_starts.len() < batch + 1
+        || out_draws.len() < batch
+    {
+        return Ok(false);
+    }
+
+    let mut total_actions = 0usize;
+    let mut total_operands = 0usize;
+    for item in items {
+        let n_ops = item.operations.len();
+        total_actions += n_ops;
+        for (kind, &(owners, roles, values)) in item.kinds.iter().enumerate() {
+            if owners.len() != roles.len() || owners.len() != values.len() {
+                return Err("Mismatched action operand column lengths");
+            }
+            total_operands += owners.len();
+            for &o in owners {
+                if o < 0 || o as usize >= n_ops {
+                    return Err("Row reference outside local span");
+                }
+            }
+            match kind {
+                0 => {
+                    let start = item.out_start + entity_offset;
+                    let stop = item.out_stop;
+                    for &v in values {
+                        let Some(g) = start.checked_add(i64::from(v)) else {
+                            return Err("Row reference outside local span");
+                        };
+                        if start < 0 || v < 0 || g >= stop {
+                            return Err("Row reference outside local span");
+                        }
+                    }
+                }
+                1 => {
+                    let start = item.key_start;
+                    let stop = item.key_stop;
+                    for &v in values {
+                        let Some(g) = start.checked_add(i64::from(v)) else {
+                            return Err("Row reference outside local span");
+                        };
+                        if start < 0 || v < 0 || g >= stop {
+                            return Err("Row reference outside local span");
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if total_actions + batch - count > action_cap || total_operands > operand_cap {
+        return Ok(false);
+    }
+
+    out_pairs[..action_cap * 4].fill(0);
+    out_arguments[..operand_cap * 3].fill(0);
+    out_draws[..batch].fill(0.0);
+
+    out_starts[0] = 0;
+    let mut action_base = 0usize;
+    let mut op_cursor = 0usize;
+    let mut local_cursor = Vec::new();
+
+    for (i, item) in items.iter().enumerate() {
+        let n_ops = item.operations.len();
+        out_draws[i] = uniforms[i];
+        for (a, &op) in item.operations.iter().enumerate() {
+            let base = (action_base + a) * 4;
+            out_pairs[base] = op;
+            out_pairs[base + 1] = item.out_start as i32;
+        }
+        for &(owners, _, _) in &item.kinds {
+            for &o in owners {
+                out_pairs[(action_base + o as usize) * 4 + 3] += 1;
+            }
+        }
+        local_cursor.clear();
+        local_cursor.resize(n_ops, 0);
+        for (a, slot) in local_cursor.iter_mut().enumerate() {
+            let base = (action_base + a) * 4;
+            let cnt = out_pairs[base + 3] as usize;
+            out_pairs[base + 2] = op_cursor as i32;
+            *slot = op_cursor;
+            op_cursor += cnt;
+            out_pairs[base + 3] = op_cursor as i32;
+        }
+        for (kind, &(owners, roles, values)) in item.kinds.iter().enumerate() {
+            let kind_i32 = kind as i32;
+            let shift = match kind {
+                0 => item.out_start + entity_offset,
+                1 => item.key_start,
+                _ => 0,
+            };
+            for idx in 0..owners.len() {
+                let a = owners[idx] as usize;
+                let pos = local_cursor[a] * 3;
+                local_cursor[a] += 1;
+                out_arguments[pos] = kind_i32;
+                out_arguments[pos + 1] = roles[idx];
+                out_arguments[pos + 2] = (i64::from(values[idx]) + shift) as i32;
+            }
+        }
+        action_base += n_ops;
+        out_starts[i + 1] = action_base as i32;
+    }
+
+    for (j, dst) in out_starts[count + 1..batch + 1].iter_mut().enumerate() {
+        *dst = (total_actions + 1 + j) as i32;
+    }
+    Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pack_static_entities_and_gathers_into(
+    parts: &[(&[u32], &[u32], Option<&[f32]>)],
+    plan_gather: &[i32],
+    output_spans: &[(i32, i32)],
+    total_entity_rows: i32,
+    static_rows: i32,
+    out_indices: &mut [i32],
+    out_offsets: &mut [i32],
+    out_weights: &mut [f32],
+    out_gather: &mut [i32],
+    out_visible: &mut [i32],
+) -> bool {
+    if out_gather.len() < plan_gather.len() {
+        return false;
+    }
+
+    // Gathers
+    out_gather.fill(0);
+    let threshold_cold = 1 + total_entity_rows;
+    let shift_cold = static_rows - total_entity_rows;
+    for (dst, &src) in out_gather[..plan_gather.len()].iter_mut().zip(plan_gather) {
+        *dst = if src >= threshold_cold {
+            src + shift_cold
+        } else {
+            src
+        };
+    }
+    out_visible.fill(0);
+    let mut cursor = 0usize;
+    for &(start, stop) in output_spans {
+        let length = (stop - start) as usize;
+        if cursor + length > out_visible.len() {
+            return false;
+        }
+        for k in 0..length {
+            out_visible[cursor + k] = start + (k as i32);
+        }
+        cursor += length;
+    }
+
+    // Entity CSR
+    let Some((row, term)) = pack_csr_into(parts, |v| v as i32, out_offsets, out_indices, out_weights) else {
+        return false;
+    };
+    out_offsets[row..].fill(term as i32);
+    true
+}
+
+pub(crate) fn scene_gather_vec(
+    spans: &[(usize, usize, usize, Option<&[i32]>, usize, usize)],
+    slots: usize,
+    length: usize,
+) -> Result<Vec<i32>, usize> {
+    let mut output = vec![0i32; length];
+    let mut rest = output.as_mut_slice();
+    for (index, &(readout, start, stop, rows, cold_start, cold_count)) in spans.iter().enumerate() {
+        let count = match rows {
+            Some(r) => r.len(),
+            None => stop.saturating_sub(start),
+        };
+        let Some((part, tail)) = rest.split_at_mut_checked(1 + slots + count + cold_count) else {
+            return Err(index + 1);
+        };
+        rest = tail;
+        part[0] = 0;
+        for i in 0..slots {
+            part[1 + i] = (readout + i) as i32;
+        }
+        if start > stop {
+            return Err(index + 1);
+        }
+        let span_len = stop - start;
+        match rows {
+            None => {
+                for i in 0..count {
+                    part[1 + slots + i] = (start + i) as i32;
+                }
+            }
+            Some(r) => {
+                for (i, &local_i32) in r.iter().enumerate() {
+                    let local = local_i32 as usize;
+                    if local >= span_len {
+                        return Err(index + 1);
+                    }
+                    part[1 + slots + i] = (start + local) as i32;
+                }
+            }
+        }
+        for i in 0..cold_count {
+            part[1 + slots + count + i] = (cold_start + i) as i32;
+        }
+    }
+    if rest.is_empty() {
+        Ok(output)
+    } else {
+        Err(spans.len() + 1)
+    }
+}
+
+pub(crate) struct CriticAnchorIndices {
+    pub(crate) visible_gather: Vec<i32>,
+    pub(crate) visible_starts: Vec<i32>,
+    pub(crate) enemy_indices: Vec<i32>,
+    pub(crate) room_visible_src: Vec<i32>,
+    pub(crate) room_order: Vec<i32>,
+    pub(crate) hidden_rooms: Vec<(usize, Vec<i32>)>,
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn plan_critic_anchors_indices(
+    output_spans: &[(i32, i32)],
+    entity_offset: i32,
+    entries: &[(
+        Option<&[u32]>,
+        i32,
+        Option<&[u32]>,
+        i32,
+        Option<&[i32]>,
+    )],
+) -> Result<CriticAnchorIndices, &'static str> {
+    if output_spans.len() != entries.len() {
+        return Err("Mismatched output_spans and critic anchor entries");
+    }
+    let n = output_spans.len();
+    let mut visible_starts = Vec::with_capacity(n + 1);
+    visible_starts.push(0i32);
+    let mut total_visible = 0i32;
+    for &(start, stop) in output_spans {
+        let len = stop - start - entity_offset + 1;
+        if len < 1 {
+            return Err("Invalid critic output span length");
+        }
+        total_visible += len;
+        visible_starts.push(total_visible);
+    }
+    let mut visible_gather = Vec::with_capacity(total_visible as usize);
+    for (i, &(start, _)) in output_spans.iter().enumerate() {
+        let len = visible_starts[i + 1] - visible_starts[i];
+        visible_gather.push(start);
+        let base = start + entity_offset;
+        for k in 0..(len - 1) {
+            visible_gather.push(base + k);
+        }
+    }
+
+    let mut enemy_indices = Vec::new();
+    let mut raw_room_sources = Vec::new();
+    let mut hidden_rooms: Vec<(usize, Vec<i32>)> = Vec::new();
+
+    for (i, &(enemy_rows, enemy_off, map_rows, map_off, positions)) in entries.iter().enumerate() {
+        let base = visible_starts[i] + 1;
+        if let Some(erows) = enemy_rows {
+            enemy_indices.reserve(erows.len());
+            if let Some(pos) = positions {
+                for &row in erows {
+                    let native = (row as i32) + enemy_off;
+                    let p = *pos.get(native as usize).ok_or("Enemy row out of range")?;
+                    if p < 0 {
+                        return Err("Missing visible enemy anchor");
+                    }
+                    enemy_indices.push(base + p);
+                }
+            } else {
+                for &row in erows {
+                    enemy_indices.push(base + enemy_off + (row as i32));
+                }
+            }
+        }
+        if let Some(mrows) = map_rows {
+            raw_room_sources.reserve(mrows.len());
+            let mut hidden = Vec::new();
+            if let Some(pos) = positions {
+                for &row in mrows {
+                    let native = (row as i32) + map_off;
+                    let p = *pos.get(native as usize).ok_or("Map node row out of range")?;
+                    if p >= 0 {
+                        raw_room_sources.push(base + p);
+                    } else {
+                        raw_room_sources.push(-1);
+                        hidden.push(native);
+                    }
+                }
+            } else {
+                for &row in mrows {
+                    raw_room_sources.push(base + map_off + (row as i32));
+                }
+            }
+            if !hidden.is_empty() {
+                hidden_rooms.push((i, hidden));
+            }
+        }
+    }
+
+    let (room_visible_src, room_order) = if hidden_rooms.is_empty() {
+        (raw_room_sources, Vec::new())
+    } else {
+        let vis_count = raw_room_sources.iter().filter(|&&s| s >= 0).count();
+        let mut visible = Vec::with_capacity(vis_count);
+        let mut order = if vis_count > 0 {
+            vec![0i32; raw_room_sources.len()]
+        } else {
+            Vec::new()
+        };
+        let mut v_cur = 0i32;
+        let mut h_cur = vis_count as i32;
+        for (idx, &src) in raw_room_sources.iter().enumerate() {
+            if src >= 0 {
+                visible.push(src);
+                if vis_count > 0 {
+                    order[idx] = v_cur;
+                    v_cur += 1;
+                }
+            } else if vis_count > 0 {
+                order[idx] = h_cur;
+                h_cur += 1;
+            }
+        }
+        (visible, order)
+    };
+
+    Ok(CriticAnchorIndices {
+        visible_gather,
+        visible_starts,
+        enemy_indices,
+        room_visible_src,
+        room_order,
+        hidden_rooms,
+    })
+}
+
+pub(crate) fn plan_successor_gather_vec(
+    specs: &[(i32, i32, &[i32], &[i32])],
+    pool_offsets: [i32; 4],
+    zero_idx: i32,
+    capacity: usize,
+) -> Result<Vec<i32>, &'static str> {
+    let mut gather = vec![zero_idx; capacity];
+    let mut out_cursor = 0usize;
+    for &(lo, hi, kinds, locals) in specs {
+        if hi < lo || kinds.len() != locals.len() {
+            return Err("Invalid successor gather spec");
+        }
+        let n_base = (hi - lo) as usize;
+        if out_cursor + n_base + kinds.len() > capacity {
+            return Err("Successor gather capacity exceeded");
+        }
+        for k in 0..n_base {
+            gather[out_cursor + k] = lo + (k as i32);
+        }
+        out_cursor += n_base;
+        for (&kind, &local) in kinds.iter().zip(locals) {
+            let k_idx = kind as usize;
+            if k_idx >= 4 {
+                return Err("Invalid successor extra kind");
+            }
+            gather[out_cursor] = pool_offsets[k_idx] + local;
+            out_cursor += 1;
+        }
+    }
+    Ok(gather)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_gather_vec_basic() {
+        let custom = [2i32, 0];
+        let out = scene_gather_vec(&[(1, 5, 8, None, 11, 0), (3, 8, 11, Some(&custom), 11, 2)], 2, 13).unwrap();
+        assert_eq!(out, vec![0, 1, 2, 5, 6, 7, 0, 3, 4, 10, 8, 11, 12]);
+    }
+
+    #[test]
+    fn plan_critic_anchors_and_successor_gather_basic() {
+        let pos = [0, 1, -1, 2];
+        let erows = [0u32];
+        let mrows = [0u32, 1u32];
+        let out = plan_critic_anchors_indices(
+            &[(0, 6)],
+            3,
+            &[(Some(&erows), 1, Some(&mrows), 2, Some(&pos))],
+        )
+        .unwrap();
+        assert_eq!(out.visible_starts, vec![0, 4]);
+        assert_eq!(out.visible_gather, vec![0, 3, 4, 5]);
+        assert_eq!(out.enemy_indices, vec![2]);
+        assert_eq!(out.room_visible_src, vec![3]);
+        assert_eq!(out.room_order, vec![1, 0]);
+        assert_eq!(out.hidden_rooms, vec![(0, vec![2])]);
+
+        let g = plan_successor_gather_vec(&[(0, 3, &[1, 2], &[0, 1])], [0, 10, 20, 30], 99, 6).unwrap();
+        assert_eq!(g, vec![0, 1, 2, 10, 21, 99]);
+    }
+}

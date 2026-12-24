@@ -1,0 +1,27 @@
+{
+  "rounds": 4,
+  "groupsPerRound": 1,
+  "groupSize": 4,
+  "rolloutConcurrency": 2,
+  "rolloutBatchWaitMilliseconds": 2,
+  "rolloutBatchWorkLimit": 65536,
+  "onlineMaximumInFlight": 16,
+  "trainingSeed": 20261121,
+  "learningRate": 0.0003,
+  "differenceWeight": 0.5,
+  "behaviorLogProbabilityTolerance": 0.005,
+  "engine": {
+    "fork": "vendor/spire-sim",
+    "character": "Ironclad",
+    "ascension": 0,
+    "decisionBudget": 1500,
+    "timeoutSeconds": 120
+  },
+  "evaluation": {
+    "everyRounds": 2,
+    "seeds": [
+      "EVAL01",
+      "EVAL02"
+    ]
+  }
+}

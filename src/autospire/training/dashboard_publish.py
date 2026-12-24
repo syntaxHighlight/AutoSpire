@@ -1,0 +1,200 @@
+"""S3/R2 dashboard snapshot publisher for live training runs and archived benchmarks."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from autospire.storage import S3Backend, StorageError, dashboard_run_key
+from autospire.training import DASHBOARD_EVENT_TYPES
+from autospire.training.run_metrics import RunCache
+
+
+def publish_benchmark_snapshot(backend: S3Backend, name: str, directory: Path) -> None:
+    """Publish a compact dashboard snapshot for an archived benchmark directory."""
+    source = directory / "events.jsonl"
+    if not source.is_file():
+        source = directory / "benchmark.json"
+    if not source.is_file():
+        return
+    key = dashboard_run_key("bench", name)
+    cache = RunCache(run_id=key, path=source)
+    if not cache.refresh():
+        return
+    now = time.time()
+    summary = cache.summary_payload(now)
+    summary["name"] = f"bench/{name}"
+    summary["path"] = backend.target(f"bench/{name}")
+    series = cache.series_payload(max_points=None)
+    backend.upload_json(series, f"dashboard/runs/{key}.json.gz", gzip_compress=True)
+    backend.upload_json(summary, f"dashboard/meta/{key}.json")
+
+
+class DashboardPublisher:
+    """Non-blocking background publisher that mirrors compact columnar dashboard snapshots to S3/R2."""
+
+    def __init__(
+        self,
+        backend: S3Backend,
+        experiment: str,
+        run_id: str,
+        directory: Path,
+        *,
+        display_path: str | None = None,
+        every_rounds: int = 32,
+        debounce_seconds: float = 2.0,
+        seed_existing: bool = True,
+    ) -> None:
+        self.backend = backend
+        self.experiment = experiment
+        self.run_id = run_id
+        self.key = dashboard_run_key(experiment) if experiment else dashboard_run_key("", run_id)
+        self.directory = directory
+        self.display_path = display_path
+        self.every_rounds = max(0, int(every_rounds))
+        self.debounce_seconds = max(0.0, float(debounce_seconds))
+        self.seed_existing = seed_existing
+        self._lock = threading.Lock()
+        self._wakeup = threading.Event()
+        self._stop = False
+        self._dirty = False
+        self._force = False
+        self._force_deadline: float | None = None
+        self._force_first_at: float | None = None
+        self._last_published_stamp: tuple[int, int, int, tuple[tuple[str, tuple[int, int, int]], ...]] | None = None
+        self._thread: threading.Thread | None = None
+        self._cache: RunCache | None = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._loop, name="dashboard-publisher", daemon=True)
+        self._thread.start()
+
+    def notify_event(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind not in DASHBOARD_EVENT_TYPES:
+            return
+        if kind == "rloo_round_committed":
+            step = event.get("round")
+            if self.every_rounds > 0 and type(step) is int and step > 0 and step % self.every_rounds == 0:
+                self.notify(force=False)
+        else:
+            self.notify(force=True)
+
+    def notify(self, *, force: bool = False) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._dirty = True
+            if force:
+                self._force = True
+                if self.debounce_seconds > 0.0:
+                    if self._force_first_at is None:
+                        self._force_first_at = now
+                    self._force_deadline = min(
+                        now + self.debounce_seconds,
+                        self._force_first_at + self.debounce_seconds * 5.0,
+                    )
+                else:
+                    self._force_deadline = now
+        self._wakeup.set()
+
+    def close(self) -> None:
+        with self._lock:
+            self._stop = True
+            self._dirty = True
+            self._force = True
+            self._force_deadline = None
+            self._force_first_at = None
+        self._wakeup.set()
+        if self._thread is not None:
+            self._thread.join(timeout=60.0)
+            self._thread = None
+        else:
+            self._publish_once()
+
+    def _loop(self) -> None:
+        while True:
+            self._wakeup.clear()
+            with self._lock:
+                stopping = self._stop
+                dirty = self._dirty
+                force = self._force
+                force_deadline = self._force_deadline
+            now = time.monotonic()
+            should_publish = False
+            wait_timeout: float | None = None
+            if stopping:
+                should_publish = dirty
+            elif not dirty:
+                wait_timeout = None
+            elif force:
+                if force_deadline is None or now >= force_deadline:
+                    should_publish = True
+                else:
+                    wait_timeout = max(0.01, force_deadline - now)
+            else:
+                should_publish = True
+
+            if not should_publish:
+                if stopping:
+                    return
+                self._wakeup.wait(timeout=wait_timeout)
+                continue
+
+            with self._lock:
+                self._dirty = False
+                self._force = False
+                self._force_deadline = None
+                self._force_first_at = None
+            try:
+                self._publish_once()
+            except (OSError, StorageError, ValueError) as error:
+                print(f"[storage] dashboard snapshot upload failed: {error}", file=sys.stderr, flush=True)
+            if stopping:
+                return
+
+    def _publish_once(self) -> None:
+        events_path = self.directory / "events.jsonl"
+        if not events_path.is_file():
+            return
+        if self._cache is None:
+            cache = RunCache(run_id=self.key, path=events_path)
+            run_key = f"dashboard/runs/{self.key}.json.gz"
+            if self.seed_existing and self.experiment and (raw_gz := self.backend.read_bytes_optional(run_key)) is not None:
+                prior_meta: Any = None
+                meta_key = f"dashboard/meta/{self.key}.json"
+                raw_meta = self.backend.read_bytes_optional(meta_key)
+                try:
+                    prior_series = json.loads(gzip.decompress(raw_gz).decode("utf-8"))
+                    if raw_meta is not None:
+                        prior_meta = json.loads(raw_meta.decode("utf-8"))
+                    if isinstance(prior_series, dict):
+                        cache.seed_from_snapshot(prior_series, prior_meta if isinstance(prior_meta, dict) else None)
+                except (ValueError, KeyError, gzip.BadGzipFile, EOFError):
+                    pass
+            self._cache = cache
+        if not self._cache.refresh():
+            return
+        stamp = (
+            self._cache.dev,
+            self._cache.ino,
+            self._cache.offset,
+            tuple(sorted(self._cache.archive_stats.items())),
+        )
+        if stamp == self._last_published_stamp:
+            return
+        now = time.time()
+        summary = self._cache.summary_payload(now)
+        summary["name"] = self.experiment or self.run_id
+        summary["experiment"] = self.experiment
+        summary["path"] = self.display_path or self.backend.target(f"experiments/{self.experiment}/runs/{self.run_id}")
+        series = self._cache.series_payload(max_points=None)
+        self.backend.upload_json(series, f"dashboard/runs/{self.key}.json.gz", gzip_compress=True)
+        self.backend.upload_json(summary, f"dashboard/meta/{self.key}.json")
+        self._last_published_stamp = stamp

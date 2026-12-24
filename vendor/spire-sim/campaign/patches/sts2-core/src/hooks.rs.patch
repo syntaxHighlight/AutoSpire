@@ -1,0 +1,82 @@
+--- a/sts2-core/src/hooks.rs
++++ b/sts2-core/src/hooks.rs
+@@ -9079,6 +9079,10 @@
+             // trials, FrogKnight cs=15 vs rs=14). `round_no()` is still 1 here
+             // (the round increment runs later in the enemy-turn-end phase).
+             // Player-owned Plating (NeutronAegis) and Colossus tick normally.
++            if state.game_version >= crate::GameVersion::V0_114_0 && power.kind == PowerKind::Plating
++                && owner_of_listener(state, listener) == Some(CreatureRef::Player) {
++                return None;
++            }
+             let enemy_plating = power.kind == PowerKind::Plating
+                 && owner_of_listener(state, listener).map(creature_ref_side) == Some(Side::Enemy);
+             if enemy_plating
+@@ -9113,7 +9117,7 @@
+     };
+     let power = state.powers.get_by_id(uid.0)?;
+     match power.kind {
+-        PowerKind::Unmovable => {
++        PowerKind::Unmovable | PowerKind::Sloth => {
+             let owner = owner_of_listener(state, listener)?;
+             if creature_ref_side(owner) != ctx.side {
+                 return None;
+@@ -10046,7 +10050,12 @@
+             // skips: no enemy turn runs before it, yet C# still ticks at its
+             // start (act23 Necrobinder:1006). Tick here for exactly that turn;
+             // the next enemy turn end covers the following one as usual.
+-            if ctx.side != Side::Player || !state.combat_log.taking_extra_turn {
++            let should_tick = if state.game_version >= crate::GameVersion::V0_114_0 {
++                state.turn_number() > 1
++            } else {
++                state.combat_log.taking_extra_turn
++            };
++            if ctx.side != Side::Player || !should_tick {
+                 return None;
+             }
+             if owner_of_listener(state, listener) != Some(CreatureRef::Player) {
+@@ -10823,6 +10832,7 @@
+     }
+     // `cardSource: null`: Unsettling Lamp ignores it (random-loadout
+     // Ironclad v0.111.0 seed 1117).
++    state.relics.record_public_flash(crate::RelicKind::HandDrill, state.round);
+     crate::card_effects::apply_power_to_creature_cardless(
+         state,
+         ctx.broken,
+@@ -13932,7 +13942,7 @@
+ 
+ /// [`modify_block`] before its single floor: the additive total and the
+ /// composed multiplier.
+-fn modify_block_parts(state: &CombatState, base_block: i32, ctx: &BlockCtx) -> (i32, DamageMul) {
++pub fn modify_block_parts(state: &CombatState, base_block: i32, ctx: &BlockCtx) -> (i32, DamageMul) {
+     // Single-pass listener fold (additive sum + multiplicative compose are
+     // independent accumulators). Walks `iter_power_listeners` /
+     // `iter_relic_listeners` once each instead of twice (the prior
+@@ -15457,6 +15467,7 @@
+ /// dispatcher is a provable no-op (nothing to arm, disarm, or grant) and
+ /// returns immediately. See [`MODIFY_DAMAGE_ADDITIVE_KINDS`] on drift safety.
+ const BEFORE_CARD_PLAYED_POWERS_KINDS: crate::PowerKindSet = crate::PowerKindSet::from_kinds(&[
++    PowerKind::Sloth,
+     PowerKind::DanseMacabre,
+     PowerKind::SpiritOfAsh,
+     PowerKind::Veilpiercer,
+@@ -15854,6 +15865,12 @@
+             continue;
+         }
+         match kind {
++            PowerKind::Sloth => {
++                // BeforeCardPlayed belongs to the acquired power instance, including replays.
++                if let Some(power) = state.powers.get_mut_by_id(uid.0) {
++                    power.counter += 1;
++                }
++            }
+             PowerKind::DanseMacabre => {
+                 let cost = match card_uid {
+                     Some(cuid)
+@@ -20296,6 +20313,7 @@
+ /// [`collect_before_side_turn_start`]'s power walk. See
+ /// [`MODIFY_DAMAGE_ADDITIVE_KINDS`] on drift safety.
+ const BEFORE_SIDE_TURN_START_KINDS: crate::PowerKindSet = crate::PowerKindSet::from_kinds(&[
++    PowerKind::Sloth,
+     PowerKind::Aggression,
+     PowerKind::HardenedShell,
+     PowerKind::Plating,

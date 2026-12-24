@@ -1,0 +1,2 @@
+model: models/scene-l8-d256-l4.yaml
+training: training/rloo-32x4-l4.yaml

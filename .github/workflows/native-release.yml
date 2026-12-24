@@ -1,0 +1,108 @@
+name: Build Prebuilt Native Extension
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "vendor/spire-sim/**"
+      - ".python-version"
+      - ".github/workflows/native-release.yml"
+
+concurrency:
+  group: native-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-x86_64:
+    # Built on Ubuntu 22.04 (glibc 2.35) for forward compatibility across 22.04, 24.04, Colab, and AutoDL.
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo and spire-sim upstream
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            vendor/spire-sim/target/campaign-upstream
+          key: native-release-2204-${{ hashFiles('vendor/spire-sim/campaign/Cargo.lock', 'vendor/spire-sim/tools/**') }}
+          restore-keys: |
+            native-release-2204-
+
+      - name: Install pinned CPython 3.14t
+        run: |
+          uv python install "$(cat .python-version)"
+          uv venv --python "$(cat .python-version)" .venv-native
+
+      - name: Build and verify native extension
+        id: build
+        run: |
+          py="$PWD/.venv-native/bin/python"
+          env -u PYTHON_GIL "$py" vendor/spire-sim/tools/build_campaign.py --python "$py"
+          key=$("$py" vendor/spire-sim/tools/build_campaign.py --print-portable-key)
+          echo "key=${key}" >> "$GITHUB_OUTPUT"
+          PYTHONPATH="$PWD/vendor/spire-sim/target/campaign/release" "$py" -c 'import _spire_native; print("loaded:", _spire_native.__file__)'
+
+      - name: Package tarball and checksum
+        env:
+          ASSET_KEY: ${{ steps.build.outputs.key }}
+        run: |
+          mkdir -p dist
+          tar -C vendor/spire-sim/target/campaign/release -czf "dist/${ASSET_KEY}.tar.gz" libspire_native.so _spire_native.so
+          (cd dist && sha256sum "${ASSET_KEY}.tar.gz" > "${ASSET_KEY}.tar.gz.sha256")
+          ls -lh dist/
+
+      - name: Publish to rolling release and prune old assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ASSET_KEY: ${{ steps.build.outputs.key }}
+          RELEASE_TAG: native-prebuilt
+        run: |
+          if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release create "${RELEASE_TAG}" \
+              --title "Prebuilt Native Extensions (linux/x86_64)" \
+              --notes "Rolling prebuilt libspire_native.so artifacts built on Ubuntu 22.04 (glibc 2.35+) for pinned CPython 3.14t."
+          fi
+          gh release upload "${RELEASE_TAG}" \
+            "dist/${ASSET_KEY}.tar.gz" \
+            "dist/${ASSET_KEY}.tar.gz.sha256" \
+            --clobber
+
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          tag = os.environ["RELEASE_TAG"]
+          keep = 5
+          raw = subprocess.check_output(["gh", "release", "view", tag, "--json", "assets"], text=True)
+          assets = json.loads(raw).get("assets", [])
+          tarballs = sorted(
+              [a for a in assets if a["name"].endswith(".tar.gz")],
+              key=lambda a: a.get("updatedAt", ""),
+              reverse=True,
+          )
+          keep_names = set()
+          for a in tarballs[:keep]:
+              keep_names.add(a["name"])
+              keep_names.add(a["name"] + ".sha256")
+          for a in assets:
+              if a["name"] not in keep_names:
+                  print("Pruning old asset:", a["name"])
+                  subprocess.run(["gh", "release", "delete-asset", tag, a["name"], "-y"], check=True)
+          PY

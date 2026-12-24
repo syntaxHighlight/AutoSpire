@@ -1,0 +1,9 @@
+--- a/sts2-content/src/cards/colorless/whistle.rs
++++ b/sts2-content/src/cards/colorless/whistle.rs
+@@ -24,5 +24,6 @@
+             }
+         }
+     }
++    state.combat_log.public_enemy_memory.whistled.insert(t);
+     EffectResult::Resolved
+ }

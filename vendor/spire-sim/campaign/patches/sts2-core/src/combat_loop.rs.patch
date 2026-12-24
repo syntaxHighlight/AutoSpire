@@ -1,0 +1,330 @@
+--- a/sts2-core/src/combat_loop.rs
++++ b/sts2-core/src/combat_loop.rs
+@@ -447,6 +447,15 @@
+ ///     creature-back-references; the relationship is stored in the
+ ///     `enemy_uids` `SmallVec` only.
+ pub fn start_combat(state: &mut CombatState) -> StepResult {
++    start_combat_internal(state, false)
++}
++
++/// Run entry with a created roster awaiting each monster's AfterAddedToRoom callback.
++pub fn start_combat_with_pending_spawn_buffs(state: &mut CombatState) -> StepResult {
++    start_combat_internal(state, true)
++}
++
++fn start_combat_internal(state: &mut CombatState, pending_spawn_buffs: bool) -> StepResult {
+     // Step 1: combat-end short-circuit. If a previous step already
+     // resolved combat (e.g. all enemies dead before start_combat is
+     // called — defensive only; the canonical caller invokes us with
+@@ -562,14 +571,22 @@
+     let dread = state.dominion.is_some();
+     let dread_marks = dread.then(|| crate::dread::enemy_power_marks(state));
+     ringing_triangle_after_room_entered_v0113(state);
+-    if let Some(marks) = dread_marks {
++    let early_room_entry = dread || pending_spawn_buffs;
++    if early_room_entry {
+         let _ = crate::relic_effects::dispatch_before_combat_start_where(
+             state,
+             crate::dread::is_room_entry_relic,
+         );
++    }
++    if let Some(marks) = dread_marks {
+         crate::dread::after_room_entered_enemies(state, &marks);
+         crate::dread::after_room_entered_player(state);
+     }
++    if pending_spawn_buffs {
++        for uid in state.enemy_uids.clone() {
++            state.apply_creature_spawn_buffs(uid);
++        }
++    }
+     hooks::dispatch_before_combat_start(state, &CombatLifecycleCtx::default());
+     // VitalSpark (Infested Prism) `BeforeCombatStart`: taint every player Skill
+     // card (bead `…wb8lk.4`). Dedicated pass because the generic
+@@ -594,7 +611,7 @@
+     // listener bodies registered by `sts2-content`'s P7 pool beads.
+     // Both must fire so future retrofits (bead `sts2-rs-01o`) light up.
+     let _ = crate::relic_effects::dispatch_before_combat_start_where(state, |id| {
+-        !dread || !crate::dread::is_room_entry_relic(id)
++        !early_room_entry || !crate::dread::is_room_entry_relic(id)
+     });
+     // Co-op: every teammate's own combat start, seated — their deck shuffle,
+     // fresh log and orb slots, then their relics' `BeforeCombatStart`.
+@@ -786,6 +803,18 @@
+     // use `reset_per_turn` so the combat-wide
+     // `unblocked_damage_received_this_combat` counter (consumed by
+     // TearAsunder's `CalculatedHits`) survives the turn boundary.
++    let log = &mut state.combat_log;
++    let count = log.unblocked_damage_received_this_combat;
++    let public = &mut log.public_counts;
++    public.hits_last_player_turn = public.unblocked_total - public.unblocked_at_player_start;
++    public.unblocked_at_player_start = public.unblocked_total;
++    public.unblocked_at_side_start = public.unblocked_total;
++    public.hp_losses_at_side_start = count;
++    public.draw_at_side_start = state.cards_drawn;
++    public.started = [0; 6];
++    public.finished = [0; 6];
++    public.auto_finished = 0;
++    public.doom = 0;
+     //
+     // A live Feral keeps last turn's `zeroCostAttacksPlayed` through the
+     // hand draw: `FeralPower.AfterSideTurnStart` resets it only after
+@@ -1324,7 +1353,11 @@
+     if already_fired {
+         return true;
+     }
+-    if state.coop.seat_run.is_some() {
++    // The v0.114.0 CardSelectCmd direct ICardSelector branch waits on
++    // GetSelectedCards without SignalPlayerChoiceBegun. SetupPlayerTurn is
++    // still blocked, so StartTurn cannot run AfterSideTurnStart until the
++    // selector returns. The unmodified UI branch signals before opening.
++    if state.direct_card_selector || state.coop.seat_run.is_some() {
+         return false;
+     }
+     if !state.is_over {
+@@ -1600,6 +1633,12 @@
+         );
+     }
+     // The count is final: v0.107.1 Pollinous Core's `AfterModifyingHandDraw`.
++    // The native hand-draw modifier flashes after all passive modifications.
++    if state.round > 1 && state.relics.owns(crate::RelicKind::Pocketwatch)
++        && state.combat_log.card_plays_finished_last_player_turn <= 3
++    {
++        state.relics.record_public_flash(crate::RelicKind::Pocketwatch, state.round);
++    }
+     crate::relic_effects::pendulum::pollinous_core_after_modifying_hand_draw_v0107(state);
+     hooks::draw_cards_next_turn_after_modifying_hand_draw_v0113(state);
+     // Card-side `BeforeHandDraw`: Bolas / ThrummingHatchet return themselves
+@@ -1983,6 +2022,10 @@
+ /// DemonForm / PrepTime / CreativeAi). Skips the folded `AfterPlayerTurnStart`
+ /// kinds (those are dispatched in the cluster). Bead `sts2-rs-o0rz3`.
+ fn fire_after_side_turn_start(state: &mut CombatState) {
++    state.relics.public_side_start_round = Some(state.round);
++    if state.turn_number() >= 3 && state.relics.owns(crate::RelicKind::PaelsFlesh) && state.relics.public_flash_counts(crate::RelicKind::PaelsFlesh, state.round).0 == 0 {
++        state.relics.record_public_flash(crate::RelicKind::PaelsFlesh, state.round);
++    }
+     // `FeralPower.AfterSideTurnStart` (FeralPower.cs:68-77): the owner's
+     // side starting its turn resets `zeroCostAttacksPlayed`, after the hand
+     // draw (see `reset_seat_for_turn`). Loadout Defect v0.111.0 5618: a
+@@ -5358,6 +5401,14 @@
+ 
+     // Step 2: set side to Enemy.
+     state.side = Side::Enemy;
++    let public = &mut state.combat_log.public_counts;
++    public.unblocked_at_side_start = public.unblocked_total;
++    public.hp_losses_at_side_start = state.combat_log.unblocked_damage_received_this_combat;
++    public.draw_at_side_start = state.cards_drawn;
++    public.started = [0; 6];
++    public.finished = [0; 6];
++    public.auto_finished = 0;
++    public.doom = 0;
+     // C# `HappenedThisTurn` (CombatHistoryEntry.cs:62-75) also matches
+     // `CurrentSide`, so the enemy turn starts a fresh Status count for
+     // `IterationPower.AfterCardDrawn` (IterationPower.cs:22-23): a Status
+@@ -5641,6 +5692,12 @@
+     // Perf 2026-11-18: a plain push loop instead of `filter_map().collect()`
+     // (the generic `extend` path cost more than the walk). Same entries,
+     // same order.
++    crate::monster_ai::observe_public_boundary(state);
++    // Battle Friend performs a legal empty move; Rust has no effect to dispatch for it.
++    let idle=state.enemy_uids.iter().copied().filter(|uid|
++        crate::creature_by_id(&state.creatures,uid.0).is_some_and(|enemy|
++            enemy.current_hp>0 && enemy.monster_id.0=="BattleFriendV2" && enemy.intent.is_none())).collect::<Vec<_>>();
++    for uid in idle {crate::monster_ai::observe_enemy_acting(state,uid);}
+     let mut acting_enemies: smallvec::SmallVec<[(CreatureUid, Option<Intent>); 8]> =
+         smallvec::SmallVec::new();
+     for uid in &state.enemy_uids {
+@@ -5718,6 +5775,8 @@
+             })
+             .collect();
+         for idx in reviving_indices {
++            let uid = CreatureUid(state.creatures[idx].id);
++            crate::monster_ai::observe_enemy_acting(state, uid);
+             let c = &mut state.creatures[idx];
+             c.current_hp = c.max_hp;
+             // C#'s `REVIVE_MOVE` is a `SetMoveImmediate`: never logged
+@@ -5776,6 +5835,7 @@
+         smallvec::SmallVec::new()
+     };
+     for uid in adaptable_corpse_uids {
++        crate::monster_ai::observe_enemy_acting(state, uid);
+         if let Some(handler) = crate::enemy_death_effects::lookup(crate::PowerKind::Adaptable) {
+             handler(state, uid);
+         }
+@@ -5879,6 +5939,8 @@
+             continue;
+         }
+         let intent = live.map_or(snapshot_intent, |c| c.intent);
++        crate::monster_ai::observe_enemy_acting(state, enemy_uid);
++        let live = crate::creature_by_id(&state.creatures, enemy_uid.0);
+         // The move that is about to run: C# marks THAT `MoveState` performed
+         // (MoveState.cs:57), even if a stun replaces the machine's current
+         // state while it runs.
+@@ -6915,6 +6977,7 @@
+     let revive = (max_hp.saturating_mul(30) / 100).max(1).min(max_hp);
+     state.creatures[idx].current_hp = revive;
+     state.player.current_hp = revive;
++    crate::relic_effects::meat_on_the_bone::current_hp_changed(state);
+     // `OnUse` heals through `CreatureCmd.Heal`, whose `AfterCurrentHpChanged`
+     // lets Red Skull re-probe its 50% threshold (as LizardTail's revive does).
+     if crate::relic_effects::helpers::player_owns_relic(state, crate::RelicKind::RedSkull) {
+@@ -7664,6 +7727,9 @@
+     // the post-block step above. Consumed by TearAsunder `CalculatedHits`
+     // and Spite `LostHpThisTurn`.
+     let actual_hp_lost = hp_before_loss - state.player.current_hp;
++    if actual_hp_lost > 0 {
++        crate::relic_effects::meat_on_the_bone::current_hp_changed(state);
++    }
+     // Forensics only — see `damage_trace`. The enemy-side twin lives at the
+     // `damage::apply_damage_with_final_impl` chokepoint; the player has its
+     // own pipeline, so it needs its own row or a player-HP desync traces
+@@ -8133,6 +8199,7 @@
+ }
+ 
+ pub fn enemy_turn_end(state: &mut CombatState) -> StepResult {
++    crate::monster_ai::promote_enemy_memory(state);
+     // Step 1: combat-end short-circuit.
+     if state.is_over {
+         return if state.player_won {
+@@ -8231,6 +8298,7 @@
+     // Python int (unbounded) so the saturation is purely defensive at
+     // this pin.
+     state.round = state.round.saturating_add(1);
++    crate::monster_ai::observe_public_boundary(state);
+     // C# `PlayerCombatState.IncrementTurnNumber` runs at the same switch
+     // (CombatManager.cs): Emotion Chip's "last turn" moves along.
+     crate::relic_effects::emotion_chip::on_player_turn_number_increment(state);
+@@ -10347,6 +10415,7 @@
+     //   1 initial + 1 OneTwoPunch + 1 EchoForm = 3 hits).
+     read_trick_shot_result_arrow(state, card_uid);
+     let extra_plays = generate_extra_play_count(state, card_uid, target_uid);
++    state.combat_log.event_log.observe_play_start(card_uid,extra_plays,target_uid);
+ 
+     // Bead `sts2-rs-replay-choice` (subsumed by the unconditional inline-choice
+     // resolution below): a card whose `OnPlay` opens a player choice must have
+@@ -11196,6 +11265,7 @@
+         return;
+     }
+     if state.remove_card_from_piles(uid) {
++        state.player.public_draw.placed(uid,true,state.player.draw.len());
+         state.player.draw.insert(0, uid);
+         cards::pin_top(&mut state.player, uid);
+     }
+@@ -11262,7 +11332,8 @@
+     // above before the effect dispatch).
+     // C# `CardPlayFinished`: this iteration's block gains now count as an
+     // earlier `CardPlay` for Unmovable.
+-    state.combat_log.retire_unmovable_play(card_uid);
++    state.combat_log.event_log.observe_play_finish(card_uid,card.card_id,state.round,state.side,state.turn_number());
++                state.combat_log.retire_unmovable_play(card_uid);
+     state.combat_log.player_card_plays_this_combat = state
+         .combat_log
+         .player_card_plays_this_combat
+@@ -11497,6 +11568,7 @@
+                     // `CardPlayFinished`). GoldAxe is the sole reader of this counter.
+                     // C# `CardPlayFinished`: this iteration's block gains now count as an
+                     // earlier `CardPlay` for Unmovable.
++                    state.combat_log.event_log.observe_play_finish(card_uid, card.card_id, state.round, state.side, state.turn_number());
+                     state.combat_log.retire_unmovable_play(card_uid);
+                     state.combat_log.player_card_plays_this_combat = state
+                         .combat_log
+@@ -11664,6 +11736,7 @@
+     // Combat-end short-circuit: if a replay killed the last enemy,
+     // stop replaying to avoid `apply_damage` on an empty board.
+     for i in first_replay..fin.extra_plays.max(0) {
++        state.combat_log.event_log.observe_play_start(card_uid,fin.extra_plays-i-1,fin.target_uid);
+         // v0.111.0: the play loop breaks at the top of an iteration once combat
+         // is over or ending (decomp CardModel.cs:1898). No-op before v0.111.0.
+         if multi_play_stops_v0111(state) {
+@@ -12072,6 +12145,7 @@
+         if is_shining_strike {
+             if let Some(pos) = state.player.play.iter().position(|&u| u == card_uid) {
+                 state.player.play.remove(pos);
++                state.player.public_draw.placed(card_uid,true,state.player.draw.len());
+                 state.player.draw.insert(0, card_uid);
+                 // C# `CardPileCmd.Add(this, PileType.Draw, Top)` — a literal
+                 // physical insert at draw-top, same class as Headbutt/
+@@ -12107,6 +12181,7 @@
+             }
+             if let Some(pos) = state.player.play.iter().position(|&u| u == card_uid) {
+                 state.player.play.remove(pos);
++                state.player.public_draw.placed(card_uid,true,state.player.draw.len());
+                 state.player.draw.insert(0, card_uid);
+                 // `(PileType.Draw, CardPilePosition.Top)` is a definite-position
+                 // insert — pin it so a PIMC re-shuffle preserves the known top
+@@ -12365,6 +12440,7 @@
+             }
+             if let Some(pos) = state.player.play.iter().position(|&u| u == uid) {
+                 state.player.play.remove(pos);
++                state.player.public_draw.placed(uid,true,state.player.draw.len());
+                 state.player.draw.insert(0, uid);
+                 // Pin so a subsequent PIMC re-shuffle doesn't scramble the
+                 // known top card. Bead `sts2-rs-09x5n`.
+@@ -12638,7 +12714,7 @@
+     // v0.107.1: a Catastrophe'd Rend under Void Form carried 2, so
+     // Intimidating Helmet granted 4 block).
+     stamp_out_of_hand_energy_value(state, uid);
+-    state.player.draw.remove(pos);
++    crate::cards::pop_index(&mut state.player, crate::cards::PileKind::Draw, pos);
+     state.player.play.push(uid);
+     resolve_auto_played_card(state, uid, force_exhaust);
+     true
+@@ -13359,6 +13435,7 @@
+     card_type: crate::cards::CardType,
+     card_idx: usize,
+ ) {
++    state.combat_log.public_counts.auto_finished += 1;
+     let idx = card_type.index();
+     state.player.cards_played_this_turn[idx] =
+         state.player.cards_played_this_turn[idx].saturating_add(1);
+@@ -14056,6 +14133,7 @@
+         (extra + echo_extra).max(0)
+     };
+ 
++    state.combat_log.event_log.observe_play_start(top_uid,auto_extra_plays,target_uid);
+     if !skip_dispatch {
+         let _ = crate::card_effects::dispatch_for_auto_played_card(
+             state,
+@@ -14531,7 +14609,8 @@
+             // records no `CardPlayFinished`), so they stay excluded.
+             // C# `CardPlayFinished`: this iteration's block gains now count as an
+             // earlier `CardPlay` for Unmovable.
+-            state.combat_log.retire_unmovable_play(top_uid);
++            state.combat_log.event_log.observe_play_finish(top_uid,state.cards[top_idx].card_id,state.round,state.side,state.turn_number());
++                state.combat_log.retire_unmovable_play(top_uid);
+             state.combat_log.player_card_plays_this_combat = state
+                 .combat_log
+                 .player_card_plays_this_combat
+@@ -14709,6 +14788,7 @@
+     // 0 when `skip_dispatch`, so the guard is belt-and-suspenders.
+     if !skip_dispatch {
+         for i in first_replay..extra_plays {
++            state.combat_log.event_log.observe_play_start(top_uid,extra_plays-i-1,target_uid);
+             if replay_loop_owner_dead(state) {
+                 break;
+             }
+@@ -14937,6 +15017,7 @@
+             // (`play_card` ShiningStrike branch).
+             if let Some(pos) = state.player.play.iter().position(|&u| u == top_uid) {
+                 state.player.play.remove(pos);
++                state.player.public_draw.placed(top_uid,true,state.player.draw.len());
+                 state.player.draw.insert(0, top_uid);
+                 // Definite-position insert, same class as the hand-play
+                 // ShiningStrike branch — pin top-of-draw. Bead `sts2-rs-09x5n`.
+@@ -15032,6 +15113,7 @@
+                 }
+                 if let Some(pos) = state.player.play.iter().position(|&u| u == top_uid) {
+                     state.player.play.remove(pos);
++                    state.player.public_draw.placed(top_uid,true,state.player.draw.len());
+                     state.player.draw.insert(0, top_uid);
+                     // Definite-position insert — pin it. Bead `sts2-rs-09x5n`.
+                     cards::pin_top(&mut state.player, top_uid);
+@@ -15148,7 +15230,8 @@
+     crate::enchantment_hooks::dispatch_on_card_played(state, top_uid);
+     // C# `CardPlayFinished`: this iteration's block gains now count as an
+     // earlier `CardPlay` for Unmovable.
+-    state.combat_log.retire_unmovable_play(top_uid);
++    state.combat_log.event_log.observe_play_finish(top_uid,state.cards[top_idx].card_id,state.round,state.side,state.turn_number());
++                state.combat_log.retire_unmovable_play(top_uid);
+     state.combat_log.player_card_plays_this_combat = state
+         .combat_log
+         .player_card_plays_this_combat

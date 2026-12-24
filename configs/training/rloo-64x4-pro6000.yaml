@@ -1,0 +1,11 @@
+# 六角色共用策略训练配置（RTX PRO 6000 96G / 9950X3D：每轮 64 组 × 4 局 = 256 局）
+extends: base.yaml
+
+groupsPerRound: 64
+ppoEpochs: 2
+targetKl: 0.015
+rolloutConcurrency: 192
+rolloutBatchWaitMilliseconds: 2
+rolloutBatchWorkLimit: 131072
+onlineMaximumInFlight: 192
+learningRate: 0.00040

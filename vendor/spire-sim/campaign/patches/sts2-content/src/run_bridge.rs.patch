@@ -1,0 +1,79 @@
+--- a/sts2-content/src/run_bridge.rs
++++ b/sts2-content/src/run_bridge.rs
+@@ -275,8 +275,16 @@
+ /// (C# `Creature.SetUniqueMonsterHpValue`), which is the stream the combat
+ /// carries forward for a mid-fight summon's HP.
+ pub fn spawn_roster(
++    state: &mut CombatState,
++    roster: &[(MonsterKind, MonsterSpawnArgs, i32)],
++) -> SmallVec<[CreatureUid; 8]> {
++    spawn_roster_with_buffs(state, roster, true)
++}
++
++fn spawn_roster_with_buffs(
+     state: &mut CombatState,
+     roster: &[(MonsterKind, MonsterSpawnArgs, i32)],
++    apply_buffs: bool,
+ ) -> SmallVec<[CreatureUid; 8]> {
+     let n = roster.len();
+     let mut uids: SmallVec<[CreatureUid; 8]> = SmallVec::with_capacity(n);
+@@ -311,8 +319,10 @@
+     if state.player.creature_uid.is_none() {
+         let _ = state.init_player_creature();
+     }
+-    for &uid in &uids {
+-        state.apply_creature_spawn_buffs(uid);
++    if apply_buffs {
++        for &uid in &uids {
++            state.apply_creature_spawn_buffs(uid);
++        }
+     }
+     // C# `PunchConstruct.AfterAddedToRoom` (PunchConstruct.cs:71-79): after
+     // its Artifact, a PunchOff construct drops `StartingHpReduction` current
+@@ -412,6 +422,7 @@
+         // ToughEnemies / DeadlyEnemies part of its level set (GH #1347).
+         ascension: rs.combat_ascension(),
+         // The run's game build rides into combat beside ascension (GH #787).
++        direct_card_selector: rs.direct_card_selector,
+         game_version: rs.game_version,
+         // So does its game mode (GH #1346).
+         game_mode: rs.game_mode,
+@@ -464,7 +475,13 @@
+     // by identity, not by its (possibly combat-upgraded) state.
+     let first_uid = u32::try_from(state.cards.len() + 1).expect("cards arena fits in u32");
+     for card in rs.master_deck.iter().rev() {
+-        let _ = state.add_card_to_draw_pile(*card);
++        // Serialization metadata belongs to the master card, not its combat copy.
++        let mut combat_card = *card;
++        if combat_card.combat_var(sts2_core::cards::VarKey::FloorAddedToDeck) != 0 {
++            combat_card.combat_vars = card.combat_vars.iter()
++                .filter(|(key, _)| *key != sts2_core::cards::VarKey::FloorAddedToDeck).collect();
++        }
++        let _ = state.add_card_to_draw_pile(combat_card);
+     }
+     state.deck_link = Some(sts2_core::DeckLink {
+         first_uid,
+@@ -557,7 +574,9 @@
+     state.act_index = rs.act_index;
+     state.total_floor = u16::try_from(rs.csharp_total_floor().max(0)).unwrap_or(u16::MAX);
+ 
+-    spawn_roster(&mut state, roster);
++    // CombatRoom.StartCombat enters the room before CombatManager invokes AfterAddedToRoom.
++    let defer_spawn_buffs = state.game_version >= sts2_core::GameVersion::V0_114_0;
++    spawn_roster_with_buffs(&mut state, roster, !defer_spawn_buffs);
+     // Slot model before anything can summon (see the doc comment). Inert for
+     // an empty `member_slots`; every shipped roster is already slot-ascending,
+     // so this only informs a later add.
+@@ -608,7 +627,11 @@
+     // reads it.
+     state.combat_log.dread_weak_encounter = encounter_is_weak && state.dominion.is_some();
+ 
+-    let _ = sts2_core::combat_loop::start_combat(&mut state);
++    if defer_spawn_buffs {
++        sts2_core::combat_loop::start_combat_with_pending_spawn_buffs(&mut state);
++    } else {
++        sts2_core::combat_loop::start_combat(&mut state);
++    }
+     // v0.113.0 Wuppy: its `BeforeCombatStart` summon (inside `start_combat`)
+     // gives the pet a placeholder max HP, because the relic's saved `MaxHp`
+     // is run state the combat does not carry; set the real one here

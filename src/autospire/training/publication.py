@@ -1,0 +1,333 @@
+"""Publish committed learner state and track local and mirror acknowledgements separately."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import sys
+import threading
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
+from time import perf_counter
+from typing import TYPE_CHECKING, Protocol
+
+from autospire.training._support import Emit, PolicyVersion, _training_optimizer_state
+from autospire.training.checkpoint import (
+    CheckpointMetadata,
+    prune_checkpoints,
+    save_checkpoint,
+    update_checkpoint_progress,
+)
+from autospire.training.checkpoint_store import save_configuration
+
+if TYPE_CHECKING:
+    from concurrent.futures import Executor
+
+    import torch
+
+    from autospire.config import TrainingConfig
+    from autospire.json_types import JSONObject
+    from autospire.training.curriculum import CurriculumState
+    from autospire.training.optimizing import MoonlightOptimizer
+
+_DEFAULT_CHECKPOINT_EVERY_ROUNDS = 64
+_BLOCKING_REASONS = frozenset(("final", "interrupt", "evaluation_error"))
+
+
+class CheckpointMirror(Protocol):
+    @property
+    def directory(self) -> Path | str: ...
+
+    def sync(self, checkpoint: CheckpointMetadata, *, reason: str) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class TrainingState:
+    version: PolicyVersion
+    curriculum: CurriculumState
+    ready: torch.cuda.Event | None
+    evaluated_round: int
+    evaluation_receipts: JSONObject | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _CheckpointSnapshot:
+    completed_rounds: int
+    online_policy_id: str
+    optimizer_updates: int
+    curriculum_state: JSONObject | None
+    evaluated_round: int
+    evaluation_receipts: JSONObject | None
+    weights: dict[str, torch.Tensor]
+    optimizer_state: dict[str, torch.Tensor]
+    write_config: bool
+
+
+@dataclass(slots=True, kw_only=True)
+class CheckpointPublisher:
+    directory: Path
+    mirror: CheckpointMirror | None
+    learner: Executor
+    emit: Emit
+    model: torch.nn.Module
+    optimizer: MoonlightOptimizer
+    model_configuration: JSONObject
+    vocabulary: JSONObject
+    optimizer_configuration: JSONObject
+    configuration: TrainingConfig
+    local: CheckpointMetadata | None
+    confirmed: CheckpointMetadata | None
+    checkpoint_every_rounds: int | None = None
+    _mirror_executor: ThreadPoolExecutor | None = field(default=None, init=False)
+    _mirror_task: asyncio.Task[None] | None = field(default=None, init=False)
+    _save_task: asyncio.Task[None] | None = field(default=None, init=False)
+    _mirror_queue: deque[tuple[CheckpointMetadata, str]] = field(default_factory=deque, init=False)
+    _uploading_round: int | None = field(default=None, init=False)
+    _saving_round: int | None = field(default=None, init=False)
+    _prune_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+
+    async def publish_if_due(
+        self, state: TrainingState, *, final: bool, promoted: bool = False,
+    ) -> tuple[Path | None, float]:
+        if final:
+            return await self.publish(state, "final")
+        if promoted:
+            return await self.publish(state, "curriculum")
+        if self.local is not None and state.version.completed_rounds == self.local.completed_rounds:
+            # A resumed evaluation can complete the round already saved on interrupt.
+            return await self.publish(state, "evaluation")
+        every = self.checkpoint_every_rounds if self.checkpoint_every_rounds is not None else _DEFAULT_CHECKPOINT_EVERY_ROUNDS
+        completed = state.version.completed_rounds
+        if every > 0 and completed > 0 and completed % every == 0:
+            return await self.publish(state, "periodic")
+        return None, 0.0
+
+    def _protected_rounds(self) -> frozenset[int]:
+        rounds = {m.completed_rounds for m, _ in self._mirror_queue}
+        if self._uploading_round is not None:
+            rounds.add(self._uploading_round)
+        if self._saving_round is not None:
+            rounds.add(self._saving_round)
+        return frozenset(rounds)
+
+    def _ensure_mirror_executor(self) -> ThreadPoolExecutor:
+        if self._mirror_executor is None:
+            self._mirror_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="checkpoint-mirror")
+        return self._mirror_executor
+
+    def _prune_locked(self, checkpoint: CheckpointMetadata, *, keep_rounds: frozenset[int]) -> None:
+        with self._prune_lock:
+            prune_checkpoints(checkpoint, keep_rounds=keep_rounds)
+
+    def _snapshot_state(self, state: TrainingState) -> _CheckpointSnapshot:
+        """Clone model and optimizer tensors onto CPU on their owning learner thread."""
+        version = state.version
+        completed = version.completed_rounds
+        progress = state.curriculum.to_json() if self.configuration.curriculum is not None else None
+        weights = {k: v.detach().cpu().contiguous() for k, v in self.model.state_dict().items()}
+        opt_state = {
+            k: v.detach().cpu().contiguous()
+            for k, v in _training_optimizer_state(self.model, self.optimizer).items()
+        }
+        return _CheckpointSnapshot(
+            completed_rounds=completed,
+            online_policy_id=version.policy_id,
+            optimizer_updates=version.optimizer_updates,
+            curriculum_state=progress,
+            evaluated_round=state.evaluated_round,
+            evaluation_receipts=state.evaluation_receipts,
+            weights=weights,
+            optimizer_state=opt_state,
+            write_config=self.mirror is None and completed == 0,
+        )
+
+    def _write_snapshot(self, snapshot: _CheckpointSnapshot, keep_rounds: frozenset[int]) -> CheckpointMetadata:
+        if snapshot.write_config:
+            save_configuration(self.directory, self.model_configuration, self.configuration.fields)
+        saved = save_checkpoint(
+            self.directory, snapshot.completed_rounds, model_configuration=self.model_configuration,
+            vocabulary=self.vocabulary, optimizer_configuration=self.optimizer_configuration,
+            weights=snapshot.weights, optimizer_state=snapshot.optimizer_state,
+            optimizer_updates=snapshot.optimizer_updates, curriculum_state=snapshot.curriculum_state,
+            online_policy_id=snapshot.online_policy_id, evaluated_round=snapshot.evaluated_round,
+            evaluation_receipts=snapshot.evaluation_receipts,
+        )
+        self._prune_locked(saved, keep_rounds=keep_rounds)
+        return saved
+
+    def _save(self, state: TrainingState, keep_rounds: frozenset[int] = frozenset()) -> CheckpointMetadata:
+        """Read model and optimizer only on their owning thread, and only for a new round."""
+        version = state.version
+        completed = version.completed_rounds
+        progress = state.curriculum.to_json() if self.configuration.curriculum is not None else None
+        if self.local is not None and self.local.completed_rounds == completed:
+            return update_checkpoint_progress(
+                self.directory, completed, online_policy_id=version.policy_id,
+                optimizer_updates=version.optimizer_updates, curriculum_state=progress,
+                evaluated_round=state.evaluated_round, evaluation_receipts=state.evaluation_receipts,
+            )
+        return self._write_snapshot(self._snapshot_state(state), keep_rounds)
+
+    async def _drain_save_task(self) -> None:
+        if self._save_task is None:
+            return
+        task = self._save_task
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+        finally:
+            if self._save_task is task and task.done():
+                self._save_task = None
+
+    async def _background_save_and_mirror(self, snapshot: _CheckpointSnapshot, reason: str) -> None:
+        loop = asyncio.get_running_loop()
+        executor = self._ensure_mirror_executor()
+        self._saving_round = snapshot.completed_rounds
+        start = perf_counter()
+        try:
+            keep_rounds = self._protected_rounds()
+            saved = await loop.run_in_executor(executor, self._write_snapshot, snapshot, keep_rounds)
+            self.local = saved
+            seconds = perf_counter() - start
+            self.emit({
+                "type": "rloo_checkpoint_saved", "round": saved.completed_rounds, "reason": reason,
+                "checkpoint": str(saved.directory), "policy_id": snapshot.online_policy_id,
+                "checkpoint_wall_seconds": seconds,
+            })
+            if self.mirror is not None and self.confirmed is not saved:
+                self._enqueue_mirror(saved, reason)
+        finally:
+            self._saving_round = None
+
+    def _enqueue_mirror(self, checkpoint: CheckpointMetadata, reason: str) -> None:
+        if reason == "periodic" and len(self._mirror_queue) >= 2 and self._mirror_queue[-1][1] == "periodic":
+            self._mirror_queue[-1] = (checkpoint, reason)
+        else:
+            self._mirror_queue.append((checkpoint, reason))
+        if self._mirror_task is None or self._mirror_task.done():
+            self._mirror_task = asyncio.create_task(self._drain_mirror_loop())
+
+    async def _drain_mirror_loop(self) -> None:
+        from autospire.storage import StorageError
+
+        assert self.mirror is not None
+        loop = asyncio.get_running_loop()
+        executor = self._ensure_mirror_executor()
+        while self._mirror_queue:
+            target, reason = self._mirror_queue.popleft()
+            if self.confirmed is target:
+                continue
+            self._uploading_round = target.completed_rounds
+            start = perf_counter()
+            try:
+                synced = await loop.run_in_executor(executor, partial(self.mirror.sync, target, reason=reason))
+            except (OSError, StorageError) as error:
+                print(
+                    f"[storage] checkpoint mirror failed (round {target.completed_rounds}): {error}",
+                    file=sys.stderr, flush=True,
+                )
+            else:
+                if synced:
+                    self.confirmed = target
+                    self.emit({
+                        "type": "rloo_checkpoint_synced", "round": target.completed_rounds,
+                        "checkpoint_store": str(self.mirror.directory),
+                        "checkpoint_store_wall_seconds": perf_counter() - start,
+                    })
+            finally:
+                self._uploading_round = None
+                if self.local is not None and target.completed_rounds < self.local.completed_rounds:
+                    keep = self._protected_rounds()
+                    with contextlib.suppress(OSError):
+                        await loop.run_in_executor(executor, partial(self._prune_locked, self.local, keep_rounds=keep))
+
+    async def flush(self) -> None:
+        await self._drain_save_task()
+        if self._mirror_task is None:
+            return
+        task = self._mirror_task
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+
+    async def close(self) -> None:
+        if self._save_task is not None:
+            task = self._save_task
+            self._save_task = None
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        if self._mirror_task is not None:
+            task = self._mirror_task
+            self._mirror_task = None
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        if self._mirror_executor is not None:
+            self._mirror_executor.shutdown(wait=True)
+            self._mirror_executor = None
+
+    async def publish(self, state: TrainingState, reason: str) -> tuple[Path | None, float]:
+        # A thread executing the rename or upload outlives cancellation of its asyncio future.
+        # Record the outcome before the interrupt handler decides what remains to publish.
+        pending = asyncio.create_task(self._publish(state, reason))
+        try:
+            return await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            await pending
+            raise
+
+    async def _publish(self, state: TrainingState, reason: str) -> tuple[Path | None, float]:
+        loop = asyncio.get_running_loop()
+        await self._drain_save_task()
+        local = self.local
+        path = None
+        seconds = 0.0
+        needs_save = (
+            local is None
+            or local.completed_rounds != state.version.completed_rounds
+            or local.evaluated_round != state.evaluated_round
+            or local.evaluation_receipts != state.evaluation_receipts
+        )
+        if needs_save and reason == "periodic" and (
+            local is None or local.completed_rounds != state.version.completed_rounds
+        ):
+            start = perf_counter()
+            snapshot = await loop.run_in_executor(self.learner, self._snapshot_state, state)
+            seconds = perf_counter() - start
+            self._save_task = asyncio.create_task(self._background_save_and_mirror(snapshot, reason))
+            return self.directory / f"round-{snapshot.completed_rounds}", seconds
+        if needs_save:
+            keep_rounds = self._protected_rounds()
+            start = perf_counter()
+            local = await loop.run_in_executor(self.learner, self._save, state, keep_rounds)
+            self.local = local
+            seconds = perf_counter() - start
+            path = local.directory
+            self.emit({
+                "type": "rloo_checkpoint_saved", "round": local.completed_rounds, "reason": reason,
+                "checkpoint": str(path), "policy_id": state.version.policy_id, "checkpoint_wall_seconds": seconds,
+            })
+        # Each publication has its own immutable metadata object, including same-round revisions.
+        if self.mirror is not None and local is not None:
+            if reason in _BLOCKING_REASONS:
+                self._mirror_queue = deque(item for item in self._mirror_queue if item[1] != "periodic")
+                await self.flush()
+                if self.confirmed is not local:
+                    executor = self._ensure_mirror_executor()
+                    start = perf_counter()
+                    if await loop.run_in_executor(executor, partial(self.mirror.sync, local, reason=reason)):
+                        self.confirmed = local
+                        self.emit({
+                            "type": "rloo_checkpoint_synced", "round": local.completed_rounds,
+                            "checkpoint_store": str(self.mirror.directory),
+                            "checkpoint_store_wall_seconds": perf_counter() - start,
+                        })
+            elif self.confirmed is not local:
+                self._enqueue_mirror(local, reason)
+        return path, seconds

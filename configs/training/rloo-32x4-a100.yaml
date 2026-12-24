@@ -1,0 +1,9 @@
+# 六角色共用策略训练配置（A100 40/80G / Colab 12 vCPU：每轮 32 组 × 4 局 = 128 局）
+extends: base.yaml
+
+groupsPerRound: 32
+rolloutConcurrency: 128
+rolloutBatchWaitMilliseconds: 4
+rolloutBatchWorkLimit: 98304
+onlineMaximumInFlight: 128
+learningRate: 0.00038
