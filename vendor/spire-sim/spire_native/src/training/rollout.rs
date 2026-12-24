@@ -854,7 +854,9 @@ impl RolloutState {
             self.stats.peak_frame_bytes = pool.peak_bytes();
             pool.shutdown();
             drop(pool);
-            self.slots.clear();
+            // Keep `self.slots` intact until `RolloutState` drops so any
+            // in-flight `take()` / `take_batch()` returning from `pool::take()`
+            // can safely drop its completed `flight.out` frame under `stopped`.
         }
     }
 }

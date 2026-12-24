@@ -453,6 +453,7 @@ async def train_configured_online(
                         old_vocabulary=metadata.vocabulary,
                         new_symbols=vocabulary_symbols(vocabulary.message),
                         new_moves=vocabulary.message.moves,
+                        new_move_id=move_id,
                         expected_weights=model.state_dict(),
                     )
                     assert remapped_opt is not None

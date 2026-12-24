@@ -356,6 +356,7 @@ def _run_play(args: argparse.Namespace) -> int:
                 old_vocabulary=ckpt.metadata.vocabulary,
                 new_symbols=vocabulary_symbols(vocab),
                 new_moves=vocab.moves,
+                new_move_id=move_id,
                 expected_weights=model.state_dict(),
             )
         model.load_weights(weights)
