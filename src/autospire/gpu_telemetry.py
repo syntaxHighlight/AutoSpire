@@ -80,6 +80,7 @@ class CpuUtilizationSampler:
         *,
         cgroup_v2_stat: Path = Path("/sys/fs/cgroup/cpu.stat"),
         cgroup_v1_usage: Path = Path("/sys/fs/cgroup/cpu/cpuacct.usage"),
+        proc_self_cgroup: Path | None = None,
         cpu_quota: float | None = None,
     ) -> None:
         from autospire.host_workers import container_cpu_quota
@@ -92,20 +93,72 @@ class CpuUtilizationSampler:
         self._prev_cg: tuple[float, float] | None = None
         self._prev: tuple[int, int] | None = None
 
-        if proc_stat is None:
-            v2_usage = self._read_cgroup_v2(cgroup_v2_stat)
-            if v2_usage is not None:
-                self._mode = "cgroup_v2"
-                self._path = cgroup_v2_stat
-                self._prev_cg = (time.monotonic(), v2_usage)
-                return
-            v1_usage = self._read_cgroup_v1(cgroup_v1_usage)
-            if v1_usage is not None:
-                self._mode = "cgroup_v1"
-                self._path = cgroup_v1_usage
-                self._prev_cg = (time.monotonic(), v1_usage)
-                return
+        if proc_stat is None or proc_self_cgroup is not None:
+            cg_file = proc_self_cgroup if proc_self_cgroup is not None else (
+                Path("/proc/self/cgroup") if cgroup_v2_stat == Path("/sys/fs/cgroup/cpu.stat") else None
+            )
+            resolved_v2 = self._resolve_cgroup_v2_path(cgroup_v2_stat, cg_file)
+            if resolved_v2 is not None:
+                v2_usage = self._read_cgroup_v2(resolved_v2)
+                if v2_usage is not None:
+                    self._mode = "cgroup_v2"
+                    self._path = resolved_v2
+                    self._prev_cg = (time.monotonic(), v2_usage)
+                    return
+            resolved_v1 = self._resolve_cgroup_v1_path(cgroup_v1_usage, cg_file)
+            if resolved_v1 is not None:
+                v1_usage = self._read_cgroup_v1(resolved_v1)
+                if v1_usage is not None:
+                    self._mode = "cgroup_v1"
+                    self._path = resolved_v1
+                    self._prev_cg = (time.monotonic(), v1_usage)
+                    return
         self._prev = self._read_totals()
+
+    @staticmethod
+    def _resolve_cgroup_v2_path(default_stat: Path, proc_self_cgroup: Path | None) -> Path | None:
+        if proc_self_cgroup is None:
+            return default_stat
+        try:
+            lines = proc_self_cgroup.read_text(encoding="ascii").splitlines()
+        except OSError:
+            return default_stat
+        for line in lines:
+            parts = line.split(":", 2)
+            if len(parts) == 3 and parts[0] == "0" and parts[1] == "":
+                rel = parts[2].strip()
+                if ".." in rel.split("/"):
+                    # Process lives outside /sys/fs/cgroup mount root (e.g. Colab jupyter-children).
+                    return None
+                sub = rel.lstrip("/")
+                if sub:
+                    candidate = default_stat.parent / sub / default_stat.name
+                    if candidate.is_file():
+                        return candidate
+                return default_stat
+        return default_stat
+
+    @staticmethod
+    def _resolve_cgroup_v1_path(default_usage: Path, proc_self_cgroup: Path | None) -> Path | None:
+        if proc_self_cgroup is None:
+            return default_usage
+        try:
+            lines = proc_self_cgroup.read_text(encoding="ascii").splitlines()
+        except OSError:
+            return default_usage
+        for line in lines:
+            parts = line.split(":", 2)
+            if len(parts) == 3 and "cpuacct" in parts[1].split(","):
+                rel = parts[2].strip()
+                if ".." in rel.split("/"):
+                    return None
+                sub = rel.lstrip("/")
+                if sub:
+                    candidate = default_usage.parent / sub / default_usage.name
+                    if candidate.is_file():
+                        return candidate
+                return default_usage
+        return default_usage
 
     @staticmethod
     def _read_cgroup_v2(path: Path) -> float | None:

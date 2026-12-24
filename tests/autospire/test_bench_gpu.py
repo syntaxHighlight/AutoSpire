@@ -125,3 +125,21 @@ def test_cpu_utilization_sampler_prefers_cgroup_v2(tmp_path, monkeypatch):
     now[0] = 102.0
     cg_stat.write_text("usage_usec 35000000\n")
     assert sampler.sample() == pytest.approx(50.0)
+
+
+def test_cpu_utilization_sampler_falls_back_to_proc_stat_when_cgroup_escapes_mount(tmp_path):
+    cg_stat = tmp_path / "cpu.stat"
+    cg_stat.write_text("usage_usec 1000\n")
+    proc_cg = tmp_path / "cgroup"
+    proc_cg.write_text("0::/../../jupyter-children\n")
+    stat = tmp_path / "stat"
+    stat.write_text("cpu  100 0 50 800 50 0 0 0 0 0\n")
+    sampler = CpuUtilizationSampler(
+        stat,
+        cgroup_v2_stat=cg_stat,
+        cgroup_v1_usage=tmp_path / "missing",
+        proc_self_cgroup=proc_cg,
+    )
+    stat.write_text("cpu  150 0 100 840 60 0 0 0 0 0\n")
+    # Delta: +100 busy, +50 idle -> 66.67%
+    assert sampler.sample() == pytest.approx(200.0 / 3.0)
