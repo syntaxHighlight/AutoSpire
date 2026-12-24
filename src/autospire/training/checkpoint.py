@@ -207,6 +207,16 @@ def remap_checkpoint_vocabulary(
                             out_opt[opt_key] = _remap_2d_rows(
                                 out_opt[opt_key], new_rows=new_table_size, index_pairs=sym_pairs, copy_row_zero=True,
                             )
+                    ema_key = f"scene_encoder_ema.{key}"
+                    if ema_key in out_opt:
+                        ema_src = out_opt[ema_key]
+                        if ema_src.ndim != 2 or ema_src.shape[0] != old_table_size:
+                            raise CheckpointError(
+                                f"Expected {ema_key} to have shape ({old_table_size}, D), got {tuple(ema_src.shape)}"
+                            )
+                        out_opt[ema_key] = _remap_2d_rows(
+                            ema_src, new_rows=new_table_size, index_pairs=sym_pairs, copy_row_zero=True,
+                        )
 
     moves_preserved = len(new_move_list) if new_move_list is not None else 0
     moves_added: list[str] = []

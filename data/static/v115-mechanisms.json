@@ -210,8 +210,15 @@
     },
     "CARD.ALL_IS_WELL": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#CARD.ALL_IS_WELL",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.ALL_IS_WELL_POWER",
+          "parameter": "AllIsWellPower"
+        },
         {
           "operation": "gain_block",
           "trigger": "passive",
@@ -313,8 +320,15 @@
     },
     "CARD.ARCHERY": {
       "status": "reviewed",
-      "rule": "spire-codex:v0.114.0#CARD.ARCHERY",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.ARCHERY_POWER",
+          "parameter": "AimPower"
+        },
         {
           "operation": "apply_power",
           "trigger": "on_turn_start",
@@ -1595,7 +1609,7 @@
       ]
     },
     "CARD.CHO_KI": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/melody.rs#play_cho_ki",
       "effects": [
         {
@@ -1605,7 +1619,7 @@
           "parameter": "Block"
         },
         {
-          "operation": "apply_power",
+          "operation": "double_power",
           "trigger": "on_play",
           "target": "self",
           "object": "POWER.STRETCH_POWER"
@@ -1625,8 +1639,7 @@
         {
           "operation": "modify_cost",
           "trigger": "passive",
-          "target": "self",
-          "condition": "if_has_power"
+          "target": "self"
         }
       ]
     },
@@ -1882,9 +1895,16 @@
       ]
     },
     "CARD.COMPOST": {
-      "status": "reviewed",
-      "rule": "spire-codex:v0.114.0#CARD.COMPOST",
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.COMPOST_POWER",
+          "parameter": "Energy"
+        },
         {
           "operation": "gain_energy",
           "trigger": "on_kill",
@@ -2098,8 +2118,15 @@
     },
     "CARD.COVERING_FIRE": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#CARD.COVERING_FIRE",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.COVERING_FIRE_POWER",
+          "parameter": "CoveringFirePower"
+        },
         {
           "operation": "gain_block",
           "trigger": "passive",
@@ -3009,8 +3036,15 @@
     },
     "CARD.ECSTASY": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#CARD.ECSTASY",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.ECSTASY_POWER",
+          "parameter": "Cards"
+        },
         {
           "operation": "transform_card",
           "trigger": "on_turn_start",
@@ -3109,6 +3143,13 @@
       "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/powers.rs#play_ennui",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.ENNUI_POWER",
+          "parameter": "EnnuiPower"
+        },
         {
           "operation": "add_card",
           "trigger": "on_turn_start",
@@ -3330,8 +3371,15 @@
     },
     "CARD.EXPLOSIVE_ARROWS": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#CARD.EXPLOSIVE_ARROWS",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.EXPLOSIVE_ARROWS_POWER",
+          "parameter": "ExplosiveArrowsPower"
+        },
         {
           "operation": "damage",
           "trigger": "on_attack",
@@ -4229,7 +4277,7 @@
           "operation": "transform_card",
           "trigger": "on_play",
           "target": "hand",
-          "object": "CARD.SADNESS"
+          "object": "CARD.GROWTH"
         }
       ]
     },
@@ -4618,8 +4666,15 @@
     },
     "CARD.HIDDEN_ROOTS": {
       "status": "reviewed",
-      "rule": "spire-codex:v0.114.0#CARD.HIDDEN_ROOTS",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.HIDDEN_ROOTS_POWER",
+          "parameter": "HiddenRootsPower"
+        },
         {
           "operation": "apply_power",
           "trigger": "on_turn_start",
@@ -5183,8 +5238,7 @@
         {
           "operation": "retain",
           "trigger": "on_play",
-          "target": "hand",
-          "condition": "if_has_power"
+          "target": "hand"
         }
       ]
     },
@@ -5443,12 +5497,20 @@
     },
     "CARD.LOST_LUTE": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#CARD.LOST_LUTE",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.LOST_LUTE_POWER",
+          "parameter": "LostLutePower"
+        },
         {
           "operation": "play_card",
           "trigger": "passive",
-          "target": "draw_pile"
+          "target": "draw_pile",
+          "parameter": "LostLutePower"
         }
       ]
     },
@@ -6037,8 +6099,14 @@
     },
     "CARD.MYTHIC_FORM": {
       "status": "reviewed",
-      "rule": "spire-codex:v0.114.0#CARD.MYTHIC_FORM",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_mythic_form",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.MYTHIC_FORM_POWER"
+        },
         {
           "operation": "add_card",
           "trigger": "on_turn_start",
@@ -7134,14 +7202,20 @@
       ]
     },
     "CARD.RAIN_SHOT": {
-      "status": "reviewed",
-      "rule": "spire-codex:v0.114.0#CARD.RAIN_SHOT",
+      "status": "partial",
+      "rule": "sts2-content/src/cards/fool/arrows.rs#play_rain_shot",
       "effects": [
         {
           "operation": "damage",
           "trigger": "on_play",
           "target": "enemy",
           "parameter": "Damage"
+        },
+        {
+          "operation": "remove_debuff",
+          "trigger": "on_play",
+          "target": "enemy",
+          "object": "POWER.DISLIKE_YOU_POWER"
         },
         {
           "operation": "damage",
@@ -7778,7 +7852,7 @@
     },
     "CARD.SELF_DEPRECATE": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#CARD.SELF_DEPRECATE",
+      "rule": "sts2-content/src/cards/fool/misc.rs#play_self_deprecate",
       "effects": [
         {
           "operation": "add_card",
@@ -7786,6 +7860,13 @@
           "target": "hand",
           "object": "CARD.SADNESS",
           "parameter": "Sadness"
+        },
+        {
+          "operation": "add_card",
+          "trigger": "on_play",
+          "target": "hand",
+          "object": "CARD.JOY",
+          "parameter": "Joy"
         }
       ]
     },
@@ -7816,8 +7897,15 @@
     },
     "CARD.SERRATED_ARROWS": {
       "status": "reviewed",
-      "rule": "spire-codex:v0.114.0#CARD.SERRATED_ARROWS",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.SERRATED_ARROWS_POWER",
+          "parameter": "SerratedArrowsPower"
+        },
         {
           "operation": "modify_damage_dealt",
           "trigger": "passive",
@@ -8134,8 +8222,15 @@
     },
     "CARD.SIMPLETON": {
       "status": "reviewed",
-      "rule": "spire-codex:v0.114.0#CARD.SIMPLETON",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.SIMPLETON_POWER",
+          "parameter": "SimpletonPower"
+        },
         {
           "operation": "play_card",
           "trigger": "on_turn_end",
@@ -8295,8 +8390,15 @@
     },
     "CARD.SONG_PATH": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#CARD.SONG_PATH",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.SONG_PATH_POWER",
+          "parameter": "SongPathPower"
+        },
         {
           "operation": "gain_block",
           "trigger": "passive",
@@ -8582,7 +8684,7 @@
       ]
     },
     "CARD.STEADY_CADENCE": {
-      "status": "reviewed",
+      "status": "partial",
       "rule": "sts2-content/src/cards/fool/melody.rs#play_steady_cadence",
       "effects": [
         {
@@ -9226,7 +9328,7 @@
       ]
     },
     "CARD.THE_HANGED_MAN": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/misc.rs#play_the_hanged_man",
       "effects": [
         {
@@ -9234,6 +9336,12 @@
           "trigger": "on_play",
           "target": "self",
           "parameter": "HpLoss"
+        },
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.EXTRA_TURN_POWER"
         }
       ]
     },
@@ -10263,6 +10371,11 @@
           "trigger": "on_play",
           "target": "self",
           "parameter": "Block"
+        },
+        {
+          "operation": "fetch_card",
+          "trigger": "passive",
+          "target": "hand"
         }
       ]
     },
@@ -10375,8 +10488,15 @@
     },
     "CARD.YAH": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#CARD.YAH",
+      "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.YAH_POWER",
+          "parameter": "Energy"
+        },
         {
           "operation": "gain_energy",
           "trigger": "passive",
@@ -11791,8 +11911,8 @@
       ]
     },
     "POWER.COMPOST_POWER": {
-      "status": "reviewed",
-      "rule": "spire-codex:v0.114.0#POWER.COMPOST_POWER",
+      "status": "partial",
+      "rule": "sts2-core/src/hooks.rs#after_death",
       "effects": [
         {
           "operation": "gain_energy",
@@ -12250,12 +12370,13 @@
     },
     "POWER.ECSTASY_POWER": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#POWER.ECSTASY_POWER",
+      "rule": "sts2-core/src/fool.rs#ecstasy_after_player_turn_start",
       "effects": [
         {
           "operation": "transform_card",
           "trigger": "on_turn_start",
-          "target": "hand"
+          "target": "hand",
+          "object": "CARD.JOY"
         }
       ]
     },
@@ -12289,12 +12410,13 @@
     },
     "POWER.ENNUI_POWER": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#POWER.ENNUI_POWER",
+      "rule": "sts2-core/src/fool.rs#ennui_before_hand_draw",
       "effects": [
         {
           "operation": "add_card",
           "trigger": "on_turn_start",
-          "target": "hand"
+          "target": "hand",
+          "object": "CARD.SADNESS"
         },
         {
           "operation": "draw",
@@ -14926,13 +15048,20 @@
       ]
     },
     "RELIC.BIZARRE_LAMP": {
-      "status": "partial",
-      "rule": "spire-codex:v0.114.0#RELIC.BIZARRE_LAMP",
+      "status": "reviewed",
+      "rule": "sts2-content/src/relics/fool.rs#listener_bizarre_lamp",
       "effects": [
         {
           "operation": "add_card",
           "trigger": "on_combat_start",
-          "target": "hand"
+          "target": "hand",
+          "object": "CARD.JOY"
+        },
+        {
+          "operation": "add_card",
+          "trigger": "on_combat_start",
+          "target": "hand",
+          "object": "CARD.SADNESS"
         }
       ]
     },
@@ -15351,8 +15480,14 @@
     },
     "RELIC.CONDUCTORS_BATON": {
       "status": "partial",
-      "rule": "spire-codex:v0.114.0#RELIC.CONDUCTORS_BATON",
+      "rule": "sts2-content/src/relics/fool.rs#listener_conductors_baton_played",
       "effects": [
+        {
+          "operation": "apply_power",
+          "trigger": "passive",
+          "target": "self",
+          "object": "POWER.CONDUCTORS_BATON_POWER"
+        },
         {
           "operation": "modify_damage_taken",
           "trigger": "passive",
