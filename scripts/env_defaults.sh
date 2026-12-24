@@ -26,7 +26,7 @@ from autospire.runtime import require_free_threaded_runtime
 
 require_free_threaded_runtime()
 if sys.argv[1] == "1":
-    from autospire.engine.native_ext import load_native_extension
+    from autospire.engine.native import load_native_extension
     load_native_extension()
 dev = os.environ.get("AUTOSPIRE_DEVICE", "cpu")
 if dev == "cuda":

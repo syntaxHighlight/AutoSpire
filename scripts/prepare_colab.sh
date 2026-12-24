@@ -100,7 +100,11 @@ fi
 env -u PYTHON_GIL .venv/bin/python "$sim/tools/build_campaign.py" \
     --ensure-native --python "$PWD/.venv/bin/python" --runtime-dir "$runtime"
 if [[ -n $cache ]]; then
-    publish "$native_key" "$release/$(readlink "$release/_spire_native.so")" "$release/_spire_native.so"
+    if [[ -L "$release/_spire_native.so" ]]; then
+        publish "$native_key" "$release/$(readlink "$release/_spire_native.so")" "$release/_spire_native.so"
+    elif [[ -f "$release/_spire_native.so" ]]; then
+        publish "$native_key" "$release/_spire_native.so"
+    fi
     if [[ -d $sim/target/campaign-upstream/.git ]]; then publish spire-upstream "$sim/target/campaign-upstream"; fi
 fi
 

@@ -47,7 +47,7 @@ jobs:
             ~/.cargo/git
             vendor/spire-sim/target/campaign
             vendor/spire-sim/target/campaign-upstream
-          key: ci-rust-${{ runner.os }}-${{ hashFiles('vendor/spire-sim/campaign/Cargo.lock', 'vendor/spire-sim/tools/**') }}
+          key: ci-rust-${{ runner.os }}-${{ hashFiles('vendor/spire-sim/spire_native/Cargo.lock', 'vendor/spire-sim/spire_native/**', 'vendor/spire-sim/campaign/patches/**', 'vendor/spire-sim/versions/**', 'vendor/spire-sim/tools/**') }}
           restore-keys: |
             ci-rust-${{ runner.os }}-
 
@@ -60,7 +60,7 @@ jobs:
           uv run --project . --locked ty check
 
       - name: Check shell scripts
-        run: bash -n scripts/bootstrap.sh scripts/prepare_colab.sh deploy/dashboard-worker/sync-ui.sh
+        run: bash -n scripts/env_defaults.sh scripts/bootstrap.sh scripts/prepare_colab.sh deploy/dashboard-worker/sync-ui.sh
 
       - name: Build Rust simulator extension
         run: env -u PYTHON_GIL .venv/bin/python vendor/spire-sim/tools/build_campaign.py --python "$PWD/.venv/bin/python"
@@ -87,7 +87,7 @@ jobs:
             ~/.cargo/git
             vendor/spire-sim/target/campaign
             vendor/spire-sim/target/campaign-upstream
-          key: ci-rust-test-${{ runner.os }}-${{ hashFiles('vendor/spire-sim/campaign/Cargo.lock', 'vendor/spire-sim/tools/**') }}
+          key: ci-rust-test-${{ runner.os }}-${{ hashFiles('vendor/spire-sim/spire_native/Cargo.lock', 'vendor/spire-sim/spire_native/**', 'vendor/spire-sim/campaign/patches/**', 'vendor/spire-sim/versions/**', 'vendor/spire-sim/tools/**') }}
           restore-keys: |
             ci-rust-test-${{ runner.os }}-
 
@@ -109,4 +109,6 @@ jobs:
         run: node --test deploy/dashboard-worker/test/*.test.mjs
 
       - name: Verify UI sync script
-        run: bash deploy/dashboard-worker/sync-ui.sh
+        run: |
+          bash deploy/dashboard-worker/sync-ui.sh
+          git diff --exit-code deploy/dashboard-worker/public/

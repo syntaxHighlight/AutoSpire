@@ -26,11 +26,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OWNER: ${{ github.repository_owner }}
-          PACKAGE: ${{ github.event.repository.name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           KEEP_SHA_TAGS: ${{ inputs.keep_sha_tags || 5 }}
           DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
-          python3 - <<'PY'
+          PACKAGE="${GITHUB_REPOSITORY#*/}" python3 - <<'PY'
           import json
           import os
           import subprocess
@@ -45,7 +45,7 @@ jobs:
           def gh_api(endpoint, method="GET"):
               cmd = ["gh", "api", "-X", method, endpoint]
               if method == "GET":
-                  cmd.extend(["--paginate"])
+                  cmd.extend(["--paginate", "--slurp"])
               return subprocess.run(cmd, capture_output=True, text=True)
 
           base = None
@@ -55,7 +55,8 @@ jobs:
               res = gh_api(ep)
               if res.returncode == 0:
                   base = f"/{kind}/{owner}/packages/container/{pkg}/versions"
-                  versions = json.loads(res.stdout)
+                  pages = json.loads(res.stdout)
+                  versions = [item for page in pages for item in (page if isinstance(page, list) else [page])]
                   break
 
           if versions is None:

@@ -1,7 +1,7 @@
 ---
 id: task-006
 title: 修复 Dockerfile、Bootstrap/Colab 脚本、CI 工作流与 build_campaign.py
-status: todo
+status: done
 depends_on: []
 category: bug
 spec: specs/v1-post-review-remediation.md

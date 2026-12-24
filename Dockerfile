@@ -68,7 +68,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Keep the shared library and its Python module alias together.
 RUN mkdir -p /opt/native \
     && cp -a vendor/spire-sim/target/campaign/release/libspire_native.so /opt/native/ \
-    && cp -a vendor/spire-sim/target/campaign/release/_spire_native.so /opt/native/
+    && cp -a vendor/spire-sim/target/campaign/release/_spire_native.so /opt/native/ \
+    && .venv/bin/python vendor/spire-sim/tools/build_campaign.py --print-native-key > /opt/native/.autospire-native-hash
 
 
 FROM ubuntu:${UBUNTU_VERSION} AS runtime
@@ -124,8 +125,8 @@ import asyncio
 from pathlib import Path
 import torch
 from autospire.runtime import require_free_threaded_runtime
-from autospire.engine.native_ext import load_native_extension
-from autospire.engine.session import EngineOptions
+from autospire.engine.native import load_native_extension
+from autospire.engine import EngineOptions
 from autospire.rollouts.recipe_collection import RecipeCollector
 
 async def smoke():

@@ -38,6 +38,8 @@ concurrency:
 jobs:
   resolve-matrix:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     outputs:
       variants: ${{ steps.set-matrix.outputs.variants }}
     steps:

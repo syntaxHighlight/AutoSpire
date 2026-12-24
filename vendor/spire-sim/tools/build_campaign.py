@@ -166,14 +166,26 @@ def native_key(*, portable: bool = False) -> str:
 
 
 def _verify_native(py_bin: Path, release_dir: Path) -> bool:
-    if not (release_dir / "_spire_native.so").exists():
+    ext_path = release_dir / "_spire_native.so"
+    if not ext_path.exists():
         return False
+    code = (
+        "import importlib.util, sys; "
+        "spec = importlib.util.spec_from_file_location('_spire_native', sys.argv[1]); "
+        "mod = importlib.util.module_from_spec(spec); "
+        "spec.loader.exec_module(mod)"
+    )
     result = subprocess.run(
-        [str(py_bin), "-c", "from autospire.engine.native import load_native_extension; load_native_extension()"],
+        [str(py_bin), "-c", code, str(ext_path)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
     return result.returncode == 0
+
+
+def _download_file(url: str, dest: Path, *, timeout: float = 30.0) -> None:
+    with urllib.request.urlopen(url, timeout=timeout) as resp, dest.open("wb") as out:
+        shutil.copyfileobj(resp, out)
 
 
 def _download_prebuilt(py_bin: Path, release_dir: Path, release_base: str) -> bool:
@@ -191,17 +203,32 @@ def _download_prebuilt(py_bin: Path, release_dir: Path, release_base: str) -> bo
         tarball = tmp_dir / f"{key}.tar.gz"
         sha_file = tmp_dir / f"{key}.tar.gz.sha256"
         try:
-            urllib.request.urlretrieve(f"{base}/{key}.tar.gz", tarball)
-            urllib.request.urlretrieve(f"{base}/{key}.tar.gz.sha256", sha_file)
+            _download_file(f"{base}/{key}.tar.gz", tarball, timeout=30.0)
+            _download_file(f"{base}/{key}.tar.gz.sha256", sha_file, timeout=30.0)
         except (urllib.error.URLError, OSError):
             return False
         expected = sha_file.read_text().strip().split()[0]
         actual = hashlib.sha256(tarball.read_bytes()).hexdigest()
         if actual != expected:
             return False
-        release_dir.mkdir(parents=True, exist_ok=True)
+        staging_dir = tmp_dir / "staging"
+        staging_dir.mkdir()
         with tarfile.open(tarball, "r:gz") as archive:
-            archive.extractall(release_dir, filter="data")
+            archive.extractall(staging_dir, filter="data")
+        if not _verify_native(py_bin, staging_dir):
+            return False
+        release_dir.mkdir(parents=True, exist_ok=True)
+        for item in staging_dir.iterdir():
+            dst = release_dir / item.name
+            tmp_dst = release_dir / f".{item.name}.{os.getpid()}.tmp"
+            if item.is_symlink():
+                if tmp_dst.exists() or tmp_dst.is_symlink():
+                    tmp_dst.unlink()
+                tmp_dst.symlink_to(os.readlink(item))
+                os.replace(tmp_dst, dst)
+            elif item.is_file():
+                shutil.copy2(item, tmp_dst)
+                os.replace(tmp_dst, dst)
     return _verify_native(py_bin, release_dir)
 
 
@@ -271,7 +298,13 @@ def ensure_native(args: argparse.Namespace) -> None:
     if stamp.is_file() and stamp.read_text().strip() == key and _verify_native(py_bin, release_dir):
         print(f"[native] Reusing native extension ({key})", flush=True)
         return
-    if args.allow_unstamped and not stamp.is_file() and not (ROOT / "target/campaign-build").is_dir() and _verify_native(py_bin, release_dir):
+    if (
+        args.allow_unstamped
+        and not stamp.is_file()
+        and not (ROOT / "spire_native/Cargo.toml").is_file()
+        and not (ROOT / "target/campaign-build").is_dir()
+        and _verify_native(py_bin, release_dir)
+    ):
         print("[native] Reusing container native extension", flush=True)
         return
     no_prebuilt = args.no_prebuilt or os.environ.get("AUTOSPIRE_NO_PREBUILT") == "1"

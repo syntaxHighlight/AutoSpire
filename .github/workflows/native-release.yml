@@ -40,7 +40,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             vendor/spire-sim/target/campaign-upstream
-          key: native-release-2204-${{ hashFiles('vendor/spire-sim/campaign/Cargo.lock', 'vendor/spire-sim/tools/**') }}
+          key: native-release-2204-${{ hashFiles('vendor/spire-sim/spire_native/Cargo.lock', 'vendor/spire-sim/spire_native/**', 'vendor/spire-sim/campaign/patches/**', 'vendor/spire-sim/versions/**', 'vendor/spire-sim/tools/**') }}
           restore-keys: |
             native-release-2204-
 
