@@ -663,9 +663,13 @@ impl CompiledEncoding {
             .as_ref()
             .map(|r| r.iter().map(|&x| x as i32).collect::<Vec<_>>());
         let row_count = inputs.as_ref().map_or(total_rows, Vec::len);
-        let hot_rows = match &outputs {
-            Some(rows) => rows.clone(),
-            None => (0..row_count as i32).collect(),
+        let hot_rows = if encoding.graph.cold_groups.is_empty() {
+            Vec::new()
+        } else {
+            match &outputs {
+                Some(rows) => rows.clone(),
+                None => (0..row_count as i32).collect(),
+            }
         };
         let graph = CompiledGraph::from_graph(&encoding.graph, Some(fold_ids), hot_rows);
         Self {

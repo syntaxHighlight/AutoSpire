@@ -604,14 +604,14 @@ def critic_explained_variance(
 
 
 def checked_objective(
-    options: RLOOOptions, policy_loss: float, difference_loss: float, value_loss: float, *, aux_loss: float = 0.0,
+    options: RLOOOptions, policy_loss: float, difference_loss: float, value_loss: float,
 ) -> float:
     objective_value = (
         policy_loss
         + options.difference_weight * difference_loss
-        + options.critic_value_weight * (value_loss + aux_loss)
+        + options.critic_value_weight * value_loss
     )
     if any(not isfinite(value) or abs(value) > _FLOAT32_MAX
-           for value in (objective_value, policy_loss, difference_loss, value_loss, aux_loss)):
+           for value in (objective_value, policy_loss, difference_loss, value_loss)):
         raise RLOOError("Nonfinite RLOO objective or metrics")
     return objective_value

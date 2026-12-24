@@ -2842,19 +2842,16 @@ fn plan_critic_anchors_native<'py>(
     let n = entries.len();
     let mut erows_owned: Vec<Option<Vec<u32>>> = Vec::with_capacity(n);
     let mut mrows_owned: Vec<Option<Vec<u32>>> = Vec::with_capacity(n);
-    let mut pos_owned: Vec<Option<Vec<i32>>> = Vec::with_capacity(n);
     let mut offs: Vec<(i32, i32, u32)> = Vec::with_capacity(n);
 
     for entry in &entries {
-        let Some((py_frame, py_scene)) = entry else {
+        let Some((py_frame, _)) = entry else {
             erows_owned.push(None);
             mrows_owned.push(None);
-            pos_owned.push(None);
             offs.push((0, 0, 0));
             continue;
         };
         let frame = &py_frame.inner.frame;
-        let layout = py_scene.layout_ref();
 
         let mut enemy_off = 0i32;
         let mut map_off = 0i32;
@@ -2880,23 +2877,22 @@ fn plan_critic_anchors_native<'py>(
         }
         erows_owned.push(if er.is_empty() { None } else { Some(er) });
         mrows_owned.push(if mr.is_empty() { None } else { Some(mr) });
-        pos_owned.push(if layout.retained.is_none() {
-            None
-        } else {
-            Some(layout.positions.clone())
-        });
         offs.push((enemy_off, map_off, map_len));
     }
 
     let mut entry_refs = Vec::with_capacity(n);
     for i in 0..n {
+        let pos_slice = entries[i].as_ref().and_then(|(_, py_scene)| {
+            let layout = py_scene.layout_ref();
+            layout.retained.as_ref().map(|_| layout.positions.as_slice())
+        });
         entry_refs.push((
             erows_owned[i].as_deref(),
             offs[i].0,
             mrows_owned[i].as_deref(),
             offs[i].1,
             offs[i].2,
-            pos_owned[i].as_deref(),
+            pos_slice,
         ));
     }
     let out = rust_plan_critic_anchors_indices(&output_spans, entity_offset, &entry_refs)

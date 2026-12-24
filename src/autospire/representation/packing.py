@@ -364,10 +364,6 @@ class CriticTokenKind(IntEnum):
     HIDDEN_MAP_NODE = 5
 
 
-def _private_token_count(counts: Sequence[int]) -> int:
-    return 2 + sum(counts)
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class PackedCriticBatch:
     lengths: NDArray[np.int32]

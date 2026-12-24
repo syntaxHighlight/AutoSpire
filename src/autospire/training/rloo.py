@@ -410,7 +410,6 @@ class _Reports:
     policy: list[torch.Tensor] = field(default_factory=list)
     critic: list[torch.Tensor] = field(default_factory=list)
     pcgrad: list[torch.Tensor] = field(default_factory=list)
-    critic_trunk: list[torch.Tensor] = field(default_factory=list)
     policy_objective_decisions: int = 0
     policy_and_difference: int = 0
 
@@ -576,14 +575,6 @@ def _zero_all_grads(model: RecipePolicy, optimizer: MoonlightOptimizer) -> None:
     optimizer.zero_grad(set_to_none=True)
     for param in model.parameters():
         param.grad = None
-
-
-def _read_metrics(batches: list[torch.Tensor], *, reduce: bool = False) -> list[list[float]]:
-    """Materialize statistics after all device batches have contributed."""
-    if not batches:
-        return []
-    rows = torch.stack(batches).sum(dim=0, keepdim=True) if reduce else torch.cat(batches, dim=0)
-    return cast(list[list[float]], rows.cpu().tolist())
 
 
 def _compute_update(
