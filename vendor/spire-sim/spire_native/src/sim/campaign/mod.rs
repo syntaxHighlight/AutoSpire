@@ -232,6 +232,7 @@ impl Campaign {
         game.run_state.interactive_card_transform = true;
         game.run_state.interactive_potion_swap = true;
         game.run_state.ooc_potion_actions = true;
+        game.run_state.card_reward_reroll = true;
         game.run_state.reward_screen = true;
         initialize_run_setup(&mut game);
         Ok(Self {
@@ -490,10 +491,12 @@ impl Campaign {
                             (0..reward.options.len())
                                 .map(|index| Candidate::RewardCard { group: idx, index }),
                         );
-                        if self
-                            .game
-                            .run_state
-                            .owns_active_relic(sts2_core::RelicId::Driftwood)
+                        if self.game.run_state.card_reward_reroll
+                            && self
+                                .game
+                                .run_state
+                                .owns_active_relic(sts2_core::RelicId::Driftwood)
+                            && !reward.options.is_empty()
                             && reward.reroll.is_some()
                         {
                             result.push(Candidate::RerollReward { group: idx });
@@ -502,6 +505,7 @@ impl Campaign {
                             .game
                             .run_state
                             .owns_active_relic(sts2_core::RelicId::PaelsWing)
+                            && !reward.options.is_empty()
                         {
                             result.push(Candidate::SacrificeReward { group: idx });
                         }
@@ -1202,5 +1206,34 @@ mod confirm_grant_test {
         let c = Campaign::reset("CHARACTER.IRONCLAD", "digger-flag-test", 0).expect("campaign");
         assert!(c.game.run_state.crystal_sphere_digger);
         assert!(!c.game.run_state.crystal_sphere_screen);
+        assert!(c.game.run_state.card_reward_reroll);
+    }
+
+    #[test]
+    fn campaign_driftwood_reroll_executes_without_invalid_for_phase() {
+        use sts2_core::runstate::{CardRerollRecipe, CardReward, RoomType, ScreenReward};
+        use sts2_core::RelicId;
+
+        init_registries();
+        let mut c =
+            Campaign::reset("CHARACTER.IRONCLAD", "driftwood-reroll-test", 0).expect("campaign");
+        c.game.run_state.relics.push(RelicId::Driftwood);
+        let mut reward = CardReward::from_options(vec![
+            CardId::StrikeIronclad,
+            CardId::DefendIronclad,
+            CardId::Bash,
+        ]);
+        reward.reroll = Some(CardRerollRecipe::ForRoom(RoomType::Monster));
+        c.game.debug_open_reward_screen(vec![ScreenReward::Card(reward)]);
+        *c.cached_candidates.borrow_mut() = None;
+
+        let reroll_idx = c
+            .candidates()
+            .iter()
+            .position(|a| matches!(a, Candidate::RerollReward { .. }))
+            .expect("Driftwood reward screen should expose Candidate::RerollReward");
+        c.advance(reroll_idx)
+            .expect("RerollReward must advance cleanly without InvalidForPhase");
+        assert!(!c.game.card_reward_options().is_empty());
     }
 }
