@@ -69,4 +69,4 @@ engine:
 evaluation:
   everyRounds: 128
   greedy: true
-  seeds: {prefix: rloo-all-characters, count: 64}
+  seeds: {prefix: rloo-all-characters, count: 256}
