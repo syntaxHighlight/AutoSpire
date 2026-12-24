@@ -204,6 +204,7 @@ fn packet_instance(row: &Value) -> Result<CardInstance, String> {
         base_replays: read(&row["base_replays"])?,
         mad_science: read(&row["mad_science"])?,
         remaining_combats: read(&row["remaining_combats"])?,
+        generic_var: row.get("generic_var").map(read).transpose()?.flatten(),
     })
 }
 
@@ -388,6 +389,17 @@ fn describe_card(
         }
         if let Some(remaining) = instance.remaining_combats {
             stats.insert("Combats".into(), remaining.into());
+        }
+        if let Some(generic) = instance.generic_var {
+            if card_id == "CARD.SHOW_OFF" {
+                if let Some(cur) = stats.get("AimPower").and_then(Value::as_i64) {
+                    stats.insert("AimPower".into(), (cur + i64::from(generic)).into());
+                }
+            } else if card_id == "CARD.DOWSING" {
+                if let Some(cur) = stats.get("Rooms").and_then(Value::as_i64) {
+                    stats.insert("Rooms".into(), (cur - i64::from(generic)).max(0).into());
+                }
+            }
         }
     }
     if instance.enchantments.len() > 1 {

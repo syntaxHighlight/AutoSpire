@@ -1,7 +1,7 @@
 ---
 id: task-001
 title: 修复 Rust 模拟器本地补丁、选牌/预览准确性与 v115 机制表
-status: todo
+status: done
 depends_on: []
 category: bug
 spec: specs/v1-post-review-remediation.md

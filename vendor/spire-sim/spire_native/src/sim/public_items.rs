@@ -545,22 +545,31 @@ pub fn offered(frame: &Value) -> Vec<Value> {
             if let Some(choice) = obj.get("event").and_then(|v| v.as_u64()) {
                 if let Some(opts) = &options {
                     if (choice as usize) < opts.len() {
-                        rows.push(json!({
+                        let item = &opts[choice as usize];
+                        let mut row = json!({
                             "entity_type": "relic",
                             "owner_ref": format!("option:{index}"),
                             "zone": "reward",
-                            "content_id": opts[choice as usize]
-                        }));
+                            "content_id": item
+                        });
+                        if let Some(stats) = catalogs().items.get(item.as_str()).and_then(|f| f.get("stats")) {
+                            row["stats"] = stats.clone();
+                        }
+                        rows.push(row);
                     }
                 }
             } else if let Some(slot) = obj.get("chest_relic").and_then(|v| v.as_i64()) {
                 if let Some(item) = rewards.get(&slot).and_then(|c| c.get("relic")).and_then(|v| v.as_str()) {
-                    rows.push(json!({
+                    let mut row = json!({
                         "entity_type": "relic",
                         "ref": format!("treasure:{index}"),
                         "content_id": item,
                         "zone": "treasure"
-                    }));
+                    });
+                    if let Some(stats) = catalogs().items.get(item).and_then(|f| f.get("stats")) {
+                        row["stats"] = stats.clone();
+                    }
+                    rows.push(row);
                 }
             } else if let Some(group) = obj.get("reward").and_then(|v| v.as_i64()) {
                 if !obj.contains_key("card") {
@@ -570,22 +579,30 @@ pub fn offered(frame: &Value) -> Vec<Value> {
                             .or_else(|| contents.get("potion"))
                             .and_then(|v| v.as_str())
                         {
-                            rows.push(json!({
+                            let mut row = json!({
                                 "entity_type": "reward",
                                 "ref": format!("reward:{group}"),
                                 "content_id": item
-                            }));
+                            });
+                            if let Some(stats) = catalogs().items.get(item).and_then(|f| f.get("stats")) {
+                                row["stats"] = stats.clone();
+                            }
+                            rows.push(row);
                         }
                     }
                 }
             } else if obj.contains_key("buy_relic") || obj.contains_key("buy_potion") {
                 if let Some(item) = obj.get("item").and_then(|v| v.as_str()) {
-                    rows.push(json!({
+                    let mut row = json!({
                         "entity_type": "shop_item",
                         "ref": format!("shop:{index}"),
                         "content_id": item,
                         "price": obj["price"]
-                    }));
+                    });
+                    if let Some(stats) = catalogs().items.get(item).and_then(|f| f.get("stats")) {
+                        row["stats"] = stats.clone();
+                    }
+                    rows.push(row);
                 }
             }
         }

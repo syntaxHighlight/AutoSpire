@@ -1,0 +1,11 @@
+--- a/sts2-content/src/cards/colorless/helpers.rs
++++ b/sts2-content/src/cards/colorless/helpers.rs
+@@ -1370,7 +1370,7 @@
+             continue;
+         }
+         for f in slice {
+-            let s = f();
++            let s = crate::cards::v0111::pool_spec(*f, version);
+             if eligible(&s) {
+                 pool.push(s.id);
+             }

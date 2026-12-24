@@ -26,8 +26,18 @@ pub(crate) unsafe fn pack_slab(
     let mut floats = false;
     for (index, col) in columns.iter().enumerate() {
         let width = if col.kind == 0 { 4 } else { 8 };
-        if col.len > (capacity - cursor) / width || (floats && col.kind != 0) {
+        if col.len > (capacity - cursor) / width
+            || (floats && col.kind != 0)
+            || (col.len > 0 && (col.data.is_null() || output.is_null()))
+        {
             return index + 1;
+        }
+        if col.len == 0 {
+            if !matches!(col.kind, 0 | -8 | 1 | 2 | 4 | -1 | -2 | -4) {
+                return index + 1;
+            }
+            floats |= col.kind == 0;
+            continue;
         }
         let dest = output.add(cursor);
         let bytes = col.len * width;
@@ -54,20 +64,32 @@ unsafe fn widen<T: Into<i64>>(col: &Column, dest: *mut u8) {
     for i in 0..col.len {
         dest.cast::<i64>()
             .add(i)
-            .write(src.add(i).read_unaligned().into());
+            .write_unaligned(src.add(i).read_unaligned().into());
     }
 }
 
 /// # Safety
 /// Same contract as spire_pack_csr, with i64 offsets and indices in the
 /// caller's slab. Weights follow the last integer column of the entire slab.
+#[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn pack_slab_csr(
     parts: &[super::batch::Part],
     offsets: *mut i64,
+    offsets_len: usize,
     indices: *mut i64,
+    indices_len: usize,
     weights: *mut f32,
+    weights_len: usize,
 ) -> usize {
-    super::batch::pack_csr(parts, offsets, indices, weights)
+    super::batch::pack_csr(
+        parts,
+        offsets,
+        offsets_len,
+        indices,
+        indices_len,
+        weights,
+        weights_len,
+    )
 }
 
 #[cfg(test)]

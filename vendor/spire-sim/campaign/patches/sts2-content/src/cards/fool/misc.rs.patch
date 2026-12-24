@@ -1,11 +1,12 @@
 --- a/sts2-content/src/cards/fool/misc.rs
 +++ b/sts2-content/src/cards/fool/misc.rs
-@@ -23,6 +23,11 @@
+@@ -23,6 +23,12 @@
  
  /// `Anguish.cs`: `CalculatedDamage` = 6 (+1) + 6 (+1) x Sadness generated
  /// this combat.
 +pub(crate) fn anguish_damage(state: &CombatState, upgraded: bool) -> i32 {
-+    let per = 6 + i32::from(upgraded);
++    let step = if state.game_version >= sts2_core::GameVersion::V0_115_0 { 2 } else { 1 };
++    let per = 6 + step * i32::from(upgraded);
 +    per.saturating_add(per.saturating_mul(sadness_generated_this_combat(state)))
 +}
 +

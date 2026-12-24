@@ -180,12 +180,12 @@ pub struct Output {
     pub(crate) slot: usize,
     pub(crate) attempt: usize,
     pub(crate) position: usize,
-    pub(crate) view: *const View,
-    pub(crate) trajectory: *const Trajectory,
-    pub(crate) failure: *const c_char,
-    pub(crate) retry_reason: *const c_char,
+    pub(crate) frame: Option<(Arc<Published>, View)>,
+    pub(crate) trajectory: Option<Arc<Trajectory>>,
+    pub(crate) failure: Option<String>,
+    pub(crate) retry_reason: Option<String>,
     pub(crate) opening: Option<Arc<super::scene::CompiledLayout>>,
-    pub(crate) settled: *mut super::settle::SettledNative,
+    pub(crate) settled: Option<Box<super::settle::SettledNative>>,
 }
 
 #[repr(C)]
@@ -590,7 +590,7 @@ pub struct Rollout {
 }
 
 struct RolloutState {
-    pool: *mut Pool,
+    pool: Option<Arc<Pool>>,
     stopped: bool,
     batched: bool,
     next_visible_key: u64,
@@ -623,7 +623,10 @@ impl RolloutState {
         if jobs.is_empty() {
             return Ok(());
         }
-        if !unsafe { pool::training_pool_submit(self.pool, jobs.as_ptr(), jobs.len()) } {
+        let Some(pool) = self.pool.as_ref() else {
+            return Err("Native rollout closed".into());
+        };
+        if !unsafe { pool::training_pool_submit(Arc::as_ptr(pool), jobs.as_ptr(), jobs.len()) } {
             return Err(last_error());
         }
         self.running += jobs.len();
@@ -682,6 +685,9 @@ impl RolloutState {
             let status = if result.ok {
                 slot.accept(self.arena.active(id), &mut self.stats, batched)
             } else {
+                if result.panicked {
+                    slot.attempt = self.config.retries;
+                }
                 Err(slot.error())
             };
             if let Err(message) = status {
@@ -697,13 +703,14 @@ impl RolloutState {
         self.dispatch(&jobs)
     }
 
-    fn drain(&mut self, out: *mut Output, width: usize) -> Result<usize, String> {
+    fn drain(&mut self, width: usize) -> Result<Vec<Output>, String> {
         let count = width.min(self.ready.len());
         let mut drained_failure = false;
-        for (i, id) in self.ready.drain(..count).enumerate() {
+        let mut items = Vec::with_capacity(count);
+        for id in self.ready.drain(..count) {
             let slot = &mut self.slots[id];
             drained_failure |= slot.failure.is_some();
-            let view = slot.flight.before.as_ref();
+            let view = slot.flight.before;
             slot.leased = slot.failure.is_none() && view.is_some_and(|v| v.outcome == 0);
             if slot.leased {
                 self.leased += 1;
@@ -711,31 +718,40 @@ impl RolloutState {
                 self.finished += 1;
                 sim_destroy(std::mem::replace(&mut slot.handle, ptr::null_mut()));
             }
-            let item = Output {
+            let frame = view.and_then(|v| {
+                if v.owner.is_null() {
+                    None
+                } else {
+                    unsafe {
+                        Arc::increment_strong_count(v.owner);
+                        Some((Arc::from_raw(v.owner), v))
+                    }
+                }
+            });
+            let trajectory = if slot.leased || slot.failure.is_some() {
+                None
+            } else {
+                Some(Arc::clone(&self.arena.paths[id]))
+            };
+            let failure = slot
+                .failure
+                .as_ref()
+                .map(|s| s.to_string_lossy().into_owned());
+            let retry_reason = slot
+                .retry_reason
+                .as_ref()
+                .map(|s| s.to_string_lossy().into_owned());
+            items.push(Output {
                 slot: id,
                 attempt: slot.attempt,
                 position: slot.position,
-                view: view.map_or(ptr::null(), ptr::from_ref),
-                trajectory: if slot.leased || slot.failure.is_some() {
-                    ptr::null()
-                } else {
-                    Arc::as_ptr(&self.arena.paths[id])
-                },
-                failure: slot.failure.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
-                retry_reason: slot
-                    .retry_reason
-                    .as_ref()
-                    .map_or(ptr::null(), |s| s.as_ptr()),
+                frame,
+                trajectory,
+                failure,
+                retry_reason,
                 opening: slot.flight.opening.take(),
-                settled: slot
-                    .flight
-                    .settled
-                    .take()
-                    .map_or(ptr::null_mut(), Box::into_raw),
-            };
-            unsafe {
-                out.add(i).write(item);
-            }
+                settled: slot.flight.settled.take(),
+            });
         }
         if drained_failure
             && !self
@@ -743,23 +759,14 @@ impl RolloutState {
                 .iter()
                 .any(|&id| self.slots[id].failure.is_some())
         {
-            unsafe { (*self.pool).set_rollout_failure(false) };
+            if let Some(pool) = self.pool.as_ref() {
+                pool.set_rollout_failure(false);
+            }
         }
         let mut jobs = Vec::new();
         self.refill(&mut jobs);
-        if let Err(err) = self.dispatch(&jobs) {
-            for i in 0..count {
-                unsafe {
-                    let item = &mut *out.add(i);
-                    if !item.settled.is_null() {
-                        drop(Box::from_raw(item.settled));
-                        item.settled = ptr::null_mut();
-                    }
-                }
-            }
-            return Err(err);
-        }
-        Ok(count)
+        self.dispatch(&jobs)?;
+        Ok(items)
     }
 
     fn validate(&self, sample: &Sample) -> Result<(), String> {
@@ -808,7 +815,9 @@ impl RolloutState {
                 // Only feedback arrives outside take. Internal failures are
                 // already visible to the collector and retain its batch wait.
                 if self.slots[s.slot].failure.is_some() {
-                    unsafe { (*self.pool).set_rollout_failure(true) };
+                    if let Some(pool) = self.pool.as_ref() {
+                        pool.set_rollout_failure(true);
+                    }
                 }
             } else {
                 slot.flight.route = s.route;
@@ -831,21 +840,20 @@ impl RolloutState {
     }
 
     fn snapshot(&mut self) -> Stats {
-        if !self.pool.is_null() {
-            self.stats.live_frame_bytes = unsafe { pool::training_pool_live_bytes(self.pool) };
-            self.stats.peak_frame_bytes = unsafe { pool::training_pool_peak_bytes(self.pool) };
+        if let Some(pool) = self.pool.as_ref() {
+            self.stats.live_frame_bytes = pool.live_bytes();
+            self.stats.peak_frame_bytes = pool.peak_bytes();
         }
         self.stats
     }
 
     fn close(&mut self) {
-        if !self.pool.is_null() {
+        if let Some(pool) = self.pool.take() {
             self.stopped = true;
-            self.snapshot();
-            unsafe {
-                pool::training_pool_close(self.pool);
-            }
-            self.pool = ptr::null_mut();
+            self.stats.live_frame_bytes = pool.live_bytes();
+            self.stats.peak_frame_bytes = pool.peak_bytes();
+            pool.shutdown();
+            drop(pool);
             self.slots.clear();
         }
     }
@@ -865,11 +873,10 @@ unsafe impl Sync for CompletedSlot {}
 impl Rollout {
     fn take(
         &self,
-        out: *mut Output,
         width: usize,
         wait: Duration,
         wait_for_first: bool,
-    ) -> Result<usize, String> {
+    ) -> Result<Vec<Output>, String> {
         let mut done = Vec::<pool::Done>::with_capacity(width);
         let mut deadline = None;
         let mut state = self.state.lock();
@@ -880,10 +887,12 @@ impl Rollout {
                 let start = deadline.get_or_insert_with(Instant::now);
                 Wait::Timed(wait.saturating_sub(start.elapsed()))
             };
-            let pool = state.pool;
+            let Some(pool) = state.pool.clone() else {
+                break;
+            };
             let capacity = width - state.ready.len();
             drop(state);
-            let count = unsafe { pool::take(&*pool, done.as_mut_ptr(), capacity, limit) };
+            let count = unsafe { pool::take(&pool, done.as_mut_ptr(), capacity, limit) };
             state = self.state.lock();
             if count == 0 {
                 break;
@@ -894,9 +903,9 @@ impl Rollout {
             state.accept(&mut done)?;
         }
         if state.stopped {
-            return Ok(0);
+            return Ok(Vec::new());
         }
-        state.drain(out, width)
+        state.drain(width)
     }
 }
 
@@ -946,12 +955,10 @@ impl Rollout {
         if vocab.is_null() || starts.is_empty() || cfg.max_steps == 0 || cfg.capacity == 0 {
             return Err("Invalid native rollout configuration".into());
         }
-        let pool = pool::training_pool_new(cfg.workers, cfg.capacity, cfg.budget);
-        if pool.is_null() {
-            return Err(last_error());
-        }
+        let pool = Pool::create_arc(cfg.workers, cfg.capacity, cfg.budget)?;
+        let budget = pool.budget().clone();
         let mut run = RolloutState {
-            pool,
+            pool: Some(pool),
             stopped: false,
             batched: false,
             next_visible_key: 1,
@@ -964,7 +971,7 @@ impl Rollout {
                 paths: Vec::with_capacity(starts.len()),
                 retired: Vec::new(),
             },
-            budget: (*pool).budget().clone(),
+            budget,
             ready: VecDeque::new(),
             next: 0,
             running: 0,
@@ -1042,13 +1049,11 @@ impl Rollout {
         if starts.is_empty() || cfg.max_steps == 0 || cfg.capacity == 0 {
             return Err("Invalid native rollout configuration".into());
         }
-        let pool = pool::training_pool_new(cfg.workers, cfg.capacity, cfg.budget);
-        if pool.is_null() {
-            return Err(last_error());
-        }
+        let pool = Pool::create_arc(cfg.workers, cfg.capacity, cfg.budget)?;
+        let budget = pool.budget().clone();
         let vocab_ptr = Arc::as_ptr(&vocab);
         let mut run = RolloutState {
-            pool,
+            pool: Some(pool),
             stopped: false,
             batched: true,
             next_visible_key: 1,
@@ -1061,7 +1066,7 @@ impl Rollout {
                 paths: Vec::with_capacity(starts.len()),
                 retired: Vec::new(),
             },
-            budget: unsafe { (*pool).budget().clone() },
+            budget,
             ready: VecDeque::new(),
             next: 0,
             running: 0,
@@ -1212,7 +1217,9 @@ impl Rollout {
             }
             state.ready = active_ready;
             if drained_failure {
-                unsafe { (*state.pool).set_rollout_failure(false) };
+                if let Some(pool) = state.pool.as_ref() {
+                    pool.set_rollout_failure(false);
+                }
             }
             if refilled {
                 let mut jobs = Vec::new();
@@ -1343,10 +1350,16 @@ impl Rollout {
                     .map_or(Duration::ZERO, |t| t.elapsed());
                 Wait::Timed(wait.saturating_sub(oldest_elapsed))
             };
-            let pool = state.pool;
+            let Some(pool) = state.pool.clone() else {
+                return Ok(TakeBatchOutput {
+                    batch: None,
+                    ended,
+                    done: true,
+                });
+            };
             let capacity = (max_width.saturating_sub(active_len)).max(1).min(done_buf.capacity());
             drop(state);
-            let count = unsafe { pool::take(&*pool, done_buf.as_mut_ptr(), capacity, limit) };
+            let count = unsafe { pool::take(&pool, done_buf.as_mut_ptr(), capacity, limit) };
             state = self.state.lock();
             if count > 0 {
                 unsafe { done_buf.set_len(count) };
@@ -1406,7 +1419,9 @@ impl Rollout {
             if let Some(err_msg) = errors[i] {
                 s.failed(id, err_msg.to_string(), &mut jobs);
                 if s.slots[id].failure.is_some() {
-                    unsafe { (*s.pool).set_rollout_failure(true) };
+                    if let Some(pool) = s.pool.as_ref() {
+                        pool.set_rollout_failure(true);
+                    }
                 }
             } else {
                 let vocab = s.vocab;
@@ -1438,12 +1453,7 @@ impl Rollout {
         wait: Duration,
         wait_for_first: bool,
     ) -> Result<Vec<Output>, String> {
-        let mut out: Vec<MaybeUninit<Output>> = Vec::with_capacity(width);
-        let n = self.take(out.as_mut_ptr() as *mut Output, width, wait, wait_for_first)?;
-        unsafe {
-            out.set_len(n);
-            Ok(out.into_iter().map(|m| m.assume_init()).collect())
-        }
+        self.take(width, wait, wait_for_first)
     }
 
     pub(crate) fn submit_samples(&self, samples: &[Sample]) -> Result<(), String> {
@@ -1456,8 +1466,8 @@ impl Rollout {
 
     pub(crate) fn set_active_workers(&self, limit: usize) {
         let state = self.state.lock();
-        if !state.pool.is_null() {
-            unsafe { (*state.pool).set_active_limit(limit) };
+        if let Some(pool) = state.pool.as_ref() {
+            pool.set_active_limit(limit);
         }
     }
 
@@ -1466,7 +1476,9 @@ impl Rollout {
         if !state.stopped {
             state.stopped = true;
             // Cancel and wake takers without freeing their pool or slot buffers.
-            unsafe { pool::training_pool_stop(state.pool) };
+            if let Some(pool) = state.pool.as_ref() {
+                pool.stop();
+            }
         }
     }
 
@@ -1497,9 +1509,9 @@ mod tests {
         };
         unsafe {
             let run = Box::new(Rollout::new_raw(vocab, &starts, cfg).unwrap());
-            let pool = run.state.lock().pool;
+            let pool = run.state.lock().pool.clone().unwrap();
             let mut result = MaybeUninit::uninit();
-            assert_eq!(pool::training_pool_take(pool, result.as_mut_ptr(), 1), 1);
+            assert_eq!(pool::training_pool_take(Arc::as_ptr(&pool), result.as_mut_ptr(), 1), 1);
             let result = result.assume_init();
             assert!(!result.ok);
             (run, vec![result])
@@ -1563,11 +1575,7 @@ mod tests {
         run.state.lock().accept(&mut done).unwrap();
         assert_eq!(run.state.lock().ready.len(), 1);
         run.stop();
-        let mut out = MaybeUninit::uninit();
-        assert_eq!(
-            run.take(out.as_mut_ptr(), 1, Duration::ZERO, true).unwrap(),
-            0
-        );
+        assert!(run.take(1, Duration::ZERO, true).unwrap().is_empty());
         let state = run.state.lock();
         assert_eq!(state.next, 1);
         assert_eq!(state.stats.submissions, 1);

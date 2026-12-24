@@ -32,7 +32,7 @@
      let hand: Vec<sts2_core::CardUid> = state.player.hand.iter().copied().collect();
      for uid in hand {
          let _ = sts2_core::card_effects::upgrade_card_uid(state, uid);
-@@ -569,6 +573,17 @@
+@@ -569,6 +573,18 @@
  /// already died, which matters because the runstate dispatcher
  /// also fires `after_room_entered` on `RoomType::Boss` revivals.
  /// Bead `sts2-rs-onyo`.
@@ -40,6 +40,7 @@
 +    if state.game_version >= sts2_core::GameVersion::V0_114_0 && state.is_boss
 +        && state.relics.owns(RelicKind::Pantograph) && state.player.current_hp > 0 {
 +        if let Some(owner) = state.player.creature_uid {
++            state.relics.record_public_flash(RelicKind::Pantograph, state.round);
 +            state.creature_heal(owner, PANTOGRAPH_HEAL);
 +            return EffectResult::Resolved;
 +        }
@@ -50,14 +51,15 @@
  ///
  /// The same hook writes the icon (GH #1991): C# `Pantograph.AfterRoomEntered`
  /// sets `Status = Active` while the current map node is a parent of the boss
-@@ -576,6 +591,7 @@
- /// the same alive gate, and nothing resets it at combat end. The engine
- /// keeps that on the relic's counter (1 = `Active`), which the fight copies.
- fn listener_pantograph(rs: &mut RunState, room_type: RoomType) -> EffectResult {
-+    if rs.game_version >= sts2_core::GameVersion::V0_114_0 {return EffectResult::NotImplemented;}
-     if !rs.owns_active_relic(RelicId::Pantograph) {
-         return EffectResult::NotImplemented;
+@@ -586,7 +602,7 @@
+     let boss_parent = rs.current_map_point_is_boss_parent();
+     rs.relic_counters
+         .insert(RelicId::Pantograph, i32::from(boss_parent));
+-    if matches!(room_type, RoomType::Boss) {
++    if rs.game_version < sts2_core::GameVersion::V0_114_0 && matches!(room_type, RoomType::Boss) {
+         rs.heal(PANTOGRAPH_HEAL);
      }
+     EffectResult::Resolved
 @@ -602,7 +618,7 @@
  /// enters exactly one room per map point (an event's combat does not
  /// re-enter), so every dispatch at a `?` point is its first room and both

@@ -94,24 +94,54 @@ unsafe fn unsigned(data: *const u8, width: usize, i: usize) -> u32 {
 pub(crate) unsafe fn pack_csr_u32(
     parts: &[Part],
     offsets: *mut u32,
+    offsets_len: usize,
     indices: *mut u32,
+    indices_len: usize,
     weights: *mut f32,
+    weights_len: usize,
 ) -> usize {
-    pack_csr(parts, offsets, indices, weights)
+    pack_csr(
+        parts,
+        offsets,
+        offsets_len,
+        indices,
+        indices_len,
+        weights,
+        weights_len,
+    )
 }
 
 /// Same buffer contract as spire_pack_csr, with either wire or device index width.
+#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn pack_csr<T: From<u32>>(
     parts: &[Part],
     offsets: *mut T,
+    offsets_len: usize,
     indices: *mut T,
+    indices_len: usize,
     weights: *mut f32,
+    weights_len: usize,
 ) -> usize {
-    let (mut row, mut term) = (0, 0usize);
+    if offsets.is_null() || offsets_len == 0 {
+        return 1;
+    }
+    let (mut row, mut term) = (0usize, 0usize);
     offsets.write(T::from(0));
     for (index, part) in parts.iter().enumerate() {
         let error = index + 1;
-        if part.terms > u32::MAX as usize - term {
+        if !matches!(part.offset_width, 2 | 4)
+            || !matches!(part.index_width, 2 | 4)
+            || part.offsets.is_null()
+            || (part.terms > 0 && (part.indices.is_null() || indices.is_null()))
+            || (part.weight_count > 0 && part.weights.is_null())
+        {
+            return error;
+        }
+        if part.terms > u32::MAX as usize - term
+            || part.rows > offsets_len - 1 - row
+            || part.terms > indices_len - term
+            || (!weights.is_null() && part.terms > weights_len - term)
+        {
             return error;
         }
         let origin = unsigned(part.offsets, part.offset_width, 0);
@@ -130,11 +160,15 @@ pub(super) unsafe fn pack_csr<T: From<u32>>(
         if prev as usize != part.terms {
             return error;
         }
-        if part.index_width == 4 && size_of::<T>() == 4 {
-            ptr::copy_nonoverlapping(part.indices, indices.add(term).cast(), part.terms * 4);
-        } else {
-            for i in 0..part.terms {
-                indices.add(term + i).write(T::from(unsigned(part.indices, part.index_width, i)));
+        if part.terms > 0 {
+            if part.index_width == 4 && size_of::<T>() == 4 {
+                ptr::copy_nonoverlapping(part.indices, indices.add(term).cast(), part.terms * 4);
+            } else {
+                for i in 0..part.terms {
+                    indices
+                        .add(term + i)
+                        .write(T::from(unsigned(part.indices, part.index_width, i)));
+                }
             }
         }
         if !weights.is_null() {
@@ -143,7 +177,9 @@ pub(super) unsafe fn pack_csr<T: From<u32>>(
                 if part.weight_count != part.terms {
                     return error;
                 }
-                ptr::copy_nonoverlapping(part.weights.cast::<u8>(), out.cast(), part.terms * 4);
+                if part.terms > 0 {
+                    ptr::copy_nonoverlapping(part.weights.cast::<u8>(), out.cast(), part.terms * 4);
+                }
             } else {
                 for i in 0..part.terms {
                     out.add(i).write(1.0);
@@ -167,13 +203,25 @@ pub struct Span {
 /// # Safety
 /// Spans describe contiguous i64 inputs. The exclusive output has space for
 /// their combined length. A negative stop denotes a literal (no row lookup).
-pub(crate) unsafe fn relocate_spans(spans: &[Span], mut output: *mut i64) -> usize {
+pub(crate) unsafe fn relocate_spans(
+    spans: &[Span],
+    mut output: *mut i64,
+    output_len: usize,
+) -> usize {
     if spans.is_empty() {
         return 0;
     }
+    let mut written = 0usize;
     for (index, span) in spans.iter().enumerate() {
-        if span.stop == -1 {
-            ptr::copy_nonoverlapping(span.source.cast::<u8>(), output.cast(), span.count * 8);
+        if span.count > output_len - written
+            || (span.count > 0 && (span.source.is_null() || output.is_null()))
+        {
+            return index + 1;
+        }
+        if span.stop < 0 {
+            if span.count > 0 {
+                ptr::copy_nonoverlapping(span.source.cast::<u8>(), output.cast(), span.count * 8);
+            }
         } else {
             for i in 0..span.count {
                 let local = span.source.add(i).read_unaligned();
@@ -187,6 +235,7 @@ pub(crate) unsafe fn relocate_spans(spans: &[Span], mut output: *mut i64) -> usi
             }
         }
         output = output.add(span.count);
+        written += span.count;
     }
     0
 }

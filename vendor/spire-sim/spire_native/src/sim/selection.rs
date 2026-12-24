@@ -22,7 +22,7 @@ fn combat_selector(chooser: &Value) -> Result<(&'static str, Option<String>), St
     }
     if matches!(source, Some("THINKING_AHEAD" | "HEIRLOOM_HAMMER"))
         || (kind == "PutBack" && matches!(source, Some("GLIMMER" | "PHOTON_CUT")))
-        || (kind == "CloneChosenCardNextTurn" && source == Some("NIGHTMARE"))
+        || (kind == "CloneChosenCardNextTurn" && matches!(source, Some("NIGHTMARE" | "DUAL_WIELD")))
         || (kind == "TransfigureCardInHand" && source == Some("TRANSFIGURE"))
     {
         return Ok((

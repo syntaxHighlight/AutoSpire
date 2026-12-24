@@ -295,6 +295,7 @@ pub(crate) const FLAGS: &[&str] = &[
     "used",
     "resolving_post_play",
     "history_from_start",
+    "applicable",
 ];
 
 pub(crate) const ENUM_CATEGORIES: &[(&str, &[&str])] = &[
@@ -480,6 +481,7 @@ pub(crate) const ENUM_CATEGORIES: &[(&str, &[&str])] = &[
             "wriggler4",
         ],
     ),
+    ("effect_coverage", &["opaque"]),
 ];
 
 pub(crate) const DEFAULT_TRANSFORM: &str = "scaled_signed_log";
@@ -523,6 +525,18 @@ pub(crate) const DEFAULT_NUMERIC_RULES: &[(&str, &str)] = &[
     ("powers_played_this_turn", "two_hot:small_cost"),
     ("cards_discarded_this_turn", "two_hot:small_cost"),
     ("cards_exhausted_this_turn", "two_hot:small_cost"),
+    ("cards_drawn_this_turn", "two_hot:small_cost"),
+    ("cards_finished_this_turn", "two_hot:small_cost"),
+    ("attacks_finished_this_turn", "two_hot:small_cost"),
+    ("skills_finished_this_turn", "two_hot:small_cost"),
+    ("shivs_finished_this_turn", "two_hot:small_cost"),
+    ("manual_plays_finished_this_turn", "two_hot:small_cost"),
+    ("extra_draws_this_turn", "two_hot:small_cost"),
+    ("play_series_this_turn", "two_hot:small_cost"),
+    ("osty_attacks_this_turn", "two_hot:small_cost"),
+    ("doom_applications_this_turn", "two_hot:small_cost"),
+    ("status_cards_drawn_this_turn", "two_hot:small_cost"),
+    ("cards_bound_this_turn", "two_hot:small_cost"),
     ("energy_spent_this_turn", "two_hot:small_cost"),
     ("stars_gained_this_turn", "two_hot:small_cost"),
     ("orbs_channeled_this_combat", "two_hot:small_cost"),
@@ -588,6 +602,13 @@ pub(crate) const DEFAULT_NUMERIC_RULES: &[(&str, &str)] = &[
     ("stats.Magic", "two_hot:combat_val"),
     ("stats.passive", "two_hot:combat_val"),
     ("stats.evoke", "two_hot:combat_val"),
+    ("card_block_gains_this_turn", "two_hot:combat_val"),
+    ("cards_drawn_this_combat", "two_hot:combat_val"),
+    ("cards_finished_this_combat", "two_hot:combat_val"),
+    ("cards_generated_this_combat", "two_hot:combat_val"),
+    ("cards_exhausted_this_combat", "two_hot:combat_val"),
+    ("ethereal_cards_finished_this_combat", "two_hot:combat_val"),
+    ("lightning_channeled_this_combat", "two_hot:combat_val"),
     // economy
     ("gold", "two_hot:economy"),
     ("price", "two_hot:economy"),
@@ -659,6 +680,25 @@ pub(crate) const NUMERIC_FIELDS: &[&str] = &[
     "powers_played_this_turn",
     "cards_discarded_this_turn",
     "cards_exhausted_this_turn",
+    "cards_drawn_this_turn",
+    "cards_finished_this_turn",
+    "attacks_finished_this_turn",
+    "skills_finished_this_turn",
+    "shivs_finished_this_turn",
+    "manual_plays_finished_this_turn",
+    "extra_draws_this_turn",
+    "play_series_this_turn",
+    "osty_attacks_this_turn",
+    "doom_applications_this_turn",
+    "status_cards_drawn_this_turn",
+    "cards_bound_this_turn",
+    "card_block_gains_this_turn",
+    "cards_drawn_this_combat",
+    "cards_finished_this_combat",
+    "cards_generated_this_combat",
+    "cards_exhausted_this_combat",
+    "ethereal_cards_finished_this_combat",
+    "lightning_channeled_this_combat",
     "energy_spent_this_turn",
     "stars_gained_this_turn",
     "orbs_channeled_this_combat",
@@ -1082,9 +1122,11 @@ pub(crate) fn build_default_vocabulary(
                 return Err(format!("Inconsistent power ID: {key}"));
             }
             add_source("POWER", key, "actors.powers")?;
-            if let Some(stats_arr) = power.get("stats").and_then(Value::as_array) {
-                for s in stats_arr.iter().filter_map(Value::as_str) {
-                    power_stats.insert(s.to_string());
+            if let Some(stats_obj) = power.get("stats").and_then(Value::as_object) {
+                for (k, v) in stats_obj {
+                    if v.is_number() {
+                        power_stats.insert(k.clone());
+                    }
                 }
             }
         }
@@ -1675,5 +1717,72 @@ mod tests {
         assert_eq!(val["operations"].as_array().unwrap().len(), 20);
         assert_eq!(val["native_verbs"].as_array().unwrap().len(), 20);
         assert_eq!(val["digest"].as_str().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn rows_emitted_fields_exist_in_default_vocabulary() {
+        let fork_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .find(|p| p.join("campaign").is_dir() && p.join("versions").is_dir())
+            .expect("spire-sim root containing campaign/ and versions/");
+        let (vocab, _summary) =
+            build_default_vocabulary(fork_dir, None, None).expect("default vocabulary");
+        let rows_src = include_str!("rows.rs");
+
+        let extract_field_literals = |needle: &str| -> BTreeSet<String> {
+            let mut fields = BTreeSet::new();
+            let mut rest = rows_src;
+            while let Some(pos) = rest.find(needle) {
+                rest = &rest[pos + needle.len()..];
+                if let Some(q1) = rest.find('"') {
+                    let after_q1 = &rest[q1 + 1..];
+                    if let Some(q2) = after_q1.find('"') {
+                        let field = &after_q1[..q2];
+                        if !field.is_empty() {
+                            fields.insert(field.to_string());
+                        }
+                        rest = &after_q1[q2 + 1..];
+                    }
+                }
+            }
+            fields
+        };
+
+        let num_fields = extract_field_literals("self.emit_num(p, ");
+        let cat_fields = extract_field_literals("self.emit_cat(v, p, ");
+        let bool_fields = extract_field_literals("self.emit_bool(v, p, ");
+
+        assert!(!num_fields.is_empty());
+        assert!(!cat_fields.is_empty());
+        assert!(!bool_fields.is_empty());
+
+        let missing_num: Vec<_> = num_fields
+            .iter()
+            .filter(|f| !vocab.transforms.contains_key(f.as_str()))
+            .cloned()
+            .collect();
+        let missing_cat: Vec<_> = cat_fields
+            .iter()
+            .filter(|f| !vocab.categories.contains(f.as_str()))
+            .cloned()
+            .collect();
+        let missing_bool: Vec<_> = bool_fields
+            .iter()
+            .filter(|f| !vocab.categories.contains(f.as_str()))
+            .cloned()
+            .collect();
+
+        assert!(
+            missing_num.is_empty(),
+            "rows.rs emit_num fields missing from default vocabulary: {missing_num:?}"
+        );
+        assert!(
+            missing_cat.is_empty(),
+            "rows.rs emit_cat fields missing from default vocabulary: {missing_cat:?}"
+        );
+        assert!(
+            missing_bool.is_empty(),
+            "rows.rs emit_bool fields missing from default vocabulary: {missing_bool:?}"
+        );
     }
 }

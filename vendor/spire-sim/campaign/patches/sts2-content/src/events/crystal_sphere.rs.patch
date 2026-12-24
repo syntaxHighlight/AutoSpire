@@ -1,6 +1,6 @@
 --- a/sts2-content/src/events/crystal_sphere.rs
 +++ b/sts2-content/src/events/crystal_sphere.rs
-@@ -669,7 +669,44 @@
+@@ -669,7 +669,51 @@
  ///    `List.Sort` ([`rewards_set_order`]) and the headless auto-taker
  ///    selects in that order: gold, potions, relic, then each card reward as
  ///    a decision.
@@ -31,28 +31,35 @@
 +        click(state, &mut self.board, x, y);
 +        (self.board.divinations() == 0).then(|| {
 +            use sts2_core::runstate::ScreenReward;
-+            rolled_rewards(state, &mut self.rng, self.board.revealed()).into_iter().filter_map(|r| match r {
++            rolled_rewards(state, &mut self.rng, self.board.revealed()).into_iter().filter_map(|(r, card_rarity)| match r {
 +                SphereReward::Gold(n) => Some(ScreenReward::Gold(n)),
 +                SphereReward::Potion(Some(p)) => Some(ScreenReward::Potion(p)),
-+                SphereReward::Relic(Some(relic)) => Some(ScreenReward::Relic { relic, is_wax:false }),
-+                SphereReward::Cards(cards) if !cards.is_empty() => Some(ScreenReward::Card(sts2_core::CardReward::from_cards(&cards))),
++                SphereReward::Relic(Some(relic)) => Some(ScreenReward::Relic { relic, is_wax: false }),
++                SphereReward::Cards(cards) if !cards.is_empty() => {
++                    let mut reward = sts2_core::CardReward::from_cards(&cards);
++                    if let Some(rarity) = card_rarity {
++                        let rarity = crate::cards::spec_index::card_to_reward_rarity(rarity);
++                        reward = reward.with_reroll(sts2_core::runstate::EventCardRoll::CrystalSphere { rarity });
++                    }
++                    Some(ScreenReward::Card(reward))
++                }
 +                _ => None,
 +            }).collect()
 +        })
 +    }
 +}
 +
-+fn rolled_rewards(state: &mut RunState, rng: &mut Rng, revealed: &[CrystalSphereItemKind]) -> Vec<SphereReward> {
++fn rolled_rewards(state: &mut RunState, rng: &mut Rng, revealed: &[CrystalSphereItemKind]) -> Vec<(SphereReward, Option<CardRarity>)> {
      use CrystalSphereItemKind as K;
      let character = state.character_id;
      let mut rewards: Vec<(SphereReward, Option<CardRarity>)> = Vec::new();
-@@ -719,22 +756,19 @@
+@@ -719,22 +763,18 @@
          .collect();
      let mut slots: Vec<Option<(SphereReward, Option<CardRarity>)>> =
          rewards.into_iter().map(Some).collect();
 -    // On a reward-screen run the set is offered, not collected (GH #2135):
 -    // gold, potions and the relic wait on the screen in this order.
-+    rewards_set_order(&keys).into_iter().filter_map(|i| slots[i].take().map(|(r, _)| r)).collect()
++    rewards_set_order(&keys).into_iter().filter_map(|i| slots[i].take()).collect()
 +}
 +
 +fn offer_rewards(state: &mut RunState, rng: &mut Rng, revealed: &[CrystalSphereItemKind]) {
@@ -61,8 +68,7 @@
 -        let Some((reward, card_rarity)) = slots[i].take() else {
 -            continue;
 -        };
-+    for reward in rolled_rewards(state, rng, revealed) {
-+        let card_rarity: Option<CardRarity> = None;
++    for (reward, card_rarity) in rolled_rewards(state, rng, revealed) {
          if screen {
              use sts2_core::runstate::ScreenReward;
              let item = match &reward {

@@ -182,7 +182,7 @@ pub(super) fn public_rows(game: &RunManager) -> (Vec<Value>, Vec<Value>) {
     if rs.has_double_boss {
         rows.push(probability("run_counter", "has_double_boss", 1.0));
     }
-    if rs.act_index == 0 {
+    if rs.act_index == 1 {
         rows.push(probability("act1_variant", &format!("{:?}", rs.act1), 1.0));
     }
     if !rs.visited_event_ids.is_empty() {
@@ -456,7 +456,7 @@ pub(super) fn public_rows_typed(
             probability: 1.0,
         }));
     }
-    if rs.act_index == 0 {
+    if rs.act_index == 1 {
         rows.push(TypedEntity::HistoryProbability(TypedHistoryProbability {
             content_id: "act1_variant",
             scope: format!("{:?}", rs.act1),

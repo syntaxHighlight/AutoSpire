@@ -77,3 +77,13 @@
          Some(PileKind::Hand) => {
              let pos = state
                  .player
+@@ -4847,6 +4875,9 @@
+                 .position(|&u| u == old_uid)
+                 .expect("uid present per find_card_pile above");
+             state.player.draw[pos] = new_uid;
++            if let Some(entry) = state.player.public_draw.ordered.iter_mut().find(|e| e.0 == old_uid) {
++                entry.0 = new_uid;
++            }
+         }
+         Some(PileKind::Discard) => {
+             let pos = state

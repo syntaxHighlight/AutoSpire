@@ -427,6 +427,7 @@ impl Projection {
                         "POWER.SLOW_POWER" | "POWER.SLOW" => &["DisplayAmount", "SlowAmount"],
                         "POWER.THIEVERY_POWER" | "POWER.THIEVERY" => &["Gold"],
                         "POWER.ENCORE_POWER" | "POWER.ENCORE" => &["PlaysRemaining"],
+                        "POWER.ENNUI_POWER" | "POWER.ENNUI" => &["Cards"],
                         _ => &[],
                     };
                     let stats_obj = def.get("stats").and_then(Value::as_object);
@@ -1150,13 +1151,15 @@ impl Rows {
     pub fn combat_card_effects(&mut self, v: &Vocabulary, card: &TypedCombatCard) -> Result<usize, String> {
         let p = v.projection();
         let Some(forms) = p.cards.get(&card.instance.id) else {
-            return Ok(0);
+            let map = card.to_json_map()?;
+            return self.effects(v, &map);
         };
         let Some(compiled) = forms
             .get(usize::from(card.instance.level > 0))
             .or_else(|| forms.first())
         else {
-            return Ok(0);
+            let map = card.to_json_map()?;
+            return self.effects(v, &map);
         };
         if compiled.effects.is_empty() {
             return Ok(0);
@@ -1639,10 +1642,19 @@ impl Rows {
         let p = v.projection();
         self.symbol(&p.kinds, "kind:", "previous_intent")?;
         self.emit_bool(v, p, "known", pi.known);
-        if !pi.known || !pi.applicable {
+        if !pi.known {
             return self.finish();
         }
         self.emit_bool(v, p, "applicable", pi.applicable);
+        if pi.history_from_start {
+            self.emit_bool(v, p, "history_from_start", true);
+        }
+        if let Some(slot) = pi.intent_origin_slot {
+            self.emit_cat(v, p, "intent_origin_slot", slot);
+        }
+        if !pi.applicable {
+            return self.finish();
+        }
         if let Some(ref intent) = pi.intent {
             self.emit_cat(v, p, "intent", intent);
         }
@@ -1654,25 +1666,6 @@ impl Rows {
         }
         if let Some(td) = pi.total_damage {
             self.emit_num(p, "total_damage", f64::from(td))?;
-        }
-        if pi.history_from_start {
-            self.emit_bool(v, p, "history_from_start", true);
-        }
-        if let Some(slot) = pi.intent_origin_slot {
-            self.emit_cat(v, p, "intent_origin_slot", slot);
-        }
-        if let Some(ref rep) = pi.replaced_intent {
-            self.emit_cat(v, p, "replaced_intent", rep);
-        }
-        if v.categories.contains("stun_sources") {
-            for s in &pi.stun_sources {
-                self.category(p, "stun_sources", s);
-            }
-        }
-        if v.categories.contains("intent_history") {
-            for s in &pi.intent_history {
-                self.category(p, "intent_history", s);
-            }
         }
         self.finish()
     }

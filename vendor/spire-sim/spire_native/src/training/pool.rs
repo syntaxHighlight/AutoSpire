@@ -50,6 +50,7 @@ unsafe impl Send for Job {}
 pub struct Done {
     pub(super) handle: *mut SimHandle,
     pub(super) ok: bool,
+    pub(super) panicked: bool,
 }
 
 pub(crate) unsafe fn training_cancel(cancel: *const AtomicBool) {
@@ -141,10 +142,12 @@ impl Drop for Charge {
     }
 }
 
+#[cfg(test)]
 pub(crate) unsafe fn training_pool_peak_bytes(pool: *const Pool) -> usize {
     (&*pool).queue.budget.usage.lock().peak
 }
 
+#[cfg(test)]
 pub(crate) unsafe fn training_pool_live_bytes(pool: *const Pool) -> usize {
     (&*pool).queue.budget.usage.lock().live
 }
@@ -161,6 +164,15 @@ impl Job {
     }
 
     unsafe fn run(self, budget: &Arc<Budget>) -> bool {
+        struct FrameDropGuard(*mut View, bool);
+        impl Drop for FrameDropGuard {
+            fn drop(&mut self) {
+                if self.1 {
+                    unsafe { session::training_drop_frame(self.0) };
+                }
+            }
+        }
+        let mut frame_guard = FrameDropGuard(self.out, false);
         let ok = if !self.trajectory.is_null()
             && (self.before.is_null() || !(*self.trajectory).accepts(&*self.before, self.logp))
         {
@@ -192,6 +204,9 @@ impl Job {
                 self.out,
             )
         };
+        if ok {
+            frame_guard.1 = true;
+        }
         // The entire round may be pinned until the learner runs. Bound a
         // temporary wait so permanent overcommit cannot deadlock the round.
         let wait = Duration::from_millis(self.timeout_ms.min(1000));
@@ -230,7 +245,6 @@ impl Job {
             };
             if let Err(err) = scene_res {
                 fail(err);
-                session::training_drop_frame(self.out);
                 ok = false;
             }
         }
@@ -242,7 +256,11 @@ impl Job {
                 self.logp,
             );
         }
-        if !ok {
+        if ok {
+            frame_guard.1 = false;
+        } else {
+            // Drop any produced frame before reporting failure.
+            drop(frame_guard);
             // Copy thread-local diagnostics before this worker starts its next job.
             let message = last_error();
             let mut n = message.len().min(self.error_capacity - 1);
@@ -264,7 +282,7 @@ struct State {
     running: usize,
     jobs: HashMap<usize, Job>,
     pending: VecDeque<usize>,
-    ready: VecDeque<(usize, bool)>,
+    ready: VecDeque<(usize, bool, bool)>,
 }
 
 #[derive(Default)]
@@ -302,10 +320,10 @@ impl Queue {
             state.running += 1;
             let job = state.jobs[&id];
             drop(state);
-            let ok = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                job.run(&self.budget)
-            })) {
-                Ok(ok) => ok,
+            let (ok, panicked) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || unsafe { job.run(&self.budget) },
+            )) {
+                Ok(ok) => (ok, false),
                 Err(payload) => {
                     if !job.error.is_null() && job.error_capacity > 0 {
                         let msg = if let Some(s) = payload.downcast_ref::<&str>() {
@@ -316,23 +334,25 @@ impl Queue {
                             "native pool worker panicked"
                         };
                         unsafe {
-                            let bytes = msg.as_bytes();
-                            let n = bytes.len().min(job.error_capacity - 1);
+                            let mut n = msg.len().min(job.error_capacity - 1);
+                            while !msg.is_char_boundary(n) {
+                                n -= 1;
+                            }
                             std::ptr::copy_nonoverlapping(
-                                bytes.as_ptr(),
+                                msg.as_ptr(),
                                 job.error.cast::<u8>(),
                                 n,
                             );
                             *job.error.add(n) = 0;
                         }
                     }
-                    false
+                    (false, true)
                 }
             };
             {
                 let mut state = self.state.lock();
                 state.running -= 1;
-                state.ready.push_back((id, ok));
+                state.ready.push_back((id, ok, panicked));
                 if !state.pending.is_empty() && state.running < state.active_limit {
                     self.work.notify_one();
                 }
@@ -379,48 +399,17 @@ impl Queue {
 pub struct Pool {
     queue: Arc<Queue>,
     capacity: usize,
-    threads: Vec<JoinHandle<()>>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Pool {
-    pub(super) fn set_active_limit(&self, limit: usize) {
-        let clamped = limit.clamp(1, self.threads.len().max(1));
-        let mut state = self.queue.state.lock();
-        if state.active_limit != clamped {
-            state.active_limit = clamped;
-            self.queue.work.notify_all();
+    pub(super) fn create_arc(workers: usize, capacity: usize, budget: usize) -> Result<Arc<Self>, String> {
+        if workers == 0 || capacity == 0 || budget == 0 {
+            let msg = "Pool workers, capacity and frame budget must be positive".to_string();
+            fail(msg.clone());
+            return Err(msg);
         }
-    }
-}
-
-impl Drop for Pool {
-    fn drop(&mut self) {
-        self.queue.stop();
-        for worker in self.threads.drain(..) {
-            let _ = worker.join();
-        }
-        let state = self.queue.state.lock();
-        for &(id, ok) in &state.ready {
-            if ok {
-                let job = &state.jobs[&id];
-                unsafe {
-                    if !job.out_settled.is_null() {
-                        (*job.out_settled).take();
-                    }
-                    session::training_drop_frame(job.out);
-                }
-            }
-        }
-    }
-}
-
-pub(crate) fn training_pool_new(workers: usize, capacity: usize, budget: usize) -> *mut Pool {
-    if workers == 0 || capacity == 0 || budget == 0 {
-        fail("Pool workers, capacity and frame budget must be positive".into());
-        return std::ptr::null_mut();
-    }
-    let mut pool = Box::new(Pool {
-        queue: Arc::new(Queue {
+        let queue = Arc::new(Queue {
             budget: Arc::new(Budget {
                 limit: budget,
                 ..Budget::default()
@@ -430,21 +419,87 @@ pub(crate) fn training_pool_new(workers: usize, capacity: usize, budget: usize) 
                 ..State::default()
             }),
             ..Queue::default()
-        }),
-        capacity,
-        threads: Vec::new(),
-    });
-    for _ in 0..workers {
-        let queue = pool.queue.clone();
-        match thread::Builder::new().spawn(move || queue.work()) {
-            Ok(worker) => pool.threads.push(worker),
-            Err(err) => {
-                fail(err.to_string());
-                return std::ptr::null_mut();
+        });
+        let mut threads = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let q = queue.clone();
+            match thread::Builder::new().spawn(move || q.work()) {
+                Ok(worker) => threads.push(worker),
+                Err(err) => {
+                    let msg = err.to_string();
+                    fail(msg.clone());
+                    queue.stop();
+                    for w in threads.drain(..) {
+                        let _ = w.join();
+                    }
+                    return Err(msg);
+                }
+            }
+        }
+        Ok(Arc::new(Self {
+            queue,
+            capacity,
+            threads: Mutex::new(threads),
+        }))
+    }
+
+    pub(super) fn set_active_limit(&self, limit: usize) {
+        let num_threads = self.threads.lock().len().max(1);
+        let clamped = limit.clamp(1, num_threads);
+        let mut state = self.queue.state.lock();
+        if state.active_limit != clamped {
+            state.active_limit = clamped;
+            self.queue.work.notify_all();
+        }
+    }
+
+    pub(super) fn live_bytes(&self) -> usize {
+        self.queue.budget.usage.lock().live
+    }
+
+    pub(super) fn peak_bytes(&self) -> usize {
+        self.queue.budget.usage.lock().peak
+    }
+
+    pub(super) fn stop(&self) {
+        self.queue.stop();
+    }
+
+    pub(super) fn shutdown(&self) {
+        self.queue.stop();
+        let workers: Vec<_> = self.threads.lock().drain(..).collect();
+        for worker in workers {
+            let _ = worker.join();
+        }
+        let mut state = self.queue.state.lock();
+        let ready: Vec<_> = state.ready.drain(..).collect();
+        for (id, ok, _panicked) in ready {
+            if ok {
+                if let Some(job) = state.jobs.remove(&id) {
+                    unsafe {
+                        if !job.out_settled.is_null() {
+                            (*job.out_settled).take();
+                        }
+                        session::training_drop_frame(job.out);
+                    }
+                }
             }
         }
     }
-    Box::into_raw(pool)
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn training_pool_new(workers: usize, capacity: usize, budget: usize) -> *mut Pool {
+    match Pool::create_arc(workers, capacity, budget) {
+        Ok(arc) => Arc::into_raw(arc) as *mut Pool,
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 pub(crate) unsafe fn training_pool_submit(
@@ -508,11 +563,12 @@ pub(super) unsafe fn take(pool: &Pool, out: *mut Done, capacity: usize, wait: Wa
     }
     let n = capacity.min(state.ready.len());
     for i in 0..n {
-        let (id, ok) = state.ready.pop_front().unwrap();
+        let (id, ok, panicked) = state.ready.pop_front().unwrap();
         let job = state.jobs.remove(&id).unwrap();
         out.add(i).write(Done {
             handle: job.handle,
             ok,
+            panicked,
         });
     }
     if state.jobs.is_empty() {
@@ -521,13 +577,15 @@ pub(super) unsafe fn take(pool: &Pool, out: *mut Done, capacity: usize, wait: Wa
     n
 }
 
+#[cfg(test)]
 pub(crate) unsafe fn training_pool_stop(pool: *const Pool) {
     (*pool).queue.stop();
 }
 
 // Exclusive destruction: concurrent clients call stop first, then join takers.
+#[cfg(test)]
 pub(crate) unsafe fn training_pool_close(pool: *mut Pool) {
-    drop(Box::from_raw(pool));
+    drop(Arc::from_raw(pool));
 }
 
 #[cfg(test)]
@@ -595,7 +653,7 @@ mod tests {
         let pool = Pool {
             queue: Arc::default(),
             capacity: 1,
-            threads: Vec::new(),
+            threads: Mutex::new(Vec::new()),
         };
         assert!(unsafe { training_pool_submit(&pool, &request.job(&v), 1) });
         let (entered, waiting) = std::sync::mpsc::sync_channel(0);
@@ -629,7 +687,7 @@ mod tests {
         let pool = Pool {
             queue: Arc::default(),
             capacity: 1,
-            threads: Vec::new(),
+            threads: Mutex::new(Vec::new()),
         };
         assert!(unsafe { training_pool_submit(&pool, &request.job(&v), 1) });
         let wait = || {
@@ -652,7 +710,7 @@ mod tests {
         pool.set_active_limit(1);
         assert_eq!(pool.queue.state.lock().active_limit, 1);
         pool.set_active_limit(8);
-        assert_eq!(pool.queue.state.lock().active_limit, pool.threads.len().max(1));
+        assert_eq!(pool.queue.state.lock().active_limit, pool.threads.lock().len().max(1));
     }
 
     #[test]
@@ -767,7 +825,7 @@ mod pressure_tests {
             let p = &mut *pool;
             // Spawn a panicking worker thread in the pool's thread list to verify Drop
             // does not panic on join().
-            p.threads.push(thread::spawn(|| panic!("simulated worker panic")));
+            p.threads.lock().push(thread::spawn(|| panic!("simulated worker panic")));
             training_pool_close(pool);
         }
     }

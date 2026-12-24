@@ -42,7 +42,7 @@ use parking_lot::Mutex;
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -988,70 +988,25 @@ impl PyRollout {
             .map_err(PyRuntimeError::new_err)?;
         let mut items = Vec::with_capacity(outputs.len());
         for out in outputs {
-            let failure = if out.failure.is_null() {
-                None
-            } else {
-                Some(
-                    unsafe { CStr::from_ptr(out.failure) }
-                        .to_string_lossy()
-                        .into_owned(),
-                )
-            };
-            let retry_reason = if out.retry_reason.is_null() {
-                None
-            } else {
-                Some(
-                    unsafe { CStr::from_ptr(out.retry_reason) }
-                        .to_string_lossy()
-                        .into_owned(),
-                )
-            };
-            let frame_arc = if out.view.is_null() {
-                None
-            } else {
-                let view = unsafe { &*out.view };
-                if view.owner.is_null() {
-                    None
-                } else {
-                    unsafe {
-                        Arc::increment_strong_count(view.owner);
-                        Some((Arc::from_raw(view.owner), *view))
-                    }
-                }
-            };
             let opening = out.opening.and_then(|compiled| {
-                frame_arc.as_ref().map(|(arc, _)| PySceneLayout {
+                out.frame.as_ref().map(|(arc, _)| PySceneLayout {
                     inner: compiled,
                     frame: Arc::clone(arc),
                 })
             });
-            let py_frame = frame_arc.map(|(arc, view)| PyFrame::from_view(arc, &view));
-            let trajectory = if out.trajectory.is_null() {
-                None
-            } else {
-                unsafe {
-                    Arc::increment_strong_count(out.trajectory);
-                    Some(PyTrajectory {
-                        inner: Arc::from_raw(out.trajectory),
-                    })
-                }
-            };
-            let settled = if out.settled.is_null() {
-                None
-            } else {
-                let boxed = unsafe { Box::from_raw(out.settled) };
-                Some(PySettled {
-                    inner: Arc::new(*boxed),
-                })
-            };
+            let py_frame = out.frame.map(|(arc, view)| PyFrame::from_view(arc, &view));
+            let trajectory = out.trajectory.map(|inner| PyTrajectory { inner });
+            let settled = out.settled.map(|boxed| PySettled {
+                inner: Arc::new(*boxed),
+            });
             items.push((
                 out.slot,
                 out.attempt,
                 out.position,
                 py_frame,
                 trajectory,
-                failure,
-                retry_reason,
+                out.failure,
+                out.retry_reason,
                 opening,
                 settled,
             ));
@@ -1464,6 +1419,9 @@ impl PyActorBatch {
             let mut cu_seq = views[7].extract::<PyReadwriteArray1<'py, i32>>()?;
             let cu_slice = cu_seq.as_slice_mut()?;
             let n_starts = plan_starts.len();
+            if cu_slice.len() < n_starts {
+                return Ok(false);
+            }
             let last_start = *plan_starts.last().unwrap();
             cu_slice[..n_starts].copy_from_slice(&plan_starts);
             cu_slice[n_starts..].fill(last_start);
@@ -1480,6 +1438,9 @@ impl PyActorBatch {
                     for &orig_idx in &order {
                         let (st, sp) = output_spans[orig_idx];
                         let len = (sp - st) as usize;
+                        if tok_cursor + len > g_slice.len() {
+                            return Ok(false);
+                        }
                         let cid = cmap
                             .get(&normalize_char(&items[orig_idx].character))
                             .copied()
@@ -2136,81 +2097,195 @@ fn encode_public_frame(vocab: &PyVocabulary, payload_json: &str) -> PyResult<PyF
     let mut rows = Rows::default();
     let mut ref_to_row: HashMap<String, u32> = HashMap::new();
     let mut sections: Vec<[u32; 2]> = Vec::new();
+    let other_sec = v.sections.get("other").copied().unwrap_or(0);
+
+    let push_entity = |rows: &mut Rows,
+                       ref_to_row: &mut HashMap<String, u32>,
+                       sections: &mut Vec<[u32; 2]>,
+                       map: &serde_json::Map<String, Value>,
+                       default_sec: Option<&str>|
+     -> PyResult<()> {
+        let row_idx = rows.offsets.len().saturating_sub(1) as u32;
+        rows.entity(v, map).map_err(PyValueError::new_err)?;
+        if let Some(r) = map.get("ref").and_then(Value::as_str) {
+            ref_to_row.insert(r.to_owned(), row_idx);
+        }
+        let sec_name = if let Some(sec) = default_sec {
+            sec
+        } else {
+            match map.get("entity_type").and_then(Value::as_str).unwrap_or("other") {
+                "player" => "player",
+                "combat" => "combat",
+                "enemy" => "enemies",
+                "power" => "powers",
+                "intent" | "previous_intent" => "intents",
+                "orb" | "orb_slots" => "orbs",
+                "summon" => "pets",
+                "relic" => "relics",
+                "potion" => "potions",
+                "map_node" => "map_nodes",
+                "map_summary" => "map_summary",
+                "event" | "event_state" => "event",
+                "event_option" | "rest_option" => "choices",
+                "reward" | "reward_alternative" => "rewards",
+                "shop_item" => "shop",
+                "selection" => "selection",
+                "preview" => "previews",
+                "effect" => "effects",
+                "card" => {
+                    let zone = map
+                        .get("zone")
+                        .and_then(Value::as_str)
+                        .or_else(|| map.get("pile").and_then(Value::as_str))
+                        .unwrap_or("hand");
+                    match zone {
+                        "hand" => "hand",
+                        "draw" | "draw_pile" => "draw_pile",
+                        "discard" | "discard_pile" => "discard_pile",
+                        "exhaust" | "exhaust_pile" => "exhaust_pile",
+                        "deck" => "deck",
+                        "play" => "play",
+                        _ => "deck",
+                    }
+                }
+                _ => "other",
+            }
+        };
+        let sec_id = v.sections.get(sec_name).copied().unwrap_or(other_sec);
+        if let Some(last) = sections.last_mut() {
+            if last[0] == sec_id {
+                last[1] += 1;
+            } else {
+                sections.push([sec_id, 1]);
+            }
+        } else {
+            sections.push([sec_id, 1]);
+        }
+        Ok(())
+    };
 
     if let Some(entities) = obj.get("entities").and_then(Value::as_array) {
         for ent in entities {
-            let Some(map) = ent.as_object() else {
-                continue;
-            };
-            let row_idx = rows.offsets.len().saturating_sub(1) as u32;
-            rows.entity(v, map).map_err(PyValueError::new_err)?;
-            if let Some(r) = map.get("ref").and_then(Value::as_str) {
-                ref_to_row.insert(r.to_owned(), row_idx);
+            if let Some(map) = ent.as_object() {
+                push_entity(&mut rows, &mut ref_to_row, &mut sections, map, None)?;
             }
-            let sec_name = match map.get("entity_type").and_then(Value::as_str).unwrap_or("context") {
-                "player" | "enemy" | "power" => "actors",
-                "card" => match map.get("pile").and_then(Value::as_str).unwrap_or("hand") {
-                    "hand" => "hand",
-                    "draw" => "draw_pile",
-                    "discard" => "discard_pile",
-                    "exhaust" => "exhaust_pile",
-                    _ => "deck",
-                },
-                "relic" => "relics",
-                "potion" => "potions",
-                "map_node" => "map",
-                _ => "context",
-            };
-            let sec_id = v.sections.get(sec_name).copied().unwrap_or(0);
-            if let Some(last) = sections.last_mut() {
-                if last[0] == sec_id {
-                    last[1] += 1;
-                } else {
-                    sections.push([sec_id, 1]);
+        }
+    }
+    if let Some(deck) = obj.get("deck").and_then(Value::as_array) {
+        for card in deck {
+            if let Some(map) = card.as_object() {
+                push_entity(&mut rows, &mut ref_to_row, &mut sections, map, Some("deck"))?;
+            }
+        }
+    }
+    if let Some(map_obj) = obj.get("map").and_then(Value::as_object) {
+        if let Some(map_entities) = map_obj.get("entities").and_then(Value::as_array) {
+            for ent in map_entities {
+                if let Some(map) = ent.as_object() {
+                    push_entity(&mut rows, &mut ref_to_row, &mut sections, map, None)?;
                 }
-            } else {
-                sections.push([sec_id, 1]);
             }
         }
     }
 
     let mut edges: Vec<[i32; 4]> = Vec::new();
-    if let Some(rels) = obj.get("relations").and_then(Value::as_array) {
+    let push_relations = |edges: &mut Vec<[i32; 4]>, rels: &[Value]| {
         for rel in rels {
             let Some(arr) = rel.as_array() else { continue };
             if arr.len() < 3 {
                 continue;
             }
-            let (Some(src), Some(dst), Some(kind)) = (arr[0].as_str(), arr[1].as_str(), arr[2].as_str()) else {
+            let (Some(src), Some(dst), Some(kind)) =
+                (arr[0].as_str(), arr[1].as_str(), arr[2].as_str())
+            else {
+                continue;
+            };
+            let Some(&rel_id) = v.relations.get(kind) else {
                 continue;
             };
             if let (Some(&s_row), Some(&d_row)) = (ref_to_row.get(src), ref_to_row.get(dst)) {
-                let rel_id = v.relations.get(kind).copied().unwrap_or(0) as i32;
-                edges.push([s_row as i32, d_row as i32, rel_id, -1]);
+                edges.push([s_row as i32, d_row as i32, rel_id as i32, -1]);
             }
         }
+    };
+    if let Some(rels) = obj.get("relations").and_then(Value::as_array) {
+        push_relations(&mut edges, rels);
+    }
+    if let Some(map_rels) = obj
+        .get("map")
+        .and_then(Value::as_object)
+        .and_then(|m| m.get("relations"))
+        .and_then(Value::as_array)
+    {
+        push_relations(&mut edges, map_rels);
     }
 
     let mut operations: Vec<u32> = Vec::new();
     let mut operands: Vec<[i32; 4]> = Vec::new();
     if let Some(cands) = obj.get("candidates").and_then(Value::as_array) {
-        let card_role = v.roles.get("card").copied().unwrap_or(0) as i32;
-        let target_role = v.roles.get("target").copied().unwrap_or(0) as i32;
+        let source_role = v.roles.get("source").copied().map(|r| r as i32);
+        let target_role = v.roles.get("target").copied().map(|r| r as i32);
+        let map_node_role = v.roles.get("map_node").copied().map(|r| r as i32);
+        let col_role = v.roles.get("col").copied().map(|r| r as i32);
+        let row_role = v.roles.get("row").copied().map(|r| r as i32);
         for (idx, cand) in cands.iter().enumerate() {
             let cm = cand.as_object().ok_or_else(|| {
-                pyo3::exceptions::PyValueError::new_err(format!("candidate[{idx}] must be a JSON object"))
+                PyValueError::new_err(format!("candidate[{idx}] must be a JSON object"))
             })?;
-            let kind = cm.get("kind").and_then(Value::as_str).unwrap_or("proceed");
-            let op_id = v.verbs.get(kind).copied().unwrap_or(0);
+            let kind = cm.get("kind").and_then(Value::as_str).ok_or_else(|| {
+                PyValueError::new_err(format!("candidate[{idx}] missing string 'kind'"))
+            })?;
+            let op_id = v
+                .verbs
+                .get(kind)
+                .copied()
+                .or_else(|| {
+                    crate::training::schema::Operation::NAMES
+                        .iter()
+                        .position(|&name| name == kind)
+                        .map(|i| i as u32)
+                })
+                .ok_or_else(|| {
+                    PyValueError::new_err(format!(
+                        "candidate[{idx}] has unknown action kind {kind:?}"
+                    ))
+                })?;
             operations.push(op_id);
-            if let Some(cr) = cm.get("card_ref").and_then(Value::as_str) {
-                if let Some(&r) = ref_to_row.get(cr) {
-                    operands.push([idx as i32, card_role, 0, r as i32]);
+            if let Some(role) = source_role {
+                let src = cm
+                    .get("source_ref")
+                    .and_then(Value::as_str)
+                    .or_else(|| cm.get("card_ref").and_then(Value::as_str));
+                if let Some(sr) = src {
+                    if let Some(&r) = ref_to_row.get(sr) {
+                        operands.push([idx as i32, role, 0, r as i32]);
+                    }
                 }
             }
-            if let Some(tr) = cm.get("target_ref").and_then(Value::as_str) {
-                if let Some(&r) = ref_to_row.get(tr) {
-                    operands.push([idx as i32, target_role, 0, r as i32]);
+            if let Some(role) = target_role {
+                if let Some(tr) = cm.get("target_ref").and_then(Value::as_str) {
+                    if let Some(&r) = ref_to_row.get(tr) {
+                        operands.push([idx as i32, role, 0, r as i32]);
+                    }
+                }
+            }
+            if let Some(role) = map_node_role {
+                if let Some(mr) = cm.get("map_node_ref").and_then(Value::as_str) {
+                    if let Some(&r) = ref_to_row.get(mr) {
+                        operands.push([idx as i32, role, 0, r as i32]);
+                    }
+                }
+            }
+            if let Some(coord) = cm.get("coord").and_then(Value::as_array) {
+                if coord.len() >= 2 {
+                    if let (Some(c), Some(r)) = (coord[0].as_i64(), coord[1].as_i64()) {
+                        if let Some(role) = col_role {
+                            operands.push([idx as i32, role, 1, c as i32]);
+                        }
+                        if let Some(role) = row_role {
+                            operands.push([idx as i32, role, 1, r as i32]);
+                        }
+                    }
                 }
             }
         }
@@ -2272,13 +2347,26 @@ fn spire_pack_csr<'py>(
             },
         )
         .collect();
-    let offsets_ptr = out_offsets.as_slice_mut()?.as_mut_ptr();
-    let indices_ptr = out_indices.as_slice_mut()?.as_mut_ptr();
-    let weights_ptr = match &mut out_weights {
-        Some(w) => w.as_slice_mut()?.as_mut_ptr(),
-        None => std::ptr::null_mut(),
+    let offsets_slice = out_offsets.as_slice_mut()?;
+    let indices_slice = out_indices.as_slice_mut()?;
+    let (weights_ptr, weights_len) = match &mut out_weights {
+        Some(w) => {
+            let s = w.as_slice_mut()?;
+            (s.as_mut_ptr(), s.len())
+        }
+        None => (std::ptr::null_mut(), 0),
     };
-    Ok(unsafe { pack_csr_u32(&raw_parts, offsets_ptr, indices_ptr, weights_ptr) })
+    Ok(unsafe {
+        pack_csr_u32(
+            &raw_parts,
+            offsets_slice.as_mut_ptr(),
+            offsets_slice.len(),
+            indices_slice.as_mut_ptr(),
+            indices_slice.len(),
+            weights_ptr,
+            weights_len,
+        )
+    })
 }
 
 #[pyfunction]
@@ -2305,13 +2393,26 @@ fn spire_pack_slab_csr<'py>(
             },
         )
         .collect();
-    let offsets_ptr = out_offsets.as_slice_mut()?.as_mut_ptr();
-    let indices_ptr = out_indices.as_slice_mut()?.as_mut_ptr();
-    let weights_ptr = match &mut out_weights {
-        Some(w) => w.as_slice_mut()?.as_mut_ptr(),
-        None => std::ptr::null_mut(),
+    let offsets_slice = out_offsets.as_slice_mut()?;
+    let indices_slice = out_indices.as_slice_mut()?;
+    let (weights_ptr, weights_len) = match &mut out_weights {
+        Some(w) => {
+            let s = w.as_slice_mut()?;
+            (s.as_mut_ptr(), s.len())
+        }
+        None => (std::ptr::null_mut(), 0),
     };
-    Ok(unsafe { pack_slab_csr(&raw_parts, offsets_ptr, indices_ptr, weights_ptr) })
+    Ok(unsafe {
+        pack_slab_csr(
+            &raw_parts,
+            offsets_slice.as_mut_ptr(),
+            offsets_slice.len(),
+            indices_slice.as_mut_ptr(),
+            indices_slice.len(),
+            weights_ptr,
+            weights_len,
+        )
+    })
 }
 
 #[pyfunction]
@@ -2347,7 +2448,7 @@ fn spire_relocate<'py>(
         });
     }
     let out = output.as_slice_mut()?;
-    Ok(unsafe { relocate_spans(&raw_spans, out.as_mut_ptr()) })
+    Ok(unsafe { relocate_spans(&raw_spans, out.as_mut_ptr(), out.len()) })
 }
 
 #[pyfunction]

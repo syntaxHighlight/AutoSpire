@@ -200,6 +200,10 @@ fn push_powers(rows: &mut Vec<Value>, c: &CombatState, owner: &str, powers: &[Po
                 row["counter"] = json!(n);
                 row["stats"]["PlaysRemaining"] = json!(n);
             }
+            "ENNUI" => {
+                row["counter"] = json!(counter);
+                row["stats"]["Cards"] = json!(counter);
+            }
             _ => {}
         }
         rows.push(row);

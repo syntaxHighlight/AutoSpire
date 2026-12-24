@@ -8,3 +8,17 @@
          state.player.draw.insert(0, uid);
          sts2_core::cards::pin_top(&mut state.player, uid);
      }
+@@ -389,7 +390,12 @@
+     match state.player.hand.as_slice() {
+         [] => {}
+         &[uid] => {
+-            let mut shot = super::helpers::fool_card(sts2_core::cards::CardId::TheShot);
++            let mut shot = crate::cards::v0111::card_pod_for(
++                sts2_core::cards::CardId::TheShot,
++                false,
++                state.game_version,
++            )
++            .unwrap_or_else(|| super::helpers::fool_card(sts2_core::cards::CardId::TheShot));
+             if super::helpers::upgraded(state) {
+                 let _ = shot.upgrade_for(state.game_version);
+             }

@@ -1,7 +1,7 @@
 ---
 id: task-002
 title: 修复 Rust 训练词表/编码器、自由线程 UAF/FFI 安全与 encode_public_frame
-status: todo
+status: done
 depends_on: []
 category: bug
 spec: specs/v1-post-review-remediation.md

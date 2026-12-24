@@ -22,6 +22,7 @@ pub struct CardInstance {
     pub base_replays: i32,
     pub mad_science: Option<(String, String)>,
     pub remaining_combats: Option<i32>,
+    pub generic_var: Option<i32>,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -106,6 +107,11 @@ fn card_instance(c: &Card, version: GameVersion) -> CardInstance {
     let remaining_combats = (c.card_id == sts2_core::cards::CardId::Guilty).then(|| {
         sts2_core::runstate::GUILTY_MAX_COMBATS - c.combat_var(sts2_core::cards::VarKey::Generic)
     });
+    let generic_var = matches!(
+        c.card_id,
+        sts2_core::cards::CardId::ShowOffCard | sts2_core::cards::CardId::Dowsing
+    )
+    .then(|| c.combat_var(sts2_core::cards::VarKey::Generic));
     CardInstance {
         id: ["CARD.", card_model_entry(c.card_id)].concat(),
         level: c.upgrade_level(),
@@ -120,6 +126,7 @@ fn card_instance(c: &Card, version: GameVersion) -> CardInstance {
         base_replays: c.base_replay_count,
         mad_science,
         remaining_combats,
+        generic_var,
     }
 }
 
@@ -131,6 +138,7 @@ impl CardInstance {
             "keywords": self.keywords, "enchantments": self.enchantments,
             "affliction": self.affliction, "base_replays": self.base_replays,
             "mad_science": self.mad_science, "remaining_combats": self.remaining_combats,
+            "generic_var": self.generic_var,
         })
     }
 }
@@ -168,9 +176,16 @@ fn combat_instance(state: &CombatState, card: &Card, zone: &str, automatic: bool
     if card.card_id == CardId::SovereignBlade {
         block_basis = state.player_power_amount(sts2_core::PowerKind::Parry);
     }
+    if card.card_id == CardId::Mimic {
+        block_basis = state
+            .any_ally_card_target()
+            .map_or(0, |ally| state.allies[usize::from(ally)].block);
+    }
     let displayed_block = if automatic && printed_block.is_some() {
         block(block_basis, props)
-    } else if card.card_id == CardId::BoneShards && !state.living_own_osty() {
+    } else if (card.card_id == CardId::BoneShards && !state.living_own_osty())
+        || (card.card_id == CardId::Mimic && state.any_ally_card_target().is_none())
+    {
         0
     } else {
         sts2_content::cards::preview::calculated_block(state, card, None)
