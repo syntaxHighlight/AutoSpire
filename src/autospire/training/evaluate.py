@@ -61,7 +61,15 @@ async def evaluate_checkpoint(
     output.mkdir(parents=True)
     _configure_memory()
     engine = EngineOptions.from_config(config.engine)
-    async with recipe_collection.RecipeCollector(engine, concurrency=concurrency, critic_inputs=True) as collector:
+    scene_override = (
+        model_config.scene_visibility.to_vocab_override()
+        if model_config.scene_visibility is not None
+        else None
+    )
+    vocab_overrides = {"scene_policy": scene_override} if scene_override is not None else None
+    async with recipe_collection.RecipeCollector(
+        engine, concurrency=concurrency, critic_inputs=True, vocab_overrides=vocab_overrides,
+    ) as collector:
         vocabulary = recipe_vocabulary(await collector.load_catalog())
         move_id, move_count = await collector.bind_critic_vocabulary(vocabulary)
         verify_checkpoint_compatibility(metadata, vocabulary={
@@ -75,6 +83,7 @@ async def evaluate_checkpoint(
             if (
                 metadata.vocabulary.get("recipeVocabularyID") != vocabulary.message.vocabulary_id
                 or metadata.vocabulary.get("tableSize") != vocabulary.table_size
+                or metadata.vocabulary.get("criticMoveVocabularyID") != move_id
                 or metadata.vocabulary.get("criticMoveCount") != move_count
             ):
                 weights, _, _ = remap_checkpoint_vocabulary(
@@ -83,6 +92,7 @@ async def evaluate_checkpoint(
                     old_vocabulary=metadata.vocabulary,
                     new_symbols=vocabulary_symbols(vocabulary.message),
                     new_moves=vocabulary.message.moves,
+                    new_move_id=move_id,
                     expected_weights=model.state_dict(),
                 )
             return model.load_weights(weights)

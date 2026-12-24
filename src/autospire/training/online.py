@@ -568,18 +568,20 @@ async def train_configured_online(
                     **critic_settings,
                 })
                 installed: str | None = None
+                installed_event: torch.cuda.Event | None = None
 
                 async def install(behavior: TrainingState) -> None:
-                    nonlocal installed
+                    nonlocal installed, installed_event
                     if installed != behavior.version.policy_id:
-                        def load() -> None:
+                        def load() -> torch.cuda.Event | None:
                             # No optimizer step can run during collection. Copy directly from the
                             # idle Learner into the Actor's stable CUDA graph buffers.
                             if behavior.ready is not None:
                                 torch.cuda.current_stream().wait_event(behavior.ready)
                             install_actor_weights(actor.model, model)
+                            return torch.cuda.current_stream().record_event() if learner.stream is not None else None
 
-                        await actor.run(load)
+                        installed_event = await actor.run(load)
                         installed = behavior.version.policy_id
 
                 async def evaluate() -> None:
@@ -709,7 +711,7 @@ async def train_configured_online(
                 releasing: asyncio.Future[None] | None = None
 
                 async def commit(round_index: int, state: TrainingState, batch: _OnlineBatch) -> TrainingState:
-                    nonlocal last_commit, process_peak, releasing
+                    nonlocal installed_event, last_commit, process_peak, releasing
                     current = state.version
                     update_lag = current.optimizer_updates - batch.behavior.optimizer_updates
                     round_lag = current.completed_rounds - batch.behavior.completed_rounds
@@ -728,7 +730,15 @@ async def train_configured_online(
                     emit({"type": "rloo_update_started", "round": round_index,
                           "valid_runs": summary["valid_runs"], "mean_progress": summary["mean_progress"]})
 
-                    result = await run_learner(partial(executor.update, round_index, batch, off_policy=off_policy))
+                    wait_event = installed_event
+                    installed_event = None
+
+                    def _run_update() -> _RoundUpdate:
+                        if wait_event is not None:
+                            torch.cuda.current_stream().wait_event(wait_event)
+                        return executor.update(round_index, batch, off_policy=off_policy)
+
+                    result = await run_learner(_run_update)
                     metrics, update_seconds = result.metrics, result.seconds
                     batch.record_update(metrics, update_seconds, memory_calibrator, debug_validation=debug_validation)
                     if gpu_snapshot is not None:

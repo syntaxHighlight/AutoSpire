@@ -316,8 +316,9 @@ def _frozen_credit(
             executor.submit(_prefetch_critic, model, visible_round, blocks)
             for blocks in plan.critic_batches
         ]
+    critic_only = has_visible_rows and not debug_validation
     try:
-        with model.frozen_weights(critic_only=has_visible_rows and not debug_validation):
+        with model.frozen_weights(critic_only=critic_only):
             for idx, (blocks, features) in enumerate(zip(plan.critic_batches, plan.critic_features, strict=True)):
                 base = retries = 0
                 if track_mem:
@@ -348,6 +349,8 @@ def _frozen_credit(
         if prepared_futures is not None:
             for fut in prepared_futures:
                 fut.cancel()
+        if not critic_only:
+            model.refresh_training_weights()
     if predictions:
         v_cat = torch.cat(victory_preds) if len(victory_preds) == len(predictions) else None
         credit.add(plan.episodes, torch.cat(predictions), options, victory_probs=v_cat)

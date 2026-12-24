@@ -50,10 +50,9 @@ def _model_lines(event: JSONObject) -> tuple[Text, ...]:
             f" · 角色专家 {experts['layers']} ({experts['sharedWidth']}+{experts['expertWidth']}×{char_count})"
         )
     return (
-        _line(f"模型 · {param_summary} · {model['precision']} · {event['optimizer']}", "bold"),
+        _line(f"模型 · {param_summary} · {model['precision']}", "bold"),
         _line(scene_line),
-        _line(f"MinGRU · {model['historySlots']} 个槽 · {model['historyLayers']} 层"
-              f" · 宽度 {model.get('historyWidth', model['width'])}  |  Critic · {layers} 层"),
+        _line(f"Critic · {layers} 层"),
         _line(f"实验目录 {event['experiment_dir']}", "dim"),
     )
 

@@ -10,10 +10,10 @@ from autospire.training.console import TrainingConsole
 _START: JSONObject = {
     "type": "rloo_started", "rounds": 3, "completed_rounds": 1, "groups_per_round": 2,
     "group_size": 4, "rollout_concurrency": 4, "experiment_dir": "output/[trial]",
-    "parameter_count": 20_580_243, "precision": "bfloat16", "optimizer": "moonlight-muon",
+    "parameter_count": 20_580_243, "precision": "bfloat16",
     "model_configuration": {
         "width": 384, "heads": 8, "sceneLayers": "ABCABC DE | FG", "precision": "bfloat16",
-        "historySlots": 12, "historyLayers": 2, "historyWidth": 192, "critic": {"layers": 1},
+        "critic": {"layers": 1},
     },
 }
 _SUMMARY: JSONObject = {
@@ -98,9 +98,9 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
             assert line.startswith("│")
 
     final_frame = _last_frame(stderr)
-    assert "20,580,243 参数 · bfloat16 · moonlight-muon" in final_frame
+    assert "20,580,243 参数 · bfloat16" in final_frame
     assert "场景编码 · 宽度 384 · 8 个头 · ABCABC DE | FG" in final_frame
-    assert "MinGRU · 12 个槽 · 2 层 · 宽度 192  |  Critic · 1 层" in final_frame
+    assert "Critic · 1 层" in final_frame
     assert "训练成绩 · 第 3/3 轮" in final_frame
     assert "评估成绩 · 第 2/3 轮" in final_frame
     assert "7/8" not in final_frame

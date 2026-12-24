@@ -124,6 +124,7 @@ def remap_checkpoint_vocabulary(
     old_vocabulary: Mapping[str, JSONValue],
     new_symbols: Sequence[str],
     new_moves: Sequence[str] | None = None,
+    new_move_id: str | None = None,
     expected_weights: Mapping[str, Tensor] | None = None,
     baselines_dir: Path | None = None,
     source_vocabulary_path: Path | None = None,
@@ -152,6 +153,18 @@ def remap_checkpoint_vocabulary(
         )
 
     symbols_changed = old_symbols != new_sym_list
+    if new_move_list is not None and old_moves is None:
+        old_move_id = old_vocabulary.get("criticMoveVocabularyID")
+        old_move_count = old_vocabulary.get("criticMoveCount")
+        weight_move_count = int(weights[_CRITIC_MOVE_KEY].shape[0]) if _CRITIC_MOVE_KEY in weights else None
+        if (
+            (new_move_id is not None and old_move_id is not None and old_move_id != new_move_id)
+            or (isinstance(old_move_count, int) and old_move_count != len(new_move_list))
+            or (weight_move_count is not None and weight_move_count != len(new_move_list))
+        ):
+            raise CheckpointError(
+                "Cannot remap critic move vocabulary: source checkpoint vocabulary is missing critic move symbols"
+            )
     moves_changed = (
         new_move_list is not None
         and old_moves is not None

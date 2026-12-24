@@ -282,6 +282,7 @@ class ActorGraphs:
         if (n_items > _REGULAR_BUCKETS[-1]
                 or not cuda_graph_enabled() or model._head_width > 64
                 or model.entities.compute_dtype != torch.bfloat16
+                or not model._frozen_cache_valid
                 or root.raw_scene_layouts is None or root.raw_action_items is None):
             return None
         parts = root.entities if isinstance(root.entities, tuple) else (root.entities,)

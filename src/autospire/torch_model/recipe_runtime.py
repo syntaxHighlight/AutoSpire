@@ -595,6 +595,9 @@ class RecipeActor:
             # Cancelled requests must not strand the next ready batch. Once
             # launched, a resident batch always drains to release its slab.
             if packed.launched is None and all(item.cancelled() for item in batch):
+                if packed.static is not None:
+                    assert self.graphs is not None
+                    self.graphs.release(packed.static)
                 continue
             with self._lock:
                 self._batches[len(batch)] += 1
@@ -853,15 +856,64 @@ class RecipeActor:
                     if static is not None:
                         visible_keys: list[int] = batch.visible_keys
                         token_counts: list[int] = batch.token_counts
-                        fut = self._executor.submit(
-                            _timed,
-                            self._launch_native_static,
-                            static,
-                            visible_keys,
-                            token_counts,
-                        )
-                        drain_prev(submit=True)
-                        prev_flight = (batch_slots, batch, fut)
+
+                        def _submit_static(
+                            plan: Any = static,
+                            v_keys: list[int] = visible_keys,
+                            t_counts: list[int] = token_counts,
+                        ) -> Future[tuple[InFlight | None, float]]:
+                            return self._executor.submit(
+                                _timed,
+                                self._launch_native_static,
+                                plan,
+                                v_keys,
+                                t_counts,
+                            )
+
+                        if prev_flight is None:
+                            try:
+                                fut = _submit_static()
+                            except BaseException:
+                                self.graphs.release(static)
+                                raise
+                            prev_flight = (batch_slots, batch, fut)
+                            continue
+
+                        p_slots, p_batch, p_fut = prev_flight
+                        prev_flight = None
+                        try:
+                            flight, service = p_fut.result()
+                        except BaseException:
+                            self.graphs.release(static)
+                            raise
+                        with self._lock:
+                            self._sample_service += service
+                            self._batches[len(p_slots)] += 1
+                            self._triggers["native"] += 1
+                        if flight is not None:
+                            try:
+                                fut = _submit_static()
+                            except BaseException:
+                                self.graphs.release(static)
+                                with suppress(BaseException):
+                                    self.graphs.finish_native(flight)
+                                raise
+                            prev_flight = (batch_slots, batch, fut)
+                            ordinals, logps = self.graphs.finish_native(flight)
+                            engine.submit_batch(p_slots, ordinals, logps, None)
+                        else:
+                            # Run eager fallback for prev_flight before launching the new
+                            # static batch so visible_round and execution stay in order.
+                            try:
+                                ordinals, logps = self._executor.submit(
+                                    self._sample_native_eager, p_batch, scene_depth,
+                                ).result()
+                                engine.submit_batch(p_slots, ordinals, logps, None)
+                                fut = _submit_static()
+                            except BaseException:
+                                self.graphs.release(static)
+                                raise
+                            prev_flight = (batch_slots, batch, fut)
                         continue
 
                 drain_prev(submit=True)

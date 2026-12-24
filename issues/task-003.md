@@ -1,7 +1,7 @@
 ---
 id: task-003
 title: 修复 CUDA 跨流竞态、Phase B 权重缓存、Actor slab 泄漏、控制台崩溃与中间表示
-status: todo
+status: done
 depends_on: []
 category: bug
 spec: specs/v1-post-review-remediation.md

@@ -197,6 +197,8 @@ def plan_scene_gather(
     character_slices: list[tuple[str, int, int]] = []
 
     if characters is not None:
+        if len(characters) != len(layouts):
+            raise ValueError(f"characters length ({len(characters)}) must match layouts length ({len(layouts)})")
         by_char: dict[str, list[int]] = {}
         for index, char_name in enumerate(characters):
             by_char.setdefault(char_name, []).append(index)

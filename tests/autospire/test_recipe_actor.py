@@ -288,6 +288,7 @@ def test_actor_graphs_small_buckets_and_dense_promotion(monkeypatch: pytest.Monk
     assert _ACTOR_GRAPH_BUCKETS[:4] == (4, 8, 16, 24)
     model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
     model.entities.compute_dtype = torch.bfloat16
+    model._frozen_cache_valid = True
     graphs = ActorGraphs(model, host_slots=2)
     monkeypatch.setattr("autospire.torch_model.actor_graph.cuda_graph_enabled", lambda: True)
     seen_buckets: list[int] = []

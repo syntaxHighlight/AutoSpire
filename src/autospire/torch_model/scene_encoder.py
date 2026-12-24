@@ -199,7 +199,8 @@ class SceneEncoder(nn.Module):
         if length > _OWNER_TAGS:
             return sinusoidal_positions(length, self._width, torch.float32, device=device)
         capacity = max(length, _OWNER_TAGS)
-        table = sinusoidal_positions(capacity, self._width, torch.float32, device=device)
+        with torch.inference_mode(False):
+            table = sinusoidal_positions(capacity, self._width, torch.float32, device=device)
         self._sinusoidal_cache = table
         return table[:length]
 

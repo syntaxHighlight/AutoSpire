@@ -40,13 +40,18 @@ def selected_rows(group: RecipeRowGroup, rows: NDArray[np.int32] | Sequence[int]
         return SegmentedRecipeRows(0, ())
     parts = group.parts
     starts = tuple(accumulate((part.row_count for part in parts), initial=0))
+    total_rows = starts[-1]
     selected: list[RecipeRows] = []
     cursor = 0
     while cursor < count:
         first = last = int(rows[cursor])
+        if first < 0 or first >= total_rows:
+            raise RecipeError(f"Selected row index {first} out of range for {total_rows} rows")
         cursor += 1
         while cursor < count and int(rows[cursor]) == last + 1:
             last = int(rows[cursor])
+            if last >= total_rows:
+                raise RecipeError(f"Selected row index {last} out of range for {total_rows} rows")
             cursor += 1
         i = bisect_right(starts, first) - 1
         while first <= last:

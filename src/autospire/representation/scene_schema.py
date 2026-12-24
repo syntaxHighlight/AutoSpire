@@ -69,6 +69,7 @@ class SceneSchema:
         sec_id = {name: i for i, name in enumerate(self.sections)}
         role_id = {name: i for i, name in enumerate(self.roles)}
         rel_id = {name: i for i, name in enumerate(self.relations)}
+        op_id = {name: i for i, name in enumerate(OPERATIONS)}
         return {
             "version": self.version,
             "combat_section": sec_id[self.combat_section],
@@ -78,6 +79,9 @@ class SceneSchema:
             "map_origin_relation": rel_id[self.map_origin_relation],
             "map_child_relation": rel_id[self.map_child_relation],
             "target_preview_role": role_id[self.target_preview_role],
+            "travel_operation": op_id["travel"],
+            "row_role": role_id["row"],
+            "col_role": role_id["col"],
             "leaf_fold_kinds": [rel_id[name] for name in self.leaf_fold_kinds],
             "owner_bind_kinds": [rel_id[name] for name in self.owner_bind_kinds],
             "preview_source_edges": [rel_id[name] for name in self.preview_source_edges],
