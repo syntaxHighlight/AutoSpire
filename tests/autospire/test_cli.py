@@ -124,6 +124,7 @@ def test_train_sends_progress_only_to_console(
         model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
         checkpoint_store: Path | None, restored: CheckpointMetadata | None,
         checkpoint_every_rounds: int | None = None,
+        checkpoint_archive_every_rounds: int = 512,
     ) -> None:
         assert checkpoint_store is None and restored is None
         emit(rollout)
@@ -148,6 +149,7 @@ def test_train_handles_sigint_and_exits_after_cleanup(
         model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
         checkpoint_store: Path | None, restored: CheckpointMetadata | None,
         checkpoint_every_rounds: int | None = None,
+        checkpoint_archive_every_rounds: int = 512,
     ) -> None:
         nonlocal cleaned_up
         assert checkpoint_store is None and restored is None
@@ -256,6 +258,7 @@ def test_local_train_with_remote_dashboard_storage_decouples_checkpoints_and_pan
         model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
         checkpoint_store: Path | None, restored: CheckpointMetadata | None,
         checkpoint_every_rounds: int | None = None,
+        checkpoint_archive_every_rounds: int = 512,
     ) -> None:
         assert checkpoint_store is None and restored is None
         seen_ckpt_every.append(checkpoint_every_rounds)

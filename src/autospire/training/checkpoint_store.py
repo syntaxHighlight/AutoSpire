@@ -57,6 +57,7 @@ def _prune_rounds(
     *,
     is_complete: Callable[[int], bool],
     remove: Callable[[int], None],
+    archive_every_rounds: int = 0,
 ) -> None:
     complete: list[int] = []
     for index in rounds:
@@ -69,6 +70,8 @@ def _prune_rounds(
     keep_from = complete[-1]
     for index in rounds:
         if index < keep_from:
+            if archive_every_rounds > 0 and index > 0 and index % archive_every_rounds == 0 and is_complete(index):
+                continue
             remove(index)
 
 
@@ -231,12 +234,16 @@ class S3CheckpointStore:
         *,
         restored: CheckpointMetadata | None = None,
         sync_training: bool = False,
+        archive_every_rounds: int = 512,
     ) -> None:
+        if archive_every_rounds < 0:
+            raise ValueError("archive_every_rounds must be >= 0")
         self.backend = backend
         self.experiment = experiment
         self.prefix = _remote_checkpoint_prefix(experiment)
         self.directory = backend.target(self.prefix)
         self.training = training
+        self.archive_every_rounds = archive_every_rounds
         self._published = restored
         self._sync_training = sync_training
 
@@ -289,6 +296,7 @@ class S3CheckpointStore:
             current_round,
             is_complete=lambda index: _remote_round_complete(self.backend, self.prefix, index),
             remove=lambda index: self.backend.purge(f"{self.prefix}/round-{index}"),
+            archive_every_rounds=self.archive_every_rounds,
         )
 
 

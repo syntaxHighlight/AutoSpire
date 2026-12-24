@@ -15,6 +15,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING, Protocol
 
 from autospire.training._support import Emit, PolicyVersion, _training_optimizer_state
+from autospire.training.adaptive_schedules import AdaptiveScheduleState
 from autospire.training.checkpoint import (
     CheckpointMetadata,
     prune_checkpoints,
@@ -55,6 +56,7 @@ class TrainingState:
     evaluation_receipts: JSONObject | None = None
     act_clear_rates: ActClearRates | None = None
     adaptive_entropy: AdaptiveEntropyState | None = None
+    adaptive_schedules: AdaptiveScheduleState = field(default_factory=AdaptiveScheduleState.initial)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +69,7 @@ class _CheckpointSnapshot:
     evaluation_receipts: JSONObject | None
     act_clear_rates: JSONObject | None
     adaptive_entropy_state: JSONObject | None
+    adaptive_schedule_state: JSONObject | None
     weights: dict[str, torch.Tensor]
     optimizer_state: dict[str, torch.Tensor]
     write_config: bool
@@ -87,6 +90,7 @@ class CheckpointPublisher:
     local: CheckpointMetadata | None
     confirmed: CheckpointMetadata | None
     checkpoint_every_rounds: int | None = None
+    checkpoint_archive_every_rounds: int = 512
     _mirror_executor: ThreadPoolExecutor | None = field(default=None, init=False)
     _mirror_task: asyncio.Task[None] | None = field(default=None, init=False)
     _save_task: asyncio.Task[None] | None = field(default=None, init=False)
@@ -106,8 +110,14 @@ class CheckpointPublisher:
         if self.local is not None and state.version.completed_rounds == self.local.completed_rounds:
             # A resumed evaluation can complete the round already saved on interrupt.
             return await self.publish(state, "evaluation")
-        every = self.checkpoint_every_rounds if self.checkpoint_every_rounds is not None else _DEFAULT_CHECKPOINT_EVERY_ROUNDS
         completed = state.version.completed_rounds
+        if (
+            self.checkpoint_archive_every_rounds > 0
+            and completed > 0
+            and completed % self.checkpoint_archive_every_rounds == 0
+        ):
+            return await self.publish(state, "milestone")
+        every = self.checkpoint_every_rounds if self.checkpoint_every_rounds is not None else _DEFAULT_CHECKPOINT_EVERY_ROUNDS
         if every > 0 and completed > 0 and completed % every == 0:
             return await self.publish(state, "periodic")
         return None, 0.0
@@ -148,6 +158,7 @@ class CheckpointPublisher:
             evaluation_receipts=state.evaluation_receipts,
             act_clear_rates=state.act_clear_rates.to_json() if state.act_clear_rates is not None else None,
             adaptive_entropy_state=state.adaptive_entropy.to_json() if state.adaptive_entropy is not None else None,
+            adaptive_schedule_state=state.adaptive_schedules.to_json(),
             weights=weights,
             optimizer_state=opt_state,
             write_config=self.mirror is None and (completed == 0 or not self._config_synced),
@@ -166,6 +177,7 @@ class CheckpointPublisher:
             evaluation_receipts=snapshot.evaluation_receipts,
             act_clear_rates=snapshot.act_clear_rates,
             adaptive_entropy_state=snapshot.adaptive_entropy_state,
+            adaptive_schedule_state=snapshot.adaptive_schedule_state,
         )
         self._prune_locked(saved, keep_rounds=keep_rounds)
         return saved
@@ -185,6 +197,7 @@ class CheckpointPublisher:
                 evaluated_round=state.evaluated_round, evaluation_receipts=state.evaluation_receipts,
                 act_clear_rates=state.act_clear_rates.to_json() if state.act_clear_rates is not None else None,
                 adaptive_entropy_state=state.adaptive_entropy.to_json() if state.adaptive_entropy is not None else None,
+                adaptive_schedule_state=state.adaptive_schedules.to_json(),
             )
         return self._write_snapshot(self._snapshot_state(state), keep_rounds)
 

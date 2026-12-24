@@ -356,6 +356,7 @@ def test_train_cli_routes_explicit_checkpoint_store(tmp_path: Path, monkeypatch:
         model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None],
         debug_validation: bool, checkpoint_store: Path, restored: CheckpointMetadata | None,
         checkpoint_every_rounds: int | None = None,
+        checkpoint_archive_every_rounds: int = 512,
     ) -> None:
         assert restored is None
         assert experiment == local
@@ -511,3 +512,158 @@ def test_checkpoint_publisher_serializes_concurrent_prune(tmp_path: Path, monkey
         f1.result(timeout=2.0)
         f2.result(timeout=2.0)
     assert max_active == 1
+
+
+def test_prune_rounds_preserves_complete_milestones_and_prunes_non_milestones_and_incomplete() -> None:
+    complete = {0, 64, 512, 576, 1024, 1088, 1152}
+    # 1536 is an incomplete milestone directory; 576 and 1088 are non-milestones; 1152 & 1216 are rolling last 2.
+    rounds = sorted([0, 64, 512, 576, 1024, 1088, 1152, 1216, 1536], reverse=True)
+    complete.add(1216)
+    removed: list[int] = []
+    checkpoint_store._prune_rounds(
+        rounds,
+        1216,
+        is_complete=lambda index: index in complete,
+        remove=removed.append,
+        archive_every_rounds=512,
+    )
+    assert set(removed) == {0, 64, 576, 1088}
+
+    # An incomplete milestone older than keep_from is still pruned.
+    removed_incomplete: list[int] = []
+    checkpoint_store._prune_rounds(
+        sorted([512, 1024, 1536, 1600, 1664], reverse=True),
+        1664,
+        is_complete=lambda index: index in {512, 1600, 1664},
+        remove=removed_incomplete.append,
+        archive_every_rounds=512,
+    )
+    assert set(removed_incomplete) == {1024, 1536}
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_s3_checkpoint_store_retains_complete_milestones_and_validates_interval(tmp_path: Path) -> None:
+    class _FakeS3:
+        def __init__(self) -> None:
+            self.files: dict[str, bytes] = {}
+            self.purged: list[str] = []
+
+        def target(self, prefix: str) -> str:
+            return f"s3://bucket/{prefix}"
+
+        def list_prefixes(self, prefix: str) -> list[str]:
+            head = f"{prefix}/"
+            return sorted({
+                key[len(head):].split("/", 1)[0]
+                for key in self.files
+                if key.startswith(head) and "/" in key[len(head):]
+            })
+
+        def list_files(self, prefix: str) -> list[str]:
+            head = f"{prefix}/"
+            return sorted(key[len(head):] for key in self.files if key.startswith(head))
+
+        def upload_file(self, source: Path, key: str) -> None:
+            self.files[key] = source.read_bytes()
+
+        def upload_json(self, data: JSONValue, key: str) -> None:
+            self.files[key] = json.dumps(data).encode()
+
+        def delete_file(self, key: str) -> None:
+            self.files.pop(key, None)
+
+        def read_bytes(self, key: str) -> bytes:
+            return self.files[key]
+
+        def purge(self, prefix: str) -> None:
+            self.purged.append(prefix)
+            head = f"{prefix}/"
+            for key in [k for k in self.files if k.startswith(head)]:
+                del self.files[key]
+
+    fake = _FakeS3()
+    with pytest.raises(ValueError, match="archive_every_rounds"):
+        checkpoint_store.S3CheckpointStore(fake, "exp", _TRAINING, archive_every_rounds=-1)  # type: ignore[arg-type]
+
+    local = tmp_path / "local"
+    store = checkpoint_store.S3CheckpointStore(fake, "exp", _TRAINING)  # type: ignore[arg-type]
+    assert store.archive_every_rounds == 512
+
+    # Sync complete rounds: 512 (milestone), 576 (non-milestone), 1088, 1152; plus an incomplete round-1024.
+    fake.files["experiments/exp/checkpoints/round-1024/model.pt"] = b"partial"
+    for r in (512, 576, 1088, 1152):
+        assert store.sync(_save(local, r))
+
+    remaining = set(fake.list_prefixes("experiments/exp/checkpoints"))
+    assert remaining == {"round-512", "round-1088", "round-1152"}
+
+
+def test_checkpoint_publisher_publish_if_due_emits_milestone_and_does_not_coalesce(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from collections import deque
+
+    from autospire.training._support import PolicyVersion
+    from autospire.training.curriculum import CurriculumState
+    from autospire.training.publication import CheckpointPublisher, TrainingState
+
+    published: list[tuple[int, str]] = []
+
+    pub = object.__new__(CheckpointPublisher)
+    pub.local = None
+    pub.checkpoint_every_rounds = 64
+    pub.checkpoint_archive_every_rounds = 512
+    pub._mirror_queue = deque()
+    pub._mirror_task = None
+
+    async def fake_publish(self: CheckpointPublisher, state: TrainingState, reason: str) -> tuple[Path | None, float]:
+        del self
+        published.append((state.version.completed_rounds, reason))
+        return tmp_path / f"round-{state.version.completed_rounds}", 0.0
+
+    monkeypatch.setattr(CheckpointPublisher, "publish", fake_publish)
+
+    def _state(completed: int) -> TrainingState:
+        return TrainingState(
+            version=PolicyVersion(policy_id=f"p:{completed}", completed_rounds=completed, optimizer_updates=completed),
+            curriculum=object.__new__(CurriculumState),
+            ready=None,
+            evaluated_round=0,
+        )
+
+    async def _run() -> None:
+        await pub.publish_if_due(_state(64), final=False)
+        await pub.publish_if_due(_state(512), final=False)
+        await pub.publish_if_due(_state(100), final=False)
+
+        # Verify _enqueue_mirror does not coalesce milestone entries.
+        done_task: asyncio.Task[None] = asyncio.create_task(asyncio.sleep(0))
+        await done_task
+
+        class _DoneTask:
+            def done(self) -> bool:
+                return False
+
+        pub._mirror_task = _DoneTask()  # type: ignore[assignment]
+        m1 = CheckpointMetadata(
+            directory=tmp_path / "r1", completed_rounds=64, optimizer_updates=64,
+            online_policy_id="p:64", model_configuration={}, vocabulary={},
+            optimizer_configuration={}, curriculum_state=None, evaluated_round=0,
+        )
+        m2 = replace(m1, completed_rounds=128)
+        m3 = replace(m1, completed_rounds=512)
+        m4 = replace(m1, completed_rounds=576)
+        pub._enqueue_mirror(m1, "periodic")
+        pub._enqueue_mirror(m2, "periodic")
+        pub._enqueue_mirror(m3, "milestone")
+        pub._enqueue_mirror(m4, "periodic")
+        assert [(m.completed_rounds, r) for m, r in pub._mirror_queue] == [
+            (64, "periodic"),
+            (128, "periodic"),
+            (512, "milestone"),
+            (576, "periodic"),
+        ]
+
+    asyncio.run(_run())
+    assert published == [(64, "periodic"), (512, "milestone")]

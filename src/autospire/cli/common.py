@@ -119,6 +119,12 @@ def add_upload_interval_options(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="save and async-sync checkpoint every N rounds (default: 64; 0 disables periodic checkpoints)",
     )
+    parser.add_argument(
+        "--checkpoint-archive-every-rounds",
+        type=int,
+        default=None,
+        help="retain permanent S3 milestone checkpoints every N rounds (default: 512; 0 disables)",
+    )
 
 
 def add_allocation_options(target: Any, *, use_defaults: bool) -> None:

@@ -58,6 +58,7 @@ def _train(
     publisher: DashboardPublisher | None = None,
     restored: CheckpointMetadata | None = None,
     checkpoint_every_rounds: int | None = None,
+    checkpoint_archive_every_rounds: int = 512,
 ) -> None:
     from autospire.training.console import TrainingConsole
     from autospire.training.online import train_online
@@ -78,6 +79,7 @@ def _train(
             model, training, directory, emit=report, debug_validation=debug,
             checkpoint_store=mirror, restored=restored,
             checkpoint_every_rounds=checkpoint_every_rounds,
+            checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
         ))
 
 
@@ -155,6 +157,14 @@ def _experiment(args: argparse.Namespace) -> None:
         checkpoint_every_rounds = int(raw_ckpt)
     if checkpoint_every_rounds < 0:
         raise ValueError("--checkpoint-every-rounds must be >= 0")
+    raw_archive = getattr(args, "checkpoint_archive_every_rounds", None)
+    if raw_archive is None:
+        env_archive = environment_integer("AUTOSPIRE_CHECKPOINT_ARCHIVE_EVERY_ROUNDS")
+        checkpoint_archive_every_rounds = 512 if env_archive is None else env_archive
+    else:
+        checkpoint_archive_every_rounds = int(raw_archive)
+    if checkpoint_archive_every_rounds < 0:
+        raise ValueError("--checkpoint-archive-every-rounds must be >= 0")
 
     metadata: CheckpointMetadata | None = None
     store: Path | None = None if remote is not None else (mirror or directory / "checkpoints")
@@ -219,6 +229,7 @@ def _experiment(args: argparse.Namespace) -> None:
             (directory / "version.json").write_text(json.dumps(version), encoding="utf-8")
             train_mirror: Path | CheckpointMirror | None = S3CheckpointStore(
                 remote, name, read_config(training), restored=metadata, sync_training=sync_training,
+                archive_every_rounds=checkpoint_archive_every_rounds,
             )
         else:
             if archive:
@@ -246,6 +257,7 @@ def _experiment(args: argparse.Namespace) -> None:
             _train(
                 model, training, directory, train_mirror, args.debug_validation,
                 publisher=publisher, restored=metadata, checkpoint_every_rounds=checkpoint_every_rounds,
+                checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
             )
         finally:
             if publisher is not None:

@@ -92,7 +92,7 @@
 
 ### 检查点格式与校验（`autospire-checkpoint-v5`）
 
-- **发布时机**：第 0 轮初始化、距上次保存满 10 分钟后的首个完整轮次、评估触发课程晋升、以及正常结束或 `Ctrl+C`（`SIGINT`，等待在途更新完成并以状态码 `130` 退出）时原子发布。本地 `checkpoints/` 仅保留最新一份完整的 `round-N/`。
+- **发布时机**：第 0 轮初始化、周期性检查点（`--checkpoint-every-rounds`，默认每 `64` 轮）、S3 里程碑归档（`--checkpoint-archive-every-rounds`，默认每 `512` 轮，支持环境变量 `AUTOSPIRE_CHECKPOINT_ARCHIVE_EVERY_ROUNDS`，设为 `0` 关闭）、评估触发课程晋升、以及正常结束或 `Ctrl+C`（`SIGINT`，等待在途更新完成并以状态码 `130` 退出）时原子发布。本地 `checkpoints/` 仅保留最新一份完整的 `round-N/`；S3/R2 远端除滚动保留最近 2 份完整检查点外，永久保留所有完整的里程碑检查点（`round % 512 == 0`）。
 - **格式契约**：检查点格式为 `autospire-checkpoint-v5`。`checkpoint.json` 以明文记录模型结构、优化器类型、词表身份以及 `actClearRates` 和 `adaptiveEntropyState`。续训阶段仅做版本号校验（`format == "autospire-checkpoint-v5"`），不再对元数据做深层结构 diff；张量加载阶段由 `verify_checkpoint_tensors` 严格校验全局 `optimizer.step`、主权重、完整后继 EMA、AdamW 矩与局部步数、Muon 动量以及所有张量的形状、dtype 与数值有限性（且 AdamW 二阶矩非负）。
 - **评估断点续跑**：若评估中途失败或被中断，已完成的角色摘要会随 `evaluation_receipts` 写入清单；恢复后自动校验策略、轮次、角色、进阶、随机数实现与留出种子，仅补齐缺失角色后再推进课程状态。
 
