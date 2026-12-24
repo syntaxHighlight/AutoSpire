@@ -17,6 +17,7 @@ flowchart LR
 | --- | --- |
 | [系统架构](docs/architecture.md) | 4-lane 无超订并发调度、Rust 零 JSON 训练边界、CUDA Graph 与无状态策略设计 |
 | [训练与运维指南](docs/training-guide.md) | 硬件档位对比、完整 CLI 速查、YAML 配置参考、检查点与诊断指标解读 |
+| [长期训练实验记录](docs/experiments.md) | 主线长跑实验的版本边界（`v0.114.0 -> v0.115.0`）、阶段评估与续训记录 |
 | [关键问题与工程教训](docs/lessons-learned.md) | 演进至 v1.0 过程中沉淀的游戏边界、模型架构、CUDA 性能与运维教训 |
 | [本机与 Colab 训练](docs/colab.md) | Colab GPU 抢占、跨机恢复与远端训练工作流 |
 | [Docker 与服务器部署](docs/docker.md) | 独立 GPU 服务器容器化部署与环境配置 |
