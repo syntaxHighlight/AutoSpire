@@ -17,6 +17,18 @@ from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
 
 _DEFAULT_ROOT = Path(".local/runs/train")
 _UI_HTML_PATH = Path(__file__).with_name("dashboard_ui.html")
+_NETRON_ALLOWED_FILES = frozenset({
+    "index.html", "index.js", "grapher.css", "favicon.ico", "icon.png",
+    "view.js", "json.js", "xml.js", "protobuf.js", "hdf5.js", "grapher.js", "browser.js",
+    "base.js", "text.js", "flatbuffers.js", "flexbuffers.js", "zip.js", "tar.js", "python.js",
+})
+_NETRON_MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
 
 
 class RunStore:
@@ -82,6 +94,37 @@ class RunStore:
                     result[run_id] = cache.series_payload(max_points=max_points)
             return result
 
+    def get_model_preview(self, run_id: str) -> bytes | None:
+        from autospire.training.dashboard_publish import render_netron_preview_bytes
+
+        with self._lock:
+            discovered = self._discover()
+            path = discovered.get(run_id)
+            if path is None:
+                return None
+            cache = self._runs.get(run_id)
+            if cache is None or cache.path != path:
+                cache = RunCache(run_id=run_id, path=path)
+                self._runs[run_id] = cache
+            cache.refresh()
+            model_cfg = cache.model_configuration
+            run_dir = path.parent
+        if model_cfg is None:
+            model_json = run_dir / "checkpoints" / "model.json"
+            if model_json.is_file():
+                try:
+                    loaded = json.loads(model_json.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        model_cfg = loaded
+                except (OSError, ValueError):
+                    model_cfg = None
+        if model_cfg is None:
+            return None
+        try:
+            return render_netron_preview_bytes(model_cfg, run_id)
+        except ValueError:
+            return None
+
 
 class _DashboardServer(ThreadingHTTPServer):
     allow_reuse_address = True
@@ -116,6 +159,35 @@ def dispatch_get(store: RunStore, raw_path: str) -> tuple[HTTPStatus, str, bytes
         payload = {"series": store.get_series(run_ids, max_points=max_points)}
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return HTTPStatus.OK, "application/json; charset=utf-8", body
+    if parsed.path.startswith("/api/model-preview/") and parsed.path.endswith(".netron"):
+        run_id = parsed.path[len("/api/model-preview/"):-len(".netron")]
+        preview = store.get_model_preview(run_id) if run_id and ".." not in run_id else None
+        if preview is None:
+            body = json.dumps({"error": "Model preview not available"}, separators=(",", ":")).encode("utf-8")
+            return HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", body
+        return HTTPStatus.OK, "application/json; charset=utf-8", preview
+    if parsed.path == "/api/checkpoints" or parsed.path == "/api/checkpoint-file":
+        body = json.dumps(
+            {"error": "Checkpoint download is available on S3/R2 dashboard deployments"},
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", body
+    if parsed.path == "/netron" or parsed.path.startswith("/netron/"):
+        rel = parsed.path[len("/netron/"):] if parsed.path.startswith("/netron/") else "index.html"
+        if not rel:
+            rel = "index.html"
+        if rel in _NETRON_ALLOWED_FILES:
+            try:
+                import netron  # type: ignore[import-not-found]
+
+                asset_path = Path(netron.__file__).parent / rel
+                if asset_path.is_file():
+                    mime = _NETRON_MIME_TYPES.get(asset_path.suffix.lower(), "application/octet-stream")
+                    return HTTPStatus.OK, mime, asset_path.read_bytes()
+            except ImportError:
+                pass
+        body = json.dumps({"error": "Netron asset not available (install --extra preview)"}, separators=(",", ":")).encode("utf-8")
+        return HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", body
     body = json.dumps({"error": "Not found"}, separators=(",", ":")).encode("utf-8")
     return HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", body
 
@@ -123,6 +195,15 @@ def dispatch_get(store: RunStore, raw_path: str) -> tuple[HTTPStatus, str, bytes
 class _DashboardHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         return
+
+    def do_HEAD(self) -> None:
+        assert isinstance(self.server, _DashboardServer)
+        status, content_type, payload = dispatch_get(self.server.store, self.path)
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
 
     def do_GET(self) -> None:
         assert isinstance(self.server, _DashboardServer)

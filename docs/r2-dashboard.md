@@ -96,4 +96,6 @@ cd deploy/dashboard-worker
 npx wrangler deploy
 ```
 
-- 建议在 Cloudflare Zero Trust 中为该 Worker 域名配置 **Cloudflare Access**（邮箱验证码或 GitHub 登录），即可在手机和电脑浏览器免密安全查看所有实验。
+- 建议在 Cloudflare Zero Trust 中配置 **Cloudflare Access**（支持 GitHub、Google 或邮箱一次性验证码）：
+  - **推荐做法（仅保护权重下载）**：在 Cloudflare Zero Trust → **Settings → Authentication** 接入 GitHub OAuth App，然后为路径 `你的面板域名/api/checkpoint*` 创建 Access Application（白名单填允许下载的 GitHub 账号/邮箱）。这样曲线与自托管 `/netron/` 模型结构面板可自由访问，而 `/api/checkpoints` 与 `/api/checkpoint-file` 默认 fail-closed（无 `Cf-Access-Authenticated-User-Email` 请求头直接返回 `401`），只有通过 GitHub 登录的用户才能流式下载检查点。
+  - **自托管 Netron 模型结构面板**：`deploy/dashboard-worker/sync-ui.sh` 会在部署时自动从锁定的 `netron==9.3.8` 提取 19 个核心静态文件（~2 MB）至 `public/netron/`（不入 Git），同源托管在 Cloudflare Workers Static Assets 上，不消耗 `netron.app` 官方服务器流量。

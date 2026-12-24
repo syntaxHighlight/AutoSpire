@@ -1,5 +1,7 @@
-const ACTIVE_WINDOW_SECONDS = 120;
+const MIN_ACTIVE_WINDOW_SECONDS = 600;
 const SAFE_RUN_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+const SAFE_CHECKPOINT_FILE = /^(?:model\.json|training\.json|round-\d+\/(?:checkpoint\.json|model\.pt|optimizer\.pt))$/;
+const INFERENCE_FILES = new Set(["model.pt", "checkpoint.json", "model.json"]);
 
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -9,6 +11,34 @@ function jsonResponse(payload, status = 200) {
       "cache-control": "no-store",
     },
   });
+}
+
+function activeWindowSeconds(meta) {
+  const every = typeof meta.dashboard_every_rounds === "number" && meta.dashboard_every_rounds > 0
+    ? meta.dashboard_every_rounds
+    : 32;
+  const roundSec = typeof meta.kpi?.round_interval_s === "number" && meta.kpi.round_interval_s > 0
+    ? meta.kpi.round_interval_s
+    : 0;
+  const maxInt = typeof meta.dashboard_max_interval_s === "number" && meta.dashboard_max_interval_s > 0
+    ? meta.dashboard_max_interval_s
+    : 0;
+  const cadence = maxInt > 0 && roundSec > 0
+    ? Math.min(maxInt, roundSec * every)
+    : (maxInt > 0 ? maxInt : roundSec * every);
+  return Math.max(MIN_ACTIVE_WINDOW_SECONDS, cadence * 2.5);
+}
+
+function requireCheckpointAccess(request, env) {
+  if (env.ALLOW_UNAUTHENTICATED_CHECKPOINT_DOWNLOAD === "true") {
+    return null;
+  }
+  const email = request.headers.get("cf-access-authenticated-user-email");
+  const jwt = request.headers.get("cf-access-jwt-assertion");
+  if (email || jwt) {
+    return null;
+  }
+  return jsonResponse({ error: "Cloudflare Access authentication required" }, 401);
 }
 
 async function listAllObjects(bucket, prefix) {
@@ -40,9 +70,14 @@ async function handleRuns(bucket, root, prefix) {
           const data = await item.json();
           const updated = typeof data.updated_at === "number" ? data.updated_at : 0;
           const isBench = Boolean(data.benchmark && Object.keys(data.benchmark).length > 0);
+          const completed = !isBench
+            && typeof data.target_rounds === "number"
+            && data.target_rounds > 0
+            && (data.latest_round || 0) >= data.target_rounds;
           return {
             ...data,
-            active: !isBench && now - updated <= ACTIVE_WINDOW_SECONDS,
+            completed,
+            active: !isBench && !completed && now - updated <= activeWindowSeconds(data),
           };
         } catch {
           return null;
@@ -90,13 +125,126 @@ async function handleSeries(bucket, url, prefix) {
   return jsonResponse({ series });
 }
 
+async function handleModelPreview(bucket, request, runId, prefix) {
+  if (!runId || !SAFE_RUN_ID.test(runId) || runId.includes("..")) {
+    return jsonResponse({ error: "Invalid run id" }, 400);
+  }
+  const key = `${prefix}dashboard/models/${runId}.netron`;
+  const obj = request.method === "HEAD" ? await bucket.head(key) : await bucket.get(key);
+  if (!obj) {
+    return jsonResponse({ error: "Model preview not found" }, 404);
+  }
+  const headers = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "public, max-age=60",
+  };
+  if (typeof obj.size === "number") {
+    headers["content-length"] = String(obj.size);
+  }
+  return new Response(request.method === "HEAD" ? null : obj.body, { status: 200, headers });
+}
+
+async function handleCheckpoints(bucket, url, prefix) {
+  const exp = (url.searchParams.get("exp") || "").trim();
+  if (!exp || !SAFE_RUN_ID.test(exp) || exp.includes("..")) {
+    return jsonResponse({ error: "Invalid experiment name" }, 400);
+  }
+  const basePrefix = `${prefix}experiments/${exp}/checkpoints/`;
+  const objects = await listAllObjects(bucket, basePrefix);
+  const sharedFiles = [];
+  const roundsMap = new Map();
+
+  for (const obj of objects) {
+    const rel = obj.key.slice(basePrefix.length);
+    if (!SAFE_CHECKPOINT_FILE.test(rel)) continue;
+    const size = typeof obj.size === "number" ? obj.size : 0;
+    if (!rel.includes("/")) {
+      sharedFiles.push({
+        name: rel,
+        path: rel,
+        size,
+        role: INFERENCE_FILES.has(rel) ? "inference" : "resume",
+      });
+      continue;
+    }
+    const [roundDir, fileName] = rel.split("/");
+    const roundNum = Number(roundDir.slice("round-".length));
+    if (!Number.isFinite(roundNum)) continue;
+    if (!roundsMap.has(roundNum)) roundsMap.set(roundNum, []);
+    roundsMap.get(roundNum).push({
+      name: fileName,
+      path: rel,
+      size,
+      role: INFERENCE_FILES.has(fileName) ? "inference" : "resume",
+    });
+  }
+
+  const rounds = Array.from(roundsMap.entries())
+    .sort((a, b) => b[0] - a[0])
+    .map(([round, files]) => ({
+      round,
+      files: files.sort((a, b) => a.name.localeCompare(b.name)),
+    }));
+  sharedFiles.sort((a, b) => a.name.localeCompare(b.name));
+  return jsonResponse({ experiment: exp, shared_files: sharedFiles, rounds });
+}
+
+async function handleCheckpointFile(bucket, request, url, prefix) {
+  const exp = (url.searchParams.get("exp") || "").trim();
+  const rel = (url.searchParams.get("file") || "").trim();
+  if (!exp || !SAFE_RUN_ID.test(exp) || exp.includes("..") || !SAFE_CHECKPOINT_FILE.test(rel)) {
+    return jsonResponse({ error: "Invalid checkpoint file request" }, 400);
+  }
+  const key = `${prefix}experiments/${exp}/checkpoints/${rel}`;
+  const flatName = `${exp}-${rel.replace("/", "-")}`;
+  if (request.method === "HEAD") {
+    const head = await bucket.head(key);
+    if (!head) return jsonResponse({ error: "Checkpoint file not found" }, 404);
+    const headers = {
+      "content-type": rel.endsWith(".json") ? "application/json; charset=utf-8" : "application/octet-stream",
+      "content-disposition": `attachment; filename="${flatName}"`,
+      "accept-ranges": "bytes",
+      "cache-control": "no-store",
+    };
+    if (typeof head.size === "number") headers["content-length"] = String(head.size);
+    return new Response(null, { status: 200, headers });
+  }
+  const obj = await bucket.get(key, { range: request.headers });
+  if (!obj) {
+    return jsonResponse({ error: "Checkpoint file not found" }, 404);
+  }
+  const headers = {
+    "content-type": rel.endsWith(".json") ? "application/json; charset=utf-8" : "application/octet-stream",
+    "content-disposition": `attachment; filename="${flatName}"`,
+    "accept-ranges": "bytes",
+    "cache-control": "no-store",
+  };
+  let status = 200;
+  if (obj.range && typeof obj.size === "number") {
+    const offset = obj.range.offset ?? 0;
+    const length = obj.range.length ?? (obj.size - offset);
+    headers["content-range"] = `bytes ${offset}-${offset + length - 1}/${obj.size}`;
+    headers["content-length"] = String(length);
+    status = 206;
+  } else if (typeof obj.size === "number") {
+    headers["content-length"] = String(obj.size);
+  }
+  return new Response(obj.body, { status, headers });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method !== "GET" && request.method !== "HEAD") {
       return jsonResponse({ error: "Method not allowed" }, 405);
     }
-    if (url.pathname === "/api/runs" || url.pathname === "/api/series") {
+    const isApi = url.pathname === "/api/runs"
+      || url.pathname === "/api/series"
+      || url.pathname === "/api/checkpoints"
+      || url.pathname === "/api/checkpoint-file"
+      || (url.pathname.startsWith("/api/model-preview/") && url.pathname.endsWith(".netron"));
+
+    if (isApi) {
       // Preserve object-key spelling (including spaces) just like parse_storage.
       const uri = env.AUTOSPIRE_STORAGE?.trim().replace(/\/+$/, "");
       const match = /^s3:\/\/([a-zA-Z0-9][a-zA-Z0-9._-]{1,61}[a-zA-Z0-9])(?:\/+(.*))?$/.exec(uri);
@@ -105,9 +253,25 @@ export default {
       const prefix = path ? `${path}/` : "";
       const displayPath = path && /\s$/.test(path) ? prefix : path;
       const root = displayPath ? `s3://${bucket}/${displayPath}` : `s3://${bucket}`;
-      return url.pathname === "/api/runs"
-        ? handleRuns(env.AUTOSPIRE_BUCKET, root, prefix)
-        : handleSeries(env.AUTOSPIRE_BUCKET, url, prefix);
+
+      if (url.pathname === "/api/runs") {
+        return handleRuns(env.AUTOSPIRE_BUCKET, root, prefix);
+      }
+      if (url.pathname === "/api/series") {
+        return handleSeries(env.AUTOSPIRE_BUCKET, url, prefix);
+      }
+      if (url.pathname.startsWith("/api/model-preview/") && url.pathname.endsWith(".netron")) {
+        const runId = url.pathname.slice("/api/model-preview/".length, -".netron".length);
+        return handleModelPreview(env.AUTOSPIRE_BUCKET, request, runId, prefix);
+      }
+      const denied = requireCheckpointAccess(request, env);
+      if (denied) return denied;
+      if (url.pathname === "/api/checkpoints") {
+        return handleCheckpoints(env.AUTOSPIRE_BUCKET, url, prefix);
+      }
+      if (url.pathname === "/api/checkpoint-file") {
+        return handleCheckpointFile(env.AUTOSPIRE_BUCKET, request, url, prefix);
+      }
     }
     return env.ASSETS.fetch(request);
   },

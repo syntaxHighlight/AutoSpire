@@ -163,3 +163,23 @@ test("getEffectiveCharts applies format_rules to unknown metrics", () => {
   assert.equal(byKey["signal/custom_win_rate"].fmt, "pct");
   assert.deepEqual(byKey["signal/custom_win_rate"].y_bounds, [0, 1]);
 });
+
+test("rawTraceMode auto hides raw traces on 6-series charts, enables series focus, and sets minInterval=1 for int axes", () => {
+  const ctx = loadUiSandbox();
+  ctx.__test.state.smoothing = 0.6;
+  ctx.__test.state.rawTraceMode = "auto";
+  const six = ["铁甲战士", "静默猎手", "故障机器人", "储君", "亡灵契约师", "愚者"].map((ch, idx) => ({
+    label: ch, xs: [1, 2, 3], ys: [0.1 + idx * 0.05, 0.2 + idx * 0.05, 0.3 + idx * 0.05], color: "--c-char-ironclad",
+  }));
+  const optSix = ctx.makeEChartOption({ id: "tr_char_win", title: "分角色训练通关率", fmt: "pct" }, six, { containerWidth: 500 });
+  assert.equal(optSix.series.length, 6, "auto mode must hide raw shadow traces when series.length > 2");
+  assert.equal(optSix.series[0].emphasis.focus, "series");
+
+  const optOne = ctx.makeEChartOption({ id: "core_win", title: "训练通关率", fmt: "pct" }, six.slice(0, 1), { containerWidth: 500 });
+  assert.equal(optOne.series.length, 2, "auto mode must keep raw shadow trace for single-series chart");
+
+  const intAxis = ctx.buildYAxis({ fmt: "int", y_min: 0 }, "#888", "#333");
+  assert.equal(intAxis.minInterval, 1);
+  assert.equal(DASHBOARD_CFG.charts.find((c) => c.id === "sys_terminal").smoothable, false);
+  assert.equal(DASHBOARD_CFG.charts.find((c) => c.id === "sys_budget").smoothable, false);
+});

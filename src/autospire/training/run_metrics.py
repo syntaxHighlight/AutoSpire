@@ -14,7 +14,7 @@ from typing import Any
 from autospire.training import DASHBOARD_EVENT_TYPES, character_label
 
 _GIB = float(1024**3)
-_ACTIVE_WINDOW_SECONDS = 120.0
+_ACTIVE_WINDOW_SECONDS = 600.0
 DASHBOARD_CONFIG_PATH = Path(__file__).resolve().parents[3] / "configs/dashboard.json"
 
 
@@ -192,6 +192,7 @@ class RunCache:
     mtime: float = 0.0
     size: int = 0
     config: dict[str, Any] = field(default_factory=dict)
+    model_configuration: dict[str, Any] | None = None
     round_steps: list[int] = field(default_factory=list)
     round_elapsed: list[float | None] = field(default_factory=list)
     round_metrics: dict[str, list[float | None]] = field(default_factory=dict)
@@ -212,6 +213,7 @@ class RunCache:
         self.offset = 0
         self.synced_round = None
         self.config.clear()
+        self.model_configuration = None
         self.round_steps.clear()
         self.round_elapsed.clear()
         self.round_metrics.clear()
@@ -374,7 +376,10 @@ class RunCache:
         completed = event.get("completed_rounds")
         if type(completed) is int and completed >= 0:
             self._truncate_from_step(completed + 1)
-        self.config.update(_extract_model_scale(event.get("model_configuration")))
+        raw_model_cfg = event.get("model_configuration")
+        if isinstance(raw_model_cfg, dict):
+            self.model_configuration = dict(raw_model_cfg)
+        self.config.update(_extract_model_scale(raw_model_cfg))
         for key, value in event.items():
             if key in _IGNORED_STARTED_KEYS or value is None:
                 continue
@@ -404,6 +409,7 @@ class RunCache:
             "gpu_peak_gib": _metric_at("sys/gpu_peak_gib"),
             "critic_ev": _metric_at("critic/explained_variance"),
             "difference_loss": _metric_at("opt/difference_loss"),
+            "round_interval_s": _metric_at("sys/round_interval_s"),
             "elapsed_seconds": self.round_elapsed[idx] if idx < len(self.round_elapsed) else None,
         }
 
@@ -629,18 +635,27 @@ class RunCache:
         eval_steps = self.eval_steps
         eval_metrics = self.eval_metrics
         _, latest_eval_by_char = self._build_eval_char_views()
+        latest_round = self.round_steps[-1] if self.round_steps else (eval_steps[-1] if eval_steps else 0)
+        target_rounds = self.config.get("rounds")
+        completed = (
+            not self.benchmark
+            and isinstance(target_rounds, int)
+            and target_rounds > 0
+            and latest_round >= target_rounds
+        )
         return {
             "id": self.run_id,
             "name": self.run_id,
             "path": str(self.path.parent),
-            "latest_round": self.round_steps[-1] if self.round_steps else (eval_steps[-1] if eval_steps else 0),
+            "latest_round": latest_round,
             "synced_round": self.synced_round,
             "benchmark": self.benchmark,
             "gpu": self.gpu,
             "round_count": len(self.round_steps),
             "eval_count": len(eval_steps),
-            "target_rounds": self.config.get("rounds"),
-            "active": not self.benchmark and (now - self.mtime) <= _ACTIVE_WINDOW_SECONDS,
+            "target_rounds": target_rounds,
+            "completed": completed,
+            "active": not self.benchmark and not completed and (now - self.mtime) <= _ACTIVE_WINDOW_SECONDS,
             "updated_at": self.mtime,
             "file_bytes": self.size,
             "config": dict(self.config),

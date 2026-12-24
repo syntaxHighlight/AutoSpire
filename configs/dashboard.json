@@ -8,7 +8,8 @@
     { "id": "critic", "label": "Critic" },
     { "id": "credit", "label": "优势与信用" },
     { "id": "signal", "label": "信号质量" },
-    { "id": "sys", "label": "系统监控" }
+    { "id": "sys", "label": "系统监控" },
+    { "id": "model", "label": "模型结构" }
   ],
   "metrics": {
     "optimization": [
@@ -63,16 +64,16 @@
     { "match_suffix": "_ms", "fmt": "num1", "y_min": 0 },
     { "match_suffix": "_gib", "fmt": "gib", "y_min": 0 },
     { "match_suffix": "_mib", "fmt": "int", "y_min": 0 },
-    { "match_suffix": "_count", "fmt": "int", "y_min": 0 },
-    { "match_suffix": "_decisions", "fmt": "int", "y_min": 0 },
-    { "match_suffix": "_runs", "fmt": "int", "y_min": 0 },
-    { "match_suffix": "_size", "fmt": "int", "y_min": 0 }
+    { "match_suffix": "_count", "fmt": "int", "smoothable": false, "y_min": 0 },
+    { "match_suffix": "_decisions", "fmt": "int", "smoothable": false, "y_min": 0 },
+    { "match_suffix": "_runs", "fmt": "int", "smoothable": false, "y_min": 0 },
+    { "match_suffix": "_size", "fmt": "int", "smoothable": false, "y_min": 0 }
   ],
   "charts": [
     { "id": "core_floors", "tab": "core", "overview": true, "title": "训练平均层数", "kind": "round", "key": "core/mean_floors", "fmt": "num1", "y_min": 0 },
     { "id": "core_boss", "tab": "core", "overview": true, "title": "训练首幕首领胜率", "kind": "round", "key": "core/act1_boss_win_rate", "fmt": "pct", "y_bounds": [0, 1] },
     { "id": "core_win", "tab": "core", "overview": true, "title": "训练通关率", "kind": "round", "key": "core/win_rate", "fmt": "pct", "y_bounds": [0, 1] },
-    { "id": "core_max", "tab": "core", "title": "训练最高层数", "kind": "round", "key": "core/max_floors", "fmt": "int", "y_min": 0 },
+    { "id": "core_max", "tab": "core", "title": "训练最高层数", "kind": "round", "key": "core/max_floors", "fmt": "int", "y_min": 0, "smoothable": false },
     { "id": "core_prog", "tab": "core", "title": "平均剩余进度", "kind": "round", "key": "core/mean_progress", "fmt": "num3", "y_bounds": [0, 1] },
     { "id": "core_min_group", "tab": "core", "title": "组内最小有效局数", "kind": "round", "key": "extra/min_valid_group_size", "fmt": "int", "y_min": 0, "smoothable": false },
 
@@ -131,12 +132,12 @@
     { "id": "sys_util", "tab": "sys", "overview": true, "title": "GPU 利用率 (%)", "kind": "round", "key": "sys/utilization.gpu", "fmt": "num1", "y_bounds": [0, 100] },
     { "id": "sys_cpu", "tab": "sys", "overview": true, "title": "CPU 利用率 (%)", "kind": "round", "key": "sys/utilization.cpu", "fmt": "num1", "y_bounds": [0, 100] },
     { "id": "sys_gpu_mem_util", "tab": "sys", "title": "GPU 显存带宽利用率 (%)", "kind": "round", "key": "sys/gpu.utilization.memory", "fmt": "num1", "y_bounds": [0, 100] },
-    { "id": "sys_gpu_clock", "tab": "sys", "title": "GPU SM 频率 (MHz)", "kind": "round", "key": "sys/gpu.clocks.sm", "fmt": "int", "y_min": 0 },
+    { "id": "sys_gpu_clock", "tab": "sys", "title": "GPU SM 频率 (MHz)", "kind": "round", "key": "sys/gpu.clocks.sm", "fmt": "int", "y_min": 0, "smoothable": false },
     { "id": "sys_used", "tab": "sys", "title": "GPU 已用显存 (MiB)", "kind": "round", "key": "sys/memory.used", "fmt": "int", "y_min": 0 },
     { "id": "sys_power", "tab": "sys", "title": "GPU 功耗 (W)", "kind": "round", "key": "sys/power.draw", "fmt": "num1", "y_min": 0 },
     { "id": "sys_decisions", "tab": "credit", "overview": true, "title": "提交决策数", "kind": "round", "key": "sys/decisions", "fmt": "int", "y_min": 0, "smoothable": false },
-    { "id": "sys_terminal", "tab": "core", "title": "真实终局数", "kind": "round", "key": "sys/terminal_runs", "fmt": "int", "y_min": 0 },
-    { "id": "sys_budget", "tab": "core", "title": "耗尽整局预算", "kind": "round", "key": "sys/budget_exhausted", "fmt": "int", "y_min": 0 },
+    { "id": "sys_terminal", "tab": "core", "title": "真实终局数", "kind": "round", "key": "sys/terminal_runs", "fmt": "int", "y_min": 0, "smoothable": false },
+    { "id": "sys_budget", "tab": "core", "title": "耗尽整局预算", "kind": "round", "key": "sys/budget_exhausted", "fmt": "int", "y_min": 0, "smoothable": false },
     { "id": "sys_act", "tab": "sys", "title": "GPU 活跃显存 (GiB)", "kind": "round", "key": "sys/gpu_active_gib", "fmt": "gib", "y_min": 0 },
     { "id": "sys_int", "tab": "sys", "title": "轮次间隔 (s)", "kind": "round", "key": "sys/round_interval_s", "fmt": "sec", "y_min": 0 },
     { "id": "sys_cap", "tab": "sys", "title": "采集耗时 (s)", "kind": "round", "key": "sys/capture_s", "fmt": "sec", "y_min": 0 },

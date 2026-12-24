@@ -15,6 +15,55 @@ from autospire.training import DASHBOARD_EVENT_TYPES
 from autospire.training.run_metrics import RunCache
 
 
+def render_netron_preview_bytes(
+    model_configuration: dict[str, Any],
+    title: str,
+    *,
+    vocabulary_sizes: tuple[int, int] | None = None,
+) -> bytes:
+    """Render a Netron JSON preview from a model configuration dictionary."""
+    from autospire.config import ModelConfig
+    from autospire.representation.preview import render_model_preview
+
+    config = ModelConfig.from_json(model_configuration)
+    return render_model_preview(config, title, training=True, vocabulary_sizes=vocabulary_sizes).encode("utf-8")
+
+
+def publish_model_preview_from_remote(backend: S3Backend, experiment: str) -> bool:
+    """Render and upload dashboard/models/<key>.netron from an experiment's S3 checkpoints."""
+    raw_model = backend.read_bytes_optional(f"experiments/{experiment}/checkpoints/model.json")
+    if raw_model is None:
+        return False
+    model_cfg = json.loads(raw_model.decode("utf-8"))
+    if not isinstance(model_cfg, dict):
+        return False
+    vocab_sizes: tuple[int, int] | None = None
+    keys = backend.list_files(f"experiments/{experiment}/checkpoints/")
+    ckpt_rounds: list[tuple[int, str]] = []
+    for k in keys:
+        if k.endswith("/checkpoint.json"):
+            parts = k.split("/")
+            for part in parts:
+                if part.startswith("round-") and part[6:].isdigit():
+                    ckpt_rounds.append((int(part[6:]), k))
+                    break
+    if ckpt_rounds:
+        ckpt_rounds.sort(reverse=True)
+        raw_ckpt = backend.read_bytes_optional(ckpt_rounds[0][1])
+        if raw_ckpt is not None:
+            manifest = json.loads(raw_ckpt.decode("utf-8"))
+            vocab = manifest.get("vocabulary") if isinstance(manifest, dict) else None
+            if isinstance(vocab, dict):
+                ts = vocab.get("tableSize")
+                mc = vocab.get("criticMoveCount")
+                if type(ts) is int and ts >= 1 and type(mc) is int and mc >= 0:
+                    vocab_sizes = (ts, mc)
+    payload = render_netron_preview_bytes(model_cfg, experiment, vocabulary_sizes=vocab_sizes)
+    key = dashboard_run_key(experiment)
+    backend.upload_bytes(payload, f"dashboard/models/{key}.netron")
+    return True
+
+
 def publish_benchmark_snapshot(backend: S3Backend, name: str, directory: Path) -> None:
     """Publish a compact dashboard snapshot for an archived benchmark directory."""
     source = directory / "events.jsonl"
@@ -47,6 +96,7 @@ class DashboardPublisher:
         *,
         display_path: str | None = None,
         every_rounds: int = 32,
+        max_interval_seconds: float = 180.0,
         debounce_seconds: float = 2.0,
         seed_existing: bool = True,
     ) -> None:
@@ -57,6 +107,7 @@ class DashboardPublisher:
         self.directory = directory
         self.display_path = display_path
         self.every_rounds = max(0, int(every_rounds))
+        self.max_interval_seconds = max(0.0, float(max_interval_seconds))
         self.debounce_seconds = max(0.0, float(debounce_seconds))
         self.seed_existing = seed_existing
         self._lock = threading.Lock()
@@ -66,6 +117,8 @@ class DashboardPublisher:
         self._force = False
         self._force_deadline: float | None = None
         self._force_first_at: float | None = None
+        self._last_publish_monotonic: float = 0.0
+        self._model_preview_uploaded: bool = False
         self._last_published_stamp: tuple[int, int, int, tuple[tuple[str, tuple[int, int, int]], ...]] | None = None
         self._thread: threading.Thread | None = None
         self._cache: RunCache | None = None
@@ -82,7 +135,13 @@ class DashboardPublisher:
             return
         if kind == "rloo_round_committed":
             step = event.get("round")
-            if self.every_rounds > 0 and type(step) is int and step > 0 and step % self.every_rounds == 0:
+            by_round = self.every_rounds > 0 and type(step) is int and step > 0 and step % self.every_rounds == 0
+            by_time = (
+                self.max_interval_seconds > 0.0
+                and self._last_publish_monotonic > 0.0
+                and (time.monotonic() - self._last_publish_monotonic) >= self.max_interval_seconds
+            )
+            if by_round or by_time:
                 self.notify(force=False)
         else:
             self.notify(force=True)
@@ -194,7 +253,59 @@ class DashboardPublisher:
         summary["name"] = self.experiment or self.run_id
         summary["experiment"] = self.experiment
         summary["path"] = self.display_path or self.backend.target(f"experiments/{self.experiment}/runs/{self.run_id}")
+        summary["dashboard_every_rounds"] = self.every_rounds
+        summary["dashboard_max_interval_s"] = self.max_interval_seconds
         series = self._cache.series_payload(max_points=None)
         self.backend.upload_json(series, f"dashboard/runs/{self.key}.json.gz", gzip_compress=True)
         self.backend.upload_json(summary, f"dashboard/meta/{self.key}.json")
+        self._last_publish_monotonic = time.monotonic()
         self._last_published_stamp = stamp
+        if not self._model_preview_uploaded:
+            self._try_upload_model_preview()
+
+    def _try_upload_model_preview(self) -> None:
+        if self._cache is None:
+            return
+        model_cfg = self._cache.model_configuration
+        if model_cfg is None:
+            model_json = self.directory / "checkpoints" / "model.json"
+            if model_json.is_file():
+                try:
+                    loaded = json.loads(model_json.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        model_cfg = loaded
+                except (OSError, ValueError):
+                    model_cfg = None
+        if model_cfg is None:
+            return
+        vocab_sizes: tuple[int, int] | None = None
+        mc = self._cache.config.get("critic_move_count")
+        ckpt_dir = self.directory / "checkpoints"
+        if ckpt_dir.is_dir():
+            rounds = sorted(
+                (p for p in ckpt_dir.iterdir() if p.is_dir() and p.name.startswith("round-")),
+                key=lambda p: int(p.name[6:]) if p.name[6:].isdigit() else -1,
+                reverse=True,
+            )
+            for rdir in rounds:
+                manifest_path = rdir / "checkpoint.json"
+                if manifest_path.is_file():
+                    try:
+                        from autospire.representation.preview import preview_vocabulary_sizes
+
+                        vocab_sizes = preview_vocabulary_sizes(rdir, include_critic=True)
+                        break
+                    except (OSError, ValueError):
+                        pass
+        if vocab_sizes is None and type(mc) is int and mc >= 0:
+            ts = self._cache.config.get("vocabulary_size")
+            if type(ts) is int and ts >= 1:
+                vocab_sizes = (ts, mc)
+        try:
+            payload = render_netron_preview_bytes(
+                model_cfg, self.experiment or self.run_id, vocabulary_sizes=vocab_sizes,
+            )
+            self.backend.upload_bytes(payload, f"dashboard/models/{self.key}.netron")
+            self._model_preview_uploaded = True
+        except (OSError, StorageError, ValueError):
+            pass
