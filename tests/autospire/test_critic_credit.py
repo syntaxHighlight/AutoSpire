@@ -186,16 +186,16 @@ def test_policy_advantages_v2_degeneration_and_combat_gae() -> None:
         terminal_y=terminal_y,
         rloo_advantage=rloo_adv,
         combat_lambda=0.5,
-        beta_decay_progress=0.65,
+        progress_betas=(1.0, 0.75, 0.5, 0.0),
     )
-    # Step 0 (score_before=0.0): beta=1.0 -> exact rloo_advantage = 0.15.
+    # Step 0 (score_before=0.0, bucket 0): beta=1.0 -> exact rloo_advantage = 0.15.
     assert adv[0] == pytest.approx(rloo_adv)
     # Step 1-2 (battle 1): delta2 = 0.40 - 0.30 = 0.10; delta1 = (0.30 - 0.25) + 0.5 * 0.10 = 0.10.
     assert adv[2] == pytest.approx(0.10)
     assert adv[1] == pytest.approx(0.10)
-    # Step 3 (score_before=0.325): beta=0.5 -> (0.80 - 0.40) - 0.5 * 0.45 = 0.175.
+    # Step 3 (score_before=0.325, bucket 2): beta=0.5 -> (0.80 - 0.40) - 0.5 * 0.45 = 0.175.
     assert adv[3] == pytest.approx(0.175)
-    # Step 4 (score_before=0.65): beta=0.0 -> pure causal residual 0.80 - 0.50 = 0.30.
+    # Step 4 (score_before=0.65, bucket 3): beta=0.0 -> pure causal residual 0.80 - 0.50 = 0.30.
     assert adv[4] == pytest.approx(0.30)
     # Step 5 (final combat step): terminal_y - v_frozen[5] = 0.80 - 0.60 = 0.20.
     assert adv[5] == pytest.approx(0.20)

@@ -279,6 +279,20 @@ def macro_step_gae_targets(
     return targets, masks
 
 
+def between_combat_beta_for_score(
+    score_before: float,
+    progress_betas: tuple[float, float, float, float],
+) -> float:
+    """Look up the between-combat causal baseline weight beta by progress bucket."""
+    if score_before < 0.05:
+        return progress_betas[0]
+    if score_before < 0.15:
+        return progress_betas[1]
+    if score_before < 0.50:
+        return progress_betas[2]
+    return progress_betas[3]
+
+
 def policy_advantages_v2(
     steps: Sequence[CriticCreditStep],
     v_frozen: Sequence[float],
@@ -286,7 +300,7 @@ def policy_advantages_v2(
     terminal_y: float,
     rloo_advantage: float,
     combat_lambda: float = 0.95,
-    beta_decay_progress: float = 0.65,
+    progress_betas: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0),
 ) -> tuple[float, ...]:
     """Dual-timescale Actor advantages: single-battle combat GAE and causal-residual between-combat credit."""
     count = len(steps)
@@ -306,10 +320,6 @@ def policy_advantages_v2(
                 adv += combat_lambda * advantages[i + 1]
             advantages[i] = adv
         else:
-            beta = (
-                max(0.0, 1.0 - step.score_before / beta_decay_progress)
-                if beta_decay_progress > 0.0
-                else 0.0
-            )
+            beta = between_combat_beta_for_score(step.score_before, progress_betas)
             advantages[i] = (terminal_y - v_frozen[i]) - beta * (mean_other_y - v0)
     return tuple(advantages)

@@ -340,6 +340,7 @@ class CheckpointMetadata:
     evaluation_receipts: JSONObject | None = None
     act_clear_rates: JSONObject | None = None
     adaptive_entropy_state: JSONObject | None = None
+    adaptive_schedule_state: JSONObject | None = None
     format: str = _FORMAT
 
 
@@ -506,10 +507,14 @@ def parse_checkpoint_metadata(directory: Path, completed_rounds: int, manifest: 
     adaptive_entropy_state = manifest.get("adaptiveEntropyState")
     if adaptive_entropy_state is not None and not isinstance(adaptive_entropy_state, dict):
         raise malformed()
+    adaptive_schedule_state = manifest.get("adaptiveScheduleState")
+    if adaptive_schedule_state is not None and not isinstance(adaptive_schedule_state, dict):
+        raise malformed()
     return CheckpointMetadata(
         directory, completed_rounds, model_configuration, vocabulary,
         optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, receipts,
-        act_clear_rates=act_clear_rates, adaptive_entropy_state=adaptive_entropy_state, format=fmt,
+        act_clear_rates=act_clear_rates, adaptive_entropy_state=adaptive_entropy_state,
+        adaptive_schedule_state=adaptive_schedule_state, format=fmt,
     )
 
 
@@ -536,6 +541,8 @@ def _manifest(metadata: CheckpointMetadata) -> JSONObject:
         manifest["actClearRates"] = metadata.act_clear_rates
     if metadata.adaptive_entropy_state is not None:
         manifest["adaptiveEntropyState"] = metadata.adaptive_entropy_state
+    if metadata.adaptive_schedule_state is not None:
+        manifest["adaptiveScheduleState"] = metadata.adaptive_schedule_state
     return manifest
 
 
@@ -593,6 +600,7 @@ def update_checkpoint_progress(
     evaluation_receipts: JSONObject | None = None,
     act_clear_rates: JSONObject | None = None,
     adaptive_entropy_state: JSONObject | None = None,
+    adaptive_schedule_state: JSONObject | None = None,
 ) -> CheckpointMetadata:
     """Commit evaluation and curriculum under the experiment lock without rewriting tensors."""
     previous = read_checkpoint_metadata(checkpoints_directory, completed_rounds)
@@ -602,6 +610,9 @@ def update_checkpoint_progress(
         act_clear_rates=act_clear_rates if act_clear_rates is not None else previous.act_clear_rates,
         adaptive_entropy_state=(
             adaptive_entropy_state if adaptive_entropy_state is not None else previous.adaptive_entropy_state
+        ),
+        adaptive_schedule_state=(
+            adaptive_schedule_state if adaptive_schedule_state is not None else previous.adaptive_schedule_state
         ),
     )
     publish_progress(previous, updated)
@@ -624,6 +635,7 @@ def save_checkpoint(
     evaluation_receipts: JSONObject | None = None,
     act_clear_rates: JSONObject | None = None,
     adaptive_entropy_state: JSONObject | None = None,
+    adaptive_schedule_state: JSONObject | None = None,
 ) -> CheckpointMetadata:
     """Atomically publish one round directory (tensors first, manifest last) under the experiment lock."""
     directory = _round_directory(checkpoints_directory, completed_rounds)
@@ -641,6 +653,7 @@ def save_checkpoint(
         directory, completed_rounds, model_configuration, vocabulary,
         optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, evaluation_receipts,
         act_clear_rates=act_clear_rates, adaptive_entropy_state=adaptive_entropy_state,
+        adaptive_schedule_state=adaptive_schedule_state,
     )
     checkpoints_directory.mkdir(parents=True, exist_ok=True)
     with stage_checkpoint(directory) as stage:

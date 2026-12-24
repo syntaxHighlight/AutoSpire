@@ -29,6 +29,7 @@ from autospire.training._support import (
 from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory
 from autospire.training.credit_diagnostics import CreditDiagnostics
 from autospire.training.critic_credit import (
+    between_combat_beta_for_score,
     conditional_to_marginal,
     macro_step_gae_targets,
     policy_advantages_v2,
@@ -323,7 +324,7 @@ class _RoundCredit:
                 terminal_y=data.terminal_y,
                 rloo_advantage=episode.advantage,
                 combat_lambda=options.combat_lambda,
-                beta_decay_progress=options.beta_decay_progress,
+                progress_betas=options.progress_betas,
             )
             self.diagnostics.add(episode, v_frozen, advantages)
             self.advantages[episode.index] = advantages
@@ -795,6 +796,11 @@ def _compute_update(
         weights[i] for e in episodes if (weights := credit.advantages.get(e.index)) is not None
         for i, choice in enumerate(e.choices) if choice
     )
+    between_betas = [
+        between_combat_beta_for_score(e.critic.credit[i].score_before, options.progress_betas)
+        for e in episodes if e.critic is not None
+        for i, choice in enumerate(e.choices) if choice and not e.critic.credit[i].in_combat
+    ]
     return RLOOMetrics(
         objective_value, policy_loss, difference_loss, max_error, len(groups), tied_groups, policy_decisions,
         reports.policy_objective_decisions, difference_decisions, difference_decisions - reports.policy_and_difference,
@@ -826,6 +832,8 @@ def _compute_update(
         difference_grad_raw_ratio=diff_grad_raw,
         difference_grad_effective_ratio=diff_grad_eff,
         effective_difference_weight=options.difference_weight,
+        effective_critic_lambda=options.critic_lambda,
+        between_causal_beta=fsum(between_betas) / len(between_betas) if between_betas else None,
         combat_entropy=combat_ent_sum / combat_choice_sum if combat_choice_sum > 0 else None,
         between_combat_entropy=between_ent_sum / between_choice_sum if between_choice_sum > 0 else None,
         combat_normalized_entropy=combat_norm_ent_sum / combat_norm_count if combat_norm_count > 0 else None,

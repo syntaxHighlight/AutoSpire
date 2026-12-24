@@ -80,7 +80,7 @@ class RLOOOptions:
     critic_lambda: float = 0.92
     critic_relative_loss_weight: float = 0.5
     combat_lambda: float = 0.95
-    beta_decay_progress: float = 0.65
+    beta_target_ev: float = 0.65
     floor_anneal_threshold: float = 0.45
     combat_policy_weight: float = 0.65
     between_combat_policy_weight: float = 0.35
@@ -89,8 +89,10 @@ class RLOOOptions:
     critic_trunk_grad_scale: float = DEFAULT_CRITIC_TRUNK_GRAD_SCALE
     scene_encoder_ema_decay: float = 0.98
     difference_grad_cap: float | None = 0.2
-    difference_anneal_start_round: int | None = None
-    difference_anneal_end_round: int | None = None
+    difference_min_cold_start_rounds: int | None = None
+    difference_anneal_rounds: int = 256
+    difference_conflict_threshold: float = 0.45
+    progress_betas: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
     advantage_norm_floor: float | None = None
     combat_entropy_weight: float = 0.0
     between_combat_entropy_weight: float = 0.0
@@ -115,22 +117,26 @@ class RLOOOptions:
             raise RLOOError("combatPolicyWeight + betweenCombatPolicyWeight must be positive")
         if not 0 <= self.critic_lambda <= 1:
             raise RLOOError("criticLambda must be in [0, 1]")
-        if not isfinite(self.beta_decay_progress) or not 0.0 <= self.beta_decay_progress <= 1.0:
-            raise RLOOError("betaDecayProgress must be in [0, 1]")
+        if not isfinite(self.beta_target_ev) or not 0.0 <= self.beta_target_ev <= 1.0:
+            raise RLOOError("betaTargetEv must be in [0, 1]")
         if not isfinite(self.floor_anneal_threshold) or not 0.0 <= self.floor_anneal_threshold <= 1.0:
             raise RLOOError("floorAnnealThreshold must be in [0, 1]")
         if self.difference_grad_cap is not None and (
             not isfinite(self.difference_grad_cap) or not 0 <= self.difference_grad_cap <= _FLOAT32_MAX
         ):
             raise RLOOError("differenceGradCap must be finite and nonnegative")
-        if (self.difference_anneal_start_round is None) != (self.difference_anneal_end_round is None):
-            raise RLOOError("differenceAnnealStartRound and differenceAnnealEndRound must both be set or both omitted")
-        if (
-            self.difference_anneal_start_round is not None
-            and self.difference_anneal_end_round is not None
-            and (self.difference_anneal_start_round < 0 or self.difference_anneal_end_round < self.difference_anneal_start_round)
+        if self.difference_min_cold_start_rounds is not None and (
+            type(self.difference_min_cold_start_rounds) is not int or self.difference_min_cold_start_rounds < 0
         ):
-            raise RLOOError("differenceAnnealEndRound must be >= differenceAnnealStartRound >= 0")
+            raise RLOOError("differenceMinColdStartRounds must be a nonnegative integer")
+        if type(self.difference_anneal_rounds) is not int or self.difference_anneal_rounds < 1:
+            raise RLOOError("differenceAnnealRounds must be an integer >= 1")
+        if not isfinite(self.difference_conflict_threshold) or not 0.0 <= self.difference_conflict_threshold <= 1.0:
+            raise RLOOError("differenceConflictThreshold must be in [0, 1]")
+        if len(self.progress_betas) != 4 or any(
+            not isfinite(b) or not 0.0 <= b <= 1.0 for b in self.progress_betas
+        ):
+            raise RLOOError("progress_betas must be a 4-tuple of numbers in [0, 1]")
         if not 0 <= self.combat_lambda <= 1:
             raise RLOOError("combatLambda must be in [0, 1]")
         if self.max_grad_norm is not None and (not isfinite(self.max_grad_norm) or self.max_grad_norm <= 0):
@@ -168,14 +174,9 @@ class RLOOOptions:
             if raw_ae is not None
             else None
         )
-        start_round = (
-            integer(fields, "differenceAnnealStartRound", minimum=0)
-            if fields.get("differenceAnnealStartRound") is not None
-            else None
-        )
-        end_round = (
-            integer(fields, "differenceAnnealEndRound", minimum=0)
-            if fields.get("differenceAnnealEndRound") is not None
+        min_cold_start = (
+            integer(fields, "differenceMinColdStartRounds", minimum=0)
+            if fields.get("differenceMinColdStartRounds") is not None
             else None
         )
         return cls(
@@ -185,7 +186,7 @@ class RLOOOptions:
             critic_lambda=real(fields, "criticLambda", 0.92),
             critic_relative_loss_weight=real(fields, "criticRelativeLossWeight", 0.5),
             combat_lambda=real(fields, "combatLambda", 0.95),
-            beta_decay_progress=real(fields, "betaDecayProgress", 0.65),
+            beta_target_ev=real(fields, "betaTargetEv", 0.65),
             floor_anneal_threshold=real(fields, "floorAnnealThreshold", 0.45),
             combat_policy_weight=real(fields, "combatPolicyWeight", 0.65),
             between_combat_policy_weight=real(fields, "betweenCombatPolicyWeight", 0.35),
@@ -194,8 +195,9 @@ class RLOOOptions:
             critic_trunk_grad_scale=real(fields, "criticTrunkGradScale", DEFAULT_CRITIC_TRUNK_GRAD_SCALE),
             scene_encoder_ema_decay=real(fields, "sceneEncoderEmaDecay", 0.98),
             difference_grad_cap=real(fields, "differenceGradCap", 0.2),
-            difference_anneal_start_round=start_round,
-            difference_anneal_end_round=end_round,
+            difference_min_cold_start_rounds=min_cold_start,
+            difference_anneal_rounds=integer(fields, "differenceAnnealRounds", 256, minimum=1),
+            difference_conflict_threshold=real(fields, "differenceConflictThreshold", 0.45),
             advantage_norm_floor=(real(fields, "advantageNormFloor")
                                   if fields.get("advantageNormFloor") is not None else None),
             combat_entropy_weight=real(fields, "combatEntropyWeight", 0.0),
@@ -270,6 +272,8 @@ class RLOOMetrics:
     difference_grad_raw_ratio: float | None = None
     difference_grad_effective_ratio: float | None = None
     effective_difference_weight: float | None = None
+    effective_critic_lambda: float | None = None
+    between_causal_beta: float | None = None
     combat_entropy: float | None = None
     between_combat_entropy: float | None = None
     combat_normalized_entropy: float | None = None
@@ -333,6 +337,8 @@ class RLOOMetrics:
             "difference_grad_raw_ratio": self.difference_grad_raw_ratio,
             "difference_grad_effective_ratio": self.difference_grad_effective_ratio,
             "effective_difference_weight": self.effective_difference_weight,
+            "effective_critic_lambda": self.effective_critic_lambda,
+            "between_causal_beta": self.between_causal_beta,
             "combat_entropy": self.combat_entropy,
             "between_combat_entropy": self.between_combat_entropy,
             "combat_normalized_entropy": self.combat_normalized_entropy,

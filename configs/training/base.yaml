@@ -46,13 +46,14 @@ criticValueWeight: 1.0
 criticLambda: 0.92
 criticRelativeLossWeight: 0.5
 combatLambda: 0.95
-betaDecayProgress: 0.65
+betaTargetEv: 0.65
 floorAnnealThreshold: 0.45
 efficiencyPenalty: 0.03
 
 differenceWeight: 1.0
-differenceAnnealStartRound: 512
-differenceAnnealEndRound: 1536
+differenceMinColdStartRounds: 128
+differenceAnnealRounds: 256
+differenceConflictThreshold: 0.45
 differenceGradCap: 0.2
 sceneEncoderEmaDecay: 0.98
 
