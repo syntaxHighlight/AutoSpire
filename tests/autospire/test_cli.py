@@ -283,7 +283,7 @@ def test_local_train_with_remote_dashboard_storage_decouples_checkpoints_and_pan
         "every_rounds": 32,
         "seed_existing": False,
     }]
-    assert seen_ckpt_every == [64]
+    assert seen_ckpt_every == [None]
     assert events == ["start", "event:rloo_round_committed", "close"]
 
     created.clear()

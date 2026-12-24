@@ -878,6 +878,7 @@ def _rollout_characters(value: JSONValue, default: str) -> tuple[str, ...]:
 
 _TRAINING_CONFIG_FIELDS = frozenset({
     "rounds", "groupsPerRound", "groupSize", "trainingSeed",
+    "checkpointEveryRounds", "checkpointArchiveEveryRounds",
     "rolloutCharacters", "curriculum", "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWaitMilliseconds",
     "rolloutBatchWorkLimit", "onlineMaximumInFlight", "trainingMemoryBudgetMiB", "behaviorLogProbabilityTolerance",
     "learningRate", "criticLearningRateMultiplier", "adamBetas", "adamEpsilon",
@@ -915,6 +916,8 @@ class TrainingConfig:
     rollout_characters: tuple[str, ...]
     curriculum: CurriculumConfig | None
     rloo_options: RLOOOptions
+    checkpoint_every_rounds: int | None = None
+    checkpoint_archive_every_rounds: int = 512
 
     def __post_init__(self) -> None:
         if type(self.rounds) is not int or self.rounds < 1:
@@ -942,6 +945,12 @@ class TrainingConfig:
         groups_per_round = integer(fields, "groupsPerRound")
         group_size = integer(fields, "groupSize", minimum=2)
         training_seed = integer(fields, "trainingSeed", minimum=0)
+        checkpoint_every_rounds = (
+            integer(fields, "checkpointEveryRounds", minimum=0)
+            if fields.get("checkpointEveryRounds") is not None
+            else None
+        )
+        checkpoint_archive_every_rounds = integer(fields, "checkpointArchiveEveryRounds", 512, minimum=0)
         rollout = RolloutBatchConfig.from_json(fields, groups_per_round=groups_per_round, group_size=group_size)
         rloo_options = RLOOOptions.from_config(fields)
         memory_budget_mib = _training_budget_mib(fields)
@@ -974,6 +983,8 @@ class TrainingConfig:
             rollout_characters=characters,
             curriculum=curriculum,
             rloo_options=rloo_options,
+            checkpoint_every_rounds=checkpoint_every_rounds,
+            checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
         )
 
     @property

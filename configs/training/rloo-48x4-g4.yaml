@@ -9,4 +9,4 @@ rolloutConcurrency: 192
 rolloutBatchWaitMilliseconds: 2
 rolloutBatchWorkLimit: 131072
 onlineMaximumInFlight: 192
-learningRate: 0.00042
+learningRate: 0.00045

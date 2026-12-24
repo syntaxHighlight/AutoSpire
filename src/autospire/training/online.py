@@ -310,7 +310,7 @@ async def train_online(
     model_path: Path, training_path: Path, experiment: Path, *, emit: Emit, debug_validation: bool = False,
     checkpoint_store: Path | CheckpointMirror | None = None, restored: CheckpointMetadata | None = None,
     checkpoint_every_rounds: int | None = None,
-    checkpoint_archive_every_rounds: int = 512,
+    checkpoint_archive_every_rounds: int | None = None,
 ) -> None:
     from autospire.gpu_telemetry import training_gpu
 
@@ -328,7 +328,7 @@ async def train_configured_online(
     restored: CheckpointMetadata | None = None,
     telemetry: AbstractContextManager[Callable[[], JSONObject] | None] | None = None,
     checkpoint_every_rounds: int | None = None,
-    checkpoint_archive_every_rounds: int = 512,
+    checkpoint_archive_every_rounds: int | None = None,
 ) -> None:
     from autospire.rollouts.recipe_collection import RecipeCollector
 
@@ -552,8 +552,16 @@ async def train_configured_online(
                 directory=checkpoints, mirror=store, learner=learner, emit=emit, model=model, optimizer=optimizer,
                 model_configuration=model_configuration, vocabulary=checkpoint_vocabulary,
                 optimizer_configuration=optimizer_config, configuration=configuration, local=metadata, confirmed=restored,
-                checkpoint_every_rounds=checkpoint_every_rounds,
-                checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
+                checkpoint_every_rounds=(
+                    checkpoint_every_rounds
+                    if checkpoint_every_rounds is not None
+                    else configuration.checkpoint_every_rounds
+                ),
+                checkpoint_archive_every_rounds=(
+                    checkpoint_archive_every_rounds
+                    if checkpoint_archive_every_rounds is not None
+                    else configuration.checkpoint_archive_every_rounds
+                ),
             )
             if metadata is None:
                 await publisher.publish(training_state, "initial")

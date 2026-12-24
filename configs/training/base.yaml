@@ -2,6 +2,8 @@
 rounds: 2560
 groupSize: 4
 trainingSeed: 20261205
+checkpointEveryRounds: 64
+checkpointArchiveEveryRounds: 512
 
 rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
 curriculum:
