@@ -548,6 +548,11 @@ async def train_configured_online(
                 adaptive_entropy=initial_adaptive_entropy,
                 adaptive_schedules=initial_adaptive_schedules,
             )
+            resolved_checkpoint_archive_every_rounds = (
+                checkpoint_archive_every_rounds
+                if checkpoint_archive_every_rounds is not None
+                else configuration.checkpoint_archive_every_rounds
+            )
             publisher = CheckpointPublisher(
                 directory=checkpoints, mirror=store, learner=learner, emit=emit, model=model, optimizer=optimizer,
                 model_configuration=model_configuration, vocabulary=checkpoint_vocabulary,
@@ -557,11 +562,7 @@ async def train_configured_online(
                     if checkpoint_every_rounds is not None
                     else configuration.checkpoint_every_rounds
                 ),
-                checkpoint_archive_every_rounds=(
-                    checkpoint_archive_every_rounds
-                    if checkpoint_archive_every_rounds is not None
-                    else configuration.checkpoint_archive_every_rounds
-                ),
+                checkpoint_archive_every_rounds=resolved_checkpoint_archive_every_rounds,
             )
             if metadata is None:
                 await publisher.publish(training_state, "initial")
@@ -622,7 +623,7 @@ async def train_configured_online(
                     "difference_weight": options.difference_weight,
                     "difference_grad_cap": options.difference_grad_cap,
                     "scene_encoder_ema_decay": options.scene_encoder_ema_decay,
-                    "checkpoint_archive_every_rounds": checkpoint_archive_every_rounds,
+                    "checkpoint_archive_every_rounds": resolved_checkpoint_archive_every_rounds,
                     "parameter_count": sum(value.numel() for value in model.parameters()),
                     **(
                         {"active_parameter_count": model.active_parameter_count()}

@@ -158,8 +158,8 @@ def _downsample_indices(length: int, max_points: int | None, values: list[float 
     return deduped
 
 
-_TRAIN_CHAR_FIELDS = ("floors", "win_rate", "boss_rate", "share")
-_CHAR_EVAL_FIELDS = ("valid", "wins", "boss_wins", "known", "mean_floors", "max_floors", "progress", "ascension")
+_TRAIN_CHAR_FIELDS = ("floors", "win_rate", "boss_rate", "boss2_rate", "share")
+_CHAR_EVAL_FIELDS = ("valid", "wins", "boss_wins", "boss2_wins", "known", "mean_floors", "max_floors", "progress", "ascension")
 
 
 def _append_aligned(store: dict[str, list[float | None]], key: str, value: float | None, index: int) -> None:
@@ -177,6 +177,7 @@ class _CharEvalEntry:
     valid: float | None = None
     wins: float | None = None
     boss_wins: float | None = None
+    boss2_wins: float | None = None
     known: float | None = None
     mean_floors: float | None = None
     max_floors: float | None = None
@@ -403,6 +404,21 @@ class RunCache:
                         sanitized.append(finite_item)
                 if valid_list:
                     self.config[key] = sanitized
+            elif isinstance(value, dict) and value and all(
+                isinstance(k, str) and isinstance(v, (bool, str, int, float)) for k, v in value.items()
+            ):
+                sanitized_dict: dict[str, str | int | float | bool] = {}
+                valid_dict = True
+                for k, v in value.items():
+                    if isinstance(v, (bool, str)) or type(v) is int:
+                        sanitized_dict[k] = v
+                    elif isinstance(v, float):
+                        if (finite_v := _finite(v)) is None:
+                            valid_dict = False
+                            break
+                        sanitized_dict[k] = finite_v
+                if valid_dict:
+                    self.config[key] = sanitized_dict
 
     def _rebuild_latest_kpi(self) -> None:
         if not self.round_steps:
@@ -421,6 +437,7 @@ class RunCache:
             "max_floors": _metric_at("core/max_floors"),
             "win_rate": _metric_at("core/win_rate"),
             "act1_boss_win_rate": _metric_at("core/act1_boss_win_rate"),
+            "act2_boss_win_rate": _metric_at("core/act2_boss_win_rate"),
             "throughput_dec_s": _metric_at("sys/throughput_dec_s"),
             "gpu_peak_gib": _metric_at("sys/gpu_peak_gib"),
             "critic_ev": _metric_at("critic/explained_variance"),
@@ -437,12 +454,18 @@ class RunCache:
             if (entry.known is not None and entry.known > 0 and entry.boss_wins is not None)
             else None
         )
+        boss2_rate = (
+            entry.boss2_wins / entry.known
+            if (entry.known is not None and entry.known > 0 and entry.boss2_wins is not None)
+            else None
+        )
         return {
             "round": step,
             "mean_floors": entry.mean_floors,
             "max_floors": entry.max_floors,
             "win_rate": win_rate,
             "boss_rate": boss_rate,
+            "boss2_rate": boss2_rate,
             "ascension": int(entry.ascension) if entry.ascension is not None else 0,
             "wins": int(entry.wins) if entry.wins is not None else 0,
             "valid_runs": int(entry.valid) if entry.valid is not None else 0,
@@ -456,10 +479,13 @@ class RunCache:
     def eval_metrics(self) -> dict[str, list[float | None]]:
         steps = self.eval_steps
         out: dict[str, list[float | None]] = {
-            "eval/win_rate": [], "eval/mean_floors": [], "eval/act1_boss_win_rate": [], "eval/mean_progress": [],
+            "eval/win_rate": [], "eval/mean_floors": [],
+            "eval/act1_boss_win_rate": [], "eval/act2_boss_win_rate": [],
+            "eval/mean_progress": [],
         }
         for step in steps:
-            valid = wins = boss_wins = boss_denom = floor_sum = floor_weight = progress_sum = progress_weight = 0.0
+            valid = wins = boss_wins = boss_denom = boss2_wins = boss2_denom = 0.0
+            floor_sum = floor_weight = progress_sum = progress_weight = 0.0
             has_wins = False
             for entry in self.eval_char_entries[step].values():
                 if entry.valid is not None and entry.valid > 0:
@@ -477,9 +503,13 @@ class RunCache:
                     if entry.boss_wins is not None:
                         boss_denom += entry.known
                         boss_wins += entry.boss_wins
+                    if entry.boss2_wins is not None:
+                        boss2_denom += entry.known
+                        boss2_wins += entry.boss2_wins
             out["eval/win_rate"].append(wins / valid if (valid > 0 and has_wins) else None)
             out["eval/mean_floors"].append(floor_sum / floor_weight if floor_weight > 0 else None)
             out["eval/act1_boss_win_rate"].append(boss_wins / boss_denom if boss_denom > 0 else None)
+            out["eval/act2_boss_win_rate"].append(boss2_wins / boss2_denom if boss2_denom > 0 else None)
             out["eval/mean_progress"].append(progress_sum / progress_weight if progress_weight > 0 else None)
         return out
 
@@ -492,12 +522,13 @@ class RunCache:
                     continue
                 summary = self._char_eval_summary(step, entry)
                 cs = char_series.setdefault(
-                    label, {"steps": [], "floors": [], "win_rate": [], "boss_rate": [], "ascension": []},
+                    label, {"steps": [], "floors": [], "win_rate": [], "boss_rate": [], "boss2_rate": [], "ascension": []},
                 )
                 cs["steps"].append(step)
                 cs["floors"].append(entry.mean_floors)
                 cs["win_rate"].append(summary["win_rate"])
                 cs["boss_rate"].append(summary["boss_rate"])
+                cs["boss2_rate"].append(summary["boss2_rate"])
                 cs["ascension"].append(entry.ascension)
                 latest_by_char[label] = summary
         return char_series, latest_by_char
@@ -606,21 +637,25 @@ class RunCache:
                 if not isinstance(char_raw, str) or ov is None or ov <= 0:
                     continue
                 label = character_label(char_raw)
-                # [valid, wins, boss_wins, floor_weight, floor_sum]
-                b = by_char.setdefault(label, [0.0, 0.0, 0.0, 0.0, 0.0])
+                # [valid, wins, boss_wins, boss2_wins, boss2_weight, floor_weight, floor_sum]
+                b = by_char.setdefault(label, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
                 b[0] += ov
                 if (ow := _finite(opening.get("wins"))) is not None:
                     b[1] += ow
                 if (ob := _finite(opening.get("act1_boss_wins"))) is not None:
                     b[2] += ob
+                if (ob2 := _finite(opening.get("act2_boss_wins"))) is not None:
+                    b[3] += ob2
+                    b[4] += ov
                 if (of := _finite(opening.get("mean_floors_reached"))) is not None:
-                    b[3] += ov
-                    b[4] += of * ov
+                    b[5] += ov
+                    b[6] += of * ov
             total_char_valid = sum(b[0] for b in by_char.values())
-            for label, (cv, cw, cb, fw, fs) in by_char.items():
+            for label, (cv, cw, cb, cb2, cb2w, fw, fs) in by_char.items():
                 char_vals["floors"][label] = fs / fw if fw > 0 else None
                 char_vals["win_rate"][label] = cw / cv
                 char_vals["boss_rate"][label] = cb / cv
+                char_vals["boss2_rate"][label] = cb2 / cb2w if cb2w > 0 else None
                 char_vals["share"][label] = cv / total_char_valid if total_char_valid > 0 else None
 
         for field_name in _TRAIN_CHAR_FIELDS:
@@ -644,6 +679,7 @@ class RunCache:
             valid=valid,
             wins=_finite(event.get("wins")),
             boss_wins=_finite(event.get("act1_boss_wins")),
+            boss2_wins=_finite(event.get("act2_boss_wins")),
             known=known if known is not None else valid,
             mean_floors=_finite(event.get("mean_floors_reached")),
             max_floors=_finite(event.get("max_floors_reached")),

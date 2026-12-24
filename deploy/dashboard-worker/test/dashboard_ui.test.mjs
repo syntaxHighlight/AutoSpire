@@ -77,7 +77,7 @@ function loadUiSandbox() {
   };
   vm.createContext(sandbox);
   vm.runInContext(
-    scriptMatch[1] + "\n;globalThis.__test = { state, setConfig(c) { FORMAT_RULES = c.format_rules; CHARTS = []; } };",
+    scriptMatch[1] + "\n;globalThis.__test = { state, setConfig(c) { FORMAT_RULES = c.format_rules; METRIC_LABELS = c.metric_labels || {}; CHARTS = []; } };",
     sandbox,
   );
   return sandbox;
@@ -153,6 +153,8 @@ test("getEffectiveCharts applies format_rules to unknown metrics", () => {
       round_metrics: {
         "opt/custom_learning_rate": [1e-4, 2e-4],
         "signal/custom_win_rate": [0.1, 0.2],
+        "sys/estimated_peak_active_bytes": [1024 * 1024 * 512, 1024 * 1024 * 1024],
+        "extra/min_valid_group_size": [3, 4],
       },
     },
   };
@@ -162,6 +164,10 @@ test("getEffectiveCharts applies format_rules to unknown metrics", () => {
   assert.equal(byKey["opt/custom_learning_rate"].smoothable, false);
   assert.equal(byKey["signal/custom_win_rate"].fmt, "pct");
   assert.deepEqual(byKey["signal/custom_win_rate"].y_bounds, [0, 1]);
+  assert.equal(byKey["sys/estimated_peak_active_bytes"].fmt, "bytes");
+  assert.equal(byKey["sys/estimated_peak_active_bytes"].title, "估算峰值活跃显存");
+  assert.equal(byKey["extra/min_valid_group_size"].title, "组内最小有效局数");
+  assert.equal(ctx.fmtVal(2 * 1024 * 1024 * 1024, "bytes"), "2.00 GB");
 });
 
 test("rawTraceMax slider controls raw traces by series count, enables series focus, and sets minInterval=1 for int axes", () => {

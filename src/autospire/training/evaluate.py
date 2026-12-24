@@ -275,11 +275,12 @@ def _evaluation_report(
     completed_runs = [run for run in evaluation.runs if run is not None]
     floors = FloorStats()
     scores: list[float] = []
-    wins = act1_boss_wins = 0
+    wins = act1_boss_wins = act2_boss_wins = 0
     for run in completed_runs:
         wins += run.outcome.victory_score
         if run.progress is not None:
             act1_boss_wins += int(run.progress.bosses_by_act[0] > 0)
+            act2_boss_wins += int(len(run.progress.bosses_by_act) > 1 and run.progress.bosses_by_act[1] > 0)
             floors.add(sum(run.progress.floors_by_act))
         if (score := native_score(run.progress, run.ascension)) is not None:
             scores.append(score)
@@ -287,7 +288,7 @@ def _evaluation_report(
         "type": "rloo_evaluation", "policy_id": version.policy_id,
         "status": "completed", "directory": str(directory),
         "greedy": greedy,
-        "wins": wins, "act1_boss_wins": act1_boss_wins,
+        "wins": wins, "act1_boss_wins": act1_boss_wins, "act2_boss_wins": act2_boss_wins,
         "verified_terminal_runs": len(completed_runs), "known_scores": len(scores),
         "mean_remaining_progress": sum(scores) / len(scores) if scores else None,
         **floors.to_json(),

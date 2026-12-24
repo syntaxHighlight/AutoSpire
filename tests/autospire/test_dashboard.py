@@ -17,7 +17,7 @@ def _write_events(path: Path, events: list[dict[str, object]], *, append: bool =
             stream.write(json.dumps(ev, ensure_ascii=False) + "\n")
 
 
-def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, wins: int = 0) -> dict[str, object]:
+def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, boss2: int = 1, wins: int = 0) -> dict[str, object]:
     return {
         "type": "rloo_round_committed",
         "round": step,
@@ -33,6 +33,7 @@ def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, wins: int =
             "valid_runs": 16,
             "wins": wins,
             "act1_boss_wins": boss,
+            "act2_boss_wins": boss2,
             "mean_progress": 0.4,
             "policy_loss": -0.05,
             "difference_loss": 0.03,
@@ -60,15 +61,15 @@ def _sample_round(step: int, *, floors: float = 12.0, boss: int = 2, wins: int =
             "by_opening": [
                 {
                     "character": "CHARACTER.IRONCLAD", "ascension": 0,
-                    "valid_runs": 8, "wins": wins, "act1_boss_wins": boss, "mean_floors_reached": floors + 2,
+                    "valid_runs": 8, "wins": wins, "act1_boss_wins": boss, "act2_boss_wins": boss2, "mean_floors_reached": floors + 2,
                 },
                 {
                     "character": "CHARACTER.IRONCLAD", "ascension": 1,
-                    "valid_runs": 4, "wins": 0, "act1_boss_wins": 0, "mean_floors_reached": floors - 4,
+                    "valid_runs": 4, "wins": 0, "act1_boss_wins": 0, "act2_boss_wins": 0, "mean_floors_reached": floors - 4,
                 },
                 {
                     "character": "CHARACTER.DEFECT", "ascension": 0,
-                    "valid_runs": 4, "wins": 0, "act1_boss_wins": 1, "mean_floors_reached": floors + 4,
+                    "valid_runs": 4, "wins": 0, "act1_boss_wins": 1, "act2_boss_wins": 1, "mean_floors_reached": floors + 4,
                 },
             ],
         },
@@ -80,17 +81,18 @@ def test_run_store_reads_incrementally_and_aggregates_per_character(tmp_path: Pa
     _write_events(events_path, [
         {"type": "rloo_started", "rounds": 100, "optimizer": "muon", "learning_rate": 0.0003, "rollout_concurrency": 28,
          "max_grad_norm": 3.0, "critic_max_grad_norm": 1.5, "critic_trunk_grad_scale": 0.5,
-         "critic_hl_gauss_sigma_ratio": 1.25, "combat_lambda": 0.95, "scene_encoder_ema_decay": 0.98},
+         "critic_hl_gauss_sigma_ratio": 1.25, "combat_lambda": 0.95, "scene_encoder_ema_decay": 0.98,
+         "adaptive_entropy": {"combatTarget": 0.42, "betweenCombatTarget": 0.35, "dualLr": 0.05}},
         {"type": "rloo_group", "round": 1, "ignored": True},
-        _sample_round(1, floors=10.0, boss=4, wins=0),
+        _sample_round(1, floors=10.0, boss=4, boss2=2, wins=0),
         {
             "type": "rloo_evaluation", "round": 1, "character": "Ironclad", "ascension": 0,
-            "verified_terminal_runs": 32, "known_scores": 32, "wins": 0, "act1_boss_wins": 8,
+            "verified_terminal_runs": 32, "known_scores": 32, "wins": 0, "act1_boss_wins": 8, "act2_boss_wins": 4,
             "mean_floors_reached": 16.0, "max_floors_reached": 30, "mean_remaining_progress": 0.5,
         },
         {
             "type": "rloo_evaluation", "round": 1, "character": "Defect", "ascension": 1,
-            "verified_terminal_runs": 32, "known_scores": 32, "wins": 2, "act1_boss_wins": 16,
+            "verified_terminal_runs": 32, "known_scores": 32, "wins": 2, "act1_boss_wins": 16, "act2_boss_wins": 8,
             "mean_floors_reached": 24.0, "max_floors_reached": 50, "mean_remaining_progress": 0.3,
         },
     ])
@@ -108,8 +110,12 @@ def test_run_store_reads_incrementally_and_aggregates_per_character(tmp_path: Pa
     assert config["critic_hl_gauss_sigma_ratio"] == 1.25
     assert config["combat_lambda"] == 0.95
     assert config["scene_encoder_ema_decay"] == 0.98
+    assert config["adaptive_entropy"] == {"combatTarget": 0.42, "betweenCombatTarget": 0.35, "dualLr": 0.05}
+    assert runs[0]["kpi"]["act2_boss_win_rate"] == pytest.approx(2 / 16)
     assert runs[0]["latest_eval_by_char"]["铁甲战士"]["mean_floors"] == pytest.approx(16.0)
+    assert runs[0]["latest_eval_by_char"]["铁甲战士"]["boss2_rate"] == pytest.approx(4 / 32)
     assert runs[0]["latest_eval_by_char"]["故障机器人"]["ascension"] == 1
+    assert runs[0]["latest_eval_by_char"]["故障机器人"]["boss2_rate"] == pytest.approx(8 / 32)
 
     # Append a partial half-written line — must be ignored until newline arrives.
     with events_path.open("a", encoding="utf-8") as stream:
@@ -140,12 +146,17 @@ def test_run_store_reads_incrementally_and_aggregates_per_character(tmp_path: Pa
     assert metrics["sys/throughput_dec_s"] == [550.0, 550.0]
     # Weighted Ironclad rollout across A0 (8 runs @ 12.0) and A1 (4 runs @ 6.0) -> 10.0
     assert series["train_chars"]["floors"]["铁甲战士"][0] == pytest.approx(10.0)
+    assert series["train_chars"]["boss2_rate"]["铁甲战士"][0] == pytest.approx(2 / 12)
     assert series["train_chars"]["floors"]["故障机器人"][0] == pytest.approx(14.0)
+    assert series["train_chars"]["boss2_rate"]["故障机器人"][0] == pytest.approx(1 / 4)
     # Weighted eval aggregate across Ironclad (16.0) and Defect (24.0) -> 20.0
     assert series["eval_steps"] == [1]
     assert series["eval_metrics"]["eval/mean_floors"] == [pytest.approx(20.0)]
     assert series["eval_metrics"]["eval/win_rate"] == [pytest.approx(2 / 64)]
     assert series["eval_metrics"]["eval/act1_boss_win_rate"] == [pytest.approx(24 / 64)]
+    assert series["eval_metrics"]["eval/act2_boss_win_rate"] == [pytest.approx(12 / 64)]
+    assert series["eval_chars"]["铁甲战士"]["boss2_rate"] == [pytest.approx(4 / 32)]
+    assert series["eval_chars"]["故障机器人"]["boss2_rate"] == [pytest.approx(8 / 32)]
 
 
 def test_run_store_resets_when_file_truncated_and_supports_single_experiment_dir(tmp_path: Path) -> None:
@@ -318,6 +329,7 @@ def test_partial_evaluation_survives_restore_replay_and_restart(tmp_path: Path) 
     assert result["eval_steps"] == [32]
     assert result["eval_metrics"] == {
         "eval/win_rate": [0.5], "eval/act1_boss_win_rate": [pytest.approx(2 / 3)],
+        "eval/act2_boss_win_rate": [None],
         "eval/mean_floors": [20], "eval/mean_progress": [pytest.approx(0.4)],
     }
     assert all(char["steps"] == [32] for char in result["eval_chars"].values())

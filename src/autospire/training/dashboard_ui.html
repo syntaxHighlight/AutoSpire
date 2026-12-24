@@ -525,6 +525,7 @@ function fmtVal(v, kind) {
     case 'num3': return v.toFixed(3);
     case 'num4': return v.toFixed(4);
     case 'gib': return v.toFixed(2) + ' GiB';
+    case 'bytes': return fmtBytes(v);
     case 'sec': return v.toFixed(2) + 's';
     case 'sci': return v === 0 ? '0' : v.toExponential(2);
     default: return v.toFixed(2);
@@ -822,7 +823,7 @@ function renderKpiStrip() {
       { label: '当前轮次', val: `R${esc(primary.latest_round)}`, sub: primary.target_rounds ? `目标 ${esc(primary.target_rounds)} · 用时 ${fmtDuration(k.elapsed_seconds)}` : `用时 ${fmtDuration(k.elapsed_seconds)}` },
       ...(ms.spec || ms.params ? [{ label: '模型规模', val: esc(ms.spec || ms.params), sub: esc(modelSub) }] : []),
       { label: k.terminal_runs != null ? '训练均层 · ' + esc(k.terminal_runs) + ' 终局' : '训练均层', val: fmtVal(k.mean_floors, 'num1'), sub: `本轮最高 ${fmtVal(k.max_floors, 'int')} 层` },
-      { label: '首幕首领胜率', val: fmtVal(k.act1_boss_win_rate, 'pct'), sub: `通关率 ${fmtVal(k.win_rate, 'pct')}` },
+      { label: '首领胜率 (一幕/二幕)', val: `${fmtVal(k.act1_boss_win_rate, 'pct')} / ${fmtVal(k.act2_boss_win_rate, 'pct')}`, sub: `通关率 ${fmtVal(k.win_rate, 'pct')}` },
       { label: '留出评估均层', val: fmtVal(evalFloors, 'num1'), sub: evalRound != null ? `最近评估 R${esc(evalRound)}` : '暂无评估' },
       { label: '提交吞吐', val: fmtVal(k.throughput_dec_s, 'num1'), sub: 'dec/s' },
       { label: 'GPU 峰值显存', val: fmtVal(k.gpu_peak_gib, 'gib'), sub: `Critic EV ${fmtVal(k.critic_ev, 'num3')}` },
@@ -892,7 +893,7 @@ function renderEvalTable() {
           <td><span class="char-pill"><span class="char-dot" style="background:${col}"></span>${esc(ch)}</span></td>
           <td>R${esc(e.round)}</td><td>A${esc(e.ascension)}</td>
           <td>${fmtVal(e.mean_floors, 'num1')}</td><td>${fmtVal(e.max_floors, 'int')}</td>
-          <td>${fmtVal(e.boss_rate, 'pct')}</td><td>${fmtVal(e.win_rate, 'pct')} (${esc(e.wins)}/${esc(e.valid_runs)})</td>
+          <td>${fmtVal(e.boss_rate, 'pct')}</td><td>${fmtVal(e.boss2_rate, 'pct')}</td><td>${fmtVal(e.win_rate, 'pct')} (${esc(e.wins)}/${esc(e.valid_runs)})</td>
         </tr>`;
       }).join('');
       html = `<div class="section-card">
@@ -901,7 +902,7 @@ function renderEvalTable() {
           <span style="font-size:11px;color:var(--muted);flex-shrink:0">按角色独立评估</span>
         </div>
         <table class="eval-table">
-          <thead><tr><th>角色</th><th>评估轮次</th><th>进阶</th><th>平均层数</th><th>最高层数</th><th>首幕首领胜率</th><th>通关率</th></tr></thead>
+          <thead><tr><th>角色</th><th>评估轮次</th><th>进阶</th><th>平均层数</th><th>最高层数</th><th>首幕首领胜率</th><th>二幕首领胜率</th><th>通关率</th></tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table></div>`;
     }
