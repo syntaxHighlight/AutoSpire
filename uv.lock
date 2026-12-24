@@ -11,11 +11,6 @@ dependencies = [
     { name = "boto3" },
 ]
 
-[package.optional-dependencies]
-preview = [
-    { name = "netron" },
-]
-
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
@@ -33,11 +28,7 @@ train = [
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "boto3", specifier = ">=1.45.3" },
-    { name = "netron", marker = "extra == 'preview'", specifier = "==9.3.8" },
-]
-provides-extras = ["preview"]
+requires-dist = [{ name = "boto3", specifier = ">=1.45.3" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -277,14 +268,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/e0/47/dd32fa426cc72114383ac549964eecb20ecfd886d1e5ccf5340b55b02f57/mpmath-1.3.0.tar.gz", hash = "sha256:7a28eb2a9774d00c7bc92411c19a89209d5da7c4c9a9e227be8330a23a25b91f", size = 508106, upload-time = "2023-03-07T16:47:11.061Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl", hash = "sha256:a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c", size = 536198, upload-time = "2023-03-07T16:47:09.197Z" },
-]
-
-[[package]]
-name = "netron"
-version = "9.3.8"
-source = { registry = "https://pypi.org/simple" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/26/65/f6b33d66e1693803140aaa57e7067692b40d0a945a2c4d79c17c0e703b18/netron-9.3.8-py3-none-any.whl", hash = "sha256:e180b89ea3d43d0df7410a0530a1222e578dbf21389e75f92b4b47f822f7985e", size = 3758148, upload-time = "2026-11-27T19:47:19.011Z" },
 ]
 
 [[package]]

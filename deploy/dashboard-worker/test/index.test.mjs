@@ -107,7 +107,7 @@ test("serves public model preview and protects checkpoint endpoints fail-closed"
     AUTOSPIRE_STORAGE: "s3://demo-bucket",
     AUTOSPIRE_BUCKET: {
       async head(key) {
-        return key === "dashboard/models/R1.netron" ? { size: 12 } : null;
+        return key === "dashboard/models/R1.json" ? { size: 12 } : null;
       },
       async list({ prefix }) {
         assert.equal(prefix, "experiments/R1/checkpoints/");
@@ -121,15 +121,15 @@ test("serves public model preview and protects checkpoint endpoints fail-closed"
         };
       },
       async get(key) {
-        if (key === "dashboard/models/R1.netron") return new Response('{"graphs":[]}', { status: 200 });
+        if (key === "dashboard/models/R1.json") return new Response('{"modules":[]}', { status: 200 });
         if (key === "experiments/R1/checkpoints/round-64/model.pt") return { body: new Uint8Array([1, 2, 3]), size: 3 };
         return null;
       },
     },
   };
-  const preview = await worker.fetch(new Request("https://dashboard.invalid/api/model-preview/R1.netron"), env);
+  const preview = await worker.fetch(new Request("https://dashboard.invalid/api/model-preview/R1.json"), env);
   assert.equal(preview.status, 200);
-  assert.equal(await preview.text(), '{"graphs":[]}');
+  assert.equal(await preview.text(), '{"modules":[]}');
 
   // Unauthenticated checkpoint access -> 401 fail-closed
   const denied = await worker.fetch(new Request("https://dashboard.invalid/api/checkpoints?exp=R1"), env);
@@ -147,6 +147,11 @@ test("serves public model preview and protects checkpoint endpoints fail-closed"
   // Path traversal rejected -> 400
   const bad = await worker.fetch(new Request("https://dashboard.invalid/api/checkpoint-file?exp=R1&file=../secret", { headers: authedHeaders }), env);
   assert.equal(bad.status, 400);
+
+  // Authenticated /api/checkpoint-auth redirects back to main dashboard cleanly
+  const authRes = await worker.fetch(new Request("https://dashboard.invalid/api/checkpoint-auth?exp=R1", { headers: authedHeaders }), env);
+  assert.equal(authRes.status, 302);
+  assert.equal(authRes.headers.get("location"), "/?open_checkpoints=R1");
 
   // Valid file download -> 200 attachment
   const dl = await worker.fetch(new Request("https://dashboard.invalid/api/checkpoint-file?exp=R1&file=round-64/model.pt", { headers: authedHeaders }), env);

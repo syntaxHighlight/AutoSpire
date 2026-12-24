@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from autospire.cli import main
-from autospire.representation import preview as model_preview
 
 
 def test_preview_resolves_the_network_without_importing_training(
@@ -23,14 +22,13 @@ def test_preview_resolves_the_network_without_importing_training(
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setitem(sys.modules, "autospire.training.online", None)
-    monkeypatch.setitem(sys.modules, "netron", None)
 
     assert main(["preview"]) == 0
     output = Path(capsys.readouterr().out.strip())
-    assert output == tmp_path / ".local/previews/model<&>-training.netron"
+    assert output == tmp_path / ".local/previews/model<&>-training.json"
     document = output.read_text(encoding="utf-8")
-    assert document.startswith('{\n  "signature": "netron:')
     graph = json.loads(document)
+    assert graph["format"] == "autospire-architecture-v1"
     assert graph["description"] == "model<&>.yaml (training)"
     metadata = {entry["name"]: entry["value"] for entry in graph["metadata"]}
     assert "Known trainable parameters" in metadata and "Trainable parameters" not in metadata
@@ -96,7 +94,7 @@ def test_preview_can_bind_vocabulary_sizes_from_checkpoint_manifest(tmp_path: Pa
     checkpoint.mkdir()
     manifest = {"vocabulary": {"tableSize": 128, "criticMoveCount": move_count}}
     (checkpoint / "checkpoint.json").write_text(json.dumps(manifest), encoding="utf-8")
-    output = tmp_path / "model.netron"
+    output = tmp_path / "model.json"
 
     assert main(["preview", "--model", str(model), "--vocabulary-from", str(checkpoint), "--output", str(output)]) == 0
 
@@ -118,8 +116,8 @@ def test_preview_can_bind_vocabulary_sizes_from_checkpoint_manifest(tmp_path: Pa
     ("sampling", ["action_scores"]),
     ("training", ["action_scores", "predicted_entity_rows", "remaining_progress", "act_remaining_progress", "post_battle_hp"]),
 ])
-def test_preview_opens_requested_view(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: str, expected: list[str],
+def test_preview_exports_requested_view(
+    tmp_path: Path, view: str, expected: list[str],
 ) -> None:
     model = tmp_path / "model.json"
     config = {
@@ -127,13 +125,10 @@ def test_preview_opens_requested_view(
         "sceneLayers": "A | B", "critic": {"layers": 1},
     }
     model.write_text(json.dumps(config))
-    output = tmp_path / "graphs/network.netron"
-    opened: list[str] = []
+    output = tmp_path / "graphs/network.json"
 
-    monkeypatch.setattr(model_preview, "open_model_preview", opened.append)
-    assert main(["preview", "--model", str(model), "--view", view, "--output", str(output), "--open"]) == 0
+    assert main(["preview", "--model", str(model), "--view", view, "--output", str(output)]) == 0
     document = output.read_text(encoding="utf-8")
-    assert opened == [document]
     module, = json.loads(document)["modules"]
     assert [port["name"] for port in module["outputs"]] == expected
     assert ("privileged_columns" in {port["name"] for port in module["inputs"]}) == (view == "training")
@@ -156,7 +151,7 @@ def test_preview_renders_character_expert_metadata_and_scene_attributes(tmp_path
         "characterExperts:\n  layers: '[C-D]'\n  sharedWidth: 48\n  expertWidth: 48\n"
         "  characters: [Ironclad, Silent, Defect]\n"
     )
-    output = tmp_path / "experts.netron"
+    output = tmp_path / "experts.json"
     assert main(["preview", "--model", str(model), "--output", str(output)]) == 0
     graph = json.loads(output.read_text(encoding="utf-8"))
     metadata = {entry["name"]: entry["value"] for entry in graph["metadata"]}

@@ -35,9 +35,9 @@ flowchart LR
 # 同步锁定依赖（锁定 CPython 3.14t）
 uv sync --locked
 
-# 查看模型参数量 / 导出 Netron 结构图
+# 查看模型参数量 / 导出模型结构 JSON
 uv run --project . --locked autospire model-info
-uv run --project . --locked --extra preview autospire preview --open
+uv run --project . --locked autospire preview
 
 # 本机训练与续训（默认 L4 档位，可通过 --model / --training 切换档位）
 uv run autospire --gpu local train R1
@@ -82,4 +82,4 @@ AutoSpire 的构建离不开以下项目与社区的启发和支持：
 - **[tfriedel/spire-mentor](https://github.com/tfriedel/spire-mentor)**：提供了高质量的 Rust《杀戮尖塔 2》模拟器上游内核，`vendor/spire-sim` 在其基础上通过补丁维护训练与观测契约。
 - **历史 `sts2-cli` 项目**：在项目早期为无头对拍与 `GodotStubs` 宿主加载提供了重要思路参考；现已退役并由精简的 `tools/sts2-bridge/` 取代。
 - **Mega Crit**：创作了《杀戮尖塔 2》（*Slay the Spire 2*）。
-- **开源生态**：PyTorch、Triton、PyO3、Rust、.NET、uv、ECharts 与 Netron。
+- **开源生态**：PyTorch、Triton、PyO3、Rust、.NET、uv 与 ECharts。

@@ -11,9 +11,6 @@ dependencies = [
     "boto3>=1.45.3",
 ]
 
-[project.optional-dependencies]
-preview = ["netron==9.3.8"]
-
 [project.scripts]
 autospire = "autospire.cli:main"
 

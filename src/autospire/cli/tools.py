@@ -56,17 +56,16 @@ def _run_model_info(args: argparse.Namespace) -> int:
 def _run_preview(args: argparse.Namespace) -> int:
     from autospire.config import ModelConfig, read_config
     from autospire.representation.preview import (
-        open_model_preview,
         preview_vocabulary_sizes,
         render_model_preview,
     )
 
     model = preset_paths(args.config, model=args.model)["model"]
-    output = (args.output or Path(".local/previews") / f"{model.stem}-{args.view}.netron").resolve()
+    output = (args.output or Path(".local/previews") / f"{model.stem}-{args.view}.json").resolve()
     if output == model.resolve():
         raise ValueError("Preview output must differ from the model configuration")
-    if output.suffix.lower() != ".netron":
-        raise ValueError("Preview output must have a .netron extension")
+    if output.suffix.lower() != ".json":
+        raise ValueError("Preview output must have a .json extension")
     config = ModelConfig.from_json(read_config(model))
     training = args.view == "training"
     sizes = (preview_vocabulary_sizes(args.vocabulary_from, include_critic=training)
@@ -75,8 +74,6 @@ def _run_preview(args: argparse.Namespace) -> int:
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(document, encoding="utf-8")
     print(output, flush=True)
-    if args.open_browser:
-        open_model_preview(document)
     return 0
 
 
@@ -126,10 +123,9 @@ def register(subparsers: Any) -> None:
     add_device_options(model_info)
     model_info.set_defaults(handler=_run_model_info)
 
-    preview = subparsers.add_parser("preview", help="export the configured network for Netron")
+    preview = subparsers.add_parser("preview", help="export the configured network architecture as JSON")
     preview.add_argument("--view", choices=("training", "sampling"), default="training", help="network path to export")
-    preview.add_argument("--output", type=Path, help=".netron destination (default: .local/previews/<model>-<view>.netron)")
-    preview.add_argument("--open", action="store_true", dest="open_browser", help="launch the local Netron viewer")
+    preview.add_argument("--output", type=Path, help=".json destination (default: .local/previews/<model>-<view>.json)")
     preview.set_defaults(handler=_run_preview)
 
     for command in (model_info, preview):

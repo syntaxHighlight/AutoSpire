@@ -129,7 +129,7 @@ async function handleModelPreview(bucket, request, runId, prefix) {
   if (!runId || !SAFE_RUN_ID.test(runId) || runId.includes("..")) {
     return jsonResponse({ error: "Invalid run id" }, 400);
   }
-  const key = `${prefix}dashboard/models/${runId}.netron`;
+  const key = `${prefix}dashboard/models/${runId}.json`;
   const obj = request.method === "HEAD" ? await bucket.head(key) : await bucket.get(key);
   if (!obj) {
     return jsonResponse({ error: "Model preview not found" }, 404);
@@ -242,7 +242,8 @@ export default {
       || url.pathname === "/api/series"
       || url.pathname === "/api/checkpoints"
       || url.pathname === "/api/checkpoint-file"
-      || (url.pathname.startsWith("/api/model-preview/") && url.pathname.endsWith(".netron"));
+      || url.pathname === "/api/checkpoint-auth"
+      || (url.pathname.startsWith("/api/model-preview/") && url.pathname.endsWith(".json"));
 
     if (isApi) {
       // Preserve object-key spelling (including spaces) just like parse_storage.
@@ -260,12 +261,22 @@ export default {
       if (url.pathname === "/api/series") {
         return handleSeries(env.AUTOSPIRE_BUCKET, url, prefix);
       }
-      if (url.pathname.startsWith("/api/model-preview/") && url.pathname.endsWith(".netron")) {
-        const runId = url.pathname.slice("/api/model-preview/".length, -".netron".length);
+      if (url.pathname.startsWith("/api/model-preview/") && url.pathname.endsWith(".json")) {
+        const runId = url.pathname.slice("/api/model-preview/".length, -".json".length);
         return handleModelPreview(env.AUTOSPIRE_BUCKET, request, runId, prefix);
       }
       const denied = requireCheckpointAccess(request, env);
       if (denied) return denied;
+      if (url.pathname === "/api/checkpoint-auth") {
+        const exp = (url.searchParams.get("exp") || "").trim();
+        const dest = exp && SAFE_RUN_ID.test(exp) && !exp.includes("..")
+          ? `/?open_checkpoints=${encodeURIComponent(exp)}`
+          : "/";
+        return new Response(null, {
+          status: 302,
+          headers: { location: dest, "cache-control": "no-store" },
+        });
+      }
       if (url.pathname === "/api/checkpoints") {
         return handleCheckpoints(env.AUTOSPIRE_BUCKET, url, prefix);
       }

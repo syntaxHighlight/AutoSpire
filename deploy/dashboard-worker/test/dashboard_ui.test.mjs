@@ -184,8 +184,8 @@ test("rawTraceMode auto hides raw traces on 6-series charts, enables series focu
   assert.equal(DASHBOARD_CFG.charts.find((c) => c.id === "sys_budget").smoothable, false);
 });
 
-test("layoutNetronGraph parses .netron modules into topological layers and edges with zero external Netron iframe", () => {
-  assert.equal(UI_HTML.includes("/netron/index.html"), false, "UI must not depend on external /netron/index.html iframe");
+test("layoutModelGraph parses architecture modules into topological layers and edges with zero Netron dependency", () => {
+  assert.equal(UI_HTML.toLowerCase().includes("netron"), false, "UI must not reference Netron");
   const ctx = loadUiSandbox();
   const sample = {
     metadata: [{ name: "Trainable parameters", value: "71,796,585" }],
@@ -211,7 +211,7 @@ test("layoutNetronGraph parses .netron modules into topological layers and edges
       ],
     }],
   };
-  const graph = ctx.layoutNetronGraph(sample);
+  const graph = ctx.layoutModelGraph(sample);
   assert.equal(graph.layers.length, 3);
   assert.equal(graph.edges.length, 2);
   assert.equal(graph.nodes[0].paramCount, "1,651,968");

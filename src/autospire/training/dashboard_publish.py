@@ -15,13 +15,13 @@ from autospire.training import DASHBOARD_EVENT_TYPES
 from autospire.training.run_metrics import RunCache
 
 
-def render_netron_preview_bytes(
+def render_model_graph_bytes(
     model_configuration: dict[str, Any],
     title: str,
     *,
     vocabulary_sizes: tuple[int, int] | None = None,
 ) -> bytes:
-    """Render a Netron JSON preview from a model configuration dictionary."""
+    """Render a structured model architecture JSON graph from a model configuration dictionary."""
     from autospire.config import ModelConfig
     from autospire.representation.preview import render_model_preview
 
@@ -30,7 +30,7 @@ def render_netron_preview_bytes(
 
 
 def publish_model_preview_from_remote(backend: S3Backend, experiment: str) -> bool:
-    """Render and upload dashboard/models/<key>.netron from an experiment's S3 checkpoints."""
+    """Render and upload dashboard/models/<key>.json from an experiment's S3 checkpoints."""
     raw_model = backend.read_bytes_optional(f"experiments/{experiment}/checkpoints/model.json")
     if raw_model is None:
         return False
@@ -58,9 +58,9 @@ def publish_model_preview_from_remote(backend: S3Backend, experiment: str) -> bo
                 mc = vocab.get("criticMoveCount")
                 if type(ts) is int and ts >= 1 and type(mc) is int and mc >= 0:
                     vocab_sizes = (ts, mc)
-    payload = render_netron_preview_bytes(model_cfg, experiment, vocabulary_sizes=vocab_sizes)
+    payload = render_model_graph_bytes(model_cfg, experiment, vocabulary_sizes=vocab_sizes)
     key = dashboard_run_key(experiment)
-    backend.upload_bytes(payload, f"dashboard/models/{key}.netron")
+    backend.upload_bytes(payload, f"dashboard/models/{key}.json")
     return True
 
 
@@ -302,10 +302,10 @@ class DashboardPublisher:
             if type(ts) is int and ts >= 1:
                 vocab_sizes = (ts, mc)
         try:
-            payload = render_netron_preview_bytes(
+            payload = render_model_graph_bytes(
                 model_cfg, self.experiment or self.run_id, vocabulary_sizes=vocab_sizes,
             )
-            self.backend.upload_bytes(payload, f"dashboard/models/{self.key}.netron")
+            self.backend.upload_bytes(payload, f"dashboard/models/{self.key}.json")
             self._model_preview_uploaded = True
         except (OSError, StorageError, ValueError):
             pass

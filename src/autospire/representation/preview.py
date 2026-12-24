@@ -1,8 +1,7 @@
-"""Describe the configured architecture for Netron's native graph viewer."""
+"""Describe the configured model architecture as a structured JSON graph."""
 
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from autospire.config import ModelConfig, scene_feed_forward_width
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
@@ -158,27 +157,12 @@ def render_model_preview(
                   activation="SwiGLU", normalization="Pre-RMSNorm", **sizes["critic"]),
         ))
 
-    # Netron detects native messages by the signature at the start of the file.
     document: JSONObject = {
-        "signature": "netron:autospire", "format": "AutoSpire Architecture", "producer": "AutoSpire",
+        "format": "autospire-architecture-v1",
+        "producer": "AutoSpire",
         "description": f"{title} ({'training' if training else 'sampling'})",
         "metadata": metadata,
         "modules": [{"inputs": list[JSONValue](_port(name) for name in inputs),
                      "outputs": list[JSONValue](_port(name) for name in outputs), "nodes": nodes}],
     }
     return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
-
-
-def open_model_preview(document: str) -> None:
-    try:
-        import netron  # ty: ignore[import-not-found]  # Optional 'preview' extra.
-    except ModuleNotFoundError as error:
-        if error.name != "netron":
-            raise
-        raise RuntimeError("Install the preview extra to open Netron (uv run --extra preview … --open)") from error
-
-    # Netron serves companion files from the model directory. Give it an isolated source.
-    with TemporaryDirectory(prefix="autospire-netron-") as directory:
-        netron.serve(str(Path(directory) / "model.netron"), data=bytearray(document, "utf-8"),
-                     address=("127.0.0.1", 0), browse=True)
-        netron.wait()

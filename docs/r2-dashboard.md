@@ -98,4 +98,4 @@ npx wrangler deploy
 
 - 建议在 Cloudflare Zero Trust 中配置 **Cloudflare Access**（支持 GitHub、Google 或邮箱一次性验证码）：
   - **推荐做法（仅保护权重下载）**：在 Cloudflare Zero Trust → **Settings → Authentication** 接入 GitHub OAuth App，然后为路径 `你的面板域名/api/checkpoint*`（确保同时覆盖 `/api/checkpoints` 与 `/api/checkpoint-file`）创建 Access Application（白名单填允许下载的 GitHub 账号/邮箱）。这样曲线与模型结构面板可自由访问，而权重下载默认 fail-closed，只有通过 GitHub 登录的用户才能流式下载检查点。
-  - **内置零依赖模型结构面板**：面板直接消费 `/api/model-preview/<run>.netron`（由 `preview.py` 生成的单一权威 JSON），内置暗/亮主题自适应 DAG 拓扑视图与节点属性检查器，并支持一键下载 `.netron` 文件供本地 Netron 打开。
+  - **内置零依赖模型结构面板**：面板直接消费 `/api/model-preview/<run>.json`（由 `preview.py` 生成的单一权威 JSON），内置暗/亮主题自适应 DAG 拓扑视图、参数占比条与节点属性检查器，并支持一键导出结构 JSON。

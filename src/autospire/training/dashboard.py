@@ -83,7 +83,7 @@ class RunStore:
             return result
 
     def get_model_preview(self, run_id: str) -> bytes | None:
-        from autospire.training.dashboard_publish import render_netron_preview_bytes
+        from autospire.training.dashboard_publish import render_model_graph_bytes
 
         with self._lock:
             discovered = self._discover()
@@ -109,7 +109,7 @@ class RunStore:
         if model_cfg is None:
             return None
         try:
-            return render_netron_preview_bytes(model_cfg, run_id)
+            return render_model_graph_bytes(model_cfg, run_id)
         except ValueError:
             return None
 
@@ -147,8 +147,8 @@ def dispatch_get(store: RunStore, raw_path: str) -> tuple[HTTPStatus, str, bytes
         payload = {"series": store.get_series(run_ids, max_points=max_points)}
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return HTTPStatus.OK, "application/json; charset=utf-8", body
-    if parsed.path.startswith("/api/model-preview/") and parsed.path.endswith(".netron"):
-        run_id = parsed.path[len("/api/model-preview/"):-len(".netron")]
+    if parsed.path.startswith("/api/model-preview/") and parsed.path.endswith(".json"):
+        run_id = parsed.path[len("/api/model-preview/"):-len(".json")]
         preview = store.get_model_preview(run_id) if run_id and ".." not in run_id else None
         if preview is None:
             body = json.dumps({"error": "Model preview not available"}, separators=(",", ":")).encode("utf-8")

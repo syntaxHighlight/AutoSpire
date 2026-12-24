@@ -121,7 +121,14 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .model-canvas-wrap { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; overflow: auto; }
 .model-dag { position: relative; margin: 0 auto; }
 .model-svg { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
-.model-node { position: absolute; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; cursor: pointer; display: flex; flex-direction: column; gap: 3px; transition: border-color 0.12s, box-shadow 0.12s; text-align: left; }
+.model-node { position: absolute; background: var(--bg-elev); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 9px; padding: 8px 10px; cursor: pointer; display: flex; flex-direction: column; gap: 3px; transition: border-color 0.12s, box-shadow 0.12s; text-align: left; overflow: hidden; }
+.model-node.cat-embed { border-left-color: var(--c-char-fool); }
+.model-node.cat-scene { border-left-color: var(--c-run-0); }
+.model-node.cat-action { border-left-color: var(--c-char-silent); }
+.model-node.cat-critic { border-left-color: var(--c-char-necrobinder); }
+.model-node.cat-successor { border-left-color: var(--c-char-regent); }
+.model-node-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--border); }
+.model-node-bar-fill { height: 100%; background: var(--accent); }
 .model-node:hover { border-color: var(--accent-border); }
 .model-node.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .model-node-type { font-size: 10px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: 0.3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1181,7 +1188,7 @@ function updateDownloadButton() {
   btn.style.display = show ? '' : 'none';
 }
 
-function layoutNetronGraph(doc) {
+function layoutModelGraph(doc) {
   const mod = (Array.isArray(doc?.modules) && doc.modules[0]) || (Array.isArray(doc?.graphs) && doc.graphs[0]) || {};
   const rawNodes = Array.isArray(mod.nodes) ? mod.nodes : [];
   const producerByTensor = new Map();
@@ -1301,15 +1308,28 @@ function mountModelGraph(graph) {
   const defaultIdx = graph.nodes.findIndex(n => n.kind.includes('Scene Transformer'));
   _selectedModelNode = defaultIdx >= 0 ? defaultIdx : 0;
 
+  const nodeCategory = (kind) => {
+    const k = String(kind || '').toLowerCase();
+    if (k.includes('embed') || k.includes('encoder') || k.includes('token')) return 'cat-embed';
+    if (k.includes('critic')) return 'cat-critic';
+    if (k.includes('successor') || k.includes('entity rows')) return 'cat-successor';
+    if (k.includes('swiglu') || k.includes('action')) return 'cat-action';
+    return 'cat-scene';
+  };
   const nodesHtml = graph.nodes.map((node) => {
     const p = pos.get(node.idx);
     const sub = [node.paramCount ? `${node.paramCount} 参数` : '', node.paramShare].filter(Boolean).join(' · ') || `${node.inputs.length} 入 → ${node.outputs.length} 出`;
+    const sharePct = parseFloat(String(node.paramShare || '').replace('%', ''));
+    const barHtml = Number.isFinite(sharePct) && sharePct > 0
+      ? `<div class="model-node-bar"><div class="model-node-bar-fill" style="width:${Math.min(100, sharePct).toFixed(1)}%"></div></div>`
+      : '';
     return `
-      <button type="button" class="model-node${node.idx === _selectedModelNode ? ' selected' : ''}" data-node-idx="${node.idx}"
+      <button type="button" class="model-node ${nodeCategory(node.kind)}${node.idx === _selectedModelNode ? ' selected' : ''}" data-node-idx="${node.idx}"
         style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;height:${nodeH}px">
         <div class="model-node-type">${esc(node.kind)}</div>
         <div class="model-node-name" title="${esc(node.name)}">${esc(node.name)}</div>
         <div class="model-node-sub">${esc(sub)}</div>
+        ${barHtml}
       </button>`;
   }).join('');
 
@@ -1348,7 +1368,7 @@ function renderModelTab() {
     _lastModelPreviewId = '';
     return;
   }
-  const previewUrl = `/api/model-preview/${encodeURIComponent(primary.id)}.netron`;
+  const previewUrl = `/api/model-preview/${encodeURIComponent(primary.id)}.json`;
   if (_lastModelPreviewId === primary.id && _modelGraphCache && wrap.querySelector('.model-panel')) return;
   _lastModelPreviewId = primary.id;
   _modelGraphCache = null;
@@ -1362,7 +1382,7 @@ function renderModelTab() {
           ${metaText ? `<span class="status-pill" style="margin-left:8px">${esc(metaText)}</span>` : ''}
         </div>
         <div class="model-bar-actions">
-          <a class="btn" href="${esc(previewUrl)}" download="${esc(primary.id)}.netron">下载 .netron</a>
+          <a class="btn" href="${esc(previewUrl)}" download="${esc(primary.id)}-model.json">导出结构 JSON</a>
         </div>
       </div>
       <div id="modelGraphHost" class="empty">正在加载模型结构…</div>
@@ -1372,11 +1392,11 @@ function renderModelTab() {
     const host = document.getElementById('modelGraphHost');
     if (!host || _lastModelPreviewId !== primary.id) return;
     if (!res.ok) {
-      host.textContent = '该实验尚未生成模型结构文件（新启动或续训的实验会自动上传 .netron）。';
+      host.textContent = '该实验尚未生成模型结构文件（新启动或续训的实验会自动上传结构 JSON）。';
       return;
     }
     const doc = await res.json();
-    _modelGraphCache = layoutNetronGraph(doc);
+    _modelGraphCache = layoutModelGraph(doc);
     mountModelGraph(_modelGraphCache);
   }).catch(() => {
     const host = document.getElementById('modelGraphHost');
@@ -1759,22 +1779,18 @@ async function openCheckpointModal() {
     const needsAuth = res.type === 'opaqueredirect' || res.status === 0 || res.status === 401 || res.status === 403
       || (res.ok && ct && !ct.includes('application/json'));
     if (needsAuth) {
+      const authUrl = `/api/checkpoint-auth?exp=${encodeURIComponent(exp)}`;
       if (bodyEl) {
         bodyEl.innerHTML = `
           <div class="ckpt-round">
-            <div>需要通过 Cloudflare Access（GitHub）完成登录后才能下载权重文件。登录完成后返回本页将自动刷新。</div>
+            <div>需要通过 Cloudflare Access（GitHub）完成登录后才能下载权重文件，登录完成后会自动跳回本页并打开下载列表。</div>
             <div class="ckpt-files">
-              <a class="ckpt-link primary" href="${esc(listUrl)}" target="_blank" rel="noopener">前往 GitHub / Access 登录</a>
+              <a class="ckpt-link primary" href="${esc(authUrl)}">前往 GitHub / Access 登录</a>
               <button type="button" class="btn" id="ckptRetryBtn">我已登录，重新加载</button>
             </div>
           </div>`;
         const retryBtn = bodyEl.querySelector('#ckptRetryBtn');
         if (retryBtn) retryBtn.addEventListener('click', openCheckpointModal);
-        const onFocus = () => {
-          window.removeEventListener('focus', onFocus);
-          if (modal.classList.contains('open')) openCheckpointModal();
-        };
-        window.addEventListener('focus', onFocus);
       }
       return;
     }
@@ -1856,10 +1872,28 @@ const savedTheme = localStorage.getItem('autospire.theme');
 if (savedTheme === 'light') document.documentElement.setAttribute('data-theme', 'light');
 syncThemeIcon();
 
-loadDashboardConfig().then(() => {
+loadDashboardConfig().then(async () => {
   renderTabs();
-  refreshAll();
+  await refreshAll();
   resetPoll();
+  const params = typeof window.location !== 'undefined' && window.location.search
+    ? new URLSearchParams(window.location.search)
+    : null;
+  const openExp = params ? params.get('open_checkpoints') : null;
+  if (openExp) {
+    if (window.history && window.history.replaceState) {
+      params.delete('open_checkpoints');
+      const qs = params.toString();
+      window.history.replaceState({}, '', window.location.pathname + (qs ? '?' + qs : '') + (window.location.hash || ''));
+    }
+    const match = state.runs.find(r => r.id === openExp || r.experiment === openExp);
+    if (match) {
+      state.selected = [match.id];
+      renderSidebar();
+      updateDownloadButton();
+    }
+    openCheckpointModal();
+  }
 });
 </script>
 </body>
