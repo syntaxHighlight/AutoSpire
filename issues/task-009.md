@@ -1,7 +1,7 @@
 ---
 id: task-009
 title: 替换 InteractiveSphere 为上游 crystal_sphere_digger 并暴露 PyO3 接口
-status: todo
+status: done
 depends_on: []
 category: enhancement
 ---
@@ -22,6 +22,6 @@ category: enhancement
 
 # 验收条件
 
-- [ ] `CS-1`：补丁 `--fuzz=0` 应用且 `build_campaign.py --test` 全绿
-- [ ] `CS-2`：默认词表与 `OPERATIONS` 不含 `DIVINE_CELL`、`board_cell`、`tool`、`event_state:CRYSTAL_SPHERE`
-- [ ] `CS-3`：`crystal_sphere_pick` 正常求解与参数校验测试通过
+- [x] `CS-1`：补丁 `--fuzz=0` 应用且 `build_campaign.py --test` 全绿
+- [x] `CS-2`：默认词表与 `OPERATIONS` 不含 `DIVINE_CELL`、`board_cell`、`tool`、`event_state:CRYSTAL_SPHERE`
+- [x] `CS-3`：`crystal_sphere_pick` 正常求解与参数校验测试通过

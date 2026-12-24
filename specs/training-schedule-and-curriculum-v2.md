@@ -1,6 +1,6 @@
 # 训练调度与自适应课程 v2 规格（阶段配比、自适应熵与课程重写）
 
-状态：已发布（Ready for Implementation）
+状态：已完成（Implemented & Verified）
 
 ## 问题陈述
 
@@ -35,9 +35,9 @@
 
 验证入口：`ruff check`、`ty check`、`pytest -q tests/autospire/test_adaptive_entropy.py tests/autospire/test_curriculum.py tests/autospire/test_rloo.py tests/autospire/test_online_training.py`。
 
-- [ ] **TC-1**：`AdaptiveEntropyState` 在归一化熵低于目标时提升 alpha、高于目标时降低 alpha，严格遵守 `[min, max]` 限幅，且 JSON 往返无损。
-- [ ] **TC-2**：`CurriculumState` 不再因决策步数长惩罚角色；进阶落后角色获得显著更高采样权重且不突破 `[min_share, max_share]`。
-- [ ] **TC-3**：合并 128 局滑窗晋级（含单次 ≥ 45% 门槛）正确生效；残局阻断达标晋级时返回 `BlockedPromotion` 并在 `online.py` 发出 `rloo_curriculum_promotion_blocked`；`asc + 1` 预览局在 `targets()` 与 `observe()` 中均正常无崩溃。
+- [x] **TC-1**：`AdaptiveEntropyState` 在归一化熵低于目标时提升 alpha、高于目标时降低 alpha，严格遵守 `[min, max]` 限幅，且 JSON 往返无损。
+- [x] **TC-2**：`CurriculumState` 不再因决策步数长惩罚角色；进阶落后角色获得显著更高采样权重且不突破 `[min_share, max_share]`。
+- [x] **TC-3**：合并 128 局滑窗晋级（含单次 ≥ 45% 门槛）正确生效；残局阻断达标晋级时返回 `BlockedPromotion` 并在 `online.py` 发出 `rloo_curriculum_promotion_blocked`；`asc + 1` 预览局在 `targets()` 与 `observe()` 中均正常无崩溃。
 
 ## 范围之外
 

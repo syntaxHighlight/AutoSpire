@@ -1,7 +1,7 @@
 ---
 id: task-013
 title: Critic v2 条件分幕估值、宏步 GAE 与双时间尺度信用核心数学
-status: todo
+status: done
 depends_on: []
 category: enhancement
 ---
@@ -18,5 +18,5 @@ category: enhancement
 
 # 验收条件
 
-- [ ] `CC-1`：边际概率单调性、`state_value` / `terminal_return` 同构性与 `ActClearRates` 序列化往返通过
-- [ ] `CC-2`：`macro_step_gae_targets` 与 `policy_advantages_v2` 全部边界及退化性质测试通过
+- [x] `CC-1`：边际概率单调性、`state_value` / `terminal_return` 同构性与 `ActClearRates` 序列化往返通过
+- [x] `CC-2`：`macro_step_gae_targets` 与 `policy_advantages_v2` 全部边界及退化性质测试通过

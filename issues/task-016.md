@@ -1,7 +1,7 @@
 ---
 id: task-016
 title: 重写 curriculum.py（去 cost_ratio、进阶差距、128 局滑窗晋级与前沿预览）
-status: todo
+status: done
 depends_on: []
 category: enhancement
 ---
@@ -18,5 +18,5 @@ category: enhancement
 
 # 验收条件
 
-- [ ] `TC-2`：移除 `cost_ratio` 惩罚，进阶落后角色获得更高份额且遵守 `[min_share, max_share]`
-- [ ] `TC-3`：128 局滑窗晋级、单次下限、`BlockedPromotion` 报告与 `asc + 1` 预览（含 `observe()` 安全处理）测试通过
+- [x] `TC-2`：移除 `cost_ratio` 惩罚，进阶落后角色获得更高份额且遵守 `[min_share, max_share]`
+- [x] `TC-3`：128 局滑窗晋级、单次下限、`BlockedPromotion` 报告与 `asc + 1` 预览（含 `observe()` 安全处理）测试通过

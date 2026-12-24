@@ -1,7 +1,7 @@
 ---
 id: task-015
 title: 分相 SAC 风格自适应目标熵 Dual 控制器
-status: todo
+status: done
 depends_on: []
 category: enhancement
 ---
@@ -17,4 +17,4 @@ category: enhancement
 
 # 验收条件
 
-- [ ] `TC-1`：自适应更新方向、严格 `[min, max]` 限幅、`None` 保持与 JSON 往返测试通过
+- [x] `TC-1`：自适应更新方向、严格 `[min, max]` 限幅、`None` 保持与 JSON 往返测试通过

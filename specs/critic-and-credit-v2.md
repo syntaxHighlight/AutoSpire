@@ -1,6 +1,6 @@
 # Critic 与信用分配 v2 规格（3 条件分幕 Boss 头、宏步 GAE 与双时间尺度信用）
 
-状态：已发布（Ready for Implementation）
+状态：已完成（Implemented & Verified）
 
 ## 问题陈述
 
@@ -35,9 +35,9 @@
 
 验证入口：`ruff check`、`ty check`、`pytest -q tests/autospire tests/kernels`、`bash deploy/dashboard-worker/sync-ui.sh --check`、`node --test deploy/dashboard-worker/test/*.test.mjs`。
 
-- [ ] **CC-1**：`conditional_to_marginal` 满足 `1 >= p1 >= p2 >= p3 >= 0`；`state_value` 与 `terminal_return` 在 `u == (0,0,0)` 时严格同构；`ActClearRates` 序列化往返无损。
-- [ ] **CC-2**：`macro_step_gae_targets` 在 `critic_lambda == 1.0` 时退化为纯二值 MC，且战斗微步不触发 $\lambda$ 衰减；`policy_advantages_v2` 在 $p_t = 0$ 退化为纯 RLOO、在 $p_t \ge 0.65$ 退化为纯因果残差。
-- [ ] **CC-3**：`train_rloo` 与 `online` 端到端通过 3 头软 BCE + `L_rel` 更新且指标/诊断有限；检查点 `autospire-checkpoint-v5` 往返加载通过；仪表盘 UI 与 worker 零漂移。
+- [x] **CC-1**：`conditional_to_marginal` 满足 `1 >= p1 >= p2 >= p3 >= 0`；`state_value` 与 `terminal_return` 在 `u == (0,0,0)` 时严格同构；`ActClearRates` 序列化往返无损。
+- [x] **CC-2**：`macro_step_gae_targets` 在 `critic_lambda == 1.0` 时退化为纯二值 MC，且战斗微步不触发 $\lambda$ 衰减；`policy_advantages_v2` 在 $p_t = 0$ 退化为纯 RLOO、在 $p_t \ge 0.65$ 退化为纯因果残差。
+- [x] **CC-3**：`train_rloo` 与 `online` 端到端通过 3 头软 BCE + `L_rel` 更新且指标/诊断有限；检查点 `autospire-checkpoint-v5` 往返加载通过；仪表盘 UI 与 worker 零漂移。
 
 ## 范围之外
 

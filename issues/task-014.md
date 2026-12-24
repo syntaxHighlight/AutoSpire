@@ -1,7 +1,7 @@
 ---
 id: task-014
 title: 训练主循环、检查点 v5、配置、仪表盘与文档全链路集成
-status: todo
+status: done
 depends_on: [task-011, task-012, task-013, task-015, task-016]
 category: enhancement
 ---
@@ -21,5 +21,5 @@ category: enhancement
 
 # 验收条件
 
-- [ ] `CC-3`：端到端训练、3 头软 BCE + `L_rel`、`autospire-checkpoint-v5` 往返与仪表盘零漂移全部通过
-- [ ] 全量 `ruff check`、`ty check`、`pytest` 与 `node --test` 全绿
+- [x] `CC-3`：端到端训练、3 头软 BCE + `L_rel`、`autospire-checkpoint-v5` 往返与仪表盘零漂移全部通过
+- [x] 全量 `ruff check`、`ty check`、`pytest` 与 `node --test` 全绿

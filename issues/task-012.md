@@ -1,7 +1,7 @@
 ---
 id: task-012
 title: 后继预测头冷启动与退火短路调度
-status: todo
+status: done
 depends_on: []
 category: enhancement
 ---
@@ -17,4 +17,4 @@ category: enhancement
 
 # 验收条件
 
-- [ ] `MA-4`：冷启动区间保持原值、退火区间线性递减、终点后归零，且边界校验与单元测试通过
+- [x] `MA-4`：冷启动区间保持原值、退火区间线性递减、终点后归零，且边界校验与单元测试通过

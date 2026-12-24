@@ -1,7 +1,7 @@
 ---
 id: task-011
 title: 4 层 Critic 特权输入展开、隐藏地图节点与 3 头读出重构
-status: todo
+status: done
 depends_on: [task-009, task-010]
 category: enhancement
 ---
@@ -22,5 +22,5 @@ category: enhancement
 
 # 验收条件
 
-- [ ] `MA-3`：特权记录与 `HIDDEN_MAP_NODE` 逐条展开，`CriticHead` 输出 `[N, 3]`，HL-Gauss 死代码已移除
-- [ ] 重建 `_spire_native.so` 且 `build_campaign.py --test` 全绿
+- [x] `MA-3`：特权记录与 `HIDDEN_MAP_NODE` 逐条展开，`CriticHead` 输出 `[N, 3]`，HL-Gauss 死代码已移除
+- [x] 重建 `_spire_native.so` 且 `build_campaign.py --test` 全绿

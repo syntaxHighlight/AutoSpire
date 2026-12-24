@@ -1,6 +1,6 @@
 # 模型架构 v2 规格（冷池条件化、Critic 特权展开与后继头退火短路）
 
-状态：已发布（Ready for Implementation）
+状态：已完成（Implemented & Verified）
 
 ## 问题陈述
 
@@ -39,10 +39,10 @@
 
 验证入口：`build_campaign.py --test`、`ruff check`、`ty check`、`pytest -q tests/autospire/test_scene_encoder.py tests/autospire/test_recipe_actor.py tests/autospire/test_recipe_critic.py tests/autospire/test_successor_anneal.py tests/autospire/test_model_preview.py tests/autospire/test_bf16_projections.py`。
 
-- [ ] **MA-1**：`cold_pool_ctx` 零初始化时与原无条件冷池输出逐元素一致；非零权重下 `pack_dynamic_scene`、`pack_static_scene_into` 与 Python 回退三路径输出等价且梯度正常回传至 `cold_pool_ctx.weight`。
-- [ ] **MA-2**：`DEFAULT_NONCOMBAT_MAP_DEPTH == 5` 且 `scene-l16-d384-a100.yaml` 已同步。
-- [ ] **MA-3**：4 层 Critic 对 `draw_order`、遭遇、敌招、`unknown_rooms` 与 `HIDDEN_MAP_NODE` 均按逐条独立 token 编码，`CriticHead` 输出形状为 `[N, 3]`，所有 HL-Gauss 死代码已移除。
-- [ ] **MA-4**：`effective_difference_weight` 在冷启动区间保持原值、退火区间线性递减、终点后归零，归零时完全跳过 Q 层与 EMA 教师计算。
+- [x] **MA-1**：`cold_pool_ctx` 零初始化时与原无条件冷池输出逐元素一致；非零权重下 `pack_dynamic_scene`、`pack_static_scene_into` 与 Python 回退三路径输出等价且梯度正常回传至 `cold_pool_ctx.weight`。
+- [x] **MA-2**：`DEFAULT_NONCOMBAT_MAP_DEPTH == 5` 且 `scene-l16-d384-a100.yaml` 已同步。
+- [x] **MA-3**：4 层 Critic 对 `draw_order`、遭遇、敌招、`unknown_rooms` 与 `HIDDEN_MAP_NODE` 均按逐条独立 token 编码，`CriticHead` 输出形状为 `[N, 3]`，所有 HL-Gauss 死代码已移除。
+- [x] **MA-4**：`effective_difference_weight` 在冷启动区间保持原值、退火区间线性递减、终点后归零，归零时完全跳过 Q 层与 EMA 教师计算。
 
 ## 范围之外
 

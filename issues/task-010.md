@@ -1,7 +1,7 @@
 ---
 id: task-010
 title: 战斗冷池条件化 Query 与 noncombatMapDepth 扩容
-status: todo
+status: done
 depends_on: [task-009]
 category: enhancement
 ---
@@ -22,5 +22,5 @@ category: enhancement
 
 # 验收条件
 
-- [ ] `MA-1`：零初始化等价性、动态/静态/Python 三路径等价性与 `cold_pool_ctx` 梯度回传通过
-- [ ] `MA-2`：`DEFAULT_NONCOMBAT_MAP_DEPTH == 5` 且配置同步
+- [x] `MA-1`：零初始化等价性、动态/静态/Python 三路径等价性与 `cold_pool_ctx` 梯度回传通过
+- [x] `MA-2`：`DEFAULT_NONCOMBAT_MAP_DEPTH == 5` 且配置同步

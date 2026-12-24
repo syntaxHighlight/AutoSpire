@@ -1,6 +1,6 @@
 # Crystal Sphere 公开信息 Digger 替换规格
 
-状态：已发布（Ready for Implementation）
+状态：已完成（Implemented & Verified）
 
 ## 问题陈述
 
@@ -28,9 +28,9 @@
 
 验证入口：`python3 vendor/spire-sim/tools/build_campaign.py --test`、`env -u PYTHON_GIL .venv/bin/python vendor/spire-sim/tools/build_campaign.py --python "$PWD/.venv/bin/python"`、`AUTOSPIRE_DEVICE=cpu uv run --project . --locked python -m pytest -q tests/autospire/test_training_vocabulary.py tests/autospire/test_crystal_sphere_digger.py`。
 
-- [ ] **CS-1**：上游补丁以 `--fuzz=0` 干净应用，`build_campaign.py --test` 全绿（含 `rows_emitted_fields_exist_in_default_vocabulary` 与 `crystal_sphere_digger == true` 断言）。
-- [ ] **CS-2**：默认训练词表与 `OPERATIONS` 不再包含 `DIVINE_CELL`、`board_cell`、`tool` 或 `event_state:CRYSTAL_SPHERE`。
-- [ ] **CS-3**：`crystal_sphere_pick` 对合法 11×11 公开棋盘返回有效坐标 `(x, y)`，对越界坐标、非法 `remaining > total` 或未知物品类型抛出 `ValueError`。
+- [x] **CS-1**：上游补丁以 `--fuzz=0` 干净应用，`build_campaign.py --test` 全绿（含 `rows_emitted_fields_exist_in_default_vocabulary` 与 `crystal_sphere_digger == true` 断言）。
+- [x] **CS-2**：默认训练词表与 `OPERATIONS` 不再包含 `DIVINE_CELL`、`board_cell`、`tool` 或 `event_state:CRYSTAL_SPHERE`。
+- [x] **CS-3**：`crystal_sphere_pick` 对合法 11×11 公开棋盘返回有效坐标 `(x, y)`，对越界坐标、非法 `remaining > total` 或未知物品类型抛出 `ValueError`。
 
 ## 范围之外
 
