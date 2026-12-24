@@ -330,16 +330,17 @@ class MoonlightOptimizer:
             slots = ("momentum_buffer",) if muon else ("exp_avg", "exp_avg_sq", "step")
             character = self._expert_by_name.get(name)
             # RLOO fills missing ordinary gradients with zeros. Only absent experts
-            # may skip a step. Generic optimizers and debug snapshots can be sparse.
+            # and annealed-off successor parameters may skip a step.
+            is_successor = name.startswith("successor_head.") or name == "removed"
             if not step or (training_checkpoint and character is not None and character not in active):
                 continue
-            if not training_checkpoint and not any(f"{prefix}.{slot}" in remaining for slot in slots):
+            if (not training_checkpoint or is_successor) and not any(f"{prefix}.{slot}" in remaining for slot in slots):
                 continue
             if not muon:
                 local = _read_adamw_step(remaining, f"{prefix}.step")
                 if not 1 <= local <= step:
                     raise OptimizerConfigError(f"Checkpoint {prefix}.step={local} must be in [1, {step}]")
-                if training_checkpoint and local != counts.setdefault(character, local):
+                if training_checkpoint and not is_successor and local != counts.setdefault(character, local):
                     raise OptimizerConfigError(f"Checkpoint {prefix}.step={local}, expected {counts[character]}")
             values: dict[str, torch.Tensor] = {}
             for slot in slots:

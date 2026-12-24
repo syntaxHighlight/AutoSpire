@@ -4,7 +4,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from itertools import count, islice
-from math import ceil, isfinite
+from math import ceil, exp, isfinite
 from random import Random
 from statistics import fmean
 from typing import Self
@@ -24,6 +24,15 @@ type _OutcomeWindow = tuple[tuple[int, int], ...]
 
 
 @dataclass(frozen=True, slots=True)
+class BlockedPromotion:
+    character: str
+    ascension: int
+    wins: int
+    verified: int
+    attempts: int
+
+
+@dataclass(frozen=True, slots=True)
 class CurriculumObservation:
     target: RunTarget
     wins: int
@@ -34,7 +43,7 @@ class CurriculumObservation:
 @dataclass(frozen=True, slots=True)
 class _CharacterProgress:
     target: RunTarget
-    consecutive_passes: int = 0
+    eval_history: tuple[tuple[int, int], ...] = ()
     outcomes: tuple[_OutcomeWindow, ...] = ((),)
     assigned_groups: int = 0
     last_group: int = 0  # One-based, with zero for a character that has never been picked.
@@ -55,9 +64,47 @@ class _CharacterProgress:
         verified = sum(v for _, v in window)
         return (wins + 1.0) / (verified + 2.0)
 
+    def frontier_verified(self) -> int:
+        return sum(v for _, v in self.outcomes[-1])
+
     def frontier_mean_decisions(self) -> float | None:
         recent = self.decision_history[-1]
         return fmean(recent) if recent else None
+
+
+def _clamped_softmax(needs: list[float], temperature: float, min_share: float, max_share: float) -> list[float]:
+    n = len(needs)
+    if n == 1:
+        return [1.0]
+    max_need = max(needs)
+    exps = [exp((need - max_need) / temperature) for need in needs]
+    total = sum(exps)
+    shares = [value / total for value in exps]
+    fixed: dict[int, float] = {}
+    free = list(range(n))
+    while free:
+        remaining = 1.0 - sum(fixed.values())
+        free_total = sum(shares[i] for i in free)
+        if free_total > 0:
+            scaled = {i: remaining * (shares[i] / free_total) for i in free}
+        else:
+            scaled = {i: remaining / len(free) for i in free}
+        over = [i for i in free if scaled[i] > max_share + 1e-12]
+        if over:
+            for i in over:
+                fixed[i] = max_share
+            free = [i for i in free if i not in fixed]
+            continue
+        under = [i for i in free if scaled[i] < min_share - 1e-12]
+        if under:
+            for i in under:
+                fixed[i] = min_share
+            free = [i for i in free if i not in fixed]
+            continue
+        for i in free:
+            fixed[i] = scaled[i]
+        break
+    return [fixed[i] for i in range(n)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +142,19 @@ class CurriculumState:
 
         retention = Fraction(str(self._settings.retention_fraction))
         frontier_share = Fraction(str(self._settings.frontier_min_fraction)) / (1 - retention)
+        preview = Fraction(str(self._settings.frontier_preview_fraction))
         weights = tuple(progress.sampling_weights() for progress in self._characters)
+        preview_eligible = tuple(
+            (
+                preview > 0
+                and progress.target.ascension is not None
+                and progress.target.ascension < self._settings.max_ascension
+                and progress.frontier_verified() >= self._settings.preview_min_verified
+                and progress.frontier_win_rate() >= self._settings.preview_min_win_rate
+            )
+            for progress in self._characters
+        )
+        frontier_visits = [0] * role_count
         sampling = self._settings.role_sampling
         if sampling is None:
             assignments = (
@@ -105,20 +164,26 @@ class CurriculumState:
         else:
             assignments = self._adaptive_assignments(sampling, round_number)
         for index, visit, role in assignments:
-            target = self._characters[role].target
-            assert target.ascension is not None
-            earlier_levels = target.ascension - self._initial_ascension
+            frontier_target = self._characters[role].target
+            assert frontier_target.ascension is not None
+            target = frontier_target
+            earlier_levels = frontier_target.ascension - self._initial_ascension
             if earlier_levels:
                 retained = int(visit * retention)
                 if int((visit + 1) * retention) > retained:
-                    target = RunTarget(target.character, self._initial_ascension + retained % earlier_levels)
+                    target = RunTarget(frontier_target.character, self._initial_ascension + retained % earlier_levels)
                 else:
                     # Rounding up the frontier count keeps its minimum while old slots round down.
                     available = visit - retained
                     if ceil((available + 1) * frontier_share) == ceil(available * frontier_share):
                         rng = Random((self._training_seed << 64) + index)
                         level = rng.choices(range(earlier_levels + 1), weights=weights[role])[0]
-                        target = RunTarget(target.character, self._initial_ascension + level)
+                        target = RunTarget(frontier_target.character, self._initial_ascension + level)
+            if preview_eligible[role] and target.ascension == frontier_target.ascension:
+                fv = frontier_visits[role]
+                frontier_visits[role] = fv + 1
+                if int((fv + 1) * preview) > int(fv * preview):
+                    target = RunTarget(frontier_target.character, frontier_target.ascension + 1)
             yield target
 
     def _adaptive_assignments(
@@ -126,22 +191,18 @@ class CurriculumState:
     ) -> Iterator[tuple[int, int, int]]:
         roles = range(len(self._characters))
         n_roles = len(roles)
-        needs = [max(0.05, 1.0 - progress.frontier_win_rate()) for progress in self._characters]
-        decs = [progress.frontier_mean_decisions() for progress in self._characters]
-        known_decs = [d for d in decs if d is not None and d > 0]
-        ref_dec = fmean(known_decs) if known_decs else 1.0
-        cost_ratios = [
-            min(max((d / ref_dec) if (d is not None and d > 0) else 1.0, 0.5), 2.0)
-            for d in decs
+        max_asc = max(
+            (progress.target.ascension for progress in self._characters if progress.target.ascension is not None),
+            default=self._initial_ascension,
+        )
+        needs = [
+            (1.0 - progress.frontier_win_rate())
+            + sampling.ascension_gap_weight * (max_asc - (progress.target.ascension or 0))
+            for progress in self._characters
         ]
-        raw = [need / cost for need, cost in zip(needs, cost_ratios, strict=True)]
-        total_raw = sum(raw)
-        # Floor protection: guarantee every character retains at least 50% of uniform share.
         min_share = 0.5 / n_roles
-        progress_weights = [
-            min_share + (1.0 - n_roles * min_share) * (score / total_raw)
-            for score in raw
-        ]
+        max_share = max(sampling.max_role_share, 1.0 / n_roles)
+        progress_weights = _clamped_softmax(needs, sampling.need_temperature, min_share, max_share)
         visits = [progress.assigned_groups for progress in self._characters]
         last_groups = [progress.last_group for progress in self._characters]
         start = sum(visits)
@@ -191,9 +252,9 @@ class CurriculumState:
             progress = characters[role]
             assert target.ascension is not None
             level = target.ascension - self._initial_ascension
-            assert 0 <= level < len(progress.outcomes) and 0 <= group.wins <= group.verified
+            assert 0 <= level <= len(progress.outcomes) and 0 <= group.wins <= group.verified
             outcomes = progress.outcomes
-            if group.verified >= 2:
+            if group.verified >= 2 and level < len(progress.outcomes):
                 recent = (*outcomes[level], (group.wins, group.verified))[-_RECENT_GROUPS:]
                 outcomes = (*outcomes[:level], recent, *outcomes[level + 1:])
             if sampling is None:
@@ -214,12 +275,20 @@ class CurriculumState:
                 )
         return replace(self, _characters=tuple(characters))
 
-    def advance(self, results: Mapping[str, tuple[int, int, int]]) -> Self:
+    def advance_with_report(
+        self, results: Mapping[str, tuple[int, int, int]],
+    ) -> tuple[Self, tuple[BlockedPromotion, ...]]:
         settings = self._settings
         if settings is None:
-            return self
+            return self, ()
 
+        min_eval_wr = (
+            settings.promotion_min_eval_win_rate
+            if settings.promotion_min_eval_win_rate is not None
+            else max(0.0, settings.promotion_win_rate - 0.05)
+        )
         characters: list[_CharacterProgress] = []
+        blocked: list[BlockedPromotion] = []
         for progress in self._characters:
             target = progress.target
             assert target.ascension is not None
@@ -227,22 +296,37 @@ class CurriculumState:
                 characters.append(progress)
                 continue
             wins, verified, attempts = results[target.character]
-            passed = verified == attempts == self._evaluation_size and wins / attempts >= settings.promotion_win_rate
-            consecutive = progress.consecutive_passes + 1 if passed else 0
-            if consecutive == settings.consecutive_passes:
+            if verified != attempts or attempts != self._evaluation_size:
+                if verified > 0 and wins / verified >= settings.promotion_win_rate:
+                    blocked.append(BlockedPromotion(target.character, target.ascension, wins, verified, attempts))
+                characters.append(progress)
+                continue
+            history = (*progress.eval_history, (wins, attempts))[-settings.consecutive_passes:]
+            pooled_wins = sum(w for w, _ in history)
+            pooled_attempts = sum(a for _, a in history)
+            promote = (
+                len(history) == settings.consecutive_passes
+                and pooled_wins / pooled_attempts >= settings.promotion_win_rate
+                and all(w / a >= min_eval_wr for w, a in history)
+            )
+            if promote:
                 characters.append(replace(
-                    progress, target=RunTarget(target.character, target.ascension + 1), consecutive_passes=0,
+                    progress, target=RunTarget(target.character, target.ascension + 1), eval_history=(),
                     outcomes=(*progress.outcomes, ()),
                     decision_history=(*progress.decision_history, ()) if settings.role_sampling else progress.decision_history,
                 ))
             else:
-                characters.append(replace(progress, consecutive_passes=consecutive))
-        return replace(self, _characters=tuple(characters))
+                characters.append(replace(progress, eval_history=history))
+        return replace(self, _characters=tuple(characters)), tuple(blocked)
+
+    def advance(self, results: Mapping[str, tuple[int, int, int]]) -> Self:
+        return self.advance_with_report(results)[0]
 
     def progress_json(self) -> JSONObject:
         return {
             progress.target.character: {
-                "ascension": progress.target.ascension, "consecutivePasses": progress.consecutive_passes,
+                "ascension": progress.target.ascension,
+                "evalHistory": [[wins, attempts] for wins, attempts in progress.eval_history],
             }
             for progress in self._characters
         }
@@ -294,10 +378,22 @@ class CurriculumState:
         for character in configuration.rollout_characters:
             fields = json_object(progress[character], f"curriculum.progress.{character}")
             ascension = integer(fields, "ascension", minimum=state._initial_ascension)
-            consecutive = integer(fields, "consecutivePasses", minimum=0)
-            if ascension > settings.max_ascension or consecutive >= settings.consecutive_passes or (
-                ascension == settings.max_ascension and consecutive
-            ):
+            raw_history = fields.get("evalHistory", [])
+            if not isinstance(raw_history, list) or len(raw_history) > settings.consecutive_passes:
+                raise ValueError(f"Invalid checkpoint curriculum progress for {character}")
+            eval_history: list[tuple[int, int]] = []
+            for entry in raw_history:
+                if (
+                    not isinstance(entry, list)
+                    or len(entry) != 2
+                    or type(entry[0]) is not int
+                    or type(entry[1]) is not int
+                    or entry[1] < 1
+                    or not 0 <= entry[0] <= entry[1]
+                ):
+                    raise ValueError(f"Invalid checkpoint curriculum progress for {character}")
+                eval_history.append((entry[0], entry[1]))
+            if ascension > settings.max_ascension or (ascension == settings.max_ascension and eval_history):
                 raise ValueError(f"Invalid checkpoint curriculum progress for {character}")
             by_level = json_object(observations[character], f"curriculum.observations.{character}")
             levels = [str(level) for level in range(state._initial_ascension, ascension + 1)]
@@ -317,7 +413,7 @@ class CurriculumState:
                         raise ValueError(f"Checkpoint curriculum wins exceed verified runs for {character} ascension {level}")
                     groups.append((wins, verified))
                 windows.append(tuple(groups))
-            current = _CharacterProgress(RunTarget(character, ascension), consecutive, tuple(windows))
+            current = _CharacterProgress(RunTarget(character, ascension), tuple(eval_history), tuple(windows))
             if sampling is not None:
                 fields = json_object(role_sampling[character], f"curriculum.roleSampling.{character}")
                 current = _restore_role_sampling(current, fields, levels, sampling.groups_per_window)

@@ -28,7 +28,7 @@ def test_frozen_prefetch_covers_first_split_and_later_cohorts_in_order(debug: bo
         visible.append_context((step.prepared,), decision._packed_context, [(decision._out_start, decision._out_stop)])
     private = (
         CriticInputs("decision", None, None, None, _moves((0,), (1,)), _rooms((0,), (1,))),
-        CriticInputs("decision", None, None, None, None, None),
+        CriticInputs("decision", None, None, None, _moves((0,), (1,)), _rooms((0,), (1,))),
     )
     credit = (CriticCreditStep(0., True, 1), CriticCreditStep(0.1, False, 1))
     group = tuple(rloo.Rollout(steps, score, (0., 0.), private, credit) for score in (0.3, 0.7))
@@ -84,7 +84,7 @@ def test_frozen_prefetch_covers_first_split_and_later_cohorts_in_order(debug: bo
             calibrator=None, executor=worker,
         )
     assert len(staged) == 3
-    assert transfers == [(4,), (4,)]
+    assert transfers == [(4, 3)]
     assert visible.compared_rows == (2 * visible.used if debug else 0)
     for index, reference in expected.advantages.items():
         assert result.advantages[index] == pytest.approx(reference, abs=1e-6)

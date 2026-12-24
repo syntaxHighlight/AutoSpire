@@ -549,7 +549,8 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
     assert summary["critic_decisions"] == 2
     value_loss = summary["critic_value_loss"]
     assert isinstance(value_loss, float) and value_loss > 0
-    assert summary["critic_combat_value_loss"] == value_loss
+    combat_loss = summary["critic_combat_value_loss"]
+    assert isinstance(combat_loss, float) and combat_loss > 0
     assert summary["critic_combat_decisions"] == 2
     assert summary["critic_between_combat_value_loss"] is None
     assert summary["critic_between_combat_decisions"] == 0
@@ -1486,7 +1487,7 @@ def test_rloo_reports_budget_exhaustion_without_losing_qualified_siblings(tmp_pa
     ])
     exhausted = SlotReport(plan.slots[-1], "budget", None, None, None, None, "collection_failure")
     result = replace(result, reports=(*result.reports[:2], exhausted), episodes=(*result.episodes[:2], None))
-    groups, _, _, summary, _ = _round_objectives(
+    groups, _, _, summary, _, _ = _round_objectives(
         [result], [(tmp_path, plan)], round_index=1, emit=lambda _: None, track_curriculum=False,
     )
     assert [len(group) for group in groups] == [2]
@@ -1509,7 +1510,7 @@ def test_round_floor_metrics_weight_valid_runs_and_split_opening_ascensions(tmp_
         _collection("FOUR", "Silent", 1, [("death", None, "unknown_score"), ("death", None, "unknown_score")]),
     ]
     events: list[JSONValue] = []
-    _, _, _, summary, observations = _round_objectives(
+    _, _, _, summary, observations, _ = _round_objectives(
         [collection for _, collection in inputs], [(tmp_path / plan.start.seed, plan) for plan, _ in inputs],
         round_index=1, emit=events.append, track_curriculum=True,
     )
@@ -1801,7 +1802,7 @@ def test_online_round_diagnostics_reach_journal_and_metrics(tmp_path: Path, monk
     started, = _events_of_type(journal, "rloo_started")
     assert started["max_grad_norm"] == 3.0
     assert started["critic_max_grad_norm"] == 1.5
-    assert started["critic_hl_gauss_sigma_ratio"] == 1.25
+    assert started["critic_lambda"] == 0.92
     assert summary["critic_visible"]["reused_rows"] > 0
     assert "selection_action_counts" not in summary
     assert summary["max_behavior_log_probability_error"] is None

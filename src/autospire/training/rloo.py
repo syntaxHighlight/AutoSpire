@@ -17,7 +17,6 @@ from autospire.critic_inputs import CriticInputs
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject
 from autospire.representation.recipe_steps import RecipeStep
-from autospire.torch_model.critic import hl_gauss_cross_entropy, hl_gauss_expected_value
 from autospire.torch_model.recipe_policy import PreparedTrainingBatch, RecipePolicy
 from autospire.torch_model.visible_round import VisibleRound
 from autospire.training._support import (
@@ -29,7 +28,13 @@ from autospire.training._support import (
 )
 from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory
 from autospire.training.credit_diagnostics import CreditDiagnostics
-from autospire.training.critic_credit import policy_advantages
+from autospire.training.critic_credit import (
+    conditional_to_marginal,
+    macro_step_gae_targets,
+    policy_advantages_v2,
+    state_value,
+    state_value_torch,
+)
 from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_math import (
     PolicyScales as _PolicyScales,
@@ -87,66 +92,94 @@ __all__ = [
 type _ModelLosses = TrainingBatchLosses[torch.Tensor]
 
 
-def _critic_loss_weights(options: RLOOOptions) -> tuple[float, float]:
-    """Return (victory_head_weight, aux_head_weight) shared by loss and metric reporting."""
-    v_head_weight = max(options.victory_weight, 0.25) if options.victory_weight > 0.0 else 0.0
-    return v_head_weight, 0.5 * options.critic_aux_weight
-
-
 def _critic_value_report(
-    blocks: Sequence[_Block], logits: torch.Tensor, options: RLOOOptions, scales: tuple[float, float], sigma_ratio: float,
-    *, act_logits: torch.Tensor | None = None, hp_logits: torch.Tensor | None = None,
-    victory_logits: torch.Tensor | None = None, aux_scales: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    blocks: Sequence[_Block],
+    logits: torch.Tensor,
+    options: RLOOOptions,
+    head_scales: tuple[tuple[float, float], tuple[float, float], tuple[float, float]],
+    rel_scales: tuple[float, float],
+    credit: _RoundCredit,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     weight = options.critic_value_weight
-    v_head_weight, aux_head_weight = _critic_loss_weights(options)
-    targets = [
-        (data.mc_targets[pos], float(data.credit[pos].in_combat), data.victory_target)
-        for block in blocks if (data := block.episode.critic) is not None for pos in block.positions
-    ]
-    target_mc, combat, target_victory = to_device(np.asarray(targets, dtype=np.float32), logits.device).unbind(1)
-    ce = hl_gauss_cross_entropy(logits, target_mc, sigma_ratio=sigma_ratio)
-    prediction = hl_gauss_expected_value(logits.detach())
-    residual = prediction - target_mc
-    squared = residual.square()
-    between = 1.0 - combat
-    combat_ce = (combat * ce).sum()
-    between_ce = (between * ce).sum()
-    loss = weight * (scales[0] * combat_ce + scales[1] * between_ce)
+    rows: list[tuple[float, ...]] = []
+    acts_list: list[int] = []
+    floor_scale = 0.15
+    for block in blocks:
+        if (data := block.episode.critic) is None:
+            continue
+        ep_idx = block.episode.index
+        ep_targets = credit.macro_targets[ep_idx]
+        ep_masks = credit.macro_masks[ep_idx]
+        v0 = credit.v0_frozen[ep_idx]
+        bw = data.value_weights.boss
+        fw = data.value_weights.floor
+        floor_scale = data.value_weights.floor_scale
+        for pos in block.positions:
+            step = data.credit[pos]
+            tgt = ep_targets[pos]
+            msk = ep_masks[pos]
+            acts_list.append(step.act)
+            rows.append((
+                tgt[0], tgt[1], tgt[2],
+                float(msk[0]), float(msk[1]), float(msk[2]),
+                float(step.in_combat), step.act_floor_fraction,
+                bw[0], bw[1], bw[2],
+                fw[0], fw[1], fw[2],
+                v0, data.terminal_y, data.mean_other_y,
+            ))
 
-    zero = torch.zeros((), dtype=torch.float32, device=logits.device)
-    victory_loss_unscaled = zero
-    if victory_logits is not None and v_head_weight > 0.0:
-        v_bce = torch.nn.functional.binary_cross_entropy_with_logits(
-            victory_logits.float(), target_victory, reduction="none",
-        )
-        victory_loss_unscaled = scales[0] * (combat * v_bce).sum() + scales[1] * (between * v_bce).sum()
-        loss = loss + weight * v_head_weight * victory_loss_unscaled
-    act_loss_unscaled = zero
-    hp_loss_unscaled = zero
-    if aux_head_weight > 0.0 and act_logits is not None and hp_logits is not None:
-        aux_rows = [
-            (
-                data.act_targets[pos] if data.act_targets is not None else 0.0,
-                1.0 if data.act_targets is not None else 0.0,
-                data.hp_targets[pos] if (data.hp_targets is not None and data.hp_targets[pos] is not None) else 0.0,
-                1.0 if (data.hp_targets is not None and data.hp_targets[pos] is not None) else 0.0,
-            )
-            for block in blocks if (data := block.episode.critic) is not None for pos in block.positions
-        ]
-        act_t, act_m, hp_t, hp_m = to_device(np.asarray(aux_rows, dtype=np.float32), logits.device).unbind(1)
-        if aux_scales[0] > 0.0 or aux_scales[1] > 0.0:
-            act_ce = hl_gauss_cross_entropy(act_logits, act_t, sigma_ratio=sigma_ratio) * act_m
-            act_loss_unscaled = aux_scales[0] * (combat * act_ce).sum() + aux_scales[1] * (between * act_ce).sum()
-        if aux_scales[2] > 0.0:
-            hp_bce = torch.nn.functional.binary_cross_entropy_with_logits(hp_logits.float(), hp_t, reduction="none") * hp_m
-            hp_loss_unscaled = aux_scales[2] * hp_bce.sum()
-        loss = loss + weight * aux_head_weight * (act_loss_unscaled + hp_loss_unscaled)
+    mat = to_device(np.asarray(rows, dtype=np.float32), logits.device)
+    targets_3 = mat[:, 0:3]
+    masks_3 = mat[:, 3:6]
+    combat = mat[:, 6]
+    between = 1.0 - combat
+    floor_frac = mat[:, 7]
+    boss_w = mat[:, 8:11]
+    floor_w = mat[:, 11:14]
+    v0_t = mat[:, 14]
+    y_t = mat[:, 15]
+    mean_other_y_t = mat[:, 16]
+    acts_t = to_device(np.asarray(acts_list, dtype=np.int64), logits.device)
+
+    logits_f = logits.float()
+    bce = torch.nn.functional.binary_cross_entropy_with_logits(
+        logits_f, targets_3, reduction="none",
+    ) * masks_3
+    q_losses = [
+        head_scales[h][0] * (combat * bce[:, h]).sum() + head_scales[h][1] * (between * bce[:, h]).sum()
+        for h in range(3)
+    ]
+
+    q_probs = torch.sigmoid(logits_f)
+    v_pred = state_value_torch(
+        q_probs, acts_t, floor_frac, boss_w, floor_w, floor_scale=floor_scale,
+    )
+    rel_sq = ((v_pred - v0_t) - (y_t - mean_other_y_t)).square()
+    rel_loss_unscaled = rel_scales[0] * (combat * rel_sq).sum() + rel_scales[1] * (between * rel_sq).sum()
+
+    loss = weight * (
+        q_losses[0] + q_losses[1] + q_losses[2]
+        + options.critic_relative_loss_weight * rel_loss_unscaled
+    )
+
+    bce_row = bce.sum(dim=-1).detach()
+    combat_bce_sum = (combat * bce_row).sum()
+    between_bce_sum = (between * bce_row).sum()
+
+    v_res = v_pred.detach() - y_t
+    v_sq = v_res.square()
+    q_res = (q_probs.detach() - targets_3) * masks_3
+    q_sq = q_res.square()
 
     stats = torch.stack((
-        combat_ce.detach(), (combat * squared).sum(), (combat * residual).sum(),
-        between_ce.detach(), (between * squared).sum(), (between * residual).sum(),
-        act_loss_unscaled.detach(), hp_loss_unscaled.detach(), victory_loss_unscaled.detach(),
+        q_losses[0].detach(), q_losses[1].detach(), q_losses[2].detach(),
+        rel_loss_unscaled.detach(),
+        combat_bce_sum, between_bce_sum,
+        (combat * v_sq).sum(), (combat * v_res).sum(),
+        (between * v_sq).sum(), (between * v_res).sum(),
+        q_sq[:, 0].sum(), q_res[:, 0].sum(),
+        q_sq[:, 1].sum(), q_res[:, 1].sum(),
+        q_sq[:, 2].sum(), q_res[:, 2].sum(),
     ))
     return loss, stats[None, :]
 
@@ -190,6 +223,7 @@ def _batch_report(
     policy_loss = zero
     combat_ent_sum = between_ent_sum = combat_prob_sum = between_prob_sum = zero
     combat_choice_count = between_choice_count = zero
+    combat_norm_ent_sum = between_norm_ent_sum = combat_norm_count = between_norm_count = zero
     approx_kl_sum = clipped_count = ppo_choice_count = zero
     errors = None
     difference_loss = differences.sum() * difference_scale if differences.numel() else zero
@@ -211,6 +245,14 @@ def _batch_report(
         between_ent_sum = (ent.detach() * between_mask).sum()
         combat_prob_sum = (probs * combat_mask).sum()
         between_prob_sum = (probs * between_mask).sum()
+        if losses.choice_counts is not None:
+            k_counts = losses.choice_counts.to(device=device, dtype=torch.float32)
+            multi_mask = (k_counts >= 2.0).float()
+            norm_ent = torch.where(k_counts >= 2.0, ent.detach() / torch.log(k_counts.clamp_min(2.0)), zero)
+            combat_norm_ent_sum = (norm_ent * combat_mask * multi_mask).sum()
+            between_norm_ent_sum = (norm_ent * between_mask * multi_mask).sum()
+            combat_norm_count = (combat_mask * multi_mask).sum()
+            between_norm_count = (between_mask * multi_mask).sum()
 
         if any(block.episode.policy_signal for block in blocks):
             if off_policy:
@@ -240,41 +282,54 @@ def _batch_report(
         combat_ent_sum, between_ent_sum, combat_prob_sum, between_prob_sum,
         combat_choice_count, between_choice_count,
         approx_kl_sum, clipped_count, ppo_choice_count,
+        combat_norm_ent_sum, between_norm_ent_sum, combat_norm_count, between_norm_count,
     )).unsqueeze(0), errors
 
 
 @dataclass(slots=True)
 class _RoundCredit:
     advantages: dict[int, tuple[float, ...]] = field(default_factory=dict)
+    macro_targets: dict[int, tuple[tuple[float, float, float], ...]] = field(default_factory=dict)
+    macro_masks: dict[int, tuple[tuple[bool, bool, bool], ...]] = field(default_factory=dict)
+    v0_frozen: dict[int, float] = field(default_factory=dict)
     diagnostics: CreditDiagnostics = field(default_factory=CreditDiagnostics)
 
-    def add(
-        self, blocks: Sequence[_Block], prediction: torch.Tensor, options: RLOOOptions,
-        *, victory_probs: torch.Tensor | None = None,
-    ) -> None:
-        ordered = cast(list[float], prediction.cpu().tolist())
-        if not all(map(isfinite, ordered)):
+    def add(self, blocks: Sequence[_Block], q_probs: torch.Tensor, options: RLOOOptions) -> None:
+        ordered = cast(list[list[float]], q_probs.cpu().tolist())
+        if any(not isfinite(v) for row in ordered for v in row):
             raise RLOOError("Invalid frozen critic predictions")
-        ordered_v = cast(list[float], victory_probs.cpu().tolist()) if victory_probs is not None else None
-        if ordered_v is not None and not all(map(isfinite, ordered_v)):
-            raise RLOOError("Invalid frozen critic victory predictions")
         offset = 0
         for block in blocks:
             episode = block.episode
             if (data := episode.critic) is None:
                 continue
             end = offset + len(episode.steps)
-            values = ordered[offset:end]
-            v_probs = None if ordered_v is None else ordered_v[offset:end]
+            q_ep = tuple((row[0], row[1], row[2]) for row in ordered[offset:end])
             offset = end
-            advantages = policy_advantages(
-                data.credit, values, score=data.score, combat_lambda=options.combat_lambda,
-                rloo_advantage=episode.advantage,
-                victory_probs=v_probs, victory_weight=options.victory_weight,
-                victory_target=data.victory_target,
+            v_frozen = tuple(
+                state_value(
+                    conditional_to_marginal(q[0], q[1], q[2], step.act),
+                    step.act,
+                    step.act_floor_fraction,
+                    data.value_weights,
+                )
+                for q, step in zip(q_ep, data.credit, strict=True)
             )
-            self.diagnostics.add(episode, values, advantages)
+            targets, masks = macro_step_gae_targets(
+                data.credit, q_ep, data.boss_cleared, critic_lambda=options.critic_lambda,
+            )
+            advantages = policy_advantages_v2(
+                data.credit, v_frozen,
+                terminal_y=data.terminal_y,
+                rloo_advantage=episode.advantage,
+                combat_lambda=options.combat_lambda,
+                beta_decay_progress=options.beta_decay_progress,
+            )
+            self.diagnostics.add(episode, v_frozen, advantages)
             self.advantages[episode.index] = advantages
+            self.macro_targets[episode.index] = targets
+            self.macro_masks[episode.index] = masks
+            self.v0_frozen[episode.index] = v_frozen[0] if v_frozen else 0.0
 
 
 def _prefetch_critic(
@@ -292,18 +347,15 @@ def _frozen_credit(
     model: RecipePolicy, plan: _RecipeMemoryPlan, options: RLOOOptions,
     *, debug_validation: bool, device: torch.device, visible_round: VisibleRound | None,
     calibrator: MemoryCalibrator | None, executor: ThreadPoolExecutor | None,
-    cached_credit: tuple[dict[int, tuple[float, ...]], CreditDiagnostics] | None = None,
+    cached_credit: _RoundCredit | None = None,
 ) -> _RoundCredit:
     """Phase A. Gather compact frozen Critic predictions before any backward."""
-    credit = _RoundCredit()
     if cached_credit is not None:
-        credit.advantages = cached_credit[0]
-        credit.diagnostics = cached_credit[1]
-        return credit
+        return cached_credit
+    credit = _RoundCredit()
     if not plan.critic_batches:
         return credit
     predictions: list[torch.Tensor] = []
-    victory_preds: list[torch.Tensor] = []
     track_mem = calibrator is not None and device.type == "cuda"
     total_vram = memory_device_total() if track_mem else 0
     prepared_futures: (
@@ -329,16 +381,13 @@ def _frozen_credit(
                     requests, private, prepared = tuple(block.request for block in blocks), _private_inputs(blocks), None
                 else:
                     requests, private, prepared = prepared_futures[idx].result()
-                v_sink: list[torch.Tensor] = []
                 logits = model.training_critic_values(
                     requests, critic_inputs=private, visible_round=visible_round,
-                    compare_visible=debug_validation, prepared=prepared, victory_sink=v_sink,
+                    compare_visible=debug_validation, prepared=prepared,
                 )
-                if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] < 2:
+                if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] != 3:
                     raise RLOOError("Invalid frozen critic predictions")
-                predictions.append(hl_gauss_expected_value(logits))
-                if v_sink:
-                    victory_preds.append(torch.sigmoid(v_sink[0].float()))
+                predictions.append(torch.sigmoid(logits.float()))
                 if track_mem and calibrator is not None:
                     calibrator.observe(
                         "critic", features, base_bytes=base, peak_bytes=sample_memory_peak(),
@@ -352,8 +401,7 @@ def _frozen_credit(
         if not critic_only:
             model.refresh_training_weights()
     if predictions:
-        v_cat = torch.cat(victory_preds) if len(victory_preds) == len(predictions) else None
-        credit.add(plan.episodes, torch.cat(predictions), options, victory_probs=v_cat)
+        credit.add(plan.episodes, torch.cat(predictions, dim=0), options)
     return credit
 
 
@@ -369,7 +417,10 @@ class _Reports:
 
 def _differentiate_device_batch(
     batch: _ActorBatch, difference_scale: float, options: RLOOOptions, model: RecipePolicy,
-    *, critic_scales: tuple[float, float], aux_scales: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    *,
+    head_scales: tuple[tuple[float, float], tuple[float, float], tuple[float, float]],
+    rel_scales: tuple[float, float],
+    credit: _RoundCredit,
     reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool = False,
     advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales, device: torch.device,
     prepared_batch: PreparedTrainingBatch | None = None,
@@ -391,13 +442,10 @@ def _differentiate_device_batch(
         reports.policy.append(values)
         if batch.private is not None:
             logits = losses.critic_logits
-            if logits is None or logits.ndim != 2 or logits.shape[0] != len(batch.private) or logits.shape[1] < 2:
+            if logits is None or logits.ndim != 2 or logits.shape[0] != len(batch.private) or logits.shape[1] != 3:
                 raise RLOOError("Invalid joint Critic logits shape")
             value_loss, stats = _critic_value_report(
-                blocks, logits, options, critic_scales, model.hl_gauss_sigma_ratio,
-                act_logits=losses.critic_act_logits, hp_logits=losses.critic_hp_logits,
-                victory_logits=losses.critic_victory_logits if options.victory_weight > 0.0 else None,
-                aux_scales=aux_scales,
+                blocks, logits, options, head_scales, rel_scales, credit,
             )
             reports.critic.append(stats)
             total = total + value_loss
@@ -543,44 +591,14 @@ def _compute_update(
     tied_groups: int, policy_decisions: int, options: RLOOOptions, debug_validation: bool,
     memory_plan: _RecipeMemoryPlan, device: torch.device, visible_round: VisibleRound | None = None,
     calibrator: MemoryCalibrator | None = None, off_policy: bool = False,
-    cached_credit: tuple[dict[int, tuple[float, ...]], CreditDiagnostics] | None = None,
+    cached_credit: _RoundCredit | None = None,
     cached_prepared: list[PreparedTrainingBatch | None] | None = None,
     host_executor: ThreadPoolExecutor | None = None,
-) -> tuple[RLOOMetrics, bool, tuple[dict[int, tuple[float, ...]], CreditDiagnostics]]:
+) -> tuple[RLOOMetrics, bool, _RoundCredit]:
     """Accumulate gradients over all device batches at the frozen learner weights."""
     audit_behavior = debug_validation and policy_decisions > 0
     difference_decisions = sum(sum(episode.covered) for episode in episodes)
     difference_scale = 1 / difference_decisions if difference_decisions else 0.0
-    combat_mc_targets: list[float] = []
-    between_mc_targets: list[float] = []
-    for episode in episodes:
-        if (data := episode.critic) is not None:
-            for target, step in zip(data.mc_targets, data.credit, strict=True):
-                (combat_mc_targets if step.in_combat else between_mc_targets).append(target)
-    combat_count, between_count = len(combat_mc_targets), len(between_mc_targets)
-    critic_decisions = combat_count + between_count
-    critic_scale = 1 / critic_decisions if critic_decisions else 0.0
-    critic_scales = (0.5 / combat_count, 0.5 / between_count) if (combat_count and between_count) else (critic_scale, critic_scale)
-    act_combat = act_between = hp_count = 0
-    if options.critic_aux_weight > 0.0:
-        for episode in episodes:
-            if (data := episode.critic) is not None:
-                if data.act_targets is not None:
-                    for step in data.credit:
-                        if step.in_combat:
-                            act_combat += 1
-                        else:
-                            act_between += 1
-                if data.hp_targets is not None:
-                    hp_count += sum(v is not None for v in data.hp_targets)
-    act_total = act_combat + act_between
-    if act_combat and act_between:
-        act_c_scale, act_b_scale = 0.5 / act_combat, 0.5 / act_between
-    elif act_total:
-        act_c_scale = act_b_scale = 1.0 / act_total
-    else:
-        act_c_scale = act_b_scale = 0.0
-    aux_scales = (act_c_scale, act_b_scale, 1.0 / hp_count if hp_count else 0.0)
 
     batches = memory_plan.shared_batches
     reusing_prepared = cached_prepared is not None and len(cached_prepared) == len(batches) and all(
@@ -623,6 +641,47 @@ def _compute_update(
             assert visible_round is not None
             visible_round.release()
 
+        combat_y_targets: list[float] = []
+        between_y_targets: list[float] = []
+        q_targets: tuple[list[float], list[float], list[float]] = ([], [], [])
+        q_combat_counts = [0, 0, 0]
+        q_between_counts = [0, 0, 0]
+        for episode in episodes:
+            if (data := episode.critic) is None:
+                continue
+            ep_targets = credit.macro_targets[episode.index]
+            ep_masks = credit.macro_masks[episode.index]
+            for pos, step in enumerate(data.credit):
+                (combat_y_targets if step.in_combat else between_y_targets).append(data.terminal_y)
+                msk = ep_masks[pos]
+                tgt = ep_targets[pos]
+                for h in range(3):
+                    if msk[h]:
+                        q_targets[h].append(tgt[h])
+                        if step.in_combat:
+                            q_combat_counts[h] += 1
+                        else:
+                            q_between_counts[h] += 1
+        combat_count, between_count = len(combat_y_targets), len(between_y_targets)
+        critic_decisions = combat_count + between_count
+        critic_scale = 1 / critic_decisions if critic_decisions else 0.0
+        rel_scales = (
+            (0.5 / combat_count, 0.5 / between_count)
+            if (combat_count and between_count)
+            else (critic_scale, critic_scale)
+        )
+        head_scales_list: list[tuple[float, float]] = []
+        for h in range(3):
+            ch, bh = q_combat_counts[h], q_between_counts[h]
+            tot = ch + bh
+            if ch and bh:
+                head_scales_list.append((0.5 / ch, 0.5 / bh))
+            elif tot:
+                head_scales_list.append((1.0 / tot, 1.0 / tot))
+            else:
+                head_scales_list.append((0.0, 0.0))
+        head_scales = (head_scales_list[0], head_scales_list[1], head_scales_list[2])
+
         for index, batch in enumerate(batches):
             prepared_batch: PreparedTrainingBatch | None = None
             if reusing_prepared:
@@ -658,8 +717,9 @@ def _compute_update(
                 retries = memory_alloc_retries()
                 sample_memory_peak()
             did_bwd, batch_error = _differentiate_device_batch(
-                batch, difference_scale, options, model, critic_scales=critic_scales,
-                aux_scales=aux_scales, reports=reports, debug_validation=debug_validation,
+                batch, difference_scale, options, model,
+                head_scales=head_scales, rel_scales=rel_scales, credit=credit,
+                reports=reports, debug_validation=debug_validation,
                 audit_behavior=audit_behavior, off_policy=off_policy, advantages_by_episode=advantages_by_episode,
                 policy_scales=policy_scales, device=device, prepared_batch=prepared_batch,
             )
@@ -679,8 +739,12 @@ def _compute_update(
     policy_loss = difference_loss = 0.0
     combat_ent_sum = between_ent_sum = combat_prob_sum = between_prob_sum = 0.0
     combat_choice_sum = between_choice_sum = 0.0
+    combat_norm_ent_sum = between_norm_ent_sum = combat_norm_count = between_norm_count = 0.0
     approx_kl_sum = clipped_sum = ppo_choice_sum = 0.0
-    combat_ce = combat_sq = combat_res = between_ce = between_sq = between_res = act_loss_sum = hp_loss_sum = victory_loss_sum = 0.0
+    q1_loss = q2_loss = q3_loss = rel_loss = 0.0
+    combat_bce_sum = between_bce_sum = 0.0
+    combat_v_sq = combat_v_res = between_v_sq = between_v_res = 0.0
+    q1_sq = q1_res = q2_sq = q2_res = q3_sq = q3_res = 0.0
     diff_grad_cos = diff_grad_conflict = diff_grad_raw = diff_grad_eff = None
 
     # Fuse policy, critic, and pcgrad GPU metric reductions into a single D2H transfer.
@@ -695,8 +759,8 @@ def _compute_update(
         flat = cast(list[float], torch.cat(packed_parts, dim=0).cpu().tolist())
         offset = 0
         if reports.policy:
-            row = flat[offset:offset + 12]
-            offset += 12
+            row = flat[offset:offset + 16]
+            offset += 16
             policy_loss = row[1]
             difference_loss = row[2]
             combat_ent_sum = row[3]
@@ -708,12 +772,18 @@ def _compute_update(
             approx_kl_sum = row[9]
             clipped_sum = row[10]
             ppo_choice_sum = row[11]
+            combat_norm_ent_sum = row[12]
+            between_norm_ent_sum = row[13]
+            combat_norm_count = row[14]
+            between_norm_count = row[15]
         if reports.critic:
-            c_ce, c_sq, c_res, b_ce, b_sq, b_res, a_loss, h_loss, v_loss = flat[offset:offset + 9]
-            offset += 9
-            combat_ce, combat_sq, combat_res = c_ce, c_sq, c_res
-            between_ce, between_sq, between_res = b_ce, b_sq, b_res
-            act_loss_sum, hp_loss_sum, victory_loss_sum = a_loss, h_loss, v_loss
+            (
+                q1_loss, q2_loss, q3_loss, rel_loss,
+                combat_bce_sum, between_bce_sum,
+                combat_v_sq, combat_v_res, between_v_sq, between_v_res,
+                q1_sq, q1_res, q2_sq, q2_res, q3_sq, q3_res,
+            ) = flat[offset:offset + 16]
+            offset += 16
         if reports.pcgrad:
             pcgrad_summed = flat[offset:offset + 5]
             active_batches = pcgrad_summed[4]
@@ -723,13 +793,11 @@ def _compute_update(
                 diff_grad_raw = pcgrad_summed[2] / active_batches
                 diff_grad_eff = pcgrad_summed[3] / active_batches
 
-    value_loss = combat_ce * critic_scales[0] + between_ce * critic_scales[1]
-    v_head_weight, aux_head_weight = _critic_loss_weights(options)
-    aux_loss = aux_head_weight * (act_loss_sum + hp_loss_sum) + v_head_weight * victory_loss_sum
+    value_loss = q1_loss + q2_loss + q3_loss + options.critic_relative_loss_weight * rel_loss
     explained_variance = critic_explained_variance(
-        (combat_mc_targets, between_mc_targets), critic_decisions, combat_sq + between_sq, combat_res + between_res,
+        (combat_y_targets, between_y_targets), critic_decisions, combat_v_sq + between_v_sq, combat_v_res + between_v_res,
     )
-    objective_value = checked_objective(options, policy_loss, difference_loss, value_loss, aux_loss=aux_loss)
+    objective_value = checked_objective(options, policy_loss, difference_loss, value_loss)
 
     has_grads = has_signal_grad and any(p.grad is not None for p in model.parameters())
     advantages = tuple(
@@ -744,26 +812,37 @@ def _compute_update(
         critic_value_loss=value_loss if critic_decisions else None,
         critic_explained_variance=explained_variance,
         critic_decisions=critic_decisions,
-        critic_combat_value_loss=combat_ce / combat_count if combat_count else None,
+        critic_combat_value_loss=combat_bce_sum / combat_count if combat_count else None,
         critic_combat_explained_variance=critic_explained_variance(
-            (combat_mc_targets,), combat_count, combat_sq, combat_res,
+            (combat_y_targets,), combat_count, combat_v_sq, combat_v_res,
         ),
         critic_combat_decisions=combat_count,
-        critic_between_combat_value_loss=between_ce / between_count if between_count else None,
+        critic_between_combat_value_loss=between_bce_sum / between_count if between_count else None,
         critic_between_combat_explained_variance=critic_explained_variance(
-            (between_mc_targets,), between_count, between_sq, between_res,
+            (between_y_targets,), between_count, between_v_sq, between_v_res,
         ),
         critic_between_combat_decisions=between_count,
-        critic_act_value_loss=act_loss_sum if act_total else None,
-        critic_hp_loss=hp_loss_sum if hp_count else None,
-        critic_victory_loss=victory_loss_sum if critic_decisions and victory_loss_sum > 0.0 else None,
+        critic_q1_loss=q1_loss if q_targets[0] else None,
+        critic_q2_loss=q2_loss if q_targets[1] else None,
+        critic_q3_loss=q3_loss if q_targets[2] else None,
+        critic_rel_loss=rel_loss if critic_decisions else None,
+        critic_q1_ev=critic_explained_variance((q_targets[0],), len(q_targets[0]), q1_sq, q1_res),
+        critic_q2_ev=critic_explained_variance((q_targets[1],), len(q_targets[1]), q2_sq, q2_res),
+        critic_q3_ev=critic_explained_variance((q_targets[2],), len(q_targets[2]), q3_sq, q3_res),
         critic_device_batch_count=len(reports.critic),
         difference_grad_cos=diff_grad_cos,
         difference_grad_conflict_fraction=diff_grad_conflict,
         difference_grad_raw_ratio=diff_grad_raw,
         difference_grad_effective_ratio=diff_grad_eff,
+        effective_difference_weight=options.difference_weight,
         combat_entropy=combat_ent_sum / combat_choice_sum if combat_choice_sum > 0 else None,
         between_combat_entropy=between_ent_sum / between_choice_sum if between_choice_sum > 0 else None,
+        combat_normalized_entropy=combat_norm_ent_sum / combat_norm_count if combat_norm_count > 0 else None,
+        between_combat_normalized_entropy=(
+            between_norm_ent_sum / between_norm_count if between_norm_count > 0 else None
+        ),
+        combat_entropy_alpha=options.combat_entropy_weight,
+        between_combat_entropy_alpha=options.between_combat_entropy_weight,
         combat_mean_prob=combat_prob_sum / combat_choice_sum if combat_choice_sum > 0 else None,
         between_combat_mean_prob=between_prob_sum / between_choice_sum if between_choice_sum > 0 else None,
         approx_kl=approx_kl_sum / ppo_choice_sum if ppo_choice_sum > 0 else None,
@@ -771,7 +850,7 @@ def _compute_update(
         credit_diagnostics=credit.diagnostics.summary(),
         mean_abs_advantage=fsum(map(abs, advantages)) / len(advantages) if advantages else None,
         nonzero_advantage_fraction=sum(value != 0 for value in advantages) / len(advantages) if advantages else None,
-    ), has_grads, (credit.advantages, credit.diagnostics)
+    ), has_grads, credit
 
 
 def _clip_gradients(grads: list[torch.Tensor], limit: float | None, debug: bool) -> tuple[float | None, float | None]:
@@ -804,7 +883,11 @@ def _validate_and_publish(
         all_params.append(param)
         if param.grad is not None:
             (critic if name.startswith("critic.") else actor).append(param.grad)
-        elif param.requires_grad and ".character_experts." not in name:
+        elif (
+            param.requires_grad
+            and ".character_experts." not in name
+            and (options.difference_enabled or not (name.startswith("successor_head.") or name == "removed"))
+        ):
             missing.append(param)
     actor_norm, actor_scale = _clip_gradients(actor, options.max_grad_norm, debug_validation)
     critic_norm, critic_scale = _clip_gradients(critic, options.critic_max_grad_norm, debug_validation)
@@ -873,7 +956,7 @@ def train_rloo(
     )
 
     last_metrics: RLOOMetrics | None = None
-    cached_credit: tuple[dict[int, tuple[float, ...]], CreditDiagnostics] | None = None
+    cached_credit: _RoundCredit | None = None
     cached_prepared: list[PreparedTrainingBatch | None] | None = (
         [None] * len(memory_plan.shared_batches)
         if options.ppo_epochs > 1 and memory_plan.shared_batches

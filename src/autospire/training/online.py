@@ -35,10 +35,11 @@ from autospire.json_types import JSONObject, JSONValue, write_json
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts.qualification import GroupPlan
 from autospire.rollouts.recipe_collection import NativeEpisodeSteps, RecipeGroupResult, recipe_vocabulary
-from autospire.rollouts.trajectory import act_progress_scores, composite_return
+from autospire.rollouts.trajectory import act_floor_fractions
 from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
+from autospire.torch_model.successor import effective_difference_weight
 from autospire.torch_model.visible_round import VisibleRound
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 from autospire.training._support import (
@@ -54,6 +55,7 @@ from autospire.training._support import (
     memory_peak,
     reset_memory_peak,
 )
+from autospire.training.adaptive_entropy import AdaptiveEntropyState
 from autospire.training.batching import MemoryCalibrator
 from autospire.training.checkpoint import (
     CheckpointMetadata,
@@ -66,6 +68,7 @@ from autospire.training.checkpoint import (
     verify_checkpoint_tensors,
 )
 from autospire.training.checkpoint_store import CheckpointStore
+from autospire.training.critic_credit import ActClearRates, adaptive_value_weights, terminal_return
 from autospire.training.curriculum import CurriculumObservation, CurriculumState
 from autospire.training.evaluate import evaluate_recipes
 from autospire.training.optimizing import (
@@ -176,6 +179,7 @@ class _OnlineBatch:
     auxiliary: list[Sequence[RecipeStep]]
     sources: list[str]
     curriculum_observations: list[CurriculumObservation]
+    act_clear_observations: list[tuple[str, bool, bool, bool]]
     visible_round: VisibleRound
     precomputed: object | None = None
 
@@ -239,11 +243,15 @@ class _RoundExecutor:
     calibrator: MemoryCalibrator | None
     host_executor: ThreadPoolExecutor | None = None
 
-    def update(self, round_index: int, batch: _OnlineBatch, *, off_policy: bool = False) -> _RoundUpdate:
+    def update(
+        self, round_index: int, batch: _OnlineBatch, *, off_policy: bool = False,
+        round_options: RLOOOptions | None = None,
+    ) -> _RoundUpdate:
         started = perf_counter()
+        active_options = self.options if round_options is None else round_options
         try:
             metrics = train_rloo(
-                self.model, self.optimizer, batch.groups, options=self.options, auxiliary=batch.auxiliary,
+                self.model, self.optimizer, batch.groups, options=active_options, auxiliary=batch.auxiliary,
                 debug_validation=self.debug_validation, training_memory_budget_bytes=self.memory_budget_bytes,
                 visible_round=batch.visible_round, calibrator=self.calibrator, off_policy=off_policy,
                 precomputed=batch.precomputed,  # ty: ignore[invalid-argument-type]
@@ -409,16 +417,32 @@ async def train_configured_online(
             )
             critic_settings: JSONObject = {
                 "critic_move_vocabulary_id": move_id, "critic_move_count": critic_move_count,
-                "critic_bins": model_config.critic.bins,
                 "critic_value_weight": options.critic_value_weight,
+                "critic_lambda": options.critic_lambda,
+                "critic_relative_loss_weight": options.critic_relative_loss_weight,
                 "combat_lambda": options.combat_lambda,
+                "beta_decay_progress": options.beta_decay_progress,
+                "floor_anneal_threshold": options.floor_anneal_threshold,
+                "combat_policy_weight": options.combat_policy_weight,
+                "between_combat_policy_weight": options.between_combat_policy_weight,
                 "critic_trunk_grad_scale": options.critic_trunk_grad_scale,
-                "critic_hl_gauss_sigma_ratio": model_config.critic.hl_gauss_sigma_ratio,
-                "victory_weight": options.victory_weight,
                 "efficiency_penalty": options.efficiency_penalty,
                 "ppo_clip_eps": options.ppo_clip_eps,
                 "ppo_epochs": options.ppo_epochs,
                 **({"target_kl": options.target_kl} if options.target_kl is not None else {}),
+                **(
+                    {
+                        "difference_anneal_start_round": options.difference_anneal_start_round,
+                        "difference_anneal_end_round": options.difference_anneal_end_round,
+                    }
+                    if options.difference_anneal_start_round is not None
+                    else {}
+                ),
+                **(
+                    {"adaptive_entropy": options.adaptive_entropy.to_json()}
+                    if options.adaptive_entropy is not None
+                    else {}
+                ),
             }
             if checkpoint is not None:
                 verify_checkpoint_compatibility(checkpoint.metadata, vocabulary=checkpoint_vocabulary)
@@ -484,10 +508,37 @@ async def train_configured_online(
             version = await run_learner(initialize)
             metadata = None if checkpoint is None else checkpoint.metadata
             checkpoint = None
+            initial_clear_rates = (
+                ActClearRates.from_json(metadata.act_clear_rates)
+                if metadata is not None and metadata.act_clear_rates is not None
+                else ActClearRates.initial()
+            )
+            initial_adaptive_entropy: AdaptiveEntropyState | None = None
+            if options.adaptive_entropy is not None:
+                if metadata is not None and metadata.adaptive_entropy_state is not None:
+                    initial_adaptive_entropy = AdaptiveEntropyState.from_json(
+                        options.adaptive_entropy, metadata.adaptive_entropy_state,
+                    )
+                else:
+                    initial_adaptive_entropy = AdaptiveEntropyState.initial(
+                        options.adaptive_entropy,
+                        combat_alpha=(
+                            options.combat_entropy_weight
+                            if options.combat_entropy_weight > 0.0
+                            else options.adaptive_entropy.combat_min
+                        ),
+                        between_combat_alpha=(
+                            options.between_combat_entropy_weight
+                            if options.between_combat_entropy_weight > 0.0
+                            else options.adaptive_entropy.between_combat_min
+                        ),
+                    )
             training_state = TrainingState(
                 version, CurriculumState.initial(configuration) if metadata is None else _resume_curriculum(metadata, configuration),
                 learner.ready(), 0 if metadata is None else metadata.evaluated_round,
                 None if metadata is None else metadata.evaluation_receipts,
+                act_clear_rates=initial_clear_rates,
+                adaptive_entropy=initial_adaptive_entropy,
             )
             publisher = CheckpointPublisher(
                 directory=checkpoints, mirror=store, learner=learner, emit=emit, model=model, optimizer=optimizer,
@@ -675,23 +726,27 @@ async def train_configured_online(
                         list[str],
                         JSONObject,
                         list[CurriculumObservation],
+                        list[tuple[str, bool, bool, bool]],
                         object | None,
                     ]:
-                        groups, auxiliary, sources, summary, observations = _round_objectives(
+                        groups, auxiliary, sources, summary, observations, act_clear_obs = _round_objectives(
                             raw.groups, raw.round_plans,
                             round_index=raw.round_index, emit=events.append, track_curriculum=curriculum_enabled,
                             decision_budget=decision_budget,
-                            victory_weight=options.victory_weight, efficiency_penalty=options.efficiency_penalty,
+                            act_clear_rates=raw.behavior.act_clear_rates,
+                            floor_anneal_threshold=options.floor_anneal_threshold,
+                            efficiency_penalty=options.efficiency_penalty,
                         )
+                        plan_opts = _round_options(raw.round_index, options, raw.behavior.adaptive_entropy)
                         precomputed: object | None = None
-                        if groups or (options.difference_enabled and auxiliary):
+                        if groups or (plan_opts.difference_enabled and auxiliary):
                             precomputed = prepare_round_work(
-                                model, groups, auxiliary, options,
+                                model, groups, auxiliary, plan_opts,
                                 debug_validation=debug_validation, memory=plan_memory,
                             )
-                        return groups, auxiliary, sources, summary, observations, precomputed
+                        return groups, auxiliary, sources, summary, observations, act_clear_obs, precomputed
 
-                    groups, auxiliary, sources, summary, observations, precomputed = (
+                    groups, auxiliary, sources, summary, observations, act_clear_obs, precomputed = (
                         await asyncio.get_running_loop().run_in_executor(
                             collector._host_executor, _finalize_and_plan,
                         )
@@ -700,7 +755,8 @@ async def train_configured_online(
                         emit(event)
                     return _OnlineBatch(
                         raw.behavior.version, raw.attempt, raw.started, raw.ready,
-                        summary, raw.batching, raw.scene_compile, groups, auxiliary, sources, observations,
+                        summary, raw.batching, raw.scene_compile, groups, auxiliary, sources,
+                        observations, act_clear_obs,
                         raw.visible_round, precomputed=precomputed,
                     )
 
@@ -721,7 +777,8 @@ async def train_configured_online(
                     off_policy = current.optimizer_updates != batch.behavior.optimizer_updates
                     summary = batch.summary
 
-                    if not batch.groups and (not options.difference_enabled or not any(
+                    round_opts = _round_options(round_index, options, state.adaptive_entropy)
+                    if not batch.groups and (not round_opts.difference_enabled or not any(
                         steps.has_any_visible_targets if isinstance(steps, NativeEpisodeSteps)
                         else any(step.has_visible_targets for step in steps)
                         for steps in batch.auxiliary
@@ -737,7 +794,9 @@ async def train_configured_online(
                     def _run_update() -> _RoundUpdate:
                         if wait_event is not None:
                             torch.cuda.current_stream().wait_event(wait_event)
-                        return executor.update(round_index, batch, off_policy=off_policy)
+                        return executor.update(
+                            round_index, batch, off_policy=off_policy, round_options=round_opts,
+                        )
 
                     result = await run_learner(_run_update)
                     metrics, update_seconds = result.metrics, result.seconds
@@ -761,12 +820,27 @@ async def train_configured_online(
                     })
                     step_delta = metrics.optimizer_steps_performed if metrics.optimizer_steps_performed else int(metrics.did_update)
                     updates = current.optimizer_updates + step_delta
+                    next_clear_rates = state.act_clear_rates or ActClearRates.initial()
+                    for char, a1, a2, vic in batch.act_clear_observations:
+                        next_clear_rates = next_clear_rates.observe(
+                            char, cleared_act1=a1, cleared_act2=a2, victory=vic,
+                        )
+                    next_adaptive_entropy = (
+                        state.adaptive_entropy.update(
+                            combat_normalized_entropy=metrics.combat_normalized_entropy,
+                            between_combat_normalized_entropy=metrics.between_combat_normalized_entropy,
+                        )
+                        if state.adaptive_entropy is not None
+                        else None
+                    )
                     updated = replace(
                         state,
                         version=PolicyVersion(round_index, updates, policy_id(updates) if metrics.did_update else current.policy_id),
                         curriculum=state.curriculum.observe(batch.curriculum_observations),
                         ready=learner.ready(),
                         evaluation_receipts=None,
+                        act_clear_rates=next_clear_rates,
+                        adaptive_entropy=next_adaptive_entropy,
                     )
                     saved, checkpoint_seconds = None, 0.0
                     if not _evaluation_due(configuration, round_index):
@@ -904,19 +978,63 @@ class _GroupOutcome:
     mean_decisions: float | None = None
 
 
+def _round_options(
+    round_index: int, options: RLOOOptions, adaptive_entropy: AdaptiveEntropyState | None,
+) -> RLOOOptions:
+    eff_diff_w = effective_difference_weight(
+        round_index,
+        options.difference_weight,
+        options.difference_anneal_start_round,
+        options.difference_anneal_end_round,
+    )
+    combat_ent = adaptive_entropy.combat_alpha if adaptive_entropy is not None else options.combat_entropy_weight
+    between_ent = (
+        adaptive_entropy.between_combat_alpha
+        if adaptive_entropy is not None
+        else options.between_combat_entropy_weight
+    )
+    if (
+        eff_diff_w == options.difference_weight
+        and combat_ent == options.combat_entropy_weight
+        and between_ent == options.between_combat_entropy_weight
+    ):
+        return options
+    return replace(
+        options,
+        difference_weight=eff_diff_w,
+        combat_entropy_weight=combat_ent,
+        between_combat_entropy_weight=between_ent,
+    )
+
+
 def _round_objectives(
     collections: Sequence[RecipeGroupResult], plans: Sequence[tuple[Path, GroupPlan]], *,
     round_index: int, emit: Emit, track_curriculum: bool,
-    decision_budget: int = 1500, victory_weight: float = 0.25, efficiency_penalty: float = 0.03,
-) -> tuple[list[list[Rollout[RecipeStep]]], list[Sequence[RecipeStep]], list[str], JSONObject, list[CurriculumObservation]]:
+    decision_budget: int = 1500,
+    act_clear_rates: ActClearRates | None = None,
+    floor_anneal_threshold: float = 0.45,
+    efficiency_penalty: float = 0.03,
+) -> tuple[
+    list[list[Rollout[RecipeStep]]],
+    list[Sequence[RecipeStep]],
+    list[str],
+    JSONObject,
+    list[CurriculumObservation],
+    list[tuple[str, bool, bool, bool]],
+]:
     groups: list[list[Rollout[RecipeStep]]] = []
     auxiliary: list[Sequence[RecipeStep]] = []
     sources: list[str] = []
     outcomes: list[_GroupOutcome] = []
+    act_clear_obs: list[tuple[str, bool, bool, bool]] = []
     for (directory, plan), collection in zip(plans, collections, strict=True):
         group = _group_objectives(
             directory, plan, collection, outcomes, auxiliary, sources,
-            decision_budget=decision_budget, victory_weight=victory_weight, efficiency_penalty=efficiency_penalty,
+            act_clear_obs=act_clear_obs,
+            decision_budget=decision_budget,
+            act_clear_rates=act_clear_rates,
+            floor_anneal_threshold=floor_anneal_threshold,
+            efficiency_penalty=efficiency_penalty,
         )
         if collection.scores is not None:
             groups.append(group)
@@ -927,19 +1045,28 @@ def _round_objectives(
         "terminal_runs": sum(report.stop == "terminal" for group in collections for report in group.reports),
         "budget_exhausted": sum(report.stop == "budget" for group in collections for report in group.reports),
     })
-    return groups, auxiliary, sources, summary, observations
+    return groups, auxiliary, sources, summary, observations, act_clear_obs
 
 
 def _group_objectives(
     directory: Path, plan: GroupPlan, collection: RecipeGroupResult, outcomes: list[_GroupOutcome],
     auxiliary: list[Sequence[RecipeStep]], sources: list[str] | None = None,
-    *, decision_budget: int = 1500, victory_weight: float = 0.25, efficiency_penalty: float = 0.03,
+    *,
+    act_clear_obs: list[tuple[str, bool, bool, bool]] | None = None,
+    decision_budget: int = 1500,
+    act_clear_rates: ActClearRates | None = None,
+    floor_anneal_threshold: float = 0.45,
+    efficiency_penalty: float = 0.03,
 ) -> list[Rollout[RecipeStep]]:
     scores = []
     group_floors = FloorStats()
     group_wins = group_act1_boss_wins = group_decisions = 0
     group = []
     eligible = collection.scores is not None
+    r1, r2, r3 = act_clear_rates.rates(plan.start.character) if act_clear_rates is not None else (0.0, 0.0, 0.0)
+    value_weights = adaptive_value_weights(
+        r1, r2, r3, floor_anneal_threshold=floor_anneal_threshold,
+    )
     for report, episode in zip(collection.reports, collection.episodes, strict=True):
         if report.failure_code is not None or report.score is None:
             if episode is not None:
@@ -947,22 +1074,31 @@ def _group_objectives(
             continue
         assert episode is not None and episode.progress is not None
         victory = bool(episode.outcome.victory_score)
-        reward = composite_return(
-            report.score, victory, len(episode.steps), decision_budget,
-            victory_weight=victory_weight, efficiency_penalty=efficiency_penalty,
+        boss_cleared = (
+            episode.progress.bosses_by_act[0] > 0,
+            episode.progress.bosses_by_act[1] > 0,
+            victory,
         )
+        final_floors = act_floor_fractions(episode.progress, victory=victory)
+        reward = terminal_return(
+            boss_cleared, final_floors, len(episode.steps), decision_budget, value_weights,
+            efficiency_penalty=efficiency_penalty,
+        )
+        if act_clear_obs is not None:
+            act_clear_obs.append((plan.start.character, boss_cleared[0], boss_cleared[1], victory))
         scores.append(reward)
         group_wins += int(victory)
-        group_act1_boss_wins += int(episode.progress.bosses_by_act[0] > 0)
+        group_act1_boss_wins += int(boss_cleared[0])
         group_floors.add(sum(episode.progress.floors_by_act))
         group_decisions += len(episode.steps)
         if eligible:
             group.append(Rollout(
                 episode.steps, reward, episode.behavior_logps,
                 critic_inputs=episode.critic_inputs, critic_credit=episode.critic_credit,
-                final_act_progress=act_progress_scores(episode.progress, episode.ascension),
-                terminal_hp_fraction=episode.terminal_hp_fraction,
-                progress_score=report.score, victory=victory, character=plan.start.character,
+                boss_cleared=boss_cleared,
+                final_floor_fractions=final_floors,
+                value_weights=value_weights,
+                victory=victory, character=plan.start.character,
             ))
             if sources is not None:
                 sources.append(episode.run_id)
@@ -1063,11 +1199,25 @@ def _evaluated_state(
         )
         for target, report in zip(targets, reports, strict=True)
     }
-    curriculum = state.curriculum.advance(results)
+    curriculum, blocked = state.curriculum.advance_with_report(results)
+    for item in blocked:
+        emit({
+            "type": "rloo_curriculum_promotion_blocked",
+            "round": completed,
+            "character": item.character,
+            "policy_id": state.version.policy_id,
+            "ascension": item.ascension,
+            "wins": item.wins,
+            "verified": item.verified,
+            "attempts": item.attempts,
+        })
     promoted = False
+    act_clear_rates = state.act_clear_rates
     for before, after in zip(targets, curriculum.evaluation_targets(), strict=True):
         if before.ascension != after.ascension:
             promoted = True
+            if act_clear_rates is not None:
+                act_clear_rates = act_clear_rates.reset_character(before.character)
             wins, _, attempts = results[before.character]
             emit({
                 "type": "rloo_curriculum_promoted", "round": completed, "character": before.character,
@@ -1075,4 +1225,7 @@ def _evaluated_state(
                 "previous_ascension": before.ascension, "ascension": after.ascension,
                 "wins": wins, "attempts": attempts,
             })
-    return replace(state, curriculum=curriculum, evaluated_round=completed, evaluation_receipts=None), promoted
+    return replace(
+        state, curriculum=curriculum, evaluated_round=completed, evaluation_receipts=None,
+        act_clear_rates=act_clear_rates,
+    ), promoted

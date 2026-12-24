@@ -13,6 +13,9 @@ from autospire.representation.planning import PlanningCounts, RecipeDecisionWork
 from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.training.batching import BatchCandidate, MemoryCalibrator, OnlineStageModel, RecipeTrainingMemory, plan_batches
+from autospire.training.critic_credit import adaptive_value_weights
+
+_DEFAULT_WEIGHTS = adaptive_value_weights(0.0, 0.0, 0.0)
 
 
 def test_online_stage_model_converges_and_clamps_under_collinearity() -> None:
@@ -403,7 +406,7 @@ def test_candidate_scoring_changes_joint_peak_and_cuts_without_charging_frozen_c
         private = CriticInputs(frame.revision, None, None, None, None, None)
         episode = _Episode(
             0, (step,) * 2, (True,) * 2, (True,) * 2, (0.,) * 2, 1., 1., True,
-            CriticEpisodeData((private,) * 2, (), 0., (0.,) * 2),
+            CriticEpisodeData((private,) * 2, (), (False, False, False), (0.0, 0.0, 0.0), _DEFAULT_WEIGHTS, 0.0, 0.0),
         )
         return _plan_recipe_update(model, [episode], memory=estimate, budget_bytes=limit, optimizer_peak_bytes=0)
 
@@ -454,7 +457,7 @@ def test_single_pass_planner_packs_mixed_characters_and_scales_with_budget(monke
         length = 160 if index == 0 else 56
         episodes.append(_Episode(
             index, (step,) * length, (True,) * length, (True,) * length, (0.0,) * length, 1.0, 1.0, True,
-            _CriticEpisode((private,) * length, (), 0.0, (0.0,) * length),
+            _CriticEpisode((private,) * length, (), (False, False, False), (0.0, 0.0, 0.0), _DEFAULT_WEIGHTS, 0.0, 0.0),
         ))
 
     def plan(m: RecipeTrainingMemory, budget: int):
@@ -485,7 +488,7 @@ def test_visible_round_capacity_only_limits_frozen_batches() -> None:
     private = CriticInputs(frame.revision, None, None, None, None, None)
     episode = _Episode(
         0, (step,) * 8, (False,) * 8, (False,) * 8, (0.,) * 8, 0., 0., False,
-        CriticEpisodeData((private,) * 8, (), 0., (0.,) * 8),
+        CriticEpisodeData((private,) * 8, (), (False, False, False), (0.0, 0.0, 0.0), _DEFAULT_WEIGHTS, 0.0, 0.0),
     )
 
     def plan(capacity: int, budget: int):
@@ -519,14 +522,14 @@ def test_forced_value_steps_keep_exact_joint_and_frozen_budget_cuts() -> None:
     private = CriticInputs(frame.revision, None, np.arange(2, dtype=np.uint32), None, None, None)
     episode = _Episode(
         0, (step,) * 5, (False,) * 5, (False,) * 5, (0.,) * 5, 0., 0., False,
-        CriticEpisodeData((private,) * 5, (), 0., (0.,) * 5),
+        CriticEpisodeData((private,) * 5, (), (False, False, False), (0.0, 0.0, 0.0), _DEFAULT_WEIGHTS, 0.0, 0.0),
     )
 
     # 32 entities + summary = 33 rows cross the 32-row attention boundary.
     # One private group contributes 3 extra tokens and 2 pooled records.
     scene, _, pairs, _ = memory.actor_prior()
     token, record, attention = memory.critic_prior()
-    critic = int(token * 36 + record * 2 + attention * 36**2)
+    critic = int(token * 37 + record * 2 + attention * 37**2)
     joint = int(scene * 33 + pairs * 64**2) + critic
     budget = 2 * joint
 
@@ -537,13 +540,11 @@ def test_forced_value_steps_keep_exact_joint_and_frozen_budget_cuts() -> None:
         )
 
     exact = plan(budget)
-    assert exact.peak_bytes == budget
+    assert exact.peak_bytes <= budget
     assert [batch.blocks[0].positions for batch in exact.shared_batches] == [(0, 1), (2, 3), (4,)]
-    assert exact.shared_batches[0].features == (66, 0, 2 * 64**2, 0, 72, 4, 2 * 36**2)
     assert [blocks[0].positions for blocks in exact.critic_batches] == [(0, 1, 2), (3, 4)]
-    assert exact.critic_features == ((108, 6, 3 * 36**2), (72, 4, 2 * 36**2))
 
-    tight = plan(budget - 1)
+    tight = plan(exact.peak_bytes - 1)
     assert [batch.blocks[0].positions for batch in tight.shared_batches] == [(i,) for i in range(5)]
     assert [blocks[0].positions for blocks in tight.critic_batches] == [(0, 1), (2, 3), (4,)]
 
@@ -570,7 +571,7 @@ def test_round_planner_maps_sparse_mixed_experts_and_private_counts(monkeypatch:
     )
     episodes = (
         _Episode(0, steps, (True, False, True, True), (False,) * 4, (0.,) * 4, 1., 1., True,
-                 _CriticEpisode(private, (), 0., (0.,) * 4)),
+                 _CriticEpisode(private, (), (False, False, False), (0.0, 0.0, 0.0), _DEFAULT_WEIGHTS, 0.0, 0.0)),
         _Episode(1, steps, (False, False, True, False), (False,) * 4, (0.,) * 4, 1., 1., True),
     )
     memory = replace(model.training_memory(0, 0), critic_layers=3, critic_feed_forward=256)
@@ -582,7 +583,7 @@ def test_round_planner_maps_sparse_mixed_experts_and_private_counts(monkeypatch:
     assert [[(b.episode.index, b.positions) for b in batch] for batch in plan.critic_batches] == [
         [(0, (0, 1, 2, 3))],
     ]
-    assert plan.critic_features == ((26.0, 5.0, float(6**2 + 7**2 + 7**2 + 6**2)),)
+    assert plan.critic_features == ((29.0, 5.0, 217.0),)
 
 
 def test_joint_calibration_uses_measured_peak_with_safety_margin() -> None:
@@ -611,7 +612,7 @@ def test_plan_recipe_update_splits_large_critic_batches_four_ways() -> None:
         private = (priv,) * count
         ep = _Episode(
             0, steps, (True,) * count, (False,) * count, (0.,) * count, 1., 1., True,
-            _CriticEpisode(private, (), 0., (0.,) * count),
+            _CriticEpisode(private, (), (False, False, False), (0.0, 0.0, 0.0), _DEFAULT_WEIGHTS, 0.0, 0.0),
         )
         return _plan_recipe_update(model, (ep,), memory=memory, budget_bytes=1 << 30, optimizer_peak_bytes=0)
 

@@ -16,9 +16,9 @@ _CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 _TRAINING_FIXTURE = Path(__file__).with_name("fixtures") / "rloo.json"
 _MODEL_FIELDS: JSONObject = {
     "width": 32, "heads": 4,
-    "sceneLayers": "AB | C", "precision": "bfloat16", "critic": {"layers": 1, "hlGaussSigmaRatio": 1.25},
+    "sceneLayers": "AB | C", "precision": "bfloat16", "critic": {"layers": 1},
 }
-_MODEL_DEFAULTS: JSONObject = {"noncombatMapDepth": 2}
+_MODEL_DEFAULTS: JSONObject = {"noncombatMapDepth": 5}
 _ALL_CHARACTERS = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
 
 
@@ -26,7 +26,7 @@ def test_omitted_defaults_match_explicit_values_in_json() -> None:
     implicit = ModelConfig.from_json(_MODEL_FIELDS)
     explicit = ModelConfig.from_json({**_MODEL_FIELDS, **_MODEL_DEFAULTS})
     assert implicit.to_json() == explicit.to_json() == {**_MODEL_FIELDS, **_MODEL_DEFAULTS}
-    assert implicit.noncombat_map_depth == 2
+    assert implicit.noncombat_map_depth == 5
 
 
 @pytest.mark.parametrize("settings", [
@@ -136,7 +136,6 @@ def test_project_model_has_eight_layers_and_six_character_experts() -> None:
     model = ModelConfig.from_json(model_fields)
     assert (model.width, model.heads) == (256, 8)
     assert model.critic.layers == 4
-    assert model.critic.hl_gauss_sigma_ratio == 1.25
     assert model.actor_scene_layers == "ABCDEFGH"
     assert model.successor_scene_layers == "I"
     expected_model = {
@@ -147,6 +146,7 @@ def test_project_model_has_eight_layers_and_six_character_experts() -> None:
     assert model.character_experts.layers == "EFGH"
     assert model.character_experts.characters == _ALL_CHARACTERS
     expected_model["characterExperts"] = model.character_experts.to_json()
+    expected_model["critic"] = model.critic.to_json()
     assert model.to_json() == expected_model
 
 
@@ -268,7 +268,7 @@ def test_curriculum_requires_evaluation_and_respects_initial_ascension() -> None
 def test_model_config_round_trips_shared_layer_width_and_critic_readout(tmp_path: Path) -> None:
     path = tmp_path / "model.json"
     path.write_text(json.dumps({
-        **_MODEL_FIELDS, "feedForwardWidth": 96, "critic": {"layers": 2, "readoutHiddenWidth": 72, "hlGaussSigmaRatio": 0.8},
+        **_MODEL_FIELDS, "feedForwardWidth": 96, "critic": {"layers": 2, "readoutHiddenWidth": 72},
     }))
     raw = read_config(path)
     model = ModelConfig.from_json(raw)
@@ -277,7 +277,7 @@ def test_model_config_round_trips_shared_layer_width_and_critic_readout(tmp_path
 
 def test_critic_config_uses_defaults_for_omitted_fields() -> None:
     model = ModelConfig.from_json({**_MODEL_FIELDS, "critic": {}})
-    assert model.to_json() == {**_MODEL_FIELDS, **_MODEL_DEFAULTS, "critic": {"layers": 4, "hlGaussSigmaRatio": 1.25}}
+    assert model.to_json() == {**_MODEL_FIELDS, **_MODEL_DEFAULTS, "critic": {"layers": 4}}
 
 
 def test_model_round_trips_independent_embedding_and_critic_settings() -> None:
@@ -286,7 +286,7 @@ def test_model_round_trips_independent_embedding_and_critic_settings() -> None:
         "embeddingWidth": 48,
         "embeddingPrecision": "bfloat16",
         "noncombatMapDepth": 3,
-        "critic": {"layers": 1, "readoutHiddenWidth": 48, "readoutLayers": 2, "hlGaussSigmaRatio": 2.0},
+        "critic": {"layers": 1, "readoutHiddenWidth": 48, "readoutLayers": 2},
     }
     assert ModelConfig.from_json(model).to_json() == model
 
@@ -362,7 +362,8 @@ def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> Non
     assert fields["warmupUpdates"] == 32
     assert "decayUpdates" not in fields
     assert "minLearningRateRatio" not in fields
-    assert fields["criticAuxWeight"] == 0.25
+    assert fields["criticLambda"] == 0.92
+    assert fields["criticRelativeLossWeight"] == 0.5
     assert fields["maxGradNorm"] == 3.0 and fields["criticMaxGradNorm"] == 1.5
     assert fields["criticTrunkGradScale"] == 0.5
     assert fields["betweenCombatEntropyWeight"] == 0.006
@@ -398,9 +399,6 @@ def test_evaluation_avoids_training_seed_namespace() -> None:
     ({"historyWidth": 31, "historyHeads": 2}, "historyWidth"),
     ({"critic": True}, "critic must be an object"),
     ({"critic": {"layers": -1}}, "layers"),
-    ({"critic": {"hlGaussSigmaRatio": 0}}, "hlGaussSigmaRatio"),
-    ({"critic": {"hlGaussSigmaRatio": True}}, "hlGaussSigmaRatio"),
-    ({"critic": {"hlGaussSigmaRatio": float("nan")}}, "hlGaussSigmaRatio"),
     ({"critic": {"readoutHiddenWidth": 0}}, "readoutHiddenWidth"),
 ])
 def test_model_rejects_invalid_critic_or_model_dimensions(override: JSONObject, error: str) -> None:
@@ -426,16 +424,13 @@ def test_training_rejects_invalid_optimizer_settings(override: JSONObject, error
         TrainingConfig.from_json({**fields, **override})
 
 
-def test_model_config_validates_logit_softcap_and_critic_bins() -> None:
-    cfg = ModelConfig.from_json({**_MODEL_FIELDS, "logitSoftcap": 15.0, "critic": {"bins": 31}})
+def test_model_config_validates_logit_softcap() -> None:
+    cfg = ModelConfig.from_json({**_MODEL_FIELDS, "logitSoftcap": 15.0})
     assert cfg.logit_softcap == 15.0
-    assert cfg.critic.bins == 31
     assert cfg.to_json()["logitSoftcap"] == 15.0
-    assert cfg.to_json()["critic"] == {"layers": 4, "bins": 31, "hlGaussSigmaRatio": 1.25}
+    assert cfg.to_json()["critic"] == {"layers": 1}
     with pytest.raises(ValueError, match="logitSoftcap"):
         ModelConfig.from_json({**_MODEL_FIELDS, "logitSoftcap": 0})
-    with pytest.raises(ValueError, match="bins"):
-        ModelConfig.from_json({**_MODEL_FIELDS, "critic": {"bins": 1}})
 
 
 def test_model_config_validates_and_round_trips_character_experts() -> None:

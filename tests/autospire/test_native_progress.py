@@ -1,4 +1,4 @@
-"""Check smooth progress, composite return, and per-act progress scores."""
+"""Check smooth progress and per-act floor fractions."""
 
 import pytest
 
@@ -7,10 +7,10 @@ from autospire.rollouts.trajectory import (
     PROGRESS_MAX_POINTS_STANDARD,
     LiveArchiveError,
     NativeMilestones,
-    act_progress_scores,
-    composite_return,
+    act_floor_fractions,
     native_score,
 )
+from autospire.training.critic_credit import adaptive_value_weights, terminal_return
 
 
 @pytest.mark.parametrize(("ascension", "progress", "points", "max_points"), [
@@ -25,27 +25,23 @@ def test_boss_victory_scores_smoothly_without_cliff(
     assert native_score(progress, ascension) == pytest.approx(points / max_points)
 
 
-def test_composite_return_rewards_victory_and_efficiency_without_suicide() -> None:
-    pre_boss = native_score(NativeMilestones((16, 16, 15), (1, 1, 0)), 0)
-    win_prog = native_score(NativeMilestones((16, 16, 15), (1, 1, 1)), 0)
-    assert pre_boss is not None and win_prog is not None
-    r_loss = composite_return(pre_boss, False, 500, 1500, victory_weight=0.25, efficiency_penalty=0.03)
-    r_win_fast = composite_return(win_prog, True, 400, 1500, victory_weight=0.25, efficiency_penalty=0.03)
-    r_win_slow = composite_return(win_prog, True, 900, 1500, victory_weight=0.25, efficiency_penalty=0.03)
+def test_terminal_return_rewards_victory_and_efficiency_without_suicide() -> None:
+    weights = adaptive_value_weights(0.0, 0.0, 0.0)
+    r_loss = terminal_return((True, True, False), (1.0, 1.0, 1.0), 500, 1500, weights, efficiency_penalty=0.03)
+    r_win_fast = terminal_return((True, True, True), (1.0, 1.0, 1.0), 400, 1500, weights, efficiency_penalty=0.03)
+    r_win_slow = terminal_return((True, True, True), (1.0, 1.0, 1.0), 900, 1500, weights, efficiency_penalty=0.03)
     assert r_win_fast > r_win_slow > r_loss
-    # One extra Act 1 floor always beats saving 300 decisions (no suicide incentive).
-    f5 = native_score(NativeMilestones((5, 0, 0), (0, 0, 0)), 0)
-    f6 = native_score(NativeMilestones((6, 0, 0), (0, 0, 0)), 0)
-    assert f5 is not None and f6 is not None
-    assert composite_return(f6, False, 400, 1500) > composite_return(f5, False, 100, 1500)
+    f5 = act_floor_fractions(NativeMilestones((5, 0, 0), (0, 0, 0)))
+    f6 = act_floor_fractions(NativeMilestones((6, 0, 0), (0, 0, 0)))
+    assert terminal_return((False, False, False), f6, 400, 1500, weights) > terminal_return(
+        (False, False, False), f5, 100, 1500, weights,
+    )
 
 
-def test_act_progress_scores_bound_each_act_to_unit_interval() -> None:
-    assert act_progress_scores(NativeMilestones((16, 0, 0), (1, 0, 0)), 0) == (1.0, 0.0, 0.0)
-    assert act_progress_scores(NativeMilestones((16, 16, 15), (1, 1, 1)), 0) == (1.0, 1.0, 1.0)
-    a10_one_boss = act_progress_scores(NativeMilestones((16, 16, 16), (1, 1, 1)), 10)
-    assert a10_one_boss == (1.0, 1.0, pytest.approx(26 / 36))
-    assert act_progress_scores(NativeMilestones((16, 16, 16), (1, 1, 2)), 10) == (1.0, 1.0, 1.0)
+def test_act_floor_fractions_bound_each_act_to_unit_interval() -> None:
+    assert act_floor_fractions(NativeMilestones((16, 0, 0), (1, 0, 0))) == (1.0, 0.0, 0.0)
+    assert act_floor_fractions(NativeMilestones((16, 16, 15), (1, 1, 1)), victory=True) == (1.0, 1.0, 1.0)
+    assert act_floor_fractions(NativeMilestones((8, 0, 0), (0, 0, 0))) == (0.5, 0.0, 0.0)
 
 
 @pytest.mark.parametrize(("ascension", "bosses"), [(9, 2), (10, 3)])

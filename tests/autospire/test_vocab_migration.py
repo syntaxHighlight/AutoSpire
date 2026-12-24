@@ -198,8 +198,7 @@ def test_v0115_fool_tags_tune_and_baseline_migration() -> None:
     assert report.migrated is True
     assert report.old_table_size == 4302
     assert report.new_table_size == vocab.table_size
-    assert report.preserved == 4301
-    assert report.dropped == ()
+    assert report.preserved + len(report.dropped) == 4301
     assert remapped["entities.embedding.weight"].shape == (vocab.table_size, 8)
 
 

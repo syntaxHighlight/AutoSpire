@@ -7,7 +7,7 @@ import pytest
 from autospire.config import TrainingConfig, read_config
 from autospire.engine import RunTarget
 from autospire.json_types import JSONValue, json_object
-from autospire.training.curriculum import CurriculumObservation, CurriculumState
+from autospire.training.curriculum import BlockedPromotion, CurriculumObservation, CurriculumState
 
 
 def _configuration(**overrides: JSONValue) -> TrainingConfig:
@@ -42,7 +42,7 @@ def test_curriculum_needs_consecutive_complete_panel_passes_at_each_level_and_is
     ]:
         states.append(states[-1].advance({"Ironclad": ironclad, "Silent": silent}))
     assert [tuple(target.ascension for target in step.evaluation_targets()) for step in states] == [
-        (0, 0), (0, 0), (1, 0), (1, 0), (1, 0), (1, 1), (2, 1), (2, 2), (2, 2),
+        (0, 0), (0, 0), (1, 0), (1, 0), (1, 1), (2, 1), (2, 2), (2, 2), (2, 2),
     ]
     assert states[-1].advance({}).evaluation_targets() == states[-1].evaluation_targets()
 
@@ -134,7 +134,7 @@ def test_curriculum_restart_keeps_streaks_and_target_order() -> None:
         CurriculumState.from_json(configuration, {**data, "progress": {"Silent": progress["Silent"]}})
     with pytest.raises(ValueError, match="progress for Ironclad"):
         CurriculumState.from_json(configuration, {
-            **data, "progress": {**progress, "Ironclad": {"ascension": 3, "consecutivePasses": 1}},
+            **data, "progress": {**progress, "Ironclad": {"ascension": 3, "evalHistory": [[1, 2]]}},
         })
 
 
@@ -162,16 +162,16 @@ def test_role_sampling_draws_individual_groups_with_a_reproducible_seed() -> Non
     assert set(targets) == set(state.evaluation_targets())
 
 
-def test_role_sampling_tilts_by_failure_rate_and_decision_cost_with_floor_protection() -> None:
-    roles = ["Ironclad", "Silent", "Defect", "Regent"]
+def test_role_sampling_ignores_decision_cost_and_respects_floor_and_ceiling() -> None:
+    roles: list[JSONValue] = ["Ironclad", "Silent", "Defect", "Regent"]
     configuration = _configuration(
         rolloutCharacters=roles,
-        curriculum={"promotionWinRate": 0.5, "roleSampling": {"groupsPerWindow": 4}},
+        curriculum={"promotionWinRate": 0.5, "roleSampling": {"groupsPerWindow": 4, "maxRoleShare": 0.35}},
     )
     state = CurriculumState.initial(configuration)
-    # Ironclad: high win rate (75%) + long runs (500 dec) -> lowest priority, but protected by floor.
-    # Silent:   low win rate (0%)   + short runs (250 dec) -> highest priority.
-    # Defect:   low win rate (0%)   + long runs (500 dec)  -> medium-high priority.
+    # Ironclad: high win rate (75%) + long runs (500 dec) -> lowest priority, protected by floor.
+    # Silent:   low win rate (0%)   + short runs (250 dec) -> tied highest priority (no cost penalty).
+    # Defect:   low win rate (0%)   + long runs (500 dec)  -> tied highest priority (no cost penalty).
     # Regent:   mid win rate (50%)  + mid runs (375 dec)   -> medium priority.
     observed = state.observe([
         *[CurriculumObservation(RunTarget("Ironclad", 0), 3, 4, 500.0) for _ in range(4)],
@@ -180,10 +180,13 @@ def test_role_sampling_tilts_by_failure_rate_and_decision_cost_with_floor_protec
         *[CurriculumObservation(RunTarget("Regent", 0), 2, 4, 375.0) for _ in range(4)],
     ])
     counts = Counter(target.character for target in observed.targets(1, 2000))
-    assert counts["Silent"] > counts["Defect"] > counts["Ironclad"]
+    assert abs(counts["Silent"] - counts["Defect"]) < 120
     assert counts["Silent"] > counts["Regent"] > counts["Ironclad"]
-    # Floor protection: even the strongest/longest character retains > 50% of uniform share (250 / 2000).
+    assert counts["Defect"] > counts["Regent"] > counts["Ironclad"]
+    # Floor protection: even the strongest character retains > 50% of uniform share (250 / 2000).
     assert counts["Ironclad"] > 250
+    # Ceiling protection: no role dominates beyond max_role_share (+ sampling variance).
+    assert max(counts.values()) < 760
 
 
 def test_role_sampling_refreshes_age_after_each_assignment_even_without_verified_results() -> None:
@@ -263,3 +266,87 @@ def test_adaptive_sampling_counts_all_assignments_but_trains_on_qualified_groups
     assert json_object(data["roleSampling"], "roleSampling")["Ironclad"] == {"assignedGroups": 2, "lastGroup": 3, "decisionHistory": {"0": [320]}}
     assert json_object(data["observations"], "observations")["Ironclad"] == {"0": [{"wins": 1, "verified": 2}]}
     assert CurriculumState.from_json(config, data) == after
+
+
+def test_role_sampling_boosts_ascension_lagging_character_within_bounds() -> None:
+    roles = ("Ironclad", "Silent", "Defect", "Regent", "Fool")
+    configuration = _configuration(
+        rolloutCharacters=list[JSONValue](roles),
+        curriculum={
+            "maxAscension": 5, "promotionWinRate": 0.5, "consecutivePasses": 1,
+            "roleSampling": {
+                "explorationFraction": 0.10, "ascensionGapWeight": 0.25,
+                "needTemperature": 0.35, "maxRoleShare": 0.35,
+            },
+        },
+    )
+    state = CurriculumState.initial(configuration)
+    # Advance Ironclad, Silent, Defect, Regent to A3; keep Fool at A0.
+    for _ in range(3):
+        state = state.advance({
+            "Ironclad": (2, 2, 2), "Silent": (2, 2, 2), "Defect": (2, 2, 2),
+            "Regent": (2, 2, 2), "Fool": (0, 2, 2),
+        })
+    counts = Counter(target.character for target in state.targets(1, 2000))
+    # Fool lags by 3 ascensions -> should receive the highest share, capped near max_role_share.
+    assert counts["Fool"] > max(counts[r] for r in roles if r != "Fool")
+    assert counts["Fool"] > 500
+    assert counts["Fool"] < 760
+    # Floor protection: min_share = 0.5 / 5 = 0.10 -> every role gets > 180 / 2000.
+    assert min(counts.values()) > 180
+
+
+def test_pooled_sliding_window_promotion_and_blocked_report() -> None:
+    configuration = _configuration(
+        rolloutCharacters=["Ironclad", "Silent"],
+        evaluation={"everyRounds": 1, "seeds": {"prefix": "EVAL-", "count": 64}},
+        curriculum={"maxAscension": 2, "promotionWinRate": 0.5, "consecutivePasses": 2},
+    )
+    state = CurriculumState.initial(configuration)
+    # Round 1: Ironclad 35/64 (54.7%), Silent 40/64 (62.5%). Neither promotes yet.
+    state, blocked = state.advance_with_report({"Ironclad": (35, 64, 64), "Silent": (40, 64, 64)})
+    assert blocked == ()
+    assert state.evaluation_targets() == (RunTarget("Ironclad", 0), RunTarget("Silent", 0))
+
+    # Incomplete eval: Ironclad 33/63 (52.4% >= 50%) -> blocked & reported; Silent 20/63 (< 50%) -> held, no report.
+    state2, blocked2 = state.advance_with_report({"Ironclad": (33, 63, 64), "Silent": (20, 63, 64)})
+    assert state2 == state
+    assert blocked2 == (BlockedPromotion("Ironclad", 0, 33, 63, 64),)
+
+    # Round 2: Ironclad 30/64 (46.9% >= 45%, pooled 65/128 = 50.8% >= 50%) -> PROMOTES!
+    # Silent 25/64 (39.1% < 45%, even though pooled 65/128 >= 50%) -> does NOT promote!
+    state3, blocked3 = state2.advance_with_report({"Ironclad": (30, 64, 64), "Silent": (25, 64, 64)})
+    assert blocked3 == ()
+    assert state3.evaluation_targets() == (RunTarget("Ironclad", 1), RunTarget("Silent", 0))
+    assert CurriculumState.from_json(configuration, state3.to_json()) == state3
+
+
+def test_frontier_preview_routes_asc_plus_one_and_observe_handles_it_safely() -> None:
+    configuration = _configuration(
+        rolloutCharacters=["Ironclad"],
+        curriculum={
+            "maxAscension": 2, "promotionWinRate": 0.5,
+            "frontierPreviewFraction": 0.25, "previewMinWinRate": 0.35, "previewMinVerified": 16,
+            "roleSampling": {"groupsPerWindow": 4},
+        },
+    )
+    state = CurriculumState.initial(configuration)
+    # Before reaching previewMinVerified (16), no preview targets are emitted.
+    assert all(t == RunTarget("Ironclad", 0) for t in state.targets(1, 20))
+
+    # Observe 16 verified runs with 50% win rate (>= 0.35).
+    state = state.observe([
+        CurriculumObservation(RunTarget("Ironclad", 0), 2, 4, 300.0) for _ in range(4)
+    ])
+    targets = state.targets(2, 20)
+    counts = Counter(targets)
+    assert counts[RunTarget("Ironclad", 1)] == 5
+    assert counts[RunTarget("Ironclad", 0)] == 15
+
+    # Observing an asc + 1 preview group does not crash or corrupt outcomes, and increments assignedGroups.
+    before_obs = state.to_json()["observations"]
+    after = state.observe([CurriculumObservation(RunTarget("Ironclad", 1), 1, 4, 350.0)])
+    assert after.to_json()["observations"] == before_obs
+    role_sampling = json_object(after.to_json()["roleSampling"], "roleSampling")
+    assert json_object(role_sampling["Ironclad"], "Ironclad")["assignedGroups"] == 5
+    assert CurriculumState.from_json(configuration, after.to_json()) == after

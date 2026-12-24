@@ -17,12 +17,12 @@ from autospire.config import (
     real,
 )
 from autospire.critic_inputs import CriticInputs
-from autospire.json_types import JSONObject
+from autospire.json_types import JSONObject, json_object
+from autospire.training.adaptive_entropy import AdaptiveEntropyConfig
 from autospire.training.critic_credit import (
     CriticCreditStep,
-    act_remaining_targets,
-    mc_targets,
-    post_battle_hp_targets,
+    ValueWeights,
+    adaptive_value_weights,
 )
 
 _FLOAT32_MAX = torch.finfo(torch.float32).max
@@ -31,15 +31,13 @@ type TrainingLossRequest[Step] = tuple[Sequence[Step], tuple[int, ...], tuple[bo
 
 
 class TrainingBatchLosses[Array](NamedTuple):
-    """Request-ordered policy columns, successor errors and optional Critic bin logits."""
+    """Request-ordered policy columns, successor errors and optional Critic logits."""
 
     log_probs: Array
     differences: Array
     entropies: Array
     critic_logits: Array | None = None
-    critic_act_logits: Array | None = None
-    critic_hp_logits: Array | None = None
-    critic_victory_logits: Array | None = None
+    choice_counts: Array | None = None
 
 
 class RLOOError(ValueError):
@@ -79,20 +77,27 @@ class RLOOOptions:
     difference_weight: float = 0.0
     behavior_log_probability_tolerance: float = 1e-4
     critic_value_weight: float = 1.0
-    critic_aux_weight: float = 0.25
+    critic_lambda: float = 0.92
+    critic_relative_loss_weight: float = 0.5
     combat_lambda: float = 0.95
+    beta_decay_progress: float = 0.65
+    floor_anneal_threshold: float = 0.45
+    combat_policy_weight: float = 0.65
+    between_combat_policy_weight: float = 0.35
     max_grad_norm: float | None = DEFAULT_MAX_GRAD_NORM
     critic_max_grad_norm: float = DEFAULT_CRITIC_MAX_GRAD_NORM
     critic_trunk_grad_scale: float = DEFAULT_CRITIC_TRUNK_GRAD_SCALE
     scene_encoder_ema_decay: float = 0.98
     difference_grad_cap: float | None = 0.2
+    difference_anneal_start_round: int | None = None
+    difference_anneal_end_round: int | None = None
     advantage_norm_floor: float | None = None
     combat_entropy_weight: float = 0.0
     between_combat_entropy_weight: float = 0.0
+    adaptive_entropy: AdaptiveEntropyConfig | None = None
     ppo_clip_eps: float = 0.2
     ppo_epochs: int = 1
     target_kl: float | None = None
-    victory_weight: float = 0.25
     efficiency_penalty: float = 0.03
 
     def __post_init__(self) -> None:
@@ -100,15 +105,32 @@ class RLOOOptions:
             raise RLOOError("Scene encoder EMA decay must be in [0, 1)")
         if any(not isfinite(value) or not 0 <= value <= _FLOAT32_MAX for value in (
             self.difference_weight, self.behavior_log_probability_tolerance, self.critic_value_weight,
-            self.critic_aux_weight, self.combat_entropy_weight, self.between_combat_entropy_weight,
+            self.critic_relative_loss_weight, self.combat_entropy_weight, self.between_combat_entropy_weight,
+            self.combat_policy_weight, self.between_combat_policy_weight,
         )):
             raise RLOOError("Invalid RLOO loss, entropy, or behavior tolerance")
         if self.critic_value_weight <= 0:
             raise RLOOError("criticValueWeight must be positive")
+        if self.combat_policy_weight + self.between_combat_policy_weight <= 0:
+            raise RLOOError("combatPolicyWeight + betweenCombatPolicyWeight must be positive")
+        if not 0 <= self.critic_lambda <= 1:
+            raise RLOOError("criticLambda must be in [0, 1]")
+        if not isfinite(self.beta_decay_progress) or not 0.0 <= self.beta_decay_progress <= 1.0:
+            raise RLOOError("betaDecayProgress must be in [0, 1]")
+        if not isfinite(self.floor_anneal_threshold) or not 0.0 <= self.floor_anneal_threshold <= 1.0:
+            raise RLOOError("floorAnnealThreshold must be in [0, 1]")
         if self.difference_grad_cap is not None and (
             not isfinite(self.difference_grad_cap) or not 0 <= self.difference_grad_cap <= _FLOAT32_MAX
         ):
             raise RLOOError("differenceGradCap must be finite and nonnegative")
+        if (self.difference_anneal_start_round is None) != (self.difference_anneal_end_round is None):
+            raise RLOOError("differenceAnnealStartRound and differenceAnnealEndRound must both be set or both omitted")
+        if (
+            self.difference_anneal_start_round is not None
+            and self.difference_anneal_end_round is not None
+            and (self.difference_anneal_start_round < 0 or self.difference_anneal_end_round < self.difference_anneal_start_round)
+        ):
+            raise RLOOError("differenceAnnealEndRound must be >= differenceAnnealStartRound >= 0")
         if not 0 <= self.combat_lambda <= 1:
             raise RLOOError("combatLambda must be in [0, 1]")
         if self.max_grad_norm is not None and (not isfinite(self.max_grad_norm) or self.max_grad_norm <= 0):
@@ -127,8 +149,6 @@ class RLOOOptions:
             raise RLOOError("ppoEpochs must be an integer >= 1")
         if self.target_kl is not None and (not isfinite(self.target_kl) or self.target_kl <= 0):
             raise RLOOError("targetKl must be positive and finite")
-        if not isfinite(self.victory_weight) or not 0.0 <= self.victory_weight <= 1.0:
-            raise RLOOError("victoryWeight must be in [0, 1]")
         if not isfinite(self.efficiency_penalty) or not 0.0 <= self.efficiency_penalty <= 0.2:
             raise RLOOError("efficiencyPenalty must be in [0, 0.2]")
 
@@ -142,41 +162,64 @@ class RLOOOptions:
 
     @classmethod
     def from_config(cls, fields: JSONObject) -> RLOOOptions:
+        raw_ae = fields.get("adaptiveEntropy")
+        adaptive_entropy = (
+            AdaptiveEntropyConfig.from_json(json_object(raw_ae, "adaptiveEntropy"))
+            if raw_ae is not None
+            else None
+        )
+        start_round = (
+            integer(fields, "differenceAnnealStartRound", minimum=0)
+            if fields.get("differenceAnnealStartRound") is not None
+            else None
+        )
+        end_round = (
+            integer(fields, "differenceAnnealEndRound", minimum=0)
+            if fields.get("differenceAnnealEndRound") is not None
+            else None
+        )
         return cls(
             difference_weight=real(fields, "differenceWeight", 0.0),
             behavior_log_probability_tolerance=real(fields, "behaviorLogProbabilityTolerance"),
             critic_value_weight=real(fields, "criticValueWeight", 1.0),
-            critic_aux_weight=real(fields, "criticAuxWeight", 0.25),
+            critic_lambda=real(fields, "criticLambda", 0.92),
+            critic_relative_loss_weight=real(fields, "criticRelativeLossWeight", 0.5),
             combat_lambda=real(fields, "combatLambda", 0.95),
+            beta_decay_progress=real(fields, "betaDecayProgress", 0.65),
+            floor_anneal_threshold=real(fields, "floorAnnealThreshold", 0.45),
+            combat_policy_weight=real(fields, "combatPolicyWeight", 0.65),
+            between_combat_policy_weight=real(fields, "betweenCombatPolicyWeight", 0.35),
             max_grad_norm=real(fields, "maxGradNorm", DEFAULT_MAX_GRAD_NORM),
             critic_max_grad_norm=real(fields, "criticMaxGradNorm", DEFAULT_CRITIC_MAX_GRAD_NORM),
             critic_trunk_grad_scale=real(fields, "criticTrunkGradScale", DEFAULT_CRITIC_TRUNK_GRAD_SCALE),
             scene_encoder_ema_decay=real(fields, "sceneEncoderEmaDecay", 0.98),
             difference_grad_cap=real(fields, "differenceGradCap", 0.2),
+            difference_anneal_start_round=start_round,
+            difference_anneal_end_round=end_round,
             advantage_norm_floor=(real(fields, "advantageNormFloor")
                                   if fields.get("advantageNormFloor") is not None else None),
             combat_entropy_weight=real(fields, "combatEntropyWeight", 0.0),
             between_combat_entropy_weight=real(fields, "betweenCombatEntropyWeight", 0.0),
+            adaptive_entropy=adaptive_entropy,
             ppo_clip_eps=real(fields, "ppoClipEps", 0.2),
             ppo_epochs=integer(fields, "ppoEpochs", 1, minimum=1),
             target_kl=real(fields, "targetKl") if fields.get("targetKl") is not None else None,
-            victory_weight=real(fields, "victoryWeight", 0.25),
             efficiency_penalty=real(fields, "efficiencyPenalty", 0.03),
         )
 
 
 @dataclass(frozen=True, slots=True)
 class Rollout[Step: RLOOStep]:
-    """One complete run with its observed terminal progress."""
+    """One complete run with its observed terminal return."""
 
     steps: Sequence[Step]
     reward: float
     behavior_log_probabilities: Sequence[float]
     critic_inputs: Sequence[CriticInputs | None] | None = None
     critic_credit: Sequence[CriticCreditStep] | None = None
-    final_act_progress: tuple[float, float, float] | None = None
-    terminal_hp_fraction: float | None = None
-    progress_score: float | None = None
+    boss_cleared: tuple[bool, bool, bool] | None = None
+    final_floor_fractions: tuple[float, float, float] | None = None
+    value_weights: ValueWeights | None = None
     victory: bool = False
     character: str | None = None
 
@@ -210,9 +253,13 @@ class RLOOMetrics:
     critic_between_combat_value_loss: float | None = None
     critic_between_combat_explained_variance: float | None = None
     critic_between_combat_decisions: int = 0
-    critic_act_value_loss: float | None = None
-    critic_hp_loss: float | None = None
-    critic_victory_loss: float | None = None
+    critic_q1_loss: float | None = None
+    critic_q2_loss: float | None = None
+    critic_q3_loss: float | None = None
+    critic_rel_loss: float | None = None
+    critic_q1_ev: float | None = None
+    critic_q2_ev: float | None = None
+    critic_q3_ev: float | None = None
     actor_gradient_norm: float | None = None
     actor_gradient_clip_scale: float | None = None
     critic_gradient_norm: float | None = None
@@ -222,8 +269,13 @@ class RLOOMetrics:
     difference_grad_conflict_fraction: float | None = None
     difference_grad_raw_ratio: float | None = None
     difference_grad_effective_ratio: float | None = None
+    effective_difference_weight: float | None = None
     combat_entropy: float | None = None
     between_combat_entropy: float | None = None
+    combat_normalized_entropy: float | None = None
+    between_combat_normalized_entropy: float | None = None
+    combat_entropy_alpha: float | None = None
+    between_combat_entropy_alpha: float | None = None
     combat_mean_prob: float | None = None
     between_combat_mean_prob: float | None = None
     approx_kl: float | None = None
@@ -265,6 +317,13 @@ class RLOOMetrics:
             "critic_between_combat_value_loss": self.critic_between_combat_value_loss,
             "critic_between_combat_explained_variance": self.critic_between_combat_explained_variance,
             "critic_between_combat_decisions": self.critic_between_combat_decisions,
+            "critic_q1_loss": self.critic_q1_loss,
+            "critic_q2_loss": self.critic_q2_loss,
+            "critic_q3_loss": self.critic_q3_loss,
+            "critic_rel_loss": self.critic_rel_loss,
+            "critic_q1_ev": self.critic_q1_ev,
+            "critic_q2_ev": self.critic_q2_ev,
+            "critic_q3_ev": self.critic_q3_ev,
             "actor_gradient_norm": self.actor_gradient_norm,
             "actor_gradient_clip_scale": self.actor_gradient_clip_scale,
             "critic_gradient_norm": self.critic_gradient_norm,
@@ -273,16 +332,18 @@ class RLOOMetrics:
             "difference_grad_conflict_fraction": self.difference_grad_conflict_fraction,
             "difference_grad_raw_ratio": self.difference_grad_raw_ratio,
             "difference_grad_effective_ratio": self.difference_grad_effective_ratio,
+            "effective_difference_weight": self.effective_difference_weight,
             "combat_entropy": self.combat_entropy,
             "between_combat_entropy": self.between_combat_entropy,
+            "combat_normalized_entropy": self.combat_normalized_entropy,
+            "between_combat_normalized_entropy": self.between_combat_normalized_entropy,
+            "combat_entropy_alpha": self.combat_entropy_alpha,
+            "between_combat_entropy_alpha": self.between_combat_entropy_alpha,
             "combat_mean_prob": self.combat_mean_prob,
             "between_combat_mean_prob": self.between_combat_mean_prob,
             "credit_diagnostics": self.credit_diagnostics,
         }
         for key, value in (
-            ("critic_act_value_loss", self.critic_act_value_loss),
-            ("critic_hp_loss", self.critic_hp_loss),
-            ("critic_victory_loss", self.critic_victory_loss),
             ("approx_kl", self.approx_kl),
             ("clip_fraction", self.clip_fraction),
         ):
@@ -315,11 +376,11 @@ def group_advantages(rewards: Sequence[float]) -> tuple[float, ...]:
 class CriticEpisodeData:
     inputs: tuple[CriticInputs, ...]
     credit: Sequence[CriticCreditStep]
-    score: float
-    mc_targets: tuple[float, ...]
-    act_targets: tuple[float, ...] | None = None
-    hp_targets: tuple[float | None, ...] | None = None
-    victory_target: float = 0.0
+    boss_cleared: tuple[bool, bool, bool]
+    final_floor_fractions: tuple[float, float, float]
+    value_weights: ValueWeights
+    terminal_y: float
+    mean_other_y: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -384,17 +445,30 @@ def prepare_episodes[Step: RLOOStep](
                 inputs = tuple(value for value in run.critic_inputs if value is not None)
                 if len(inputs) != len(run.steps) or len(run.critic_inputs) != len(inputs) or len(run.critic_credit) != len(inputs):
                     raise RLOOError("Critic rollout data must match every settled step")
-                act_tgts = (
-                    act_remaining_targets(run.critic_credit, run.final_act_progress)
-                    if run.final_act_progress is not None else None
+                boss_cleared = (
+                    run.boss_cleared if run.boss_cleared is not None
+                    else (False, False, bool(run.victory))
                 )
-                hp_tgts = post_battle_hp_targets(run.critic_credit, run.terminal_hp_fraction)
-                if not any(v is not None for v in hp_tgts):
-                    hp_tgts = None
-                progress_for_mc = run.reward if run.progress_score is None else run.progress_score
+                final_floors = (
+                    run.final_floor_fractions if run.final_floor_fractions is not None
+                    else (0.0, 0.0, 1.0 if run.victory else 0.0)
+                )
+                weights = (
+                    run.value_weights if run.value_weights is not None
+                    else adaptive_value_weights(
+                        0.0, 0.0, 0.0, floor_anneal_threshold=options.floor_anneal_threshold,
+                    )
+                )
+                terminal_y = float(run.reward)
+                mean_other_y = terminal_y - advantage
                 critic = CriticEpisodeData(
-                    inputs, run.critic_credit, progress_for_mc, mc_targets(run.critic_credit, progress_for_mc),
-                    act_targets=act_tgts, hp_targets=hp_tgts, victory_target=float(run.victory),
+                    inputs=inputs,
+                    credit=run.critic_credit,
+                    boss_cleared=boss_cleared,
+                    final_floor_fractions=final_floors,
+                    value_weights=weights,
+                    terminal_y=terminal_y,
+                    mean_other_y=mean_other_y,
                 )
             # The frozen Critic can assign combat credit even in a tied group.
             # Without Critic phase data, all choices use the combat scales.
@@ -500,8 +574,9 @@ def compute_policy_scales[Step: RLOOStep](
                 between_choices += 1
     total_choices = combat_choices + between_choices
     if combat_choices and between_choices:
-        combat_policy = 0.5 / combat_choices
-        between_policy = 0.5 / between_choices
+        total_weight = options.combat_policy_weight + options.between_combat_policy_weight
+        combat_policy = (options.combat_policy_weight / total_weight) / combat_choices
+        between_policy = (options.between_combat_policy_weight / total_weight) / between_choices
     elif total_choices:
         combat_policy = between_policy = 1.0 / total_choices
     else:

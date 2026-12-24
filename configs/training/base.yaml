@@ -10,9 +10,11 @@ curriculum:
   consecutivePasses: 2
   frontierMinFraction: 0.5
   retentionFraction: 0.25
+  frontierPreviewFraction: 0.10
   roleSampling:
     explorationFraction: 0.25
     groupsPerWindow: 8
+    ascensionGapWeight: 0.20
 
 rolloutBatchSize: 64
 behaviorLogProbabilityTolerance: 0.005
@@ -27,16 +29,30 @@ learningRateSchedule: constant
 warmupUpdates: 32
 
 advantageNormFloor: 0.02
+combatPolicyWeight: 0.65
+betweenCombatPolicyWeight: 0.35
 combatEntropyWeight: 0.0025
 betweenCombatEntropyWeight: 0.006
+adaptiveEntropy:
+  combatTarget: 0.42
+  betweenCombatTarget: 0.35
+  dualLr: 0.05
+  combatMin: 0.0005
+  combatMax: 0.02
+  betweenCombatMin: 0.001
+  betweenCombatMax: 0.05
 
 criticValueWeight: 1.0
-criticAuxWeight: 0.25
+criticLambda: 0.92
+criticRelativeLossWeight: 0.5
 combatLambda: 0.95
-victoryWeight: 0.25
+betaDecayProgress: 0.65
+floorAnnealThreshold: 0.45
 efficiencyPenalty: 0.03
 
 differenceWeight: 1.0
+differenceAnnealStartRound: 512
+differenceAnnealEndRound: 1536
 differenceGradCap: 0.2
 sceneEncoderEmaDecay: 0.98
 

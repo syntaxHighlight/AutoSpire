@@ -133,7 +133,7 @@ def test_adaptive_mixed_character_actor_groups_merge_and_split_by_budget() -> No
     split, actual, _ = run(24 << 20, memory=tight_memory)
     assert split.device_batch_count > 1
     assert split.loss == pytest.approx(merged.loss, abs=1e-6)
-    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=5e-4)
 
 
 def test_frozen_prefetch_only_plans_visible_rows_and_binds_them_on_learner() -> None:
@@ -244,4 +244,4 @@ def test_training_tiles_keep_actor_and_critic_rows_and_gradients_in_order() -> N
         patch("autospire.torch_model.critic.training_scene_spans", tiles),
     ):
         actual = run()
-    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=5e-4)

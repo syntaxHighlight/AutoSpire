@@ -47,7 +47,7 @@ from autospire.rollouts.trajectory import (
     ArchiveOutcome,
     LiveArchiveError,
     NativeMilestones,
-    act_progress_scores,
+    act_floor_fractions,
     native_progress_score,
     native_score,
 )
@@ -82,6 +82,17 @@ class RecipeEpisode:
     critic_credit: tuple[CriticCreditStep, ...] | None = None
     native_trajectory: object | None = field(default=None, repr=False, compare=False)
     terminal_hp_fraction: float | None = None
+
+    @property
+    def victory(self) -> bool:
+        return self.outcome.result == "victory"
+
+    @property
+    def boss_cleared(self) -> tuple[bool, bool, bool]:
+        if self.progress is None:
+            return (False, False, self.victory)
+        b = self.progress.bosses_by_act
+        return (b[0] > 0, b[1] > 0, self.victory)
 
 
 class NativeEpisodeSteps(Sequence[RecipeStep]):
@@ -393,21 +404,21 @@ def materialize_completed_slot(
         if critic_inputs_list is not None:
             critic_inputs_list.append(before_frame.critic(before_rev))
         if critic_credit_list is not None:
-            in_combat, battle_before, act_before, floors_before, bosses_before, hp_fraction_before = credit_meta
+            in_combat, battle_before, act_before, floors_before, bosses_before, _hp_fraction_before = credit_meta
             prog_before = NativeMilestones(
                 (int(floors_before[0]), int(floors_before[1]), int(floors_before[2])),
                 (int(bosses_before[0]), int(bosses_before[1]), int(bosses_before[2])),
             )
             score_before = native_progress_score(prog_before, ascension)
-            act_scores = act_progress_scores(prog_before, ascension)
+            floor_fracs = act_floor_fractions(prog_before)
             act_idx = min(max(int(act_before), 0), 2)
             critic_credit_list.append(CriticCreditStep(
                 score_before,
                 bool(in_combat),
                 int(battle_before),
                 act=act_idx,
-                act_progress_before=act_scores[act_idx],
-                hp_fraction=None if hp_fraction_before is None else float(hp_fraction_before),
+                act_floor_fraction=floor_fracs[act_idx],
+                decisions_so_far=len(critic_credit_list),
             ))
 
     if diagnostic:

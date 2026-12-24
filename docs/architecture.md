@@ -24,7 +24,7 @@ flowchart LR
     end
 
     subgraph Ops["持久化与观测"]
-        S3["本地检查点 / S3 镜像 (autospire-checkpoint-v4)"]
+        S3["本地检查点 / S3 镜像 (autospire-checkpoint-v5)"]
         DASH["Web Dashboard (events.jsonl + ECharts)"]
         LEARNER --> S3
         HK --> DASH
@@ -55,14 +55,14 @@ flowchart TD
     ENC --> SCENE["SceneEncoder (1 层叶子折叠 + 有向关系绑定 + 冷池 Cross-Attention)"]
     SCENE --> TRUNK["Scene Transformer (Pre-RMSNorm + SwiGLU + 角色 MoE)"]
     TRUNK -->|"H + scene_summary"| ACT["ActionHead (2 层 SwiGLU + CrossActionAttention -> FP64 采样)"]
-    TRUNK -->|"H (缩放 0.5 梯度回传)"| CRIT["Privileged HL-Gauss Critic (公开实体 + 特权列 -> 51 桶剩余进度)"]
+    TRUNK -->|"H (缩放 0.5 梯度回传)"| CRIT["Privileged 3-Head Critic (公开实体 + 特权列 -> q1/q2/q3 条件 Boss 通关概率)"]
     TRUNK -->|"H (非对称 PCGrad + cap=0.2)"| SUCC["Independent Thin Successor Block (独立 1 层块 -> EMA 单位 RMS 目标)"]
 ```
 
 - **无状态马尔可夫公开状态**：所有跨房间的确定性公开运行状态（生命、金币、遗物计数、全幕静态地图反向 DP 摘要 `map_summary`、牌组与选择上下文等）直接随每步观察发布，策略无需维护跨步递归状态，天然消除在线采样与离线重算之间的时序偏移。
 - **声明式 `sceneVisibility` 与冷态牌堆池化**：
   - 战斗场景保留手牌、敌人、能力、药水、遗物、充能球与宠物，将 `draw_pile` / `discard_pile` / `exhaust_pile` 折入冷池（每堆 2 个固定摘要槽），默认隐藏 `map_nodes`、永久 `deck` 与 `run_memory`（被当前合法动作引用的实体自动提升为 `hot` token 保留精确行地址）。
-  - 地图旅行场景保留全部可达 `map_nodes`；其余非战斗场景保留永久 `deck`、`noncombatMapDepth`（默认 `2`）跳前方地图节点，并将 `run_memory` 折入冷池（4 个槽位）。
+  - 地图旅行场景保留全部可达 `map_nodes`；其余非战斗场景保留永久 `deck`、`noncombatMapDepth`（默认 `5`）跳前方地图节点，并将 `run_memory` 折入冷池（4 个槽位）；同时支持 Crystal Sphere 原生挖掘交互。
   - 模型配置可通过 `sceneVisibility` 块按需覆盖战斗/非战斗隐藏与冷池分组。
 - **叶子折叠、关系绑定与动作交互**：`effect`、`intent`、`parameter`、`previous_intent` 与战斗 `target_damage` 预览执行 1 层度归一化叶子折叠；11 类关系采用有向、分类型、保序绑定；[`recipe_policy.py`](../src/autospire/torch_model/recipe_policy.py) 主干采用 Pre-RMSNorm + SwiGLU 与后段角色 MoE；动作头读取主干输出 `H` 与单槽 `scene_summary`，经 2 层 SwiGLU 与零初始化残差 `CrossActionAttention` 评分。
 - **独立薄后继块与非对称 PCGrad**：`sceneLayers`（如 `"[A-L] | M"`）将主干与独立 1 层薄后继块隔离，后继目标采用 EMA 场景编码器的无参逐行单位 RMS 归一化输出；在主干出口对后继梯度相对策略梯度施加非对称 PCGrad 与相对范数截断（`differenceGradCap = 0.2`），确保辅助监督绝不反向压制策略更新。
@@ -88,14 +88,14 @@ flowchart TD
   - **局外决策**：采用组内留一法（RLOO），本局终局进度减去同组其余合格局均分；平局时局外优势归零，但战斗步仍保留训练信号。
   - **战斗决策**：在单场战斗内基于「当前进度 + 冻结 Critic 预测剩余进度」计算 GAE（`combatLambda = 0.95`），战斗末步衔接战后紧邻决策预测，真实终局衔接最终分数。
   - **阶段平衡**：战斗与局外优势分别按整轮 RMS 归一化，`balancedByPhase` 为两阶段策略损失各分配 50% 权重，并支持分域精确熵正则与 Lag-1 场景下的 PPO-Clip 代理目标。
-- **特权 HL-Gauss Critic**：仅价值头可读取特权列（真实抽牌序列及升级等级、普通/精英遭遇前缀、确定性敌招推演与合法问号房预览），以真实剩余进度 `clip(终局分数 - 当前进度, 0, 1)` 作为全步 MC 目标，经 51 桶 HL-Gauss 分类交叉熵训练。价值梯度回传至主干时乘以 `0.5`（Critic 头自身保持原尺度），整轮累积后主干/策略/后继按 `3.0`、Critic 头按 `1.5` 分别裁剪。
+- **特权 3 头 Critic 与双时间尺度信用**：仅价值头可读取特权列（真实抽牌序列及升级等级、普通/精英遭遇前缀、确定性敌招推演与合法问号房预览），输出 3 个条件 Boss 通关概率头 $(q_1, q_2, q_3)$，经宏观步 GAE（`criticLambda=0.92`）掩码软 BCE 与组内相对损失 $L_{\text{rel}}$（`criticRelativeLossWeight=0.5`）联合监督。Actor 采用战斗内单场 GAE 与非战斗残差因果基线（`betaDecayProgress=0.65`），配合 SAC 风格自适应目标熵与后继头线性退火短路。价值梯度回传至主干时乘以 `0.5`（Critic 头自身保持原尺度），整轮累积后主干/策略/后继按 `3.0`、Critic 头按 `1.5` 分别裁剪。
 
 ## 6. BF16 / FP32 / FP64 精度边界
 
 | 计算域 | 精度 | 说明 |
 | --- | --- | --- |
 | 层间残差、重型线性投影、Actor 整图、EMA 教师、`VisibleRound` 缓存 | **BF16** | CUDA 默认加速路径，降低显存带宽压力；更新成功后从 FP32 主权重刷新副本（副本不落盘） |
-| 主权重、优化器状态（Muon + AdamW）、RMSNorm、注意力内部累加、主干最终输出、最终 logits、HL-Gauss、损失与 PCGrad 归约 | **FP32** | 保证数值稳定与梯度投影精度；按坐标 FP32 舍入精度判定 PCGrad 可分辨性 |
+| 主权重、优化器状态（Muon + AdamW）、RMSNorm、注意力内部累加、主干最终输出、最终 logits、3 头软 BCE / $L_{\text{rel}}$、损失与 PCGrad 归约 | **FP32** | 保证数值稳定与梯度投影精度；按坐标 FP32 舍入精度判定 PCGrad 可分辨性 |
 | 动作采样累计分布（CDF） | **FP64** | 配合 `log1p` 稳定化归一化，防止强偏好下尾部合法候选因浮点舍入丢失 |
 
 ## 7. 轻量 C# 桥接边界（`tools/sts2-bridge`）

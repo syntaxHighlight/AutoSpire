@@ -77,30 +77,14 @@ def native_progress_score(progress: NativeMilestones, ascension: int = 0) -> flo
     return min(points / max_points, 1.0)
 
 
-def composite_return(
-    progress_score: float,
-    victory: int | bool,
-    decisions: int,
-    decision_budget: int,
-    *,
-    victory_weight: float = 0.25,
-    efficiency_penalty: float = 0.03,
-) -> float:
-    """Combine smooth progress, binary victory bonus, and gentle decision-efficiency factor."""
-    base = (1.0 - victory_weight) * progress_score + victory_weight * float(bool(victory))
-    if efficiency_penalty <= 0.0 or decision_budget <= 0:
-        return base
-    ratio = min(max(decisions, 0) / decision_budget, 1.0)
-    return base * (1.0 - efficiency_penalty * ratio)
-
-
-def act_progress_scores(progress: NativeMilestones, ascension: int = 0) -> tuple[float, float, float]:
-    """Per-act normalized progress in [0, 1] for short-horizon Critic supervision."""
+def act_floor_fractions(
+    progress: NativeMilestones, *, victory: bool = False,
+) -> tuple[float, float, float]:
+    """Per-act normalized floor progress in [0, 1], saturating to 1.0 on boss clear / victory."""
     floors = progress.floors_by_act
     bosses = progress.bosses_by_act
-    act3_max = 36 if ascension == 10 else 25
     return (
-        min((floors[0] + 10 * bosses[0]) / 26, 1.0),
-        min((floors[1] + 10 * bosses[1]) / 26, 1.0),
-        min((floors[2] + 10 * bosses[2]) / act3_max, 1.0),
+        1.0 if bosses[0] > 0 else min(floors[0] / 16.0, 1.0),
+        1.0 if bosses[1] > 0 else min(floors[1] / 16.0, 1.0),
+        1.0 if victory else min(floors[2] / 15.0, 1.0),
     )

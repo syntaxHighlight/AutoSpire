@@ -30,6 +30,8 @@ if TYPE_CHECKING:
 
     from autospire.config import TrainingConfig
     from autospire.json_types import JSONObject
+    from autospire.training.adaptive_entropy import AdaptiveEntropyState
+    from autospire.training.critic_credit import ActClearRates
     from autospire.training.curriculum import CurriculumState
     from autospire.training.optimizing import MoonlightOptimizer
 
@@ -51,6 +53,8 @@ class TrainingState:
     ready: torch.cuda.Event | None
     evaluated_round: int
     evaluation_receipts: JSONObject | None = None
+    act_clear_rates: ActClearRates | None = None
+    adaptive_entropy: AdaptiveEntropyState | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +65,8 @@ class _CheckpointSnapshot:
     curriculum_state: JSONObject | None
     evaluated_round: int
     evaluation_receipts: JSONObject | None
+    act_clear_rates: JSONObject | None
+    adaptive_entropy_state: JSONObject | None
     weights: dict[str, torch.Tensor]
     optimizer_state: dict[str, torch.Tensor]
     write_config: bool
@@ -140,6 +146,8 @@ class CheckpointPublisher:
             curriculum_state=progress,
             evaluated_round=state.evaluated_round,
             evaluation_receipts=state.evaluation_receipts,
+            act_clear_rates=state.act_clear_rates.to_json() if state.act_clear_rates is not None else None,
+            adaptive_entropy_state=state.adaptive_entropy.to_json() if state.adaptive_entropy is not None else None,
             weights=weights,
             optimizer_state=opt_state,
             write_config=self.mirror is None and (completed == 0 or not self._config_synced),
@@ -156,6 +164,8 @@ class CheckpointPublisher:
             optimizer_updates=snapshot.optimizer_updates, curriculum_state=snapshot.curriculum_state,
             online_policy_id=snapshot.online_policy_id, evaluated_round=snapshot.evaluated_round,
             evaluation_receipts=snapshot.evaluation_receipts,
+            act_clear_rates=snapshot.act_clear_rates,
+            adaptive_entropy_state=snapshot.adaptive_entropy_state,
         )
         self._prune_locked(saved, keep_rounds=keep_rounds)
         return saved
@@ -173,6 +183,8 @@ class CheckpointPublisher:
                 self.directory, completed, online_policy_id=version.policy_id,
                 optimizer_updates=version.optimizer_updates, curriculum_state=progress,
                 evaluated_round=state.evaluated_round, evaluation_receipts=state.evaluation_receipts,
+                act_clear_rates=state.act_clear_rates.to_json() if state.act_clear_rates is not None else None,
+                adaptive_entropy_state=state.adaptive_entropy.to_json() if state.adaptive_entropy is not None else None,
             )
         return self._write_snapshot(self._snapshot_state(state), keep_rounds)
 

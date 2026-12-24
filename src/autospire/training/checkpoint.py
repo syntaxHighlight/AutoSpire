@@ -24,7 +24,7 @@ from autospire.json_types import JSONObject, JSONValue, _sync_directory, load_js
 if TYPE_CHECKING:
     from torch import Tensor
 
-_FORMAT = "autospire-checkpoint-v4"
+_FORMAT = "autospire-checkpoint-v5"
 MANIFEST_NAME = _MANIFEST = "checkpoint.json"
 WEIGHTS_NAME = _WEIGHTS = "model.pt"
 OPTIMIZER_NAME = _OPTIMIZER = "optimizer.pt"
@@ -338,6 +338,8 @@ class CheckpointMetadata:
     online_policy_id: str | None = None
     evaluated_round: int = 0
     evaluation_receipts: JSONObject | None = None
+    act_clear_rates: JSONObject | None = None
+    adaptive_entropy_state: JSONObject | None = None
     format: str = _FORMAT
 
 
@@ -498,10 +500,16 @@ def parse_checkpoint_metadata(directory: Path, completed_rounds: int, manifest: 
     if receipts is not None and not isinstance(receipts, dict):
         raise malformed()
     _validate_receipts(receipts, completed_rounds, evaluated_round, online_policy_id)
+    act_clear_rates = manifest.get("actClearRates")
+    if act_clear_rates is not None and not isinstance(act_clear_rates, dict):
+        raise malformed()
+    adaptive_entropy_state = manifest.get("adaptiveEntropyState")
+    if adaptive_entropy_state is not None and not isinstance(adaptive_entropy_state, dict):
+        raise malformed()
     return CheckpointMetadata(
         directory, completed_rounds, model_configuration, vocabulary,
         optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, receipts,
-        format=fmt,
+        act_clear_rates=act_clear_rates, adaptive_entropy_state=adaptive_entropy_state, format=fmt,
     )
 
 
@@ -524,6 +532,10 @@ def _manifest(metadata: CheckpointMetadata) -> JSONObject:
         manifest["evaluated_round"] = metadata.evaluated_round
     if metadata.evaluation_receipts is not None:
         manifest["evaluation_receipts"] = metadata.evaluation_receipts
+    if metadata.act_clear_rates is not None:
+        manifest["actClearRates"] = metadata.act_clear_rates
+    if metadata.adaptive_entropy_state is not None:
+        manifest["adaptiveEntropyState"] = metadata.adaptive_entropy_state
     return manifest
 
 
@@ -579,12 +591,18 @@ def update_checkpoint_progress(
     checkpoints_directory: Path, completed_rounds: int, *,
     online_policy_id: str, optimizer_updates: int, curriculum_state: JSONObject | None, evaluated_round: int,
     evaluation_receipts: JSONObject | None = None,
+    act_clear_rates: JSONObject | None = None,
+    adaptive_entropy_state: JSONObject | None = None,
 ) -> CheckpointMetadata:
     """Commit evaluation and curriculum under the experiment lock without rewriting tensors."""
     previous = read_checkpoint_metadata(checkpoints_directory, completed_rounds)
     updated = replace(
         previous, online_policy_id=online_policy_id, optimizer_updates=optimizer_updates,
         curriculum_state=curriculum_state, evaluated_round=evaluated_round, evaluation_receipts=evaluation_receipts,
+        act_clear_rates=act_clear_rates if act_clear_rates is not None else previous.act_clear_rates,
+        adaptive_entropy_state=(
+            adaptive_entropy_state if adaptive_entropy_state is not None else previous.adaptive_entropy_state
+        ),
     )
     publish_progress(previous, updated)
     return updated
@@ -604,6 +622,8 @@ def save_checkpoint(
     online_policy_id: str | None = None,
     evaluated_round: int = 0,
     evaluation_receipts: JSONObject | None = None,
+    act_clear_rates: JSONObject | None = None,
+    adaptive_entropy_state: JSONObject | None = None,
 ) -> CheckpointMetadata:
     """Atomically publish one round directory (tensors first, manifest last) under the experiment lock."""
     directory = _round_directory(checkpoints_directory, completed_rounds)
@@ -620,6 +640,7 @@ def save_checkpoint(
     metadata = CheckpointMetadata(
         directory, completed_rounds, model_configuration, vocabulary,
         optimizer_configuration, optimizer_updates, curriculum_state, online_policy_id, evaluated_round, evaluation_receipts,
+        act_clear_rates=act_clear_rates, adaptive_entropy_state=adaptive_entropy_state,
     )
     checkpoints_directory.mkdir(parents=True, exist_ok=True)
     with stage_checkpoint(directory) as stage:

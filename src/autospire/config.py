@@ -28,9 +28,7 @@ DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
 DEFAULT_ROLLOUT_BATCH_WAIT_MS = 2
 DEFAULT_ROLLOUT_BATCH_WORK_LIMIT = 65_536
 DEFAULT_CRITIC_LAYERS = 4
-DEFAULT_CRITIC_BINS = 51
-DEFAULT_HL_GAUSS_SIGMA_RATIO = 1.25
-DEFAULT_NONCOMBAT_MAP_DEPTH = 2
+DEFAULT_NONCOMBAT_MAP_DEPTH = 5
 MIN_ADAM_EPSILON = float.fromhex("0x1p-126")
 _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 DEFAULT_CHARACTER_EXPERT_CHARACTERS = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
@@ -332,17 +330,10 @@ class CriticConfig:
     layers: int = _codec_field("int", default=DEFAULT_CRITIC_LAYERS, minimum=1)
     readout_hidden_width: int | None = _codec_field("int", default=None, optional=True, minimum=1)
     readout_layers: int = _codec_field("int", default=1, minimum=0, omit_default=True)
-    bins: int = _codec_field("int", default=DEFAULT_CRITIC_BINS, minimum=2, omit_default=True)
-    hl_gauss_sigma_ratio: float = _codec_field("real", default=DEFAULT_HL_GAUSS_SIGMA_RATIO)
 
     def __post_init__(self) -> None:
         if type(self.layers) is not int or self.layers < 1:
             raise ValueError("critic.layers must be an integer of at least 1")
-        if type(self.bins) is not int or self.bins < 2:
-            raise ValueError("critic.bins must be an integer of at least 2")
-        ratio = self.hl_gauss_sigma_ratio
-        if isinstance(ratio, bool) or not isfinite(ratio) or ratio <= 0:
-            raise ValueError("critic.hlGaussSigmaRatio must be a positive finite number")
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> CriticConfig:
@@ -806,10 +797,19 @@ class RolloutBatchConfig:
 class RoleSamplingConfig:
     exploration_fraction: float = _codec_field("real", default=0.25)
     groups_per_window: int = _codec_field("int", default=8, minimum=2)
+    ascension_gap_weight: float = _codec_field("real", default=0.20, minimum=0.0, omit_default=True)
+    need_temperature: float = _codec_field("real", default=0.35, minimum=0.0, omit_default=True)
+    max_role_share: float = _codec_field("real", default=0.35, minimum=0.0, omit_default=True)
 
     def __post_init__(self) -> None:
         if not 0 < self.exploration_fraction <= 1:
             raise ValueError("curriculum.roleSampling.explorationFraction must be in (0, 1]")
+        if self.ascension_gap_weight < 0:
+            raise ValueError("curriculum.roleSampling.ascensionGapWeight must be >= 0")
+        if self.need_temperature <= 0:
+            raise ValueError("curriculum.roleSampling.needTemperature must be positive")
+        if not 0 < self.max_role_share <= 1:
+            raise ValueError("curriculum.roleSampling.maxRoleShare must be in (0, 1]")
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> RoleSamplingConfig:
@@ -829,6 +829,10 @@ class CurriculumConfig:
     role_sampling: RoleSamplingConfig | None = _codec_field(
         "nested", default=None, optional=True, nested_cls=RoleSamplingConfig,
     )
+    promotion_min_eval_win_rate: float | None = _codec_field("real", default=None, optional=True, minimum=0.0)
+    frontier_preview_fraction: float = _codec_field("real", default=0.0, minimum=0.0, omit_default=True)
+    preview_min_win_rate: float = _codec_field("real", default=0.35, minimum=0.0, omit_default=True)
+    preview_min_verified: int = _codec_field("int", default=16, minimum=1, omit_default=True)
 
     def __post_init__(self) -> None:
         if not 0 < self.promotion_win_rate <= 1:
@@ -839,6 +843,14 @@ class CurriculumConfig:
             raise ValueError("curriculum.frontierMinFraction must be in (0, 1)")
         if Fraction(str(self.frontier_min_fraction)) + Fraction(str(self.retention_fraction)) > 1:
             raise ValueError("curriculum.frontierMinFraction and retentionFraction must sum to at most 1")
+        if self.promotion_min_eval_win_rate is not None and not 0 <= self.promotion_min_eval_win_rate <= 1:
+            raise ValueError("curriculum.promotionMinEvalWinRate must be in [0, 1]")
+        if not 0 <= self.frontier_preview_fraction <= 0.5:
+            raise ValueError("curriculum.frontierPreviewFraction must be in [0, 0.5]")
+        if not 0 <= self.preview_min_win_rate <= 1:
+            raise ValueError("curriculum.previewMinWinRate must be in [0, 1]")
+        if type(self.preview_min_verified) is not int or self.preview_min_verified < 1:
+            raise ValueError("curriculum.previewMinVerified must be an integer of at least 1")
 
     @classmethod
     def from_json(cls, fields: JSONObject, initial_ascension: int) -> CurriculumConfig:
@@ -871,10 +883,14 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "learningRate", "criticLearningRateMultiplier", "adamBetas", "adamEpsilon",
     "muonMomentum", "muonNesterov", "muonNsSteps", "weightDecay", "maxGradNorm", "learningRateSchedule",
     "warmupUpdates", "decayUpdates", "minLearningRateRatio", "advantageNormFloor",
-    "combatEntropyWeight", "betweenCombatEntropyWeight", "criticValueWeight", "criticAuxWeight",
-    "combatLambda", "criticMaxGradNorm", "criticTrunkGradScale",
-    "differenceWeight", "differenceGradCap", "sceneEncoderEmaDecay",
-    "ppoClipEps", "ppoEpochs", "targetKl", "victoryWeight", "efficiencyPenalty",
+    "combatPolicyWeight", "betweenCombatPolicyWeight",
+    "combatEntropyWeight", "betweenCombatEntropyWeight", "adaptiveEntropy",
+    "criticValueWeight", "criticLambda", "criticRelativeLossWeight",
+    "combatLambda", "betaDecayProgress", "floorAnnealThreshold",
+    "criticMaxGradNorm", "criticTrunkGradScale",
+    "differenceWeight", "differenceAnnealStartRound", "differenceAnnealEndRound",
+    "differenceGradCap", "sceneEncoderEmaDecay",
+    "ppoClipEps", "ppoEpochs", "targetKl", "efficiencyPenalty",
     "engine", "evaluation",
 })
 

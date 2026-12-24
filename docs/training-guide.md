@@ -18,7 +18,7 @@
 | **Colab G4**（RTX PRO 6000 96G / 48 vCPU） | [`scene-l16-d512-pro6000.yaml`](../configs/models/scene-l16-d512-pro6000.yaml) | `[A-P] \| Q` · `512` · `8` 头（每头 64）· `[I-P]` | `448` / `896` | [`rloo-48x4-g4.yaml`](../configs/training/rloo-48x4-g4.yaml) | `4096` | `192`（`48×4`） | `2` / `0.015` | `192` / `192` | `2 ms` / `131072` | `0.00042` |
 | **RTX PRO 6000 96G**（9950X3D 旗舰） | [`scene-l16-d512-pro6000.yaml`](../configs/models/scene-l16-d512-pro6000.yaml) | `[A-P] \| Q` · `512` · `8` 头（每头 64）· `[I-P]` | `448` / `896` | [`rloo-64x4-pro6000.yaml`](../configs/training/rloo-64x4-pro6000.yaml) | `2560` | `256`（`64×4`） | `2` / `0.015` | `192` / `192` | `2 ms` / `131072` | `0.00040` |
 
-> **说明**：所有模型档位统一使用 `precision: bfloat16`、`noncombatMapDepth: 2`、`logitSoftcap: 15.0` 以及 4 层特权 Critic（`hlGaussSigmaRatio: 1.25`、`readoutLayers: 2`）。
+> **说明**：所有模型档位统一使用 `precision: bfloat16`、`noncombatMapDepth: 5`、`logitSoftcap: 15.0` 以及 4 层特权 3 头 Critic（`readoutLayers: 2`）。
 
 ---
 
@@ -63,12 +63,12 @@
 | --- | --- | --- |
 | `width` / `heads` | `256` / `8`（L4）；`512` / `8`（PRO 6000） | 公共场景 Transformer 特征宽度与注意力头数（推荐每头 64 维以匹配 Triton FlashAttention `BLOCK_D=64`）。 |
 | `sceneLayers` | `"[A-H] \| I"` | 竖线左侧为主干策略层，右侧为独立薄后继预测块；同字母共享权重，两侧不可复用同一字母。 |
-| `precision` | `bfloat16` | 场景主干与嵌入默认计算精度；RMSNorm、注意力累加、最终 logits、HL-Gauss、损失与 PCGrad 归约保持 FP32，主参数与优化器状态保持 FP32。 |
+| `precision` | `bfloat16` | 场景主干与嵌入默认计算精度；RMSNorm、注意力累加、最终 logits、3 头软 BCE / $L_{\text{rel}}$、损失与 PCGrad 归约保持 FP32，主参数与优化器状态保持 FP32。 |
 | `characterExperts` | `layers` / `sharedWidth` / `expertWidth` / `characters` | 指定后半部分层将 FFN 拆分为共享分支（约 1/3）与按角色激活的并行专家分支（约 2/3）。 |
-| `noncombatMapDepth` | `2` | 非战斗场景（商店/篝火/奖励/事件）保留的前方可达地图跳数；`0` 表示隐藏。 |
+| `noncombatMapDepth` | `5` | 非战斗场景（商店/篝火/奖励/事件）保留的前方可达地图跳数；`0` 表示隐藏。 |
 | `sceneVisibility` | 可选块 | 覆盖战斗/非战斗隐藏段与冷池段（`combatHiddenSections`、`noncombatHiddenSections`、`combatColdSections`、`noncombatColdSections`）；默认非战斗将 `run_memory` 折入冷池。 |
 | `logitSoftcap` | `15.0`（默认关闭） | 设为正数 $C$ 后在 `log_softmax` 前施加 $C\tanh(z/C)$，采样与训练对称生效，防止策略过度尖锐。 |
-| `critic` | `layers: 4`、`bins: 51`、`hlGaussSigmaRatio: 1.25`、`readoutLayers: 2` | 特权 Critic 深度、HL-Gauss 分类桶数、高斯核标准差倍率与读出隐藏层数。 |
+| `critic` | `layers: 4`、`readoutLayers: 2` | 特权 3 头条件 Boss 通关概率 Critic 深度与读出隐藏层数。 |
 
 ### 训练配置（`configs/training/base.yaml` 与 `rloo-*.yaml`）
 
@@ -82,7 +82,7 @@
 | `learningRate` / `learningRateSchedule` / `warmupUpdates` / `weightDecay` | 按档位 / `constant` / `32` / `0.01` | Moonlight Muon + 伴随 AdamW 基础学习率、WSD 调度策略、预热步数与解耦权重衰减。 |
 | `criticLearningRateMultiplier` / `maxGradNorm` / `criticMaxGradNorm` / `criticTrunkGradScale` | `2.0` / `3.0` / `1.5` / `0.5` | Critic 学习率倍率、主干/策略梯度裁剪上限、Critic 头独立裁剪上限，以及价值梯度回传主干的缩放系数。 |
 | `advantageNormFloor` / `combatEntropyWeight` / `betweenCombatEntropyWeight` | `0.02` / `0.0025` / `0.006` | 按阶段 RMS 优势归一化下限，以及战斗/局外分域精确熵正则权重。 |
-| `criticValueWeight` / `criticAuxWeight` / `combatLambda` / `victoryWeight` / `efficiencyPenalty` | `1.0` / `0.25` / `0.95` / `0.25` / `0.03` | HL-Gauss 主价值权重、辅助价值权重、战斗内 GAE $\lambda$、通关奖励权重与步数效率惩罚。 |
+| `criticValueWeight` / `criticLambda` / `criticRelativeLossWeight` / `combatLambda` / `betaDecayProgress` / `floorAnnealThreshold` / `efficiencyPenalty` | `1.0` / `0.92` / `0.5` / `0.95` / `0.65` / `0.45` / `0.03` | 3 头软 BCE 价值权重、宏观步 GAE $\lambda$、组内相对损失 $L_{\text{rel}}$ 权重、战斗内 GAE $\lambda$、非战斗因果基线衰减进度、楼层退火阈值与步数效率惩罚；配合 `adaptiveEntropy` 自适应目标熵、`differenceAnnealStartRound/EndRound` 后继退火与课程 v2（`frontierPreviewFraction`、`ascensionGapWeight`）。 |
 | `differenceWeight` / `differenceGradCap` / `sceneEncoderEmaDecay` | `1.0` / `0.2` / `0.98` | 动作条件化后继预测损失权重（`0` 关闭）、主干出口非对称 PCGrad 截断上限与目标编码器 EMA 衰减率。 |
 | `rolloutCharacters` / `curriculum` / `evaluation` | 六角色 / `maxAscension: 10` / 每 `128` 轮 `64` 种子贪心 | 多角色轮转、按留出胜率逐级晋升进阶与角色自适应抽样配置。 |
 
@@ -90,10 +90,10 @@
 
 ## 检查点、存储与跨机恢复
 
-### 检查点格式与校验（`autospire-checkpoint-v4`）
+### 检查点格式与校验（`autospire-checkpoint-v5`）
 
 - **发布时机**：第 0 轮初始化、距上次保存满 10 分钟后的首个完整轮次、评估触发课程晋升、以及正常结束或 `Ctrl+C`（`SIGINT`，等待在途更新完成并以状态码 `130` 退出）时原子发布。本地 `checkpoints/` 仅保留最新一份完整的 `round-N/`。
-- **格式契约**：检查点格式为 `autospire-checkpoint-v4`。`checkpoint.json` 以明文记录模型结构、优化器类型与词表身份。续训阶段仅做版本号校验（`format == "autospire-checkpoint-v4"`），不再对元数据做深层结构 diff；张量加载阶段由 `verify_checkpoint_tensors` 严格校验全局 `optimizer.step`、主权重、完整后继 EMA、AdamW 矩与局部步数、Muon 动量以及所有张量的形状、dtype 与数值有限性（且 AdamW 二阶矩非负）。
+- **格式契约**：检查点格式为 `autospire-checkpoint-v5`。`checkpoint.json` 以明文记录模型结构、优化器类型、词表身份以及 `actClearRates` 和 `adaptiveEntropyState`。续训阶段仅做版本号校验（`format == "autospire-checkpoint-v5"`），不再对元数据做深层结构 diff；张量加载阶段由 `verify_checkpoint_tensors` 严格校验全局 `optimizer.step`、主权重、完整后继 EMA、AdamW 矩与局部步数、Muon 动量以及所有张量的形状、dtype 与数值有限性（且 AdamW 二阶矩非负）。
 - **评估断点续跑**：若评估中途失败或被中断，已完成的角色摘要会随 `evaluation_receipts` 写入清单；恢复后自动校验策略、轮次、角色、进阶、随机数实现与留出种子，仅补齐缺失角色后再推进课程状态。
 
 ### 三类存储参数的区别

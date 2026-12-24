@@ -12,7 +12,7 @@ from autospire.recipes import RecipeAction, RecipeRoutes
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.training._support import memory_active
-from autospire.training.critic_credit import CriticCreditStep, policy_advantages
+from autospire.training.critic_credit import CriticCreditStep, policy_advantages_v2
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
 from autospire.training.rloo import (
     RLOOBehaviorAuditError,
@@ -79,7 +79,6 @@ def _make_group(
             steps, reward, tuple(ep_logps),
             critic_inputs=(private,) * len(ep_actions),
             critic_credit=credit,
-            progress_score=reward,
         ))
     return tuple(group)
 
@@ -97,7 +96,8 @@ def test_rloo_group_advantages_use_raw_leave_one_out_score_deltas() -> None:
 def test_rloo_options_defaults_and_validation() -> None:
     defaults = RLOOOptions()
     assert defaults.critic_value_weight == 1.0
-    assert defaults.critic_aux_weight == 0.25
+    assert defaults.critic_lambda == 0.92
+    assert defaults.critic_relative_loss_weight == 0.5
     assert defaults.max_grad_norm == 3.0
 
     from_cfg = RLOOOptions.from_config({"behaviorLogProbabilityTolerance": 1e-4})
@@ -176,9 +176,11 @@ def test_tied_group_still_trains_critic_and_gae_combat_credit() -> None:
     assert metrics.critic_decisions == 4
     assert optimizer.step_count == 1
 
-    # Pure noncombat ties produce zero policy advantage for all steps.
+    # Pure noncombat with Bayes-optimal V(s) = Y produces zero policy advantage for all steps.
     steps = (CriticCreditStep(0.0, False, 0), CriticCreditStep(0.1, False, 0))
-    assert policy_advantages(steps, (0.5, 0.4), score=0.5, combat_lambda=0.95, rloo_advantage=0.0) == (0.0, 0.0)
+    assert policy_advantages_v2(
+        steps, (0.5, 0.5), terminal_y=0.5, rloo_advantage=0.0, combat_lambda=0.95,
+    ) == pytest.approx((0.0, 0.0))
 
 
 def test_rloo_audit_rejects_behavior_logp_mismatch_before_publication() -> None:

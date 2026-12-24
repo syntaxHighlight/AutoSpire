@@ -5,7 +5,7 @@ status: accepted
 deciders: [项目维护者]
 ---
 
-# Route B 分域信用分配（局外 RLOO + 战斗 GAE）与特权 HL-Gauss Critic
+# Route B 分域信用分配（非战斗残差因果基线 + 战斗 GAE）与特权 3 头 Critic
 
 ## 状态
 
@@ -22,9 +22,9 @@ deciders: [项目维护者]
    - **局外决策使用 RLOO**：优势为本局终局进度减去同组其余合格局均分；平局时局外优势为零，但战斗步仍参与训练。
    - **战斗内决策使用 GAE**：在同一场战斗内基于「当前进度 + 冻结 Critic 预测剩余进度」递推 GAE（默认 `combatLambda = 0.95`），战斗末步衔接战后紧邻决策预测，真实终局衔接最终分数。
    - **分阶段归一化与平衡**：战斗与局外优势分别按整轮 RMS 归一化，`balancedByPhase` 为两阶段策略损失各分配 50% 权重，并支持分域精确熵正则。
-3. **特权 HL-Gauss Critic 与分离梯度控制**：
+3. **特权 3 头 Critic 与分离梯度控制**：
    - Critic 复用可见场景表示并额外读取特权列（真实抽牌序列与升级等级、普通/精英遭遇前缀、隔离推演的确定性敌招与合法问号房预览），特权列严格隔离于策略之外。
-   - 所有合格步以真实剩余进度 `clip(终局分数 - 当前进度, 0, 1)` 作为无偏 MC 目标，经 51 桶 HL-Gauss 分类交叉熵训练。
+   - Critic 输出 3 个条件 Boss 通关概率头 $(q_1, q_2, q_3)$，经宏观步 GAE（`criticLambda=0.92`）掩码软 BCE 与组内相对损失 $L_{\text{rel}}$（`criticRelativeLossWeight=0.5`）联合监督，并与 `terminal_return` 严格同构。
    - Critic 梯度回传至共享主干时乘以 `0.5`（Critic 头自身保持原尺度），整轮累积后主干/策略/后继按 `3.0`、Critic 头按 `1.5` 分别裁剪。
 4. **Lag-1 异步双缓冲流水线**：`Capture(r+1)` 与 `Update(r)` 并发执行，交替使用双槽 `VisibleRound`，离线更新采用 PPO-Clip 代理目标并监控 `approx_kl` 与 `clip_fraction`。
 

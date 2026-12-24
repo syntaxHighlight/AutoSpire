@@ -116,7 +116,7 @@ class CreditDiagnostics:
         if data is None or not data.credit:
             return
         vals = np.asarray(values, dtype=np.float64)
-        targets = np.asarray(data.mc_targets, dtype=np.float64)
+        targets = np.full(len(data.credit), data.terminal_y, dtype=np.float64)
         advs = np.asarray(advantages, dtype=np.float64)
         choices = np.asarray(episode.choices, dtype=np.bool_)
         scores = np.fromiter((step.score_before for step in data.credit), dtype=np.float64, count=len(data.credit))

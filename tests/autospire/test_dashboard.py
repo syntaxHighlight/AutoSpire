@@ -534,7 +534,7 @@ def test_dashboard_config_format_rules_i18n_y_bounds_and_ui_hover_fix() -> None:
     assert charts_by_key["sys/utilization.gpu"]["y_bounds"] == [0, 100]
     assert charts_by_key["opt/difference_grad_cos"]["y_bounds"] == [-1, 1]
 
-    for key in ("learning_rate_schedule", "warmup_updates", "victory_weight", "efficiency_penalty"):
+    for key in ("learning_rate_schedule", "warmup_updates", "critic_relative_loss_weight", "efficiency_penalty"):
         assert key in cfg["config_labels"]
     assert "experiment_dir" in cfg["config_hidden"]
 
