@@ -39,7 +39,7 @@ def timeline() -> Generator[list[dict[str, Any]]]:
     samples = 0
     updating = False
 
-    def wrap(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
+    def wrap(fn: Callable[..., Any], name: str, *, pass_mark: bool = False) -> Callable[..., Any]:
         @wraps(fn)
         def timed(*args: Any, **kwargs: Any) -> Any:
             nonlocal deadline, samples, updating
@@ -86,7 +86,7 @@ def timeline() -> Generator[list[dict[str, Any]]]:
                 rows.append(row)
                 start = end
 
-            if name == "sample":
+            if pass_mark:
                 kwargs["mark"] = mark
             result = fn(*args, **kwargs)
             mark("sample_finish" if name == "sample" else name)
@@ -95,13 +95,14 @@ def timeline() -> Generator[list[dict[str, Any]]]:
         return timed
 
     with ExitStack() as stack:
-        for source, method, label in (
-            (NativeRollout, "take", "receive"), (NativeRollout, "submit", "submit"),
-            (RecipeActor, "_take", "take"), (ActorGraphs, "launch", "graph_launch"),
-            (RecipeActor, "prepare_root", "prepare"), (RecipeActor, "_prepare_batch", "pack"),
-            (RecipeActor, "_sample", "sample"), (online, "train_rloo", "update"),
+        for source, method, label, pass_mark in (
+            (NativeRollout, "take_batch", "receive", False),
+            (NativeRollout, "submit_batch", "submit", False),
+            (ActorGraphs, "launch_native", "graph_launch", False),
+            (RecipeActor, "_sample_native_eager", "sample", False),
+            (online, "train_rloo", "update", False),
         ):
-            stack.enter_context(patch.object(source, method, wrap(getattr(source, method), label)))
+            stack.enter_context(patch.object(source, method, wrap(getattr(source, method), label, pass_mark=pass_mark)))
         yield rows
     if anchor is not None:
         torch.cuda.synchronize(device)

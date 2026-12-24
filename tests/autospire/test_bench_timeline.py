@@ -15,17 +15,14 @@ def test_timeline_limits_capture_and_restores_training(monkeypatch: pytest.Monke
     monkeypatch.setattr(bench_timeline, "perf_counter", lambda: now)
     monkeypatch.setattr(bench_timeline, "default_device", lambda: SimpleNamespace(type="cpu"))
 
-    def sample(*, mark=None):
-        if mark:
-            mark("root")
-            mark("root_readback")
+    def sample(*_args, **_kwargs):
         return 7
 
-    actor = SimpleNamespace(_sample=sample, _take=None, prepare_root=None, _prepare_batch=None)
+    actor = SimpleNamespace(_sample_native_eager=sample)
 
     def update():
         nonlocal now
-        assert actor._sample() == 7
+        assert actor._sample_native_eager() == 7
         now += 1.5
         return 5
 
@@ -33,11 +30,11 @@ def test_timeline_limits_capture_and_restores_training(monkeypatch: pytest.Monke
     monkeypatch.setattr(bench_timeline, "RecipeActor", actor)
     monkeypatch.setattr(bench_timeline, "online", online)
     with bench_timeline.timeline() as spans:
-        actor._sample()
+        actor._sample_native_eager()
         assert online.train_rloo() == 5
-        actor._sample()
+        actor._sample_native_eager()
     assert online.train_rloo is update
-    assert [s["name"] for s in spans] == ["root", "root_readback", "sample_finish", "update"]
+    assert [s["name"] for s in spans] == ["sample_finish", "update"]
     assert spans[-1]["host_ms"] == 1500
 
 
@@ -45,20 +42,25 @@ def test_timeline_tracks_online_batch_handoff(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
     monkeypatch.setattr(bench_timeline, "perf_counter", lambda: 10.)
     actor = object.__new__(bench_timeline.RecipeActor)
-    monkeypatch.setattr(bench_timeline.RecipeActor, "_sample", lambda self, batch, prepared, *, mark=None: [])
+    monkeypatch.setattr(bench_timeline.RecipeActor, "_sample_native_eager", lambda self, batch, depth: ([], []))
     rollout = object.__new__(NativeRollout)
     root = object.__new__(Root)
     submitted = []
-    monkeypatch.setattr(NativeRollout, "take", lambda self, width, *, wait_for_first: [root])
-    monkeypatch.setattr(NativeRollout, "submit", lambda self, roots, samples: submitted.extend(zip(roots, samples, strict=True)))
+    monkeypatch.setattr(NativeRollout, "take_batch", lambda self, *a, **kw: (root, [], False))
+    monkeypatch.setattr(
+        NativeRollout,
+        "submit_batch",
+        lambda self, slots, ordinals, logps, errors=None: submitted.append((slots, ordinals, logps)),
+    )
 
     with bench_timeline.timeline() as spans:
         packed = Mock()
         for _ in range(40):
-            actor._sample([], packed)
-        batch = rollout.take(1, wait_for_first=True)
-        rollout.submit(batch, [(1, -0.5)])
-    assert submitted == [(root, (1, -0.5))]
+            actor._sample_native_eager(packed, 0)
+        batch, _, _ = rollout.take_batch(1, 1, 100, 0)
+        assert batch is root
+        rollout.submit_batch([0], [1], [-0.5], None)
+    assert submitted == [([0], [1], [-0.5])]
     assert [span["name"] for span in spans] == ["sample_finish", "receive", "submit"]
 
 
@@ -109,20 +111,20 @@ def test_cuda_markers_share_the_training_gpu_but_keep_each_owner_stream(
     actor = object.__new__(bench_timeline.RecipeActor)
     graphs = object.__new__(ActorGraphs)
     packed, flight = Mock(), Mock()
-    monkeypatch.setattr(bench_timeline.RecipeActor, "_sample", lambda *args, mark=None: mark("root") if mark else None)
-    monkeypatch.setattr(ActorGraphs, "launch", lambda self, plan, items, visible_round: flight)
+    monkeypatch.setattr(bench_timeline.RecipeActor, "_sample_native_eager", lambda *args: ([], []))
+    monkeypatch.setattr(ActorGraphs, "launch_native", lambda self, *args, **kwargs: flight)
     online = SimpleNamespace(train_rloo=lambda: 5)
     monkeypatch.setattr(bench_timeline, "online", online)
     with bench_timeline.timeline() as spans:
         owner = "actor"
         for _ in range(40):
-            actor._sample([], packed)
-        assert graphs.launch(Mock(), [], None) is flight
+            actor._sample_native_eager(packed, 0)
+        assert graphs.launch_native(Mock(), [], [], None) is flight
         owner = "learner"
         assert online.train_rloo() == 5
         owner = "main"
     assert barriers == [training, training]
     assert [row["operation"] for row in spans if row["name"] == "cuda_activity"] == ["gpu-1"]
     assert [(row["name"], row["stream_start_ms"], row["stream_ms"]) for row in spans if "stream_ms" in row] == [
-        ("root", 1, 1), ("sample_finish", 2, 1), ("graph_launch", 4, 1), ("update", 6, 1),
+        ("sample_finish", 1, 1), ("graph_launch", 3, 1), ("update", 5, 1),
     ]

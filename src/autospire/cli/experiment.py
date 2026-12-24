@@ -86,6 +86,7 @@ def _experiment(args: argparse.Namespace) -> None:
     from autospire.storage import archive_run_to_remote, validate_experiment_name
     from autospire.training.checkpoint import ExperimentLock
     from autospire.training.checkpoint_store import (
+        CheckpointStore,
         S3CheckpointStore,
         latest_complete_checkpoint,
         remote_experiment_exists,
@@ -223,7 +224,11 @@ def _experiment(args: argparse.Namespace) -> None:
             if archive:
                 archive.mkdir(parents=True)
                 (archive / "version.json").write_text(json.dumps(version), encoding="utf-8")
-            train_mirror = mirror
+            train_mirror = (
+                CheckpointStore(mirror, directory, read_config(training), sync_training=sync_training)
+                if mirror is not None and sync_training
+                else mirror
+            )
 
         publisher: DashboardPublisher | None = None
         if ctx.dashboard_remote is not None:

@@ -135,6 +135,89 @@ class ProbeActor(RecipeActor):
                 self.samples[index] = (inputs, request.key)
         return draws
 
+    def _record_native_samples(self, batch_obj: Any, scene_depth: int) -> None:
+        from autospire.engine.rollout import BorrowedFrame, scene_layout_from_native
+
+        for (
+            slot, _run_id, character, _policy_seed, draw_key_val, visible_key,
+            _reset_flag, py_frame, py_layout, _py_settled, _prev_action_ordinal,
+        ) in batch_obj.to_eager_inputs():
+            self.seen += 1
+            if len(self.samples) < self.capacity:
+                target_idx = len(self.samples)
+                append = True
+            elif (target_idx := self.random.randrange(self.seen)) < self.capacity:
+                append = False
+            else:
+                continue
+            frame = BorrowedFrame(py_frame)
+            decision = frame.decision(f"native:{slot}:{visible_key}", previous=None)
+            layout = scene_layout_from_native(frame, py_layout, scene_depth)
+            prepared = self.model.prepare_decision(decision, layout=layout, character=character)
+            self.model.scene_encoder.precompile(prepared.encoding)
+            entry = (_RootInputs(prepared), int(draw_key_val))
+            if append:
+                self.samples.append(entry)
+            else:
+                self.samples[target_idx] = entry
+
+    def _sample_native_eager(
+        self,
+        batch_obj: Any,
+        scene_depth: int,
+    ) -> tuple[list[int], list[float]]:
+        result = super()._sample_native_eager(batch_obj, scene_depth)
+        self._record_native_samples(batch_obj, scene_depth)
+        return result
+
+    def drive_native_rollout(
+        self,
+        engine: Any,
+        *,
+        on_ended: Callable[[list[Any]], None],
+        max_width: int | None = None,
+        min_batch: int | None = None,
+        work_limit: int | None = None,
+        wait_ms: int | None = None,
+        scene_depth: int = 0,
+    ) -> None:
+        actor = self
+
+        class _ProbeEngine:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(engine, name)
+
+            def take_batch(self, *args: Any, **kwargs: Any) -> Any:
+                batch, ended, done = engine.take_batch(*args, **kwargs)
+                if batch is not None:
+                    width = len(batch.slots)
+                    actor.window.widths[width] += 1
+                    actor.window.active.append(actor._producers)
+                    actor.window.ready.append(width)
+                    actor.window.wait_ms.extend([0.0] * width)
+                    if actor.graphs is not None:
+                        actor._record_native_samples(batch, scene_depth)
+                return batch, ended, done
+
+            def submit_batch(self, slots: Sequence[int], ordinals: Sequence[int], logps: Sequence[float], errors: Any = None) -> None:
+                engine.submit_batch(slots, ordinals, logps, errors)
+                count = len(slots)
+                if count:
+                    actor.window.decisions += count
+                    if actor.window is actor.warmup:
+                        actor.warmed = perf_counter()
+                        actor.window = actor.steady
+
+        super().drive_native_rollout(
+            _ProbeEngine(),
+            on_ended=on_ended,
+            max_width=max_width,
+            min_batch=min_batch,
+            work_limit=work_limit,
+            wait_ms=wait_ms,
+            scene_depth=scene_depth,
+        )
+
     @torch.inference_mode()
     def replay(self, width: int, repeats: int) -> dict[str, Any]:
         available = len(self.samples)

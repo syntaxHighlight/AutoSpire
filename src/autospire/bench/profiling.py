@@ -227,30 +227,38 @@ def summarize_memory_snapshot(snapshot: dict[str, Any] | Path) -> dict[str, Any]
 
     best_trace = max(traces, key=len, default=[]) if traces else []
     if best_trace:
-        alloc_now = 0
-        res_now = 0
-        peak_alloc_trace = 0
-        peak_res_trace = 0
+        alloc_delta = 0
+        min_alloc_delta = 0
+        max_alloc_delta = 0
+        res_delta = 0
+        min_res_delta = 0
+        max_res_delta = 0
         peak_idx = -1
         for idx, event in enumerate(best_trace):
             action = event.get("action")
             size = int(event.get("size", 0))
             if action == "alloc":
-                alloc_now += size
-                if alloc_now > peak_alloc_trace:
-                    peak_alloc_trace = alloc_now
+                alloc_delta += size
+                if alloc_delta > max_alloc_delta:
+                    max_alloc_delta = alloc_delta
                     peak_idx = idx
             elif action == "free_completed":
-                alloc_now = max(0, alloc_now - size)
+                alloc_delta -= size
+                if alloc_delta < min_alloc_delta:
+                    min_alloc_delta = alloc_delta
             elif action == "segment_alloc":
-                res_now += size
-                if res_now > peak_res_trace:
-                    peak_res_trace = res_now
+                res_delta += size
+                if res_delta > max_res_delta:
+                    max_res_delta = res_delta
             elif action == "segment_free":
-                res_now = max(0, res_now - size)
+                res_delta -= size
+                if res_delta < min_res_delta:
+                    min_res_delta = res_delta
 
-        peak_allocated = max(peak_allocated, peak_alloc_trace)
-        peak_reserved = max(peak_reserved, peak_res_trace)
+        init_alloc = max(0, end_allocated - alloc_delta, -min_alloc_delta)
+        init_res = max(0, end_reserved - res_delta, -min_res_delta)
+        peak_allocated = max(peak_allocated, init_alloc + max_alloc_delta)
+        peak_reserved = max(peak_reserved, init_res + max_res_delta)
 
         if peak_idx >= 0:
             live: dict[int, tuple[int, str]] = {}

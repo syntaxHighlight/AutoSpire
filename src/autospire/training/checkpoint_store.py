@@ -146,10 +146,11 @@ def _prune_older(store: Path, current_round: int) -> None:
 class CheckpointStore:
     """Mirror each locally published round-N/ directory and retain the last two complete copies."""
 
-    def __init__(self, store: Path, experiment: Path, training: JSONObject) -> None:
+    def __init__(self, store: Path, experiment: Path, training: JSONObject, *, sync_training: bool = False) -> None:
         require_distinct(store, experiment)
         self.directory = store
         self.training = training
+        self._sync_training = sync_training
 
     def sync(self, checkpoint: CheckpointMetadata, *, reason: str = "periodic") -> bool:
         del reason
@@ -157,6 +158,10 @@ class CheckpointStore:
         destination = round_directory(self.directory, checkpoint.completed_rounds)
         if not all((self.directory / name).is_file() for name in ("model.json", "training.json")):
             save_configuration(self.directory, checkpoint.model_configuration, self.training)
+            self._sync_training = False
+        elif self._sync_training:
+            write_json(self.directory / "training.json", self.training, durable=True, overwrite=True, sort_keys=True)
+            self._sync_training = False
         if not os.path.lexists(destination):
             with stage_checkpoint(destination) as stage:
                 _copy_round(checkpoint.directory, stage)
@@ -252,6 +257,9 @@ class S3CheckpointStore:
             manifest = load_json(self.backend.read_bytes(f"{round_prefix}/{MANIFEST_NAME}"))
             previous = parse_checkpoint_metadata(checkpoint.directory, checkpoint.completed_rounds, manifest)
             verify_checkpoint_progress_update(previous, checkpoint)
+        if self._sync_training:
+            self.backend.upload_json(self.training, f"{self.prefix}/training.json")
+            self._sync_training = False
         self.backend.upload_file(checkpoint.directory / MANIFEST_NAME, f"{round_prefix}/{MANIFEST_NAME}")
         self._published = checkpoint
         self._prune_older(checkpoint.completed_rounds)

@@ -124,11 +124,27 @@ def test_summarize_memory_snapshot_tracks_peak_and_frames() -> None:
         ],
     }
     summary = profiling.summarize_memory_snapshot(snapshot)
-    assert summary["peak_allocated_bytes"] == 16 * 2**20
+    assert summary["peak_allocated_bytes"] == 20 * 2**20
     assert summary["peak_reserved_bytes"] == 20 * 2**20
-    assert summary["fragmentation_ratio"] == pytest.approx(0.2, abs=1e-4)
+    assert summary["fragmentation_ratio"] == pytest.approx(0.0, abs=1e-4)
     assert summary["top_allocations_at_peak"][0]["frame"] == "torch_scene_attention.py:42:attn"
     assert summary["top_allocations_at_peak"][0]["mib"] == 12.0
+
+
+def test_summarize_memory_snapshot_accounts_for_initial_live_vram() -> None:
+    # 100 MiB already live before recording starts; transient 50 MiB spike during trace.
+    snapshot = {
+        "segments": [{"total_size": 200 * 2**20, "allocated_size": 100 * 2**20}],
+        "device_traces": [
+            [
+                {"action": "alloc", "addr": 10, "size": 50 * 2**20, "frames": []},
+                {"action": "free_completed", "addr": 10, "size": 50 * 2**20},
+            ]
+        ],
+    }
+    summary = profiling.summarize_memory_snapshot(snapshot)
+    assert summary["peak_allocated_bytes"] == 150 * 2**20
+    assert summary["peak_reserved_bytes"] == 200 * 2**20
 
 
 def test_benchmark_profile_update_writes_gzipped_chrome_trace(

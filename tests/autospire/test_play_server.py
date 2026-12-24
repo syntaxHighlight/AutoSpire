@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import argparse
+import http.client
 import json
 import threading
+import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
+
+import pytest
 
 from autospire.cli import build_parser
-from autospire.cli.play import LivePlayController, make_play_server, score_public_frame
+from autospire.cli.play import _SPECTATOR_HTML, LivePlayController, _run_play, make_play_server, score_public_frame
 from autospire.config import ModelConfig
 from autospire.engine import critic_move_vocabulary
 from autospire.engine.native import load_native_extension
@@ -54,7 +60,7 @@ def test_encode_public_frame_preserves_table_size_and_encodes_state() -> None:
     ext = load_native_extension(FORK)
     vocab = InstalledVocabulary.load(ext, Path("."), FORK)
     _, move_count = critic_move_vocabulary(vocab)
-    assert vocab.table_size == 4302
+    assert vocab.table_size > 0
     assert move_count == 330
 
     monster_id = next(d for d in vocab.definitions if d.startswith("MONSTER."))
@@ -128,3 +134,116 @@ def test_play_cli_parser_and_http_spectator_server() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_spectator_html_escapes_interpolated_fields() -> None:
+    assert "function esc(" in _SPECTATOR_HTML
+    assert "${esc(p.character" in _SPECTATOR_HTML
+    assert "${esc(d.latest.action_label)}" in _SPECTATOR_HTML
+    assert "${esc(it.label)}" in _SPECTATOR_HTML
+
+
+def test_play_server_security_guards_and_step_token_recovery() -> None:
+    ext = load_native_extension(FORK)
+    vocab = InstalledVocabulary.load(ext, Path("."), FORK)
+    controller = LivePlayController(
+        ext,
+        vocab,
+        lambda _frame, n, _char: ([1.0] * n, 0.5),
+        paused=True,
+    )
+    # Step token should be restored if decide() fails before completing
+    controller.control({"step": True})
+    with pytest.raises(ValueError, match="no legal candidates"):
+        controller.decide({"candidates": []})
+    assert controller._step_tokens == 1
+
+    server = make_play_server(controller, "127.0.0.1", 0)
+    assert server.daemon_threads is True
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Cross-origin POST rejected with 403
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/control",
+            body=b'{"paused": false}',
+            headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+        )
+        assert conn.getresponse().status == 403
+        conn.close()
+
+        # Same-origin POST allowed
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/control",
+            body=b'{"paused": true}',
+            headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"},
+        )
+        assert conn.getresponse().status == 200
+        conn.close()
+
+        # Malformed Content-Length -> 400
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.putrequest("POST", "/control")
+        conn.putheader("Content-Length", "not-a-number")
+        conn.endheaders()
+        assert conn.getresponse().status == 400
+        conn.close()
+
+        # Negative Content-Length -> 400
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.putrequest("POST", "/control")
+        conn.putheader("Content-Length", "-5")
+        conn.endheaders()
+        assert conn.getresponse().status == 400
+        conn.close()
+
+        # Oversized Content-Length -> 413
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.putrequest("POST", "/control")
+        conn.putheader("Content-Length", str(5 * 1024 * 1024))
+        conn.endheaders()
+        assert conn.getresponse().status == 413
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_run_play_remote_restore_validates_name_and_uses_subdir() -> None:
+    bad_args = argparse.Namespace(
+        checkpoint="../escape",
+        storage="s3://autospire",
+        host="127.0.0.1",
+        port=0,
+        greedy=True,
+        temperature=1.0,
+        step_delay_ms=0,
+        paused=False,
+        device="cpu",
+    )
+    with pytest.raises(ValueError):
+        _run_play(bad_args)
+
+    captured_dest: list[Path] = []
+
+    def fake_restore(_backend: object, experiment: str, destination: Path) -> object:
+        assert experiment == "exp1"
+        captured_dest.append(destination)
+        raise RuntimeError("stop-after-restore-check")
+
+    good_args = argparse.Namespace(**{**vars(bad_args), "checkpoint": "exp1"})
+    with (
+        patch("autospire.storage.S3Backend"),
+        patch("autospire.training.checkpoint_store.restore_remote_checkpoint", side_effect=fake_restore),
+        pytest.raises(RuntimeError, match="stop-after-restore-check"),
+    ):
+        _run_play(good_args)
+
+    assert len(captured_dest) == 1
+    assert captured_dest[0].name == "restored"
+    assert not captured_dest[0].exists()

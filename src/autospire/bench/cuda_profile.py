@@ -34,7 +34,11 @@ def _clean_profile_env() -> dict[str, str]:
     """Strip remote storage and dashboard env vars so profiling never uploads."""
     from autospire.launcher import _setup_env
 
-    return _setup_env()
+    env = _setup_env()
+    # Keep empty/none values set so child `load_dotenv(override=False)` cannot re-enable S3.
+    env["AUTOSPIRE_STORAGE"] = ""
+    env["AUTOSPIRE_DASHBOARD_STORAGE"] = "none"
+    return env
 
 
 def _merged_spans(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -528,6 +532,7 @@ def _bench_cmd(args: argparse.Namespace, run_dir: Path) -> list[str]:
     cmd = [
         args.python, "-m", "autospire.cli",
         "bench", "online", str(run_dir),
+        "--storage", "",
         "--dashboard-storage", "none",
         "--rounds", str(args.rounds),
         "--warmup", str(args.warmup),

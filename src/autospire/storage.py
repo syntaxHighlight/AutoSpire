@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import os
 import re
 import shutil
@@ -466,8 +467,12 @@ def list_storage(location: StorageLocation, *, backend: S3Backend | None = None)
     return {"storage": location.display(), "experiments": experiments, "benchmarks": benchmarks, "panel": panel}
 
 
-def _panel_files(key: str) -> tuple[str, str]:
-    return f"dashboard/meta/{key}.json", f"dashboard/runs/{key}.json.gz"
+def _panel_files(key: str) -> tuple[str, str, str]:
+    return (
+        f"dashboard/meta/{key}.json",
+        f"dashboard/runs/{key}.json.gz",
+        f"dashboard/models/{key}.json",
+    )
 
 
 def remove_panel_entry(location: StorageLocation, key: str, *, backend: S3Backend | None = None) -> None:
@@ -609,10 +614,10 @@ def watch_remote_experiment(
     if not location.is_remote:
         raise ValueError("watch is only applicable to remote storage (e.g. s3://autospire)")
     cleaned = validate_experiment_name(experiment)
-    if interval_seconds <= 0:
-        raise ValueError("--interval must be > 0")
-    if stall_timeout_seconds <= 0:
-        raise ValueError("--stall-timeout must be > 0")
+    if not math.isfinite(interval_seconds) or interval_seconds <= 0:
+        raise ValueError("--interval must be a finite number > 0")
+    if not math.isfinite(stall_timeout_seconds) or stall_timeout_seconds <= 0:
+        raise ValueError("--stall-timeout must be a finite number > 0")
     if max_consecutive_errors < 1:
         raise ValueError("max_consecutive_errors must be >= 1")
     if target_rounds is not None and target_rounds <= 0:

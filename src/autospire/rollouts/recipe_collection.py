@@ -315,6 +315,10 @@ def materialize_completed_slot(
         return _Attempt(row)
 
     raw_steps = completed.materialize_steps()
+    if not raw_steps:
+        row["failure"] = "empty_trajectory"
+        row["stop"] = "interrupted"
+        return _Attempt(row)
     steps: list[RecipeStep] = []
     boundaries: list[DecisionRecipes] = []
     recorded_logps: list[float] = []

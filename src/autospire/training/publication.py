@@ -87,6 +87,7 @@ class CheckpointPublisher:
     _mirror_queue: deque[tuple[CheckpointMetadata, str]] = field(default_factory=deque, init=False)
     _uploading_round: int | None = field(default=None, init=False)
     _saving_round: int | None = field(default=None, init=False)
+    _config_synced: bool = field(default=False, init=False)
     _prune_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
     async def publish_if_due(
@@ -141,12 +142,13 @@ class CheckpointPublisher:
             evaluation_receipts=state.evaluation_receipts,
             weights=weights,
             optimizer_state=opt_state,
-            write_config=self.mirror is None and completed == 0,
+            write_config=self.mirror is None and (completed == 0 or not self._config_synced),
         )
 
     def _write_snapshot(self, snapshot: _CheckpointSnapshot, keep_rounds: frozenset[int]) -> CheckpointMetadata:
         if snapshot.write_config:
             save_configuration(self.directory, self.model_configuration, self.configuration.fields)
+            self._config_synced = True
         saved = save_checkpoint(
             self.directory, snapshot.completed_rounds, model_configuration=self.model_configuration,
             vocabulary=self.vocabulary, optimizer_configuration=self.optimizer_configuration,
@@ -164,6 +166,9 @@ class CheckpointPublisher:
         completed = version.completed_rounds
         progress = state.curriculum.to_json() if self.configuration.curriculum is not None else None
         if self.local is not None and self.local.completed_rounds == completed:
+            if self.mirror is None and not self._config_synced:
+                save_configuration(self.directory, self.model_configuration, self.configuration.fields)
+                self._config_synced = True
             return update_checkpoint_progress(
                 self.directory, completed, online_policy_id=version.policy_id,
                 optimizer_updates=version.optimizer_updates, curriculum_state=progress,

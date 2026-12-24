@@ -1,7 +1,7 @@
 ---
 id: task-004
 title: 修复 CLI play/resume、存储清理、3.14t 采样并发与 Bench 过期钩子
-status: todo
+status: done
 depends_on: []
 category: bug
 spec: specs/v1-post-review-remediation.md

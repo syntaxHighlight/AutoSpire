@@ -9,7 +9,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from math import log
 from random import Random
-from threading import Condition, Thread
+from threading import Condition, Event, Thread
 from typing import TYPE_CHECKING, Any
 
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
@@ -155,7 +155,7 @@ async def capture(
     completed: dict[str, tuple[_Attempt, str | None]] = {}
     cond = Condition()
     error: BaseException | None = None
-    stop_requested = False
+    stop_requested = Event()
     done_future: asyncio.Future[None] = loop.create_future()
 
     def _set_done() -> None:
@@ -166,12 +166,12 @@ async def capture(
                 done_future.set_result(None)
 
     def record_error(exc: BaseException) -> None:
-        nonlocal error, stop_requested
+        nonlocal error
         with cond:
-            if stop_requested:
+            if stop_requested.is_set():
                 return
             error = exc
-            stop_requested = True
+            stop_requested.set()
             cond.notify_all()
         engine.stop()
         loop.call_soon_threadsafe(_set_done)
@@ -179,7 +179,7 @@ async def capture(
     def handle_ended(ended: list[tuple[int, _Attempt, str | None]]) -> None:
         try:
             for slot_idx, result, retry_reason in ended:
-                if stop_requested:
+                if stop_requested.is_set():
                     return
                 lane = lanes[slot_idx]
                 name = lane.slot.run_id
@@ -196,7 +196,7 @@ async def capture(
     mat_futures: list[Future[None]] = []
 
     def _materialize_one(item: Any) -> None:
-        if stop_requested:
+        if stop_requested.is_set():
             return
         try:
             slot_idx = int(item.slot)
@@ -211,16 +211,16 @@ async def capture(
                 diagnostic=diagnostic,
                 scene_depth=scene_depth,
             )
-            if not stop_requested:
+            if not stop_requested.is_set():
                 loop.call_soon_threadsafe(handle_ended, [(slot_idx, attempt, retry_reason)])
         except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
             record_error(exc)
 
     def on_ended(ended_slots: list[Any]) -> None:
-        if stop_requested:
+        if stop_requested.is_set():
             return
         for item in ended_slots:
-            if stop_requested:
+            if stop_requested.is_set():
                 return
             if executor is not None:
                 mat_futures.append(executor.submit(_materialize_one, item))
@@ -236,7 +236,7 @@ async def capture(
                 scene_depth=scene_depth,
             )
         except BaseException as exc:  # noqa: BLE001 - Propagate drive thread error to capture().
-            if not stop_requested:
+            if not stop_requested.is_set():
                 record_error(exc)
         finally:
             for fut in mat_futures:
@@ -258,7 +258,7 @@ async def capture(
         return completed, dict(engine.stats())
     finally:
         with cond:
-            stop_requested = True
+            stop_requested.set()
             cond.notify_all()
         try:
             await run_recipe_work(None, close_and_drain)

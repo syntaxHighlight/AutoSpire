@@ -846,7 +846,8 @@ class NativeRollout:
 
     @property
     def done(self) -> bool:
-        return self._remaining == 0
+        with self._lifetime:
+            return self._remaining == 0
 
     def take(self, width: int, wait_ms: float = 0.0, *, wait_for_first: bool = False) -> list[Root]:
         if width <= 0 or wait_ms < 0:
@@ -926,9 +927,10 @@ class NativeRollout:
 
     def close(self) -> None:
         with self._lifetime:
-            if not self._closed:
-                self._closed = True
-                self._raw.stop()
-                self._lifetime.notify_all()
+            if self._closed:
+                return
+            self._closed = True
+            self._raw.stop()
+            self._lifetime.notify_all()
             self._lifetime.wait_for(lambda: not self._active)
             self._raw.close()

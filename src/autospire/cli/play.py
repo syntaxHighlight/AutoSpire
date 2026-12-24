@@ -10,8 +10,12 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from autospire.cli.common import add_storage_option
+
+_MAX_POST_BYTES = 4 * 1024 * 1024
+_REQUEST_TIMEOUT_SECONDS = 15.0
 
 _SPECTATOR_HTML = """<!doctype html>
 <html lang="zh-CN">
@@ -41,6 +45,9 @@ _SPECTATOR_HTML = """<!doctype html>
 <div class="card" id="topk"></div>
 <script>
 window._paused = false;
+function esc(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
 async function ctrl(body) {
   await fetch('/control', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
   refresh();
@@ -57,11 +64,12 @@ async function refresh() {
   const p = d.latest.progress || {};
   const c = d.latest.critic || {};
   document.getElementById('summary').innerHTML =
-    `<b>${p.character || '?'}</b> A${p.ascension ?? 0} · Act ${p.act ?? 1} Floor ${p.floor ?? 0} · HP ${p.hp ?? 0}/${p.max_hp ?? 0} · Gold ${p.gold ?? 0}<br>` +
-    `<span class="muted">Chosen: <b>${d.latest.action_label}</b> | Critic value: ${(c.value ?? 0).toFixed(3)}</span>`;
-  document.getElementById('topk').innerHTML = '<b>Top-K Candidates</b>' + (d.latest.top_k || []).map(it =>
-    `<div>${it.label} (${(it.prob * 100).toFixed(1)}%)<div class="bar"><div class="fill" style="width:${(it.prob*100).toFixed(1)}%"></div></div></div>`
-  ).join('');
+    `<b>${esc(p.character || '?')}</b> A${esc(p.ascension ?? 0)} · Act ${esc(p.act ?? 1)} Floor ${esc(p.floor ?? 0)} · HP ${esc(p.hp ?? 0)}/${esc(p.max_hp ?? 0)} · Gold ${esc(p.gold ?? 0)}<br>` +
+    `<span class="muted">Chosen: <b>${esc(d.latest.action_label)}</b> | Critic value: ${esc((c.value ?? 0).toFixed(3))}</span>`;
+  document.getElementById('topk').innerHTML = '<b>Top-K Candidates</b>' + (d.latest.top_k || []).map(it => {
+    const pct = Math.max(0, Math.min(100, (Number(it.prob) || 0) * 100)).toFixed(1);
+    return `<div>${esc(it.label)} (${pct}%)<div class="bar"><div class="fill" style="width:${pct}%"></div></div></div>`;
+  }).join('');
 }
 setInterval(refresh, 750);
 refresh();
@@ -124,9 +132,9 @@ class LivePlayController:
             if payload.get("step"):
                 self._step_tokens += 1
             self._cond.notify_all()
-            return self.status()
+            return self._status_unlocked()
 
-    def status(self) -> dict[str, Any]:
+    def _status_unlocked(self) -> dict[str, Any]:
         return {
             "paused": self.paused,
             "step_delay_ms": self.step_delay_ms,
@@ -135,7 +143,12 @@ class LivePlayController:
             "history_count": len(self.history),
         }
 
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return self._status_unlocked()
+
     def decide(self, public_state: dict[str, Any]) -> dict[str, Any]:
+        used_step_token = False
         with self._cond:
             delay_ms = self.step_delay_ms
             if self.paused and self._step_tokens <= 0:
@@ -150,55 +163,83 @@ class LivePlayController:
                 }
             if self._step_tokens > 0:
                 self._step_tokens -= 1
+                used_step_token = True
             greedy = self.greedy
             temperature = self.temperature
 
-        candidates = public_state.get("candidates") or []
-        if not isinstance(candidates, list) or not candidates:
-            raise ValueError("Public state payload contains no legal candidates")
+        try:
+            candidates = public_state.get("candidates") or []
+            if not isinstance(candidates, list) or not candidates:
+                raise ValueError("Public state payload contains no legal candidates")
 
-        frame = self._ext.encode_public_frame(self._vocab._raw, json.dumps(public_state, ensure_ascii=False))
-        progress = public_state.get("progress") or {}
-        character = progress.get("character") if isinstance(progress, dict) else None
-        logits, value = self._decide_fn(frame, len(candidates), character)
-        import torch
+            frame = self._ext.encode_public_frame(self._vocab._raw, json.dumps(public_state, ensure_ascii=False))
+            progress = public_state.get("progress") or {}
+            character = progress.get("character") if isinstance(progress, dict) else None
+            logits, value = self._decide_fn(frame, len(candidates), character)
+            import torch
 
-        scores = torch.as_tensor(logits, dtype=torch.float32)[: len(candidates)]
-        probs = torch.softmax(scores / temperature, dim=0)
-        if greedy:
-            chosen = int(torch.argmax(probs).item())
-        else:
-            chosen = int(torch.multinomial(probs, 1).item())
+            scores = torch.as_tensor(logits, dtype=torch.float32)[: len(candidates)]
+            probs = torch.softmax(scores / temperature, dim=0)
+            if greedy:
+                chosen = int(torch.argmax(probs).item())
+            else:
+                chosen = int(torch.multinomial(probs, 1).item())
 
-        order = torch.argsort(probs, descending=True)[: min(5, len(candidates))]
-        top_k = [
-            {
-                "index": int(i.item()),
-                "label": str(candidates[int(i.item())].get("label", f"action_{int(i.item())}")),
-                "prob": float(probs[int(i.item())].item()),
-            }
-            for i in order
-        ]
-        result = {
-            "action_index": chosen,
-            "action_label": str(candidates[chosen].get("label", f"action_{chosen}")),
-            "top_k": top_k,
-            "critic": {"value": None if value is None else float(value)},
-            "progress": progress,
-            "paused": self.paused,
-            "step_delay_ms": delay_ms,
-            "timestamp": time.time(),
-        }
-        with self._lock:
-            self.latest = result
-            self.history.append(result)
-        return result
+            order = torch.argsort(probs, descending=True)[: min(5, len(candidates))]
+            top_k = [
+                {
+                    "index": int(i.item()),
+                    "label": str(candidates[int(i.item())].get("label", f"action_{int(i.item())}")),
+                    "prob": float(probs[int(i.item())].item()),
+                }
+                for i in order
+            ]
+            with self._lock:
+                result = {
+                    "action_index": chosen,
+                    "action_label": str(candidates[chosen].get("label", f"action_{chosen}")),
+                    "top_k": top_k,
+                    "critic": {"value": None if value is None else float(value)},
+                    "progress": progress,
+                    "paused": self.paused,
+                    "step_delay_ms": delay_ms,
+                    "timestamp": time.time(),
+                }
+                self.latest = result
+                self.history.append(result)
+            return result
+        except BaseException:
+            if used_step_token:
+                with self._cond:
+                    self._step_tokens += 1
+                    self._cond.notify_all()
+            raise
 
 
 def make_play_server(controller: LivePlayController, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+    allowed_hosts = {"127.0.0.1", "localhost", "::1", host}
+
     class Handler(BaseHTTPRequestHandler):
+        def setup(self) -> None:
+            super().setup()
+            self.request.settimeout(_REQUEST_TIMEOUT_SECONDS)
+
         def log_message(self, format: str, *args: Any) -> None:
             del format, args
+
+        def _origin_allowed(self) -> bool:
+            origin = self.headers.get("Origin")
+            if not origin:
+                return True
+            parsed = urlparse(origin)
+            if parsed.scheme not in ("http", "https") or parsed.hostname not in allowed_hosts:
+                return False
+            server_port = server.server_port
+            if parsed.port is None:
+                return (parsed.scheme == "http" and server_port == 80) or (
+                    parsed.scheme == "https" and server_port == 443
+                )
+            return parsed.port == server_port
 
         def _send_json(self, code: int, payload: dict[str, Any]) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -223,7 +264,20 @@ def make_play_server(controller: LivePlayController, host: str = "127.0.0.1", po
             self._send_json(404, {"error": "not found"})
 
         def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length", "0"))
+            if not self._origin_allowed():
+                self._send_json(403, {"error": "forbidden origin"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._send_json(400, {"error": "invalid Content-Length"})
+                return
+            if length < 0:
+                self._send_json(400, {"error": "negative Content-Length"})
+                return
+            if length > _MAX_POST_BYTES:
+                self._send_json(413, {"error": "payload too large"})
+                return
             raw = self.rfile.read(length) if length > 0 else b"{}"
             try:
                 body = json.loads(raw.decode("utf-8"))
@@ -239,7 +293,9 @@ def make_play_server(controller: LivePlayController, host: str = "127.0.0.1", po
             except (ValueError, KeyError, TypeError, RuntimeError) as exc:
                 self._send_json(400, {"error": str(exc)})
 
-    return ThreadingHTTPServer((host, port), Handler)
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
+    return server
 
 
 def _run_play(args: argparse.Namespace) -> int:
@@ -251,23 +307,23 @@ def _run_play(args: argparse.Namespace) -> int:
     from autospire.engine import critic_move_vocabulary
     from autospire.engine.native import load_native_extension
     from autospire.engine.training_vocabulary import InstalledVocabulary, vocabulary_symbols
-    from autospire.storage import S3Backend, parse_storage
+    from autospire.storage import S3Backend, parse_storage, validate_experiment_name
     from autospire.torch_model.recipe_runtime import recipe_policy
     from autospire.training.checkpoint import load_checkpoint, remap_checkpoint_vocabulary
     from autospire.training.checkpoint_store import latest_complete_checkpoint, restore_remote_checkpoint
 
     fork = Path("vendor/spire-sim")
     ext = load_native_extension(fork)
-    vocab = InstalledVocabulary.load(ext, Path("."), fork)
-    _, move_count = critic_move_vocabulary(vocab)
 
     loc = parse_storage(args.storage)
     tmp_dir: tempfile.TemporaryDirectory[str] | None = None
     try:
         if loc is not None and loc.is_remote:
+            experiment = validate_experiment_name(args.checkpoint)
             tmp_dir = tempfile.TemporaryDirectory(prefix="autospire-play-")
-            restored = restore_remote_checkpoint(S3Backend(loc), args.checkpoint, Path(tmp_dir.name))
-            ckpt = load_checkpoint(Path(tmp_dir.name) / "checkpoints", restored.metadata.completed_rounds)
+            restore_root = Path(tmp_dir.name) / "restored"
+            restored = restore_remote_checkpoint(S3Backend(loc), experiment, restore_root)
+            ckpt = load_checkpoint(restore_root / "checkpoints", restored.metadata.completed_rounds)
         else:
             ckpt_root = Path(args.checkpoint)
             if (ckpt_root / "checkpoints").is_dir():
@@ -276,12 +332,22 @@ def _run_play(args: argparse.Namespace) -> int:
             ckpt = load_checkpoint(ckpt_root, meta.completed_rounds)
 
         model_cfg = ModelConfig.from_json(ckpt.metadata.model_configuration)
+        scene_override = (
+            model_cfg.scene_visibility.to_vocab_override()
+            if model_cfg.scene_visibility is not None
+            else None
+        )
+        vocab_overrides = {"scene_policy": scene_override} if scene_override is not None else None
+        vocab = InstalledVocabulary.load(ext, Path("."), fork, overrides=vocab_overrides)
+        move_id, move_count = critic_move_vocabulary(vocab)
+
         device = torch.device(args.device)
         model = recipe_policy(vocab.table_size, model_cfg, critic_move_count=move_count).to(device)
         weights = ckpt.weights
         if (
             ckpt.metadata.vocabulary.get("recipeVocabularyID") != vocab.vocabulary_id
             or ckpt.metadata.vocabulary.get("tableSize") != vocab.table_size
+            or ckpt.metadata.vocabulary.get("criticMoveVocabularyID") != move_id
             or ckpt.metadata.vocabulary.get("criticMoveCount") != move_count
         ):
             weights, _, _ = remap_checkpoint_vocabulary(
@@ -297,7 +363,7 @@ def _run_play(args: argparse.Namespace) -> int:
         model.publish_compute_weights("all")
 
         def decide_fn(frame: Any, _n_actions: int, character: str | None) -> tuple[list[float], float | None]:
-            return score_public_frame(model, frame, character)
+            return score_public_frame(model, frame, character, ext=ext)
 
         controller = LivePlayController(
             ext, vocab, decide_fn,

@@ -440,7 +440,7 @@ def test_storage_cli_lists_and_removes_remote_entries(
     assert ("autospire", "dashboard/meta/R1.json") not in fake.objects
     assert ("autospire", "dashboard/runs/R1.json.gz") not in fake.objects
     # remove_panel_entry uses batch delete_objects rather than individual delete_object calls.
-    assert any("dashboard/meta/solo--01.json" in batch and len(batch) == 2 for batch in fake.batch_deletes)
+    assert any("dashboard/meta/solo--01.json" in batch and len(batch) == 3 for batch in fake.batch_deletes)
 
 
 def test_storage_rm_only_deletes_exact_experiment_panel_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -699,7 +699,11 @@ def test_remove_experiment_deletes_direct_panel_key_without_scanning() -> None:
     loc = StorageLocation(kind="s3", raw="s3://bucket", bucket="bucket")
     removed = remove_experiment(loc, "exp1", backend=FakeS3())  # type: ignore[arg-type]
     assert purged == ["experiments/exp1"]
-    assert deleted == ["dashboard/meta/exp1.json", "dashboard/runs/exp1.json.gz"]
+    assert deleted == [
+        "dashboard/meta/exp1.json",
+        "dashboard/runs/exp1.json.gz",
+        "dashboard/models/exp1.json",
+    ]
     assert removed == ["s3://bucket/experiments/exp1", "panel:exp1"]
 
 
