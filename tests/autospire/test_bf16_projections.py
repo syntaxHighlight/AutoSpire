@@ -12,7 +12,6 @@ from autospire.critic_inputs import CriticDrawOrder, CriticInputs
 from autospire.recipes import DecisionRecipes, RecipeAction, RecipeOperand, RecipeRelation
 from autospire.representation.scene_layout import SceneEncoding
 from autospire.torch_model.actor_graph import install_actor_weights
-from autospire.torch_model.critic import hl_gauss_cross_entropy
 from autospire.torch_model.recipe_policy import RecipePolicy
 from kernels.torch_affine_scan import affine_scan_with_carry
 from kernels.torch_device import ColumnTransfer, cuda_graph_capture
@@ -84,7 +83,7 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
         32, 32, operations=OPERATIONS, roles=ROLES,
         heads=4, schedule="AB | C", embedding_width=24, embedding_precision="float32",
         compute_dtype=torch.bfloat16,
-        critic=CriticConfig(layers=2, readout_layers=2, readout_hidden_width=48, bins=11),
+        critic=CriticConfig(layers=2, readout_layers=2, readout_hidden_width=48),
     ).to(device)
     actions = (RecipeAction("end_turn", 0, ()), RecipeAction("play_card", 1, (RecipeOperand("source", "row", 1),)))
 
@@ -127,8 +126,12 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
     outputs = model.training_batch_losses(
         ((steps, (0, 1, 2), (True, True, True), True),), critic_inputs=private,
     )
-    assert outputs.critic_logits is not None
-    assert all(column.dtype == torch.float32 for column in outputs)
+    assert outputs.critic_logits is not None and outputs.critic_logits.shape == (3, 3)
+    assert all(
+        column.dtype == torch.float32
+        for column in (outputs.log_probs, outputs.differences, outputs.entropies, outputs.critic_logits)
+        if column is not None
+    )
     assert (outputs.log_probs - torch.stack(recorded)).abs().max() < 0.005
     if device == "cuda":
         assert any(not grad for _, _, _, grad in calls)
@@ -136,7 +139,9 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
             expected = torch.float32 if rows in (1, model.critic.readout.out_features) else torch.bfloat16
             assert weight_dtype == input_dtype == expected
 
-    value_loss = hl_gauss_cross_entropy(outputs.critic_logits, torch.tensor([0.1, 0.5, 0.9], device=device))
+    value_loss = F.binary_cross_entropy_with_logits(
+        outputs.critic_logits, torch.tensor([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]], device=device),
+    )
     assert value_loss.dtype == torch.float32
     (value_loss.sum() + outputs.differences.sum() - outputs.log_probs.sum()).backward()
     weights = dict(model.named_parameters())

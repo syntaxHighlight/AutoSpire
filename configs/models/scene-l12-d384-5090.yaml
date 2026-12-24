@@ -8,10 +8,9 @@ characterExperts:       # 前 6 层共享；后 6 层 FFN 拆为 1/3 共享 + 2/
   sharedWidth: 320
   expertWidth: 640
   characters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
-noncombatMapDepth: 2    # 非战斗场景（商店/篝火/奖励/事件）保留的前方可达地图跳数，0 表示隐藏
+noncombatMapDepth: 5    # 非战斗场景（商店/篝火/奖励/事件）保留的前方可达地图跳数，0 表示隐藏
 logitSoftcap: 15.0      # 动作打分软截断 C*tanh(z/C)，防止策略过度尖锐坍缩
 
 critic:
   layers: 4
-  hlGaussSigmaRatio: 1.25
   readoutLayers: 2

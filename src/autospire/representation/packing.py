@@ -361,10 +361,11 @@ class CriticTokenKind(IntEnum):
     ELITE_ENCOUNTER = 2
     ENEMY_MOVE = 3
     UNKNOWN_ROOM = 4
+    HIDDEN_MAP_NODE = 5
 
 
 def _private_token_count(counts: Sequence[int]) -> int:
-    return 2 + sum(count > 0 for count in counts)
+    return 2 + sum(counts)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -382,8 +383,8 @@ class PackedCriticBatch:
     enemy_moves: NDArray[np.uint32] | None
     room_local_rows: NDArray[np.uint32] | None
     room_kinds: NDArray[np.uint8] | None
+    hidden_map_local_rows: NDArray[np.uint32] | None
     private_slots: NDArray[np.int32]
-    private_counts: NDArray[np.int32]
     private_kinds: NDArray[np.int32]
 
 
@@ -396,10 +397,18 @@ def _critic_positions(lengths: NDArray[np.int32]) -> NDArray[np.int32]:
 def pack_critic_batch(
     visible_starts: Sequence[int],
     inputs: Sequence[CriticInputs],
+    *,
+    hidden_map_counts: NDArray[np.int32] | Sequence[int] | None = None,
+    hidden_map_local_rows: NDArray[np.uint32] | None = None,
 ) -> PackedCriticBatch:
     """Assemble pure-NumPy slot and private-record arrays for CriticHead."""
     # The records themselves are ragged views. Collect the views once, then
     # derive every slot and per-record position from the dense count matrix.
+    hm_counts = (
+        np.zeros(len(inputs), dtype=np.int32)
+        if hidden_map_counts is None
+        else np.asarray(hidden_map_counts, dtype=np.int32)
+    )
     availability: list[tuple[int, ...]] = []
     draw_cards: list[NDArray[np.uint32]] = []
     draw_levels: list[NDArray[np.uint32]] = []
@@ -408,11 +417,15 @@ def pack_critic_batch(
     enemy_moves: list[NDArray[np.uint32]] = []
     room_local_rows: list[NDArray[np.uint32]] = []
     room_kinds: list[NDArray[np.uint8]] = []
-    for entry in inputs:
+    for d, entry in enumerate(inputs):
         draw, moves, rooms = entry.draw_order, entry.enemy_moves, entry.unknown_rooms
         normal, elite = entry.normal_definition_indices, entry.elite_definition_indices
-        availability.append((draw is not None, normal is not None, elite is not None,
-                             moves is not None, rooms is not None, *entry.record_counts))
+        hm_count = int(hm_counts[d])
+        availability.append((
+            draw is not None, normal is not None, elite is not None,
+            moves is not None, rooms is not None, hm_count > 0,
+            *entry.record_counts, hm_count,
+        ))
         if draw is not None and draw.card_definition_index.size:
             draw_cards.append(draw.card_definition_index)
             draw_levels.append(draw.upgrade_level)
@@ -429,10 +442,9 @@ def pack_critic_batch(
 
     features = np.asarray(availability, dtype=np.float32).reshape(-1, 2 * len(CriticTokenKind))
     counts = features[:, len(CriticTokenKind):].astype(np.int32)
-    present = counts > 0
     visible = np.asarray(visible_starts, dtype=np.int32)
     public_lengths = np.diff(visible)
-    lengths = public_lengths + 2 + present.sum(axis=1, dtype=np.int32)
+    lengths = public_lengths + 2 + counts.sum(axis=1, dtype=np.int32)
     starts = np.empty(len(inputs) + 1, dtype=np.int32)
     starts[0] = 0
     np.cumsum(lengths, out=starts[1:])
@@ -443,12 +455,22 @@ def pack_critic_batch(
     first_private = first_public + public_lengths
 
     # The Transformer consumes decision-major slots. Private projections consume
-    # draw, encounters (normal then elite per decision), enemy and room records.
-    decisions, kinds = np.nonzero(present)
-    slots = (first_private[:, None] - 1 + np.cumsum(present, axis=1, dtype=np.int32))
-    group = np.array([0, 1, 1, 2, 3], dtype=np.int8)[kinds]
-    order = np.argsort(group, kind="stable")
-    decisions, kinds = decisions[order], kinds[order]
+    # draw, encounters (normal then elite per decision), enemy, room, and hidden map records.
+    kind_ends = np.cumsum(counts, axis=1, dtype=np.int32)
+    kind_starts = first_private[:, None] + kind_ends - counts
+    decisions, kinds = np.nonzero(counts > 0)
+    if decisions.size:
+        group = np.array([0, 1, 1, 2, 3, 4], dtype=np.int8)[kinds]
+        order = np.argsort(group, kind="stable")
+        decisions, kinds = decisions[order], kinds[order]
+        seg_counts = counts[decisions, kinds]
+        seg_starts = kind_starts[decisions, kinds]
+        private_slots = np.repeat(seg_starts, seg_counts) + _critic_positions(seg_counts)
+        private_kinds = np.repeat(kinds.astype(np.int32), seg_counts)
+    else:
+        private_slots = np.empty(0, dtype=np.int32)
+        private_kinds = np.empty(0, dtype=np.int32)
+    hm_rows = hidden_map_local_rows if hidden_map_local_rows is not None and hidden_map_local_rows.size else None
     return PackedCriticBatch(
         lengths=lengths,
         starts=starts,
@@ -463,9 +485,9 @@ def pack_critic_batch(
         enemy_moves=np.concatenate(enemy_moves) if enemy_moves else None,
         room_local_rows=np.concatenate(room_local_rows) if room_local_rows else None,
         room_kinds=np.concatenate(room_kinds) if room_kinds else None,
-        private_slots=slots[decisions, kinds],
-        private_counts=counts[decisions, kinds],
-        private_kinds=kinds.astype(np.int32),
+        hidden_map_local_rows=hm_rows,
+        private_slots=private_slots,
+        private_kinds=private_kinds,
     )
 
 
@@ -477,6 +499,9 @@ class PackedCriticAnchors:
     room_order: NDArray[np.int32]
     room_visible_src: NDArray[np.int32]
     room_hidden_batch: PreparedRecipeBatch | None
+    hidden_map_batch: PreparedRecipeBatch | None
+    hidden_map_counts: NDArray[np.int32]
+    hidden_map_local_rows: NDArray[np.uint32] | None
 
 
 def plan_critic_anchors(
@@ -486,27 +511,33 @@ def plan_critic_anchors(
     *,
     entity_offset: int,
 ) -> PackedCriticAnchors:
-    """Plan Actor-H visible gathers and enemy/room anchor lookups via Rust."""
+    """Plan Actor-H visible gathers and enemy/room/hidden-map anchor lookups via Rust."""
     ext = load_native_extension()
     enemies_sec = SECTIONS.index("enemies")
     map_nodes_sec = SECTIONS.index("map_nodes")
     entries: list[tuple[Any, Any] | None] = []
     for step, entry in zip(steps, critic_inputs, strict=True):
-        has_anchors = entry.enemy_moves is not None or entry.unknown_rooms is not None
-        if not has_anchors:
-            entries.append(None)
-            continue
         frame = step.decision.native_frame
         native_scene = step.scene._native
         if frame is None or native_scene is None:
-            raise RecipeError("plan_critic_anchors requires native Rust frames and scenes")
+            if entry.enemy_moves is not None or entry.unknown_rooms is not None:
+                raise RecipeError("plan_critic_anchors requires native Rust frames and scenes")
+            entries.append(None)
+            continue
         entries.append((frame._raw, native_scene._raw))
-    gather, v_starts, enemy_idx, room_src, room_ord, hidden_pairs = ext.plan_critic_anchors_native(
+    (
+        gather, v_starts, enemy_idx, room_src, room_ord, hidden_pairs,
+        hidden_map_counts, hidden_map_local_rows, hidden_map_pairs,
+    ) = ext.plan_critic_anchors_native(
         list(output_spans), entity_offset, entries, enemies_sec, map_nodes_sec,
     )
     room_hidden_groups = [
         selected_rows(steps[idx].decision.entities, tuple(hidden))
         for idx, hidden in hidden_pairs
+    ]
+    hidden_map_groups = [
+        selected_rows(steps[idx].decision.entities, tuple(hidden))
+        for idx, hidden in hidden_map_pairs
     ]
     return PackedCriticAnchors(
         visible_gather=gather,
@@ -515,4 +546,7 @@ def plan_critic_anchors(
         room_order=room_ord,
         room_visible_src=room_src,
         room_hidden_batch=prepare_recipe_batch(room_hidden_groups) if room_hidden_groups else None,
+        hidden_map_batch=prepare_recipe_batch(hidden_map_groups) if hidden_map_groups else None,
+        hidden_map_counts=hidden_map_counts,
+        hidden_map_local_rows=hidden_map_local_rows if hidden_map_local_rows.size else None,
     )

@@ -135,7 +135,7 @@ def render_model_preview(
     if training:
         inputs.extend(("committed_action", "privileged_columns"))
         critic = config.critic
-        critic_outputs = ("remaining_progress", "act_remaining_progress", "post_battle_hp")
+        critic_outputs = ("act1_boss_logit", "act2_boss_logit", "act3_boss_logit")
         outputs.extend(("predicted_entity_rows", *critic_outputs))
         nodes.extend((
             _node("Append committed action", "Action Tokens", ("actor_residual", "committed_action"),
@@ -150,8 +150,7 @@ def render_model_preview(
             _node("Privileged value estimation", "Critic Transformer",
                   ("actor_residual", "privileged_columns"), critic_outputs,
                   weight_set="critic", width=width, query="Learned value token" if experts is None else "Character-conditioned value token",
-                  hl_gauss_sigma_ratio=critic.hl_gauss_sigma_ratio,
-                  distribution=f"HL-Gauss ({critic.bins} bins over [0, 1])", bins=critic.bins,
+                  heads_output="3 conditional act-boss survival logits",
                   readout=_readout((critic.readout_hidden_width or scene_hidden,) * critic.readout_layers),
                   layers=critic.layers, heads=config.heads, feed_forward_width=scene_hidden,
                   compute_precision=config.precision, readout_layer_precision="float32",

@@ -34,8 +34,8 @@ def test_default_scene_schema_exported_from_rust_ssot() -> None:
     assert schema.sections == SECTIONS
     assert schema.roles == ROLES
     assert schema.relations == RELATIONS
-    assert len(OPERATIONS) == 20
-    assert len(NATIVE_VERBS) == 20
+    assert len(OPERATIONS) == 19
+    assert len(NATIVE_VERBS) == 19
     assert NATIVE_OPERATIONS["MOVE_TO_NODE"] == "travel"
     assert set(mapping.keys()) >= {
         "version", "sections", "roles", "relations", "leaf_fold_kinds", "owner_bind_kinds",

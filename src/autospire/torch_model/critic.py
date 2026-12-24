@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
-from math import sqrt
 from typing import Any
 
 import numpy as np
@@ -14,7 +12,7 @@ import torch.nn.functional as F
 from numpy.typing import NDArray
 from torch import nn
 
-from autospire.config import DEFAULT_CRITIC_BINS, DEFAULT_CRITIC_LAYERS, DEFAULT_HL_GAUSS_SIGMA_RATIO
+from autospire.config import DEFAULT_CRITIC_LAYERS
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import packing as native_slab
 from autospire.representation.packing import (
@@ -40,48 +38,6 @@ from .recipe_embedding import EntityRecipeEncoder
 from .visible_round import VisibleRound
 
 
-@lru_cache(maxsize=32)
-def _hl_gauss_geometry(bins: int, device_str: str) -> tuple[torch.Tensor, torch.Tensor]:
-    with torch.inference_mode(False):
-        device = torch.device(device_str)
-        edges = torch.linspace(0.0, 1.0, bins + 1, dtype=torch.float32, device=device)
-        centers = 0.5 * (edges[:-1] + edges[1:])
-        return edges, centers
-
-
-def hl_gauss_bin_centers(bins: int, *, device: torch.device | str = "cpu") -> torch.Tensor:
-    """Return uniform bin centers over [0, 1] in FP32."""
-    return _hl_gauss_geometry(bins, str(device))[1]
-
-
-def hl_gauss_targets(
-    values: torch.Tensor, bins: int, *, sigma_ratio: float = DEFAULT_HL_GAUSS_SIGMA_RATIO,
-) -> torch.Tensor:
-    """Project scalar targets in [0, 1] into truncated HL-Gauss categorical probabilities."""
-    edges, _ = _hl_gauss_geometry(bins, str(values.device))
-    sigma = sigma_ratio / bins
-    inv_sigma_sqrt2 = 1.0 / (sigma * sqrt(2.0))
-    clamped = values.float().clamp(0.0, 1.0)[..., None]
-    cdf = 0.5 * (1.0 + torch.erf((edges - clamped) * inv_sigma_sqrt2))
-    probs = cdf[..., 1:] - cdf[..., :-1]
-    return probs / probs.sum(dim=-1, keepdim=True).clamp(min=1e-12)
-
-
-def hl_gauss_expected_value(logits: torch.Tensor) -> torch.Tensor:
-    """Compute expected remaining progress in [0, 1] from HL-Gauss logits."""
-    probs = F.softmax(logits.float(), dim=-1)
-    return torch.sum(probs * hl_gauss_bin_centers(logits.shape[-1], device=logits.device), dim=-1)
-
-
-def hl_gauss_cross_entropy(
-    logits: torch.Tensor, targets: torch.Tensor, *, sigma_ratio: float = DEFAULT_HL_GAUSS_SIGMA_RATIO,
-) -> torch.Tensor:
-    """Compute per-element HL-Gauss cross-entropy loss in FP32."""
-    log_probs = F.log_softmax(logits.float(), dim=-1)
-    target_probs = hl_gauss_targets(targets, logits.shape[-1], sigma_ratio=sigma_ratio)
-    return -torch.sum(target_probs * log_probs, dim=-1)
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class PreparedCriticBatch:
     """Device columns and attention layout in the original decision order."""
@@ -91,9 +47,7 @@ class PreparedCriticBatch:
     gather: torch.Tensor
     character_ids: torch.Tensor
     columns: tuple[torch.Tensor, ...]
-    owners: torch.Tensor
     kinds: torch.Tensor
-    counts: torch.Tensor
     tiles: tuple[tuple[int, PackedSelfAttention | None, PackedReadout], ...]
 
 
@@ -127,14 +81,14 @@ class CriticLayout:
         else:
             transferred = tuple(uploaded[col] for col in self.integers)
             availability = uploaded[self.packed.availability].view(self.packed.availability.shape)
-        gather, query_rows, owners, kinds, counts, character_ids, *indices = transferred
+        gather, query_rows, kinds, character_ids, *indices = transferred
         tiles = tuple((
             tile.size, tile.attention.bind() if tile.attention is not None else None,
             PackedReadout(query_rows[tile.queries], tile.readout()),
         ) for tile in self.tiles)
         return PreparedCriticBatch(
             self.packed, availability, gather, character_ids,
-            tuple(indices), owners, kinds, counts.float()[:, None], tiles,
+            tuple(indices), kinds, tiles,
         )
 
 
@@ -143,19 +97,14 @@ class CriticHead(nn.Module):
         self, width: int, move_count: int, *, heads: int, layers: int = DEFAULT_CRITIC_LAYERS, feed_forward_width: int,
         definition_width: int | None = None, compute_dtype: torch.dtype = torch.float32,
         readout_hidden_width: int | None = None, readout_layers: int = 1,
-        bins: int = DEFAULT_CRITIC_BINS, hl_gauss_sigma_ratio: float = DEFAULT_HL_GAUSS_SIGMA_RATIO,
         characters: Sequence[str] = (),
     ) -> None:
         super().__init__()
         if type(layers) is not int or layers < 1:
             raise ValueError("Critic layers must be an integer of at least 1")
-        if type(bins) is not int or bins < 2:
-            raise ValueError("Critic bins must be an integer of at least 2")
         definition_width = width if definition_width is None else definition_width
         readout_width = feed_forward_width if readout_hidden_width is None else readout_hidden_width
         self._compute_dtype = compute_dtype
-        self.bins = bins
-        self.hl_gauss_sigma_ratio = hl_gauss_sigma_ratio
         self.query = nn.Parameter(torch.randn(1, width) * width**-0.5)
         self._query_buf = ComputeBuffer()
         self._character_ids = {name: i for i, name in enumerate(characters)}
@@ -188,13 +137,11 @@ class CriticHead(nn.Module):
                 ),
             )
         output_width = readout_width if readout_layers else width
-        self._bins = bins
-        self.readout = nn.Linear(output_width, 2 * bins + 2)
-        # Keep a new critic's untrained logits near zero (uniform distribution, E[V] = 0.5).
+        self.readout = nn.Linear(output_width, 3)
+        # Keep a new critic's untrained conditional act-boss logits near zero.
         with torch.no_grad():
             self.readout.weight.mul_(0.01)
             self.readout.bias.zero_()
-            self.readout.bias[-1].fill_(-2.5)
 
     @property
     def projections(self) -> tuple[FrozenLinear, ...]:
@@ -239,10 +186,14 @@ class CriticHead(nn.Module):
     def plan_batch(
         self, visible_starts: Sequence[int], inputs: Sequence[CriticInputs],
         *, characters: Sequence[str] | None = None,
+        hidden_map_counts: NDArray[np.int32] | Sequence[int] | None = None,
+        hidden_map_local_rows: NDArray[np.uint32] | None = None,
     ) -> CriticLayout:
-        packed = pack_critic_batch(visible_starts, inputs)
+        packed = pack_critic_batch(
+            visible_starts, inputs,
+            hidden_map_counts=hidden_map_counts, hidden_map_local_rows=hidden_map_local_rows,
+        )
         device = self.query.device
-        counts = packed.private_counts
         query_rows = packed.starts[:-1]
         slots: list[NDArray[np.int32]] = [query_rows, query_rows + 1]
         if packed.public_slots is not None:
@@ -254,6 +205,7 @@ class CriticHead(nn.Module):
             packed.draw_cards, packed.draw_levels, packed.draw_positions,
             packed.encounter_ids, packed.encounter_positions,
             packed.enemy_local_rows, packed.enemy_moves, packed.room_local_rows, packed.room_kinds,
+            packed.hidden_map_local_rows,
         )
         character_ids: Sequence[int] = ()
         if self.character_embedding is not None:
@@ -280,8 +232,7 @@ class CriticHead(nn.Module):
             tiles.append(_CriticTile(bounds[-1], slice(start, stop), attention, readout))
             start = stop
         integers = (
-            gather, query_rows, np.repeat(np.arange(counts.size, dtype=np.int64), counts),
-            packed.private_kinds, counts, character_ids,
+            gather, query_rows, packed.private_kinds, character_ids,
             *(col if col is not None else () for col in columns),
         )
         return CriticLayout(packed, integers, tuple(tiles))
@@ -290,7 +241,7 @@ class CriticHead(nn.Module):
         self, batch: PreparedCriticBatch, packed_visible: torch.Tensor, packed_enemy_anchors: torch.Tensor | None,
         packed_room_anchors: torch.Tensor | None, definition_embedding: nn.Embedding,
         *, enemy_indices: torch.Tensor | None = None, room_visible_src: torch.Tensor | None = None,
-        room_order: torch.Tensor | None = None,
+        room_order: torch.Tensor | None = None, packed_hidden_map_anchors: torch.Tensor | None = None,
     ) -> torch.Tensor:
         packed = batch.packed
         token_dtype = self._compute_dtype if packed_visible.is_cuda else torch.float32
@@ -312,8 +263,11 @@ class CriticHead(nn.Module):
             values.append(proj_visible)
 
         records: list[torch.Tensor] = []
-        if packed.private_counts.size:
-            cards_idx, levels_idx, draw_pos, encounter_ids, encounter_pos, enemies, moves, rooms, kinds = batch.columns
+        if packed.private_slots.size:
+            (
+                cards_idx, levels_idx, draw_pos, encounter_ids, encounter_pos,
+                enemies, moves, rooms, kinds, hidden_map_rows,
+            ) = batch.columns
             if packed.draw_cards is not None:
                 cards = definition_embedding(cards_idx).float()
                 levels = levels_idx.float()[:, None]
@@ -348,11 +302,13 @@ class CriticHead(nn.Module):
                 records.append(
                     self._anchors_projected(room_proj, rooms) + self.room_kind(kinds - 1)
                 )
-            # Bind attributes to each position or public anchor before reducing the records.
-            features = F.gelu(torch.cat(records, dim=0))
-            pooled = features.new_zeros((packed.private_counts.size, features.shape[1]), dtype=torch.float32)
-            pooled.index_add_(0, batch.owners, features)
-            values.append((pooled / batch.counts + self.token_kind(batch.kinds)).to(token_dtype))
+            if packed.hidden_map_local_rows is not None:
+                assert packed_hidden_map_anchors is not None
+                hidden_map_proj = self._project(self.entity_projection, packed_hidden_map_anchors)
+                records.append(self._anchors_projected(hidden_map_proj, hidden_map_rows))
+            # Each privileged record enters the Critic Transformer as its own token.
+            features = F.gelu(torch.cat(records, dim=0)) + self.token_kind(batch.kinds)
+            values.append(features.to(token_dtype))
 
         tokens = torch.cat(values, dim=0)[batch.gather]
         context = self.transformer.packed_tiles(tokens, batch.tiles, compute_dtype=self._compute_dtype)
@@ -370,20 +326,14 @@ class CriticHead(nn.Module):
         self, batch: PreparedCriticBatch, packed_visible: torch.Tensor, packed_enemy_anchors: torch.Tensor | None,
         packed_room_anchors: torch.Tensor | None, definition_embedding: nn.Embedding,
         *, enemy_indices: torch.Tensor | None = None, room_visible_src: torch.Tensor | None = None,
-        room_order: torch.Tensor | None = None, aux_sink: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
-        victory_sink: list[torch.Tensor] | None = None,
+        room_order: torch.Tensor | None = None, packed_hidden_map_anchors: torch.Tensor | None = None,
     ) -> torch.Tensor:
         context = self._readout_context(
             batch, packed_visible, packed_enemy_anchors, packed_room_anchors, definition_embedding,
             enemy_indices=enemy_indices, room_visible_src=room_visible_src, room_order=room_order,
+            packed_hidden_map_anchors=packed_hidden_map_anchors,
         )
-        out = self.readout(context)
-        bins = self._bins
-        if aux_sink is not None:
-            aux_sink.append((out[:, bins:2 * bins], out[:, 2 * bins]))
-        if victory_sink is not None:
-            victory_sink.append(out[:, 2 * bins + 1])
-        return out[:, :bins]
+        return self.readout(context)
 
 
 class _ScaleGrad(torch.autograd.Function):
@@ -408,6 +358,7 @@ class PreparedCriticInputs:
     room_visible_src: torch.Tensor | None = None
     room_hidden: torch.Tensor | None = None
     room_order: torch.Tensor | None = None
+    hidden_map_nodes: torch.Tensor | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -424,13 +375,19 @@ def plan_critic_batch(
     characters: Sequence[str] | None = None,
 ) -> _CriticPlan:
     anchors = plan_critic_anchors(decisions, inputs, spans, entity_offset=entity_offset)
-    layout = critic.plan_batch(anchors.visible_starts, inputs, characters=characters)
-    columns = (anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order)
-    hidden = anchors.room_hidden_batch
-    transfer = layout.stage(
-        device, columns if hidden is None else (*columns, hidden.indices, hidden.offsets),
-        () if hidden is None else (hidden.coefficients,),
+    layout = critic.plan_batch(
+        anchors.visible_starts, inputs, characters=characters,
+        hidden_map_counts=anchors.hidden_map_counts, hidden_map_local_rows=anchors.hidden_map_local_rows,
     )
+    extra_indices: list[native_slab.Integer] = [
+        anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order,
+    ]
+    extra_values: list[native_slab.Float] = []
+    for batch in (anchors.room_hidden_batch, anchors.hidden_map_batch):
+        if batch is not None:
+            extra_indices.extend((batch.indices, batch.offsets))
+            extra_values.append(batch.coefficients)
+    transfer = layout.stage(device, extra_indices, extra_values)
     return _CriticPlan(anchors, layout, transfer)
 
 
@@ -442,6 +399,7 @@ def bind_critic_inputs(
     anchors = plan.anchors
     columns = (anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order)
     hidden_batch = anchors.room_hidden_batch
+    hidden_map_batch = anchors.hidden_map_batch
     uploaded = None if plan.transfer is None else plan.transfer.bind(device)
     if uploaded is not None:
         visible, enemies, rooms, order = (uploaded[col] for col in columns)
@@ -461,6 +419,10 @@ def bind_critic_inputs(
         with torch.no_grad():
             room_hidden = entities.encode_prepared(hidden_batch, uploaded).float()
     room_order = order if room_visible_src is not None and room_hidden is not None else None
+    hidden_map_nodes: torch.Tensor | None = None
+    if hidden_map_batch is not None:
+        with torch.no_grad():
+            hidden_map_nodes = entities.encode_prepared(hidden_map_batch, uploaded).float()
 
     return PreparedCriticInputs(
         packed_visible=packed_visible,
@@ -469,14 +431,13 @@ def bind_critic_inputs(
         room_visible_src=room_visible_src,
         room_hidden=room_hidden,
         room_order=room_order,
+        hidden_map_nodes=hidden_map_nodes,
     )
 
 
 def critic_from_prepared(
     critic: CriticHead, prepared: PreparedCriticInputs,
-    definition_embedding: nn.Embedding, *,
-    aux_sink: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
-    victory_sink: list[torch.Tensor] | None = None,
+    definition_embedding: nn.Embedding,
 ) -> torch.Tensor:
     extra: dict[str, Any] = {}
     if prepared.enemy_indices is not None:
@@ -485,10 +446,8 @@ def critic_from_prepared(
         extra["room_visible_src"] = prepared.room_visible_src
     if prepared.room_order is not None:
         extra["room_order"] = prepared.room_order
-    if aux_sink is not None:
-        extra["aux_sink"] = aux_sink
-    if victory_sink is not None:
-        extra["victory_sink"] = victory_sink
+    if prepared.hidden_map_nodes is not None:
+        extra["packed_hidden_map_anchors"] = prepared.hidden_map_nodes
     return critic.forward_prepared(
         prepared.batch, prepared.packed_visible, None, prepared.room_hidden,
         definition_embedding, **extra,

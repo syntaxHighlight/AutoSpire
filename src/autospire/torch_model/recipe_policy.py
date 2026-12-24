@@ -250,8 +250,7 @@ class RecipePolicy(nn.Module):
             width, critic_move_count, heads=heads, layers=critic_config.layers, feed_forward_width=scene_hidden,
             definition_width=self.entities.embedding_width, compute_dtype=self.entities.compute_dtype,
             readout_hidden_width=critic_config.readout_hidden_width, readout_layers=critic_config.readout_layers,
-            bins=critic_config.bins, characters=self._character_names,
-            hl_gauss_sigma_ratio=critic_config.hl_gauss_sigma_ratio,
+            characters=self._character_names,
         )
         self._critic_configuration = critic_config
         self._cache_frozen = False
@@ -264,10 +263,6 @@ class RecipePolicy(nn.Module):
     def project(self, layer: nn.Linear, inputs: torch.Tensor) -> torch.Tensor:
         dtype = self.entities.compute_dtype if inputs.is_cuda else torch.float32
         return policy_linear(layer, inputs.to(dtype))
-
-    @property
-    def hl_gauss_sigma_ratio(self) -> float:
-        return self.critic.hl_gauss_sigma_ratio
 
     @property
     def has_character_experts(self) -> bool:
@@ -670,15 +665,8 @@ class RecipePolicy(nn.Module):
             entities=self.entities, trunk_grad_scale=trunk_grad_scale,
         )
 
-    def _critic_from_prepared(
-        self, prepared: PreparedCriticInputs,
-        *, aux_sink: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
-        victory_sink: list[torch.Tensor] | None = None,
-    ) -> torch.Tensor:
-        return critic_from_prepared(
-            self.critic, prepared, self.entities.embedding,
-            aux_sink=aux_sink, victory_sink=victory_sink,
-        )
+    def _critic_from_prepared(self, prepared: PreparedCriticInputs) -> torch.Tensor:
+        return critic_from_prepared(self.critic, prepared, self.entities.embedding)
 
     def _training_attention(self, plan: PackedScenePlan) -> tuple[tuple[int, PackedSceneAttention], ...]:
         # A mixed expert batch keeps its original character slices.
@@ -823,18 +811,10 @@ class RecipePolicy(nn.Module):
         else:
             policy_output = successor_output = critic_output = packed_output
 
-        critic_logits = critic_act_logits = critic_hp_logits = critic_victory_logits = None
+        critic_logits = None
         if batch.critic is not None:
             inputs = self._bind_critic_inputs(batch.critic, critic_output, trunk_grad_scale=critic_trunk_grad_scale)
-            aux_sink: list[tuple[torch.Tensor, torch.Tensor]] = []
-            victory_sink: list[torch.Tensor] = []
-            critic_logits = self._critic_from_prepared(
-                inputs, aux_sink=aux_sink, victory_sink=victory_sink,
-            )
-            if aux_sink:
-                critic_act_logits, critic_hp_logits = aux_sink[0]
-            if victory_sink:
-                critic_victory_logits = victory_sink[0]
+            critic_logits = self._critic_from_prepared(inputs)
 
         policy_states = self.action_head.score_decisions(
             batch.policy_items, device=device, compute_dtype=self.entities.compute_dtype,
@@ -857,36 +837,35 @@ class RecipePolicy(nn.Module):
         )
 
         selected_lp = entropy = empty
+        choice_counts: torch.Tensor | None = None
         if policy_states:
             assert batch.root_indices is not None
             roots = policy_states[0]
             selected_lp = roots._packed_log_probs.index_select(0, to_device(batch.root_indices, device, dtype=torch.long))
             assert roots._packed_root_entropies is not None
             entropy = roots._packed_root_entropies
-        return TrainingBatchLosses(
-            selected_lp, difference_values, entropy, critic_logits, critic_act_logits, critic_hp_logits,
-            critic_victory_logits,
-        )
+            choice_counts = torch.tensor(
+                [state._root_stop - state._root_start for state in policy_states],
+                dtype=torch.int32, device=device,
+            )
+        return TrainingBatchLosses(selected_lp, difference_values, entropy, critic_logits, choice_counts)
 
     @torch.no_grad()
     def training_critic_values(
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], *,
         critic_inputs: Sequence[CriticInputs], visible_round: VisibleRound | None = None,
         compare_visible: bool = False, prepared: object | None = None,
-        victory_sink: list[torch.Tensor] | None = None,
     ) -> torch.Tensor:
-        """Return an [N, bins] matrix of FP32 HL-Gauss remaining-progress logits."""
+        """Return an [N, 3] matrix of FP32 conditional act-boss logits."""
         steps = [steps[position] for steps, positions, _, _ in requests for position in positions]
         if not steps:
-            if victory_sink is not None:
-                victory_sink.append(torch.empty((0,), dtype=torch.float32, device=self.device))
-            return torch.empty((0, self.critic.bins), dtype=torch.float32, device=self.device)
+            return torch.empty((0, 3), dtype=torch.float32, device=self.device)
         assert prepared is None or isinstance(prepared, _CriticPlan)
         inputs = self._prepare_critic_inputs(
             steps, critic_inputs, visible_round=visible_round,
             compare_visible=compare_visible, prepared=prepared,
         )
-        return self._critic_from_prepared(inputs, victory_sink=victory_sink)
+        return self._critic_from_prepared(inputs)
 
     def training_memory(self, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
         layer = self.scene.blocks[0]

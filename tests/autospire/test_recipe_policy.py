@@ -768,10 +768,13 @@ def test_policy_updates_non_expert_parameters_with_clipping_and_audit_tie(
     if audit_tie:
         assert metrics.policy_objective_decision_count == 0
         assert metrics.max_behavior_log_probability_error is not None
-    # Non-expert parameters (including omitted policy/successor branches) receive zero-filled AdamW updates.
+    # Non-expert parameters (excluding annealed-off successor params when difference is disabled) update.
     for name, param in model.named_parameters():
         if param.requires_grad and param.numel() > 0:
-            assert not torch.equal(before[name], param), name
+            if not options.difference_enabled and (name.startswith("successor_head.") or name == "removed"):
+                assert torch.equal(before[name], param), name
+            else:
+                assert not torch.equal(before[name], param), name
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
@@ -1020,8 +1023,6 @@ def test_repeated_cuda_rows_preserve_pcgrad_and_embedding_gradients() -> None:
 
 
 def test_critic_trunk_scale_preserves_forward_values_and_head_gradients() -> None:
-    from autospire.torch_model.critic import hl_gauss_cross_entropy
-
     torch.manual_seed(20261218)
     model = RecipePolicy(8, 16, operations=("wait",), roles=(), heads=2, schedule="AB | C")
     frame = _decode(_rows(1, 2), RecipeRoutes((RecipeAction("wait", 0, ()),)))
@@ -1039,7 +1040,9 @@ def test_critic_trunk_scale_preserves_forward_values_and_head_gradients() -> Non
         assert not len(losses.log_probs) and not len(losses.differences)
         assert losses.critic_logits is not None
         torch.testing.assert_close(losses.critic_logits, frozen)
-        return hl_gauss_cross_entropy(losses.critic_logits, torch.tensor([0.2])).sum()
+        return torch.nn.functional.binary_cross_entropy_with_logits(
+            losses.critic_logits.float(), torch.tensor([[0.2, 0.3, 0.4]]),
+        ).sum()
 
     _, full = _value_and_grads(model, lambda: objective(critic_trunk_grad_scale=1.0))
     _, half = _value_and_grads(model, objective)
@@ -1805,7 +1808,7 @@ def test_combat_target_preview_reaches_trunk_and_critic_with_gradients() -> None
     torch.manual_seed(1005)
     model = RecipePolicy(
         16, 16, operations=("play_card",), roles=("source", "target", "target_preview"),
-        critic=CriticConfig(layers=1, bins=11),
+        critic=CriticConfig(layers=1),
     )
     sections = (("player", 1), ("combat", 1), ("hand", 1), ("enemies", 1), ("previews", 1))
     relations = (

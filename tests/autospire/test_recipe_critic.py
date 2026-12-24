@@ -10,7 +10,7 @@ import torch
 from numpy.typing import NDArray
 from torch import nn
 
-from autospire.config import DEFAULT_CRITIC_BINS, CharacterExpertsConfig, CriticConfig, OptimizerConfig
+from autospire.config import CharacterExpertsConfig, CriticConfig
 from autospire.critic_inputs import (
     CriticDrawOrder,
     CriticEnemyMoves,
@@ -25,21 +25,14 @@ from autospire.recipes import (
     RecipeRoutes,
     RecipeRows,
 )
+from autospire.representation.packing import CriticTokenKind, pack_critic_batch
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.critic import (
     CriticHead,
     PreparedCriticBatch,
-    hl_gauss_bin_centers,
-    hl_gauss_cross_entropy,
-    hl_gauss_expected_value,
-    hl_gauss_targets,
 )
 from autospire.torch_model.layers import policy_norm
 from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep
-from autospire.training._support import memory_active
-from autospire.training.critic_credit import CriticCreditStep
-from autospire.training.optimizing import make_optimizer
-from autospire.training.rloo import RLOOOptions, Rollout, train_rloo
 from kernels.torch_device import default_device
 
 
@@ -143,7 +136,7 @@ def test_critic_pools_each_type_per_decision_and_retains_private_signals() -> No
     enemy_sections = (enemies,) * len(inputs)
     map_sections = (nodes,) * len(inputs)
     batch = _forward_critic(model, public_rows, histories, enemy_sections, map_sections, inputs, definitions)
-    assert batch.shape == (len(inputs), DEFAULT_CRITIC_BINS)
+    assert batch.shape == (len(inputs), 3)
     assert batch.dtype == torch.float32
     values = batch.detach().cpu().tolist()
     missing_value, empty_draw, empty_enemies, empty_rooms, present_value, *variants = values
@@ -174,7 +167,9 @@ def test_critic_gradients_reach_public_rows_history_and_pooled_private_records()
     ).to(device)
 
     logits = _forward_critic(critic, (public,), (history,), (enemies,), (nodes,), (inputs,), definitions)
-    loss = hl_gauss_cross_entropy(logits, torch.tensor([0.75], dtype=torch.float32, device=device)).sum()
+    loss = torch.nn.functional.binary_cross_entropy_with_logits(
+        logits, torch.tensor([[1.0, 0.5, 0.0]], dtype=torch.float32, device=device),
+    )
     assert torch.isfinite(loss).item()
     loss.backward()
 
@@ -210,13 +205,15 @@ def test_critic_has_independent_definition_transformer_and_readout_widths(readou
     assert model.definition_projection.weight.shape == (16, 6)
     assert model.query.shape == (1, 16)
     assert model.entity_projection.weight.shape == (16, 16)
-    assert model.readout.weight.shape == (2 * DEFAULT_CRITIC_BINS + 2, 12 if readout_layers else 16)
-    assert torch.all(model.readout.bias[:-1] == 0.0).item() and model.readout.bias[-1].item() == -2.5
+    assert model.readout.weight.shape == (3, 12 if readout_layers else 16)
+    assert torch.all(model.readout.bias == 0.0).item()
     assert model.readout.weight.abs().max().item() <= 0.01 * model.readout.weight.shape[1] ** -0.5
 
     model.zero_grad()
     logits = _forward_critic(model, (public,), (history,), (enemies,), (nodes,), (inputs,), definitions)
-    value = hl_gauss_cross_entropy(logits, torch.tensor([0.8], dtype=torch.float32, device=device)).sum()
+    value = torch.nn.functional.binary_cross_entropy_with_logits(
+        logits, torch.tensor([[1.0, 1.0, 0.0]], dtype=torch.float32, device=device),
+    )
     assert value.dtype == torch.float32 and torch.isfinite(value).item() and value.item() > 0.0
     value.backward()
     hidden_gradients = [
@@ -239,11 +236,10 @@ def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
     ).to(device)
     shapes = dict(default.named_parameters())
     assert default.character_embedding is None
-    assert default.hl_gauss_sigma_ratio == 1.25
     assert isinstance(default.definition_projection, nn.Identity)
     assert "definition_projection.weight" not in shapes
     assert shapes["readout_hidden.weight"].shape == (24, 16)
-    assert shapes["readout.weight"].shape == (2 * DEFAULT_CRITIC_BINS + 2, 24)
+    assert shapes["readout.weight"].shape == (3, 24)
     assert shapes["transformer.blocks.0.feed_forward_in.weight"].shape == (2 * 24, 16)
     for (name, left), (other_name, right) in zip(shapes.items(), explicit.named_parameters(), strict=True):
         assert name == other_name
@@ -318,32 +314,42 @@ def test_critic_forward_packed_matches_per_frame_call_and_gradients(layers: int,
         )
 
 
-def test_hl_gauss_targets_expected_value_and_cross_entropy_properties() -> None:
-    device = default_device()
-    targets = torch.tensor([-0.2, 0.0, 0.25, 0.5, 0.75, 1.0, 1.3], dtype=torch.float32, device=device)
-    probs = hl_gauss_targets(targets, bins=51)
-    torch.testing.assert_close(probs, hl_gauss_targets(targets, bins=51, sigma_ratio=1.25))
-    assert probs[3, 25] < hl_gauss_targets(targets, bins=51, sigma_ratio=0.75)[3, 25]
-    assert probs.shape == (7, 51)
-    np.testing.assert_allclose(torch.sum(probs, dim=-1).detach().cpu().numpy(), np.ones(7, dtype=np.float32), atol=1e-6)
-    assert torch.all(probs >= 0.0).item()
-    # Out-of-range targets clamp cleanly to [0, 1].
-    np.testing.assert_allclose(probs[0].detach().cpu().numpy(), probs[1].detach().cpu().numpy(), atol=1e-6)
-    np.testing.assert_allclose(probs[5].detach().cpu().numpy(), probs[6].detach().cpu().numpy(), atol=1e-6)
-    # Interior targets have expected value matching target closely.
-    centers = hl_gauss_bin_centers(51, device=device)
-    means = torch.sum(probs * centers, dim=-1).detach().cpu().tolist()
-    assert means[2] == pytest.approx(0.25, abs=1e-4)
-    assert means[3] == pytest.approx(0.50, abs=1e-4)
-    assert means[4] == pytest.approx(0.75, abs=1e-4)
-    # Zero logits yield uniform expected value 0.5; exact log-target logits minimize cross-entropy.
-    zero_logits = torch.zeros((3, 51), dtype=torch.float32, device=device)
-    np.testing.assert_allclose(hl_gauss_expected_value(zero_logits).detach().cpu().numpy(), np.full(3, 0.5), atol=1e-6)
-    interior = torch.tensor([0.25, 0.5, 0.75], dtype=torch.float32, device=device)
-    optimal_logits = torch.log(torch.clamp(hl_gauss_targets(interior, 51), min=1e-12))
-    ce_opt = hl_gauss_cross_entropy(optimal_logits, interior)
-    ce_unif = hl_gauss_cross_entropy(zero_logits, interior)
-    assert torch.all(ce_opt < ce_unif).item()
+def test_pack_critic_batch_unpacks_individual_tokens_including_hidden_map_nodes() -> None:
+    entry0 = CriticInputs(
+        "d0",
+        _draw((10, 11), (0, 1)),
+        _encounters(20, 21),
+        _encounters(30),
+        _moves((0, 1), (2, 3)),
+        _rooms((0,), (1,)),
+    )
+    entry1 = CriticInputs("d1", None, None, None, None, None)
+    assert entry0.planning.extra_tokens == 2 + 8
+    assert entry0.planning.pool_records == 8
+    packed = pack_critic_batch(
+        (0, 3, 5),
+        (entry0, entry1),
+        hidden_map_counts=np.array([2, 1], dtype=np.int32),
+        hidden_map_local_rows=np.array([1, 2, 0], dtype=np.uint32),
+    )
+    # Decision 0: 3 public + 2 (query+avail) + 8 records + 2 hidden_map = 15
+    # Decision 1: 2 public + 2 (query+avail) + 0 records + 1 hidden_map = 5
+    assert packed.lengths.tolist() == [15, 5]
+    assert packed.starts.tolist() == [0, 15, 20]
+    assert packed.availability.shape == (2, 2 * len(CriticTokenKind))
+    assert packed.private_slots.size == 11
+    assert packed.private_kinds.tolist() == [
+        CriticTokenKind.DRAW, CriticTokenKind.DRAW,
+        CriticTokenKind.NORMAL_ENCOUNTER, CriticTokenKind.NORMAL_ENCOUNTER,
+        CriticTokenKind.ELITE_ENCOUNTER,
+        CriticTokenKind.ENEMY_MOVE, CriticTokenKind.ENEMY_MOVE,
+        CriticTokenKind.UNKNOWN_ROOM,
+        CriticTokenKind.HIDDEN_MAP_NODE, CriticTokenKind.HIDDEN_MAP_NODE,
+        CriticTokenKind.HIDDEN_MAP_NODE,
+    ]
+    assert packed.private_slots.tolist() == [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 19]
+    assert packed.hidden_map_local_rows is not None
+    assert packed.hidden_map_local_rows.tolist() == [1, 2, 0]
 
 
 def _rows(*ids: int) -> RecipeRows:
@@ -491,7 +497,7 @@ def test_critic_reuses_visible_relation_encoded_scene_and_hidden_room_anchors(
         scoped.setattr(CriticHead, "forward_prepared", inspect_packed_inputs)
         prediction = model.training_batch_losses(requests, critic_inputs=(private,)).critic_logits
     assert seen_visible_rows == [True]
-    assert prediction is not None and prediction.shape == (1, model.critic.bins)
+    assert prediction is not None and prediction.shape == (1, 3)
     work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(False,))
     assert (work.scene_rows, work.scene_pairs, work.root_score_bytes, work.public_rows) == (0, 0, 0, 5)
     assert work.critic_tokens == work.critic_pool_records == 0
@@ -528,44 +534,34 @@ def test_critic_reuses_visible_relation_encoded_scene_and_hidden_room_anchors(
     assert not torch.allclose(v1, v2, atol=1e-5)
 
 
-def test_recipe_critic_update_with_frozen_history_uses_configured_mc_targets() -> None:
+def test_critic_includes_hidden_map_nodes_not_in_unknown_rooms() -> None:
     device = default_device()
-    config = CriticConfig(layers=1, hl_gauss_sigma_ratio=2.5)
-    model = RecipePolicy(8, 8, operations=OPERATIONS, roles=ROLES, critic=config).to(device)
-    model.requires_grad_(False)
-    model.critic.requires_grad_(True)
-    # A fixed, sharp peak at one of the two outcomes separates narrow and
-    # wide HL-Gauss targets without relying on the random initial logits.
-    with torch.no_grad():
-        model.critic.readout.weight.zero_()
-        model.critic.readout.bias[15] = 4.0
-        expected = hl_gauss_cross_entropy(
-            model.critic.readout.bias[:DEFAULT_CRITIC_BINS].expand(2, -1), torch.tensor([0.7, 0.3], device=device),
-            sigma_ratio=config.hl_gauss_sigma_ratio,
-        ).mean()
-    frozen = {name: param.detach().clone() for name, param in model.named_parameters()}
-    frame = _decode(_rows(1, 2), RecipeRoutes((RecipeAction("end", 0, ()),)))
-    step = _self_step(frame, 0)
-    private = CriticInputs(frame.revision, None, None, None, None, None)
-    group = tuple(Rollout(
-        (step, step), reward, (0.0, 0.0), critic_inputs=(private, private),
-        critic_credit=(CriticCreditStep(0.0, False, 0),) * 2,
-    ) for reward in (0.7, 0.3))
-
-    optimizer = make_optimizer(model, OptimizerConfig(learning_rate=0.01))
-    metrics = train_rloo(
-        model, optimizer, (group,), options=RLOOOptions(difference_weight=0, critic_value_weight=0.5),
-        training_memory_budget_bytes=memory_active() + (128 << 20),
+    torch.manual_seed(905)
+    model = RecipePolicy(8, 8, operations=OPERATIONS, roles=ROLES, critic=CriticConfig(layers=1)).to(device)
+    # Combat hides all 3 map_nodes(3, 4, 5). unknown_rooms references local row 0;
+    # local rows 1 and 2 must be surfaced as HIDDEN_MAP_NODE tokens.
+    frame = _decode(
+        _rows(0, 1, 2, 3, 4, 5), RecipeRoutes((RecipeAction("end", 0, ()),)),
+        sections=(("context", 1), ("combat", 1), ("hand", 1), ("map_nodes", 3)),
+        critic=[(4, 0, 1)],
     )
-    assert metrics.did_update and metrics.critic_decisions == 4
-    assert metrics.critic_between_combat_value_loss == pytest.approx(expected.item(), abs=1e-6)
-    assert metrics.critic_device_batch_count == 1
-    assert metrics.history_adjoint_cohort_count == 0
-    updated = dict(model.named_parameters())
-    assert not torch.equal(updated["critic.readout.bias"], frozen["critic.readout.bias"])
-    for name, value in frozen.items():
-        if not name.startswith("critic."):
-            assert torch.equal(updated[name], value), name
+    step = _self_step(frame, 0)
+    private = CriticInputs(
+        frame.revision, None, None, None, None,
+        CriticUnknownRooms(np.array([0], dtype=np.uint32), np.array([1], dtype=np.uint8)),
+    )
+    prepared = model._prepare_critic_inputs((step,), (private,))
+    assert prepared.hidden_map_nodes is not None and prepared.hidden_map_nodes.shape == (2, 8)
+    packed = prepared.batch.packed
+    assert packed.hidden_map_local_rows is not None
+    assert packed.hidden_map_local_rows.tolist() == [1, 2]
+    assert packed.private_kinds.tolist() == [
+        CriticTokenKind.UNKNOWN_ROOM,
+        CriticTokenKind.HIDDEN_MAP_NODE,
+        CriticTokenKind.HIDDEN_MAP_NODE,
+    ]
+    out = model._critic_from_prepared(prepared)
+    assert out.shape == (1, 3) and out.dtype == torch.float32 and torch.isfinite(out).all()
 
 
 def test_critic_scale_controls_only_shared_trunk_gradients() -> None:
@@ -591,7 +587,9 @@ def test_critic_scale_controls_only_shared_trunk_gradients() -> None:
         ).critic_logits
         assert logits is not None
         torch.testing.assert_close(logits, frozen)
-        hl_gauss_cross_entropy(logits, torch.tensor([0.75])).sum().backward()
+        torch.nn.functional.binary_cross_entropy_with_logits(
+            logits, torch.tensor([[1.0, 0.5, 0.0]]),
+        ).backward()
         return {
             name: p.grad.detach().clone() for name, p in model.named_parameters()
             if p.grad is not None

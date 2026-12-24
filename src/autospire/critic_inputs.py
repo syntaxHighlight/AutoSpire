@@ -50,5 +50,6 @@ class CriticInputs:
 
     def __post_init__(self) -> None:
         counts = self.record_counts
-        planning = CriticCounts(extra_tokens=2 + sum(n > 0 for n in counts), pool_records=sum(counts))
+        total = sum(counts)
+        planning = CriticCounts(extra_tokens=2 + total, pool_records=total)
         object.__setattr__(self, "planning", planning)

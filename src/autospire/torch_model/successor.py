@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
@@ -32,6 +33,34 @@ from .recipe_embedding import EntityRecipeEncoder
 from .scene_encoder import PreparedScene, SceneEncoder
 
 _RMS_EPS = 1e-6
+
+
+def effective_difference_weight(
+    round_index: int,
+    base_weight: float,
+    anneal_start: int | None,
+    anneal_end: int | None,
+) -> float:
+    """Compute linearly annealed successor-loss weight for the given training round."""
+    if not math.isfinite(base_weight) or base_weight < 0.0:
+        raise ValueError(f"base_weight must be finite and >= 0.0, got {base_weight!r}")
+    if round_index < 0:
+        raise ValueError(f"round_index must be >= 0, got {round_index!r}")
+    if (anneal_start is None) != (anneal_end is None):
+        raise ValueError(
+            f"anneal_start and anneal_end must both be None or both be set, got ({anneal_start!r}, {anneal_end!r})",
+        )
+    if anneal_start is not None and anneal_end is not None and not (0 <= anneal_start < anneal_end):
+        raise ValueError(
+            f"anneal bounds must satisfy 0 <= anneal_start < anneal_end, got ({anneal_start!r}, {anneal_end!r})",
+        )
+    if base_weight <= 0.0:
+        return 0.0
+    if anneal_start is None or anneal_end is None or round_index <= anneal_start:
+        return float(base_weight)
+    if round_index >= anneal_end:
+        return 0.0
+    return float(base_weight) * (anneal_end - round_index) / (anneal_end - anneal_start)
 
 
 def _unit_rms_norm(rows: torch.Tensor) -> torch.Tensor:

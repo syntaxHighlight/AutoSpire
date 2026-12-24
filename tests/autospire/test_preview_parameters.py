@@ -104,9 +104,9 @@ def test_architecture_digest_and_preview_critic_aux_outputs() -> None:
 
     doc = json.loads(render_model_preview(config, "test", training=True))
     outputs = [port["name"] for port in doc["modules"][0]["outputs"]]
-    assert "remaining_progress" in outputs
-    assert "act_remaining_progress" in outputs
-    assert "post_battle_hp" in outputs
+    assert "act1_boss_logit" in outputs
+    assert "act2_boss_logit" in outputs
+    assert "act3_boss_logit" in outputs
 
 
 def test_static_bucket_specs_propagate_to_layout() -> None:

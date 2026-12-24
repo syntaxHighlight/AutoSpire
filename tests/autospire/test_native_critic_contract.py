@@ -69,5 +69,4 @@ def test_known_empty_pile_sets_availability_without_inventing_a_card_or_token() 
     assert packed.availability[:, 0].tolist() == [1, 0]
     assert packed.availability[:, 5].tolist() == [0, 0]
     assert packed.draw_cards is None and packed.draw_levels is None
-    assert packed.private_counts.tolist() == [1]
     assert packed.enemy_moves is not None and packed.enemy_moves.tolist() == [5]

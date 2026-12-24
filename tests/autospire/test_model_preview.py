@@ -78,12 +78,12 @@ def test_preview_resolves_the_network_without_importing_training(
     assert {port["value"][0] for port in nodes["Privileged value estimation"]["inputs"]} == {
         "actor_residual", "privileged_columns",
     }
-    critic_outputs = ["remaining_progress", "act_remaining_progress", "post_battle_hp"]
+    critic_outputs = ["act1_boss_logit", "act2_boss_logit", "act3_boss_logit"]
     assert [port["name"] for port in nodes["Privileged value estimation"]["outputs"]] == critic_outputs
     assert [port["name"] for port in module["outputs"]][-len(critic_outputs):] == critic_outputs
-    assert attributes["Privileged value estimation"]["bins"] == 51
     assert attributes["Privileged value estimation"]["layers"] == 4
-    assert attributes["Privileged value estimation"]["hl_gauss_sigma_ratio"] == 1.25
+    assert "bins" not in attributes["Privileged value estimation"]
+    assert "hl_gauss_sigma_ratio" not in attributes["Privileged value estimation"]
 
 
 @pytest.mark.parametrize("move_count", [17, 0])
@@ -114,7 +114,7 @@ def test_preview_can_bind_vocabulary_sizes_from_checkpoint_manifest(tmp_path: Pa
 
 @pytest.mark.parametrize(("view", "expected"), [
     ("sampling", ["action_scores"]),
-    ("training", ["action_scores", "predicted_entity_rows", "remaining_progress", "act_remaining_progress", "post_battle_hp"]),
+    ("training", ["action_scores", "predicted_entity_rows", "act1_boss_logit", "act2_boss_logit", "act3_boss_logit"]),
 ])
 def test_preview_exports_requested_view(
     tmp_path: Path, view: str, expected: list[str],

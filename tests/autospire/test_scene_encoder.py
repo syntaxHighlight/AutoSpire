@@ -169,3 +169,145 @@ def test_cold_pile_pooling_produces_fixed_slots_and_gradients() -> None:
     loss.backward()
     assert entities.grad is not None and entities.grad[2:].abs().sum().item() > 0
     assert encoder.cold_pool_queries.grad is not None and encoder.cold_pool_queries.grad.abs().sum().item() > 0
+
+
+def test_default_noncombat_map_depth_is_five() -> None:
+    from pathlib import Path
+
+    from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH, read_config
+
+    assert DEFAULT_NONCOMBAT_MAP_DEPTH == 5
+    cfg_path = Path(__file__).resolve().parents[2] / "configs" / "models" / "scene-l16-d384-a100.yaml"
+    assert read_config(cfg_path)["noncombatMapDepth"] == 5
+
+
+def test_cold_pool_ctx_zero_init_parity_and_gradient() -> None:
+    torch.manual_seed(607)
+    encoder = SceneEncoder(width=16, heads=2)
+    assert torch.all(encoder.cold_pool_ctx.weight == 0).item()
+    assert encoder.cold_pool_ctx in encoder.projections
+
+    layout = SceneEncoding(
+        row_count=7,
+        input_rows=None,
+        output_rows=(0, 1),
+        _folds=(),
+        _cold_groups=((0, (2, 3, 4)), (1, (5, 6))),
+    )
+    prepared = encoder.prepare([layout])
+
+    # At initialization (cold_pool_ctx.weight == 0), changing hot rows must be bit-exact invariant.
+    entities_a = torch.randn(7, 16)
+    entities_b = entities_a.clone()
+    entities_b[0:2] = torch.randn(2, 16)
+    _, cold_a, _ = encoder.encode_scene_prepared(prepared, entities_a)
+    _, cold_b, _ = encoder.encode_scene_prepared(prepared, entities_b)
+    assert torch.equal(cold_a, cold_b)
+
+    # Gradient to cold_pool_ctx.weight is non-zero even at zero init.
+    encoder.zero_grad()
+    _, cold_grad_check, _ = encoder.encode_scene_prepared(prepared, entities_a)
+    cold_grad_check.pow(2).sum().backward()
+    assert encoder.cold_pool_ctx.weight.grad is not None
+    assert encoder.cold_pool_ctx.weight.grad.abs().sum().item() > 0
+
+    # With non-zero cold_pool_ctx.weight, changing hot rows changes cold-pool output
+    # and propagates non-zero gradients to both cold_pool_ctx.weight and hot rows.
+    with torch.no_grad():
+        encoder.cold_pool_ctx.weight.normal_(0.0, 0.2)
+    _, cold_a2, _ = encoder.encode_scene_prepared(prepared, entities_a)
+    _, cold_b2, _ = encoder.encode_scene_prepared(prepared, entities_b)
+    assert not torch.allclose(cold_a2, cold_b2, atol=1e-4)
+
+    encoder.zero_grad()
+    entities_req = entities_a.clone().requires_grad_(True)
+    _, cold_out, _ = encoder.encode_scene_prepared(prepared, entities_req)
+    cold_out.pow(2).sum().backward()
+    assert encoder.cold_pool_ctx.weight.grad is not None
+    assert encoder.cold_pool_ctx.weight.grad.abs().sum().item() > 0
+    assert entities_req.grad is not None
+    assert entities_req.grad[:2].abs().sum().item() > 0
+
+
+def test_cold_pool_ctx_three_path_equivalence() -> None:
+    from pathlib import Path
+
+    from autospire.engine.native import default_extension_path, load_native_extension
+    from autospire.engine.rollout import NativeRollout
+    from autospire.engine.training_vocabulary import InstalledVocabulary
+    from autospire.representation.scene_layout import scene_layout
+    from autospire.torch_model.scene_encoder import _scene_bucket
+    from autospire.torch_model.static_buckets import default_scene_bucket
+
+    root = Path(__file__).resolve().parents[2]
+    fork = root / "vendor" / "spire-sim"
+    if not default_extension_path(fork).is_file():
+        pytest.skip("compiled libspire_native not present")
+
+    vocab = InstalledVocabulary.load(load_native_extension(fork), root, fork)
+    run = NativeRollout(
+        vocab, [("Ironclad", "batch009-1212-fixed", 0)], workers=1, capacity=1,
+        privileged=False, max_steps=10, timeout_ms=5000,
+    )
+    native_encs: list[SceneEncoding] = []
+    try:
+        root_handle, = run.take(1, 5000)
+        current = root_handle.decision()
+        for _ in range(5):
+            enc = scene_layout(current).actor_encoding()
+            native_encs.append(enc)
+            if enc.cold_slot_count > 0:
+                break
+            current = root_handle.step(0).decision()
+    finally:
+        run.close()
+
+    assert any(enc.cold_slot_count > 0 for enc in native_encs), "expected at least one combat scene with cold groups"
+
+    # Build Python-fallback copies (without _native) of the same encodings.
+    py_encs = [
+        SceneEncoding(
+            row_count=enc.row_count,
+            input_rows=enc.input_rows,
+            output_rows=enc.output_rows,
+            _folds=enc.folds,
+            _owner_tags=enc.owner_tags,
+            _cold_groups=enc.cold_groups,
+        )
+        for enc in native_encs
+    ]
+
+    torch.manual_seed(608)
+    encoder = SceneEncoder(width=16, heads=2)
+    with torch.no_grad():
+        encoder.cold_pool_ctx.weight.normal_(0.0, 0.2)
+
+    total_rows = sum(enc.row_count for enc in native_encs)
+    entities = torch.randn(total_rows, 16)
+
+    # 1. Python fallback prepare
+    prep_py = encoder.prepare(py_encs)
+    keys_py, cold_py, _ = encoder.encode_scene_prepared(prep_py, entities)
+
+    # 2. Rust pack_dynamic_scene
+    prep_dyn = encoder.prepare(native_encs)
+    keys_dyn, cold_dyn, _ = encoder.encode_scene_prepared(prep_dyn, entities)
+
+    # 3. Rust pack_static_scene_into
+    bucket = default_scene_bucket(total_rows + 1)
+    shape = _scene_bucket(bucket)
+    out_edges = np.empty(sum(shape.lengths), dtype=np.int32)
+    out_weights = np.empty(sum(shape.sizes), dtype=np.float32)
+    prep_static = encoder.prepare_static_into(native_encs, bucket.rows, (out_edges, out_weights), spec=bucket)
+    assert prep_static is not None
+    padded_entities = torch.zeros(bucket.rows, 16)
+    padded_entities[:total_rows] = entities
+    keys_stat, cold_stat, _ = encoder.encode_scene_prepared(prep_static, padded_entities)
+
+    n_cold_tokens = sum(enc.cold_slot_count for enc in native_encs)
+    assert cold_py.shape == (n_cold_tokens, 16)
+    assert cold_dyn.shape == (n_cold_tokens, 16)
+    np.testing.assert_allclose(keys_dyn.detach().numpy(), keys_py.detach().numpy(), atol=1e-6)
+    np.testing.assert_allclose(cold_dyn.detach().numpy(), cold_py.detach().numpy(), atol=1e-6)
+    np.testing.assert_allclose(keys_stat[:total_rows].detach().numpy(), keys_py.detach().numpy(), atol=1e-6)
+    np.testing.assert_allclose(cold_stat[:n_cold_tokens].detach().numpy(), cold_py.detach().numpy(), atol=1e-5)

@@ -130,6 +130,12 @@ class SceneEncoding:
         return bisect_left(self.input_rows, row)
 
     @property
+    def hot_rows(self) -> NDArray[np.int32]:
+        if self.output_rows is None:
+            return np.arange(self.row_count, dtype=np.int32)
+        return np.asarray(self.output_rows, dtype=np.int32)
+
+    @property
     def cold_slot_count(self) -> int:
         if self._native is not None:
             return int(self._native.cold_count) * COLD_POOL_SLOTS
@@ -210,6 +216,12 @@ class SceneLayout:
     @property
     def retained_count(self) -> int:
         return self.row_count if self.retained is None else int(self.retained.size)
+
+    @property
+    def hot_rows(self) -> NDArray[np.int32]:
+        if self.retained is None:
+            return np.arange(self.row_count, dtype=np.int32)
+        return np.asarray(self.retained, dtype=np.int32)
 
     @property
     def cold_slot_count(self) -> int:
