@@ -258,3 +258,35 @@ def test_varlen_self_and_cross_attention_match_reference_with_padding() -> None:
     assert cross.shape == q.shape
     assert torch.all(cross[q_starts[-1]:] == 0).item()
     assert varlen_self_attention(qkv[:0], cu[:1], 0).shape == (0, 2, 16)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
+def test_triton_kernels_handle_offsets_above_int32_max(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ensure 64-bit pointer arithmetic prevents int32 wraparound on large critic batches (>1.86M rows)."""
+    device = torch.device("cuda")
+    if torch.cuda.get_device_properties(device).total_memory < 16 * (1024**3):
+        pytest.skip("Requires >=16 GiB VRAM for >2^31 element-offset regression test")
+    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
+    from kernels._triton_cuda import triton_linear_swiglu
+
+    # 1_900_000 * (3 * 6 * 64 = 1152) = 2_188_800_000 > INT32_MAX (2_147_483_647)
+    rows = 1_900_000
+    starts = tuple(range(0, rows + 1, 100))
+    qkv = torch.randn((rows, 3, 6, 64), dtype=torch.bfloat16, device=device) * 0.1
+    attend = PackedSceneAttention.for_layout(starts, head_width=64, dtype=torch.bfloat16, device=device).bind()
+    out = attend(qkv)
+    q_last, k_last, v_last = (t[-100:].transpose(0, 1).unsqueeze(0) for t in qkv.unbind(1))
+    ref_last = F.scaled_dot_product_attention(q_last, k_last, v_last)[0].transpose(0, 1)
+    assert torch.isfinite(out).all().item()
+    _assert_close(out[-100:], ref_last, atol=0.01)
+    del qkv, out, attend
+
+    # 2_200_000 * 1024 = 2_252_800_000 > INT32_MAX
+    rows_ffn = 2_200_000
+    x = torch.randn((rows_ffn, 384), dtype=torch.bfloat16, device=device) * 0.1
+    w = torch.randn((2048, 384), dtype=torch.bfloat16, device=device) * 0.1
+    b = torch.zeros(2048, dtype=torch.bfloat16, device=device)
+    y = triton_linear_swiglu(x, w, b)
+    ref_y = F.silu(F.linear(x[-64:], w[:1024], b[:1024])) * F.linear(x[-64:], w[1024:], b[1024:])
+    assert torch.isfinite(y).all().item()
+    _assert_close(y[-64:], ref_y, atol=0.02)

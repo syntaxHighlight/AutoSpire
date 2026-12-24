@@ -297,8 +297,12 @@ class _RoundCredit:
 
     def add(self, blocks: Sequence[_Block], q_probs: torch.Tensor, options: RLOOOptions) -> None:
         ordered = cast(list[list[float]], q_probs.cpu().tolist())
-        if any(not isfinite(v) for row in ordered for v in row):
-            raise RLOOError("Invalid frozen critic predictions")
+        nonfinite = sum(1 for row in ordered for v in row if not isfinite(v))
+        if nonfinite:
+            raise RLOOError(
+                f"Invalid frozen critic predictions: {nonfinite} non-finite probability values "
+                f"out of {len(ordered) * 3} ({len(ordered)} rows)"
+            )
         offset = 0
         for block in blocks:
             episode = block.episode
@@ -356,7 +360,7 @@ def _frozen_credit(
     credit = _RoundCredit()
     if not plan.critic_batches:
         return credit
-    predictions: list[torch.Tensor] = []
+    raw_logits: list[torch.Tensor] = []
     track_mem = calibrator is not None and device.type == "cuda"
     total_vram = memory_device_total() if track_mem else 0
     prepared_futures: (
@@ -387,8 +391,11 @@ def _frozen_credit(
                     compare_visible=debug_validation, prepared=prepared,
                 )
                 if logits.ndim != 2 or logits.shape[0] != len(private) or logits.shape[1] != 3:
-                    raise RLOOError("Invalid frozen critic predictions")
-                predictions.append(torch.sigmoid(logits.float()))
+                    raise RLOOError(
+                        f"Invalid frozen critic predictions: shape {tuple(logits.shape)}, "
+                        f"expected ({len(private)}, 3) at critic batch {idx}"
+                    )
+                raw_logits.append(logits.float())
                 if track_mem and calibrator is not None:
                     calibrator.observe(
                         "critic", features, base_bytes=base, peak_bytes=sample_memory_peak(),
@@ -401,8 +408,22 @@ def _frozen_credit(
                 fut.cancel()
         if not critic_only:
             model.refresh_training_weights()
-    if predictions:
-        credit.add(plan.episodes, torch.cat(predictions, dim=0), options)
+    if raw_logits:
+        all_logits = torch.cat(raw_logits, dim=0)
+        if not bool(torch.isfinite(all_logits).all().item()):
+            bad = [
+                f"batch {idx} (rows={len(t)}, nan={int(torch.isnan(t).sum().item())}, inf={int(torch.isinf(t).sum().item())})"
+                for idx, t in enumerate(raw_logits)
+                if not bool(torch.isfinite(t).all().item())
+            ]
+            vis_info = (
+                f"visible_used={visible_round.used}, visible_cap={len(visible_round.rows)}"
+                if visible_round is not None else "no_visible_round"
+            )
+            raise RLOOError(
+                f"Invalid frozen critic predictions: non-finite logits in {', '.join(bad)} ({vis_info})"
+            )
+        credit.add(plan.episodes, torch.sigmoid(all_logits), options)
     return credit
 
 

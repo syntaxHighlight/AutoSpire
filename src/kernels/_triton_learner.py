@@ -16,7 +16,7 @@ def _rms_norm_fwd(
 ):
     row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
     col = tl.arange(0, BLOCK)
-    idx = row[:, None] * D + col[None, :]
+    idx = row.to(tl.int64)[:, None] * D + col[None, :]
     mask = (row[:, None] < N) & (col[None, :] < D)
     x = tl.load(X + idx, mask, 0.).to(tl.float32)
     if HAS_BRANCH:
@@ -39,7 +39,7 @@ def _rms_norm_bwd(
     dw = tl.full((ROWS, BLOCK), 0., tl.float32)
     for first in range(tl.program_id(0) * ROWS, N, tl.num_programs(0) * ROWS):
         row = first + tl.arange(0, ROWS)
-        idx = row[:, None] * D + col[None, :]
+        idx = row.to(tl.int64)[:, None] * D + col[None, :]
         mask = (row[:, None] < N) & (col[None, :] < D)
         x = tl.load(X + idx, mask, 0.).to(tl.float32)
         scale = tl.rsqrt(tl.sum(x * x, axis=1) / D + Eps)
@@ -54,7 +54,7 @@ def _rms_norm_bwd(
         if DB is not None:
             tl.store(DB + idx, dx, mask)
         dw += grad * y
-    tl.store(DW + tl.program_id(0) * D + col, tl.sum(dw, axis=0), col < D)
+    tl.store(DW + tl.program_id(0).to(tl.int64) * D + col, tl.sum(dw, axis=0), col < D)
 
 
 def _rms_norm_tile(width: int) -> tuple[int, int]:

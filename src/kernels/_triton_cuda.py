@@ -19,8 +19,10 @@ def _swiglu_kernel(X, Y, DX, M, D: tl.constexpr, ROWS: tl.constexpr, COLS: tl.co
     rows = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
     cols = tl.program_id(1) * COLS + tl.arange(0, COLS)
     mask = (rows[:, None] < M) & (cols[None, :] < D)
-    src = rows[:, None] * (2 * D) + cols[None, :]
-    idx = rows[:, None] * D + cols[None, :]
+    rows64 = rows.to(tl.int64)
+    cols64 = cols.to(tl.int64)
+    src = rows64[:, None] * (2 * D) + cols64[None, :]
+    idx = rows64[:, None] * D + cols64[None, :]
     gate = tl.load(X + src, mask, 0.).to(tl.float32)
     up = tl.load(X + src + D, mask, 0.).to(tl.float32)
     sig = tl.sigmoid(gate)
@@ -86,27 +88,29 @@ def _linear_swiglu(
 ):
     rows = tl.program_id(0) * BM + tl.arange(0, BM)
     cols = tl.program_id(1) * BN + tl.arange(0, BN)
+    rows64 = rows.to(tl.int64)
+    cols64 = cols.to(tl.int64)
     gate = tl.full((BM, BN), 0., tl.float32)
     up = tl.full((BM, BN), 0., tl.float32)
     for block in range(K // BK):
-        k = block * BK + tl.arange(0, BK)
-        x = tl.load(X + rows[:, None] * K + k[None, :], rows[:, None] < M, 0.)
-        w = cols[None, :] * K + k[:, None]
+        k = (block * BK + tl.arange(0, BK)).to(tl.int64)
+        x = tl.load(X + rows64[:, None] * K + k[None, :], rows[:, None] < M, 0.)
+        w = cols64[None, :] * K + k[:, None]
         gate = tl.dot(x, tl.load(Weight + w, cols[None, :] < D, 0.), gate)
         up = tl.dot(x, tl.load(Weight + w + D * K, cols[None, :] < D, 0.), up)
 
     # Match the bias and SiLU roundings of separate BF16 addmm and SwiGLU.
     # The backward pass needs both halves, but forward never reloads them.
-    g = (gate + tl.load(Bias + cols, cols < D, 0.)[None, :]).to(tl.bfloat16)
-    u = (up + tl.load(Bias + cols + D, cols < D, 0.)[None, :]).to(tl.bfloat16)
+    g = (gate + tl.load(Bias + cols64, cols < D, 0.)[None, :]).to(tl.bfloat16)
+    u = (up + tl.load(Bias + cols64 + D, cols < D, 0.)[None, :]).to(tl.bfloat16)
     mask = (rows[:, None] < M) & (cols[None, :] < D)
     if SAVE_PROJ:
-        pos = rows[:, None] * D * 2 + cols[None, :]
+        pos = rows64[:, None] * (D * 2) + cols64[None, :]
         tl.store(Projected + pos, g, mask)
         tl.store(Projected + pos + D, u, mask)
     value = g.to(tl.float32)
     silu = (value * tl.sigmoid(value)).to(tl.bfloat16)
-    tl.store(Out + rows[:, None] * D + cols[None, :], silu * u, mask)
+    tl.store(Out + rows64[:, None] * D + cols64[None, :], silu * u, mask)
 
 
 @triton.jit
@@ -118,14 +122,16 @@ def _swiglu_projection_bwd(
     # derivative. Each tile also contributes one FP32 bias partial per column.
     rows = tl.program_id(0) * BM + tl.arange(0, BM)
     cols = tl.program_id(1) * BN + tl.arange(0, BN)
+    rows64 = rows.to(tl.int64)
+    cols64 = cols.to(tl.int64)
     acc = tl.full((BM, BN), 0., tl.float32)
     for block in range(K // BK):
-        k = block * BK + tl.arange(0, BK)
-        grad = tl.load(Grad + rows[:, None] * K + k[None, :], rows[:, None] < M, 0.)
-        w = tl.load(Weight + k[:, None] * D + cols[None, :], cols[None, :] < D, 0.)
+        k = (block * BK + tl.arange(0, BK)).to(tl.int64)
+        grad = tl.load(Grad + rows64[:, None] * K + k[None, :], rows[:, None] < M, 0.)
+        w = tl.load(Weight + k[:, None] * D + cols64[None, :], cols[None, :] < D, 0.)
         acc = tl.dot(grad, w, acc)
 
-    pos = rows[:, None] * D * 2 + cols[None, :]
+    pos = rows64[:, None] * (D * 2) + cols64[None, :]
     mask = (rows[:, None] < M) & (cols[None, :] < D)
     gate = tl.load(Projected + pos, mask, 0.).to(tl.float32)
     up = tl.load(Projected + pos + D, mask, 0.).to(tl.float32)
@@ -136,7 +142,7 @@ def _swiglu_projection_bwd(
     du = (dy * (gate * sig).to(tl.bfloat16).to(tl.float32)).to(tl.bfloat16)
     tl.store(DZ + pos, dg, mask)
     tl.store(DZ + pos + D, du, mask)
-    partial = DB + tl.program_id(0) * D * 2 + cols
+    partial = DB + tl.program_id(0).to(tl.int64) * (D * 2) + cols64
     tl.store(partial, tl.sum(dg.to(tl.float32), axis=0), cols < D)
     tl.store(partial + D, tl.sum(du.to(tl.float32), axis=0), cols < D)
 
@@ -330,19 +336,23 @@ def _grouped_linear_tile(
     BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
 ):
     acc = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
-    w_base = W + expert * stride_wg
+    offs_m64 = offs_m.to(tl.int64)
+    offs_n64 = offs_n.to(tl.int64)
+    expert64 = expert.to(tl.int64)
+    w_base = W + expert64 * stride_wg
     for k_start in range(0, K, BLOCK_K):
         offs_k = k_start + tl.arange(0, BLOCK_K)
+        offs_k64 = offs_k.to(tl.int64)
         a = tl.load(
-            X + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xk,
+            X + offs_m64[:, None] * stride_xm + offs_k64[None, :] * stride_xk,
             mask=m_mask[:, None] & (offs_k[None, :] < K), other=0.0,
         )
         b = tl.load(
-            w_base + offs_k[:, None] * stride_wk + offs_n[None, :] * stride_wn,
+            w_base + offs_k64[:, None] * stride_wk + offs_n64[None, :] * stride_wn,
             mask=(offs_k[:, None] < K) & (offs_n[None, :] < N), other=0.0,
         )
         acc = tl.dot(a, b, acc)
-    bias = tl.load(BIAS + expert * stride_bg + offs_n * stride_bn, mask=offs_n < N, other=0.0)
+    bias = tl.load(BIAS + expert64 * stride_bg + offs_n64 * stride_bn, mask=offs_n < N, other=0.0)
     return acc + bias[None, :]
 
 
@@ -390,7 +400,11 @@ def _triton_grouped_linear_fwd(
                     BLOCK_M, BLOCK_N, BLOCK_K,
                 )
             out = tl.where((row_g == g)[:, None], tile, out)
-    tl.store(OUT + offs_m[:, None] * N + offs_n[None, :], out, mask=m_mask[:, None] & (offs_n[None, :] < N))
+    tl.store(
+        OUT + offs_m.to(tl.int64)[:, None] * N + offs_n.to(tl.int64)[None, :],
+        out,
+        mask=m_mask[:, None] & (offs_n[None, :] < N),
+    )
 
 
 def _grouped_linear_config(m: int, k: int, n: int) -> tuple[int, int, int]:
@@ -437,23 +451,27 @@ def _grouped_linear_swiglu_tile(
 ):
     gate = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
     up = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
-    w_base = W + expert * stride_wg
+    offs_m64 = offs_m.to(tl.int64)
+    offs_n64 = offs_n.to(tl.int64)
+    expert64 = expert.to(tl.int64)
+    w_base = W + expert64 * stride_wg
     n_mask = offs_n < D
     for k_start in range(0, K, BLOCK_K):
         offs_k = k_start + tl.arange(0, BLOCK_K)
+        offs_k64 = offs_k.to(tl.int64)
         k_mask = offs_k < K
         a = tl.load(
-            X + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xk,
+            X + offs_m64[:, None] * stride_xm + offs_k64[None, :] * stride_xk,
             mask=m_mask[:, None] & k_mask[None, :], other=0.0,
         )
-        w_off = offs_k[:, None] * stride_wk + offs_n[None, :] * stride_wn
+        w_off = offs_k64[:, None] * stride_wk + offs_n64[None, :] * stride_wn
         bg = tl.load(w_base + w_off, mask=k_mask[:, None] & n_mask[None, :], other=0.0)
         bu = tl.load(w_base + w_off + D * stride_wn, mask=k_mask[:, None] & n_mask[None, :], other=0.0)
         gate = tl.dot(a, bg, gate)
         up = tl.dot(a, bu, up)
-    b_base = BIAS + expert * stride_bg
-    bg_bias = tl.load(b_base + offs_n * stride_bn, mask=n_mask, other=0.0)
-    bu_bias = tl.load(b_base + (offs_n + D) * stride_bn, mask=n_mask, other=0.0)
+    b_base = BIAS + expert64 * stride_bg
+    bg_bias = tl.load(b_base + offs_n64 * stride_bn, mask=n_mask, other=0.0)
+    bu_bias = tl.load(b_base + (offs_n64 + D) * stride_bn, mask=n_mask, other=0.0)
     g = (gate + bg_bias[None, :]).to(tl.bfloat16)
     u = (up + bu_bias[None, :]).to(tl.bfloat16)
     gv = g.to(tl.float32)
@@ -514,7 +532,7 @@ def _triton_scene_attn_fwd(
     IS_FP32: tl.constexpr,
 ):
     tile_id = tl.program_id(0)
-    head_id = tl.program_id(1)
+    head_id = tl.program_id(1).to(tl.int64)
     scene = tl.load(TILE_SCENE + tile_id)
     k_begin = tl.load(K_OFFSETS + scene)
     k_end = tl.load(K_OFFSETS + scene + 1)
@@ -522,10 +540,12 @@ def _triton_scene_attn_fwd(
     q_start = tl.load(TILE_START + tile_id)
 
     offs_m = q_start + tl.arange(0, BLOCK_M)
+    offs_m64 = offs_m.to(tl.int64)
     offs_d = tl.arange(0, BLOCK_D)
+    offs_d64 = offs_d.to(tl.int64)
     q_mask = offs_m < q_end
     d_mask = offs_d < HEAD_DIM
-    q_ptrs = Q + offs_m[:, None] * stride_qt + head_id * stride_qh + offs_d[None, :] * stride_qd
+    q_ptrs = Q + offs_m64[:, None] * stride_qt + head_id * stride_qh + offs_d64[None, :] * stride_qd
     q = tl.load(q_ptrs, mask=q_mask[:, None] & d_mask[None, :], other=0.0)
 
     m_i = tl.full([BLOCK_M], -float("inf"), dtype=tl.float32)
@@ -534,9 +554,10 @@ def _triton_scene_attn_fwd(
 
     for k_start in range(k_begin, k_end, BLOCK_N):
         offs_n = k_start + tl.arange(0, BLOCK_N)
+        offs_n64 = offs_n.to(tl.int64)
         k_mask = offs_n < k_end
-        k_ptrs = K + offs_n[:, None] * stride_kt + head_id * stride_kh + offs_d[None, :] * stride_kd
-        v_ptrs = V + offs_n[:, None] * stride_vt + head_id * stride_vh + offs_d[None, :] * stride_vd
+        k_ptrs = K + offs_n64[:, None] * stride_kt + head_id * stride_kh + offs_d64[None, :] * stride_kd
+        v_ptrs = V + offs_n64[:, None] * stride_vt + head_id * stride_vh + offs_d64[None, :] * stride_vd
         k = tl.load(k_ptrs, mask=k_mask[:, None] & d_mask[None, :], other=0.0)
         v = tl.load(v_ptrs, mask=k_mask[:, None] & d_mask[None, :], other=0.0)
         if IS_FP32:
@@ -555,10 +576,10 @@ def _triton_scene_attn_fwd(
         m_i = m_ij
 
     out_val = tl.where(l_i[:, None] > 0, acc / l_i[:, None], 0.0).to(Q.dtype.element_ty)
-    o_ptrs = Out + offs_m[:, None] * stride_ot + head_id * stride_oh + offs_d[None, :] * stride_od
+    o_ptrs = Out + offs_m64[:, None] * stride_ot + head_id * stride_oh + offs_d64[None, :] * stride_od
     tl.store(o_ptrs, out_val, mask=q_mask[:, None] & d_mask[None, :])
     lse_val = m_i + tl.log(l_i)
-    tl.store(LSE + offs_m * stride_lt + head_id * stride_lh, lse_val, mask=q_mask)
+    tl.store(LSE + offs_m64 * stride_lt + head_id * stride_lh, lse_val, mask=q_mask)
 
 
 @triton.jit
@@ -580,7 +601,7 @@ def _triton_scene_attn_bwd_dq(
     IS_FP32: tl.constexpr,
 ):
     tile_id = tl.program_id(0)
-    head_id = tl.program_id(1)
+    head_id = tl.program_id(1).to(tl.int64)
     scene = tl.load(TILE_SCENE + tile_id)
     k_begin = tl.load(K_OFFSETS + scene)
     k_end = tl.load(K_OFFSETS + scene + 1)
@@ -588,28 +609,31 @@ def _triton_scene_attn_bwd_dq(
     q_start = tl.load(TILE_START + tile_id)
 
     offs_m = q_start + tl.arange(0, BLOCK_M)
+    offs_m64 = offs_m.to(tl.int64)
     offs_d = tl.arange(0, BLOCK_D)
+    offs_d64 = offs_d.to(tl.int64)
     q_mask = offs_m < q_end
     d_mask = offs_d < HEAD_DIM
-    q = tl.load(Q + offs_m[:, None] * stride_qt + head_id * stride_qh + offs_d[None, :] * stride_qd,
+    q = tl.load(Q + offs_m64[:, None] * stride_qt + head_id * stride_qh + offs_d64[None, :] * stride_qd,
                 mask=q_mask[:, None] & d_mask[None, :], other=0.0)
-    do = tl.load(DO + offs_m[:, None] * stride_dot + head_id * stride_doh + offs_d[None, :] * stride_dod,
+    do = tl.load(DO + offs_m64[:, None] * stride_dot + head_id * stride_doh + offs_d64[None, :] * stride_dod,
                  mask=q_mask[:, None] & d_mask[None, :], other=0.0)
-    lse = tl.load(LSE + offs_m * stride_lt + head_id * stride_lh, mask=q_mask, other=0.0)
+    lse = tl.load(LSE + offs_m64 * stride_lt + head_id * stride_lh, mask=q_mask, other=0.0)
     # This program owns all D lanes of each Q row. Reuse DO here and publish
     # the FP32 row reductions once for the subsequent dK/dV launch.
-    out = tl.load(OUT + offs_m[:, None] * stride_ot + head_id * stride_oh + offs_d[None, :] * stride_od,
+    out = tl.load(OUT + offs_m64[:, None] * stride_ot + head_id * stride_oh + offs_d64[None, :] * stride_od,
                   mask=q_mask[:, None] & d_mask[None, :], other=0.0)
     delta = tl.sum(out.to(tl.float32) * do.to(tl.float32), axis=1)
-    tl.store(DELTA + offs_m * stride_lt + head_id * stride_lh, delta, mask=q_mask)
+    tl.store(DELTA + offs_m64 * stride_lt + head_id * stride_lh, delta, mask=q_mask)
 
     dq = tl.zeros([BLOCK_M, BLOCK_D], dtype=tl.float32)
     for k_start in range(k_begin, k_end, BLOCK_N):
         offs_n = k_start + tl.arange(0, BLOCK_N)
+        offs_n64 = offs_n.to(tl.int64)
         k_mask = offs_n < k_end
-        k = tl.load(K + offs_n[:, None] * stride_kt + head_id * stride_kh + offs_d[None, :] * stride_kd,
+        k = tl.load(K + offs_n64[:, None] * stride_kt + head_id * stride_kh + offs_d64[None, :] * stride_kd,
                     mask=k_mask[:, None] & d_mask[None, :], other=0.0)
-        v = tl.load(V + offs_n[:, None] * stride_vt + head_id * stride_vh + offs_d[None, :] * stride_vd,
+        v = tl.load(V + offs_n64[:, None] * stride_vt + head_id * stride_vh + offs_d64[None, :] * stride_vd,
                     mask=k_mask[:, None] & d_mask[None, :], other=0.0)
         if IS_FP32:
             qk = tl.dot(q, tl.trans(k), input_precision="ieee") * sm_scale
@@ -625,7 +649,7 @@ def _triton_scene_attn_bwd_dq(
             dq += tl.dot(ds.to(k.dtype), k)
 
     tl.store(
-        DQ + offs_m[:, None] * stride_dqt + head_id * stride_dqh + offs_d[None, :] * stride_dqd,
+        DQ + offs_m64[:, None] * stride_dqt + head_id * stride_dqh + offs_d64[None, :] * stride_dqd,
         dq.to(DQ.dtype.element_ty),
         mask=q_mask[:, None] & d_mask[None, :],
     )
@@ -650,7 +674,7 @@ def _triton_scene_attn_bwd_dkv(
     IS_FP32: tl.constexpr,
 ):
     tile_id = tl.program_id(0)
-    head_id = tl.program_id(1)
+    head_id = tl.program_id(1).to(tl.int64)
     scene = tl.load(TILE_SCENE + tile_id)
     q_begin = tl.load(Q_OFFSETS + scene)
     q_end = tl.load(Q_OFFSETS + scene + 1)
@@ -658,12 +682,14 @@ def _triton_scene_attn_bwd_dkv(
     k_start = tl.load(TILE_START + tile_id)
 
     offs_n = k_start + tl.arange(0, BLOCK_N)
+    offs_n64 = offs_n.to(tl.int64)
     offs_d = tl.arange(0, BLOCK_D)
+    offs_d64 = offs_d.to(tl.int64)
     k_mask = offs_n < k_end
     d_mask = offs_d < HEAD_DIM
-    k = tl.load(K + offs_n[:, None] * stride_kt + head_id * stride_kh + offs_d[None, :] * stride_kd,
+    k = tl.load(K + offs_n64[:, None] * stride_kt + head_id * stride_kh + offs_d64[None, :] * stride_kd,
                 mask=k_mask[:, None] & d_mask[None, :], other=0.0)
-    v = tl.load(V + offs_n[:, None] * stride_vt + head_id * stride_vh + offs_d[None, :] * stride_vd,
+    v = tl.load(V + offs_n64[:, None] * stride_vt + head_id * stride_vh + offs_d64[None, :] * stride_vd,
                 mask=k_mask[:, None] & d_mask[None, :], other=0.0)
 
     dk = tl.zeros([BLOCK_N, BLOCK_D], dtype=tl.float32)
@@ -671,13 +697,14 @@ def _triton_scene_attn_bwd_dkv(
 
     for q_start in range(q_begin, q_end, BLOCK_M):
         offs_m = q_start + tl.arange(0, BLOCK_M)
+        offs_m64 = offs_m.to(tl.int64)
         q_mask = offs_m < q_end
-        q = tl.load(Q + offs_m[:, None] * stride_qt + head_id * stride_qh + offs_d[None, :] * stride_qd,
+        q = tl.load(Q + offs_m64[:, None] * stride_qt + head_id * stride_qh + offs_d64[None, :] * stride_qd,
                     mask=q_mask[:, None] & d_mask[None, :], other=0.0)
-        do = tl.load(DO + offs_m[:, None] * stride_dot + head_id * stride_doh + offs_d[None, :] * stride_dod,
+        do = tl.load(DO + offs_m64[:, None] * stride_dot + head_id * stride_doh + offs_d64[None, :] * stride_dod,
                      mask=q_mask[:, None] & d_mask[None, :], other=0.0)
-        lse = tl.load(LSE + offs_m * stride_lt + head_id * stride_lh, mask=q_mask, other=0.0)
-        delta = tl.load(DELTA + offs_m * stride_lt + head_id * stride_lh, mask=q_mask, other=0.0)
+        lse = tl.load(LSE + offs_m64 * stride_lt + head_id * stride_lh, mask=q_mask, other=0.0)
+        delta = tl.load(DELTA + offs_m64 * stride_lt + head_id * stride_lh, mask=q_mask, other=0.0)
         if IS_FP32:
             qk = tl.dot(q, tl.trans(k), input_precision="ieee") * sm_scale
             dp = tl.dot(do, tl.trans(v), input_precision="ieee")
@@ -694,12 +721,12 @@ def _triton_scene_attn_bwd_dkv(
             dk += tl.dot(tl.trans(ds.to(q.dtype)), q)
 
     tl.store(
-        DK + offs_n[:, None] * stride_dkt + head_id * stride_dkh + offs_d[None, :] * stride_dkd,
+        DK + offs_n64[:, None] * stride_dkt + head_id * stride_dkh + offs_d64[None, :] * stride_dkd,
         dk.to(DK.dtype.element_ty),
         mask=k_mask[:, None] & d_mask[None, :],
     )
     tl.store(
-        DV + offs_n[:, None] * stride_dvt + head_id * stride_dvh + offs_d[None, :] * stride_dvd,
+        DV + offs_n64[:, None] * stride_dvt + head_id * stride_dvh + offs_d64[None, :] * stride_dvd,
         dv.to(DV.dtype.element_ty),
         mask=k_mask[:, None] & d_mask[None, :],
     )

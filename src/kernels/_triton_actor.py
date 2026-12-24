@@ -40,10 +40,10 @@ def _fold_input(
     X, Targets, Kinds, Positions, Scale, PositionWeight, Out, D: tl.constexpr, BLOCK: tl.constexpr,
     DX=None, DPos=None, DScale=None, DWeight=None,
 ):
-    edge = tl.program_id(0)
+    edge = tl.program_id(0).to(tl.int64)
     d = tl.arange(0, BLOCK)
-    target = tl.load(Targets + edge)
-    kind = tl.load(Kinds + edge)
+    target = tl.load(Targets + edge).to(tl.int64)
+    kind = tl.load(Kinds + edge).to(tl.int64)
     pos = tl.load(Positions + edge)
     x = tl.load(X + target * D + d, d < D, 0.)
     scale = tl.load(Scale + kind * D + d, d < D, 0.).to(tl.float32)
@@ -106,13 +106,13 @@ def _scatter_silu(
     X, Rows, Scale, Kinds, Bias, Out,
     D: tl.constexpr, BLOCK: tl.constexpr, DX=None, DScale=None, DBias=None,
 ):
-    edge = tl.program_id(0)
+    edge = tl.program_id(0).to(tl.int64)
     d = tl.arange(0, BLOCK)
     idx = edge * D + d
-    row = tl.load(Rows + edge) * D + d
+    row = tl.load(Rows + edge).to(tl.int64) * D + d
     x = tl.load(X + idx, d < D, 0.).to(tl.float32)
     if Bias is not None:
-        kind = tl.load(Kinds + edge)
+        kind = tl.load(Kinds + edge).to(tl.int64)
         x += tl.load(Bias + kind * D + d, d < D, 0.).to(tl.float32)
     scale = tl.load(Scale + edge)
     sig = tl.sigmoid(x)
@@ -232,23 +232,24 @@ def _root_pairs(
     Context, Keys, Operations, Roles, Scalar, Position, Pairs, Arguments, Out,
     D: tl.constexpr, BLOCK: tl.constexpr,
 ):
-    row = tl.program_id(0)
+    row = tl.program_id(0).to(tl.int64)
     d = tl.arange(0, BLOCK)
     mask = d < D
     fields = Pairs + 4 * row
-    op = tl.load(fields)
-    summary = tl.load(fields + 1)
+    op = tl.load(fields).to(tl.int64)
+    summary = tl.load(fields + 1).to(tl.int64)
     first = tl.load(fields + 2)
     stop = tl.load(fields + 3)
     action = tl.load(Operations + op * D + d, mask, 0.).to(tl.float32)
     for j in range(first, stop):
-        kind = tl.load(Arguments + 3 * j)
-        role = tl.load(Arguments + 3 * j + 1)
-        value = tl.load(Arguments + 3 * j + 2)
+        j64 = tl.cast(j, tl.int64)
+        kind = tl.load(Arguments + 3 * j64)
+        role = tl.load(Arguments + 3 * j64 + 1).to(tl.int64)
+        value = tl.load(Arguments + 3 * j64 + 2)
         if kind == 0:
-            operand = tl.load(Context + value * D + d, mask, 0.).to(tl.float32)
+            operand = tl.load(Context + value.to(tl.int64) * D + d, mask, 0.).to(tl.float32)
         elif kind == 1:
-            operand = tl.load(Keys + value * D + d, mask, 0.).to(tl.float32)
+            operand = tl.load(Keys + value.to(tl.int64) * D + d, mask, 0.).to(tl.float32)
         elif kind == 2:
             operand = value.to(tl.float32) * tl.load(Scalar + d, mask, 0.).to(tl.float32)
         else:
@@ -357,7 +358,7 @@ def static_log_softmax_sample(
 
 @triton.jit
 def _bag_sum(Indices, Weight, Offsets, Coefficients, Out, D: tl.constexpr, BLOCK: tl.constexpr):
-    row = tl.program_id(0)
+    row = tl.program_id(0).to(tl.int64)
     d = tl.arange(0, BLOCK)
     start = tl.load(Offsets + row)
     stop = tl.load(Offsets + row + 1)
@@ -365,7 +366,7 @@ def _bag_sum(Indices, Weight, Offsets, Coefficients, Out, D: tl.constexpr, BLOCK
     # Keep CSR order and reduce in FP32. Repeated terminal offsets write exact
     # zeros without touching the unused tail of fixed-capacity actor buffers.
     for i in range(start, stop):
-        index = tl.load(Indices + i)
+        index = tl.load(Indices + i).to(tl.int64)
         value = tl.load(Weight + index * D + d, d < D, 0.0).to(tl.float32)
         if Coefficients is not None:
             scale = tl.load(Coefficients + i).to(Weight.dtype.element_ty).to(tl.float32)
