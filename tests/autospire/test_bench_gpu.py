@@ -101,45 +101,37 @@ def test_steady_window_uses_commits_and_excludes_drain():
     assert plain == {"window": stats["window"]}
 
 
-def test_cpu_utilization_sampler_reads_proc_stat_deltas(tmp_path):
-    stat = tmp_path / "stat"
-    stat.write_text("cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 100 0 50 800 50 0 0 0 0 0\n")
-    sampler = CpuUtilizationSampler(stat)
-    # Delta: total = +200 (150 busy + 50 idle/iowait) -> 75.0%
-    stat.write_text("cpu  200 0 100 840 60 0 0 0 0 0\n")
+def test_cpu_utilization_sampler_measures_process_cpu_against_quota():
+    wall = [100.0]
+    cpu = [10.0]
+    sampler = CpuUtilizationSampler(cpu_quota=8.0, process_time=lambda: cpu[0], monotonic=lambda: wall[0])
+    # 2.0s wall, 12.0 CPU-seconds used out of 16.0 available -> 75.0%
+    wall[0] = 102.0
+    cpu[0] = 22.0
     assert sampler.sample() == pytest.approx(75.0)
-    # No change -> None
+    # Zero wall elapsed -> None
     assert sampler.sample() is None
-    # Missing file -> None
-    missing = CpuUtilizationSampler(tmp_path / "missing")
-    assert missing.sample() is None
+    # Clamps at 100.0% if brief burst exceeds quota
+    wall[0] = 103.0
+    cpu[0] = 35.0
+    assert sampler.sample() == pytest.approx(100.0)
 
 
-def test_cpu_utilization_sampler_prefers_cgroup_v2(tmp_path, monkeypatch):
-    cg_stat = tmp_path / "cpu.stat"
-    cg_stat.write_text("usage_usec 10000000\nuser_usec 8000000\n")
-    now = [100.0]
-    monkeypatch.setattr("autospire.gpu_telemetry.time.monotonic", lambda: now[0])
-    sampler = CpuUtilizationSampler(cgroup_v2_stat=cg_stat, cgroup_v1_usage=tmp_path / "missing", cpu_quota=25.0)
-    # 2.0s elapsed, 25.0 CPU-seconds used out of 50.0 available -> 50.0%
-    now[0] = 102.0
-    cg_stat.write_text("usage_usec 35000000\n")
+def test_cpu_utilization_sampler_caps_container_quota_by_host_cpus(monkeypatch):
+    monkeypatch.setattr("autospire.host_workers.container_cpu_quota", lambda: 12.0)
+    monkeypatch.setattr("autospire.gpu_telemetry.os.process_cpu_count", lambda: 64)
+    wall = [10.0]
+    cpu = [0.0]
+    sampler = CpuUtilizationSampler(process_time=lambda: cpu[0], monotonic=lambda: wall[0])
+    wall[0] = 12.0
+    cpu[0] = 12.0
+    # 12 CPU-s over 2s * 12 quota CPUs -> 50.0% (not diluted by 64 host CPUs)
     assert sampler.sample() == pytest.approx(50.0)
 
-
-def test_cpu_utilization_sampler_falls_back_to_proc_stat_when_cgroup_escapes_mount(tmp_path):
-    cg_stat = tmp_path / "cpu.stat"
-    cg_stat.write_text("usage_usec 1000\n")
-    proc_cg = tmp_path / "cgroup"
-    proc_cg.write_text("0::/../../jupyter-children\n")
-    stat = tmp_path / "stat"
-    stat.write_text("cpu  100 0 50 800 50 0 0 0 0 0\n")
-    sampler = CpuUtilizationSampler(
-        stat,
-        cgroup_v2_stat=cg_stat,
-        cgroup_v1_usage=tmp_path / "missing",
-        proc_self_cgroup=proc_cg,
-    )
-    stat.write_text("cpu  150 0 100 840 60 0 0 0 0 0\n")
-    # Delta: +100 busy, +50 idle -> 66.67%
-    assert sampler.sample() == pytest.approx(200.0 / 3.0)
+    monkeypatch.setattr("autospire.host_workers.container_cpu_quota", lambda: None)
+    monkeypatch.setattr("autospire.gpu_telemetry.os.process_cpu_count", lambda: 16)
+    sampler_no_quota = CpuUtilizationSampler(process_time=lambda: cpu[0], monotonic=lambda: wall[0])
+    wall[0] = 14.0
+    cpu[0] = 28.0
+    # 16 CPU-s over 2s * 16 host CPUs -> 50.0%
+    assert sampler_no_quota.sample() == pytest.approx(50.0)

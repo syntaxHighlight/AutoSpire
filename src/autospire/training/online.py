@@ -970,6 +970,7 @@ async def train_configured_online(
                             await drain_commit()
                             await drain_releasing()
                             await evaluate()
+                            cpu_sampler.sample()
                             await install(training_state)
                             actor_behavior = training_state
                         slot_visible = visible_slots[round_index % 2]

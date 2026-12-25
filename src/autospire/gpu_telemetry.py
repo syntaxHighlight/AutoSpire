@@ -72,155 +72,37 @@ def utilization(telemetry: dict[str, Any], windows: list[tuple[float, float]]) -
 
 
 class CpuUtilizationSampler:
-    """Zero-thread, zero-subprocess CPU utilization sampler (prefers container cgroup v2/v1, falls back to /proc/stat)."""
+    """Zero-thread, zero-subprocess process CPU utilization sampler (summed across all threads)."""
 
     def __init__(
         self,
-        proc_stat: Path | None = None,
         *,
-        cgroup_v2_stat: Path = Path("/sys/fs/cgroup/cpu.stat"),
-        cgroup_v1_usage: Path = Path("/sys/fs/cgroup/cpu/cpuacct.usage"),
-        proc_self_cgroup: Path | None = None,
         cpu_quota: float | None = None,
+        process_time: Any = time.process_time,
+        monotonic: Any = time.monotonic,
     ) -> None:
         from autospire.host_workers import container_cpu_quota
 
-        self._mode = "proc"
-        self._path = proc_stat if proc_stat is not None else Path("/proc/stat")
-        self._quota_cpus = float(cpu_quota) if cpu_quota is not None else (
-            container_cpu_quota() or float(os.process_cpu_count() or 1)
-        )
-        self._prev_cg: tuple[float, float] | None = None
-        self._prev: tuple[int, int] | None = None
-
-        if proc_stat is None or proc_self_cgroup is not None:
-            cg_file = proc_self_cgroup if proc_self_cgroup is not None else (
-                Path("/proc/self/cgroup") if cgroup_v2_stat == Path("/sys/fs/cgroup/cpu.stat") else None
-            )
-            resolved_v2 = self._resolve_cgroup_v2_path(cgroup_v2_stat, cg_file)
-            if resolved_v2 is not None:
-                v2_usage = self._read_cgroup_v2(resolved_v2)
-                if v2_usage is not None:
-                    self._mode = "cgroup_v2"
-                    self._path = resolved_v2
-                    self._prev_cg = (time.monotonic(), v2_usage)
-                    return
-            resolved_v1 = self._resolve_cgroup_v1_path(cgroup_v1_usage, cg_file)
-            if resolved_v1 is not None:
-                v1_usage = self._read_cgroup_v1(resolved_v1)
-                if v1_usage is not None:
-                    self._mode = "cgroup_v1"
-                    self._path = resolved_v1
-                    self._prev_cg = (time.monotonic(), v1_usage)
-                    return
-        self._prev = self._read_totals()
-
-    @staticmethod
-    def _resolve_cgroup_v2_path(default_stat: Path, proc_self_cgroup: Path | None) -> Path | None:
-        if proc_self_cgroup is None:
-            return default_stat
-        try:
-            lines = proc_self_cgroup.read_text(encoding="ascii").splitlines()
-        except OSError:
-            return default_stat
-        for line in lines:
-            parts = line.split(":", 2)
-            if len(parts) == 3 and parts[0] == "0" and parts[1] == "":
-                rel = parts[2].strip()
-                if ".." in rel.split("/"):
-                    # Process lives outside /sys/fs/cgroup mount root (e.g. Colab jupyter-children).
-                    return None
-                sub = rel.lstrip("/")
-                if sub:
-                    candidate = default_stat.parent / sub / default_stat.name
-                    if candidate.is_file():
-                        return candidate
-                return default_stat
-        return default_stat
-
-    @staticmethod
-    def _resolve_cgroup_v1_path(default_usage: Path, proc_self_cgroup: Path | None) -> Path | None:
-        if proc_self_cgroup is None:
-            return default_usage
-        try:
-            lines = proc_self_cgroup.read_text(encoding="ascii").splitlines()
-        except OSError:
-            return default_usage
-        for line in lines:
-            parts = line.split(":", 2)
-            if len(parts) == 3 and "cpuacct" in parts[1].split(","):
-                rel = parts[2].strip()
-                if ".." in rel.split("/"):
-                    return None
-                sub = rel.lstrip("/")
-                if sub:
-                    candidate = default_usage.parent / sub / default_usage.name
-                    if candidate.is_file():
-                        return candidate
-                return default_usage
-        return default_usage
-
-    @staticmethod
-    def _read_cgroup_v2(path: Path) -> float | None:
-        try:
-            for line in path.read_text(encoding="ascii").splitlines():
-                if line.startswith("usage_usec "):
-                    return int(line.split()[1]) / 1_000_000.0
-        except (OSError, ValueError, IndexError):
-            pass
-        return None
-
-    @staticmethod
-    def _read_cgroup_v1(path: Path) -> float | None:
-        try:
-            return int(path.read_text(encoding="ascii").strip()) / 1_000_000_000.0
-        except (OSError, ValueError):
-            return None
-
-    def _read_totals(self) -> tuple[int, int] | None:
-        try:
-            with self._path.open("r", encoding="ascii") as handle:
-                line = handle.readline()
-        except OSError:
-            return None
-        parts = line.split()
-        if len(parts) < 5 or parts[0] != "cpu":
-            return None
-        values = [int(token) for token in parts[1:]]
-        idle = values[3] + (values[4] if len(values) > 4 else 0)
-        return sum(values), idle
+        host_cpus = float(os.process_cpu_count() or 1)
+        if cpu_quota is not None:
+            self._quota_cpus = float(cpu_quota)
+        else:
+            quota = container_cpu_quota()
+            self._quota_cpus = min(host_cpus, quota) if quota is not None and quota > 0.0 else host_cpus
+        self._process_time = process_time
+        self._monotonic = monotonic
+        self._prev: tuple[float, float] = (float(self._monotonic()), float(self._process_time()))
 
     def sample(self) -> float | None:
-        if self._mode in ("cgroup_v2", "cgroup_v1"):
-            usage = self._read_cgroup_v2(self._path) if self._mode == "cgroup_v2" else self._read_cgroup_v1(self._path)
-            if usage is None:
-                return None
-            now = time.monotonic()
-            prev = self._prev_cg
-            self._prev_cg = (now, usage)
-            if prev is None:
-                return None
-            wall_delta = now - prev[0]
-            if wall_delta <= 0.0 or self._quota_cpus <= 0.0:
-                return None
-            usage_delta = usage - prev[1]
-            if usage_delta < 0.0:
-                return None
-            return max(0.0, min(100.0, 100.0 * usage_delta / (wall_delta * self._quota_cpus)))
-
-        current = self._read_totals()
-        if current is None:
+        now = float(self._monotonic())
+        cpu = float(self._process_time())
+        prev_wall, prev_cpu = self._prev
+        self._prev = (now, cpu)
+        wall_delta = now - prev_wall
+        cpu_delta = cpu - prev_cpu
+        if wall_delta <= 0.0 or cpu_delta < 0.0 or self._quota_cpus <= 0.0:
             return None
-        prev = self._prev
-        self._prev = current
-        if prev is None:
-            return None
-        total_delta = current[0] - prev[0]
-        if total_delta <= 0:
-            return None
-        idle_delta = current[1] - prev[1]
-        busy = max(0.0, min(1.0, 1.0 - idle_delta / total_delta))
-        return 100.0 * busy
+        return max(0.0, min(100.0, 100.0 * cpu_delta / (wall_delta * self._quota_cpus)))
 
 
 @contextmanager
