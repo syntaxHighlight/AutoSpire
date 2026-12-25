@@ -262,6 +262,9 @@ class RLOOMetrics:
     critic_q1_ev: float | None = None
     critic_q2_ev: float | None = None
     critic_q3_ev: float | None = None
+    critic_q1_mc_ev: float | None = None
+    critic_q2_mc_ev: float | None = None
+    critic_q3_mc_ev: float | None = None
     actor_gradient_norm: float | None = None
     actor_gradient_clip_scale: float | None = None
     critic_gradient_norm: float | None = None
@@ -328,6 +331,9 @@ class RLOOMetrics:
             "critic_q1_ev": self.critic_q1_ev,
             "critic_q2_ev": self.critic_q2_ev,
             "critic_q3_ev": self.critic_q3_ev,
+            "critic_q1_mc_ev": self.critic_q1_mc_ev,
+            "critic_q2_mc_ev": self.critic_q2_mc_ev,
+            "critic_q3_mc_ev": self.critic_q3_mc_ev,
             "actor_gradient_norm": self.actor_gradient_norm,
             "actor_gradient_clip_scale": self.actor_gradient_clip_scale,
             "critic_gradient_norm": self.critic_gradient_norm,

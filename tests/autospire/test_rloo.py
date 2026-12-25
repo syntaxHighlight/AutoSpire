@@ -314,3 +314,63 @@ def test_ppo_multi_epoch_reuses_prepared_training_batches() -> None:
         )
     assert metrics.optimizer_steps_performed == 2
     assert calls == metrics.device_batch_count
+
+
+def test_critic_mc_ev_is_in_act_and_invariant_to_bootstrap_lambda() -> None:
+    routes = RecipeRoutes((
+        RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()),
+    ))
+    frame_a = _decode(_rows(1, 2), routes)
+    frame_b = _decode(_rows(3, 4), routes)
+    private_a = CriticInputs(frame_a.revision, None, None, None, None, None)
+    private_b = CriticInputs(frame_b.revision, None, None, None, None, None)
+
+    def run_with_lambda(critic_lambda: float) -> RLOOMetrics:
+        model = _tiny_model(seed=41)
+        optimizer = _tiny_optimizer(model, lr=0.005)
+        prep_a = model.prepare_decision(frame_a)
+        prep_b = model.prepare_decision(frame_b)
+        step_a = _self_step(frame_a, 0, pairs=((0, 0),), prepared=prep_a)
+        step_b = _self_step(frame_b, 1, pairs=((0, 0),), prepared=prep_b)
+        acts = (0, 0, 1, 1, 2, 2)
+        credit = tuple(CriticCreditStep(0.1 * i, in_combat=False, battle=0, act=a) for i, a in enumerate(acts))
+        steps_a = (step_a,) * 6
+        steps_b = (step_b,) * 6
+        with torch.no_grad():
+            logps_a = tuple(model.training_batch_losses(((steps_a, tuple(range(6)), (True,) * 6, False),)).log_probs.cpu().tolist())
+            logps_b = tuple(model.training_batch_losses(((steps_b, tuple(range(6)), (True,) * 6, False),)).log_probs.cpu().tolist())
+        specs = (
+            (1.0, (True, True, True), steps_a, logps_a, private_a),
+            (0.6, (True, True, False), steps_b, logps_b, private_b),
+            (0.3, (True, False, False), steps_b, logps_b, private_b),
+            (0.1, (False, False, False), steps_b, logps_b, private_b),
+        )
+        group = tuple(
+            Rollout(
+                ep_steps, reward, ep_logps,
+                critic_inputs=(ep_priv,) * 6,
+                critic_credit=credit,
+                boss_cleared=cleared,
+            )
+            for reward, cleared, ep_steps, ep_logps, ep_priv in specs
+        )
+        return train_rloo(
+            model, optimizer, (group,),
+            options=RLOOOptions(critic_lambda=critic_lambda, ppo_epochs=1),
+            training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        )
+
+    m_low = run_with_lambda(0.5)
+    m_high = run_with_lambda(0.99)
+    for attr in ("critic_q1_mc_ev", "critic_q2_mc_ev", "critic_q3_mc_ev"):
+        v_low = getattr(m_low, attr)
+        v_high = getattr(m_high, attr)
+        assert v_low is not None and v_high is not None
+        assert v_low == pytest.approx(v_high, abs=1e-6)
+    # TD-lambda bootstrapped EV depends on critic_lambda whereas MC EV does not.
+    assert m_low.critic_q3_ev != pytest.approx(m_high.critic_q3_ev, abs=1e-4)
+    assert m_low.critic_q3_mc_ev != pytest.approx(m_low.critic_q3_ev, abs=1e-4)
+    payload = m_high.to_json()
+    assert payload["critic_q1_mc_ev"] == m_high.critic_q1_mc_ev
+    assert payload["critic_q2_mc_ev"] == m_high.critic_q2_mc_ev
+    assert payload["critic_q3_mc_ev"] == m_high.critic_q3_mc_ev

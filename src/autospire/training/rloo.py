@@ -127,6 +127,7 @@ def _critic_value_report(
                 bw[0], bw[1], bw[2],
                 fw[0], fw[1], fw[2],
                 v0, data.terminal_y, data.mean_other_y,
+                float(data.boss_cleared[0]), float(data.boss_cleared[1]), float(data.boss_cleared[2]),
             ))
 
     mat = to_device(np.asarray(rows, dtype=np.float32), logits.device)
@@ -140,6 +141,7 @@ def _critic_value_report(
     v0_t = mat[:, 14]
     y_t = mat[:, 15]
     mean_other_y_t = mat[:, 16]
+    outcomes_3 = mat[:, 17:20]
     acts_t = to_device(np.asarray(acts_list, dtype=np.int64), logits.device)
 
     logits_f = logits.float()
@@ -171,6 +173,13 @@ def _critic_value_report(
     v_sq = v_res.square()
     q_res = (q_probs.detach() - targets_3) * masks_3
     q_sq = q_res.square()
+    mc_masks_3 = torch.stack((
+        masks_3[:, 0] * (acts_t == 0).float(),
+        masks_3[:, 1] * (acts_t == 1).float(),
+        masks_3[:, 2] * (acts_t == 2).float(),
+    ), dim=-1)
+    q_mc_res = (q_probs.detach() - outcomes_3) * mc_masks_3
+    q_mc_sq = q_mc_res.square()
 
     stats = torch.stack((
         q_losses[0].detach(), q_losses[1].detach(), q_losses[2].detach(),
@@ -181,6 +190,9 @@ def _critic_value_report(
         q_sq[:, 0].sum(), q_res[:, 0].sum(),
         q_sq[:, 1].sum(), q_res[:, 1].sum(),
         q_sq[:, 2].sum(), q_res[:, 2].sum(),
+        q_mc_sq[:, 0].sum(), q_mc_res[:, 0].sum(),
+        q_mc_sq[:, 1].sum(), q_mc_res[:, 1].sum(),
+        q_mc_sq[:, 2].sum(), q_mc_res[:, 2].sum(),
     ))
     return loss, stats[None, :]
 
@@ -657,6 +669,7 @@ def _compute_update(
         combat_y_targets: list[float] = []
         between_y_targets: list[float] = []
         q_targets: tuple[list[float], list[float], list[float]] = ([], [], [])
+        q_mc_outcomes: tuple[list[float], list[float], list[float]] = ([], [], [])
         q_combat_counts = [0, 0, 0]
         q_between_counts = [0, 0, 0]
         for episode in episodes:
@@ -671,6 +684,8 @@ def _compute_update(
                 for h in range(3):
                     if msk[h]:
                         q_targets[h].append(tgt[h])
+                        if step.act == h:
+                            q_mc_outcomes[h].append(float(data.boss_cleared[h]))
                         if step.in_combat:
                             q_combat_counts[h] += 1
                         else:
@@ -758,6 +773,7 @@ def _compute_update(
     combat_bce_sum = between_bce_sum = 0.0
     combat_v_sq = combat_v_res = between_v_sq = between_v_res = 0.0
     q1_sq = q1_res = q2_sq = q2_res = q3_sq = q3_res = 0.0
+    q1_mc_sq = q1_mc_res = q2_mc_sq = q2_mc_res = q3_mc_sq = q3_mc_res = 0.0
     diff_grad_cos = diff_grad_conflict = diff_grad_raw = diff_grad_eff = None
 
     # Fuse policy, critic, and pcgrad GPU metric reductions into a single D2H transfer.
@@ -795,8 +811,9 @@ def _compute_update(
                 combat_bce_sum, between_bce_sum,
                 combat_v_sq, combat_v_res, between_v_sq, between_v_res,
                 q1_sq, q1_res, q2_sq, q2_res, q3_sq, q3_res,
-            ) = flat[offset:offset + 16]
-            offset += 16
+                q1_mc_sq, q1_mc_res, q2_mc_sq, q2_mc_res, q3_mc_sq, q3_mc_res,
+            ) = flat[offset:offset + 22]
+            offset += 22
         if reports.pcgrad:
             pcgrad_summed = flat[offset:offset + 5]
             active_batches = pcgrad_summed[4]
@@ -847,6 +864,9 @@ def _compute_update(
         critic_q1_ev=critic_explained_variance((q_targets[0],), len(q_targets[0]), q1_sq, q1_res),
         critic_q2_ev=critic_explained_variance((q_targets[1],), len(q_targets[1]), q2_sq, q2_res),
         critic_q3_ev=critic_explained_variance((q_targets[2],), len(q_targets[2]), q3_sq, q3_res),
+        critic_q1_mc_ev=critic_explained_variance((q_mc_outcomes[0],), len(q_mc_outcomes[0]), q1_mc_sq, q1_mc_res),
+        critic_q2_mc_ev=critic_explained_variance((q_mc_outcomes[1],), len(q_mc_outcomes[1]), q2_mc_sq, q2_mc_res),
+        critic_q3_mc_ev=critic_explained_variance((q_mc_outcomes[2],), len(q_mc_outcomes[2]), q3_mc_sq, q3_mc_res),
         critic_device_batch_count=len(reports.critic),
         difference_grad_cos=diff_grad_cos,
         difference_grad_conflict_fraction=diff_grad_conflict,
