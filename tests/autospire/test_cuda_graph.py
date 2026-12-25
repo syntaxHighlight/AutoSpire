@@ -361,7 +361,7 @@ def test_whole_actor_double_buffer_and_visible_permutation(cpu_actor_host: None)
 
 def test_whole_actor_resident_csr(cpu_actor_host: None, monkeypatch: pytest.MonkeyPatch) -> None:
 
-    from autospire.torch_model import recipe_policy
+    from autospire.torch_model import sampling_policy
     from autospire.torch_model.actor_graph import ActorGraphs
     from tests.autospire.conftest import native_decision
 
@@ -376,7 +376,7 @@ def test_whole_actor_resident_csr(cpu_actor_host: None, monkeypatch: pytest.Monk
     keys = [0, 1, 2]
     eager = model.prepare_root_batch(items, keys)
     with monkeypatch.context() as patch:
-        patch.setattr(recipe_policy, "concat_prepared_recipe_batches", lambda _: pytest.fail("intermediate CSR"))
+        patch.setattr(sampling_policy, "concat_prepared_recipe_batches", lambda _: pytest.fail("intermediate CSR"))
         root = model.prepare_root_batch(items, keys, resident=True)
         static = graphs.prepare(root)
     assert static is not None

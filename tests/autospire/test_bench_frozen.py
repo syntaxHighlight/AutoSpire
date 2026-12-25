@@ -60,11 +60,11 @@ def test_probe_replays_real_sampler_with_synthetic_history_and_selection(monkeyp
 
     from autospire.bench.frozen import ProbeActor
     from autospire.recipes import RecipeAction
-    from autospire.torch_model.recipe_runtime import recipe_policy
+    from autospire.torch_model.recipe_runtime import sampling_policy
     from tests.autospire.conftest import native_decision, native_step
 
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"))
+    model = sampling_policy(8, ModelConfig(16, 2, "A | B"))
     before = native_decision(
         "first", [[1], [2]],
         actions=(RecipeAction("leave_room", 0, ()),),
@@ -112,10 +112,10 @@ def test_probe_separates_dispatch_and_decision_at_exhaustion(monkeypatch: pytest
     import asyncio
 
     from autospire.bench.frozen import ProbeActor
-    from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
+    from autospire.torch_model.recipe_runtime import RecipeActor, sampling_policy
 
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    model = recipe_policy(8, ModelConfig(16, 2, "A | B"))
+    model = sampling_policy(8, ModelConfig(16, 2, "A | B"))
 
     async def exercise() -> None:
         async with ProbeActor(model, width=2, wait_seconds=0, work_limit=128) as actor:

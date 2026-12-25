@@ -277,7 +277,7 @@ def _collection(
 def test_online_training_batches_openings_and_drains_evidence_after_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from autospire.training import online
+    from autospire.training import online, online_runtime
 
     model, training, _ = _write_configs(tmp_path, _base_fields(trainingSeed=42))
     experiment = tmp_path / "experiment"
@@ -285,7 +285,7 @@ def test_online_training_batches_openings_and_drains_evidence_after_checkpoint(
     acquire = _install_stub_collector(monkeypatch, checkpoints=checkpoints)
     committed = Event()
     writes: list[tuple[str, int]] = []
-    write_json = online.write_json
+    write_json = online_runtime.write_json
 
     def delayed_write(path: Path, payload: JSONValue, *, durable: bool = False) -> None:
         if path.name in {"summary.json", "metrics.json"}:
@@ -298,7 +298,7 @@ def test_online_training_batches_openings_and_drains_evidence_after_checkpoint(
             assert (checkpoints / "round-1").is_dir()
             committed.set()
 
-    monkeypatch.setattr(online, "write_json", delayed_write)
+    monkeypatch.setattr(online_runtime, "write_json", delayed_write)
     asyncio.run(online.train_online(model, training, experiment, emit=notify))
 
     assert acquire.await_count == 0
@@ -314,7 +314,7 @@ def test_online_training_batches_openings_and_drains_evidence_after_checkpoint(
 def test_round_writer_propagates_last_write_failure(tmp_path: Path) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
-    from autospire.training.online import _round_json_writer
+    from autospire.training.online_runtime import _round_json_writer
 
     path = tmp_path / "metrics.json"
     path.touch()
@@ -626,7 +626,7 @@ def test_online_training_releases_trajectories_on_learner_and_scans_only_between
 ) -> None:
     import gc
 
-    from autospire.training import online
+    from autospire.training import online, online_runtime
 
     fields = _base_fields(rounds=3)
     model, training, _ = _write_configs(tmp_path, fields)
@@ -636,7 +636,7 @@ def test_online_training_releases_trajectories_on_learner_and_scans_only_between
     released: list[Thread] = []
     scans: list[tuple[int, int]] = []
     captured = 0
-    release = online._OnlineBatch.release
+    release = online_runtime._OnlineBatch.release
 
     monkeypatch.setattr(online, "_GC_INTERVAL", 1)
     train = online.train_rloo
@@ -651,7 +651,7 @@ def test_online_training_releases_trajectories_on_learner_and_scans_only_between
         learned.append(current_thread())
         return train(*args, **kwargs)
 
-    def observe_release(batch: online._OnlineBatch) -> None:
+    def observe_release(batch: online_runtime._OnlineBatch) -> None:
         assert batch.groups and batch.auxiliary
         release(batch)
         assert not batch.groups and not batch.auxiliary
@@ -672,7 +672,7 @@ def test_online_training_releases_trajectories_on_learner_and_scans_only_between
     monkeypatch.setattr(online, "_round_objectives", observe_objectives)
     monkeypatch.setattr(online, "train_rloo", observe_train)
     monkeypatch.setattr(online, "gc", Mock(wraps=gc, collect=collect))
-    monkeypatch.setattr(online._OnlineBatch, "release", observe_release)
+    monkeypatch.setattr(online_runtime._OnlineBatch, "release", observe_release)
     asyncio.run(online.train_online(model, training, experiment, emit=observe_event))
     assert len(released) == 3 and len(learned) == 3
     assert all(t.name.startswith("autospire-housekeeper") for t in released)
@@ -684,15 +684,15 @@ def test_online_training_releases_trajectories_on_learner_and_scans_only_between
 def test_next_capture_can_start_while_previous_trajectories_are_released(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from autospire.training import online
+    from autospire.training import online, online_runtime
 
     model, training, _ = _write_configs(tmp_path, _base_fields(rounds=2))
     experiment = tmp_path / "experiment"
-    release = online._OnlineBatch.release
+    release = online_runtime._OnlineBatch.release
     started, collecting = Event(), Event()
     released: list[int] = []
 
-    def slow_release(batch: online._OnlineBatch) -> None:
+    def slow_release(batch: online_runtime._OnlineBatch) -> None:
         started.set()
         assert collecting.wait(10)
         release(batch)
@@ -704,7 +704,7 @@ def test_next_capture_can_start_while_previous_trajectories_are_released(
             collecting.set()
 
     _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints", before_group=observe)
-    monkeypatch.setattr(online._OnlineBatch, "release", slow_release)
+    monkeypatch.setattr(online_runtime._OnlineBatch, "release", slow_release)
     asyncio.run(online.train_online(model, training, experiment, emit=lambda _: None))
     assert released == [0, 0]
 
@@ -1126,7 +1126,7 @@ def test_online_training_syncs_checkpoints_to_store_including_same_round_overwri
     def unexpected_lookup(*args: object, **kwargs: object) -> None:
         pytest.fail("resume selected a second checkpoint after restore")
 
-    monkeypatch.setattr("autospire.training.online.load_latest_checkpoint", unexpected_lookup)
+    monkeypatch.setattr("autospire.training.online_runtime.load_latest_checkpoint", unexpected_lookup)
     recovered = tmp_path / "recovered-before"
     asyncio.run(train_configured_online(
         model_config, configuration, recovered, emit=resume_events.append, checkpoint_store=store_dir,
@@ -1153,7 +1153,7 @@ def test_online_training_syncs_checkpoints_to_store_including_same_round_overwri
 
 @pytest.mark.parametrize("adaptive_roles", [False, True])
 def test_resume_curriculum_recovers_state_from_checkpoint_metadata(tmp_path: Path, adaptive_roles: bool) -> None:
-    from autospire.training import online
+    from autospire.training import online_outcomes
 
     configuration = TrainingConfig.from_json({
         **read_config(_FIXTURE_RLOO),
@@ -1173,7 +1173,7 @@ def test_resume_curriculum_recovers_state_from_checkpoint_metadata(tmp_path: Pat
         optimizer_configuration={}, optimizer_updates=2, curriculum_state=advanced.to_json(),
         online_policy_id="session:2",
     )
-    resumed = online._resume_curriculum(saved, configuration)
+    resumed = online_outcomes._resume_curriculum(saved, configuration)
     assert resumed == advanced
     assert resumed.evaluation_targets() == (RunTarget("Ironclad", 1), RunTarget("Silent", 0))
 
@@ -1183,7 +1183,7 @@ def test_resume_curriculum_recovers_state_from_checkpoint_metadata(tmp_path: Pat
         optimizer_configuration={}, optimizer_updates=2, curriculum_state=None,
     )
     with pytest.raises(ValueError, match="missing curriculum sampling state"):
-        online._resume_curriculum(missing, configuration)
+        online_outcomes._resume_curriculum(missing, configuration)
 
 
 def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_restores_completed(
@@ -1476,7 +1476,7 @@ def test_partial_evaluation_restores_actor_and_only_retries_missing_character(tm
 
 
 def test_rloo_reports_budget_exhaustion_without_losing_qualified_siblings(tmp_path: Path) -> None:
-    from autospire.training.online import _round_objectives
+    from autospire.training.online_outcomes import _round_objectives
 
     zero = NativeMilestones((0, 0, 0), (0, 0, 0))
     plan, result = _collection("ONE", "Ironclad", 1, [
@@ -1494,7 +1494,7 @@ def test_rloo_reports_budget_exhaustion_without_losing_qualified_siblings(tmp_pa
 
 
 def test_round_floor_metrics_weight_valid_runs_and_split_opening_ascensions(tmp_path: Path) -> None:
-    from autospire.training.online import _round_objectives
+    from autospire.training.online_outcomes import _round_objectives
 
     zero = NativeMilestones((0, 0, 0), (0, 0, 0))
     deep = NativeMilestones((16, 16, 14), (1, 1, 1))
@@ -1732,7 +1732,7 @@ def test_round_gc_restores_caller_policy_on_cancellation() -> None:
     import gc
     from weakref import ref
 
-    from autospire.training.online import _round_gc
+    from autospire.training.online_runtime import _round_gc
 
     class Cycle:
         def __init__(self) -> None:
@@ -1759,7 +1759,7 @@ def test_round_gc_restores_caller_policy_on_cancellation() -> None:
 def test_round_gc_respects_existing_freeze() -> None:
     import gc
 
-    from autospire.training.online import _round_gc
+    from autospire.training.online_runtime import _round_gc
 
     async def exercise() -> None:
         gc.freeze()
@@ -1968,7 +1968,8 @@ def test_derive_owner_tag_perm_is_stateless_deterministic_across_rounds_and_resu
     import torch
 
     from autospire.training import online
-    from autospire.training.online import _derive_owner_tag_perm, train_online
+    from autospire.training.online import train_online
+    from autospire.training.online_runtime import _derive_owner_tag_perm
 
     seed = 20261225
     size = 128
@@ -1992,10 +1993,17 @@ def test_derive_owner_tag_perm_is_stateless_deterministic_across_rounds_and_resu
     assert not torch.equal(_derive_owner_tag_perm(seed + 1, 1, size), p1)
 
     # End-to-end resume regression guard: resuming at round 2 uses round 2's perm, never replaying round 1.
+    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.torch_model.sampling_policy import SamplingPolicy
+
     seen_perms: list[torch.Tensor] = []
     real_install = online.install_actor_weights
 
     def record_install(actor_model, learner_model, *, owner_tag_perm=None):
+        assert type(actor_model) is SamplingPolicy
+        assert not hasattr(actor_model, "critic")
+        assert not hasattr(actor_model, "successor_head")
+        assert isinstance(learner_model, RecipePolicy)
         if owner_tag_perm is not None:
             seen_perms.append(owner_tag_perm.detach().cpu().clone())
         return real_install(actor_model, learner_model, owner_tag_perm=owner_tag_perm)

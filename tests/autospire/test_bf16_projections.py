@@ -1,7 +1,5 @@
 """Precision boundaries across replay, the EMA teacher and the value head."""
 
-from copy import deepcopy
-
 import numpy as np
 import pytest
 import torch
@@ -106,11 +104,16 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
 
 @torch.no_grad()
 def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients(device: str) -> None:
+    from autospire.torch_model.sampling_policy import SamplingPolicy
+
     torch.manual_seed(268)
     learner = RecipePolicy(
         8, 32, operations=("wait",), roles=(), heads=4, compute_dtype=torch.bfloat16,
     ).to(device)
-    actor = deepcopy(learner)
+    actor = SamplingPolicy(
+        8, 32, operations=("wait",), roles=(), heads=4, compute_dtype=torch.bfloat16,
+    ).to(device)
+    actor.load_weights(learner.state_dict())
     actor.enable_frozen_cache()
     original = learner.scene_ema_parameters()
     teacher = learner.successor_head._teacher
@@ -126,7 +129,7 @@ def test_scene_snapshot_refresh_preserves_graph_addresses_and_training_gradients
     def snapshot_pointers() -> list[int]:
         copies = []
         for layer in (
-            *actor.scene_encoder.projections, *teacher.scene_encoder.projections, *actor.critic.projections,
+            *actor.scene_encoder.projections, *teacher.scene_encoder.projections,
             actor.action_head.scorer_in,
         ):
             assert layer.weight.dtype == torch.float32

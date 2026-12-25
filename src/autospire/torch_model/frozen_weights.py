@@ -51,12 +51,20 @@ class ComputeBuffer:
 
 
 class FrozenLinear(nn.Linear):
-    """An ordinary FP32 projection with an optional frozen compute copy."""
+    """A bias-free FP32 projection with an optional frozen compute copy."""
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        bias: bool = False,
+        device: Any = None,
+        dtype: Any = None,
+    ) -> None:
+        if bias:
+            raise ValueError("FrozenLinear is bias-free")
+        super().__init__(in_features, out_features, bias=False, device=device, dtype=dtype)
         self._weight_buf = ComputeBuffer()
-        self._bias_buf = ComputeBuffer()
 
     @property
     def frozen(self) -> bool:
@@ -66,20 +74,11 @@ class FrozenLinear(nn.Linear):
     def frozen_weight(self) -> torch.Tensor | None:
         return self._weight_buf.tensor
 
-    @property
-    def frozen_bias(self) -> torch.Tensor | None:
-        return self._bias_buf.tensor
-
     def publish_compute_weights(self, dtype: torch.dtype, *, active: bool = True) -> None:
         self._weight_buf.publish(self.weight, dtype, active=active)
-        if self.bias is not None:
-            self._bias_buf.publish(self.bias, dtype, active=active)
 
     def set_compute_active(self, active: bool) -> None:
         self._weight_buf.set_active(active)
-        if self.bias is not None:
-            self._bias_buf.set_active(active)
 
     def clear_compute_weights(self, *, release: bool = False) -> None:
         self._weight_buf.clear(release=release)
-        self._bias_buf.clear(release=release)

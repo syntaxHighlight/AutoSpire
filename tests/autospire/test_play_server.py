@@ -19,7 +19,8 @@ from autospire.config import ModelConfig
 from autospire.engine import critic_move_vocabulary
 from autospire.engine.native import load_native_extension
 from autospire.engine.training_vocabulary import InstalledVocabulary
-from autospire.torch_model.recipe_runtime import recipe_policy
+from autospire.torch_model.recipe_runtime import sampling_policy
+from autospire.torch_model.sampling_policy import SamplingPolicy
 
 FORK = Path("vendor/spire-sim")
 
@@ -69,9 +70,10 @@ def test_encode_public_frame_preserves_table_size_and_encodes_state() -> None:
     assert frame.floor == 1
     assert frame.in_combat == 1
 
-    # Real RecipePolicy end-to-end forward on the encoded public frame
+    # Real SamplingPolicy end-to-end forward on the encoded public frame
     model_cfg = ModelConfig.from_json({"width": 64, "heads": 2, "sceneLayers": "[A-B] | C", "precision": "float32"})
-    model = recipe_policy(vocab.table_size, model_cfg, critic_move_count=move_count)
+    model = sampling_policy(vocab.table_size, model_cfg)
+    assert type(model) is SamplingPolicy
     model.eval()
     logits, _ = score_public_frame(model, frame, "CHARACTER.FOOL")
     assert len(logits) == 2

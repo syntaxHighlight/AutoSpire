@@ -30,7 +30,7 @@ from autospire.torch_model.recipe_runtime import (
     _PreparedBatch,
     _Request,
     _RootInputs,
-    recipe_policy,
+    sampling_policy,
 )
 from autospire.training._support import materialize, memory_peak, reset_memory_peak
 
@@ -294,9 +294,8 @@ async def measure_frozen(
     seed = config.training_seed
     lanes = min(games, config.rollout.concurrency)
     options = EngineOptions.from_config(config.engine, command_timing=True)
-    async with RecipeCollector(options, lanes, critic_inputs=True) as collector:
+    async with RecipeCollector(options, lanes) as collector:
         vocab = recipe_vocabulary(await collector.load_catalog())
-        _, move_count = await collector.bind_critic_vocabulary(vocab)
 
         from autospire.engine.training_vocabulary import numeric_symbol_ids
 
@@ -304,7 +303,7 @@ async def measure_frozen(
 
         def build():
             torch.manual_seed(seed)
-            return recipe_policy(vocab.table_size, model, critic_move_count=move_count, numeric_symbol_ids=vocab_num_ids)
+            return sampling_policy(vocab.table_size, model, numeric_symbol_ids=vocab_num_ids)
 
         async with ProbeActor(build, width=min(config.rollout.batch_size, lanes),
                               wait_seconds=config.rollout.wait_seconds,

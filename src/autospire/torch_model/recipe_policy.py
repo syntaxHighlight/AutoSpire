@@ -1,13 +1,11 @@
-"""Shared scene Transformer, contextual interactive action heads, and thin successor head."""
+"""Full training policy: SamplingPolicy plus privileged Critic, Successor head, and EMA scene teacher."""
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
-from itertools import accumulate, pairwise
-from typing import Any, Literal, Self
+from dataclasses import dataclass
+from typing import Literal, Self
 
 import numpy as np
 import torch
@@ -19,15 +17,10 @@ from autospire.config import (
     DEFAULT_NONCOMBAT_MAP_DEPTH,
     CharacterExpertsConfig,
     CriticConfig,
-    ModelConfig,
-    normalize_character_name,
-    parse_scene_schedule,
-    scene_feed_forward_width,
 )
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import packing as native_slab
-from autospire.json_types import JSONObject
-from autospire.recipes import DecisionRecipes, RecipeError
+from autospire.recipes import RecipeError
 from autospire.representation.packing import (
     PackedActionBatch,
     PackedScenePlan,
@@ -36,36 +29,27 @@ from autospire.representation.packing import (
     pack_decision_actions,
     plan_critic_anchors,
     plan_scene_gather,
-    prepare_decision,
 )
 from autospire.representation.planning import PlanningCounts, RecipeDecisionWork, decision_columns
 from autospire.representation.recipe_steps import (
-    ActionRoutes,
     PreparedRecipeDecision,
     RecipeStep,
     RecipeTargets,
     forced_recipe_action,
 )
-from autospire.representation.scene_layout import SceneEncoding, SceneLayout
 from autospire.representation.scene_schema import validate_symbols
 from autospire.training.batching import RecipeTrainingMemory
 from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
-from kernels.actor import use_actor_kernels, use_scene_kernels
-from kernels.torch_device import ColumnTransfer, DeviceColumns, to_device
+from kernels.torch_device import ColumnTransfer, to_device
 from kernels.torch_scene_attention import PackedSceneAttention
 
 from .action_head import (
-    ActionHead,
     CrossActionAttention,
     RecipePolicyDecision,
     RootSampling,
     _embedding_rows,
-    _root_sampling,
     _root_segment_log_softmax,
-    _root_uniforms,
     draw_key,
-    encode_action_routes,
-    sample_roots_arrays,
     uniform_from_key,
 )
 from .critic import (
@@ -77,19 +61,9 @@ from .critic import (
     critic_from_prepared,
     plan_critic_batch,
 )
-from .frozen_weights import FrozenLinear
-from .layers import (
-    TransformerLayer,
-    TransformerStack,
-    clear_training_weights,
-    pad_tokens,
-    policy_linear,
-    policy_norm,
-    refresh_training_weights,
-    select_rows,
-)
-from .recipe_embedding import EntityRecipeEncoder
-from .scene_encoder import PreparedScene, SceneEncoder
+from .layers import policy_norm, select_rows
+from .sampling_policy import PreparedRootBatch, SamplingPolicy
+from .scene_encoder import PreparedScene
 from .successor import (
     SuccessorHead,
     _PCGradSplit,
@@ -101,56 +75,32 @@ from .successor import (
 from .visible_round import VisibleRound
 
 __all__ = [
-    "PreparedCriticInputs", "PreparedRecipeDecision", "PreparedTrainingBatch", "RecipePolicy", "RecipePolicyDecision",
-    "RecipeStep", "RecipeTargets", "forced_recipe_action",
-    "draw_key", "uniform_from_key",
+    "PreparedCriticInputs",
+    "PreparedRecipeDecision",
+    "PreparedRootBatch",
+    "PreparedTrainingBatch",
+    "RecipePolicy",
+    "RecipePolicyDecision",
+    "RecipeStep",
+    "RecipeTargets",
+    "SamplingPolicy",
+    "draw_key",
+    "forced_recipe_action",
+    "uniform_from_key",
 ]
 
 # Re-exported internal symbols used by tests and diagnostics.
 _REEXPORTS = (
-    _PCGradSplit, _ScaleGrad, _unit_rms_norm, _embedding_rows, _root_segment_log_softmax,
-    CrossActionAttention, RootSampling,
+    _PCGradSplit,
+    _ScaleGrad,
+    _unit_rms_norm,
+    _embedding_rows,
+    _root_segment_log_softmax,
+    CrossActionAttention,
+    RootSampling,
 )
 
 type _StepMetadata = tuple[RecipeStep, bool, bool]
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class PreparedRootBatch:
-    entities: PreparedRecipeBatch | tuple[PreparedRecipeBatch, ...]
-    scene: PreparedScene
-    plan: PackedScenePlan
-    actions: PackedActionBatch | None
-    sampling: RootSampling
-    attention: PackedSceneAttention | None
-    transfer: ColumnTransfer | None = None
-    uploaded: DeviceColumns | None = None
-    raw_scene_layouts: tuple[SceneEncoding, ...] | None = None
-    raw_action_items: tuple[PreparedRecipeDecision, ...] | None = None
-
-    def packed_entities(self) -> PreparedRecipeBatch:
-        """Only eager execution needs a contiguous, unpadded entity batch."""
-        if isinstance(self.entities, tuple):
-            return concat_prepared_recipe_batches(self.entities)
-        return self.entities
-
-    def bind(self, device: torch.device) -> PreparedRootBatch:
-        """Each replay uploads fresh views on the sampling stream, never the packing worker."""
-        if self.transfer is None or (use_scene_kernels(device) and not use_actor_kernels(device)):
-            return self
-        uploaded = self.transfer.bind(device)
-        assert self.actions is not None
-        draws = (uploaded[self.sampling.uniforms], uploaded[self.actions.root_starts]) if use_actor_kernels(device) else None
-        return replace(self, uploaded=uploaded, sampling=replace(self.sampling, draws=draws, uploaded=uploaded))
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class _ScenePack:
-    tokens: torch.Tensor
-    starts: tuple[int, ...]
-    output_spans: tuple[tuple[int, int], ...]
-    character_slices: tuple[tuple[str, int, int], ...]
-    attention: PackedSceneAttention | None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -170,133 +120,63 @@ class PreparedTrainingBatch:
     critic: _CriticPlan | None
 
 
-class RecipePolicy(nn.Module):
-    configuration: ModelConfig
-
+class RecipePolicy(SamplingPolicy):
     def __init__(
-        self, table_size: int, width: int, *, operations: Sequence[str], roles: Sequence[str],
-        compute_dtype: torch.dtype | str = torch.float32, heads: int = 1, schedule: str = "A | B",
-        critic: CriticConfig | None = None, critic_move_count: int = 0,
+        self,
+        table_size: int,
+        width: int,
+        *,
+        operations: Sequence[str],
+        roles: Sequence[str],
+        compute_dtype: torch.dtype | str = torch.float32,
+        heads: int = 1,
+        schedule: str = "A | B",
+        critic: CriticConfig | None = None,
+        critic_move_count: int = 0,
         character_experts: CharacterExpertsConfig | None = None,
         noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
         logit_softcap: float | None = None,
         numeric_symbol_ids: Sequence[int] | None = None,
     ) -> None:
-        super().__init__()
+        super().__init__(
+            table_size,
+            width,
+            operations=operations,
+            roles=roles,
+            compute_dtype=compute_dtype,
+            heads=heads,
+            schedule=schedule,
+            character_experts=character_experts,
+            noncombat_map_depth=noncombat_map_depth,
+            logit_softcap=logit_softcap,
+            numeric_symbol_ids=numeric_symbol_ids,
+        )
         critic_config = CriticConfig() if critic is None else critic
-        self.entities = EntityRecipeEncoder(
-            table_size, width, compute_dtype, numeric_symbol_ids=numeric_symbol_ids,
-        )
-        from autospire.engine.rollout import _OPERATIONS as _NATIVE_OPS
-        from autospire.engine.rollout import _ROLES as _NATIVE_ROLES
-
-        op_ids = validate_symbols(operations)
-        role_ids = validate_symbols(roles)
-        self._operation_ids = _NATIVE_OPS if op_ids == _NATIVE_OPS else op_ids
-        self._role_ids = _NATIVE_ROLES if role_ids == _NATIVE_ROLES else role_ids
-        self.noncombat_map_depth = noncombat_map_depth
-        self.logit_softcap = logit_softcap
-        self.scene_encoder = SceneEncoder(width, heads=heads)
-        self.operation_embeddings = nn.Embedding(len(operations), width)
-        self.role_embeddings = nn.Embedding(len(roles), width)
-        self.scalar_weight = nn.Parameter(torch.randn(width) * width**-0.5)
-        self.position_weight = nn.Parameter(torch.randn(width) * width**-0.5)
-
-        # Interactive action head over contextualized scene rows.
-        self.action_head = ActionHead(width, heads, logit_softcap=logit_softcap)
-
-        actor, successor = parse_scene_schedule(schedule)
-        actor_symbols = validate_symbols(tuple(dict.fromkeys(actor)))
+        successor = self._successor_schedule
         successor_symbols = validate_symbols(tuple(dict.fromkeys(successor)))
-        scene_hidden = scene_feed_forward_width(width)
-        self._scene_feed_forward_width = scene_hidden
-        self._character_experts = character_experts
-        if character_experts is not None:
-            if not set(character_experts.layers) <= set(actor_symbols):
-                raise RecipeError("characterExperts.layers must be a subset of actor scene layers")
-            self._character_names = character_experts.characters
-            self._character_by_normalized = {
-                normalize_character_name(name): name for name in self._character_names
-            }
-            self._expert_block_indices = frozenset(actor_symbols[symbol] for symbol in character_experts.layers)
-        else:
-            self._character_names = ()
-            self._character_by_normalized = {}
-            self._expert_block_indices = frozenset()
+        scene_hidden = self._scene_feed_forward_width
 
-        self.scene = TransformerStack(
-            width, heads, len(actor_symbols), scene_hidden,
-            expert_layers=tuple(sorted(self._expert_block_indices)),
-            shared_hidden=character_experts.shared_width if character_experts is not None else None,
-            expert_hidden=character_experts.expert_width if character_experts is not None else None,
-            characters=self._character_names,
-        )
         self.successor_head = SuccessorHead(
-            width, heads, len(successor_symbols), scene_hidden,
+            width,
+            heads,
+            len(successor_symbols),
+            scene_hidden,
             tuple(successor_symbols[symbol] for symbol in successor),
         )
-
-        self._actor_order = tuple(actor_symbols[symbol] for symbol in actor)
-        self._head_width = width // heads
-        self._online_buckets: Counter[str] = Counter()
-
-        self.scene_summary = nn.Parameter(torch.randn(1, width) * width**-0.5)
         self.removed = nn.Parameter(torch.randn(width) * width**-0.5)
         self.critic = CriticHead(
-            width, critic_move_count, heads=heads, layers=critic_config.layers, feed_forward_width=scene_hidden,
-            compute_dtype=self.entities.compute_dtype, readout_layers=critic_config.readout_layers,
+            width,
+            critic_move_count,
+            heads=heads,
+            layers=critic_config.layers,
+            feed_forward_width=scene_hidden,
+            compute_dtype=self.entities.compute_dtype,
+            readout_layers=critic_config.readout_layers,
             characters=self._character_names,
             shared_hidden=character_experts.shared_width if character_experts is not None else None,
             expert_hidden=character_experts.expert_width if character_experts is not None else None,
         )
         self._critic_configuration = critic_config
-        self._cache_frozen = False
-        self._frozen_cache_valid = False
-
-    @property
-    def device(self) -> torch.device:
-        return self.entities.embedding.weight.device
-
-    def project(self, layer: nn.Linear, inputs: torch.Tensor) -> torch.Tensor:
-        dtype = self.entities.compute_dtype if inputs.is_cuda else torch.float32
-        return policy_linear(layer, inputs.to(dtype))
-
-    @property
-    def has_character_experts(self) -> bool:
-        return self._character_experts is not None
-
-    def resolve_character(self, character: str | None) -> str:
-        if character is None:
-            raise RecipeError("Character expert policy requires a character identity")
-        canonical = self._character_by_normalized.get(character)
-        if canonical is None:
-            canonical = self._character_by_normalized.get(normalize_character_name(character))
-        if canonical is None:
-            raise RecipeError(f"Unknown character for character experts: {character}")
-        return canonical
-
-    def active_parameter_count(self) -> int:
-        if not self.has_character_experts:
-            return sum(param.numel() for param in self.parameters())
-        active_marker = f".character_experts.{self._character_names[0]}."
-        return sum(
-            param.numel() for name, param in self.named_parameters()
-            if ".character_experts." not in name or active_marker in name
-        )
-
-    @staticmethod
-    def _block_weight_states(blocks: Sequence[TransformerLayer]) -> tuple[bool | None, ...]:
-        return tuple(None if block.compute_weights is None else block.compute_weights.frozen for block in blocks)
-
-    @staticmethod
-    def _restore_block_weights(
-        blocks: Sequence[TransformerLayer], states: Sequence[bool | None], dtype: torch.dtype,
-    ) -> None:
-        for block, was_frozen in zip(blocks, states, strict=True):
-            if was_frozen is None:
-                block.clear_compute_weights(release=False)
-            else:
-                block.publish_compute_weights(dtype, frozen=was_frozen, check_versions=True)
 
     @contextmanager
     def frozen_weights(self, *, critic_only: bool = False) -> Generator[None]:
@@ -317,111 +197,39 @@ class RecipePolicy(nn.Module):
                     self.critic.clear_compute_weights(release=False, clear_blocks=False)
                     self._restore_block_weights(self.critic.transformer.blocks, prev_critic, compute_dtype)
                 return
-            prev_scene = self._block_weight_states(self.scene.blocks)
-            prev_entities_active = self.entities._embedding_buf.active
             prev_critic_proj_active = any(layer.frozen for layer in self.critic.projections)
             try:
-                self._cache_frozen = True
-                self.publish_compute_weights("all", check_versions=True)
-                yield
+                with super().frozen_weights():
+                    yield
             finally:
-                self._cache_frozen = False
-                self._frozen_cache_valid = False
-                if not prev_entities_active:
-                    self.entities.clear_compute_weights(release=False)
-                self._clear_frozen_linears(self.scene_encoder, release=False)
-                self._clear_frozen_linears(self.action_head, release=False)
                 if not prev_critic_proj_active:
                     self.critic.clear_compute_weights(release=False, clear_blocks=False)
                 self._restore_block_weights(self.critic.transformer.blocks, prev_critic, compute_dtype)
-                self._restore_block_weights(self.scene.blocks, prev_scene, compute_dtype)
-
-    def enable_frozen_cache(self) -> None:
-        self._cache_frozen = True
-        self.publish_compute_weights("all")
-
-    def disable_frozen_cache(self) -> None:
-        self._cache_frozen = False
-        self.clear_compute_weights("all", release=False)
-
-    @staticmethod
-    def _publish_frozen_linears(module: nn.Module, dtype: torch.dtype) -> None:
-        for layer in module.modules():
-            if isinstance(layer, FrozenLinear):
-                layer.publish_compute_weights(dtype)
-
-    @staticmethod
-    def _clear_frozen_linears(module: nn.Module, *, release: bool) -> None:
-        for layer in module.modules():
-            if isinstance(layer, FrozenLinear):
-                layer.clear_compute_weights(release=release)
-
-    def _publish_non_scene_weights(
-        self, *, publish_critic_blocks: bool = True, check_versions: bool = False,
-    ) -> None:
-        self.entities.publish_compute_weights()
-        if self.device.type == "cuda":
-            self._publish_frozen_linears(self.scene_encoder, self.entities.compute_dtype)
-            self._publish_frozen_linears(self.action_head, self.entities.compute_dtype)
-        self.critic.publish_compute_weights(
-            self.entities.compute_dtype, publish_blocks=publish_critic_blocks, check_versions=check_versions,
-        )
 
     def publish_compute_weights(
         self, scope: Literal["all", "critic", "training"] = "all", *, check_versions: bool = False,
     ) -> None:
         compute_dtype = self.entities.compute_dtype
-        if scope == "training":
-            if self.device.type == "cuda" and compute_dtype == torch.bfloat16:
-                refresh_training_weights(self)
-            return
         if scope == "critic":
             self.critic.publish_compute_weights(compute_dtype, check_versions=check_versions)
             return
-        device = self.device
-        first_qkv = (
-            self.scene.blocks[0].self_attention.qkv_proj.frozen_weight
-            if self.scene.blocks else None
-        )
-        if first_qkv is not None and (first_qkv.device != device or first_qkv.dtype != compute_dtype):
-            self.clear_compute_weights("all", release=True)
-        self._publish_non_scene_weights(check_versions=check_versions)
-        for block in self.scene.blocks:
-            block.publish_compute_weights(compute_dtype, frozen=True, check_versions=check_versions)
-        self._frozen_cache_valid = True
+        super().publish_compute_weights(scope, check_versions=check_versions)
+        if scope == "all":
+            self.critic.publish_compute_weights(compute_dtype, check_versions=check_versions)
 
     def clear_compute_weights(
         self, scope: Literal["all", "critic", "training"] = "all", *, release: bool = False,
     ) -> None:
-        if scope == "training":
-            clear_training_weights(self, release=release)
-            return
         if scope == "critic":
             self.critic.clear_compute_weights(release=release)
             return
-        self._frozen_cache_valid = False
-        self.entities.clear_compute_weights(release=release)
-        self._clear_frozen_linears(self.scene_encoder, release=release)
-        self._clear_frozen_linears(self.action_head, release=release)
-        self.clear_compute_weights("critic", release=release)
-        for block in self.scene.blocks:
-            block.clear_compute_weights(release=release)
-        if release:
-            self.scene.clear_cuda_graphs()
-
-    def refresh_training_weights(self) -> None:
-        self.publish_compute_weights("training")
-
-    def _apply(self, fn: Any, recurse: bool = True) -> Self:
-        result = super()._apply(fn, recurse=recurse)
-        self.clear_compute_weights("all", release=True)
-        if self._cache_frozen:
-            self.publish_compute_weights("all")
-        return result
+        super().clear_compute_weights(scope, release=release)
+        if scope == "all":
+            self.critic.clear_compute_weights(release=release)
 
     def load_weights(
         self, weights: Mapping[str, torch.Tensor] | Sequence[tuple[str, torch.Tensor]], *, strict: bool = True,
-    ) -> RecipePolicy:
+    ) -> Self:
         target_device = self.device
         state = {
             name: tensor.to(device=target_device)
@@ -432,22 +240,9 @@ class RecipePolicy(nn.Module):
             self.publish_compute_weights("all")
         else:
             self.clear_compute_weights("all", release=False)
+        if self.successor_head._teacher is not None:
+            self.successor_head._teacher.refresh_frozen_weights()
         return self
-
-    def scene_compile_metrics(self) -> JSONObject:
-        return {"online_input_buckets": dict(self._online_buckets),
-                "cuda_graph_cumulative": dict(self.scene.cuda_graph_stats())}
-
-    def prepare_decision(
-        self, decision: DecisionRecipes, *, layout: SceneLayout | None = None, encoding: SceneEncoding | None = None,
-        character: str | None = None,
-    ) -> PreparedRecipeDecision:
-        resolved_character = self.resolve_character(character) if self.has_character_experts else character
-        return prepare_decision(
-            decision, operation_ids=self._operation_ids, role_ids=self._role_ids,
-            layout=layout, encoding=encoding, noncombat_map_depth=self.noncombat_map_depth,
-            character=resolved_character,
-        )
 
     def scene_ema_sources(self) -> dict[str, torch.Tensor]:
         """Borrow live encoder tensors to check the EMA layout without initializing a teacher."""
@@ -465,176 +260,6 @@ class RecipePolicy(nn.Module):
     @torch.no_grad()
     def advance_scene_ema(self, decay: float) -> None:
         self.successor_head.advance_ema(self.entities, self.scene_encoder, decay, self.device)
-
-    def _encode_action_routes(
-        self, routes: ActionRoutes, *, row_source: torch.Tensor, preview_source: torch.Tensor | None = None,
-        uploaded: DeviceColumns | None = None,
-    ) -> torch.Tensor:
-        return encode_action_routes(
-            routes, device=self.device, width=self.entities.width,
-            operation_embeddings=self.operation_embeddings, role_embeddings=self.role_embeddings,
-            scalar_weight=self.scalar_weight, position_weight=self.position_weight,
-            row_source=row_source, preview_source=preview_source, uploaded=uploaded,
-        )
-
-    @property
-    def _entity_offset(self) -> int:
-        return 1
-
-    def prepare_root_batch(
-        self, items: Sequence[PreparedRecipeDecision], keys: Sequence[int],
-        *, resident: bool = False,
-        plan: PackedScenePlan | None = None,
-    ) -> PreparedRootBatch:
-        layouts = [item.encoding for item in items]
-        if resident:
-            scene_starts = tuple(accumulate((layout.row_count for layout in layouts), initial=0))
-            scene = PreparedScene(scene_starts, None, [], None, [], None, None)
-        else:
-            scene = self.scene_encoder.prepare(layouts)
-        if plan is None:
-            characters = [self.resolve_character(item.character) for item in items] if self.has_character_experts else None
-            plan = plan_scene_gather(layouts, scene.starts, characters=characters)
-        if resident:
-            sampling = RootSampling(max(len(item.actions.operations) for item in items), 0, None, None, _root_uniforms(keys))
-            parts = tuple(item.entities for item in items)
-            return PreparedRootBatch(
-                parts, scene, plan, None, sampling, None,
-                raw_scene_layouts=tuple(layouts),
-                raw_action_items=tuple(items),
-            )
-        actions = pack_decision_actions(
-            items, tuple(pairwise(scene.starts)), plan.output_spans, entity_offset=self._entity_offset,
-        )
-        starts = actions.root_starts
-        sampling = _root_sampling([len(item.actions.operations) for item in items], starts[:-1], starts[-1], keys)
-        fused = use_scene_kernels(self.device)
-        attention = PackedSceneAttention.for_layout(
-            plan.starts, head_width=self._head_width, dtype=self.entities.compute_dtype, device=self.device,
-        ).prepare()
-        integers = (
-            scene.indices, plan.gather,
-            None if fused else sampling.gather, None if fused else sampling.last,
-            actions.output_starts, actions.root_owners, actions.root_starts, actions.routes.packed,
-        )
-        floats = (scene.weights, sampling.uniforms)
-        slab = native_slab.pack(self.device, integers, floats, rows=[item.entities.as_rows() for item in items])
-        if slab is not None:
-            transfer, entities = slab
-            assert entities is not None
-        else:
-            entities = concat_prepared_recipe_batches([item.entities for item in items])
-            transfer = ColumnTransfer(
-                (entities.indices, entities.offsets, *integers), (entities.coefficients, *floats),
-            ) if fused else None
-        return PreparedRootBatch(entities, scene, plan, actions, sampling, attention, transfer)
-
-    def _encoded_entities(
-        self, prepared: Sequence[PreparedRecipeDecision], root: PreparedRootBatch | None = None,
-    ) -> torch.Tensor:
-        if root is not None:
-            return self.entities.encode_prepared(root.packed_entities(), root.uploaded)
-        return self.entities.encode_packed_batches([item.entities for item in prepared])
-
-    def _scene_pack_encoded(
-        self, prepared: Sequence[PreparedRecipeDecision], entities: torch.Tensor | None,
-        root: PreparedRootBatch | None = None,
-    ) -> tuple[_ScenePack, torch.Tensor, tuple[int, ...]]:
-        """Encode scenes and assemble the padded backbone input in one gather."""
-        device = self.device
-        if root is None:
-            layouts = [item.encoding for item in prepared]
-            scene = self.scene_encoder.prepare(layouts)
-            characters = [self.resolve_character(item.character) for item in prepared] if self.has_character_experts else None
-            plan = plan_scene_gather(layouts, scene.starts, characters=characters)
-            uploaded = None
-            if entities is None:
-                slab = native_slab.pack(
-                    device, (scene.indices, plan.gather), (scene.weights,),
-                    rows=[item.entities.as_rows() for item in prepared],
-                )
-                if slab is None:
-                    entities = self._encoded_entities(prepared)
-                else:
-                    assert slab.recipes is not None
-                    uploaded = slab.transfer.bind(device)
-                    entities = self.entities.encode_prepared(slab.recipes, uploaded)
-        else:
-            scene, plan, uploaded = root.scene, root.plan, root.uploaded
-            assert entities is not None
-        encoded_entities, cold_tokens, key_starts = self.scene_encoder.encode_scene_prepared(scene, entities, uploaded)
-        attention = None if root is None else root.attention
-        pack = self._gather_scene(plan, encoded_entities, cold_tokens, uploaded, attention, pad=True)
-        return pack, encoded_entities, key_starts
-
-    def _gather_scene(
-        self, plan: PackedScenePlan, entities: torch.Tensor, cold_tokens: torch.Tensor,
-        uploaded: DeviceColumns | None, attention: PackedSceneAttention | None, *, pad: bool,
-    ) -> _ScenePack:
-        gather = uploaded[plan.gather] if uploaded is not None else to_device(plan.gather, self.device, dtype=torch.int32)
-        if cold_tokens.shape[0]:
-            pool = torch.cat((self.scene_summary.float(), entities.float(), cold_tokens.float()), dim=0)
-        else:
-            pool = torch.cat((self.scene_summary.float(), entities.float()), dim=0)
-        tokens = select_rows(pool, gather)
-        # Only the Actor needs static capacity. Exact training lengths also let
-        # attention write out and dqkv without first zeroing the entire buffer.
-        if pad:
-            tokens = pad_tokens(tokens, plan.capacity)
-        return _ScenePack(tokens, plan.starts, plan.output_spans, plan.character_slices, attention)
-
-    def _scene_forward_packed(
-        self, pack: _ScenePack, *, count: int, online: bool,
-    ) -> torch.Tensor:
-        if online:
-            self._online_buckets[f"rows={len(pack.tokens)},segments={count}"] += 1
-        compute_dtype = self.entities.compute_dtype
-        character = (
-            pack.character_slices[0][0]
-            if self.has_character_experts and len(pack.character_slices) == 1
-            else None
-        )
-        character_slices = pack.character_slices if self.has_character_experts else None
-        layout = pack.attention or PackedSceneAttention.for_layout(
-            pack.starts, head_width=self._head_width, dtype=compute_dtype, device=self.device,
-        )
-        attention = layout.bind()
-        output = self.scene.packed(
-            pack.tokens, attention, compute_dtype=compute_dtype, normalize=False,
-            layer_order=self._actor_order,
-            character=character,
-            character_slices=character_slices,
-        )
-        return output[:pack.starts[-1]]
-
-    def decisions(
-        self, prepared: Sequence[PreparedRecipeDecision],
-        *, root: PreparedRootBatch | None = None, online: bool = True,
-    ) -> tuple[RecipePolicyDecision, ...]:
-        if not prepared:
-            return ()
-        pack, encoded_entities, key_starts = self._scene_pack_encoded(
-            prepared, self._encoded_entities(prepared, root), root,
-        )
-        packed_output = self._scene_forward_packed(pack, count=len(prepared), online=online)
-        return self.action_head.score_decisions(
-            prepared, device=self.device, compute_dtype=self.entities.compute_dtype,
-            entity_offset=self._entity_offset, final_norm=self.scene.final_norm,
-            operation_embeddings=self.operation_embeddings, role_embeddings=self.role_embeddings,
-            scalar_weight=self.scalar_weight, position_weight=self.position_weight,
-            packed_keys=encoded_entities, key_spans=tuple(pairwise(key_starts)),
-            packed_output=packed_output, output_spans=pack.output_spans,
-            packed_actions=None if root is None else root.actions, uploaded=None if root is None else root.uploaded,
-        )
-
-    def sample_roots_arrays(
-        self, states: Sequence[RecipePolicyDecision], keys: Sequence[int],
-        *, prepared: RootSampling | None = None, greedy: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Vectorized batch-width-invariant root sampling without host synchronization."""
-        return sample_roots_arrays(
-            states, keys, device=self.device, prepared=prepared, greedy=greedy, uniform_fn=uniform_from_key,
-        )
 
     def _training_plan(self, requests: Sequence[TrainingLossRequest[RecipeStep]]) -> list[_StepMetadata]:
         return [
@@ -796,7 +421,8 @@ class RecipePolicy(nn.Module):
 
     def training_batch_losses(
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], *,
-        critic_inputs: Sequence[CriticInputs] | None = None, critic_trunk_grad_scale: float = DEFAULT_CRITIC_TRUNK_GRAD_SCALE,
+        critic_inputs: Sequence[CriticInputs] | None = None,
+        critic_trunk_grad_scale: float = DEFAULT_CRITIC_TRUNK_GRAD_SCALE,
         pcgrad_cap: float | None = None, pcgrad_stats_sink: list[torch.Tensor] | None = None,
         prepared: PreparedTrainingBatch | None = None,
     ) -> TrainingBatchLosses[torch.Tensor]:

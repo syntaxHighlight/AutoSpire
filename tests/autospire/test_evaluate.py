@@ -156,11 +156,11 @@ def test_greedy_sampling_picks_argmax_from_native_selection_actions() -> None:
 
     from autospire.recipes import RecipeAction, RecipeOperand
     from autospire.representation.scene_schema import OPERATIONS, ROLES
-    from autospire.torch_model.recipe_policy import RecipePolicy
+    from autospire.torch_model.sampling_policy import SamplingPolicy
     from tests.autospire.conftest import native_decision
 
     torch.manual_seed(7)
-    model = RecipePolicy(8, 8, operations=OPERATIONS, roles=ROLES)
+    model = SamplingPolicy(8, 8, operations=OPERATIONS, roles=ROLES)
     frame = native_decision(
         "decision",
         [[0], [1], [2]],

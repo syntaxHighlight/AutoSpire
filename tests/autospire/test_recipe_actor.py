@@ -532,7 +532,7 @@ def test_owned_graph_cleanup_follows_cancelled_executor_work(monkeypatch: pytest
 
 
 def test_actor_submits_ready_partial_batch_before_delivery(record_workers, monkeypatch: pytest.MonkeyPatch) -> None:
-    from autospire.torch_model import recipe_policy as policy
+    from autospire.torch_model import sampling_policy as policy
     from autospire.torch_model.recipe_runtime import _RootInputs
 
     model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")

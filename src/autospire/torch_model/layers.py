@@ -161,7 +161,7 @@ def policy_linear(layer: nn.Linear, inputs: torch.Tensor) -> torch.Tensor:
         return layer(inputs)
     if isinstance(layer, FrozenLinear) and layer.frozen and not torch.is_grad_enabled():
         assert layer.frozen_weight is not None
-        return F.linear(inputs, layer.frozen_weight, layer.frozen_bias)
+        return F.linear(inputs, layer.frozen_weight)
     weight = layer.weight.to(inputs.dtype)
     bias = None if layer.bias is None else layer.bias.to(inputs.dtype)
     return F.linear(inputs, weight, bias)

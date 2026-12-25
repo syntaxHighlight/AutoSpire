@@ -1230,7 +1230,7 @@ def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemet
 
 
 def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.MonkeyPatch) -> None:
-    import autospire.torch_model.recipe_policy as rp
+    import autospire.torch_model.sampling_policy as sp
 
     torch.manual_seed(909)
     model = RecipePolicy(8, 16, operations=("wait", "move", "use"), roles=(), heads=2, schedule="A | B")
@@ -1287,11 +1287,11 @@ def test_sample_roots_arrays_is_batch_width_invariant(monkeypatch: pytest.Monkey
         _root_start=0,
         _root_stop=2,
     )
-    monkeypatch.setattr(rp, "uniform_from_key", lambda _k: 0.0)
+    monkeypatch.setattr(sp, "uniform_from_key", lambda _k: 0.0)
     idx_zero, lp_zero = model.sample_roots_arrays((zero_lead,), (keys[0],))
     assert int(idx_zero[0].item()) == 1
     assert float(lp_zero[0].item()) == pytest.approx(0.0)
-    monkeypatch.setattr(rp, "uniform_from_key", lambda _k: 1.0)
+    monkeypatch.setattr(sp, "uniform_from_key", lambda _k: 1.0)
     for batch in (batched_states, [batched_states[1]]):
         fallback, _ = model.sample_roots_arrays(batch, keys[:len(batch)])
         assert fallback.tolist() == [len(state.command_ordinals) - 1 for state in batch]
@@ -1650,7 +1650,7 @@ def test_fused_character_expert_ffn_matches_unfused_two_branch_reference_forward
 def test_root_batch_shares_one_column_upload_and_rebinds_on_replay(backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import Mock
 
-    import autospire.torch_model.recipe_policy as rp
+    import autospire.torch_model.sampling_policy as sp
     from kernels import torch_device
 
     if backend == "cuda" and not torch.cuda.is_available():
@@ -1679,7 +1679,7 @@ def test_root_batch_shares_one_column_upload_and_rebinds_on_replay(backend: str,
     keys = (43, 66, 78)
     if backend == "cpu":
         # Exercise the real staging, split and downstream views without requiring CUDA.
-        monkeypatch.setattr(rp, "use_scene_kernels", lambda _: True)
+        monkeypatch.setattr(sp, "use_scene_kernels", lambda _: True)
         monkeypatch.setattr(torch.cuda, "current_stream", lambda _: None)
         monkeypatch.setattr(torch_device._pinned, "acquire", lambda target: (torch.empty_like(target), Mock()))
 
@@ -1693,7 +1693,7 @@ def test_root_batch_shares_one_column_upload_and_rebinds_on_replay(backend: str,
         acquire.reset_mock()
         with monkeypatch.context() as binding:
             if backend == "cpu":
-                binding.setattr(rp, "use_actor_kernels", lambda _: True)
+                binding.setattr(sp, "use_actor_kernels", lambda _: True)
             root = plan.bind(model.device)
         assert plan.transfer is not None
         assert acquire.call_count == (1 if plan.transfer._slab is None else 0)
@@ -1938,20 +1938,25 @@ def test_recipe_actor_online_sampling_matches_recipe_policy_offline_logp() -> No
     from autospire.config import CriticConfig
     from autospire.torch_model.actor_graph import install_actor_weights
     from autospire.torch_model.recipe_runtime import RecipeActor
+    from autospire.torch_model.sampling_policy import SamplingPolicy
 
-    def make_model() -> RecipePolicy:
+    def make_learner() -> _RealRecipePolicy:
         torch.manual_seed(314)
-        return RecipePolicy(
+        return _RealRecipePolicy(
             8, 16, operations=OPERATIONS, roles=ROLES, heads=2, critic=CriticConfig(layers=1),
         )
 
-    learner = make_model()
+    def make_actor() -> SamplingPolicy:
+        return SamplingPolicy(8, 16, operations=OPERATIONS, roles=ROLES, heads=2)
+
+    learner = make_learner()
     frame = _decode(_rows(1, 2), RecipeRoutes((
         RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()),
     )))
 
     async def run() -> tuple[int, float]:
-        async with RecipeActor(make_model, width=1, concurrency=1, wait_seconds=0.0, work_limit=1) as actor:
+        async with RecipeActor(make_actor, width=1, concurrency=1, wait_seconds=0.0, work_limit=1) as actor:
+            assert type(actor.model) is SamplingPolicy
             await actor.run(lambda: install_actor_weights(actor.model, learner))
             choice = await actor("run-0", frame, (), 7)
             return choice[0], choice[1]
@@ -1963,3 +1968,55 @@ def test_recipe_actor_online_sampling_matches_recipe_policy_offline_logp() -> No
             (((step,), (0,), (True,), False),),
         ).log_probs[0].item())
     assert online_logp == pytest.approx(offline_logp, abs=1e-6)
+
+
+def test_sampling_policy_excludes_training_modules_and_strictly_loads_checkpoint_weights() -> None:
+    from autospire.config import CharacterExpertsConfig, CriticConfig
+    from autospire.torch_model.sampling_policy import SamplingPolicy
+
+    torch.manual_seed(202612)
+    experts = CharacterExpertsConfig(layers="B", shared_width=8, expert_width=8, characters=("Ironclad", "Silent"))
+    full = RecipePolicy(
+        16, 16, operations=OPERATIONS, roles=ROLES, heads=2, schedule="AB | C",
+        critic=CriticConfig(layers=2), critic_move_count=5, character_experts=experts,
+    )
+    actor = SamplingPolicy(
+        16, 16, operations=OPERATIONS, roles=ROLES, heads=2, schedule="AB | C",
+        character_experts=experts,
+    )
+
+    forbidden_prefixes = ("critic.", "successor_head.", "scene_encoder_ema.")
+    actor_keys = set(actor.state_dict())
+    assert actor_keys
+    assert not any(k.startswith(forbidden_prefixes) or k == "removed" for k in actor_keys)
+    assert not hasattr(actor, "critic")
+    assert not hasattr(actor, "successor_head")
+    assert not hasattr(actor, "removed")
+    assert actor.active_parameter_count() < full.active_parameter_count()
+
+    # Load full training checkpoint state_dict (plus EMA keys) into SamplingPolicy.
+    checkpoint_weights = dict(full.state_dict())
+    for k, v in full.scene_ema_parameters().items():
+        checkpoint_weights[f"scene_encoder_ema.{k}"] = v
+    actor.load_weights(checkpoint_weights)
+    assert set(actor.state_dict()) == actor_keys
+
+    frame = _decode(_rows(1, 2, 3), RecipeRoutes((
+        RecipeAction("end_turn", 0, ()),
+        RecipeAction("play_card", 1, (RecipeOperand("source", "row", 0), RecipeOperand("target", "row", 2))),
+    )))
+    full_out, = full.decisions((full.prepare_decision(frame, character="Ironclad"),))
+    actor_out, = actor.decisions((actor.prepare_decision(frame, character="Ironclad"),))
+    torch.testing.assert_close(actor_out.root_log_probs, full_out.root_log_probs, rtol=0, atol=0)
+    torch.testing.assert_close(actor_out.context_tokens, full_out.context_tokens, rtol=0, atol=0)
+
+    # Unknown or typo keys must be strictly rejected.
+    with pytest.raises(RuntimeError, match="Unexpected key"):
+        actor.load_weights({**checkpoint_weights, "unknown_typo.weight": torch.zeros(1)})
+    with pytest.raises(RuntimeError, match="Unexpected key"):
+        actor.load_weights({**checkpoint_weights, "removed_extra": torch.zeros(1)})
+
+    # Missing inference keys must be strictly rejected.
+    missing = {k: v for k, v in checkpoint_weights.items() if k != "scene_summary"}
+    with pytest.raises(RuntimeError, match="Missing key"):
+        actor.load_weights(missing)

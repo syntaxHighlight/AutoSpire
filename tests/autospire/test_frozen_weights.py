@@ -336,3 +336,16 @@ def test_critic_only_frozen_weights_preserves_training_weights_in_place(use_expe
         assert not block.self_attention.qkv_proj.frozen
         assert not block.self_attention.out_proj.frozen
         assert block_ptrs(block) == before_ptrs[idx]
+
+
+def test_frozen_linear_is_bias_free() -> None:
+    from autospire.torch_model.frozen_weights import FrozenLinear
+
+    layer = FrozenLinear(8, 16)
+    assert layer.bias is None
+    assert not hasattr(layer, "_bias_buf")
+    assert not hasattr(layer, "frozen_bias")
+    with pytest.raises(ValueError, match="FrozenLinear is bias-free"):
+        FrozenLinear(8, 16, bias=True)
+    with pytest.raises(ValueError, match="FrozenLinear is bias-free"):
+        FrozenLinear(8, 16, True)

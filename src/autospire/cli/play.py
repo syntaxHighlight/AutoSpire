@@ -81,7 +81,7 @@ refresh();
 def score_public_frame(
     model: Any, frame: Any, character: str | None, *, ext: Any = None
 ) -> tuple[list[float], float | None]:
-    """Run real RecipePolicy inference on an encoded PyFrame."""
+    """Run real SamplingPolicy inference on an encoded PyFrame."""
     import torch
 
     from autospire.engine.rollout import BorrowedFrame
@@ -304,11 +304,10 @@ def _run_play(args: argparse.Namespace) -> int:
     import torch
 
     from autospire.config import ModelConfig
-    from autospire.engine import critic_move_vocabulary
     from autospire.engine.native import load_native_extension
-    from autospire.engine.training_vocabulary import InstalledVocabulary, vocabulary_symbols
+    from autospire.engine.training_vocabulary import InstalledVocabulary, numeric_symbol_ids, vocabulary_symbols
     from autospire.storage import S3Backend, parse_storage, validate_experiment_name
-    from autospire.torch_model.recipe_runtime import recipe_policy
+    from autospire.torch_model.recipe_runtime import sampling_policy
     from autospire.training.checkpoint import load_checkpoint, remap_checkpoint_vocabulary
     from autospire.training.checkpoint_store import latest_complete_checkpoint, restore_remote_checkpoint
 
@@ -333,29 +332,25 @@ def _run_play(args: argparse.Namespace) -> int:
 
         model_cfg = ModelConfig.from_json(ckpt.metadata.model_configuration)
         vocab = InstalledVocabulary.load(ext, Path("."), fork)
-        move_id, move_count = critic_move_vocabulary(vocab)
-
-        from autospire.engine.training_vocabulary import numeric_symbol_ids
 
         device = torch.device(args.device)
-        model = recipe_policy(
-            vocab.table_size, model_cfg, critic_move_count=move_count,
+        model = sampling_policy(
+            vocab.table_size, model_cfg,
+            device=device,
             numeric_symbol_ids=numeric_symbol_ids(vocab),
-        ).to(device)
+        )
         weights = ckpt.weights
         if (
             ckpt.metadata.vocabulary.get("recipeVocabularyID") != vocab.vocabulary_id
             or ckpt.metadata.vocabulary.get("tableSize") != vocab.table_size
-            or ckpt.metadata.vocabulary.get("criticMoveVocabularyID") != move_id
-            or ckpt.metadata.vocabulary.get("criticMoveCount") != move_count
         ):
             weights, _, _ = remap_checkpoint_vocabulary(
                 weights,
                 None,
                 old_vocabulary=ckpt.metadata.vocabulary,
                 new_symbols=vocabulary_symbols(vocab),
-                new_moves=vocab.moves,
-                new_move_id=move_id,
+                new_moves=None,
+                new_move_id=None,
                 expected_weights=model.state_dict(),
             )
         model.load_weights(weights)

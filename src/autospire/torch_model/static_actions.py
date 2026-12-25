@@ -21,7 +21,7 @@ from autospire.torch_model.static_buckets import (
 if TYPE_CHECKING:
     from autospire.representation.recipe_steps import PreparedRecipeDecision
 
-    from .recipe_policy import RecipePolicy
+    from .sampling_policy import SamplingPolicy
 
 
 def _sampling_width(batch: int) -> int:
@@ -81,7 +81,7 @@ def prepare_actions_direct(
 
 
 def sample_actions(
-    model: RecipePolicy, context: torch.Tensor, keys: torch.Tensor, columns: tuple[torch.Tensor, ...],
+    model: SamplingPolicy, context: torch.Tensor, keys: torch.Tensor, columns: tuple[torch.Tensor, ...],
 ) -> torch.Tensor:
     """Use the same FP32 score, Cross-Action Attention, segment normalization and strict-CDF draw as eager CUDA."""
     from kernels._triton_actor import root_pairs, static_log_softmax_sample

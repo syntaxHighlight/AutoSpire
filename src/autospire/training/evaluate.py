@@ -16,8 +16,8 @@ from autospire.recipes import RecipeVocabulary
 from autospire.rollouts import recipe_collection
 from autospire.rollouts.recipe_collection import RecipeEvaluation, recipe_vocabulary
 from autospire.rollouts.trajectory import native_score
-from autospire.torch_model.recipe_policy import RecipePolicy
-from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
+from autospire.torch_model.recipe_runtime import RecipeActor, sampling_policy
+from autospire.torch_model.sampling_policy import SamplingPolicy
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 from autospire.training._support import Emit, FloorStats, PolicyVersion, _configure_memory
 from autospire.training.checkpoint import (
@@ -62,34 +62,32 @@ async def evaluate_checkpoint(
     _configure_memory()
     engine = EngineOptions.from_config(config.engine)
     async with recipe_collection.RecipeCollector(
-        engine, concurrency=concurrency, critic_inputs=True,
+        engine, concurrency=concurrency,
     ) as collector:
         vocabulary = recipe_vocabulary(await collector.load_catalog())
-        move_id, move_count = await collector.bind_critic_vocabulary(vocabulary)
         verify_checkpoint_compatibility(metadata, vocabulary={
             "recipeVocabularyID": vocabulary.message.vocabulary_id, "tableSize": vocabulary.table_size,
-            "criticMoveVocabularyID": move_id, "criticMoveCount": move_count,
+            "criticMoveVocabularyID": metadata.vocabulary.get("criticMoveVocabularyID"),
+            "criticMoveCount": metadata.vocabulary.get("criticMoveCount"),
         })
 
-        def load_policy() -> RecipePolicy:
-            model = recipe_policy(
-                vocabulary.table_size, model_config, critic_move_count=move_count,
+        def load_policy() -> SamplingPolicy:
+            model = sampling_policy(
+                vocabulary.table_size, model_config,
                 numeric_symbol_ids=numeric_symbol_ids(vocabulary.message),
             )
             weights = _load_arrays(metadata.directory / _WEIGHTS)
             if (
                 metadata.vocabulary.get("recipeVocabularyID") != vocabulary.message.vocabulary_id
                 or metadata.vocabulary.get("tableSize") != vocabulary.table_size
-                or metadata.vocabulary.get("criticMoveVocabularyID") != move_id
-                or metadata.vocabulary.get("criticMoveCount") != move_count
             ):
                 weights, _, _ = remap_checkpoint_vocabulary(
                     weights,
                     None,
                     old_vocabulary=metadata.vocabulary,
                     new_symbols=vocabulary_symbols(vocabulary.message),
-                    new_moves=vocabulary.message.moves,
-                    new_move_id=move_id,
+                    new_moves=None,
+                    new_move_id=None,
                     expected_weights=model.state_dict(),
                 )
             return model.load_weights(weights)

@@ -20,6 +20,7 @@ from autospire.torch_model.layers import (
     refresh_training_weights,
 )
 from autospire.torch_model.recipe_policy import RecipePolicy
+from autospire.torch_model.sampling_policy import SamplingPolicy
 
 
 def _attend(
@@ -85,27 +86,36 @@ def test_packed_training_weights_accumulate_fp32_gradients_across_repeated_layer
 def test_install_uses_current_packed_weights_without_repacking_or_moving_graph_buffers() -> None:
     torch.manual_seed(519)
     names = tuple("ABCDEF")
+    experts = CharacterExpertsConfig(layers="B", shared_width=16, expert_width=8, characters=names)
     learner = RecipePolicy(
         16, 16, operations=("play", "end"), roles=("source",), compute_dtype=torch.bfloat16, heads=2, schedule="AB | C",
-        character_experts=CharacterExpertsConfig(layers="B", shared_width=16, expert_width=8, characters=names),
+        character_experts=experts,
     )
-    actor = deepcopy(learner).eval()
+    actor = SamplingPolicy(
+        16, 16, operations=("play", "end"), roles=("source",), compute_dtype=torch.bfloat16, heads=2, schedule="AB | C",
+        character_experts=experts,
+    ).eval()
+    actor.load_weights(learner.state_dict())
     actor.enable_frozen_cache()
     qkv_weights = [b.self_attention.qkv_proj.frozen_weight for b in actor.scene.blocks]
     cw1 = actor.scene.blocks[1].compute_weights
     assert all(w is not None for w in qkv_weights) and cw1 is not None and cw1.frozen_ffn is not None
     table = cw1.frozen_ffn
     pointers = [t.data_ptr() for t in (*[w for w in qkv_weights if w is not None], table.inputs, table.outputs)]
+    perm_ptr = actor.scene_encoder.owner_tag_perm.data_ptr()
     for p in learner.parameters():
         p.add_(torch.randn_like(p) * 0.03)
     block = learner.scene.blocks[1]
     block.feed_forward_out.weight.fill_(1.003)
     block.character_experts["D"].feed_forward_out.weight.fill_(-1)
+    learner.scene_encoder.shuffle_owner_tag_perm(torch.Generator(device="cpu").manual_seed(77))
     refresh_training_weights(learner)
     version = actor.scene.blocks[0].self_attention.qkv_proj.weight._version
     with patch.object(TransformerLayer, "fused_ffn_parameters", side_effect=AssertionError("repacked expert FFN")):
         install_actor_weights(actor, learner)
     assert actor.scene.blocks[0].self_attention.qkv_proj.weight._version == version
+    assert actor.scene_encoder.owner_tag_perm.data_ptr() == perm_ptr
+    assert torch.equal(actor.scene_encoder.owner_tag_perm, learner.scene_encoder.owner_tag_perm)
     cur_qkvs = [b.self_attention.qkv_proj.frozen_weight for b in actor.scene.blocks]
     assert pointers == [t.data_ptr() for t in (*[w for w in cur_qkvs if w is not None], table.inputs, table.outputs)]
     assert torch.equal(actor.scene_summary, learner.scene_summary)
@@ -143,7 +153,11 @@ def test_install_actor_weights_syncs_owner_tag_perm_on_early_exit_paths(early_ex
         16, 16, operations=("play", "end"), roles=("source",),
         compute_dtype=dtype, heads=2, schedule="AB | C", critic=CriticConfig(layers=2),
     )
-    actor = deepcopy(learner).eval()
+    actor = SamplingPolicy(
+        16, 16, operations=("play", "end"), roles=("source",),
+        compute_dtype=dtype, heads=2, schedule="AB | C",
+    ).eval()
+    actor.load_weights(learner.state_dict())
     actor.enable_frozen_cache()
     if early_exit == "unpublished_compute_weights":
         assert all(block.compute_weights is None for block in learner.scene.blocks)

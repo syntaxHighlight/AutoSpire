@@ -24,7 +24,7 @@ from .layers import (
     cuda_graph_enabled,
     pack_static_grouped_slices,
 )
-from .recipe_policy import PreparedRootBatch, RecipePolicy
+from .sampling_policy import PreparedRootBatch, SamplingPolicy
 from .scene_encoder import PreparedScene, _scene_bucket
 from .static_actions import DENSE_ACTION_BUCKET, prepare_actions_direct, sample_actions, static_actions_layout
 from .static_buckets import default_action_bucket, default_scene_bucket
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from .visible_round import VisibleRound
 
 
-def _frozen_char_index(model: RecipePolicy) -> dict[str, int]:
+def _frozen_char_index(model: SamplingPolicy) -> dict[str, int]:
     char_index = next(
         (
             block.compute_weights.frozen_ffn.char_index
@@ -50,7 +50,7 @@ def _frozen_char_index(model: RecipePolicy) -> dict[str, int]:
 
 
 def static_backbone_layout(
-    model: RecipePolicy, batch: int, capacity: int,
+    model: SamplingPolicy, batch: int, capacity: int,
 ) -> tuple[tuple[int, torch.dtype], ...] | None:
     base = ((batch + 1, torch.int32),)
     if not model.has_character_experts:
@@ -62,7 +62,7 @@ def static_backbone_layout(
 
 
 def prepare_backbone(
-    model: RecipePolicy, plan: PackedScenePlan, batch: int, capacity: int,
+    model: SamplingPolicy, plan: PackedScenePlan, batch: int, capacity: int,
     *, out: tuple[NDArray[np.int32], ...] | None = None,
 ) -> tuple[NDArray[np.int32], ...] | None:
     """Pack a single cu_seqlens column (and optional expert routing) for varlen_attn."""
@@ -87,7 +87,7 @@ def prepare_backbone(
     return cu_seq, groups, experts
 
 
-def run_backbone(model: RecipePolicy, tokens: torch.Tensor, columns: tuple[torch.Tensor, ...]) -> torch.Tensor:
+def run_backbone(model: SamplingPolicy, tokens: torch.Tensor, columns: tuple[torch.Tensor, ...]) -> torch.Tensor:
     """Return normalized FP32 context in packed scene order, including tail capacity."""
     cu_seq, *routing = columns
     max_seqlen = min(len(tokens), 256)
@@ -111,17 +111,13 @@ def run_backbone(model: RecipePolicy, tokens: torch.Tensor, columns: tuple[torch
     )
 
 
-def _try_install_actor_weights_fast(actor: RecipePolicy, learner: RecipePolicy) -> bool:
+def _try_install_actor_weights_fast(actor: SamplingPolicy, learner: SamplingPolicy) -> bool:
     if not actor._frozen_cache_valid or actor.entities.compute_dtype != torch.bfloat16:
         return False
     sources: list[torch.Tensor] = []
     targets: list[torch.Tensor] = []
     projected: set[torch.Tensor] = set()
-    scene_pairs = list(zip(learner.scene.blocks, actor.scene.blocks, strict=True))
-    critic_pairs = list(zip(learner.critic.transformer.blocks, actor.critic.transformer.blocks, strict=True))
-    # On CPU, CriticHead only publishes blocks[:-1]; on CUDA all Critic blocks are published.
-    active_critic_pairs = critic_pairs if actor.device.type == "cuda" else critic_pairs[:-1]
-    for src, dst in (*scene_pairs, *active_critic_pairs):
+    for src, dst in zip(learner.scene.blocks, actor.scene.blocks, strict=True):
         weights = src.compute_weights
         if weights is None or weights.versions != src.projection_versions():
             # Initial install, restored checkpoint or an unpublished master edit.
@@ -150,28 +146,35 @@ def _try_install_actor_weights_fast(actor: RecipePolicy, learner: RecipePolicy) 
     if cached_remaining is not None and cached_remaining[0] == cache_key:
         rem_dst, rem_src = cached_remaining[1], cached_remaining[2]
     else:
-        state = actor.state_dict(keep_vars=True)
-        remaining = {key: p for key, p in learner.state_dict(keep_vars=True).items() if p not in projected}
-        rem_dst = [state[key] for key in remaining]
-        rem_src = list(remaining.values())
+        actor_state = actor.state_dict(keep_vars=True)
+        learner_state = learner.state_dict(keep_vars=True)
+        rem_dst = []
+        rem_src = []
+        for key, dst_param in actor_state.items():
+            src_param = learner_state[key]
+            if src_param not in projected:
+                rem_dst.append(dst_param)
+                rem_src.append(src_param)
         object.__setattr__(actor, "_remaining_copy_cache", (cache_key, rem_dst, rem_src))
     if rem_dst:
         torch._foreach_copy_(rem_dst, rem_src)
     if targets:
         torch._foreach_copy_(targets, sources)
-    actor._publish_non_scene_weights(publish_critic_blocks=False)
+    actor._publish_non_scene_weights()
     return True
 
 
 @torch.no_grad()
 def install_actor_weights(
-    actor: RecipePolicy, learner: RecipePolicy, *, owner_tag_perm: torch.Tensor | None = None,
+    actor: SamplingPolicy, learner: SamplingPolicy, *, owner_tag_perm: torch.Tensor | None = None,
 ) -> None:
     """Update the dedicated inference Actor after waiting for the Learner's publication event.
 
     Graph replay and eager inference both read the frozen scene projections.
     Their FP32 masters remain Learner-only for this Actor's lifetime.
     """
+    if type(actor) is not SamplingPolicy:
+        raise TypeError(f"install_actor_weights expects a pure SamplingPolicy actor, got {type(actor).__name__}")
     perm = learner.scene_encoder.owner_tag_perm if owner_tag_perm is None else owner_tag_perm
     if not _try_install_actor_weights_fast(actor, learner):
         actor.load_weights(learner.state_dict())
@@ -213,7 +216,7 @@ class StaticRoot:
     slot_index: int = 0
 
     def forward(
-        self, model: RecipePolicy, inputs: torch.Tensor,
+        self, model: SamplingPolicy, inputs: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         pieces = inputs.split([length for length, _ in self.layout])
         columns = tuple(part.view(dtype) for part, (_, dtype) in zip(pieces, self.layout, strict=True))
@@ -258,7 +261,7 @@ _BUCKET_OVERFLOW = _BucketOverflow()
 
 
 class ActorGraphs:
-    def __init__(self, model: RecipePolicy, *, host_slots: int = 4) -> None:
+    def __init__(self, model: SamplingPolicy, *, host_slots: int = 4) -> None:
         self.model = model
         self._host_slots = max(2, host_slots)
         self._hosts: dict[int, tuple[_Host, ...]] = {}

@@ -135,7 +135,7 @@ class CriticHead(nn.Module):
             else FrozenLinear(definition_width, width, bias=False)
         )
         self.entity_projection = FrozenLinear(width, width, bias=False)
-        self.availability = FrozenLinear(2 * len(CriticTokenKind), width)
+        self.availability = nn.Linear(2 * len(CriticTokenKind), width)
         self.token_kind = nn.Embedding(len(CriticTokenKind), width)
         self.draw_position = nn.Embedding(8, width)
         self.encounter_position = nn.Embedding(3, width)

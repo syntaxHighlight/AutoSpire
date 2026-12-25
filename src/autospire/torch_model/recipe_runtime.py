@@ -29,7 +29,8 @@ from autospire.representation.scene_schema import OPERATIONS, ROLES
 from kernels.torch_device import DeviceExecutor, default_device
 
 from .actor_graph import ActorGraphs, InFlight, StaticRoot
-from .recipe_policy import PreparedRootBatch, RecipePolicy, draw_key
+from .recipe_policy import RecipePolicy
+from .sampling_policy import PreparedRootBatch, SamplingPolicy, draw_key
 
 if TYPE_CHECKING:
     from autospire.representation.scene_layout import SceneLayout
@@ -39,6 +40,25 @@ if TYPE_CHECKING:
 
 type BatchItem = tuple[str, DecisionRecipes, Sequence[RecipeStep], int, str]
 type Choice = tuple[int, float, PreparedRecipeDecision]
+
+
+def sampling_policy(
+    table_size: int,
+    config: ModelConfig,
+    *,
+    device: torch.device | str | None = None,
+    numeric_symbol_ids: Sequence[int] | None = None,
+) -> SamplingPolicy:
+    model = SamplingPolicy(
+        table_size, config.width, operations=OPERATIONS, roles=ROLES,
+        compute_dtype=config.precision, heads=config.heads, schedule=config.scene_schedule,
+        character_experts=config.character_experts,
+        noncombat_map_depth=config.noncombat_map_depth,
+        logit_softcap=config.logit_softcap,
+        numeric_symbol_ids=numeric_symbol_ids,
+    ).to(default_device() if device is None else device)
+    model.configuration = config
+    return model
 
 
 def recipe_policy(
@@ -150,7 +170,7 @@ class RecipeActor:
     """Worker threads prepare numeric batches in parallel while a single device thread executes PyTorch inference."""
 
     def __init__(
-        self, model: RecipePolicy | Callable[[], RecipePolicy], *, width: int, wait_seconds: float, work_limit: int,
+        self, model: SamplingPolicy | Callable[[], SamplingPolicy], *, width: int, wait_seconds: float, work_limit: int,
         concurrency: int | None = None, min_batch: int | None = None, greedy: bool = False,
     ) -> None:
         self.visible_round: VisibleRound | None = None
@@ -158,14 +178,14 @@ class RecipeActor:
         self._concurrency = concurrency
         self._greedy = greedy
         self._model_source = model
-        self.model: RecipePolicy
+        self.model: SamplingPolicy
         self._restore_uncached = False
         self._width = width
         self._min_batch = max(1, _DEFAULT_MIN_BATCH if min_batch is None else min_batch)
         self._producers = width
         self._wait_seconds = wait_seconds
         self._work_limit = work_limit
-        device = model.device if isinstance(model, RecipePolicy) else default_device()
+        device = model.device if isinstance(model, SamplingPolicy) else default_device()
         self._executor = DeviceExecutor("autospire-torch", device, priority=-1)
         self._prepare_workers = host_workers().prepare
         self._prepare_executor: ThreadPoolExecutor | None = None
@@ -186,12 +206,12 @@ class RecipeActor:
             # actor may start without an engine session, and its workers are transient.
             load_native_extension()
             source = self._model_source
-            if isinstance(source, RecipePolicy):
+            if isinstance(source, SamplingPolicy):
                 self.model = source
                 self._restore_uncached = not source._cache_frozen
                 await self.run(self.model.enable_frozen_cache)
             else:
-                def build() -> RecipePolicy:
+                def build() -> SamplingPolicy:
                     model = source()
                     model.enable_frozen_cache()
                     return model
@@ -231,7 +251,7 @@ class RecipeActor:
             finally:
                 if self._restore_uncached:
                     await self.run(self.model.disable_frozen_cache)
-                elif not isinstance(self._model_source, RecipePolicy):
+                elif not isinstance(self._model_source, SamplingPolicy):
                     # Owned model: queue cleanup behind any cancelled executor work.
                     await self.run(self.model.scene.clear_cuda_graphs)
         finally:
