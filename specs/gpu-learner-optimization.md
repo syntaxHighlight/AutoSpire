@@ -58,11 +58,11 @@
 - 本地静态与单测：`uv run --project . ruff check`、`uv run --project . ty check src/`、`uv run --project . python -m pytest -q tests/autospire/test_bf16_projections.py tests/autospire/test_perf_layers.py tests/autospire/test_critic_credit.py tests/autospire/test_credit_diagnostics.py tests/autospire/test_perf_credit.py tests/autospire/test_rloo.py tests/autospire/test_cuda_graph.py tests/kernels/`
 - G4 实机验证：在 Colab G4 上运行 `pytest tests/kernels/ tests/autospire/test_bf16_projections.py tests/autospire/test_rloo.py` 与同配置 `round-3072` 3 轮 `autospire bench online --profile-update --diagnostics`，记录前后实测对比。
 
-- [ ] 给定多角色混合微批训练，Learner MoE 前反向默认走原生逐角色 `F.linear`/`addmm`，不触发 `bi_rows`/`bo_rows` `cat(expand)` 与 `F.grouped_mm` 回退；Actor CUDA Graph 路径保持不变，BF16 数值与梯度一致（`task-017`）。
-- [ ] 给定大批量（`M > 16384`）无梯度前向（如 Phase A Critic），`projection_residual` 绕过小 tile `triton_linear_swiglu` 走原生 cuBLAS + `_swiglu`，输出与参考一致（`task-017`）。
-- [ ] 给定 BF16 `RMSNorm`、`SwiGLU` 与 `SceneAttention` 在 G4（SM120）大批量前反向，调优后的 Triton 核通过全部数值精度与 `int64` 大行偏移测试，且内核耗时较基线下降（`task-018`）。
-- [ ] 给定 192 局 ~95k 决策步的完整轮次，Phase A 预取不再被 Phase B 阻塞、`_RoundCredit` 与 `_critic_value_report` 完成向量化与跨 epoch 缓存，Learner 空转气泡与单轮 `update_s` 较基线显著下降（`task-019`）。
-- [ ] 在 Colab G4 上完成 `round-3072` 实测 A/B 对比，输出精确的 `update_s`、`interval_s`、`dec/s`、`peak_vram_alloc` 与关键核函数前后对照数据。
+- [x] 给定多角色混合微批训练，Learner MoE 前反向默认走原生逐角色 `F.linear`/`addmm`，不触发 `bi_rows`/`bo_rows` `cat(expand)` 与 `F.grouped_mm` 回退；Actor CUDA Graph 路径保持不变，BF16 数值与梯度一致（`task-017`，commit `e9279745`，G4 SM120 257/257 CUDA 单测通过）。
+- [x] 给定大批量（`M > 16384`）无梯度前向（如 Phase A Critic），`projection_residual` 绕过小 tile `triton_linear_swiglu` 走原生 cuBLAS + `_swiglu`，输出与参考一致（`task-017`，Phase A `_linear_swiglu` 从 `0.374s` 降至 `0.000s`）。
+- [x] 给定 BF16 `RMSNorm`、`SwiGLU` 与 `SceneAttention` 在 G4（SM120）大批量前反向，调优后的 Triton 核通过全部数值精度与 `int64` 大行偏移测试，且内核耗时较基线下降（`task-018`，commits `df4f8bfb`/`d8856707`/`d38ee521`：`rms_norm_bwd` 从 `1.488s` 降至 `0.890s`（`-40.2%`）；按 SM120 实测回调了负优化的 `SwiGLU` 切分与 `SceneAttention 64×64`）。
+- [x] 给定 192 局 ~95k 决策步的完整轮次，Phase A 预取不再被 Phase B 阻塞、`_RoundCredit` 与 `_critic_value_report` 完成向量化与跨 epoch 缓存，Learner 空转气泡与单轮 `update_s` 较基线显著下降（`task-019`，commit `eac52df8`，Learner `idle_gap` 从 `2.224s` 降至 `1.720s`（`-22.7%`））。
+- [x] 在 Colab G4 上完成 `round-3072` 实测 A/B 对比，输出精确的 `update_s`、`interval_s`、`dec/s`、`peak_vram_alloc` 与关键核函数前后对照数据（稳态 `update_s`: `18.57s → 16.86s`（`-9.2%`），`interval_s`: `20.25s → 18.53s`（`-8.5%`），`Throughput`: `4,692.0 → 5,017.7 dec/s`（`+6.9%`））。
 
 ## 范围之外
 

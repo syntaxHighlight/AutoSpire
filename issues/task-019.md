@@ -1,7 +1,7 @@
 ---
 id: task-019
 title: 消除 Learner CPU→GPU 空转气泡并向量化 Phase A→B Credit 与元数据打包
-status: todo
+status: done
 depends_on: []
 parent: gpu-learner-optimization
 category: enhancement

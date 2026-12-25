@@ -1,7 +1,7 @@
 ---
 id: task-017
 title: 优化 Learner MoE 线性层路径与大批量 Phase A FFN 门控
-status: todo
+status: done
 depends_on: []
 parent: gpu-learner-optimization
 category: enhancement

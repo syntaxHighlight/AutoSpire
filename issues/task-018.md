@@ -1,7 +1,7 @@
 ---
 id: task-018
 title: 调优 Learner RMSNorm、SwiGLU 与 SceneAttention Triton 核
-status: todo
+status: done
 depends_on: []
 parent: gpu-learner-optimization
 category: enhancement
