@@ -209,7 +209,7 @@
       ]
     },
     "CARD.ALL_IS_WELL": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
         {
@@ -221,8 +221,9 @@
         },
         {
           "operation": "gain_block",
-          "trigger": "passive",
+          "trigger": "on_card_generated",
           "target": "self",
+          "object": "CARD.SADNESS",
           "parameter": "AllIsWellPower"
         }
       ]
@@ -259,7 +260,7 @@
       ]
     },
     "CARD.ANGUISH": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "spire-codex:v0.115.0#CARD.ANGUISH",
       "effects": [
         {
@@ -267,6 +268,13 @@
           "trigger": "on_play",
           "target": "enemy",
           "parameter": "CalculatedDamage"
+        },
+        {
+          "operation": "modify_damage_dealt",
+          "trigger": "on_card_generated",
+          "target": "self",
+          "object": "CARD.SADNESS",
+          "parameter": "ExtraDamage"
         }
       ]
     },
@@ -1591,7 +1599,7 @@
       ]
     },
     "CARD.CHO_CHORUS": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/melody.rs#play_cho_chorus",
       "effects": [
         {
@@ -1603,12 +1611,13 @@
         {
           "operation": "play_card",
           "trigger": "on_play",
-          "target": "hand"
+          "target": "hand",
+          "condition": "if_has_melody"
         }
       ]
     },
     "CARD.CHO_FIRM": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/arrows.rs#play_cho_firm",
       "effects": [
         {
@@ -1616,6 +1625,13 @@
           "trigger": "on_play",
           "target": "self",
           "parameter": "Block"
+        },
+        {
+          "operation": "gain_block",
+          "trigger": "on_play",
+          "target": "self",
+          "parameter": "Block",
+          "condition": "if_has_arrow"
         }
       ]
     },
@@ -1638,7 +1654,7 @@
       ]
     },
     "CARD.CHO_LIMBS": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/melody.rs#play_cho_limbs",
       "effects": [
         {
@@ -1648,9 +1664,16 @@
           "parameter": "Block"
         },
         {
+          "operation": "gain_block",
+          "trigger": "on_play",
+          "target": "self",
+          "parameter": "Block"
+        },
+        {
           "operation": "modify_cost",
           "trigger": "passive",
-          "target": "self"
+          "target": "self",
+          "condition": "if_has_melody"
         }
       ]
     },
@@ -1774,7 +1797,7 @@
       "effects": []
     },
     "CARD.CODA": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/melody.rs#play_coda",
       "effects": [
         {
@@ -1786,7 +1809,8 @@
         {
           "operation": "modify_cost",
           "trigger": "passive",
-          "target": "self"
+          "target": "self",
+          "condition": "if_has_melody"
         }
       ]
     },
@@ -2773,7 +2797,7 @@
       ]
     },
     "CARD.DISLIKE_YOU": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/powers.rs#play_dislike_you",
       "effects": [
         {
@@ -2791,7 +2815,7 @@
         },
         {
           "operation": "modify_damage_taken",
-          "trigger": "on_play",
+          "trigger": "on_arrow_shot",
           "target": "enemy",
           "parameter": "DislikeYouPower"
         }
@@ -3058,7 +3082,7 @@
       ]
     },
     "CARD.ECSTASY": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
         {
@@ -3262,7 +3286,7 @@
       ]
     },
     "CARD.EPIC_RETRIEVAL": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/basic.rs#play_single_attack",
       "effects": [
         {
@@ -3273,7 +3297,7 @@
         },
         {
           "operation": "gain_energy",
-          "trigger": "on_play",
+          "trigger": "on_arrow_dislodged",
           "target": "self",
           "parameter": "Energy"
         }
@@ -3393,7 +3417,7 @@
       ]
     },
     "CARD.EXPLOSIVE_ARROWS": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
         {
@@ -3405,7 +3429,7 @@
         },
         {
           "operation": "damage",
-          "trigger": "on_attack",
+          "trigger": "on_arrow_shot",
           "target": "all_enemies",
           "parameter": "ExplosiveArrowsPower"
         }
@@ -4436,7 +4460,7 @@
       ]
     },
     "CARD.HARMONIC_SHIELD": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/melody.rs#play_harmonic_shield",
       "effects": [
         {
@@ -4444,6 +4468,13 @@
           "trigger": "on_play",
           "target": "self",
           "parameter": "Block"
+        },
+        {
+          "operation": "gain_block",
+          "trigger": "on_play",
+          "target": "self",
+          "parameter": "Block",
+          "condition": "if_has_melody"
         }
       ]
     },
@@ -4526,7 +4557,7 @@
       ]
     },
     "CARD.HEAVY_SHOT": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "spire-codex:v0.115.0#CARD.HEAVY_SHOT",
       "effects": [
         {
@@ -4534,6 +4565,13 @@
           "trigger": "on_play",
           "target": "enemy",
           "parameter": "Damage"
+        },
+        {
+          "operation": "modify_damage_dealt",
+          "trigger": "on_play",
+          "target": "self",
+          "object": "POWER.AIM_POWER",
+          "parameter": "AimMultiplier"
         }
       ]
     },
@@ -5248,7 +5286,7 @@
       ]
     },
     "CARD.KI_REST": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/melody.rs#play_ki_rest",
       "effects": [
         {
@@ -5260,12 +5298,13 @@
         {
           "operation": "retain",
           "trigger": "on_play",
-          "target": "hand"
+          "target": "hand",
+          "condition": "if_has_melody"
         }
       ]
     },
     "CARD.KI_VERSE": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "spire-codex:v0.115.0#CARD.KI_VERSE",
       "effects": [
         {
@@ -5277,7 +5316,7 @@
         },
         {
           "operation": "replay_card",
-          "trigger": "on_play",
+          "trigger": "on_play_melody",
           "target": "self",
           "parameter": "KiVersePower"
         }
@@ -5525,7 +5564,7 @@
       ]
     },
     "CARD.LOST_LUTE": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
         {
@@ -5537,14 +5576,14 @@
         },
         {
           "operation": "play_card",
-          "trigger": "passive",
+          "trigger": "on_play_melody",
           "target": "draw_pile",
           "parameter": "LostLutePower"
         }
       ]
     },
     "CARD.LULLABY": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "spire-codex:v0.115.0#CARD.LULLABY",
       "effects": [
         {
@@ -5556,9 +5595,10 @@
         },
         {
           "operation": "gain_block",
-          "trigger": "passive",
+          "trigger": "on_play_melody",
           "target": "self",
-          "parameter": "LullabyPower"
+          "parameter": "LullabyPower",
+          "condition": "if_all_melodies"
         }
       ]
     },
@@ -5748,7 +5788,7 @@
       ]
     },
     "CARD.MELODIC_SHOT": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "spire-codex:v0.115.0#CARD.MELODIC_SHOT",
       "effects": [
         {
@@ -5756,6 +5796,13 @@
           "trigger": "on_play",
           "target": "enemy",
           "parameter": "Damage"
+        },
+        {
+          "operation": "damage",
+          "trigger": "on_play",
+          "target": "enemy",
+          "parameter": "Damage",
+          "condition": "if_has_melody"
         }
       ]
     },
@@ -6064,7 +6111,7 @@
       ]
     },
     "CARD.MOTIF": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "spire-codex:v0.115.0#CARD.MOTIF",
       "effects": [
         {
@@ -6076,7 +6123,7 @@
         },
         {
           "operation": "draw",
-          "trigger": "passive",
+          "trigger": "on_play_melody",
           "target": "self",
           "parameter": "MotifPower"
         }
@@ -6474,7 +6521,7 @@
       ]
     },
     "CARD.OPTIMISM": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/basic.rs#play_optimism",
       "effects": [
         {
@@ -6487,7 +6534,8 @@
           "operation": "draw",
           "trigger": "on_play",
           "target": "self",
-          "parameter": "Cards"
+          "parameter": "Cards",
+          "condition": "if_exhausted"
         }
       ]
     },
@@ -7175,13 +7223,13 @@
       ]
     },
     "CARD.QUIVER": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/arrows.rs#play_quiver",
       "effects": [
         {
-          "operation": "add_card",
+          "operation": "gain_arrow_slot",
           "trigger": "on_play",
-          "target": "hand",
+          "target": "self",
           "parameter": "Repeat"
         }
       ]
@@ -7235,7 +7283,7 @@
       ]
     },
     "CARD.RAIN_SHOT": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/arrows.rs#play_rain_shot",
       "effects": [
         {
@@ -7243,12 +7291,6 @@
           "trigger": "on_play",
           "target": "enemy",
           "parameter": "Damage"
-        },
-        {
-          "operation": "remove_debuff",
-          "trigger": "on_play",
-          "target": "enemy",
-          "object": "POWER.DISLIKE_YOU_POWER"
         },
         {
           "operation": "damage",
@@ -7384,13 +7426,13 @@
       ]
     },
     "CARD.RECALL": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/arrows.rs#play_recall",
       "effects": [
         {
-          "operation": "fetch_card",
+          "operation": "dislodge_arrow",
           "trigger": "on_play",
-          "target": "hand"
+          "target": "enemy"
         }
       ]
     },
@@ -7555,7 +7597,7 @@
       ]
     },
     "CARD.RHYTHM_STRIKE": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "spire-codex:v0.115.0#CARD.RHYTHM_STRIKE",
       "effects": [
         {
@@ -7563,6 +7605,13 @@
           "trigger": "on_play",
           "target": "enemy",
           "parameter": "Damage"
+        },
+        {
+          "operation": "damage",
+          "trigger": "on_play",
+          "target": "enemy",
+          "parameter": "Damage",
+          "condition": "if_has_melody"
         }
       ]
     },
@@ -8195,6 +8244,14 @@
           "target": "self",
           "object": "POWER.SHOW_OFF_POWER",
           "parameter": "ShowOffPower"
+        },
+        {
+          "operation": "modify_damage_dealt",
+          "trigger": "on_arrow_shot",
+          "target": "deck",
+          "object": "POWER.AIM_POWER",
+          "parameter": "ShowOffPower",
+          "condition": "if_fatal"
         }
       ]
     },
@@ -8439,7 +8496,7 @@
       ]
     },
     "CARD.SONG_PATH": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
         {
@@ -8451,7 +8508,7 @@
         },
         {
           "operation": "gain_block",
-          "trigger": "passive",
+          "trigger": "on_play_melody",
           "target": "self",
           "parameter": "SongPathPower"
         }
@@ -8746,7 +8803,9 @@
         {
           "operation": "draw",
           "trigger": "on_play",
-          "target": "self"
+          "target": "self",
+          "parameter": "CalculatedCards",
+          "condition": "if_has_melody"
         }
       ]
     },
@@ -10091,9 +10150,14 @@
       ]
     },
     "CARD.UPROOT": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "spire-codex:v0.115.0#CARD.UPROOT",
       "effects": [
+        {
+          "operation": "dislodge_arrow",
+          "trigger": "on_play",
+          "target": "enemy"
+        },
         {
           "operation": "apply_power",
           "trigger": "on_play",
@@ -10164,7 +10228,7 @@
       ]
     },
     "CARD.VIOLENT_CHORD": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
         {
@@ -10176,7 +10240,7 @@
         },
         {
           "operation": "damage",
-          "trigger": "passive",
+          "trigger": "on_play_melody",
           "target": "random_enemy",
           "parameter": "ViolentChordPower"
         }
@@ -10244,7 +10308,7 @@
       ]
     },
     "CARD.WAH_BLAST": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/melody.rs#play_wah_blast",
       "effects": [
         {
@@ -10252,6 +10316,13 @@
           "trigger": "on_play",
           "target": "all_enemies",
           "parameter": "Damage"
+        },
+        {
+          "operation": "damage",
+          "trigger": "on_play",
+          "target": "all_enemies",
+          "parameter": "Damage",
+          "condition": "if_has_melody"
         }
       ]
     },
@@ -10298,7 +10369,7 @@
       ]
     },
     "CARD.WAH_HAMMER": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/basic.rs#play_single_attack",
       "effects": [
         {
@@ -10306,6 +10377,13 @@
           "trigger": "on_play",
           "target": "enemy",
           "parameter": "Damage"
+        },
+        {
+          "operation": "modify_damage_dealt",
+          "trigger": "on_play",
+          "target": "enemy",
+          "object": "POWER.IMPALED_POWER",
+          "condition": "if_has_power"
         }
       ]
     },
@@ -10427,7 +10505,7 @@
       ]
     },
     "CARD.WHISTLING_ARROWS": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/arrows.rs#play_whistling_arrows",
       "effects": [
         {
@@ -10438,7 +10516,7 @@
         },
         {
           "operation": "fetch_card",
-          "trigger": "passive",
+          "trigger": "on_arrow_shot",
           "target": "hand"
         }
       ]
@@ -10521,9 +10599,14 @@
       ]
     },
     "CARD.WREST": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "spire-codex:v0.115.0#CARD.WREST",
       "effects": [
+        {
+          "operation": "dislodge_arrow",
+          "trigger": "on_play",
+          "target": "enemy"
+        },
         {
           "operation": "draw",
           "trigger": "on_play",
@@ -10557,7 +10640,7 @@
       ]
     },
     "CARD.YAH": {
-      "status": "partial",
+      "status": "reviewed",
       "rule": "sts2-content/src/cards/fool/powers.rs#play_self_power",
       "effects": [
         {
@@ -10569,7 +10652,7 @@
         },
         {
           "operation": "gain_energy",
-          "trigger": "passive",
+          "trigger": "on_arrow_dislodged",
           "target": "self",
           "parameter": "Energy"
         }

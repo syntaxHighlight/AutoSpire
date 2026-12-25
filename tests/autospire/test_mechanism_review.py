@@ -130,3 +130,89 @@ def test_direct_effects_follow_v114_order_targets_and_shared_parameters() -> Non
     assert effects["POWER.VULNERABLE_POWER"] == [
         {"operation": "modify_damage_taken", "trigger": "passive", "target": "self"},
     ]
+
+
+def test_fool_mechanism_coverage_and_structured_synergy_tags() -> None:
+    data = json.loads((ROOT / REVIEW).read_bytes())
+    records = data["reviews"]
+    effects = reviewed_effects(ROOT)
+    game = data["game"]
+    chars = json.loads((FORK / "versions" / f"{game}.characters.json").read_bytes())
+    rewards = json.loads((FORK / "versions" / f"{game}.rewards.json").read_bytes())
+    fool_cards = sorted(set(chars["CHARACTER.FOOL"]["deck"]) | {c["id"] for c in rewards["CHARACTER.FOOL"]["cards"]})
+
+    partials = sorted(c for c in fool_cards if records[c]["status"] == "partial")
+    assert partials == ["CARD.SHOW_OFF", "CARD.STEADY_CADENCE"]
+    assert sum(records[c]["status"] == "reviewed" for c in fool_cards) == len(fool_cards) - 2
+
+    # Arrow mechanics: quiver slot, dislodging, shot/dislodge triggers, Aim/Impaled scaling
+    assert effects["CARD.QUIVER"] == [
+        {"operation": "gain_arrow_slot", "trigger": "on_play", "target": "self", "parameter": "Repeat"},
+    ]
+    assert effects["CARD.RECALL"] == [
+        {"operation": "dislodge_arrow", "trigger": "on_play", "target": "enemy"},
+    ]
+    assert [e["operation"] for e in effects["CARD.UPROOT"]] == ["dislodge_arrow", "apply_power"]
+    assert [e["operation"] for e in effects["CARD.WREST"]] == ["dislodge_arrow", "draw"]
+    assert effects["CARD.CHO_FIRM"][1]["condition"] == "if_has_arrow"
+    assert effects["CARD.HEAVY_SHOT"][1] == {
+        "operation": "modify_damage_dealt",
+        "trigger": "on_play",
+        "target": "self",
+        "object": "POWER.AIM_POWER",
+        "parameter": "AimMultiplier",
+    }
+    assert effects["CARD.WAH_HAMMER"][1] == {
+        "operation": "modify_damage_dealt",
+        "trigger": "on_play",
+        "target": "enemy",
+        "object": "POWER.IMPALED_POWER",
+        "condition": "if_has_power",
+    }
+    assert effects["CARD.EPIC_RETRIEVAL"][1]["trigger"] == "on_arrow_dislodged"
+    assert effects["CARD.YAH"][1]["trigger"] == "on_arrow_dislodged"
+    assert effects["CARD.WHISTLING_ARROWS"][1]["trigger"] == "on_arrow_shot"
+    assert effects["CARD.EXPLOSIVE_ARROWS"][1]["trigger"] == "on_arrow_shot"
+    assert effects["CARD.DISLIKE_YOU"][2]["trigger"] == "on_arrow_shot"
+    assert [e["operation"] for e in effects["CARD.RAIN_SHOT"]] == ["damage", "damage"]
+
+    # Melody and Sadness mechanics
+    for card_id in ("CARD.KI_VERSE", "CARD.SONG_PATH", "CARD.VIOLENT_CHORD", "CARD.MOTIF", "CARD.LOST_LUTE", "CARD.LULLABY"):
+        assert effects[card_id][1]["trigger"] == "on_play_melody", card_id
+    assert effects["CARD.LULLABY"][1]["condition"] == "if_all_melodies"
+    for card_id in (
+        "CARD.CHO_CHORUS", "CARD.CHO_LIMBS", "CARD.CODA", "CARD.HARMONIC_SHIELD",
+        "CARD.KI_REST", "CARD.MELODIC_SHOT", "CARD.RHYTHM_STRIKE", "CARD.STEADY_CADENCE", "CARD.WAH_BLAST",
+    ):
+        assert any(e.get("condition") == "if_has_melody" for e in effects[card_id]), card_id
+    assert effects["CARD.CHO_LIMBS"][:2] == [
+        {"operation": "gain_block", "trigger": "on_play", "target": "self", "parameter": "Block"},
+        {"operation": "gain_block", "trigger": "on_play", "target": "self", "parameter": "Block"},
+    ]
+    assert effects["CARD.STEADY_CADENCE"] == [
+        {"operation": "draw", "trigger": "on_play", "target": "self", "parameter": "CalculatedCards", "condition": "if_has_melody"},
+    ]
+    assert effects["CARD.ALL_IS_WELL"][1] == {
+        "operation": "gain_block",
+        "trigger": "on_card_generated",
+        "target": "self",
+        "object": "CARD.SADNESS",
+        "parameter": "AllIsWellPower",
+    }
+    assert effects["CARD.ANGUISH"][1] == {
+        "operation": "modify_damage_dealt",
+        "trigger": "on_card_generated",
+        "target": "self",
+        "object": "CARD.SADNESS",
+        "parameter": "ExtraDamage",
+    }
+    assert effects["CARD.OPTIMISM"][1]["condition"] == "if_exhausted"
+    assert effects["CARD.SHOW_OFF"][2] == {
+        "operation": "modify_damage_dealt",
+        "trigger": "on_arrow_shot",
+        "target": "deck",
+        "object": "POWER.AIM_POWER",
+        "parameter": "ShowOffPower",
+        "condition": "if_fatal",
+    }
+
