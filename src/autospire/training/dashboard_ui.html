@@ -935,11 +935,19 @@ html, body {
   transition: color 0.12s, border-color 0.12s, background 0.12s;
 }
 .node-expand-btn:hover { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+.model-node.sub {
+  padding: 6px 8px;
+  gap: 1px;
+  border-radius: 7px;
+}
+.model-node.sub .model-node-type { font-size: 9.5px; }
+.model-node.sub .model-node-name { font-size: 11.5px; }
+.model-node.sub .model-node-sub { font-size: 10px; }
 .model-group {
   position: absolute;
   border: 1px dashed var(--border-strong);
   background: var(--bg-inset);
-  border-radius: 11px;
+  border-radius: 10px;
   pointer-events: none;
 }
 .model-group-head {
@@ -2746,103 +2754,147 @@ function mountModelGraph(graph, { focusName = null } = {}) {
   if (!host) return;
   host.classList.remove('empty');
   syncModelExpandAllBtn(graph);
-  const nodeW = 196, nodeH = 64, gapX = 24, gapY = 42;
-  const pos = new Map();
+  const nodeW = 196, nodeH = 64, gapX = 24, gapY = 38;
+  const subW = 160, subH = 52, subGapX = 20, subGapY = 22;
+  const grpPadX = 12, grpPadTop = 28, grpPadBottom = 10;
+
+  // Map every node idx to its macro layout unit (either its groupId or its own idx).
+  const groupById = new Map((graph.groups || []).map(grp => [grp.id, grp]));
+  const macroIdOf = (idx) => graph.nodes[idx]?.groupId || `n:${idx}`;
+  const macroUnits = [];
+  const seenMacros = new Set();
+  for (const node of graph.nodes) {
+    const mid = macroIdOf(node.idx);
+    if (seenMacros.has(mid)) continue;
+    seenMacros.add(mid);
+    const grp = groupById.get(mid);
+    if (grp) {
+      const cols = Math.min(2, Math.max(1, grp.memberIndices.length));
+      const rows = Math.ceil(grp.memberIndices.length / cols);
+      const w = cols * subW + (cols - 1) * subGapX + grpPadX * 2;
+      const h = rows * subH + (rows - 1) * subGapY + grpPadTop + grpPadBottom;
+      macroUnits.push({ id: mid, w, h, grp, depth: Math.min(...grp.memberIndices.map(i => graph.nodes[i].depth)) });
+    } else {
+      macroUnits.push({ id: mid, w: nodeW, h: nodeH, node, depth: node.depth });
+    }
+  }
+
+  // Separate internal sub-pipeline edges from macro edges between top-level units.
+  const internalEdges = [];
+  const macroEdges = [];
+  const macroEdgeSeen = new Set();
+  for (const e of graph.edges) {
+    const fm = macroIdOf(e.from), tm = macroIdOf(e.to);
+    if (fm === tm) {
+      internalEdges.push(e);
+    } else {
+      const k = `${fm}->${tm}`;
+      if (!macroEdgeSeen.has(k)) {
+        macroEdgeSeen.add(k);
+        macroEdges.push({ from: e.from, to: e.to, fromMacro: fm, toMacro: tm });
+      }
+    }
+  }
+
+  const macroPos = new Map();
   let canvasW = 480, canvasH = 140;
   let paths = '';
 
   if (typeof window.dagre !== 'undefined' && window.dagre && window.dagre.graphlib) {
-    const useCompound = Array.isArray(graph.groups) && graph.groups.length > 0;
-    const g = new window.dagre.graphlib.Graph({ compound: useCompound });
-    g.setGraph({ rankdir: 'TB', nodesep: gapX, ranksep: gapY, marginx: 24, marginy: 28 });
+    const g = new window.dagre.graphlib.Graph();
+    g.setGraph({ rankdir: 'TB', nodesep: gapX, ranksep: gapY, marginx: 18, marginy: 16 });
     g.setDefaultEdgeLabel(() => ({}));
-    for (const node of graph.nodes) {
-      g.setNode(String(node.idx), { width: nodeW, height: nodeH });
-    }
-    if (useCompound) {
-      for (const grp of graph.groups) {
-        g.setNode(grp.id, { label: grp.name, clusterLabelPos: 'top' });
-        for (const mIdx of grp.memberIndices) {
-          g.setParent(String(mIdx), grp.id);
-        }
-      }
-    }
-    for (const e of graph.edges) {
-      g.setEdge(String(e.from), String(e.to));
-    }
+    for (const u of macroUnits) g.setNode(u.id, { width: u.w, height: u.h });
+    for (const e of macroEdges) g.setEdge(e.fromMacro, e.toMacro);
     window.dagre.layout(g);
     const gl = g.graph();
     canvasW = Math.max(480, Math.ceil(gl.width || 480));
     canvasH = Math.max(140, Math.ceil(gl.height || 140));
-    for (const node of graph.nodes) {
-      const dn = g.node(String(node.idx));
-      pos.set(node.idx, { x: dn.x - nodeW / 2, y: dn.y - nodeH / 2 });
+    for (const u of macroUnits) {
+      const dn = g.node(u.id);
+      macroPos.set(u.id, { x: dn.x - u.w / 2, y: dn.y - u.h / 2, w: u.w, h: u.h });
     }
-    paths = graph.edges.map((e) => {
-      const de = g.edge(String(e.from), String(e.to));
+    paths = macroEdges.map((e) => {
+      const de = g.edge(e.fromMacro, e.toMacro);
       const pts = de && Array.isArray(de.points) ? de.points : [];
       const d = smoothSvgPath(pts);
       if (!d) return '';
-      const isSkip = (graph.nodes[e.to]?.depth - graph.nodes[e.from]?.depth) > 1;
+      const fmUnit = macroUnits.find(u => u.id === e.fromMacro);
+      const tmUnit = macroUnits.find(u => u.id === e.toMacro);
+      const isSkip = fmUnit && tmUnit && (tmUnit.depth - fmUnit.depth) > 1 && !fmUnit.grp;
       return `<path class="model-edge${isSkip ? ' skip' : ''}" data-from="${e.from}" data-to="${e.to}" d="${d}" marker-end="url(#dagArrow)"/>`;
     }).join('');
   } else {
-    const maxCols = Math.max(1, ...graph.layers.map(l => l.length));
-    canvasW = Math.max(480, maxCols * nodeW + (maxCols - 1) * gapX + 48);
-    canvasH = Math.max(140, graph.layers.length * nodeH + Math.max(0, graph.layers.length - 1) * gapY + 48);
-    graph.layers.forEach((layer, rowIdx) => {
-      const rowW = layer.length * nodeW + (layer.length - 1) * gapX;
-      const startX = (canvasW - rowW) / 2;
-      const y = 24 + rowIdx * (nodeH + gapY);
-      layer.forEach((node, colIdx) => {
-        pos.set(node.idx, { x: startX + colIdx * (nodeW + gapX), y });
-      });
-    });
-    paths = graph.edges.map((e) => {
-      const a = pos.get(e.from), b = pos.get(e.to);
+    const byDepth = new Map();
+    for (const u of macroUnits) {
+      if (!byDepth.has(u.depth)) byDepth.set(u.depth, []);
+      byDepth.get(u.depth).push(u);
+    }
+    const orderedRows = Array.from(byDepth.keys()).sort((a, b) => a - b).map(d => byDepth.get(d));
+    canvasW = Math.max(480, ...orderedRows.map(r => r.reduce((s, u) => s + u.w, 0) + (r.length - 1) * gapX + 36));
+    let curY = 16;
+    for (const row of orderedRows) {
+      const rowW = row.reduce((s, u) => s + u.w, 0) + (row.length - 1) * gapX;
+      const rowH = Math.max(...row.map(u => u.h));
+      let curX = (canvasW - rowW) / 2;
+      for (const u of row) {
+        macroPos.set(u.id, { x: curX, y: curY + (rowH - u.h) / 2, w: u.w, h: u.h });
+        curX += u.w + gapX;
+      }
+      curY += rowH + gapY;
+    }
+    canvasH = Math.max(140, curY);
+    paths = macroEdges.map((e) => {
+      const a = macroPos.get(e.fromMacro), b = macroPos.get(e.toMacro);
       if (!a || !b) return '';
-      const x1 = a.x + nodeW / 2, y1 = a.y + nodeH;
-      const x2 = b.x + nodeW / 2, y2 = b.y;
+      const x1 = a.x + a.w / 2, y1 = a.y + a.h;
+      const x2 = b.x + b.w / 2, y2 = b.y;
       const cy = (y1 + y2) / 2;
-      const isSkip = (graph.nodes[e.to]?.depth - graph.nodes[e.from]?.depth) > 1;
-      return `<path class="model-edge${isSkip ? ' skip' : ''}" data-from="${e.from}" data-to="${e.to}" d="M ${x1} ${y1} C ${x1} ${cy}, ${x2} ${cy}, ${x2} ${y2}" marker-end="url(#dagArrow)"/>`;
+      return `<path class="model-edge" data-from="${e.from}" data-to="${e.to}" d="M ${x1} ${y1} C ${x1} ${cy}, ${x2} ${cy}, ${x2} ${y2}" marker-end="url(#dagArrow)"/>`;
     }).join('');
   }
 
-  // Compute framed group boxes from laid-out member coordinates and keep them within canvas bounds.
+  // Position individual nodes (sub-nodes laid out compactly left-to-right inside their group box).
+  const pos = new Map();
   const groupBoxes = [];
-  let minShiftX = 0, minShiftY = 0;
-  for (const grp of (graph.groups || [])) {
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const mIdx of grp.memberIndices) {
-      const p = pos.get(mIdx);
-      if (!p) continue;
-      minX = Math.min(minX, p.x);
-      minY = Math.min(minY, p.y);
-      maxX = Math.max(maxX, p.x + nodeW);
-      maxY = Math.max(maxY, p.y + nodeH);
+  for (const u of macroUnits) {
+    const mp = macroPos.get(u.id);
+    if (!mp) continue;
+    if (u.grp) {
+      groupBoxes.push({ ...u.grp, x: mp.x, y: mp.y, w: mp.w, h: mp.h });
+      const cols = Math.min(2, Math.max(1, u.grp.memberIndices.length));
+      u.grp.memberIndices.forEach((mIdx, i) => {
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        pos.set(mIdx, {
+          x: mp.x + grpPadX + col * (subW + subGapX),
+          y: mp.y + grpPadTop + row * (subH + subGapY),
+          w: subW,
+          h: subH,
+        });
+      });
+    } else if (u.node) {
+      pos.set(u.node.idx, { x: mp.x, y: mp.y, w: nodeW, h: nodeH });
     }
-    if (!Number.isFinite(minX)) continue;
-    const x = minX - 12, y = minY - 30, w = (maxX - minX) + 24, h = (maxY - minY) + 42;
-    if (x < 6) minShiftX = Math.max(minShiftX, 6 - x);
-    if (y < 6) minShiftY = Math.max(minShiftY, 6 - y);
-    groupBoxes.push({ ...grp, x, y, w, h });
   }
-  if (minShiftX > 0 || minShiftY > 0) {
-    for (const p of pos.values()) { p.x += minShiftX; p.y += minShiftY; }
-    for (const gb of groupBoxes) { gb.x += minShiftX; gb.y += minShiftY; }
-    canvasW += Math.ceil(minShiftX);
-    canvasH += Math.ceil(minShiftY);
-    paths = paths.replace(/([MQL])\s*([\d.-]+)\s+([\d.-]+)/g, (_, cmd, x, y) =>
-      `${cmd} ${(parseFloat(x) + minShiftX).toFixed(1)} ${(parseFloat(y) + minShiftY).toFixed(1)}`
-    ).replace(/,\s*([\d.-]+)\s+([\d.-]+)/g, (_, x, y) =>
-      `, ${(parseFloat(x) + minShiftX).toFixed(1)} ${(parseFloat(y) + minShiftY).toFixed(1)}`
-    );
-  }
-  for (const gb of groupBoxes) {
-    canvasW = Math.max(canvasW, Math.ceil(gb.x + gb.w + 8));
-    canvasH = Math.max(canvasH, Math.ceil(gb.y + gb.h + 8));
-  }
+
+  // Draw crisp horizontal/flow arrows for internal sub-pipeline edges.
+  paths += internalEdges.map((e) => {
+    const a = pos.get(e.from), b = pos.get(e.to);
+    if (!a || !b) return '';
+    let d = '';
+    if (Math.abs(a.y - b.y) < 4 && b.x > a.x) {
+      const x1 = a.x + a.w, y1 = a.y + a.h / 2;
+      const x2 = b.x, y2 = b.y + b.h / 2;
+      d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+    } else {
+      const x1 = a.x + a.w / 2, y1 = a.y + a.h;
+      const x2 = b.x + b.w / 2, y2 = b.y;
+      const cy = (y1 + y2) / 2;
+      d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${x1.toFixed(1)} ${cy.toFixed(1)}, ${x2.toFixed(1)} ${cy.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+    }
+    return `<path class="model-edge" data-from="${e.from}" data-to="${e.to}" d="${d}" marker-end="url(#dagArrow)"/>`;
+  }).join('');
 
   let nextSelected = -1;
   if (focusName) {
@@ -2872,9 +2924,12 @@ function mountModelGraph(graph, { focusName = null } = {}) {
 
   const nodesHtml = graph.nodes.map((node) => {
     const p = pos.get(node.idx);
+    const isSub = Boolean(node.groupId);
     const title = modelNodeTitle(node.name);
     const typeLabel = modelTypeTitle(node.kind);
-    const sub = [node.paramCount ? `${node.paramCount} 参数` : '', node.paramShare].filter(Boolean).join(' · ') || `${node.inputs.length} 输入 · ${node.outputs.length} 输出`;
+    const sub = isSub
+      ? ([node.paramCount, node.paramShare].filter(Boolean).join(' · ') || `${node.inputs.length} 输入 · ${node.outputs.length} 输出`)
+      : ([node.paramCount ? `${node.paramCount} 参数` : '', node.paramShare].filter(Boolean).join(' · ') || `${node.inputs.length} 输入 · ${node.outputs.length} 输出`);
     const sharePct = parseFloat(String(node.paramShare || '').replace('%', ''));
     const barHtml = Number.isFinite(sharePct) && sharePct > 0
       ? `<div class="model-node-bar"><div class="model-node-bar-fill" style="width:${Math.max(4, Math.min(100, sharePct)).toFixed(1)}%"></div></div>`
@@ -2883,8 +2938,8 @@ function mountModelGraph(graph, { focusName = null } = {}) {
       ? `<span class="node-expand-btn" data-toggle-expand="${esc(node.name)}">展开 ▾</span>`
       : '';
     return `
-      <button type="button" class="model-node ${nodeCategory(node.parentKind || node.kind)}${node.idx === _selectedModelNode ? ' selected' : ''}" data-node-idx="${node.idx}"
-        style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;height:${nodeH}px">
+      <button type="button" class="model-node ${nodeCategory(node.parentKind || node.kind)}${isSub ? ' sub' : ''}${node.idx === _selectedModelNode ? ' selected' : ''}" data-node-idx="${node.idx}"
+        style="left:${p.x}px;top:${p.y}px;width:${p.w}px;height:${p.h}px">
         <div class="model-node-top">
           <div class="model-node-type">${esc(typeLabel)}</div>
           ${expandBadge}

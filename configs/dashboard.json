@@ -460,7 +460,7 @@
       "Leaf folding": "叶节点折叠",
       "Owner bindings": "有向归属绑定",
       "Cold-pile pooling": "冷区池压缩",
-      "Scene output & map": "输出归一化与地图摘要",
+      "Scene output & map": "输出与地图摘要",
       "Scene summary slot": "场景摘要 Token",
       "Public scene": "场景主干",
       "Action route scoring": "动作评分头",
