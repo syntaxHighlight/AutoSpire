@@ -58,7 +58,7 @@ function loadUiSandbox() {
   const sandbox = {
     window: windowObj,
     document,
-    localStorage: { getItem() { return null; }, setItem() {} },
+    localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
     getComputedStyle(el) {
       if (el === document.documentElement) {
         return { getPropertyValue(k) { return cssVars[k] || ""; } };
@@ -291,4 +291,43 @@ test("UI avoids internal infra leaks, defaults sideSettings collapsed, and suppo
   // Unchecking the last selected run keeps it selected
   ctx.selectRun("run-a", { multi: true });
   assert.deepEqual(Array.from(ctx.__test.state.selected), ["run-a"]);
+});
+
+test("per-chart CSV export aligns steps across series and toolbox exposes myExportData", () => {
+  const ctx = loadUiSandbox();
+  const opt = ctx.makeEChartOption(
+    { id: "core_win", title: "训练通关率", fmt: "pct" },
+    [{ label: "R1", xs: [1, 2], ys: [0.2, 0.5], color: "--c-run-0" }],
+    { containerWidth: 480 },
+  );
+  assert.equal(typeof opt.toolbox.feature.myExportData.onclick, "function");
+  assert.equal(typeof opt.toolbox.feature.mySaveImage.onclick, "function");
+
+  const csv = ctx.buildChartCsv([
+    { label: "铁甲战士", xs: [1, 3], ys: [12.5, 18.0] },
+    { label: "静默猎手", xs: [1, 2, 3], ys: [10.0, null, 15.5] },
+  ]);
+  const lines = csv.trim().split("\n");
+  assert.equal(lines[0], "round,铁甲战士,静默猎手");
+  assert.equal(lines[1], "1,12.5,10");
+  assert.equal(lines[2], "2,,");
+  assert.equal(lines[3], "3,18,15.5");
+});
+
+test("UI reads config/model/character translations from dashboard.json without hardcoding training keys", () => {
+  for (const coupledKey of ["combat_lambda", "logit_softcap", "combatTarget", "Public entities", "Ironclad"]) {
+    assert.equal(UI_HTML.includes(coupledKey), false, `dashboard_ui.html must not hardcode ${coupledKey}`);
+  }
+  assert.deepEqual(DASHBOARD_CFG.config_hidden, [
+    "experiment_dir", "elapsed_seconds", "optimizer_updates", "critic_move_vocabulary_id",
+  ]);
+  const ctx = loadUiSandbox();
+  ctx.applyDashboardConfig(DASHBOARD_CFG);
+  assert.equal(ctx.formatConfigValue(["Ironclad", "Silent"]), "铁甲战士、静默猎手");
+  assert.equal(
+    ctx.formatConfigValue({ combatTarget: 0.42, betweenCombatTarget: 0.35, dualLr: 0.05 }),
+    "战 0.42 / 非战 0.35 / lr 0.05",
+  );
+  assert.equal(ctx.modelNodeTitle("Public scene"), "场景主干");
+  assert.equal(ctx.modelPortLabel("public_entity_recipes"), "公开实体");
 });

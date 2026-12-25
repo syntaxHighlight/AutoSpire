@@ -241,13 +241,19 @@ html, body {
 .compare-clear:hover { background: var(--accent-soft); text-decoration: underline; }
 
 .run-list {
-  flex: 1;
+  flex: 0 1 auto;
+  min-height: 74px;
+  max-height: 44%;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 4px 10px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.sidebar.manual-cfg-h .run-list {
+  flex: 1 1 0;
+  max-height: none;
 }
 .run-item {
   position: relative;
@@ -419,13 +425,17 @@ html, body {
 .cfg-resizer:hover::after, .cfg-resizer.dragging::after { background: var(--accent); opacity: 1; }
 
 .cfg-panel {
-  height: var(--cfg-h, 232px);
-  min-height: 88px;
-  max-height: 75%;
-  flex: 0 0 auto;
+  flex: 1 1 auto;
+  min-height: 120px;
   padding: 6px 12px 12px;
   overflow-y: auto;
   background: var(--bg-elev);
+}
+.sidebar.manual-cfg-h .cfg-panel {
+  flex: 0 0 auto;
+  height: var(--cfg-h, 240px);
+  min-height: 88px;
+  max-height: 78%;
 }
 .cfg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .side-tabs {
@@ -1031,23 +1041,9 @@ const CHAR_COLOR_VARS = {
   '亡灵契约师': '--c-char-necrobinder',
   '愚者': '--c-char-fool',
 };
-const CHAR_EN_TO_ZH = {
-  Ironclad: '铁甲战士',
-  Silent: '静默猎手',
-  Defect: '故障机器人',
-  Regent: '储君',
-  Necrobinder: '亡灵契约师',
-  Fool: '愚者',
-  'CHARACTER.IRONCLAD': '铁甲战士',
-  'CHARACTER.SILENT': '静默猎手',
-  'CHARACTER.DEFECT': '故障机器人',
-  'CHARACTER.REGENT': '储君',
-  'CHARACTER.NECROBINDER': '亡灵契约师',
-  'CHARACTER.FOOL': '愚者',
-};
 function localizeToken(v) {
   if (typeof v !== 'string') return v;
-  if (Object.prototype.hasOwnProperty.call(CHAR_EN_TO_ZH, v)) return CHAR_EN_TO_ZH[v];
+  if (Object.prototype.hasOwnProperty.call(CHARACTER_LABELS, v)) return CHARACTER_LABELS[v];
   if (Object.prototype.hasOwnProperty.call(CONFIG_VALUE_LABELS, v)) return CONFIG_VALUE_LABELS[v];
   return v;
 }
@@ -1075,88 +1071,14 @@ const ICON_SUN = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path 
 const ICON_MOON = '<svg viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
 const ICON_LOCK = '<svg class="svg-ico" style="width:16px;height:16px;color:var(--muted)" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
 
-const MODEL_META_LABELS = {
-  'Trainable parameters': '总参数量',
-  'Known trainable parameters': '总参数量',
-  'Active parameters per character': '单角色活跃参数',
-  'Known active parameters per character': '单角色活跃参数',
-  'Entity vocabulary rows': '实体词表',
-  'Enemy move vocabulary rows': '动作词表',
-};
-const MODEL_META_HIDDEN = new Set([
-  'Parameter share basis', 'Architecture digest', 'Source', 'Reflected modules',
-]);
-const MODEL_ATTR_LABELS = {
-  layers: '层数',
-  distinct_blocks: '独立块数',
-  schedule: '层排布',
-  width: '隐藏维度',
-  embedding_width: '嵌入维度',
-  output_width: '输出维度',
-  heads: '注意力头数',
-  head_width: '单头维度',
-  feed_forward_width: '前馈维度',
-  activation: '激活函数',
-  normalization: '归一化',
-  compute_precision: '计算精度',
-  readout_layer_precision: '输出精度',
-  readout: '输出头',
-  logit_softcap: 'Logit Softcap',
-  character_expert_layers: '角色专家层',
-  character_expert_shared_width: '共享专家宽度',
-  character_expert_width: '专属专家宽度',
-  character_expert_active_width: '活跃前馈宽度',
-  character_experts: '专家角色',
-  noncombat_map_depth: '地图前瞻深度',
-  query: '查询令牌',
-  heads_output: '输出形式',
-  slots: '令牌槽位',
-  tokens: '令牌组成',
-  relations: '关系聚合',
-  map_propagation: '地图摘要',
-  operand_fusion: '操作数融合',
-  travel: '路径评分',
-  gradient_balancing: '梯度平衡',
-  submodules: '子模块',
-  shape: '维度',
-  parameters: '参数',
-};
-const MODEL_ATTR_HIDDEN = new Set([
-  'parameter_count', 'parameter_share', 'unbound_parameters', 'schema_digest',
-  'weight_set', 'class', 'combat_hidden_sections', 'leaf_folds',
-  'owner_bind_kinds', 'cold_pool_slots', 'combat_cold_sections',
-  'noncombat_cold_sections', 'count_fold_sections',
-]);
-const MODEL_PORT_LABELS = {
-  public_entity_recipes: '公开实体',
-  legal_action_routes: '合法动作',
-  committed_action: '已选动作',
-  privileged_columns: '全局状态',
-  entity_tokens: '实体嵌入',
-  scene_tokens: '场景令牌',
-  preview_keys: '动作键',
-  scene_row_mapping: '实体映射',
-  scene_summary: '摘要令牌',
-  actor_residual: '场景表征',
-  action_scores: '动作评分',
-  augmented_scene: '动作增强场景',
-  conditioned_scene: '条件后继表征',
-  predicted_entity_rows: '后继预测',
-  act1_boss_logit: '一幕首领价值',
-  act2_boss_logit: '二幕首领价值',
-  act3_boss_logit: '三幕首领价值',
-};
-const MODEL_NODE_LABELS = {
-  'Public entities': '实体嵌入',
-  'Public scene encoding': '场景编码',
-  'Scene summary slot': '场景摘要令牌',
-  'Public scene': '场景主干',
-  'Action route scoring': '动作评分头',
-  'Append committed action': '动作拼接',
-  'Action-conditioned successor': '后继预测网络',
-  'Successor entity prediction': '后继实体输出',
-  'Privileged value estimation': '价值评估网络',
-};
+let CHARACTER_LABELS = {};
+let PHASE_LABELS = {};
+let MODEL_META_LABELS = {};
+let MODEL_META_HIDDEN = new Set();
+let MODEL_ATTR_LABELS = {};
+let MODEL_ATTR_HIDDEN = new Set();
+let MODEL_PORT_LABELS = {};
+let MODEL_NODE_LABELS = {};
 
 function syncThemeIcon() {
   const isLight = document.documentElement.getAttribute('data-theme') === 'light';
@@ -1225,27 +1147,44 @@ let FORMAT_RULES = [];
 let CONFIG_LABELS = {};
 let CONFIG_VALUE_LABELS = {};
 let CONFIG_HIDDEN = new Set();
+let CONFIG_LAYOUT = [];
+let CONFIG_SIDEBAR_EXCLUDE = new Set();
 let METRIC_LABELS = {};
+
+function applyDashboardConfig(cfg) {
+  if (!cfg || typeof cfg !== 'object') return;
+  if (Array.isArray(cfg.tabs) && cfg.tabs.length) TABS = cfg.tabs;
+  const charts = Array.isArray(cfg.charts) ? cfg.charts.slice() : [];
+  for (const [tab, field, title, fmt = 'num4', overview = false] of (cfg.credit_charts || [])) {
+    charts.push({ id: tab + '_' + field, kind: 'credit', tab, field, title, fmt, overview });
+  }
+  for (const spec of (cfg.progress_charts || [])) {
+    charts.push(spec);
+  }
+  CHARTS = charts;
+  FORMAT_RULES = Array.isArray(cfg.format_rules) ? cfg.format_rules : [];
+  CHARACTER_LABELS = cfg.character_labels || {};
+  PHASE_LABELS = cfg.phase_labels || {};
+  CONFIG_LABELS = cfg.config_labels || {};
+  CONFIG_VALUE_LABELS = cfg.config_value_labels || {};
+  CONFIG_HIDDEN = new Set(Array.isArray(cfg.config_hidden) ? cfg.config_hidden : []);
+  CONFIG_LAYOUT = Array.isArray(cfg.config_layout) ? cfg.config_layout : [];
+  CONFIG_SIDEBAR_EXCLUDE = new Set(Array.isArray(cfg.config_sidebar_exclude) ? cfg.config_sidebar_exclude : []);
+  METRIC_LABELS = cfg.metric_labels || {};
+  const mp = cfg.model_preview || {};
+  MODEL_META_LABELS = mp.meta_labels || {};
+  MODEL_META_HIDDEN = new Set(Array.isArray(mp.meta_hidden) ? mp.meta_hidden : []);
+  MODEL_ATTR_LABELS = mp.attr_labels || {};
+  MODEL_ATTR_HIDDEN = new Set(Array.isArray(mp.attr_hidden) ? mp.attr_hidden : []);
+  MODEL_PORT_LABELS = mp.port_labels || {};
+  MODEL_NODE_LABELS = mp.node_labels || {};
+}
 
 async function loadDashboardConfig() {
   try {
     const res = await fetch('/dashboard-config.json', { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const cfg = await res.json();
-    if (Array.isArray(cfg.tabs) && cfg.tabs.length) TABS = cfg.tabs;
-    const charts = Array.isArray(cfg.charts) ? cfg.charts.slice() : [];
-    for (const [tab, field, title, fmt = 'num4', overview = false] of (cfg.credit_charts || [])) {
-      charts.push({ id: tab + '_' + field, kind: 'credit', tab, field, title, fmt, overview });
-    }
-    for (const spec of (cfg.progress_charts || [])) {
-      charts.push(spec);
-    }
-    CHARTS = charts;
-    FORMAT_RULES = Array.isArray(cfg.format_rules) ? cfg.format_rules : [];
-    CONFIG_LABELS = cfg.config_labels || {};
-    CONFIG_VALUE_LABELS = cfg.config_value_labels || {};
-    CONFIG_HIDDEN = new Set(Array.isArray(cfg.config_hidden) ? cfg.config_hidden : []);
-    METRIC_LABELS = cfg.metric_labels || {};
+    applyDashboardConfig(await res.json());
   } catch (err) {
     console.error('Failed to load dashboard-config.json:', err);
     const statusEl = document.getElementById('statusText');
@@ -1339,17 +1278,16 @@ function runColor(runId) {
   return RUN_COLORS[(h >>> 0) % RUN_COLORS.length];
 }
 
-function buildChartSeries(spec) {
+function buildChartSeries(spec, seriesSource = state.seriesByRun) {
   const series = [];
   const multiRun = state.selected.length > 1;
   for (const runId of state.selected) {
-    const data = state.seriesByRun[runId];
+    const data = seriesSource[runId];
     if (!data) continue;
     const baseColor = runColor(runId);
     if (spec.kind === 'credit' || spec.kind === 'by_progress') {
       const buckets = spec.kind === 'by_progress' ? ['0-5%', '5-15%', '15-50%', '50%+'] : ['combat', 'between_combat'];
-      const phases = spec.tab === 'credit' ? { combat: '战斗 GAE', between_combat: '局外 RLOO' } :
-        { combat: '战斗', between_combat: '非战斗' };
+      const phases = PHASE_LABELS[spec.tab] || PHASE_LABELS.default || {};
       for (const bucket of buckets) {
         const ys = data.round_metrics[spec.kind + '/' + bucket + '/' + spec.field];
         if (!ys || !ys.some(Number.isFinite)) continue;
@@ -1545,6 +1483,18 @@ function renderSidebar() {
   renderConfigPanel();
 }
 
+function formatConfigValue(v) {
+  if (v === undefined || v === null) return '—';
+  if (Array.isArray(v)) return v.map(localizeToken).join('、');
+  if (typeof v === 'object') {
+    return Object.entries(v)
+      .map(([k, val]) => `${CONFIG_LABELS[k] || k} ${localizeToken(val)}`)
+      .join(' / ');
+  }
+  if (typeof v === 'boolean') return v ? '是' : '否';
+  return String(localizeToken(v));
+}
+
 function renderConfigPanel() {
   const panel = document.getElementById('cfgPanel');
   const resizer = document.getElementById('cfgResizer');
@@ -1568,56 +1518,38 @@ function renderConfigPanel() {
     return;
   }
   const c = primary.config;
-  const fmtCfgVal = (v) => {
-    if (Array.isArray(v)) return v.map(localizeToken).join('、');
-    if (v && typeof v === 'object') {
-      if ('combatTarget' in v && 'betweenCombatTarget' in v) {
-        const lr = v.dualLr != null ? ` (lr=${v.dualLr})` : '';
-        return `战 ${v.combatTarget} / 非战 ${v.betweenCombatTarget}${lr}`;
-      }
-      return Object.entries(v).map(([k, val]) => `${k}=${val}`).join(', ');
-    }
-    return localizeToken(v);
-  };
   const ms = formatModelScale(c);
-  const pairRow = (label, a, b, sep) => (a != null || b != null) ? [[label, `${a ?? '—'} ${sep} ${b ?? '—'}`]] : [];
-  const rows = [
-    ...(ms.detail ? [['模型结构', ms.detail]] : []),
-    ...(ms.params ? [['参数量 (活跃/总)', ms.params]] : []),
-    ['优化器', fmtCfgVal(c.optimizer)],
-    ['学习率', c.learning_rate],
-    ['环境并发', c.rollout_concurrency],
-    ...pairRow('每轮组数 × 局数', c.groups_per_round, c.group_size, '×'),
-    ['战斗 GAE λ', c.combat_lambda],
-    ['优势归一化下限', c.advantage_norm_floor],
-    ['策略损失归约', fmtCfgVal(c.policy_reduction)],
-    ['Actor 梯度上限', c.max_grad_norm],
-    ['Critic 梯度上限', c.critic_max_grad_norm],
-    ['Critic 主干梯度缩放', c.critic_trunk_grad_scale],
-    ...pairRow('Critic 权重 / λ', c.critic_value_weight, c.critic_lambda, '/'),
-    ...pairRow('策略权重 (战/非战)', c.combat_policy_weight, c.between_combat_policy_weight, '/'),
-    ...pairRow('熵权 (战/非战)', c.combat_entropy_weight, c.between_combat_entropy_weight, '/'),
-    ['Logit Softcap', c.logit_softcap],
-    ...pairRow('后继权重 / 上限', c.difference_weight, c.difference_grad_cap, '/'),
-    ['场景编码 EMA', c.scene_encoder_ema_decay],
-    ['角色数', Array.isArray(c.rollout_characters) ? c.rollout_characters.length : 1],
-  ].filter(([, v]) => v !== undefined && v !== null);
-  const knownCfgKeys = new Set([
-    'optimizer', 'learning_rate', 'rollout_concurrency', 'groups_per_round', 'group_size',
-    'combat_lambda', 'advantage_norm_floor', 'policy_reduction', 'max_grad_norm',
-    'critic_max_grad_norm', 'critic_trunk_grad_scale',
-    'critic_value_weight', 'critic_lambda', 'combat_policy_weight', 'between_combat_policy_weight',
-    'combat_entropy_weight', 'between_combat_entropy_weight',
-    'logit_softcap', 'difference_weight', 'difference_grad_cap', 'scene_encoder_ema_decay',
-    'rollout_characters', 'rounds', 'training_seed', 'character', 'ascension', 'critic_move_count',
-    'model_spec', 'model_layers', 'model_width', 'model_heads', 'model_moe_layers', 'model_critic_layers',
-    'parameter_count', 'active_parameter_count',
-  ]);
+  const rows = [];
+  if (ms.detail) rows.push(['模型结构', ms.detail]);
+  if (ms.params) rows.push(['参数量 (活跃/总)', ms.params]);
+
+  const consumedKeys = new Set(CONFIG_SIDEBAR_EXCLUDE);
+  for (const item of CONFIG_LAYOUT) {
+    if (typeof item === 'string') {
+      consumedKeys.add(item);
+      if (c[item] !== undefined && c[item] !== null) {
+        rows.push([CONFIG_LABELS[item] || item, formatConfigValue(c[item])]);
+      }
+    } else if (item && Array.isArray(item.keys) && item.keys.length >= 2) {
+      for (const k of item.keys) consumedKeys.add(k);
+      const vals = item.keys.map(k => c[k]);
+      if (vals.some(v => v !== undefined && v !== null)) {
+        const sep = item.sep || '/';
+        rows.push([item.label || item.keys.join(` ${sep} `), vals.map(v => (v != null ? formatConfigValue(v) : '—')).join(` ${sep} `)]);
+      }
+    } else if (item && item.key && item.mode === 'count') {
+      consumedKeys.add(item.key);
+      const raw = c[item.key];
+      if (raw !== undefined && raw !== null) {
+        rows.push([item.label || CONFIG_LABELS[item.key] || item.key, Array.isArray(raw) ? raw.length : 1]);
+      }
+    }
+  }
   for (const key of Object.keys(c).sort()) {
-    if (knownCfgKeys.has(key) || CONFIG_HIDDEN.has(key)) continue;
+    if (consumedKeys.has(key) || CONFIG_HIDDEN.has(key)) continue;
     const val = c[key];
     if (val === undefined || val === null) continue;
-    rows.push([CONFIG_LABELS[key] || key, fmtCfgVal(val)]);
+    rows.push([CONFIG_LABELS[key] || key, formatConfigValue(val)]);
   }
   grid.innerHTML = rows.map(([k, v]) => `<div class="cfg-k">${esc(k)}</div><div class="cfg-v" title="${esc(v)}">${esc(v)}</div>`).join('');
   panel.scrollTop = prevTop;
@@ -1909,6 +1841,12 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
       emphasis: { iconStyle: { borderColor: accentCol || textCol, opacity: 1 } },
       feature: {
         dataZoom: { yAxisIndex: 'none', title: { zoom: '框选缩放', back: '还原' } },
+        myExportData: {
+          show: true,
+          title: '导出指标 CSV',
+          icon: 'path://M4 4h16v16H4z M4 10h16 M10 4v16',
+          onclick: () => exportSingleChartCsv(spec),
+        },
         mySaveImage: {
           show: true,
           title: '导出图片',
@@ -2101,6 +2039,53 @@ function exportSingleChart(spec) {
   if (a.parentNode) a.parentNode.removeChild(a);
 }
 
+function csvCell(v) {
+  if (v === null || v === undefined) return '';
+  const s = String(v);
+  return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+}
+
+function buildChartCsv(series) {
+  const list = Array.isArray(series) ? series : [];
+  const stepSet = new Set();
+  const maps = list.map((s) => {
+    const m = new Map();
+    const xs = Array.isArray(s.xs) ? s.xs : [];
+    const ys = Array.isArray(s.ys) ? s.ys : [];
+    for (let i = 0; i < xs.length; i++) {
+      const x = xs[i];
+      if (x === null || x === undefined) continue;
+      stepSet.add(x);
+      m.set(x, i < ys.length ? ys[i] : '');
+    }
+    return m;
+  });
+  const steps = Array.from(stepSet).sort((a, b) => a - b);
+  const headers = ['round', ...list.map(s => s.label)];
+  const lines = [headers.map(csvCell).join(',')];
+  for (const step of steps) {
+    const row = [step, ...maps.map(m => (m.has(step) ? m.get(step) : ''))];
+    lines.push(row.map(csvCell).join(','));
+  }
+  return lines.join('\n') + '\n';
+}
+
+async function exportSingleChartCsv(spec) {
+  const fullByRun = {};
+  await Promise.all(state.selected.map(async (runId) => {
+    const full = await fetchFullRunSeries(runId).catch(() => null);
+    if (full) fullByRun[runId] = full;
+    else if (state.seriesByRun[runId]) fullByRun[runId] = state.seriesByRun[runId];
+  }));
+  const series = buildChartSeries(spec, fullByRun);
+  if (!series.length) return;
+  const primary = state.runs.find(r => r.id === state.selected[0]);
+  const prefix = state.selected.length === 1
+    ? (primary?.experiment || primary?.id || state.selected[0])
+    : `compare-${state.selected.length}`;
+  downloadTextFile(`${prefix}-${spec.id}.csv`, buildChartCsv(series), 'text/csv;charset=utf-8');
+}
+
 function buildRunCsv(series) {
   const steps = Array.isArray(series?.round_steps) ? series.round_steps : [];
   const elapsed = Array.isArray(series?.round_elapsed) ? series.round_elapsed : [];
@@ -2114,13 +2099,8 @@ function buildRunCsv(series) {
       charCols.push({ header: `char/${field}/${ch}`, values: byChar[ch] });
     }
   }
-  const csvEsc = (v) => {
-    if (v === null || v === undefined) return '';
-    const s = String(v);
-    return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
-  };
   const headers = ['round', 'elapsed_s', ...metricKeys, ...charCols.map(c => c.header)];
-  const lines = [headers.map(csvEsc).join(',')];
+  const lines = [headers.map(csvCell).join(',')];
   for (let i = 0; i < steps.length; i++) {
     const row = [
       steps[i],
@@ -2128,7 +2108,7 @@ function buildRunCsv(series) {
       ...metricKeys.map(k => (Array.isArray(metrics[k]) && i < metrics[k].length ? metrics[k][i] : '')),
       ...charCols.map(c => (Array.isArray(c.values) && i < c.values.length ? c.values[i] : '')),
     ];
-    lines.push(row.map(csvEsc).join(','));
+    lines.push(row.map(csvCell).join(','));
   }
   return lines.join('\n') + '\n';
 }
@@ -2199,7 +2179,7 @@ async function loadSidebarCheckpoints(force = false) {
 
   const rawDataCard = `
     <div class="ckpt-round">
-      <div class="ckpt-group-label">指标导出</div>
+      <div class="ckpt-group-label">全局指标导出</div>
       <div class="ckpt-files">
         <button type="button" class="ckpt-link primary" id="exportCsvBtn">CSV</button>
         <button type="button" class="ckpt-link" id="exportJsonBtn">JSON</button>
@@ -2588,17 +2568,7 @@ function renderModelTab() {
 }
 
 function formatChangelogVal(v) {
-  if (v === undefined || v === null) return '—';
-  if (Array.isArray(v)) return v.map(localizeToken).join('、');
-  if (typeof v === 'object') {
-    if ('combatTarget' in v && 'betweenCombatTarget' in v) {
-      const lr = v.dualLr != null ? ` (lr=${v.dualLr})` : '';
-      return `战 ${v.combatTarget} / 非战 ${v.betweenCombatTarget}${lr}`;
-    }
-    return Object.entries(v).map(([k, val]) => `${k}=${val}`).join(', ');
-  }
-  if (typeof v === 'boolean') return v ? '是' : '否';
-  return String(localizeToken(v));
+  return formatConfigValue(v);
 }
 
 function formatIsoTime(ts) {
@@ -2655,7 +2625,7 @@ function renderChangelogTab() {
       const endLabel = nextEntry && typeof nextEntry.round === 'number'
         ? `R${nextEntry.round}`
         : (latestRound >= startR ? `R${latestRound}` : '当前');
-      const changes = (Array.isArray(entry.changes) ? entry.changes : []).filter(ch => !CONFIG_HIDDEN.has(ch.key));
+      const changes = Array.isArray(entry.changes) ? entry.changes : [];
       totalChanges += changes.length;
       const hasChanges = changes.length > 0;
       const isStart = idx === 0 && entry.mode !== 'resume' && startR === 0;
@@ -2666,7 +2636,9 @@ function renderChangelogTab() {
         : (hasChanges ? `调整 ${changes.length} 项` : '续训');
       const metaParts = [];
       if (typeof entry.optimizer_updates === 'number') metaParts.push(`优化步 ${entry.optimizer_updates}`);
+      if (entry.commit) metaParts.push(`commit ${String(entry.commit).slice(0, 8)}`);
       if (entry.timestamp) metaParts.push(formatIsoTime(entry.timestamp));
+      if (entry.run_id) metaParts.push(entry.run_id);
 
       const noteHtml = entry.note
         ? `<div class="changelog-note">${esc(entry.note)}</div>`
@@ -3032,16 +3004,43 @@ bindDragResize({
 
 (function initCfgResize() {
   const sidebar = document.getElementById('sidebar');
-  if (!sidebar) return;
-  bindDragResize({
-    resizerId: 'cfgResizer', cssVar: '--cfg-h', storageKey: 'autospire.cfgH',
-    defaultVal: 232, minVal: 88, maxVal: 720, cursor: 'row-resize',
-    computeVal: (e) => {
-      const rect = sidebar.getBoundingClientRect();
-      return Math.max(88, Math.min(Math.max(140, Math.floor(rect.height * 0.72)), Math.round(rect.bottom - e.clientY)));
-    },
-    readFinal: () => document.getElementById('cfgPanel')?.getBoundingClientRect().height || 0,
+  const resizer = document.getElementById('cfgResizer');
+  if (!sidebar || !resizer) return;
+  const storageKey = 'autospire.cfgManualH';
+  const saved = parseInt(localStorage.getItem(storageKey) || '', 10);
+  if (Number.isFinite(saved) && saved >= 88 && saved <= 720) {
+    sidebar.classList.add('manual-cfg-h');
+    document.documentElement.style.setProperty('--cfg-h', saved + 'px');
+  }
+  let dragging = false;
+  const stop = () => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.classList.remove('dragging');
+    document.body.style.cursor = '';
+    const v = Math.round(document.getElementById('cfgPanel')?.getBoundingClientRect().height || 0);
+    if (v >= 88) localStorage.setItem(storageKey, String(v));
+  };
+  resizer.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    sidebar.classList.add('manual-cfg-h');
+    resizer.classList.add('dragging');
+    document.body.style.cursor = 'row-resize';
+    e.preventDefault();
   });
+  resizer.addEventListener('dblclick', () => {
+    sidebar.classList.remove('manual-cfg-h');
+    document.documentElement.style.removeProperty('--cfg-h');
+    localStorage.removeItem(storageKey);
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const rect = sidebar.getBoundingClientRect();
+    const h = Math.max(88, Math.min(Math.max(140, Math.floor(rect.height * 0.78)), Math.round(rect.bottom - e.clientY)));
+    document.documentElement.style.setProperty('--cfg-h', h + 'px');
+  });
+  window.addEventListener('pointerup', stop);
+  window.addEventListener('pointercancel', stop);
 })();
 
 let _resizeRaf = 0;
