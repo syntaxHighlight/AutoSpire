@@ -69,6 +69,7 @@ class PreparedCriticBatch:
     columns: tuple[torch.Tensor, ...]
     kinds: torch.Tensor
     tiles: tuple[tuple[int, PackedSelfAttention | None, PackedReadout], ...]
+    inv_order: torch.Tensor | None = None
     tile_character_slices: tuple[tuple[tuple[str, int, int], ...], ...] | None = None
     tile_readout_slices: tuple[tuple[tuple[str, int, int], ...], ...] | None = None
 
@@ -105,7 +106,8 @@ class CriticLayout:
         else:
             transferred = tuple(uploaded[col] for col in self.integers)
             availability = uploaded[self.packed.availability].view(self.packed.availability.shape)
-        gather, query_rows, kinds, character_ids, *indices = transferred
+        gather, query_rows, kinds, character_ids, inv_order_t, *indices = transferred
+        inv_order = inv_order_t if len(inv_order_t) else None
         tiles = tuple((
             tile.size, tile.attention.bind() if tile.attention is not None else None,
             PackedReadout(query_rows[tile.queries], tile.readout()),
@@ -115,7 +117,7 @@ class CriticLayout:
         readout_slices = tuple(tile.readout_character_slices or () for tile in self.tiles) if has_slices else None
         return PreparedCriticBatch(
             self.packed, availability, gather, character_ids,
-            tuple(indices), kinds, tiles, body_slices, readout_slices,
+            tuple(indices), kinds, tiles, inv_order, body_slices, readout_slices,
         )
 
 
@@ -245,10 +247,39 @@ class CriticHead(nn.Module):
         if self.character_embedding is not None:
             assert characters is not None and len(characters) == len(packed.lengths)
             character_ids = [self._character_ids[name] for name in characters]
+
+        # Group decisions by character so MoE Critic tiles always have <= len(characters) contiguous slices.
+        ordered_starts = packed.starts
+        ordered_characters = characters
+        inv_order_col: NDArray[np.int64] | Sequence[int] = ()
+        if self._has_character_experts and characters is not None and len(characters) > 1:
+            by_char: dict[str, list[int]] = {}
+            for dec_idx, char_name in enumerate(characters):
+                by_char.setdefault(char_name, []).append(dec_idx)
+            if len(by_char) > 1 or any(
+                characters[k] != characters[k - 1] for k in range(1, len(characters))
+            ):
+                order = [dec_idx for group in by_char.values() for dec_idx in group]
+                if order != list(range(len(order))):
+                    inv_order = np.empty(len(order), dtype=np.int64)
+                    inv_order[order] = np.arange(len(order), dtype=np.int64)
+                    inv_order_col = inv_order
+                    token_perm = np.concatenate([
+                        np.arange(int(packed.starts[d]), int(packed.starts[d + 1]), dtype=np.int64)
+                        for d in order
+                    ])
+                    gather = gather[token_perm]
+                    ordered_lengths = packed.lengths[order]
+                    ordered_starts = np.empty(len(order) + 1, dtype=np.int32)
+                    ordered_starts[0] = 0
+                    np.cumsum(ordered_lengths, out=ordered_starts[1:])
+                    query_rows = ordered_starts[:-1]
+                    ordered_characters = [characters[d] for d in order]
+
         width = self.query.shape[1]
         head_width = width // self.transformer.blocks[0].self_attention.num_heads
         spans = training_scene_spans(
-            tuple(packed.starts.tolist()), width=width, head_width=head_width, dtype=self._compute_dtype, device=device,
+            tuple(ordered_starts.tolist()), width=width, head_width=head_width, dtype=self._compute_dtype, device=device,
         )
         tiles = []
         if len(spans) > 1:
@@ -266,8 +297,8 @@ class CriticHead(nn.Module):
             body_slices = None
             readout_slices = None
             if self._has_character_experts:
-                assert characters is not None
-                tile_chars = characters[start:stop]
+                assert ordered_characters is not None
+                tile_chars = ordered_characters[start:stop]
                 token_spans = [(bounds[k], bounds[k + 1]) for k in range(len(tile_chars))]
                 dec_spans = [(k, k + 1) for k in range(len(tile_chars))]
                 body_slices = _rle_slices(tile_chars, token_spans)
@@ -275,7 +306,7 @@ class CriticHead(nn.Module):
             tiles.append(_CriticTile(bounds[-1], slice(start, stop), attention, readout, body_slices, readout_slices))
             start = stop
         integers = (
-            gather, query_rows, packed.private_kinds, character_ids,
+            gather, query_rows, packed.private_kinds, character_ids, inv_order_col,
             *(col if col is not None else () for col in columns),
         )
         return CriticLayout(packed, integers, tuple(tiles))
@@ -362,6 +393,8 @@ class CriticHead(nn.Module):
         context = self.transformer.packed_tiles(
             tokens, batch.tiles, compute_dtype=self._compute_dtype, tile_character_slices=tile_slices,
         )
+        if batch.inv_order is not None:
+            context = select_rows(context, batch.inv_order)
         if len(self.readout_blocks):
             assert self.readout_norm is not None
             h = policy_norm(self.readout_norm, context).to(token_dtype)

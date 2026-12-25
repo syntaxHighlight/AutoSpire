@@ -71,7 +71,7 @@ def pack_static_grouped_slices(
     """Map rows to dense, ordered groups and groups to the fixed expert weight table."""
     if out is None:
         group_ids = np.empty(bucket_len, dtype=np.int32)
-        expert_ids = np.zeros(len(char_index), dtype=np.int32)
+        expert_ids = np.zeros(max(len(char_index), len(character_slices)), dtype=np.int32)
     else:
         group_ids, expert_ids = out
         expert_ids.fill(0)
@@ -152,7 +152,8 @@ def _prepare_grouped_slices(
     char_index: Mapping[str, int], bucket_len: int,
 ) -> _GraphExperts:
     """Upload one routing table for the entire frozen eager stack, including padding."""
-    packed = np.empty(bucket_len + len(char_index), dtype=np.int32)
+    expert_slots = max(len(char_index), len(character_slices))
+    packed = np.empty(bucket_len + expert_slots, dtype=np.int32)
     pack_static_grouped_slices(
         character_slices, char_index, bucket_len=bucket_len, out=(packed[:bucket_len], packed[bucket_len:]),
     )

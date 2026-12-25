@@ -141,6 +141,26 @@ def test_critic_full_moe_and_per_character_readout_isolation() -> None:
     logits_after = critic.forward_prepared(batch, vis, None, None, defs)
     torch.testing.assert_close(logits_after, logits, atol=1e-6, rtol=1e-6)
 
+    # Interleaved characters (> len(chars) runs) must group into <= len(chars) contiguous slices and match per-item order.
+    vis_many = torch.randn(14, 32)
+    interleaved_chars = ("Ironclad", "Silent", "Defect", "Ironclad", "Silent", "Defect", "Ironclad")
+    inps_many = tuple(
+        CriticInputs(f"m{i}", CriticDrawOrder(np.array([1], np.uint32), np.array([0], np.uint32)), None, None, None, None)
+        for i in range(len(interleaved_chars))
+    )
+    starts_many = tuple(range(0, 2 * len(interleaved_chars) + 1, 2))
+    layout_many = critic.plan_batch(starts_many, inps_many, characters=interleaved_chars)
+    assert layout_many.tiles[0].body_character_slices is not None
+    assert len(layout_many.tiles[0].body_character_slices) == len(chars)
+    logits_many = critic.forward_prepared(layout_many.bind(torch.device("cpu"), None), vis_many, None, None, defs)
+    assert logits_many.shape == (len(interleaved_chars), 3)
+    for i, ch in enumerate(interleaved_chars):
+        single_layout = critic.plan_batch((0, 2), (inps_many[i],), characters=(ch,))
+        single_out = critic.forward_prepared(
+            single_layout.bind(torch.device("cpu"), None), vis_many[2 * i:2 * i + 2], None, None, defs,
+        )
+        torch.testing.assert_close(logits_many[i:i + 1], single_out, atol=1e-5, rtol=1e-5)
+
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_cuda_qk_rms_norm_and_dual_embedding_bag_and_root_pairs_parity() -> None:
