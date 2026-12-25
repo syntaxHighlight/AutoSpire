@@ -143,16 +143,21 @@ async function isAccessAuthorized(request, env) {
   if (env.ALLOW_UNAUTHENTICATED_CHECKPOINT_DOWNLOAD === "true") {
     return true;
   }
-  const teamDomain = env.CF_ACCESS_TEAM_DOMAIN?.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
-  const expectedAud = env.CF_ACCESS_AUD?.trim();
-  if (!teamDomain || !expectedAud) {
-    return false;
-  }
   const jwt = request.headers.get("cf-access-jwt-assertion")?.trim() || readCookie(request, "CF_Authorization");
   if (!jwt) {
     return false;
   }
-  return await verifyAccessJwt(jwt, teamDomain, expectedAud);
+  const teamDomain = env.CF_ACCESS_TEAM_DOMAIN?.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  const expectedAud = env.CF_ACCESS_AUD?.trim();
+  if (!teamDomain || !expectedAud) {
+    console.warn("Access auth denied: missing CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_AUD");
+    return false;
+  }
+  const valid = await verifyAccessJwt(jwt, teamDomain, expectedAud);
+  if (!valid) {
+    console.warn("Access auth denied: JWT verification failed");
+  }
+  return valid;
 }
 
 async function requireCheckpointAccess(request, env) {
