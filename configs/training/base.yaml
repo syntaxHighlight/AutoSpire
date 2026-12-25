@@ -45,10 +45,10 @@ adaptiveEntropy:
   betweenCombatMax: 0.05
 
 criticValueWeight: 1.0
-criticLambda: 0.92
+criticLambda: 0.985
 criticRelativeLossWeight: 0.5
 combatLambda: 0.95
-betaTargetEv: 0.65
+betaTargetEv: 0.45
 floorAnnealThreshold: 0.45
 efficiencyPenalty: 0.03
 

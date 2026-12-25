@@ -353,7 +353,7 @@ def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> Non
     assert config.rollout_characters == _ALL_CHARACTERS
     assert config.evaluation is not None
     assert config.evaluation.every_rounds == 128
-    assert len(config.evaluation.seeds) == 64
+    assert len(config.evaluation.seeds) == 256
     assert fields["groupsPerRound"] == 32 and fields["groupSize"] == 4
     assert fields["rolloutConcurrency"] == fields["onlineMaximumInFlight"] == 128
     assert fields["rolloutBatchSize"] == 64
@@ -362,7 +362,8 @@ def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> Non
     assert fields["warmupUpdates"] == 32
     assert "decayUpdates" not in fields
     assert "minLearningRateRatio" not in fields
-    assert fields["criticLambda"] == 0.92
+    assert fields["criticLambda"] == 0.985
+    assert fields["betaTargetEv"] == 0.45
     assert fields["criticRelativeLossWeight"] == 0.5
     assert fields["maxGradNorm"] == 3.0 and fields["criticMaxGradNorm"] == 1.5
     assert fields["criticTrunkGradScale"] == 0.5
