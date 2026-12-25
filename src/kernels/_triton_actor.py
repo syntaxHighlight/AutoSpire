@@ -8,7 +8,6 @@ from typing import Any
 import torch
 import triton  # type: ignore
 import triton.language as tl  # type: ignore
-from triton.language.extra.cuda import libdevice  # type: ignore
 
 from .actor import root_cdf
 
@@ -251,12 +250,15 @@ def _root_pairs(
         elif kind == 1:
             operand = tl.load(Keys + value.to(tl.int64) * D + d, mask, 0.).to(tl.float32)
         elif kind == 2:
-            operand = value.to(tl.float32) * tl.load(Scalar + d, mask, 0.).to(tl.float32)
+            v = value.to(tl.float32)
+            mag = tl.log(1.0 + tl.abs(v))
+            sv = tl.where(v >= 0.0, mag, -mag)
+            operand = sv * tl.load(Scalar + d, mask, 0.).to(tl.float32)
         else:
             angle = value * tl.exp((d // 2).to(tl.float32) * (_NEG_TWO_LOG_10K / D))
             embedding = tl.where(d % 2 == 0, tl.sin(angle), tl.cos(angle))
             operand = embedding * tl.load(Position + d, mask, 0.).to(tl.float32)
-        action += libdevice.tanh(tl.load(Roles + role * D + d, mask, 0.).to(tl.float32) + operand)
+        action += tl.load(Roles + role * D + d, mask, 0.).to(tl.float32) + operand
     dst = Out + row * 2 * D + d
     tl.store(dst, action, mask)
     tl.store(dst + D, tl.load(Context + summary * D + d, mask, 0.), mask)
@@ -396,3 +398,61 @@ def static_embedding_bag(
             num_warps=1 if width <= 256 else 4,
         )
     return out
+
+
+@triton.jit
+def _dual_bag_sum(
+    Indices, Weight, Offsets, NumericMask, Coefficients, OutDisc, OutNum,
+    D: tl.constexpr, BLOCK: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    d = tl.arange(0, BLOCK)
+    mask = d < D
+    start = tl.load(Offsets + row)
+    stop = tl.load(Offsets + row + 1)
+    acc_disc = tl.full((BLOCK,), 0.0, tl.float32)
+    acc_num = tl.full((BLOCK,), 0.0, tl.float32)
+    # Keep CSR order and split discrete/numeric sums in FP32 in one pass.
+    for i in range(start, stop):
+        index = tl.load(Indices + i).to(tl.int64)
+        value = tl.load(Weight + index * D + d, mask, 0.0).to(tl.float32)
+        if Coefficients is not None:
+            scale = tl.load(Coefficients + i).to(Weight.dtype.element_ty).to(tl.float32)
+            value = value * scale
+        is_num = tl.load(NumericMask + index) != 0
+        acc_num += tl.where(is_num, value, 0.0)
+        acc_disc += tl.where(is_num, 0.0, value)
+    dst = row * D + d
+    tl.store(OutDisc + dst, acc_disc, mask)
+    tl.store(OutNum + dst, acc_num, mask)
+
+
+def static_dual_embedding_bag(
+    indices: torch.Tensor,
+    weight: torch.Tensor,
+    offsets: torch.Tensor,
+    numeric_mask: torch.Tensor,
+    per_sample_weights: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Single-pass CSR embedding bag splitting discrete and numeric channels."""
+    rows = max(0, offsets.numel() - 1)
+    width = weight.shape[1]
+    out_disc = weight.new_empty((rows, width))
+    out_num = weight.new_empty((rows, width))
+    if out_disc.numel():
+        mask_c = numeric_mask.contiguous()
+        if mask_c.dtype == torch.bool:
+            mask_c = mask_c.view(torch.uint8)
+        _dual_bag_sum[(rows,)](
+            indices.contiguous(),
+            weight.contiguous(),
+            offsets.contiguous(),
+            mask_c,
+            None if per_sample_weights is None else per_sample_weights.contiguous(),
+            out_disc,
+            out_num,
+            width,
+            triton.next_power_of_2(width),
+            num_warps=1 if width <= 256 else 4,
+        )
+    return out_disc, out_num

@@ -41,12 +41,20 @@ def _swiglu_config(
     width: int, *, backward: bool, sm_major: int | None = None,
 ) -> tuple[int, int, int]:
     _ = sm_major
-    # Keep both halves of wide FFN rows (672/1024) in a single CTA across SM89/SM90/SM120:
+    if width <= 256:
+        cols = triton.next_power_of_2(width)
+        return 1024 // cols, cols, 4
+    # Keep both halves of wide FFN rows (672/960/1024) in a single CTA across SM89/SM90/SM120:
     # splitting 1024-wide rows into 512-wide chunks regressed SM120 by +6.3% on round-3072.
-    if width > 256:
+    if width <= 1024:
         return (1 if backward else 2), 1024, 8
-    cols = triton.next_power_of_2(width)
-    return 1024 // cols, cols, 4
+    # For H > 1024 (e.g. 1280, 1536, 2048), avoid wasting most of a trailing 1024-wide CTA.
+    cols = 512 if width % 512 == 0 else (256 if width % 256 == 0 else 1024)
+    if cols == 256:
+        return (2 if backward else 4), 256, 4
+    if cols == 512:
+        return (1 if backward else 2), 512, 4
+    return (1 if backward else 2), 1024, 8
 
 
 def _launch_swiglu(x: torch.Tensor, y: torch.Tensor, dx: torch.Tensor | None) -> None:
@@ -89,6 +97,7 @@ def swiglu(projected: torch.Tensor) -> torch.Tensor:
 def _linear_swiglu(
     X, Weight, Bias, Projected, Out, M, K: tl.constexpr, D: tl.constexpr,
     BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, SAVE_PROJ: tl.constexpr,
+    HAS_BIAS: tl.constexpr = True,
 ):
     rows = tl.program_id(0) * BM + tl.arange(0, BM)
     cols = tl.program_id(1) * BN + tl.arange(0, BN)
@@ -105,8 +114,12 @@ def _linear_swiglu(
 
     # Match the bias and SiLU roundings of separate BF16 addmm and SwiGLU.
     # The backward pass needs both halves, but forward never reloads them.
-    g = (gate + tl.load(Bias + cols64, cols < D, 0.)[None, :]).to(tl.bfloat16)
-    u = (up + tl.load(Bias + cols64 + D, cols < D, 0.)[None, :]).to(tl.bfloat16)
+    if HAS_BIAS:
+        g = (gate + tl.load(Bias + cols64, cols < D, 0.)[None, :]).to(tl.bfloat16)
+        u = (up + tl.load(Bias + cols64 + D, cols < D, 0.)[None, :]).to(tl.bfloat16)
+    else:
+        g = gate.to(tl.bfloat16)
+        u = up.to(tl.bfloat16)
     mask = (rows[:, None] < M) & (cols[None, :] < D)
     if SAVE_PROJ:
         pos = rows64[:, None] * (D * 2) + cols64[None, :]
@@ -121,6 +134,7 @@ def _linear_swiglu(
 def _swiglu_projection_bwd(
     Grad, Weight, Projected, DZ, DB, M, K: tl.constexpr, D: tl.constexpr,
     BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
+    HAS_BIAS: tl.constexpr = True,
 ):
     # Fuse the input gradient of the output projection with the SwiGLU
     # derivative. Each tile also contributes one FP32 bias partial per column.
@@ -146,9 +160,10 @@ def _swiglu_projection_bwd(
     du = (dy * (gate * sig).to(tl.bfloat16).to(tl.float32)).to(tl.bfloat16)
     tl.store(DZ + pos, dg, mask)
     tl.store(DZ + pos + D, du, mask)
-    partial = DB + tl.program_id(0).to(tl.int64) * (D * 2) + cols64
-    tl.store(partial, tl.sum(dg.to(tl.float32), axis=0), cols < D)
-    tl.store(partial + D, tl.sum(du.to(tl.float32), axis=0), cols < D)
+    if HAS_BIAS:
+        partial = DB + tl.program_id(0).to(tl.int64) * (D * 2) + cols64
+        tl.store(partial, tl.sum(dg.to(tl.float32), axis=0), cols < D)
+        tl.store(partial + D, tl.sum(du.to(tl.float32), axis=0), cols < D)
 
 
 class _TrainingFFN(torch.autograd.Function):
@@ -158,34 +173,54 @@ class _TrainingFFN(torch.autograd.Function):
         hidden = wi.shape[0] // 2
         projected = x.new_empty((rows, 2 * hidden))
         out = x.new_empty((rows, hidden))
-        grid = (triton.cdiv(rows, 64), triton.cdiv(hidden, 64))
-        _linear_swiglu[grid](x, wi, bi, projected, out, rows, width, hidden, 64, 64, 64, True, num_warps=4, num_stages=2)
+        has_bi = bi is not None
+        if rows > 0 and hidden > 0:
+            grid = (triton.cdiv(rows, 64), triton.cdiv(hidden, 64))
+            _linear_swiglu[grid](
+                x, wi, bi if has_bi else x, projected, out, rows, width, hidden, 64, 64, 64, True, has_bi,
+                num_warps=4, num_stages=2,
+            )
+        ctx.has_bi = has_bi
+        ctx.has_bo = bo is not None
         ctx.save_for_backward(x, wi, wo, projected, out)
         return torch.nn.functional.linear(out, wo, bo)
 
     @staticmethod
-    def backward(ctx: Any, *grads: Any) -> tuple[torch.Tensor, ...]:
+    def backward(ctx: Any, *grads: Any) -> tuple[torch.Tensor | None, ...]:
         x, wi, wo, projected, out = ctx.saved_tensors
         dy = grads[0].contiguous()
         rows, width = dy.shape
         hidden = wo.shape[1]
-        bm, bn, stages = (64, 128, 2) if rows > 36864 else (128, 32, 3)
-        grid = (triton.cdiv(rows, bm), triton.cdiv(hidden, bn))
         dz = torch.empty_like(projected)
-        db = dy.new_empty((grid[0], 2 * hidden), dtype=torch.float32)
-        _swiglu_projection_bwd[grid](
-            dy, wo, projected, dz, db, rows, width, hidden, bm, bn, 32, num_warps=4, num_stages=stages,
-        )
-        return dz @ wi, dz.T @ x, db.sum(0).to(dy.dtype), dy.T @ out, dy.sum(0)
+        has_bi = ctx.has_bi
+        if rows > 0 and hidden > 0:
+            bm, bn, stages = (64, 128, 2) if rows > 36864 else (128, 32, 3)
+            grid = (triton.cdiv(rows, bm), triton.cdiv(hidden, bn))
+            db = dy.new_empty((grid[0], 2 * hidden), dtype=torch.float32) if has_bi else dy
+            _swiglu_projection_bwd[grid](
+                dy, wo, projected, dz, db, rows, width, hidden, bm, bn, 32, has_bi,
+                num_warps=4, num_stages=stages,
+            )
+            dbi = db.sum(0).to(dy.dtype) if has_bi else None
+        else:
+            dbi = dy.new_zeros((2 * hidden,)) if has_bi else None
+        dbo = dy.sum(0) if ctx.has_bo else None
+        return dz @ wi, dz.T @ x, dbi, dy.T @ out, dbo
 
 
 def training_ffn(
-    x: torch.Tensor, wi: torch.Tensor, bi: torch.Tensor, wo: torch.Tensor, bo: torch.Tensor,
+    x: torch.Tensor,
+    wi: torch.Tensor,
+    bi: torch.Tensor | None,
+    wo: torch.Tensor,
+    bo: torch.Tensor | None,
 ) -> torch.Tensor:
     return _TrainingFFN.apply(x, wi, bi, wo, bo)
 
 
-def triton_linear_swiglu(x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
+def triton_linear_swiglu(
+    x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None,
+) -> torch.Tensor:
     """Fused inference linear + SwiGLU for non-expert BF16 FFN layers."""
     rows, width = x.shape
     if weight.shape[0] % 2 or width % 32:
@@ -194,8 +229,13 @@ def triton_linear_swiglu(x: torch.Tensor, weight: torch.Tensor, bias: torch.Tens
     out = x.new_empty((rows, hidden))
     if rows == 0 or hidden == 0:
         return out
+    has_bias = bias is not None
+    bias_ptr = bias if bias is not None else x
     grid = (triton.cdiv(rows, 64), triton.cdiv(hidden, 64))
-    _linear_swiglu[grid](x, weight, bias, out, out, rows, width, hidden, 64, 64, 32, False, num_warps=4, num_stages=3)
+    _linear_swiglu[grid](
+        x, weight, bias_ptr, out, out, rows, width, hidden, 64, 64, 32, False, has_bias,
+        num_warps=4, num_stages=3,
+    )
     return out
 
 
@@ -338,6 +378,7 @@ def _grouped_linear_tile(
     K: tl.constexpr, N: tl.constexpr,
     stride_xm, stride_xk, stride_wg, stride_wk, stride_wn, stride_bg, stride_bn,
     BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
+    HAS_BIAS: tl.constexpr = True,
 ):
     acc = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
     offs_m64 = offs_m.to(tl.int64)
@@ -356,8 +397,10 @@ def _grouped_linear_tile(
             mask=(offs_k[:, None] < K) & (offs_n[None, :] < N), other=0.0,
         )
         acc = tl.dot(a, b, acc)
-    bias = tl.load(BIAS + expert64 * stride_bg + offs_n64 * stride_bn, mask=offs_n < N, other=0.0)
-    return acc + bias[None, :]
+    if HAS_BIAS:
+        bias = tl.load(BIAS + expert64 * stride_bg + offs_n64 * stride_bn, mask=offs_n < N, other=0.0)
+        return acc + bias[None, :]
+    return acc
 
 
 @triton.jit
@@ -367,6 +410,7 @@ def _triton_grouped_linear_fwd(
     stride_xm, stride_xk, stride_wg, stride_wk, stride_wn, stride_bg, stride_bn,
     BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
     SWIGLU: tl.constexpr = False,
+    HAS_BIAS: tl.constexpr = True,
 ):
     m_start = tl.program_id(0) * BLOCK_M
     offs_m = m_start + tl.arange(0, BLOCK_M)
@@ -380,13 +424,13 @@ def _triton_grouped_linear_fwd(
         out = _grouped_linear_swiglu_tile(
             X, W, BIAS, tl.load(EXPERT_IDS + first), offs_m, offs_n, m_mask,
             K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn, stride_bg, stride_bn,
-            BLOCK_M, BLOCK_N, BLOCK_K,
+            BLOCK_M, BLOCK_N, BLOCK_K, HAS_BIAS,
         )
     else:
         out = _grouped_linear_tile(
             X, W, BIAS, tl.load(EXPERT_IDS + first), offs_m, offs_n, m_mask,
             K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn, stride_bg, stride_bn,
-            BLOCK_M, BLOCK_N, BLOCK_K,
+            BLOCK_M, BLOCK_N, BLOCK_K, HAS_BIAS,
         )
     if first != last:
         row_g = tl.load(GROUP_IDS + offs_m, mask=m_mask, other=-1)
@@ -395,13 +439,13 @@ def _triton_grouped_linear_fwd(
                 tile = _grouped_linear_swiglu_tile(
                     X, W, BIAS, tl.load(EXPERT_IDS + g), offs_m, offs_n, m_mask,
                     K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn, stride_bg, stride_bn,
-                    BLOCK_M, BLOCK_N, BLOCK_K,
+                    BLOCK_M, BLOCK_N, BLOCK_K, HAS_BIAS,
                 )
             else:
                 tile = _grouped_linear_tile(
                     X, W, BIAS, tl.load(EXPERT_IDS + g), offs_m, offs_n, m_mask,
                     K, N, stride_xm, stride_xk, stride_wg, stride_wk, stride_wn, stride_bg, stride_bn,
-                    BLOCK_M, BLOCK_N, BLOCK_K,
+                    BLOCK_M, BLOCK_N, BLOCK_K, HAS_BIAS,
                 )
             out = tl.where((row_g == g)[:, None], tile, out)
     tl.store(
@@ -421,11 +465,11 @@ def _grouped_linear_config(m: int, k: int, n: int) -> tuple[int, int, int]:
 def triton_grouped_linear(
     x: torch.Tensor,
     w_t: torch.Tensor,
-    bias: torch.Tensor,
+    bias: torch.Tensor | None,
     group_ids: torch.Tensor,
     expert_ids: torch.Tensor,
 ) -> torch.Tensor:
-    """Select the frozen weight and bias at expert_ids[group_ids[m]] for each row m.
+    """Select the frozen weight and optional bias at expert_ids[group_ids[m]] for each row m.
 
     Assumes ``group_ids`` is monotonically non-decreasing (rows sorted by character).
     Pass strides through so the frozen [expert, output, input] storage can be
@@ -436,12 +480,16 @@ def triton_grouped_linear(
     out = x.new_empty((m_dim, n_dim))
     if m_dim == 0 or n_dim == 0:
         return out
+    if bias is not None:
+        bias_ptr, bias_strides, has_bias = bias, bias.stride(), True
+    else:
+        bias_ptr, bias_strides, has_bias = x, (0, 0), False
     block_m, block_n, block_k = _grouped_linear_config(m_dim, k_dim, n_dim)
     grid = (triton.cdiv(m_dim, block_m), triton.cdiv(n_dim, block_n))
     _triton_grouped_linear_fwd[grid](
-        x, w_t, bias, group_ids, expert_ids, out,
-        m_dim, k_dim, n_dim, *x.stride(), *w_t.stride(), *bias.stride(),
-        BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k,
+        x, w_t, bias_ptr, group_ids, expert_ids, out,
+        m_dim, k_dim, n_dim, *x.stride(), *w_t.stride(), *bias_strides,
+        BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k, HAS_BIAS=has_bias,
     )
     return out
 
@@ -452,6 +500,7 @@ def _grouped_linear_swiglu_tile(
     K: tl.constexpr, D: tl.constexpr,
     stride_xm, stride_xk, stride_wg, stride_wk, stride_wn, stride_bg, stride_bn,
     BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
+    HAS_BIAS: tl.constexpr = True,
 ):
     gate = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
     up = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)
@@ -473,11 +522,15 @@ def _grouped_linear_swiglu_tile(
         bu = tl.load(w_base + w_off + D * stride_wn, mask=k_mask[:, None] & n_mask[None, :], other=0.0)
         gate = tl.dot(a, bg, gate)
         up = tl.dot(a, bu, up)
-    b_base = BIAS + expert64 * stride_bg
-    bg_bias = tl.load(b_base + offs_n64 * stride_bn, mask=n_mask, other=0.0)
-    bu_bias = tl.load(b_base + (offs_n64 + D) * stride_bn, mask=n_mask, other=0.0)
-    g = (gate + bg_bias[None, :]).to(tl.bfloat16)
-    u = (up + bu_bias[None, :]).to(tl.bfloat16)
+    if HAS_BIAS:
+        b_base = BIAS + expert64 * stride_bg
+        bg_bias = tl.load(b_base + offs_n64 * stride_bn, mask=n_mask, other=0.0)
+        bu_bias = tl.load(b_base + (offs_n64 + D) * stride_bn, mask=n_mask, other=0.0)
+        g = (gate + bg_bias[None, :]).to(tl.bfloat16)
+        u = (up + bu_bias[None, :]).to(tl.bfloat16)
+    else:
+        g = gate.to(tl.bfloat16)
+        u = up.to(tl.bfloat16)
     gv = g.to(tl.float32)
     silu = (gv * tl.sigmoid(gv)).to(tl.bfloat16)
     return silu * u
@@ -486,7 +539,7 @@ def _grouped_linear_swiglu_tile(
 def triton_grouped_linear_swiglu(
     x: torch.Tensor,
     w_t: torch.Tensor,
-    bias: torch.Tensor,
+    bias: torch.Tensor | None,
     group_ids: torch.Tensor,
     expert_ids: torch.Tensor,
 ) -> torch.Tensor:
@@ -499,12 +552,16 @@ def triton_grouped_linear_swiglu(
     out = x.new_empty((m_dim, d_dim))
     if m_dim == 0 or d_dim == 0:
         return out
+    if bias is not None:
+        bias_ptr, bias_strides, has_bias = bias, bias.stride(), True
+    else:
+        bias_ptr, bias_strides, has_bias = x, (0, 0), False
     block_m, block_n, block_k = (64, 128, 32) if m_dim <= 1024 else (64, 64, 32)
     grid = (triton.cdiv(m_dim, block_m), triton.cdiv(d_dim, block_n))
     _triton_grouped_linear_fwd[grid](
-        x, w_t, bias, group_ids, expert_ids, out,
-        m_dim, k_dim, d_dim, *x.stride(), *w_t.stride(), *bias.stride(),
-        BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k, SWIGLU=True,
+        x, w_t, bias_ptr, group_ids, expert_ids, out,
+        m_dim, k_dim, d_dim, *x.stride(), *w_t.stride(), *bias_strides,
+        BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k, SWIGLU=True, HAS_BIAS=has_bias,
         num_warps=4, num_stages=3,
     )
     return out

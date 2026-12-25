@@ -167,3 +167,147 @@ def rms_norm(
     else:
         out = _FusedRMSNorm.forward(None, x_2d, weight, eps, target_dtype)
     return out.reshape(shape)
+
+
+@triton.jit
+def _qk_rms_norm_fwd(
+    QKV, QWeight, KWeight, Out, QEps, KEps, N,
+    H: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr, ROWS: tl.constexpr,
+):
+    row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+    col = tl.arange(0, BLOCK)
+    col_mask = col < D
+    mask = (row[:, None] < N) & col_mask[None, :]
+    row64 = row.to(tl.int64)
+    t = row64 // H
+    h = row64 % H
+    q_idx = (t * (3 * H) + h)[:, None] * D + col[None, :]
+    k_idx = q_idx + H * D
+    v_idx = q_idx + 2 * H * D
+
+    qw = tl.load(QWeight + col, col_mask, 0.).to(tl.float32)
+    q = tl.load(QKV + q_idx, mask, 0.).to(tl.float32)
+    q_scale = tl.rsqrt(tl.sum(q * q, axis=1) / D + QEps)
+    tl.store(Out + q_idx, q * q_scale[:, None] * qw[None, :], mask)
+
+    kw = tl.load(KWeight + col, col_mask, 0.).to(tl.float32)
+    k = tl.load(QKV + k_idx, mask, 0.).to(tl.float32)
+    k_scale = tl.rsqrt(tl.sum(k * k, axis=1) / D + KEps)
+    tl.store(Out + k_idx, k * k_scale[:, None] * kw[None, :], mask)
+
+    v = tl.load(QKV + v_idx, mask, 0.)
+    tl.store(Out + v_idx, v, mask)
+
+
+@triton.jit
+def _qk_rms_norm_bwd(
+    QKV, QWeight, KWeight, DOut, DQKV, DQW, DKW, QEps, KEps, N,
+    H: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr, ROWS: tl.constexpr,
+):
+    col = tl.arange(0, BLOCK)
+    col_mask = col < D
+    qw = tl.load(QWeight + col, col_mask, 0.).to(tl.float32)
+    kw = tl.load(KWeight + col, col_mask, 0.).to(tl.float32)
+    dqw = tl.full((ROWS, BLOCK), 0., tl.float32)
+    dkw = tl.full((ROWS, BLOCK), 0., tl.float32)
+    for first in range(tl.program_id(0) * ROWS, N, tl.num_programs(0) * ROWS):
+        row = first + tl.arange(0, ROWS)
+        mask = (row[:, None] < N) & col_mask[None, :]
+        row64 = row.to(tl.int64)
+        t = row64 // H
+        h = row64 % H
+        q_idx = (t * (3 * H) + h)[:, None] * D + col[None, :]
+        k_idx = q_idx + H * D
+        v_idx = q_idx + 2 * H * D
+
+        q = tl.load(QKV + q_idx, mask, 0.).to(tl.float32)
+        q_scale = tl.rsqrt(tl.sum(q * q, axis=1) / D + QEps)
+        q_y = q * q_scale[:, None]
+        q_grad = tl.load(DOut + q_idx, mask, 0.).to(tl.float32)
+        q_weighted = q_grad * qw[None, :]
+        q_dot = tl.sum(q_weighted * q_y, axis=1) / D
+        dq = q_scale[:, None] * (q_weighted - q_y * q_dot[:, None])
+        tl.store(DQKV + q_idx, dq, mask)
+        dqw += q_grad * q_y
+
+        k = tl.load(QKV + k_idx, mask, 0.).to(tl.float32)
+        k_scale = tl.rsqrt(tl.sum(k * k, axis=1) / D + KEps)
+        k_y = k * k_scale[:, None]
+        k_grad = tl.load(DOut + k_idx, mask, 0.).to(tl.float32)
+        k_weighted = k_grad * kw[None, :]
+        k_dot = tl.sum(k_weighted * k_y, axis=1) / D
+        dk = k_scale[:, None] * (k_weighted - k_y * k_dot[:, None])
+        tl.store(DQKV + k_idx, dk, mask)
+        dkw += k_grad * k_y
+
+        dv = tl.load(DOut + v_idx, mask, 0.)
+        tl.store(DQKV + v_idx, dv, mask)
+
+    pid = tl.program_id(0).to(tl.int64)
+    tl.store(DQW + pid * D + col, tl.sum(dqw, axis=0), col_mask)
+    tl.store(DKW + pid * D + col, tl.sum(dkw, axis=0), col_mask)
+
+
+class _FusedQKRMSNorm(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx: Any,
+        qkv: torch.Tensor,
+        q_weight: torch.Tensor,
+        k_weight: torch.Tensor,
+        q_eps: float,
+        k_eps: float,
+    ) -> torch.Tensor:
+        out = torch.empty_like(qkv)
+        t_dim, _, h_dim, d_dim = qkv.shape
+        n = t_dim * h_dim
+        block, rows, warps = _rms_norm_tile(d_dim)
+        if n and d_dim:
+            _qk_rms_norm_fwd[(triton.cdiv(n, rows),)](
+                qkv, q_weight, k_weight, out, q_eps, k_eps, n, h_dim, d_dim, block, rows,
+                num_warps=warps,
+            )
+        if ctx is not None:
+            ctx.save_for_backward(qkv, q_weight, k_weight)
+            ctx.tile = block, rows, warps
+            ctx.eps = q_eps, k_eps
+        return out
+
+    @staticmethod
+    def backward(
+        ctx: Any, *grad_outputs: Any,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, None, None]:
+        (dout,) = grad_outputs
+        qkv, q_weight, k_weight = ctx.saved_tensors
+        t_dim, _, h_dim, d_dim = qkv.shape
+        n = t_dim * h_dim
+        block, rows, warps = ctx.tile
+        q_eps, k_eps = ctx.eps
+        programs = _rms_norm_bwd_programs(n, rows, qkv.device)
+        dqkv = torch.empty_like(qkv)
+        dqw = qkv.new_empty((programs, d_dim), dtype=torch.float32)
+        dkw = qkv.new_empty((programs, d_dim), dtype=torch.float32)
+        if n and d_dim:
+            _qk_rms_norm_bwd[(programs,)](
+                qkv, q_weight, k_weight, dout.contiguous(), dqkv, dqw, dkw, q_eps, k_eps,
+                n, h_dim, d_dim, block, rows, num_warps=warps,
+            )
+        return dqkv, dqw.sum(0).to(q_weight.dtype), dkw.sum(0).to(k_weight.dtype), None, None
+
+
+def qk_rms_norm(
+    qkv: torch.Tensor,
+    q_layer: torch.nn.RMSNorm,
+    k_layer: torch.nn.RMSNorm,
+) -> torch.Tensor:
+    """Apply RMSNorm to packed Q and K slots in [T, 3, H, D] while preserving V."""
+    if qkv.ndim != 4 or qkv.shape[1] != 3:
+        raise ValueError(f"qk_rms_norm expects [T, 3, H, D], got {tuple(qkv.shape)}")
+    q_eps = torch.finfo(torch.float32).eps if q_layer.eps is None else q_layer.eps
+    k_eps = torch.finfo(torch.float32).eps if k_layer.eps is None else k_layer.eps
+    qkv_c = qkv.contiguous()
+    q_weight = q_layer.weight.contiguous()
+    k_weight = k_layer.weight.contiguous()
+    if torch.is_grad_enabled() and (qkv_c.requires_grad or q_weight.requires_grad or k_weight.requires_grad):
+        return _FusedQKRMSNorm.apply(qkv_c, q_weight, k_weight, q_eps, k_eps)
+    return _FusedQKRMSNorm.forward(None, qkv_c, q_weight, k_weight, q_eps, k_eps)
