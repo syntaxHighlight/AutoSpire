@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from math import fsum, isfinite, sqrt
+from math import isfinite, sqrt
 from typing import cast
 
 import numpy as np
 import torch
+from numpy.typing import NDArray
 from torch import nn
 
 from autospire.critic_inputs import CriticInputs
@@ -29,11 +30,11 @@ from autospire.training._support import (
 from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory
 from autospire.training.credit_diagnostics import CreditDiagnostics
 from autospire.training.critic_credit import (
-    between_combat_beta_for_score,
-    conditional_to_marginal,
-    macro_step_gae_targets,
-    policy_advantages_v2,
-    state_value,
+    CreditStepArrays,
+    extract_credit_step_arrays,
+    macro_step_gae_targets_numpy,
+    policy_advantages_v2_numpy,
+    state_value_numpy,
     state_value_torch,
 )
 from autospire.training.optimizing import MoonlightOptimizer
@@ -55,7 +56,7 @@ from autospire.training.rloo_math import (
     build_policy_advantages,
     checked_objective,
     compute_policy_scales,
-    critic_explained_variance,
+    explained_variance_from_moments,
     group_advantages,
 )
 from autospire.training.rloo_math import (
@@ -92,6 +93,110 @@ __all__ = [
 
 type _ModelLosses = TrainingBatchLosses[torch.Tensor]
 
+_PROGRESS_EDGES = np.array((0.05, 0.15, 0.50), dtype=np.float64)
+
+
+def _centered_sq(values: NDArray[np.float64]) -> float:
+    if values.size == 0:
+        return 0.0
+    mean = float(values.mean())
+    return float(np.square(values - mean).sum())
+
+
+def _ev_from_moments(
+    target_centered_sq: float, count: int, squared_error: float, residual_sum: float,
+) -> float | None:
+    if not count:
+        return None
+    residual_centered_sq = max(0.0, squared_error - (residual_sum * residual_sum) / count)
+    return explained_variance_from_moments(target_centered_sq, residual_centered_sq, count)
+
+
+@dataclass(frozen=True, slots=True)
+class _RoundCriticStats:
+    combat_count: int
+    between_count: int
+    critic_decisions: int
+    rel_scales: tuple[float, float]
+    head_scales: tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
+    all_y_centered_sq: float
+    combat_y_centered_sq: float
+    between_y_centered_sq: float
+    q_counts: tuple[int, int, int]
+    q_centered_sq: tuple[float, float, float]
+    q_mc_counts: tuple[int, int, int]
+    q_mc_centered_sq: tuple[float, float, float]
+    between_causal_beta: float | None
+    mean_abs_advantage: float | None
+    nonzero_advantage_fraction: float | None
+
+
+def _empty_round_stats() -> _RoundCriticStats:
+    return _RoundCriticStats(
+        combat_count=0,
+        between_count=0,
+        critic_decisions=0,
+        rel_scales=(0.0, 0.0),
+        head_scales=((0.0, 0.0), (0.0, 0.0), (0.0, 0.0)),
+        all_y_centered_sq=0.0,
+        combat_y_centered_sq=0.0,
+        between_y_centered_sq=0.0,
+        q_counts=(0, 0, 0),
+        q_centered_sq=(0.0, 0.0, 0.0),
+        q_mc_counts=(0, 0, 0),
+        q_mc_centered_sq=(0.0, 0.0, 0.0),
+        between_causal_beta=None,
+        mean_abs_advantage=None,
+        nonzero_advantage_fraction=None,
+    )
+
+
+def _build_critic_report_host(
+    blocks: Sequence[_Block],
+    credit: _RoundCredit,
+) -> tuple[NDArray[np.float32], NDArray[np.int64], float]:
+    critic_blocks = [block for block in blocks if block.episode.critic is not None]
+    total_rows = sum(len(block.positions) for block in critic_blocks)
+    mat_host = np.empty((total_rows, 20), dtype=np.float32)
+    acts_host = np.empty(total_rows, dtype=np.int64)
+    floor_scale = 0.15
+    cursor = 0
+    for block in critic_blocks:
+        data = block.episode.critic
+        assert data is not None
+        ep_idx = block.episode.index
+        positions = block.positions
+        m = len(positions)
+        floor_scale = data.value_weights.floor_scale
+        if m == 0:
+            continue
+        ep_targets = credit.macro_targets[ep_idx]
+        ep_masks = credit.macro_masks[ep_idx]
+        step_arr = credit.step_arrays[ep_idx]
+        v0 = credit.v0_frozen[ep_idx]
+
+        pos_arr = np.asarray(positions, dtype=np.intp)
+        p0 = int(pos_arr[0])
+        if m == 1 or (int(pos_arr[-1]) - p0 + 1 == m and bool(np.all(pos_arr[1:] == pos_arr[:-1] + 1))):
+            sel: slice | NDArray[np.intp] = slice(p0, p0 + m)
+        else:
+            sel = pos_arr
+
+        dst = mat_host[cursor:cursor + m]
+        dst[:, 0:3] = ep_targets[sel]
+        dst[:, 3:6] = ep_masks[sel]
+        dst[:, 6] = step_arr.in_combat[sel]
+        dst[:, 7] = step_arr.act_floor_fraction[sel]
+        dst[:, 8:11] = data.value_weights.boss
+        dst[:, 11:14] = data.value_weights.floor
+        dst[:, 14] = v0
+        dst[:, 15] = data.terminal_y
+        dst[:, 16] = data.mean_other_y
+        dst[:, 17:20] = data.boss_cleared
+        acts_host[cursor:cursor + m] = step_arr.act[sel]
+        cursor += m
+    return mat_host, acts_host, floor_scale
+
 
 def _critic_value_report(
     blocks: Sequence[_Block],
@@ -100,37 +205,19 @@ def _critic_value_report(
     head_scales: tuple[tuple[float, float], tuple[float, float], tuple[float, float]],
     rel_scales: tuple[float, float],
     credit: _RoundCredit,
+    *,
+    batch_index: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     weight = options.critic_value_weight
-    rows: list[tuple[float, ...]] = []
-    acts_list: list[int] = []
-    floor_scale = 0.15
-    for block in blocks:
-        if (data := block.episode.critic) is None:
-            continue
-        ep_idx = block.episode.index
-        ep_targets = credit.macro_targets[ep_idx]
-        ep_masks = credit.macro_masks[ep_idx]
-        v0 = credit.v0_frozen[ep_idx]
-        bw = data.value_weights.boss
-        fw = data.value_weights.floor
-        floor_scale = data.value_weights.floor_scale
-        for pos in block.positions:
-            step = data.credit[pos]
-            tgt = ep_targets[pos]
-            msk = ep_masks[pos]
-            acts_list.append(step.act)
-            rows.append((
-                tgt[0], tgt[1], tgt[2],
-                float(msk[0]), float(msk[1]), float(msk[2]),
-                float(step.in_combat), step.act_floor_fraction,
-                bw[0], bw[1], bw[2],
-                fw[0], fw[1], fw[2],
-                v0, data.terminal_y, data.mean_other_y,
-                float(data.boss_cleared[0]), float(data.boss_cleared[1]), float(data.boss_cleared[2]),
-            ))
+    cached = credit.batch_report_cache.get(batch_index) if batch_index is not None else None
+    if cached is not None:
+        mat_host, acts_host, floor_scale = cached
+    else:
+        mat_host, acts_host, floor_scale = _build_critic_report_host(blocks, credit)
+        if batch_index is not None:
+            credit.batch_report_cache[batch_index] = (mat_host, acts_host, floor_scale)
 
-    mat = to_device(np.asarray(rows, dtype=np.float32), logits.device)
+    mat = to_device(mat_host, logits.device)
     targets_3 = mat[:, 0:3]
     masks_3 = mat[:, 3:6]
     combat = mat[:, 6]
@@ -142,7 +229,7 @@ def _critic_value_report(
     y_t = mat[:, 15]
     mean_other_y_t = mat[:, 16]
     outcomes_3 = mat[:, 17:20]
-    acts_t = to_device(np.asarray(acts_list, dtype=np.int64), logits.device)
+    acts_t = to_device(acts_host, logits.device)
 
     logits_f = logits.float()
     bce = torch.nn.functional.binary_cross_entropy_with_logits(
@@ -302,51 +389,150 @@ def _batch_report(
 @dataclass(slots=True)
 class _RoundCredit:
     advantages: dict[int, tuple[float, ...]] = field(default_factory=dict)
-    macro_targets: dict[int, tuple[tuple[float, float, float], ...]] = field(default_factory=dict)
-    macro_masks: dict[int, tuple[tuple[bool, bool, bool], ...]] = field(default_factory=dict)
+    macro_targets: dict[int, NDArray[np.float64]] = field(default_factory=dict)
+    macro_masks: dict[int, NDArray[np.bool_]] = field(default_factory=dict)
+    step_arrays: dict[int, CreditStepArrays] = field(default_factory=dict)
     v0_frozen: dict[int, float] = field(default_factory=dict)
     diagnostics: CreditDiagnostics = field(default_factory=CreditDiagnostics)
+    round_stats: _RoundCriticStats | None = None
+    batch_report_cache: dict[int, tuple[NDArray[np.float32], NDArray[np.int64], float]] = field(default_factory=dict)
 
     def add(self, blocks: Sequence[_Block], q_probs: torch.Tensor, options: RLOOOptions) -> None:
-        ordered = cast(list[list[float]], q_probs.cpu().tolist())
-        nonfinite = sum(1 for row in ordered for v in row if not isfinite(v))
-        if nonfinite:
+        q_np = q_probs.cpu().numpy()
+        if not bool(np.isfinite(q_np).all()):
+            nonfinite = int(np.count_nonzero(~np.isfinite(q_np)))
             raise RLOOError(
                 f"Invalid frozen critic predictions: {nonfinite} non-finite probability values "
-                f"out of {len(ordered) * 3} ({len(ordered)} rows)"
+                f"out of {q_np.size} ({len(q_np)} rows)"
             )
+        q_f64 = np.asarray(q_np, dtype=np.float64)
+        critic_blocks = [block for block in blocks if block.episode.critic is not None]
+        total_n = sum(len(block.episode.steps) for block in critic_blocks)
+        if total_n == 0:
+            self.round_stats = _empty_round_stats()
+            return
+
+        all_scores = np.empty(total_n, dtype=np.float64)
+        all_in_combat = np.empty(total_n, dtype=np.bool_)
+        all_choices = np.empty(total_n, dtype=np.bool_)
+        all_terminal_y = np.empty(total_n, dtype=np.float64)
+        all_v = np.empty(total_n, dtype=np.float64)
+        all_adv = np.empty(total_n, dtype=np.float64)
+        all_targets = np.empty((total_n, 3), dtype=np.float64)
+        all_masks = np.empty((total_n, 3), dtype=np.bool_)
+        mc_pos = [0, 0, 0]
+        mc_total = [0, 0, 0]
+
         offset = 0
-        for block in blocks:
+        for block in critic_blocks:
             episode = block.episode
-            if (data := episode.critic) is None:
-                continue
-            end = offset + len(episode.steps)
-            q_ep = tuple((row[0], row[1], row[2]) for row in ordered[offset:end])
-            offset = end
-            v_frozen = tuple(
-                state_value(
-                    conditional_to_marginal(q[0], q[1], q[2], step.act),
-                    step.act,
-                    step.act_floor_fraction,
-                    data.value_weights,
-                )
-                for q, step in zip(q_ep, data.credit, strict=True)
+            data = episode.critic
+            assert data is not None
+            n = len(episode.steps)
+            end = offset + n
+            step_arr = extract_credit_step_arrays(data.credit)
+            q_ep = q_f64[offset:end]
+            v_ep = state_value_numpy(q_ep, step_arr.act, step_arr.act_floor_fraction, data.value_weights)
+            targets_ep, masks_ep = macro_step_gae_targets_numpy(
+                step_arr.act, step_arr.in_combat, q_ep, data.boss_cleared, critic_lambda=options.critic_lambda,
             )
-            targets, masks = macro_step_gae_targets(
-                data.credit, q_ep, data.boss_cleared, critic_lambda=options.critic_lambda,
-            )
-            advantages = policy_advantages_v2(
-                data.credit, v_frozen,
+            adv_ep = policy_advantages_v2_numpy(
+                step_arr.score_before, step_arr.in_combat, step_arr.battle, v_ep,
                 terminal_y=data.terminal_y,
                 rloo_advantage=episode.advantage,
                 combat_lambda=options.combat_lambda,
                 progress_betas=options.progress_betas,
             )
-            self.diagnostics.add(episode, v_frozen, advantages)
-            self.advantages[episode.index] = advantages
-            self.macro_targets[episode.index] = targets
-            self.macro_masks[episode.index] = masks
-            self.v0_frozen[episode.index] = v_frozen[0] if v_frozen else 0.0
+            all_scores[offset:end] = step_arr.score_before
+            all_in_combat[offset:end] = step_arr.in_combat
+            all_choices[offset:end] = episode.choices
+            all_terminal_y[offset:end] = data.terminal_y
+            all_v[offset:end] = v_ep
+            all_adv[offset:end] = adv_ep
+            all_targets[offset:end] = targets_ep
+            all_masks[offset:end] = masks_ep
+            for h in range(3):
+                cnt_h = int(np.count_nonzero(masks_ep[:, h] & (step_arr.act == h)))
+                mc_total[h] += cnt_h
+                if data.boss_cleared[h]:
+                    mc_pos[h] += cnt_h
+            self.step_arrays[episode.index] = step_arr
+            self.advantages[episode.index] = tuple(adv_ep.tolist())
+            self.macro_targets[episode.index] = targets_ep
+            self.macro_masks[episode.index] = masks_ep
+            self.v0_frozen[episode.index] = float(v_ep[0]) if n else 0.0
+            offset = end
+
+        self.diagnostics.add_arrays(
+            values=all_v,
+            advantages=all_adv,
+            scores=all_scores,
+            in_combat=all_in_combat,
+            choices=all_choices,
+            targets=all_terminal_y,
+        )
+
+        combat_count = int(np.count_nonzero(all_in_combat))
+        between_count = total_n - combat_count
+        critic_scale = 1 / total_n
+        rel_scales = (
+            (0.5 / combat_count, 0.5 / between_count)
+            if (combat_count and between_count)
+            else (critic_scale, critic_scale)
+        )
+        head_scales_list: list[tuple[float, float]] = []
+        q_counts_list: list[int] = []
+        q_centered_list: list[float] = []
+        q_mc_centered_list: list[float] = []
+        for h in range(3):
+            mask_h = all_masks[:, h]
+            tot = int(np.count_nonzero(mask_h))
+            ch = int(np.count_nonzero(mask_h & all_in_combat))
+            bh = tot - ch
+            if ch and bh:
+                head_scales_list.append((0.5 / ch, 0.5 / bh))
+            elif tot:
+                head_scales_list.append((1.0 / tot, 1.0 / tot))
+            else:
+                head_scales_list.append((0.0, 0.0))
+            q_counts_list.append(tot)
+            q_centered_list.append(_centered_sq(all_targets[mask_h, h]))
+            mc_n = mc_total[h]
+            q_mc_centered_list.append((mc_pos[h] * (mc_n - mc_pos[h])) / mc_n if mc_n else 0.0)
+
+        between_choice_mask = all_choices & (~all_in_combat)
+        if bool(between_choice_mask.any()):
+            buckets = np.searchsorted(_PROGRESS_EDGES, all_scores[between_choice_mask], side="right")
+            betas_table = np.asarray(options.progress_betas, dtype=np.float64)
+            between_causal_beta: float | None = float(betas_table[buckets].mean())
+        else:
+            between_causal_beta = None
+
+        chosen_adv = all_adv[all_choices]
+        if chosen_adv.size:
+            mean_abs_advantage: float | None = float(np.abs(chosen_adv).mean())
+            nonzero_advantage_fraction: float | None = float(np.count_nonzero(chosen_adv) / chosen_adv.size)
+        else:
+            mean_abs_advantage = None
+            nonzero_advantage_fraction = None
+
+        self.round_stats = _RoundCriticStats(
+            combat_count=combat_count,
+            between_count=between_count,
+            critic_decisions=total_n,
+            rel_scales=rel_scales,
+            head_scales=(head_scales_list[0], head_scales_list[1], head_scales_list[2]),
+            all_y_centered_sq=_centered_sq(all_terminal_y),
+            combat_y_centered_sq=_centered_sq(all_terminal_y[all_in_combat]),
+            between_y_centered_sq=_centered_sq(all_terminal_y[~all_in_combat]),
+            q_counts=(q_counts_list[0], q_counts_list[1], q_counts_list[2]),
+            q_centered_sq=(q_centered_list[0], q_centered_list[1], q_centered_list[2]),
+            q_mc_counts=(mc_total[0], mc_total[1], mc_total[2]),
+            q_mc_centered_sq=(q_mc_centered_list[0], q_mc_centered_list[1], q_mc_centered_list[2]),
+            between_causal_beta=between_causal_beta,
+            mean_abs_advantage=mean_abs_advantage,
+            nonzero_advantage_fraction=nonzero_advantage_fraction,
+        )
 
 
 def _prefetch_critic(
@@ -365,6 +551,7 @@ def _frozen_credit(
     *, debug_validation: bool, device: torch.device, visible_round: VisibleRound | None,
     calibrator: MemoryCalibrator | None, executor: ThreadPoolExecutor | None,
     cached_credit: _RoundCredit | None = None,
+    on_phase_a_started: Callable[[], None] | None = None,
 ) -> _RoundCredit:
     """Phase A. Gather compact frozen Critic predictions before any backward."""
     if cached_credit is not None:
@@ -414,6 +601,8 @@ def _frozen_credit(
                         retries_delta=memory_alloc_retries() - retries, total_vram_bytes=total_vram,
                         device_used_bytes=memory_device_used(),
                     )
+                if idx == 0 and on_phase_a_started is not None:
+                    on_phase_a_started()
     finally:
         if prepared_futures is not None:
             for fut in prepared_futures:
@@ -457,6 +646,7 @@ def _differentiate_device_batch(
     reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool = False,
     advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales, device: torch.device,
     prepared_batch: PreparedTrainingBatch | None = None,
+    batch_index: int | None = None,
 ) -> tuple[bool, float | None]:
     """Phase B. All heads consume the same scene graph and contribute to one backward."""
     blocks = batch.blocks
@@ -479,6 +669,7 @@ def _differentiate_device_batch(
                 raise RLOOError("Invalid joint Critic logits shape")
             value_loss, stats = _critic_value_report(
                 blocks, logits, options, head_scales, rel_scales, credit,
+                batch_index=batch_index,
             )
             reports.critic.append(stats)
             total = total + value_loss
@@ -644,21 +835,27 @@ def _compute_update(
         if has_visible_rows:
             assert visible_round is not None
             visible_round.wait()
-        if device.type == "cuda" and has_visible_rows and executor is not None and batches and not reusing_prepared:
-            from autospire.engine.native import load_native_extension
 
-            load_native_extension()
-            upfront = min(prefetch_depth, len(batches))
-            for idx in range(upfront):
-                upcoming = batches[idx]
-                pending_futures.append(
-                    executor.submit(model.prepare_training_batch, upcoming.requests, critic_inputs=upcoming.private),
-                )
-            next_prefetch = upfront
+        def _prefetch_phase_b() -> None:
+            nonlocal next_prefetch
+            if next_prefetch == 0 and executor is not None and batches and not reusing_prepared:
+                if device.type == "cuda":
+                    from autospire.engine.native import load_native_extension
+
+                    load_native_extension()
+                upfront = min(prefetch_depth, len(batches))
+                for idx in range(upfront):
+                    upcoming = batches[idx]
+                    pending_futures.append(
+                        executor.submit(model.prepare_training_batch, upcoming.requests, critic_inputs=upcoming.private),
+                    )
+                next_prefetch = upfront
+
         credit = _frozen_credit(
             model, memory_plan, options, debug_validation=debug_validation, device=device,
             visible_round=visible_round, calibrator=calibrator, executor=executor,
             cached_credit=cached_credit,
+            on_phase_a_started=_prefetch_phase_b,
         )
         advantages_by_episode = build_policy_advantages(episodes, credit.advantages, options)
         policy_scales = compute_policy_scales(episodes, options)
@@ -666,49 +863,12 @@ def _compute_update(
             assert visible_round is not None
             visible_round.release()
 
-        combat_y_targets: list[float] = []
-        between_y_targets: list[float] = []
-        q_targets: tuple[list[float], list[float], list[float]] = ([], [], [])
-        q_mc_outcomes: tuple[list[float], list[float], list[float]] = ([], [], [])
-        q_combat_counts = [0, 0, 0]
-        q_between_counts = [0, 0, 0]
-        for episode in episodes:
-            if (data := episode.critic) is None:
-                continue
-            ep_targets = credit.macro_targets[episode.index]
-            ep_masks = credit.macro_masks[episode.index]
-            for pos, step in enumerate(data.credit):
-                (combat_y_targets if step.in_combat else between_y_targets).append(data.terminal_y)
-                msk = ep_masks[pos]
-                tgt = ep_targets[pos]
-                for h in range(3):
-                    if msk[h]:
-                        q_targets[h].append(tgt[h])
-                        if step.act == h:
-                            q_mc_outcomes[h].append(float(data.boss_cleared[h]))
-                        if step.in_combat:
-                            q_combat_counts[h] += 1
-                        else:
-                            q_between_counts[h] += 1
-        combat_count, between_count = len(combat_y_targets), len(between_y_targets)
-        critic_decisions = combat_count + between_count
-        critic_scale = 1 / critic_decisions if critic_decisions else 0.0
-        rel_scales = (
-            (0.5 / combat_count, 0.5 / between_count)
-            if (combat_count and between_count)
-            else (critic_scale, critic_scale)
-        )
-        head_scales_list: list[tuple[float, float]] = []
-        for h in range(3):
-            ch, bh = q_combat_counts[h], q_between_counts[h]
-            tot = ch + bh
-            if ch and bh:
-                head_scales_list.append((0.5 / ch, 0.5 / bh))
-            elif tot:
-                head_scales_list.append((1.0 / tot, 1.0 / tot))
-            else:
-                head_scales_list.append((0.0, 0.0))
-        head_scales = (head_scales_list[0], head_scales_list[1], head_scales_list[2])
+        round_stats = credit.round_stats if credit.round_stats is not None else _empty_round_stats()
+        combat_count = round_stats.combat_count
+        between_count = round_stats.between_count
+        critic_decisions = round_stats.critic_decisions
+        rel_scales = round_stats.rel_scales
+        head_scales = round_stats.head_scales
 
         for index, batch in enumerate(batches):
             prepared_batch: PreparedTrainingBatch | None = None
@@ -750,6 +910,7 @@ def _compute_update(
                 reports=reports, debug_validation=debug_validation,
                 audit_behavior=audit_behavior, off_policy=off_policy, advantages_by_episode=advantages_by_episode,
                 policy_scales=policy_scales, device=device, prepared_batch=prepared_batch,
+                batch_index=index,
             )
             if sample_actor and calibrator is not None:
                 calibrator.observe(
@@ -824,21 +985,16 @@ def _compute_update(
                 diff_grad_eff = pcgrad_summed[3] / active_batches
 
     value_loss = q1_loss + q2_loss + q3_loss + options.critic_relative_loss_weight * rel_loss
-    explained_variance = critic_explained_variance(
-        (combat_y_targets, between_y_targets), critic_decisions, combat_v_sq + between_v_sq, combat_v_res + between_v_res,
+    explained_variance = _ev_from_moments(
+        round_stats.all_y_centered_sq, critic_decisions, combat_v_sq + between_v_sq, combat_v_res + between_v_res,
     )
     objective_value = checked_objective(options, policy_loss, difference_loss, value_loss)
 
     has_grads = has_signal_grad and any(p.grad is not None for p in model.parameters())
-    advantages = tuple(
-        weights[i] for e in episodes if (weights := credit.advantages.get(e.index)) is not None
-        for i, choice in enumerate(e.choices) if choice
-    )
-    between_betas = [
-        between_combat_beta_for_score(e.critic.credit[i].score_before, options.progress_betas)
-        for e in episodes if e.critic is not None
-        for i, choice in enumerate(e.choices) if choice and not e.critic.credit[i].in_combat
-    ]
+    q_counts = round_stats.q_counts
+    q_csq = round_stats.q_centered_sq
+    q_mc_counts = round_stats.q_mc_counts
+    q_mc_csq = round_stats.q_mc_centered_sq
     return RLOOMetrics(
         objective_value, policy_loss, difference_loss, max_error, len(groups), tied_groups, policy_decisions,
         reports.policy_objective_decisions, difference_decisions, difference_decisions - reports.policy_and_difference,
@@ -848,25 +1004,25 @@ def _compute_update(
         critic_explained_variance=explained_variance,
         critic_decisions=critic_decisions,
         critic_combat_value_loss=combat_bce_sum / combat_count if combat_count else None,
-        critic_combat_explained_variance=critic_explained_variance(
-            (combat_y_targets,), combat_count, combat_v_sq, combat_v_res,
+        critic_combat_explained_variance=_ev_from_moments(
+            round_stats.combat_y_centered_sq, combat_count, combat_v_sq, combat_v_res,
         ),
         critic_combat_decisions=combat_count,
         critic_between_combat_value_loss=between_bce_sum / between_count if between_count else None,
-        critic_between_combat_explained_variance=critic_explained_variance(
-            (between_y_targets,), between_count, between_v_sq, between_v_res,
+        critic_between_combat_explained_variance=_ev_from_moments(
+            round_stats.between_y_centered_sq, between_count, between_v_sq, between_v_res,
         ),
         critic_between_combat_decisions=between_count,
-        critic_q1_loss=q1_loss if q_targets[0] else None,
-        critic_q2_loss=q2_loss if q_targets[1] else None,
-        critic_q3_loss=q3_loss if q_targets[2] else None,
+        critic_q1_loss=q1_loss if q_counts[0] else None,
+        critic_q2_loss=q2_loss if q_counts[1] else None,
+        critic_q3_loss=q3_loss if q_counts[2] else None,
         critic_rel_loss=rel_loss if critic_decisions else None,
-        critic_q1_ev=critic_explained_variance((q_targets[0],), len(q_targets[0]), q1_sq, q1_res),
-        critic_q2_ev=critic_explained_variance((q_targets[1],), len(q_targets[1]), q2_sq, q2_res),
-        critic_q3_ev=critic_explained_variance((q_targets[2],), len(q_targets[2]), q3_sq, q3_res),
-        critic_q1_mc_ev=critic_explained_variance((q_mc_outcomes[0],), len(q_mc_outcomes[0]), q1_mc_sq, q1_mc_res),
-        critic_q2_mc_ev=critic_explained_variance((q_mc_outcomes[1],), len(q_mc_outcomes[1]), q2_mc_sq, q2_mc_res),
-        critic_q3_mc_ev=critic_explained_variance((q_mc_outcomes[2],), len(q_mc_outcomes[2]), q3_mc_sq, q3_mc_res),
+        critic_q1_ev=_ev_from_moments(q_csq[0], q_counts[0], q1_sq, q1_res),
+        critic_q2_ev=_ev_from_moments(q_csq[1], q_counts[1], q2_sq, q2_res),
+        critic_q3_ev=_ev_from_moments(q_csq[2], q_counts[2], q3_sq, q3_res),
+        critic_q1_mc_ev=_ev_from_moments(q_mc_csq[0], q_mc_counts[0], q1_mc_sq, q1_mc_res),
+        critic_q2_mc_ev=_ev_from_moments(q_mc_csq[1], q_mc_counts[1], q2_mc_sq, q2_mc_res),
+        critic_q3_mc_ev=_ev_from_moments(q_mc_csq[2], q_mc_counts[2], q3_mc_sq, q3_mc_res),
         critic_device_batch_count=len(reports.critic),
         difference_grad_cos=diff_grad_cos,
         difference_grad_conflict_fraction=diff_grad_conflict,
@@ -874,7 +1030,7 @@ def _compute_update(
         difference_grad_effective_ratio=diff_grad_eff,
         effective_difference_weight=options.difference_weight,
         effective_critic_lambda=options.critic_lambda,
-        between_causal_beta=fsum(between_betas) / len(between_betas) if between_betas else None,
+        between_causal_beta=round_stats.between_causal_beta,
         combat_entropy=combat_ent_sum / combat_choice_sum if combat_choice_sum > 0 else None,
         between_combat_entropy=between_ent_sum / between_choice_sum if between_choice_sum > 0 else None,
         combat_normalized_entropy=combat_norm_ent_sum / combat_norm_count if combat_norm_count > 0 else None,
@@ -888,8 +1044,8 @@ def _compute_update(
         approx_kl=approx_kl_sum / ppo_choice_sum if ppo_choice_sum > 0 else None,
         clip_fraction=clipped_sum / ppo_choice_sum if ppo_choice_sum > 0 else None,
         credit_diagnostics=credit.diagnostics.summary(),
-        mean_abs_advantage=fsum(map(abs, advantages)) / len(advantages) if advantages else None,
-        nonzero_advantage_fraction=sum(value != 0 for value in advantages) / len(advantages) if advantages else None,
+        mean_abs_advantage=round_stats.mean_abs_advantage,
+        nonzero_advantage_fraction=round_stats.nonzero_advantage_fraction,
     ), has_grads, credit
 
 
@@ -1044,6 +1200,8 @@ def train_rloo(
             if options.difference_enabled:
                 model.advance_scene_ema(options.scene_encoder_ema_decay)
     finally:
+        if cached_credit is not None:
+            cached_credit.batch_report_cache.clear()
         if cached_prepared is not None:
             cached_prepared.clear()
         if scoped_pool is not None:

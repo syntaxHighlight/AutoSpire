@@ -4,10 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from operator import attrgetter
 
+import numpy as np
 import torch
+from numpy.typing import NDArray
 
 from autospire.json_types import JSONObject
+
+_PROGRESS_EDGES = np.array((0.05, 0.15, 0.50), dtype=np.float64)
+_GET_SCORE = attrgetter("score_before")
+_GET_IN_COMBAT = attrgetter("in_combat")
+_GET_BATTLE = attrgetter("battle")
+_GET_ACT = attrgetter("act")
+_GET_ACT_FLOOR_FRACTION = attrgetter("act_floor_fraction")
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,6 +29,29 @@ class CriticCreditStep:
     act: int = 0
     act_floor_fraction: float = 0.0
     decisions_so_far: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class CreditStepArrays:
+    """Columnar NumPy view of an episode's CriticCreditStep sequence."""
+
+    score_before: NDArray[np.float64]
+    in_combat: NDArray[np.bool_]
+    battle: NDArray[np.int64]
+    act: NDArray[np.int64]
+    act_floor_fraction: NDArray[np.float64]
+
+
+def extract_credit_step_arrays(steps: Sequence[CriticCreditStep]) -> CreditStepArrays:
+    """Extract columnar NumPy arrays from a sequence of CriticCreditStep records."""
+    count = len(steps)
+    return CreditStepArrays(
+        score_before=np.fromiter(map(_GET_SCORE, steps), dtype=np.float64, count=count),
+        in_combat=np.fromiter(map(_GET_IN_COMBAT, steps), dtype=np.bool_, count=count),
+        battle=np.fromiter(map(_GET_BATTLE, steps), dtype=np.int64, count=count),
+        act=np.fromiter(map(_GET_ACT, steps), dtype=np.int64, count=count),
+        act_floor_fraction=np.fromiter(map(_GET_ACT_FLOOR_FRACTION, steps), dtype=np.float64, count=count),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +188,23 @@ def conditional_to_marginal(
     return (p1, p2, p3)
 
 
+def conditional_to_marginal_numpy(
+    q_probs: NDArray[np.floating],
+    acts: NDArray[np.integer],
+) -> NDArray[np.float64]:
+    """Vectorized NumPy conversion from conditional (..., 3) probs to monotonic marginals."""
+    q = np.asarray(q_probs, dtype=np.float64)
+    a = np.asarray(acts)
+    p = np.empty(q.shape, dtype=np.float64)
+    p1 = np.where(a >= 1, 1.0, q[..., 0])
+    p2 = np.where(a >= 2, 1.0, p1 * q[..., 1])
+    p3 = p2 * q[..., 2]
+    p[..., 0] = p1
+    p[..., 1] = p2
+    p[..., 2] = p3
+    return p
+
+
 def conditional_to_marginal_torch(q_probs: torch.Tensor, acts: torch.Tensor) -> torch.Tensor:
     """Vectorized, differentiable conversion from conditional (..., 3) probs to marginals."""
     q1 = q_probs[..., 0]
@@ -183,6 +233,29 @@ def state_value(
     u = weights.floor
     boss_term = w[0] * p[0] + w[1] * p[1] + w[2] * p[2]
     floor_term = u[0] * f_est[0] + u[1] * f_est[1] + u[2] * f_est[2]
+    den = 1.0 + weights.floor_scale * (u[0] + u[1] + u[2])
+    return (boss_term + weights.floor_scale * floor_term) / den
+
+
+def state_value_numpy(
+    q_probs: NDArray[np.floating],
+    acts: NDArray[np.integer],
+    act_floor_fractions: NDArray[np.floating],
+    weights: ValueWeights,
+) -> NDArray[np.float64]:
+    """Vectorized NumPy state value matching conditional_to_marginal + state_value."""
+    p = conditional_to_marginal_numpy(q_probs, acts)
+    a = np.asarray(acts)
+    frac = np.asarray(act_floor_fractions, dtype=np.float64)
+    p0, p1, p2 = p[..., 0], p[..., 1], p[..., 2]
+    one_minus_frac = 1.0 - frac
+    f0 = np.where(a > 0, 1.0, np.where(a == 0, frac + one_minus_frac * p0, p0))
+    f1 = np.where(a > 1, 1.0, np.where(a == 1, frac + one_minus_frac * p1, p1))
+    f2 = np.where(a > 2, 1.0, np.where(a == 2, frac + one_minus_frac * p2, p2))
+    w = weights.boss
+    u = weights.floor
+    boss_term = w[0] * p0 + w[1] * p1 + w[2] * p2
+    floor_term = u[0] * f0 + u[1] * f1 + u[2] * f2
     den = 1.0 + weights.floor_scale * (u[0] + u[1] + u[2])
     return (boss_term + weights.floor_scale * floor_term) / den
 
@@ -279,6 +352,65 @@ def macro_step_gae_targets(
     return targets, masks
 
 
+def macro_step_gae_targets_numpy(
+    acts: NDArray[np.integer],
+    in_combat: NDArray[np.bool_],
+    q_frozen: NDArray[np.floating],
+    boss_cleared: tuple[bool, bool, bool],
+    *,
+    critic_lambda: float = 0.92,
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """Vectorized NumPy macro-step TD(lambda) targets and per-head active masks."""
+    count = int(acts.shape[0])
+    if q_frozen.ndim != 2 or q_frozen.shape != (count, 3):
+        raise ValueError("Expected one frozen Critic prediction tuple per settled step")
+    if in_combat.shape != (count,):
+        raise ValueError("Expected in_combat mask to match settled step count")
+    if count == 0:
+        return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.bool_)
+
+    masks = np.empty((count, 3), dtype=np.bool_)
+    masks[:, 0] = acts == 0
+    masks[:, 1] = (acts <= 1) & bool(boss_cleared[0])
+    masks[:, 2] = bool(boss_cleared[1])
+
+    targets = np.empty((count, 3), dtype=np.float64)
+    not_combat = ~in_combat
+    q = np.asarray(q_frozen, dtype=np.float64)
+    one_minus_lambda = 1.0 - critic_lambda
+    for head in range(3):
+        outcome = float(boss_cleared[head])
+        if critic_lambda == 1.0:
+            targets[:, head] = outcome
+            continue
+        active_idx = np.flatnonzero(not_combat & masks[:, head])
+        k = int(active_idx.size)
+        if k == 0:
+            targets[:, head] = outcome
+            continue
+        vals = np.empty(k + 1, dtype=np.float64)
+        vals[k] = outcome
+        vals[k - 1] = outcome
+        if k > 1:
+            q_col = q[active_idx, head]
+            next_t = outcome
+            for j in range(k - 2, -1, -1):
+                t = one_minus_lambda * float(q_col[j + 1]) + critic_lambda * next_t
+                if t < 0.0:
+                    t = 0.0
+                elif t > 1.0:
+                    t = 1.0
+                vals[j] = t
+                next_t = t
+        repeats = np.empty(k + 1, dtype=np.intp)
+        repeats[0] = int(active_idx[0]) + 1
+        if k > 1:
+            repeats[1:k] = np.diff(active_idx)
+        repeats[k] = count - 1 - int(active_idx[k - 1])
+        targets[:, head] = np.repeat(vals, repeats)
+    return targets, masks
+
+
 def between_combat_beta_for_score(
     score_before: float,
     progress_betas: tuple[float, float, float, float],
@@ -323,3 +455,58 @@ def policy_advantages_v2(
             beta = between_combat_beta_for_score(step.score_before, progress_betas)
             advantages[i] = (terminal_y - v_frozen[i]) - beta * (mean_other_y - v0)
     return tuple(advantages)
+
+
+def policy_advantages_v2_numpy(
+    score_before: NDArray[np.floating],
+    in_combat: NDArray[np.bool_],
+    battle: NDArray[np.integer],
+    v_frozen: NDArray[np.floating],
+    *,
+    terminal_y: float,
+    rloo_advantage: float,
+    combat_lambda: float = 0.95,
+    progress_betas: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0),
+) -> NDArray[np.float64]:
+    """Vectorized dual-timescale Actor advantages matching policy_advantages_v2."""
+    count = int(score_before.shape[0])
+    if v_frozen.shape != (count,) or in_combat.shape != (count,) or battle.shape != (count,):
+        raise ValueError("Expected one frozen Critic value per settled step")
+    if count == 0:
+        return np.empty(0, dtype=np.float64)
+
+    v = np.asarray(v_frozen, dtype=np.float64)
+    mean_other_y = terminal_y - rloo_advantage
+    v0 = float(v[0])
+
+    betas_table = np.asarray(progress_betas, dtype=np.float64)
+    buckets = np.searchsorted(_PROGRESS_EDGES, score_before, side="right")
+    between_adv = (terminal_y - v) - betas_table[buckets] * (mean_other_y - v0)
+
+    if not bool(in_combat.any()):
+        return between_adv
+
+    next_v = np.empty(count, dtype=np.float64)
+    if count > 1:
+        next_v[:-1] = v[1:]
+    next_v[-1] = terminal_y
+    combat_adv = next_v - v
+
+    if combat_lambda > 0.0 and count > 1:
+        cont = in_combat[:-1] & in_combat[1:] & (battle[:-1] == battle[1:])
+        if bool(cont.any()):
+            w = np.zeros(count, dtype=np.float64)
+            w[:-1] = np.where(cont, combat_lambda, 0.0)
+            stride = 1
+            while stride < count:
+                w_left = w[:-stride]
+                combat_adv[:-stride] = combat_adv[:-stride] + w_left * combat_adv[stride:]
+                w_next = w_left * w[stride:]
+                w[:-stride] = w_next
+                if not bool(w_next.any()):
+                    break
+                stride <<= 1
+
+    if bool(in_combat.all()):
+        return combat_adv
+    return np.where(in_combat, combat_adv, between_adv)

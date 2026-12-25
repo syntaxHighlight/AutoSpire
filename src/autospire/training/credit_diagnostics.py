@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from math import sqrt
 
 import numpy as np
+from numpy.typing import NDArray
 
 from autospire.json_types import JSONObject
 from autospire.training.rloo_math import PreparedEpisode, RLOOStep, explained_variance_from_moments
@@ -110,27 +111,54 @@ class CreditDiagnostics:
         self._between = _Phase()
 
     def add[Step: RLOOStep](
-        self, episode: PreparedEpisode[Step], values: Sequence[float], advantages: Sequence[float],
+        self,
+        episode: PreparedEpisode[Step],
+        values: Sequence[float] | NDArray[np.floating],
+        advantages: Sequence[float] | NDArray[np.floating],
     ) -> None:
         data = episode.critic
         if data is None or not data.credit:
             return
+        n = len(data.credit)
+        self.add_arrays(
+            values=np.asarray(values, dtype=np.float64),
+            advantages=np.asarray(advantages, dtype=np.float64),
+            scores=np.fromiter((step.score_before for step in data.credit), dtype=np.float64, count=n),
+            in_combat=np.fromiter((step.in_combat for step in data.credit), dtype=np.bool_, count=n),
+            choices=np.asarray(episode.choices, dtype=np.bool_),
+            targets=data.terminal_y,
+        )
+
+    def add_arrays(
+        self,
+        *,
+        values: NDArray[np.floating],
+        advantages: NDArray[np.floating],
+        scores: NDArray[np.floating],
+        in_combat: NDArray[np.bool_],
+        choices: NDArray[np.bool_],
+        targets: NDArray[np.floating] | float,
+    ) -> None:
+        n = int(values.size)
+        if n == 0:
+            return
         vals = np.asarray(values, dtype=np.float64)
-        targets = np.full(len(data.credit), data.terminal_y, dtype=np.float64)
         advs = np.asarray(advantages, dtype=np.float64)
-        choices = np.asarray(episode.choices, dtype=np.bool_)
-        scores = np.fromiter((step.score_before for step in data.credit), dtype=np.float64, count=len(data.credit))
-        in_combat = np.fromiter((step.in_combat for step in data.credit), dtype=np.bool_, count=len(data.credit))
+        target_arr = (
+            np.full(n, targets, dtype=np.float64)
+            if isinstance(targets, (int, float))
+            else np.asarray(targets, dtype=np.float64)
+        )
         buckets = np.searchsorted(_PROGRESS_EDGES, scores, side="right")
         for idx, bucket in enumerate(self._progress):
             mask = buckets == idx
-            if mask.any():
-                bucket.add_batch(targets[mask], vals[mask])
-        if in_combat.any():
-            self._combat.add_batch(vals[in_combat], targets[in_combat], choices[in_combat], advs[in_combat])
+            if bool(mask.any()):
+                bucket.add_batch(target_arr[mask], vals[mask])
+        if bool(in_combat.any()):
+            self._combat.add_batch(vals[in_combat], target_arr[in_combat], choices[in_combat], advs[in_combat])
         between = ~in_combat
-        if between.any():
-            self._between.add_batch(vals[between], targets[between], choices[between], advs[between])
+        if bool(between.any()):
+            self._between.add_batch(vals[between], target_arr[between], choices[between], advs[between])
 
     def summary(self) -> JSONObject:
         if not (self._combat.critic_count or self._between.critic_count):

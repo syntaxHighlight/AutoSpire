@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from math import sqrt
 from statistics import mean, pstdev
 
+import numpy as np
 import pytest
 
 from autospire.training.credit_diagnostics import CreditDiagnostics
@@ -103,3 +104,116 @@ def test_combat_gae_terminal_bootstrap_zero_td_under_bayes_optimal_critic() -> N
     for _ in range(8):
         cal.observe("actor", (1000.0, 0.0, 0.0, 0.0), base_bytes=100 << 20, peak_bytes=200 << 20, total_vram_bytes=1000 << 20, device_used_bytes=950 << 20)
     assert cal._pressure_cooldown == 0
+
+
+def test_credit_diagnostics_add_arrays_matches_episode_add() -> None:
+    rng = np.random.default_rng(7)
+    ep_specs = [
+        (
+            (
+                CriticCreditStep(0.01, False),
+                CriticCreditStep(0.08, True),
+                CriticCreditStep(0.25, True),
+                CriticCreditStep(0.65, False),
+            ),
+            (True, False, True, True),
+            0.85,
+        ),
+        (
+            (
+                CriticCreditStep(0.02, True),
+                CriticCreditStep(0.14, False),
+                CriticCreditStep(0.49, True),
+                CriticCreditStep(0.75, True),
+            ),
+            (True, True, False, True),
+            0.35,
+        ),
+        (
+            (
+                CriticCreditStep(0.04, False),
+                CriticCreditStep(0.50, False),
+            ),
+            (False, True),
+            0.60,
+        ),
+    ]
+
+    scalar_diag = CreditDiagnostics()
+    per_ep_array_diag = CreditDiagnostics()
+    batched_array_diag = CreditDiagnostics()
+
+    all_values: list[np.ndarray] = []
+    all_advs: list[np.ndarray] = []
+    all_scores: list[np.ndarray] = []
+    all_combat: list[np.ndarray] = []
+    all_choices: list[np.ndarray] = []
+    all_targets: list[np.ndarray] = []
+
+    for credit, choices, reward in ep_specs:
+        n = len(credit)
+        vals = rng.uniform(0.1, 0.9, size=n)
+        advs = rng.normal(0.0, 0.3, size=n)
+        ep = _episode(credit, choices, reward)
+        scalar_diag.add(ep, tuple(vals.tolist()), tuple(advs.tolist()))
+
+        scores_arr = np.array([s.score_before for s in credit], dtype=np.float64)
+        combat_arr = np.array([s.in_combat for s in credit], dtype=np.bool_)
+        choices_arr = np.array(choices, dtype=np.bool_)
+        per_ep_array_diag.add_arrays(
+            values=vals, advantages=advs, scores=scores_arr,
+            in_combat=combat_arr, choices=choices_arr, targets=reward,
+        )
+
+        all_values.append(vals)
+        all_advs.append(advs)
+        all_scores.append(scores_arr)
+        all_combat.append(combat_arr)
+        all_choices.append(choices_arr)
+        all_targets.append(np.full(n, reward, dtype=np.float64))
+
+    # Empty add_arrays is a no-op.
+    batched_array_diag.add_arrays(
+        values=np.empty(0, dtype=np.float64),
+        advantages=np.empty(0, dtype=np.float64),
+        scores=np.empty(0, dtype=np.float64),
+        in_combat=np.empty(0, dtype=np.bool_),
+        choices=np.empty(0, dtype=np.bool_),
+        targets=np.empty(0, dtype=np.float64),
+    )
+    assert batched_array_diag.summary() == {}
+
+    batched_array_diag.add_arrays(
+        values=np.concatenate(all_values),
+        advantages=np.concatenate(all_advs),
+        scores=np.concatenate(all_scores),
+        in_combat=np.concatenate(all_combat),
+        choices=np.concatenate(all_choices),
+        targets=np.concatenate(all_targets),
+    )
+
+    ref = scalar_diag.summary()
+    for candidate in (per_ep_array_diag.summary(), batched_array_diag.summary()):
+        for phase in ("combat", "between_combat"):
+            ref_phase = ref[phase]
+            cand_phase = candidate[phase]
+            assert isinstance(ref_phase, dict) and isinstance(cand_phase, dict)
+            for key, expected in ref_phase.items():
+                actual = cand_phase[key]
+                if isinstance(expected, float):
+                    assert actual == pytest.approx(expected, abs=1e-12)
+                else:
+                    assert actual == expected
+        ref_prog = ref["by_progress"]
+        cand_prog = candidate["by_progress"]
+        assert isinstance(ref_prog, dict) and isinstance(cand_prog, dict)
+        for bucket, ref_bucket in ref_prog.items():
+            cand_bucket = cand_prog[bucket]
+            assert isinstance(ref_bucket, dict) and isinstance(cand_bucket, dict)
+            assert cand_bucket["critic_count"] == ref_bucket["critic_count"]
+            if ref_bucket["critic_explained_variance"] is None:
+                assert cand_bucket["critic_explained_variance"] is None
+            else:
+                assert cand_bucket["critic_explained_variance"] == pytest.approx(
+                    ref_bucket["critic_explained_variance"], abs=1e-12,
+                )

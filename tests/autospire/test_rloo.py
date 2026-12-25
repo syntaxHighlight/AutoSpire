@@ -11,8 +11,9 @@ from autospire.json_types import JSONObject
 from autospire.recipes import RecipeAction, RecipeRoutes
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.recipe_policy import RecipePolicy
+from autospire.training import rloo
 from autospire.training._support import memory_active
-from autospire.training.critic_credit import CriticCreditStep, policy_advantages_v2
+from autospire.training.critic_credit import CriticCreditStep, between_combat_beta_for_score, policy_advantages_v2
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
 from autospire.training.rloo import (
     RLOOBehaviorAuditError,
@@ -25,7 +26,7 @@ from autospire.training.rloo import (
     group_advantages,
     train_rloo,
 )
-from autospire.training.rloo_math import explained_variance_from_moments
+from autospire.training.rloo_math import critic_explained_variance, explained_variance_from_moments
 
 _LARGE_BUDGET = 128 << 20
 
@@ -374,3 +375,126 @@ def test_critic_mc_ev_is_in_act_and_invariant_to_bootstrap_lambda() -> None:
     assert payload["critic_q1_mc_ev"] == m_high.critic_q1_mc_ev
     assert payload["critic_q2_mc_ev"] == m_high.critic_q2_mc_ev
     assert payload["critic_q3_mc_ev"] == m_high.critic_q3_mc_ev
+
+
+def test_critic_value_report_caches_host_metadata_across_ppo_epochs_and_matches_uncached() -> None:
+    model_cached = _tiny_model(seed=29)
+    opt_cached = _tiny_optimizer(model_cached, lr=0.01)
+    group_cached = _make_group(model_cached, (0.9, 0.2), actions=((0, 1), (1, 0)), in_combat=(True, False))
+
+    model_uncached = _tiny_model(seed=29)
+    opt_uncached = _tiny_optimizer(model_uncached, lr=0.01)
+    group_uncached = _make_group(model_uncached, (0.9, 0.2), actions=((0, 1), (1, 0)), in_combat=(True, False))
+
+    options = RLOOOptions(ppo_epochs=2, target_kl=None)
+
+    build_calls = 0
+    real_build = rloo._build_critic_report_host
+
+    def counting_build(*args, **kwargs):
+        nonlocal build_calls
+        build_calls += 1
+        return real_build(*args, **kwargs)
+
+    with patch.object(rloo, "_build_critic_report_host", side_effect=counting_build):
+        metrics_cached = train_rloo(
+            model_cached, opt_cached, (group_cached,), options=options,
+            training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        )
+
+    assert metrics_cached.optimizer_steps_performed == 2
+    # Epoch 1 populates the cache once per device batch; Epoch 2 reuses it with zero rebuilds.
+    assert build_calls == metrics_cached.device_batch_count
+
+    # Compare against an uncached _critic_value_report path (batch_index=None).
+    real_report = rloo._critic_value_report
+
+    def uncached_report(*args, **kwargs):
+        kwargs["batch_index"] = None
+        return real_report(*args, **kwargs)
+
+    with patch.object(rloo, "_critic_value_report", side_effect=uncached_report):
+        metrics_uncached = train_rloo(
+            model_uncached, opt_uncached, (group_uncached,), options=options,
+            training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        )
+
+    assert metrics_cached.loss == pytest.approx(metrics_uncached.loss, abs=1e-7)
+    assert metrics_cached.critic_value_loss == pytest.approx(metrics_uncached.critic_value_loss, abs=1e-7)
+    assert metrics_cached.critic_q1_ev == pytest.approx(metrics_uncached.critic_q1_ev, abs=1e-7)
+    assert metrics_cached.between_causal_beta == pytest.approx(metrics_uncached.between_causal_beta, abs=1e-12)
+    assert metrics_cached.mean_abs_advantage == pytest.approx(metrics_uncached.mean_abs_advantage, abs=1e-12)
+    for (n1, p1), (n2, p2) in zip(model_cached.named_parameters(), model_uncached.named_parameters(), strict=True):
+        assert n1 == n2
+        assert torch.equal(p1, p2)
+
+
+def test_round_credit_vectorized_stats_and_noncontiguous_report_host() -> None:
+    model = _tiny_model(seed=53)
+    routes = RecipeRoutes((
+        RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()),
+    ))
+    frame = _decode(_rows(1, 2), routes)
+    prepared = model.prepare_decision(frame)
+    private = CriticInputs(frame.revision, None, None, None, None, None)
+    step_choice = _self_step(frame, 0, pairs=((0, 0),), prepared=prepared)
+    credit_steps = (
+        CriticCreditStep(0.02, False, battle=0, act=0, act_floor_fraction=0.1),
+        CriticCreditStep(0.10, True, battle=1, act=0, act_floor_fraction=0.3),
+        CriticCreditStep(0.30, False, battle=1, act=1, act_floor_fraction=0.5),
+        CriticCreditStep(0.60, True, battle=2, act=2, act_floor_fraction=0.8),
+    )
+    steps = (step_choice,) * 4
+    with torch.no_grad():
+        logps = tuple(model.training_batch_losses(((steps, (0, 1, 2, 3), (True,) * 4, False),)).log_probs.cpu().tolist())
+    group = (
+        Rollout(steps, 0.9, logps, critic_inputs=(private,) * 4, critic_credit=credit_steps, boss_cleared=(True, True, True)),
+        Rollout(steps, 0.2, logps, critic_inputs=(private,) * 4, critic_credit=credit_steps, boss_cleared=(True, False, False)),
+    )
+    options = RLOOOptions(progress_betas=(1.0, 0.75, 0.5, 0.25), critic_lambda=0.8, combat_lambda=0.9)
+    episodes, _, _ = rloo._prepare((group,), (), options, debug_validation=False)
+    plan = rloo._plan_recipe_update(
+        model, episodes, memory=model.training_memory(0, 0), budget_bytes=memory_active() + _LARGE_BUDGET, optimizer_peak_bytes=0,
+    )
+    q_probs = torch.tensor(
+        [
+            [0.8, 0.7, 0.6], [0.75, 0.65, 0.55], [0.85, 0.72, 0.62], [0.9, 0.8, 0.7],
+            [0.4, 0.3, 0.2], [0.35, 0.25, 0.15], [0.45, 0.32, 0.22], [0.5, 0.4, 0.3],
+        ],
+        dtype=torch.float32,
+    )
+    credit = rloo._RoundCredit()
+    credit.add(plan.episodes, q_probs, options)
+    stats = credit.round_stats
+    assert stats is not None
+
+    # Compare vectorized round_stats EV moments against scalar critic_explained_variance.
+    combat_y = [e.critic.terminal_y for e in episodes if e.critic is not None for s in e.critic.credit if s.in_combat]
+    between_y = [e.critic.terminal_y for e in episodes if e.critic is not None for s in e.critic.credit if not s.in_combat]
+    assert stats.combat_count == len(combat_y)
+    assert stats.between_count == len(between_y)
+    assert rloo._ev_from_moments(stats.all_y_centered_sq, stats.critic_decisions, 0.4, 0.1) == pytest.approx(
+        critic_explained_variance((combat_y, between_y), stats.critic_decisions, 0.4, 0.1), abs=1e-12,
+    )
+    assert rloo._ev_from_moments(stats.combat_y_centered_sq, stats.combat_count, 0.2, 0.05) == pytest.approx(
+        critic_explained_variance((combat_y,), stats.combat_count, 0.2, 0.05), abs=1e-12,
+    )
+    assert rloo._ev_from_moments(stats.between_y_centered_sq, stats.between_count, 0.2, 0.05) == pytest.approx(
+        critic_explained_variance((between_y,), stats.between_count, 0.2, 0.05), abs=1e-12,
+    )
+
+    ref_betas = [
+        between_combat_beta_for_score(e.critic.credit[i].score_before, options.progress_betas)
+        for e in episodes if e.critic is not None
+        for i, c in enumerate(e.choices) if c and not e.critic.credit[i].in_combat
+    ]
+    assert stats.between_causal_beta == pytest.approx(sum(ref_betas) / len(ref_betas), abs=1e-12)
+
+    # Verify non-contiguous block.positions path in _build_critic_report_host.
+    from dataclasses import replace as dc_replace
+
+    noncontig_block = dc_replace(plan.episodes[0], positions=(3, 0, 2))
+    mat_nc, acts_nc, _ = rloo._build_critic_report_host((noncontig_block,), credit)
+    mat_full, acts_full, _ = rloo._build_critic_report_host((plan.episodes[0],), credit)
+    assert acts_nc.tolist() == [acts_full[3], acts_full[0], acts_full[2]]
+    assert torch.equal(torch.from_numpy(mat_nc), torch.from_numpy(mat_full[[3, 0, 2]]))

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import numpy as np
 import pytest
 import torch
 
@@ -10,10 +11,15 @@ from autospire.training.critic_credit import (
     ValueWeights,
     adaptive_value_weights,
     conditional_to_marginal,
+    conditional_to_marginal_numpy,
     conditional_to_marginal_torch,
+    extract_credit_step_arrays,
     macro_step_gae_targets,
+    macro_step_gae_targets_numpy,
     policy_advantages_v2,
+    policy_advantages_v2_numpy,
     state_value,
+    state_value_numpy,
     state_value_torch,
     terminal_return,
 )
@@ -203,3 +209,101 @@ def test_policy_advantages_v2_degeneration_and_combat_gae() -> None:
     assert policy_advantages_v2((), (), terminal_y=0.0, rloo_advantage=0.0) == ()
     with pytest.raises(ValueError, match="one frozen Critic value"):
         policy_advantages_v2((CriticCreditStep(0.0, False),), (), terminal_y=0.5, rloo_advantage=0.1)
+
+
+@pytest.mark.parametrize("critic_lambda", [0.0, 0.5, 0.92, 1.0])
+@pytest.mark.parametrize("combat_lambda", [0.0, 0.5, 0.95, 1.0])
+def test_numpy_credit_functions_match_scalar_reference_strictly(
+    critic_lambda: float, combat_lambda: float,
+) -> None:
+    rng = np.random.default_rng(1234)
+    weights = adaptive_value_weights(0.25, 0.15, 0.05)
+    progress_betas = (1.0, 0.75, 0.4, 0.1)
+
+    scenarios: list[tuple[tuple[CriticCreditStep, ...], tuple[bool, bool, bool]]] = [
+        # Empty episode
+        ((), (False, False, False)),
+        # Single combat step
+        ((CriticCreditStep(0.02, True, battle=1, act=0, act_floor_fraction=0.1),), (True, False, False)),
+        # Single non-combat step
+        ((CriticCreditStep(0.6, False, battle=0, act=2, act_floor_fraction=0.8),), (True, True, True)),
+        # Adjacent distinct battles + mixed acts + long single combat (256 steps)
+        (
+            tuple(
+                CriticCreditStep(
+                    score_before=float(s),
+                    in_combat=bool(c),
+                    battle=int(b),
+                    act=int(a),
+                    act_floor_fraction=float(f),
+                )
+                for s, c, b, a, f in zip(
+                    np.linspace(0.0, 0.95, 320),
+                    [False, True, True, True, True, False, True, False] * 8 + [True] * 256,
+                    [0, 1, 1, 2, 2, 2, 3, 3] * 8 + [99] * 256,
+                    np.sort(rng.integers(0, 3, size=320)),
+                    rng.random(320),
+                    strict=True,
+                )
+            ),
+            (True, True, False),
+        ),
+        # Pure non-combat across all 3 acts
+        (
+            tuple(
+                CriticCreditStep(float(i) / 30.0, False, battle=0, act=i // 10, act_floor_fraction=(i % 10) / 10.0)
+                for i in range(30)
+            ),
+            (True, False, False),
+        ),
+    ]
+
+    for steps, boss_cleared in scenarios:
+        n = len(steps)
+        q_arr = rng.uniform(0.01, 0.99, size=(n, 3)).astype(np.float64)
+        q_tuples = tuple((float(row[0]), float(row[1]), float(row[2])) for row in q_arr)
+        arr = extract_credit_step_arrays(steps)
+
+        # 1. conditional_to_marginal_numpy
+        p_np = conditional_to_marginal_numpy(q_arr, arr.act)
+        p_ref = np.array(
+            [conditional_to_marginal(q[0], q[1], q[2], s.act) for q, s in zip(q_tuples, steps, strict=True)],
+            dtype=np.float64,
+        ).reshape((n, 3))
+        assert np.allclose(p_np, p_ref, rtol=0.0, atol=1e-15)
+
+        # 2. state_value_numpy
+        v_np = state_value_numpy(q_arr, arr.act, arr.act_floor_fraction, weights)
+        v_ref = tuple(
+            state_value(conditional_to_marginal(q[0], q[1], q[2], s.act), s.act, s.act_floor_fraction, weights)
+            for q, s in zip(q_tuples, steps, strict=True)
+        )
+        assert np.allclose(v_np, np.asarray(v_ref, dtype=np.float64), rtol=0.0, atol=1e-15)
+
+        # 3. macro_step_gae_targets_numpy
+        t_np, m_np = macro_step_gae_targets_numpy(
+            arr.act, arr.in_combat, q_arr, boss_cleared, critic_lambda=critic_lambda,
+        )
+        t_ref, m_ref = macro_step_gae_targets(steps, q_tuples, boss_cleared, critic_lambda=critic_lambda)
+        assert np.allclose(t_np, np.asarray(t_ref, dtype=np.float64).reshape((n, 3)), rtol=0.0, atol=1e-14)
+        assert np.array_equal(m_np, np.asarray(m_ref, dtype=np.bool_).reshape((n, 3)))
+
+        # 4. policy_advantages_v2_numpy
+        adv_np = policy_advantages_v2_numpy(
+            arr.score_before, arr.in_combat, arr.battle, v_np,
+            terminal_y=0.73, rloo_advantage=-0.14, combat_lambda=combat_lambda, progress_betas=progress_betas,
+        )
+        adv_ref = policy_advantages_v2(
+            steps, v_ref,
+            terminal_y=0.73, rloo_advantage=-0.14, combat_lambda=combat_lambda, progress_betas=progress_betas,
+        )
+        assert np.allclose(adv_np, np.asarray(adv_ref, dtype=np.float64), rtol=0.0, atol=1e-12)
+
+    with pytest.raises(ValueError, match="one frozen Critic prediction"):
+        macro_step_gae_targets_numpy(
+            np.array([0], dtype=np.int64), np.array([False]), np.empty((0, 3)), (False, False, False),
+        )
+    with pytest.raises(ValueError, match="one frozen Critic value"):
+        policy_advantages_v2_numpy(
+            np.array([0.0]), np.array([False]), np.array([0]), np.empty(0), terminal_y=0.5, rloo_advantage=0.1,
+        )
