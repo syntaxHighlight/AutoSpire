@@ -37,10 +37,18 @@ def _swiglu_kernel(X, Y, DX, M, D: tl.constexpr, ROWS: tl.constexpr, COLS: tl.co
         tl.store(DX + src + D, dy * silu, mask)
 
 
-def _swiglu_config(width: int, *, backward: bool) -> tuple[int, int, int]:
-    # On L4, keep both halves of a 672-wide row in the same CTA. Splitting
-    # the row across three CTAs revisits the same cache lines much later.
+def _swiglu_config(
+    width: int, *, backward: bool, sm_major: int | None = None,
+) -> tuple[int, int, int]:
     if width > 256:
+        if sm_major is not None and sm_major >= 9:
+            # On Hopper/Blackwell (SM90+), tile 4 rows with 128-bit coalesced
+            # column chunks (512 when aligned, else 256) and 4 warps to cut CTA
+            # launch overhead and avoid tail-lane waste on 672/768/1024/1536 widths.
+            cols = 512 if width % 512 == 0 else 256
+            return 4, cols, 4
+        # On L4 (SM89), keep both halves of a 672-wide row in the same CTA. Splitting
+        # the row across three CTAs revisits the same cache lines much later.
         return (1 if backward else 2), 1024, 8
     cols = triton.next_power_of_2(width)
     return 1024 // cols, cols, 4
@@ -51,7 +59,8 @@ def _launch_swiglu(x: torch.Tensor, y: torch.Tensor, dx: torch.Tensor | None) ->
         return
     width = y.shape[-1]
     count = y.numel() // width
-    rows, cols, warps = _swiglu_config(width, backward=dx is not None)
+    sm_major = torch.cuda.get_device_capability(x.device)[0] if x.is_cuda else None
+    rows, cols, warps = _swiglu_config(width, backward=dx is not None, sm_major=sm_major)
     grid = (triton.cdiv(count, rows), triton.cdiv(width, cols))
     _swiglu_kernel[grid](x, y, dx, count, width, rows, cols, num_warps=warps)
 
@@ -744,6 +753,51 @@ class AttentionTile(NamedTuple):
 
 
 _LEARNER_TILE = AttentionTile()
+_SM90_BF16_LEARNER_TILE = AttentionTile(rows=64, columns=64, warps=4, stages=3)
+_SM90_BF16_SHORT_QUERY_TILE = AttentionTile(rows=32, columns=64, warps=4, stages=3)
+
+
+def _learner_attention_tile(
+    device: torch.device,
+    *,
+    dtype: torch.dtype | None = None,
+    head_dim: int | None = None,
+    max_query_len: int | None = None,
+    max_key_len: int | None = None,
+) -> AttentionTile:
+    if device.type != "cuda":
+        return _LEARNER_TILE
+    if dtype is not None and dtype != torch.bfloat16:
+        return _LEARNER_TILE
+    if head_dim is not None and head_dim > 64:
+        return _LEARNER_TILE
+    if torch.cuda.get_device_capability(device)[0] < 9:
+        return _LEARNER_TILE
+    if max_key_len is not None and max_key_len <= 32:
+        return _LEARNER_TILE
+    if max_query_len is not None and max_query_len <= 32:
+        return _SM90_BF16_SHORT_QUERY_TILE
+    return _SM90_BF16_LEARNER_TILE
+
+
+def _max_span_length(starts: tuple[int, ...]) -> int:
+    if len(starts) < 2:
+        return 0
+    return int(np.diff(np.asarray(starts, dtype=np.int32)).max())
+
+
+def _resolve_bound_tile(
+    default_tile: AttentionTile,
+    *,
+    fixed_tile: bool,
+    dtype: torch.dtype,
+    head_dim: int,
+) -> AttentionTile:
+    if fixed_tile or default_tile == _LEARNER_TILE:
+        return default_tile
+    if dtype == torch.bfloat16 and head_dim <= 64:
+        return default_tile
+    return _LEARNER_TILE
 
 
 def _tiled_forward(
@@ -789,11 +843,12 @@ def _tiled_backward(
             BLOCK_D=block_d, IS_FP32=is_fp32,
         )
     if k_scene.numel():
+        dkv_warps = max(tile.warps, 8) if tile.rows >= 64 and tile.columns >= 64 and block_d >= 64 else tile.warps
         _triton_scene_attn_bwd_dkv[(k_scene.numel(), heads)](
             q, k, v, do, lse, delta, dk, dv, q_offsets, k_offsets, k_scene, k_start,
             *strides, *lse.stride(), *dk.stride(), *dv.stride(), sm_scale,
             HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
-            num_warps=tile.warps, num_stages=tile.stages,
+            num_warps=dkv_warps, num_stages=tile.stages,
             BLOCK_D=block_d, IS_FP32=is_fp32,
         )
 
@@ -880,20 +935,47 @@ type NDArray_i32 = np.ndarray[Any, np.dtype[np.int32]]
 
 
 def prepare_tiled_self_attention(
-    starts: tuple[int, ...], *, device: torch.device, tile: AttentionTile = _LEARNER_TILE,
+    starts: tuple[int, ...], *, device: torch.device, tile: AttentionTile | None = None,
 ) -> Callable[[], PackedSelfAttention]:
     """Share offsets and, for square tiles, tile indices across all QKV projections."""
-    indices = (np.asarray(starts, dtype=np.int32), *_build_tile_table(starts, tile.rows))
-    if tile.rows != tile.columns:
-        indices = (*indices, *_build_tile_table(starts, tile.columns))
+    fixed_tile = tile is not None
+    if tile is None:
+        max_len = _max_span_length(starts)
+        default_tile = _learner_attention_tile(device, max_query_len=max_len, max_key_len=max_len)
+    else:
+        default_tile = tile
+    indices: tuple[NDArray_i32, ...] = (np.asarray(starts, dtype=np.int32), *_build_tile_table(starts, default_tile.rows))
+    if default_tile.rows != default_tile.columns:
+        indices = (*indices, *_build_tile_table(starts, default_tile.columns))
 
     def bind() -> PackedSelfAttention:
         parts = pack_indices_to_device(indices, device, dtype=torch.int32)
         offsets, q_scene, q_start = parts[:3]
-        k_scene, k_start = (q_scene, q_start) if tile.rows == tile.columns else parts[3:]
+        k_scene, k_start = (q_scene, q_start) if default_tile.rows == default_tile.columns else parts[3:]
+        bound_tables: dict[AttentionTile, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {
+            default_tile: (q_scene, q_start, k_scene, k_start),
+        }
 
         def attend(qkv: torch.Tensor) -> torch.Tensor:
-            return _TritonSceneAttentionFn.apply(qkv, offsets, q_scene, q_start, k_scene, k_start, starts[-1], tile)
+            active_tile = _resolve_bound_tile(
+                default_tile, fixed_tile=fixed_tile, dtype=qkv.dtype, head_dim=qkv.shape[-1],
+            )
+            tables = bound_tables.get(active_tile)
+            if tables is None:
+                extra: tuple[NDArray_i32, ...] = _build_tile_table(starts, active_tile.rows)
+                if active_tile.rows != active_tile.columns:
+                    extra = (*extra, *_build_tile_table(starts, active_tile.columns))
+                extra_parts = pack_indices_to_device(extra, qkv.device, dtype=torch.int32)
+                aq_scene, aq_start = extra_parts[:2]
+                ak_scene, ak_start = (
+                    (aq_scene, aq_start) if active_tile.rows == active_tile.columns else extra_parts[2:]
+                )
+                tables = (aq_scene, aq_start, ak_scene, ak_start)
+                bound_tables[active_tile] = tables
+            aq_scene, aq_start, ak_scene, ak_start = tables
+            return _TritonSceneAttentionFn.apply(
+                qkv, offsets, aq_scene, aq_start, ak_scene, ak_start, starts[-1], active_tile,
+            )
 
         return attend
 
@@ -902,22 +984,52 @@ def prepare_tiled_self_attention(
 
 def prepare_tiled_attention(
     query_starts: tuple[int, ...], key_starts: tuple[int, ...], *, device: torch.device,
-    tile: AttentionTile = _LEARNER_TILE,
+    tile: AttentionTile | None = None,
 ) -> Callable[[], PackedAttention]:
     """Build host tiles now, deferring transfer to the thread owning the device stream."""
-    shared = query_starts is key_starts and tile.rows == tile.columns
-    indices = (np.asarray(query_starts, dtype=np.int32), *_build_tile_table(query_starts, tile.rows))
+    fixed_tile = tile is not None
+    if tile is None:
+        default_tile = _learner_attention_tile(
+            device, max_query_len=_max_span_length(query_starts), max_key_len=_max_span_length(key_starts),
+        )
+    else:
+        default_tile = tile
+    shared = query_starts is key_starts and default_tile.rows == default_tile.columns
+    indices: tuple[NDArray_i32, ...] = (
+        np.asarray(query_starts, dtype=np.int32), *_build_tile_table(query_starts, default_tile.rows),
+    )
     if not shared:
-        indices = (*indices, np.asarray(key_starts, dtype=np.int32), *_build_tile_table(key_starts, tile.columns))
+        indices = (
+            *indices, np.asarray(key_starts, dtype=np.int32), *_build_tile_table(key_starts, default_tile.columns),
+        )
 
     def bind() -> PackedAttention:
         parts = pack_indices_to_device(indices, device, dtype=torch.int32)
         q_offsets, q_scene, q_start = parts[:3]
         k_offsets, k_scene, k_start = parts[:3] if shared else parts[3:]
+        bound_tables: dict[AttentionTile, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {
+            default_tile: (q_scene, q_start, k_scene, k_start),
+        }
 
         def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+            active_tile = _resolve_bound_tile(
+                default_tile, fixed_tile=fixed_tile, dtype=q.dtype, head_dim=q.shape[-1],
+            )
+            tables = bound_tables.get(active_tile)
+            if tables is None:
+                reuse_k = query_starts is key_starts and active_tile.rows == active_tile.columns
+                extra: tuple[NDArray_i32, ...] = _build_tile_table(query_starts, active_tile.rows)
+                if not reuse_k:
+                    extra = (*extra, *_build_tile_table(key_starts, active_tile.columns))
+                extra_parts = pack_indices_to_device(extra, q.device, dtype=torch.int32)
+                aq_scene, aq_start = extra_parts[:2]
+                ak_scene, ak_start = (aq_scene, aq_start) if reuse_k else extra_parts[2:]
+                tables = (aq_scene, aq_start, ak_scene, ak_start)
+                bound_tables[active_tile] = tables
+            aq_scene, aq_start, ak_scene, ak_start = tables
             return _TritonTiledReadoutFn.apply(
-                q, k, v, q_offsets, k_offsets, q_scene, q_start, k_scene, k_start, query_starts[-1], key_starts[-1], tile,
+                q, k, v, q_offsets, k_offsets, aq_scene, aq_start, ak_scene, ak_start,
+                query_starts[-1], key_starts[-1], active_tile,
             )
 
         return attend

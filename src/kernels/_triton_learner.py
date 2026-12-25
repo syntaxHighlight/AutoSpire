@@ -57,9 +57,21 @@ def _rms_norm_bwd(
     tl.store(DW + tl.program_id(0).to(tl.int64) * D + col, tl.sum(dw, axis=0), col < D)
 
 
-def _rms_norm_tile(width: int) -> tuple[int, int]:
+def _rms_norm_tile(width: int) -> tuple[int, int, int]:
     block = triton.next_power_of_2(width)
-    return block, max(1, min(16, 512 // block))
+    rows = max(1, min(16, 2048 // block))
+    warps = 2 if block <= 64 else (4 if block <= 1024 else 8)
+    return block, rows, warps
+
+
+def _rms_norm_bwd_programs(n: int, rows: int, device: torch.device) -> int:
+    if n <= 0:
+        return 0
+    max_programs = 512
+    if device.type == "cuda":
+        sm_count = int(torch.cuda.get_device_properties(device).multi_processor_count)
+        max_programs = max(512, sm_count * 4)
+    return min(triton.cdiv(n, rows), max_programs)
 
 
 class _ResidualNorm(torch.autograd.Function):
@@ -68,14 +80,14 @@ class _ResidualNorm(torch.autograd.Function):
         residual = torch.empty_like(x)
         norm = torch.empty_like(x, dtype=branch.dtype)
         n, width = x.shape
-        block, rows = _rms_norm_tile(width)
+        block, rows, warps = _rms_norm_tile(width)
         if n:
             _rms_norm_fwd[(triton.cdiv(n, rows),)](
-                x, branch, weight, residual, norm, eps, n, width, block, rows, True, num_warps=2,
+                x, branch, weight, residual, norm, eps, n, width, block, rows, True, num_warps=warps,
             )
         if ctx is not None:
             ctx.save_for_backward(residual, weight)
-            ctx.tile = block, rows
+            ctx.tile = block, rows, warps
             ctx.branch_dtype = branch.dtype
             ctx.eps = eps
         return residual, norm
@@ -85,15 +97,15 @@ class _ResidualNorm(torch.autograd.Function):
         dr, dn = grad_outputs
         residual, weight = ctx.saved_tensors
         n, width = residual.shape
-        block, rows = ctx.tile
-        programs = min(triton.cdiv(n, rows), 512)
+        block, rows, warps = ctx.tile
+        programs = _rms_norm_bwd_programs(n, rows, residual.device)
         dx = torch.empty_like(residual)
         db = None if dx.dtype == ctx.branch_dtype else torch.empty_like(residual, dtype=ctx.branch_dtype)
         dw = residual.new_empty((programs, width), dtype=torch.float32)
         if n:
             _rms_norm_bwd[(programs,)](
                 residual, weight, dr.contiguous(), dn.contiguous(), dx, db, dw, ctx.eps, n, width, block, rows, True,
-                num_warps=4,
+                num_warps=warps,
             )
         return dx, dx if db is None else db, dw.sum(0).to(weight.dtype), None
 
@@ -114,14 +126,14 @@ class _FusedRMSNorm(torch.autograd.Function):
     def forward(ctx: Any, x: torch.Tensor, weight: torch.Tensor, eps: float, out_dtype: torch.dtype) -> torch.Tensor:
         out = torch.empty_like(x, dtype=out_dtype)
         n, width = x.shape
-        block, rows = _rms_norm_tile(width)
+        block, rows, warps = _rms_norm_tile(width)
         if n:
             _rms_norm_fwd[(triton.cdiv(n, rows),)](
-                x, x, weight, x, out, eps, n, width, block, rows, False, num_warps=2,
+                x, x, weight, x, out, eps, n, width, block, rows, False, num_warps=warps,
             )
         if ctx is not None:
             ctx.save_for_backward(x, weight)
-            ctx.tile = block, rows
+            ctx.tile = block, rows, warps
             ctx.eps = eps
         return out
 
@@ -130,13 +142,13 @@ class _FusedRMSNorm(torch.autograd.Function):
         (dn,) = grad_outputs
         x, weight = ctx.saved_tensors
         n, width = x.shape
-        block, rows = ctx.tile
-        programs = min(triton.cdiv(n, rows), 512)
+        block, rows, warps = ctx.tile
+        programs = _rms_norm_bwd_programs(n, rows, x.device)
         dx = torch.empty_like(x)
         dw = x.new_empty((programs, width), dtype=torch.float32)
         if n:
             _rms_norm_bwd[(programs,)](
-                x, weight, x, dn.contiguous(), dx, None, dw, ctx.eps, n, width, block, rows, False, num_warps=4,
+                x, weight, x, dn.contiguous(), dx, None, dw, ctx.eps, n, width, block, rows, False, num_warps=warps,
             )
         return dx, dw.sum(0).to(weight.dtype), None, None
 
