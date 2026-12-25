@@ -697,3 +697,89 @@ def test_task005_run_metrics_and_dashboard_edge_cases(tmp_path: Path) -> None:
 
     pub = DashboardPublisher(_FailingBackend(), "E1", "r1", events.parent, seed_existing=False)  # ty: ignore[invalid-argument-type]
     pub.close()  # must not raise
+
+
+def test_run_cache_tracks_training_adjustments_diffs_and_snapshot_seed(tmp_path: Path) -> None:
+    from autospire.training.run_metrics import DASHBOARD_CONFIG_PATH, RunCache
+
+    cfg = json.loads(DASHBOARD_CONFIG_PATH.read_text(encoding="utf-8"))
+    assert any(t["id"] == "changelog" for t in cfg["tabs"])
+
+    events = tmp_path / "exp-adj" / "events.jsonl"
+    _write_events(events, [
+        {
+            "type": "rloo_started",
+            "mode": "train",
+            "run_id": "train-001",
+            "commit": "aaa11111",
+            "completed_rounds": 0,
+            "optimizer_updates": 0,
+            "rounds": 4096,
+            "critic_lambda": 0.92,
+            "beta_target_ev": 0.65,
+            "learning_rate": 0.00045,
+            "timestamp": "2026-12-24T20:00:00+00:00",
+        },
+        _sample_round(1, floors=10.0),
+        _sample_round(2, floors=12.0),
+    ])
+    first = RunCache(run_id="exp-adj", path=events)
+    assert first.refresh()
+    snap = first.series_payload(max_points=None)
+    assert len(snap["adjustments"]) == 1
+    assert snap["adjustments"][0]["round"] == 0
+    assert snap["adjustments"][0]["changes"] == []
+
+    # Simulate a resumed run seeding from the prior snapshot and overriding critic_lambda & beta_target_ev.
+    resumed_events = tmp_path / "exp-adj-resumed" / "events.jsonl"
+    _write_events(resumed_events, [
+        {
+            "type": "rloo_started",
+            "mode": "resume",
+            "run_id": "resume-002",
+            "commit": "bbb22222",
+            "adjustment_note": "提高 criticLambda 缓解宏步自举收缩",
+            "completed_rounds": 2,
+            "optimizer_updates": 4,
+            "rounds": 4096,
+            "critic_lambda": 0.985,
+            "beta_target_ev": 0.45,
+            "learning_rate": 0.00045,
+            "timestamp": "2026-12-25T06:00:00+00:00",
+        },
+        _sample_round(3, floors=15.0),
+    ])
+    resumed = RunCache(run_id="exp-adj", path=resumed_events)
+    resumed.seed_from_snapshot(snap)
+    assert resumed.refresh()
+    out = resumed.series_payload(max_points=None)
+    assert len(out["adjustments"]) == 2
+    adj = out["adjustments"][1]
+    assert adj["round"] == 2
+    assert adj["mode"] == "resume"
+    assert adj["commit"] == "bbb22222"
+    assert adj["note"] == "提高 criticLambda 缓解宏步自举收缩"
+    assert adj["changes"] == [
+        {"key": "beta_target_ev", "before": 0.65, "after": 0.45},
+        {"key": "critic_lambda", "before": 0.92, "after": 0.985},
+    ]
+    assert adj["config"]["critic_lambda"] == 0.985
+    assert resumed.summary_payload(0.0)["adjustment_count"] == 2
+
+    # Rolling back to round 2 again replaces the prior round-2 entry instead of duplicating it.
+    _write_events(resumed_events, [
+        {
+            "type": "rloo_started",
+            "mode": "resume",
+            "run_id": "resume-003",
+            "completed_rounds": 2,
+            "rounds": 4096,
+            "critic_lambda": 0.99,
+            "beta_target_ev": 0.45,
+            "learning_rate": 0.00045,
+        },
+    ], append=True)
+    assert resumed.refresh()
+    assert len(resumed.adjustments) == 2
+    assert resumed.adjustments[1]["run_id"] == "resume-003"
+    assert resumed.adjustments[1]["config"]["critic_lambda"] == 0.99

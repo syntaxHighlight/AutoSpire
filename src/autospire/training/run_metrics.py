@@ -46,8 +46,27 @@ _HANDLED_SUMMARY_KEYS = frozenset({
 _IGNORED_STARTED_KEYS = frozenset({
     "type", "timestamp", "experiment", "run_id", "learner_session", "model_configuration",
     "vocabulary", "started_at", "device", "checkpoint", "restored_from", "resumed_from",
-    "completed_rounds", "completed_updates", "policy_id",
+    "completed_rounds", "completed_updates", "policy_id", "mode", "commit", "adjustment_note",
 })
+
+_NON_DIFF_CONFIG_KEYS = frozenset({
+    "experiment_dir", "elapsed_seconds", "optimizer_updates", "critic_move_vocabulary_id",
+})
+
+
+def _diff_configs(previous: dict[str, Any] | None, current: dict[str, Any]) -> list[dict[str, Any]]:
+    """Compute sorted parameter diff entries between consecutive training segments."""
+    if not previous:
+        return []
+    changes: list[dict[str, Any]] = []
+    for key in sorted(set(previous) | set(current)):
+        if key in _NON_DIFF_CONFIG_KEYS:
+            continue
+        before = previous.get(key)
+        after = current.get(key)
+        if before != after:
+            changes.append({"key": key, "before": before, "after": after})
+    return changes
 
 
 def _infer_metric_namespace(key: str) -> str:
@@ -204,6 +223,7 @@ class RunCache:
     )
     eval_char_entries: dict[int, dict[str | None, _CharEvalEntry]] = field(default_factory=dict)
     latest_kpi: dict[str, Any] = field(default_factory=dict)
+    adjustments: list[dict[str, Any]] = field(default_factory=list)
 
     synced_round: int | None = None
     benchmark: dict[str, Any] = field(default_factory=dict)
@@ -224,6 +244,7 @@ class RunCache:
             store.clear()
         self.eval_char_entries.clear()
         self.latest_kpi.clear()
+        self.adjustments.clear()
 
     def _refresh_archive(self, name: str) -> None:
         path = self.path.with_name(name)
@@ -326,6 +347,9 @@ class RunCache:
         cfg = series.get("config")
         if isinstance(cfg, dict):
             self.config = dict(cfg)
+        raw_adj = series.get("adjustments")
+        if isinstance(raw_adj, list):
+            self.adjustments = [dict(item) for item in raw_adj if isinstance(item, dict)]
         if isinstance(meta, dict):
             synced = meta.get("synced_round")
             if type(synced) is int:
@@ -377,20 +401,25 @@ class RunCache:
 
     def _ingest_started(self, event: dict[str, Any]) -> None:
         completed = event.get("completed_rounds")
+        start_round = completed if type(completed) is int and completed >= 0 else 0
         if type(completed) is int and completed >= 0:
             self._truncate_from_step(completed + 1)
+            self.adjustments = [
+                entry for entry in self.adjustments
+                if not (type(entry.get("round")) is int and entry["round"] >= start_round)
+            ]
         raw_model_cfg = event.get("model_configuration")
         if isinstance(raw_model_cfg, dict):
             self.model_configuration = dict(raw_model_cfg)
-        self.config.update(_extract_model_scale(raw_model_cfg))
+        segment_config: dict[str, Any] = _extract_model_scale(raw_model_cfg)
         for key, value in event.items():
             if key in _IGNORED_STARTED_KEYS or value is None:
                 continue
             if isinstance(value, (bool, str)) or type(value) is int:
-                self.config[key] = value
+                segment_config[key] = value
             elif isinstance(value, float):
                 if (finite_val := _finite(value)) is not None:
-                    self.config[key] = finite_val
+                    segment_config[key] = finite_val
             elif isinstance(value, list) and all(isinstance(item, (str, int, float, bool)) for item in value):
                 sanitized: list[str | int | float | bool] = []
                 valid_list = True
@@ -403,7 +432,7 @@ class RunCache:
                             break
                         sanitized.append(finite_item)
                 if valid_list:
-                    self.config[key] = sanitized
+                    segment_config[key] = sanitized
             elif isinstance(value, dict) and value and all(
                 isinstance(k, str) and isinstance(v, (bool, str, int, float)) for k, v in value.items()
             ):
@@ -418,7 +447,27 @@ class RunCache:
                             break
                         sanitized_dict[k] = finite_v
                 if valid_dict:
-                    self.config[key] = sanitized_dict
+                    segment_config[key] = sanitized_dict
+        self.config.update(segment_config)
+        snapshot_cfg = {k: v for k, v in sorted(segment_config.items()) if k not in _NON_DIFF_CONFIG_KEYS}
+        if snapshot_cfg:
+            prev_cfg = self.adjustments[-1].get("config") if self.adjustments else None
+            changes = _diff_configs(prev_cfg if isinstance(prev_cfg, dict) else None, snapshot_cfg)
+            raw_mode = event.get("mode")
+            mode = raw_mode if isinstance(raw_mode, str) and raw_mode else ("resume" if start_round > 0 else "train")
+            raw_note = event.get("adjustment_note")
+            note = raw_note.strip() if isinstance(raw_note, str) and raw_note.strip() else None
+            self.adjustments.append({
+                "round": start_round,
+                "optimizer_updates": event.get("optimizer_updates") if type(event.get("optimizer_updates")) is int else None,
+                "timestamp": event.get("timestamp") if isinstance(event.get("timestamp"), str) else None,
+                "mode": mode,
+                "run_id": event.get("run_id") if isinstance(event.get("run_id"), str) else None,
+                "commit": event.get("commit") if isinstance(event.get("commit"), str) else None,
+                "note": note,
+                "changes": changes,
+                "config": snapshot_cfg,
+            })
 
     def _rebuild_latest_kpi(self) -> None:
         if not self.round_steps:
@@ -721,6 +770,7 @@ class RunCache:
                 "mean_floors": eval_metrics["eval/mean_floors"][-1] if eval_metrics.get("eval/mean_floors") else None,
             } if eval_steps else None,
             "latest_eval_by_char": latest_eval_by_char,
+            "adjustment_count": len(self.adjustments),
         }
 
     def series_payload(self, *, max_points: int | None = 1500) -> dict[str, Any]:
@@ -761,5 +811,6 @@ class RunCache:
             "latest_eval_by_char": latest_eval_by_char,
             "kpi": dict(self.latest_kpi),
             "config": dict(self.config),
+            "adjustments": list(self.adjustments),
         }
 

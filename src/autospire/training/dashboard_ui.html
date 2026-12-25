@@ -111,6 +111,35 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .badge.done { background: var(--accent-soft); color: var(--accent); }
 .badge.idle { background: var(--bg-hover); color: var(--muted); }
 .model-panel { display: flex; flex-direction: column; gap: 12px; }
+.changelog-panel { display: flex; flex-direction: column; gap: 12px; }
+.changelog-run { display: flex; flex-direction: column; gap: 10px; }
+.changelog-run-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.changelog-run-title { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+.changelog-timeline { display: flex; flex-direction: column; gap: 10px; }
+.changelog-card { background: var(--bg-card); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; }
+.changelog-card.kind-adjust { border-left-color: rgb(221, 167, 52); }
+.changelog-card.kind-start { border-left-color: var(--green); }
+.changelog-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.changelog-head-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.changelog-range { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.changelog-meta { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.changelog-chip { font-size: 10px; padding: 1px 7px; border-radius: 99px; font-weight: 600; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); }
+.changelog-chip.adjust { background: var(--warn-soft); border-color: var(--warn-border); color: var(--text); }
+.changelog-chip.start { background: var(--green-soft); border-color: transparent; color: var(--green); }
+.changelog-chip.resume { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+.changelog-note { background: var(--bg-elev); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.5; color: var(--text); white-space: pre-wrap; }
+.changelog-diff-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.changelog-diff-table th, .changelog-diff-table td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--border-subtle); }
+.changelog-diff-table th { font-size: 11px; color: var(--muted); font-weight: 600; }
+.changelog-diff-table tr:last-child td { border-bottom: none; }
+.diff-old { color: var(--muted); text-decoration: line-through; }
+.diff-new { color: var(--accent); font-weight: 600; }
+.changelog-snap { border-top: 1px solid var(--border-subtle); padding-top: 8px; }
+.changelog-snap summary { font-size: 11px; font-weight: 600; color: var(--muted); cursor: pointer; user-select: none; }
+.changelog-snap-grid { margin-top: 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 16px; font-size: 11px; }
+.changelog-snap-row { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--border-subtle); padding: 3px 0; }
+.changelog-snap-row span { color: var(--muted); white-space: nowrap; }
+.changelog-snap-row strong { color: var(--text); font-weight: 600; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .model-bar { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .model-bar-actions { display: flex; align-items: center; gap: 8px; }
 .model-meta-strip { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -343,6 +372,7 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
       <div class="kpi-strip" id="kpiStrip"></div>
       <div id="benchTableWrap"></div>
       <div id="evalTableWrap"></div>
+      <div id="changelogPanelWrap" style="display:none"></div>
       <div id="modelPanelWrap" style="display:none"></div>
       <div class="charts-grid" id="chartsGrid"></div>
     </div>
@@ -920,7 +950,8 @@ function disposeCharts() {
 }
 
 function computeChartDataSig(spec, series, theme, isMobile, widthBucket = 0) {
-  const parts = [spec.id, theme, isMobile ? 1 : 0, widthBucket, state.smoothing, state.rawTraceMax, state.selected.join(',')];
+  const primaryAdjCount = state.seriesByRun[state.selected[0]]?.adjustments?.length || 0;
+  const parts = [spec.id, theme, isMobile ? 1 : 0, widthBucket, state.smoothing, state.rawTraceMax, state.selected.join(','), primaryAdjCount];
   for (const s of series) {
     const n = s.xs ? s.xs.length : 0;
     let sumX = 0, sumY = 0, finiteCount = 0, lastFiniteY = '';
@@ -979,7 +1010,21 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
 
   const ecSeries = [];
   const legendNames = [];
-  for (const s of series) {
+  const primarySeries = state.seriesByRun[state.selected[0]];
+  const adjMarks = (
+    primarySeries && Array.isArray(primarySeries.adjustments) && state.selected.length === 1
+  )
+    ? primarySeries.adjustments
+      .filter(a => typeof a.round === 'number' && a.round > 0 && ((Array.isArray(a.changes) && a.changes.length > 0) || a.note))
+      .map(a => ({
+        xAxis: a.round,
+        name: a.note ? `R${a.round}: ${a.note}` : `R${a.round} 调整`,
+        label: { formatter: `R${a.round}`, color: mutedCol, fontSize: 10, position: 'insideEndTop' },
+      }))
+    : [];
+
+  for (let sIdx = 0; sIdx < series.length; sIdx++) {
+    const s = series[sIdx];
     const color = resolveCssColor(s.color);
     const fullSm = alpha > 0 ? ema(s.ys, alpha) : s.ys;
     const indices = lttbIndices(s.xs, fullSm, targetPoints);
@@ -1008,6 +1053,14 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
       symbolSize: sparse ? 5 : 4,
       lineStyle: { width: 1.85, color },
       emphasis: { focus: series.length > 1 ? 'series' : 'none', lineStyle: { width: 2.4, color } },
+      ...(sIdx === 0 && adjMarks.length ? {
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          lineStyle: { color: mutedCol, type: 'dashed', width: 1, opacity: 0.55 },
+          data: adjMarks,
+        },
+      } : {}),
     }));
   }
 
@@ -1184,7 +1237,7 @@ function getEffectiveCharts() {
     }
   }
   if (!extraKeys.size) return CHARTS;
-  const validTabs = new Set(TABS.map(t => t.id).filter(id => id !== 'overview' && id !== 'eval' && id !== 'chars'));
+  const validTabs = new Set(TABS.map(t => t.id).filter(id => !['overview', 'eval', 'chars', 'changelog', 'model'].includes(id)));
   const extras = Array.from(extraKeys).sort().map(key => {
     const slash = key.indexOf('/');
     const prefix = slash > 0 ? key.slice(0, slash) : '';
@@ -1713,21 +1766,185 @@ function renderModelTab() {
   });
 }
 
+function formatChangelogVal(v) {
+  if (v === undefined || v === null) return '—';
+  if (Array.isArray(v)) return v.join(', ');
+  if (typeof v === 'object') {
+    if ('combatTarget' in v && 'betweenCombatTarget' in v) {
+      const lr = v.dualLr != null ? ` (lr=${v.dualLr})` : '';
+      return `战 ${v.combatTarget} / 非战 ${v.betweenCombatTarget}${lr}`;
+    }
+    return Object.entries(v).map(([k, val]) => `${k}=${val}`).join(', ');
+  }
+  if (typeof v === 'string' && Object.prototype.hasOwnProperty.call(CONFIG_VALUE_LABELS, v)) {
+    return CONFIG_VALUE_LABELS[v];
+  }
+  if (typeof v === 'boolean') return v ? '是' : '否';
+  return String(v);
+}
+
+function formatIsoTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return String(ts);
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function renderChangelogTab() {
+  const wrap = document.getElementById('changelogPanelWrap');
+  if (!state.selected.length) {
+    wrap.innerHTML = '<div class="empty">请在左侧选择一个或多个实验以查看训练调整记录</div>';
+    return;
+  }
+  const sections = [];
+  for (let rIdx = 0; rIdx < state.selected.length; rIdx++) {
+    const runId = state.selected[rIdx];
+    const run = state.runs.find(r => r.id === runId);
+    const data = state.seriesByRun[runId];
+    const runName = run ? run.name : runId;
+    const swatch = RUN_COLORS[rIdx % RUN_COLORS.length];
+    const rawAdj = (data && Array.isArray(data.adjustments)) ? data.adjustments : [];
+    const latestRound = run?.latest_round ?? (data?.round_steps?.length ? data.round_steps[data.round_steps.length - 1] : 0);
+
+    // Fallback: if an older snapshot has no adjustments array yet, synthesize an initial entry from config.
+    const entries = rawAdj.length
+      ? rawAdj
+      : (data?.config && Object.keys(data.config).length ? [{
+          round: 0,
+          optimizer_updates: null,
+          timestamp: null,
+          mode: 'train',
+          run_id: null,
+          commit: null,
+          note: null,
+          changes: [],
+          config: data.config,
+        }] : []);
+
+    if (!entries.length) {
+      sections.push(`
+        <div class="changelog-run">
+          <div class="changelog-run-head">
+            <div class="changelog-run-title"><span class="run-swatch" style="background:${swatch}"></span>${esc(runName)}</div>
+          </div>
+          <div class="empty">该实验暂无训练调整记录</div>
+        </div>
+      `);
+      continue;
+    }
+
+    const cardsHtml = entries.map((entry, idx) => {
+      const startR = typeof entry.round === 'number' ? entry.round : 0;
+      const nextEntry = entries[idx + 1];
+      const endLabel = nextEntry && typeof nextEntry.round === 'number'
+        ? `R${nextEntry.round}`
+        : (latestRound >= startR ? `R${latestRound}（当前）` : '当前');
+      const changes = Array.isArray(entry.changes) ? entry.changes : [];
+      const hasChanges = changes.length > 0;
+      const isStart = idx === 0 && entry.mode !== 'resume' && startR === 0;
+      const cardKind = isStart ? 'kind-start' : (hasChanges ? 'kind-adjust' : '');
+      const chipKind = isStart ? 'start' : (hasChanges ? 'adjust' : 'resume');
+      const chipText = isStart
+        ? '首次启动'
+        : (hasChanges ? `参数调整 · ${changes.length} 项` : '续训（无参数变更）');
+      const metaParts = [];
+      if (typeof entry.optimizer_updates === 'number') metaParts.push(`优化步 ${entry.optimizer_updates}`);
+      if (entry.commit) metaParts.push(`commit ${String(entry.commit).slice(0, 8)}`);
+      if (entry.timestamp) metaParts.push(formatIsoTime(entry.timestamp));
+      if (entry.run_id) metaParts.push(entry.run_id);
+
+      const noteHtml = entry.note
+        ? `<div class="changelog-note">${esc(entry.note)}</div>`
+        : '';
+
+      const diffHtml = hasChanges
+        ? `<table class="changelog-diff-table">
+            <thead><tr><th style="width:34%">参数</th><th style="width:33%">调整前</th><th style="width:33%">调整后</th></tr></thead>
+            <tbody>
+              ${changes.map(ch => `<tr>
+                <td>${esc(CONFIG_LABELS[ch.key] || ch.key)}</td>
+                <td class="diff-old">${esc(formatChangelogVal(ch.before))}</td>
+                <td class="diff-new">${esc(formatChangelogVal(ch.after))}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table>`
+        : (!isStart ? '<div style="font-size:11px;color:var(--muted)">本阶段沿用上一阶段训练参数（代码修复或会话重启续训）。</div>' : '');
+
+      const cfgObj = (entry.config && typeof entry.config === 'object') ? entry.config : {};
+      const snapKeys = Object.keys(cfgObj).filter(k => !CONFIG_HIDDEN.has(k)).sort();
+      const snapHtml = snapKeys.length
+        ? `<details class="changelog-snap"${isStart && entries.length === 1 ? ' open' : ''}>
+            <summary>完整生效参数快照（${snapKeys.length} 项）</summary>
+            <div class="changelog-snap-grid">
+              ${snapKeys.map(k => {
+                const label = CONFIG_LABELS[k] || k;
+                const val = formatChangelogVal(cfgObj[k]);
+                return `<div class="changelog-snap-row"><span title="${esc(k)}">${esc(label)}</span><strong title="${esc(val)}">${esc(val)}</strong></div>`;
+              }).join('')}
+            </div>
+          </details>`
+        : '';
+
+      return {
+        order: idx,
+        html: `
+          <div class="changelog-card ${cardKind}">
+            <div class="changelog-card-head">
+              <div class="changelog-head-left">
+                <span class="changelog-range">R${startR} → ${esc(endLabel)}</span>
+                <span class="changelog-chip ${chipKind}">${esc(chipText)}</span>
+              </div>
+              <div class="changelog-meta">${metaParts.map(p => `<span>${esc(p)}</span>`).join('')}</div>
+            </div>
+            ${noteHtml}
+            ${diffHtml}
+            ${snapHtml}
+          </div>
+        `,
+      };
+    }).reverse().map(x => x.html).join('');
+
+    sections.push(`
+      <div class="changelog-run">
+        <div class="changelog-run-head">
+          <div class="changelog-run-title"><span class="run-swatch" style="background:${swatch}"></span>${esc(runName)}</div>
+          <span class="status-pill">共 ${entries.length} 个训练阶段 · 参数变更 ${entries.reduce((acc, e) => acc + (Array.isArray(e.changes) ? e.changes.length : 0), 0)} 项</span>
+        </div>
+        <div class="changelog-timeline">${cardsHtml}</div>
+      </div>
+    `);
+  }
+  wrap.innerHTML = `<div class="changelog-panel">${sections.join('')}</div>`;
+}
+
 function renderCharts() {
   const contentEl = document.getElementById('content');
   const prevScrollTop = contentEl.scrollTop;
   const grid = document.getElementById('chartsGrid');
   const modelWrap = document.getElementById('modelPanelWrap');
+  const changelogWrap = document.getElementById('changelogPanelWrap');
   const resetZoomBtn = document.getElementById('resetZoomBtn');
   if (state.tab === 'model') {
     disposeCharts();
     grid.style.display = 'none';
+    changelogWrap.style.display = 'none';
     modelWrap.style.display = '';
     if (resetZoomBtn) resetZoomBtn.style.display = 'none';
     renderModelTab();
     return;
   }
+  if (state.tab === 'changelog') {
+    disposeCharts();
+    grid.style.display = 'none';
+    modelWrap.style.display = 'none';
+    changelogWrap.style.display = '';
+    if (resetZoomBtn) resetZoomBtn.style.display = 'none';
+    renderChangelogTab();
+    return;
+  }
   modelWrap.style.display = 'none';
+  changelogWrap.style.display = 'none';
   grid.style.display = '';
   if (resetZoomBtn) resetZoomBtn.style.display = state.zoomRange ? '' : 'none';
   if (!state.selected.length) {

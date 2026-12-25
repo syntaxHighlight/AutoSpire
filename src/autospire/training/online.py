@@ -311,6 +311,10 @@ async def train_online(
     checkpoint_store: Path | CheckpointMirror | None = None, restored: CheckpointMetadata | None = None,
     checkpoint_every_rounds: int | None = None,
     checkpoint_archive_every_rounds: int | None = None,
+    run_id: str | None = None,
+    mode: str | None = None,
+    commit: str | None = None,
+    adjustment_note: str | None = None,
 ) -> None:
     from autospire.gpu_telemetry import training_gpu
 
@@ -319,6 +323,7 @@ async def train_online(
         experiment, emit=emit, debug_validation=debug_validation, checkpoint_store=checkpoint_store, restored=restored,
         telemetry=training_gpu(experiment), checkpoint_every_rounds=checkpoint_every_rounds,
         checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
+        run_id=run_id, mode=mode, commit=commit, adjustment_note=adjustment_note,
     )
 
 
@@ -329,6 +334,10 @@ async def train_configured_online(
     telemetry: AbstractContextManager[Callable[[], JSONObject] | None] | None = None,
     checkpoint_every_rounds: int | None = None,
     checkpoint_archive_every_rounds: int | None = None,
+    run_id: str | None = None,
+    mode: str | None = None,
+    commit: str | None = None,
+    adjustment_note: str | None = None,
 ) -> None:
     from autospire.rollouts.recipe_collection import RecipeCollector
 
@@ -340,6 +349,8 @@ async def train_configured_online(
     optimizer_settings: JSONObject = {
         event: optimizer_config[key] for key, event in LEARNING_RATE_SCHEDULE_FIELDS if key in optimizer_config
     }
+    optimizer_settings["weight_decay"] = configuration.optimizer.weight_decay
+    optimizer_settings["critic_learning_rate_multiplier"] = configuration.optimizer.critic_learning_rate_multiplier
     optimizer_settings["max_grad_norm"] = options.max_grad_norm
     optimizer_settings["critic_max_grad_norm"] = options.critic_max_grad_norm
     model_configuration = model_config.to_json()
@@ -607,8 +618,17 @@ async def train_configured_online(
                     )
                 except OSError:
                     pass
+                resolved_checkpoint_every_rounds = (
+                    checkpoint_every_rounds
+                    if checkpoint_every_rounds is not None
+                    else configuration.checkpoint_every_rounds
+                )
                 emit({
                     "type": "rloo_started", "policy_id": version.policy_id,
+                    **({"mode": mode} if mode is not None else {}),
+                    **({"run_id": run_id} if run_id is not None else {}),
+                    **({"commit": commit} if commit is not None else {}),
+                    **({"adjustment_note": adjustment_note} if adjustment_note else {}),
                     "experiment_dir": str(experiment.resolve()), "rounds": rounds,
                     "groups_per_round": groups_per_round, "group_size": group_size, "training_seed": str(training_seed),
                     "learning_rate": configuration.optimizer.learning_rate, "character": engine_character,
@@ -623,6 +643,7 @@ async def train_configured_online(
                     "difference_weight": options.difference_weight,
                     "difference_grad_cap": options.difference_grad_cap,
                     "scene_encoder_ema_decay": options.scene_encoder_ema_decay,
+                    "checkpoint_every_rounds": resolved_checkpoint_every_rounds,
                     "checkpoint_archive_every_rounds": resolved_checkpoint_archive_every_rounds,
                     "parameter_count": sum(value.numel() for value in model.parameters()),
                     **(

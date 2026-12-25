@@ -124,9 +124,14 @@ def test_train_sends_progress_only_to_console(
         model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
         checkpoint_store: Path | None, restored: CheckpointMetadata | None,
         checkpoint_every_rounds: int | None = None,
-        checkpoint_archive_every_rounds: int = 512,
+        checkpoint_archive_every_rounds: int | None = None,
+        run_id: str | None = None,
+        mode: str | None = None,
+        commit: str | None = None,
+        adjustment_note: str | None = None,
     ) -> None:
         assert checkpoint_store is None and restored is None
+        assert mode == "train" and run_id is not None
         emit(rollout)
         emit(evaluation)
         emit(result)
@@ -149,7 +154,11 @@ def test_train_handles_sigint_and_exits_after_cleanup(
         model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
         checkpoint_store: Path | None, restored: CheckpointMetadata | None,
         checkpoint_every_rounds: int | None = None,
-        checkpoint_archive_every_rounds: int = 512,
+        checkpoint_archive_every_rounds: int | None = None,
+        run_id: str | None = None,
+        mode: str | None = None,
+        commit: str | None = None,
+        adjustment_note: str | None = None,
     ) -> None:
         nonlocal cleaned_up
         assert checkpoint_store is None and restored is None
@@ -258,7 +267,11 @@ def test_local_train_with_remote_dashboard_storage_decouples_checkpoints_and_pan
         model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
         checkpoint_store: Path | None, restored: CheckpointMetadata | None,
         checkpoint_every_rounds: int | None = None,
-        checkpoint_archive_every_rounds: int = 512,
+        checkpoint_archive_every_rounds: int | None = None,
+        run_id: str | None = None,
+        mode: str | None = None,
+        commit: str | None = None,
+        adjustment_note: str | None = None,
     ) -> None:
         assert checkpoint_store is None and restored is None
         seen_ckpt_every.append(checkpoint_every_rounds)
@@ -473,7 +486,12 @@ def test_cli_parses_storage_watch_and_resume_rounds() -> None:
     assert watch_args.once is True
     assert watch_args.json is True
 
-    resume_args = parser.parse_args(["resume", "exp1", "--rounds", "8192", "--storage", "s3://autospire"])
+    resume_args = parser.parse_args([
+        "resume", "exp1", "--rounds", "8192", "--training", "configs/training/rloo-48x4-g4.yaml",
+        "--note", "raise criticLambda", "--storage", "s3://autospire",
+    ])
     assert resume_args.command == "resume"
     assert resume_args.experiment == "exp1"
     assert resume_args.rounds == 8192
+    assert resume_args.training == Path("configs/training/rloo-48x4-g4.yaml")
+    assert resume_args.note == "raise criticLambda"

@@ -59,6 +59,10 @@ def _train(
     restored: CheckpointMetadata | None = None,
     checkpoint_every_rounds: int | None = None,
     checkpoint_archive_every_rounds: int | None = None,
+    run_id: str | None = None,
+    mode: str | None = None,
+    commit: str | None = None,
+    adjustment_note: str | None = None,
 ) -> None:
     from autospire.training.console import TrainingConsole
     from autospire.training.online import train_online
@@ -80,6 +84,7 @@ def _train(
             checkpoint_store=mirror, restored=restored,
             checkpoint_every_rounds=checkpoint_every_rounds,
             checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
+            run_id=run_id, mode=mode, commit=commit, adjustment_note=adjustment_note,
         ))
 
 
@@ -195,21 +200,25 @@ def _experiment(args: argparse.Namespace) -> None:
             model, training = store / "model.json", store / "training.json"
 
         sync_training = False
-        if args.command == "resume" and getattr(args, "rounds", None) is not None:
+        override_training = getattr(args, "training", None) if args.command == "resume" else None
+        override_rounds = getattr(args, "rounds", None) if args.command == "resume" else None
+        if args.command == "resume" and (override_training is not None or override_rounds is not None):
+            from autospire.config import TrainingConfig
             from autospire.json_types import write_json
 
-            target_rounds = int(args.rounds)
             if metadata is not None:
                 completed = metadata.completed_rounds
             else:
                 assert store is not None
                 completed = latest_complete_checkpoint(store).completed_rounds
-            if target_rounds <= completed:
+            training_data = dict(read_config(override_training if override_training is not None else training))
+            if override_rounds is not None:
+                training_data["rounds"] = int(override_rounds)
+            validated = TrainingConfig.from_json(training_data)
+            if validated.rounds <= completed:
                 raise ValueError(
-                    f"--rounds ({target_rounds}) must be greater than completed rounds ({completed})"
+                    f"Target rounds ({validated.rounds}) must be greater than completed rounds ({completed})"
                 )
-            training_data = dict(read_config(training))
-            training_data["rounds"] = target_rounds
             directory.mkdir(parents=True, exist_ok=True)
             training = directory / "training.json"
             write_json(training, training_data, durable=True, overwrite=True, sort_keys=True)
@@ -253,11 +262,15 @@ def _experiment(args: argparse.Namespace) -> None:
                 seed_existing=(args.command == "resume"),
             )
             publisher.start()
+        raw_note = getattr(args, "note", None)
+        adjustment_note = raw_note.strip() if isinstance(raw_note, str) and raw_note.strip() else None
         try:
             _train(
                 model, training, directory, train_mirror, args.debug_validation,
                 publisher=publisher, restored=metadata, checkpoint_every_rounds=checkpoint_every_rounds,
                 checkpoint_archive_every_rounds=checkpoint_archive_every_rounds,
+                run_id=run_id, mode=args.command, commit=os.environ.get("AUTOSPIRE_REVISION"),
+                adjustment_note=adjustment_note,
             )
         finally:
             if publisher is not None:
@@ -288,11 +301,13 @@ def register(subparsers: Any) -> None:
         subcommand.set_defaults(handler=_run_experiment)
     for subcommand in (train, resume):
         subcommand.add_argument("--debug-validation", action="store_true", help="enable deep consistency and behavior logP checks")
+        subcommand.add_argument("--note", type=str, help="adjustment note recorded in training events and dashboard changelog")
         add_dashboard_storage_option(subcommand)
         add_upload_interval_options(subcommand)
     add_config_option(train)
     train.add_argument("--model", type=Path, help="override the project model configuration")
     train.add_argument("--training", type=Path, help="override the project training configuration")
+    resume.add_argument("--training", type=Path, help="override the saved training configuration when resuming")
     resume.add_argument(
         "--rounds", type=int,
         help="override target total rounds when resuming (must exceed completed rounds)",
