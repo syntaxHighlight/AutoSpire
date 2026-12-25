@@ -27,7 +27,7 @@ from kernels.torch_device import ColumnTransfer, to_device
 from kernels.torch_scene_attention import PackedSceneAttention, packed_scene_readout_attention
 
 from .action_head import operand_tokens
-from .layers import PackedReadout, TransformerLayer, module_list, policy_norm, select_rows
+from .layers import PackedReadout, TransformerLayer, module_list, policy_linear, policy_norm, select_rows
 from .recipe_embedding import EntityRecipeEncoder
 from .scene_encoder import PreparedScene, SceneEncoder
 
@@ -337,7 +337,7 @@ class SuccessorHead(nn.Module):
         self.order = order
         self.blocks = module_list(TransformerLayer(width, heads, hidden) for _ in range(layers))
         self.norm = nn.RMSNorm(width, eps=1e-5)
-        self.out = nn.Linear(width, width)
+        self.out = nn.Linear(width, width, bias=False)
         self._teacher: _SceneTeacher | None = None
 
     def initialize_teacher(
@@ -410,10 +410,8 @@ class SuccessorHead(nn.Module):
                 tokens = block.forward_packed(tokens, attention, compute_dtype=compute_dtype)
         last_block = self.blocks[self.order[-1]]
         dtype = compute_dtype if tokens.is_cuda else torch.float32
-        output = last_block.forward_packed(
-            tokens, PackedReadout(positions, readout), compute_dtype=dtype, output_fp32=True,
-        )
-        projected = self.out(policy_norm(self.norm, output))
+        output = last_block.forward_packed(tokens, PackedReadout(positions, readout), compute_dtype=dtype)
+        projected = policy_linear(self.out, policy_norm(self.norm, output.to(dtype))).float()
         diff = projected - targets
         row_mse = torch.mean(diff * diff, dim=-1)
         summed = torch.zeros((len(batch.decisions),), dtype=torch.float32, device=device)
