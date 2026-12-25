@@ -149,7 +149,7 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
     for name in (
         "entities.projection", "scene_encoder.output_norm", "scene_encoder.fold_projection",
         "critic.entity_projection", "critic.definition_projection",
-        "critic.readout_hidden.2", "critic.readout",
+        "critic.readout_blocks.1", "critic.readout",
         "action_head.scorer_in", "action_head.scorer_out", "successor_head.out",
     ):
         grad = weights[f"{name}.weight"].grad

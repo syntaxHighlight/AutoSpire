@@ -876,7 +876,8 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: t
         return value * torch.rsqrt(torch.mean(value * value, dim=-1, keepdim=True) + epsilon) * scale
 
     def project(value: torch.Tensor, layer: nn.Linear) -> torch.Tensor:
-        return F.linear(value, layer.weight.to(dtype), layer.bias.to(dtype))
+        bias = None if layer.bias is None else layer.bias.to(dtype)
+        return F.linear(value, layer.weight.to(dtype), bias)
 
     with torch.no_grad():
         expected = tokens.float()
@@ -890,6 +891,9 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: t
                 (norm @ matrix.to(dtype).T).reshape(len(lengths), 16, 2, 8).transpose(1, 2)
                 for matrix in block.self_attention.qkv_proj.weight.chunk(3)
             ]
+            assert block.self_attention.q_norm.eps is not None and block.self_attention.k_norm.eps is not None
+            q = rms(q.float(), block.self_attention.q_norm.weight, block.self_attention.q_norm.eps).to(dtype)
+            k = rms(k.float(), block.self_attention.k_norm.weight, block.self_attention.k_norm.eps).to(dtype)
             attended = F.scaled_dot_product_attention(q, k, v, attn_mask=valid[:, None, None, :], scale=8**-0.5)
             attended = torch.where(valid[:, :, None], attended.transpose(1, 2).reshape(tokens.shape), 0)
             expected = expected + attended @ block.self_attention.out_proj.weight.to(dtype).T
@@ -1427,7 +1431,6 @@ def test_character_experts_zero_init_isolation_and_mixed_online_vs_single_traini
             block = model.scene.blocks[block_idx]
             iron = block.character_experts["Ironclad"]
             iron.feed_forward_out.weight.fill_(0.25)
-            iron.feed_forward_out.bias.copy_(torch.linspace(-1.0, 1.0, model.entities.width))
             defect = block.character_experts["Defect"]
             defect.feed_forward_out.weight.fill_(-0.2)
 
@@ -1480,7 +1483,6 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
             for char in ("Ironclad", "Silent", "Defect"):
                 branch = block.character_experts[char]
                 branch.feed_forward_out.weight.fill_(0.2)
-                branch.feed_forward_out.bias.fill_(0.05)
 
     opt_config: JSONObject = {
         "learningRate": 0.05, "adamBetas": [0.9, 0.999],
@@ -1615,31 +1617,30 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
 
 
 def test_fused_character_expert_ffn_matches_unfused_two_branch_reference_forward_and_backward() -> None:
-    from autospire.torch_model.layers import _run_affine, _swiglu
+    from autospire.torch_model.layers import _run_linear, _swiglu
 
     torch.manual_seed(1234)
     layer = TransformerLayer(32, 4, 16, expert_hidden=24, characters=("Ironclad", "Silent"))
     expert = layer.character_experts["Ironclad"]
     with torch.no_grad():
         expert.feed_forward_out.weight.copy_(torch.randn_like(expert.feed_forward_out.weight) * 0.1)
-        expert.feed_forward_out.bias.copy_(torch.randn_like(expert.feed_forward_out.bias) * 0.05)
     x = torch.randn((7, 32), dtype=torch.float32)
     upstream = torch.randn((7, 32), dtype=torch.float32)
 
     def fused_loss() -> torch.Tensor:
         ffn_in, ffn_out = layer.fused_ffn_parameters("Ironclad")
-        out = _run_affine(ffn_out, _swiglu(_run_affine(ffn_in, x)))
+        out = _run_linear(ffn_out, _swiglu(_run_linear(ffn_in, x)))
         return torch.sum(out * upstream)
 
     def unfused_loss() -> torch.Tensor:
-        shared_out = _run_affine(
-            (layer.feed_forward_out.weight, layer.feed_forward_out.bias),
-            _swiglu(_run_affine((layer.feed_forward_in.weight, layer.feed_forward_in.bias), x)),
+        shared_out = _run_linear(
+            layer.feed_forward_out.weight,
+            _swiglu(_run_linear(layer.feed_forward_in.weight, x)),
         )
         branch = layer.character_experts["Ironclad"]
-        expert_out = _run_affine(
-            (branch.feed_forward_out.weight, branch.feed_forward_out.bias),
-            _swiglu(_run_affine((branch.feed_forward_in.weight, branch.feed_forward_in.bias), x)),
+        expert_out = _run_linear(
+            branch.feed_forward_out.weight,
+            _swiglu(_run_linear(branch.feed_forward_in.weight, x)),
         )
         return torch.sum((shared_out + expert_out) * upstream)
 
@@ -1891,6 +1892,7 @@ def test_cross_action_attention_packed_matches_reference_forward_and_backward(de
     attn = CrossActionAttention(width=256, heads=8).to(device)
     with torch.no_grad():
         attn.out.weight.normal_(0.0, 0.2)
+        attn.ffn_out.weight.normal_(0.0, 0.2)
 
     # Variable choice counts: 1, 3, 7, 12 actions (total 23).
     root_starts = np.asarray([0, 1, 4, 11, 23], dtype=np.int64)
@@ -1904,15 +1906,21 @@ def test_cross_action_attention_packed_matches_reference_forward_and_backward(de
     assert h_dyn.grad is not None
     grad_dyn = h_dyn.grad.detach().clone()
 
-    # Reference path via _native_scene_attention in FP32.
+    # Reference path via _segmented_sdpa in FP32 (including QK-Norm and SwiGLU FFN).
     attn_ref = CrossActionAttention(width=256, heads=8).to(device)
     attn_ref.load_state_dict(attn.state_dict())
     h_ref = base_hidden.clone().requires_grad_(True)
     normed = F.rms_norm(h_ref, (256,), attn_ref.norm.weight, 1e-5)
     qkv = F.linear(normed, attn_ref.qkv.weight).reshape(-1, 3, 8, 32)
+    q, k, v = qkv.unbind(1)
+    q = F.rms_norm(q, (32,), attn_ref.q_norm.weight, 1e-5)
+    k = F.rms_norm(k, (32,), attn_ref.k_norm.weight, 1e-5)
     starts_tuple = tuple(root_starts.tolist())
-    ref_att = _segmented_sdpa(*qkv.unbind(1), starts_tuple, starts_tuple).reshape(-1, 256)
-    out_ref = h_ref + F.linear(ref_att, attn_ref.out.weight)
+    ref_att = _segmented_sdpa(q, k, v, starts_tuple, starts_tuple).reshape(-1, 256)
+    mid = h_ref + F.linear(ref_att, attn_ref.out.weight)
+    ffn_normed = F.rms_norm(mid, (256,), attn_ref.ffn_norm.weight, 1e-5)
+    g, u = F.linear(ffn_normed, attn_ref.ffn_in.weight).chunk(2, dim=-1)
+    out_ref = mid + F.linear(F.silu(g) * u, attn_ref.ffn_out.weight)
     out_ref.backward(grad_out)
     assert h_ref.grad is not None
 

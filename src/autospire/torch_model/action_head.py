@@ -16,12 +16,12 @@ from autospire.engine import packing as native_slab
 from autospire.engine.packing import IndexColumn
 from autospire.representation.packing import PackedActionBatch, pack_decision_actions
 from autospire.representation.recipe_steps import ActionRoutes, PreparedRecipeDecision
-from kernels.actor import root_cdf, use_actor_kernels
+from kernels.actor import root_cdf, use_actor_kernels, use_scene_kernels
 from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
 from kernels.torch_scene_attention import PackedSceneAttention, can_use_varlen_attention, varlen_self_attention
 
 from .frozen_weights import FrozenLinear
-from .layers import policy_linear, policy_norm, select_rows, sinusoidal_positions
+from .layers import _swiglu, policy_linear, policy_norm, select_rows, sinusoidal_positions
 
 
 def _mix64(value: int) -> int:
@@ -138,8 +138,12 @@ def _root_segment_log_softmax(scores: torch.Tensor, owners: torch.Tensor, count:
     return shifted - select_rows(torch.log1p(tails), owners)
 
 
+def _signed_log1p(x: torch.Tensor) -> torch.Tensor:
+    return torch.sign(x) * torch.log1p(x.abs())
+
+
 class CrossActionAttention(nn.Module):
-    """1-layer lightweight residual self-attention across legal actions within each decision."""
+    """1-layer Action Transformer block (QK-Norm self-attention + SwiGLU FFN) across legal actions."""
 
     def __init__(self, width: int, heads: int) -> None:
         super().__init__()
@@ -148,19 +152,43 @@ class CrossActionAttention(nn.Module):
         self.head_width = width // heads
         self.norm = nn.RMSNorm(width, eps=1e-5)
         self.qkv = FrozenLinear(width, 3 * width, bias=False)
+        self.q_norm = nn.RMSNorm(self.head_width, eps=1e-5)
+        self.k_norm = nn.RMSNorm(self.head_width, eps=1e-5)
         self.out = FrozenLinear(width, width, bias=False)
+        self.ffn_norm = nn.RMSNorm(width, eps=1e-5)
+        self.ffn_in = FrozenLinear(width, 2 * width, bias=False)
+        self.ffn_out = FrozenLinear(width, width, bias=False)
         with torch.no_grad():
             self.out.weight.zero_()
+            self.ffn_out.weight.zero_()
+
+    def _apply_qk_norm(self, qkv: torch.Tensor) -> torch.Tensor:
+        if use_scene_kernels(qkv.device):
+            from kernels._triton_learner import qk_rms_norm
+
+            return qk_rms_norm(qkv, self.q_norm, self.k_norm)
+        q, k, v = qkv.unbind(1)
+        return torch.stack((policy_norm(self.q_norm, q), policy_norm(self.k_norm, k), v), dim=1)
+
+    def _finish_block(self, stream: torch.Tensor, attended: torch.Tensor, proj_dtype: torch.dtype) -> torch.Tensor:
+        h = stream + policy_linear(self.out, attended.to(proj_dtype))
+        ffn_h = policy_norm(self.ffn_norm, h)
+        proj = policy_linear(self.ffn_in, ffn_h.to(proj_dtype))
+        act = _swiglu(proj)
+        h = h + policy_linear(self.ffn_out, act)
+        return h.float()
 
     def forward(
         self, hidden: torch.Tensor, *, root_starts: Sequence[int] | NDArray[np.int64], compute_dtype: torch.dtype,
         cu_seqlens: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if hidden.shape[0] == 0:
-            return hidden
+            return hidden.float()
         proj_dtype = compute_dtype if hidden.is_cuda else torch.float32
-        normed = policy_norm(self.norm, hidden.float())
+        stream = hidden.to(proj_dtype)
+        normed = policy_norm(self.norm, stream)
         qkv = policy_linear(self.qkv, normed.to(proj_dtype)).reshape(-1, 3, self.heads, self.head_width)
+        qkv = self._apply_qk_norm(qkv)
         starts = tuple(root_starts.tolist()) if isinstance(root_starts, np.ndarray) else tuple(int(x) for x in root_starts)
         if cu_seqlens is not None and can_use_varlen_attention(qkv.device, qkv.dtype, self.head_width):
             max_seqlen = max((b - a for a, b in pairwise(starts)), default=0)
@@ -170,7 +198,7 @@ class CrossActionAttention(nn.Module):
                 starts, head_width=self.head_width, dtype=qkv.dtype, device=qkv.device,
             ).bind()
             attended = attend(qkv).reshape(-1, self.width)
-        return hidden + policy_linear(self.out, attended.to(proj_dtype)).float()
+        return self._finish_block(stream, attended, proj_dtype)
 
     def forward_static(
         self, hidden: torch.Tensor, starts: torch.Tensor, *, max_choices: int, compute_dtype: torch.dtype,
@@ -178,14 +206,16 @@ class CrossActionAttention(nn.Module):
         """CUDA-Graph-safe segmented self-attention using on-device segment bounds."""
         total_actions = hidden.shape[0]
         if total_actions == 0:
-            return hidden
+            return hidden.float()
         device = hidden.device
         proj_dtype = compute_dtype if hidden.is_cuda else torch.float32
-        normed = policy_norm(self.norm, hidden.float())
+        stream = hidden.to(proj_dtype)
+        normed = policy_norm(self.norm, stream)
         qkv = policy_linear(self.qkv, normed.to(proj_dtype)).reshape(total_actions, 3, self.heads, self.head_width)
+        qkv = self._apply_qk_norm(qkv)
         if use_actor_kernels(device) and self.head_width % 8 == 0 and proj_dtype in (torch.bfloat16, torch.float16):
             attended = varlen_self_attention(qkv, starts, max_choices).reshape(total_actions, self.width)
-            return hidden + policy_linear(self.out, attended.to(proj_dtype)).float()
+            return self._finish_block(stream, attended, proj_dtype)
         seg_starts = starts[:-1].long()
         seg_lens = (starts[1:] - starts[:-1]).long()
         pos = torch.arange(max_choices, device=device, dtype=torch.long)[None, :]
@@ -199,7 +229,7 @@ class CrossActionAttention(nn.Module):
         flat = torch.zeros((total_actions + 1, self.width), dtype=attended.dtype, device=device)
         scatter_idx = torch.where(valid, gather_idx, total_actions).reshape(-1)
         flat.index_copy_(0, scatter_idx, attended)
-        return hidden + policy_linear(self.out, flat[:total_actions].to(proj_dtype)).float()
+        return self._finish_block(stream, flat[:total_actions], proj_dtype)
 
 
 def operand_values(
@@ -210,7 +240,7 @@ def operand_values(
         assert source is not None
         return select_rows(source, indices).float()
     if kind == "scalar":
-        return indices[:, None].float() * scalar_weight.float()
+        return _signed_log1p(indices[:, None].float()) * scalar_weight.float()
     assert kind == "position"
     return (
         sinusoidal_positions(max_operand + 1, width, torch.float32, device=indices.device)[indices]
@@ -227,7 +257,7 @@ def operand_tokens(
         kind, indices, max_operand, width=width,
         scalar_weight=scalar_weight, position_weight=position_weight, source=source,
     )
-    return torch.tanh(_embedding_rows(role_embeddings, roles).float() + values)
+    return _embedding_rows(role_embeddings, roles).float() + values
 
 
 def encode_action_routes(
@@ -237,7 +267,7 @@ def encode_action_routes(
     row_source: torch.Tensor, preview_source: torch.Tensor | None = None,
     uploaded: DeviceColumns | None = None,
 ) -> torch.Tensor:
-    """Encode operations and all role-typed operands in one role lookup, one tanh, and one scatter."""
+    """Encode operations and all role-typed operands in one role lookup and one scatter."""
     active: list[tuple[str, IndexColumn, torch.Tensor | None]] = []
     owner_parts: list[IndexColumn] = []
     role_parts: list[IndexColumn] = []
@@ -276,7 +306,7 @@ def encode_action_routes(
         for idx_i, (kind, raw_vals, source) in enumerate(active)
     ]
     all_values = val_tensors[0] if len(val_tensors) == 1 else torch.cat(val_tensors, dim=0)
-    all_tokens = torch.tanh(_embedding_rows(role_embeddings, all_roles).float() + all_values)
+    all_tokens = _embedding_rows(role_embeddings, all_roles).float() + all_values
     return roots.index_add(0, all_owners, all_tokens)
 
 
@@ -287,7 +317,8 @@ class ActionHead(nn.Module):
         super().__init__()
         self.width = width
         self.logit_softcap = logit_softcap
-        self.scorer_in = FrozenLinear(2 * width, 2 * width)
+        self.action_norm = nn.RMSNorm(width, eps=1e-5)
+        self.scorer_in = FrozenLinear(2 * width, 2 * width, bias=False)
         self.cross_attn = CrossActionAttention(width, heads)
         self.scorer_out = nn.Linear(width, 1)
         with torch.no_grad():
@@ -297,10 +328,12 @@ class ActionHead(nn.Module):
     def score_static(
         self, inputs: torch.Tensor, starts: torch.Tensor, *, max_choices: int, compute_dtype: torch.dtype,
     ) -> torch.Tensor:
-        proj_dtype = compute_dtype if inputs.is_cuda else torch.float32
-        projected = policy_linear(self.scorer_in, inputs.to(proj_dtype))
-        gate, up = projected.float().chunk(2, dim=-1)
-        hidden = F.silu(gate) * up
+        action_vecs, summaries = inputs.split(self.width, dim=-1)
+        action_vecs = policy_norm(self.action_norm, action_vecs)
+        pair = torch.cat((action_vecs, summaries), dim=-1)
+        proj_dtype = compute_dtype if pair.is_cuda else torch.float32
+        projected = policy_linear(self.scorer_in, pair.to(proj_dtype))
+        hidden = _swiglu(projected)
         hidden = self.cross_attn.forward_static(
             hidden, starts, max_choices=max_choices, compute_dtype=compute_dtype,
         )
@@ -345,11 +378,11 @@ class ActionHead(nn.Module):
             scalar_weight=scalar_weight, position_weight=position_weight,
             row_source=context_packed, preview_source=packed_keys, uploaded=uploaded,
         )
+        action_vecs = policy_norm(self.action_norm, action_vecs)
         pair = torch.cat((action_vecs, select_rows(summaries, owners)), dim=-1)
         proj_dtype = compute_dtype if pair.is_cuda else torch.float32
         projected = policy_linear(self.scorer_in, pair.to(proj_dtype))
-        gate, up = projected.float().chunk(2, dim=-1)
-        hidden = F.silu(gate) * up
+        hidden = _swiglu(projected)
         cu_actions = None if uploaded is None else uploaded[packed_actions.root_starts].to(torch.int32)
         hidden = self.cross_attn(
             hidden, root_starts=packed_actions.root_starts, compute_dtype=compute_dtype, cu_seqlens=cu_actions,

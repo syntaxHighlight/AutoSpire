@@ -217,9 +217,9 @@ def test_critic_has_independent_definition_transformer_and_readout_widths(readou
     assert value.dtype == torch.float32 and torch.isfinite(value).item() and value.item() > 0.0
     value.backward()
     hidden_gradients = [
-        param.grad for name, param in model.named_parameters() if name.startswith("readout_hidden")
+        param.grad for name, param in model.named_parameters() if name.startswith("readout_blocks")
     ]
-    assert len(hidden_gradients) == 2 * readout_layers
+    assert len(hidden_gradients) == readout_layers
     assert all(grad is not None and torch.any(grad != 0).item() for grad in hidden_gradients)
     assert model.definition_projection.weight.grad is not None
     assert torch.any(model.definition_projection.weight.grad != 0).item()
@@ -238,7 +238,7 @@ def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
     assert default.character_embedding is None
     assert isinstance(default.definition_projection, nn.Identity)
     assert "definition_projection.weight" not in shapes
-    assert shapes["readout_hidden.weight"].shape == (24, 16)
+    assert shapes["readout_blocks.0.weight"].shape == (2 * 24, 16)
     assert shapes["readout.weight"].shape == (3, 24)
     assert shapes["transformer.blocks.0.feed_forward_in.weight"].shape == (2 * 24, 16)
     for (name, left), (other_name, right) in zip(shapes.items(), explicit.named_parameters(), strict=True):

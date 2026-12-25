@@ -66,7 +66,9 @@ def test_weighted_projection_uses_embedding_precision_and_trains_both_weights() 
     values = _encode(encoder, rows)
     assert encoder.width == 3 and values.dtype == encoder.compute_dtype == torch.bfloat16
     assert encoder.embedding.weight.shape == (2, 2)
-    raw_expected = torch.tensor([[1 / 512, -1 / 512, 1 / 256], [0.0] * 3, [2.25, 1.5, 1.5078125]], device=device)
+    raw_bag = torch.tensor([[1 / 512, 0.0], [0.0, 0.0], [1.50390625, 1.5]], device=device)
+    norm_bag = encoder.discrete_norm(raw_bag)
+    raw_expected = norm_bag @ encoder.projection.weight.T
     expected = encoder.normalization(raw_expected).to(torch.bfloat16)
     torch.testing.assert_close(values, expected)
 
@@ -96,8 +98,12 @@ def test_embedding_rms_normalizes_projected_rows_and_preserves_empty_rows() -> N
 
     values = _encode(encoder, rows)
     assert values.dtype == torch.float32
-    expected = torch.tensor([3.0, 2.0, 0.0, 0.0]) / np.sqrt(6.25 + (encoder.normalization.eps or 0.0))
-    assert values.detach().cpu().tolist() == [expected.to(torch.bfloat16).float().tolist(), [0.0] * 4]
+    raw_bag = torch.tensor([3.0, 4.0], dtype=torch.bfloat16, device=device)
+    norm_bag = encoder.discrete_norm(raw_bag.float()).to(torch.bfloat16)
+    projected = torch.cat((norm_bag.float(), torch.zeros(2, device=device)))
+    expected = encoder.normalization(projected)
+    torch.testing.assert_close(values[0], expected, atol=2e-2, rtol=2e-2)
+    assert values[1].detach().cpu().tolist() == [0.0] * 4
 
     encoder.zero_grad()
     _encode(encoder, rows).sum().backward()
@@ -117,7 +123,16 @@ def test_explicit_embedding_defaults_preserve_weights_and_output() -> None:
                       np.array([0.5, 1.5], dtype=np.float32))
     assert [name for name, _ in default.named_parameters()] == [
         name for name, _ in explicit.named_parameters()
-    ] == ["embedding.weight", "normalization.weight"]
+    ] == [
+        "numeric_scale",
+        "embedding.weight",
+        "discrete_norm.weight",
+        "numeric_norm.weight",
+        "normalization.weight",
+        "entity_ffn_norm.weight",
+        "entity_ffn_in.weight",
+        "entity_ffn_out.weight",
+    ]
     assert torch.equal(default.embedding.weight, explicit.embedding.weight)
     assert torch.equal(_encode(default, rows), _encode(explicit, rows))
 
@@ -138,8 +153,9 @@ def test_recipe_encoder_batches_reused_weighted_and_unit_rows(precision: str, pa
     weight = encoder.embedding.weight
     both = weight[1] * 0.5 - weight[2]
     zero = torch.zeros(3, device=device)
-    expected = encoder.normalization(torch.stack((weight[6], both, zero, weight[7], zero, 2 * weight[4],
-                            weight[0], both, zero, zero, 2 * weight[4]))).to(encoder.compute_dtype).float()
+    raw_expected = torch.stack((weight[6], both, zero, weight[7], zero, 2 * weight[4],
+                            weight[0], both, zero, zero, 2 * weight[4]))
+    expected = encoder.normalization(encoder.discrete_norm(raw_expected)).to(encoder.compute_dtype).float()
     actual = encoder.encode_prepared(batch).float()
     torch.testing.assert_close(actual, expected, atol=1e-5 if precision == "float32" else 0.02, rtol=1e-5 if precision == "float32" else 0.02)
 
@@ -198,7 +214,7 @@ def test_recipe_encoder_matches_reference_values_gradients_and_update(precision:
             term(1, 0.35) + term(4, -1.125) + term(1), zero, term(0, 0.0),
             zero, term(4) + term(2), term(2),
         ))
-        return encoder.normalization(raw).to(dtype)
+        return encoder.normalization(encoder.discrete_norm(raw)).to(dtype)
 
     def assert_close(actual: torch.Tensor, expected: torch.Tensor) -> None:
         tolerance = 1e-6 if dtype == torch.float32 else 0.008
@@ -314,7 +330,7 @@ def test_weighted_csr_embedding_matches_reference_gradients_with_narrow_indices(
     gathered = ref_weights[indices].to(dtype).float()
     output = torch.zeros((3, 33), dtype=torch.float32, device=device)
     output = output.index_add(0, owners, gathered * coefficients.float()[:, None])
-    expected = torch.sum(encoder.normalization(output).to(dtype).float() * probe)
+    expected = torch.sum(encoder.normalization(encoder.discrete_norm(output)).to(dtype).float() * probe)
     (expected_gradient,) = torch.autograd.grad(expected, (ref_weights,))
 
     tol = 1e-6 if dtype == torch.float32 else 0.008

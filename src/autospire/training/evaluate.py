@@ -10,7 +10,7 @@ from pathlib import Path
 
 from autospire.config import ModelConfig, TrainingConfig, read_config, string
 from autospire.engine import EngineOptions, RunTarget
-from autospire.engine.training_vocabulary import vocabulary_symbols
+from autospire.engine.training_vocabulary import numeric_symbol_ids, vocabulary_symbols
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json, write_json
 from autospire.recipes import RecipeVocabulary
 from autospire.rollouts import recipe_collection
@@ -78,7 +78,10 @@ async def evaluate_checkpoint(
         })
 
         def load_policy() -> RecipePolicy:
-            model = recipe_policy(vocabulary.table_size, model_config, critic_move_count=move_count)
+            model = recipe_policy(
+                vocabulary.table_size, model_config, critic_move_count=move_count,
+                numeric_symbol_ids=numeric_symbol_ids(vocabulary.message),
+            )
             weights = _load_arrays(metadata.directory / _WEIGHTS)
             if (
                 metadata.vocabulary.get("recipeVocabularyID") != vocabulary.message.vocabulary_id

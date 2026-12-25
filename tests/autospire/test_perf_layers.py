@@ -94,27 +94,27 @@ def test_install_uses_current_packed_weights_without_repacking_or_moving_graph_b
     cw1 = actor.scene.blocks[1].compute_weights
     assert all(w is not None for w in qkv_weights) and cw1 is not None and cw1.frozen_ffn is not None
     table = cw1.frozen_ffn
-    pointers = [t.data_ptr() for t in (*[w for w in qkv_weights if w is not None], *table.inputs, *table.outputs)]
+    pointers = [t.data_ptr() for t in (*[w for w in qkv_weights if w is not None], table.inputs, table.outputs)]
     for p in learner.parameters():
         p.add_(torch.randn_like(p) * 0.03)
     block = learner.scene.blocks[1]
-    block.feed_forward_out.bias.fill_(1.003)
-    block.character_experts["D"].feed_forward_out.bias.fill_(-1)
+    block.feed_forward_out.weight.fill_(1.003)
+    block.character_experts["D"].feed_forward_out.weight.fill_(-1)
     refresh_training_weights(learner)
     version = actor.scene.blocks[0].self_attention.qkv_proj.weight._version
     with patch.object(TransformerLayer, "fused_ffn_parameters", side_effect=AssertionError("repacked expert FFN")):
         install_actor_weights(actor, learner)
     assert actor.scene.blocks[0].self_attention.qkv_proj.weight._version == version
     cur_qkvs = [b.self_attention.qkv_proj.frozen_weight for b in actor.scene.blocks]
-    assert pointers == [t.data_ptr() for t in (*[w for w in cur_qkvs if w is not None], *table.inputs, *table.outputs)]
+    assert pointers == [t.data_ptr() for t in (*[w for w in cur_qkvs if w is not None], table.inputs, table.outputs)]
     assert torch.equal(actor.scene_summary, learner.scene_summary)
     assert actor.entities._embedding_buf.tensor is not None
     assert torch.equal(actor.entities._embedding_buf.tensor, learner.entities.embedding.weight.bfloat16())
     for name in names:
-        inputs, outputs = table.for_character(name)
+        actual_wi, actual_wo = table.for_character(name)
         wi, wo = block.fused_ffn_parameters(name)
-        for actual, expected in zip((*inputs, *outputs), (*wi, *wo), strict=True):
-            torch.testing.assert_close(actual, expected.bfloat16(), rtol=0, atol=0)
+        torch.testing.assert_close(actual_wi, wi.bfloat16(), rtol=0, atol=0)
+        torch.testing.assert_close(actual_wo, wo.bfloat16(), rtol=0, atol=0)
     x = torch.randn(12, 16)
     for name in names:
         actual = actor.scene.packed(
@@ -125,19 +125,19 @@ def test_install_uses_current_packed_weights_without_repacking_or_moving_graph_b
 
     # A new master version without a BF16 publication must never reuse stale weights.
     block.self_attention.qkv_proj.weight.add_(0.5)
-    block.character_experts["D"].feed_forward_out.bias.add_(1)
+    block.character_experts["D"].feed_forward_out.weight.add_(1)
     install_actor_weights(actor, learner)
     qkv1 = actor.scene.blocks[1].self_attention.qkv_proj.frozen_weight
     assert qkv1 is not None and torch.equal(qkv1, block.self_attention.qkv_proj.weight.bfloat16())
-    assert torch.equal(table.for_character("D")[1][1], block.fused_ffn_parameters("D")[1][1].bfloat16())
+    assert torch.equal(table.for_character("D")[1], block.fused_ffn_parameters("D")[1].bfloat16())
     cur_qkvs = [b.self_attention.qkv_proj.frozen_weight for b in actor.scene.blocks]
-    assert pointers == [t.data_ptr() for t in (*[w for w in cur_qkvs if w is not None], *table.inputs, *table.outputs)]
+    assert pointers == [t.data_ptr() for t in (*[w for w in cur_qkvs if w is not None], table.inputs, table.outputs)]
 
 
 def test_learner_grouped_mm_flag_decoupled_from_actor(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AUTOSPIRE_LEARNER_GROUPED_MM", raising=False)
     monkeypatch.delenv("AUTOSPIRE_CUDA_GROUPED_MM", raising=False)
-    assert not _learner_grouped_mm_enabled()
+    assert _learner_grouped_mm_enabled()
     assert _cuda_grouped_mm_enabled()
 
     monkeypatch.setenv("AUTOSPIRE_LEARNER_GROUPED_MM", "1")
@@ -171,7 +171,6 @@ def test_training_residual_mixed_character_dispatch_and_parity(monkeypatch: pyte
             for name in chars:
                 expert = block.character_experts[name]
                 expert.feed_forward_out.weight.normal_(std=0.1)
-                expert.feed_forward_out.bias.normal_(std=0.1)
     refresh_training_weights(stack)
 
     slices = (("B", 0, 5), ("A", 5, 11), ("C", 11, 16))
@@ -192,8 +191,8 @@ def test_training_residual_mixed_character_dispatch_and_parity(monkeypatch: pyte
     monkeypatch.setattr(layers_mod, "_can_use_grouped_mm", lambda _dev, _dtype: True)
     monkeypatch.setattr(F, "grouped_mm", fake_grouped_mm, raising=False)
 
-    # 1. Default (AUTOSPIRE_LEARNER_GROUPED_MM unset, Actor flag enabled): must NOT call F.grouped_mm.
-    monkeypatch.delenv("AUTOSPIRE_LEARNER_GROUPED_MM", raising=False)
+    # 1. Explicit opt-out (AUTOSPIRE_LEARNER_GROUPED_MM=0, Actor flag enabled): must NOT call F.grouped_mm.
+    monkeypatch.setenv("AUTOSPIRE_LEARNER_GROUPED_MM", "0")
     monkeypatch.setenv("AUTOSPIRE_CUDA_GROUPED_MM", "1")
 
     layer_default = deepcopy(stack.blocks[0])

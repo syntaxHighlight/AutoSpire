@@ -28,8 +28,17 @@ _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 _SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("embedding.bag", ("entities.embedding.",)),
-    ("embedding.projection", ("entities.projection.",)),
-    ("embedding.norm", ("entities.normalization.",)),
+    ("embedding.projection", ("entities.projection.", "entities.entity_ffn_in.", "entities.entity_ffn_out.")),
+    (
+        "embedding.norm",
+        (
+            "entities.normalization.",
+            "entities.discrete_norm.",
+            "entities.numeric_norm.",
+            "entities.numeric_scale",
+            "entities.entity_ffn_norm.",
+        ),
+    ),
     (
         "scene_encoding.leaf_fold",
         (
@@ -42,6 +51,7 @@ _SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "scene_encoding.owner_bind",
         (
+            "scene_encoder.owner_tag_embedding.",
             "scene_encoder.owner_rel_scale.",
             "scene_encoder.owner_rel_bias.",
             "scene_encoder.owner_tag_weight",

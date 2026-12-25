@@ -117,7 +117,11 @@ def install_actor_weights(actor: RecipePolicy, learner: RecipePolicy) -> None:
     sources: list[torch.Tensor] = []
     targets: list[torch.Tensor] = []
     projected: set[torch.Tensor] = set()
-    for src, dst in zip(learner.scene.blocks, actor.scene.blocks, strict=True):
+    scene_pairs = list(zip(learner.scene.blocks, actor.scene.blocks, strict=True))
+    critic_pairs = list(zip(learner.critic.transformer.blocks, actor.critic.transformer.blocks, strict=True))
+    # On CPU, CriticHead only publishes blocks[:-1]; on CUDA all Critic blocks are published.
+    active_critic_pairs = critic_pairs if actor.device.type == "cuda" else critic_pairs[:-1]
+    for src, dst in (*scene_pairs, *active_critic_pairs):
         weights = src.compute_weights
         if weights is None or weights.versions != src.projection_versions():
             # Initial install, restored checkpoint or an unpublished master edit.
@@ -135,12 +139,12 @@ def install_actor_weights(actor: RecipePolicy, learner: RecipePolicy) -> None:
             projected.update(ffn.masters)
             if name is None:
                 for layer in (dst.feed_forward_in, dst.feed_forward_out):
-                    assert layer.frozen_weight is not None and layer.frozen_bias is not None
-                    targets.extend((layer.frozen_weight, layer.frozen_bias))
+                    assert layer.frozen_weight is not None
+                    targets.append(layer.frozen_weight)
             else:
                 assert dst.compute_weights is not None and dst.compute_weights.frozen_ffn is not None
-                inputs, outputs = dst.compute_weights.frozen_ffn.for_character(name)
-                targets.extend((*inputs, *outputs))
+                wi, wo = dst.compute_weights.frozen_ffn.for_character(name)
+                targets.extend((wi, wo))
 
     cache_key = id(learner)
     cached_remaining: tuple[int, list[torch.Tensor], list[torch.Tensor]] | None = getattr(actor, "_remaining_copy_cache", None)
@@ -156,7 +160,8 @@ def install_actor_weights(actor: RecipePolicy, learner: RecipePolicy) -> None:
         torch._foreach_copy_(rem_dst, rem_src)
     if targets:
         torch._foreach_copy_(targets, sources)
-    actor._publish_non_scene_weights()
+    actor.scene_encoder.set_owner_tag_perm(learner.scene_encoder.owner_tag_perm)
+    actor._publish_non_scene_weights(publish_critic_blocks=False)
 
 
 @dataclass(slots=True)

@@ -236,6 +236,17 @@ def vocabulary_symbols(vocabulary: InstalledVocabulary) -> tuple[str, ...]:
     return tuple(inv[i] for i in range(1, vocabulary.table_size))
 
 
+def numeric_symbol_ids(vocabulary: InstalledVocabulary) -> tuple[int, ...] | None:
+    """Return 1-based symbol indices for numeric (`num:*`) vocabulary entries, or None for stub payloads."""
+    try:
+        payload = json.loads(vocabulary.plan.payload.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(payload, dict) or not isinstance(payload.get("ids"), dict):
+        return None
+    return tuple(i + 1 for i, sym in enumerate(vocabulary_symbols(vocabulary)) if sym.startswith("num:"))
+
+
 def checkpoint_vocabulary_metadata(
     vocabulary: InstalledVocabulary, move_id: str, critic_move_count: int,
 ) -> JSONObject:

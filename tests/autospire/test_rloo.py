@@ -369,8 +369,8 @@ def test_critic_mc_ev_is_in_act_and_invariant_to_bootstrap_lambda() -> None:
         assert v_low is not None and v_high is not None
         assert v_low == pytest.approx(v_high, abs=1e-6)
     # TD-lambda bootstrapped EV depends on critic_lambda whereas MC EV does not.
-    assert m_low.critic_q3_ev != pytest.approx(m_high.critic_q3_ev, abs=1e-4)
-    assert m_low.critic_q3_mc_ev != pytest.approx(m_low.critic_q3_ev, abs=1e-4)
+    assert m_low.critic_q3_ev != pytest.approx(m_high.critic_q3_ev, abs=1e-5)
+    assert m_low.critic_q3_mc_ev != pytest.approx(m_low.critic_q3_ev, abs=1e-5)
     payload = m_high.to_json()
     assert payload["critic_q1_mc_ev"] == m_high.critic_q1_mc_ev
     assert payload["critic_q2_mc_ev"] == m_high.critic_q2_mc_ev

@@ -185,11 +185,13 @@ class RecipePolicy(nn.Module):
         embedding_width: int | None = None, embedding_precision: Precision | None = None,
         noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
         logit_softcap: float | None = None,
+        numeric_symbol_ids: Sequence[int] | None = None,
     ) -> None:
         super().__init__()
         critic_config = CriticConfig() if critic is None else critic
         self.entities = EntityRecipeEncoder(
             table_size, width, compute_dtype, embedding_width=embedding_width, embedding_precision=embedding_precision,
+            numeric_symbol_ids=numeric_symbol_ids,
         )
         from autospire.engine.rollout import _OPERATIONS as _NATIVE_OPS
         from autospire.engine.rollout import _ROLES as _NATIVE_ROLES
@@ -251,6 +253,8 @@ class RecipePolicy(nn.Module):
             definition_width=self.entities.embedding_width, compute_dtype=self.entities.compute_dtype,
             readout_hidden_width=critic_config.readout_hidden_width, readout_layers=critic_config.readout_layers,
             characters=self._character_names,
+            shared_hidden=character_experts.shared_width if character_experts is not None else None,
+            expert_hidden=character_experts.expert_width if character_experts is not None else None,
         )
         self._critic_configuration = critic_config
         self._cache_frozen = False
@@ -329,12 +333,12 @@ class RecipePolicy(nn.Module):
             if isinstance(layer, FrozenLinear):
                 layer.clear_compute_weights(release=release)
 
-    def _publish_non_scene_weights(self) -> None:
+    def _publish_non_scene_weights(self, *, publish_critic_blocks: bool = True) -> None:
         self.entities.publish_compute_weights()
         if self.device.type == "cuda":
             self._publish_frozen_linears(self.scene_encoder, self.entities.compute_dtype)
             self._publish_frozen_linears(self.action_head, self.entities.compute_dtype)
-        self.publish_compute_weights("critic")
+        self.critic.publish_compute_weights(self.entities.compute_dtype, publish_blocks=publish_critic_blocks)
 
     def publish_compute_weights(self, scope: Literal["all", "critic", "training"] = "all") -> None:
         compute_dtype = self.entities.compute_dtype

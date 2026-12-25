@@ -44,6 +44,7 @@ type Choice = tuple[int, float, PreparedRecipeDecision]
 def recipe_policy(
     table_size: int, config: ModelConfig, *, critic_move_count: int = 0,
     device: torch.device | str | None = None,
+    numeric_symbol_ids: Sequence[int] | None = None,
 ) -> RecipePolicy:
     model = RecipePolicy(
         table_size, config.width, operations=OPERATIONS, roles=ROLES,
@@ -54,6 +55,7 @@ def recipe_policy(
         embedding_width=config.embedding_width, embedding_precision=config.embedding_precision,
         noncombat_map_depth=config.noncombat_map_depth,
         logit_softcap=config.logit_softcap,
+        numeric_symbol_ids=numeric_symbol_ids,
     ).to(default_device() if device is None else device)
     model.configuration = config
     return model

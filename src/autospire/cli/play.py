@@ -341,8 +341,13 @@ def _run_play(args: argparse.Namespace) -> int:
         vocab = InstalledVocabulary.load(ext, Path("."), fork, overrides=vocab_overrides)
         move_id, move_count = critic_move_vocabulary(vocab)
 
+        from autospire.engine.training_vocabulary import numeric_symbol_ids
+
         device = torch.device(args.device)
-        model = recipe_policy(vocab.table_size, model_cfg, critic_move_count=move_count).to(device)
+        model = recipe_policy(
+            vocab.table_size, model_cfg, critic_move_count=move_count,
+            numeric_symbol_ids=numeric_symbol_ids(vocab),
+        ).to(device)
         weights = ckpt.weights
         if (
             ckpt.metadata.vocabulary.get("recipeVocabularyID") != vocab.vocabulary_id

@@ -33,9 +33,29 @@ from kernels.torch_scene_attention import (
 )
 
 from .frozen_weights import ComputeBuffer, FrozenLinear
-from .layers import PackedReadout, TransformerStack, policy_linear, policy_norm, select_rows
+from .layers import PackedReadout, TransformerStack, _swiglu, policy_linear, policy_norm, select_rows
 from .recipe_embedding import EntityRecipeEncoder
 from .visible_round import VisibleRound
+
+
+def _rle_slices(
+    characters: Sequence[str],
+    spans: Sequence[tuple[int, int]],
+) -> tuple[tuple[str, int, int], ...]:
+    """Compress consecutive decisions sharing the same character into contiguous slices."""
+    if not characters:
+        return ()
+    slices: list[tuple[str, int, int]] = []
+    cur_char = characters[0]
+    cur_start, cur_stop = spans[0]
+    for char, (start, stop) in zip(characters[1:], spans[1:], strict=True):
+        if char == cur_char and start == cur_stop:
+            cur_stop = stop
+        else:
+            slices.append((cur_char, cur_start, cur_stop))
+            cur_char, cur_start, cur_stop = char, start, stop
+    slices.append((cur_char, cur_start, cur_stop))
+    return tuple(slices)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -49,6 +69,8 @@ class PreparedCriticBatch:
     columns: tuple[torch.Tensor, ...]
     kinds: torch.Tensor
     tiles: tuple[tuple[int, PackedSelfAttention | None, PackedReadout], ...]
+    tile_character_slices: tuple[tuple[tuple[str, int, int], ...], ...] | None = None
+    tile_readout_slices: tuple[tuple[tuple[str, int, int], ...], ...] | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -57,6 +79,8 @@ class _CriticTile:
     queries: slice
     attention: PackedSceneAttention | None
     readout: Callable[[], PackedAttention]
+    body_character_slices: tuple[tuple[str, int, int], ...] | None = None
+    readout_character_slices: tuple[tuple[str, int, int], ...] | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -86,9 +110,12 @@ class CriticLayout:
             tile.size, tile.attention.bind() if tile.attention is not None else None,
             PackedReadout(query_rows[tile.queries], tile.readout()),
         ) for tile in self.tiles)
+        has_slices = any(tile.body_character_slices is not None for tile in self.tiles)
+        body_slices = tuple(tile.body_character_slices or () for tile in self.tiles) if has_slices else None
+        readout_slices = tuple(tile.readout_character_slices or () for tile in self.tiles) if has_slices else None
         return PreparedCriticBatch(
             self.packed, availability, gather, character_ids,
-            tuple(indices), kinds, tiles,
+            tuple(indices), kinds, tiles, body_slices, readout_slices,
         )
 
 
@@ -98,6 +125,8 @@ class CriticHead(nn.Module):
         definition_width: int | None = None, compute_dtype: torch.dtype = torch.float32,
         readout_hidden_width: int | None = None, readout_layers: int = 1,
         characters: Sequence[str] = (),
+        shared_hidden: int | None = None,
+        expert_hidden: int | None = None,
     ) -> None:
         super().__init__()
         if type(layers) is not int or layers < 1:
@@ -124,20 +153,24 @@ class CriticHead(nn.Module):
         self.anchor_position = FrozenLinear(1, width, bias=False)
         self.enemy_move = nn.Embedding(move_count, width)
         self.room_kind = nn.Embedding(5, width)
-        self.transformer = TransformerStack(width, heads, layers, feed_forward_width)
-        self.readout_hidden: nn.Linear | nn.Sequential | None
-        if readout_layers == 0:
-            self.readout_hidden = None
-        else:
-            first = FrozenLinear(width, readout_width)
-            self.readout_hidden = first if readout_layers == 1 else nn.Sequential(
-                first, *(
-                    module for _ in range(readout_layers - 1)
-                    for module in (nn.GELU(), FrozenLinear(readout_width, readout_width))
-                ),
-            )
+        use_experts = bool(characters) and shared_hidden is not None and expert_hidden is not None
+        self.transformer = TransformerStack(
+            width, heads, layers, feed_forward_width,
+            expert_layers=tuple(range(layers)) if use_experts else (),
+            shared_hidden=shared_hidden if use_experts else None,
+            expert_hidden=expert_hidden if use_experts else None,
+            characters=characters if use_experts else (),
+        )
+        self._has_character_experts = use_experts
+        self.readout_norm = nn.RMSNorm(width, eps=1e-5) if readout_layers > 0 else None
+        self.readout_blocks: nn.ModuleList = nn.ModuleList()
+        in_w = width
+        for _ in range(readout_layers):
+            self.readout_blocks.append(FrozenLinear(in_w, 2 * readout_width, bias=False))
+            in_w = readout_width
         output_width = readout_width if readout_layers else width
-        self.readout = nn.Linear(output_width, 3)
+        self._per_character_readout = bool(characters)
+        self.readout = nn.Linear(output_width, 3 * len(characters) if self._per_character_readout else 3)
         # Keep a new critic's untrained conditional act-boss logits near zero.
         with torch.no_grad():
             self.readout.weight.mul_(0.01)
@@ -151,14 +184,15 @@ class CriticHead(nn.Module):
             for layer in child.modules() if isinstance(layer, FrozenLinear)
         )
 
-    def publish_compute_weights(self, dtype: torch.dtype) -> None:
+    def publish_compute_weights(self, dtype: torch.dtype, *, publish_blocks: bool = True) -> None:
         if self.query.device.type == "cuda":
             self._query_buf.publish(self.query, dtype)
             for layer in self.projections:
                 layer.publish_compute_weights(dtype)
-            for block in self.transformer.blocks:
-                block.publish_compute_weights(dtype, frozen=True)
-        else:
+            if publish_blocks:
+                for block in self.transformer.blocks:
+                    block.publish_compute_weights(dtype, frozen=True)
+        elif publish_blocks:
             for block in self.transformer.blocks[:-1]:
                 block.publish_compute_weights(dtype, frozen=True)
 
@@ -229,7 +263,16 @@ class CriticHead(nn.Module):
                 ).prepare()
             stop = start + len(bounds) - 1
             readout = prepare_readout_attention(bounds, tuple(range(len(bounds))), device=device)
-            tiles.append(_CriticTile(bounds[-1], slice(start, stop), attention, readout))
+            body_slices = None
+            readout_slices = None
+            if self._has_character_experts:
+                assert characters is not None
+                tile_chars = characters[start:stop]
+                token_spans = [(bounds[k], bounds[k + 1]) for k in range(len(tile_chars))]
+                dec_spans = [(k, k + 1) for k in range(len(tile_chars))]
+                body_slices = _rle_slices(tile_chars, token_spans)
+                readout_slices = _rle_slices(tile_chars, dec_spans)
+            tiles.append(_CriticTile(bounds[-1], slice(start, stop), attention, readout, body_slices, readout_slices))
             start = stop
         integers = (
             gather, query_rows, packed.private_kinds, character_ids,
@@ -311,15 +354,21 @@ class CriticHead(nn.Module):
             values.append(features.to(token_dtype))
 
         tokens = torch.cat(values, dim=0)[batch.gather]
-        context = self.transformer.packed_tiles(tokens, batch.tiles, compute_dtype=self._compute_dtype)
-        if self.readout_hidden is not None:
-            hidden = self.readout_hidden
-            if isinstance(hidden, nn.Sequential):
-                for layer in hidden:
-                    context = self._project(layer, context) if isinstance(layer, nn.Linear) else layer(context)
-            else:
-                context = self._project(hidden, context)
-            context = F.gelu(context)
+        tile_slices = (
+            tuple(zip(batch.tile_character_slices, batch.tile_readout_slices, strict=True))
+            if batch.tile_character_slices is not None and batch.tile_readout_slices is not None
+            else None
+        )
+        context = self.transformer.packed_tiles(
+            tokens, batch.tiles, compute_dtype=self._compute_dtype, tile_character_slices=tile_slices,
+        )
+        if len(self.readout_blocks):
+            assert self.readout_norm is not None
+            h = policy_norm(self.readout_norm, context).to(token_dtype)
+            for layer in self.readout_blocks:
+                assert isinstance(layer, FrozenLinear)
+                h = _swiglu(policy_linear(layer, h))
+            context = h
         return context.float()
 
     def forward_prepared(
@@ -333,7 +382,14 @@ class CriticHead(nn.Module):
             enemy_indices=enemy_indices, room_visible_src=room_visible_src, room_order=room_order,
             packed_hidden_map_anchors=packed_hidden_map_anchors,
         )
-        return self.readout(context)
+        logits = self.readout(context)
+        if not self._per_character_readout:
+            return logits
+        n = logits.shape[0]
+        if n == 0:
+            return logits.new_empty((0, 3))
+        per_char = logits.view(n, len(self._character_ids), 3)
+        return per_char[torch.arange(n, device=logits.device), batch.character_ids]
 
 
 class _ScaleGrad(torch.autograd.Function):

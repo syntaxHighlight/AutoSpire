@@ -40,7 +40,7 @@ def _cuda_grouped_mm_enabled() -> bool:
 
 
 def _learner_grouped_mm_enabled() -> bool:
-    return os.environ.get("AUTOSPIRE_LEARNER_GROUPED_MM", "0") != "0"
+    return os.environ.get("AUTOSPIRE_LEARNER_GROUPED_MM", "1") != "0"
 
 
 def _can_use_grouped_mm(device: torch.device, dtype: torch.dtype) -> bool:
@@ -238,56 +238,46 @@ def _swiglu(projected: torch.Tensor) -> torch.Tensor:
 
 
 class PackedMultiHeadAttention(nn.Module):
-    """One QKV projection with three independent square Muon matrices."""
+    """One QKV projection with three independent square Muon matrices and per-head QK-Norm."""
 
     def __init__(self, width: int, heads: int) -> None:
         super().__init__()
         if width % heads:
             raise ValueError(f"Attention width {width} must be divisible by heads {heads}")
         self.num_heads = heads
+        self.head_width = width // heads
         self.qkv_proj = FrozenLinear(width, 3 * width, bias=False)
         self.out_proj = FrozenLinear(width, width, bias=False)
+        self.q_norm = nn.RMSNorm(self.head_width, eps=1e-5)
+        self.k_norm = nn.RMSNorm(self.head_width, eps=1e-5)
 
 
 class CharacterExpertFFN(nn.Module):
-    """Per-character parallel SwiGLU branch with zero-initialized output projection."""
+    """Per-character parallel bias-free SwiGLU branch with zero-initialized output projection."""
 
     def __init__(self, width: int, hidden: int) -> None:
         super().__init__()
-        self.feed_forward_in = nn.Linear(width, 2 * hidden)
-        self.feed_forward_out = nn.Linear(hidden, width)
+        self.feed_forward_in = nn.Linear(width, 2 * hidden, bias=False)
+        self.feed_forward_out = nn.Linear(hidden, width, bias=False)
         with torch.no_grad():
             self.feed_forward_out.weight.zero_()
-            self.feed_forward_out.bias.zero_()
 
 
 def _fuse_ffn_parameters(
-    shared_in: AffineTensors,
-    shared_out: AffineTensors,
+    shared_in_w: torch.Tensor,
+    shared_out_w: torch.Tensor,
     expert: CharacterExpertFFN,
-) -> tuple[AffineTensors, AffineTensors]:
-    shared_in_w, shared_in_b = shared_in
-    shared_out_w, shared_out_b = shared_out
+) -> tuple[torch.Tensor, torch.Tensor]:
     shared_gate_w, shared_up_w = shared_in_w.chunk(2, dim=0)
-    shared_gate_b, shared_up_b = shared_in_b.chunk(2, dim=0)
     expert_gate_w, expert_up_w = expert.feed_forward_in.weight.chunk(2, dim=0)
-    expert_gate_b, expert_up_b = expert.feed_forward_in.bias.chunk(2, dim=0)
-    fused_in = (
-        torch.cat((shared_gate_w, expert_gate_w, shared_up_w, expert_up_w), dim=0),
-        torch.cat((shared_gate_b, expert_gate_b, shared_up_b, expert_up_b), dim=0),
-    )
-    fused_out = (
-        torch.cat((shared_out_w, expert.feed_forward_out.weight), dim=1),
-        shared_out_b + expert.feed_forward_out.bias,
-    )
+    fused_in = torch.cat((shared_gate_w, expert_gate_w, shared_up_w, expert_up_w), dim=0)
+    fused_out = torch.cat((shared_out_w, expert.feed_forward_out.weight), dim=1)
     return fused_in, fused_out
 
 
-def _run_affine(params: AffineTensors, inputs: torch.Tensor) -> torch.Tensor:
-    weight, bias = params
+def _run_linear(weight: torch.Tensor, inputs: torch.Tensor) -> torch.Tensor:
     w = weight if weight.dtype == inputs.dtype else weight.to(inputs.dtype)
-    b = bias if bias.dtype == inputs.dtype else bias.to(inputs.dtype)
-    return F.linear(inputs, w, b)
+    return F.linear(inputs, w)
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,23 +285,19 @@ class FrozenFFN:
     """One contiguous [expert, output, input] table per projection, shared by eager and graph inference."""
 
     char_index: dict[str, int]
-    inputs: AffineTensors
-    outputs: AffineTensors
+    inputs: torch.Tensor
+    outputs: torch.Tensor
 
-    def for_character(self, name: str) -> tuple[AffineTensors, AffineTensors]:
+    def for_character(self, name: str) -> tuple[torch.Tensor, torch.Tensor]:
         i = self.char_index[name]
-        wi, bi = self.inputs
-        wo, bo = self.outputs
-        return (wi[i], bi[i]), (wo[i], bo[i])
+        return self.inputs[i], self.outputs[i]
 
     def grouped(self, inputs: torch.Tensor, routing: _GraphExperts) -> torch.Tensor:
         from kernels._triton_cuda import triton_grouped_linear, triton_grouped_linear_swiglu
 
-        wi, bi = self.inputs
-        wo, bo = self.outputs
         groups, experts = routing.group_ids, routing.expert_ids
-        hidden = triton_grouped_linear_swiglu(inputs, wi.mT, bi, groups, experts)
-        return triton_grouped_linear(hidden, wo.mT, bo, groups, experts)
+        hidden = triton_grouped_linear_swiglu(inputs, self.inputs.mT, None, groups, experts)
+        return triton_grouped_linear(hidden, self.outputs.mT, None, groups, experts)
 
 
 type _Tensors = tuple[torch.Tensor, ...]
@@ -323,7 +309,7 @@ class _ProjectionCopy(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx: Any, copies: _Tensors, tiles: int, *masters: torch.Tensor) -> _Tensors:
-        ctx.shared_width = masters[2].shape[1] if len(masters) == 8 else None
+        ctx.shared_width = masters[1].shape[1] if len(masters) == 4 else None
         ctx.projections = len(copies)
         # Separate edges keep autograd from summing tile gradients in BF16.
         return tuple(copy.detach() for _ in range(tiles) for copy in copies)
@@ -339,14 +325,13 @@ class _ProjectionCopy(torch.autograd.Function):
         if ctx.shared_width is None:
             return None, None, *values
         # The FFN stores [shared gate, expert gate, shared up, expert up].
-        # Invert that layout and send the combined bias cotangent to both branches.
-        weight, bias, out, out_bias = values
+        weight, out = values
         hidden = ctx.shared_width
         weights = weight.unflatten(0, (2, -1))
-        biases = bias.unflatten(0, (2, -1))
         return (
-            None, None, weights[:, :hidden].flatten(0, 1), biases[:, :hidden].flatten(), out[:, :hidden], out_bias,
-            weights[:, hidden:].flatten(0, 1), biases[:, hidden:].flatten(), out[:, hidden:], out_bias,
+            None, None,
+            weights[:, :hidden].flatten(0, 1), out[:, :hidden],
+            weights[:, hidden:].flatten(0, 1), out[:, hidden:],
         )
 
 
@@ -365,18 +350,18 @@ def _cuda_device_capability(device: torch.device) -> tuple[int, int]:
 
 
 def _training_ffn(tokens: torch.Tensor, projection: _Tensors) -> torch.Tensor:
-    wi, bi, wo, bo = projection
+    wi, wo = projection
     # Only the measured L4 tiles benefit. Very large tiles lose locality.
     if (
         tokens.is_cuda and tokens.dtype == torch.bfloat16 and 0 < len(tokens) <= 35 * 1024
         and wi.shape == (1344, 256) and wo.shape == (256, 672) and tokens.is_contiguous()
-        and wi.is_contiguous() and wo.is_contiguous() and bi.is_contiguous()
+        and wi.is_contiguous() and wo.is_contiguous()
         and use_scene_kernels(tokens.device) and _cuda_device_capability(tokens.device) == (8, 9)
     ):
         from kernels._triton_cuda import training_ffn
 
-        return training_ffn(tokens, wi, bi, wo, bo)
-    return F.linear(_swiglu(F.linear(tokens, wi, bi)), wo, bo)
+        return training_ffn(tokens, wi, None, wo, None)
+    return F.linear(_swiglu(F.linear(tokens, wi)), wo)
 
 
 @dataclass(frozen=True, slots=True)
@@ -418,8 +403,8 @@ class TransformerLayer(nn.Module):
         self.self_norm = nn.RMSNorm(width, eps=1e-5)
         self.self_attention = PackedMultiHeadAttention(width, heads)
         self.feed_forward_norm = nn.RMSNorm(width, eps=1e-5)
-        self.feed_forward_in = FrozenLinear(width, 2 * hidden)
-        self.feed_forward_out = FrozenLinear(hidden, width)
+        self.feed_forward_in = FrozenLinear(width, 2 * hidden, bias=False)
+        self.feed_forward_out = FrozenLinear(hidden, width, bias=False)
         self.compute_weights: LayerComputeWeights | None = None
         self._frozen_ffn: FrozenFFN | None = None
         self._expert_hidden = expert_hidden
@@ -441,19 +426,17 @@ class TransformerLayer(nn.Module):
             self.self_norm.weight,
             self.self_attention.qkv_proj.weight,
             self.self_attention.out_proj.weight,
+            self.self_attention.q_norm.weight,
+            self.self_attention.k_norm.weight,
             self.feed_forward_norm.weight,
             self.feed_forward_in.weight,
-            self.feed_forward_in.bias,
             self.feed_forward_out.weight,
-            self.feed_forward_out.bias,
         ]
         if self.has_character_experts:
             for expert in self.character_experts.values():
                 params.extend((
                     expert.feed_forward_in.weight,
-                    expert.feed_forward_in.bias,
                     expert.feed_forward_out.weight,
-                    expert.feed_forward_out.bias,
                 ))
         return tuple(params)
 
@@ -463,11 +446,11 @@ class TransformerLayer(nn.Module):
             for param in self._direct_parameters()
         )
 
-    def fused_ffn_parameters(self, character: str) -> tuple[AffineTensors, AffineTensors]:
+    def fused_ffn_parameters(self, character: str) -> tuple[torch.Tensor, torch.Tensor]:
         expert = self.character_experts[character]
         return _fuse_ffn_parameters(
-            (self.feed_forward_in.weight, self.feed_forward_in.bias),
-            (self.feed_forward_out.weight, self.feed_forward_out.bias),
+            self.feed_forward_in.weight,
+            self.feed_forward_out.weight,
             expert,
         )
 
@@ -481,18 +464,15 @@ class TransformerLayer(nn.Module):
                 hidden = self.active_feed_forward_width
                 out = FrozenFFN(
                     char_index,
-                    (weight.new_empty((size, 2 * hidden, width), dtype=dtype), weight.new_empty((size, 2 * hidden), dtype=dtype)),
-                    (weight.new_empty((size, width, hidden), dtype=dtype), weight.new_empty((size, width), dtype=dtype)),
+                    weight.new_empty((size, 2 * hidden, width), dtype=dtype),
+                    weight.new_empty((size, width, hidden), dtype=dtype),
                 )
-            # Match the learner's gate/up order and add the output biases before
-            # rounding to BF16. Captured graphs keep these addresses across updates.
+            # Match the learner's gate/up order. Captured graphs keep these addresses across updates.
             for name in self.character_experts:
-                (wi, bi), (wo, bo) = self.fused_ffn_parameters(name)
-                (dst_wi, dst_bi), (dst_wo, dst_bo) = out.for_character(name)
+                wi, wo = self.fused_ffn_parameters(name)
+                dst_wi, dst_wo = out.for_character(name)
                 dst_wi.copy_(wi)
-                dst_bi.copy_(bi)
                 dst_wo.copy_(wo)
-                dst_bo.copy_(bo)
             return out
 
     def publish_compute_weights(
@@ -520,9 +500,7 @@ class TransformerLayer(nn.Module):
                 out_proj._weight_buf.active = True
                 if not self.has_character_experts:
                     self.feed_forward_in._weight_buf.active = True
-                    self.feed_forward_in._bias_buf.active = self.feed_forward_in.bias is not None
                     self.feed_forward_out._weight_buf.active = True
-                    self.feed_forward_out._bias_buf.active = self.feed_forward_out.bias is not None
                 self.compute_weights = LayerComputeWeights(
                     versions, dtype, True, existing.attention, existing.ffns, existing.frozen_ffn,
                 )
@@ -535,10 +513,7 @@ class TransformerLayer(nn.Module):
                 out_proj.clear_compute_weights(release=False)
             assert qkv_proj.frozen_weight is not None and out_proj.frozen_weight is not None
             attention = _Projection((qkv_proj.weight, out_proj.weight), (qkv_proj.frozen_weight, out_proj.frozen_weight))
-            shared = (
-                self.feed_forward_in.weight, self.feed_forward_in.bias,
-                self.feed_forward_out.weight, self.feed_forward_out.bias,
-            )
+            shared = (self.feed_forward_in.weight, self.feed_forward_out.weight)
             ffns: dict[str | None, _Projection] = {}
             frozen_ffn: FrozenFFN | None = None
             if self.has_character_experts:
@@ -546,34 +521,28 @@ class TransformerLayer(nn.Module):
                     self._frozen_ffn
                     if (
                         self._frozen_ffn is not None
-                        and self._frozen_ffn.inputs[0].device == device
-                        and self._frozen_ffn.inputs[0].dtype == dtype
+                        and self._frozen_ffn.inputs.device == device
+                        and self._frozen_ffn.inputs.dtype == dtype
                     )
                     else None
                 )
                 frozen_ffn = self.refresh_frozen_ffn(dtype, prev)
                 self._frozen_ffn = frozen_ffn
                 for name, expert in self.character_experts.items():
-                    inputs, outputs = frozen_ffn.for_character(name)
-                    masters = (
-                        *shared, expert.feed_forward_in.weight, expert.feed_forward_in.bias,
-                        expert.feed_forward_out.weight, expert.feed_forward_out.bias,
-                    )
-                    ffns[name] = _Projection(masters, (*inputs, *outputs))
+                    wi, wo = frozen_ffn.for_character(name)
+                    masters = (*shared, expert.feed_forward_in.weight, expert.feed_forward_out.weight)
+                    ffns[name] = _Projection(masters, (wi, wo))
             else:
                 self.feed_forward_in.publish_compute_weights(dtype)
                 self.feed_forward_out.publish_compute_weights(dtype)
                 if not frozen:
                     self.feed_forward_in.clear_compute_weights(release=False)
                     self.feed_forward_out.clear_compute_weights(release=False)
-                assert self.feed_forward_in.frozen_weight is not None and self.feed_forward_in.frozen_bias is not None
-                assert self.feed_forward_out.frozen_weight is not None and self.feed_forward_out.frozen_bias is not None
+                assert self.feed_forward_in.frozen_weight is not None
+                assert self.feed_forward_out.frozen_weight is not None
                 ffns[None] = _Projection(
                     shared,
-                    (
-                        self.feed_forward_in.frozen_weight, self.feed_forward_in.frozen_bias,
-                        self.feed_forward_out.frozen_weight, self.feed_forward_out.frozen_bias,
-                    ),
+                    (self.feed_forward_in.frozen_weight, self.feed_forward_out.frozen_weight),
                 )
             self.compute_weights = LayerComputeWeights(versions, dtype, frozen, attention, ffns, frozen_ffn)
 
@@ -586,21 +555,29 @@ class TransformerLayer(nn.Module):
         if release:
             self._frozen_ffn = None
 
+    def _apply_qk_norm(self, qkv: torch.Tensor) -> torch.Tensor:
+        if qkv.is_cuda and use_scene_kernels(qkv.device):
+            from kernels._triton_learner import qk_rms_norm
+
+            return qk_rms_norm(qkv, self.self_attention.q_norm, self.self_attention.k_norm)
+        q, k, v = qkv.unbind(1)
+        q = policy_norm(self.self_attention.q_norm, q)
+        k = policy_norm(self.self_attention.k_norm, k)
+        return torch.stack((q, k, v), dim=1)
+
     def _attention(
         self, normalized: torch.Tensor, attention: PackedSelfAttention | PackedReadout, weight: torch.Tensor,
     ) -> torch.Tensor:
         length, width = normalized.shape
         heads = self.self_attention.num_heads
         if not isinstance(attention, PackedReadout):
-            qkv = F.linear(normalized, weight).view(length, 3, heads, width // heads)
+            qkv = self._apply_qk_norm(F.linear(normalized, weight).view(length, 3, heads, width // heads))
             return attention(qkv).reshape(length, width)
-        q = F.linear(select_rows(normalized, attention.rows), weight[:width])
+        q = F.linear(select_rows(normalized, attention.rows), weight[:width]).reshape(len(attention.rows), heads, -1)
         k, v = F.linear(normalized, weight[width:]).chunk(2, dim=-1)
-        return attention.attention(
-            q.reshape(len(q), heads, -1),
-            k.reshape(length, heads, -1),
-            v.reshape(length, heads, -1),
-        ).reshape(len(q), width)
+        q = policy_norm(self.self_attention.q_norm, q)
+        k = policy_norm(self.self_attention.k_norm, k.reshape(length, heads, -1))
+        return attention.attention(q, k, v.reshape(length, heads, -1)).reshape(len(attention.rows), width)
 
     def training_residual(
         self, tokens: torch.Tensor, attention: PackedSelfAttention | PackedReadout, normalized: torch.Tensor,
@@ -619,31 +596,26 @@ class TransformerLayer(nn.Module):
         if not self.has_character_experts:
             return tokens, _training_ffn(inputs, weights.ffns[None].bind())
         if character_slices is not None and len(character_slices) > 1:
+            bound_by_char: dict[str, _Tensors] = {}
+            for name, _, _ in character_slices:
+                if name not in bound_by_char:
+                    bound_by_char[name] = weights.ffns[name].bind()
             if _learner_grouped_mm_enabled() and _can_use_grouped_mm(inputs.device, inputs.dtype):
                 total = character_slices[-1][2]
                 active_inputs = inputs[:total]
-                bound_ffns = [weights.ffns[name].bind() for name, _, _ in character_slices]
+                bound_ffns = [bound_by_char[name] for name, _, _ in character_slices]
                 offs = (
                     grouped_offs
                     if grouped_offs is not None
                     else torch.tensor([stop for _, _, stop in character_slices], dtype=torch.int32, device=inputs.device)
                 )
                 wi_stack = torch.stack([b[0] for b in bound_ffns], dim=0).transpose(1, 2)
-                bi_rows = torch.cat([
-                    b[1].expand(stop - start, -1)
-                    for (_, start, stop), b in zip(character_slices, bound_ffns, strict=True)
-                ], dim=0)
-                wo_stack = torch.stack([b[2] for b in bound_ffns], dim=0).transpose(1, 2)
-                bo_rows = torch.cat([
-                    b[3].expand(stop - start, -1)
-                    for (_, start, stop), b in zip(character_slices, bound_ffns, strict=True)
-                ], dim=0)
-                projected = F.grouped_mm(active_inputs, wi_stack, offs=offs) + bi_rows
+                wo_stack = torch.stack([b[1] for b in bound_ffns], dim=0).transpose(1, 2)
+                projected = F.grouped_mm(active_inputs, wi_stack, offs=offs)
                 hidden = _swiglu(projected)
-                out = F.grouped_mm(hidden, wo_stack, offs=offs) + bo_rows
+                out = F.grouped_mm(hidden, wo_stack, offs=offs)
                 return tokens, pad_tokens(out, len(tokens))
-            # Preserve the per-character addmm bias rounding even in a mixed physical batch.
-            parts = [_training_ffn(inputs[start:stop], weights.ffns[name].bind()) for name, start, stop in character_slices]
+            parts = [_training_ffn(inputs[start:stop], bound_by_char[name]) for name, start, stop in character_slices]
             return tokens, pad_tokens(torch.cat(parts), len(tokens))
         active = character if character is not None else (character_slices[0][0] if character_slices else None)
         if active is None:
@@ -714,24 +686,19 @@ class TransformerLayer(nn.Module):
             ):
                 layer_in = self.feed_forward_in
                 if isinstance(layer_in, FrozenLinear) and layer_in.frozen:
-                    w_in, b_in = layer_in.frozen_weight, layer_in.frozen_bias
+                    w_in = layer_in.frozen_weight
                 else:
                     w_in = layer_in.weight if layer_in.weight.dtype == torch.bfloat16 else layer_in.weight.to(torch.bfloat16)
-                    b_in = None if layer_in.bias is None else (
-                        layer_in.bias if layer_in.bias.dtype == torch.bfloat16 else layer_in.bias.to(torch.bfloat16)
-                    )
                 if (
                     w_in is not None
-                    and b_in is not None
                     and ffn_in_tokens.is_contiguous()
                     and w_in.is_contiguous()
-                    and b_in.is_contiguous()
                     and w_in.shape[1] % 32 == 0
                     and w_in.shape[0] % 2 == 0
                 ):
                     from kernels._triton_cuda import triton_linear_swiglu
 
-                    return tokens, policy_linear(self.feed_forward_out, triton_linear_swiglu(ffn_in_tokens, w_in, b_in))
+                    return tokens, policy_linear(self.feed_forward_out, triton_linear_swiglu(ffn_in_tokens, w_in, None))
             projected = policy_linear(self.feed_forward_in, ffn_in_tokens)
             return tokens, policy_linear(self.feed_forward_out, _swiglu(projected))
 
@@ -741,7 +708,7 @@ class TransformerLayer(nn.Module):
 
         def character_ffn(name: str, inputs: torch.Tensor) -> torch.Tensor:
             ffn_in, ffn_out = cached_ffn.for_character(name) if cached_ffn is not None else self.fused_ffn_parameters(name)
-            return _run_affine(ffn_out, _swiglu(_run_affine(ffn_in, inputs)))
+            return _run_linear(ffn_out, _swiglu(_run_linear(ffn_in, inputs)))
 
         if character_slices is not None and len(character_slices) > 1:
             parts = [character_ffn(name, ffn_in_tokens[start:stop]) for name, start, stop in character_slices]
@@ -799,14 +766,19 @@ class TransformerStack(nn.Module):
         self, tokens: torch.Tensor, tiles: Sequence[tuple[int, PackedSelfAttention | None, PackedReadout | None]], *,
         compute_dtype: torch.dtype, normalize: bool = True, layer_order: Sequence[int] | None = None,
         character: str | None = None,
+        tile_character_slices: Sequence[tuple[Sequence[tuple[str, int, int]] | None, Sequence[tuple[str, int, int]] | None]] | None = None,
     ) -> torch.Tensor:
         """Bind each layer use once for a microbatch of complete, single-character scene tiles."""
         order = tuple(range(len(self.blocks))) if layer_order is None else tuple(layer_order)
         # Only the CPU reference keeps the thin readout projections in FP32.
         body = order if tiles[0][2] is None or tokens.is_cuda else order[:-1]
+        has_mixed = tile_character_slices is not None and any(
+            (bs is not None and len(bs) > 1) or (rs is not None and len(rs) > 1)
+            for bs, rs in tile_character_slices
+        )
         bound = []
         if (
-            len(tiles) > 1 and body and torch.is_grad_enabled() and compute_dtype == torch.bfloat16
+            len(tiles) > 1 and body and not has_mixed and torch.is_grad_enabled() and compute_dtype == torch.bfloat16
             and self.blocks[body[0]].compute_weights is not None
         ):
             for index in body:
@@ -815,13 +787,20 @@ class TransformerStack(nn.Module):
                 assert weights is not None
                 bound.append(weights.bind_tiles(len(tiles), character if block.has_character_experts else None))
         parts = tokens.split([size for size, _, _ in tiles]) if len(tiles) > 1 else (tokens,)
-        outputs = [
-            self.packed(
-                part, attention, compute_dtype=compute_dtype, normalize=normalize, layer_order=order,
-                readout=readout, character=character, bound=tuple(layer[i] for layer in bound) if bound else None,
+        outputs = []
+        for i, (part, (_, attention, readout)) in enumerate(zip(parts, tiles, strict=True)):
+            body_slices, readout_slices = tile_character_slices[i] if tile_character_slices is not None else (None, None)
+            tile_char = character
+            if tile_char is None and body_slices is not None and len(body_slices) == 1:
+                tile_char = body_slices[0][0]
+            outputs.append(
+                self.packed(
+                    part, attention, compute_dtype=compute_dtype, normalize=normalize, layer_order=order,
+                    readout=readout, character=tile_char, character_slices=body_slices,
+                    readout_character_slices=readout_slices,
+                    bound=tuple(layer[i] for layer in bound) if bound else None,
+                )
             )
-            for i, (part, (_, attention, readout)) in enumerate(zip(parts, tiles, strict=True))
-        ]
         return outputs[0] if len(outputs) == 1 else torch.cat(outputs)
 
     def packed(
@@ -835,6 +814,7 @@ class TransformerStack(nn.Module):
         readout: PackedReadout | None = None,
         character: str | None = None,
         character_slices: Sequence[tuple[str, int, int]] | None = None,
+        readout_character_slices: Sequence[tuple[str, int, int]] | None = None,
         grouped_slice_meta: _GraphExperts | None = None,
         bound: tuple[_BoundProjections, ...] | None = None,
     ) -> torch.Tensor:
@@ -906,9 +886,11 @@ class TransformerStack(nn.Module):
         if readout is not None:
             index = order[-1]
             block = self.blocks[index]
+            r_slices = readout_character_slices if readout_character_slices is not None else character_slices
+            r_char = character if character is not None else (r_slices[0][0] if r_slices and len(r_slices) == 1 else None)
             tokens = block.forward_packed(
                 tokens, readout, compute_dtype=compute_dtype if tokens.is_cuda else torch.float32,
-                character=character, character_slices=character_slices,
+                character=r_char, character_slices=r_slices,
                 cached_ffn=block_frozen_ffn(block),
                 bound=bound[-1] if bound and tokens.is_cuda else None, output_fp32=True,
             )

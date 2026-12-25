@@ -90,10 +90,9 @@ def test_refresh_frozen_cache_updates_in_place_preserving_data_ptrs() -> None:
     )
 
     block = policy.scene.blocks[1]
-    # Rounding each bias separately would lose the residual before cancellation.
     with torch.no_grad():
-        block.feed_forward_out.bias.fill_(1.003)
-        block.character_experts[chars[0]].feed_forward_out.bias.fill_(-1.)
+        block.feed_forward_out.weight.fill_(1.003)
+        block.character_experts[chars[0]].feed_forward_out.weight.fill_(-1.)
 
     # Enable inside inference_mode to ensure frozen tensors are never inference tensors.
     with torch.inference_mode():
@@ -110,16 +109,14 @@ def test_refresh_frozen_cache_updates_in_place_preserving_data_ptrs() -> None:
         assert block.compute_weights is not None
         table = block.compute_weights.frozen_ffn
         assert table is not None
-        stacked = (*table.inputs, *table.outputs)
+        stacked = (table.inputs, table.outputs)
         assert all(t.is_contiguous() and not t.is_inference() for t in stacked)
         assert table.char_index == {name: i for i, name in enumerate(chars)}
         ptrs = [t.data_ptr() for t in stacked]
         for i, name in enumerate(chars):
-            inputs, outputs = table.for_character(name)
+            wi, wo = table.for_character(name)
             expected_in, expected_out = block.fused_ffn_parameters(name)
-            bias = block.feed_forward_out.bias + block.character_experts[name].feed_forward_out.bias
-            assert torch.equal(outputs[1], bias.bfloat16())
-            for actual, rows, expected in zip((*inputs, *outputs), stacked, (*expected_in, *expected_out), strict=True):
+            for actual, rows, expected in zip((wi, wo), stacked, (expected_in, expected_out), strict=True):
                 assert actual.data_ptr() == rows[i].data_ptr()
                 ptrs.append(actual.data_ptr())
                 torch.testing.assert_close(actual, expected.bfloat16(), atol=0, rtol=0)

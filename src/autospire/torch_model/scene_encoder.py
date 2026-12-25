@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import math
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import accumulate
@@ -29,10 +31,10 @@ from kernels.torch_device import DeviceColumns, to_device
 from kernels.torch_scene_attention import packed_scene_readout_attention, varlen_cross_attention
 
 from .frozen_weights import FrozenLinear
-from .layers import policy_linear, policy_norm, select_rows, sinusoidal_positions
+from .layers import policy_linear, policy_norm, select_rows
 
 _FOLD_KIND_IDS = {kind: idx for idx, kind in enumerate(LEAF_FOLD_KINDS)}
-_OWNER_TAGS = 64
+_OWNER_TAGS = 128
 
 
 def _compile_scene_edges(layout: SceneEncoding) -> _CompiledSceneEdges:
@@ -158,6 +160,8 @@ def _scene_bucket(rows_or_spec: int | StaticSceneBucketSpec) -> PreparedScene:
 
 
 class SceneEncoder(nn.Module):
+    owner_tag_perm: torch.Tensor
+
     def __init__(self, width: int, *, heads: int = 1) -> None:
         super().__init__()
         if heads <= 0 or width % heads:
@@ -165,9 +169,13 @@ class SceneEncoder(nn.Module):
         self._width = width
         self._heads = heads
         self._head_width = width // heads
-        self._sinusoidal_cache: torch.Tensor | None = None
         scale = width**-0.5
         self.relation_position = nn.Parameter(torch.randn(width) * scale)
+        self.owner_tag_embedding = nn.Embedding(_OWNER_TAGS, width)
+        with torch.no_grad():
+            nn.init.orthogonal_(self.owner_tag_embedding.weight)
+            self.owner_tag_embedding.weight.mul_(math.sqrt(width / 2.0))
+        self.register_buffer("owner_tag_perm", torch.arange(_OWNER_TAGS, dtype=torch.long), persistent=False)
         self.owner_tag_weight = nn.Parameter(torch.randn(width) * scale)
         self.owner_rel_scale = nn.Embedding(2 * len(OWNER_BIND_ORDER), width)
         self.owner_rel_bias = nn.Embedding(2 * len(OWNER_BIND_ORDER), width)
@@ -211,19 +219,32 @@ class SceneEncoder(nn.Module):
         if layout._native is None:
             _compile_scene_edges(layout)
 
-    def _owner_tag_table(self, length: int, device: torch.device) -> torch.Tensor:
-        cached = self._sinusoidal_cache
-        if cached is not None and cached.device == device and cached.shape[0] >= length:
-            return cached[:length]
-        # A graph holds the address of the small table. An oversized eager
-        # fallback must never replace that storage while replay is possible.
-        if length > _OWNER_TAGS:
-            return sinusoidal_positions(length, self._width, torch.float32, device=device)
-        capacity = max(length, _OWNER_TAGS)
+    def shuffle_owner_tag_perm(self, generator: torch.Generator | None = None) -> torch.Tensor:
+        """Sample a fresh permutation and copy it in-place so CUDA Graph addresses stay fixed."""
+        gen_device = generator.device if generator is not None else torch.device("cpu")
+        perm = torch.randperm(_OWNER_TAGS, generator=generator, dtype=torch.long, device=gen_device)
         with torch.inference_mode(False):
-            table = sinusoidal_positions(capacity, self._width, torch.float32, device=device)
-        self._sinusoidal_cache = table
-        return table[:length]
+            self.owner_tag_perm.copy_(perm.to(self.owner_tag_perm.device))
+        return perm.detach().cpu().clone()
+
+    def set_owner_tag_perm(self, perm: torch.Tensor) -> None:
+        """Copy a permutation in-place into owner_tag_perm without changing tensor storage."""
+        if perm.shape != (_OWNER_TAGS,):
+            raise ValueError(f"Expected owner_tag_perm of shape ({_OWNER_TAGS},), got {tuple(perm.shape)}")
+        with torch.inference_mode(False):
+            self.owner_tag_perm.copy_(perm.to(device=self.owner_tag_perm.device, dtype=torch.long))
+
+    @contextmanager
+    def canonical_owner_tags(self) -> Generator[None]:
+        """Temporarily switch owner_tag_perm to identity in-place, then restore."""
+        saved = self.owner_tag_perm.clone()
+        with torch.inference_mode(False):
+            self.owner_tag_perm.copy_(torch.arange(_OWNER_TAGS, dtype=torch.long, device=self.owner_tag_perm.device))
+        try:
+            yield
+        finally:
+            with torch.inference_mode(False):
+                self.owner_tag_perm.copy_(saved)
 
     def prepare_static_into(
         self, layouts: Sequence[SceneEncoding], rows: int,
@@ -443,8 +464,8 @@ class SceneEncoder(nn.Module):
             if not encoded_entities.is_cuda:
                 q, k, v = q.float(), k.float(), v.float()
             pooled = attend(q, k, v)
-        projected = policy_linear(self.cold_pool_out, pooled.reshape(-1, self._width).to(proj_dtype)).float()
-        return policy_norm(self.cold_pool_norm, q_in.reshape(-1, self._width).float() + projected).to(dtype)
+        projected = policy_linear(self.cold_pool_out, pooled.reshape(-1, self._width).to(proj_dtype))
+        return policy_norm(self.cold_pool_norm, q_in.reshape(-1, self._width) + projected).to(dtype)
 
     def encode_scene_prepared(
         self, prepared: PreparedScene, entities: torch.Tensor, columns: DeviceColumns | None = None,
@@ -498,9 +519,9 @@ class SceneEncoder(nn.Module):
                 cur = cur + _scatter_weighted(total_rows, int_t[i_src], messages, flt_t[f_scale], width)
 
         if owner_spec is not None:
-            i_rows, i_tags, i_slots, f_pos, table_len = owner_spec
-            table = self._owner_tag_table(table_len, device)
-            base_tag = select_rows(table, int_t[i_tags])
+            i_rows, i_tags, i_slots, f_pos, _ = owner_spec
+            mapped_tags = select_rows(self.owner_tag_perm, int_t[i_tags].remainder(_OWNER_TAGS))
+            base_tag = select_rows(self.owner_tag_embedding.weight, mapped_tags).float()
             slot_idx = int_t[i_slots]
             scale = self.owner_tag_weight.float() + self.owner_rel_scale(slot_idx).float()
             bias = self.owner_rel_bias(slot_idx).float()

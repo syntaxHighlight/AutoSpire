@@ -142,6 +142,24 @@ class _SceneTeacher:
             self.scene_encoder.to(device)
             self.refresh_frozen_weights()
 
+    def sync_runtime_buffers(self, entities: EntityRecipeEncoder, scene_encoder: SceneEncoder) -> None:
+        """Keep non-persistent runtime buffers (numeric_mask, owner_tag_perm) synced with the live encoders."""
+        src_mask = entities.numeric_mask
+        dst_device = self.entities.embedding.weight.device
+        if src_mask is None:
+            if self.entities.numeric_mask is not None:
+                self.entities.set_numeric_symbols(None)
+        elif (
+            self.entities.numeric_mask is not None
+            and self.entities.numeric_mask.shape == src_mask.shape
+            and self.entities.numeric_mask.device == dst_device
+        ):
+            with torch.inference_mode(False):
+                self.entities.numeric_mask.copy_(src_mask.to(device=dst_device))
+        else:
+            self.entities.register_buffer("numeric_mask", src_mask.to(device=dst_device).clone(), persistent=False)
+        self.scene_encoder.set_owner_tag_perm(scene_encoder.owner_tag_perm)
+
     def load(self, weights: Mapping[str, torch.Tensor], *, device: torch.device) -> None:
         self.to(device)
         ent_state: dict[str, torch.Tensor] = {}
@@ -342,6 +360,7 @@ class SuccessorHead(nn.Module):
             teacher.refresh_frozen_weights()
             self._teacher = teacher
         teacher.to(device)
+        teacher.sync_runtime_buffers(entities, scene_encoder)
         return teacher
 
     @torch.no_grad()
@@ -361,7 +380,12 @@ class SuccessorHead(nn.Module):
         self, prepared: _PreparedTeacherTargets, *, entities: EntityRecipeEncoder,
         scene_encoder: SceneEncoder, removed: torch.Tensor, device: torch.device,
     ) -> torch.Tensor:
-        teacher = self._teacher or _SceneTeacher(entities, scene_encoder)
+        if self._teacher is not None:
+            self._teacher.to(device)
+            self._teacher.sync_runtime_buffers(entities, scene_encoder)
+            teacher = self._teacher
+        else:
+            teacher = _SceneTeacher(entities, scene_encoder)
         return successor_targets_from_prepared(
             prepared, teacher=teacher, removed=removed, width=self.width, device=device,
         )

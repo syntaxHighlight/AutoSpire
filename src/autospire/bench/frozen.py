@@ -298,9 +298,13 @@ async def measure_frozen(
         vocab = recipe_vocabulary(await collector.load_catalog())
         _, move_count = await collector.bind_critic_vocabulary(vocab)
 
+        from autospire.engine.training_vocabulary import numeric_symbol_ids
+
+        vocab_num_ids = numeric_symbol_ids(vocab.message)
+
         def build():
             torch.manual_seed(seed)
-            return recipe_policy(vocab.table_size, model, critic_move_count=move_count)
+            return recipe_policy(vocab.table_size, model, critic_move_count=move_count, numeric_symbol_ids=vocab_num_ids)
 
         async with ProbeActor(build, width=min(config.rollout.batch_size, lanes),
                               wait_seconds=config.rollout.wait_seconds,
