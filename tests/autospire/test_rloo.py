@@ -12,7 +12,7 @@ from autospire.json_types import JSONObject
 from autospire.recipes import RecipeAction, RecipeRoutes
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.recipe_policy import RecipePolicy
-from autospire.training import rloo
+from autospire.training import rloo, rloo_credit
 from autospire.training._support import memory_active
 from autospire.training.critic_credit import (
     PROGRESS_BUCKET_EDGES,
@@ -27,12 +27,11 @@ from autospire.training.rloo import (
     RLOOMetrics,
     RLOOOptions,
     Rollout,
-    _clip_gradients,
-    _gradient_norm,
     group_advantages,
     train_rloo,
 )
 from autospire.training.rloo_math import explained_variance_from_moments
+from autospire.training.rloo_update import _clip_gradients, _gradient_norm
 
 _LARGE_BUDGET = 128 << 20
 
@@ -407,14 +406,14 @@ def test_critic_value_report_caches_host_metadata_across_ppo_epochs_and_matches_
     options = RLOOOptions(ppo_epochs=2, target_kl=None)
 
     build_calls = 0
-    real_build = rloo._build_critic_report_host
+    real_build = rloo_credit._build_critic_report_host
 
     def counting_build(*args, **kwargs):
         nonlocal build_calls
         build_calls += 1
         return real_build(*args, **kwargs)
 
-    with patch.object(rloo, "_build_critic_report_host", side_effect=counting_build):
+    with patch.object(rloo_credit, "_build_critic_report_host", side_effect=counting_build):
         metrics_cached = train_rloo(
             model_cached, opt_cached, (group_cached,), options=options,
             training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
@@ -425,13 +424,13 @@ def test_critic_value_report_caches_host_metadata_across_ppo_epochs_and_matches_
     assert build_calls == metrics_cached.device_batch_count
 
     # Compare against an uncached _critic_value_report path (batch_index=None).
-    real_report = rloo._critic_value_report
+    real_report = rloo_credit._critic_value_report
 
     def uncached_report(*args, **kwargs):
         kwargs["batch_index"] = None
         return real_report(*args, **kwargs)
 
-    with patch.object(rloo, "_critic_value_report", side_effect=uncached_report):
+    with patch.object(rloo_credit, "_critic_value_report", side_effect=uncached_report):
         metrics_uncached = train_rloo(
             model_uncached, opt_uncached, (group_uncached,), options=options,
             training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
@@ -481,7 +480,7 @@ def test_round_credit_vectorized_stats_and_noncontiguous_report_host() -> None:
         ],
         dtype=torch.float32,
     )
-    credit = rloo._RoundCredit()
+    credit = rloo_credit._RoundCredit()
     credit.add(plan.episodes, q_probs, options)
     stats = credit.round_stats
     assert stats is not None
@@ -498,13 +497,13 @@ def test_round_credit_vectorized_stats_and_noncontiguous_report_host() -> None:
     between_y = [e.critic.terminal_y for e in episodes if e.critic is not None for s in e.critic.credit if not s.in_combat]
     assert stats.combat_count == len(combat_y)
     assert stats.between_count == len(between_y)
-    assert rloo._ev_from_moments(stats.all_y_centered_sq, stats.critic_decisions, 0.4, 0.1) == pytest.approx(
+    assert rloo_credit._ev_from_moments(stats.all_y_centered_sq, stats.critic_decisions, 0.4, 0.1) == pytest.approx(
         _ref_ev((combat_y, between_y), stats.critic_decisions, 0.4, 0.1), abs=1e-12,
     )
-    assert rloo._ev_from_moments(stats.combat_y_centered_sq, stats.combat_count, 0.2, 0.05) == pytest.approx(
+    assert rloo_credit._ev_from_moments(stats.combat_y_centered_sq, stats.combat_count, 0.2, 0.05) == pytest.approx(
         _ref_ev((combat_y,), stats.combat_count, 0.2, 0.05), abs=1e-12,
     )
-    assert rloo._ev_from_moments(stats.between_y_centered_sq, stats.between_count, 0.2, 0.05) == pytest.approx(
+    assert rloo_credit._ev_from_moments(stats.between_y_centered_sq, stats.between_count, 0.2, 0.05) == pytest.approx(
         _ref_ev((between_y,), stats.between_count, 0.2, 0.05), abs=1e-12,
     )
 
@@ -519,8 +518,8 @@ def test_round_credit_vectorized_stats_and_noncontiguous_report_host() -> None:
     from dataclasses import replace as dc_replace
 
     noncontig_block = dc_replace(plan.episodes[0], positions=(3, 0, 2))
-    mat_nc, acts_nc, _ = rloo._build_critic_report_host((noncontig_block,), credit)
-    mat_full, acts_full, _ = rloo._build_critic_report_host((plan.episodes[0],), credit)
+    mat_nc, acts_nc, _ = rloo_credit._build_critic_report_host((noncontig_block,), credit)
+    mat_full, acts_full, _ = rloo_credit._build_critic_report_host((plan.episodes[0],), credit)
     assert acts_nc.tolist() == [acts_full[3], acts_full[0], acts_full[2]]
     assert torch.equal(torch.from_numpy(mat_nc), torch.from_numpy(mat_full[[3, 0, 2]]))
 

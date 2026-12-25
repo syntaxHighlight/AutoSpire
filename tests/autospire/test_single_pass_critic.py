@@ -13,7 +13,7 @@ from autospire.recipes import RecipeAction, RecipeRoutes
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep
 from autospire.torch_model.visible_round import VisibleRound
-from autospire.training import rloo
+from autospire.training import rloo, rloo_credit
 from autospire.training._support import memory_active
 from autospire.training.critic_credit import CriticCreditStep
 from autospire.training.optimizing import make_optimizer
@@ -156,7 +156,7 @@ def test_frozen_prefetch_only_plans_visible_rows_and_binds_them_on_learner() -> 
     )
     frozen, = plan.critic_batches
     with ThreadPoolExecutor(max_workers=1) as worker, patch.object(visible, "gather", side_effect=AssertionError):
-        requests, inputs, packed = worker.submit(rloo._prefetch_critic, model, visible, frozen).result()
+        requests, inputs, packed = worker.submit(rloo_credit._prefetch_critic, model, visible, frozen).result()
     assert packed is not None and visible.reused_rows == 0
     assert requests == tuple(block.request for block in frozen)
     assert inputs == private * 2

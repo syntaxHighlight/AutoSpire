@@ -3,7 +3,8 @@ import torch
 from torch import nn
 
 from autospire.training.optimizing import MoonlightOptimizer
-from autospire.training.rloo import RLOOError, _all_finite, _clip_gradients, _gradient_norm, _publish_update
+from autospire.training.rloo import RLOOError
+from autospire.training.rloo_update import _all_finite, _clip_gradients, _gradient_norm, _publish_update
 
 
 @pytest.fixture(params=[

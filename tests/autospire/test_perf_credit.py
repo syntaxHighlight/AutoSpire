@@ -13,7 +13,7 @@ from test_visible_round import _model, _step
 from autospire.critic_inputs import CriticInputs
 from autospire.torch_model.critic import CriticLayout
 from autospire.torch_model.visible_round import VisibleRound
-from autospire.training import rloo
+from autospire.training import rloo, rloo_credit, rloo_update
 from autospire.training.critic_credit import CriticCreditStep
 
 
@@ -106,14 +106,14 @@ def test_production_publish_skips_snapshots_and_rejects_overflow_before_refresh(
         momentum=0.95, weight_decay=0.0, nesterov=True, ns_steps=5, betas=(0.9, 0.999), eps=1e-8,
     )
     with (
-        patch.object(rloo, "_snapshot", side_effect=AssertionError("Production snapshot")),
+        patch.object(rloo_update, "_snapshot", side_effect=AssertionError("Production snapshot")),
         patch.object(model, "refresh_training_weights") as refresh,
     ):
         model.weight.grad = torch.ones_like(model.weight)
-        rloo._publish_update(model, optimizer, debug_validation=False)
+        rloo_update._publish_update(model, optimizer, debug_validation=False)
         model.weight.grad = torch.full_like(model.weight, torch.finfo(torch.float32).max)
         with pytest.raises(rloo.RLOOError, match="Nonfinite RLOO optimizer update"):
-            rloo._publish_update(model, optimizer, debug_validation=False)
+            rloo_update._publish_update(model, optimizer, debug_validation=False)
         refresh.assert_called_once_with()
 
 
@@ -164,7 +164,7 @@ def test_phase_a_prefetch_submits_before_phase_b_and_overlaps_during_phase_a() -
         real_submit = pool.submit
 
         def tracking_submit(fn, /, *args, **kwargs):
-            if fn is rloo._prefetch_critic:
+            if fn is rloo_credit._prefetch_critic:
                 events.append("submit_phase_a")
             elif fn == model.prepare_training_batch:
                 events.append("submit_phase_b")
