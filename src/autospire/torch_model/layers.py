@@ -27,6 +27,7 @@ type AffineTensors = tuple[torch.Tensor, torch.Tensor]
 type CudaGraphKey = tuple[int, int, tuple[int, ...], bool]
 
 _DEFAULT_MAX_CUDA_GRAPHS = 32
+_TRITON_LINEAR_SWIGLU_MAX_ROWS = 16384
 
 
 def module_list[M: nn.Module](modules: Iterable[M]) -> Sequence[M]:
@@ -38,11 +39,14 @@ def _cuda_grouped_mm_enabled() -> bool:
     return os.environ.get("AUTOSPIRE_CUDA_GROUPED_MM", "1") != "0"
 
 
+def _learner_grouped_mm_enabled() -> bool:
+    return os.environ.get("AUTOSPIRE_LEARNER_GROUPED_MM", "0") != "0"
+
+
 def _can_use_grouped_mm(device: torch.device, dtype: torch.dtype) -> bool:
     return (
         device.type == "cuda"
         and dtype == torch.bfloat16
-        and _cuda_grouped_mm_enabled()
         and _cuda_device_capability(device) != (8, 9)
         and hasattr(F, "grouped_mm")
     )
@@ -615,7 +619,7 @@ class TransformerLayer(nn.Module):
         if not self.has_character_experts:
             return tokens, _training_ffn(inputs, weights.ffns[None].bind())
         if character_slices is not None and len(character_slices) > 1:
-            if _can_use_grouped_mm(inputs.device, inputs.dtype):
+            if _learner_grouped_mm_enabled() and _can_use_grouped_mm(inputs.device, inputs.dtype):
                 total = character_slices[-1][2]
                 active_inputs = inputs[:total]
                 bound_ffns = [weights.ffns[name].bind() for name, _, _ in character_slices]
@@ -705,6 +709,7 @@ class TransformerLayer(nn.Module):
                 not torch.is_grad_enabled()
                 and ffn_in_tokens.is_cuda
                 and ffn_in_tokens.dtype == torch.bfloat16
+                and len(ffn_in_tokens) <= _TRITON_LINEAR_SWIGLU_MAX_ROWS
                 and use_scene_kernels(ffn_in_tokens.device)
             ):
                 layer_in = self.feed_forward_in
@@ -860,6 +865,7 @@ class TransformerStack(nn.Module):
                 if (
                     use_training
                     and character_slices is not None and len(character_slices) > 1
+                    and _learner_grouped_mm_enabled()
                     and _can_use_grouped_mm(tokens.device, tokens.dtype)
                 )
                 else None
