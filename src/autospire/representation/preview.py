@@ -35,8 +35,8 @@ def _node(
     kind: str,
     inputs: tuple[str, ...],
     outputs: str | tuple[str, ...],
-    *,
     subnodes: list[JSONValue] | None = None,
+    /,
     **attributes: JSONValue,
 ) -> JSONObject:
     payload: JSONObject = {
@@ -183,13 +183,13 @@ def render_model_preview(
     ]
     nodes: list[JSONValue] = [
         _node("Public entities", "Entity Embedding", ("public_entity_recipes",), "entity_tokens",
-              subnodes=emb_subnodes,
+              emb_subnodes,
               embedding_width=emb_width, output_width=width,
               compute_precision=emb_precision,
               normalization="rmsnorm", **sizes["embedding"]),
         _node("Public scene encoding", "Scene Encoder",
               ("entity_tokens", "public_entity_recipes", "legal_action_routes"), encoded_outputs,
-              subnodes=scene_subnodes,
+              scene_subnodes,
               schema_digest=schema.digest[:16],
               combat_hidden_sections=list(schema.combat_hidden_sections),
               noncombat_map_depth=config.noncombat_map_depth,
