@@ -809,13 +809,16 @@ def _tiled_forward(
     out = torch.zeros_like(q) if padded else torch.empty_like(q)
     lse = torch.empty((total_rows, heads), dtype=torch.float32, device=q.device)
     if tile_count:
+        block_d = _next_pow2_ge16(head_dim)
+        is_fp32 = q.dtype == torch.float32
+        fwd_stages = min(tile.stages, 2) if is_fp32 and block_d >= 128 else tile.stages
         _triton_scene_attn_fwd[(tile_count, heads)](
             q, k, v, out, lse, q_offsets, k_offsets, q_scene, q_start,
             *q.stride(), *k.stride(), *v.stride(), *out.stride(), *lse.stride(),
             head_dim ** -0.5,
             HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
-            num_warps=tile.warps, num_stages=tile.stages,
-            BLOCK_D=_next_pow2_ge16(head_dim), IS_FP32=q.dtype == torch.float32,
+            num_warps=tile.warps, num_stages=fwd_stages,
+            BLOCK_D=block_d, IS_FP32=is_fp32,
         )
     return out, lse
 
@@ -832,6 +835,7 @@ def _tiled_backward(
     delta = torch.empty_like(lse)
     block_d = _next_pow2_ge16(head_dim)
     is_fp32 = q.dtype == torch.float32
+    bwd_stages = min(tile.stages, 2) if is_fp32 and block_d >= 128 else tile.stages
     sm_scale = head_dim ** -0.5
     strides = (*q.stride(), *k.stride(), *v.stride(), *do.stride())
     if q_scene.numel():
@@ -839,7 +843,7 @@ def _tiled_backward(
             q, k, v, do, out, lse, delta, dq, q_offsets, k_offsets, q_scene, q_start,
             *strides, *out.stride(), *lse.stride(), *dq.stride(), sm_scale,
             HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
-            num_warps=tile.warps, num_stages=tile.stages,
+            num_warps=tile.warps, num_stages=bwd_stages,
             BLOCK_D=block_d, IS_FP32=is_fp32,
         )
     if k_scene.numel():
@@ -848,7 +852,7 @@ def _tiled_backward(
             q, k, v, do, lse, delta, dk, dv, q_offsets, k_offsets, k_scene, k_start,
             *strides, *lse.stride(), *dk.stride(), *dv.stride(), sm_scale,
             HEAD_DIM=head_dim, BLOCK_M=tile.rows, BLOCK_N=tile.columns,
-            num_warps=dkv_warps, num_stages=tile.stages,
+            num_warps=dkv_warps, num_stages=bwd_stages,
             BLOCK_D=block_d, IS_FP32=is_fp32,
         )
 
