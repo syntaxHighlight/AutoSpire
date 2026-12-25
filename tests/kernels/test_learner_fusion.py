@@ -56,24 +56,15 @@ def test_rms_norm_tile_and_bwd_programs_scale_with_width_and_sm_count(monkeypatc
         assert learner._rms_norm_bwd_programs(100, 4, torch.device("cuda")) == 25
 
 
-def test_swiglu_config_selects_sm90_tiles_and_preserves_l4_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_swiglu_config_preserves_full_row_tiles_across_architectures(monkeypatch: pytest.MonkeyPatch) -> None:
     triton_cuda = _import_triton_module(monkeypatch, "kernels._triton_cuda")
 
-    # L4 / default signature remains unchanged for existing actor tests and SM89.
-    assert triton_cuda._swiglu_config(672, backward=False) == (2, 1024, 8)
-    assert triton_cuda._swiglu_config(672, backward=True) == (1, 1024, 8)
-    assert triton_cuda._swiglu_config(672, backward=False, sm_major=8) == (2, 1024, 8)
-    assert triton_cuda._swiglu_config(224, backward=False, sm_major=12) == (4, 256, 4)
-
-    # Hopper (SM90) and Blackwell (SM120) use 4-row, 4-warp coalesced tiles.
-    for sm_major in (9, 12):
-        for backward in (False, True):
-            assert triton_cuda._swiglu_config(512, backward=backward, sm_major=sm_major) == (4, 512, 4)
-            assert triton_cuda._swiglu_config(1024, backward=backward, sm_major=sm_major) == (4, 512, 4)
-            assert triton_cuda._swiglu_config(1536, backward=backward, sm_major=sm_major) == (4, 512, 4)
-            assert triton_cuda._swiglu_config(672, backward=backward, sm_major=sm_major) == (4, 256, 4)
-            assert triton_cuda._swiglu_config(768, backward=backward, sm_major=sm_major) == (4, 256, 4)
-            assert triton_cuda._swiglu_config(1025, backward=backward, sm_major=sm_major) == (4, 256, 4)
+    for sm_major in (None, 8, 9, 12):
+        assert triton_cuda._swiglu_config(672, backward=False, sm_major=sm_major) == (2, 1024, 8)
+        assert triton_cuda._swiglu_config(672, backward=True, sm_major=sm_major) == (1, 1024, 8)
+        assert triton_cuda._swiglu_config(1024, backward=False, sm_major=sm_major) == (2, 1024, 8)
+        assert triton_cuda._swiglu_config(1024, backward=True, sm_major=sm_major) == (1, 1024, 8)
+        assert triton_cuda._swiglu_config(224, backward=False, sm_major=sm_major) == (4, 256, 4)
 
 
 @_CUDA

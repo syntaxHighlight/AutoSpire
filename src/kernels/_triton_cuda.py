@@ -40,15 +40,10 @@ def _swiglu_kernel(X, Y, DX, M, D: tl.constexpr, ROWS: tl.constexpr, COLS: tl.co
 def _swiglu_config(
     width: int, *, backward: bool, sm_major: int | None = None,
 ) -> tuple[int, int, int]:
+    _ = sm_major
+    # Keep both halves of wide FFN rows (672/1024) in a single CTA across SM89/SM90/SM120:
+    # splitting 1024-wide rows into 512-wide chunks regressed SM120 by +6.3% on round-3072.
     if width > 256:
-        if sm_major is not None and sm_major >= 9:
-            # On Hopper/Blackwell (SM90+), tile 4 rows with 128-bit coalesced
-            # column chunks (512 when aligned, else 256) and 4 warps to cut CTA
-            # launch overhead and avoid tail-lane waste on 672/768/1024/1536 widths.
-            cols = 512 if width % 512 == 0 else 256
-            return 4, cols, 4
-        # On L4 (SM89), keep both halves of a 672-wide row in the same CTA. Splitting
-        # the row across three CTAs revisits the same cache lines much later.
         return (1 if backward else 2), 1024, 8
     cols = triton.next_power_of_2(width)
     return 1024 // cols, cols, 4
@@ -765,19 +760,12 @@ def _learner_attention_tile(
     max_query_len: int | None = None,
     max_key_len: int | None = None,
 ) -> AttentionTile:
-    if device.type != "cuda":
-        return _LEARNER_TILE
-    if dtype is not None and dtype != torch.bfloat16:
-        return _LEARNER_TILE
-    if head_dim is not None and head_dim > 64:
-        return _LEARNER_TILE
-    if torch.cuda.get_device_capability(device)[0] < 9:
-        return _LEARNER_TILE
-    if max_key_len is not None and max_key_len <= 32:
-        return _LEARNER_TILE
-    if max_query_len is not None and max_query_len <= 32:
-        return _SM90_BF16_SHORT_QUERY_TILE
-    return _SM90_BF16_LEARNER_TILE
+    # On AutoSpire's ragged scenes (mostly 25-55 tokens) and SM120's 99 KiB/SM
+    # shared-memory cap, 64x64 regressed scene_attn by +0.34s (+42% on bwd_dkv)
+    # compared to 32x32. Keep 32x32 by default across GPUs; keep the tile-table
+    # plumbing and FP32 head_dim>=128 stage clamp intact.
+    _ = (device, dtype, head_dim, max_query_len, max_key_len)
+    return _LEARNER_TILE
 
 
 def _max_span_length(starts: tuple[int, ...]) -> int:
