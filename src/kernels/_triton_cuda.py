@@ -456,11 +456,16 @@ def _triton_grouped_linear_fwd(
 
 
 def _grouped_linear_config(m: int, k: int, n: int, *, sm_major: int = 8) -> tuple[int, int, int, int, int]:
-    # SM90/SM120 benefit from BLOCK_K=64 + 3-stage software pipelining when K is divisible by 64.
+    # SM90/SM120 benefit from BLOCK_K=64 + 3-4 stage pipelining when K is divisible by 64,
+    # plus smaller (32, 64) tiles on short Actor buckets to saturate wide SM counts.
     if sm_major >= 9 and k % 64 == 0:
         if n > k:
             return 64, 128, 64, 4, 3
-        return 64, (128 if m >= 256 and n >= 128 else 64), 64, 4, 3
+        if m <= 1024 and n <= 512:
+            return 32, 64, 64, 4, 4
+        if n <= 384:
+            return 64, 64, 64, 4, 3
+        return 64, 128, 64, 4, 3
     # L4 BF16 Actor buckets, measured with both one and six active experts.
     if n > k:
         return 64, 128, 32, 4, 2
@@ -942,6 +947,55 @@ class _TritonSceneAttentionFn(torch.autograd.Function):
         return dqkv, None, None, None, None, None, None, None
 
 
+class _TritonSceneAttentionQKNormFn(torch.autograd.Function):
+    """Fused QK-Norm + PackedSceneAttention avoiding V copy in fwd and dV copy in bwd."""
+
+    @staticmethod
+    def forward(
+        ctx: Any,
+        qkv: torch.Tensor,
+        q_weight: torch.Tensor,
+        k_weight: torch.Tensor,
+        q_eps: float,
+        k_eps: float,
+        offsets: torch.Tensor,
+        q_scene: torch.Tensor,
+        q_start: torch.Tensor,
+        k_scene: torch.Tensor,
+        k_start: torch.Tensor,
+        active: int,
+        tile: AttentionTile,
+    ) -> torch.Tensor:
+        from kernels._triton_learner import qk_rms_norm_split_fwd
+
+        ctx.padded = qkv.shape[0] > active
+        ctx.tile = tile
+        ctx.eps = (q_eps, k_eps)
+        qk = qk_rms_norm_split_fwd(qkv, q_weight, k_weight, q_eps, k_eps)
+        q, k = qk.unbind(1)
+        v = qkv[:, 2]
+        out, lse = _tiled_forward(
+            q, k, v, offsets, offsets, q_scene, q_start, tile, tile_count=q_scene.numel(), padded=ctx.padded,
+        )
+        ctx.save_for_backward(qkv, qk, q_weight, k_weight, out, lse, offsets, q_scene, q_start, k_scene, k_start)
+        return out
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[Any, ...]:
+        from kernels._triton_learner import qk_rms_norm_inplace_bwd
+
+        (grad_output,) = grad_outputs
+        qkv, qk, q_weight, k_weight, out, lse, offsets, q_scene, q_start, k_scene, k_start = ctx.saved_tensors
+        q_eps, k_eps = ctx.eps
+        dqkv = torch.zeros_like(qkv) if ctx.padded else torch.empty_like(qkv)
+        _tiled_backward(
+            qk[:, 0], qk[:, 1], qkv[:, 2], grad_output, out, lse, *dqkv.unbind(1),
+            offsets, offsets, q_scene, q_start, k_scene, k_start, ctx.tile,
+        )
+        dqw, dkw = qk_rms_norm_inplace_bwd(qkv, q_weight, k_weight, dqkv, q_eps, k_eps)
+        return dqkv, dqw, dkw, None, None, None, None, None, None, None, None, None
+
+
 class _TritonTiledReadoutFn(torch.autograd.Function):
     """Readout can query a different number of rows from the key/value span."""
 
@@ -1016,7 +1070,11 @@ def prepare_tiled_self_attention(
             default_tile: (q_scene, q_start, k_scene, k_start),
         }
 
-        def attend(qkv: torch.Tensor) -> torch.Tensor:
+        def attend(
+            qkv: torch.Tensor,
+            q_norm: torch.nn.RMSNorm | None = None,
+            k_norm: torch.nn.RMSNorm | None = None,
+        ) -> torch.Tensor:
             active_tile = _resolve_bound_tile(
                 default_tile, fixed_tile=fixed_tile, dtype=qkv.dtype, head_dim=qkv.shape[-1],
             )
@@ -1033,10 +1091,31 @@ def prepare_tiled_self_attention(
                 tables = (aq_scene, aq_start, ak_scene, ak_start)
                 bound_tables[active_tile] = tables
             aq_scene, aq_start, ak_scene, ak_start = tables
+            if q_norm is not None and k_norm is not None:
+                q_eps = torch.finfo(torch.float32).eps if q_norm.eps is None else q_norm.eps
+                k_eps = torch.finfo(torch.float32).eps if k_norm.eps is None else k_norm.eps
+                qkv_c = qkv.contiguous()
+                qw = q_norm.weight.contiguous()
+                kw = k_norm.weight.contiguous()
+                if torch.is_grad_enabled() and (qkv_c.requires_grad or qw.requires_grad or kw.requires_grad):
+                    return _TritonSceneAttentionQKNormFn.apply(
+                        qkv_c, qw, kw, q_eps, k_eps, offsets, aq_scene, aq_start, ak_scene, ak_start,
+                        starts[-1], active_tile,
+                    )
+                from kernels._triton_learner import qk_rms_norm
+
+                qkv_normed = qk_rms_norm(qkv_c, q_norm, k_norm, inplace=True)
+                padded = qkv_normed.shape[0] > starts[-1]
+                out, _ = _tiled_forward(
+                    *qkv_normed.unbind(1), offsets, offsets, aq_scene, aq_start, active_tile,
+                    tile_count=aq_scene.numel(), padded=padded,
+                )
+                return out
             return _TritonSceneAttentionFn.apply(
                 qkv, offsets, aq_scene, aq_start, ak_scene, ak_start, starts[-1], active_tile,
             )
 
+        attend.supports_qk_norm = True  # type: ignore[attr-defined]
         return attend
 
     return bind

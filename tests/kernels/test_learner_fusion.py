@@ -287,3 +287,126 @@ def test_cuda_swiglu_large_widths_match_eager_bf16_roundings(width: int) -> None
         torch.autograd.grad(actual, inputs, cotangent)[0],
         torch.autograd.grad(expected, inputs, cotangent)[0],
     )
+
+
+@_CUDA
+@pytest.mark.parametrize("with_out_norm", [True, False])
+@pytest.mark.parametrize("width", [64, 384, 512])
+def test_dual_channel_norm_matches_eager_fwd_and_bwd(with_out_norm: bool, width: int) -> None:
+    from kernels._triton_learner import dual_channel_norm
+
+    torch.manual_seed(20261227)
+    rows = 259
+    disc = torch.randn((rows, width), device="cuda", dtype=torch.bfloat16)
+    num = torch.randn((rows, width), device="cuda", dtype=torch.bfloat16)
+    disc[0].zero_()
+    num[0].zero_()
+    num[1].zero_()
+
+    disc_norm = torch.nn.RMSNorm(width, eps=1e-5, device="cuda")
+    num_norm = torch.nn.RMSNorm(width, eps=1e-5, device="cuda")
+    out_norm = torch.nn.RMSNorm(width, eps=1e-5, device="cuda") if with_out_norm else None
+    with torch.no_grad():
+        disc_norm.weight.normal_(1.0, 0.2)
+        num_norm.weight.normal_(1.0, 0.2)
+        if out_norm is not None:
+            out_norm.weight.normal_(1.0, 0.2)
+    scale = torch.randn(width, device="cuda", dtype=torch.float32)
+
+    d_t = disc.clone().requires_grad_()
+    n_t = num.clone().requires_grad_()
+    s_t = scale.clone().requires_grad_()
+    dw_t = disc_norm.weight.detach().clone().requires_grad_()
+    nw_t = num_norm.weight.detach().clone().requires_grad_()
+    ow_t = None if out_norm is None else out_norm.weight.detach().clone().requires_grad_()
+
+    def _ref_rms(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+        xf = x.float()
+        return xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + 1e-5) * w.float()
+
+    c_ref = _ref_rms(d_t, dw_t) + _ref_rms(n_t, nw_t) * s_t
+    y_ref = (_ref_rms(c_ref, ow_t) if ow_t is not None else c_ref).to(torch.bfloat16)
+
+    d_f = disc.clone().requires_grad_()
+    n_f = num.clone().requires_grad_()
+    s_f = scale.clone().requires_grad_()
+    y_act = dual_channel_norm(d_f, n_f, disc_norm, num_norm, s_f, out_norm, out_dtype=torch.bfloat16)
+
+    torch.testing.assert_close(y_act, y_ref, atol=2e-2, rtol=2e-2)
+    assert torch.all(y_act[0] == 0)
+
+    cotangent = torch.randn_like(y_act)
+    ref_vars = [d_t, n_t, dw_t, nw_t, s_t] + ([] if ow_t is None else [ow_t])
+    act_vars = [d_f, n_f, disc_norm.weight, num_norm.weight, s_f] + ([] if out_norm is None else [out_norm.weight])
+    g_ref = torch.autograd.grad(y_ref, ref_vars, cotangent)
+    g_act = torch.autograd.grad(y_act, act_vars, cotangent)
+    for ga, gr in zip(g_act, g_ref, strict=True):
+        torch.testing.assert_close(ga.float(), gr.float(), atol=5e-2, rtol=3e-2)
+
+
+@_CUDA
+def test_dual_embedding_bag_matches_eager_fwd_and_bwd() -> None:
+    from kernels._triton_actor import dual_embedding_bag
+
+    torch.manual_seed(20261228)
+    vocab, width, bags = 64, 384, 51
+    weight_init = torch.randn((vocab, width), device="cuda", dtype=torch.bfloat16)
+    indices = torch.randint(0, vocab, (420,), device="cuda", dtype=torch.long)
+    lens = torch.randint(0, 15, (bags,), device="cuda", dtype=torch.long)
+    lens[0] = 0
+    offsets = torch.cat([torch.zeros(1, device="cuda", dtype=torch.long), lens.cumsum(0)])
+    indices = indices[: int(offsets[-1])]
+    coeffs = torch.randn(indices.numel(), device="cuda", dtype=torch.bfloat16)
+    mask = (torch.arange(vocab, device="cuda") % 3 == 0).to(torch.uint8)
+
+    w_ref = weight_init.clone().requires_grad_()
+    is_num = mask[indices].to(w_ref.dtype)
+    d_ref = F.embedding_bag(indices, w_ref, offsets, mode="sum", per_sample_weights=coeffs * (1 - is_num), include_last_offset=True)
+    n_ref = F.embedding_bag(indices, w_ref, offsets, mode="sum", per_sample_weights=coeffs * is_num, include_last_offset=True)
+
+    w_act = weight_init.clone().requires_grad_()
+    d_act, n_act = dual_embedding_bag(indices, w_act, offsets, mask, coeffs)
+
+    torch.testing.assert_close(d_act, d_ref, atol=2e-2, rtol=2e-2)
+    torch.testing.assert_close(n_act, n_ref, atol=2e-2, rtol=2e-2)
+    gd, gn = torch.randn_like(d_act), torch.randn_like(n_act)
+    (d_ref * gd + n_ref * gn).sum().backward()
+    (d_act * gd + n_act * gn).sum().backward()
+    assert w_ref.grad is not None and w_act.grad is not None
+    torch.testing.assert_close(w_act.grad, w_ref.grad, atol=5e-2, rtol=3e-2)
+
+
+@_CUDA
+def test_fused_qk_norm_scene_attention_matches_separate_fwd_and_bwd() -> None:
+    from kernels._triton_cuda import prepare_tiled_self_attention
+    from kernels._triton_learner import qk_rms_norm
+
+    torch.manual_seed(20261229)
+    starts = (0, 31, 95, 160)
+    heads, head_dim = 6, 64
+    qkv_init = torch.randn((160, 3, heads, head_dim), device="cuda", dtype=torch.bfloat16)
+    q_norm = torch.nn.RMSNorm(head_dim, eps=1e-5, device="cuda")
+    k_norm = torch.nn.RMSNorm(head_dim, eps=1e-5, device="cuda")
+    with torch.no_grad():
+        q_norm.weight.normal_(1.0, 0.2)
+        k_norm.weight.normal_(1.0, 0.2)
+
+    attend = prepare_tiled_self_attention(starts, device=torch.device("cuda"))()
+
+    qkv_ref = qkv_init.clone().requires_grad_()
+    qn_ref = torch.nn.RMSNorm(head_dim, eps=1e-5, device="cuda")
+    kn_ref = torch.nn.RMSNorm(head_dim, eps=1e-5, device="cuda")
+    with torch.no_grad():
+        qn_ref.weight.copy_(q_norm.weight)
+        kn_ref.weight.copy_(k_norm.weight)
+    out_ref = attend(qk_rms_norm(qkv_ref, qn_ref, kn_ref))
+
+    qkv_act = qkv_init.clone().requires_grad_()
+    out_act = attend(qkv_act, q_norm, k_norm)
+
+    torch.testing.assert_close(out_act, out_ref, atol=2e-2, rtol=2e-2)
+    cotangent = torch.randn_like(out_act)
+    g_ref = torch.autograd.grad(out_ref, (qkv_ref, qn_ref.weight, kn_ref.weight), cotangent)
+    g_act = torch.autograd.grad(out_act, (qkv_act, q_norm.weight, k_norm.weight), cotangent)
+    for ga, gr in zip(g_act, g_ref, strict=True):
+        torch.testing.assert_close(ga.float(), gr.float(), atol=5e-2, rtol=3e-2)

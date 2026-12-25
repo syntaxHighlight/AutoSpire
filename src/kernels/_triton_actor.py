@@ -456,3 +456,85 @@ def static_dual_embedding_bag(
             num_warps=1 if width <= 256 else 4,
         )
     return out_disc, out_num
+
+
+@triton.jit
+def _dual_bag_bwd(
+    Indices, Offsets, NumericMask, Coefficients, GradDisc, GradNum, DWeight,
+    D: tl.constexpr, BLOCK: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    start = tl.load(Offsets + row)
+    stop = tl.load(Offsets + row + 1)
+    if start >= stop:
+        return
+    d = tl.arange(0, BLOCK)
+    mask = d < D
+    g_disc = tl.load(GradDisc + row * D + d, mask, 0.0).to(tl.float32)
+    g_num = tl.load(GradNum + row * D + d, mask, 0.0).to(tl.float32)
+    for i in range(start, stop):
+        index = tl.load(Indices + i).to(tl.int64)
+        is_num = tl.load(NumericMask + index) != 0
+        g = tl.where(is_num, g_num, g_disc)
+        if Coefficients is not None:
+            scale = tl.load(Coefficients + i).to(GradDisc.dtype.element_ty).to(tl.float32)
+            g = g * scale
+        tl.atomic_add(DWeight + index * D + d, g, mask=mask)
+
+
+class _DualEmbeddingBag(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx: Any,
+        indices: torch.Tensor,
+        weight: torch.Tensor,
+        offsets: torch.Tensor,
+        numeric_mask: torch.Tensor,
+        per_sample_weights: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        indices_c = indices.contiguous()
+        offsets_c = offsets.contiguous()
+        mask_c = numeric_mask.contiguous()
+        if mask_c.dtype == torch.bool:
+            mask_c = mask_c.view(torch.uint8)
+        coeffs_c = None if per_sample_weights is None else per_sample_weights.contiguous()
+        out_disc, out_num = static_dual_embedding_bag(indices_c, weight, offsets_c, mask_c, coeffs_c)
+        ctx.save_for_backward(indices_c, offsets_c, mask_c, coeffs_c)
+        ctx.table_size = weight.shape[0]
+        ctx.weight_dtype = weight.dtype
+        return out_disc, out_num
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[None, torch.Tensor, None, None, None]:
+        grad_disc, grad_num = grad_outputs
+        indices_c, offsets_c, mask_c, coeffs_c = ctx.saved_tensors
+        rows = max(0, offsets_c.numel() - 1)
+        width = grad_disc.shape[1]
+        dw = torch.zeros((ctx.table_size, width), device=grad_disc.device, dtype=torch.float32)
+        if rows and width:
+            _dual_bag_bwd[(rows,)](
+                indices_c,
+                offsets_c,
+                mask_c,
+                coeffs_c,
+                grad_disc.contiguous(),
+                grad_num.contiguous(),
+                dw,
+                width,
+                triton.next_power_of_2(width),
+                num_warps=1 if width <= 256 else 4,
+            )
+        return None, dw.to(ctx.weight_dtype), None, None, None
+
+
+def dual_embedding_bag(
+    indices: torch.Tensor,
+    weight: torch.Tensor,
+    offsets: torch.Tensor,
+    numeric_mask: torch.Tensor,
+    per_sample_weights: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Differentiable single-pass CSR embedding bag splitting discrete and numeric channels."""
+    if torch.is_grad_enabled() and weight.requires_grad:
+        return _DualEmbeddingBag.apply(indices, weight, offsets, numeric_mask, per_sample_weights)
+    return static_dual_embedding_bag(indices, weight, offsets, numeric_mask, per_sample_weights)

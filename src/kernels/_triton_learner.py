@@ -170,31 +170,243 @@ def rms_norm(
 
 
 @triton.jit
+def _dual_channel_norm_fwd(
+    Disc, Num, DiscW, NumW, NumScale, OutW, Out,
+    DiscEps, NumEps, OutEps, N,
+    D: tl.constexpr, BLOCK: tl.constexpr, ROWS: tl.constexpr,
+    HAS_OUT_NORM: tl.constexpr,
+):
+    row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+    col = tl.arange(0, BLOCK)
+    col_mask = col < D
+    idx = row.to(tl.int64)[:, None] * D + col[None, :]
+    mask = (row[:, None] < N) & col_mask[None, :]
+
+    dw = tl.load(DiscW + col, col_mask, 0.).to(tl.float32)
+    nw = tl.load(NumW + col, col_mask, 0.).to(tl.float32)
+    ns = tl.load(NumScale + col, col_mask, 0.).to(tl.float32)
+
+    disc = tl.load(Disc + idx, mask, 0.).to(tl.float32)
+    d_scale = tl.rsqrt(tl.sum(disc * disc, axis=1) / D + DiscEps)
+    dn = disc * d_scale[:, None] * dw[None, :]
+
+    num = tl.load(Num + idx, mask, 0.).to(tl.float32)
+    n_scale = tl.rsqrt(tl.sum(num * num, axis=1) / D + NumEps)
+    nn = num * n_scale[:, None] * nw[None, :]
+
+    c = dn + nn * ns[None, :]
+    if HAS_OUT_NORM:
+        ow = tl.load(OutW + col, col_mask, 0.).to(tl.float32)
+        o_scale = tl.rsqrt(tl.sum(c * c, axis=1) / D + OutEps)
+        out = c * o_scale[:, None] * ow[None, :]
+    else:
+        out = c
+    tl.store(Out + idx, out, mask)
+
+
+@triton.jit
+def _dual_channel_norm_bwd(
+    Disc, Num, DiscW, NumW, NumScale, OutW, DOut,
+    DDisc, DNum, DDiscW, DNumW, DNumScale, DOutW,
+    DiscEps, NumEps, OutEps, N,
+    D: tl.constexpr, BLOCK: tl.constexpr, ROWS: tl.constexpr,
+    HAS_OUT_NORM: tl.constexpr,
+):
+    col = tl.arange(0, BLOCK)
+    col_mask = col < D
+    dw = tl.load(DiscW + col, col_mask, 0.).to(tl.float32)
+    nw = tl.load(NumW + col, col_mask, 0.).to(tl.float32)
+    ns = tl.load(NumScale + col, col_mask, 0.).to(tl.float32)
+    if HAS_OUT_NORM:
+        ow = tl.load(OutW + col, col_mask, 0.).to(tl.float32)
+    acc_dw = tl.zeros((BLOCK,), tl.float32)
+    acc_nw = tl.zeros((BLOCK,), tl.float32)
+    acc_ns = tl.zeros((BLOCK,), tl.float32)
+    acc_ow = tl.zeros((BLOCK,), tl.float32)
+
+    for first in range(tl.program_id(0) * ROWS, N, tl.num_programs(0) * ROWS):
+        row = first + tl.arange(0, ROWS)
+        idx = row.to(tl.int64)[:, None] * D + col[None, :]
+        mask = (row[:, None] < N) & col_mask[None, :]
+
+        disc = tl.load(Disc + idx, mask, 0.).to(tl.float32)
+        d_scale = tl.rsqrt(tl.sum(disc * disc, axis=1) / D + DiscEps)
+        dy = disc * d_scale[:, None]
+        dn = dy * dw[None, :]
+
+        num = tl.load(Num + idx, mask, 0.).to(tl.float32)
+        n_scale = tl.rsqrt(tl.sum(num * num, axis=1) / D + NumEps)
+        ny = num * n_scale[:, None]
+        nn = ny * nw[None, :]
+
+        g = tl.load(DOut + idx, mask, 0.).to(tl.float32)
+        if HAS_OUT_NORM:
+            c = dn + nn * ns[None, :]
+            o_scale = tl.rsqrt(tl.sum(c * c, axis=1) / D + OutEps)
+            oy = c * o_scale[:, None]
+            acc_ow += tl.sum(g * oy, axis=0)
+            gw = g * ow[None, :]
+            odot = tl.sum(gw * oy, axis=1) / D
+            dc = o_scale[:, None] * (gw - oy * odot[:, None])
+        else:
+            dc = g
+
+        acc_ns += tl.sum(dc * nn, axis=0)
+        acc_dw += tl.sum(dc * dy, axis=0)
+        dgw = dc * dw[None, :]
+        ddot = tl.sum(dgw * dy, axis=1) / D
+        d_disc = d_scale[:, None] * (dgw - dy * ddot[:, None])
+        tl.store(DDisc + idx, d_disc, mask)
+
+        d_nn = dc * ns[None, :]
+        acc_nw += tl.sum(d_nn * ny, axis=0)
+        ngw = d_nn * nw[None, :]
+        ndot = tl.sum(ngw * ny, axis=1) / D
+        d_num = n_scale[:, None] * (ngw - ny * ndot[:, None])
+        tl.store(DNum + idx, d_num, mask)
+
+    pid = tl.program_id(0).to(tl.int64) * D + col
+    tl.store(DDiscW + pid, acc_dw, col_mask)
+    tl.store(DNumW + pid, acc_nw, col_mask)
+    tl.store(DNumScale + pid, acc_ns, col_mask)
+    if HAS_OUT_NORM:
+        tl.store(DOutW + pid, acc_ow, col_mask)
+
+
+class _DualChannelNorm(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx: Any,
+        disc: torch.Tensor,
+        num: torch.Tensor,
+        disc_w: torch.Tensor,
+        num_w: torch.Tensor,
+        num_scale: torch.Tensor,
+        out_w: torch.Tensor | None,
+        disc_eps: float,
+        num_eps: float,
+        out_eps: float,
+        out_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        out = torch.empty_like(disc, dtype=out_dtype)
+        n, width = disc.shape
+        block, rows, warps = _rms_norm_tile(width)
+        rows = min(rows, 4)
+        has_out = out_w is not None
+        out_w_ptr = out_w if out_w is not None else disc_w
+        if n:
+            _dual_channel_norm_fwd[(triton.cdiv(n, rows),)](
+                disc, num, disc_w, num_w, num_scale, out_w_ptr, out,
+                disc_eps, num_eps, out_eps, n, width, block, rows, has_out,
+                num_warps=warps,
+            )
+        if ctx is not None:
+            ctx.save_for_backward(disc, num, disc_w, num_w, num_scale, out_w)
+            ctx.tile = block, rows, warps
+            ctx.eps = disc_eps, num_eps, out_eps
+            ctx.has_out = has_out
+        return out
+
+    @staticmethod
+    def backward(ctx: Any, *grad_outputs: Any) -> tuple[Any, ...]:
+        (dout,) = grad_outputs
+        disc, num, disc_w, num_w, num_scale, out_w = ctx.saved_tensors
+        n, width = disc.shape
+        block, rows, warps = ctx.tile
+        disc_eps, num_eps, out_eps = ctx.eps
+        has_out = ctx.has_out
+        programs = _rms_norm_bwd_programs(n, rows, disc.device)
+        d_disc = torch.empty_like(disc)
+        d_num = torch.empty_like(num)
+        d_dw = disc.new_empty((programs, width), dtype=torch.float32)
+        d_nw = disc.new_empty((programs, width), dtype=torch.float32)
+        d_ns = disc.new_empty((programs, width), dtype=torch.float32)
+        d_ow = disc.new_empty((programs, width), dtype=torch.float32) if has_out else d_dw
+        out_w_ptr = out_w if out_w is not None else disc_w
+        if n:
+            _dual_channel_norm_bwd[(programs,)](
+                disc, num, disc_w, num_w, num_scale, out_w_ptr, dout.contiguous(),
+                d_disc, d_num, d_dw, d_nw, d_ns, d_ow,
+                disc_eps, num_eps, out_eps, n, width, block, rows, has_out,
+                num_warps=warps,
+            )
+        return (
+            d_disc,
+            d_num,
+            d_dw.sum(0).to(disc_w.dtype),
+            d_nw.sum(0).to(num_w.dtype),
+            d_ns.sum(0).to(num_scale.dtype),
+            d_ow.sum(0).to(out_w.dtype) if has_out and out_w is not None else None,
+            None, None, None, None,
+        )
+
+
+def dual_channel_norm(
+    disc: torch.Tensor,
+    num: torch.Tensor,
+    disc_layer: torch.nn.RMSNorm,
+    num_layer: torch.nn.RMSNorm,
+    num_scale: torch.Tensor,
+    out_layer: torch.nn.RMSNorm | None = None,
+    *,
+    out_dtype: torch.dtype | None = None,
+) -> torch.Tensor:
+    """Fuse discrete RMSNorm + numeric RMSNorm * scale (+ optional output RMSNorm) in one pass."""
+    disc_eps = torch.finfo(torch.float32).eps if disc_layer.eps is None else disc_layer.eps
+    num_eps = torch.finfo(torch.float32).eps if num_layer.eps is None else num_layer.eps
+    out_eps = (
+        0.0 if out_layer is None
+        else (torch.finfo(torch.float32).eps if out_layer.eps is None else out_layer.eps)
+    )
+    disc_c = disc.contiguous()
+    num_c = num.contiguous()
+    disc_w = disc_layer.weight.contiguous()
+    num_w = num_layer.weight.contiguous()
+    scale_c = num_scale.contiguous()
+    out_w = None if out_layer is None else out_layer.weight.contiguous()
+    target_dtype = disc_c.dtype if out_dtype is None else out_dtype
+    needs_grad = torch.is_grad_enabled() and (
+        disc_c.requires_grad or num_c.requires_grad or disc_w.requires_grad
+        or num_w.requires_grad or scale_c.requires_grad
+        or (out_w is not None and out_w.requires_grad)
+    )
+    if needs_grad:
+        return _DualChannelNorm.apply(
+            disc_c, num_c, disc_w, num_w, scale_c, out_w, disc_eps, num_eps, out_eps, target_dtype,
+        )
+    return _DualChannelNorm.forward(
+        None, disc_c, num_c, disc_w, num_w, scale_c, out_w, disc_eps, num_eps, out_eps, target_dtype,
+    )
+
+
+@triton.jit
 def _qk_rms_norm_fwd(
     QKV, QWeight, KWeight, Out, QEps, KEps, T,
     H: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr, ROWS_T: tl.constexpr,
-    COPY_V: tl.constexpr,
+    COPY_V: tl.constexpr, OUT_SLOTS: tl.constexpr,
 ):
     t = tl.program_id(0) * ROWS_T + tl.arange(0, ROWS_T)
     h = tl.program_id(1).to(tl.int64)
     col = tl.arange(0, BLOCK)
     col_mask = col < D
     mask = (t[:, None] < T) & col_mask[None, :]
-    q_idx = (t.to(tl.int64) * (3 * H) + h)[:, None] * D + col[None, :]
-    k_idx = q_idx + H * D
+    in_q_idx = (t.to(tl.int64) * (3 * H) + h)[:, None] * D + col[None, :]
+    in_k_idx = in_q_idx + H * D
+    out_q_idx = (t.to(tl.int64) * (OUT_SLOTS * H) + h)[:, None] * D + col[None, :]
+    out_k_idx = out_q_idx + H * D
 
     qw = tl.load(QWeight + col, col_mask, 0.).to(tl.float32)
-    q = tl.load(QKV + q_idx, mask, 0.).to(tl.float32)
+    q = tl.load(QKV + in_q_idx, mask, 0.).to(tl.float32)
     q_scale = tl.rsqrt(tl.sum(q * q, axis=1) / D + QEps)
-    tl.store(Out + q_idx, q * q_scale[:, None] * qw[None, :], mask)
+    tl.store(Out + out_q_idx, q * q_scale[:, None] * qw[None, :], mask)
 
     kw = tl.load(KWeight + col, col_mask, 0.).to(tl.float32)
-    k = tl.load(QKV + k_idx, mask, 0.).to(tl.float32)
+    k = tl.load(QKV + in_k_idx, mask, 0.).to(tl.float32)
     k_scale = tl.rsqrt(tl.sum(k * k, axis=1) / D + KEps)
-    tl.store(Out + k_idx, k * k_scale[:, None] * kw[None, :], mask)
+    tl.store(Out + out_k_idx, k * k_scale[:, None] * kw[None, :], mask)
 
     if COPY_V:
-        v_idx = q_idx + 2 * H * D
+        v_idx = in_q_idx + 2 * H * D
         v = tl.load(QKV + v_idx, mask, 0.)
         tl.store(Out + v_idx, v, mask)
 
@@ -203,21 +415,21 @@ def _qk_rms_norm_fwd(
 def _qk_rms_norm_bwd(
     QKV, QWeight, KWeight, DOut, DQKV, DQW, DKW, QEps, KEps, T,
     H: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr, ROWS_T: tl.constexpr,
+    COPY_V: tl.constexpr,
 ):
     h = tl.program_id(1).to(tl.int64)
     col = tl.arange(0, BLOCK)
     col_mask = col < D
     qw = tl.load(QWeight + col, col_mask, 0.).to(tl.float32)
     kw = tl.load(KWeight + col, col_mask, 0.).to(tl.float32)
-    dqw = tl.full((ROWS_T, BLOCK), 0., tl.float32)
-    dkw = tl.full((ROWS_T, BLOCK), 0., tl.float32)
+    dqw = tl.zeros((BLOCK,), tl.float32)
+    dkw = tl.zeros((BLOCK,), tl.float32)
     stride_t = tl.num_programs(0) * ROWS_T
     for first in range(tl.program_id(0) * ROWS_T, T, stride_t):
         t = first + tl.arange(0, ROWS_T)
         mask = (t[:, None] < T) & col_mask[None, :]
         q_idx = (t.to(tl.int64) * (3 * H) + h)[:, None] * D + col[None, :]
         k_idx = q_idx + H * D
-        v_idx = q_idx + 2 * H * D
 
         q = tl.load(QKV + q_idx, mask, 0.).to(tl.float32)
         q_scale = tl.rsqrt(tl.sum(q * q, axis=1) / D + QEps)
@@ -227,7 +439,7 @@ def _qk_rms_norm_bwd(
         q_dot = tl.sum(q_weighted * q_y, axis=1) / D
         dq = q_scale[:, None] * (q_weighted - q_y * q_dot[:, None])
         tl.store(DQKV + q_idx, dq, mask)
-        dqw += q_grad * q_y
+        dqw += tl.sum(q_grad * q_y, axis=0)
 
         k = tl.load(QKV + k_idx, mask, 0.).to(tl.float32)
         k_scale = tl.rsqrt(tl.sum(k * k, axis=1) / D + KEps)
@@ -237,14 +449,58 @@ def _qk_rms_norm_bwd(
         k_dot = tl.sum(k_weighted * k_y, axis=1) / D
         dk = k_scale[:, None] * (k_weighted - k_y * k_dot[:, None])
         tl.store(DQKV + k_idx, dk, mask)
-        dkw += k_grad * k_y
+        dkw += tl.sum(k_grad * k_y, axis=0)
 
-        dv = tl.load(DOut + v_idx, mask, 0.)
-        tl.store(DQKV + v_idx, dv, mask)
+        if COPY_V:
+            v_idx = q_idx + 2 * H * D
+            dv = tl.load(DOut + v_idx, mask, 0.)
+            tl.store(DQKV + v_idx, dv, mask)
 
     out_row = (tl.program_id(0).to(tl.int64) * H + h) * D + col
-    tl.store(DQW + out_row, tl.sum(dqw, axis=0), col_mask)
-    tl.store(DKW + out_row, tl.sum(dkw, axis=0), col_mask)
+    tl.store(DQW + out_row, dqw, col_mask)
+    tl.store(DKW + out_row, dkw, col_mask)
+
+
+def qk_rms_norm_split_fwd(
+    qkv: torch.Tensor,
+    q_weight: torch.Tensor,
+    k_weight: torch.Tensor,
+    q_eps: float,
+    k_eps: float,
+) -> torch.Tensor:
+    """Normalize Q and K from packed [T, 3, H, D] into [T, 2, H, D] without touching V."""
+    t_dim, _, h_dim, d_dim = qkv.shape
+    qk_out = qkv.new_empty((t_dim, 2, h_dim, d_dim))
+    block, rows_t, warps = _rms_norm_tile(d_dim)
+    if t_dim and h_dim and d_dim:
+        _qk_rms_norm_fwd[(triton.cdiv(t_dim, rows_t), h_dim)](
+            qkv, q_weight, k_weight, qk_out, q_eps, k_eps, t_dim, h_dim, d_dim, block, rows_t,
+            False, 2, num_warps=warps,
+        )
+    return qk_out
+
+
+def qk_rms_norm_inplace_bwd(
+    qkv: torch.Tensor,
+    q_weight: torch.Tensor,
+    k_weight: torch.Tensor,
+    dqkv: torch.Tensor,
+    q_eps: float,
+    k_eps: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Update dqkv[:, :2] in-place for QK-Norm backward without reading or writing dV."""
+    t_dim, _, h_dim, d_dim = qkv.shape
+    block, rows_t, warps = _rms_norm_tile(d_dim)
+    total_programs = _rms_norm_bwd_programs(t_dim * h_dim, rows_t, qkv.device)
+    t_programs = max(1, min(triton.cdiv(t_dim, rows_t), max(1, total_programs // max(1, h_dim)))) if t_dim else 0
+    dqw = qkv.new_empty((t_programs * h_dim, d_dim), dtype=torch.float32)
+    dkw = qkv.new_empty((t_programs * h_dim, d_dim), dtype=torch.float32)
+    if t_programs and h_dim and d_dim:
+        _qk_rms_norm_bwd[(t_programs, h_dim)](
+            qkv, q_weight, k_weight, dqkv, dqkv, dqw, dkw, q_eps, k_eps,
+            t_dim, h_dim, d_dim, block, rows_t, False, num_warps=warps,
+        )
+    return dqw.sum(0).to(q_weight.dtype), dkw.sum(0).to(k_weight.dtype)
 
 
 class _FusedQKRMSNorm(torch.autograd.Function):
@@ -265,7 +521,7 @@ class _FusedQKRMSNorm(torch.autograd.Function):
         if t_dim and h_dim and d_dim:
             _qk_rms_norm_fwd[(triton.cdiv(t_dim, rows_t), h_dim)](
                 qkv, q_weight, k_weight, out, q_eps, k_eps, t_dim, h_dim, d_dim, block, rows_t,
-                not use_inplace, num_warps=warps,
+                not use_inplace, 3, num_warps=warps,
             )
         if ctx is not None:
             ctx.save_for_backward(qkv, q_weight, k_weight)
@@ -290,7 +546,7 @@ class _FusedQKRMSNorm(torch.autograd.Function):
         if t_programs and h_dim and d_dim:
             _qk_rms_norm_bwd[(t_programs, h_dim)](
                 qkv, q_weight, k_weight, dout.contiguous(), dqkv, dqw, dkw, q_eps, k_eps,
-                t_dim, h_dim, d_dim, block, rows_t, num_warps=warps,
+                t_dim, h_dim, d_dim, block, rows_t, True, num_warps=warps,
             )
         return dqkv, dqw.sum(0).to(q_weight.dtype), dkw.sum(0).to(k_weight.dtype), None, None, None
 

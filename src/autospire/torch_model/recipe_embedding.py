@@ -15,6 +15,7 @@ from autospire.representation.packing import (
     concat_prepared_recipe_batches,
     prepare_recipe_batch,
 )
+from kernels.actor import use_scene_kernels
 from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
 
 from .frozen_weights import ComputeBuffer, FrozenLinear
@@ -66,7 +67,6 @@ class EntityRecipeEncoder(nn.Module):
         self.numeric_scale = nn.Parameter(torch.ones(self.embedding_width))
         self.projection = FrozenLinear(self.embedding_width, width, bias=False) if self.embedding_width != width else None
         self.normalization = nn.RMSNorm(width, eps=1e-5)
-        self.entity_ffn_norm = nn.RMSNorm(width, eps=1e-5)
         self.entity_ffn_in = FrozenLinear(width, 2 * width, bias=False)
         self.entity_ffn_out = FrozenLinear(width, width, bias=False)
         with torch.no_grad():
@@ -125,11 +125,30 @@ class EntityRecipeEncoder(nn.Module):
     def _embedding_weight(self) -> torch.Tensor:
         return self._embedding_buf.get(self.embedding.weight, self.embedding_compute_dtype)
 
-    def _combine_channels(self, disc: torch.Tensor, num: torch.Tensor) -> torch.Tensor:
-        return (
+    def _combine_and_normalize(self, disc: torch.Tensor, num: torch.Tensor) -> torch.Tensor:
+        if disc.is_cuda and use_scene_kernels(disc.device):
+            from kernels._triton_learner import dual_channel_norm
+
+            if self.projection is None:
+                return dual_channel_norm(
+                    disc, num, self.discrete_norm, self.numeric_norm, self.numeric_scale,
+                    self.normalization, out_dtype=self.compute_dtype,
+                )
+            rows = dual_channel_norm(
+                disc, num, self.discrete_norm, self.numeric_norm, self.numeric_scale,
+                None, out_dtype=self.projection_dtype,
+            )
+            rows = policy_linear(self.projection, rows)
+            rows = policy_norm(self.normalization, rows)
+            return rows if rows.dtype == self.compute_dtype else rows.to(self.compute_dtype)
+        rows = (
             policy_norm(self.discrete_norm, disc)
             + policy_norm(self.numeric_norm, num) * self.numeric_scale.to(disc.dtype)
         )
+        if self.projection is not None:
+            rows = policy_linear(self.projection, rows.to(self.projection_dtype))
+        rows = policy_norm(self.normalization, rows)
+        return rows if rows.dtype == self.compute_dtype else rows.to(self.compute_dtype)
 
     def encode_static(
         self, indices: torch.Tensor, offsets: torch.Tensor, coefficients: torch.Tensor | None = None,
@@ -155,20 +174,19 @@ class EntityRecipeEncoder(nn.Module):
                     idx, weight, offsets, mode="sum", include_last_offset=True,
                     per_sample_weights=base_w * is_num,
                 )
-            rows = self._combine_channels(disc, num)
-        else:
-            if weight.is_cuda:
-                from kernels._triton_actor import static_embedding_bag
+            return self._apply_entity_ffn(self._combine_and_normalize(disc, num))
+        if weight.is_cuda:
+            from kernels._triton_actor import static_embedding_bag
 
-                rows = static_embedding_bag(indices, weight, offsets, coefficients)
-            else:
-                # PyTorch F.embedding_bag expects an exact-sized term buffer.
-                terms = int(offsets[-1])
-                rows = F.embedding_bag(
-                    indices[:terms], weight, offsets, mode="sum", include_last_offset=True,
-                    per_sample_weights=None if coefficients is None else coefficients[:terms].to(weight.dtype),
-                )
-            rows = policy_norm(self.discrete_norm, rows)
+            rows = static_embedding_bag(indices, weight, offsets, coefficients)
+        else:
+            # PyTorch F.embedding_bag expects an exact-sized term buffer.
+            terms = int(offsets[-1])
+            rows = F.embedding_bag(
+                indices[:terms], weight, offsets, mode="sum", include_last_offset=True,
+                per_sample_weights=None if coefficients is None else coefficients[:terms].to(weight.dtype),
+            )
+        rows = policy_norm(self.discrete_norm, rows)
         return self._project(rows)
 
     def encode_prepared(self, batch: PreparedRecipeBatch, columns: DeviceColumns | None = None) -> torch.Tensor:
@@ -186,34 +204,40 @@ class EntityRecipeEncoder(nn.Module):
             indices, offsets = columns[batch.indices], columns[batch.offsets]
             coefficients = None if batch.coefficients is None else columns[batch.coefficients].to(self.embedding_compute_dtype)
         if self.numeric_mask is not None:
-            is_num = select_rows(self.numeric_mask, indices).to(weight.dtype)
-            base_w = torch.ones_like(is_num) if coefficients is None else coefficients
-            disc = F.embedding_bag(
-                indices, weight, offsets, mode="sum", per_sample_weights=base_w * (1.0 - is_num), include_last_offset=True,
-            )
-            num = F.embedding_bag(
-                indices, weight, offsets, mode="sum", per_sample_weights=base_w * is_num, include_last_offset=True,
-            )
-            rows = self._combine_channels(disc, num)
-        else:
-            rows = F.embedding_bag(
-                indices, weight, offsets, mode="sum", per_sample_weights=coefficients, include_last_offset=True,
-            )
-            rows = policy_norm(self.discrete_norm, rows)
+            if weight.is_cuda and use_scene_kernels(weight.device) and (coefficients is None or not coefficients.requires_grad):
+                from kernels._triton_actor import dual_embedding_bag
+
+                disc, num = dual_embedding_bag(indices, weight, offsets, self.numeric_mask, coefficients)
+            else:
+                is_num = select_rows(self.numeric_mask, indices).to(weight.dtype)
+                base_w = torch.ones_like(is_num) if coefficients is None else coefficients
+                disc = F.embedding_bag(
+                    indices, weight, offsets, mode="sum", per_sample_weights=base_w * (1.0 - is_num), include_last_offset=True,
+                )
+                num = F.embedding_bag(
+                    indices, weight, offsets, mode="sum", per_sample_weights=base_w * is_num, include_last_offset=True,
+                )
+            return self._apply_entity_ffn(self._combine_and_normalize(disc, num))
+        rows = F.embedding_bag(
+            indices, weight, offsets, mode="sum", per_sample_weights=coefficients, include_last_offset=True,
+        )
+        rows = policy_norm(self.discrete_norm, rows)
         return self._project(rows)
+
+    def _apply_entity_ffn(self, rows: torch.Tensor) -> torch.Tensor:
+        if rows.is_cuda and rows.dtype != self.compute_dtype:
+            rows = rows.to(self.compute_dtype)
+        proj_dtype = self.compute_dtype if rows.is_cuda else torch.float32
+        proj = policy_linear(self.entity_ffn_in, rows.to(proj_dtype))
+        hidden = _swiglu(proj)
+        rows = rows + policy_linear(self.entity_ffn_out, hidden).to(rows.dtype)
+        return rows if rows.dtype == self.compute_dtype else rows.to(self.compute_dtype)
 
     def _project(self, rows: torch.Tensor) -> torch.Tensor:
         if self.projection is not None:
             rows = policy_linear(self.projection, rows.to(self.projection_dtype))
         rows = policy_norm(self.normalization, rows)
-        if rows.is_cuda and rows.dtype != self.compute_dtype:
-            rows = rows.to(self.compute_dtype)
-        proj_dtype = self.compute_dtype if rows.is_cuda else torch.float32
-        ffn_in = policy_norm(self.entity_ffn_norm, rows)
-        proj = policy_linear(self.entity_ffn_in, ffn_in.to(proj_dtype))
-        hidden = _swiglu(proj)
-        rows = rows + policy_linear(self.entity_ffn_out, hidden).to(rows.dtype)
-        return rows if rows.dtype == self.compute_dtype else rows.to(self.compute_dtype)
+        return self._apply_entity_ffn(rows)
 
     def encode_packed_batches(self, batches: Sequence[PreparedRecipeBatch]) -> torch.Tensor:
         """Encode retained columns into a single row buffer."""

@@ -129,7 +129,6 @@ def test_explicit_embedding_defaults_preserve_weights_and_output() -> None:
         "discrete_norm.weight",
         "numeric_norm.weight",
         "normalization.weight",
-        "entity_ffn_norm.weight",
         "entity_ffn_in.weight",
         "entity_ffn_out.weight",
     ]

@@ -575,7 +575,10 @@ class TransformerLayer(nn.Module):
         length, width = normalized.shape
         heads = self.self_attention.num_heads
         if not isinstance(attention, PackedReadout):
-            qkv = self._apply_qk_norm(F.linear(normalized, weight).view(length, 3, heads, width // heads))
+            qkv = F.linear(normalized, weight).view(length, 3, heads, width // heads)
+            if getattr(attention, "supports_qk_norm", False):
+                return cast(Any, attention)(qkv, self.self_attention.q_norm, self.self_attention.k_norm).reshape(length, width)
+            qkv = self._apply_qk_norm(qkv)
             return attention(qkv).reshape(length, width)
         q = F.linear(select_rows(normalized, attention.rows), weight[:width]).reshape(len(attention.rows), heads, -1)
         k, v = F.linear(normalized, weight[width:]).chunk(2, dim=-1)

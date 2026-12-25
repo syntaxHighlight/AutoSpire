@@ -36,7 +36,6 @@ _SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "entities.discrete_norm.",
             "entities.numeric_norm.",
             "entities.numeric_scale",
-            "entities.entity_ffn_norm.",
         ),
     ),
     (

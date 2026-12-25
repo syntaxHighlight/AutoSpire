@@ -69,7 +69,12 @@ def test_grouped_linear_l4_actor_tiles(rows: int, down_k: int) -> None:
     assert _grouped_linear_config(rows, 256, 1344, sm_major=8) == (64, 128, 32, 4, 2)
     assert _grouped_linear_config(rows, 672, 256, sm_major=8) == (64, 64, down_k, 4, 2)
     assert _grouped_linear_config(rows, 512, 2560, sm_major=12) == (64, 128, 64, 4, 3)
-    assert _grouped_linear_config(rows, 1280, 512, sm_major=12) == (64, 128, 64, 4, 3)
+    assert _grouped_linear_config(rows, 1280, 512, sm_major=12) == (
+        (32, 64, 64, 4, 4) if rows <= 1024 else (64, 128, 64, 4, 3)
+    )
+    assert _grouped_linear_config(rows, 1024, 384, sm_major=12) == (
+        (32, 64, 64, 4, 4) if rows <= 1024 else (64, 64, 64, 4, 3)
+    )
 
 
 @_CUDA
