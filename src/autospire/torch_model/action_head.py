@@ -166,7 +166,7 @@ class CrossActionAttention(nn.Module):
         if use_scene_kernels(qkv.device):
             from kernels._triton_learner import qk_rms_norm
 
-            return qk_rms_norm(qkv, self.q_norm, self.k_norm)
+            return qk_rms_norm(qkv, self.q_norm, self.k_norm, inplace=not torch.is_grad_enabled())
         q, k, v = qkv.unbind(1)
         return torch.stack((policy_norm(self.q_norm, q), policy_norm(self.k_norm, k), v), dim=1)
 

@@ -137,7 +137,7 @@ def test_install_uses_current_packed_weights_without_repacking_or_moving_graph_b
 def test_learner_grouped_mm_flag_decoupled_from_actor(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AUTOSPIRE_LEARNER_GROUPED_MM", raising=False)
     monkeypatch.delenv("AUTOSPIRE_CUDA_GROUPED_MM", raising=False)
-    assert _learner_grouped_mm_enabled()
+    assert not _learner_grouped_mm_enabled()
     assert _cuda_grouped_mm_enabled()
 
     monkeypatch.setenv("AUTOSPIRE_LEARNER_GROUPED_MM", "1")
@@ -308,7 +308,7 @@ def test_training_residual_cuda_grouped_mm_parity(monkeypatch: pytest.MonkeyPatc
     x = torch.randn(48, 32, device=device, requires_grad=True)
     upstream = torch.randn(48, 32, device=device)
 
-    monkeypatch.setenv("AUTOSPIRE_LEARNER_GROUPED_MM", "0")
+    monkeypatch.delenv("AUTOSPIRE_LEARNER_GROUPED_MM", raising=False)
     monkeypatch.setenv("AUTOSPIRE_CUDA_GROUPED_MM", "1")
     stack_default = deepcopy(stack)
     refresh_training_weights(stack_default)
@@ -322,7 +322,7 @@ def test_training_residual_cuda_grouped_mm_parity(monkeypatch: pytest.MonkeyPatc
     if not _can_use_grouped_mm(device, torch.bfloat16):
         return
 
-    monkeypatch.delenv("AUTOSPIRE_LEARNER_GROUPED_MM", raising=False)
+    monkeypatch.setenv("AUTOSPIRE_LEARNER_GROUPED_MM", "1")
     stack_grouped = deepcopy(stack)
     refresh_training_weights(stack_grouped)
     x_grouped = x.detach().clone().requires_grad_()

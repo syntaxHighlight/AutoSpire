@@ -455,11 +455,16 @@ def _triton_grouped_linear_fwd(
     )
 
 
-def _grouped_linear_config(m: int, k: int, n: int) -> tuple[int, int, int]:
+def _grouped_linear_config(m: int, k: int, n: int, *, sm_major: int = 8) -> tuple[int, int, int, int, int]:
+    # SM90/SM120 benefit from BLOCK_K=64 + 3-stage software pipelining when K is divisible by 64.
+    if sm_major >= 9 and k % 64 == 0:
+        if n > k:
+            return 64, 128, 64, 4, 3
+        return 64, (128 if m >= 256 and n >= 128 else 64), 64, 4, 3
     # L4 BF16 Actor buckets, measured with both one and six active experts.
     if n > k:
-        return 64, 128, 32
-    return 64, 64, 64 if m < 2048 else 32
+        return 64, 128, 32, 4, 2
+    return 64, 64, (64 if m < 2048 else 32), 4, 2
 
 
 def triton_grouped_linear(
@@ -484,12 +489,14 @@ def triton_grouped_linear(
         bias_ptr, bias_strides, has_bias = bias, bias.stride(), True
     else:
         bias_ptr, bias_strides, has_bias = x, (0, 0), False
-    block_m, block_n, block_k = _grouped_linear_config(m_dim, k_dim, n_dim)
+    sm_major = torch.cuda.get_device_capability(x.device)[0] if x.is_cuda else 8
+    block_m, block_n, block_k, warps, stages = _grouped_linear_config(m_dim, k_dim, n_dim, sm_major=sm_major)
     grid = (triton.cdiv(m_dim, block_m), triton.cdiv(n_dim, block_n))
     _triton_grouped_linear_fwd[grid](
         x, w_t, bias_ptr, group_ids, expert_ids, out,
         m_dim, k_dim, n_dim, *x.stride(), *w_t.stride(), *bias_strides,
         BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k, HAS_BIAS=has_bias,
+        num_warps=warps, num_stages=stages,
     )
     return out
 
@@ -556,7 +563,11 @@ def triton_grouped_linear_swiglu(
         bias_ptr, bias_strides, has_bias = bias, bias.stride(), True
     else:
         bias_ptr, bias_strides, has_bias = x, (0, 0), False
-    block_m, block_n, block_k = (64, 128, 32) if m_dim <= 1024 else (64, 64, 32)
+    sm_major = torch.cuda.get_device_capability(x.device)[0] if x.is_cuda else 8
+    if sm_major >= 9 and k_dim % 64 == 0:
+        block_m, block_n, block_k = (64, 64, 64)
+    else:
+        block_m, block_n, block_k = (64, 128, 32) if m_dim <= 1024 else (64, 64, 32)
     grid = (triton.cdiv(m_dim, block_m), triton.cdiv(d_dim, block_n))
     _triton_grouped_linear_fwd[grid](
         x, w_t, bias_ptr, group_ids, expert_ids, out,

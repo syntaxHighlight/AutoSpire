@@ -40,7 +40,7 @@ def _cuda_grouped_mm_enabled() -> bool:
 
 
 def _learner_grouped_mm_enabled() -> bool:
-    return os.environ.get("AUTOSPIRE_LEARNER_GROUPED_MM", "1") != "0"
+    return os.environ.get("AUTOSPIRE_LEARNER_GROUPED_MM", "0") != "0"
 
 
 def _can_use_grouped_mm(device: torch.device, dtype: torch.dtype) -> bool:
@@ -560,7 +560,10 @@ class TransformerLayer(nn.Module):
         if qkv.is_cuda and use_scene_kernels(qkv.device):
             from kernels._triton_learner import qk_rms_norm
 
-            return qk_rms_norm(qkv, self.self_attention.q_norm, self.self_attention.k_norm)
+            return qk_rms_norm(
+                qkv, self.self_attention.q_norm, self.self_attention.k_norm,
+                inplace=not torch.is_grad_enabled(),
+            )
         q, k, v = qkv.unbind(1)
         q = policy_norm(self.self_attention.q_norm, q)
         k = policy_norm(self.self_attention.k_norm, k)
@@ -857,6 +860,7 @@ class TransformerStack(nn.Module):
                 and grouped_meta is None
                 and character_slices and fused_norm
                 and not grad_enabled and _cuda_grouped_mm_enabled()
+                and len(tokens) <= 4096
             ):
                 char_index = next(
                     (ffn.char_index for block in self.blocks if (ffn := block_frozen_ffn(block)) is not None),
