@@ -302,7 +302,8 @@
     "linear": "线性",
     "balancedByPhase": "分阶段均衡",
     "bfloat16": "BF16",
-    "float32": "FP32"
+    "float32": "FP32",
+    "rmsnorm": "RMSNorm"
   },
   "config_hidden": [
     "experiment_dir",
@@ -386,7 +387,14 @@
       "gradient_balancing": "梯度平衡",
       "submodules": "子模块",
       "shape": "维度",
-      "parameters": "参数"
+      "parameters": "参数",
+      "combat_hidden_sections": "战斗隐藏区",
+      "leaf_folds": "叶节点折叠",
+      "owner_bind_kinds": "归属绑定类型",
+      "cold_pool_slots": "冷区池槽位",
+      "combat_cold_sections": "战斗冷区",
+      "noncombat_cold_sections": "非战斗冷区",
+      "count_fold_sections": "计数折叠区"
     },
     "attr_hidden": [
       "parameter_count",
@@ -396,6 +404,17 @@
       "weight_set",
       "class"
     ],
+    "type_labels": {
+      "Entity Embedding": "实体嵌入层",
+      "Scene Encoder": "场景编码器",
+      "Learned Token": "可学习令牌",
+      "Scene Transformer": "场景 Transformer",
+      "SwiGLU MLP": "动作打分头",
+      "Action Tokens": "动作令牌",
+      "Thin Successor Transformer": "轻量后继 Transformer",
+      "Entity Rows": "实体行预测",
+      "Critic Transformer": "Critic Transformer"
+    },
     "port_labels": {
       "public_entity_recipes": "公开实体",
       "legal_action_routes": "合法动作",

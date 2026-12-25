@@ -17,6 +17,7 @@
   --border: rgb(35, 43, 55);
   --border-subtle: rgb(27, 33, 43);
   --border-strong: rgb(52, 64, 82);
+  --tab-sep: rgba(148, 163, 184, 0.36);
   --text: rgb(235, 239, 245);
   --text-secondary: rgb(186, 195, 208);
   --muted: rgb(134, 145, 161);
@@ -64,6 +65,7 @@
   --border: rgb(221, 227, 235);
   --border-subtle: rgb(233, 237, 243);
   --border-strong: rgb(194, 203, 216);
+  --tab-sep: rgba(100, 116, 139, 0.38);
   --text: rgb(15, 23, 36);
   --text-secondary: rgb(51, 65, 85);
   --muted: rgb(100, 116, 139);
@@ -627,10 +629,11 @@ html, body {
 }
 .tab-sep {
   width: 1px;
-  height: 16px;
-  background: var(--border);
+  height: 18px;
+  background: var(--tab-sep);
   align-self: center;
-  margin: 0 5px;
+  margin: 0 7px;
+  border-radius: 1px;
   flex-shrink: 0;
 }
 
@@ -871,16 +874,29 @@ html, body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px;
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: hidden;
   box-shadow: var(--shadow-sm);
 }
+.model-dag-fit { overflow-y: hidden; }
 .model-dag { position: relative; margin: 0 auto; }
 .model-svg { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+.model-edge {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  transition: stroke 0.14s, opacity 0.14s, stroke-width 0.14s;
+}
+.model-edge.skip { stroke-dasharray: 4 3; opacity: 0.72; }
+.model-edge.dim { opacity: 0.32; }
+.model-edge.active { stroke: var(--accent); stroke-width: 2.1; opacity: 1; }
 .model-node {
+  --node-accent: var(--accent);
   position: absolute;
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--node-accent);
   border-radius: 9px;
   padding: 8px 10px;
   cursor: pointer;
@@ -891,20 +907,23 @@ html, body {
   text-align: left;
   overflow: hidden;
 }
-.model-node.cat-embed { border-left-color: var(--c-char-fool); }
-.model-node.cat-scene { border-left-color: var(--c-run-0); }
-.model-node.cat-action { border-left-color: var(--c-char-silent); }
-.model-node.cat-critic { border-left-color: var(--c-char-necrobinder); }
-.model-node.cat-successor { border-left-color: var(--c-char-regent); }
+.model-node.cat-embed { --node-accent: var(--c-char-fool); }
+.model-node.cat-scene { --node-accent: var(--c-run-0); }
+.model-node.cat-action { --node-accent: var(--c-char-silent); }
+.model-node.cat-critic { --node-accent: var(--c-char-necrobinder); }
+.model-node.cat-successor { --node-accent: var(--c-char-regent); }
 .model-node-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2.5px; background: var(--border-subtle); }
-.model-node-bar-fill { height: 100%; background: var(--accent); }
-.model-node:hover { border-color: var(--accent-border); background: var(--bg-hover); }
-.model-node.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.model-node-type { font-size: 10px; font-weight: 700; color: var(--accent); letter-spacing: 0.2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-node-bar-fill { height: 100%; background: var(--node-accent); opacity: 0.85; }
+.model-node:hover { border-color: var(--node-accent); background: var(--bg-hover); }
+.model-node.selected {
+  border-color: var(--node-accent);
+  box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-sm);
+}
+.model-node-type { font-size: 10px; font-weight: 700; color: var(--node-accent); letter-spacing: 0.15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-node-name { font-size: 12px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-node-sub { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-io-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-.model-io-row.bottom { margin-top: 10px; margin-bottom: 0; }
+.model-io-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.model-io-row.bottom { margin-top: 12px; margin-bottom: 0; }
 .model-io-chip {
   font-size: 11px;
   padding: 2px 8px;
@@ -912,6 +931,13 @@ html, body {
   border: 1px solid var(--border);
   background: var(--bg-inset);
   color: var(--text-secondary);
+  transition: border-color 0.14s, background 0.14s, color 0.14s;
+}
+.model-io-chip.active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
 }
 .model-inspector {
   background: var(--bg-card);
@@ -925,20 +951,41 @@ html, body {
   box-shadow: var(--shadow-sm);
 }
 .model-insp-meta {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 4px;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
   font-size: 11.5px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.attr-list { display: flex; flex-direction: column; gap: 3px; text-align: right; }
-.attr-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
-.attr-table td { padding: 5px 0; border-bottom: 1px solid var(--border-subtle); vertical-align: top; }
-.attr-table tr:last-child td { border-bottom: none; }
-.attr-table td:first-child { color: var(--muted); padding-right: 10px; white-space: nowrap; }
-.attr-table td:last-child { color: var(--text); word-break: break-word; text-align: right; font-variant-numeric: tabular-nums; }
+.model-insp-bar { margin-top: 5px; height: 3px; background: var(--border-subtle); border-radius: 99px; overflow: hidden; }
+.model-insp-bar-fill { height: 100%; background: var(--accent); border-radius: 99px; }
+.attr-list { display: flex; flex-direction: column; gap: 6px; }
+.attr-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+}
+.attr-row:last-child { border-bottom: none; }
+.attr-row.stacked { flex-direction: column; align-items: stretch; gap: 3px; }
+.attr-k { color: var(--muted); white-space: nowrap; flex-shrink: 0; }
+.attr-v { color: var(--text); text-align: right; word-break: break-word; font-variant-numeric: tabular-nums; font-weight: 500; }
+.attr-row.stacked .attr-v { text-align: left; color: var(--text-secondary); font-weight: 400; line-height: 1.5; }
+.attr-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.attr-chip {
+  font-size: 10.5px;
+  padding: 1.5px 7px;
+  border-radius: 6px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
 
 .empty { text-align: center; padding: 44px 20px; color: var(--muted); font-size: 12.5px; }
 .cdn-warn {
@@ -1137,6 +1184,7 @@ let MODEL_ATTR_LABELS = {};
 let MODEL_ATTR_HIDDEN = new Set();
 let MODEL_PORT_LABELS = {};
 let MODEL_NODE_LABELS = {};
+let MODEL_TYPE_LABELS = {};
 
 function syncThemeIcon() {
   const isLight = document.documentElement.getAttribute('data-theme') === 'light';
@@ -1235,6 +1283,7 @@ function applyDashboardConfig(cfg) {
   MODEL_ATTR_HIDDEN = new Set(Array.isArray(mp.attr_hidden) ? mp.attr_hidden : []);
   MODEL_PORT_LABELS = mp.port_labels || {};
   MODEL_NODE_LABELS = mp.node_labels || {};
+  MODEL_TYPE_LABELS = mp.type_labels || {};
 }
 
 async function loadDashboardConfig() {
@@ -2466,14 +2515,55 @@ function modelNodeTitle(name) {
   return MODEL_NODE_LABELS[name] || name;
 }
 
+function modelTypeTitle(kind) {
+  return MODEL_TYPE_LABELS[kind] || kind;
+}
+
 function modelPortLabel(port) {
   const short = String(port).includes(':') ? String(port).split(':').pop() : String(port);
   return MODEL_PORT_LABELS[short] || short;
 }
 
+function smoothSvgPath(pts) {
+  if (!pts || pts.length < 2) return '';
+  if (pts.length === 2) {
+    return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)} L ${pts[1].x.toFixed(1)} ${pts[1].y.toFixed(1)}`;
+  }
+  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const mx = ((pts[i].x + pts[i + 1].x) / 2).toFixed(1);
+    const my = ((pts[i].y + pts[i + 1].y) / 2).toFixed(1);
+    d += ` Q ${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)}, ${mx} ${my}`;
+  }
+  const last = pts[pts.length - 1];
+  d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+  return d;
+}
+
 let _lastModelPreviewId = '';
 let _modelGraphCache = null;
 let _selectedModelNode = 0;
+
+function syncModelHighlights(host, graph) {
+  if (!host || !graph) return;
+  const node = graph.nodes[_selectedModelNode] || graph.nodes[0];
+  const activeInputs = new Set(node ? node.inputs : []);
+  const activeOutputs = new Set(node ? node.outputs : []);
+  for (const path of host.querySelectorAll('.model-edge')) {
+    const from = parseInt(path.getAttribute('data-from'), 10);
+    const to = parseInt(path.getAttribute('data-to'), 10);
+    const isRel = node && (from === node.idx || to === node.idx);
+    path.classList.toggle('active', Boolean(isRel));
+    path.classList.toggle('dim', Boolean(node && !isRel));
+    path.setAttribute('marker-end', isRel ? 'url(#dagArrowActive)' : 'url(#dagArrow)');
+  }
+  for (const chip of host.querySelectorAll('.model-io-chip[data-port]')) {
+    const port = chip.getAttribute('data-port');
+    const dir = chip.getAttribute('data-dir');
+    const match = dir === 'in' ? activeInputs.has(port) : activeOutputs.has(port);
+    chip.classList.toggle('active', match);
+  }
+}
 
 function renderModelInspector(graph) {
   const insp = document.getElementById('modelInspector');
@@ -2483,31 +2573,40 @@ function renderModelInspector(graph) {
     insp.innerHTML = '<div class="empty">无节点信息</div>';
     return;
   }
-  const fmtAttrHtml = (v) => {
-    if (Array.isArray(v)) {
-      return `<div class="attr-list">${v.map(item => `<div>${esc(item)}</div>`).join('')}</div>`;
-    }
-    if (v && typeof v === 'object') return esc(JSON.stringify(v));
-    if (typeof v === 'string' && Object.prototype.hasOwnProperty.call(CONFIG_VALUE_LABELS, v)) {
-      return esc(CONFIG_VALUE_LABELS[v]);
-    }
-    return esc(String(v ?? ''));
-  };
   const visibleAttrs = node.attributes.filter(a => !MODEL_ATTR_HIDDEN.has(a.name));
-  const paramMeta = [node.paramCount ? `${node.paramCount} 参数` : '', node.paramShare].filter(Boolean).join(' · ');
+  const sharePct = parseFloat(String(node.paramShare || '').replace('%', ''));
+  const hasShareBar = Number.isFinite(sharePct) && sharePct > 0;
+  const attrRowsHtml = visibleAttrs.map((a) => {
+    const label = MODEL_ATTR_LABELS[a.name] || a.name;
+    const v = a.value;
+    if (Array.isArray(v)) {
+      const items = v.map(item => String(localizeToken(item)));
+      if (items.length <= 2 && items.join('、').length <= 22) {
+        return `<div class="attr-row"><span class="attr-k">${esc(label)}</span><span class="attr-v">${esc(items.join('、'))}</span></div>`;
+      }
+      return `<div class="attr-row stacked"><span class="attr-k">${esc(label)}</span><div class="attr-chips">${items.map(it => `<span class="attr-chip">${esc(it)}</span>`).join('')}</div></div>`;
+    }
+    const text = (v && typeof v === 'object') ? formatConfigValue(v) : String(localizeToken(v ?? ''));
+    const stacked = text.length > 26;
+    return `<div class="attr-row${stacked ? ' stacked' : ''}"><span class="attr-k">${esc(label)}</span><span class="attr-v">${esc(text)}</span></div>`;
+  }).join('');
   insp.innerHTML = `
     <div>
-      <div class="model-node-type">${esc(node.kind)}</div>
+      <div class="model-node-type">${esc(modelTypeTitle(node.kind))}</div>
       <div class="section-title" style="margin-top:2px">${esc(modelNodeTitle(node.name))}</div>
-      ${paramMeta ? `<div class="model-insp-meta">${esc(paramMeta)}</div>` : ''}
+      ${(node.paramCount || node.paramShare) ? `
+        <div class="model-insp-meta">
+          <span>${esc(node.paramCount ? `${node.paramCount} 参数` : '')}</span>
+          <strong>${esc(node.paramShare || '')}</strong>
+        </div>
+        ${hasShareBar ? `<div class="model-insp-bar"><div class="model-insp-bar-fill" style="width:${Math.min(100, sharePct).toFixed(1)}%"></div></div>` : ''}
+      ` : ''}
     </div>
     ${node.inputs.length ? `<div><div class="ckpt-group-label">输入</div><div class="model-io-row" style="margin:5px 0 0">${node.inputs.map(t => `<span class="model-io-chip">${esc(modelPortLabel(t))}</span>`).join('')}</div></div>` : ''}
     ${node.outputs.length ? `<div><div class="ckpt-group-label">输出</div><div class="model-io-row" style="margin:5px 0 0">${node.outputs.map(t => `<span class="model-io-chip">${esc(modelPortLabel(t))}</span>`).join('')}</div></div>` : ''}
     ${visibleAttrs.length ? `<div>
       <div class="ckpt-group-label" style="margin-bottom:4px">配置参数</div>
-      <table class="attr-table">
-        ${visibleAttrs.map(a => `<tr><td>${esc(MODEL_ATTR_LABELS[a.name] || a.name)}</td><td>${fmtAttrHtml(a.value)}</td></tr>`).join('')}
-      </table>
+      <div class="attr-list">${attrRowsHtml}</div>
     </div>` : ''}
   `;
 }
@@ -2516,14 +2615,14 @@ function mountModelGraph(graph) {
   const host = document.getElementById('modelGraphHost');
   if (!host) return;
   host.classList.remove('empty');
-  const nodeW = 192, nodeH = 64, gapX = 22, gapY = 40;
+  const nodeW = 192, nodeH = 64, gapX = 24, gapY = 42;
   const pos = new Map();
   let canvasW = 480, canvasH = 140;
   let paths = '';
 
   if (typeof window.dagre !== 'undefined' && window.dagre && window.dagre.graphlib) {
     const g = new window.dagre.graphlib.Graph();
-    g.setGraph({ rankdir: 'TB', nodesep: gapX, ranksep: gapY, marginx: 16, marginy: 16 });
+    g.setGraph({ rankdir: 'TB', nodesep: gapX, ranksep: gapY, marginx: 18, marginy: 16 });
     g.setDefaultEdgeLabel(() => ({}));
     for (const node of graph.nodes) {
       g.setNode(String(node.idx), { width: nodeW, height: nodeH });
@@ -2542,12 +2641,10 @@ function mountModelGraph(graph) {
     paths = graph.edges.map((e) => {
       const de = g.edge(String(e.from), String(e.to));
       const pts = de && Array.isArray(de.points) ? de.points : [];
-      if (pts.length < 2) return '';
-      let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-      for (let i = 1; i < pts.length; i++) {
-        d += ` L ${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)}`;
-      }
-      return `<path d="${d}" fill="none" stroke="var(--border-strong)" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#dagArrow)"/>`;
+      const d = smoothSvgPath(pts);
+      if (!d) return '';
+      const isSkip = (graph.nodes[e.to]?.depth - graph.nodes[e.from]?.depth) > 1;
+      return `<path class="model-edge${isSkip ? ' skip' : ''}" data-from="${e.from}" data-to="${e.to}" d="${d}" marker-end="url(#dagArrow)"/>`;
     }).join('');
   } else {
     const maxCols = Math.max(1, ...graph.layers.map(l => l.length));
@@ -2567,7 +2664,8 @@ function mountModelGraph(graph) {
       const x1 = a.x + nodeW / 2, y1 = a.y + nodeH;
       const x2 = b.x + nodeW / 2, y2 = b.y;
       const cy = (y1 + y2) / 2;
-      return `<path d="M ${x1} ${y1} C ${x1} ${cy}, ${x2} ${cy}, ${x2} ${y2}" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#dagArrow)"/>`;
+      const isSkip = (graph.nodes[e.to]?.depth - graph.nodes[e.from]?.depth) > 1;
+      return `<path class="model-edge${isSkip ? ' skip' : ''}" data-from="${e.from}" data-to="${e.to}" d="M ${x1} ${y1} C ${x1} ${cy}, ${x2} ${cy}, ${x2} ${y2}" marker-end="url(#dagArrow)"/>`;
     }).join('');
   }
 
@@ -2576,24 +2674,25 @@ function mountModelGraph(graph) {
 
   const nodeCategory = (kind) => {
     const k = String(kind || '').toLowerCase();
-    if (k.includes('embed') || k.includes('encoder') || k.includes('token')) return 'cat-embed';
     if (k.includes('critic')) return 'cat-critic';
     if (k.includes('successor') || k.includes('entity rows')) return 'cat-successor';
     if (k.includes('swiglu') || k.includes('action')) return 'cat-action';
+    if (k.includes('embed') || k.includes('encoder') || k.includes('token')) return 'cat-embed';
     return 'cat-scene';
   };
   const nodesHtml = graph.nodes.map((node) => {
     const p = pos.get(node.idx);
     const title = modelNodeTitle(node.name);
+    const typeLabel = modelTypeTitle(node.kind);
     const sub = [node.paramCount ? `${node.paramCount} 参数` : '', node.paramShare].filter(Boolean).join(' · ') || `${node.inputs.length} 入 → ${node.outputs.length} 出`;
     const sharePct = parseFloat(String(node.paramShare || '').replace('%', ''));
     const barHtml = Number.isFinite(sharePct) && sharePct > 0
-      ? `<div class="model-node-bar"><div class="model-node-bar-fill" style="width:${Math.min(100, sharePct).toFixed(1)}%"></div></div>`
+      ? `<div class="model-node-bar"><div class="model-node-bar-fill" style="width:${Math.max(4, Math.min(100, sharePct)).toFixed(1)}%"></div></div>`
       : '';
     return `
       <button type="button" class="model-node ${nodeCategory(node.kind)}${node.idx === _selectedModelNode ? ' selected' : ''}" data-node-idx="${node.idx}"
         style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;height:${nodeH}px">
-        <div class="model-node-type">${esc(node.kind)}</div>
+        <div class="model-node-type">${esc(typeLabel)}</div>
         <div class="model-node-name" title="${esc(title)}">${esc(title)}</div>
         <div class="model-node-sub">${esc(sub)}</div>
         ${barHtml}
@@ -2605,17 +2704,20 @@ function mountModelGraph(graph) {
     ${visibleMeta.length ? `<div class="model-meta-strip">${visibleMeta.map(m => `<div class="model-pill"><span>${esc(MODEL_META_LABELS[m.name] || m.name)}</span><strong>${esc(m.value)}</strong></div>`).join('')}</div>` : ''}
     <div class="model-layout">
       <div class="model-canvas-wrap">
-        ${graph.inputs.length ? `<div class="model-io-row"><span class="ckpt-group-label" style="align-self:center">输入</span>${graph.inputs.map(t => `<span class="model-io-chip">${esc(modelPortLabel(t))}</span>`).join('')}</div>` : ''}
+        ${graph.inputs.length ? `<div class="model-io-row"><span class="ckpt-group-label" style="align-self:center">输入</span>${graph.inputs.map(t => `<span class="model-io-chip" data-dir="in" data-port="${esc(t)}">${esc(modelPortLabel(t))}</span>`).join('')}</div>` : ''}
         <div class="model-dag-fit" id="modelDagFit" style="height:${canvasH}px">
           <div class="model-dag" id="modelDagInner" style="width:${canvasW}px;height:${canvasH}px;transform-origin:top left">
             <svg class="model-svg" width="${canvasW}" height="${canvasH}">
-              <defs><marker id="dagArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)"/></marker></defs>
+              <defs>
+                <marker id="dagArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)"/></marker>
+                <marker id="dagArrowActive" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"/></marker>
+              </defs>
               ${paths}
             </svg>
             ${nodesHtml}
           </div>
         </div>
-        ${graph.outputs.length ? `<div class="model-io-row bottom"><span class="ckpt-group-label" style="align-self:center">输出</span>${graph.outputs.map(t => `<span class="model-io-chip">${esc(modelPortLabel(t))}</span>`).join('')}</div>` : ''}
+        ${graph.outputs.length ? `<div class="model-io-row bottom"><span class="ckpt-group-label" style="align-self:center">输出</span>${graph.outputs.map(t => `<span class="model-io-chip" data-dir="out" data-port="${esc(t)}">${esc(modelPortLabel(t))}</span>`).join('')}</div>` : ''}
       </div>
       <div class="model-inspector" id="modelInspector"></div>
     </div>
@@ -2626,13 +2728,13 @@ function mountModelGraph(graph) {
     if (!fitWrap || !dagInner) return;
     const availW = fitWrap.clientWidth;
     if (availW > 0 && canvasW > availW) {
-      const scale = Math.max(0.45, availW / canvasW);
+      const scale = Math.max(0.5, availW / canvasW);
       dagInner.style.transform = `scale(${scale.toFixed(4)})`;
-      fitWrap.style.height = Math.ceil(canvasH * scale) + 'px';
+      fitWrap.style.height = (Math.ceil(canvasH * scale) + 4) + 'px';
       fitWrap.style.overflowX = canvasW * scale > availW + 1 ? 'auto' : 'hidden';
     } else {
       dagInner.style.transform = '';
-      fitWrap.style.height = canvasH + 'px';
+      fitWrap.style.height = (canvasH + 4) + 'px';
       fitWrap.style.overflowX = 'hidden';
     }
   };
@@ -2645,9 +2747,11 @@ function mountModelGraph(graph) {
     btn.addEventListener('click', () => {
       _selectedModelNode = parseInt(btn.getAttribute('data-node-idx'), 10) || 0;
       for (const el of host.querySelectorAll('.model-node')) el.classList.toggle('selected', el === btn);
+      syncModelHighlights(host, graph);
       renderModelInspector(graph);
     });
   }
+  syncModelHighlights(host, graph);
   renderModelInspector(graph);
 }
 
