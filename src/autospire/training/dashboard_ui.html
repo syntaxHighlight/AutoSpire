@@ -16,6 +16,13 @@
   --border: rgb(35, 43, 55);
   --border-subtle: rgb(27, 33, 43);
   --border-strong: rgb(52, 64, 82);
+  --node-bg: rgb(25, 32, 44);
+  --node-bg-hover: rgb(32, 41, 56);
+  --node-border: rgb(58, 71, 91);
+  --group-bg: rgba(24, 31, 43, 0.55);
+  --group-border: rgba(148, 163, 184, 0.42);
+  --edge: rgba(148, 163, 184, 0.62);
+  --edge-arrow: rgba(176, 190, 208, 0.85);
   --tab-sep: rgba(148, 163, 184, 0.36);
   --text: rgb(235, 239, 245);
   --text-secondary: rgb(186, 195, 208);
@@ -64,6 +71,13 @@
   --border: rgb(221, 227, 235);
   --border-subtle: rgb(233, 237, 243);
   --border-strong: rgb(194, 203, 216);
+  --node-bg: rgb(255, 255, 255);
+  --node-bg-hover: rgb(246, 249, 253);
+  --node-border: rgb(198, 208, 222);
+  --group-bg: rgba(226, 232, 240, 0.45);
+  --group-border: rgba(100, 116, 139, 0.45);
+  --edge: rgba(71, 85, 105, 0.58);
+  --edge-arrow: rgba(71, 85, 105, 0.82);
   --tab-sep: rgba(100, 116, 139, 0.38);
   --text: rgb(15, 23, 36);
   --text-secondary: rgb(51, 65, 85);
@@ -897,7 +911,6 @@ html, body {
   left: 0;
   top: 0;
   transform-origin: 0 0;
-  will-change: transform;
 }
 .model-zoom-hud {
   position: absolute;
@@ -931,26 +944,27 @@ html, body {
 .model-svg { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
 .model-edge {
   fill: none;
-  stroke: var(--border-strong);
-  stroke-width: 1.5;
+  stroke: var(--edge);
+  stroke-width: 1.65;
   stroke-linejoin: round;
   transition: stroke 0.14s, opacity 0.14s, stroke-width 0.14s;
 }
-.model-edge.skip { stroke-dasharray: 4 3; opacity: 0.72; }
-.model-edge.dim { opacity: 0.28; }
-.model-edge.active { stroke: var(--accent); stroke-width: 2.1; opacity: 1; }
+.model-edge.skip { stroke-dasharray: 5 3.5; opacity: 0.82; }
+.model-edge.dim { opacity: 0.52; }
+.model-edge.active { stroke: var(--accent); stroke-width: 2.3; opacity: 1; }
 .model-node {
   --node-accent: var(--accent);
   position: absolute;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--node-accent);
+  background: var(--node-bg);
+  border: 1px solid var(--node-border);
+  border-left: 3.5px solid var(--node-accent);
   border-radius: 9px;
   padding: 8px 10px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  box-shadow: var(--shadow-sm);
   transition: border-color 0.14s, box-shadow 0.14s, background 0.14s;
   text-align: left;
   overflow: hidden;
@@ -961,41 +975,40 @@ html, body {
 .model-node.cat-critic { --node-accent: var(--c-char-necrobinder); }
 .model-node.cat-successor { --node-accent: var(--c-char-regent); }
 .model-node-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2.5px; background: var(--border-subtle); }
-.model-node-bar-fill { height: 100%; background: var(--node-accent); opacity: 0.85; }
-.model-node:hover { border-color: var(--node-accent); background: var(--bg-hover); }
+.model-node-bar-fill { height: 100%; background: var(--node-accent); opacity: 0.92; }
+.model-node:hover { border-color: var(--node-accent); background: var(--node-bg-hover); }
 .model-node.selected {
   border-color: var(--node-accent);
   box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-sm);
 }
-.model-node-type { font-size: 10px; font-weight: 700; color: var(--node-accent); letter-spacing: 0.15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-node-type { font-size: 10.5px; font-weight: 700; color: var(--node-accent); letter-spacing: 0.1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-node-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
 .node-expand-btn {
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 600;
-  color: var(--muted);
-  background: var(--bg-card);
-  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  background: var(--bg-elev);
+  border: 1px solid var(--node-border);
   border-radius: 5px;
   padding: 0 5px;
-  line-height: 16px;
+  line-height: 17px;
   flex-shrink: 0;
   cursor: pointer;
   transition: color 0.12s, border-color 0.12s, background 0.12s;
 }
 .node-expand-btn:hover { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
 .model-node.sub {
-  padding: 6px 8px;
-  gap: 1px;
-  border-radius: 7px;
+  padding: 6px 9px;
+  gap: 1.5px;
+  border-radius: 8px;
 }
-.model-node.sub .model-node-type { font-size: 9.5px; }
-.model-node.sub .model-node-name { font-size: 11.5px; }
-.model-node.sub .model-node-sub { font-size: 10px; }
+.model-node.sub .model-node-type { font-size: 10px; }
+.model-node.sub .model-node-name { font-size: 12px; }
+.model-node.sub .model-node-sub { font-size: 10.5px; }
 .model-group {
   position: absolute;
-  border: 1px dashed var(--border-strong);
-  background: var(--bg-card);
-  opacity: 0.92;
+  border: 1px dashed var(--group-border);
+  background: var(--group-bg);
   border-radius: 10px;
   pointer-events: none;
 }
@@ -1008,9 +1021,9 @@ html, body {
   pointer-events: auto;
 }
 .model-group-title {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
-  color: var(--muted);
+  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1018,9 +1031,9 @@ html, body {
 .model-group-collapse {
   font-size: 10px;
   font-weight: 600;
-  color: var(--muted);
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  background: var(--node-bg);
+  border: 1px solid var(--node-border);
   border-radius: 5px;
   padding: 1px 6px;
   cursor: pointer;
@@ -1029,8 +1042,8 @@ html, body {
 }
 .model-group-collapse:hover { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
 .model-insp-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.model-node-name { font-size: 12px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-node-sub { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-node-name { font-size: 12.5px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-node-sub { font-size: 10.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-io-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .model-io-row.bottom { margin-top: 0; }
 .model-io-chip {
@@ -3077,17 +3090,17 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
               ${groupsHtml}
               <svg class="model-svg" width="${canvasW}" height="${canvasH}">
                 <defs>
-                  <marker id="dagArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)"/></marker>
-                  <marker id="dagArrowActive" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"/></marker>
+                  <marker id="dagArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--edge-arrow)"/></marker>
+                  <marker id="dagArrowActive" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"/></marker>
                 </defs>
                 ${paths}
               </svg>
               ${nodesHtml}
             </div>
           </div>
-          <div class="model-zoom-hud">
+          <div class="model-zoom-hud" title="滑动平移 · ⌘/Ctrl + 滚轮缩放">
             <button type="button" class="model-zoom-btn" id="modelZoomOut" aria-label="缩小">−</button>
-            <button type="button" class="model-zoom-btn" id="modelZoomPct" title="还原 100%">100%</button>
+            <button type="button" class="model-zoom-btn" id="modelZoomPct" title="100%">100%</button>
             <button type="button" class="model-zoom-btn" id="modelZoomIn" aria-label="放大">+</button>
             <button type="button" class="model-zoom-btn" id="modelZoomFit">适应</button>
           </div>
@@ -3106,18 +3119,28 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
   const clampScale = (s) => Math.max(0.35, Math.min(2.2, s));
   const applyTransform = () => {
     if (!stage) return;
-    stage.style.transform = `translate(${view.x.toFixed(1)}px, ${view.y.toFixed(1)}px) scale(${view.scale.toFixed(4)})`;
+    const tx = Math.round(view.x), ty = Math.round(view.y);
+    stage.style.transform = Math.abs(view.scale - 1) < 0.002
+      ? `translate(${tx}px, ${ty}px)`
+      : `translate(${tx}px, ${ty}px) scale(${view.scale.toFixed(4)})`;
     if (pctBtn) pctBtn.textContent = Math.round(view.scale * 100) + '%';
   };
-  const fitView = () => {
+  const fitView = (minScale = 0.35) => {
     if (!viewport) return;
     const vw = viewport.clientWidth || 560;
     const vh = viewport.clientHeight || 520;
     const pad = 24;
-    const s = clampScale(Math.min(1, (vw - pad) / canvasW, (vh - pad) / canvasH));
+    const rawFit = Math.min(1, (vw - pad) / canvasW, (vh - pad) / canvasH);
+    const s = clampScale(Math.max(minScale, rawFit));
     view.scale = s;
-    view.x = (vw - canvasW * s) / 2;
-    view.y = Math.max(12, (vh - canvasH * s) / 2);
+    const selPos = pos.get(_selectedModelNode);
+    if (s > rawFit + 0.01 && selPos) {
+      view.x = vw / 2 - (selPos.x + selPos.w / 2) * s;
+      view.y = Math.min(18, vh / 2 - (selPos.y + selPos.h / 2) * s);
+    } else {
+      view.x = (vw - canvasW * s) / 2;
+      view.y = Math.max(12, (vh - canvasH * s) / 2);
+    }
     applyTransform();
   };
   const zoomAround = (nextScale, cx, cy) => {
@@ -3128,7 +3151,8 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
     view.scale = s;
     applyTransform();
   };
-  fitView();
+  // Initial view keeps text sharp (>= 90%), allowing smooth omnidirectional panning for wider expanded graphs.
+  fitView(0.9);
 
   if (window._dagResizeCleanup) window._dagResizeCleanup();
   let panState = null;
@@ -3158,9 +3182,15 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
     });
     viewport.addEventListener('wheel', (e) => {
       e.preventDefault();
-      const rect = viewport.getBoundingClientRect();
-      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      zoomAround(view.scale * factor, e.clientX - rect.left, e.clientY - rect.top);
+      if (e.ctrlKey || e.metaKey) {
+        const rect = viewport.getBoundingClientRect();
+        const factor = Math.exp(-Math.max(-120, Math.min(120, e.deltaY)) * 0.006);
+        zoomAround(view.scale * factor, e.clientX - rect.left, e.clientY - rect.top);
+      } else {
+        view.x -= e.deltaX;
+        view.y -= e.deltaY;
+        applyTransform();
+      }
     }, { passive: false });
   }
   const zoomCenter = (factor) => {
@@ -3170,7 +3200,7 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
   };
   host.querySelector('#modelZoomIn')?.addEventListener('click', () => zoomCenter(1.2));
   host.querySelector('#modelZoomOut')?.addEventListener('click', () => zoomCenter(1 / 1.2));
-  host.querySelector('#modelZoomFit')?.addEventListener('click', fitView);
+  host.querySelector('#modelZoomFit')?.addEventListener('click', () => fitView(0.35));
   pctBtn?.addEventListener('click', () => {
     const vw = viewport ? viewport.clientWidth : 560;
     const vh = viewport ? viewport.clientHeight : 520;
@@ -3179,15 +3209,16 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
     view.y = Math.max(12, (vh - canvasH) / 2);
     applyTransform();
   });
+  const onWindowResize = () => fitView(0.9);
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
   window.addEventListener('pointercancel', onPointerUp);
-  window.addEventListener('resize', fitView);
+  window.addEventListener('resize', onWindowResize);
   window._dagResizeCleanup = () => {
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUp);
     window.removeEventListener('pointercancel', onPointerUp);
-    window.removeEventListener('resize', fitView);
+    window.removeEventListener('resize', onWindowResize);
   };
 
   for (const toggleEl of host.querySelectorAll('[data-toggle-expand]')) {
