@@ -350,47 +350,47 @@ def _assert_tile_table_covers_every_token_once(
 def test_prepared_scene_attention_keeps_tile_tables_consistent_on_fallback(
     import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    triton_cuda = import_triton_module("kernels._triton_cuda")
+    triton_attn = import_triton_module("kernels._triton_attention")
     monkeypatch.setattr(
-        triton_cuda, "pack_indices_to_device",
+        triton_attn, "pack_indices_to_device",
         lambda arrays, _dev, dtype=torch.int32: tuple(torch.as_tensor(a, dtype=dtype) for a in arrays),
     )
 
     recorded_self: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, Any]] = []
     monkeypatch.setattr(
-        triton_cuda._TritonSceneAttentionFn, "apply",
+        triton_attn._TritonSceneAttentionFn, "apply",
         staticmethod(lambda qkv, _off, qs, qst, ks, kst, _act, tile: (
             recorded_self.append((qs, qst, ks, kst, tile)) or torch.zeros_like(qkv[:, 0])
         )),
     )
 
     starts = tuple(accumulate((6, 129, 0, 4, 128, 0, 72, 5, 0), initial=0))
-    attend_self = triton_cuda.prepare_tiled_self_attention(starts, device=_GPU_DEVICE)()
+    attend_self = triton_attn.prepare_tiled_self_attention(starts, device=_GPU_DEVICE)()
     attend_self(torch.zeros((starts[-1], 3, 6, 64), dtype=torch.bfloat16))
     attend_self(torch.zeros((starts[-1], 3, 6, 64), dtype=torch.float32))
     attend_self(torch.zeros((starts[-1], 3, 4, 128), dtype=torch.bfloat16))
 
-    assert [item[4] for item in recorded_self] == [triton_cuda.AttentionTile(32, 32, 4, 3)] * 3
+    assert [item[4] for item in recorded_self] == [triton_attn.AttentionTile(32, 32, 4, 3)] * 3
     for qs, qst, ks, kst, tile in recorded_self:
         _assert_tile_table_covers_every_token_once(starts, qs, qst, tile.rows)
         _assert_tile_table_covers_every_token_once(starts, ks, kst, tile.columns)
 
     recorded_readout: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, Any]] = []
     monkeypatch.setattr(
-        triton_cuda._TritonTiledReadoutFn, "apply",
+        triton_attn._TritonTiledReadoutFn, "apply",
         staticmethod(lambda q, _k, _v, _qo, _ko, qs, qst, ks, kst, _aq, _ak, tile: (
             recorded_readout.append((qs, qst, ks, kst, tile)) or torch.zeros_like(q)
         )),
     )
 
     q_starts = tuple(accumulate((1, 1, 0, 1, 17, 0, 3, 1, 0), initial=0))
-    attend_readout = triton_cuda.prepare_tiled_attention(q_starts, starts, device=_GPU_DEVICE)()
+    attend_readout = triton_attn.prepare_tiled_attention(q_starts, starts, device=_GPU_DEVICE)()
     q_bf16 = torch.zeros((q_starts[-1], 6, 64), dtype=torch.bfloat16)
     kv_bf16 = torch.zeros((starts[-1], 6, 64), dtype=torch.bfloat16)
     attend_readout(q_bf16, kv_bf16, kv_bf16)
     attend_readout(q_bf16.float(), kv_bf16.float(), kv_bf16.float())
 
-    assert [item[4] for item in recorded_readout] == [triton_cuda.AttentionTile(32, 32, 4, 3)] * 2
+    assert [item[4] for item in recorded_readout] == [triton_attn.AttentionTile(32, 32, 4, 3)] * 2
     for qs, qst, ks, kst, tile in recorded_readout:
         _assert_tile_table_covers_every_token_once(q_starts, qs, qst, tile.rows)
         _assert_tile_table_covers_every_token_once(starts, ks, kst, tile.columns)

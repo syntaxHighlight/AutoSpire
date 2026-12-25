@@ -354,7 +354,7 @@ def test_qk_rms_norm_split_and_fused_attention_boundary_contracts(
     import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     learner = import_triton_module("kernels._triton_learner")
-    triton_cuda = import_triton_module("kernels._triton_cuda")
+    triton_attn = import_triton_module("kernels._triton_attention")
 
     qkv = torch.zeros((12, 3, 4, 32), dtype=torch.bfloat16)
     dqkv = torch.zeros_like(qkv)
@@ -407,17 +407,17 @@ def test_qk_rms_norm_split_and_fused_attention_boundary_contracts(
 
     # Verify prepare_tiled_self_attention QK-Norm contract without CUDA.
     monkeypatch.setattr(
-        triton_cuda, "pack_indices_to_device",
+        triton_attn, "pack_indices_to_device",
         lambda arrays, _dev, dtype=torch.int32: tuple(torch.as_tensor(a, dtype=dtype) for a in arrays),
     )
     monkeypatch.setattr(
-        triton_cuda, "_tiled_forward",
+        triton_attn, "_tiled_forward",
         lambda q, *_args, **_kwargs: (torch.zeros_like(q), torch.zeros(q.shape[:2])),
     )
-    monkeypatch.setattr(triton_cuda, "_tiled_backward", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(triton_attn, "_tiled_backward", lambda *_args, **_kwargs: None)
 
     starts = (0, 3, 7)
-    attend = triton_cuda.prepare_tiled_self_attention(starts, device=torch.device("cpu"))()
+    attend = triton_attn.prepare_tiled_self_attention(starts, device=torch.device("cpu"))()
     assert not hasattr(attend, "supports_qk_norm")
     q_norm = torch.nn.RMSNorm(32, eps=1e-5)
     k_norm = torch.nn.RMSNorm(32, eps=1e-5)
@@ -560,7 +560,7 @@ def test_dual_embedding_bag_matches_eager_fwd_and_bwd(
 
 @_CUDA
 def test_fused_qk_norm_scene_attention_matches_separate_fwd_and_bwd() -> None:
-    from kernels._triton_cuda import prepare_tiled_self_attention
+    from kernels._triton_attention import prepare_tiled_self_attention
     from kernels._triton_learner import qk_rms_norm
 
     torch.manual_seed(20261229)

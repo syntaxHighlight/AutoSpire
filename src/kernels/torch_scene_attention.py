@@ -126,7 +126,7 @@ class PackedSceneAttention:
     def prepare(self) -> PackedSceneAttention:
         if not self._use_triton or self._prepared is not None:
             return self
-        from kernels._triton_cuda import prepare_tiled_self_attention
+        from kernels._triton_attention import prepare_tiled_self_attention
 
         return PackedSceneAttention(
             self._static_starts, self._device, True,
@@ -137,7 +137,7 @@ class PackedSceneAttention:
         if self._prepared is not None:
             return self._prepared()
         if self._use_triton:
-            from kernels._triton_cuda import prepare_tiled_self_attention
+            from kernels._triton_attention import prepare_tiled_self_attention
 
             return prepare_tiled_self_attention(self._static_starts, device=self._device)()
         starts = self._static_starts
@@ -185,7 +185,7 @@ def prepare_readout_attention(
     key_starts: tuple[int, ...], query_starts: tuple[int, ...], *, device: torch.device,
 ) -> Callable[[], PackedAttention]:
     if not packed_scene_readout_uses_padding(device=device):
-        from kernels._triton_cuda import prepare_tiled_attention
+        from kernels._triton_attention import prepare_tiled_attention
 
         return prepare_tiled_attention(query_starts, key_starts, device=device)
     return lambda: (lambda q, k, v: _segmented_sdpa(q, k, v, query_starts, key_starts))
