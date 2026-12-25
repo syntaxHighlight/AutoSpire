@@ -77,7 +77,7 @@
 | `learningRate` / `learningRateSchedule` / `warmupUpdates` / `weightDecay` | 按档位 / `constant` / `32` / `0.01` | Moonlight Muon + 伴随 AdamW 基础学习率、WSD 调度策略、预热步数与解耦权重衰减。 |
 | `criticLearningRateMultiplier` / `maxGradNorm` / `criticMaxGradNorm` / `criticTrunkGradScale` | `2.0`（1ep `2.5`） / `3.0` / `1.5` / `0.5` | Critic 学习率倍率、主干/策略梯度裁剪上限、Critic 头独立裁剪上限，以及价值梯度回传主干的缩放系数。 |
 | `combatPolicyShare` / `adaptiveEntropy` | `0.65` / `{combatTarget: 0.42, betweenCombatTarget: 0.35}` | 战斗与局外策略损失占比，以及分阶段 SAC 风格目标熵对偶控制。 |
-| `criticLambda` / `combatLambda` / `betaTargetEv` | `0.985` / `0.95` / `0.45` | 宏观步 GAE $\lambda$、战斗内 GAE $\lambda$ 与按进度分桶 EV 驱动的非战斗因果基线退火目标。 |
+| `criticLambda` / `combatLambda` | `0.985` / `0.985` | 宏观步 GAE $\lambda$ 与战斗内 GAE $\lambda$；非战斗局外控制变量权重 $\beta^*_b$ 按进度分桶由批内最优协方差/方差比经 EMA 自适应更新。 |
 | `differenceGradCap` / `differenceMinColdStartRounds` / `differenceAnnealRounds` | `0.2` / `128` / `256` | 后继预测主干 PCGrad 截断上限（`0` 关闭；退火阶段直接线性退火至 `0`）、冷启动最小轮数与退火轮数。 |
 | `rolloutCharacters` / `curriculum` / `evaluation` | 六角色 / `maxAscension: 10`, `roleExplorationFraction: 0.25` / 每 `128` 轮 `256` 种子贪心 | 多角色轮转、按留出胜率逐级晋升进阶与角色自适应抽样配置。 |
 

@@ -547,12 +547,19 @@ def test_dashboard_config_format_rules_i18n_y_bounds_and_ui_hover_fix() -> None:
     assert charts_by_key["opt/difference_grad_cos"]["y_bounds"] == [-1, 1]
     assert "opt/effective_difference_grad_cap" in charts_by_key
     assert "opt/effective_difference_weight" not in charts_by_key
+    assert "critic/critic_rel_loss" not in charts_by_key
     assert "sys/history_adjoint_cohort_count" not in cfg["metric_labels"]
+
+    progress_by_id = {c["id"]: c for c in cfg["progress_charts"]}
+    assert progress_by_id["beta_progress"]["field"] == "optimal_beta"
+    assert progress_by_id["beta_progress"]["tab"] == "signal"
 
     for key in ("learning_rate_schedule", "warmup_updates", "combat_policy_share", "difference_grad_cap"):
         assert key in cfg["config_labels"]
-    for removed in ("critic_relative_loss_weight", "efficiency_penalty", "difference_weight"):
+    for removed in ("critic_relative_loss_weight", "efficiency_penalty", "difference_weight", "beta_target_ev"):
         assert removed not in cfg["config_labels"]
+    assert cfg["config_labels"]["combatTarget"] == "战斗目标熵"
+    assert cfg["config_labels"]["betweenCombatTarget"] == "非战斗目标熵"
     assert "experiment_dir" in cfg["config_hidden"]
 
     ui_html = (Path(__file__).resolve().parents[2] / "src/autospire/training/dashboard_ui.html").read_text(encoding="utf-8")
@@ -721,7 +728,7 @@ def test_run_cache_tracks_training_adjustments_diffs_and_snapshot_seed(tmp_path:
             "optimizer_updates": 0,
             "rounds": 4096,
             "critic_lambda": 0.92,
-            "beta_target_ev": 0.65,
+            "combat_lambda": 0.95,
             "learning_rate": 0.00045,
             "timestamp": "2026-12-24T20:00:00+00:00",
         },
@@ -735,7 +742,7 @@ def test_run_cache_tracks_training_adjustments_diffs_and_snapshot_seed(tmp_path:
     assert snap["adjustments"][0]["round"] == 0
     assert snap["adjustments"][0]["changes"] == []
 
-    # Simulate a resumed run seeding from the prior snapshot and overriding critic_lambda & beta_target_ev.
+    # Simulate a resumed run seeding from the prior snapshot and overriding critic_lambda & combat_lambda.
     resumed_events = tmp_path / "exp-adj-resumed" / "events.jsonl"
     _write_events(resumed_events, [
         {
@@ -743,12 +750,12 @@ def test_run_cache_tracks_training_adjustments_diffs_and_snapshot_seed(tmp_path:
             "mode": "resume",
             "run_id": "resume-002",
             "commit": "bbb22222",
-            "adjustment_note": "提高 criticLambda 缓解宏步自举收缩",
+            "adjustment_note": "提高 criticLambda 与 combatLambda",
             "completed_rounds": 2,
             "optimizer_updates": 4,
             "rounds": 4096,
             "critic_lambda": 0.985,
-            "beta_target_ev": 0.45,
+            "combat_lambda": 0.985,
             "learning_rate": 0.00045,
             "timestamp": "2026-12-25T06:00:00+00:00",
         },
@@ -763,9 +770,9 @@ def test_run_cache_tracks_training_adjustments_diffs_and_snapshot_seed(tmp_path:
     assert adj["round"] == 2
     assert adj["mode"] == "resume"
     assert adj["commit"] == "bbb22222"
-    assert adj["note"] == "提高 criticLambda 缓解宏步自举收缩"
+    assert adj["note"] == "提高 criticLambda 与 combatLambda"
     assert adj["changes"] == [
-        {"key": "beta_target_ev", "before": 0.65, "after": 0.45},
+        {"key": "combat_lambda", "before": 0.95, "after": 0.985},
         {"key": "critic_lambda", "before": 0.92, "after": 0.985},
     ]
     assert adj["config"]["critic_lambda"] == 0.985
@@ -780,7 +787,7 @@ def test_run_cache_tracks_training_adjustments_diffs_and_snapshot_seed(tmp_path:
             "completed_rounds": 2,
             "rounds": 4096,
             "critic_lambda": 0.99,
-            "beta_target_ev": 0.45,
+            "combat_lambda": 0.985,
             "learning_rate": 0.00045,
         },
     ], append=True)
