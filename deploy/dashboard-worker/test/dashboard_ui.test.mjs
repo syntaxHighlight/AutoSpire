@@ -69,7 +69,12 @@ function loadUiSandbox() {
     requestAnimationFrame(fn) { return setTimeout(fn, 0); },
     fetch: async (url) => ({
       ok: true,
-      json: async () => (String(url).includes("/api/runs") ? { root: "", runs: [] } : DASHBOARD_CFG),
+      json: async () => {
+        const u = String(url);
+        if (u.includes("/api/runs")) return { root: "", runs: [] };
+        if (u.includes("/api/series")) return { series: {} };
+        return DASHBOARD_CFG;
+      },
     }),
     console,
     setInterval() { return 1; },
@@ -256,4 +261,34 @@ test("single-chart download uses custom mySaveImage, sidebar hosts settings bloc
   assert.equal(lines[0], "round,elapsed_s,core/mean_floors,core/win_rate,char/win_rate/铁甲战士");
   assert.equal(lines[1], "1,12.5,18.5,0.1,0.2");
   assert.equal(lines[2], "2,25,22,0.25,0.4");
+});
+
+test("UI avoids internal infra leaks, defaults sideSettings collapsed, and supports single vs multi run selection", () => {
+  assert.equal(UI_HTML.includes('id="rootHint"'), false, "Sidebar must not expose internal root storage path");
+  assert.equal(UI_HTML.includes("Cloudflare Access"), false, "Auth prompt must not expose internal Cloudflare Access wording");
+  assert.equal(UI_HTML.includes("s3://autospire"), false, "Download tab must not hardcode internal bucket CLI command");
+  assert.equal(UI_HTML.includes("公开秒下"), false, "Export label must not over-explain access policy");
+  assert.equal(UI_HTML.includes("列式 JSON"), false, "Export label must not expose internal columnar format");
+  assert.equal(UI_HTML.includes('<details class="side-settings" id="sideSettings">'), true, "sideSettings must default collapsed");
+  assert.equal(UI_HTML.includes("按角色独立评估"), false, "Eval table must not state obvious per-character subtitle");
+
+  const ctx = loadUiSandbox();
+  ctx.__test.state.runs = [{ id: "run-a", name: "run-a" }, { id: "run-b", name: "run-b" }];
+  ctx.__test.state.selected = ["run-a"];
+
+  // Plain click switches primary directly to run-b
+  ctx.selectRun("run-b", { multi: false });
+  assert.deepEqual(Array.from(ctx.__test.state.selected), ["run-b"]);
+
+  // Checkbox / modifier click adds run-a for comparison
+  ctx.selectRun("run-a", { multi: true });
+  assert.deepEqual(Array.from(ctx.__test.state.selected), ["run-b", "run-a"]);
+
+  // Unchecking removes run-b, keeping run-a
+  ctx.selectRun("run-b", { multi: true });
+  assert.deepEqual(Array.from(ctx.__test.state.selected), ["run-a"]);
+
+  // Unchecking the last selected run keeps it selected
+  ctx.selectRun("run-a", { multi: true });
+  assert.deepEqual(Array.from(ctx.__test.state.selected), ["run-a"]);
 });
