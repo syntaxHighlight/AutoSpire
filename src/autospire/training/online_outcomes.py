@@ -92,7 +92,7 @@ class _GroupOutcome:
     act2_boss_wins: int = 0
 
 
-def _extract_progress_evs(
+def _extract_progress_betas(
     credit_diagnostics: JSONObject,
 ) -> tuple[float | None, float | None, float | None, float | None] | None:
     by_progress = credit_diagnostics.get("by_progress")
@@ -101,8 +101,8 @@ def _extract_progress_evs(
     vals: list[float | None] = []
     for label in PROGRESS_BUCKET_LABELS:
         bucket = by_progress.get(label)
-        ev = bucket.get("critic_explained_variance") if isinstance(bucket, dict) else None
-        vals.append(float(ev) if isinstance(ev, (int, float)) and not isinstance(ev, bool) else None)
+        beta = bucket.get("optimal_beta") if isinstance(bucket, dict) else None
+        vals.append(float(beta) if isinstance(beta, (int, float)) and not isinstance(beta, bool) else None)
     return (vals[0], vals[1], vals[2], vals[3])
 
 
@@ -120,7 +120,7 @@ def _round_options(
         anneal_rounds=options.difference_anneal_rounds,
     )
     eff_critic_lambda = schedules.effective_critic_lambda(options.critic_lambda)
-    progress_betas = schedules.progress_betas(target_ev=options.beta_target_ev)
+    progress_betas = schedules.progress_betas()
     combat_ent = adaptive_entropy.combat_alpha if adaptive_entropy is not None else options.combat_entropy_weight
     between_ent = (
         adaptive_entropy.between_combat_alpha
@@ -158,13 +158,13 @@ def _round_objectives(
     list[str],
     JSONObject,
     list[CurriculumObservation],
-    list[tuple[str, bool, bool, bool]],
+    list[tuple[str, int, bool, bool, bool]],
 ]:
     groups: list[list[Rollout[RecipeStep]]] = []
     auxiliary: list[Sequence[RecipeStep]] = []
     sources: list[str] = []
     outcomes: list[_GroupOutcome] = []
-    act_clear_obs: list[tuple[str, bool, bool, bool]] = []
+    act_clear_obs: list[tuple[str, int, bool, bool, bool]] = []
     for (directory, plan), collection in zip(plans, collections, strict=True):
         group = _group_objectives(
             directory, plan, collection, outcomes, auxiliary, sources,
@@ -190,7 +190,7 @@ def _group_objectives(
     directory: Path, plan: GroupPlan, collection: RecipeGroupResult, outcomes: list[_GroupOutcome],
     auxiliary: list[Sequence[RecipeStep]], sources: list[str] | None = None,
     *,
-    act_clear_obs: list[tuple[str, bool, bool, bool]] | None = None,
+    act_clear_obs: list[tuple[str, int, bool, bool, bool]] | None = None,
     decision_budget: int = 1500,
     act_clear_rates: ActClearRates | None = None,
     floor_anneal_threshold: float = 0.45,
@@ -201,7 +201,11 @@ def _group_objectives(
     group_wins = group_act1_boss_wins = group_act2_boss_wins = group_decisions = 0
     group = []
     eligible = collection.scores is not None
-    r1, r2, r3 = act_clear_rates.rates(plan.start.character) if act_clear_rates is not None else (0.0, 0.0, 0.0)
+    r1, r2, r3 = (
+        act_clear_rates.rates(plan.start.character, plan.start.ascension)
+        if act_clear_rates is not None
+        else (0.0, 0.0, 0.0)
+    )
     value_weights = adaptive_value_weights(
         r1, r2, r3, floor_anneal_threshold=floor_anneal_threshold,
     )
@@ -223,7 +227,9 @@ def _group_objectives(
             efficiency_penalty=efficiency_penalty,
         )
         if act_clear_obs is not None:
-            act_clear_obs.append((plan.start.character, boss_cleared[0], boss_cleared[1], victory))
+            act_clear_obs.append((
+                plan.start.character, plan.start.ascension, boss_cleared[0], boss_cleared[1], victory,
+            ))
         scores.append(reward)
         group_wins += int(victory)
         group_act1_boss_wins += int(boss_cleared[0])
@@ -358,12 +364,9 @@ def _evaluated_state(
             "attempts": item.attempts,
         })
     promoted = False
-    act_clear_rates = state.act_clear_rates
     for before, after in zip(targets, curriculum.evaluation_targets(), strict=True):
         if before.ascension != after.ascension:
             promoted = True
-            if act_clear_rates is not None:
-                act_clear_rates = act_clear_rates.reset_character(before.character)
             wins, _, attempts = results[before.character]
             emit({
                 "type": "rloo_curriculum_promoted", "round": completed, "character": before.character,
@@ -373,7 +376,6 @@ def _evaluated_state(
             })
     return replace(
         state, curriculum=curriculum, evaluated_round=completed, evaluation_receipts=None,
-        act_clear_rates=act_clear_rates,
     ), promoted
 
 
@@ -384,7 +386,7 @@ def _committed_state(
     metrics: RLOOMetrics,
     options: RLOOOptions,
     curriculum_observations: Sequence[CurriculumObservation],
-    act_clear_observations: Sequence[tuple[str, bool, bool, bool]],
+    act_clear_observations: Sequence[tuple[str, int, bool, bool, bool]],
     policy_id: Callable[[int], str],
     ready: torch.cuda.Event | None,
 ) -> TrainingState:
@@ -392,8 +394,8 @@ def _committed_state(
     step_delta = metrics.optimizer_steps_performed if metrics.optimizer_steps_performed else int(metrics.did_update)
     updates = current.optimizer_updates + step_delta
     next_clear_rates = state.act_clear_rates or ActClearRates.initial()
-    for char, a1, a2, vic in act_clear_observations:
-        next_clear_rates = next_clear_rates.observe(char, cleared_act1=a1, cleared_act2=a2, victory=vic)
+    for char, asc, a1, a2, vic in act_clear_observations:
+        next_clear_rates = next_clear_rates.observe(char, asc, cleared_act1=a1, cleared_act2=a2, victory=vic)
     next_adaptive_entropy = (
         state.adaptive_entropy.update(
             combat_normalized_entropy=metrics.combat_normalized_entropy,
@@ -407,7 +409,7 @@ def _committed_state(
         diff_grad_cos=metrics.difference_grad_cos,
         diff_grad_conflict=metrics.difference_grad_conflict_fraction,
         critic_ev=metrics.critic_explained_variance,
-        progress_evs=_extract_progress_evs(metrics.credit_diagnostics),
+        progress_betas=_extract_progress_betas(metrics.credit_diagnostics),
         min_cold_start_rounds=options.difference_min_cold_start_rounds,
         conflict_threshold=options.difference_conflict_threshold,
     )

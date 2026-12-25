@@ -14,7 +14,7 @@ _STATE_KEYS = frozenset(
         "diffCosEma",
         "diffConflictEma",
         "diffAnnealTriggeredRound",
-        "progressEvEma",
+        "progressBetaEma",
         "criticEvEma",
         "criticEvPeak",
     }
@@ -48,9 +48,9 @@ def _as_optional_non_negative_int(value: JSONValue, *, field_name: str) -> int |
     return value
 
 
-def _as_progress_ev_tuple(value: JSONValue, *, field_name: str) -> tuple[float, float, float, float]:
+def _as_progress_beta_tuple(value: JSONValue, *, field_name: str) -> tuple[float, float, float, float]:
     if not isinstance(value, list) or len(value) != 4:
-        raise ValueError(f"{field_name} must be a list of 4 finite numbers")
+        raise ValueError(f"{field_name} must be a list of 4 finite numbers in [0, 1]")
     return (
         _as_finite_float(value[0], field_name=f"{field_name}[0]"),
         _as_finite_float(value[1], field_name=f"{field_name}[1]"),
@@ -77,7 +77,7 @@ class AdaptiveScheduleState:
     diff_cos_ema: float | None = None
     diff_conflict_ema: float | None = None
     diff_anneal_triggered_round: int | None = None
-    progress_ev_ema: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    progress_beta_ema: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
     critic_ev_ema: float = 0.0
     critic_ev_peak: float = 0.0
 
@@ -92,8 +92,10 @@ class AdaptiveScheduleState:
             or self.diff_anneal_triggered_round < 0
         ):
             raise ValueError("diff_anneal_triggered_round must be a non-negative int or None")
-        if len(self.progress_ev_ema) != 4 or not all(_is_finite_number(v) for v in self.progress_ev_ema):
-            raise ValueError("progress_ev_ema must be a 4-tuple of finite numbers")
+        if len(self.progress_beta_ema) != 4 or not all(
+            _is_finite_number(v) and 0.0 <= float(v) <= 1.0 for v in self.progress_beta_ema
+        ):
+            raise ValueError("progress_beta_ema must be a 4-tuple of finite numbers in [0, 1]")
         if not _is_finite_number(self.critic_ev_ema):
             raise ValueError("critic_ev_ema must be a finite number")
         if not _is_finite_number(self.critic_ev_peak) or self.critic_ev_peak < 0.0:
@@ -120,15 +122,8 @@ class AdaptiveScheduleState:
         progress = (round_index - self.diff_anneal_triggered_round) / anneal_rounds
         return _clamp(float(base_cap) * (1.0 - progress), 0.0, float(base_cap))
 
-    def progress_betas(self, *, target_ev: float = 0.65) -> tuple[float, float, float, float]:
-        if target_ev <= 0.0:
-            return (0.0, 0.0, 0.0, 0.0)
-        return (
-            _clamp(1.0 - max(0.0, self.progress_ev_ema[0]) / target_ev, 0.0, 1.0),
-            _clamp(1.0 - max(0.0, self.progress_ev_ema[1]) / target_ev, 0.0, 1.0),
-            _clamp(1.0 - max(0.0, self.progress_ev_ema[2]) / target_ev, 0.0, 1.0),
-            _clamp(1.0 - max(0.0, self.progress_ev_ema[3]) / target_ev, 0.0, 1.0),
-        )
+    def progress_betas(self) -> tuple[float, float, float, float]:
+        return self.progress_beta_ema
 
     def effective_critic_lambda(self, target_lambda: float, *, ramp_ev: float = 0.50) -> float:
         if ramp_ev <= 0.0:
@@ -143,7 +138,7 @@ class AdaptiveScheduleState:
         diff_grad_cos: float | None = None,
         diff_grad_conflict: float | None = None,
         critic_ev: float | None = None,
-        progress_evs: Sequence[float | None] | None = None,
+        progress_betas: Sequence[float | None] | None = None,
         min_cold_start_rounds: int | None = None,
         conflict_threshold: float = 0.45,
         cos_threshold: float = 5e-5,
@@ -169,24 +164,25 @@ class AdaptiveScheduleState:
             new_critic_ev_ema = self.critic_ev_ema
         new_critic_ev_peak = max(self.critic_ev_peak, max(0.0, new_critic_ev_ema))
 
-        if progress_evs is None:
-            new_progress_ev_ema = self.progress_ev_ema
+        if progress_betas is None:
+            new_progress_beta_ema = self.progress_beta_ema
         else:
-            if len(progress_evs) != 4:
-                raise ValueError(f"progress_evs must have length 4, got {len(progress_evs)}")
+            if len(progress_betas) != 4:
+                raise ValueError(f"progress_betas must have length 4, got {len(progress_betas)}")
             updated: list[float] = []
-            for prev_ev, sample_ev in zip(self.progress_ev_ema, progress_evs, strict=True):
-                if sample_ev is not None and _is_finite_number(sample_ev):
-                    updated.append(ema_decay * prev_ev + (1.0 - ema_decay) * float(sample_ev))
+            for prev_beta, sample_beta in zip(self.progress_beta_ema, progress_betas, strict=True):
+                if sample_beta is not None and _is_finite_number(sample_beta):
+                    clamped = _clamp(float(sample_beta), 0.0, 1.0)
+                    updated.append(_clamp(ema_decay * prev_beta + (1.0 - ema_decay) * clamped, 0.0, 1.0))
                 else:
-                    updated.append(prev_ev)
-            new_progress_ev_ema = (updated[0], updated[1], updated[2], updated[3])
+                    updated.append(prev_beta)
+            new_progress_beta_ema = (updated[0], updated[1], updated[2], updated[3])
 
         return AdaptiveScheduleState(
             diff_cos_ema=new_cos,
             diff_conflict_ema=new_conflict,
             diff_anneal_triggered_round=new_triggered_round,
-            progress_ev_ema=new_progress_ev_ema,
+            progress_beta_ema=new_progress_beta_ema,
             critic_ev_ema=new_critic_ev_ema,
             critic_ev_peak=new_critic_ev_peak,
         )
@@ -196,7 +192,7 @@ class AdaptiveScheduleState:
             "diffCosEma": self.diff_cos_ema,
             "diffConflictEma": self.diff_conflict_ema,
             "diffAnnealTriggeredRound": self.diff_anneal_triggered_round,
-            "progressEvEma": list(self.progress_ev_ema),
+            "progressBetaEma": list(self.progress_beta_ema),
             "criticEvEma": self.critic_ev_ema,
             "criticEvPeak": self.critic_ev_peak,
         }
@@ -217,7 +213,7 @@ class AdaptiveScheduleState:
             diff_anneal_triggered_round=_as_optional_non_negative_int(
                 data["diffAnnealTriggeredRound"], field_name="diffAnnealTriggeredRound"
             ),
-            progress_ev_ema=_as_progress_ev_tuple(data["progressEvEma"], field_name="progressEvEma"),
+            progress_beta_ema=_as_progress_beta_tuple(data["progressBetaEma"], field_name="progressBetaEma"),
             critic_ev_ema=_as_finite_float(data["criticEvEma"], field_name="criticEvEma"),
             critic_ev_peak=_as_finite_float(data["criticEvPeak"], field_name="criticEvPeak"),
         )

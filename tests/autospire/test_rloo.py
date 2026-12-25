@@ -102,14 +102,12 @@ def test_rloo_group_advantages_use_raw_leave_one_out_score_deltas() -> None:
 def test_rloo_options_defaults_and_validation() -> None:
     defaults = RLOOOptions()
     assert defaults.critic_lambda == 0.985
-    assert defaults.combat_lambda == 0.95
-    assert defaults.beta_target_ev == 0.45
+    assert defaults.combat_lambda == 0.985
     assert defaults.combat_policy_share == 0.65
     assert defaults.difference_grad_cap == 0.2
     assert defaults.difference_min_cold_start_rounds == 128
     assert defaults.difference_anneal_rounds == 256
     assert defaults.ppo_epochs == 1
-    assert defaults.critic_relative_loss_weight == 0.5
     assert defaults.max_grad_norm == 3.0
 
     from_cfg = RLOOOptions.from_config({})

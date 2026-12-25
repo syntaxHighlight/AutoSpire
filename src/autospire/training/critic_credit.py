@@ -58,10 +58,10 @@ def extract_credit_step_arrays(steps: Sequence[CriticCreditStep]) -> CreditStepA
 
 @dataclass(frozen=True, slots=True)
 class ActClearRates:
-    """Per-character rolling window of (cleared_act1, cleared_act2, victory) outcomes."""
+    """Per-(character, ascension) rolling window of (cleared_act1, cleared_act2, victory) outcomes."""
 
     window: int = 128
-    history: tuple[tuple[str, tuple[tuple[bool, bool, bool], ...]], ...] = ()
+    history: tuple[tuple[tuple[str, int], tuple[tuple[bool, bool, bool], ...]], ...] = ()
 
     @classmethod
     def initial(cls, *, window: int = 128) -> ActClearRates:
@@ -69,9 +69,10 @@ class ActClearRates:
             raise ValueError("ActClearRates window must be positive")
         return cls(window=window, history=())
 
-    def rates(self, character: str) -> tuple[float, float, float]:
-        for name, entries in self.history:
-            if name == character:
+    def rates(self, character: str, ascension: int = 0) -> tuple[float, float, float]:
+        target = (character, ascension)
+        for key, entries in self.history:
+            if key == target:
                 count = len(entries)
                 if count == 0:
                     return (0.0, 0.0, 0.0)
@@ -85,23 +86,19 @@ class ActClearRates:
     def observe(
         self,
         character: str,
+        ascension: int = 0,
         *,
         cleared_act1: bool,
         cleared_act2: bool,
         victory: bool,
     ) -> ActClearRates:
+        if isinstance(ascension, bool) or not isinstance(ascension, int) or ascension < 0:
+            raise ValueError("ActClearRates ascension must be a non-negative integer")
+        key = (character, ascension)
         table = dict(self.history)
-        prev = table.get(character, ())
+        prev = table.get(key, ())
         updated = (*prev, (bool(cleared_act1), bool(cleared_act2), bool(victory)))[-self.window :]
-        table[character] = updated
-        return ActClearRates(
-            window=self.window,
-            history=tuple(sorted(table.items())),
-        )
-
-    def reset_character(self, character: str) -> ActClearRates:
-        table = dict(self.history)
-        table.pop(character, None)
+        table[key] = updated
         return ActClearRates(
             window=self.window,
             history=tuple(sorted(table.items())),
@@ -111,8 +108,8 @@ class ActClearRates:
         return {
             "window": self.window,
             "history": {
-                character: [[a1, a2, v] for a1, a2, v in entries]
-                for character, entries in self.history
+                f"{character}:{ascension}": [[a1, a2, v] for a1, a2, v in entries]
+                for (character, ascension), entries in self.history
             },
         }
 
@@ -124,25 +121,29 @@ class ActClearRates:
         raw_history = data.get("history", {})
         if not isinstance(raw_history, dict):
             raise ValueError("ActClearRates history must be a JSON object")
-        parsed: dict[str, tuple[tuple[bool, bool, bool], ...]] = {}
-        for character, raw_entries in raw_history.items():
-            if not isinstance(character, str) or not character:
-                raise ValueError("ActClearRates character key must be a nonempty string")
+        parsed: dict[tuple[str, int], tuple[tuple[bool, bool, bool], ...]] = {}
+        for raw_key, raw_entries in raw_history.items():
+            if not isinstance(raw_key, str) or ":" not in raw_key:
+                raise ValueError(f"ActClearRates key must be '<character>:<ascension>', got {raw_key!r}")
+            character, _, raw_asc = raw_key.rpartition(":")
+            if not character or not raw_asc.isascii() or not raw_asc.isdigit():
+                raise ValueError(f"ActClearRates key must be '<character>:<ascension>', got {raw_key!r}")
+            key = (character, int(raw_asc))
             if not isinstance(raw_entries, list):
-                raise ValueError(f"ActClearRates history for {character!r} must be a list")
+                raise ValueError(f"ActClearRates history for {raw_key!r} must be a list")
             entries: list[tuple[bool, bool, bool]] = []
             for item in raw_entries[-raw_window:]:
                 if not isinstance(item, list) or len(item) != 3:
                     raise ValueError(
-                        f"ActClearRates entry for {character!r} must be a 3-element bool list"
+                        f"ActClearRates entry for {raw_key!r} must be a 3-element bool list"
                     )
                 a1, a2, v = item
                 if not (isinstance(a1, bool) and isinstance(a2, bool) and isinstance(v, bool)):
                     raise ValueError(
-                        f"ActClearRates entry for {character!r} must be a 3-element bool list"
+                        f"ActClearRates entry for {raw_key!r} must be a 3-element bool list"
                     )
                 entries.append((a1, a2, v))
-            parsed[character] = tuple(entries)
+            parsed[key] = tuple(entries)
         return cls(window=raw_window, history=tuple(sorted(parsed.items())))
 
 
@@ -355,7 +356,7 @@ def policy_advantages_v2_numpy(
     *,
     terminal_y: float,
     rloo_advantage: float,
-    combat_lambda: float = 0.95,
+    combat_lambda: float = 0.985,
     progress_betas: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0),
 ) -> NDArray[np.float64]:
     """Vectorized dual-timescale Actor advantages: single-battle combat GAE and causal-residual between-combat credit."""

@@ -34,26 +34,30 @@ def test_act_floor_fractions_normalizes_and_saturates_on_boss_or_victory() -> No
     assert act_floor_fractions(act3_defeat, victory=True) == pytest.approx((1.0, 1.0, 1.0))
 
 
-def test_act_clear_rates_window_reset_and_json_roundtrip() -> None:
+def test_act_clear_rates_window_per_ascension_and_json_roundtrip() -> None:
     rates = ActClearRates.initial(window=3)
-    assert rates.rates("ironclad") == (0.0, 0.0, 0.0)
+    assert rates.rates("ironclad", 0) == (0.0, 0.0, 0.0)
 
-    rates = rates.observe("ironclad", cleared_act1=False, cleared_act2=False, victory=False)
-    rates = rates.observe("ironclad", cleared_act1=True, cleared_act2=False, victory=False)
-    rates = rates.observe("ironclad", cleared_act1=True, cleared_act2=True, victory=False)
-    rates = rates.observe("ironclad", cleared_act1=True, cleared_act2=True, victory=True)
-    rates = rates.observe("silent", cleared_act1=True, cleared_act2=False, victory=False)
+    rates = rates.observe("ironclad", 0, cleared_act1=False, cleared_act2=False, victory=False)
+    rates = rates.observe("ironclad", 0, cleared_act1=True, cleared_act2=False, victory=False)
+    rates = rates.observe("ironclad", 0, cleared_act1=True, cleared_act2=True, victory=False)
+    rates = rates.observe("ironclad", 0, cleared_act1=True, cleared_act2=True, victory=True)
+    rates = rates.observe("ironclad", 1, cleared_act1=False, cleared_act2=False, victory=False)
+    rates = rates.observe("silent", 0, cleared_act1=True, cleared_act2=False, victory=False)
 
-    # First ironclad observation was evicted by window=3.
-    assert rates.rates("ironclad") == pytest.approx((1.0, 2.0 / 3.0, 1.0 / 3.0))
-    assert rates.rates("silent") == pytest.approx((1.0, 0.0, 0.0))
+    # First (ironclad, 0) observation was evicted by window=3; ascension 1 stays isolated.
+    assert rates.rates("ironclad", 0) == pytest.approx((1.0, 2.0 / 3.0, 1.0 / 3.0))
+    assert rates.rates("ironclad", 1) == pytest.approx((0.0, 0.0, 0.0))
+    assert rates.rates("silent", 0) == pytest.approx((1.0, 0.0, 0.0))
 
-    restored = ActClearRates.from_json(rates.to_json())
+    encoded = rates.to_json()
+    assert isinstance(encoded["history"], dict)
+    assert set(encoded["history"]) == {"ironclad:0", "ironclad:1", "silent:0"}
+    restored = ActClearRates.from_json(encoded)
     assert restored == rates
 
-    after_reset = restored.reset_character("ironclad")
-    assert after_reset.rates("ironclad") == (0.0, 0.0, 0.0)
-    assert after_reset.rates("silent") == pytest.approx((1.0, 0.0, 0.0))
+    with pytest.raises(ValueError, match="<character>:<ascension>"):
+        ActClearRates.from_json({"window": 3, "history": {"ironclad": [[True, False, False]]}})
 
 
 def test_adaptive_value_weights_cold_intermediate_and_mature() -> None:

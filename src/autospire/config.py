@@ -719,7 +719,7 @@ _TRAINING_CONFIG_FIELDS = frozenset({
     "maxGradNorm", "criticMaxGradNorm", "criticTrunkGradScale",
     "learningRateSchedule", "warmupUpdates", "decayUpdates", "minLearningRateRatio",
     "combatPolicyShare", "adaptiveEntropy",
-    "criticLambda", "combatLambda", "betaTargetEv",
+    "criticLambda", "combatLambda",
     "differenceGradCap", "differenceMinColdStartRounds", "differenceAnnealRounds",
     "ppoEpochs", "targetKl",
     "engine", "evaluation",

@@ -156,7 +156,6 @@ def _differentiate_device_batch(
     batch: _ActorBatch, difference_scale: float, options: RLOOOptions, model: RecipePolicy,
     *,
     head_scales: tuple[tuple[float, float], tuple[float, float], tuple[float, float]],
-    rel_scales: tuple[float, float],
     credit: _RoundCredit,
     reports: _Reports, debug_validation: bool, audit_behavior: bool, off_policy: bool = False,
     advantages_by_episode: Mapping[int, tuple[float, ...]], policy_scales: _PolicyScales, device: torch.device,
@@ -184,7 +183,7 @@ def _differentiate_device_batch(
             if logits is None or logits.ndim != 2 or logits.shape[0] != len(batch.private) or logits.shape[1] != 3:
                 raise RLOOError("Invalid joint Critic logits shape")
             value_loss, stats = rloo_credit._critic_value_report(
-                blocks, logits, options, head_scales, rel_scales, credit,
+                blocks, logits, head_scales, credit,
                 batch_index=batch_index,
             )
             reports.critic.append(stats)

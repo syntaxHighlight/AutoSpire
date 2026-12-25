@@ -155,7 +155,7 @@ class _OnlineBatch:
     auxiliary: list[Sequence[RecipeStep]]
     sources: list[str]
     curriculum_observations: list[CurriculumObservation]
-    act_clear_observations: list[tuple[str, bool, bool, bool]]
+    act_clear_observations: list[tuple[str, int, bool, bool, bool]]
     visible_round: VisibleRound
     precomputed: object | None = None
     planned_difference_enabled: bool | None = None
@@ -359,7 +359,6 @@ def _started_event(
         "critic_move_count": critic_move_count,
         "critic_lambda": options.critic_lambda,
         "combat_lambda": options.combat_lambda,
-        "beta_target_ev": options.beta_target_ev,
         "combat_policy_share": options.combat_policy_share,
         "critic_trunk_grad_scale": options.critic_trunk_grad_scale,
         "ppo_epochs": options.ppo_epochs,

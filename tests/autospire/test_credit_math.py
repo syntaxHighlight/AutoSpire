@@ -36,8 +36,7 @@ def _run(score: float) -> Rollout[_Step]:
 def test_training_defaults_keep_critic_active_with_independent_clipping() -> None:
     options = RLOOOptions.from_config({})
     assert options.critic_lambda == 0.985
-    assert options.combat_lambda == 0.95
-    assert options.beta_target_ev == 0.45
+    assert options.combat_lambda == 0.985
     assert options.combat_policy_share == 0.65
     assert (options.max_grad_norm, options.critic_max_grad_norm, options.critic_trunk_grad_scale) == (3.0, 1.5, 0.5)
     assert options.difference_grad_cap == 0.2

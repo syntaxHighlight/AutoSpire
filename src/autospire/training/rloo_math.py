@@ -28,7 +28,6 @@ from autospire.training.critic_credit import (
 _FLOAT32_MAX = torch.finfo(torch.float32).max
 _EXPLAINED_VARIANCE_MIN_TARGET_VARIANCE = 1e-24
 DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE = 0.005
-DEFAULT_CRITIC_RELATIVE_LOSS_WEIGHT = 0.5
 DEFAULT_FLOOR_ANNEAL_THRESHOLD = 0.45
 DEFAULT_EFFICIENCY_PENALTY = 0.03
 DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD = 0.45
@@ -83,8 +82,7 @@ class RLOOStep(Protocol):
 @dataclass(frozen=True, slots=True)
 class RLOOOptions:
     critic_lambda: float = 0.985
-    combat_lambda: float = 0.95
-    beta_target_ev: float = 0.45
+    combat_lambda: float = 0.985
     combat_policy_share: float = 0.65
     max_grad_norm: float | None = DEFAULT_MAX_GRAD_NORM
     critic_max_grad_norm: float = DEFAULT_CRITIC_MAX_GRAD_NORM
@@ -99,7 +97,6 @@ class RLOOOptions:
     combat_entropy_weight: float = 0.0
     between_combat_entropy_weight: float = 0.0
     behavior_log_probability_tolerance: float = DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE
-    critic_relative_loss_weight: float = DEFAULT_CRITIC_RELATIVE_LOSS_WEIGHT
     floor_anneal_threshold: float = DEFAULT_FLOOR_ANNEAL_THRESHOLD
     scene_encoder_ema_decay: float = DEFAULT_SCENE_ENCODER_EMA_DECAY
     difference_conflict_threshold: float = DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD
@@ -111,7 +108,7 @@ class RLOOOptions:
         if not 0 <= self.scene_encoder_ema_decay < 1:
             raise RLOOError("Scene encoder EMA decay must be in [0, 1)")
         if any(not isfinite(value) or not 0 <= value <= _FLOAT32_MAX for value in (
-            self.behavior_log_probability_tolerance, self.critic_relative_loss_weight,
+            self.behavior_log_probability_tolerance,
             self.combat_entropy_weight, self.between_combat_entropy_weight,
         )):
             raise RLOOError("Invalid RLOO loss, entropy, or behavior tolerance")
@@ -119,8 +116,6 @@ class RLOOOptions:
             raise RLOOError("combatPolicyShare must be in [0, 1]")
         if not 0 <= self.critic_lambda <= 1:
             raise RLOOError("criticLambda must be in [0, 1]")
-        if not isfinite(self.beta_target_ev) or not 0.0 <= self.beta_target_ev <= 1.0:
-            raise RLOOError("betaTargetEv must be in [0, 1]")
         if not isfinite(self.floor_anneal_threshold) or not 0.0 <= self.floor_anneal_threshold <= 1.0:
             raise RLOOError("floorAnnealThreshold must be in [0, 1]")
         if not isfinite(self.difference_grad_cap) or not 0 <= self.difference_grad_cap <= _FLOAT32_MAX:
@@ -182,8 +177,7 @@ class RLOOOptions:
             min_cold_start = integer(fields, "differenceMinColdStartRounds", minimum=0)
         return cls(
             critic_lambda=real(fields, "criticLambda", 0.985),
-            combat_lambda=real(fields, "combatLambda", 0.95),
-            beta_target_ev=real(fields, "betaTargetEv", 0.45),
+            combat_lambda=real(fields, "combatLambda", 0.985),
             combat_policy_share=real(fields, "combatPolicyShare", 0.65),
             max_grad_norm=real(fields, "maxGradNorm", DEFAULT_MAX_GRAD_NORM),
             critic_max_grad_norm=real(fields, "criticMaxGradNorm", DEFAULT_CRITIC_MAX_GRAD_NORM),
@@ -244,7 +238,6 @@ class RLOOMetrics:
     critic_q1_loss: float | None = None
     critic_q2_loss: float | None = None
     critic_q3_loss: float | None = None
-    critic_rel_loss: float | None = None
     critic_q1_ev: float | None = None
     critic_q2_ev: float | None = None
     critic_q3_ev: float | None = None
@@ -312,7 +305,6 @@ class RLOOMetrics:
             "critic_q1_loss": self.critic_q1_loss,
             "critic_q2_loss": self.critic_q2_loss,
             "critic_q3_loss": self.critic_q3_loss,
-            "critic_rel_loss": self.critic_rel_loss,
             "critic_q1_ev": self.critic_q1_ev,
             "critic_q2_ev": self.critic_q2_ev,
             "critic_q3_ev": self.critic_q3_ev,

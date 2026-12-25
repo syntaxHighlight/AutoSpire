@@ -71,8 +71,70 @@ def test_progress_ev_uses_terminal_y_independently_of_rloo_advantages() -> None:
     assert between["critic_target_mean"] == pytest.approx(0.75)
     progress = stats.summary()["by_progress"]
     assert isinstance(progress, dict)
-    assert progress["5-15%"] == {"critic_count": 2, "critic_explained_variance": 1.0}
-    assert progress["0-5%"] == {"critic_count": 0, "critic_explained_variance": None}
+    assert progress["5-15%"] == {"critic_count": 2, "critic_explained_variance": 1.0, "optimal_beta": None}
+    assert progress["0-5%"] == {"critic_count": 0, "critic_explained_variance": None, "optimal_beta": None}
+
+
+def test_progress_optimal_beta_matches_exact_covariance_across_batches() -> None:
+    rng = np.random.default_rng(42)
+    stats = CreditDiagnostics()
+    # Bucket 0 (score < 0.05): 24 between-combat choices split across two batches; slope ~ 0.65.
+    ctrl0 = rng.normal(0.0, 0.25, size=24)
+    res0 = 0.65 * ctrl0 + rng.normal(0.0, 0.05, size=24)
+    vals0 = np.full(24, 0.3)
+    targs0 = vals0 + res0
+    # Bucket 1 (0.05..0.15): 20 samples with negative covariance -> clips to 0.0.
+    ctrl1 = rng.normal(0.0, 0.25, size=20)
+    res1 = -0.5 * ctrl1
+    vals1 = np.full(20, 0.4)
+    targs1 = vals1 + res1
+    # Bucket 2 (0.15..0.50): 20 samples with slope 1.4 -> clips to 1.0.
+    ctrl2 = rng.normal(0.0, 0.25, size=20)
+    res2 = 1.4 * ctrl2
+    vals2 = np.full(20, 0.5)
+    targs2 = vals2 + res2
+    # Bucket 3 (0.50+): only 10 samples (< 16 threshold) -> None.
+    ctrl3 = rng.normal(0.0, 0.25, size=10)
+    res3 = 0.5 * ctrl3
+    vals3 = np.full(10, 0.6)
+    targs3 = vals3 + res3
+
+    for sl in (slice(0, 9), slice(9, 24)):
+        n = len(vals0[sl])
+        stats.add_arrays(
+            values=vals0[sl], advantages=np.zeros(n), scores=np.full(n, 0.02),
+            in_combat=np.zeros(n, dtype=np.bool_), choices=np.ones(n, dtype=np.bool_),
+            targets=targs0[sl], control_variate=ctrl0[sl],
+        )
+    # Combat and forced steps must be excluded from optimal_beta.
+    stats.add_arrays(
+        values=np.array([0.3, 0.3]), advantages=np.zeros(2), scores=np.array([0.02, 0.02]),
+        in_combat=np.array([True, False]), choices=np.array([True, False]),
+        targets=np.array([10.0, -10.0]), control_variate=np.array([10.0, 10.0]),
+    )
+    stats.add_arrays(
+        values=vals1, advantages=np.zeros(20), scores=np.full(20, 0.10),
+        in_combat=np.zeros(20, dtype=np.bool_), choices=np.ones(20, dtype=np.bool_),
+        targets=targs1, control_variate=ctrl1,
+    )
+    stats.add_arrays(
+        values=vals2, advantages=np.zeros(20), scores=np.full(20, 0.30),
+        in_combat=np.zeros(20, dtype=np.bool_), choices=np.ones(20, dtype=np.bool_),
+        targets=targs2, control_variate=ctrl2,
+    )
+    stats.add_arrays(
+        values=vals3, advantages=np.zeros(10), scores=np.full(10, 0.70),
+        in_combat=np.zeros(10, dtype=np.bool_), choices=np.ones(10, dtype=np.bool_),
+        targets=targs3, control_variate=ctrl3,
+    )
+
+    progress = stats.summary()["by_progress"]
+    assert isinstance(progress, dict)
+    expected_beta0 = float(np.cov(res0, ctrl0, ddof=0)[0, 1] / np.var(ctrl0, ddof=0))
+    assert progress["0-5%"]["optimal_beta"] == pytest.approx(expected_beta0, abs=1e-12)
+    assert progress["5-15%"]["optimal_beta"] == 0.0
+    assert progress["15-50%"]["optimal_beta"] == 1.0
+    assert progress["50%+"]["optimal_beta"] is None
 
 
 def test_gradient_metrics_report_both_clips_and_trunk_contribution() -> None:
@@ -94,14 +156,14 @@ def test_combat_gae_terminal_bootstrap_zero_td_under_bayes_optimal_critic() -> N
     values = np.array([terminal_y, terminal_y], dtype=np.float64)
     adv = policy_advantages_v2_numpy(
         arr.score_before, arr.in_combat, arr.battle, values,
-        terminal_y=terminal_y, rloo_advantage=0.1, combat_lambda=0.95,
+        terminal_y=terminal_y, rloo_advantage=0.1, combat_lambda=0.985,
     )
     assert adv.tolist() == pytest.approx((0.0, 0.0), abs=1e-12)
 
     metrics_json = RLOOMetrics(
-        1.0, 0.2, 0.0, None, 1, 0, 4, 4, 0, 0, True, critic_rel_loss=0.123,
+        1.0, 0.2, 0.0, None, 1, 0, 4, 4, 0, 0, True,
     ).to_json()
-    assert metrics_json["critic_rel_loss"] == pytest.approx(0.123)
+    assert "critic_rel_loss" not in metrics_json
 
     cal = MemoryCalibrator((50_000.0, 1.0, 1.0, 1.0), (50_000.0, 1.0))
     cal.observe("actor", (1000.0, 0.0, 0.0, 0.0), base_bytes=100 << 20, peak_bytes=200 << 20, total_vram_bytes=1000 << 20, device_used_bytes=950 << 20)

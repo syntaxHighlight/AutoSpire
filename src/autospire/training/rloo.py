@@ -138,7 +138,6 @@ def _compute_update(
         combat_count = round_stats.combat_count
         between_count = round_stats.between_count
         critic_decisions = round_stats.critic_decisions
-        rel_scales = round_stats.rel_scales
         head_scales = round_stats.head_scales
 
         for index, batch in enumerate(batches):
@@ -177,7 +176,7 @@ def _compute_update(
                 sample_memory_peak()
             did_bwd, batch_error = _differentiate_device_batch(
                 batch, difference_scale, options, model,
-                head_scales=head_scales, rel_scales=rel_scales, credit=credit,
+                head_scales=head_scales, credit=credit,
                 reports=reports, debug_validation=debug_validation,
                 audit_behavior=audit_behavior, off_policy=off_policy, advantages_by_episode=advantages_by_episode,
                 policy_scales=policy_scales, device=device, prepared_batch=prepared_batch,
@@ -201,7 +200,7 @@ def _compute_update(
     combat_choice_sum = between_choice_sum = 0.0
     combat_norm_ent_sum = between_norm_ent_sum = combat_norm_count = between_norm_count = 0.0
     approx_kl_sum = clipped_sum = ppo_choice_sum = 0.0
-    q1_loss = q2_loss = q3_loss = rel_loss = 0.0
+    q1_loss = q2_loss = q3_loss = 0.0
     combat_bce_sum = between_bce_sum = 0.0
     combat_v_sq = combat_v_res = between_v_sq = between_v_res = 0.0
     q1_sq = q1_res = q2_sq = q2_res = q3_sq = q3_res = 0.0
@@ -239,13 +238,13 @@ def _compute_update(
             between_norm_count = row[15]
         if reports.critic:
             (
-                q1_loss, q2_loss, q3_loss, rel_loss,
+                q1_loss, q2_loss, q3_loss,
                 combat_bce_sum, between_bce_sum,
                 combat_v_sq, combat_v_res, between_v_sq, between_v_res,
                 q1_sq, q1_res, q2_sq, q2_res, q3_sq, q3_res,
                 q1_mc_sq, q1_mc_res, q2_mc_sq, q2_mc_res, q3_mc_sq, q3_mc_res,
-            ) = flat[offset:offset + 22]
-            offset += 22
+            ) = flat[offset:offset + 21]
+            offset += 21
         if reports.pcgrad:
             pcgrad_summed = flat[offset:offset + 5]
             active_batches = pcgrad_summed[4]
@@ -255,7 +254,7 @@ def _compute_update(
                 diff_grad_raw = pcgrad_summed[2] / active_batches
                 diff_grad_eff = pcgrad_summed[3] / active_batches
 
-    value_loss = q1_loss + q2_loss + q3_loss + options.critic_relative_loss_weight * rel_loss
+    value_loss = q1_loss + q2_loss + q3_loss
     explained_variance = _ev_from_moments(
         round_stats.all_y_centered_sq, critic_decisions, combat_v_sq + between_v_sq, combat_v_res + between_v_res,
     )
@@ -287,7 +286,6 @@ def _compute_update(
         critic_q1_loss=q1_loss if q_counts[0] else None,
         critic_q2_loss=q2_loss if q_counts[1] else None,
         critic_q3_loss=q3_loss if q_counts[2] else None,
-        critic_rel_loss=rel_loss if critic_decisions else None,
         critic_q1_ev=_ev_from_moments(q_csq[0], q_counts[0], q1_sq, q1_res),
         critic_q2_ev=_ev_from_moments(q_csq[1], q_counts[1], q2_sq, q2_res),
         critic_q3_ev=_ev_from_moments(q_csq[2], q_counts[2], q3_sq, q3_res),

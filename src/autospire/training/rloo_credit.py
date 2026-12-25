@@ -73,7 +73,6 @@ class _RoundCriticStats:
     combat_count: int
     between_count: int
     critic_decisions: int
-    rel_scales: tuple[float, float]
     head_scales: tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
     all_y_centered_sq: float
     combat_y_centered_sq: float
@@ -92,7 +91,6 @@ def _empty_round_stats() -> _RoundCriticStats:
         combat_count=0,
         between_count=0,
         critic_decisions=0,
-        rel_scales=(0.0, 0.0),
         head_scales=((0.0, 0.0), (0.0, 0.0), (0.0, 0.0)),
         all_y_centered_sq=0.0,
         combat_y_centered_sq=0.0,
@@ -113,7 +111,7 @@ def _build_critic_report_host(
 ) -> tuple[NDArray[np.float32], NDArray[np.int64], float]:
     critic_blocks = [block for block in blocks if block.episode.critic is not None]
     total_rows = sum(len(block.positions) for block in critic_blocks)
-    mat_host = np.empty((total_rows, 20), dtype=np.float32)
+    mat_host = np.empty((total_rows, 18), dtype=np.float32)
     acts_host = np.empty(total_rows, dtype=np.int64)
     floor_scale = 0.15
     cursor = 0
@@ -129,7 +127,6 @@ def _build_critic_report_host(
         ep_targets = credit.macro_targets[ep_idx]
         ep_masks = credit.macro_masks[ep_idx]
         step_arr = credit.step_arrays[ep_idx]
-        v0 = credit.v0_frozen[ep_idx]
 
         pos_arr = np.asarray(positions, dtype=np.intp)
         p0 = int(pos_arr[0])
@@ -145,10 +142,8 @@ def _build_critic_report_host(
         dst[:, 7] = step_arr.act_floor_fraction[sel]
         dst[:, 8:11] = data.value_weights.boss
         dst[:, 11:14] = data.value_weights.floor
-        dst[:, 14] = v0
-        dst[:, 15] = data.terminal_y
-        dst[:, 16] = data.mean_other_y
-        dst[:, 17:20] = data.boss_cleared
+        dst[:, 14] = data.terminal_y
+        dst[:, 15:18] = data.boss_cleared
         acts_host[cursor:cursor + m] = step_arr.act[sel]
         cursor += m
     return mat_host, acts_host, floor_scale
@@ -157,9 +152,7 @@ def _build_critic_report_host(
 def _critic_value_report(
     blocks: Sequence[_Block],
     logits: torch.Tensor,
-    options: RLOOOptions,
     head_scales: tuple[tuple[float, float], tuple[float, float], tuple[float, float]],
-    rel_scales: tuple[float, float],
     credit: _RoundCredit,
     *,
     batch_index: int | None = None,
@@ -180,10 +173,8 @@ def _critic_value_report(
     floor_frac = mat[:, 7]
     boss_w = mat[:, 8:11]
     floor_w = mat[:, 11:14]
-    v0_t = mat[:, 14]
-    y_t = mat[:, 15]
-    mean_other_y_t = mat[:, 16]
-    outcomes_3 = mat[:, 17:20]
+    y_t = mat[:, 14]
+    outcomes_3 = mat[:, 15:18]
     acts_t = to_device(acts_host, logits.device)
 
     logits_f = logits.float()
@@ -195,47 +186,41 @@ def _critic_value_report(
         for h in range(3)
     ]
 
-    q_probs = torch.sigmoid(logits_f)
-    v_pred = state_value_torch(
-        q_probs, acts_t, floor_frac, boss_w, floor_w, floor_scale=floor_scale,
-    )
-    rel_sq = ((v_pred - v0_t) - (y_t - mean_other_y_t)).square()
-    rel_loss_unscaled = rel_scales[0] * (combat * rel_sq).sum() + rel_scales[1] * (between * rel_sq).sum()
+    loss = q_losses[0] + q_losses[1] + q_losses[2]
 
-    loss = (
-        q_losses[0] + q_losses[1] + q_losses[2]
-        + options.critic_relative_loss_weight * rel_loss_unscaled
-    )
+    with torch.no_grad():
+        q_probs = torch.sigmoid(logits_f)
+        v_pred = state_value_torch(
+            q_probs, acts_t, floor_frac, boss_w, floor_w, floor_scale=floor_scale,
+        )
+        bce_row = bce.sum(dim=-1)
+        combat_bce_sum = (combat * bce_row).sum()
+        between_bce_sum = (between * bce_row).sum()
 
-    bce_row = bce.sum(dim=-1).detach()
-    combat_bce_sum = (combat * bce_row).sum()
-    between_bce_sum = (between * bce_row).sum()
+        v_res = v_pred - y_t
+        v_sq = v_res.square()
+        q_res = (q_probs - targets_3) * masks_3
+        q_sq = q_res.square()
+        mc_masks_3 = torch.stack((
+            masks_3[:, 0] * (acts_t == 0).float(),
+            masks_3[:, 1] * (acts_t == 1).float(),
+            masks_3[:, 2] * (acts_t == 2).float(),
+        ), dim=-1)
+        q_mc_res = (q_probs - outcomes_3) * mc_masks_3
+        q_mc_sq = q_mc_res.square()
 
-    v_res = v_pred.detach() - y_t
-    v_sq = v_res.square()
-    q_res = (q_probs.detach() - targets_3) * masks_3
-    q_sq = q_res.square()
-    mc_masks_3 = torch.stack((
-        masks_3[:, 0] * (acts_t == 0).float(),
-        masks_3[:, 1] * (acts_t == 1).float(),
-        masks_3[:, 2] * (acts_t == 2).float(),
-    ), dim=-1)
-    q_mc_res = (q_probs.detach() - outcomes_3) * mc_masks_3
-    q_mc_sq = q_mc_res.square()
-
-    stats = torch.stack((
-        q_losses[0].detach(), q_losses[1].detach(), q_losses[2].detach(),
-        rel_loss_unscaled.detach(),
-        combat_bce_sum, between_bce_sum,
-        (combat * v_sq).sum(), (combat * v_res).sum(),
-        (between * v_sq).sum(), (between * v_res).sum(),
-        q_sq[:, 0].sum(), q_res[:, 0].sum(),
-        q_sq[:, 1].sum(), q_res[:, 1].sum(),
-        q_sq[:, 2].sum(), q_res[:, 2].sum(),
-        q_mc_sq[:, 0].sum(), q_mc_res[:, 0].sum(),
-        q_mc_sq[:, 1].sum(), q_mc_res[:, 1].sum(),
-        q_mc_sq[:, 2].sum(), q_mc_res[:, 2].sum(),
-    ))
+        stats = torch.stack((
+            q_losses[0], q_losses[1], q_losses[2],
+            combat_bce_sum, between_bce_sum,
+            (combat * v_sq).sum(), (combat * v_res).sum(),
+            (between * v_sq).sum(), (between * v_res).sum(),
+            q_sq[:, 0].sum(), q_res[:, 0].sum(),
+            q_sq[:, 1].sum(), q_res[:, 1].sum(),
+            q_sq[:, 2].sum(), q_res[:, 2].sum(),
+            q_mc_sq[:, 0].sum(), q_mc_res[:, 0].sum(),
+            q_mc_sq[:, 1].sum(), q_mc_res[:, 1].sum(),
+            q_mc_sq[:, 2].sum(), q_mc_res[:, 2].sum(),
+        ))
     return loss, stats[None, :]
 
 
@@ -245,7 +230,6 @@ class _RoundCredit:
     macro_targets: dict[int, NDArray[np.float64]] = field(default_factory=dict)
     macro_masks: dict[int, NDArray[np.bool_]] = field(default_factory=dict)
     step_arrays: dict[int, CreditStepArrays] = field(default_factory=dict)
-    v0_frozen: dict[int, float] = field(default_factory=dict)
     diagnostics: CreditDiagnostics = field(default_factory=CreditDiagnostics)
     round_stats: _RoundCriticStats | None = None
     batch_report_cache: dict[int, tuple[NDArray[np.float32], NDArray[np.int64], float]] = field(default_factory=dict)
@@ -269,6 +253,7 @@ class _RoundCredit:
         all_in_combat = np.empty(total_n, dtype=np.bool_)
         all_choices = np.empty(total_n, dtype=np.bool_)
         all_terminal_y = np.empty(total_n, dtype=np.float64)
+        all_control = np.empty(total_n, dtype=np.float64)
         all_v = np.empty(total_n, dtype=np.float64)
         all_adv = np.empty(total_n, dtype=np.float64)
         all_targets = np.empty((total_n, 3), dtype=np.float64)
@@ -300,6 +285,7 @@ class _RoundCredit:
             all_in_combat[offset:end] = step_arr.in_combat
             all_choices[offset:end] = episode.choices
             all_terminal_y[offset:end] = data.terminal_y
+            all_control[offset:end] = data.mean_other_y - (float(v_ep[0]) if n else 0.0)
             all_v[offset:end] = v_ep
             all_adv[offset:end] = adv_ep
             all_targets[offset:end] = targets_ep
@@ -313,7 +299,6 @@ class _RoundCredit:
             self.advantages[episode.index] = tuple(adv_ep.tolist())
             self.macro_targets[episode.index] = targets_ep
             self.macro_masks[episode.index] = masks_ep
-            self.v0_frozen[episode.index] = float(v_ep[0]) if n else 0.0
             offset = end
 
         self.diagnostics.add_arrays(
@@ -323,16 +308,11 @@ class _RoundCredit:
             in_combat=all_in_combat,
             choices=all_choices,
             targets=all_terminal_y,
+            control_variate=all_control,
         )
 
         combat_count = int(np.count_nonzero(all_in_combat))
         between_count = total_n - combat_count
-        critic_scale = 1 / total_n
-        rel_scales = (
-            (0.5 / combat_count, 0.5 / between_count)
-            if (combat_count and between_count)
-            else (critic_scale, critic_scale)
-        )
         head_scales_list: list[tuple[float, float]] = []
         q_counts_list: list[int] = []
         q_centered_list: list[float] = []
@@ -373,7 +353,6 @@ class _RoundCredit:
             combat_count=combat_count,
             between_count=between_count,
             critic_decisions=total_n,
-            rel_scales=rel_scales,
             head_scales=(head_scales_list[0], head_scales_list[1], head_scales_list[2]),
             all_y_centered_sq=_centered_sq(all_terminal_y),
             combat_y_centered_sq=_centered_sq(all_terminal_y[all_in_combat]),

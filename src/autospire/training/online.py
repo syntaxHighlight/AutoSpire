@@ -382,7 +382,7 @@ async def train_configured_online(
 
                     def _finalize_and_plan() -> tuple[
                         list[list[Rollout[RecipeStep]]], list[Sequence[RecipeStep]], list[str], JSONObject,
-                        list[CurriculumObservation], list[tuple[str, bool, bool, bool]], object | None, bool,
+                        list[CurriculumObservation], list[tuple[str, int, bool, bool, bool]], object | None, bool,
                     ]:
                         groups, auxiliary, sources, summary, observations, act_clear_obs = _round_objectives(
                             raw.groups, raw.round_plans,

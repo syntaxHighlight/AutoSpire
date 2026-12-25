@@ -399,8 +399,7 @@ def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> Non
     assert config.optimizer.decay_updates is None
     assert config.optimizer.min_learning_rate_ratio is None
     assert config.rloo_options.critic_lambda == pytest.approx(0.985)
-    assert config.rloo_options.combat_lambda == pytest.approx(0.95)
-    assert config.rloo_options.beta_target_ev == pytest.approx(0.45)
+    assert config.rloo_options.combat_lambda == pytest.approx(0.985)
     assert config.rloo_options.combat_policy_share == pytest.approx(0.65)
     assert config.rloo_options.max_grad_norm == pytest.approx(3.0)
     assert config.rloo_options.critic_max_grad_norm == pytest.approx(1.5)
@@ -439,6 +438,7 @@ def test_training_rejects_invalid_credit_settings(key: str, value: JSONValue) ->
     ("ppoClipEps", 0.2),
     ("advantageNormFloor", 0.02),
     ("criticRelativeLossWeight", 0.5),
+    ("betaTargetEv", 0.45),
     ("floorAnnealThreshold", 0.45),
     ("efficiencyPenalty", 0.03),
     ("differenceConflictThreshold", 0.45),

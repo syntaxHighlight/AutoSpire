@@ -14,6 +14,8 @@ from autospire.training.critic_credit import PROGRESS_BUCKET_EDGES, PROGRESS_BUC
 from autospire.training.rloo_math import PreparedEpisode, RLOOStep, explained_variance_from_moments
 
 _PROGRESS_EDGES = np.array(PROGRESS_BUCKET_EDGES, dtype=np.float64)
+_OPTIMAL_BETA_MIN_SAMPLES = 16
+_OPTIMAL_BETA_MIN_VAR = 1e-8
 
 
 def _fraction(total: float, count: float) -> float | None:
@@ -90,6 +92,11 @@ class _Progress:
     count: int = 0
     target: _Moments = field(default_factory=_Moments)
     residual: _Moments = field(default_factory=_Moments)
+    beta_count: int = 0
+    res_mean: float = 0.0
+    ctrl_mean: float = 0.0
+    cov_sum: float = 0.0
+    ctrl_var_sum: float = 0.0
 
     def add_batch(self, targets: np.ndarray, predictions: np.ndarray) -> None:
         m = int(targets.size)
@@ -100,9 +107,44 @@ class _Progress:
         self.target.merge_array(targets, prev)
         self.residual.merge_array(targets - predictions, prev)
 
+    def add_beta_batch(self, residuals: np.ndarray, controls: np.ndarray) -> None:
+        m = int(residuals.size)
+        if m == 0:
+            return
+        mu_r = float(residuals.mean())
+        mu_c = float(controls.mean())
+        dr = residuals - mu_r
+        dc = controls - mu_c
+        batch_cov = float((dr * dc).sum())
+        batch_var = float((dc * dc).sum())
+        prev = self.beta_count
+        if prev == 0:
+            self.beta_count = m
+            self.res_mean = mu_r
+            self.ctrl_mean = mu_c
+            self.cov_sum = batch_cov
+            self.ctrl_var_sum = batch_var
+            return
+        total = prev + m
+        delta_r = mu_r - self.res_mean
+        delta_c = mu_c - self.ctrl_mean
+        self.res_mean += delta_r * (m / total)
+        self.ctrl_mean += delta_c * (m / total)
+        scale = prev * m / total
+        self.cov_sum += batch_cov + delta_r * delta_c * scale
+        self.ctrl_var_sum += batch_var + delta_c * delta_c * scale
+        self.beta_count = total
+
     def summary(self) -> JSONObject:
         ev = explained_variance_from_moments(self.target.centered_sq, self.residual.centered_sq, self.count)
-        return {"critic_count": self.count, "critic_explained_variance": ev}
+        optimal_beta: float | None = None
+        if self.beta_count >= _OPTIMAL_BETA_MIN_SAMPLES and self.ctrl_var_sum > _OPTIMAL_BETA_MIN_VAR * self.beta_count:
+            optimal_beta = min(max(self.cov_sum / self.ctrl_var_sum, 0.0), 1.0)
+        return {
+            "critic_count": self.count,
+            "critic_explained_variance": ev,
+            "optimal_beta": optimal_beta,
+        }
 
 
 class CreditDiagnostics:
@@ -121,13 +163,15 @@ class CreditDiagnostics:
         if data is None or not data.credit:
             return
         n = len(data.credit)
+        vals = np.asarray(values, dtype=np.float64)
         self.add_arrays(
-            values=np.asarray(values, dtype=np.float64),
+            values=vals,
             advantages=np.asarray(advantages, dtype=np.float64),
             scores=np.fromiter((step.score_before for step in data.credit), dtype=np.float64, count=n),
             in_combat=np.fromiter((step.in_combat for step in data.credit), dtype=np.bool_, count=n),
             choices=np.asarray(episode.choices, dtype=np.bool_),
             targets=data.terminal_y,
+            control_variate=np.full(n, data.mean_other_y - float(vals[0]), dtype=np.float64),
         )
 
     def add_arrays(
@@ -139,6 +183,7 @@ class CreditDiagnostics:
         in_combat: NDArray[np.bool_],
         choices: NDArray[np.bool_],
         targets: NDArray[np.floating] | float,
+        control_variate: NDArray[np.floating] | None = None,
     ) -> None:
         n = int(values.size)
         if n == 0:
@@ -150,14 +195,20 @@ class CreditDiagnostics:
             if isinstance(targets, (int, float))
             else np.asarray(targets, dtype=np.float64)
         )
+        ctrl_arr = np.asarray(control_variate, dtype=np.float64) if control_variate is not None else None
+        between = ~in_combat
+        between_choices = between & choices
         buckets = np.searchsorted(_PROGRESS_EDGES, scores, side="right")
         for idx, bucket in enumerate(self._progress):
             mask = buckets == idx
             if bool(mask.any()):
                 bucket.add_batch(target_arr[mask], vals[mask])
+                if ctrl_arr is not None:
+                    beta_mask = mask & between_choices
+                    if bool(beta_mask.any()):
+                        bucket.add_beta_batch(target_arr[beta_mask] - vals[beta_mask], ctrl_arr[beta_mask])
         if bool(in_combat.any()):
             self._combat.add_batch(vals[in_combat], target_arr[in_combat], choices[in_combat], advs[in_combat])
-        between = ~in_combat
         if bool(between.any()):
             self._between.add_batch(vals[between], target_arr[between], choices[between], advs[between])
 

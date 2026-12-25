@@ -32,8 +32,7 @@ adaptiveEntropy:
   betweenCombatTarget: 0.35
 
 criticLambda: 0.985
-combatLambda: 0.95
-betaTargetEv: 0.45
+combatLambda: 0.985
 
 differenceGradCap: 0.2
 differenceMinColdStartRounds: 128

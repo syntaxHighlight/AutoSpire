@@ -15,7 +15,8 @@ def test_initial_state() -> None:
     assert state.diff_cos_ema is None
     assert state.diff_conflict_ema is None
     assert state.diff_anneal_triggered_round is None
-    assert state.progress_ev_ema == (0.0, 0.0, 0.0, 0.0)
+    assert state.progress_beta_ema == (1.0, 1.0, 1.0, 1.0)
+    assert state.progress_betas() == (1.0, 1.0, 1.0, 1.0)
     assert state.critic_ev_ema == 0.0
     assert state.critic_ev_peak == 0.0
 
@@ -57,15 +58,12 @@ def test_effective_difference_grad_cap_modes_and_annealing() -> None:
 
 
 def test_progress_betas() -> None:
-    state = AdaptiveScheduleState(progress_ev_ema=(-0.25, 0.0, 0.325, 0.90))
-    assert state.progress_betas(target_ev=0.0) == (0.0, 0.0, 0.0, 0.0)
-    assert state.progress_betas(target_ev=-1.0) == (0.0, 0.0, 0.0, 0.0)
-
-    betas = state.progress_betas(target_ev=0.65)
-    assert betas[0] == pytest.approx(1.0)
-    assert betas[1] == pytest.approx(1.0)
-    assert betas[2] == pytest.approx(0.5)
-    assert betas[3] == pytest.approx(0.0)
+    state = AdaptiveScheduleState(progress_beta_ema=(0.95, 0.80, 0.45, 0.10))
+    assert state.progress_betas() == pytest.approx((0.95, 0.80, 0.45, 0.10))
+    with pytest.raises(ValueError, match="progress_beta_ema"):
+        AdaptiveScheduleState(progress_beta_ema=(-0.1, 0.5, 0.5, 0.5))
+    with pytest.raises(ValueError, match="progress_beta_ema"):
+        AdaptiveScheduleState(progress_beta_ema=(1.1, 0.5, 0.5, 0.5))
 
 
 def test_effective_critic_lambda() -> None:
@@ -85,7 +83,7 @@ def test_update_ema_and_non_finite_handling() -> None:
         diff_grad_cos=math.nan,
         diff_grad_conflict=math.inf,
         critic_ev=-math.inf,
-        progress_evs=[math.nan, None, math.inf, -math.inf],
+        progress_betas=[math.nan, None, math.inf, -math.inf],
     )
     assert s_nan == s0
 
@@ -95,14 +93,14 @@ def test_update_ema_and_non_finite_handling() -> None:
         diff_grad_cos=0.20,
         diff_grad_conflict=0.10,
         critic_ev=0.50,
-        progress_evs=[0.40, None, -0.20, 1.0],
+        progress_betas=[0.40, None, -0.20, 1.5],
         ema_decay=0.90,
     )
     assert s1.diff_cos_ema == pytest.approx(0.20)
     assert s1.diff_conflict_ema == pytest.approx(0.10)
     assert s1.critic_ev_ema == pytest.approx(0.05)
     assert s1.critic_ev_peak == pytest.approx(0.05)
-    assert s1.progress_ev_ema == pytest.approx((0.04, 0.0, -0.02, 0.10))
+    assert s1.progress_beta_ema == pytest.approx((0.94, 1.0, 0.90, 1.0))
 
     # Subsequent finite sample uses EMA; critic_ev_peak is monotonic
     s2 = s1.update(
@@ -110,17 +108,17 @@ def test_update_ema_and_non_finite_handling() -> None:
         diff_grad_cos=0.0,
         diff_grad_conflict=0.50,
         critic_ev=-0.50,
-        progress_evs=[None, 0.50, None, 0.0],
+        progress_betas=[None, 0.50, None, 0.0],
         ema_decay=0.90,
     )
     assert s2.diff_cos_ema == pytest.approx(0.18)
     assert s2.diff_conflict_ema == pytest.approx(0.14)
     assert s2.critic_ev_ema == pytest.approx(0.90 * 0.05 + 0.10 * (-0.50))
     assert s2.critic_ev_peak == pytest.approx(0.05)
-    assert s2.progress_ev_ema == pytest.approx((0.04, 0.05, -0.02, 0.09))
+    assert s2.progress_beta_ema == pytest.approx((0.94, 0.95, 0.90, 0.90))
 
-    with pytest.raises(ValueError, match="progress_evs must have length 4"):
-        s2.update(3, progress_evs=[0.1, 0.2])
+    with pytest.raises(ValueError, match="progress_betas must have length 4"):
+        s2.update(3, progress_betas=[0.1, 0.2])
 
 
 def test_update_anneal_trigger_conditions() -> None:
@@ -155,7 +153,7 @@ def test_json_roundtrip_and_validation() -> None:
         diff_cos_ema=0.012,
         diff_conflict_ema=0.31,
         diff_anneal_triggered_round=128,
-        progress_ev_ema=(0.1, 0.2, 0.3, 0.4),
+        progress_beta_ema=(0.9, 0.7, 0.4, 0.2),
         critic_ev_ema=0.42,
         critic_ev_peak=0.55,
     )
@@ -176,8 +174,11 @@ def test_json_roundtrip_and_validation() -> None:
     with pytest.raises(ValueError, match="diffAnnealTriggeredRound"):
         AdaptiveScheduleState.from_json({**encoded, "diffAnnealTriggeredRound": -1})
 
-    with pytest.raises(ValueError, match="progressEvEma"):
-        AdaptiveScheduleState.from_json({**encoded, "progressEvEma": [0.1, 0.2, 0.3]})
+    with pytest.raises(ValueError, match="progressBetaEma"):
+        AdaptiveScheduleState.from_json({**encoded, "progressBetaEma": [0.1, 0.2, 0.3]})
+
+    with pytest.raises(ValueError, match="progress_beta_ema"):
+        AdaptiveScheduleState.from_json({**encoded, "progressBetaEma": [0.1, 0.2, 0.3, 1.5]})
 
     with pytest.raises(ValueError, match="critic_ev_peak"):
         AdaptiveScheduleState.from_json({**encoded, "criticEvPeak": -0.1})
