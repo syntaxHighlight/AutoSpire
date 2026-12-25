@@ -35,20 +35,20 @@
   --backdrop: rgba(2, 6, 12, 0.64);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
-  --c-run-0: rgb(56, 189, 248);
-  --c-run-1: rgb(245, 166, 61);
-  --c-run-2: rgb(74, 210, 124);
-  --c-run-3: rgb(248, 125, 124);
-  --c-run-4: rgb(187, 148, 244);
-  --c-run-5: rgb(32, 206, 194);
-  --c-run-6: rgb(236, 134, 194);
-  --c-run-7: rgb(186, 192, 82);
-  --c-char-ironclad: rgb(248, 126, 119);
-  --c-char-silent: rgb(74, 210, 124);
-  --c-char-defect: rgb(56, 189, 248);
-  --c-char-regent: rgb(245, 176, 65);
-  --c-char-necrobinder: rgb(187, 148, 244);
-  --c-char-fool: rgb(32, 206, 194);
+  --c-run-0: rgb(60, 188, 244); /* L0.75 C0.135 H232 */
+  --c-run-1: rgb(226, 158, 63); /* L0.75 C0.135 H72 */
+  --c-run-2: rgb(109, 197, 124); /* L0.75 C0.135 H148 */
+  --c-run-3: rgb(248, 137, 135); /* L0.75 C0.135 H22 */
+  --c-run-4: rgb(185, 154, 248); /* L0.75 C0.135 H298 */
+  --c-run-5: rgb(0, 201, 187); /* L0.75 C0.135 H186 */
+  --c-run-6: rgb(232, 138, 198); /* L0.75 C0.135 H342 */
+  --c-run-7: rgb(182, 180, 65); /* L0.75 C0.135 H108 */
+  --c-char-ironclad: rgb(248, 137, 132); /* L0.75 C0.135 H24 */
+  --c-char-silent: rgb(109, 197, 124); /* L0.75 C0.135 H148 */
+  --c-char-defect: rgb(60, 188, 244); /* L0.75 C0.135 H232 */
+  --c-char-regent: rgb(224, 160, 61); /* L0.75 C0.135 H74 */
+  --c-char-necrobinder: rgb(185, 154, 248); /* L0.75 C0.135 H298 */
+  --c-char-fool: rgb(0, 201, 187); /* L0.75 C0.135 H186 */
   --sidebar-w: 288px;
   --chart-h: 250px;
   --radius-sm: 6px;
@@ -83,20 +83,20 @@
   --backdrop: rgba(15, 23, 42, 0.36);
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
   --shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
-  --c-run-0: rgb(2, 132, 199);
-  --c-run-1: rgb(194, 110, 8);
-  --c-run-2: rgb(21, 128, 61);
-  --c-run-3: rgb(196, 54, 58);
-  --c-run-4: rgb(124, 77, 186);
-  --c-run-5: rgb(13, 136, 128);
-  --c-run-6: rgb(176, 62, 130);
-  --c-run-7: rgb(116, 124, 0);
-  --c-char-ironclad: rgb(196, 54, 58);
-  --c-char-silent: rgb(21, 128, 61);
-  --c-char-defect: rgb(2, 132, 199);
-  --c-char-regent: rgb(180, 108, 6);
-  --c-char-necrobinder: rgb(124, 77, 186);
-  --c-char-fool: rgb(13, 136, 128);
+  --c-run-0: rgb(0, 122, 177); /* L0.54 C0.14 H232 */
+  --c-run-1: rgb(159, 93, 0); /* L0.54 C0.14 H72 */
+  --c-run-2: rgb(33, 132, 60); /* L0.54 C0.14 H148 */
+  --c-run-3: rgb(177, 70, 72); /* L0.54 C0.14 H22 */
+  --c-run-4: rgb(122, 89, 180); /* L0.54 C0.14 H298 */
+  --c-run-5: rgb(0, 135, 123); /* L0.54 C0.14 H186 */
+  --c-run-6: rgb(163, 73, 133); /* L0.54 C0.14 H342 */
+  --c-run-7: rgb(120, 115, 0); /* L0.54 C0.14 H108 */
+  --c-char-ironclad: rgb(178, 71, 69); /* L0.54 C0.14 H24 */
+  --c-char-silent: rgb(33, 132, 60); /* L0.54 C0.14 H148 */
+  --c-char-defect: rgb(0, 122, 177); /* L0.54 C0.14 H232 */
+  --c-char-regent: rgb(157, 95, 0); /* L0.54 C0.14 H74 */
+  --c-char-necrobinder: rgb(122, 89, 180); /* L0.54 C0.14 H298 */
+  --c-char-fool: rgb(0, 135, 123); /* L0.54 C0.14 H186 */
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body {
@@ -2684,7 +2684,7 @@ function mountModelGraph(graph) {
     const p = pos.get(node.idx);
     const title = modelNodeTitle(node.name);
     const typeLabel = modelTypeTitle(node.kind);
-    const sub = [node.paramCount ? `${node.paramCount} 参数` : '', node.paramShare].filter(Boolean).join(' · ') || `${node.inputs.length} 入 → ${node.outputs.length} 出`;
+    const sub = [node.paramCount ? `${node.paramCount} 参数` : '', node.paramShare].filter(Boolean).join(' · ') || `${node.inputs.length} 输入 · ${node.outputs.length} 输出`;
     const sharePct = parseFloat(String(node.paramShare || '').replace('%', ''));
     const barHtml = Number.isFinite(sharePct) && sharePct > 0
       ? `<div class="model-node-bar"><div class="model-node-bar-fill" style="width:${Math.max(4, Math.min(100, sharePct)).toFixed(1)}%"></div></div>`
