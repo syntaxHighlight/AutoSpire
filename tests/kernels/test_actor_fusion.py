@@ -66,8 +66,10 @@ def test_swiglu_l4_production_tiles() -> None:
 def test_grouped_linear_l4_actor_tiles(rows: int, down_k: int) -> None:
     from kernels._triton_cuda import _grouped_linear_config
 
-    assert _grouped_linear_config(rows, 256, 1344) == (64, 128, 32)
-    assert _grouped_linear_config(rows, 672, 256) == (64, 64, down_k)
+    assert _grouped_linear_config(rows, 256, 1344, sm_major=8) == (64, 128, 32, 4, 2)
+    assert _grouped_linear_config(rows, 672, 256, sm_major=8) == (64, 64, down_k, 4, 2)
+    assert _grouped_linear_config(rows, 512, 2560, sm_major=12) == (64, 128, 64, 4, 3)
+    assert _grouped_linear_config(rows, 1280, 512, sm_major=12) == (64, 128, 64, 4, 3)
 
 
 @_CUDA
