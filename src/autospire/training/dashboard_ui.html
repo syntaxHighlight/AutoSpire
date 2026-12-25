@@ -241,19 +241,14 @@ html, body {
 .compare-clear:hover { background: var(--accent-soft); text-decoration: underline; }
 
 .run-list {
-  flex: 0 1 auto;
-  min-height: 74px;
-  max-height: 44%;
+  flex: 1 1 0;
+  min-height: 96px;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 4px 10px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-.sidebar.manual-cfg-h .run-list {
-  flex: 1 1 0;
-  max-height: none;
 }
 .run-item {
   position: relative;
@@ -425,8 +420,9 @@ html, body {
 .cfg-resizer:hover::after, .cfg-resizer.dragging::after { background: var(--accent); opacity: 1; }
 
 .cfg-panel {
-  flex: 1 1 auto;
-  min-height: 120px;
+  flex: 0 1 auto;
+  min-height: 88px;
+  max-height: 70%;
   padding: 6px 12px 12px;
   overflow-y: auto;
   background: var(--bg-elev);
