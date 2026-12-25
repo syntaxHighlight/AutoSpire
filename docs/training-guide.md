@@ -8,11 +8,12 @@
 
 ## 硬件档位对比
 
-默认入口 [`configs/autospire.yaml`](../configs/autospire.yaml) 指向 Colab G4 V2 主力档位（`scene-l12-d384-v2.yaml` + `rloo-48x4-g4-v2.yaml`）。所有训练配置均继承 [`configs/training/base.yaml`](../configs/training/base.yaml)（`groupSize: 4`、`rolloutBatchSize: 64`、六角色 `Ironclad / Silent / Defect / Regent / Necrobinder / Fool`、WSD `constant` 学习率 + 32 步预热、每 128 轮 256 种子贪心评估）。
+默认入口 [`configs/autospire.yaml`](../configs/autospire.yaml) 指向 Colab G4 V2 高吞吐主力档位（`scene-l8-d384-v2.yaml` + `rloo-64x4-g4-v2.yaml`）。所有训练配置均继承 [`configs/training/base.yaml`](../configs/training/base.yaml)（`groupSize: 4`、`rolloutBatchSize: 64`、六角色 `Ironclad / Silent / Defect / Regent / Necrobinder / Fool`、WSD `constant` 学习率 + 32 步预热、每 128 轮 256 种子贪心评估）。
 
 | 硬件档位 | 模型配置 | 架构（层 / 宽 / 头 / MoE 层） | MoE 宽（共享 / 专家） | 训练配置 | 轮数 | 每轮局数（组×局） | `ppoEpochs` | 并发 / 工作量上限 | 基础学习率 / Critic 倍率 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Colab G4 / H100 主力**（默认） | [`scene-l12-d384-v2.yaml`](../configs/models/scene-l12-d384-v2.yaml) | `[A-L] \| M` · `384` · `6` 头（每头 64）· 全 12 层 `[A-L]` | `384` / `640` | [`rloo-48x4-g4-v2.yaml`](../configs/training/rloo-48x4-g4-v2.yaml) | `4096` | `192`（`48×4`） | `1` | `192` / `131072` | `0.00055` / `2.5` |
+| **Colab G4 高吞吐主力**（默认） | [`scene-l8-d384-v2.yaml`](../configs/models/scene-l8-d384-v2.yaml) | `[A-H] \| I` · `384` · `6` 头（每头 64）· 全 8 层 `[A-H]` | `384` / `640` | [`rloo-64x4-g4-v2.yaml`](../configs/training/rloo-64x4-g4-v2.yaml) | `4096` | `256`（`64×4`） | `1` | `256` / `131072` | `0.00060` / `2.5` |
+| **Colab G4 / H100 深层版** | [`scene-l12-d384-v2.yaml`](../configs/models/scene-l12-d384-v2.yaml) | `[A-L] \| M` · `384` · `6` 头（每头 64）· 全 12 层 `[A-L]` | `384` / `640` | [`rloo-48x4-g4-v2.yaml`](../configs/training/rloo-48x4-g4-v2.yaml) | `4096` | `192`（`48×4`） | `1` | `192` / `131072` | `0.00055` / `2.5` |
 | **RTX PRO 6000 / H100 大宽版** | [`scene-l12-d512-v2.yaml`](../configs/models/scene-l12-d512-v2.yaml) | `[A-L] \| M` · `512` · `8` 头（每头 64）· 全 12 层 `[A-L]` | `384` / `896` | [`rloo-64x4-pro6000.yaml`](../configs/training/rloo-64x4-pro6000.yaml) | `2560` | `256`（`64×4`） | `1` | `192` / `131072` | `0.00060` / `2.5` |
 
 > **说明**：V2 架构统一使用 `precision: bfloat16`、全层角色 MoE（Actor 12 层 + Critic 4 层）、无偏置 SwiGLU FFN、每头 QK-Norm、双路离散/数值实体编码与实体 SwiGLU、`noncombatMapDepth: 5`、`logitSoftcap: 15.0` 以及 4 层特权 3 头 Critic（`readoutLayers: 1`）。

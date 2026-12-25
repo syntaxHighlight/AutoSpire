@@ -154,17 +154,17 @@ def test_read_config_reports_invalid_yaml_with_its_path(tmp_path: Path, contents
         read_config(path)
 
 
-def test_project_model_is_l12_d384_v2_with_six_character_experts() -> None:
+def test_project_model_is_l8_d384_v2_with_six_character_experts() -> None:
     path = preset_paths(_CONFIGS / "autospire.yaml", model=None)["model"]
-    assert path.name == "scene-l12-d384-v2.yaml"
+    assert path.name == "scene-l8-d384-v2.yaml"
     model_fields = read_config(path)
     model = ModelConfig.from_json(model_fields)
     assert (model.width, model.heads) == (384, 6)
     assert model.precision == "bfloat16"
     assert model.critic.layers == 4
     assert model.critic.readout_layers == 1
-    assert model.actor_scene_layers == "ABCDEFGHIJKL"
-    assert model.successor_scene_layers == "M"
+    assert model.actor_scene_layers == "ABCDEFGH"
+    assert model.successor_scene_layers == "I"
     assert model.logit_softcap == 15.0
     assert model.noncombat_map_depth == 5
     expected_model = {
@@ -172,7 +172,7 @@ def test_project_model_is_l12_d384_v2_with_six_character_experts() -> None:
         "sceneLayers": f"{model.actor_scene_layers} | {model.successor_scene_layers}",
     }
     assert model.character_experts is not None
-    assert model.character_experts.layers == "ABCDEFGHIJKL"
+    assert model.character_experts.layers == "ABCDEFGH"
     assert (model.character_experts.shared_width, model.character_experts.expert_width) == (384, 640)
     assert model.character_experts.characters == _ALL_CHARACTERS
     expected_model["characterExperts"] = model.character_experts.to_json()
@@ -377,8 +377,8 @@ def test_training_defaults_to_moonlight_muon() -> None:
 
 def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> None:
     paths = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
-    assert paths["model"].name == "scene-l12-d384-v2.yaml"
-    assert paths["training"].name == "rloo-48x4-g4-v2.yaml"
+    assert paths["model"].name == "scene-l8-d384-v2.yaml"
+    assert paths["training"].name == "rloo-64x4-g4-v2.yaml"
     fields = read_config(paths["training"])
     config = TrainingConfig.from_json(fields)
     assert config.rollout_characters == _ALL_CHARACTERS
@@ -387,12 +387,12 @@ def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> Non
     assert config.evaluation.greedy is True
     assert len(config.evaluation.seeds) == 256
     assert config.rounds == 4096
-    assert config.groups_per_round == 48 and config.group_size == 4
-    assert config.rollout.concurrency == 192
+    assert config.groups_per_round == 64 and config.group_size == 4
+    assert config.rollout.concurrency == 256
     assert config.rollout.batch_size == 64
     assert config.rollout.work_limit == 131_072
     assert config.rloo_options.ppo_epochs == 1
-    assert config.optimizer.learning_rate == pytest.approx(0.00055)
+    assert config.optimizer.learning_rate == pytest.approx(0.0006)
     assert config.optimizer.critic_learning_rate_multiplier == pytest.approx(2.5)
     assert config.optimizer.learning_rate_schedule == "constant"
     assert config.optimizer.warmup_updates == 32
@@ -536,16 +536,19 @@ def test_model_config_validates_and_round_trips_character_experts() -> None:
 
 def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
     expected_models = [
+        "scene-l8-d384-v2.yaml",
         "scene-l12-d384-v2.yaml",
         "scene-l12-d512-v2.yaml",
     ]
     expected_all_trainings = [
         "base.yaml",
         "rloo-48x4-g4-v2.yaml",
+        "rloo-64x4-g4-v2.yaml",
         "rloo-64x4-pro6000.yaml",
     ]
     expected_trainings = [
         "rloo-48x4-g4-v2.yaml",
+        "rloo-64x4-g4-v2.yaml",
         "rloo-64x4-pro6000.yaml",
     ]
     assert sorted(p.name for p in (_CONFIGS / "models").glob("*.yaml")) == sorted(expected_models)
@@ -553,8 +556,8 @@ def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
     assert sorted(p.name for p in (_CONFIGS / "training").glob("rloo-*.yaml")) == sorted(expected_trainings)
 
     defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
-    assert defaults["model"].name == "scene-l12-d384-v2.yaml"
-    assert defaults["training"].name == "rloo-48x4-g4-v2.yaml"
+    assert defaults["model"].name == "scene-l8-d384-v2.yaml"
+    assert defaults["training"].name == "rloo-64x4-g4-v2.yaml"
     ModelConfig.from_json(read_config(defaults["model"]))
     TrainingConfig.from_json(read_config(defaults["training"]))
 
@@ -564,9 +567,9 @@ def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
     for name in expected_trainings:
         parsed_trainings[name] = TrainingConfig.from_json(read_config(_CONFIGS / "training" / name))
 
-    g4_v2 = parsed_trainings["rloo-48x4-g4-v2.yaml"]
+    g4_v2 = parsed_trainings["rloo-64x4-g4-v2.yaml"]
     assert g4_v2.rloo_options.ppo_epochs == 1
-    assert g4_v2.optimizer.learning_rate == pytest.approx(0.00055)
+    assert g4_v2.optimizer.learning_rate == pytest.approx(0.0006)
 
 
 def test_training_config_auto_rollout_concurrency_and_ppo_epochs() -> None:

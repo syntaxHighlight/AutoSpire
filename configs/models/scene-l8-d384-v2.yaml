@@ -1,0 +1,16 @@
+# 六角色共用场景 Transformer V2 架构（高吞吐主力版 L8-D384 全 MoE + 无偏置 SwiGLU + QK-Norm）
+width: 384              # 公共场景的特征宽度
+heads: 6                # 场景注意力头数（每头宽度 64，匹配 Triton SceneAttention BLOCK_D=64）
+sceneLayers: "[A-H] | I" # 左侧 8 层独立策略主干，独立的 I 块用于动作条件化后继预测
+precision: bfloat16     # 统一两层混合精度：FP32 状态/Loss/Head + BF16 激活与计算
+characterExperts:       # 全 8 层 Actor + 4 层 Critic FFN 均走 384 共享 + 640 角色专家（H=1024）
+  layers: "[A-H]"
+  sharedWidth: 384
+  expertWidth: 640
+  characters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
+noncombatMapDepth: 5    # 非战斗场景（商店/篝火/奖励/事件）保留的前方可达地图跳数，0 表示隐藏
+logitSoftcap: 15.0      # 动作打分软截断 C*tanh(z/C)，防止策略过度尖锐坍缩
+
+critic:
+  layers: 4
+  readoutLayers: 1
