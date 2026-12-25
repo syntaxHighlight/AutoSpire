@@ -920,6 +920,58 @@ html, body {
   box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-sm);
 }
 .model-node-type { font-size: 10px; font-weight: 700; color: var(--node-accent); letter-spacing: 0.15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-node-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.node-expand-btn {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0 5px;
+  line-height: 16px;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+.node-expand-btn:hover { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+.model-group {
+  position: absolute;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-inset);
+  border-radius: 11px;
+  pointer-events: none;
+}
+.model-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px 0;
+  pointer-events: auto;
+}
+.model-group-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-group-collapse {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+.model-group-collapse:hover { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+.model-insp-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .model-node-name { font-size: 12px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-node-sub { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-io-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
@@ -2449,17 +2501,25 @@ async function loadSidebarCheckpoints(force = false) {
   }
 }
 
-function layoutModelGraph(doc) {
+function layoutModelGraph(doc, expandedNames = null) {
   const mod = (Array.isArray(doc?.modules) && doc.modules[0]) || (Array.isArray(doc?.graphs) && doc.graphs[0]) || {};
   const rawNodes = Array.isArray(mod.nodes) ? mod.nodes : [];
+  const expanded = expandedNames && typeof expandedNames.has === 'function'
+    ? expandedNames
+    : new Set(Array.isArray(expandedNames) ? expandedNames : []);
   const producerByTensor = new Map();
-  const nodes = rawNodes.map((n, idx) => {
+  const nodes = [];
+  const groups = [];
+
+  const pushNode = (n, extra = {}) => {
+    const idx = nodes.length;
     const inputs = (Array.isArray(n.inputs) ? n.inputs : []).map(i => i?.name || '').filter(Boolean);
     const outputs = (Array.isArray(n.outputs) ? n.outputs : []).map(o => o?.name || '').filter(Boolean);
     const attrs = Array.isArray(n.attributes) ? n.attributes : [];
     const attrMap = Object.fromEntries(attrs.map(a => [a.name, a.value]));
     for (const out of outputs) producerByTensor.set(out, idx);
-    return {
+    const subnodes = Array.isArray(n.subnodes) ? n.subnodes : [];
+    nodes.push({
       idx,
       name: n.name || `Node ${idx}`,
       kind: (n.type && n.type.name) || 'Module',
@@ -2468,9 +2528,37 @@ function layoutModelGraph(doc) {
       attributes: attrs,
       paramCount: attrMap.parameter_count || '',
       paramShare: attrMap.parameter_share || '',
+      hasSubnodes: subnodes.length > 0,
+      groupId: extra.groupId || null,
+      parentName: extra.parentName || null,
+      parentKind: extra.parentKind || null,
       depth: 0,
-    };
-  });
+    });
+    return idx;
+  };
+
+  for (const n of rawNodes) {
+    const subnodes = Array.isArray(n.subnodes) ? n.subnodes : [];
+    if (subnodes.length > 0 && expanded.has(n.name)) {
+      const groupId = `group:${n.name}`;
+      const memberIndices = [];
+      for (const sub of subnodes) {
+        memberIndices.push(pushNode(sub, {
+          groupId,
+          parentName: n.name,
+          parentKind: (n.type && n.type.name) || 'Module',
+        }));
+      }
+      groups.push({
+        id: groupId,
+        name: n.name,
+        kind: (n.type && n.type.name) || 'Module',
+        memberIndices,
+      });
+    } else {
+      pushNode(n);
+    }
+  }
 
   const edgeSet = new Set();
   const edges = [];
@@ -2501,6 +2589,9 @@ function layoutModelGraph(doc) {
     if (!layers[node.depth]) layers[node.depth] = [];
     layers[node.depth].push(node);
   }
+  const expandableNames = rawNodes
+    .filter(n => Array.isArray(n.subnodes) && n.subnodes.length > 0)
+    .map(n => n.name);
   return {
     metadata: Array.isArray(doc?.metadata) ? doc.metadata : [],
     inputs: (Array.isArray(mod.inputs) ? mod.inputs : []).map(i => i?.name || '').filter(Boolean),
@@ -2508,6 +2599,8 @@ function layoutModelGraph(doc) {
     layers: layers.filter(Boolean),
     nodes,
     edges,
+    groups,
+    expandableNames,
   };
 }
 
@@ -2541,8 +2634,34 @@ function smoothSvgPath(pts) {
 }
 
 let _lastModelPreviewId = '';
+let _modelRawDoc = null;
 let _modelGraphCache = null;
+let _expandedModelNodes = new Set();
 let _selectedModelNode = 0;
+
+function toggleModelNodeExpand(nodeName, focusName = null) {
+  if (!_modelRawDoc) return;
+  if (_expandedModelNodes.has(nodeName)) {
+    _expandedModelNodes.delete(nodeName);
+  } else {
+    _expandedModelNodes.add(nodeName);
+  }
+  _modelGraphCache = layoutModelGraph(_modelRawDoc, _expandedModelNodes);
+  mountModelGraph(_modelGraphCache, { focusName: focusName || nodeName });
+}
+
+function syncModelExpandAllBtn(graph) {
+  const btn = document.getElementById('modelExpandAllBtn');
+  if (!btn) return;
+  const names = graph?.expandableNames || [];
+  if (!names.length) {
+    btn.style.display = 'none';
+    return;
+  }
+  const allOpen = names.every(name => _expandedModelNodes.has(name));
+  btn.style.display = '';
+  btn.textContent = allOpen ? '全部收起' : '展开子结构';
+}
 
 function syncModelHighlights(host, graph) {
   if (!host || !graph) return;
@@ -2590,10 +2709,17 @@ function renderModelInspector(graph) {
     const stacked = text.length > 26;
     return `<div class="attr-row${stacked ? ' stacked' : ''}"><span class="attr-k">${esc(label)}</span><span class="attr-v">${esc(text)}</span></div>`;
   }).join('');
+  const expandTarget = node.hasSubnodes ? node.name : node.parentName;
+  const expandLabel = node.hasSubnodes ? '展开内部' : (node.parentName ? '收起分组' : '');
   insp.innerHTML = `
     <div>
-      <div class="model-node-type">${esc(modelTypeTitle(node.kind))}</div>
-      <div class="section-title" style="margin-top:2px">${esc(modelNodeTitle(node.name))}</div>
+      <div class="model-insp-head">
+        <div style="min-width:0">
+          <div class="model-node-type">${esc(modelTypeTitle(node.kind))}</div>
+          <div class="section-title" style="margin-top:2px">${esc(modelNodeTitle(node.name))}</div>
+        </div>
+        ${expandTarget ? `<button type="button" class="model-group-collapse" id="inspToggleExpandBtn">${esc(expandLabel)}</button>` : ''}
+      </div>
       ${(node.paramCount || node.paramShare) ? `
         <div class="model-insp-meta">
           <span>${esc(node.paramCount ? `${node.paramCount} 参数` : '')}</span>
@@ -2609,23 +2735,37 @@ function renderModelInspector(graph) {
       <div class="attr-list">${attrRowsHtml}</div>
     </div>` : ''}
   `;
+  const inspBtn = insp.querySelector('#inspToggleExpandBtn');
+  if (inspBtn && expandTarget) {
+    inspBtn.addEventListener('click', () => toggleModelNodeExpand(expandTarget));
+  }
 }
 
-function mountModelGraph(graph) {
+function mountModelGraph(graph, { focusName = null } = {}) {
   const host = document.getElementById('modelGraphHost');
   if (!host) return;
   host.classList.remove('empty');
-  const nodeW = 192, nodeH = 64, gapX = 24, gapY = 42;
+  syncModelExpandAllBtn(graph);
+  const nodeW = 196, nodeH = 64, gapX = 24, gapY = 42;
   const pos = new Map();
   let canvasW = 480, canvasH = 140;
   let paths = '';
 
   if (typeof window.dagre !== 'undefined' && window.dagre && window.dagre.graphlib) {
-    const g = new window.dagre.graphlib.Graph();
-    g.setGraph({ rankdir: 'TB', nodesep: gapX, ranksep: gapY, marginx: 18, marginy: 16 });
+    const useCompound = Array.isArray(graph.groups) && graph.groups.length > 0;
+    const g = new window.dagre.graphlib.Graph({ compound: useCompound });
+    g.setGraph({ rankdir: 'TB', nodesep: gapX, ranksep: gapY, marginx: 24, marginy: 28 });
     g.setDefaultEdgeLabel(() => ({}));
     for (const node of graph.nodes) {
       g.setNode(String(node.idx), { width: nodeW, height: nodeH });
+    }
+    if (useCompound) {
+      for (const grp of graph.groups) {
+        g.setNode(grp.id, { label: grp.name, clusterLabelPos: 'top' });
+        for (const mIdx of grp.memberIndices) {
+          g.setParent(String(mIdx), grp.id);
+        }
+      }
     }
     for (const e of graph.edges) {
       g.setEdge(String(e.from), String(e.to));
@@ -2648,12 +2788,12 @@ function mountModelGraph(graph) {
     }).join('');
   } else {
     const maxCols = Math.max(1, ...graph.layers.map(l => l.length));
-    canvasW = Math.max(480, maxCols * nodeW + (maxCols - 1) * gapX);
-    canvasH = Math.max(140, graph.layers.length * nodeH + Math.max(0, graph.layers.length - 1) * gapY);
+    canvasW = Math.max(480, maxCols * nodeW + (maxCols - 1) * gapX + 48);
+    canvasH = Math.max(140, graph.layers.length * nodeH + Math.max(0, graph.layers.length - 1) * gapY + 48);
     graph.layers.forEach((layer, rowIdx) => {
       const rowW = layer.length * nodeW + (layer.length - 1) * gapX;
       const startX = (canvasW - rowW) / 2;
-      const y = rowIdx * (nodeH + gapY);
+      const y = 24 + rowIdx * (nodeH + gapY);
       layer.forEach((node, colIdx) => {
         pos.set(node.idx, { x: startX + colIdx * (nodeW + gapX), y });
       });
@@ -2669,17 +2809,67 @@ function mountModelGraph(graph) {
     }).join('');
   }
 
-  const defaultIdx = graph.nodes.findIndex(n => n.kind.includes('Scene Transformer'));
-  _selectedModelNode = defaultIdx >= 0 ? defaultIdx : 0;
+  // Compute framed group boxes from laid-out member coordinates and keep them within canvas bounds.
+  const groupBoxes = [];
+  let minShiftX = 0, minShiftY = 0;
+  for (const grp of (graph.groups || [])) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const mIdx of grp.memberIndices) {
+      const p = pos.get(mIdx);
+      if (!p) continue;
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x + nodeW);
+      maxY = Math.max(maxY, p.y + nodeH);
+    }
+    if (!Number.isFinite(minX)) continue;
+    const x = minX - 12, y = minY - 30, w = (maxX - minX) + 24, h = (maxY - minY) + 42;
+    if (x < 6) minShiftX = Math.max(minShiftX, 6 - x);
+    if (y < 6) minShiftY = Math.max(minShiftY, 6 - y);
+    groupBoxes.push({ ...grp, x, y, w, h });
+  }
+  if (minShiftX > 0 || minShiftY > 0) {
+    for (const p of pos.values()) { p.x += minShiftX; p.y += minShiftY; }
+    for (const gb of groupBoxes) { gb.x += minShiftX; gb.y += minShiftY; }
+    canvasW += Math.ceil(minShiftX);
+    canvasH += Math.ceil(minShiftY);
+    paths = paths.replace(/([MQL])\s*([\d.-]+)\s+([\d.-]+)/g, (_, cmd, x, y) =>
+      `${cmd} ${(parseFloat(x) + minShiftX).toFixed(1)} ${(parseFloat(y) + minShiftY).toFixed(1)}`
+    ).replace(/,\s*([\d.-]+)\s+([\d.-]+)/g, (_, x, y) =>
+      `, ${(parseFloat(x) + minShiftX).toFixed(1)} ${(parseFloat(y) + minShiftY).toFixed(1)}`
+    );
+  }
+  for (const gb of groupBoxes) {
+    canvasW = Math.max(canvasW, Math.ceil(gb.x + gb.w + 8));
+    canvasH = Math.max(canvasH, Math.ceil(gb.y + gb.h + 8));
+  }
+
+  let nextSelected = -1;
+  if (focusName) {
+    nextSelected = graph.nodes.findIndex(n => n.name === focusName || n.parentName === focusName);
+  }
+  if (nextSelected < 0) {
+    nextSelected = graph.nodes.findIndex(n => n.kind.includes('Scene Transformer'));
+  }
+  _selectedModelNode = nextSelected >= 0 ? nextSelected : 0;
 
   const nodeCategory = (kind) => {
     const k = String(kind || '').toLowerCase();
     if (k.includes('critic')) return 'cat-critic';
     if (k.includes('successor') || k.includes('entity rows')) return 'cat-successor';
     if (k.includes('swiglu') || k.includes('action')) return 'cat-action';
-    if (k.includes('embed') || k.includes('encoder') || k.includes('token')) return 'cat-embed';
+    if (k.includes('embed') || k.includes('encoder') || k.includes('token') || k.includes('film') || k.includes('binding') || k.includes('cross-attention') || k.includes('readout') || k.includes('rmsnorm') || k.includes('linear')) return 'cat-embed';
     return 'cat-scene';
   };
+  const groupsHtml = groupBoxes.map(gb => `
+    <div class="model-group" style="left:${gb.x}px;top:${gb.y}px;width:${gb.w}px;height:${gb.h}px">
+      <div class="model-group-head">
+        <span class="model-group-title">${esc(modelNodeTitle(gb.name))}</span>
+        <button type="button" class="model-group-collapse" data-toggle-expand="${esc(gb.name)}">收起 ▴</button>
+      </div>
+    </div>
+  `).join('');
+
   const nodesHtml = graph.nodes.map((node) => {
     const p = pos.get(node.idx);
     const title = modelNodeTitle(node.name);
@@ -2689,10 +2879,16 @@ function mountModelGraph(graph) {
     const barHtml = Number.isFinite(sharePct) && sharePct > 0
       ? `<div class="model-node-bar"><div class="model-node-bar-fill" style="width:${Math.max(4, Math.min(100, sharePct)).toFixed(1)}%"></div></div>`
       : '';
+    const expandBadge = node.hasSubnodes
+      ? `<span class="node-expand-btn" data-toggle-expand="${esc(node.name)}">展开 ▾</span>`
+      : '';
     return `
-      <button type="button" class="model-node ${nodeCategory(node.kind)}${node.idx === _selectedModelNode ? ' selected' : ''}" data-node-idx="${node.idx}"
+      <button type="button" class="model-node ${nodeCategory(node.parentKind || node.kind)}${node.idx === _selectedModelNode ? ' selected' : ''}" data-node-idx="${node.idx}"
         style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;height:${nodeH}px">
-        <div class="model-node-type">${esc(typeLabel)}</div>
+        <div class="model-node-top">
+          <div class="model-node-type">${esc(typeLabel)}</div>
+          ${expandBadge}
+        </div>
         <div class="model-node-name" title="${esc(title)}">${esc(title)}</div>
         <div class="model-node-sub">${esc(sub)}</div>
         ${barHtml}
@@ -2707,6 +2903,7 @@ function mountModelGraph(graph) {
         ${graph.inputs.length ? `<div class="model-io-row"><span class="ckpt-group-label" style="align-self:center">输入</span>${graph.inputs.map(t => `<span class="model-io-chip" data-dir="in" data-port="${esc(t)}">${esc(modelPortLabel(t))}</span>`).join('')}</div>` : ''}
         <div class="model-dag-fit" id="modelDagFit" style="height:${canvasH}px">
           <div class="model-dag" id="modelDagInner" style="width:${canvasW}px;height:${canvasH}px;transform-origin:top left">
+            ${groupsHtml}
             <svg class="model-svg" width="${canvasW}" height="${canvasH}">
               <defs>
                 <marker id="dagArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)"/></marker>
@@ -2743,6 +2940,13 @@ function mountModelGraph(graph) {
   const onDagResize = () => applyDagScale();
   window.addEventListener('resize', onDagResize);
   window._dagResizeCleanup = () => window.removeEventListener('resize', onDagResize);
+  for (const toggleEl of host.querySelectorAll('[data-toggle-expand]')) {
+    toggleEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const targetName = toggleEl.getAttribute('data-toggle-expand');
+      if (targetName) toggleModelNodeExpand(targetName);
+    });
+  }
   for (const btn of host.querySelectorAll('.model-node')) {
     btn.addEventListener('click', () => {
       _selectedModelNode = parseInt(btn.getAttribute('data-node-idx'), 10) || 0;
@@ -2766,7 +2970,9 @@ function renderModelTab() {
   const previewUrl = `/api/model-preview/${encodeURIComponent(primary.id)}.json`;
   if (_lastModelPreviewId === primary.id && _modelGraphCache && wrap.querySelector('.model-panel')) return;
   _lastModelPreviewId = primary.id;
+  _modelRawDoc = null;
   _modelGraphCache = null;
+  _expandedModelNodes = new Set();
   const ms = formatModelScale(primary.config);
   const metaText = [ms.spec, ms.params].filter(Boolean).join(' · ');
   wrap.innerHTML = `
@@ -2777,12 +2983,24 @@ function renderModelTab() {
           ${metaText ? `<span class="status-pill" style="margin-left:8px">${esc(metaText)}</span>` : ''}
         </div>
         <div class="model-bar-actions">
+          <button type="button" class="btn" id="modelExpandAllBtn" style="display:none">展开子结构</button>
           <a class="btn" id="modelExportBtn" style="display:none" href="${esc(previewUrl)}" download="${esc(primary.id)}-model.json">导出 JSON</a>
         </div>
       </div>
       <div id="modelGraphHost" class="empty">加载中…</div>
     </div>
   `;
+  const expandAllBtn = wrap.querySelector('#modelExpandAllBtn');
+  if (expandAllBtn) {
+    expandAllBtn.addEventListener('click', () => {
+      if (!_modelRawDoc || !_modelGraphCache) return;
+      const names = _modelGraphCache.expandableNames || [];
+      const allOpen = names.every(name => _expandedModelNodes.has(name));
+      _expandedModelNodes = allOpen ? new Set() : new Set(names);
+      _modelGraphCache = layoutModelGraph(_modelRawDoc, _expandedModelNodes);
+      mountModelGraph(_modelGraphCache);
+    });
+  }
   fetch(previewUrl, { redirect: 'manual', credentials: 'same-origin' }).then(async (res) => {
     const host = document.getElementById('modelGraphHost');
     if (!host || _lastModelPreviewId !== primary.id) return;
@@ -2802,7 +3020,8 @@ function renderModelTab() {
     const exportBtn = document.getElementById('modelExportBtn');
     if (exportBtn) exportBtn.style.display = '';
     const doc = await res.json();
-    _modelGraphCache = layoutModelGraph(doc);
+    _modelRawDoc = doc;
+    _modelGraphCache = layoutModelGraph(doc, _expandedModelNodes);
     mountModelGraph(_modelGraphCache);
   }).catch(() => {
     const host = document.getElementById('modelGraphHost');

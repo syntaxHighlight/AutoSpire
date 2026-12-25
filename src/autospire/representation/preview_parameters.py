@@ -26,6 +26,44 @@ _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+_SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("embedding.bag", ("entities.embedding.",)),
+    ("embedding.projection", ("entities.projection.",)),
+    ("embedding.norm", ("entities.normalization.",)),
+    (
+        "scene_encoding.leaf_fold",
+        (
+            "scene_encoder.fold_projection.",
+            "scene_encoder.fold_kind_scale.",
+            "scene_encoder.fold_kind_bias.",
+            "scene_encoder.relation_position",
+        ),
+    ),
+    (
+        "scene_encoding.owner_bind",
+        (
+            "scene_encoder.owner_rel_scale.",
+            "scene_encoder.owner_rel_bias.",
+            "scene_encoder.owner_tag_weight",
+            "scene_encoder.owner_pos_weight",
+        ),
+    ),
+    (
+        "scene_encoding.cold_pool",
+        (
+            "scene_encoder.cold_pool_queries",
+            "scene_encoder.cold_pool_ctx.",
+            "scene_encoder.cold_pool_q.",
+            "scene_encoder.cold_pool_k.",
+            "scene_encoder.cold_pool_v.",
+            "scene_encoder.cold_pool_out.",
+            "scene_encoder.cold_pool_norm.",
+        ),
+    ),
+    ("scene_encoding.output_norm", ("scene_encoder.output_norm.",)),
+)
+
+
 def _group_for_name(name: str) -> str:
     for group, prefixes in _GROUPS:
         if name.startswith(prefixes):
@@ -33,10 +71,17 @@ def _group_for_name(name: str) -> str:
     raise KeyError(f"Unclassified RecipePolicy parameter {name!r}")
 
 
-def parameter_breakdown(
+def _subgroup_for_name(name: str) -> str | None:
+    for subgroup, prefixes in _SUBGROUPS:
+        if name.startswith(prefixes):
+            return subgroup
+    return None
+
+
+def _collect_parameter_counts(
     config: ModelConfig, *, training: bool, vocabulary_size: int = 0, critic_move_count: int = 0,
     active_only: bool = False,
-) -> dict[str, int]:
+) -> tuple[dict[str, int], dict[str, int]]:
     """Instantiate RecipePolicy on torch.device('meta') and attribute every unique trainable weight."""
     from autospire.torch_model.recipe_runtime import recipe_policy
 
@@ -49,6 +94,7 @@ def parameter_breakdown(
         )
 
     counts = {group: 0 for group, _ in _GROUPS}
+    subcounts = {subgroup: 0 for subgroup, _ in _SUBGROUPS}
     seen_ids: set[int] = set()
     experts = config.character_experts
     active_marker = f".character_experts.{experts.characters[0]}." if experts is not None else None
@@ -65,6 +111,33 @@ def parameter_breakdown(
             continue
         if active_only and active_marker is not None and ".character_experts." in name and active_marker not in name:
             continue
-        counts[group] += int(param.numel())
+        numel = int(param.numel())
+        counts[group] += numel
+        subgroup = _subgroup_for_name(name)
+        if subgroup is not None:
+            subcounts[subgroup] += numel
 
+    return counts, subcounts
+
+
+def parameter_breakdown(
+    config: ModelConfig, *, training: bool, vocabulary_size: int = 0, critic_move_count: int = 0,
+    active_only: bool = False,
+) -> dict[str, int]:
+    """Instantiate RecipePolicy on torch.device('meta') and attribute every unique trainable weight."""
+    counts, _ = _collect_parameter_counts(
+        config, training=training, vocabulary_size=vocabulary_size,
+        critic_move_count=critic_move_count, active_only=active_only,
+    )
     return counts
+
+
+def detailed_parameter_breakdown(
+    config: ModelConfig, *, training: bool, vocabulary_size: int = 0, critic_move_count: int = 0,
+    active_only: bool = False,
+) -> tuple[dict[str, int], dict[str, int]]:
+    """Return both top-level group counts and internal sub-stage counts from one meta pass."""
+    return _collect_parameter_counts(
+        config, training=training, vocabulary_size=vocabulary_size,
+        critic_move_count=critic_move_count, active_only=active_only,
+    )

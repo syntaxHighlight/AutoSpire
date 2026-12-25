@@ -238,6 +238,26 @@ test("layoutModelGraph parses architecture modules into topological layers and e
   assert.equal(graph.edges.length, 2);
   assert.equal(graph.nodes[0].paramCount, "1,651,968");
   assert.equal(graph.nodes[0].paramShare, "2.30%");
+
+  // Expanding subnodes replaces parent with its sub-pipeline and reconnects edges
+  sample.modules[0].nodes[0].subnodes = [
+    {
+      name: "Entity EmbeddingBag", type: { name: "EmbeddingBag" },
+      inputs: [{ name: "public_entity_recipes" }], outputs: [{ name: "raw_entity_rows" }],
+      attributes: [{ name: "parameter_count", value: "1,651,584" }],
+    },
+    {
+      name: "Entity normalization", type: { name: "RMSNorm" },
+      inputs: [{ name: "raw_entity_rows" }], outputs: [{ name: "entity_tokens" }],
+      attributes: [{ name: "parameter_count", value: "384" }],
+    },
+  ];
+  const expanded = ctx.layoutModelGraph(sample, new Set(["Public entities"]));
+  assert.equal(expanded.nodes.length, 4);
+  assert.equal(expanded.groups.length, 1);
+  assert.deepEqual(Array.from(expanded.groups[0].memberIndices), [0, 1]);
+  assert.equal(expanded.edges.length, 3);
+  assert.equal(expanded.nodes[0].parentName, "Public entities");
 });
 
 test("single-chart download uses custom mySaveImage, sidebar hosts settings block, and buildRunCsv exports full columns", () => {

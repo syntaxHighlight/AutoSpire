@@ -7,7 +7,7 @@ from typing import Any
 from autospire.config import ModelConfig, scene_feed_forward_width
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 
-from .preview_parameters import parameter_breakdown
+from .preview_parameters import detailed_parameter_breakdown, parameter_breakdown
 from .scene_schema import default_scene_schema
 
 
@@ -31,14 +31,23 @@ def _port(name: str) -> JSONObject:
 
 
 def _node(
-    name: str, kind: str, inputs: tuple[str, ...], outputs: str | tuple[str, ...], **attributes: JSONValue,
+    name: str,
+    kind: str,
+    inputs: tuple[str, ...],
+    outputs: str | tuple[str, ...],
+    *,
+    subnodes: list[JSONValue] | None = None,
+    **attributes: JSONValue,
 ) -> JSONObject:
-    return {
+    payload: JSONObject = {
         "name": name, "type": {"name": kind},
         "inputs": [_port(value) for value in inputs],
         "outputs": [_port(value) for value in ((outputs,) if isinstance(outputs, str) else outputs)],
         "attributes": [{"name": key, "value": value} for key, value in attributes.items()],
     }
+    if subnodes:
+        payload["subnodes"] = subnodes
+    return payload
 
 
 def _readout(widths: tuple[int, ...]) -> str:
@@ -51,11 +60,14 @@ def render_model_preview(
     width = config.width
     scene_hidden = scene_feed_forward_width(width, config.feed_forward_width)
     vocabulary_size, critic_move_count = vocabulary_sizes or (0, 0)
-    counts = parameter_breakdown(config, training=training, vocabulary_size=vocabulary_size,
-                                 critic_move_count=critic_move_count)
+    counts, subcounts = detailed_parameter_breakdown(
+        config, training=training, vocabulary_size=vocabulary_size, critic_move_count=critic_move_count,
+    )
     total = sum(counts.values())
     sizes = {key: {"parameter_count": f"{count:,}", "parameter_share": f"{count / total:.2%}"}
              for key, count in counts.items()}
+    subsizes = {key: {"parameter_count": f"{count:,}", "parameter_share": f"{count / total:.2%}"}
+                for key, count in subcounts.items()}
     if vocabulary_sizes is None:
         sizes["embedding"]["unbound_parameters"] = f"{config.embedding_width or width} × entity vocabulary rows"
         if training:
@@ -105,13 +117,79 @@ def render_model_preview(
         )
     schema = default_scene_schema()
     encoded_outputs = ("scene_tokens", "preview_keys", "scene_row_mapping") if training else ("scene_tokens", "preview_keys")
+    emb_width = config.embedding_width or width
+    emb_precision = config.embedding_precision or config.precision
+    emb_subnodes: list[JSONValue] = [
+        _node(
+            "Entity EmbeddingBag", "EmbeddingBag", ("public_entity_recipes",), "raw_entity_rows",
+            embedding_width=emb_width,
+            compute_precision=emb_precision,
+            pooling="Weighted CSR sum",
+            **({"vocabulary_rows": vocabulary_size} if vocabulary_sizes is not None else {}),
+            **subsizes["embedding.bag"],
+        ),
+    ]
+    norm_input = "raw_entity_rows"
+    if emb_width != width:
+        emb_subnodes.append(
+            _node(
+                "Embedding projection", "Linear", ("raw_entity_rows",), "projected_entity_rows",
+                input_width=emb_width, output_width=width, compute_precision=config.precision,
+                **subsizes["embedding.projection"],
+            )
+        )
+        norm_input = "projected_entity_rows"
+    emb_subnodes.append(
+        _node(
+            "Entity normalization", "RMSNorm", (norm_input,), "entity_tokens",
+            output_width=width, normalization="rmsnorm",
+            **subsizes["embedding.norm"],
+        )
+    )
+    scene_subnodes: list[JSONValue] = [
+        _node(
+            "Leaf folding", "FiLM Scatter", ("entity_tokens", "public_entity_recipes"), "folded_tokens",
+            width=width,
+            leaf_folds=list(schema.leaf_fold_kinds),
+            weighting="1/√deg scatter + FiLM",
+            **subsizes["scene_encoding.leaf_fold"],
+        ),
+        _node(
+            "Owner bindings", "Directed Binding", ("folded_tokens",), "bound_tokens",
+            width=width,
+            owner_bind_kinds=list(schema.owner_bind_kinds),
+            directed_relations=2 * len(schema.owner_bind_kinds),
+            **subsizes["scene_encoding.owner_bind"],
+        ),
+        _node(
+            "Cold-pile pooling", "Cross-Attention", ("bound_tokens",), "pooled_tokens",
+            width=width,
+            heads=config.heads,
+            cold_pool_slots=schema.cold_pool_slots,
+            combat_cold_sections=list(schema.combat_cold_sections),
+            noncombat_cold_sections=list(schema.noncombat_cold_sections),
+            count_fold_sections=list(schema.count_fold_sections),
+            **subsizes["scene_encoding.cold_pool"],
+        ),
+        _node(
+            "Scene output & map", "Scene Readout", ("pooled_tokens", "legal_action_routes"), encoded_outputs,
+            output_width=width,
+            normalization="rmsnorm",
+            noncombat_map_depth=config.noncombat_map_depth,
+            combat_hidden_sections=list(schema.combat_hidden_sections),
+            map_propagation="Deterministic full-Act reverse DP summary (map_summary)",
+            **subsizes["scene_encoding.output_norm"],
+        ),
+    ]
     nodes: list[JSONValue] = [
         _node("Public entities", "Entity Embedding", ("public_entity_recipes",), "entity_tokens",
-              embedding_width=config.embedding_width or width, output_width=width,
-              compute_precision=config.embedding_precision or config.precision,
+              subnodes=emb_subnodes,
+              embedding_width=emb_width, output_width=width,
+              compute_precision=emb_precision,
               normalization="rmsnorm", **sizes["embedding"]),
         _node("Public scene encoding", "Scene Encoder",
               ("entity_tokens", "public_entity_recipes", "legal_action_routes"), encoded_outputs,
+              subnodes=scene_subnodes,
               schema_digest=schema.digest[:16],
               combat_hidden_sections=list(schema.combat_hidden_sections),
               noncombat_map_depth=config.noncombat_map_depth,
