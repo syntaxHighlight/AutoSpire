@@ -30,7 +30,7 @@ for (const [prefix, displayed] of [
     assert.equal(runs.root, `s3://demo-bucket${displayed}`);
     assert.deepEqual(runs.runs, [{ id: "R1", completed: false, active: false }]);
     const data = await get("/api/series?runs=R1,R2,../other");
-    assert.deepEqual(data.series, { R1: { rounds: [1] } });
+    assert.deepEqual(data.series, { R1: { rounds: [1], adjustments_locked: true } });
     assert.deepEqual(keys, [
       `${prefix}dashboard/meta/R1.json`,
       `${prefix}dashboard/runs/R1.json.gz`,
@@ -130,7 +130,7 @@ async function signJwt(privateKey, header, payload) {
   return `${headerB64}.${payloadB64}.${toBase64Url(sig)}`;
 }
 
-test("serves public model preview and verifies RS256 Cloudflare Access JWTs fail-closed", async (t) => {
+test("protects checkpoints, model preview, and series adjustments via RS256 Access header or cookie", async (t) => {
   const teamDomain = "autospire-test.cloudflareaccess.com";
   const expectedAud = "aud-tag-12345";
   const key1 = await createRsaTestKey("kid-1");
@@ -185,15 +185,41 @@ test("serves public model preview and verifies RS256 Cloudflare Access JWTs fail
       },
       async get(key) {
         if (key === "dashboard/models/R1.json") return new Response('{"modules":[]}', { status: 200 });
+        if (key === "dashboard/runs/R1.json.gz") {
+          return new Response(gzipSync(JSON.stringify({
+            round_steps: [1],
+            adjustments: [{ round: 1, note: "tune lambda", changes: [{ key: "critic_lambda", before: 0.92, after: 0.985 }] }],
+          })));
+        }
         if (key === "experiments/R1/checkpoints/round-64/model.pt") return { body: new Uint8Array([1, 2, 3]), size: 3 };
         return null;
       },
     },
   };
 
-  const preview = await worker.fetch(new Request("https://dashboard.invalid/api/model-preview/R1.json"), env);
+  // Unauthenticated model preview -> 401 fail-closed
+  const deniedPreview = await worker.fetch(new Request("https://dashboard.invalid/api/model-preview/R1.json"), env);
+  assert.equal(deniedPreview.status, 401);
+
+  // Unauthenticated series strips adjustments and marks adjustments_locked
+  const anonSeriesRes = await worker.fetch(new Request("https://dashboard.invalid/api/series?runs=R1"), env);
+  assert.equal(anonSeriesRes.status, 200);
+  const anonSeries = await anonSeriesRes.json();
+  assert.equal(anonSeries.series.R1.adjustments, undefined);
+  assert.equal(anonSeries.series.R1.adjustments_locked, true);
+
+  // Authenticated via CF_Authorization cookie unlocks both model preview and series adjustments
+  const cookieHeaders = { cookie: `foo=bar; CF_Authorization=${validJwt}` };
+  const preview = await worker.fetch(new Request("https://dashboard.invalid/api/model-preview/R1.json", { headers: cookieHeaders }), env);
   assert.equal(preview.status, 200);
+  assert.equal(preview.headers.get("cache-control"), "private, no-store");
   assert.equal(await preview.text(), '{"modules":[]}');
+
+  const authedSeriesRes = await worker.fetch(new Request("https://dashboard.invalid/api/series?runs=R1", { headers: cookieHeaders }), env);
+  assert.equal(authedSeriesRes.status, 200);
+  const authedSeries = await authedSeriesRes.json();
+  assert.equal(authedSeries.series.R1.adjustments_locked, undefined);
+  assert.equal(authedSeries.series.R1.adjustments[0].note, "tune lambda");
 
   // Unauthenticated checkpoint access -> 401 fail-closed
   const denied = await worker.fetch(new Request("https://dashboard.invalid/api/checkpoints?exp=R1"), env);
@@ -283,10 +309,18 @@ test("serves public model preview and verifies RS256 Cloudflare Access JWTs fail
     assert.equal(bad.status, 400, `Expected 400 for ${badFile}`);
   }
 
-  // Authenticated /api/checkpoint-auth redirects back to main dashboard cleanly
+  // Authenticated /api/checkpoint-auth redirects back to checkpoints or requested tab
   const authRes = await worker.fetch(new Request("https://dashboard.invalid/api/checkpoint-auth?exp=R1", { headers: authedHeaders }), env);
   assert.equal(authRes.status, 302);
   assert.equal(authRes.headers.get("location"), "/?open_checkpoints=R1");
+
+  const tabAuthRes = await worker.fetch(new Request("https://dashboard.invalid/api/checkpoint-auth?tab=changelog", { headers: authedHeaders }), env);
+  assert.equal(tabAuthRes.status, 302);
+  assert.equal(tabAuthRes.headers.get("location"), "/#changelog");
+
+  const badTabAuthRes = await worker.fetch(new Request("https://dashboard.invalid/api/checkpoint-auth?tab=../bad", { headers: authedHeaders }), env);
+  assert.equal(badTabAuthRes.status, 302);
+  assert.equal(badTabAuthRes.headers.get("location"), "/");
 
   // Valid file download -> 200 attachment
   const dl = await worker.fetch(new Request("https://dashboard.invalid/api/checkpoint-file?exp=R1&file=round-64/model.pt", { headers: authedHeaders }), env);

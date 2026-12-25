@@ -421,7 +421,8 @@ html, body {
 
 .cfg-panel {
   flex: 0 1 auto;
-  min-height: 88px;
+  height: var(--cfg-auto-h, auto);
+  min-height: 120px;
   max-height: 70%;
   padding: 6px 12px 12px;
   overflow-y: auto;
@@ -515,18 +516,71 @@ html, body {
 }
 .ckpt-link:hover { background: var(--bg-hover); border-color: var(--border-strong); }
 .ckpt-link.primary:hover { border-color: var(--accent); }
-.ckpt-auth-box {
+.auth-gate {
+  position: relative;
+  min-height: 150px;
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.auth-gate.tall { min-height: 300px; }
+.auth-blur-preview {
+  filter: blur(5px);
+  opacity: 0.48;
+  pointer-events: none;
+  user-select: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.auth-skel-card {
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 9px;
-  padding: 14px 12px;
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.auth-skel-bar {
+  height: 10px;
+  border-radius: 99px;
+  background: var(--border-strong);
+}
+.auth-skel-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.auth-skel-node {
+  flex: 1 1 110px;
+  height: 52px;
+  border-radius: 8px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+}
+.auth-gate-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+.auth-gate-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  box-shadow: var(--shadow);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   text-align: center;
+  max-width: 280px;
 }
-.ckpt-auth-box p { font-size: 11.5px; color: var(--muted); }
+.auth-gate-card p { font-size: 12px; color: var(--muted); }
 
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
 .topbar {
@@ -570,6 +624,14 @@ html, body {
   color: var(--accent);
   background: var(--accent-soft);
   border-color: var(--accent-border);
+}
+.tab-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  align-self: center;
+  margin: 0 5px;
+  flex-shrink: 0;
 }
 
 .top-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
@@ -1126,17 +1188,16 @@ function lttbIndices(xs, ys, maxPoints) {
 }
 
 let TABS = [
-  { id: 'overview', label: '总览' },
-  { id: 'core', label: '核心' },
-  { id: 'eval', label: '评估' },
-  { id: 'chars', label: '分角色' },
-  { id: 'opt', label: '优化' },
-  { id: 'critic', label: 'Critic' },
-  { id: 'credit', label: '信用分配' },
-  { id: 'signal', label: '策略信号' },
-  { id: 'sys', label: '系统' },
-  { id: 'changelog', label: '调整记录' },
-  { id: 'model', label: '模型结构' },
+  { id: 'overview', label: '总览', group: 'progress' },
+  { id: 'core', label: '核心', group: 'progress' },
+  { id: 'eval', label: '评估', group: 'progress' },
+  { id: 'chars', label: '分角色', group: 'progress' },
+  { id: 'opt', label: '优化', group: 'diag' },
+  { id: 'critic', label: 'Critic', group: 'diag' },
+  { id: 'signal', label: '策略信号', group: 'diag' },
+  { id: 'sys', label: '系统', group: 'diag' },
+  { id: 'changelog', label: '调整记录', group: 'archive' },
+  { id: 'model', label: '模型结构', group: 'archive' },
 ];
 let CHARTS = [];
 let FORMAT_RULES = [];
@@ -1340,7 +1401,15 @@ function readTabFromHash() {
 function renderTabs() {
   const el = document.getElementById('tabs');
   el.innerHTML = '';
+  let prevGroup = '';
   for (const t of TABS) {
+    if (prevGroup && t.group && t.group !== prevGroup) {
+      const sep = document.createElement('span');
+      sep.className = 'tab-sep';
+      sep.setAttribute('aria-hidden', 'true');
+      el.appendChild(sep);
+    }
+    if (t.group) prevGroup = t.group;
     const btn = document.createElement('button');
     btn.className = 'tab' + (state.tab === t.id ? ' active' : '');
     btn.textContent = t.label;
@@ -1491,6 +1560,26 @@ function formatConfigValue(v) {
   return String(localizeToken(v));
 }
 
+function syncCfgAutoHeight() {
+  const sidebar = document.getElementById('sidebar');
+  const panel = document.getElementById('cfgPanel');
+  const grid = document.getElementById('cfgGrid');
+  if (!sidebar || !panel || !grid || panel.style.display === 'none') return;
+  if (sidebar.classList.contains('manual-cfg-h')) return;
+  const sideH = sidebar.getBoundingClientRect().height || 0;
+  if (sideH <= 0) return;
+  const headEl = panel.querySelector('.cfg-head');
+  const headH = headEl ? headEl.getBoundingClientRect().height + 8 : 34;
+  const wasHidden = grid.style.display === 'none';
+  if (wasHidden) grid.style.display = '';
+  const gridH = grid.scrollHeight || 0;
+  if (wasHidden) grid.style.display = 'none';
+  if (gridH <= 0) return;
+  const maxH = Math.max(140, Math.floor(sideH * 0.7));
+  const targetH = Math.max(140, Math.min(maxH, Math.ceil(headH + gridH + 18)));
+  document.documentElement.style.setProperty('--cfg-auto-h', targetH + 'px');
+}
+
 function renderConfigPanel() {
   const panel = document.getElementById('cfgPanel');
   const resizer = document.getElementById('cfgResizer');
@@ -1511,6 +1600,7 @@ function renderConfigPanel() {
   if (!hasCfg) {
     grid.innerHTML = '<div style="font-size:11.5px;color:var(--muted);padding:4px 0">暂无配置</div>';
     syncSidePanelTabs();
+    syncCfgAutoHeight();
     return;
   }
   const c = primary.config;
@@ -1550,6 +1640,7 @@ function renderConfigPanel() {
   grid.innerHTML = rows.map(([k, v]) => `<div class="cfg-k">${esc(k)}</div><div class="cfg-v" title="${esc(v)}">${esc(v)}</div>`).join('');
   panel.scrollTop = prevTop;
   syncSidePanelTabs();
+  syncCfgAutoHeight();
 }
 
 function renderKpiStrip() {
@@ -2138,6 +2229,57 @@ function fmtBytes(n) {
   return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
 }
 
+function isAuthRequiredResponse(res) {
+  const ct = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
+  return res.type === 'opaqueredirect' || res.status === 0 || res.status === 401 || res.status === 403
+    || (res.ok && ct && !ct.includes('application/json'));
+}
+
+function renderAuthGate({ message, authUrl, variant = 'compact' }) {
+  const preview = variant === 'model'
+    ? `
+      <div class="auth-skel-card">
+        <div class="auth-skel-row"><div class="auth-skel-node"></div><div class="auth-skel-node"></div></div>
+        <div class="auth-skel-row"><div class="auth-skel-node"></div></div>
+        <div class="auth-skel-row"><div class="auth-skel-node"></div><div class="auth-skel-node"></div><div class="auth-skel-node"></div></div>
+      </div>`
+    : variant === 'changelog'
+      ? `
+        <div class="auth-skel-card">
+          <div class="auth-skel-bar" style="width:36%"></div>
+          <div class="auth-skel-bar" style="width:82%"></div>
+          <div class="auth-skel-bar" style="width:64%"></div>
+        </div>
+        <div class="auth-skel-card">
+          <div class="auth-skel-bar" style="width:28%"></div>
+          <div class="auth-skel-bar" style="width:74%"></div>
+        </div>`
+      : `
+        <div class="auth-skel-card">
+          <div class="auth-skel-bar" style="width:42%"></div>
+          <div class="auth-skel-row">
+            <div class="auth-skel-bar" style="width:72px;height:22px;border-radius:6px"></div>
+            <div class="auth-skel-bar" style="width:86px;height:22px;border-radius:6px"></div>
+          </div>
+          <div class="auth-skel-bar" style="width:34%;margin-top:4px"></div>
+          <div class="auth-skel-row">
+            <div class="auth-skel-bar" style="width:80px;height:22px;border-radius:6px"></div>
+            <div class="auth-skel-bar" style="width:68px;height:22px;border-radius:6px"></div>
+          </div>
+        </div>`;
+  return `
+    <div class="auth-gate${variant !== 'compact' ? ' tall' : ''}">
+      <div class="auth-blur-preview" aria-hidden="true">${preview}</div>
+      <div class="auth-gate-overlay">
+        <div class="auth-gate-card">
+          ${ICON_LOCK}
+          <p>${esc(message)}</p>
+          <a class="ckpt-link primary" href="${esc(authUrl)}">GitHub 登录</a>
+        </div>
+      </div>
+    </div>`;
+}
+
 function syncSidePanelTabs(forceCkptReload = false) {
   const cfgBtn = document.getElementById('sideTabCfg');
   const ckptBtn = document.getElementById('sideTabCkpt');
@@ -2213,17 +2355,9 @@ async function loadSidebarCheckpoints(force = false) {
   const listUrl = `/api/checkpoints?exp=${encodeURIComponent(exp)}`;
   try {
     const res = await fetch(listUrl, { redirect: 'manual', credentials: 'same-origin' });
-    const ct = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
-    const needsAuth = res.type === 'opaqueredirect' || res.status === 0 || res.status === 401 || res.status === 403
-      || (res.ok && ct && !ct.includes('application/json'));
-    if (needsAuth) {
+    if (isAuthRequiredResponse(res)) {
       const authUrl = `/api/checkpoint-auth?exp=${encodeURIComponent(exp)}`;
-      remoteBox.innerHTML = `
-        <div class="ckpt-auth-box">
-          ${ICON_LOCK}
-          <p>登录后可下载检查点</p>
-          <a class="ckpt-link primary" href="${esc(authUrl)}">GitHub 登录</a>
-        </div>`;
+      remoteBox.innerHTML = renderAuthGate({ message: '登录后可下载检查点', authUrl, variant: 'compact' });
       return;
     }
     if (!res.ok) {
@@ -2545,9 +2679,18 @@ function renderModelTab() {
       <div id="modelGraphHost" class="empty">加载中…</div>
     </div>
   `;
-  fetch(previewUrl).then(async (res) => {
+  fetch(previewUrl, { redirect: 'manual', credentials: 'same-origin' }).then(async (res) => {
     const host = document.getElementById('modelGraphHost');
     if (!host || _lastModelPreviewId !== primary.id) return;
+    if (isAuthRequiredResponse(res)) {
+      host.classList.remove('empty');
+      host.innerHTML = renderAuthGate({
+        message: '登录后可查看模型结构',
+        authUrl: '/api/checkpoint-auth?tab=model',
+        variant: 'model',
+      });
+      return;
+    }
     if (!res.ok) {
       host.textContent = '暂无模型结构';
       return;
@@ -2579,6 +2722,15 @@ function renderChangelogTab() {
   const wrap = document.getElementById('changelogPanelWrap');
   if (!state.selected.length) {
     wrap.innerHTML = '<div class="empty">请先选择实验</div>';
+    return;
+  }
+  const anyLocked = state.selected.some(id => state.seriesByRun[id]?.adjustments_locked === true);
+  if (anyLocked) {
+    wrap.innerHTML = renderAuthGate({
+      message: '登录后可查看调整记录',
+      authUrl: '/api/checkpoint-auth?tab=changelog',
+      variant: 'changelog',
+    });
     return;
   }
   const sections = [];
@@ -3028,6 +3180,7 @@ bindDragResize({
     sidebar.classList.remove('manual-cfg-h');
     document.documentElement.style.removeProperty('--cfg-h');
     localStorage.removeItem(storageKey);
+    syncCfgAutoHeight();
   });
   window.addEventListener('pointermove', (e) => {
     if (!dragging) return;
@@ -3037,6 +3190,10 @@ bindDragResize({
   });
   window.addEventListener('pointerup', stop);
   window.addEventListener('pointercancel', stop);
+  if (typeof ResizeObserver !== 'undefined') {
+    const sideObs = new ResizeObserver(() => syncCfgAutoHeight());
+    sideObs.observe(sidebar);
+  }
 })();
 
 let _resizeRaf = 0;

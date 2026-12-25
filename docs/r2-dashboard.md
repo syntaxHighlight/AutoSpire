@@ -74,7 +74,7 @@ autospire train R1 --storage s3://autospire --dashboard-storage none
 | `bench/<name>/` | 基准摘要与遥测 |
 | `dashboard/meta/<run_key>.json` | 面板列表页单条元数据（~1–2 KB，各实验独立写入无竞态） |
 | `dashboard/runs/<run_key>.json.gz` | 面板列式数值快照（2560 轮约 100–250 KB，训练期后台节流更新） |
-| `dashboard/models/<run_key>.json` | 面板模型结构预览 JSON（由 `preview.py` 生成，供 `/api/model-preview/<run>.json` 公开读取） |
+| `dashboard/models/<run_key>.json` | 面板模型结构预览 JSON（由 `preview.py` 生成，供 `/api/model-preview/<run>.json` 读取，需 Access 鉴权） |
 
 ## 3. 部署 Cloudflare Worker 在线面板
 
@@ -98,5 +98,5 @@ npx wrangler deploy
 ```
 
 - 建议在 Cloudflare Zero Trust 中配置 **Cloudflare Access**（支持 GitHub、Google 或邮箱一次性验证码）：
-  - **推荐做法（仅保护权重下载）**：在 Cloudflare Zero Trust → **Settings → Authentication** 接入 GitHub OAuth App，然后为路径 `你的面板域名/api/checkpoint*`（确保同时覆盖 `/api/checkpoints`、`/api/checkpoint-file` 与 `/api/checkpoint-auth`）创建 Access Application（白名单填允许下载的 GitHub 账号/邮箱）。在 Worker 环境变量/Secret 中配置 `CF_ACCESS_TEAM_DOMAIN`（如 `<team>.cloudflareaccess.com`）与 `CF_ACCESS_AUD`（该 Access Application 的 Application Audience Tag），Worker 将通过 `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs` JWKS 校验 `cf-access-jwt-assertion` 的 RS256 签名与 `aud`/`iss`/`exp`/`nbf` 声明；未配置或校验失败时默认 fail-closed（401）。`wrangler.jsonc` 默认保持 `"workers_dev": true` 以便 `*.workers.dev` 开箱可用（`/api/checkpoint*` 已通过 RS256 Access JWT 校验默认 fail-closed）；若仅通过自定义域名对外提供服务，可在 `wrangler.jsonc` 中将其改为 `"workers_dev": false`。
+  - **推荐做法（公开曲线、保护产物与档案）**：在 Cloudflare Zero Trust → **Settings → Authentication** 接入 GitHub OAuth App，然后为路径 `你的面板域名/api/checkpoint*`（确保同时覆盖 `/api/checkpoints`、`/api/checkpoint-file` 与 `/api/checkpoint-auth`）创建 Access Application（白名单填允许访问的 GitHub 账号/邮箱）。在 Worker 环境变量/Secret 中配置 `CF_ACCESS_TEAM_DOMAIN`（如 `<team>.cloudflareaccess.com`）与 `CF_ACCESS_AUD`（该 Access Application 的 Application Audience Tag），Worker 将通过 `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs` JWKS 校验 `cf-access-jwt-assertion` 请求头或 `CF_Authorization` Cookie 中的 RS256 签名与 `aud`/`iss`/`exp`/`nbf` 声明；未配置或校验失败时默认 fail-closed（`/api/checkpoint*` 与 `/api/model-preview/*` 返回 401，`/api/series` 剥离 `adjustments` 并标记锁定，前端展示模糊骨架与 GitHub 登录解锁）。`wrangler.jsonc` 默认保持 `"workers_dev": true` 以便 `*.workers.dev` 开箱可用；若仅通过自定义域名对外提供服务，可在 `wrangler.jsonc` 中将其改为 `"workers_dev": false`。
   - **模型结构面板**：面板直接消费 `/api/model-preview/<run>.json`（由 `preview.py` 生成的单一权威 JSON），优先通过 jsDelivr CDN 加载 `@dagrejs/dagre` 计算 DAG 布局（CDN 不可用时自动回退到内置分层布局），提供暗/亮主题自适应拓扑视图、参数占比条与节点属性检查器，并支持一键导出结构 JSON。

@@ -1,16 +1,15 @@
 {
   "tabs": [
-    { "id": "overview", "label": "总览" },
-    { "id": "core", "label": "核心" },
-    { "id": "eval", "label": "评估" },
-    { "id": "chars", "label": "分角色" },
-    { "id": "opt", "label": "优化" },
-    { "id": "critic", "label": "Critic" },
-    { "id": "credit", "label": "信用分配" },
-    { "id": "signal", "label": "策略信号" },
-    { "id": "sys", "label": "系统" },
-    { "id": "changelog", "label": "调整记录" },
-    { "id": "model", "label": "模型结构" }
+    { "id": "overview", "label": "总览", "group": "progress" },
+    { "id": "core", "label": "核心", "group": "progress" },
+    { "id": "eval", "label": "评估", "group": "progress" },
+    { "id": "chars", "label": "分角色", "group": "progress" },
+    { "id": "opt", "label": "优化", "group": "diag" },
+    { "id": "critic", "label": "Critic", "group": "diag" },
+    { "id": "signal", "label": "策略信号", "group": "diag" },
+    { "id": "sys", "label": "系统", "group": "diag" },
+    { "id": "changelog", "label": "调整记录", "group": "archive" },
+    { "id": "model", "label": "模型结构", "group": "archive" }
   ],
   "metrics": {
     "optimization": [
@@ -154,7 +153,7 @@
     { "id": "sys_gpu_clock", "tab": "sys", "title": "GPU 频率 (MHz)", "kind": "round", "key": "sys/gpu.clocks.sm", "fmt": "int", "y_min": 0, "smoothable": false },
     { "id": "sys_used", "tab": "sys", "title": "GPU 已用显存 (MiB)", "kind": "round", "key": "sys/memory.used", "fmt": "int", "y_min": 0 },
     { "id": "sys_power", "tab": "sys", "title": "GPU 功耗 (W)", "kind": "round", "key": "sys/power.draw", "fmt": "num1", "y_min": 0 },
-    { "id": "sys_decisions", "tab": "credit", "overview": true, "title": "单轮决策数", "kind": "round", "key": "sys/decisions", "fmt": "int", "y_min": 0, "smoothable": false },
+    { "id": "sys_decisions", "tab": "signal", "overview": true, "title": "单轮决策数", "kind": "round", "key": "sys/decisions", "fmt": "int", "y_min": 0, "smoothable": false },
     { "id": "sys_terminal", "tab": "core", "title": "完整终局数", "kind": "round", "key": "sys/terminal_runs", "fmt": "int", "y_min": 0, "smoothable": false },
     { "id": "sys_budget", "tab": "core", "title": "步数超限局数", "kind": "round", "key": "sys/budget_exhausted", "fmt": "int", "y_min": 0, "smoothable": false },
     { "id": "sys_act", "tab": "sys", "title": "GPU 活跃显存", "kind": "round", "key": "sys/gpu_active_gib", "fmt": "gib", "y_min": 0 },
@@ -163,8 +162,8 @@
     { "id": "sys_upd", "tab": "sys", "title": "更新耗时", "kind": "round", "key": "sys/update_s", "fmt": "sec", "y_min": 0 }
   ],
   "credit_charts": [
-    ["credit", "advantage_rms", "分阶段优势 RMS", "num4"],
-    ["credit", "decision_count", "分阶段决策数", "int"],
+    ["signal", "advantage_rms", "分阶段优势 RMS", "num4"],
+    ["signal", "decision_count", "分阶段决策数", "int"],
     ["critic", "critic_count", "Critic 样本数", "int"],
     ["critic", "critic_prediction_mean", "价值预测均值", "num4"],
     ["critic", "critic_prediction_std", "价值预测标准差", "num4"],
@@ -178,6 +177,7 @@
     { "id": "cnt_progress", "tab": "critic", "title": "分进度 Critic 样本数", "kind": "by_progress", "field": "critic_count", "fmt": "int", "y_min": 0, "smoothable": false }
   ],
   "phase_labels": {
+    "signal": { "combat": "战斗 GAE", "between_combat": "局外 RLOO" },
     "credit": { "combat": "战斗 GAE", "between_combat": "局外 RLOO" },
     "default": { "combat": "战斗", "between_combat": "非战斗" }
   },

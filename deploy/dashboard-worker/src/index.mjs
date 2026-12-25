@@ -1,5 +1,6 @@
 const MIN_ACTIVE_WINDOW_SECONDS = 900;
 const SAFE_RUN_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+const SAFE_TAB_ID = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 const SAFE_CHECKPOINT_FILE = /^(?:model\.json|training\.json|round-\d+\/(?:checkpoint\.json|model\.pt|optimizer\.pt))$/;
 const SAFE_ARCHIVE_FILE = /^runs\/[a-zA-Z0-9][a-zA-Z0-9._-]*\/events\.jsonl\.gz$/;
 const INFERENCE_FILES = new Set(["model.pt", "checkpoint.json", "model.json"]);
@@ -125,24 +126,40 @@ async function verifyAccessJwt(token, teamDomain, expectedAud) {
   }
 }
 
-async function requireCheckpointAccess(request, env) {
+function readCookie(request, name) {
+  const raw = request.headers.get("cookie");
+  if (!raw) return "";
+  for (const part of raw.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    if (part.slice(0, eq).trim() === name) {
+      return part.slice(eq + 1).trim();
+    }
+  }
+  return "";
+}
+
+async function isAccessAuthorized(request, env) {
   if (env.ALLOW_UNAUTHENTICATED_CHECKPOINT_DOWNLOAD === "true") {
-    return null;
+    return true;
   }
   const teamDomain = env.CF_ACCESS_TEAM_DOMAIN?.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
   const expectedAud = env.CF_ACCESS_AUD?.trim();
   if (!teamDomain || !expectedAud) {
-    return jsonResponse({ error: "Cloudflare Access authentication required" }, 401);
+    return false;
   }
-  const jwt = request.headers.get("cf-access-jwt-assertion")?.trim();
+  const jwt = request.headers.get("cf-access-jwt-assertion")?.trim() || readCookie(request, "CF_Authorization");
   if (!jwt) {
-    return jsonResponse({ error: "Cloudflare Access authentication required" }, 401);
+    return false;
   }
-  const valid = await verifyAccessJwt(jwt, teamDomain, expectedAud);
-  if (!valid) {
-    return jsonResponse({ error: "Invalid Cloudflare Access token" }, 401);
+  return await verifyAccessJwt(jwt, teamDomain, expectedAud);
+}
+
+async function requireCheckpointAccess(request, env) {
+  if (await isAccessAuthorized(request, env)) {
+    return null;
   }
-  return null;
+  return jsonResponse({ error: "Cloudflare Access authentication required" }, 401);
 }
 
 async function listAllObjects(bucket, prefix) {
@@ -198,7 +215,7 @@ async function handleRuns(bucket, root, prefix) {
   });
 }
 
-async function handleSeries(bucket, url, prefix) {
+async function handleSeries(bucket, url, prefix, { authorized = false } = {}) {
   const rawRuns = url.searchParams.get("runs") || "";
   const runIds = Array.from(
     new Set(
@@ -214,7 +231,12 @@ async function handleSeries(bucket, url, prefix) {
       const gz = await bucket.get(`${prefix}dashboard/runs/${id}.json.gz`);
       if (!gz) return null;
       try {
-        return [id, await readGzipJson(gz)];
+        const payload = await readGzipJson(gz);
+        if (!authorized && payload && typeof payload === "object") {
+          delete payload.adjustments;
+          payload.adjustments_locked = true;
+        }
+        return [id, payload];
       } catch (err) {
         console.error("Failed to read gzip series:", id, err);
         return null;
@@ -240,7 +262,7 @@ async function handleModelPreview(bucket, request, runId, prefix) {
   }
   const headers = {
     "content-type": "application/json; charset=utf-8",
-    "cache-control": "public, max-age=60",
+    "cache-control": "private, no-store",
   };
   if (typeof obj.size === "number") {
     headers["content-length"] = String(obj.size);
@@ -400,19 +422,23 @@ export default {
         return handleRuns(env.AUTOSPIRE_BUCKET, root, prefix);
       }
       if (url.pathname === "/api/series") {
-        return handleSeries(env.AUTOSPIRE_BUCKET, url, prefix);
+        const authorized = await isAccessAuthorized(request, env);
+        return handleSeries(env.AUTOSPIRE_BUCKET, url, prefix, { authorized });
       }
+      const denied = await requireCheckpointAccess(request, env);
+      if (denied) return denied;
       if (url.pathname.startsWith("/api/model-preview/") && url.pathname.endsWith(".json")) {
         const runId = url.pathname.slice("/api/model-preview/".length, -".json".length);
         return handleModelPreview(env.AUTOSPIRE_BUCKET, request, runId, prefix);
       }
-      const denied = await requireCheckpointAccess(request, env);
-      if (denied) return denied;
       if (url.pathname === "/api/checkpoint-auth") {
         const exp = (url.searchParams.get("exp") || "").trim();
-        const dest = exp && SAFE_RUN_ID.test(exp) && !exp.includes("..")
-          ? `/?open_checkpoints=${encodeURIComponent(exp)}`
-          : "/";
+        const tab = (url.searchParams.get("tab") || "").trim();
+        const safeExp = exp && SAFE_RUN_ID.test(exp) && !exp.includes("..") ? exp : "";
+        const safeTab = tab && SAFE_TAB_ID.test(tab) ? tab : "";
+        const dest = safeTab
+          ? `/#${safeTab}`
+          : (safeExp ? `/?open_checkpoints=${encodeURIComponent(safeExp)}` : "/");
         return new Response(null, {
           status: 302,
           headers: { location: dest, "cache-control": "no-store" },

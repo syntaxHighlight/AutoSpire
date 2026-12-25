@@ -28,9 +28,10 @@ function loadUiSandbox() {
   };
   const noopEl = () => ({
     style: {},
-    classList: { add() {}, remove() {}, toggle() { return false; } },
+    classList: { add() {}, remove() {}, toggle() { return false; }, contains() { return false; } },
     addEventListener() {},
     appendChild() {},
+    setAttribute() {},
     querySelector() { return null; },
     querySelectorAll() { return []; },
     getBoundingClientRect() { return { width: 400, height: 300, left: 0, top: 0, bottom: 300 }; },
@@ -330,4 +331,20 @@ test("UI reads config/model/character translations from dashboard.json without h
   );
   assert.equal(ctx.modelNodeTitle("Public scene"), "场景主干");
   assert.equal(ctx.modelPortLabel("public_entity_recipes"), "公开实体");
+
+  // Topbar has 10 grouped tabs (credit merged into signal) and auth gate renders blur preview + GitHub login
+  assert.equal(DASHBOARD_CFG.tabs.length, 10);
+  assert.equal(DASHBOARD_CFG.tabs.some((t) => t.id === "credit"), false);
+  assert.deepEqual(
+    Array.from(new Set(DASHBOARD_CFG.tabs.map((t) => t.group))),
+    ["progress", "diag", "archive"],
+  );
+  const gateHtml = ctx.renderAuthGate({
+    message: "登录后可查看调整记录",
+    authUrl: "/api/checkpoint-auth?tab=changelog",
+    variant: "changelog",
+  });
+  assert.equal(gateHtml.includes("auth-blur-preview"), true);
+  assert.equal(gateHtml.includes("/api/checkpoint-auth?tab=changelog"), true);
+  assert.equal(gateHtml.includes("GitHub 登录"), true);
 });
