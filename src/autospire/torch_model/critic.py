@@ -31,7 +31,7 @@ from kernels.torch_scene_attention import (
     prepare_readout_attention,
 )
 
-from .frozen_weights import FrozenLinear
+from .frozen_weights import ComputeBuffer, FrozenLinear
 from .layers import PackedReadout, TransformerStack, _swiglu, policy_linear, policy_norm, select_rows
 from .recipe_embedding import EntityRecipeEncoder
 from .visible_round import VisibleRound
@@ -126,6 +126,7 @@ class CriticHead(nn.Module):
         readout_width = feed_forward_width if readout_hidden_width is None else readout_hidden_width
         self._compute_dtype = compute_dtype
         self.query = nn.Parameter(torch.randn(1, width) * width**-0.5)
+        self._query_buf = ComputeBuffer()
         self._character_ids = {name: i for i, name in enumerate(characters)}
         self.character_embedding = nn.Embedding(len(characters), width) if characters else None
         if self.character_embedding is not None:
@@ -178,6 +179,7 @@ class CriticHead(nn.Module):
         self, dtype: torch.dtype, *, publish_blocks: bool = True, check_versions: bool = False,
     ) -> None:
         if self.query.device.type == "cuda":
+            self._query_buf.publish(self.query, dtype)
             for layer in self.projections:
                 layer.publish_compute_weights(dtype)
             if publish_blocks:
@@ -188,6 +190,7 @@ class CriticHead(nn.Module):
                 block.publish_compute_weights(dtype, frozen=True, check_versions=check_versions)
 
     def clear_compute_weights(self, *, release: bool = False, clear_blocks: bool = True) -> None:
+        self._query_buf.clear(release=release)
         for layer in self.projections:
             layer.clear_compute_weights(release=release)
         if clear_blocks:
@@ -296,11 +299,14 @@ class CriticHead(nn.Module):
     ) -> torch.Tensor:
         packed = batch.packed
         token_dtype = self._compute_dtype if packed_visible.is_cuda else torch.float32
-        queries = self.query.expand(len(packed.lengths), self.query.shape[1])
         if self.character_embedding is not None:
-            queries = queries + self.character_embedding(batch.character_ids)
-        queries = queries.to(token_dtype)
-        values = [queries, self._project(self.availability, batch.availability)]
+            queries = (self.query + self.character_embedding(batch.character_ids)).to(token_dtype)
+        elif self._query_buf.active and not torch.is_grad_enabled():
+            assert self._query_buf.tensor is not None
+            queries = self._query_buf.tensor.expand(len(packed.lengths), self.query.shape[1])
+        else:
+            queries = self.query.expand(len(packed.lengths), self.query.shape[1]).to(token_dtype)
+        values = [queries, self.availability(batch.availability).to(token_dtype)]
         proj_visible = (
             self._project(self.entity_projection, packed_visible)
             if packed.public_slots is not None or enemy_indices is not None or room_visible_src is not None
