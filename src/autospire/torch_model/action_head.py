@@ -16,12 +16,12 @@ from autospire.engine import packing as native_slab
 from autospire.engine.packing import IndexColumn
 from autospire.representation.packing import PackedActionBatch, pack_decision_actions
 from autospire.representation.recipe_steps import ActionRoutes, PreparedRecipeDecision
-from kernels.actor import root_cdf, use_actor_kernels, use_scene_kernels
+from kernels.actor import root_cdf, use_actor_kernels
 from kernels.torch_device import DeviceColumns, pack_indices_to_device, to_device
 from kernels.torch_scene_attention import PackedSceneAttention, can_use_varlen_attention, varlen_self_attention
 
 from .frozen_weights import FrozenLinear
-from .layers import _swiglu, policy_linear, policy_norm, select_rows, sinusoidal_positions
+from .layers import _swiglu, apply_qk_norm, policy_linear, policy_norm, select_rows, sinusoidal_positions
 
 
 def _mix64(value: int) -> int:
@@ -162,14 +162,6 @@ class CrossActionAttention(nn.Module):
             self.out.weight.zero_()
             self.ffn_out.weight.zero_()
 
-    def _apply_qk_norm(self, qkv: torch.Tensor) -> torch.Tensor:
-        if use_scene_kernels(qkv.device):
-            from kernels._triton_learner import qk_rms_norm
-
-            return qk_rms_norm(qkv, self.q_norm, self.k_norm, inplace=not torch.is_grad_enabled())
-        q, k, v = qkv.unbind(1)
-        return torch.stack((policy_norm(self.q_norm, q), policy_norm(self.k_norm, k), v), dim=1)
-
     def _finish_block(self, stream: torch.Tensor, attended: torch.Tensor, proj_dtype: torch.dtype) -> torch.Tensor:
         h = stream + policy_linear(self.out, attended.to(proj_dtype))
         ffn_h = policy_norm(self.ffn_norm, h)
@@ -188,16 +180,16 @@ class CrossActionAttention(nn.Module):
         stream = hidden.to(proj_dtype)
         normed = policy_norm(self.norm, stream)
         qkv = policy_linear(self.qkv, normed.to(proj_dtype)).reshape(-1, 3, self.heads, self.head_width)
-        qkv = self._apply_qk_norm(qkv)
         starts = tuple(root_starts.tolist()) if isinstance(root_starts, np.ndarray) else tuple(int(x) for x in root_starts)
         if cu_seqlens is not None and can_use_varlen_attention(qkv.device, qkv.dtype, self.head_width):
+            qkv = apply_qk_norm(qkv, self.q_norm, self.k_norm)
             max_seqlen = max((b - a for a, b in pairwise(starts)), default=0)
             attended = varlen_self_attention(qkv, cu_seqlens, max_seqlen).reshape(-1, self.width)
         else:
             attend = PackedSceneAttention.for_layout(
                 starts, head_width=self.head_width, dtype=qkv.dtype, device=qkv.device,
             ).bind()
-            attended = attend(qkv).reshape(-1, self.width)
+            attended = attend(qkv, self.q_norm, self.k_norm, inplace=not torch.is_grad_enabled()).reshape(-1, self.width)
         return self._finish_block(stream, attended, proj_dtype)
 
     def forward_static(
@@ -212,7 +204,7 @@ class CrossActionAttention(nn.Module):
         stream = hidden.to(proj_dtype)
         normed = policy_norm(self.norm, stream)
         qkv = policy_linear(self.qkv, normed.to(proj_dtype)).reshape(total_actions, 3, self.heads, self.head_width)
-        qkv = self._apply_qk_norm(qkv)
+        qkv = apply_qk_norm(qkv, self.q_norm, self.k_norm)
         if use_actor_kernels(device) and self.head_width % 8 == 0 and proj_dtype in (torch.bfloat16, torch.float16):
             attended = varlen_self_attention(qkv, starts, max_choices).reshape(total_actions, self.width)
             return self._finish_block(stream, attended, proj_dtype)

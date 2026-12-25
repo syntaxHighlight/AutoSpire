@@ -29,7 +29,11 @@ DEFAULT_ROLLOUT_BATCH_WAIT_MS = 2
 DEFAULT_ROLLOUT_BATCH_WORK_LIMIT = 65_536
 DEFAULT_CRITIC_LAYERS = 4
 DEFAULT_NONCOMBAT_MAP_DEPTH = 5
-MIN_ADAM_EPSILON = float.fromhex("0x1p-126")
+DEFAULT_ADAM_BETAS = (0.9, 0.999)
+DEFAULT_ADAM_EPSILON = 1e-8
+DEFAULT_MUON_MOMENTUM = 0.95
+DEFAULT_MUON_NESTEROV = True
+DEFAULT_MUON_NS_STEPS = 5
 _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 DEFAULT_CHARACTER_EXPERT_CHARACTERS = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
 _PLAYABLE_CHARACTERS = frozenset(DEFAULT_CHARACTER_EXPERT_CHARACTERS)
@@ -61,9 +65,7 @@ def _expand_layer_letters(expression: str, *, field_name: str) -> str:
     return sub(r"\[([A-Z])-([A-Z])\]", expand, "".join(expression.split()))
 
 
-def scene_feed_forward_width(width: int, requested: int | None) -> int:
-    if requested is not None:
-        return requested
+def scene_feed_forward_width(width: int) -> int:
     tile = 32 if width % 32 == 0 else 1
     return tile * round(8 * width / (3 * tile))
 
@@ -328,7 +330,6 @@ def _encode_dataclass(instance: Any) -> JSONObject:
 @dataclass(frozen=True, slots=True)
 class CriticConfig:
     layers: int = _codec_field("int", default=DEFAULT_CRITIC_LAYERS, minimum=1)
-    readout_hidden_width: int | None = _codec_field("int", default=None, optional=True, minimum=1)
     readout_layers: int = _codec_field("int", default=1, minimum=0, omit_default=True)
 
     def __post_init__(self) -> None:
@@ -337,7 +338,7 @@ class CriticConfig:
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> CriticConfig:
-        return _decode_dataclass(cls, fields)
+        return _decode_dataclass(cls, fields, reject_unknown=True, label="critic")
 
     def to_json(self) -> JSONObject:
         return _encode_dataclass(self)
@@ -398,94 +399,11 @@ class CharacterExpertsConfig:
         return _encode_dataclass(self)
 
 
-def _decode_optional_sections(raw: JSONObject, key: str) -> tuple[str, ...] | None:
-    value = raw.get(key)
-    if value is None:
-        return None
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise ValueError(f"sceneVisibility.{key} must be a list of section names")
-    return tuple(cast(list[str], value))
-
-
-@dataclass(frozen=True, slots=True)
-class SceneVisibilityConfig:
-    combat_hidden_sections: tuple[str, ...] | None = _codec_field(
-        "custom", default=None, optional=True,
-        decoder=_decode_optional_sections, encoder=lambda vals: list[JSONValue](vals),
-    )
-    noncombat_hidden_sections: tuple[str, ...] | None = _codec_field(
-        "custom", default=None, optional=True,
-        decoder=_decode_optional_sections, encoder=lambda vals: list[JSONValue](vals),
-    )
-    combat_cold_sections: tuple[str, ...] | None = _codec_field(
-        "custom", default=None, optional=True,
-        decoder=_decode_optional_sections, encoder=lambda vals: list[JSONValue](vals),
-    )
-    noncombat_cold_sections: tuple[str, ...] | None = _codec_field(
-        "custom", default=None, optional=True,
-        decoder=_decode_optional_sections, encoder=lambda vals: list[JSONValue](vals),
-    )
-    count_fold_sections: tuple[str, ...] | None = _codec_field(
-        "custom", default=None, optional=True,
-        decoder=_decode_optional_sections, encoder=lambda vals: list[JSONValue](vals),
-    )
-
-    def __post_init__(self) -> None:
-        from autospire.representation.scene_schema import SECTIONS
-
-        valid_sections = frozenset(SECTIONS)
-        for field_name in (
-            "combat_hidden_sections",
-            "noncombat_hidden_sections",
-            "combat_cold_sections",
-            "noncombat_cold_sections",
-            "count_fold_sections",
-        ):
-            sections = getattr(self, field_name)
-            if sections is None:
-                continue
-            for section in sections:
-                if not isinstance(section, str) or section not in valid_sections:
-                    raise ValueError(
-                        f"sceneVisibility.{_to_camel(field_name)} contains unknown section {section!r}"
-                    )
-
-    def to_vocab_override(self) -> dict[str, list[str]] | None:
-        override: dict[str, list[str]] = {}
-        for field_name in (
-            "combat_hidden_sections",
-            "noncombat_hidden_sections",
-            "combat_cold_sections",
-            "noncombat_cold_sections",
-            "count_fold_sections",
-        ):
-            sections = getattr(self, field_name)
-            if sections is not None:
-                override[field_name] = list(sections)
-        return override or None
-
-    @classmethod
-    def from_json(cls, fields: JSONObject) -> SceneVisibilityConfig:
-        return _decode_dataclass(cls, fields, reject_unknown=True, label="sceneVisibility")
-
-    def to_json(self) -> JSONObject:
-        return _encode_dataclass(self)
-
-
 def _decode_precision(raw: JSONObject, key: str) -> Precision:
     value = string(raw, key, "float32")
     if value not in ("float32", "bfloat16"):
         raise ValueError("Unsupported model precision")
     return value
-
-
-def _decode_optional_precision(raw: JSONObject, key: str) -> Precision | None:
-    value = raw.get(key)
-    if value is None:
-        return None
-    if value not in ("float32", "bfloat16"):
-        raise ValueError(f"{key} must be float32 or bfloat16")
-    return cast(Precision, value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -494,20 +412,12 @@ class ModelConfig:
     heads: int = _codec_field("int")
     scene_schedule: str = _codec_field("str", key="sceneLayers")
     precision: Precision = _codec_field("custom", default="float32", decoder=_decode_precision)
-    feed_forward_width: int | None = _codec_field("int", default=None, optional=True)
     critic: CriticConfig = _codec_field("nested", default=CriticConfig(), nested_cls=CriticConfig)
     character_experts: CharacterExpertsConfig | None = _codec_field(
         "nested", default=None, optional=True, nested_cls=CharacterExpertsConfig,
     )
-    embedding_width: int | None = _codec_field("int", default=None, optional=True)
-    embedding_precision: Precision | None = _codec_field(
-        "custom", default=None, optional=True, decoder=_decode_optional_precision,
-    )
     noncombat_map_depth: int = _codec_field("int", default=DEFAULT_NONCOMBAT_MAP_DEPTH, minimum=0)
     logit_softcap: float | None = _codec_field("real", default=None, optional=True)
-    scene_visibility: SceneVisibilityConfig | None = _codec_field(
-        "nested", default=None, optional=True, nested_cls=SceneVisibilityConfig,
-    )
 
     def __post_init__(self) -> None:
         actor, successor = parse_scene_schedule(self.scene_schedule)
@@ -630,13 +540,7 @@ class EvaluationConfig:
 @dataclass(frozen=True, slots=True)
 class OptimizerConfig:
     learning_rate: float
-    beta1: float = 0.9
-    beta2: float = 0.999
-    epsilon: float = 1e-8
     weight_decay: float = 0.01
-    momentum: float = 0.95
-    nesterov: bool = True
-    ns_steps: int = 5
     critic_learning_rate_multiplier: float = 1.0
     learning_rate_schedule: LearningRateSchedule = "constant"
     warmup_updates: int = 0
@@ -650,23 +554,8 @@ class OptimizerConfig:
             or not 0 < self.learning_rate <= _FLOAT32_MAX
         ):
             raise ValueError("learningRate must be positive")
-        for beta in (self.beta1, self.beta2):
-            if isinstance(beta, bool) or not isfinite(beta) or not 0 <= beta < 1:
-                raise ValueError("adamBetas must contain two numbers in [0, 1)")
-        if (
-            isinstance(self.epsilon, bool)
-            or not isfinite(self.epsilon)
-            or not MIN_ADAM_EPSILON <= self.epsilon <= _FLOAT32_MAX
-        ):
-            raise ValueError("adamEpsilon must be at least the smallest positive normal FP32 value")
         if isinstance(self.weight_decay, bool) or not isfinite(self.weight_decay) or not 0 <= self.weight_decay <= _FLOAT32_MAX:
             raise ValueError("weightDecay must be a finite nonnegative FP32 number")
-        if isinstance(self.momentum, bool) or not isfinite(self.momentum) or not 0 <= self.momentum < 1:
-            raise ValueError("muonMomentum must be in [0, 1)")
-        if not isinstance(self.nesterov, bool):
-            raise ValueError("muonNesterov must be a boolean")
-        if type(self.ns_steps) is not int or self.ns_steps < 1:
-            raise ValueError("muonNsSteps must be an integer of at least 1")
         if (
             isinstance(self.critic_learning_rate_multiplier, bool)
             or not isfinite(self.critic_learning_rate_multiplier)
@@ -691,18 +580,6 @@ class OptimizerConfig:
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> OptimizerConfig:
-        raw_betas = fields.get("adamBetas")
-        if raw_betas is None:
-            beta1, beta2 = 0.9, 0.999
-        elif not isinstance(raw_betas, list) or len(raw_betas) != 2:
-            raise ValueError("adamBetas must contain two numbers in [0, 1)")
-        else:
-            parsed_betas: list[float] = []
-            for value in raw_betas:
-                if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < 1:
-                    raise ValueError("adamBetas must contain two numbers in [0, 1)")
-                parsed_betas.append(float(value))
-            beta1, beta2 = parsed_betas[0], parsed_betas[1]
         schedule = string(fields, "learningRateSchedule", "constant")
         if schedule not in ("constant", "linear", "cosine"):
             raise ValueError("learningRateSchedule must be constant, linear or cosine")
@@ -714,13 +591,7 @@ class OptimizerConfig:
         )
         return cls(
             learning_rate=real(fields, "learningRate"),
-            beta1=beta1,
-            beta2=beta2,
-            epsilon=real(fields, "adamEpsilon", 1e-8),
             weight_decay=real(fields, "weightDecay", 0.01),
-            momentum=real(fields, "muonMomentum", 0.95),
-            nesterov=flag(fields, "muonNesterov", True),
-            ns_steps=integer(fields, "muonNsSteps", 5),
             critic_learning_rate_multiplier=real(fields, "criticLearningRateMultiplier", 1.0),
             learning_rate_schedule=schedule,
             warmup_updates=integer(fields, "warmupUpdates", 0, minimum=0),
@@ -731,12 +602,7 @@ class OptimizerConfig:
     def to_json(self) -> JSONObject:
         result: JSONObject = {
             "learningRate": self.learning_rate,
-            "adamBetas": [self.beta1, self.beta2],
-            "adamEpsilon": self.epsilon,
             "weightDecay": self.weight_decay,
-            "muonMomentum": self.momentum,
-            "muonNesterov": self.nesterov,
-            "muonNsSteps": self.ns_steps,
         }
         if self.critic_learning_rate_multiplier != 1.0:
             result["criticLearningRateMultiplier"] = self.critic_learning_rate_multiplier
@@ -753,29 +619,23 @@ class OptimizerConfig:
 class RolloutBatchConfig:
     concurrency: int
     batch_size: int
-    wait_milliseconds: int = DEFAULT_ROLLOUT_BATCH_WAIT_MS
     work_limit: int = DEFAULT_ROLLOUT_BATCH_WORK_LIMIT
-    max_in_flight: int = 1
 
     def __post_init__(self) -> None:
         if type(self.concurrency) is not int or self.concurrency < 1:
             raise ValueError("rolloutConcurrency must be an integer of at least 1")
         if type(self.batch_size) is not int or self.batch_size < 1:
             raise ValueError("rolloutBatchSize must be an integer of at least 1")
-        if type(self.wait_milliseconds) is not int or self.wait_milliseconds < 0:
-            raise ValueError("rolloutBatchWaitMilliseconds must be a nonnegative integer")
         if type(self.work_limit) is not int or self.work_limit < 1:
             raise ValueError("rolloutBatchWorkLimit must be an integer of at least 1")
-        if type(self.max_in_flight) is not int or self.max_in_flight < 1:
-            raise ValueError("onlineMaximumInFlight must be an integer of at least 1")
 
     @property
     def target_batch_width(self) -> int:
-        return min(self.batch_size, self.max_in_flight)
+        return min(self.batch_size, self.concurrency)
 
     @property
     def wait_seconds(self) -> float:
-        return self.wait_milliseconds / 1000
+        return DEFAULT_ROLLOUT_BATCH_WAIT_MS / 1000
 
     @classmethod
     def from_json(cls, fields: JSONObject, *, groups_per_round: int, group_size: int) -> RolloutBatchConfig:
@@ -787,36 +647,16 @@ class RolloutBatchConfig:
         return cls(
             concurrency=concurrency,
             batch_size=integer(fields, "rolloutBatchSize", concurrency),
-            wait_milliseconds=integer(fields, "rolloutBatchWaitMilliseconds", DEFAULT_ROLLOUT_BATCH_WAIT_MS, minimum=0),
             work_limit=integer(fields, "rolloutBatchWorkLimit", DEFAULT_ROLLOUT_BATCH_WORK_LIMIT),
-            max_in_flight=integer(fields, "onlineMaximumInFlight", concurrency),
         )
 
 
-@dataclass(frozen=True, slots=True)
-class RoleSamplingConfig:
-    exploration_fraction: float = _codec_field("real", default=0.25)
-    groups_per_window: int = _codec_field("int", default=8, minimum=2)
-    ascension_gap_weight: float = _codec_field("real", default=0.20, minimum=0.0, omit_default=True)
-    need_temperature: float = _codec_field("real", default=0.35, minimum=0.0, omit_default=True)
-    max_role_share: float = _codec_field("real", default=0.35, minimum=0.0, omit_default=True)
-
-    def __post_init__(self) -> None:
-        if not 0 < self.exploration_fraction <= 1:
-            raise ValueError("curriculum.roleSampling.explorationFraction must be in (0, 1]")
-        if self.ascension_gap_weight < 0:
-            raise ValueError("curriculum.roleSampling.ascensionGapWeight must be >= 0")
-        if self.need_temperature <= 0:
-            raise ValueError("curriculum.roleSampling.needTemperature must be positive")
-        if not 0 < self.max_role_share <= 1:
-            raise ValueError("curriculum.roleSampling.maxRoleShare must be in (0, 1]")
-
-    @classmethod
-    def from_json(cls, fields: JSONObject) -> RoleSamplingConfig:
-        return _decode_dataclass(cls, fields)
-
-    def to_json(self) -> JSONObject:
-        return _encode_dataclass(self)
+def _decode_role_exploration_fraction(raw: JSONObject, key: str) -> float | None:
+    if key not in raw:
+        return 0.25
+    if raw[key] is None:
+        return None
+    return real(raw, key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -826,13 +666,10 @@ class CurriculumConfig:
     retention_fraction: float = _codec_field("real", json_default=0.25)
     frontier_min_fraction: float = _codec_field("real", json_default=0.5)
     consecutive_passes: int = _codec_field("int", json_default=2, minimum=1)
-    role_sampling: RoleSamplingConfig | None = _codec_field(
-        "nested", default=None, optional=True, nested_cls=RoleSamplingConfig,
+    role_exploration_fraction: float | None = _codec_field(
+        "custom", default=0.25, decoder=_decode_role_exploration_fraction,
     )
-    promotion_min_eval_win_rate: float | None = _codec_field("real", default=None, optional=True, minimum=0.0)
     frontier_preview_fraction: float = _codec_field("real", default=0.0, minimum=0.0, omit_default=True)
-    preview_min_win_rate: float = _codec_field("real", default=0.35, minimum=0.0, omit_default=True)
-    preview_min_verified: int = _codec_field("int", default=16, minimum=1, omit_default=True)
 
     def __post_init__(self) -> None:
         if not 0 < self.promotion_win_rate <= 1:
@@ -843,18 +680,14 @@ class CurriculumConfig:
             raise ValueError("curriculum.frontierMinFraction must be in (0, 1)")
         if Fraction(str(self.frontier_min_fraction)) + Fraction(str(self.retention_fraction)) > 1:
             raise ValueError("curriculum.frontierMinFraction and retentionFraction must sum to at most 1")
-        if self.promotion_min_eval_win_rate is not None and not 0 <= self.promotion_min_eval_win_rate <= 1:
-            raise ValueError("curriculum.promotionMinEvalWinRate must be in [0, 1]")
+        if self.role_exploration_fraction is not None and not 0 < self.role_exploration_fraction <= 1:
+            raise ValueError("curriculum.roleExplorationFraction must be in (0, 1]")
         if not 0 <= self.frontier_preview_fraction <= 0.5:
             raise ValueError("curriculum.frontierPreviewFraction must be in [0, 0.5]")
-        if not 0 <= self.preview_min_win_rate <= 1:
-            raise ValueError("curriculum.previewMinWinRate must be in [0, 1]")
-        if type(self.preview_min_verified) is not int or self.preview_min_verified < 1:
-            raise ValueError("curriculum.previewMinVerified must be an integer of at least 1")
 
     @classmethod
     def from_json(cls, fields: JSONObject, initial_ascension: int) -> CurriculumConfig:
-        cfg = _decode_dataclass(cls, fields)
+        cfg = _decode_dataclass(cls, fields, reject_unknown=True, label="curriculum")
         if not initial_ascension <= cfg.max_ascension <= 10:
             raise ValueError("curriculum.maxAscension must be in 0..10 and at least the initial ascension")
         return cfg
@@ -879,19 +712,16 @@ def _rollout_characters(value: JSONValue, default: str) -> tuple[str, ...]:
 _TRAINING_CONFIG_FIELDS = frozenset({
     "rounds", "groupsPerRound", "groupSize", "trainingSeed",
     "checkpointEveryRounds", "checkpointArchiveEveryRounds",
-    "rolloutCharacters", "curriculum", "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWaitMilliseconds",
-    "rolloutBatchWorkLimit", "onlineMaximumInFlight", "trainingMemoryBudgetMiB", "behaviorLogProbabilityTolerance",
-    "learningRate", "criticLearningRateMultiplier", "adamBetas", "adamEpsilon",
-    "muonMomentum", "muonNesterov", "muonNsSteps", "weightDecay", "maxGradNorm", "learningRateSchedule",
-    "warmupUpdates", "decayUpdates", "minLearningRateRatio", "advantageNormFloor",
-    "combatPolicyWeight", "betweenCombatPolicyWeight",
-    "combatEntropyWeight", "betweenCombatEntropyWeight", "adaptiveEntropy",
-    "criticValueWeight", "criticLambda", "criticRelativeLossWeight",
-    "combatLambda", "betaTargetEv", "floorAnnealThreshold",
-    "criticMaxGradNorm", "criticTrunkGradScale",
-    "differenceWeight", "differenceMinColdStartRounds", "differenceAnnealRounds", "differenceConflictThreshold",
-    "differenceGradCap", "sceneEncoderEmaDecay",
-    "ppoClipEps", "ppoEpochs", "targetKl", "efficiencyPenalty",
+    "rolloutCharacters", "curriculum",
+    "rolloutConcurrency", "rolloutBatchSize", "rolloutBatchWorkLimit",
+    "trainingMemoryBudgetMiB",
+    "learningRate", "criticLearningRateMultiplier", "weightDecay",
+    "maxGradNorm", "criticMaxGradNorm", "criticTrunkGradScale",
+    "learningRateSchedule", "warmupUpdates", "decayUpdates", "minLearningRateRatio",
+    "combatPolicyShare", "adaptiveEntropy",
+    "criticLambda", "combatLambda", "betaTargetEv",
+    "differenceGradCap", "differenceMinColdStartRounds", "differenceAnnealRounds",
+    "ppoEpochs", "targetKl",
     "engine", "evaluation",
 })
 

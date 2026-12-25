@@ -8,17 +8,15 @@ from typing import Self
 
 from autospire.json_types import JSONObject, JSONValue
 
-_CONFIG_KEYS = frozenset(
-    {
-        "combatTarget",
-        "betweenCombatTarget",
-        "dualLr",
-        "combatMin",
-        "combatMax",
-        "betweenCombatMin",
-        "betweenCombatMax",
-    }
-)
+DEFAULT_DUAL_LR = 0.05
+DEFAULT_COMBAT_ALPHA_INIT = 0.0025
+DEFAULT_BETWEEN_COMBAT_ALPHA_INIT = 0.006
+COMBAT_ALPHA_MIN = 0.0005
+COMBAT_ALPHA_MAX = 0.02
+BETWEEN_COMBAT_ALPHA_MIN = 0.001
+BETWEEN_COMBAT_ALPHA_MAX = 0.05
+
+_CONFIG_KEYS = frozenset({"combatTarget", "betweenCombatTarget"})
 _STATE_KEYS = frozenset({"combatAlpha", "betweenCombatAlpha"})
 
 
@@ -61,11 +59,6 @@ def _update_alpha(
 class AdaptiveEntropyConfig:
     combat_target: float = 0.42
     between_combat_target: float = 0.35
-    dual_lr: float = 0.05
-    combat_min: float = 0.0005
-    combat_max: float = 0.02
-    between_combat_min: float = 0.001
-    between_combat_max: float = 0.05
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -74,16 +67,6 @@ class AdaptiveEntropyConfig:
         ):
             if not isfinite(value) or not (0.0 < value < 1.0):
                 raise ValueError(f"{name} must be in (0, 1)")
-        if not isfinite(self.dual_lr) or self.dual_lr <= 0.0:
-            raise ValueError("dual_lr must be > 0")
-        for min_name, min_val, max_name, max_val in (
-            ("combat_min", self.combat_min, "combat_max", self.combat_max),
-            ("between_combat_min", self.between_combat_min, "between_combat_max", self.between_combat_max),
-        ):
-            if not isfinite(min_val) or min_val <= 0.0:
-                raise ValueError(f"{min_name} must be > 0")
-            if not isfinite(max_val) or max_val < min_val:
-                raise ValueError(f"{max_name} must be >= {min_name}")
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> Self:
@@ -102,42 +85,12 @@ class AdaptiveEntropyConfig:
                 if "betweenCombatTarget" in fields
                 else defaults.between_combat_target
             ),
-            dual_lr=(
-                _as_float(fields["dualLr"], field_name="dualLr")
-                if "dualLr" in fields
-                else defaults.dual_lr
-            ),
-            combat_min=(
-                _as_float(fields["combatMin"], field_name="combatMin")
-                if "combatMin" in fields
-                else defaults.combat_min
-            ),
-            combat_max=(
-                _as_float(fields["combatMax"], field_name="combatMax")
-                if "combatMax" in fields
-                else defaults.combat_max
-            ),
-            between_combat_min=(
-                _as_float(fields["betweenCombatMin"], field_name="betweenCombatMin")
-                if "betweenCombatMin" in fields
-                else defaults.between_combat_min
-            ),
-            between_combat_max=(
-                _as_float(fields["betweenCombatMax"], field_name="betweenCombatMax")
-                if "betweenCombatMax" in fields
-                else defaults.between_combat_max
-            ),
         )
 
     def to_json(self) -> JSONObject:
         return {
             "combatTarget": self.combat_target,
             "betweenCombatTarget": self.between_combat_target,
-            "dualLr": self.dual_lr,
-            "combatMin": self.combat_min,
-            "combatMax": self.combat_max,
-            "betweenCombatMin": self.between_combat_min,
-            "betweenCombatMax": self.between_combat_max,
         }
 
 
@@ -149,11 +102,11 @@ class AdaptiveEntropyState:
 
     def __post_init__(self) -> None:
         if not isfinite(self.combat_alpha) or not (
-            self.config.combat_min <= self.combat_alpha <= self.config.combat_max
+            COMBAT_ALPHA_MIN <= self.combat_alpha <= COMBAT_ALPHA_MAX
         ):
             raise ValueError("combat_alpha must be within [combat_min, combat_max]")
         if not isfinite(self.between_combat_alpha) or not (
-            self.config.between_combat_min <= self.between_combat_alpha <= self.config.between_combat_max
+            BETWEEN_COMBAT_ALPHA_MIN <= self.between_combat_alpha <= BETWEEN_COMBAT_ALPHA_MAX
         ):
             raise ValueError("between_combat_alpha must be within [between_combat_min, between_combat_max]")
 
@@ -161,8 +114,8 @@ class AdaptiveEntropyState:
     def initial(
         cls,
         config: AdaptiveEntropyConfig,
-        combat_alpha: float,
-        between_combat_alpha: float,
+        combat_alpha: float = DEFAULT_COMBAT_ALPHA_INIT,
+        between_combat_alpha: float = DEFAULT_BETWEEN_COMBAT_ALPHA_INIT,
     ) -> Self:
         if not isfinite(combat_alpha) or combat_alpha <= 0.0:
             raise ValueError("combat_alpha must be a finite positive number")
@@ -170,11 +123,11 @@ class AdaptiveEntropyState:
             raise ValueError("between_combat_alpha must be a finite positive number")
         return cls(
             config=config,
-            combat_alpha=_clamp(combat_alpha, config.combat_min, config.combat_max),
+            combat_alpha=_clamp(combat_alpha, COMBAT_ALPHA_MIN, COMBAT_ALPHA_MAX),
             between_combat_alpha=_clamp(
                 between_combat_alpha,
-                config.between_combat_min,
-                config.between_combat_max,
+                BETWEEN_COMBAT_ALPHA_MIN,
+                BETWEEN_COMBAT_ALPHA_MAX,
             ),
         )
 
@@ -189,18 +142,18 @@ class AdaptiveEntropyState:
                 self.combat_alpha,
                 combat_normalized_entropy,
                 target=self.config.combat_target,
-                dual_lr=self.config.dual_lr,
-                min_alpha=self.config.combat_min,
-                max_alpha=self.config.combat_max,
+                dual_lr=DEFAULT_DUAL_LR,
+                min_alpha=COMBAT_ALPHA_MIN,
+                max_alpha=COMBAT_ALPHA_MAX,
                 field_name="combat_normalized_entropy",
             ),
             between_combat_alpha=_update_alpha(
                 self.between_combat_alpha,
                 between_combat_normalized_entropy,
                 target=self.config.between_combat_target,
-                dual_lr=self.config.dual_lr,
-                min_alpha=self.config.between_combat_min,
-                max_alpha=self.config.between_combat_max,
+                dual_lr=DEFAULT_DUAL_LR,
+                min_alpha=BETWEEN_COMBAT_ALPHA_MIN,
+                max_alpha=BETWEEN_COMBAT_ALPHA_MAX,
                 field_name="between_combat_normalized_entropy",
             ),
         )

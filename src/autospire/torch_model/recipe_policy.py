@@ -20,7 +20,6 @@ from autospire.config import (
     CharacterExpertsConfig,
     CriticConfig,
     ModelConfig,
-    Precision,
     normalize_character_name,
     parse_scene_schedule,
     scene_feed_forward_width,
@@ -53,10 +52,7 @@ from autospire.training.batching import RecipeTrainingMemory
 from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
 from kernels.actor import use_actor_kernels, use_scene_kernels
 from kernels.torch_device import ColumnTransfer, DeviceColumns, to_device
-from kernels.torch_scene_attention import (
-    PackedSceneAttention,
-    training_scene_spans,
-)
+from kernels.torch_scene_attention import PackedSceneAttention
 
 from .action_head import (
     ActionHead,
@@ -83,6 +79,7 @@ from .critic import (
 )
 from .frozen_weights import FrozenLinear
 from .layers import (
+    TransformerLayer,
     TransformerStack,
     clear_training_weights,
     pad_tokens,
@@ -162,7 +159,7 @@ class PreparedTrainingBatch:
     scene: PreparedScene | None
     plan: PackedScenePlan | None
     entities: PreparedRecipeBatch | None
-    attention_tiles: tuple[tuple[int, PackedSceneAttention], ...]
+    attention: PackedSceneAttention | None
     policy_items: tuple[PreparedRecipeDecision, ...]
     policy_key_spans: tuple[tuple[int, int], ...]
     policy_output_spans: tuple[tuple[int, int], ...]
@@ -179,10 +176,8 @@ class RecipePolicy(nn.Module):
     def __init__(
         self, table_size: int, width: int, *, operations: Sequence[str], roles: Sequence[str],
         compute_dtype: torch.dtype | str = torch.float32, heads: int = 1, schedule: str = "A | B",
-        feed_forward: int | None = None,
         critic: CriticConfig | None = None, critic_move_count: int = 0,
         character_experts: CharacterExpertsConfig | None = None,
-        embedding_width: int | None = None, embedding_precision: Precision | None = None,
         noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
         logit_softcap: float | None = None,
         numeric_symbol_ids: Sequence[int] | None = None,
@@ -190,8 +185,7 @@ class RecipePolicy(nn.Module):
         super().__init__()
         critic_config = CriticConfig() if critic is None else critic
         self.entities = EntityRecipeEncoder(
-            table_size, width, compute_dtype, embedding_width=embedding_width, embedding_precision=embedding_precision,
-            numeric_symbol_ids=numeric_symbol_ids,
+            table_size, width, compute_dtype, numeric_symbol_ids=numeric_symbol_ids,
         )
         from autospire.engine.rollout import _OPERATIONS as _NATIVE_OPS
         from autospire.engine.rollout import _ROLES as _NATIVE_ROLES
@@ -214,7 +208,7 @@ class RecipePolicy(nn.Module):
         actor, successor = parse_scene_schedule(schedule)
         actor_symbols = validate_symbols(tuple(dict.fromkeys(actor)))
         successor_symbols = validate_symbols(tuple(dict.fromkeys(successor)))
-        scene_hidden = scene_feed_forward_width(width, feed_forward)
+        scene_hidden = scene_feed_forward_width(width)
         self._scene_feed_forward_width = scene_hidden
         self._character_experts = character_experts
         if character_experts is not None:
@@ -250,8 +244,7 @@ class RecipePolicy(nn.Module):
         self.removed = nn.Parameter(torch.randn(width) * width**-0.5)
         self.critic = CriticHead(
             width, critic_move_count, heads=heads, layers=critic_config.layers, feed_forward_width=scene_hidden,
-            definition_width=self.entities.embedding_width, compute_dtype=self.entities.compute_dtype,
-            readout_hidden_width=critic_config.readout_hidden_width, readout_layers=critic_config.readout_layers,
+            compute_dtype=self.entities.compute_dtype, readout_layers=critic_config.readout_layers,
             characters=self._character_names,
             shared_hidden=character_experts.shared_width if character_experts is not None else None,
             expert_hidden=character_experts.expert_width if character_experts is not None else None,
@@ -291,6 +284,20 @@ class RecipePolicy(nn.Module):
             if ".character_experts." not in name or active_marker in name
         )
 
+    @staticmethod
+    def _block_weight_states(blocks: Sequence[TransformerLayer]) -> tuple[bool | None, ...]:
+        return tuple(None if block.compute_weights is None else block.compute_weights.frozen for block in blocks)
+
+    @staticmethod
+    def _restore_block_weights(
+        blocks: Sequence[TransformerLayer], states: Sequence[bool | None], dtype: torch.dtype,
+    ) -> None:
+        for block, was_frozen in zip(blocks, states, strict=True):
+            if was_frozen is None:
+                block.clear_compute_weights(release=False)
+            else:
+                block.publish_compute_weights(dtype, frozen=was_frozen, check_versions=True)
+
     @contextmanager
     def frozen_weights(self, *, critic_only: bool = False) -> Generator[None]:
         """Use one immutable parameter snapshot across learner microbatches."""
@@ -298,20 +305,36 @@ class RecipePolicy(nn.Module):
             if self._frozen_cache_valid:
                 yield
                 return
+            compute_dtype = self.entities.compute_dtype
+            prev_critic = self._block_weight_states(self.critic.transformer.blocks)
             if critic_only:
-                self.entities.publish_compute_weights()
-                self.publish_compute_weights("critic")
                 try:
+                    self.entities.publish_compute_weights()
+                    self.publish_compute_weights("critic", check_versions=True)
                     yield
                 finally:
                     self.entities.clear_compute_weights(release=False)
-                    self.clear_compute_weights("critic", release=False)
+                    self.critic.clear_compute_weights(release=False, clear_blocks=False)
+                    self._restore_block_weights(self.critic.transformer.blocks, prev_critic, compute_dtype)
                 return
+            prev_scene = self._block_weight_states(self.scene.blocks)
+            prev_entities_active = self.entities._embedding_buf.active
+            prev_critic_proj_active = any(layer.frozen for layer in self.critic.projections)
             try:
-                self.enable_frozen_cache()
+                self._cache_frozen = True
+                self.publish_compute_weights("all", check_versions=True)
                 yield
             finally:
-                self.disable_frozen_cache()
+                self._cache_frozen = False
+                self._frozen_cache_valid = False
+                if not prev_entities_active:
+                    self.entities.clear_compute_weights(release=False)
+                self._clear_frozen_linears(self.scene_encoder, release=False)
+                self._clear_frozen_linears(self.action_head, release=False)
+                if not prev_critic_proj_active:
+                    self.critic.clear_compute_weights(release=False, clear_blocks=False)
+                self._restore_block_weights(self.critic.transformer.blocks, prev_critic, compute_dtype)
+                self._restore_block_weights(self.scene.blocks, prev_scene, compute_dtype)
 
     def enable_frozen_cache(self) -> None:
         self._cache_frozen = True
@@ -333,21 +356,27 @@ class RecipePolicy(nn.Module):
             if isinstance(layer, FrozenLinear):
                 layer.clear_compute_weights(release=release)
 
-    def _publish_non_scene_weights(self, *, publish_critic_blocks: bool = True) -> None:
+    def _publish_non_scene_weights(
+        self, *, publish_critic_blocks: bool = True, check_versions: bool = False,
+    ) -> None:
         self.entities.publish_compute_weights()
         if self.device.type == "cuda":
             self._publish_frozen_linears(self.scene_encoder, self.entities.compute_dtype)
             self._publish_frozen_linears(self.action_head, self.entities.compute_dtype)
-        self.critic.publish_compute_weights(self.entities.compute_dtype, publish_blocks=publish_critic_blocks)
+        self.critic.publish_compute_weights(
+            self.entities.compute_dtype, publish_blocks=publish_critic_blocks, check_versions=check_versions,
+        )
 
-    def publish_compute_weights(self, scope: Literal["all", "critic", "training"] = "all") -> None:
+    def publish_compute_weights(
+        self, scope: Literal["all", "critic", "training"] = "all", *, check_versions: bool = False,
+    ) -> None:
         compute_dtype = self.entities.compute_dtype
         if scope == "training":
             if self.device.type == "cuda" and compute_dtype == torch.bfloat16:
                 refresh_training_weights(self)
             return
         if scope == "critic":
-            self.critic.publish_compute_weights(compute_dtype)
+            self.critic.publish_compute_weights(compute_dtype, check_versions=check_versions)
             return
         device = self.device
         first_qkv = (
@@ -356,9 +385,9 @@ class RecipePolicy(nn.Module):
         )
         if first_qkv is not None and (first_qkv.device != device or first_qkv.dtype != compute_dtype):
             self.clear_compute_weights("all", release=True)
-        self._publish_non_scene_weights()
+        self._publish_non_scene_weights(check_versions=check_versions)
         for block in self.scene.blocks:
-            block.publish_compute_weights(compute_dtype, frozen=True)
+            block.publish_compute_weights(compute_dtype, frozen=True, check_versions=check_versions)
         self._frozen_cache_valid = True
 
     def clear_compute_weights(
@@ -672,16 +701,10 @@ class RecipePolicy(nn.Module):
     def _critic_from_prepared(self, prepared: PreparedCriticInputs) -> torch.Tensor:
         return critic_from_prepared(self.critic, prepared, self.entities.embedding)
 
-    def _training_attention(self, plan: PackedScenePlan) -> tuple[tuple[int, PackedSceneAttention], ...]:
-        # A mixed expert batch keeps its original character slices.
-        device, dtype = self.device, self.entities.compute_dtype
-        spans = (plan.starts,) if len(plan.character_slices) > 1 else training_scene_spans(
-            plan.starts, width=self.entities.width, head_width=self._head_width, dtype=dtype, device=device,
-        )
-        return tuple(
-            (s[-1], PackedSceneAttention.for_layout(s, head_width=self._head_width, dtype=dtype, device=device).prepare())
-            for s in spans
-        )
+    def _training_attention(self, plan: PackedScenePlan) -> PackedSceneAttention:
+        return PackedSceneAttention.for_layout(
+            plan.starts, head_width=self._head_width, dtype=self.entities.compute_dtype, device=self.device,
+        ).prepare()
 
     def prepare_training_batch(
         self, requests: Sequence[TrainingLossRequest[RecipeStep]], *, critic_inputs: Sequence[CriticInputs] | None = None,
@@ -694,7 +717,7 @@ class RecipePolicy(nn.Module):
         )
         if not actor:
             return PreparedTrainingBatch(
-                (), None, None, None, (), (), (), (), None, None, None, None, None,
+                (), None, None, None, None, (), (), (), None, None, None, None, None,
             )
 
         prepared_decisions: dict[int, PreparedRecipeDecision] = {}
@@ -797,16 +820,8 @@ class RecipePolicy(nn.Module):
         uploaded = None if batch.transfer is None else batch.transfer.bind(device)
         entities = self.entities.encode_prepared(batch.entities, uploaded)
         encoded_entities, cold_tokens, _ = self.scene_encoder.encode_scene_prepared(batch.scene, entities, uploaded)
-        tiles = batch.attention_tiles
-        pack = self._gather_scene(batch.plan, encoded_entities, cold_tokens, uploaded, tiles[0][1], pad=False)
-        if len(tiles) == 1:
-            packed_output = self._scene_forward_packed(pack, count=len(actor), online=False)
-        else:
-            character = pack.character_slices[0][0] if pack.character_slices else None
-            packed_output = self.scene.packed_tiles(
-                pack.tokens, tuple((size, layout.bind(), None) for size, layout in tiles),
-                compute_dtype=self.entities.compute_dtype, normalize=False, layer_order=self._actor_order, character=character,
-            )
+        pack = self._gather_scene(batch.plan, encoded_entities, cold_tokens, uploaded, batch.attention, pad=False)
+        packed_output = self._scene_forward_packed(pack, count=len(actor), online=False)
 
         if successor is not None and pcgrad_cap is not None:
             policy_output, successor_output, critic_output = _PCGradSplit.apply(
@@ -879,6 +894,10 @@ class RecipePolicy(nn.Module):
             base_hidden,
             *(block.active_feed_forward_width for block in self.scene.blocks),
         )
+        critic_hidden = max(
+            (block.active_feed_forward_width for block in self.critic.transformer.blocks),
+            default=base_hidden,
+        )
         critic = self._critic_configuration
         triton_attention = PackedSceneAttention.uses_triton(
             head_width=self._head_width, dtype=self.entities.compute_dtype, device=self.device,
@@ -889,7 +908,7 @@ class RecipePolicy(nn.Module):
             successor_layers=len(self.successor_head.order),
             scene_hidden=scene_hidden, scene_compute_bytes=self.entities.compute_dtype.itemsize,
             critic_layers=critic.layers,
-            critic_feed_forward=base_hidden,
+            critic_feed_forward=critic_hidden,
             triton_attention=triton_attention,
         )
 

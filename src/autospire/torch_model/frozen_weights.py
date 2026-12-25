@@ -25,12 +25,19 @@ class ComputeBuffer:
         self.tensor: torch.Tensor | None = None
         self.active: bool = False
 
-    def publish(self, source: torch.Tensor, dtype: torch.dtype, *, force: bool = False) -> None:
+    def publish(
+        self, source: torch.Tensor, dtype: torch.dtype, *, force: bool = False, active: bool = True,
+    ) -> None:
         if force or dtype != source.dtype:
             self.tensor = refresh_copy(self.tensor, source, dtype)
-            self.active = True
+            self.active = active
         else:
             self.active = False
+
+    def set_active(self, active: bool) -> None:
+        if active and self.tensor is None:
+            raise RuntimeError("Cannot activate an unpublished ComputeBuffer")
+        self.active = active
 
     def clear(self, *, release: bool = False) -> None:
         self.active = False
@@ -63,10 +70,15 @@ class FrozenLinear(nn.Linear):
     def frozen_bias(self) -> torch.Tensor | None:
         return self._bias_buf.tensor
 
-    def publish_compute_weights(self, dtype: torch.dtype) -> None:
-        self._weight_buf.publish(self.weight, dtype)
+    def publish_compute_weights(self, dtype: torch.dtype, *, active: bool = True) -> None:
+        self._weight_buf.publish(self.weight, dtype, active=active)
         if self.bias is not None:
-            self._bias_buf.publish(self.bias, dtype)
+            self._bias_buf.publish(self.bias, dtype, active=active)
+
+    def set_compute_active(self, active: bool) -> None:
+        self._weight_buf.set_active(active)
+        if self.bias is not None:
+            self._bias_buf.set_active(active)
 
     def clear_compute_weights(self, *, release: bool = False) -> None:
         self._weight_buf.clear(release=release)

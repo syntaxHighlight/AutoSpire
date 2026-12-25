@@ -117,8 +117,7 @@ def test_moonlight_resumes_shared_schedule_from_optimizer_state() -> None:
     model = _Model()
     config: JSONObject = {
         "learningRate": 0.1,
-        "adamBetas": [0.75, 0.95], "adamEpsilon": 0.002,
-        "muonMomentum": 0.8, "weightDecay": 0.1, "muonNesterov": False, "muonNsSteps": 3,
+        "weightDecay": 0.1,
         "learningRateSchedule": "cosine", "warmupUpdates": 3, "decayUpdates": 4, "minLearningRateRatio": 0.2,
     }
     optimizer = make_optimizer(model, config)
@@ -128,9 +127,9 @@ def test_moonlight_resumes_shared_schedule_from_optimizer_state() -> None:
     mg = muon.param_groups[0]
     ag = adam.param_groups[0]
     assert (mg["momentum"], mg["weight_decay"], mg["nesterov"], mg["ns_steps"], mg["adjust_lr_fn"]) == (
-        0.8, 0.1, False, 3, "match_rms_adamw",
+        0.95, 0.1, True, 5, "match_rms_adamw",
     )
-    assert (ag["betas"], ag["eps"], ag["weight_decay"]) == ((0.75, 0.95), 0.002, 0.1)
+    assert (ag["betas"], ag["eps"], ag["weight_decay"]) == ((0.9, 0.999), 1e-8, 0.1)
     _assign_ones_grads(model)
     optimizer.step()
     assert optimizer.learning_rate == pytest.approx(0.1 / 3)
@@ -407,3 +406,13 @@ def test_batched_muon_step_matches_pytorch_muon(nesterov: bool) -> None:
     for rp, bp in zip(ref_params, bat_params, strict=True):
         assert torch.allclose(ref_opt.state[rp]["momentum_buffer"], bat_opt.state[bp]["momentum_buffer"], atol=1e-6)
         assert torch.allclose(rp.detach(), bp.detach(), atol=2e-3)
+
+
+def test_muon_adjust_lr_uses_match_rms_adamw_formula() -> None:
+    from math import sqrt
+
+    from autospire.training.optimizing import _muon_adjust_lr
+
+    assert _muon_adjust_lr(0.01, torch.Size((16, 16))) == pytest.approx(0.01 * 0.2 * sqrt(16))
+    assert _muon_adjust_lr(0.02, torch.Size((24, 12))) == pytest.approx(0.02 * 0.2 * sqrt(24))
+    assert _muon_adjust_lr(0.02, torch.Size((12, 24))) == pytest.approx(0.02 * 0.2 * sqrt(24))

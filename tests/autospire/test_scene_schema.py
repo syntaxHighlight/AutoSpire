@@ -181,7 +181,6 @@ def test_count_folding_reduces_opening_ironclad_deck_to_three_unique_cards(tmp_p
 
 
 def test_scene_visibility_override_flows_into_rust_scene_policy(tmp_path: Path) -> None:
-    from autospire.config import SceneVisibilityConfig
     from autospire.engine.rollout import BorrowedFrame
 
     async def _collect_first_noncombat_layout(name: str, overrides: dict[str, object] | None) -> tuple[int, int]:
@@ -231,18 +230,17 @@ def test_scene_visibility_override_flows_into_rust_scene_policy(tmp_path: Path) 
     # Default folds non-combat run_memory into cold_groups.
     assert default_cold >= 1
 
-    # Overriding noncombat_cold_sections=() unfolds run_memory back into hot tokens.
-    vis_cfg = SceneVisibilityConfig(noncombat_cold_sections=())
-    override_payload = vis_cfg.to_vocab_override()
-    assert override_payload == {"noncombat_cold_sections": []}
+    # Overriding noncombat_cold_sections=[] unfolds run_memory back into hot tokens.
+    override_payload = {"noncombat_cold_sections": []}
     hot_tokens, hot_cold = asyncio.run(_collect_first_noncombat_layout("hot", {"scene_policy": override_payload}))
     assert hot_cold == 0
     assert hot_tokens > default_tokens
 
-    # Overriding noncombat_hidden_sections=("run_memory",) hides run_memory completely (0 cold, fewer tokens).
-    hide_cfg = SceneVisibilityConfig(noncombat_hidden_sections=("run_memory",), noncombat_cold_sections=())
+    # Overriding noncombat_hidden_sections=["run_memory"] hides run_memory completely (0 cold, fewer tokens).
     hidden_tokens, hidden_cold = asyncio.run(
-        _collect_first_noncombat_layout("hidden", {"scene_policy": hide_cfg.to_vocab_override()})
+        _collect_first_noncombat_layout(
+            "hidden", {"scene_policy": {"noncombat_hidden_sections": ["run_memory"], "noncombat_cold_sections": []}},
+        )
     )
     assert hidden_cold == 0
     assert hidden_tokens < hot_tokens

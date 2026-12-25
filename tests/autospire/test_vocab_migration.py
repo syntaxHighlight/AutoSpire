@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gzip
 import json
 from pathlib import Path
 
@@ -131,49 +130,67 @@ def test_remap_checkpoint_vocabulary_preserves_shifted_rows_and_zero_shock_forwa
     assert torch.count_nonzero(new_model.entities.embedding.weight[2]) > 0
 
 
-def test_remap_checkpoint_vocabulary_resolves_baseline_file_and_rejects_unknown(tmp_path: Path) -> None:
-    baseline = {
-        "recipeVocabularyID": "abc123",
-        "tableSize": 3,
-        "criticMoveCount": 1,
-        "symbols": ["def:CARD.A", "def:CARD.B"],
-        "moves": ["STUNNED"],
+def test_remap_checkpoint_vocabulary_requires_embedded_symbols_and_moves() -> None:
+    w = {
+        "entities.embedding.weight": torch.arange(12, dtype=torch.float32).view(3, 4),
+        "critic.enemy_move.weight": torch.arange(8, dtype=torch.float32).view(2, 4),
     }
-    with gzip.open(tmp_path / "abc123.json.gz", "wt", encoding="utf-8") as f:
-        json.dump(baseline, f)
-
-    w = {"entities.embedding.weight": torch.arange(12, dtype=torch.float32).view(3, 4)}
     remapped, _, report = remap_checkpoint_vocabulary(
         w,
         None,
-        old_vocabulary={"recipeVocabularyID": "abc123", "tableSize": 3},
+        old_vocabulary={
+            "recipeVocabularyID": "abc123",
+            "tableSize": 3,
+            "criticMoveCount": 2,
+            "symbols": ["def:CARD.A", "def:CARD.B"],
+            "moves": ["STUNNED", "HIT"],
+        },
         new_symbols=["def:CARD.A", "def:CARD.A2", "def:CARD.B"],
-        new_moves=["STUNNED"],
-        baselines_dir=tmp_path,
+        new_moves=["STUNNED", "BLOCK", "HIT"],
     )
     assert report.migrated is True
     assert report.added == ("def:CARD.A2",)
+    assert report.moves_added == ("BLOCK",)
     assert torch.equal(remapped["entities.embedding.weight"][3], w["entities.embedding.weight"][2])
+    assert torch.equal(remapped["critic.enemy_move.weight"][2], w["critic.enemy_move.weight"][1])
 
-    with pytest.raises(CheckpointError, match="Cannot migrate checkpoint vocabulary"):
+    # Source checkpoints without embedded symbols are rejected (legacy v4 baseline files are removed).
+    with pytest.raises(CheckpointError, match="embedded 'symbols' list"):
         remap_checkpoint_vocabulary(
             w,
             None,
             old_vocabulary={"recipeVocabularyID": "missing-id", "tableSize": 3},
             new_symbols=["def:CARD.A", "def:CARD.A2", "def:CARD.B"],
-            baselines_dir=tmp_path,
+        )
+
+    # Remapping critic moves without embedded moves is also rejected.
+    with pytest.raises(CheckpointError, match="missing critic move symbols"):
+        remap_checkpoint_vocabulary(
+            w,
+            None,
+            old_vocabulary={
+                "recipeVocabularyID": "abc123",
+                "tableSize": 3,
+                "criticMoveVocabularyID": "old-moves",
+                "criticMoveCount": 2,
+                "symbols": ["def:CARD.A", "def:CARD.B"],
+            },
+            new_symbols=["def:CARD.A", "def:CARD.B"],
+            new_moves=["STUNNED", "BLOCK", "HIT"],
+            new_move_id="new-moves",
         )
 
 
 @pytest.mark.skipif(not EXT_PATH.is_file(), reason="requires Rust campaign build")
-def test_v0115_fool_tags_tune_and_baseline_migration() -> None:
+def test_v0115_fool_tags_tune_and_embedded_symbol_migration() -> None:
     ext = load_native_extension(FORK)
     vocab = InstalledVocabulary.load(ext, ROOT, FORK)
     ids = json.loads(vocab.plan.payload.decode("utf-8"))["ids"]
     new_syms = list(vocabulary_symbols(vocab))
 
-    for tag in ("Shoot", "OstyAttack", "Minion", "Shiv"):
-        assert f"cat:card_family:{tag}" in ids
+    fool_tags = ("cat:card_family:Shoot", "cat:card_family:OstyAttack", "cat:card_family:Minion", "cat:card_family:Shiv")
+    for tag in fool_tags:
+        assert tag in ids
     assert "num:stats.TunePower" in ids
 
     # Verify CARD.TUNE effect uses POWER.TUNE_POWER (not stale upgrade_card)
@@ -182,23 +199,29 @@ def test_v0115_fool_tags_tune_and_baseline_migration() -> None:
     assert ids["effect:operation:apply_power"] in eff_ids
     assert ids["def:POWER.TUNE_POWER"] in eff_ids
 
-    # Verify our pinned 4302-token baseline migrates cleanly with 0 dropped symbols!
-    dummy_w = {"entities.embedding.weight": torch.randn(4302, 8)}
+    # Verify a prior checkpoint with embedded symbols migrates cleanly when Fool tags are added.
+    removed = set(fool_tags)
+    old_syms = [sym for sym in new_syms if sym not in removed]
+    dummy_w = {"entities.embedding.weight": torch.randn(len(old_syms) + 1, 8)}
     remapped, _, report = remap_checkpoint_vocabulary(
         dummy_w,
         None,
         old_vocabulary={
-            "recipeVocabularyID": "db1a3e43f0a76cb9c07451ba513fa11fe7653d0c8355452054d8cd3017010be4",
-            "tableSize": 4302,
-            "criticMoveCount": 330,
+            "recipeVocabularyID": "prev-vocab",
+            "tableSize": len(old_syms) + 1,
+            "criticMoveCount": len(vocab.moves),
+            "symbols": old_syms,
+            "moves": list(vocab.moves),
         },
         new_symbols=new_syms,
         new_moves=vocab.moves,
     )
     assert report.migrated is True
-    assert report.old_table_size == 4302
+    assert report.old_table_size == len(old_syms) + 1
     assert report.new_table_size == vocab.table_size
-    assert report.preserved + len(report.dropped) == 4301
+    assert report.preserved == len(old_syms)
+    assert set(report.added) == removed
+    assert report.dropped == ()
     assert remapped["entities.embedding.weight"].shape == (vocab.table_size, 8)
 
 

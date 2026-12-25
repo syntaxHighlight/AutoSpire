@@ -161,7 +161,6 @@ def test_graph_expert_routing_across_tiles_and_padding() -> None:
     torch.manual_seed(17)
     x = torch.randn((96, 64), device="cuda", dtype=torch.bfloat16)
     weights = torch.randn((5, 64, 64), device="cuda", dtype=x.dtype) * 0.125
-    bias = torch.randn((5, 64), device="cuda", dtype=x.dtype)
     index = {str(i): i for i in range(5)}
     groups = torch.zeros(96, dtype=torch.int32, device="cuda")
     experts = torch.zeros(5, dtype=torch.int32, device="cuda")
@@ -169,11 +168,11 @@ def test_graph_expert_routing_across_tiles_and_padding() -> None:
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream):
-        triton_grouped_linear(x, weights, bias, groups, experts)
+        triton_grouped_linear(x, weights, groups, experts)
     torch.cuda.current_stream().wait_stream(stream)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=stream):
-        out = triton_grouped_linear(x, weights, bias, groups, experts)
+        out = triton_grouped_linear(x, weights, groups, experts)
 
     for slices in [
         (("2", 0, 76),),
@@ -187,10 +186,9 @@ def test_graph_expert_routing_across_tiles_and_padding() -> None:
         expected = torch.empty_like(x)
         for name, start, stop in (*slices[:-1], (*slices[-1][:2], len(x))):
             i = index[name]
-            expected[start:stop] = x[start:stop].float() @ weights[i].float() + bias[i].float()
+            expected[start:stop] = x[start:stop].float() @ weights[i].float()
         torch.testing.assert_close(out, expected, atol=0.001, rtol=0.01)
         weights.mul_(0.5)
-        bias.add_(0.25)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")

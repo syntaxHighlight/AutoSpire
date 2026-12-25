@@ -11,7 +11,6 @@ from typing import Self
 
 from autospire.config import (
     CurriculumConfig,
-    RoleSamplingConfig,
     TrainingConfig,
     integer,
     normalize_character_name,
@@ -20,6 +19,12 @@ from autospire.engine import RunTarget
 from autospire.json_types import JSONObject, json_object
 
 _RECENT_GROUPS = 8
+_ROLE_GROUPS_PER_WINDOW = 8
+_ROLE_ASCENSION_GAP_WEIGHT = 0.20
+_ROLE_NEED_TEMPERATURE = 0.35
+_ROLE_MAX_SHARE = 0.35
+_PREVIEW_MIN_WIN_RATE = 0.35
+_PREVIEW_MIN_VERIFIED = 16
 type _OutcomeWindow = tuple[tuple[int, int], ...]
 
 
@@ -149,20 +154,20 @@ class CurriculumState:
                 preview > 0
                 and progress.target.ascension is not None
                 and progress.target.ascension < self._settings.max_ascension
-                and progress.frontier_verified() >= self._settings.preview_min_verified
-                and progress.frontier_win_rate() >= self._settings.preview_min_win_rate
+                and progress.frontier_verified() >= _PREVIEW_MIN_VERIFIED
+                and progress.frontier_win_rate() >= _PREVIEW_MIN_WIN_RATE
             )
             for progress in self._characters
         )
         frontier_visits = [0] * role_count
-        sampling = self._settings.role_sampling
-        if sampling is None:
+        exploration = self._settings.role_exploration_fraction
+        if exploration is None:
             assignments = (
                 (index, index // role_count, index % role_count)
                 for index in count(start)
             )
         else:
-            assignments = self._adaptive_assignments(sampling, round_number)
+            assignments = self._adaptive_assignments(exploration, round_number)
         for index, visit, role in assignments:
             frontier_target = self._characters[role].target
             assert frontier_target.ascension is not None
@@ -187,7 +192,7 @@ class CurriculumState:
             yield target
 
     def _adaptive_assignments(
-        self, sampling: RoleSamplingConfig, round_number: int,
+        self, exploration: float, round_number: int,
     ) -> Iterator[tuple[int, int, int]]:
         roles = range(len(self._characters))
         n_roles = len(roles)
@@ -197,17 +202,16 @@ class CurriculumState:
         )
         needs = [
             (1.0 - progress.frontier_win_rate())
-            + sampling.ascension_gap_weight * (max_asc - (progress.target.ascension or 0))
+            + _ROLE_ASCENSION_GAP_WEIGHT * (max_asc - (progress.target.ascension or 0))
             for progress in self._characters
         ]
         min_share = 0.5 / n_roles
-        max_share = max(sampling.max_role_share, 1.0 / n_roles)
-        progress_weights = _clamped_softmax(needs, sampling.need_temperature, min_share, max_share)
+        max_share = max(_ROLE_MAX_SHARE, 1.0 / n_roles)
+        progress_weights = _clamped_softmax(needs, _ROLE_NEED_TEMPERATURE, min_share, max_share)
         visits = [progress.assigned_groups for progress in self._characters]
         last_groups = [progress.last_group for progress in self._characters]
         start = sum(visits)
         rng = Random(f"curriculum-role:{self._training_seed}:{round_number}")
-        exploration = sampling.exploration_fraction
         for index in count(start):
             ages = [index + 1 - last_group for last_group in last_groups]
             total_age = sum(ages)
@@ -243,9 +247,9 @@ class CurriculumState:
         }
         characters = list(self._characters)
         group_number = sum(progress.assigned_groups for progress in characters)
-        sampling = settings.role_sampling
+        adaptive_roles = settings.role_exploration_fraction is not None
         for group in groups:
-            if sampling is None and group.verified < 2:
+            if not adaptive_roles and group.verified < 2:
                 continue
             target = group.target
             role = roles[normalize_character_name(target.character)]
@@ -257,7 +261,7 @@ class CurriculumState:
             if group.verified >= 2 and level < len(progress.outcomes):
                 recent = (*outcomes[level], (group.wins, group.verified))[-_RECENT_GROUPS:]
                 outcomes = (*outcomes[:level], recent, *outcomes[level + 1:])
-            if sampling is None:
+            if not adaptive_roles:
                 characters[role] = replace(progress, outcomes=outcomes)
             else:
                 group_number += 1
@@ -266,7 +270,7 @@ class CurriculumState:
                     group.verified >= 2 and group.mean_decisions is not None and group.mean_decisions > 0
                     and target.ascension == progress.target.ascension
                 ):
-                    recent_decisions = (*history[-1], group.mean_decisions)[-2 * sampling.groups_per_window:]
+                    recent_decisions = (*history[-1], group.mean_decisions)[-2 * _ROLE_GROUPS_PER_WINDOW:]
                     history = (*history[:-1], recent_decisions)
                 characters[role] = replace(
                     progress, outcomes=outcomes, assigned_groups=progress.assigned_groups + 1,
@@ -282,11 +286,7 @@ class CurriculumState:
         if settings is None:
             return self, ()
 
-        min_eval_wr = (
-            settings.promotion_min_eval_win_rate
-            if settings.promotion_min_eval_win_rate is not None
-            else max(0.0, settings.promotion_win_rate - 0.05)
-        )
+        min_eval_wr = max(0.0, settings.promotion_win_rate - 0.05)
         characters: list[_CharacterProgress] = []
         blocked: list[BlockedPromotion] = []
         for progress in self._characters:
@@ -313,7 +313,11 @@ class CurriculumState:
                 characters.append(replace(
                     progress, target=RunTarget(target.character, target.ascension + 1), eval_history=(),
                     outcomes=(*progress.outcomes, ()),
-                    decision_history=(*progress.decision_history, ()) if settings.role_sampling else progress.decision_history,
+                    decision_history=(
+                        (*progress.decision_history, ())
+                        if settings.role_exploration_fraction is not None
+                        else progress.decision_history
+                    ),
                 ))
             else:
                 characters.append(replace(progress, eval_history=history))
@@ -344,7 +348,7 @@ class CurriculumState:
                 for progress in self._characters
             },
         }
-        if self._settings.role_sampling is not None:
+        if self._settings.role_exploration_fraction is not None:
             data["roleSampling"] = {
                 progress.target.character: {
                     "assignedGroups": progress.assigned_groups,
@@ -370,9 +374,9 @@ class CurriculumState:
         observations = json_object(data.get("observations"), "curriculum.observations")
         if progress.keys() != set(configuration.rollout_characters) or observations.keys() != progress.keys():
             raise ValueError("Checkpoint curriculum characters differ from rolloutCharacters")
-        sampling = settings.role_sampling
-        role_sampling = json_object(data.get("roleSampling"), "curriculum.roleSampling") if sampling else {}
-        if sampling is not None and role_sampling.keys() != progress.keys():
+        adaptive_roles = settings.role_exploration_fraction is not None
+        role_sampling = json_object(data.get("roleSampling"), "curriculum.roleSampling") if adaptive_roles else {}
+        if adaptive_roles and role_sampling.keys() != progress.keys():
             raise ValueError("Checkpoint role sampling characters differ from rolloutCharacters")
         characters: list[_CharacterProgress] = []
         for character in configuration.rollout_characters:
@@ -414,11 +418,11 @@ class CurriculumState:
                     groups.append((wins, verified))
                 windows.append(tuple(groups))
             current = _CharacterProgress(RunTarget(character, ascension), tuple(eval_history), tuple(windows))
-            if sampling is not None:
+            if adaptive_roles:
                 fields = json_object(role_sampling[character], f"curriculum.roleSampling.{character}")
-                current = _restore_role_sampling(current, fields, levels, sampling.groups_per_window)
+                current = _restore_role_sampling(current, fields, levels, _ROLE_GROUPS_PER_WINDOW)
             characters.append(current)
-        if sampling is not None:
+        if adaptive_roles:
             total = sum(progress.assigned_groups for progress in characters)
             last_groups = [progress.last_group for progress in characters if progress.assigned_groups]
             if max(last_groups, default=0) != total or len(set(last_groups)) != len(last_groups):

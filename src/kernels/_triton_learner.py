@@ -294,7 +294,7 @@ class _DualChannelNorm(torch.autograd.Function):
         rows = min(rows, 4)
         has_out = out_w is not None
         out_w_ptr = out_w if out_w is not None else disc_w
-        if n:
+        if n and width:
             _dual_channel_norm_fwd[(triton.cdiv(n, rows),)](
                 disc, num, disc_w, num_w, num_scale, out_w_ptr, out,
                 disc_eps, num_eps, out_eps, n, width, block, rows, has_out,
@@ -323,7 +323,7 @@ class _DualChannelNorm(torch.autograd.Function):
         d_ns = disc.new_empty((programs, width), dtype=torch.float32)
         d_ow = disc.new_empty((programs, width), dtype=torch.float32) if has_out else d_dw
         out_w_ptr = out_w if out_w is not None else disc_w
-        if n:
+        if n and width:
             _dual_channel_norm_bwd[(programs,)](
                 disc, num, disc_w, num_w, num_scale, out_w_ptr, dout.contiguous(),
                 d_disc, d_num, d_dw, d_nw, d_ns, d_ow,
@@ -352,31 +352,41 @@ def dual_channel_norm(
     out_dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
     """Fuse discrete RMSNorm + numeric RMSNorm * scale (+ optional output RMSNorm) in one pass."""
+    if disc.shape != num.shape:
+        raise ValueError(
+            f"dual_channel_norm requires matching shapes, got {tuple(disc.shape)} and {tuple(num.shape)}",
+        )
+    if disc.ndim < 1:
+        raise ValueError(f"dual_channel_norm requires at least 1D inputs, got {tuple(disc.shape)}")
+    shape = disc.shape
+    width = shape[-1]
     disc_eps = torch.finfo(torch.float32).eps if disc_layer.eps is None else disc_layer.eps
     num_eps = torch.finfo(torch.float32).eps if num_layer.eps is None else num_layer.eps
     out_eps = (
         0.0 if out_layer is None
         else (torch.finfo(torch.float32).eps if out_layer.eps is None else out_layer.eps)
     )
-    disc_c = disc.contiguous()
-    num_c = num.contiguous()
+    disc_2d = disc.contiguous().reshape(-1, width)
+    num_2d = num.contiguous().reshape(-1, width)
     disc_w = disc_layer.weight.contiguous()
     num_w = num_layer.weight.contiguous()
     scale_c = num_scale.contiguous()
     out_w = None if out_layer is None else out_layer.weight.contiguous()
-    target_dtype = disc_c.dtype if out_dtype is None else out_dtype
+    target_dtype = disc_2d.dtype if out_dtype is None else out_dtype
     needs_grad = torch.is_grad_enabled() and (
-        disc_c.requires_grad or num_c.requires_grad or disc_w.requires_grad
+        disc_2d.requires_grad or num_2d.requires_grad or disc_w.requires_grad
         or num_w.requires_grad or scale_c.requires_grad
         or (out_w is not None and out_w.requires_grad)
     )
     if needs_grad:
-        return _DualChannelNorm.apply(
-            disc_c, num_c, disc_w, num_w, scale_c, out_w, disc_eps, num_eps, out_eps, target_dtype,
+        out = _DualChannelNorm.apply(
+            disc_2d, num_2d, disc_w, num_w, scale_c, out_w, disc_eps, num_eps, out_eps, target_dtype,
         )
-    return _DualChannelNorm.forward(
-        None, disc_c, num_c, disc_w, num_w, scale_c, out_w, disc_eps, num_eps, out_eps, target_dtype,
-    )
+    else:
+        out = _DualChannelNorm.forward(
+            None, disc_2d, num_2d, disc_w, num_w, scale_c, out_w, disc_eps, num_eps, out_eps, target_dtype,
+        )
+    return out.reshape(shape)
 
 
 @triton.jit
@@ -461,21 +471,47 @@ def _qk_rms_norm_bwd(
     tl.store(DKW + out_row, dkw, col_mask)
 
 
+def _qk_norm_bwd_t_programs(n_rows: int, h_dim: int, rows_t: int, device: torch.device) -> int:
+    if n_rows <= 0 or h_dim <= 0:
+        return 0
+    total_programs = _rms_norm_bwd_programs(n_rows * h_dim, rows_t, device)
+    return max(1, min(triton.cdiv(n_rows, rows_t), max(1, total_programs // h_dim)))
+
+
+def _validate_packed_qkv(qkv: torch.Tensor, *, name: str) -> tuple[int, int, int]:
+    if qkv.ndim != 4 or qkv.shape[1] != 3:
+        raise ValueError(f"{name} expects [T, 3, H, D], got {tuple(qkv.shape)}")
+    if not qkv.is_contiguous():
+        raise ValueError(f"{name} requires contiguous QKV tensor")
+    t_dim, _, h_dim, d_dim = qkv.shape
+    return t_dim, h_dim, d_dim
+
+
+def _resolve_active_rows(t_dim: int, active: int | None, *, name: str) -> int:
+    if active is None:
+        return t_dim
+    if active < 0 or active > t_dim:
+        raise ValueError(f"{name} active rows must be in [0, {t_dim}], got {active}")
+    return active
+
+
 def qk_rms_norm_split_fwd(
     qkv: torch.Tensor,
     q_weight: torch.Tensor,
     k_weight: torch.Tensor,
     q_eps: float,
     k_eps: float,
+    active: int | None = None,
 ) -> torch.Tensor:
     """Normalize Q and K from packed [T, 3, H, D] into [T, 2, H, D] without touching V."""
-    t_dim, _, h_dim, d_dim = qkv.shape
+    t_dim, h_dim, d_dim = _validate_packed_qkv(qkv, name="qk_rms_norm_split_fwd")
+    n_rows = _resolve_active_rows(t_dim, active, name="qk_rms_norm_split_fwd")
     qk_out = qkv.new_empty((t_dim, 2, h_dim, d_dim))
     block, rows_t, warps = _rms_norm_tile(d_dim)
-    if t_dim and h_dim and d_dim:
-        _qk_rms_norm_fwd[(triton.cdiv(t_dim, rows_t), h_dim)](
-            qkv, q_weight, k_weight, qk_out, q_eps, k_eps, t_dim, h_dim, d_dim, block, rows_t,
-            False, 2, num_warps=warps,
+    if n_rows and h_dim and d_dim:
+        _qk_rms_norm_fwd[(triton.cdiv(n_rows, rows_t), h_dim)](
+            qkv, q_weight.contiguous(), k_weight.contiguous(), qk_out, q_eps, k_eps,
+            n_rows, h_dim, d_dim, block, rows_t, False, 2, num_warps=warps,
         )
     return qk_out
 
@@ -487,18 +523,25 @@ def qk_rms_norm_inplace_bwd(
     dqkv: torch.Tensor,
     q_eps: float,
     k_eps: float,
+    active: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Update dqkv[:, :2] in-place for QK-Norm backward without reading or writing dV."""
-    t_dim, _, h_dim, d_dim = qkv.shape
+    """Update dqkv[:active, :2] in-place for QK-Norm backward without reading or writing dV."""
+    t_dim, h_dim, d_dim = _validate_packed_qkv(qkv, name="qk_rms_norm_inplace_bwd")
+    if dqkv.shape != qkv.shape:
+        raise ValueError(
+            f"qk_rms_norm_inplace_bwd expects dqkv shape {tuple(qkv.shape)}, got {tuple(dqkv.shape)}",
+        )
+    if not dqkv.is_contiguous():
+        raise ValueError("qk_rms_norm_inplace_bwd requires contiguous dqkv tensor")
+    n_rows = _resolve_active_rows(t_dim, active, name="qk_rms_norm_inplace_bwd")
     block, rows_t, warps = _rms_norm_tile(d_dim)
-    total_programs = _rms_norm_bwd_programs(t_dim * h_dim, rows_t, qkv.device)
-    t_programs = max(1, min(triton.cdiv(t_dim, rows_t), max(1, total_programs // max(1, h_dim)))) if t_dim else 0
+    t_programs = _qk_norm_bwd_t_programs(n_rows, h_dim, rows_t, qkv.device)
     dqw = qkv.new_empty((t_programs * h_dim, d_dim), dtype=torch.float32)
     dkw = qkv.new_empty((t_programs * h_dim, d_dim), dtype=torch.float32)
     if t_programs and h_dim and d_dim:
         _qk_rms_norm_bwd[(t_programs, h_dim)](
-            qkv, q_weight, k_weight, dqkv, dqkv, dqw, dkw, q_eps, k_eps,
-            t_dim, h_dim, d_dim, block, rows_t, False, num_warps=warps,
+            qkv, q_weight.contiguous(), k_weight.contiguous(), dqkv, dqkv, dqw, dkw, q_eps, k_eps,
+            n_rows, h_dim, d_dim, block, rows_t, False, num_warps=warps,
         )
     return dqw.sum(0).to(q_weight.dtype), dkw.sum(0).to(k_weight.dtype)
 
@@ -513,42 +556,50 @@ class _FusedQKRMSNorm(torch.autograd.Function):
         q_eps: float,
         k_eps: float,
         inplace: bool = False,
+        active: int | None = None,
     ) -> torch.Tensor:
+        t_dim, _, h_dim, d_dim = qkv.shape
+        n_rows = _resolve_active_rows(t_dim, active, name="qk_rms_norm")
         use_inplace = inplace and ctx is None
         out = qkv if use_inplace else torch.empty_like(qkv)
-        t_dim, _, h_dim, d_dim = qkv.shape
         block, rows_t, warps = _rms_norm_tile(d_dim)
-        if t_dim and h_dim and d_dim:
-            _qk_rms_norm_fwd[(triton.cdiv(t_dim, rows_t), h_dim)](
-                qkv, q_weight, k_weight, out, q_eps, k_eps, t_dim, h_dim, d_dim, block, rows_t,
+        if n_rows and h_dim and d_dim:
+            _qk_rms_norm_fwd[(triton.cdiv(n_rows, rows_t), h_dim)](
+                qkv, q_weight, k_weight, out, q_eps, k_eps, n_rows, h_dim, d_dim, block, rows_t,
                 not use_inplace, 3, num_warps=warps,
             )
+        if not use_inplace and n_rows < t_dim:
+            out[n_rows:].copy_(qkv[n_rows:])
         if ctx is not None:
             ctx.save_for_backward(qkv, q_weight, k_weight)
             ctx.tile = block, rows_t, warps
             ctx.eps = q_eps, k_eps
+            ctx.active = n_rows
         return out
 
     @staticmethod
     def backward(
         ctx: Any, *grad_outputs: Any,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, None, None, None]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, None, None, None, None]:
         (dout,) = grad_outputs
         qkv, q_weight, k_weight = ctx.saved_tensors
         t_dim, _, h_dim, d_dim = qkv.shape
+        n_rows = ctx.active
         block, rows_t, warps = ctx.tile
         q_eps, k_eps = ctx.eps
-        total_programs = _rms_norm_bwd_programs(t_dim * h_dim, rows_t, qkv.device)
-        t_programs = max(1, min(triton.cdiv(t_dim, rows_t), max(1, total_programs // max(1, h_dim)))) if t_dim else 0
+        t_programs = _qk_norm_bwd_t_programs(n_rows, h_dim, rows_t, qkv.device)
         dqkv = torch.empty_like(qkv)
         dqw = qkv.new_empty((t_programs * h_dim, d_dim), dtype=torch.float32)
         dkw = qkv.new_empty((t_programs * h_dim, d_dim), dtype=torch.float32)
+        dout_c = dout.contiguous()
         if t_programs and h_dim and d_dim:
             _qk_rms_norm_bwd[(t_programs, h_dim)](
-                qkv, q_weight, k_weight, dout.contiguous(), dqkv, dqw, dkw, q_eps, k_eps,
-                t_dim, h_dim, d_dim, block, rows_t, True, num_warps=warps,
+                qkv, q_weight, k_weight, dout_c, dqkv, dqw, dkw, q_eps, k_eps,
+                n_rows, h_dim, d_dim, block, rows_t, True, num_warps=warps,
             )
-        return dqkv, dqw.sum(0).to(q_weight.dtype), dkw.sum(0).to(k_weight.dtype), None, None, None
+        if n_rows < t_dim:
+            dqkv[n_rows:].copy_(dout_c[n_rows:])
+        return dqkv, dqw.sum(0).to(q_weight.dtype), dkw.sum(0).to(k_weight.dtype), None, None, None, None
 
 
 def qk_rms_norm(
@@ -557,6 +608,7 @@ def qk_rms_norm(
     k_layer: torch.nn.RMSNorm,
     *,
     inplace: bool = False,
+    active: int | None = None,
 ) -> torch.Tensor:
     """Apply RMSNorm to packed Q and K slots in [T, 3, H, D] while preserving V."""
     if qkv.ndim != 4 or qkv.shape[1] != 3:
@@ -567,5 +619,5 @@ def qk_rms_norm(
     q_weight = q_layer.weight.contiguous()
     k_weight = k_layer.weight.contiguous()
     if torch.is_grad_enabled() and (qkv_c.requires_grad or q_weight.requires_grad or k_weight.requires_grad):
-        return _FusedQKRMSNorm.apply(qkv_c, q_weight, k_weight, q_eps, k_eps, False)
-    return _FusedQKRMSNorm.forward(None, qkv_c, q_weight, k_weight, q_eps, k_eps, inplace)
+        return _FusedQKRMSNorm.apply(qkv_c, q_weight, k_weight, q_eps, k_eps, False, active)
+    return _FusedQKRMSNorm.forward(None, qkv_c, q_weight, k_weight, q_eps, k_eps, inplace, active)

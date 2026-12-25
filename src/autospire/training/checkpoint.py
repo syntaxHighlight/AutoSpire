@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import errno
 import fcntl
-import gzip
-import json
 import os
 import re
 import shutil
@@ -29,7 +27,6 @@ MANIFEST_NAME = _MANIFEST = "checkpoint.json"
 WEIGHTS_NAME = _WEIGHTS = "model.pt"
 OPTIMIZER_NAME = _OPTIMIZER = "optimizer.pt"
 _ROUND_NAME = re.compile(r"round-(0|[1-9][0-9]*)")
-_DEFAULT_VOCAB_BASELINES_DIR = Path(__file__).resolve().parents[3] / "data" / "static" / "vocab-baselines"
 _ENTITY_EMBEDDING_KEYS = frozenset({"entities.embedding.weight", "successor_target.entities.embedding.weight"})
 _CRITIC_MOVE_KEY = "critic.enemy_move.weight"
 
@@ -49,52 +46,22 @@ class VocabMigrationReport:
 
 def _load_source_vocabulary(
     old_vocabulary: Mapping[str, JSONValue],
-    *,
-    baselines_dir: Path | None = None,
-    source_vocabulary_path: Path | None = None,
 ) -> tuple[list[str], list[str] | None]:
     raw_symbols = old_vocabulary.get("symbols")
     raw_moves = old_vocabulary.get("moves")
     if isinstance(raw_symbols, list) and all(isinstance(s, str) for s in raw_symbols):
-        moves = [str(m) for m in raw_moves] if isinstance(raw_moves, list) and all(isinstance(m, str) for m in raw_moves) else None
+        moves = (
+            [str(m) for m in raw_moves]
+            if isinstance(raw_moves, list) and all(isinstance(m, str) for m in raw_moves)
+            else None
+        )
         return [str(s) for s in raw_symbols], moves
 
     old_vocab_id = old_vocabulary.get("recipeVocabularyID")
     old_table_size = old_vocabulary.get("tableSize")
-    candidate_paths: list[Path] = []
-    if source_vocabulary_path is not None:
-        candidate_paths.append(source_vocabulary_path)
-    elif isinstance(old_vocab_id, str) and old_vocab_id:
-        root = baselines_dir if baselines_dir is not None else _DEFAULT_VOCAB_BASELINES_DIR
-        candidate_paths.append(root / f"{old_vocab_id}.json.gz")
-        candidate_paths.append(root / f"{old_vocab_id}.json")
-
-    for path in candidate_paths:
-        if not path.is_file():
-            continue
-        raw_bytes = gzip.decompress(path.read_bytes()) if path.suffix == ".gz" else path.read_bytes()
-        doc = json.loads(raw_bytes.decode("utf-8"))
-        if not isinstance(doc, dict):
-            raise CheckpointError(f"Invalid source vocabulary file: {path}")
-        if isinstance(old_vocab_id, str) and doc.get("recipeVocabularyID") not in (None, old_vocab_id):
-            raise CheckpointError(
-                f"Source vocabulary ID mismatch in {path}: got {doc.get('recipeVocabularyID')!r}, expected {old_vocab_id!r}"
-            )
-        syms = doc.get("symbols")
-        if not isinstance(syms, list) or not all(isinstance(s, str) for s in syms):
-            raise CheckpointError(f"Source vocabulary file missing symbols list: {path}")
-        if isinstance(old_table_size, int) and len(syms) + 1 != old_table_size:
-            raise CheckpointError(
-                f"Source vocabulary tableSize mismatch in {path}: {len(syms) + 1} != {old_table_size}"
-            )
-        mvs = doc.get("moves")
-        moves = [str(m) for m in mvs] if isinstance(mvs, list) and all(isinstance(m, str) for m in mvs) else None
-        return [str(s) for s in syms], moves
-
     raise CheckpointError(
         f"Cannot migrate checkpoint vocabulary {old_vocab_id!r} (tableSize={old_table_size}): "
-        "checkpoint.json has no embedded 'symbols' list and no matching baseline was found in "
-        f"{baselines_dir or _DEFAULT_VOCAB_BASELINES_DIR}"
+        "checkpoint.json must contain an embedded 'symbols' list"
     )
 
 
@@ -126,8 +93,6 @@ def remap_checkpoint_vocabulary(
     new_moves: Sequence[str] | None = None,
     new_move_id: str | None = None,
     expected_weights: Mapping[str, Tensor] | None = None,
-    baselines_dir: Path | None = None,
-    source_vocabulary_path: Path | None = None,
 ) -> tuple[dict[str, Tensor], dict[str, Tensor] | None, VocabMigrationReport]:
     """Remap entity and critic-move embedding rows by symbol name across vocabulary expansions.
 
@@ -144,9 +109,7 @@ def remap_checkpoint_vocabulary(
         int(weights["entities.embedding.weight"].shape[0]) if "entities.embedding.weight" in weights else new_table_size
     )
 
-    old_symbols, old_moves = _load_source_vocabulary(
-        old_vocabulary, baselines_dir=baselines_dir, source_vocabulary_path=source_vocabulary_path,
-    )
+    old_symbols, old_moves = _load_source_vocabulary(old_vocabulary)
     if len(old_symbols) + 1 != old_table_size:
         raise CheckpointError(
             f"Old vocabulary symbol count ({len(old_symbols)}) does not match tableSize - 1 ({old_table_size - 1})"
@@ -426,12 +389,34 @@ def verify_checkpoint_compatibility(
     model_configuration: JSONObject | None = None,
     vocabulary: JSONObject | None = None,
 ) -> None:
-    """Verify checkpoint format version compatibility."""
-    del model_configuration, vocabulary
+    """Verify checkpoint format version, model configuration, and vocabulary compatibility."""
     if metadata.format != _FORMAT:
         raise CheckpointError(
             f"Checkpoint format mismatch (checkpoint={metadata.format!r}, expected={_FORMAT!r}): {metadata.directory}"
         )
+    if model_configuration is not None and metadata.model_configuration != model_configuration:
+        raise CheckpointError(f"Checkpoint model configuration mismatch: {metadata.directory}")
+    if vocabulary is not None:
+        vocab_changed = (
+            metadata.vocabulary.get("recipeVocabularyID") != vocabulary.get("recipeVocabularyID")
+            or metadata.vocabulary.get("tableSize") != vocabulary.get("tableSize")
+        )
+        moves_changed = (
+            metadata.vocabulary.get("criticMoveVocabularyID") != vocabulary.get("criticMoveVocabularyID")
+            or metadata.vocabulary.get("criticMoveCount") != vocabulary.get("criticMoveCount")
+        )
+        if vocab_changed:
+            raw_symbols = metadata.vocabulary.get("symbols")
+            if not isinstance(raw_symbols, list) or not all(isinstance(s, str) for s in raw_symbols):
+                raise CheckpointError(
+                    f"Checkpoint vocabulary mismatch without embedded symbols for migration: {metadata.directory}"
+                )
+        if moves_changed:
+            raw_moves = metadata.vocabulary.get("moves")
+            if not isinstance(raw_moves, list) or not all(isinstance(m, str) for m in raw_moves):
+                raise CheckpointError(
+                    f"Checkpoint critic move vocabulary mismatch without embedded moves for migration: {metadata.directory}"
+                )
 
 
 def valid_checkpoint_values(value: Tensor, *, nonnegative: bool = False) -> bool:
@@ -577,6 +562,8 @@ def verify_checkpoint_progress_update(previous: CheckpointMetadata, updated: Che
     verify_checkpoint_compatibility(
         previous, model_configuration=updated.model_configuration, vocabulary=updated.vocabulary,
     )
+    if previous.vocabulary != updated.vocabulary:
+        raise CheckpointError(f"Checkpoint vocabulary mismatch: {previous.directory}")
     if previous.optimizer_configuration != updated.optimizer_configuration:
         raise CheckpointError(f"Checkpoint optimizer configuration mismatch: {previous.directory}")
     _validate_progress(updated.completed_rounds, updated.curriculum_state, updated.evaluated_round)

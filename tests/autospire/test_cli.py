@@ -10,7 +10,6 @@ from types import ModuleType
 import pytest
 
 from autospire.cli import _run_directory, main
-from autospire.config import read_config
 from autospire.engine import EngineOptions
 from autospire.json_types import JSONObject, JSONValue
 from autospire.rollouts import recipe_collection
@@ -26,13 +25,20 @@ def test_run_names_use_category_and_preserve_explicit_paths(category: str, tmp_p
 
 
 def _write_collect_project(tmp_path: Path) -> tuple[Path, Path, Path]:
-    fields = read_config(Path(__file__).with_name("fixtures") / "rloo.json")
     fork = tmp_path / "fork"
-    engine = {
-        "fork": str(fork), "character": "Silent", "ascension": 7,
-        "decisionBudget": 37, "timeoutSeconds": 45,
+    fields: JSONObject = {
+        "rounds": 4,
+        "groupsPerRound": 1,
+        "groupSize": 4,
+        "rolloutConcurrency": 2,
+        "trainingSeed": 20261121,
+        "learningRate": 0.0003,
+        "engine": {
+            "fork": str(fork), "character": "Silent", "ascension": 7,
+            "decisionBudget": 37, "timeoutSeconds": 45,
+        },
     }
-    (tmp_path / "training.json").write_text(json.dumps({**fields, "engine": engine}))
+    (tmp_path / "training.json").write_text(json.dumps(fields))
     project = tmp_path / "autospire.yaml"
     project.write_text("model: missing-model.yaml\ntraining: training.json\n")
     return project, tmp_path / "archive", fork
@@ -487,11 +493,11 @@ def test_cli_parses_storage_watch_and_resume_rounds() -> None:
     assert watch_args.json is True
 
     resume_args = parser.parse_args([
-        "resume", "exp1", "--rounds", "8192", "--training", "configs/training/rloo-48x4-g4.yaml",
+        "resume", "exp1", "--rounds", "8192", "--training", "configs/training/rloo-48x4-g4-v2.yaml",
         "--note", "raise criticLambda", "--storage", "s3://autospire",
     ])
     assert resume_args.command == "resume"
     assert resume_args.experiment == "exp1"
     assert resume_args.rounds == 8192
-    assert resume_args.training == Path("configs/training/rloo-48x4-g4.yaml")
+    assert resume_args.training == Path("configs/training/rloo-48x4-g4-v2.yaml")
     assert resume_args.note == "raise criticLambda"

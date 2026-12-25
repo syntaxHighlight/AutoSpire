@@ -51,14 +51,14 @@ def _node(
 
 
 def _readout(widths: tuple[int, ...]) -> str:
-    return f"GELU MLP: {len(widths)} × {widths[0]}" if widths else "Linear"
+    return f"SwiGLU MLP: {len(widths)} × {widths[0]}" if widths else "Linear"
 
 
 def render_model_preview(
     config: ModelConfig, title: str, *, training: bool, vocabulary_sizes: tuple[int, int] | None = None,
 ) -> str:
     width = config.width
-    scene_hidden = scene_feed_forward_width(width, config.feed_forward_width)
+    scene_hidden = scene_feed_forward_width(width)
     vocabulary_size, critic_move_count = vocabulary_sizes or (0, 0)
     counts, subcounts = detailed_parameter_breakdown(
         config, training=training, vocabulary_size=vocabulary_size, critic_move_count=critic_move_count,
@@ -69,7 +69,7 @@ def render_model_preview(
     subsizes = {key: {"parameter_count": f"{count:,}", "parameter_share": f"{count / total:.2%}"}
                 for key, count in subcounts.items()}
     if vocabulary_sizes is None:
-        sizes["embedding"]["unbound_parameters"] = f"{config.embedding_width or width} × entity vocabulary rows"
+        sizes["embedding"]["unbound_parameters"] = f"{width} × entity vocabulary rows"
         if training:
             sizes["critic"]["unbound_parameters"] = f"{width} × enemy move vocabulary rows"
     metadata: list[JSONValue] = [
@@ -101,7 +101,7 @@ def render_model_preview(
     inputs = ["public_entity_recipes", "legal_action_routes"]
     outputs = ["action_scores"]
     policy_attributes: JSONObject = {
-        "readout": "SwiGLU projection + 1-layer Cross-Action Self-Attention + Linear readout",
+        "readout": "SwiGLU projection + 1-layer Action Transformer (QK-Norm Cross-Action Self-Attention + SwiGLU FFN) + Linear readout",
         "operand_fusion": "Operation + role-typed contextual H[operand] + combat target_preview (also folded into hand tokens)",
         "travel": "Score each legal native route using its floor, left-to-right rank on that floor and contextual map node",
         **({"logit_softcap": config.logit_softcap} if config.logit_softcap is not None else {}),
@@ -117,35 +117,26 @@ def render_model_preview(
         )
     schema = default_scene_schema()
     encoded_outputs = ("scene_tokens", "preview_keys", "scene_row_mapping") if training else ("scene_tokens", "preview_keys")
-    emb_width = config.embedding_width or width
-    emb_precision = config.embedding_precision or config.precision
     emb_subnodes: list[JSONValue] = [
         _node(
             "Entity EmbeddingBag", "EmbeddingBag", ("public_entity_recipes",), "raw_entity_rows",
-            embedding_width=emb_width,
-            compute_precision=emb_precision,
-            pooling="Weighted CSR sum",
+            embedding_width=width,
+            compute_precision=config.precision,
+            pooling="Dual-channel weighted CSR sum",
             **({"vocabulary_rows": vocabulary_size} if vocabulary_sizes is not None else {}),
             **subsizes["embedding.bag"],
         ),
-    ]
-    norm_input = "raw_entity_rows"
-    if emb_width != width:
-        emb_subnodes.append(
-            _node(
-                "Embedding projection", "Linear", ("raw_entity_rows",), "projected_entity_rows",
-                input_width=emb_width, output_width=width, compute_precision=config.precision,
-                **subsizes["embedding.projection"],
-            )
-        )
-        norm_input = "projected_entity_rows"
-    emb_subnodes.append(
         _node(
-            "Entity normalization", "RMSNorm", (norm_input,), "entity_tokens",
+            "Entity normalization", "RMSNorm", ("raw_entity_rows",), "normalized_entity_rows",
             output_width=width, normalization="rmsnorm",
             **subsizes["embedding.norm"],
-        )
-    )
+        ),
+        _node(
+            "Entity FFN", "SwiGLU FFN", ("normalized_entity_rows",), "entity_tokens",
+            width=width, activation="SwiGLU", compute_precision=config.precision,
+            **subsizes["embedding.entity_ffn"],
+        ),
+    ]
     scene_subnodes: list[JSONValue] = [
         _node(
             "Leaf folding", "FiLM Scatter", ("entity_tokens", "public_entity_recipes"), "folded_tokens",
@@ -184,8 +175,8 @@ def render_model_preview(
     nodes: list[JSONValue] = [
         _node("Public entities", "Entity Embedding", ("public_entity_recipes",), "entity_tokens",
               emb_subnodes,
-              embedding_width=emb_width, output_width=width,
-              compute_precision=emb_precision,
+              embedding_width=width, output_width=width,
+              compute_precision=config.precision,
               normalization="rmsnorm", **sizes["embedding"]),
         _node("Public scene encoding", "Scene Encoder",
               ("entity_tokens", "public_entity_recipes", "legal_action_routes"), encoded_outputs,
@@ -229,7 +220,7 @@ def render_model_preview(
                   ("actor_residual", "privileged_columns"), critic_outputs,
                   weight_set="critic", width=width, query="Learned value token" if experts is None else "Character-conditioned value token",
                   heads_output="3 conditional act-boss survival logits",
-                  readout=_readout((critic.readout_hidden_width or scene_hidden,) * critic.readout_layers),
+                  readout=_readout((scene_hidden,) * critic.readout_layers),
                   layers=critic.layers, heads=config.heads, feed_forward_width=scene_hidden,
                   compute_precision=config.precision, readout_layer_precision="float32",
                   activation="SwiGLU", normalization="Pre-RMSNorm", **sizes["critic"]),

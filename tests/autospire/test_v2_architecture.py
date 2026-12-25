@@ -150,8 +150,8 @@ def test_critic_full_moe_and_per_character_readout_isolation() -> None:
     )
     starts_many = tuple(range(0, 2 * len(interleaved_chars) + 1, 2))
     layout_many = critic.plan_batch(starts_many, inps_many, characters=interleaved_chars)
-    assert layout_many.tiles[0].body_character_slices is not None
-    assert len(layout_many.tiles[0].body_character_slices) == len(chars)
+    assert layout_many.body_character_slices is not None
+    assert len(layout_many.body_character_slices) == len(chars)
     logits_many = critic.forward_prepared(layout_many.bind(torch.device("cpu"), None), vis_many, None, None, defs)
     assert logits_many.shape == (len(interleaved_chars), 3)
     for i, ch in enumerate(interleaved_chars):

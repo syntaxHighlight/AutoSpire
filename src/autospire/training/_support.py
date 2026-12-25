@@ -9,7 +9,6 @@ from typing import Protocol, runtime_checkable
 import torch
 from torch import nn
 
-from autospire.config import integer
 from autospire.json_types import JSONObject, JSONValue
 from autospire.training.checkpoint import verify_checkpoint_tensors
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
@@ -52,10 +51,6 @@ class FloorStats:
             "mean_floors_reached": self.mean,
             "max_floors_reached": self.maximum if self.count else None,
         }
-
-
-def target_batch_width(fields: JSONObject, concurrency: int) -> int:
-    return min(integer(fields, "rolloutBatchSize", concurrency), integer(fields, "onlineMaximumInFlight", concurrency))
 
 
 def materialize() -> None:

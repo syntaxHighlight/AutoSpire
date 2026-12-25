@@ -11,7 +11,14 @@ import torch
 from torch import nn
 from torch.optim import Optimizer
 
-from autospire.config import OptimizerConfig
+from autospire.config import (
+    DEFAULT_ADAM_BETAS,
+    DEFAULT_ADAM_EPSILON,
+    DEFAULT_MUON_MOMENTUM,
+    DEFAULT_MUON_NESTEROV,
+    DEFAULT_MUON_NS_STEPS,
+    OptimizerConfig,
+)
 from autospire.json_types import JSONObject
 from autospire.training.checkpoint import valid_checkpoint_values
 
@@ -111,15 +118,9 @@ def _optimizer_step(tensors: Mapping[str, torch.Tensor], expected_updates: int |
     return step
 
 
-def _muon_adjust_lr(lr: float, adjust_lr_fn: str | None, shape: torch.Size) -> float:
+def _muon_adjust_lr(lr: float, shape: torch.Size) -> float:
     a, b = shape[:2]
-    if adjust_lr_fn is None or adjust_lr_fn == "original":
-        return lr * sqrt(max(1.0, a / b))
-    if adjust_lr_fn == "match_rms_adamw":
-        return lr * 0.2 * sqrt(max(a, b))
-    if adjust_lr_fn == "spectral_unclamped":
-        return lr * sqrt(a / b)
-    return lr
+    return lr * 0.2 * sqrt(max(a, b))
 
 
 @torch.no_grad()
@@ -133,7 +134,6 @@ def _batched_muon_step(muon_opt: torch.optim.Muon) -> None:
         a, b, c = group["ns_coefficients"]
         eps = float(group["eps"])
         ns_steps = int(group["ns_steps"])
-        adjust_lr_fn = group["adjust_lr_fn"]
 
         buckets: dict[tuple[torch.Size, torch.dtype], tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor]]] = defaultdict(lambda: ([], [], []))
         for p in group["params"]:
@@ -167,7 +167,7 @@ def _batched_muon_step(muon_opt: torch.optim.Muon) -> None:
                 x = x.transpose(-2, -1)
             if weight_decay != 0.0:
                 torch._foreach_mul_(ps, 1.0 - lr * weight_decay)
-            adj_lr = _muon_adjust_lr(lr, adjust_lr_fn, shape)
+            adj_lr = _muon_adjust_lr(lr, shape)
             updates = list(x.to(dtype=dtype).unbind(0))
             torch._foreach_add_(ps, updates, alpha=-adj_lr)
 
@@ -412,12 +412,12 @@ def make_optimizer(model: nn.Module, config: OptimizerConfig | JSONObject) -> Mo
         muon_names=names,
         base_lr=cfg.learning_rate,
         ratio=ratio,
-        momentum=cfg.momentum,
+        momentum=DEFAULT_MUON_MOMENTUM,
         weight_decay=cfg.weight_decay,
-        nesterov=cfg.nesterov,
-        ns_steps=cfg.ns_steps,
-        betas=(cfg.beta1, cfg.beta2),
-        eps=cfg.epsilon,
+        nesterov=DEFAULT_MUON_NESTEROV,
+        ns_steps=DEFAULT_MUON_NS_STEPS,
+        betas=DEFAULT_ADAM_BETAS,
+        eps=DEFAULT_ADAM_EPSILON,
         critic_lr_multiplier=cfg.critic_learning_rate_multiplier,
     )
 

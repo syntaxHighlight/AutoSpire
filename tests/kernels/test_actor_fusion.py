@@ -1,5 +1,10 @@
 """CUDA actor parity with the eager path on ragged, non-power-of-two inputs."""
 
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -61,24 +66,102 @@ def test_swiglu_l4_production_tiles() -> None:
     assert _swiglu_config(224, backward=False) == (4, 256, 4)
 
 
-@_CUDA
 @pytest.mark.parametrize("rows,down_k", [(512, 64), (1024, 64), (1536, 64), (2048, 32)])
-def test_grouped_linear_l4_actor_tiles(rows: int, down_k: int) -> None:
-    from kernels._triton_cuda import _grouped_linear_config
+def test_grouped_linear_l4_actor_tiles(
+    import_triton_module: Callable[[str], Any], rows: int, down_k: int,
+) -> None:
+    triton_cuda = import_triton_module("kernels._triton_cuda")
+    cfg = triton_cuda._grouped_linear_config
 
-    assert _grouped_linear_config(rows, 256, 1344, sm_major=8) == (64, 128, 32, 4, 2)
-    assert _grouped_linear_config(rows, 672, 256, sm_major=8) == (64, 64, down_k, 4, 2)
-    assert _grouped_linear_config(rows, 512, 2560, sm_major=12) == (64, 128, 64, 4, 3)
-    assert _grouped_linear_config(rows, 1280, 512, sm_major=12) == (
+    assert cfg(rows, 256, 1344, sm_major=8) == (64, 128, 32, 4, 2)
+    assert cfg(rows, 672, 256, sm_major=8) == (64, 64, down_k, 4, 2)
+    assert cfg(rows, 512, 2560, sm_major=8) == (64, 128, 32, 4, 2)
+    assert cfg(rows, 1280, 512, sm_major=8) == (64, 64, down_k, 4, 2)
+    assert cfg(rows, 512, 2560, sm_major=12) == (64, 128, 64, 4, 3)
+    assert cfg(rows, 512, 1280, sm_major=12) == (64, 128, 64, 4, 3)
+    assert cfg(rows, 1280, 512, sm_major=12) == (
         (32, 64, 64, 4, 4) if rows <= 1024 else (64, 128, 64, 4, 3)
     )
-    assert _grouped_linear_config(rows, 1024, 384, sm_major=12) == (
+    assert cfg(rows, 1024, 384, sm_major=12) == (
         (32, 64, 64, 4, 4) if rows <= 1024 else (64, 64, 64, 4, 3)
     )
+    # Non-BF16 inputs must not select high-stage SM90/SM120 BF16 tiles.
+    assert cfg(rows, 512, 2560, sm_major=12, dtype=torch.float32) == (64, 128, 32, 4, 2)
+    assert cfg(rows, 1280, 512, sm_major=12, dtype=torch.float32) == (64, 64, 32, 4, 2)
+
+
+def test_grouped_linear_no_bias_contract_contiguity_and_dtype_guard(
+    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    triton_cuda = import_triton_module("kernels._triton_cuda")
+    launches: list[tuple[tuple[int, int], tuple[Any, ...], dict[str, Any]]] = []
+
+    class _FakeKernel:
+        def __getitem__(self, grid: tuple[int, int]) -> Callable[..., None]:
+            def _launch(*args: Any, **kwargs: Any) -> None:
+                launches.append((grid, args, kwargs))
+            return _launch
+
+    monkeypatch.setattr(triton_cuda, "_triton_grouped_linear_fwd", _FakeKernel())
+
+    # V2 dimensions: k=512, d=1280 (gate + up = 2560), 0-row fast path skips kernel launch.
+    x0 = torch.empty((0, 512), dtype=torch.bfloat16)
+    w_t = torch.empty((6, 512, 2560), dtype=torch.bfloat16)
+    g0 = torch.empty((0,), dtype=torch.int32)
+    e0 = torch.arange(6, dtype=torch.int32)
+    assert triton_cuda.triton_grouped_linear(x0, w_t, g0, e0).shape == (0, 2560)
+    assert triton_cuda.triton_grouped_linear_swiglu(x0, w_t, g0, e0).shape == (0, 1280)
+    assert not launches
+
+    # triton_grouped_linear_swiglu rejects non-BF16 x and odd output widths.
+    with pytest.raises(ValueError, match="bfloat16"):
+        triton_cuda.triton_grouped_linear_swiglu(x0.float(), w_t.float(), g0, e0)
+    with pytest.raises(ValueError, match="even"):
+        triton_cuda.triton_grouped_linear_swiglu(x0, torch.empty((6, 512, 127), dtype=torch.bfloat16), g0, e0)
+
+    # Non-contiguous group_ids and expert_ids are made contiguous before launch.
+    x = torch.zeros((17, 512), dtype=torch.bfloat16)
+    groups = torch.arange(34, dtype=torch.int32)[::2]
+    experts = torch.arange(12, dtype=torch.int32)[::2]
+    assert not groups.is_contiguous() and not experts.is_contiguous()
+
+    out_lin = triton_cuda.triton_grouped_linear(x, w_t, groups, experts)
+    assert out_lin.shape == (17, 2560)
+    out_swi = triton_cuda.triton_grouped_linear_swiglu(x, w_t, groups, experts)
+    assert out_swi.shape == (17, 1280)
+    assert len(launches) == 2
+    for _, args, _ in launches:
+        assert args[2].is_contiguous()
+        assert args[3].is_contiguous()
+    assert launches[1][2]["SWIGLU"] is True
+
+
+def test_root_pairs_zero_rows_skips_kernel_launch(
+    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    actor = import_triton_module("kernels._triton_actor")
+
+    class _RejectLaunch:
+        def __getitem__(self, _grid: Any) -> Callable[..., None]:
+            def _fail(*_args: Any, **_kwargs: Any) -> None:
+                pytest.fail("_root_pairs must not launch on 0 rows")
+            return _fail
+
+    monkeypatch.setattr(actor, "_root_pairs", _RejectLaunch())
+    width = 32
+    context = torch.zeros((4, width), dtype=torch.float32)
+    keys = torch.zeros((4, width), dtype=torch.float32)
+    table = torch.zeros((2, width), dtype=torch.float32)
+    vec = torch.zeros((width,), dtype=torch.float32)
+    empty_pairs = torch.empty((0,), dtype=torch.int32)
+    empty_args = torch.empty((0,), dtype=torch.int32)
+    out = actor.root_pairs(context, keys, table, table, vec, vec, empty_pairs, empty_args)
+    assert out.shape == (0, 2 * width)
+    assert out.dtype == torch.float32
 
 
 @_CUDA
-@pytest.mark.parametrize("rows,k,n", [(1027, 256, 1344), (1031, 672, 256), (113, 67, 71)])
+@pytest.mark.parametrize("rows,k,n", [(1027, 256, 1344), (1031, 672, 256), (513, 512, 2560), (113, 67, 71)])
 @torch.inference_mode()
 def test_grouped_linear_strides_and_character_boundaries(rows: int, k: int, n: int) -> None:
     from kernels._triton_cuda import triton_grouped_linear
@@ -91,7 +174,6 @@ def test_grouped_linear_strides_and_character_boundaries(rows: int, k: int, n: i
 
     x = samples(rows, k + 1)[:, :k]
     weights = samples(6, n, k)
-    biases = samples(6, 2 * n)[:, ::2]
     starts = (0, 3, 6, 31, 64, rows - 1, rows)
     order = (2, 5, 4, 0, 1, 3)
     groups = torch.empty(rows, device="cuda", dtype=torch.int32)
@@ -99,13 +181,13 @@ def test_grouped_linear_strides_and_character_boundaries(rows: int, k: int, n: i
     for i, expert in enumerate(order):
         segment = slice(starts[i], starts[i + 1])
         groups[segment] = i
-        expected[segment] = x[segment].float() @ weights[expert].float().T + biases[expert].float()
+        expected[segment] = x[segment].float() @ weights[expert].float().T
     indices = torch.tensor(order, dtype=torch.int32, device="cuda")
-    assert torch.equal(triton_grouped_linear(x, weights.mT, biases, groups, indices), expected)
+    assert torch.equal(triton_grouped_linear(x, weights.mT, groups, indices), expected)
 
 
 @_CUDA
-@pytest.mark.parametrize("rows,k,d", [(1027, 256, 672), (113, 67, 71), (0, 256, 672)])
+@pytest.mark.parametrize("rows,k,d", [(1027, 256, 672), (513, 512, 1280), (113, 67, 71), (0, 512, 1280)])
 @torch.inference_mode()
 def test_grouped_linear_swiglu_matches_separate_grouped_and_swiglu(rows: int, k: int, d: int) -> None:
     from kernels._triton_cuda import swiglu, triton_grouped_linear, triton_grouped_linear_swiglu
@@ -113,14 +195,13 @@ def test_grouped_linear_swiglu_matches_separate_grouped_and_swiglu(rows: int, k:
     torch.manual_seed(243)
     x = torch.randn((rows, k), device="cuda", dtype=torch.bfloat16) * 0.25
     weights = torch.randn((6, 2 * d, k), device="cuda", dtype=torch.bfloat16) * 0.1
-    biases = torch.randn((6, 2 * d), device="cuda", dtype=torch.bfloat16) * 0.05
     groups = torch.zeros(rows, device="cuda", dtype=torch.int32)
     if rows >= 64:
         for i, pos in enumerate((0, 3, 6, 31, 64, rows - 1)):
             groups[pos:] = i
     indices = torch.tensor((2, 5, 4, 0, 1, 3), dtype=torch.int32, device="cuda")
-    expected = swiglu(triton_grouped_linear(x, weights.mT, biases, groups, indices))
-    actual = triton_grouped_linear_swiglu(x, weights.mT, biases, groups, indices)
+    expected = swiglu(triton_grouped_linear(x, weights.mT, groups, indices))
+    actual = triton_grouped_linear_swiglu(x, weights.mT, groups, indices)
     torch.testing.assert_close(actual, expected)
 
 

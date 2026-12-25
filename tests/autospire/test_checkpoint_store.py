@@ -356,10 +356,15 @@ def test_train_cli_routes_explicit_checkpoint_store(tmp_path: Path, monkeypatch:
         model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None],
         debug_validation: bool, checkpoint_store: Path, restored: CheckpointMetadata | None,
         checkpoint_every_rounds: int | None = None,
-        checkpoint_archive_every_rounds: int = 512,
+        checkpoint_archive_every_rounds: int | None = None,
+        run_id: str | None = None,
+        mode: str | None = None,
+        commit: str | None = None,
+        adjustment_note: str | None = None,
     ) -> None:
         assert restored is None
         assert experiment == local
+        assert mode == "train" and run_id is not None
         CheckpointStore(checkpoint_store, experiment, _TRAINING).sync(_save(experiment, 0))
 
     online = ModuleType("autospire.training.online")

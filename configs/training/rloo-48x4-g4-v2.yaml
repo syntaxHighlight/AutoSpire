@@ -1,12 +1,10 @@
-# 六角色共用策略训练 V2 配置（Colab G4 RTX PRO 6000 96G / H100：每轮 48 组 × 4 局 = 192 局，4096 轮）
+# 六角色共用策略训练 V2 主力配置（Colab G4 RTX PRO 6000 96G / H100：每轮 48 组 × 4 局 = 192 局，1-epoch 高 LR，4096 轮）
 extends: base.yaml
 
 rounds: 4096
 groupsPerRound: 48
-ppoEpochs: 2
-targetKl: 0.015
+ppoEpochs: 1
 rolloutConcurrency: 192
-rolloutBatchWaitMilliseconds: 2
 rolloutBatchWorkLimit: 131072
-onlineMaximumInFlight: 192
-learningRate: 0.00045
+learningRate: 0.00055
+criticLearningRateMultiplier: 2.5

@@ -13,13 +13,9 @@ curriculum:
   frontierMinFraction: 0.5
   retentionFraction: 0.25
   frontierPreviewFraction: 0.10
-  roleSampling:
-    explorationFraction: 0.25
-    groupsPerWindow: 8
-    ascensionGapWeight: 0.20
+  roleExplorationFraction: 0.25
 
 rolloutBatchSize: 64
-behaviorLogProbabilityTolerance: 0.005
 
 criticLearningRateMultiplier: 2.0
 weightDecay: 0.01
@@ -30,34 +26,18 @@ criticTrunkGradScale: 0.5
 learningRateSchedule: constant
 warmupUpdates: 32
 
-advantageNormFloor: 0.02
-combatPolicyWeight: 0.65
-betweenCombatPolicyWeight: 0.35
-combatEntropyWeight: 0.0025
-betweenCombatEntropyWeight: 0.006
+combatPolicyShare: 0.65
 adaptiveEntropy:
   combatTarget: 0.42
   betweenCombatTarget: 0.35
-  dualLr: 0.05
-  combatMin: 0.0005
-  combatMax: 0.02
-  betweenCombatMin: 0.001
-  betweenCombatMax: 0.05
 
-criticValueWeight: 1.0
 criticLambda: 0.985
-criticRelativeLossWeight: 0.5
 combatLambda: 0.95
 betaTargetEv: 0.45
-floorAnnealThreshold: 0.45
-efficiencyPenalty: 0.03
 
-differenceWeight: 1.0
+differenceGradCap: 0.2
 differenceMinColdStartRounds: 128
 differenceAnnealRounds: 256
-differenceConflictThreshold: 0.45
-differenceGradCap: 0.2
-sceneEncoderEmaDecay: 0.98
 
 engine:
   fork: vendor/spire-sim

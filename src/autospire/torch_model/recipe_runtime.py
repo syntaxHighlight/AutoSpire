@@ -49,10 +49,8 @@ def recipe_policy(
     model = RecipePolicy(
         table_size, config.width, operations=OPERATIONS, roles=ROLES,
         compute_dtype=config.precision, heads=config.heads, schedule=config.scene_schedule,
-        feed_forward=config.feed_forward_width,
         critic=config.critic, critic_move_count=critic_move_count,
         character_experts=config.character_experts,
-        embedding_width=config.embedding_width, embedding_precision=config.embedding_precision,
         noncombat_map_depth=config.noncombat_map_depth,
         logit_softcap=config.logit_softcap,
         numeric_symbol_ids=numeric_symbol_ids,

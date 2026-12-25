@@ -103,22 +103,22 @@ class AdaptiveScheduleState:
     def initial(cls) -> Self:
         return cls()
 
-    def effective_difference_weight(
+    def effective_difference_grad_cap(
         self,
         round_index: int,
         *,
-        base_weight: float,
+        base_cap: float,
         min_cold_start_rounds: int | None,
         anneal_rounds: int = 256,
     ) -> float:
-        if base_weight <= 0.0:
+        if base_cap <= 0.0:
             return 0.0
         if min_cold_start_rounds is None or self.diff_anneal_triggered_round is None:
-            return float(base_weight)
+            return float(base_cap)
         if anneal_rounds <= 0:
-            return 0.0 if round_index >= self.diff_anneal_triggered_round else float(base_weight)
+            return 0.0 if round_index >= self.diff_anneal_triggered_round else float(base_cap)
         progress = (round_index - self.diff_anneal_triggered_round) / anneal_rounds
-        return _clamp(float(base_weight) * (1.0 - progress), 0.0, float(base_weight))
+        return _clamp(float(base_cap) * (1.0 - progress), 0.0, float(base_cap))
 
     def progress_betas(self, *, target_ev: float = 0.65) -> tuple[float, float, float, float]:
         if target_ev <= 0.0:

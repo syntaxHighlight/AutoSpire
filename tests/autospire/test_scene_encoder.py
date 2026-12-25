@@ -177,8 +177,9 @@ def test_default_noncombat_map_depth_is_five() -> None:
     from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH, read_config
 
     assert DEFAULT_NONCOMBAT_MAP_DEPTH == 5
-    cfg_path = Path(__file__).resolve().parents[2] / "configs" / "models" / "scene-l16-d384-a100.yaml"
-    assert read_config(cfg_path)["noncombatMapDepth"] == 5
+    models_dir = Path(__file__).resolve().parents[2] / "configs" / "models"
+    for name in ("scene-l12-d384-v2.yaml", "scene-l12-d512-v2.yaml"):
+        assert read_config(models_dir / name)["noncombatMapDepth"] == 5
 
 
 def test_cold_pool_ctx_zero_init_parity_and_gradient() -> None:

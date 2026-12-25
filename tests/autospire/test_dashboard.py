@@ -507,7 +507,7 @@ def test_dashboard_extracts_model_scale_from_started_event(tmp_path: Path) -> No
                 "heads": 6,
                 "sceneLayers": "[A-L] | M",
                 "characterExperts": {"layers": "[G-L]", "sharedWidth": 320, "expertWidth": 640},
-                "critic": {"layers": 4, "hlGaussSigmaRatio": 1.25},
+                "critic": {"layers": 4},
             },
         }) + "\n",
         encoding="utf-8",
@@ -545,9 +545,14 @@ def test_dashboard_config_format_rules_i18n_y_bounds_and_ui_hover_fix() -> None:
     assert charts_by_key["critic/critic_learning_rate"]["fmt"] == "sci"
     assert charts_by_key["sys/utilization.gpu"]["y_bounds"] == [0, 100]
     assert charts_by_key["opt/difference_grad_cos"]["y_bounds"] == [-1, 1]
+    assert "opt/effective_difference_grad_cap" in charts_by_key
+    assert "opt/effective_difference_weight" not in charts_by_key
+    assert "sys/history_adjoint_cohort_count" not in cfg["metric_labels"]
 
-    for key in ("learning_rate_schedule", "warmup_updates", "critic_relative_loss_weight", "efficiency_penalty"):
+    for key in ("learning_rate_schedule", "warmup_updates", "combat_policy_share", "difference_grad_cap"):
         assert key in cfg["config_labels"]
+    for removed in ("critic_relative_loss_weight", "efficiency_penalty", "difference_weight"):
+        assert removed not in cfg["config_labels"]
     assert "experiment_dir" in cfg["config_hidden"]
 
     ui_html = (Path(__file__).resolve().parents[2] / "src/autospire/training/dashboard_ui.html").read_text(encoding="utf-8")
@@ -668,7 +673,7 @@ def test_task005_run_metrics_and_dashboard_edge_cases(tmp_path: Path) -> None:
             if key == "experiments/E1/checkpoints/model.json":
                 return json.dumps({
                     "width": 64, "heads": 2, "sceneLayers": "A|B",
-                    "critic": {"layers": 1, "hlGaussSigmaRatio": 1.25},
+                    "critic": {"layers": 1},
                 }).encode("utf-8")
             if key == "experiments/E1/checkpoints/round-12/checkpoint.json":
                 return json.dumps({"vocabulary": {"tableSize": 100, "criticMoveCount": 12}}).encode("utf-8")

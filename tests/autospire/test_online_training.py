@@ -21,6 +21,7 @@ from autospire.config import (
     integer,
     read_config,
     real,
+    scene_feed_forward_width,
 )
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import EffectiveStart, EngineOptions, RunTarget
@@ -49,6 +50,7 @@ from autospire.rollouts.trajectory import (
 )
 from autospire.torch_model.recipe_runtime import RecipeActor
 from autospire.training.checkpoint import (
+    CheckpointError,
     CheckpointMetadata,
     load_checkpoint,
 )
@@ -93,17 +95,14 @@ def _base_fields(**overrides: JSONValue) -> JSONObject:
     fields = read_config(_FIXTURE_RLOO)
     fields.update({
         "rounds": 1, "groupsPerRound": 2, "groupSize": 2, "rolloutConcurrency": 1,
-        "differenceWeight": 0.5, "evaluation": None,
+        "differenceGradCap": 0.2, "evaluation": None,
         **overrides,
     })
     return fields
 
 
-def _default_model_config(*, feed_forward_width: int | None = None) -> ModelConfig:
-    return ModelConfig(
-        16, 2, "A | B", feed_forward_width=feed_forward_width,
-        critic=CriticConfig(layers=1, readout_hidden_width=24),
-    )
+def _default_model_config() -> ModelConfig:
+    return ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1))
 
 
 def _write_configs(
@@ -394,7 +393,7 @@ def test_online_training_commits_auxiliary_only_round_and_rejects_ineligible_rou
 
     aux_dir = tmp_path / "auxiliary"
     aux_dir.mkdir()
-    model_path, training_path, _ = _write_configs(aux_dir, _base_fields(differenceWeight=0.5))
+    model_path, training_path, _ = _write_configs(aux_dir, _base_fields(differenceGradCap=0.2))
     aux_experiment = aux_dir / "experiment"
     _install_stub_collector(monkeypatch, checkpoints=aux_experiment / "checkpoints", qualified_groups=set())
     aux_events: list[JSONValue] = []
@@ -414,7 +413,7 @@ def test_online_training_commits_auxiliary_only_round_and_rejects_ineligible_rou
 
     ineligible_dir = tmp_path / "ineligible"
     ineligible_dir.mkdir()
-    model_path, training_path, _ = _write_configs(ineligible_dir, _base_fields(differenceWeight=0))
+    model_path, training_path, _ = _write_configs(ineligible_dir, _base_fields(differenceGradCap=0.0))
     ineligible_experiment = ineligible_dir / "experiment"
     _install_stub_collector(monkeypatch, checkpoints=ineligible_experiment / "checkpoints", qualified_groups=set())
     ineligible_events: list[JSONValue] = []
@@ -513,7 +512,7 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
 
     from autospire.training.online import train_online
 
-    model_config = _default_model_config(feed_forward_width=40)
+    model_config = _default_model_config()
     model_path, training_path, _ = _write_configs(tmp_path, _base_fields(), model_config)
     experiment = tmp_path / "experiment"
     checkpoints = experiment / "checkpoints"
@@ -543,7 +542,7 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
     assert updated.weights["critic.enemy_move.weight"].shape == (2, model_config.width)
     assert initial_weights is not None
     assert not torch.equal(initial_weights, updated.weights["critic.readout.weight"])
-    assert updated.weights["scene.blocks.0.feed_forward_out.weight"].shape == (16, 40)
+    assert updated.weights["scene.blocks.0.feed_forward_out.weight"].shape == (16, scene_feed_forward_width(16))
 
     summary = json_object(published["summary"], "RLOO round summary")
     assert summary["critic_decisions"] == 2
@@ -561,16 +560,14 @@ def test_online_training_updates_critic_weights_and_enforces_vocabulary_on_resum
     assert isinstance(resumed, dict)
     assert resumed["completed_rounds"] == 1
     assert resumed["critic_move_vocabulary_id"] == move_id
-    assert resumed["critic_value_weight"] == 1.0
+    assert resumed["combat_policy_share"] == 0.65
+    assert resumed["difference_grad_cap"] == 0.2
 
-    # Under version-only checkpoint compatibility, metadata-only vocabulary ID changes do not block resume
-    # as long as checkpoint format and tensor shapes match.
+    # Changing critic move vocabulary ID without embedded moves for migration must reject resume.
     move_id = "0" * 64
     resume_events.clear()
-    asyncio.run(train_online(model_path, training_path, experiment, emit=resume_events.append))
-    resumed_after, = resume_events
-    assert isinstance(resumed_after, dict)
-    assert resumed_after["completed_rounds"] == 1
+    with pytest.raises(CheckpointError, match="critic move vocabulary mismatch"):
+        asyncio.run(train_online(model_path, training_path, experiment, emit=resume_events.append))
 
 
 def test_online_training_preserves_lr_schedule_across_resume(
@@ -579,7 +576,7 @@ def test_online_training_preserves_lr_schedule_across_resume(
     from autospire.training.online import train_online
 
     fields = _base_fields(
-        rounds=2, differenceWeight=0, learningRateSchedule="linear", warmupUpdates=2, decayUpdates=3,
+        rounds=2, differenceGradCap=0.0, learningRateSchedule="linear", warmupUpdates=2, decayUpdates=3,
     )
     model_path, training_path, _ = _write_configs(tmp_path, fields)
     experiment = tmp_path / "experiment"
@@ -717,7 +714,7 @@ def test_online_training_saves_interrupt_checkpoint_after_committed_round(
 ) -> None:
     from autospire.training.online import train_online
 
-    model_path, training_path, _ = _write_configs(tmp_path, _base_fields(rounds=3, differenceWeight=0))
+    model_path, training_path, _ = _write_configs(tmp_path, _base_fields(rounds=3, differenceGradCap=0.0))
     experiment = tmp_path / "experiment"
     checkpoints = experiment / "checkpoints"
     operation_task: asyncio.Task[object] | None = None
@@ -1162,7 +1159,7 @@ def test_resume_curriculum_recovers_state_from_checkpoint_metadata(tmp_path: Pat
         **read_config(_FIXTURE_RLOO),
         "rolloutCharacters": ["Ironclad", "Silent"],
         "curriculum": {"promotionWinRate": 0.5, "consecutivePasses": 1,
-                       "roleSampling": {"groupsPerWindow": 2} if adaptive_roles else None},
+                       "roleExplorationFraction": 0.25 if adaptive_roles else None},
         "evaluation": {"everyRounds": 2, "seeds": ["EVAL01"]},
     })
     observed = CurriculumState.initial(configuration).observe([
@@ -1785,7 +1782,7 @@ def test_online_round_diagnostics_reach_journal_and_metrics(tmp_path: Path, monk
     samples = {"fields": ["utilization.gpu", "memory.used"], "samples": [[1, 25, 100], [2, 75, None]]}
     monkeypatch.setenv("AUTOSPIRE_GPU_TELEMETRY", "1")
     monkeypatch.setattr(bench_gpu, "monitor_gpu", lambda: nullcontext(samples))
-    fields = _base_fields(criticValueWeight=1.0)
+    fields = _base_fields()
     model, training, _ = _write_configs(tmp_path, fields)
     experiment = tmp_path / "experiment"
     _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints")
@@ -1802,7 +1799,7 @@ def test_online_round_diagnostics_reach_journal_and_metrics(tmp_path: Path, monk
     started, = _events_of_type(journal, "rloo_started")
     assert started["max_grad_norm"] == 3.0
     assert started["critic_max_grad_norm"] == 1.5
-    assert started["critic_lambda"] == 0.92
+    assert started["critic_lambda"] == 0.985
     assert summary["critic_visible"]["reused_rows"] > 0
     assert "selection_action_counts" not in summary
     assert summary["max_behavior_log_probability_error"] is None
@@ -1824,7 +1821,7 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-32x4-l4.yaml")
+    fields = read_config(repo / "configs/training/rloo-48x4-g4-v2.yaml")
     fields.update(
         trainingSeed=4771, groupsPerRound=1, groupSize=2, rolloutConcurrency=2, rolloutBatchSize=2,
         rolloutCharacters=["Ironclad", "Silent"], curriculum=None,
@@ -1837,8 +1834,9 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
             # An uncommitted capture occupies an attempt number without advancing the rotation.
             (experiment / "rollouts/attempt-2").mkdir()
         fields["rounds"] = rounds
+        config = TrainingConfig.from_json(fields)
         asyncio.run(train_configured_online(
-            _default_model_config(), TrainingConfig.from_json(fields), experiment, emit=events.append, debug_validation=True,
+            _default_model_config(), config, experiment, emit=events.append, debug_validation=True,
         ))
 
     commits = _events_of_type(events, "rloo_round_committed")
@@ -1865,7 +1863,7 @@ def test_native_full_rounds_rotate_characters_and_resume_after_interrupted_attem
         visible = summary["critic_visible"]
         assert visible["stored_rows"] == visible["reused_rows"] == visible["compared_rows"] > 0
         assert 0 <= summary["difference_grad_effective_ratio"] <= real(fields, "differenceGradCap") + 1e-5
-        assert summary["max_behavior_log_probability_error"] <= fields["behaviorLogProbabilityTolerance"]
+        assert summary["max_behavior_log_probability_error"] <= config.rloo_options.behavior_log_probability_tolerance
         assert set(summary["selection_action_counts"]) == {"select_one", "finish_selection", "cancel"}
         selections += summary["selection_action_counts"]["select_one"]
     assert selections > 0
@@ -1885,16 +1883,16 @@ def test_native_six_character_experts_train_and_evaluate_with_fool(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-32x4-l4.yaml")
+    fields = read_config(repo / "configs/training/rloo-48x4-g4-v2.yaml")
     # Use fixed rotation to exercise every expert in both rounds, independent of the sampling seed.
     fields.update(
         rounds=2, trainingSeed=61782786, groupsPerRound=6, groupSize=2, rolloutConcurrency=6, rolloutBatchSize=6,
-        curriculum={**json_object(fields["curriculum"], "curriculum"), "roleSampling": None},
+        curriculum={**json_object(fields["curriculum"], "curriculum"), "roleExplorationFraction": None},
         evaluation={"everyRounds": 2, "seeds": ["TEST6PANEL"], "greedy": True},
     )
     config = TrainingConfig.from_json(fields)
     model = replace(
-        _default_model_config(feed_forward_width=48),
+        _default_model_config(),
         character_experts=CharacterExpertsConfig(layers="A", shared_width=16, expert_width=32),
     )
     experiment = tmp_path / "six"
@@ -1929,7 +1927,7 @@ def test_online_training_lag1_policy_alignment_and_eval_drain(
     if not default_extension_path(repo / "vendor/spire-sim").is_file():
         pytest.skip("compiled Rust simulator not present")
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
-    fields = read_config(repo / "configs/training/rloo-32x4-l4.yaml")
+    fields = read_config(repo / "configs/training/rloo-48x4-g4-v2.yaml")
     fields.update(
         rounds=3,
         trainingSeed=20261220,
@@ -1937,12 +1935,11 @@ def test_online_training_lag1_policy_alignment_and_eval_drain(
         groupSize=2,
         rolloutConcurrency=2,
         rolloutBatchSize=2,
-        ppoClipEps=0.2,
-        curriculum={**json_object(fields["curriculum"], "curriculum"), "roleSampling": None},
+        curriculum={**json_object(fields["curriculum"], "curriculum"), "roleExplorationFraction": None},
         evaluation={"everyRounds": 2, "seeds": ["LAG1EVAL"], "greedy": True},
     )
     config = TrainingConfig.from_json(fields)
-    model = _default_model_config(feed_forward_width=48)
+    model = _default_model_config()
     experiment = tmp_path / "lag1"
     events: list[JSONValue] = []
     asyncio.run(train_configured_online(model, config, experiment, emit=events.append, debug_validation=True))
@@ -1963,3 +1960,60 @@ def test_online_training_lag1_policy_alignment_and_eval_drain(
     assert commits[2]["optimizer_updates"] == 3
     panels = _events_of_type(events, "rloo_evaluation")
     assert any(panel["round"] == 2 for panel in panels)
+
+
+def test_derive_owner_tag_perm_is_stateless_deterministic_across_rounds_and_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import torch
+
+    from autospire.training import online
+    from autospire.training.online import _derive_owner_tag_perm, train_online
+
+    seed = 20261225
+    size = 128
+    p1 = _derive_owner_tag_perm(seed, 1, size)
+    p2 = _derive_owner_tag_perm(seed, 2, size)
+    p3 = _derive_owner_tag_perm(seed, 3, size)
+
+    # Valid permutations of 0..size-1 with deterministic stateless derivation.
+    expected_sorted = torch.arange(size, dtype=torch.long)
+    for perm in (p1, p2, p3):
+        assert perm.dtype == torch.long and perm.shape == (size,)
+        assert torch.equal(torch.sort(perm).values, expected_sorted)
+    assert torch.equal(_derive_owner_tag_perm(seed, 1, size), p1)
+    assert torch.equal(_derive_owner_tag_perm(seed, 2, size), p2)
+    assert torch.equal(_derive_owner_tag_perm(seed, 3, size), p3)
+
+    # Distinct across rounds and seeds.
+    assert not torch.equal(p1, p2)
+    assert not torch.equal(p2, p3)
+    assert not torch.equal(p1, p3)
+    assert not torch.equal(_derive_owner_tag_perm(seed + 1, 1, size), p1)
+
+    # End-to-end resume regression guard: resuming at round 2 uses round 2's perm, never replaying round 1.
+    seen_perms: list[torch.Tensor] = []
+    real_install = online.install_actor_weights
+
+    def record_install(actor_model, learner_model, *, owner_tag_perm=None):
+        if owner_tag_perm is not None:
+            seen_perms.append(owner_tag_perm.detach().cpu().clone())
+        return real_install(actor_model, learner_model, owner_tag_perm=owner_tag_perm)
+
+    monkeypatch.setattr(online, "install_actor_weights", record_install)
+    fields = _base_fields(rounds=1, trainingSeed=seed)
+    model_path, training_path, _ = _write_configs(tmp_path, fields)
+    experiment = tmp_path / "resume-perm"
+    _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints")
+
+    asyncio.run(train_online(model_path, training_path, experiment, emit=lambda _: None))
+    assert len(seen_perms) == 1
+    assert torch.equal(seen_perms[0], _derive_owner_tag_perm(seed, 1, seen_perms[0].numel()))
+
+    fields["rounds"] = 2
+    training_path.write_text(json.dumps(fields))
+    asyncio.run(train_online(model_path, training_path, experiment, emit=lambda _: None))
+    assert len(seen_perms) == 2
+    perm_size = seen_perms[1].numel()
+    assert torch.equal(seen_perms[1], _derive_owner_tag_perm(seed, 2, perm_size))
+    assert not torch.equal(seen_perms[1], seen_perms[0])

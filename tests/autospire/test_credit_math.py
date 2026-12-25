@@ -3,10 +3,11 @@
 from dataclasses import dataclass, replace
 from math import sqrt
 
+import numpy as np
 import pytest
 
 from autospire.critic_inputs import CriticInputs
-from autospire.training.critic_credit import CriticCreditStep, policy_advantages_v2
+from autospire.training.critic_credit import CriticCreditStep, extract_credit_step_arrays, policy_advantages_v2_numpy
 from autospire.training.rloo_math import (
     RLOOError,
     RLOOOptions,
@@ -33,23 +34,26 @@ def _run(score: float) -> Rollout[_Step]:
 
 
 def test_training_defaults_keep_critic_active_with_independent_clipping() -> None:
-    options = RLOOOptions.from_config({"behaviorLogProbabilityTolerance": 1e-3})
-    assert options.critic_value_weight > 0
+    options = RLOOOptions.from_config({})
+    assert options.critic_lambda == 0.985
+    assert options.combat_lambda == 0.95
+    assert options.beta_target_ev == 0.45
+    assert options.combat_policy_share == 0.65
     assert (options.max_grad_norm, options.critic_max_grad_norm, options.critic_trunk_grad_scale) == (3.0, 1.5, 0.5)
-    assert not options.difference_enabled
+    assert options.difference_grad_cap == 0.2
+    assert options.difference_enabled
+    assert not RLOOOptions.from_config({"differenceGradCap": 0.0}).difference_enabled
 
 
 def test_config_can_isolate_critic_trunk_gradient_without_disabling_head_updates() -> None:
     options = RLOOOptions.from_config({
-        "behaviorLogProbabilityTolerance": 1e-3, "maxGradNorm": 2.0,
-        "criticMaxGradNorm": 0.75, "criticTrunkGradScale": 0.0,
+        "maxGradNorm": 2.0, "criticMaxGradNorm": 0.75, "criticTrunkGradScale": 0.0,
     })
-    assert options.critic_value_weight > 0
     assert (options.max_grad_norm, options.critic_max_grad_norm, options.critic_trunk_grad_scale) == (2.0, 0.75, 0.0)
 
 
 def test_rloo_uses_peer_returns_and_terminal_y_for_the_critic() -> None:
-    options = RLOOOptions(critic_value_weight=1.0)
+    options = RLOOOptions()
     group = (_run(0.2), _run(0.5), _run(0.9))
     tie = (_run(0.4), _run(0.4))
     episodes, ties, decisions = prepare_episodes((group, tie), (), options, debug_validation=False)
@@ -64,26 +68,29 @@ def test_rloo_uses_peer_returns_and_terminal_y_for_the_critic() -> None:
 
 
 def test_tied_group_preserves_opposite_combat_signals_and_zero_noncombat_advantages() -> None:
-    options = RLOOOptions(critic_value_weight=1.0, advantage_norm_floor=0.01)
+    options = RLOOOptions(advantage_norm_floor=0.01)
     episodes, ties, _ = prepare_episodes(((_run(0.4), _run(0.4)),), (), options, debug_validation=False)
     assert ties == 1
     raw = {}
     for episode, last_value in zip(episodes, (0.3, 0.5), strict=True):
         data = episode.critic
         assert data is not None
-        raw[episode.index] = policy_advantages_v2(
-            data.credit, (0.4, 0.4, last_value),
+        arr = extract_credit_step_arrays(data.credit)
+        adv = policy_advantages_v2_numpy(
+            arr.score_before, arr.in_combat, arr.battle,
+            np.array([0.4, 0.4, last_value], dtype=np.float64),
             terminal_y=data.terminal_y,
             rloo_advantage=episode.advantage,
             combat_lambda=options.combat_lambda,
         )
+        raw[episode.index] = tuple(adv.tolist())
     scaled = build_policy_advantages(episodes, raw, options)
     assert scaled[0][0] == scaled[1][0] == 0.0
     assert (scaled[0][2], scaled[1][2]) == pytest.approx((1.0, -1.0))
 
 
 def test_phase_normalization_excludes_forced_steps_and_applies_floor_independently() -> None:
-    options = RLOOOptions(critic_value_weight=1, advantage_norm_floor=0.1)
+    options = RLOOOptions(advantage_norm_floor=0.1)
     episodes, ties, decisions = prepare_episodes(((_run(0.52), _run(0.5)),), (), options, debug_validation=False)
     assert (ties, decisions) == (0, 4)
     # The forced decisions have large magnitude but contribute to neither policy denominator.
@@ -102,7 +109,7 @@ def test_phase_normalization_excludes_forced_steps_and_applies_floor_independent
 
 
 def test_group_requires_a_finite_peer_for_leave_one_out_credit() -> None:
-    options = RLOOOptions(critic_value_weight=1)
+    options = RLOOOptions()
     for group in ((_run(0.5),), (_run(0.5), _run(float("nan")))):
         with pytest.raises(RLOOError, match="at least two finite"):
             prepare_episodes((group,), (), options, debug_validation=False)
@@ -111,8 +118,7 @@ def test_group_requires_a_finite_peer_for_leave_one_out_credit() -> None:
 @pytest.mark.parametrize("entropy", [0.0, 1e-12])
 def test_zero_rloo_advantages_still_count_in_the_policy_denominators(entropy: float) -> None:
     options = RLOOOptions(
-        critic_value_weight=1.0, advantage_norm_floor=0.01, combat_entropy_weight=entropy,
-        difference_weight=0.1,
+        advantage_norm_floor=0.01, combat_entropy_weight=entropy, difference_grad_cap=0.2,
     )
     # One run equals the mean of its two peers. Two more tie in a separate group.
     group = (_run(0.25), _run(0.5), _run(0.75))

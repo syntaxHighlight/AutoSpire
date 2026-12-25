@@ -1,4 +1,4 @@
-"""Precision boundaries across online history, replay, the EMA teacher and the value head."""
+"""Precision boundaries across replay, the EMA teacher and the value head."""
 
 from copy import deepcopy
 
@@ -13,63 +13,11 @@ from autospire.recipes import DecisionRecipes, RecipeAction, RecipeOperand, Reci
 from autospire.representation.scene_layout import SceneEncoding
 from autospire.torch_model.actor_graph import install_actor_weights
 from autospire.torch_model.recipe_policy import RecipePolicy
-from kernels.torch_affine_scan import affine_scan_with_carry
 from kernels.torch_device import ColumnTransfer, cuda_graph_capture
 
 pytestmark = pytest.mark.parametrize("device", [
     "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
 ])
-
-
-@pytest.mark.parametrize("final_only", [False, True])
-def test_bf16_scan_keeps_unrounded_carry_and_adjoint(device: str, final_only: bool) -> None:
-    torch.manual_seed(84)
-    # Interleaved gate and candidate with a partial final tile. The first lane
-    # loses almost all its signal if a step rounds the carry back to BF16.
-    pairs = torch.randn((2, 17, 2 * 137), device=device, dtype=torch.bfloat16)
-    pairs[:, :, 0] = -10
-    pairs[:, :, 137] = 0.5
-    initial = torch.randn((2, 137), device=device)
-    initial[:, 0] = 1.001
-    pairs.requires_grad_()
-    initial.requires_grad_()
-    actual, carry = affine_scan_with_carry(*pairs.chunk(2, dim=-1), initial)
-
-    gate, candidate = pairs.float().chunk(2, dim=-1)
-    state = initial
-    trajectory = []
-    for g, c in zip(gate.unbind(1), candidate.unbind(1), strict=True):
-        positive = torch.where(c >= 0, c + 0.5, c.sigmoid())
-        state = (-g).sigmoid() * state + g.sigmoid() * positive
-        trajectory.append(state)
-    expected = torch.stack(trajectory, dim=1).bfloat16()
-    assert actual.dtype == torch.bfloat16 and carry.dtype == torch.float32
-    torch.testing.assert_close(actual, expected)
-    torch.testing.assert_close(carry, state, atol=1e-5, rtol=1e-5)
-    assert (carry[:, 0] > 1.0009).all()
-    probe = torch.randn_like(actual)
-    last = torch.randn_like(carry)
-
-    def gradients(sequence: torch.Tensor, final: torch.Tensor) -> tuple[torch.Tensor, ...]:
-        loss = (final * last).sum()
-        if not final_only:
-            loss = loss + (sequence.float() * probe.float()).sum()
-        return torch.autograd.grad(loss, (pairs, initial))
-
-    projected_grad, state_grad = gradients(actual, carry)
-    expected_projected, expected_state = gradients(expected, state)
-    assert projected_grad.dtype == torch.bfloat16 and state_grad.dtype == torch.float32
-    torch.testing.assert_close(projected_grad, expected_projected, atol=1e-5, rtol=0.008)
-    torch.testing.assert_close(state_grad, expected_state, atol=1e-5, rtol=1e-5)
-
-
-def test_gate_gradient_uses_fp32_carry_when_bf16_hidden_equals_next_candidate(device: str) -> None:
-    gate = torch.zeros(1, 2, 1, device=device, dtype=torch.bfloat16, requires_grad=True)
-    values = torch.tensor([[[1.5078125], [0.5]]], device=device, dtype=torch.bfloat16)
-    sequence, _ = affine_scan_with_carry(gate, values, torch.zeros(1, 1, device=device))
-    assert sequence[0, 0, 0] == 1.
-    gradient, = torch.autograd.grad(sequence[0, 1, 0], gate)
-    assert gradient[0, 1, 0] == -0.0009765625
 
 
 def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
@@ -81,9 +29,9 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
     torch.manual_seed(942)
     model = RecipePolicy(
         32, 32, operations=OPERATIONS, roles=ROLES,
-        heads=4, schedule="AB | C", embedding_width=24, embedding_precision="float32",
+        heads=4, schedule="AB | C",
         compute_dtype=torch.bfloat16,
-        critic=CriticConfig(layers=2, readout_layers=2, readout_hidden_width=48),
+        critic=CriticConfig(layers=2, readout_layers=2),
     ).to(device)
     actions = (RecipeAction("end_turn", 0, ()), RecipeAction("play_card", 1, (RecipeOperand("source", "row", 1),)))
 
@@ -147,8 +95,8 @@ def test_projected_heads_match_online_and_keep_fp32_outputs_and_gradients(
     weights = dict(model.named_parameters())
     assert all(p.dtype == torch.float32 for p in weights.values())
     for name in (
-        "entities.projection", "scene_encoder.output_norm", "scene_encoder.fold_projection",
-        "critic.entity_projection", "critic.definition_projection",
+        "entities.embedding", "entities.entity_ffn_out", "scene_encoder.output_norm", "scene_encoder.fold_projection",
+        "critic.entity_projection",
         "critic.readout_blocks.1", "critic.readout",
         "action_head.scorer_in", "action_head.scorer_out", "successor_head.out",
     ):

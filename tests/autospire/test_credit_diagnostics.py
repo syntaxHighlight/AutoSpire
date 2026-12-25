@@ -6,7 +6,12 @@ import numpy as np
 import pytest
 
 from autospire.training.credit_diagnostics import CreditDiagnostics
-from autospire.training.critic_credit import CriticCreditStep, adaptive_value_weights, policy_advantages_v2
+from autospire.training.critic_credit import (
+    CriticCreditStep,
+    adaptive_value_weights,
+    extract_credit_step_arrays,
+    policy_advantages_v2_numpy,
+)
 from autospire.training.rloo_math import CriticEpisodeData, PreparedEpisode, RLOOMetrics
 
 
@@ -85,9 +90,13 @@ def test_combat_gae_terminal_bootstrap_zero_td_under_bayes_optimal_critic() -> N
 
     steps = (CriticCreditStep(0.2, True, battle=1), CriticCreditStep(0.5, True, battle=1))
     terminal_y = 0.85
-    values = (terminal_y, terminal_y)
-    adv = policy_advantages_v2(steps, values, terminal_y=terminal_y, rloo_advantage=0.1, combat_lambda=0.95)
-    assert adv == pytest.approx((0.0, 0.0), abs=1e-12)
+    arr = extract_credit_step_arrays(steps)
+    values = np.array([terminal_y, terminal_y], dtype=np.float64)
+    adv = policy_advantages_v2_numpy(
+        arr.score_before, arr.in_combat, arr.battle, values,
+        terminal_y=terminal_y, rloo_advantage=0.1, combat_lambda=0.95,
+    )
+    assert adv.tolist() == pytest.approx((0.0, 0.0), abs=1e-12)
 
     metrics_json = RLOOMetrics(
         1.0, 0.2, 0.0, None, 1, 0, 4, 4, 0, 0, True, critic_rel_loss=0.123,

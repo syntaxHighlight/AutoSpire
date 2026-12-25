@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import importlib
-import importlib.util
-import sys
-from types import ModuleType, SimpleNamespace
+from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,23 +15,10 @@ from autospire.torch_model.recipe_policy import _PCGradSplit
 _CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
 
-def _import_triton_module(monkeypatch: pytest.MonkeyPatch, module_name: str) -> Any:
-    if importlib.util.find_spec("triton") is None:
-        triton_stub = ModuleType("triton")
-        tl_stub = ModuleType("triton.language")
-        triton_stub.jit = lambda fn: fn  # type: ignore[attr-defined]
-        triton_stub.next_power_of_2 = lambda n: 1 if n <= 1 else 1 << (n - 1).bit_length()  # type: ignore[attr-defined]
-        triton_stub.cdiv = lambda a, b: (a + b - 1) // b  # type: ignore[attr-defined]
-        tl_stub.constexpr = Any  # type: ignore[attr-defined]
-        triton_stub.language = tl_stub  # type: ignore[attr-defined]
-        monkeypatch.setitem(sys.modules, "triton", triton_stub)
-        monkeypatch.setitem(sys.modules, "triton.language", tl_stub)
-        monkeypatch.delitem(sys.modules, module_name, raising=False)
-    return importlib.import_module(module_name)
-
-
-def test_rms_norm_tile_and_bwd_programs_scale_with_width_and_sm_count(monkeypatch: pytest.MonkeyPatch) -> None:
-    learner = _import_triton_module(monkeypatch, "kernels._triton_learner")
+def test_rms_norm_tile_and_bwd_programs_scale_with_width_and_sm_count(
+    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    learner = import_triton_module("kernels._triton_learner")
 
     assert learner._rms_norm_tile(32) == (32, 16, 2)
     assert learner._rms_norm_tile(64) == (64, 16, 2)
@@ -56,15 +41,20 @@ def test_rms_norm_tile_and_bwd_programs_scale_with_width_and_sm_count(monkeypatc
         assert learner._rms_norm_bwd_programs(100, 4, torch.device("cuda")) == 25
 
 
-def test_swiglu_config_preserves_full_row_tiles_across_architectures(monkeypatch: pytest.MonkeyPatch) -> None:
-    triton_cuda = _import_triton_module(monkeypatch, "kernels._triton_cuda")
+def test_swiglu_config_preserves_full_row_tiles_across_architectures(
+    import_triton_module: Callable[[str], Any],
+) -> None:
+    triton_cuda = import_triton_module("kernels._triton_cuda")
 
-    for sm_major in (None, 8, 9, 12):
-        assert triton_cuda._swiglu_config(672, backward=False, sm_major=sm_major) == (2, 1024, 8)
-        assert triton_cuda._swiglu_config(672, backward=True, sm_major=sm_major) == (1, 1024, 8)
-        assert triton_cuda._swiglu_config(1024, backward=False, sm_major=sm_major) == (2, 1024, 8)
-        assert triton_cuda._swiglu_config(1024, backward=True, sm_major=sm_major) == (1, 1024, 8)
-        assert triton_cuda._swiglu_config(224, backward=False, sm_major=sm_major) == (4, 256, 4)
+    assert triton_cuda._swiglu_config(224, backward=False) == (4, 256, 4)
+    assert triton_cuda._swiglu_config(672, backward=False) == (2, 1024, 8)
+    assert triton_cuda._swiglu_config(672, backward=True) == (1, 1024, 8)
+    assert triton_cuda._swiglu_config(1024, backward=False) == (2, 1024, 8)
+    assert triton_cuda._swiglu_config(1024, backward=True) == (1, 1024, 8)
+    assert triton_cuda._swiglu_config(1280, backward=False) == (4, 256, 4)
+    assert triton_cuda._swiglu_config(1280, backward=True) == (2, 256, 4)
+    assert triton_cuda._swiglu_config(1536, backward=False) == (2, 512, 4)
+    assert triton_cuda._swiglu_config(1536, backward=True) == (1, 512, 4)
 
 
 @_CUDA
@@ -176,36 +166,6 @@ def test_cuda_pcgrad_critic_reductions_and_trunk_sum(
 
 
 @_CUDA
-@pytest.mark.parametrize("rows", [257, 28672])
-def test_l4_ffn_epilogue_matches_separate_addmm_and_swiglu(rows: int) -> None:
-    from unittest.mock import patch
-
-    from autospire.torch_model.layers import _training_ffn
-    from kernels._triton_cuda import swiglu, training_ffn
-
-    torch.manual_seed(20261205)
-    x, weight, bias, output, offset = (
-        (torch.randn(shape, dtype=torch.bfloat16, device="cuda") * .1).requires_grad_()
-        for shape in ((rows, 256), (1344, 256), (1344,), (256, 672), (256,))
-    )
-    hidden = swiglu(torch.nn.functional.linear(x, weight, bias))
-    expected = torch.nn.functional.linear(hidden, output, offset)
-    inputs = x, weight, bias, output, offset
-    if torch.cuda.get_device_capability(x.device) == (8, 9):
-        with patch("kernels._triton_cuda.training_ffn", wraps=training_ffn) as fused:
-            actual = _training_ffn(x, (weight, bias, output, offset))
-            fused.assert_called_once()
-    else:
-        actual = training_ffn(*inputs)
-    torch.testing.assert_close(actual, expected)
-    cotangent = torch.randn_like(actual)
-    torch.testing.assert_close(
-        torch.autograd.grad(actual, inputs, cotangent), torch.autograd.grad(expected, inputs, cotangent),
-        atol=1e-3, rtol=2e-2,
-    )
-
-
-@_CUDA
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_long_policy_norm_weight_gradient_against_fp64_sum(dtype: torch.dtype) -> None:
     from autospire.torch_model.layers import policy_norm
@@ -289,19 +249,229 @@ def test_cuda_swiglu_large_widths_match_eager_bf16_roundings(width: int) -> None
     )
 
 
+def test_dual_channel_norm_validation_zero_rows_and_3d_shape(
+    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    learner = import_triton_module("kernels._triton_learner")
+    width = 64
+    disc_norm = torch.nn.RMSNorm(width, eps=1e-5)
+    num_norm = torch.nn.RMSNorm(width, eps=1e-5)
+    out_norm = torch.nn.RMSNorm(width, eps=1e-5)
+    scale = torch.ones(width)
+
+    # Shape mismatch must raise ValueError.
+    with pytest.raises(ValueError, match="matching shapes"):
+        learner.dual_channel_norm(torch.zeros(4, width), torch.zeros(3, width), disc_norm, num_norm, scale)
+    with pytest.raises(ValueError, match="matching shapes"):
+        learner.dual_channel_norm(torch.zeros(2, 3, width), torch.zeros(6, width), disc_norm, num_norm, scale)
+
+    fwd_calls: list[tuple[tuple[int, ...], int]] = []
+    bwd_calls: list[tuple[tuple[int, ...], int]] = []
+
+    class _RecordKernel:
+        def __init__(self, log: list[tuple[tuple[int, ...], int]], n_index: int) -> None:
+            self._log = log
+            self._n_index = n_index
+
+        def __getitem__(self, grid: tuple[int, ...]) -> Callable[..., None]:
+            def _launch(*args: Any, **_kwargs: Any) -> None:
+                self._log.append((grid, int(args[self._n_index])))
+            return _launch
+
+    monkeypatch.setattr(learner, "_dual_channel_norm_fwd", _RecordKernel(fwd_calls, 10))
+    monkeypatch.setattr(learner, "_dual_channel_norm_bwd", _RecordKernel(bwd_calls, 16))
+
+    # 0-row inputs (2D and 3D) skip kernel launches in both fwd and bwd.
+    for empty_shape in ((0, width), (2, 0, width)):
+        d0 = torch.empty(empty_shape, dtype=torch.bfloat16, requires_grad=True)
+        n0 = torch.empty(empty_shape, dtype=torch.bfloat16, requires_grad=True)
+        y0 = learner.dual_channel_norm(d0, n0, disc_norm, num_norm, scale, out_norm, out_dtype=torch.bfloat16)
+        assert y0.shape == empty_shape and y0.dtype == torch.bfloat16
+        grads0 = torch.autograd.grad(y0, (d0, n0, disc_norm.weight, num_norm.weight, out_norm.weight), torch.empty_like(y0))
+        assert grads0[0].shape == empty_shape and grads0[1].shape == empty_shape
+        assert all(torch.count_nonzero(g) == 0 for g in grads0[2:])
+    assert not fwd_calls and not bwd_calls
+
+    # 3D inputs flatten leading dimensions to 2D for the kernel and restore shape.
+    d3 = torch.zeros((3, 5, width), dtype=torch.bfloat16, requires_grad=True)
+    n3 = torch.zeros((3, 5, width), dtype=torch.bfloat16, requires_grad=True)
+    y3 = learner.dual_channel_norm(d3, n3, disc_norm, num_norm, scale, out_norm, out_dtype=torch.bfloat16)
+    assert y3.shape == (3, 5, width)
+    assert fwd_calls == [((4,), 15)]
+    gd3, gn3 = torch.autograd.grad(y3, (d3, n3), torch.zeros_like(y3))
+    assert gd3.shape == (3, 5, width) and gn3.shape == (3, 5, width)
+    assert bwd_calls == [((4,), 15)]
+
+
+def test_dual_embedding_bag_validation_zero_rows_and_bool_mask(
+    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    actor = import_triton_module("kernels._triton_actor")
+    weight = torch.zeros((16, 32), dtype=torch.bfloat16, requires_grad=True)
+    indices = torch.tensor([1, 2, 3], dtype=torch.long)
+    offsets = torch.tensor([0, 2, 3], dtype=torch.long)
+    bool_mask = torch.arange(16) % 2 == 0
+
+    # per_sample_weights.requires_grad must raise ValueError.
+    bad_weights = torch.ones(3, dtype=torch.bfloat16, requires_grad=True)
+    with pytest.raises(ValueError, match="per_sample_weights"):
+        actor.dual_embedding_bag(indices, weight, offsets, bool_mask, bad_weights)
+
+    fwd_calls: list[tuple[tuple[int, ...], tuple[Any, ...]]] = []
+    bwd_calls: list[tuple[tuple[int, ...], tuple[Any, ...]]] = []
+
+    class _RecordKernel:
+        def __init__(self, log: list[tuple[tuple[int, ...], tuple[Any, ...]]]) -> None:
+            self._log = log
+
+        def __getitem__(self, grid: tuple[int, ...]) -> Callable[..., None]:
+            def _launch(*args: Any, **_kwargs: Any) -> None:
+                self._log.append((grid, args))
+            return _launch
+
+    monkeypatch.setattr(actor, "_dual_bag_sum", _RecordKernel(fwd_calls))
+    monkeypatch.setattr(actor, "_dual_bag_bwd", _RecordKernel(bwd_calls))
+
+    # 0-row batch skips both forward and backward kernel launches.
+    zero_offsets = torch.zeros(1, dtype=torch.long)
+    d0, n0 = actor.dual_embedding_bag(indices[:0], weight, zero_offsets, bool_mask, None)
+    assert d0.shape == (0, 32) and n0.shape == (0, 32)
+    (dw0,) = torch.autograd.grad((d0, n0), (weight,), (torch.empty_like(d0), torch.empty_like(n0)))
+    assert dw0.shape == weight.shape and torch.count_nonzero(dw0) == 0
+    assert not fwd_calls and not bwd_calls
+
+    # weights=None + bool mask converts mask to uint8 view and passes None coeffs to both kernels.
+    d_out, n_out = actor.dual_embedding_bag(indices, weight, offsets, bool_mask, None)
+    assert d_out.shape == (2, 32) and n_out.shape == (2, 32)
+    assert len(fwd_calls) == 1
+    assert fwd_calls[0][1][3].dtype == torch.uint8 and fwd_calls[0][1][4] is None
+    torch.autograd.grad((d_out, n_out), (weight,), (torch.zeros_like(d_out), torch.zeros_like(n_out)))
+    assert len(bwd_calls) == 1
+    assert bwd_calls[0][1][2].dtype == torch.uint8 and bwd_calls[0][1][3] is None
+
+
+def test_qk_rms_norm_split_and_fused_attention_boundary_contracts(
+    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    learner = import_triton_module("kernels._triton_learner")
+    triton_cuda = import_triton_module("kernels._triton_cuda")
+
+    qkv = torch.zeros((12, 3, 4, 32), dtype=torch.bfloat16)
+    dqkv = torch.zeros_like(qkv)
+    qw = torch.ones(32)
+    kw = torch.ones(32)
+
+    # Shape, contiguity, and active-row validation.
+    with pytest.raises(ValueError, match=r"\[T, 3, H, D\]"):
+        learner.qk_rms_norm_split_fwd(torch.zeros((12, 2, 4, 32)), qw, kw, 1e-5, 1e-5)
+    with pytest.raises(ValueError, match="contiguous"):
+        learner.qk_rms_norm_split_fwd(qkv.transpose(0, 2), qw, kw, 1e-5, 1e-5)
+    with pytest.raises(ValueError, match="contiguous"):
+        learner.qk_rms_norm_split_fwd(torch.zeros((24, 3, 4, 32))[::2], qw, kw, 1e-5, 1e-5)
+    with pytest.raises(ValueError, match="active"):
+        learner.qk_rms_norm_split_fwd(qkv, qw, kw, 1e-5, 1e-5, active=13)
+    with pytest.raises(ValueError, match="active"):
+        learner.qk_rms_norm_inplace_bwd(qkv, qw, kw, dqkv, 1e-5, 1e-5, active=-1)
+    with pytest.raises(ValueError, match="contiguous"):
+        learner.qk_rms_norm_inplace_bwd(qkv, qw, kw, torch.zeros((24, 3, 4, 32), dtype=torch.bfloat16)[::2], 1e-5, 1e-5)
+
+    fwd_rows: list[int] = []
+    bwd_rows: list[int] = []
+
+    class _RecordQKFwd:
+        def __getitem__(self, _grid: Any) -> Callable[..., None]:
+            def _launch(*args: Any, **_kwargs: Any) -> None:
+                fwd_rows.append(int(args[6]))
+            return _launch
+
+    class _RecordQKBwd:
+        def __getitem__(self, _grid: Any) -> Callable[..., None]:
+            def _launch(*args: Any, **_kwargs: Any) -> None:
+                bwd_rows.append(int(args[9]))
+            return _launch
+
+    monkeypatch.setattr(learner, "_qk_rms_norm_fwd", _RecordQKFwd())
+    monkeypatch.setattr(learner, "_qk_rms_norm_bwd", _RecordQKBwd())
+
+    # active=0 skips kernel launches and returns exact zero weight grads.
+    qk0 = learner.qk_rms_norm_split_fwd(qkv, qw, kw, 1e-5, 1e-5, active=0)
+    assert qk0.shape == (12, 2, 4, 32)
+    dqw0, dkw0 = learner.qk_rms_norm_inplace_bwd(qkv, qw, kw, dqkv, 1e-5, 1e-5, active=0)
+    assert torch.count_nonzero(dqw0) == 0 and torch.count_nonzero(dkw0) == 0
+    assert not fwd_rows and not bwd_rows
+
+    # active=7 passes n_rows=7 instead of full padded T=12.
+    learner.qk_rms_norm_split_fwd(qkv, qw, kw, 1e-5, 1e-5, active=7)
+    learner.qk_rms_norm_inplace_bwd(qkv, qw, kw, dqkv, 1e-5, 1e-5, active=7)
+    assert fwd_rows == [7] and bwd_rows == [7]
+
+    # Verify prepare_tiled_self_attention QK-Norm contract without CUDA.
+    monkeypatch.setattr(
+        triton_cuda, "pack_indices_to_device",
+        lambda arrays, _dev, dtype=torch.int32: tuple(torch.as_tensor(a, dtype=dtype) for a in arrays),
+    )
+    monkeypatch.setattr(
+        triton_cuda, "_tiled_forward",
+        lambda q, *_args, **_kwargs: (torch.zeros_like(q), torch.zeros(q.shape[:2])),
+    )
+    monkeypatch.setattr(triton_cuda, "_tiled_backward", lambda *_args, **_kwargs: None)
+
+    starts = (0, 3, 7)
+    attend = triton_cuda.prepare_tiled_self_attention(starts, device=torch.device("cpu"))()
+    assert not hasattr(attend, "supports_qk_norm")
+    q_norm = torch.nn.RMSNorm(32, eps=1e-5)
+    k_norm = torch.nn.RMSNorm(32, eps=1e-5)
+
+    with pytest.raises(ValueError, match="q_norm and k_norm"):
+        attend(qkv, q_norm, None)
+    with pytest.raises(ValueError, match="q_norm and k_norm"):
+        attend(qkv, None, k_norm)
+
+    # No-grad default inplace=False uses split_fwd with active=7 and does not touch qkv.
+    fwd_rows.clear()
+    bwd_rows.clear()
+    inplace_calls: list[bool] = []
+    orig_qk_rms_norm = learner.qk_rms_norm
+
+    def _spy_qk_rms_norm(*args: Any, inplace: bool = False, **kwargs: Any) -> torch.Tensor:
+        inplace_calls.append(inplace)
+        return orig_qk_rms_norm(*args, inplace=inplace, **kwargs)
+
+    monkeypatch.setattr(learner, "qk_rms_norm", _spy_qk_rms_norm)
+    qkv_orig = torch.randn((12, 3, 4, 32), dtype=torch.bfloat16)
+    qkv_snap = qkv_orig.clone()
+    with torch.inference_mode():
+        attend(qkv_orig, q_norm, k_norm)
+        assert torch.equal(qkv_orig, qkv_snap)
+        assert fwd_rows == [7] and not inplace_calls
+
+        attend(qkv_orig, q_norm, k_norm, inplace=True)
+        assert inplace_calls == [True]
+
+    # Grad-enabled passes active=7 to both split_fwd and inplace_bwd.
+    fwd_rows.clear()
+    bwd_rows.clear()
+    qkv_grad = torch.randn((12, 3, 4, 32), dtype=torch.bfloat16, requires_grad=True)
+    out = attend(qkv_grad, q_norm, k_norm)
+    torch.autograd.grad(out, (qkv_grad, q_norm.weight, k_norm.weight), torch.zeros_like(out))
+    assert fwd_rows == [7] and bwd_rows == [7]
+
+
 @_CUDA
 @pytest.mark.parametrize("with_out_norm", [True, False])
-@pytest.mark.parametrize("width", [64, 384, 512])
-def test_dual_channel_norm_matches_eager_fwd_and_bwd(with_out_norm: bool, width: int) -> None:
+@pytest.mark.parametrize("shape", [(0, 64), (259, 64), (3, 17, 384), (259, 512)])
+def test_dual_channel_norm_matches_eager_fwd_and_bwd(with_out_norm: bool, shape: tuple[int, ...]) -> None:
     from kernels._triton_learner import dual_channel_norm
 
     torch.manual_seed(20261227)
-    rows = 259
-    disc = torch.randn((rows, width), device="cuda", dtype=torch.bfloat16)
-    num = torch.randn((rows, width), device="cuda", dtype=torch.bfloat16)
-    disc[0].zero_()
-    num[0].zero_()
-    num[1].zero_()
+    width = shape[-1]
+    disc = torch.randn(shape, device="cuda", dtype=torch.bfloat16)
+    num = torch.randn(shape, device="cuda", dtype=torch.bfloat16)
+    if disc.numel() > 0:
+        disc.reshape(-1, width)[0].zero_()
+        num.reshape(-1, width)[0].zero_()
+        if disc.reshape(-1, width).shape[0] > 1:
+            num.reshape(-1, width)[1].zero_()
 
     disc_norm = torch.nn.RMSNorm(width, eps=1e-5, device="cuda")
     num_norm = torch.nn.RMSNorm(width, eps=1e-5, device="cuda")
@@ -332,8 +502,10 @@ def test_dual_channel_norm_matches_eager_fwd_and_bwd(with_out_norm: bool, width:
     s_f = scale.clone().requires_grad_()
     y_act = dual_channel_norm(d_f, n_f, disc_norm, num_norm, s_f, out_norm, out_dtype=torch.bfloat16)
 
+    assert y_act.shape == shape
     torch.testing.assert_close(y_act, y_ref, atol=2e-2, rtol=2e-2)
-    assert torch.all(y_act[0] == 0)
+    if disc.numel() > 0:
+        assert torch.all(y_act.reshape(-1, width)[0] == 0)
 
     cotangent = torch.randn_like(y_act)
     ref_vars = [d_t, n_t, dw_t, nw_t, s_t] + ([] if ow_t is None else [ow_t])
@@ -345,24 +517,34 @@ def test_dual_channel_norm_matches_eager_fwd_and_bwd(with_out_norm: bool, width:
 
 
 @_CUDA
-def test_dual_embedding_bag_matches_eager_fwd_and_bwd() -> None:
+@pytest.mark.parametrize("weighted", [True, False])
+@pytest.mark.parametrize("mask_dtype", [torch.uint8, torch.bool])
+@pytest.mark.parametrize("bags", [0, 51])
+def test_dual_embedding_bag_matches_eager_fwd_and_bwd(
+    weighted: bool, mask_dtype: torch.dtype, bags: int,
+) -> None:
     from kernels._triton_actor import dual_embedding_bag
 
     torch.manual_seed(20261228)
-    vocab, width, bags = 64, 384, 51
+    vocab, width = 64, 384
     weight_init = torch.randn((vocab, width), device="cuda", dtype=torch.bfloat16)
-    indices = torch.randint(0, vocab, (420,), device="cuda", dtype=torch.long)
-    lens = torch.randint(0, 15, (bags,), device="cuda", dtype=torch.long)
-    lens[0] = 0
-    offsets = torch.cat([torch.zeros(1, device="cuda", dtype=torch.long), lens.cumsum(0)])
-    indices = indices[: int(offsets[-1])]
-    coeffs = torch.randn(indices.numel(), device="cuda", dtype=torch.bfloat16)
-    mask = (torch.arange(vocab, device="cuda") % 3 == 0).to(torch.uint8)
+    if bags == 0:
+        indices = torch.empty((0,), device="cuda", dtype=torch.long)
+        offsets = torch.zeros(1, device="cuda", dtype=torch.long)
+    else:
+        indices = torch.randint(0, vocab, (420,), device="cuda", dtype=torch.long)
+        lens = torch.randint(0, 15, (bags,), device="cuda", dtype=torch.long)
+        lens[0] = 0
+        offsets = torch.cat([torch.zeros(1, device="cuda", dtype=torch.long), lens.cumsum(0)])
+        indices = indices[: int(offsets[-1])]
+    coeffs = torch.randn(indices.numel(), device="cuda", dtype=torch.bfloat16) if weighted else None
+    mask = (torch.arange(vocab, device="cuda") % 3 == 0).to(mask_dtype)
 
     w_ref = weight_init.clone().requires_grad_()
     is_num = mask[indices].to(w_ref.dtype)
-    d_ref = F.embedding_bag(indices, w_ref, offsets, mode="sum", per_sample_weights=coeffs * (1 - is_num), include_last_offset=True)
-    n_ref = F.embedding_bag(indices, w_ref, offsets, mode="sum", per_sample_weights=coeffs * is_num, include_last_offset=True)
+    base = torch.ones_like(is_num) if coeffs is None else coeffs
+    d_ref = F.embedding_bag(indices, w_ref, offsets, mode="sum", per_sample_weights=base * (1 - is_num), include_last_offset=True)
+    n_ref = F.embedding_bag(indices, w_ref, offsets, mode="sum", per_sample_weights=base * is_num, include_last_offset=True)
 
     w_act = weight_init.clone().requires_grad_()
     d_act, n_act = dual_embedding_bag(indices, w_act, offsets, mask, coeffs)
@@ -383,8 +565,15 @@ def test_fused_qk_norm_scene_attention_matches_separate_fwd_and_bwd() -> None:
 
     torch.manual_seed(20261229)
     starts = (0, 31, 95, 160)
+    active = starts[-1]
+    padded_rows = active + 19
     heads, head_dim = 6, 64
-    qkv_init = torch.randn((160, 3, heads, head_dim), device="cuda", dtype=torch.bfloat16)
+    qkv_init = torch.randn((padded_rows, 3, heads, head_dim), device="cuda", dtype=torch.bfloat16)
+    qkv_clean = qkv_init.clone()
+    qkv_clean[active:] = 0.0
+    qkv_nan_tail = qkv_init.clone()
+    qkv_nan_tail[active:] = float("nan")
+
     q_norm = torch.nn.RMSNorm(head_dim, eps=1e-5, device="cuda")
     k_norm = torch.nn.RMSNorm(head_dim, eps=1e-5, device="cuda")
     with torch.no_grad():
@@ -393,7 +582,10 @@ def test_fused_qk_norm_scene_attention_matches_separate_fwd_and_bwd() -> None:
 
     attend = prepare_tiled_self_attention(starts, device=torch.device("cuda"))()
 
-    qkv_ref = qkv_init.clone().requires_grad_()
+    with pytest.raises(ValueError, match="q_norm and k_norm"):
+        attend(qkv_clean, q_norm, None)
+
+    qkv_ref = qkv_clean[:active].clone().requires_grad_()
     qn_ref = torch.nn.RMSNorm(head_dim, eps=1e-5, device="cuda")
     kn_ref = torch.nn.RMSNorm(head_dim, eps=1e-5, device="cuda")
     with torch.no_grad():
@@ -401,12 +593,48 @@ def test_fused_qk_norm_scene_attention_matches_separate_fwd_and_bwd() -> None:
         kn_ref.weight.copy_(k_norm.weight)
     out_ref = attend(qk_rms_norm(qkv_ref, qn_ref, kn_ref))
 
-    qkv_act = qkv_init.clone().requires_grad_()
+    # Padded tail containing NaN must not pollute output or weight gradients.
+    qkv_act = qkv_nan_tail.clone().requires_grad_()
     out_act = attend(qkv_act, q_norm, k_norm)
+    assert torch.isfinite(out_act).all().item()
+    assert torch.all(out_act[active:] == 0).item()
+    torch.testing.assert_close(out_act[:active], out_ref, atol=2e-2, rtol=2e-2)
 
-    torch.testing.assert_close(out_act, out_ref, atol=2e-2, rtol=2e-2)
     cotangent = torch.randn_like(out_act)
-    g_ref = torch.autograd.grad(out_ref, (qkv_ref, qn_ref.weight, kn_ref.weight), cotangent)
+    g_ref = torch.autograd.grad(out_ref, (qkv_ref, qn_ref.weight, kn_ref.weight), cotangent[:active])
     g_act = torch.autograd.grad(out_act, (qkv_act, q_norm.weight, k_norm.weight), cotangent)
-    for ga, gr in zip(g_act, g_ref, strict=True):
+    assert torch.isfinite(g_act[0]).all().item()
+    assert torch.all(g_act[0][active:] == 0).item()
+    torch.testing.assert_close(g_act[0][:active].float(), g_ref[0].float(), atol=5e-2, rtol=3e-2)
+    for ga, gr in zip(g_act[1:], g_ref[1:], strict=True):
+        assert torch.isfinite(ga).all().item()
         torch.testing.assert_close(ga.float(), gr.float(), atol=5e-2, rtol=3e-2)
+
+    # Default inplace=False in inference mode must not mutate caller qkv.
+    with torch.inference_mode():
+        qkv_ro = qkv_clean.clone()
+        qkv_snap = qkv_ro.clone()
+        out_inf = attend(qkv_ro, q_norm, k_norm)
+        assert torch.equal(qkv_ro, qkv_snap)
+        torch.testing.assert_close(out_inf[:active], out_ref, atol=2e-2, rtol=2e-2)
+
+        # Explicit inplace=True in inference mode normalizes only [:active] and leaves padded tail intact.
+        qkv_ip = qkv_nan_tail.clone()
+        tail_before = qkv_ip[active:].clone()
+        out_ip = attend(qkv_ip, q_norm, k_norm, inplace=True)
+        assert torch.isfinite(out_ip).all().item()
+        assert torch.all(out_ip[active:] == 0).item()
+        torch.testing.assert_close(out_ip[:active], out_ref, atol=2e-2, rtol=2e-2)
+        assert torch.equal(torch.isnan(qkv_ip[active:]), torch.isnan(tail_before))
+
+
+def test_qk_rms_norm_validates_active_bounds_cpu(import_triton_module: Any) -> None:
+    learner = import_triton_module("kernels._triton_learner")
+    qkv = torch.randn((8, 3, 2, 16))
+    q_norm = torch.nn.RMSNorm(16)
+    k_norm = torch.nn.RMSNorm(16)
+    with torch.no_grad():
+        with pytest.raises(ValueError, match="active"):
+            learner.qk_rms_norm(qkv, q_norm, k_norm, inplace=True, active=9)
+        with pytest.raises(ValueError, match="active"):
+            learner.qk_rms_norm(qkv, q_norm, k_norm, inplace=True, active=-1)

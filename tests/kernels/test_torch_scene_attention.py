@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import importlib
-import importlib.util
-import sys
 from collections.abc import Callable
 from functools import partial
 from itertools import accumulate, pairwise
 from math import prod
-from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -26,19 +22,6 @@ from kernels.torch_scene_attention import (
 
 _GPU_MARKS = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
 _GPU_DEVICE = torch.device("cuda")
-
-
-def test_training_scene_spans_keep_whole_scenes_and_merge_short_tail(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (8, 9))
-    spans = partial(
-        torch_scene_attention.training_scene_spans, width=256, head_width=32, dtype=torch.bfloat16, device=_GPU_DEVICE,
-    )
-    starts = (0, 18000, 28671, 28673, 40000, 60000, 62000)
-    assert spans(starts) == ((0, 18000, 28671, 28673), (0, 11327, 31327, 33327))
-    assert spans((0, 40000, 40001)) == ((0, 40000), (0, 1))
-    assert spans(starts, dtype=torch.float32) == (starts,)
-    assert spans(starts, device=torch.device("cpu")) == (starts,)
 
 
 def _pattern(
@@ -270,6 +253,68 @@ def test_varlen_self_and_cross_attention_match_reference_with_padding() -> None:
     assert varlen_self_attention(qkv[:0], cu[:1], 0).shape == (0, 2, 16)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_cpu_packed_scene_attention_qk_norm_contract_and_nan_tail_safety(dtype: torch.dtype) -> None:
+    torch.manual_seed(20261230)
+    starts = (0, 7, 7, 19)
+    active = starts[-1]
+    capacity, heads, width = active + 5, 3, 16
+    device = torch.device("cpu")
+    attend = PackedSceneAttention.for_layout(starts, head_width=width, dtype=dtype, device=device).bind()
+    assert not hasattr(attend, "supports_qk_norm")
+
+    q_norm = torch.nn.RMSNorm(width, eps=1e-5)
+    k_norm = torch.nn.RMSNorm(width, eps=1e-5)
+    with torch.no_grad():
+        q_norm.weight.normal_(1.0, 0.2)
+        k_norm.weight.normal_(1.0, 0.2)
+
+    qkv_base = torch.randn((capacity, 3, heads, width), dtype=dtype)
+    with pytest.raises(ValueError, match="q_norm and k_norm"):
+        attend(qkv_base, q_norm, None)
+    with pytest.raises(ValueError, match="q_norm and k_norm"):
+        attend(qkv_base, None, k_norm)
+
+    # Reference without padded tail NaNs.
+    qkv_ref = qkv_base[:active].clone().requires_grad_()
+    qn_ref = torch.nn.RMSNorm(width, eps=1e-5)
+    kn_ref = torch.nn.RMSNorm(width, eps=1e-5)
+    with torch.no_grad():
+        qn_ref.weight.copy_(q_norm.weight)
+        kn_ref.weight.copy_(k_norm.weight)
+    q_r = F.rms_norm(qkv_ref[:, 0].float(), (width,), qn_ref.weight.float(), 1e-5).to(dtype)
+    k_r = F.rms_norm(qkv_ref[:, 1].float(), (width,), kn_ref.weight.float(), 1e-5).to(dtype)
+    out_ref = _reference_self_attention(q_r, k_r, qkv_ref[:, 2], starts=starts)
+
+    # Padded tail with NaN must not contaminate output or weight gradients.
+    qkv_nan = qkv_base.clone()
+    qkv_nan[active:] = float("nan")
+    qkv_nan.requires_grad_()
+    out_act = attend(qkv_nan, q_norm, k_norm)
+    tol = dict(atol=2e-6, rtol=1e-5) if dtype == torch.float32 else dict(atol=2e-2, rtol=2e-2)
+    assert torch.isfinite(out_act).all().item()
+    assert torch.all(out_act[active:] == 0).item()
+    torch.testing.assert_close(out_act[:active], out_ref, **tol)
+
+    cotangent = torch.randn_like(out_act)
+    g_ref = torch.autograd.grad(out_ref, (qkv_ref, qn_ref.weight, kn_ref.weight), cotangent[:active])
+    g_act = torch.autograd.grad(out_act, (qkv_nan, q_norm.weight, k_norm.weight), cotangent)
+    assert torch.isfinite(g_act[0]).all().item()
+    assert torch.all(g_act[0][active:] == 0).item()
+    torch.testing.assert_close(g_act[0][:active], g_ref[0], **tol)
+    for ga, gr in zip(g_act[1:], g_ref[1:], strict=True):
+        assert torch.isfinite(ga).all().item()
+        torch.testing.assert_close(ga, gr, atol=1e-4 if dtype == torch.float32 else 2e-2, rtol=1e-4 if dtype == torch.float32 else 2e-2)
+
+    # Default inplace=False in inference mode must not mutate caller qkv.
+    with torch.inference_mode():
+        qkv_ro = qkv_base.clone()
+        qkv_snap = qkv_ro.clone()
+        out_inf = attend(qkv_ro, q_norm, k_norm)
+        assert torch.equal(qkv_ro, qkv_snap)
+        torch.testing.assert_close(out_inf[:active], out_ref, **tol)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
 def test_triton_kernels_handle_offsets_above_int32_max(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ensure 64-bit pointer arithmetic prevents int32 wraparound on large critic batches (>1.86M rows)."""
@@ -277,7 +322,6 @@ def test_triton_kernels_handle_offsets_above_int32_max(monkeypatch: pytest.Monke
     if torch.cuda.get_device_properties(device).total_memory < 16 * (1024**3):
         pytest.skip("Requires >=16 GiB VRAM for >2^31 element-offset regression test")
     monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
-    from kernels._triton_cuda import triton_linear_swiglu
 
     # 1_900_000 * (3 * 6 * 64 = 1152) = 2_188_800_000 > INT32_MAX (2_147_483_647)
     rows = 1_900_000
@@ -289,32 +333,6 @@ def test_triton_kernels_handle_offsets_above_int32_max(monkeypatch: pytest.Monke
     ref_last = F.scaled_dot_product_attention(q_last, k_last, v_last)[0].transpose(0, 1)
     assert torch.isfinite(out).all().item()
     _assert_close(out[-100:], ref_last, atol=0.01)
-    del qkv, out, attend
-
-    # 2_200_000 * 1024 = 2_252_800_000 > INT32_MAX
-    rows_ffn = 2_200_000
-    x = torch.randn((rows_ffn, 384), dtype=torch.bfloat16, device=device) * 0.1
-    w = torch.randn((2048, 384), dtype=torch.bfloat16, device=device) * 0.1
-    b = torch.zeros(2048, dtype=torch.bfloat16, device=device)
-    y = triton_linear_swiglu(x, w, b)
-    ref_y = F.silu(F.linear(x[-64:], w[:1024], b[:1024])) * F.linear(x[-64:], w[1024:], b[1024:])
-    assert torch.isfinite(y).all().item()
-    _assert_close(y[-64:], ref_y, atol=0.02)
-
-
-def _import_triton_cuda(monkeypatch: pytest.MonkeyPatch) -> Any:
-    if importlib.util.find_spec("triton") is None:
-        triton_stub = ModuleType("triton")
-        tl_stub = ModuleType("triton.language")
-        triton_stub.jit = lambda fn: fn  # type: ignore[attr-defined]
-        triton_stub.next_power_of_2 = lambda n: 1 if n <= 1 else 1 << (n - 1).bit_length()  # type: ignore[attr-defined]
-        triton_stub.cdiv = lambda a, b: (a + b - 1) // b  # type: ignore[attr-defined]
-        tl_stub.constexpr = Any  # type: ignore[attr-defined]
-        triton_stub.language = tl_stub  # type: ignore[attr-defined]
-        monkeypatch.setitem(sys.modules, "triton", triton_stub)
-        monkeypatch.setitem(sys.modules, "triton.language", tl_stub)
-        monkeypatch.delitem(sys.modules, "kernels._triton_cuda", raising=False)
-    return importlib.import_module("kernels._triton_cuda")
 
 
 def _assert_tile_table_covers_every_token_once(
@@ -329,23 +347,10 @@ def _assert_tile_table_covers_every_token_once(
     assert covered == list(range(starts[-1]))
 
 
-def test_learner_attention_tile_selection_keeps_32x32_for_ragged_scenes(monkeypatch: pytest.MonkeyPatch) -> None:
-    triton_cuda = _import_triton_cuda(monkeypatch)
-    tile_32 = triton_cuda.AttentionTile(32, 32, 4, 3)
-
-    assert triton_cuda._learner_attention_tile(torch.device("cpu"), dtype=torch.bfloat16, head_dim=64) == tile_32
-    for capability in ((8, 9), (9, 0), (12, 0)):
-        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d, cap=capability: cap)
-        assert triton_cuda._learner_attention_tile(
-            _GPU_DEVICE, dtype=torch.bfloat16, head_dim=64, max_query_len=65, max_key_len=65,
-        ) == tile_32
-        assert triton_cuda._learner_attention_tile(
-            _GPU_DEVICE, dtype=torch.float32, head_dim=128, max_query_len=128, max_key_len=128,
-        ) == tile_32
-
-
-def test_prepared_scene_attention_keeps_tile_tables_consistent_on_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    triton_cuda = _import_triton_cuda(monkeypatch)
+def test_prepared_scene_attention_keeps_tile_tables_consistent_on_fallback(
+    import_triton_module: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    triton_cuda = import_triton_module("kernels._triton_cuda")
     monkeypatch.setattr(
         triton_cuda, "pack_indices_to_device",
         lambda arrays, _dev, dtype=torch.int32: tuple(torch.as_tensor(a, dtype=dtype) for a in arrays),

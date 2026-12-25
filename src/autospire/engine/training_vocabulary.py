@@ -225,26 +225,38 @@ class InstalledVocabulary:
         )
 
 
-def vocabulary_symbols(vocabulary: InstalledVocabulary) -> tuple[str, ...]:
-    """Return the ordered 1-based entity symbol table (indices 1..table_size-1) for a vocabulary."""
-    payload = json.loads(vocabulary.plan.payload.decode("utf-8"))
-    ids = payload["ids"]
+def _symbols_from_payload(payload: object, table_size: int) -> tuple[str, ...]:
+    if not isinstance(payload, dict) or not isinstance(ids := payload.get("ids"), dict):
+        raise ValueError("Vocabulary payload missing 'ids' mapping")
     inv = {int(idx): str(sym) for sym, idx in ids.items()}
-    expected = vocabulary.table_size - 1
+    expected = table_size - 1
     if len(inv) != expected:
         raise ValueError(f"Vocabulary symbol table length {len(inv)} does not match table_size - 1 ({expected})")
-    return tuple(inv[i] for i in range(1, vocabulary.table_size))
+    return tuple(inv[i] for i in range(1, table_size))
 
 
-def numeric_symbol_ids(vocabulary: InstalledVocabulary) -> tuple[int, ...] | None:
-    """Return 1-based symbol indices for numeric (`num:*`) vocabulary entries, or None for stub payloads."""
+def _try_vocabulary_symbols(vocabulary: InstalledVocabulary) -> tuple[str, ...] | None:
     try:
         payload = json.loads(vocabulary.plan.payload.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
     if not isinstance(payload, dict) or not isinstance(payload.get("ids"), dict):
         return None
-    return tuple(i + 1 for i, sym in enumerate(vocabulary_symbols(vocabulary)) if sym.startswith("num:"))
+    return _symbols_from_payload(payload, vocabulary.table_size)
+
+
+def vocabulary_symbols(vocabulary: InstalledVocabulary) -> tuple[str, ...]:
+    """Return the ordered 1-based entity symbol table (indices 1..table_size-1) for a vocabulary."""
+    payload = json.loads(vocabulary.plan.payload.decode("utf-8"))
+    return _symbols_from_payload(payload, vocabulary.table_size)
+
+
+def numeric_symbol_ids(vocabulary: InstalledVocabulary) -> tuple[int, ...] | None:
+    """Return 1-based symbol indices for numeric (`num:*`) vocabulary entries, or None for stub payloads."""
+    symbols = _try_vocabulary_symbols(vocabulary)
+    if symbols is None:
+        return None
+    return tuple(i + 1 for i, sym in enumerate(symbols) if sym.startswith("num:"))
 
 
 def checkpoint_vocabulary_metadata(
@@ -257,12 +269,9 @@ def checkpoint_vocabulary_metadata(
         "criticMoveVocabularyID": move_id,
         "criticMoveCount": critic_move_count,
     }
-    try:
-        payload = json.loads(vocabulary.plan.payload.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        payload = None
-    if isinstance(payload, dict) and isinstance(payload.get("ids"), dict):
-        meta["symbols"] = list(vocabulary_symbols(vocabulary))
+    symbols = _try_vocabulary_symbols(vocabulary)
+    if symbols is not None:
+        meta["symbols"] = list(symbols)
     if vocabulary.moves:
         meta["moves"] = list(vocabulary.moves)
     return meta
@@ -274,6 +283,7 @@ __all__ = [
     "InstalledVocabulary",
     "checkpoint_vocabulary_metadata",
     "native_inventory",
+    "numeric_symbol_ids",
     "reviewed_effects",
     "vocabulary_symbols",
 ]

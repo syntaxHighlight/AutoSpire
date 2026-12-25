@@ -16,7 +16,7 @@ def test_preview_resolves_the_network_without_importing_training(
     model = config_dir / "model<&>.yaml"
     model.write_text(
         "width: 64\nheads: 4\nsceneLayers: ABA | CD\n"
-        "embeddingWidth: 32\nprecision: bfloat16\n"
+        "precision: bfloat16\n"
         "noncombatMapDepth: 3\n"
         "critic: {readoutLayers: 0}\n"
     )
@@ -35,9 +35,17 @@ def test_preview_resolves_the_network_without_importing_training(
     module, = graph["modules"]
     nodes = {node["name"]: node for node in module["nodes"]}
     attributes = {name: {item["name"]: item["value"] for item in node["attributes"]} for name, node in nodes.items()}
-    assert attributes["Public entities"]["embedding_width"] == 32
+    assert attributes["Public entities"]["embedding_width"] == 64
     assert attributes["Public entities"]["output_width"] == 64
-    assert attributes["Public entities"]["unbound_parameters"] == "32 × entity vocabulary rows"
+    assert attributes["Public entities"]["unbound_parameters"] == "64 × entity vocabulary rows"
+    entity_subnodes = {
+        sub["name"]: {item["name"]: item["value"] for item in sub["attributes"]}
+        for sub in nodes["Public entities"]["subnodes"]
+    }
+    assert set(entity_subnodes) == {"Entity EmbeddingBag", "Entity normalization", "Entity FFN"}
+    assert sum(int(sub["parameter_count"].replace(",", "")) for sub in entity_subnodes.values()) == int(
+        attributes["Public entities"]["parameter_count"].replace(",", "")
+    )
     assert "Settled decision history" not in nodes
     encoder = attributes["Public scene encoding"]
     assert encoder["noncombat_map_depth"] == 3
@@ -103,9 +111,17 @@ def test_preview_can_bind_vocabulary_sizes_from_checkpoint_manifest(tmp_path: Pa
     assert metadata["Parameter share basis"] == "Unique parameters in this view"
     assert metadata["Entity vocabulary rows"] == "128"
     assert metadata["Enemy move vocabulary rows"] == str(move_count)
-    layers = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]}
-              for node in graph["modules"][0]["nodes"]}
+    raw_nodes = {node["name"]: node for node in graph["modules"][0]["nodes"]}
+    layers = {name: {item["name"]: item["value"] for item in node["attributes"]}
+              for name, node in raw_nodes.items()}
     assert layers["Public entities"]["parameter_count"] == "2,880"
+    entity_subnodes = raw_nodes["Public entities"]["subnodes"]
+    assert {sub["name"] for sub in entity_subnodes} == {"Entity EmbeddingBag", "Entity normalization", "Entity FFN"}
+    entity_subnode_sum = sum(
+        int({item["name"]: item["value"] for item in sub["attributes"]}["parameter_count"].replace(",", ""))
+        for sub in entity_subnodes
+    )
+    assert entity_subnode_sum == int(layers["Public entities"]["parameter_count"].replace(",", ""))
     total = sum(int(node["parameter_count"].replace(",", "")) for node in layers.values() if "parameter_count" in node)
     assert metadata["Trainable parameters"] == f"{total:,}"
     assert layers["Public entities"]["parameter_share"] == f"{2880 / total:.2%}"

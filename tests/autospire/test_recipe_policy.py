@@ -376,31 +376,26 @@ def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_row
     assert torch.linalg.vector_norm(policy_grad["action_head.scorer_in.weight"]).item() > 0
 
 
-@pytest.mark.parametrize(("precision", "embedding_precision"), [
-    ("bfloat16", "float32"),
-    ("float32", "bfloat16"),
-])
+@pytest.mark.parametrize("precision", ["bfloat16", "float32"])
 def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
-    precision: str, embedding_precision: str,
+    precision: str,
 ) -> None:
-    from autospire.config import ModelConfig
+    from autospire.config import ModelConfig, scene_feed_forward_width
     from autospire.critic_inputs import CriticDrawOrder
     from autospire.torch_model.recipe_runtime import recipe_policy
 
     torch.manual_seed(62)
     config = ModelConfig.from_json({
-        "width": 16, "heads": 2, "sceneLayers": "AB | C", "feedForwardWidth": 30,
-        "precision": precision, "embeddingWidth": 12,
-        "embeddingPrecision": embedding_precision,
-        "critic": {"layers": 2, "readoutHiddenWidth": 13, "readoutLayers": 2},
+        "width": 16, "heads": 2, "sceneLayers": "AB | C",
+        "precision": precision,
+        "critic": {"layers": 2, "readoutLayers": 2},
     })
     model = recipe_policy(8, config, critic_move_count=3)
-    assert model.entities.embedding.weight.shape == (8, 12)
+    assert model.entities.embedding.weight.shape == (8, 16)
     assert isinstance(model.scene.final_norm, nn.RMSNorm)
     first_scene_block = model.scene.blocks[0]
-    assert first_scene_block.feed_forward_in.weight.shape == (60, 16)
-    assert model.critic is not None and isinstance(model.critic.definition_projection, nn.Linear)
-    assert model.critic.definition_projection.weight.shape == (16, 12)
+    assert first_scene_block.feed_forward_in.weight.shape == (2 * scene_feed_forward_width(16), 16)
+    assert model.critic is not None and isinstance(model.critic.definition_projection, nn.Identity)
     assert model.critic.transformer is not None
     for layer in model.critic.transformer.blocks:
         assert layer.feed_forward_in.weight.shape == first_scene_block.feed_forward_in.weight.shape
@@ -441,8 +436,8 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
 
     value, flattened = _value_and_grads(model, loss)
     assert bool(torch.isfinite(value).item())
-    for name in ("entities.projection.weight", "scene_summary", "scene.blocks.1.feed_forward_in.weight",
-                 "critic.definition_projection.weight", "critic.readout.weight"):
+    for name in ("entities.embedding.weight", "entities.entity_ffn_out.weight", "scene_summary",
+                 "scene.blocks.1.feed_forward_in.weight", "critic.readout.weight"):
         assert bool(torch.any(flattened[name] != 0).item()), name
 
 
@@ -739,7 +734,7 @@ def test_policy_updates_non_expert_parameters_with_clipping_and_audit_tie(
         steps, reward, behavior, critic_inputs=(private,) * len(steps),
         critic_credit=(CriticCreditStep(0.0, in_combat, int(in_combat)),) * len(steps),
     ) for reward in ((0.7, 0.7) if audit_tie else (0.7, 0.3)))
-    options = RLOOOptions(difference_weight=0.0 if audit_tie else 0.5, critic_value_weight=0.5,
+    options = RLOOOptions(difference_grad_cap=0.0 if audit_tie else 0.2,
                           max_grad_norm=0.00001, critic_max_grad_norm=0.04)
 
     optimizer = make_optimizer(model, OptimizerConfig(learning_rate=0.01, weight_decay=0.1))
@@ -1209,7 +1204,7 @@ def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemet
 
     metrics = train_rloo(
         model, make_optimizer(model, OptimizerConfig(learning_rate=0.01)), (group,),
-        options=RLOOOptions(difference_weight=1.0, difference_grad_cap=0.2),
+        options=RLOOOptions(difference_grad_cap=0.2),
         training_memory_budget_bytes=budget,
     )
     assert metrics.did_update and metrics.difference_decision_count == 2
@@ -1223,7 +1218,7 @@ def test_pcgrad_split_projects_conflicting_gradients_caps_norm_and_emits_telemet
     ema_before = model.scene_ema_parameters()
     disabled = train_rloo(
         model, make_optimizer(model, OptimizerConfig(learning_rate=0.01)), (group,),
-        options=RLOOOptions(difference_weight=1.0, difference_grad_cap=0.0),
+        options=RLOOOptions(difference_grad_cap=0.0),
         training_memory_budget_bytes=budget,
     )
     assert disabled.did_update and disabled.difference_decision_count == 0
@@ -1528,7 +1523,7 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     # Round 1: Ironclad + Silent only (Defect is completely absent).
     metrics1 = train_rloo(
         model, optimizer, [make_group("CHARACTER.IRONCLAD", (1.0, 0.0)), make_group("CHARACTER.SILENT", (0.8, 0.2))],
-        options=RLOOOptions(difference_weight=0.5, critic_value_weight=0.5, behavior_log_probability_tolerance=5e-3),
+        options=RLOOOptions(behavior_log_probability_tolerance=5e-3),
         training_memory_budget_bytes=2 * 1024**3, debug_validation=True,
     )
     assert metrics1.did_update
@@ -1560,7 +1555,7 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     # Round 2: Ironclad + Defect (Silent is now absent, with NON-ZERO momentum from Round 1!).
     metrics2 = train_rloo(
         model, optimizer, [make_group("CHARACTER.IRONCLAD", (1.0, 0.0)), make_group("CHARACTER.DEFECT", (0.9, 0.1))],
-        options=RLOOOptions(difference_weight=0.5, critic_value_weight=0.5, behavior_log_probability_tolerance=5e-3),
+        options=RLOOOptions(behavior_log_probability_tolerance=5e-3),
         training_memory_budget_bytes=2 * 1024**3, debug_validation=True,
     )
     assert metrics2.did_update
@@ -1581,7 +1576,7 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     before_r3 = {char: snapshot_expert(char) for char in ("Ironclad", "Silent", "Defect")}
     metrics3 = train_rloo(
         model, optimizer, [make_group("CHARACTER.IRONCLAD", (0.5, 0.5))],
-        options=RLOOOptions(difference_weight=0.0, critic_value_weight=0.5, behavior_log_probability_tolerance=5e-3),
+        options=RLOOOptions(difference_grad_cap=0.0, behavior_log_probability_tolerance=5e-3),
         training_memory_budget_bytes=2 * 1024**3, debug_validation=True,
     )
     assert metrics3.did_update
@@ -1601,10 +1596,7 @@ def test_rloo_character_experts_skip_weight_and_momentum_decay_for_absent_charac
     groups = [make_group("CHARACTER.IRONCLAD", (1.0, 0.0)), make_group("CHARACTER.SILENT", (0.2, 0.9))]
     metrics4 = train_rloo(
         model, optimizer, groups,
-        options=RLOOOptions(
-            difference_weight=0.5, critic_value_weight=0.5,
-            behavior_log_probability_tolerance=5e-3,
-        ),
+        options=RLOOOptions(behavior_log_probability_tolerance=5e-3),
         training_memory_budget_bytes=2 * 1024**3, debug_validation=True,
     )
     assert metrics4.did_update

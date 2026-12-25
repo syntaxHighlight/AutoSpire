@@ -28,7 +28,6 @@ _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 _SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("embedding.bag", ("entities.embedding.",)),
-    ("embedding.projection", ("entities.projection.", "entities.entity_ffn_in.", "entities.entity_ffn_out.")),
     (
         "embedding.norm",
         (
@@ -38,6 +37,7 @@ _SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "entities.numeric_scale",
         ),
     ),
+    ("embedding.entity_ffn", ("entities.entity_ffn_in.", "entities.entity_ffn_out.")),
     (
         "scene_encoding.leaf_fold",
         (

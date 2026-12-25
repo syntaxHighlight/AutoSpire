@@ -272,10 +272,11 @@ def root_pairs(
     width = context.shape[1]
     rows = pairs.numel() // 4
     out = context.new_empty((rows, 2 * width), dtype=torch.float32)
-    _root_pairs[(rows,)](
-        context.contiguous(), keys.contiguous(), operations, roles, scalar, position, pairs, arguments,
-        out, width, triton.next_power_of_2(width),
-    )
+    if rows and width:
+        _root_pairs[(rows,)](
+            context.contiguous(), keys.contiguous(), operations, roles, scalar, position, pairs, arguments,
+            out, width, triton.next_power_of_2(width),
+        )
     return out
 
 
@@ -359,48 +360,6 @@ def static_log_softmax_sample(
 
 
 @triton.jit
-def _bag_sum(Indices, Weight, Offsets, Coefficients, Out, D: tl.constexpr, BLOCK: tl.constexpr):
-    row = tl.program_id(0).to(tl.int64)
-    d = tl.arange(0, BLOCK)
-    start = tl.load(Offsets + row)
-    stop = tl.load(Offsets + row + 1)
-    acc = tl.full((BLOCK,), 0.0, tl.float32)
-    # Keep CSR order and reduce in FP32. Repeated terminal offsets write exact
-    # zeros without touching the unused tail of fixed-capacity actor buffers.
-    for i in range(start, stop):
-        index = tl.load(Indices + i).to(tl.int64)
-        value = tl.load(Weight + index * D + d, d < D, 0.0).to(tl.float32)
-        if Coefficients is not None:
-            scale = tl.load(Coefficients + i).to(Weight.dtype.element_ty).to(tl.float32)
-            value = value * scale
-        acc += value
-    tl.store(Out + row * D + d, acc, d < D)
-
-
-def static_embedding_bag(
-    indices: torch.Tensor,
-    weight: torch.Tensor,
-    offsets: torch.Tensor,
-    per_sample_weights: torch.Tensor | None = None,
-) -> torch.Tensor:
-    """Inference-only CSR sum over fixed-capacity actor buckets with a terminal offset."""
-    rows, width = offsets.numel() - 1, weight.shape[1]
-    out = weight.new_empty((rows, width))
-    if out.numel():
-        _bag_sum[(rows,)](
-            indices.contiguous(),
-            weight.contiguous(),
-            offsets.contiguous(),
-            None if per_sample_weights is None else per_sample_weights.contiguous(),
-            out,
-            width,
-            triton.next_power_of_2(width),
-            num_warps=1 if width <= 256 else 4,
-        )
-    return out
-
-
-@triton.jit
 def _dual_bag_sum(
     Indices, Weight, Offsets, NumericMask, Coefficients, OutDisc, OutNum,
     D: tl.constexpr, BLOCK: tl.constexpr,
@@ -479,7 +438,7 @@ def _dual_bag_bwd(
         if Coefficients is not None:
             scale = tl.load(Coefficients + i).to(GradDisc.dtype.element_ty).to(tl.float32)
             g = g * scale
-        tl.atomic_add(DWeight + index * D + d, g, mask=mask)
+        tl.atomic_add(DWeight + index * D + d, g, mask=mask, sem="relaxed")
 
 
 class _DualEmbeddingBag(torch.autograd.Function):
@@ -535,6 +494,8 @@ def dual_embedding_bag(
     per_sample_weights: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Differentiable single-pass CSR embedding bag splitting discrete and numeric channels."""
+    if per_sample_weights is not None and per_sample_weights.requires_grad:
+        raise ValueError("dual_embedding_bag does not support gradients for per_sample_weights")
     if torch.is_grad_enabled() and weight.requires_grad:
         return _DualEmbeddingBag.apply(indices, weight, offsets, numeric_mask, per_sample_weights)
     return static_dual_embedding_bag(indices, weight, offsets, numeric_mask, per_sample_weights)

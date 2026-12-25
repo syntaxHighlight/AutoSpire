@@ -11,7 +11,7 @@ from autospire.bench.online import format_ab_summary, format_run_summary, summar
 from autospire.training import online as training_online
 
 
-@pytest.mark.parametrize(("args", "groups"), [([], 32), (["--groups", "24"], 24)])
+@pytest.mark.parametrize(("args", "groups"), [([], 48), (["--groups", "24"], 24)])
 def test_full_episode_benchmark_options_reach_training(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], groups: int,
 ) -> None:
@@ -22,9 +22,10 @@ def test_full_episode_benchmark_options_reach_training(
         pass
 
     async def inspect(model, config: TrainingConfig, root, *, emit, restored=None) -> None:
-        assert config.fields["rolloutConcurrency"] == config.fields["onlineMaximumInFlight"] == groups * 4
+        assert config.fields["rolloutConcurrency"] == groups * 4
+        assert "onlineMaximumInFlight" not in config.fields
         assert config.fields["groupsPerRound"] == groups and config.fields["rolloutBatchSize"] == 32
-        assert config.curriculum is not None and config.curriculum.role_sampling is None
+        assert config.curriculum is not None and config.curriculum.role_exploration_fraction is None
         assert len(config.rollout_characters) == 6 and "Fool" in config.rollout_characters
         assert model.character_experts is not None and model.character_experts.characters == config.rollout_characters
         assert config.evaluation is not None and config.evaluation.every_rounds == 51

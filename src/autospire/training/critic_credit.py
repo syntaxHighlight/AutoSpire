@@ -12,7 +12,9 @@ from numpy.typing import NDArray
 
 from autospire.json_types import JSONObject
 
-_PROGRESS_EDGES = np.array((0.05, 0.15, 0.50), dtype=np.float64)
+PROGRESS_BUCKET_EDGES: tuple[float, float, float] = (0.05, 0.15, 0.50)
+PROGRESS_BUCKET_LABELS: tuple[str, str, str, str] = ("0-5%", "5-15%", "15-50%", "50%+")
+_PROGRESS_EDGES = np.array(PROGRESS_BUCKET_EDGES, dtype=np.float64)
 _GET_SCORE = attrgetter("score_before")
 _GET_IN_COMBAT = attrgetter("in_combat")
 _GET_BATTLE = attrgetter("battle")
@@ -178,16 +180,6 @@ def adaptive_value_weights(
     return ValueWeights(boss=boss, floor=(u0, u1, u2), floor_scale=floor_scale)
 
 
-def conditional_to_marginal(
-    q1: float, q2: float, q3: float, act: int,
-) -> tuple[float, float, float]:
-    """Convert conditional boss-clear probabilities into monotonic marginal probabilities."""
-    p1 = 1.0 if act >= 1 else q1
-    p2 = 1.0 if act >= 2 else p1 * q2
-    p3 = p2 * q3
-    return (p1, p2, p3)
-
-
 def conditional_to_marginal_numpy(
     q_probs: NDArray[np.floating],
     acts: NDArray[np.integer],
@@ -217,33 +209,13 @@ def conditional_to_marginal_torch(q_probs: torch.Tensor, acts: torch.Tensor) -> 
     return torch.stack((p1, p2, p3), dim=-1)
 
 
-def state_value(
-    p: tuple[float, float, float],
-    act: int,
-    act_floor_fraction: float,
-    weights: ValueWeights,
-) -> float:
-    """Scalar state value strictly isomorphic to terminal_return."""
-    f_est = (
-        1.0 if act > 0 else (act_floor_fraction + (1.0 - act_floor_fraction) * p[0] if act == 0 else p[0]),
-        1.0 if act > 1 else (act_floor_fraction + (1.0 - act_floor_fraction) * p[1] if act == 1 else p[1]),
-        1.0 if act > 2 else (act_floor_fraction + (1.0 - act_floor_fraction) * p[2] if act == 2 else p[2]),
-    )
-    w = weights.boss
-    u = weights.floor
-    boss_term = w[0] * p[0] + w[1] * p[1] + w[2] * p[2]
-    floor_term = u[0] * f_est[0] + u[1] * f_est[1] + u[2] * f_est[2]
-    den = 1.0 + weights.floor_scale * (u[0] + u[1] + u[2])
-    return (boss_term + weights.floor_scale * floor_term) / den
-
-
 def state_value_numpy(
     q_probs: NDArray[np.floating],
     acts: NDArray[np.integer],
     act_floor_fractions: NDArray[np.floating],
     weights: ValueWeights,
 ) -> NDArray[np.float64]:
-    """Vectorized NumPy state value matching conditional_to_marginal + state_value."""
+    """Vectorized NumPy state value strictly isomorphic to terminal_return."""
     p = conditional_to_marginal_numpy(q_probs, acts)
     a = np.asarray(acts)
     frac = np.asarray(act_floor_fractions, dtype=np.float64)
@@ -316,49 +288,13 @@ def terminal_return(
     return base
 
 
-def macro_step_gae_targets(
-    steps: Sequence[CriticCreditStep],
-    q_frozen: Sequence[tuple[float, float, float]],
-    boss_cleared: tuple[bool, bool, bool],
-    *,
-    critic_lambda: float = 0.92,
-) -> tuple[tuple[tuple[float, float, float], ...], tuple[tuple[bool, bool, bool], ...]]:
-    """Macro-step TD(lambda) soft targets over between-combat steps and per-head active masks."""
-    count = len(steps)
-    if len(q_frozen) != count:
-        raise ValueError("Expected one frozen Critic prediction tuple per settled step")
-    masks: tuple[tuple[bool, bool, bool], ...] = tuple(
-        (step.act == 0, step.act <= 1 and boss_cleared[0], boss_cleared[1])
-        for step in steps
-    )
-    per_head: list[list[float]] = [[0.0] * count for _ in range(3)]
-    for head in range(3):
-        outcome = float(boss_cleared[head])
-        next_target = outcome
-        next_macro_q: float | None = None
-        for i in reversed(range(count)):
-            if not steps[i].in_combat and masks[i][head]:
-                if next_macro_q is None:
-                    target = outcome
-                else:
-                    target = (1.0 - critic_lambda) * next_macro_q + critic_lambda * next_target
-                target = min(max(target, 0.0), 1.0)
-                per_head[head][i] = target
-                next_target = target
-                next_macro_q = q_frozen[i][head]
-            else:
-                per_head[head][i] = min(max(next_target, 0.0), 1.0)
-    targets = tuple((per_head[0][i], per_head[1][i], per_head[2][i]) for i in range(count))
-    return targets, masks
-
-
 def macro_step_gae_targets_numpy(
     acts: NDArray[np.integer],
     in_combat: NDArray[np.bool_],
     q_frozen: NDArray[np.floating],
     boss_cleared: tuple[bool, bool, bool],
     *,
-    critic_lambda: float = 0.92,
+    critic_lambda: float = 0.985,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
     """Vectorized NumPy macro-step TD(lambda) targets and per-head active masks."""
     count = int(acts.shape[0])
@@ -411,52 +347,6 @@ def macro_step_gae_targets_numpy(
     return targets, masks
 
 
-def between_combat_beta_for_score(
-    score_before: float,
-    progress_betas: tuple[float, float, float, float],
-) -> float:
-    """Look up the between-combat causal baseline weight beta by progress bucket."""
-    if score_before < 0.05:
-        return progress_betas[0]
-    if score_before < 0.15:
-        return progress_betas[1]
-    if score_before < 0.50:
-        return progress_betas[2]
-    return progress_betas[3]
-
-
-def policy_advantages_v2(
-    steps: Sequence[CriticCreditStep],
-    v_frozen: Sequence[float],
-    *,
-    terminal_y: float,
-    rloo_advantage: float,
-    combat_lambda: float = 0.95,
-    progress_betas: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0),
-) -> tuple[float, ...]:
-    """Dual-timescale Actor advantages: single-battle combat GAE and causal-residual between-combat credit."""
-    count = len(steps)
-    if len(v_frozen) != count:
-        raise ValueError("Expected one frozen Critic value per settled step")
-    if count == 0:
-        return ()
-    mean_other_y = terminal_y - rloo_advantage
-    v0 = v_frozen[0]
-    advantages = [0.0] * count
-    for i in reversed(range(count)):
-        step = steps[i]
-        if step.in_combat:
-            next_v = terminal_y if i + 1 == count else v_frozen[i + 1]
-            adv = next_v - v_frozen[i]
-            if i + 1 < count and steps[i + 1].in_combat and steps[i + 1].battle == step.battle:
-                adv += combat_lambda * advantages[i + 1]
-            advantages[i] = adv
-        else:
-            beta = between_combat_beta_for_score(step.score_before, progress_betas)
-            advantages[i] = (terminal_y - v_frozen[i]) - beta * (mean_other_y - v0)
-    return tuple(advantages)
-
-
 def policy_advantages_v2_numpy(
     score_before: NDArray[np.floating],
     in_combat: NDArray[np.bool_],
@@ -468,7 +358,7 @@ def policy_advantages_v2_numpy(
     combat_lambda: float = 0.95,
     progress_betas: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0),
 ) -> NDArray[np.float64]:
-    """Vectorized dual-timescale Actor advantages matching policy_advantages_v2."""
+    """Vectorized dual-timescale Actor advantages: single-battle combat GAE and causal-residual between-combat credit."""
     count = int(score_before.shape[0])
     if v_frozen.shape != (count,) or in_combat.shape != (count,) or battle.shape != (count,):
         raise ValueError("Expected one frozen Critic value per settled step")

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 from numpy.typing import NDArray
+from torch import nn
 
 from autospire.engine.native import load_native_extension
 from kernels.torch_device import DeviceColumns, cuda_capture_lock, cuda_graph_capture
@@ -19,6 +20,7 @@ from kernels.torch_scene_attention import varlen_self_attention
 from .layers import (
     _cuda_grouped_mm_enabled,
     _GraphExperts,
+    apply_qk_norm,
     cuda_graph_enabled,
     pack_static_grouped_slices,
 )
@@ -34,14 +36,7 @@ if TYPE_CHECKING:
     from .visible_round import VisibleRound
 
 
-def static_backbone_layout(
-    model: RecipePolicy, batch: int, capacity: int,
-) -> tuple[tuple[int, torch.dtype], ...] | None:
-    base = ((batch + 1, torch.int32),)
-    if not model.has_character_experts:
-        return base
-    if not _cuda_grouped_mm_enabled() or not model._frozen_cache_valid:
-        return None
+def _frozen_char_index(model: RecipePolicy) -> dict[str, int]:
     char_index = next(
         (
             block.compute_weights.frozen_ffn.char_index
@@ -51,6 +46,18 @@ def static_backbone_layout(
         None,
     )
     assert char_index is not None
+    return char_index
+
+
+def static_backbone_layout(
+    model: RecipePolicy, batch: int, capacity: int,
+) -> tuple[tuple[int, torch.dtype], ...] | None:
+    base = ((batch + 1, torch.int32),)
+    if not model.has_character_experts:
+        return base
+    if not _cuda_grouped_mm_enabled() or not model._frozen_cache_valid:
+        return None
+    char_index = _frozen_char_index(model)
     return (*base, (capacity, torch.int32), (len(char_index), torch.int32))
 
 
@@ -72,15 +79,7 @@ def prepare_backbone(
     cu_seq[n_starts:] = plan.starts[-1]
     if not model.has_character_experts:
         return (cu_seq,)
-    char_index = next(
-        (
-            block.compute_weights.frozen_ffn.char_index
-            for block in model.scene.blocks
-            if block.compute_weights is not None and block.compute_weights.frozen_ffn is not None
-        ),
-        None,
-    )
-    assert char_index is not None
+    char_index = _frozen_char_index(model)
     group_out = None if out is None else (out[1], out[2])
     groups, experts = pack_static_grouped_slices(
         plan.character_slices, char_index, bucket_len=capacity, out=group_out,
@@ -94,7 +93,15 @@ def run_backbone(model: RecipePolicy, tokens: torch.Tensor, columns: tuple[torch
     max_seqlen = min(len(tokens), 256)
     grouped_meta = _GraphExperts(*routing) if routing else None
 
-    def attention(qkv: torch.Tensor) -> torch.Tensor:
+    def attention(
+        qkv: torch.Tensor,
+        q_norm: nn.RMSNorm | None = None,
+        k_norm: nn.RMSNorm | None = None,
+        *,
+        inplace: bool = False,
+    ) -> torch.Tensor:
+        if q_norm is not None and k_norm is not None:
+            qkv = apply_qk_norm(qkv, q_norm, k_norm, inplace=inplace)
         return varlen_self_attention(qkv, cu_seq, max_seqlen)
 
     return model.scene.packed(
@@ -104,16 +111,9 @@ def run_backbone(model: RecipePolicy, tokens: torch.Tensor, columns: tuple[torch
     )
 
 
-@torch.no_grad()
-def install_actor_weights(actor: RecipePolicy, learner: RecipePolicy) -> None:
-    """Update the dedicated inference Actor after waiting for the Learner's publication event.
-
-    Graph replay and eager inference both read the frozen scene projections.
-    Their FP32 masters remain Learner-only for this Actor's lifetime.
-    """
+def _try_install_actor_weights_fast(actor: RecipePolicy, learner: RecipePolicy) -> bool:
     if not actor._frozen_cache_valid or actor.entities.compute_dtype != torch.bfloat16:
-        actor.load_weights(learner.state_dict())
-        return
+        return False
     sources: list[torch.Tensor] = []
     targets: list[torch.Tensor] = []
     projected: set[torch.Tensor] = set()
@@ -126,8 +126,7 @@ def install_actor_weights(actor: RecipePolicy, learner: RecipePolicy) -> None:
         if weights is None or weights.versions != src.projection_versions():
             # Initial install, restored checkpoint or an unpublished master edit.
             # No destination has been touched yet.
-            actor.load_weights(learner.state_dict())
-            return
+            return False
         qkv = dst.self_attention.qkv_proj.frozen_weight
         output = dst.self_attention.out_proj.frozen_weight
         assert qkv is not None and output is not None
@@ -160,8 +159,23 @@ def install_actor_weights(actor: RecipePolicy, learner: RecipePolicy) -> None:
         torch._foreach_copy_(rem_dst, rem_src)
     if targets:
         torch._foreach_copy_(targets, sources)
-    actor.scene_encoder.set_owner_tag_perm(learner.scene_encoder.owner_tag_perm)
     actor._publish_non_scene_weights(publish_critic_blocks=False)
+    return True
+
+
+@torch.no_grad()
+def install_actor_weights(
+    actor: RecipePolicy, learner: RecipePolicy, *, owner_tag_perm: torch.Tensor | None = None,
+) -> None:
+    """Update the dedicated inference Actor after waiting for the Learner's publication event.
+
+    Graph replay and eager inference both read the frozen scene projections.
+    Their FP32 masters remain Learner-only for this Actor's lifetime.
+    """
+    perm = learner.scene_encoder.owner_tag_perm if owner_tag_perm is None else owner_tag_perm
+    if not _try_install_actor_weights_fast(actor, learner):
+        actor.load_weights(learner.state_dict())
+    actor.scene_encoder.set_owner_tag_perm(perm)
 
 
 @dataclass(slots=True)
@@ -329,6 +343,10 @@ class ActorGraphs:
                     return hosts[idx], idx
         return None
 
+    def _release_host(self, host: _Host) -> None:
+        with self._slot_lock:
+            host.busy = False
+
     def prepare_native_batch(
         self, batch_obj: Any, *, greedy: bool = False,
     ) -> StaticRoot | None:
@@ -344,18 +362,9 @@ class ActorGraphs:
         if model.has_character_experts:
             if not _cuda_grouped_mm_enabled():
                 return None
-            raw_char_index = next(
-                (
-                    block.compute_weights.frozen_ffn.char_index
-                    for block in model.scene.blocks
-                    if block.compute_weights is not None and block.compute_weights.frozen_ffn is not None
-                ),
-                None,
-            )
-            assert raw_char_index is not None
             char_index = {
                 k.strip().upper().removeprefix("CHARACTER."): v
-                for k, v in raw_char_index.items()
+                for k, v in _frozen_char_index(model).items()
             }
         size = int(batch_obj.total_terms)
         total_rows = int(batch_obj.total_rows)
@@ -400,12 +409,10 @@ class ActorGraphs:
                     backbone_end,
                 )
             except BaseException:
-                with self._slot_lock:
-                    host.busy = False
+                self._release_host(host)
                 raise
             if not ok:
-                with self._slot_lock:
-                    host.busy = False
+                self._release_host(host)
                 continue
             scene = replace(_scene_bucket(rows), indices=host.views[3], weights=host.views[4])
             return StaticRoot(b, scene, host, layout, backbone_end, slot_index=turn)
@@ -424,23 +431,10 @@ class ActorGraphs:
         layout, backbone_end = spec
         # Multi-worker CPU packing claims a free host slab under _slot_lock;
         # GPU sample() releases it after done.synchronize() + readback.
-        with self._slot_lock:
-            if batch not in self._hosts:
-                self._hosts[batch] = tuple(_Host.allocate(layout, batch) for _ in range(self._host_slots))
-                self._turn[batch] = 0
-            hosts = self._hosts[batch]
-            start = self._turn[batch]
-            turn = -1
-            for offset in range(self._host_slots):
-                idx = (start + offset) % self._host_slots
-                if not hosts[idx].busy:
-                    turn = idx
-                    break
-            if turn < 0:
-                return None
-            host = hosts[turn]
-            host.busy = True
-            self._turn[batch] = (turn + 1) % self._host_slots
+        claimed = self._claim_host(batch, layout)
+        if claimed is None:
+            return None
+        host, turn = claimed
 
         try:
             views = host.views
@@ -449,8 +443,7 @@ class ActorGraphs:
                 root.raw_scene_layouts, rows, (views[3], views[4]),
             )
             if scene is None:
-                with self._slot_lock:
-                    host.busy = False
+                self._release_host(host)
                 return _BUCKET_OVERFLOW
             assert scene.indices is not None and scene.weights is not None
             actions = prepare_actions_direct(
@@ -459,13 +452,11 @@ class ActorGraphs:
                 out=views[backbone_end:],
             )
             if actions is None:
-                with self._slot_lock:
-                    host.busy = False
+                self._release_host(host)
                 return _BUCKET_OVERFLOW
             backbone = prepare_backbone(model, root.plan, batch, batch * 64, out=views[7:backbone_end])
             if backbone is None:
-                with self._slot_lock:
-                    host.busy = False
+                self._release_host(host)
                 return _BUCKET_OVERFLOW
             ext = load_native_extension()
             part_args = [(p.offsets, p.indices, p.coefficients) for p in parts]
@@ -474,18 +465,15 @@ class ActorGraphs:
                 root.scene.starts[-1], rows,
                 views[0], views[1], views[2], views[5], views[6],
             ):
-                with self._slot_lock:
-                    host.busy = False
+                self._release_host(host)
                 return _BUCKET_OVERFLOW
         except BaseException:
-            with self._slot_lock:
-                host.busy = False
+            self._release_host(host)
             raise
         return StaticRoot(batch, scene, host, layout, backbone_end, slot_index=turn)
 
     def release(self, plan: StaticRoot) -> None:
-        with self._slot_lock:
-            plan.host.busy = False
+        self._release_host(plan.host)
 
     def _capture(self, root: StaticRoot) -> _Captured:
         device = self.model.device
@@ -500,10 +488,9 @@ class ActorGraphs:
         return _Captured(graph, inputs, outputs)
 
     @torch.inference_mode()
-    def launch(
-        self, plan: StaticRoot, items: Sequence[PreparedRecipeDecision],
-        visible_round: VisibleRound | None,
-    ) -> InFlight | None:
+    def _replay_plan(
+        self, plan: StaticRoot, on_visible: Callable[[torch.Tensor], None] | None,
+    ) -> _Captured | None:
         model = self.model
         cache = model.scene._cuda_graphs
         key = self._graph_key(plan.batch)
@@ -512,29 +499,35 @@ class ActorGraphs:
         if entry is None:
             if model.scene.graph_replay_only:
                 cache.fallbacks += 1
-                with self._slot_lock:
-                    host.busy = False
+                self._release_host(host)
                 return None
             try:
                 entry = self._capture(plan)
             except BaseException:
-                with self._slot_lock:
-                    host.busy = False
+                self._release_host(host)
                 raise
             cache.put(key, entry)
         try:
             entry.inputs.copy_(host.inputs, non_blocking=True)
             entry.graph.replay()
             draws, visible = entry.outputs
-            if visible_round is not None:
-                visible_round.append(items, visible)
+            if on_visible is not None:
+                on_visible(visible)
             host.results.copy_(draws, non_blocking=True)
             host.done.record()
         except BaseException:
-            with self._slot_lock:
-                host.busy = False
+            self._release_host(host)
             raise
-        return InFlight(host=host, entry=entry, items=items)
+        return entry
+
+    @torch.inference_mode()
+    def launch(
+        self, plan: StaticRoot, items: Sequence[PreparedRecipeDecision],
+        visible_round: VisibleRound | None,
+    ) -> InFlight | None:
+        on_visible = None if visible_round is None else lambda visible: visible_round.append(items, visible)
+        entry = self._replay_plan(plan, on_visible)
+        return None if entry is None else InFlight(host=plan.host, entry=entry, items=items)
 
     def finish(self, in_flight: InFlight) -> list[tuple[int, float, PreparedRecipeDecision]]:
         try:
@@ -543,8 +536,7 @@ class ActorGraphs:
             ordinals, logps = in_flight.host.results[:, :len(items)].tolist()
             return [(int(ordinals[i]), logps[i], item) for i, item in enumerate(items)]
         finally:
-            with self._slot_lock:
-                in_flight.host.busy = False
+            self._release_host(in_flight.host)
 
     def sample(
         self, plan: StaticRoot, items: Sequence[PreparedRecipeDecision],
@@ -560,37 +552,12 @@ class ActorGraphs:
         self, plan: StaticRoot, visible_keys: Sequence[int], token_counts: Sequence[int],
         visible_round: VisibleRound | None,
     ) -> InFlight | None:
-        model = self.model
-        cache = model.scene._cuda_graphs
-        key = self._graph_key(plan.batch)
-        host = plan.host
-        entry: _Captured | None = cache.get(key)
-        if entry is None:
-            if model.scene.graph_replay_only:
-                cache.fallbacks += 1
-                with self._slot_lock:
-                    host.busy = False
-                return None
-            try:
-                entry = self._capture(plan)
-            except BaseException:
-                with self._slot_lock:
-                    host.busy = False
-                raise
-            cache.put(key, entry)
-        try:
-            entry.inputs.copy_(host.inputs, non_blocking=True)
-            entry.graph.replay()
-            draws, visible = entry.outputs
-            if visible_round is not None:
-                visible_round.append_keys(visible_keys, token_counts, visible)
-            host.results.copy_(draws, non_blocking=True)
-            host.done.record()
-        except BaseException:
-            with self._slot_lock:
-                host.busy = False
-            raise
-        return InFlight(host=host, entry=entry, count=len(visible_keys))
+        on_visible = (
+            None if visible_round is None
+            else lambda visible: visible_round.append_keys(visible_keys, token_counts, visible)
+        )
+        entry = self._replay_plan(plan, on_visible)
+        return None if entry is None else InFlight(host=plan.host, entry=entry, count=len(visible_keys))
 
     def finish_native(self, in_flight: InFlight) -> tuple[list[int], list[float]]:
         try:
@@ -598,5 +565,4 @@ class ActorGraphs:
             ordinals, logps = in_flight.host.results[:, :in_flight.count].tolist()
             return [int(o) for o in ordinals], [float(lp) for lp in logps]
         finally:
-            with self._slot_lock:
-                in_flight.host.busy = False
+            self._release_host(in_flight.host)

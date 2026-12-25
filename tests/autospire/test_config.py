@@ -13,13 +13,37 @@ from autospire.config import (
 from autospire.json_types import JSONObject, JSONValue, json_object
 
 _CONFIGS = Path(__file__).resolve().parents[2] / "configs"
-_TRAINING_FIXTURE = Path(__file__).with_name("fixtures") / "rloo.json"
 _MODEL_FIELDS: JSONObject = {
     "width": 32, "heads": 4,
     "sceneLayers": "AB | C", "precision": "bfloat16", "critic": {"layers": 1},
 }
 _MODEL_DEFAULTS: JSONObject = {"noncombatMapDepth": 5}
 _ALL_CHARACTERS = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
+
+
+def _base_training_fields(**overrides: JSONValue) -> JSONObject:
+    fields: JSONObject = {
+        "rounds": 4,
+        "groupsPerRound": 1,
+        "groupSize": 4,
+        "rolloutConcurrency": 2,
+        "rolloutBatchWorkLimit": 65536,
+        "trainingSeed": 20261121,
+        "learningRate": 0.0003,
+        "engine": {
+            "fork": "vendor/spire-sim",
+            "character": "Ironclad",
+            "ascension": 0,
+            "decisionBudget": 1500,
+            "timeoutSeconds": 120,
+        },
+        "evaluation": {
+            "everyRounds": 2,
+            "seeds": ["EVAL01", "EVAL02"],
+        },
+    }
+    fields.update(overrides)
+    return fields
 
 
 def test_omitted_defaults_match_explicit_values_in_json() -> None:
@@ -54,7 +78,7 @@ def test_model_rejects_invalid_or_unknown_settings(override: JSONObject, error: 
 
 
 def test_difference_grad_cap_validation() -> None:
-    fields = read_config(_TRAINING_FIXTURE)
+    fields = _base_training_fields()
     TrainingConfig.from_json({**fields, "differenceGradCap": 0.2})
     TrainingConfig.from_json({**fields, "differenceGradCap": 0.0})
     with pytest.raises(ValueError, match="differenceGradCap"):
@@ -68,7 +92,7 @@ def test_training_budget_uses_selected_device_and_honors_overrides(monkeypatch: 
 
     import torch
 
-    fields = read_config(_CONFIGS / "training/rloo-32x4-l4.yaml")
+    fields = read_config(_CONFIGS / "training/rloo-48x4-g4-v2.yaml")
     key = "AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB"
     monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
@@ -130,20 +154,26 @@ def test_read_config_reports_invalid_yaml_with_its_path(tmp_path: Path, contents
         read_config(path)
 
 
-def test_project_model_has_eight_layers_and_six_character_experts() -> None:
+def test_project_model_is_l12_d384_v2_with_six_character_experts() -> None:
     path = preset_paths(_CONFIGS / "autospire.yaml", model=None)["model"]
+    assert path.name == "scene-l12-d384-v2.yaml"
     model_fields = read_config(path)
     model = ModelConfig.from_json(model_fields)
-    assert (model.width, model.heads) == (256, 8)
+    assert (model.width, model.heads) == (384, 6)
+    assert model.precision == "bfloat16"
     assert model.critic.layers == 4
-    assert model.actor_scene_layers == "ABCDEFGH"
-    assert model.successor_scene_layers == "I"
+    assert model.critic.readout_layers == 1
+    assert model.actor_scene_layers == "ABCDEFGHIJKL"
+    assert model.successor_scene_layers == "M"
+    assert model.logit_softcap == 15.0
+    assert model.noncombat_map_depth == 5
     expected_model = {
         **model_fields,
         "sceneLayers": f"{model.actor_scene_layers} | {model.successor_scene_layers}",
     }
     assert model.character_experts is not None
-    assert model.character_experts.layers == "EFGH"
+    assert model.character_experts.layers == "ABCDEFGHIJKL"
+    assert (model.character_experts.shared_width, model.character_experts.expert_width) == (384, 640)
     assert model.character_experts.characters == _ALL_CHARACTERS
     expected_model["characterExperts"] = model.character_experts.to_json()
     expected_model["critic"] = model.critic.to_json()
@@ -151,7 +181,7 @@ def test_project_model_has_eight_layers_and_six_character_experts() -> None:
 
 
 def test_training_preset_round_trip(tmp_path: Path) -> None:
-    training_fields = read_config(_CONFIGS / "training/rloo-32x4-l4.yaml")
+    training_fields = read_config(_CONFIGS / "training/rloo-48x4-g4-v2.yaml")
     yaml_cfg = TrainingConfig.from_json(training_fields)
     path = tmp_path / "rloo.json"
     path.write_text(json.dumps(training_fields), encoding="utf-8")
@@ -160,7 +190,7 @@ def test_training_preset_round_trip(tmp_path: Path) -> None:
 
 
 def test_generated_evaluation_seeds_match_the_explicit_list() -> None:
-    fields = read_config(_CONFIGS / "training/rloo-32x4-l4.yaml")
+    fields = read_config(_CONFIGS / "training/rloo-48x4-g4-v2.yaml")
     explicit = TrainingConfig.from_json({
         **fields, "evaluation": {"everyRounds": 2, "seeds": [f"EVAL{index:02d}" for index in range(1, 65)]},
     })
@@ -171,7 +201,7 @@ def test_generated_evaluation_seeds_match_the_explicit_list() -> None:
 
 
 def test_rollout_character_order_and_curriculum_normalization() -> None:
-    fields = read_config(_TRAINING_FIXTURE)
+    fields = _base_training_fields()
     default = TrainingConfig.from_json(fields)
     single = TrainingConfig.from_json({**fields, "rolloutCharacters": ["Ironclad"]})
     mixed = {**fields, "rolloutCharacters": ["Silent", "Ironclad"]}
@@ -179,7 +209,8 @@ def test_rollout_character_order_and_curriculum_normalization() -> None:
     settings: JSONObject = {"maxAscension": 10, "promotionWinRate": 0.5}
     adaptive = TrainingConfig.from_json({**mixed, "curriculum": settings})
     explicit = TrainingConfig.from_json({**mixed, "curriculum": {
-        **settings, "retentionFraction": 0.25, "frontierMinFraction": 0.5, "consecutivePasses": 2,
+        **settings, "retentionFraction": 0.25, "frontierMinFraction": 0.5,
+        "consecutivePasses": 2, "roleExplorationFraction": 0.25,
     }})
 
     assert default.rollout_characters == single.rollout_characters == ("Ironclad",)
@@ -189,41 +220,38 @@ def test_rollout_character_order_and_curriculum_normalization() -> None:
     assert adaptive.curriculum == explicit.curriculum
 
 
-def test_role_sampling_normalizes_settings() -> None:
-    fields = read_config(_TRAINING_FIXTURE)
+def test_role_exploration_fraction_normalizes_and_rejects_legacy_role_sampling() -> None:
+    fields = _base_training_fields()
 
     def configured(settings: JSONObject) -> TrainingConfig:
         return TrainingConfig.from_json({**fields, "curriculum": {"promotionWinRate": 0.5, **settings}})
 
-    disabled = configured({})
-    disabled_explicitly = configured({"roleSampling": None})
-    enabled = configured({"roleSampling": {}})
-    explicit_defaults: JSONObject = {"explorationFraction": 0.25, "groupsPerWindow": 8}
-    enabled_explicitly = configured({"roleSampling": explicit_defaults})
+    default = configured({})
+    explicit = configured({"roleExplorationFraction": 0.25})
+    disabled = configured({"roleExplorationFraction": None})
+    custom = configured({"roleExplorationFraction": 0.5})
 
+    assert default.curriculum is not None
+    assert default.curriculum == explicit.curriculum
+    assert default.curriculum.role_exploration_fraction == 0.25
     assert disabled.curriculum is not None
-    assert disabled.curriculum == disabled_explicitly.curriculum
-    assert disabled.curriculum.role_sampling is None
-    assert "roleSampling" not in disabled.curriculum.to_json()
-    assert enabled.curriculum is not None
-    assert enabled.curriculum == enabled_explicitly.curriculum
-    assert enabled.curriculum.role_sampling is not None
-    assert enabled.curriculum.role_sampling.exploration_fraction == 0.25
-    assert enabled.curriculum.role_sampling.groups_per_window == 8
-    assert enabled.curriculum.to_json()["roleSampling"] == explicit_defaults
+    assert disabled.curriculum.role_exploration_fraction is None
+    assert custom.curriculum is not None
+    assert custom.curriculum.role_exploration_fraction == 0.5
+
+    with pytest.raises(ValueError, match="Unknown curriculum fields: roleSampling"):
+        configured({"roleSampling": {}})
 
 
-@pytest.mark.parametrize(("sampling", "error"), [
-    (False, "roleSampling"),
-    ({"explorationFraction": 0}, "explorationFraction"),
-    ({"explorationFraction": 1.1}, "explorationFraction"),
-    ({"explorationFraction": True}, "explorationFraction"),
-    ({"groupsPerWindow": 1}, "groupsPerWindow"),
-    ({"groupsPerWindow": 2.0}, "groupsPerWindow"),
+@pytest.mark.parametrize(("value", "error"), [
+    (0, "roleExplorationFraction"),
+    (1.1, "roleExplorationFraction"),
+    (-0.1, "roleExplorationFraction"),
+    (True, "roleExplorationFraction"),
 ])
-def test_training_rejects_invalid_role_sampling_settings(sampling: JSONValue, error: str) -> None:
-    fields = read_config(_TRAINING_FIXTURE)
-    curriculum = {"promotionWinRate": 0.5, "roleSampling": sampling}
+def test_training_rejects_invalid_role_exploration_fraction(value: JSONValue, error: str) -> None:
+    fields = _base_training_fields()
+    curriculum = {"promotionWinRate": 0.5, "roleExplorationFraction": value}
     with pytest.raises(ValueError, match=error):
         TrainingConfig.from_json({**fields, "curriculum": curriculum})
 
@@ -231,7 +259,7 @@ def test_training_rejects_invalid_role_sampling_settings(sampling: JSONValue, er
 @pytest.mark.parametrize("characters", [[], "Silent", ["Ironclad", "Ironclad"], ["Unknown"], [False]])
 def test_training_rejects_an_invalid_rollout_character_list(characters: JSONValue) -> None:
     with pytest.raises(ValueError, match="rolloutCharacters"):
-        TrainingConfig.from_json({**read_config(_TRAINING_FIXTURE), "rolloutCharacters": characters})
+        TrainingConfig.from_json(_base_training_fields(rolloutCharacters=characters))
 
 
 @pytest.mark.parametrize(("settings", "error"), [
@@ -249,14 +277,14 @@ def test_training_rejects_an_invalid_rollout_character_list(characters: JSONValu
     ({"consecutivePasses": 0}, "consecutivePasses"),
 ])
 def test_training_rejects_invalid_curriculum_parameters(settings: JSONObject, error: str) -> None:
-    fields = read_config(_TRAINING_FIXTURE)
+    fields = _base_training_fields()
     curriculum = {"promotionWinRate": 0.5, **settings} if settings else settings
     with pytest.raises(ValueError, match=error):
         TrainingConfig.from_json({**fields, "curriculum": curriculum})
 
 
 def test_curriculum_requires_evaluation_and_respects_initial_ascension() -> None:
-    fields = read_config(_TRAINING_FIXTURE)
+    fields = _base_training_fields()
     engine = json_object(fields["engine"], "engine")
     adaptive = {**fields, "curriculum": {"maxAscension": 2, "promotionWinRate": 0.5}}
     with pytest.raises(ValueError, match="configured evaluation"):
@@ -265,14 +293,17 @@ def test_curriculum_requires_evaluation_and_respects_initial_ascension() -> None
         TrainingConfig.from_json({**adaptive, "engine": {**engine, "ascension": 3}})
 
 
-def test_model_config_round_trips_shared_layer_width_and_critic_readout(tmp_path: Path) -> None:
+def test_model_config_round_trips_critic_readout_layers(tmp_path: Path) -> None:
     path = tmp_path / "model.json"
     path.write_text(json.dumps({
-        **_MODEL_FIELDS, "feedForwardWidth": 96, "critic": {"layers": 2, "readoutHiddenWidth": 72},
+        **_MODEL_FIELDS, "noncombatMapDepth": 3, "critic": {"layers": 2, "readoutLayers": 2},
     }))
     raw = read_config(path)
     model = ModelConfig.from_json(raw)
-    assert model.to_json() == {**raw, **_MODEL_DEFAULTS}
+    assert model.to_json() == raw
+    assert model.critic.layers == 2
+    assert model.critic.readout_layers == 2
+    assert model.noncombat_map_depth == 3
 
 
 def test_critic_config_uses_defaults_for_omitted_fields() -> None:
@@ -280,15 +311,17 @@ def test_critic_config_uses_defaults_for_omitted_fields() -> None:
     assert model.to_json() == {**_MODEL_FIELDS, **_MODEL_DEFAULTS, "critic": {"layers": 4}}
 
 
-def test_model_round_trips_independent_embedding_and_critic_settings() -> None:
-    model = {
-        **_MODEL_FIELDS, **_MODEL_DEFAULTS,
-        "embeddingWidth": 48,
-        "embeddingPrecision": "bfloat16",
-        "noncombatMapDepth": 3,
-        "critic": {"layers": 1, "readoutHiddenWidth": 48, "readoutLayers": 2},
-    }
-    assert ModelConfig.from_json(model).to_json() == model
+@pytest.mark.parametrize(("override", "error"), [
+    ({"embeddingWidth": 48}, "Unknown model fields: embeddingWidth"),
+    ({"embeddingPrecision": "bfloat16"}, "Unknown model fields: embeddingPrecision"),
+    ({"feedForwardWidth": 96}, "Unknown model fields: feedForwardWidth"),
+    ({"sceneVisibility": "full"}, "Unknown model fields: sceneVisibility"),
+    ({"critic": {"layers": 1, "readoutHiddenWidth": 48}}, "Unknown critic fields: readoutHiddenWidth"),
+    ({"critic": {"layers": 1, "hlGaussSigmaRatio": 1.25}}, "Unknown critic fields: hlGaussSigmaRatio"),
+])
+def test_model_rejects_removed_legacy_fields(override: JSONObject, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        ModelConfig.from_json({**_MODEL_FIELDS, **override})
 
 
 def test_scene_schedule_keeps_execution_order_and_independent_successor_layer_names() -> None:
@@ -321,17 +354,13 @@ def test_scene_schedule_rejects_invalid_syntax(schedule: int | str) -> None:
 
 
 def test_training_defaults_to_moonlight_muon() -> None:
-    fields = read_config(_TRAINING_FIXTURE)
+    fields = _base_training_fields()
     default = TrainingConfig.from_json(fields)
-    assert default.optimizer_configuration()["weightDecay"] == 0.01
+    assert default.optimizer_configuration() == {"learningRate": 0.0003, "weightDecay": 0.01}
 
     updated = TrainingConfig.from_json({
         **fields,
-        "adamBetas": [0.85, 0.97],
-        "adamEpsilon": 1e-7,
-        "muonMomentum": 0.9,
-        "muonNesterov": False,
-        "muonNsSteps": 4,
+        "criticLearningRateMultiplier": 2.5,
         "weightDecay": 0.005,
         "learningRateSchedule": "cosine",
         "warmupUpdates": 3,
@@ -340,53 +369,90 @@ def test_training_defaults_to_moonlight_muon() -> None:
     })
     assert updated.optimizer_configuration() == {
         "learningRate": 0.0003,
-        "adamBetas": [0.85, 0.97], "adamEpsilon": 1e-7,
+        "criticLearningRateMultiplier": 2.5,
         "weightDecay": 0.005,
-        "muonMomentum": 0.9, "muonNesterov": False, "muonNsSteps": 4,
         "learningRateSchedule": "cosine", "warmupUpdates": 3, "decayUpdates": 15, "minLearningRateRatio": 0.1,
     }
 
 
 def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> None:
-    fields = read_config(preset_paths(_CONFIGS / "autospire.yaml", training=None)["training"])
+    paths = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
+    assert paths["model"].name == "scene-l12-d384-v2.yaml"
+    assert paths["training"].name == "rloo-48x4-g4-v2.yaml"
+    fields = read_config(paths["training"])
     config = TrainingConfig.from_json(fields)
     assert config.rollout_characters == _ALL_CHARACTERS
     assert config.evaluation is not None
     assert config.evaluation.every_rounds == 128
+    assert config.evaluation.greedy is True
     assert len(config.evaluation.seeds) == 256
-    assert fields["groupsPerRound"] == 32 and fields["groupSize"] == 4
-    assert fields["rolloutConcurrency"] == fields["onlineMaximumInFlight"] == 128
-    assert fields["rolloutBatchSize"] == 64
-    assert fields["rolloutBatchWaitMilliseconds"] == 4
-    assert fields["learningRateSchedule"] == "constant"
-    assert fields["warmupUpdates"] == 32
-    assert "decayUpdates" not in fields
-    assert "minLearningRateRatio" not in fields
-    assert fields["criticLambda"] == 0.985
-    assert fields["betaTargetEv"] == 0.45
-    assert fields["criticRelativeLossWeight"] == 0.5
-    assert fields["maxGradNorm"] == 3.0 and fields["criticMaxGradNorm"] == 1.5
-    assert fields["criticTrunkGradScale"] == 0.5
-    assert fields["betweenCombatEntropyWeight"] == 0.006
-    assert fields["differenceWeight"] == 1.0
-    assert fields["differenceGradCap"] == 0.2
-    assert fields["sceneEncoderEmaDecay"] == 0.98
+    assert config.rounds == 4096
+    assert config.groups_per_round == 48 and config.group_size == 4
+    assert config.rollout.concurrency == 192
+    assert config.rollout.batch_size == 64
+    assert config.rollout.work_limit == 131_072
+    assert config.rloo_options.ppo_epochs == 1
+    assert config.optimizer.learning_rate == pytest.approx(0.00055)
+    assert config.optimizer.critic_learning_rate_multiplier == pytest.approx(2.5)
+    assert config.optimizer.learning_rate_schedule == "constant"
+    assert config.optimizer.warmup_updates == 32
+    assert config.optimizer.decay_updates is None
+    assert config.optimizer.min_learning_rate_ratio is None
+    assert config.rloo_options.critic_lambda == pytest.approx(0.985)
+    assert config.rloo_options.combat_lambda == pytest.approx(0.95)
+    assert config.rloo_options.beta_target_ev == pytest.approx(0.45)
+    assert config.rloo_options.combat_policy_share == pytest.approx(0.65)
+    assert config.rloo_options.max_grad_norm == pytest.approx(3.0)
+    assert config.rloo_options.critic_max_grad_norm == pytest.approx(1.5)
+    assert config.rloo_options.critic_trunk_grad_scale == pytest.approx(0.5)
+    assert config.rloo_options.difference_grad_cap == pytest.approx(0.2)
+    assert config.rloo_options.difference_min_cold_start_rounds == 128
+    assert config.rloo_options.difference_anneal_rounds == 256
 
 
 @pytest.mark.parametrize(("key", "value"), [
     ("maxGradNorm", 0), ("criticMaxGradNorm", 0), ("criticMaxGradNorm", False),
     ("criticTrunkGradScale", -0.1), ("criticTrunkGradScale", True), ("criticTrunkGradScale", float("inf")),
-    ("criticValueWeight", 0), ("criticValueWeight", -0.1),
     ("unknownField", 1),
 ])
 def test_training_rejects_invalid_credit_settings(key: str, value: JSONValue) -> None:
-    fields = {**read_config(_TRAINING_FIXTURE), key: value}
+    fields = _base_training_fields(**{key: value})
     with pytest.raises(ValueError, match=key):
         TrainingConfig.from_json(fields)
 
 
+@pytest.mark.parametrize(("key", "value"), [
+    ("onlineMaximumInFlight", 16),
+    ("combatPolicyWeight", 1.0),
+    ("betweenCombatPolicyWeight", 1.0),
+    ("criticValueWeight", 1.0),
+    ("differenceWeight", 0.5),
+    ("combatEntropyWeight", 0.01),
+    ("betweenCombatEntropyWeight", 0.01),
+    ("adamBetas", [0.9, 0.999]),
+    ("adamEpsilon", 1e-8),
+    ("muonMomentum", 0.95),
+    ("muonNesterov", True),
+    ("muonNsSteps", 5),
+    ("rolloutBatchWaitMilliseconds", 2),
+    ("behaviorLogProbabilityTolerance", 0.005),
+    ("ppoClipEps", 0.2),
+    ("advantageNormFloor", 0.02),
+    ("criticRelativeLossWeight", 0.5),
+    ("floorAnnealThreshold", 0.45),
+    ("efficiencyPenalty", 0.03),
+    ("differenceConflictThreshold", 0.45),
+    ("sceneEncoderEmaDecay", 0.98),
+    ("roleSampling", {}),
+])
+def test_training_rejects_removed_legacy_fields(key: str, value: JSONValue) -> None:
+    fields = _base_training_fields(**{key: value})
+    with pytest.raises(ValueError, match=f"Unknown training fields: {key}"):
+        TrainingConfig.from_json(fields)
+
+
 def test_evaluation_avoids_training_seed_namespace() -> None:
-    fields = read_config(_TRAINING_FIXTURE)
+    fields = _base_training_fields()
     with pytest.raises(ValueError, match="held-out"):
         TrainingConfig.from_json({
             **fields, "evaluation": {"everyRounds": 2, "seeds": {"prefix": "grp-", "count": 1}},
@@ -394,13 +460,11 @@ def test_evaluation_avoids_training_seed_namespace() -> None:
 
 
 @pytest.mark.parametrize(("override", "error"), [
-    ({"feedForwardWidth": 0}, "feedForwardWidth"),
-    ({"embeddingWidth": 0}, "embeddingWidth"),
-    ({"embeddingPrecision": "float16"}, "embeddingPrecision"),
-    ({"historyWidth": 31, "historyHeads": 2}, "historyWidth"),
+    ({"width": 31, "heads": 2}, "width"),
+    ({"historyWidth": 31, "historyHeads": 2}, "Unknown model fields"),
     ({"critic": True}, "critic must be an object"),
     ({"critic": {"layers": -1}}, "layers"),
-    ({"critic": {"readoutHiddenWidth": 0}}, "readoutHiddenWidth"),
+    ({"critic": {"readoutLayers": -1}}, "readoutLayers"),
 ])
 def test_model_rejects_invalid_critic_or_model_dimensions(override: JSONObject, error: str) -> None:
     with pytest.raises(ValueError, match=error):
@@ -408,19 +472,15 @@ def test_model_rejects_invalid_critic_or_model_dimensions(override: JSONObject, 
 
 
 @pytest.mark.parametrize(("override", "error"), [
-    ({"adamBetas": [0.9]}, "adamBetas"),
-    ({"adamBetas": [1, 0.98]}, "adamBetas"),
-    ({"adamEpsilon": 0}, "adamEpsilon"),
-    ({"adamEpsilon": 1e-50}, "adamEpsilon"),
-    ({"muonMomentum": 1.0}, "muonMomentum"),
     ({"weightDecay": -0.01}, "weightDecay"),
+    ({"criticLearningRateMultiplier": 0}, "criticLearningRateMultiplier"),
     ({"learningRateSchedule": "cosine"}, "decayUpdates"),
     ({"learningRateSchedule": "linear", "decayUpdates": 3, "minLearningRateRatio": 1.1}, "minLearningRateRatio"),
     ({"learningRateSchedule": "constant", "decayUpdates": 3}, "decayUpdates"),
     ({"warmupUpdates": -2}, "warmupUpdates"),
 ])
 def test_training_rejects_invalid_optimizer_settings(override: JSONObject, error: str) -> None:
-    fields = read_config(_TRAINING_FIXTURE)
+    fields = _base_training_fields()
     with pytest.raises(ValueError, match=error):
         TrainingConfig.from_json({**fields, **override})
 
@@ -474,40 +534,53 @@ def test_model_config_validates_and_round_trips_character_experts() -> None:
             ModelConfig.from_json({**base, "characterExperts": bad})
 
 
-def test_all_four_hardware_targeted_model_and_training_configs_parse() -> None:
+def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
     expected_models = [
-        "scene-l8-d256-l4.yaml",
-        "scene-l12-d384-5090.yaml",
+        "scene-l12-d384-v2.yaml",
         "scene-l12-d512-v2.yaml",
-        "scene-l16-d384-a100.yaml",
-        "scene-l16-d512-pro6000.yaml",
+    ]
+    expected_all_trainings = [
+        "base.yaml",
+        "rloo-48x4-g4-v2.yaml",
+        "rloo-64x4-pro6000.yaml",
     ]
     expected_trainings = [
-        "rloo-32x4-a100.yaml",
-        "rloo-32x4-l4.yaml",
-        "rloo-48x4-5090.yaml",
-        "rloo-48x4-g4.yaml",
         "rloo-48x4-g4-v2.yaml",
         "rloo-64x4-pro6000.yaml",
     ]
     assert sorted(p.name for p in (_CONFIGS / "models").glob("*.yaml")) == sorted(expected_models)
+    assert sorted(p.name for p in (_CONFIGS / "training").glob("*.yaml")) == sorted(expected_all_trainings)
     assert sorted(p.name for p in (_CONFIGS / "training").glob("rloo-*.yaml")) == sorted(expected_trainings)
+
+    defaults = preset_paths(_CONFIGS / "autospire.yaml", model=None, training=None)
+    assert defaults["model"].name == "scene-l12-d384-v2.yaml"
+    assert defaults["training"].name == "rloo-48x4-g4-v2.yaml"
+    ModelConfig.from_json(read_config(defaults["model"]))
+    TrainingConfig.from_json(read_config(defaults["training"]))
+
     for name in expected_models:
         ModelConfig.from_json(read_config(_CONFIGS / "models" / name))
+    parsed_trainings: dict[str, TrainingConfig] = {}
     for name in expected_trainings:
-        TrainingConfig.from_json(read_config(_CONFIGS / "training" / name))
+        parsed_trainings[name] = TrainingConfig.from_json(read_config(_CONFIGS / "training" / name))
+
+    g4_v2 = parsed_trainings["rloo-48x4-g4-v2.yaml"]
+    assert g4_v2.rloo_options.ppo_epochs == 1
+    assert g4_v2.optimizer.learning_rate == pytest.approx(0.00055)
 
 
 def test_training_config_auto_rollout_concurrency_and_ppo_epochs() -> None:
-    fields = dict(read_config(_CONFIGS / "training" / "rloo-48x4-5090.yaml"))
+    fields = dict(read_config(_CONFIGS / "training" / "rloo-48x4-g4-v2.yaml"))
     fields.pop("rolloutConcurrency", None)
     cfg = TrainingConfig.from_json(fields)
     # 48 * 4 = 192 planned -> reserves min(64, 192 // 4) = 48 -> 144
     assert cfg.rollout_concurrency == 144
+    assert cfg.rloo_options.ppo_epochs == 1
+    assert cfg.rloo_options.target_kl is None
 
     from autospire.training.rloo_math import RLOOOptions
 
-    opts = RLOOOptions.from_config(fields)
+    opts = RLOOOptions.from_config({**fields, "ppoEpochs": 2, "targetKl": 0.015})
     assert opts.ppo_epochs == 2
     assert opts.target_kl == pytest.approx(0.015)
 

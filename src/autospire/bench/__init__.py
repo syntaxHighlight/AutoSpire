@@ -199,7 +199,7 @@ def run_benchmark(
             args.batch = 4
 
     fields.update(trainingSeed=args.seed, rolloutConcurrency=args.concurrency,
-                  rolloutBatchSize=args.batch, onlineMaximumInFlight=args.concurrency)
+                  rolloutBatchSize=args.batch)
     archive = args.archive / root.name if args.archive and args.archive.resolve() != root.resolve().parent else None
     if archive and archive.exists():
         parser.error(f"archive already exists: {archive}. Choose a new output name.")
@@ -217,7 +217,7 @@ def run_benchmark(
         if isinstance(evaluation := fields.get("evaluation"), dict):
             evaluation["everyRounds"] = start_round + args.rounds + 1
         if args.fixed_openings and isinstance(curriculum := fields.get("curriculum"), dict):
-            curriculum.pop("roleSampling", None)
+            curriculum["roleExplorationFraction"] = None
         fields.update(rounds=start_round + args.rounds, groupsPerRound=args.groups)
     config = TrainingConfig.from_json(fields)
     fields["trainingMemoryBudgetMiB"] = config.training_memory_budget_mib

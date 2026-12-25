@@ -51,7 +51,10 @@ def test_curriculum_retains_an_even_rotation_of_earlier_levels_per_character() -
     engine = {**_configuration().engine.to_json(), "ascension": 2}
     state = CurriculumState.initial(_configuration(
         engine=engine, rolloutCharacters=["Ironclad", "Silent"],
-        curriculum={"maxAscension": 4, "promotionWinRate": 1, "consecutivePasses": 1, "frontierMinFraction": 0.75},
+        curriculum={
+            "maxAscension": 4, "promotionWinRate": 1, "consecutivePasses": 1,
+            "frontierMinFraction": 0.75, "roleExplorationFraction": None,
+        },
     ))
     assert state.targets(1, 8) == (RunTarget("Ironclad", 2), RunTarget("Silent", 2)) * 4
     outcomes = {"Ironclad": (2, 2, 2), "Silent": (0, 2, 2)}
@@ -66,7 +69,7 @@ def test_curriculum_retains_an_even_rotation_of_earlier_levels_per_character() -
 def test_curriculum_routes_adaptive_groups_by_recent_outcomes_and_reserves_both_floors() -> None:
     configuration = _configuration(
         groupSize=8, rolloutCharacters=["Ironclad", "Silent"],
-        curriculum={"maxAscension": 2, "promotionWinRate": 1, "consecutivePasses": 1},
+        curriculum={"maxAscension": 2, "promotionWinRate": 1, "consecutivePasses": 1, "roleExplorationFraction": None},
     )
     outcomes = {"Ironclad": (2, 2, 2), "Silent": (2, 2, 2)}
     state = CurriculumState.initial(configuration).advance(outcomes).advance(outcomes)
@@ -93,7 +96,9 @@ def test_curriculum_routes_adaptive_groups_by_recent_outcomes_and_reserves_both_
 
 
 def test_curriculum_only_uses_the_eight_latest_qualifying_groups_and_retains_them_on_promotion() -> None:
-    configuration = _configuration(curriculum={"maxAscension": 1, "promotionWinRate": 0.5})
+    configuration = _configuration(
+        curriculum={"maxAscension": 1, "promotionWinRate": 0.5, "roleExplorationFraction": None},
+    )
     outcomes = {"Ironclad": (1, 2, 2)}
     state = CurriculumState.initial(configuration).advance(outcomes)
     native = RunTarget("CHARACTER.IRONCLAD", 0)
@@ -154,19 +159,23 @@ def test_curriculum_rejects_checkpoint_outcomes_for_locked_levels_or_unverified_
 def test_role_sampling_draws_individual_groups_with_a_reproducible_seed() -> None:
     state = CurriculumState.initial(_configuration(
         rolloutCharacters=["Ironclad", "Silent", "Defect"],
-        curriculum={"promotionWinRate": 0.5, "roleSampling": {}},
+        curriculum={"promotionWinRate": 0.5},
     ))
     targets = state.targets(1, 120)
     assert targets == state.targets(1, 120)
     assert any(previous == current for previous, current in pairwise(targets))
     assert set(targets) == set(state.evaluation_targets())
 
+    # Removed nested roleSampling config key is rejected.
+    with pytest.raises(ValueError, match="Unknown curriculum fields: roleSampling"):
+        _configuration(curriculum={"promotionWinRate": 0.5, "roleSampling": {}})
+
 
 def test_role_sampling_ignores_decision_cost_and_respects_floor_and_ceiling() -> None:
     roles: list[JSONValue] = ["Ironclad", "Silent", "Defect", "Regent"]
     configuration = _configuration(
         rolloutCharacters=roles,
-        curriculum={"promotionWinRate": 0.5, "roleSampling": {"groupsPerWindow": 4, "maxRoleShare": 0.35}},
+        curriculum={"promotionWinRate": 0.5, "roleExplorationFraction": 0.25},
     )
     state = CurriculumState.initial(configuration)
     # Ironclad: high win rate (75%) + long runs (500 dec) -> lowest priority, protected by floor.
@@ -192,7 +201,7 @@ def test_role_sampling_ignores_decision_cost_and_respects_floor_and_ceiling() ->
 def test_role_sampling_refreshes_age_after_each_assignment_even_without_verified_results() -> None:
     configuration = _configuration(
         rolloutCharacters=["Ironclad", "Silent"],
-        curriculum={"promotionWinRate": 0.5, "roleSampling": {"explorationFraction": 1}},
+        curriculum={"promotionWinRate": 0.5, "roleExplorationFraction": 1.0},
     )
     state = CurriculumState.initial(configuration)
     ironclad, silent = state.evaluation_targets()
@@ -209,7 +218,7 @@ def test_role_sampling_resumes_quota_visits_and_archives_decision_history_on_pro
         rolloutCharacters=["Ironclad", "Silent"],
         curriculum={
             "maxAscension": 2, "promotionWinRate": 0.5, "consecutivePasses": 1,
-            "retentionFraction": 0.25, "frontierMinFraction": 0.75, "roleSampling": {"groupsPerWindow": 2},
+            "retentionFraction": 0.25, "frontierMinFraction": 0.75, "roleExplorationFraction": 0.25,
         },
     )
     state = CurriculumState.initial(configuration)
@@ -223,7 +232,7 @@ def test_role_sampling_resumes_quota_visits_and_archives_decision_history_on_pro
     outcomes = {"Ironclad": (1, 2, 2), "Silent": (0, 2, 2)}
     promoted = observed.advance(outcomes).advance(outcomes)
     assert promoted.to_json()["roleSampling"] == {
-        "Ironclad": {"assignedGroups": 7, "lastGroup": 8, "decisionHistory": {"0": [200, 220, 300, 320]}},
+        "Ironclad": {"assignedGroups": 7, "lastGroup": 8, "decisionHistory": {"0": [100, 200, 220, 300, 320]}},
         "Silent": {"assignedGroups": 1, "lastGroup": 2, "decisionHistory": {}},
     }
     resumed = CurriculumState.from_json(configuration, promoted.to_json())
@@ -240,7 +249,7 @@ def test_role_sampling_resumes_quota_visits_and_archives_decision_history_on_pro
 def test_role_sampling_rejects_invalid_group_order_in_checkpoints() -> None:
     configuration = _configuration(
         rolloutCharacters=["Ironclad", "Silent"],
-        curriculum={"promotionWinRate": 0.5, "roleSampling": {}},
+        curriculum={"promotionWinRate": 0.5},
     )
     state = CurriculumState.initial(configuration)
     data = state.to_json()
@@ -255,7 +264,7 @@ def test_role_sampling_rejects_invalid_group_order_in_checkpoints() -> None:
 
 def test_adaptive_sampling_counts_all_assignments_but_trains_on_qualified_groups() -> None:
     config = _configuration(
-        rolloutCharacters=["Ironclad", "Silent"], curriculum={"promotionWinRate": 0.5, "roleSampling": {}},
+        rolloutCharacters=["Ironclad", "Silent"], curriculum={"promotionWinRate": 0.5},
     )
     state = CurriculumState.initial(config)
     a, b = state.evaluation_targets()
@@ -274,10 +283,7 @@ def test_role_sampling_boosts_ascension_lagging_character_within_bounds() -> Non
         rolloutCharacters=list[JSONValue](roles),
         curriculum={
             "maxAscension": 5, "promotionWinRate": 0.5, "consecutivePasses": 1,
-            "roleSampling": {
-                "explorationFraction": 0.10, "ascensionGapWeight": 0.25,
-                "needTemperature": 0.35, "maxRoleShare": 0.35,
-            },
+            "roleExplorationFraction": 0.10,
         },
     )
     state = CurriculumState.initial(configuration)
@@ -326,8 +332,7 @@ def test_frontier_preview_routes_asc_plus_one_and_observe_handles_it_safely() ->
         rolloutCharacters=["Ironclad"],
         curriculum={
             "maxAscension": 2, "promotionWinRate": 0.5,
-            "frontierPreviewFraction": 0.25, "previewMinWinRate": 0.35, "previewMinVerified": 16,
-            "roleSampling": {"groupsPerWindow": 4},
+            "frontierPreviewFraction": 0.25,
         },
     )
     state = CurriculumState.initial(configuration)

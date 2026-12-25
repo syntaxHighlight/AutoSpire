@@ -10,9 +10,10 @@ import numpy as np
 from numpy.typing import NDArray
 
 from autospire.json_types import JSONObject
+from autospire.training.critic_credit import PROGRESS_BUCKET_EDGES, PROGRESS_BUCKET_LABELS
 from autospire.training.rloo_math import PreparedEpisode, RLOOStep, explained_variance_from_moments
 
-_PROGRESS_EDGES = np.array((0.05, 0.15, 0.50), dtype=np.float64)
+_PROGRESS_EDGES = np.array(PROGRESS_BUCKET_EDGES, dtype=np.float64)
 
 
 def _fraction(total: float, count: float) -> float | None:
@@ -165,7 +166,7 @@ class CreditDiagnostics:
             return {}
         return {
             "by_progress": dict(zip(
-                ("0-5%", "5-15%", "15-50%", "50%+"), (bucket.summary() for bucket in self._progress), strict=True,
+                PROGRESS_BUCKET_LABELS, (bucket.summary() for bucket in self._progress), strict=True,
             )),
             "combat": self._combat.summary(),
             "between_combat": self._between.summary(),

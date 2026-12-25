@@ -7,6 +7,7 @@ import math
 import pytest
 
 from autospire.training.adaptive_schedules import AdaptiveScheduleState
+from autospire.training.rloo_math import RLOOOptions
 
 
 def test_initial_state() -> None:
@@ -19,33 +20,40 @@ def test_initial_state() -> None:
     assert state.critic_ev_peak == 0.0
 
 
-def test_effective_difference_weight_modes() -> None:
+def test_effective_difference_grad_cap_modes_and_annealing() -> None:
     untriggered = AdaptiveScheduleState.initial()
     assert (
-        untriggered.effective_difference_weight(100, base_weight=0.0, min_cold_start_rounds=10) == 0.0
+        untriggered.effective_difference_grad_cap(100, base_cap=0.0, min_cold_start_rounds=10) == 0.0
     )
     assert (
-        untriggered.effective_difference_weight(100, base_weight=-0.5, min_cold_start_rounds=10) == 0.0
+        untriggered.effective_difference_grad_cap(100, base_cap=-0.5, min_cold_start_rounds=10) == 0.0
     )
     assert (
-        untriggered.effective_difference_weight(100, base_weight=0.25, min_cold_start_rounds=None) == 0.25
+        untriggered.effective_difference_grad_cap(100, base_cap=0.25, min_cold_start_rounds=None) == 0.25
     )
     assert (
-        untriggered.effective_difference_weight(100, base_weight=0.25, min_cold_start_rounds=10) == 0.25
+        untriggered.effective_difference_grad_cap(100, base_cap=0.25, min_cold_start_rounds=10) == 0.25
     )
 
     triggered = AdaptiveScheduleState(diff_anneal_triggered_round=100)
-    assert triggered.effective_difference_weight(150, base_weight=0.25, min_cold_start_rounds=None) == 0.25
-    assert triggered.effective_difference_weight(90, base_weight=0.25, min_cold_start_rounds=10, anneal_rounds=200) == 0.25
-    assert triggered.effective_difference_weight(100, base_weight=0.25, min_cold_start_rounds=10, anneal_rounds=200) == 0.25
-    assert triggered.effective_difference_weight(200, base_weight=0.25, min_cold_start_rounds=10, anneal_rounds=200) == pytest.approx(0.125)
-    assert triggered.effective_difference_weight(300, base_weight=0.25, min_cold_start_rounds=10, anneal_rounds=200) == 0.0
-    assert triggered.effective_difference_weight(400, base_weight=0.25, min_cold_start_rounds=10, anneal_rounds=200) == 0.0
+    assert triggered.effective_difference_grad_cap(150, base_cap=0.25, min_cold_start_rounds=None) == 0.25
+    assert triggered.effective_difference_grad_cap(90, base_cap=0.25, min_cold_start_rounds=10, anneal_rounds=200) == 0.25
+    assert triggered.effective_difference_grad_cap(100, base_cap=0.25, min_cold_start_rounds=10, anneal_rounds=200) == 0.25
+    assert triggered.effective_difference_grad_cap(150, base_cap=0.25, min_cold_start_rounds=10, anneal_rounds=200) == pytest.approx(0.1875)
+    assert triggered.effective_difference_grad_cap(200, base_cap=0.25, min_cold_start_rounds=10, anneal_rounds=200) == pytest.approx(0.125)
+    assert triggered.effective_difference_grad_cap(250, base_cap=0.25, min_cold_start_rounds=10, anneal_rounds=200) == pytest.approx(0.0625)
+    annealed_zero = triggered.effective_difference_grad_cap(300, base_cap=0.25, min_cold_start_rounds=10, anneal_rounds=200)
+    assert annealed_zero == 0.0
+    assert triggered.effective_difference_grad_cap(400, base_cap=0.25, min_cold_start_rounds=10, anneal_rounds=200) == 0.0
+
+    # Regression guard: once annealed to 0.0, difference_enabled turns False.
+    assert RLOOOptions(difference_grad_cap=0.25).difference_enabled is True
+    assert RLOOOptions(difference_grad_cap=annealed_zero).difference_enabled is False
 
     # Instant cutoff when anneal_rounds <= 0
-    assert triggered.effective_difference_weight(99, base_weight=0.25, min_cold_start_rounds=10, anneal_rounds=0) == 0.25
-    assert triggered.effective_difference_weight(100, base_weight=0.25, min_cold_start_rounds=10, anneal_rounds=0) == 0.0
-    assert triggered.effective_difference_weight(101, base_weight=0.25, min_cold_start_rounds=10, anneal_rounds=-5) == 0.0
+    assert triggered.effective_difference_grad_cap(99, base_cap=0.25, min_cold_start_rounds=10, anneal_rounds=0) == 0.25
+    assert triggered.effective_difference_grad_cap(100, base_cap=0.25, min_cold_start_rounds=10, anneal_rounds=0) == 0.0
+    assert triggered.effective_difference_grad_cap(101, base_cap=0.25, min_cold_start_rounds=10, anneal_rounds=-5) == 0.0
 
 
 def test_progress_betas() -> None:

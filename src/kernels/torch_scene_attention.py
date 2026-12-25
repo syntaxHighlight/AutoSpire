@@ -2,18 +2,34 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
+from typing import Protocol
 
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 
 from kernels.actor import cuda_triton_enabled
 
 type PackedAttention = Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]
-type PackedSelfAttention = Callable[[torch.Tensor], torch.Tensor]
+
+
+class PackedSelfAttention(Protocol):
+    def __call__(
+        self,
+        qkv: torch.Tensor,
+        q_norm: nn.RMSNorm | None = None,
+        k_norm: nn.RMSNorm | None = None,
+        *,
+        inplace: bool = False,
+    ) -> torch.Tensor: ...
+
+
+def _apply_cpu_rms_norm(x: torch.Tensor, norm: nn.RMSNorm) -> torch.Tensor:
+    eps = torch.finfo(torch.float32).eps if norm.eps is None else norm.eps
+    return F.rms_norm(x.float(), norm.normalized_shape, norm.weight.float(), eps).to(x.dtype)
 
 
 def can_use_varlen_attention(device: torch.device, dtype: torch.dtype, head_width: int) -> bool:
@@ -125,30 +141,40 @@ class PackedSceneAttention:
 
             return prepare_tiled_self_attention(self._static_starts, device=self._device)()
         starts = self._static_starts
-        return lambda qkv: _segmented_sdpa(*qkv.unbind(1), starts, starts)
 
+        def attend(
+            qkv: torch.Tensor,
+            q_norm: nn.RMSNorm | None = None,
+            k_norm: nn.RMSNorm | None = None,
+            *,
+            inplace: bool = False,
+        ) -> torch.Tensor:
+            if (q_norm is None) != (k_norm is None):
+                raise ValueError("q_norm and k_norm must both be provided or both be None")
+            if qkv.ndim != 4 or qkv.shape[1] != 3:
+                raise ValueError(f"PackedSelfAttention expects [T, 3, H, D], got {tuple(qkv.shape)}")
+            q, k, v = qkv.unbind(1)
+            if q_norm is not None and k_norm is not None:
+                active = starts[-1]
+                if active > q.shape[0]:
+                    raise ValueError(f"active rows {active} exceed QKV length {q.shape[0]}")
+                q_act = _apply_cpu_rms_norm(q[:active], q_norm)
+                k_act = _apply_cpu_rms_norm(k[:active], k_norm)
+                if inplace and not torch.is_grad_enabled():
+                    q[:active].copy_(q_act)
+                    k[:active].copy_(k_act)
+                pad = q.shape[0] - active
+                q_in = F.pad(q_act, (0, 0, 0, 0, 0, pad)) if pad else q_act
+                k_in = F.pad(k_act, (0, 0, 0, 0, 0, pad)) if pad else k_act
+                out = _segmented_sdpa(q_in, k_in, v, starts, starts)
+                if active == 0 and torch.is_grad_enabled() and (
+                    qkv.requires_grad or q_norm.weight.requires_grad or k_norm.weight.requires_grad
+                ):
+                    return out + (q_act.sum() + k_act.sum()).to(out.dtype)
+                return out
+            return _segmented_sdpa(q, k, v, starts, starts)
 
-def training_scene_spans(
-    starts: tuple[int, ...], *, width: int, head_width: int, dtype: torch.dtype, device: torch.device,
-) -> tuple[tuple[int, ...], ...]:
-    """Rebase complete scenes for the L4 trunk without subdividing loss or optimizer batches."""
-    # The L4 BF16 FFN epilogue covers this tile plus a short merged tail.
-    tile = 28 * 1024
-    if (
-        starts[-1] <= tile + tile // 4 or width != 256 or head_width != 32 or dtype != torch.bfloat16
-        or not PackedSceneAttention.uses_triton(head_width=head_width, dtype=dtype, device=device)
-        or torch.cuda.get_device_capability(device) != (8, 9)
-    ):
-        return (starts,)
-    spans = []
-    first = 0
-    while first < len(starts) - 1:
-        last = len(starts) - 1
-        if starts[-1] - starts[first] > tile + tile // 4:
-            last = bisect_left(starts, starts[first] + tile)
-        spans.append(tuple(s - starts[first] for s in starts[first:last + 1]))
-        first = last
-    return tuple(spans)
+        return attend
 
 
 def packed_scene_readout_uses_padding(*, device: torch.device) -> bool:

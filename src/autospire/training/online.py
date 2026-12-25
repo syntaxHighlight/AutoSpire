@@ -72,7 +72,12 @@ from autospire.training.checkpoint import (
     verify_checkpoint_tensors,
 )
 from autospire.training.checkpoint_store import CheckpointStore
-from autospire.training.critic_credit import ActClearRates, adaptive_value_weights, terminal_return
+from autospire.training.critic_credit import (
+    PROGRESS_BUCKET_LABELS,
+    ActClearRates,
+    adaptive_value_weights,
+    terminal_return,
+)
 from autospire.training.curriculum import CurriculumObservation, CurriculumState
 from autospire.training.evaluate import evaluate_recipes
 from autospire.training.optimizing import (
@@ -96,6 +101,12 @@ if TYPE_CHECKING:
 
 _GC_INTERVAL = 64
 _GC_OWNER = Lock()
+
+
+def _derive_owner_tag_perm(training_seed: int, perm_round: int, size: int = 128) -> torch.Tensor:
+    gen = torch.Generator(device="cpu")
+    gen.manual_seed((training_seed ^ (perm_round * 0x9E3779B1)) & 0x7FFFFFFF)
+    return torch.randperm(size, generator=gen, dtype=torch.long)
 
 
 @asynccontextmanager
@@ -187,6 +198,7 @@ class _OnlineBatch:
     act_clear_observations: list[tuple[str, bool, bool, bool]]
     visible_round: VisibleRound
     precomputed: object | None = None
+    planned_difference_enabled: bool | None = None
     owner_tag_perm: torch.Tensor | None = None
 
     @property
@@ -419,15 +431,8 @@ async def train_configured_online(
         attempts = _attempt_directories(evidence)
 
         engine = EngineOptions.from_config(configuration.engine, command_timing=debug_validation)
-        scene_override = (
-            model_config.scene_visibility.to_vocab_override()
-            if model_config.scene_visibility is not None
-            else None
-        )
-        vocab_overrides = {"scene_policy": scene_override} if scene_override is not None else None
         async with RecipeCollector(
             engine, concurrency=concurrency, critic_inputs=True, host_executor=host_pool,
-            vocab_overrides=vocab_overrides,
         ) as collector:
             catalog = await collector.load_catalog()
             vocabulary = recipe_vocabulary(catalog)
@@ -437,17 +442,11 @@ async def train_configured_online(
             )
             critic_settings: JSONObject = {
                 "critic_move_vocabulary_id": move_id, "critic_move_count": critic_move_count,
-                "critic_value_weight": options.critic_value_weight,
                 "critic_lambda": options.critic_lambda,
-                "critic_relative_loss_weight": options.critic_relative_loss_weight,
                 "combat_lambda": options.combat_lambda,
                 "beta_target_ev": options.beta_target_ev,
-                "floor_anneal_threshold": options.floor_anneal_threshold,
-                "combat_policy_weight": options.combat_policy_weight,
-                "between_combat_policy_weight": options.between_combat_policy_weight,
+                "combat_policy_share": options.combat_policy_share,
                 "critic_trunk_grad_scale": options.critic_trunk_grad_scale,
-                "efficiency_penalty": options.efficiency_penalty,
-                "ppo_clip_eps": options.ppo_clip_eps,
                 "ppo_epochs": options.ppo_epochs,
                 **({"target_kl": options.target_kl} if options.target_kl is not None else {}),
                 **(
@@ -456,7 +455,6 @@ async def train_configured_online(
                     else {}
                 ),
                 "difference_anneal_rounds": options.difference_anneal_rounds,
-                "difference_conflict_threshold": options.difference_conflict_threshold,
                 **(
                     {"adaptive_entropy": options.adaptive_entropy.to_json()}
                     if options.adaptive_entropy is not None
@@ -544,19 +542,7 @@ async def train_configured_online(
                         options.adaptive_entropy, metadata.adaptive_entropy_state,
                     )
                 else:
-                    initial_adaptive_entropy = AdaptiveEntropyState.initial(
-                        options.adaptive_entropy,
-                        combat_alpha=(
-                            options.combat_entropy_weight
-                            if options.combat_entropy_weight > 0.0
-                            else options.adaptive_entropy.combat_min
-                        ),
-                        between_combat_alpha=(
-                            options.between_combat_entropy_weight
-                            if options.between_combat_entropy_weight > 0.0
-                            else options.adaptive_entropy.between_combat_min
-                        ),
-                    )
+                    initial_adaptive_entropy = AdaptiveEntropyState.initial(options.adaptive_entropy)
             initial_adaptive_schedules = (
                 AdaptiveScheduleState.from_json(metadata.adaptive_schedule_state)
                 if metadata is not None and metadata.adaptive_schedule_state is not None
@@ -651,9 +637,7 @@ async def train_configured_online(
                     "rollout_concurrency": concurrency,
                     "training_memory_budget_mib": memory_budget_mib,
                     "optimizer_updates": version.optimizer_updates,
-                    "difference_weight": options.difference_weight,
                     "difference_grad_cap": options.difference_grad_cap,
-                    "scene_encoder_ema_decay": options.scene_encoder_ema_decay,
                     "checkpoint_every_rounds": resolved_checkpoint_every_rounds,
                     "checkpoint_archive_every_rounds": resolved_checkpoint_archive_every_rounds,
                     "parameter_count": sum(value.numel() for value in model.parameters()),
@@ -662,31 +646,28 @@ async def train_configured_online(
                         if model_config.character_experts is not None else {}
                     ),
                     "elapsed_seconds": perf_counter() - started,
-                    "combat_entropy_weight": options.combat_entropy_weight,
-                    "between_combat_entropy_weight": options.between_combat_entropy_weight,
-                    **({"advantage_norm_floor": options.advantage_norm_floor}
-                       if options.advantage_norm_floor is not None else {}),
                     **({"logit_softcap": model_config.logit_softcap} if model_config.logit_softcap is not None else {}),
                     **optimizer_settings,
                     **critic_settings,
                 })
                 installed: str | None = None
                 installed_event: torch.cuda.Event | None = None
+                owner_tag_size = model.scene_encoder.owner_tag_perm.numel()
 
-                owner_tag_gen = torch.Generator(device="cpu")
-                owner_tag_gen.manual_seed((training_seed + 1) & 0x7FFFFFFF)
-
-                async def install(behavior: TrainingState, *, shuffle_owner_tags: bool = False) -> None:
+                async def install(behavior: TrainingState, *, perm_round: int | None = None) -> None:
                     nonlocal installed, installed_event
-                    if shuffle_owner_tags:
-                        model.scene_encoder.shuffle_owner_tag_perm(owner_tag_gen)
-                    if installed != behavior.version.policy_id or shuffle_owner_tags:
+                    perm = (
+                        _derive_owner_tag_perm(training_seed, perm_round, owner_tag_size)
+                        if perm_round is not None
+                        else None
+                    )
+                    if installed != behavior.version.policy_id or perm is not None:
                         def load() -> torch.cuda.Event | None:
                             # No optimizer step can run during collection. Copy directly from the
                             # idle Learner into the Actor's stable CUDA graph buffers.
                             if behavior.ready is not None:
                                 torch.cuda.current_stream().wait_event(behavior.ready)
-                            install_actor_weights(actor.model, model)
+                            install_actor_weights(actor.model, model, owner_tag_perm=perm)
                             return torch.cuda.current_stream().record_event() if learner.stream is not None else None
 
                         installed_event = await actor.run(load)
@@ -795,6 +776,7 @@ async def train_configured_online(
                         list[CurriculumObservation],
                         list[tuple[str, bool, bool, bool]],
                         object | None,
+                        bool,
                     ]:
                         groups, auxiliary, sources, summary, observations, act_clear_obs = _round_objectives(
                             raw.groups, raw.round_plans,
@@ -813,9 +795,15 @@ async def train_configured_online(
                                 model, groups, auxiliary, plan_opts,
                                 debug_validation=debug_validation, memory=plan_memory,
                             )
-                        return groups, auxiliary, sources, summary, observations, act_clear_obs, precomputed
+                        return (
+                            groups, auxiliary, sources, summary, observations, act_clear_obs,
+                            precomputed, plan_opts.difference_enabled,
+                        )
 
-                    groups, auxiliary, sources, summary, observations, act_clear_obs, precomputed = (
+                    (
+                        groups, auxiliary, sources, summary, observations, act_clear_obs,
+                        precomputed, planned_difference_enabled,
+                    ) = (
                         await asyncio.get_running_loop().run_in_executor(
                             collector._host_executor, _finalize_and_plan,
                         )
@@ -826,7 +814,9 @@ async def train_configured_online(
                         raw.behavior.version, raw.attempt, raw.started, raw.ready,
                         summary, raw.batching, raw.scene_compile, groups, auxiliary, sources,
                         observations, act_clear_obs,
-                        raw.visible_round, precomputed=precomputed, owner_tag_perm=raw.owner_tag_perm,
+                        raw.visible_round, precomputed=precomputed,
+                        planned_difference_enabled=planned_difference_enabled,
+                        owner_tag_perm=raw.owner_tag_perm,
                     )
 
                 executor = _RoundExecutor(
@@ -849,6 +839,12 @@ async def train_configured_online(
                     round_opts = _round_options(
                         round_index, options, state.adaptive_entropy, state.adaptive_schedules,
                     )
+                    if (
+                        batch.precomputed is not None
+                        and batch.planned_difference_enabled is not None
+                        and batch.planned_difference_enabled != round_opts.difference_enabled
+                    ):
+                        batch.precomputed = None
                     if not batch.groups and (not round_opts.difference_enabled or not any(
                         steps.has_any_visible_targets if isinstance(steps, NativeEpisodeSteps)
                         else any(step.has_visible_targets for step in steps)
@@ -992,7 +988,7 @@ async def train_configured_online(
                     await evaluate()
                     last_commit = perf_counter()
                     cpu_sampler.sample()
-                    await install(training_state, shuffle_owner_tags=True)
+                    await install(training_state, perm_round=version.completed_rounds + 1)
                     actor_behavior = training_state
                     for round_index in range(version.completed_rounds + 1, rounds + 1):
                         if committing is not None and _evaluation_due(configuration, round_index - 1):
@@ -1000,7 +996,7 @@ async def train_configured_online(
                             await drain_releasing()
                             await evaluate()
                             cpu_sampler.sample()
-                            await install(training_state, shuffle_owner_tags=True)
+                            await install(training_state, perm_round=round_index)
                             actor_behavior = training_state
                         slot_visible = visible_slots[round_index % 2]
                         raw = await capture_rollouts(round_index, actor_behavior, slot_visible)
@@ -1009,8 +1005,9 @@ async def train_configured_online(
                         if collect_between_rounds and round_index < rounds and round_index % _GC_INTERVAL == 0:
                             await drain_releasing()
                             gc.collect()
-                        await install(training_state, shuffle_owner_tags=True)
-                        actor_behavior = training_state
+                        if round_index < rounds:
+                            await install(training_state, perm_round=round_index + 1)
+                            actor_behavior = training_state
                         committing = asyncio.create_task(commit(round_index, training_state, batch))
                         del batch
                     await drain_commit()
@@ -1071,7 +1068,7 @@ def _extract_progress_evs(
     if not isinstance(by_progress, dict):
         return None
     vals: list[float | None] = []
-    for label in ("0-5%", "5-15%", "15-50%", "50%+"):
+    for label in PROGRESS_BUCKET_LABELS:
         bucket = by_progress.get(label)
         ev = bucket.get("critic_explained_variance") if isinstance(bucket, dict) else None
         vals.append(float(ev) if isinstance(ev, (int, float)) and not isinstance(ev, bool) else None)
@@ -1085,9 +1082,9 @@ def _round_options(
     adaptive_schedules: AdaptiveScheduleState | None = None,
 ) -> RLOOOptions:
     schedules = adaptive_schedules if adaptive_schedules is not None else AdaptiveScheduleState.initial()
-    eff_diff_w = schedules.effective_difference_weight(
+    eff_diff_cap = schedules.effective_difference_grad_cap(
         round_index,
-        base_weight=options.difference_weight,
+        base_cap=options.difference_grad_cap,
         min_cold_start_rounds=options.difference_min_cold_start_rounds,
         anneal_rounds=options.difference_anneal_rounds,
     )
@@ -1100,7 +1097,7 @@ def _round_options(
         else options.between_combat_entropy_weight
     )
     if (
-        eff_diff_w == options.difference_weight
+        eff_diff_cap == options.difference_grad_cap
         and eff_critic_lambda == options.critic_lambda
         and progress_betas == options.progress_betas
         and combat_ent == options.combat_entropy_weight
@@ -1109,7 +1106,7 @@ def _round_options(
         return options
     return replace(
         options,
-        difference_weight=eff_diff_w,
+        difference_grad_cap=eff_diff_cap,
         critic_lambda=eff_critic_lambda,
         progress_betas=progress_betas,
         combat_entropy_weight=combat_ent,

@@ -3,18 +3,23 @@ from dataclasses import replace
 import pytest
 
 from autospire.config import ModelConfig
-from autospire.representation.preview_parameters import parameter_breakdown
+from autospire.representation.preview_parameters import detailed_parameter_breakdown, parameter_breakdown
 
 
 def test_parameter_counts_can_include_vocabulary_dependent_tables() -> None:
     config = ModelConfig.from_json({
         "width": 24, "heads": 3, "sceneLayers": "ABA | CD",
-        "embeddingWidth": 16, "critic": {"layers": 1},
+        "critic": {"layers": 1},
     })
-    fixed = parameter_breakdown(config, training=True)
+    fixed, fixed_sub = detailed_parameter_breakdown(config, training=True)
     assert "history" not in fixed
+    assert "embedding.entity_ffn" in fixed_sub and fixed_sub["embedding.entity_ffn"] == 3 * 24 * 24
+    assert (
+        fixed_sub["embedding.bag"] + fixed_sub["embedding.norm"] + fixed_sub["embedding.entity_ffn"]
+        == fixed["embedding"]
+    )
     resolved = parameter_breakdown(config, training=True, vocabulary_size=5100, critic_move_count=21)
-    assert resolved == {**fixed, "embedding": fixed["embedding"] + 5100 * 16, "critic": fixed["critic"] + 21 * 24}
+    assert resolved == {**fixed, "embedding": fixed["embedding"] + 5100 * 24, "critic": fixed["critic"] + 21 * 24}
     assert parameter_breakdown(config, training=False, vocabulary_size=5100, critic_move_count=21) == {
         **resolved, "critic": 0, "successor_scene": 0,
     }
@@ -31,12 +36,11 @@ def test_parameter_breakdown_matches_model_weights(
 ) -> None:
     from autospire.torch_model.recipe_runtime import recipe_policy
 
-    critic = {"layers": critic_layers, "readoutHiddenWidth": 20, "readoutLayers": readout_layers}
+    critic = {"layers": critic_layers, "readoutLayers": readout_layers}
     config = ModelConfig.from_json({
         "width": 32, "heads": 4, "sceneLayers": schedule,
-        "embeddingWidth": 19 if readout_layers > 0 else 32,
         "critic": critic,
-        "feedForwardWidth": 40 if critic_layers > 1 else None, "precision": "bfloat16",
+        "precision": "bfloat16",
     })
     vocabulary_size, move_count = 5111, 21
     model = recipe_policy(vocabulary_size, config, critic_move_count=move_count)

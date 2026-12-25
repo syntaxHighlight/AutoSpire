@@ -332,13 +332,7 @@ def _run_play(args: argparse.Namespace) -> int:
             ckpt = load_checkpoint(ckpt_root, meta.completed_rounds)
 
         model_cfg = ModelConfig.from_json(ckpt.metadata.model_configuration)
-        scene_override = (
-            model_cfg.scene_visibility.to_vocab_override()
-            if model_cfg.scene_visibility is not None
-            else None
-        )
-        vocab_overrides = {"scene_policy": scene_override} if scene_override is not None else None
-        vocab = InstalledVocabulary.load(ext, Path("."), fork, overrides=vocab_overrides)
+        vocab = InstalledVocabulary.load(ext, Path("."), fork)
         move_id, move_count = critic_move_vocabulary(vocab)
 
         from autospire.engine.training_vocabulary import numeric_symbol_ids

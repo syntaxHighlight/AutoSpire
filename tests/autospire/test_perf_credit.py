@@ -32,7 +32,7 @@ def test_frozen_prefetch_covers_first_split_and_later_cohorts_in_order(debug: bo
     )
     credit = (CriticCreditStep(0., True, 1), CriticCreditStep(0.1, False, 1))
     group = tuple(rloo.Rollout(steps, score, (0., 0.), private, credit) for score in (0.3, 0.7))
-    options = rloo.RLOOOptions(critic_value_weight=0.5)
+    options = rloo.RLOOOptions()
     episodes, *_ = rloo._prepare((group,), (), options, debug_validation=debug)
     plan = rloo._plan_recipe_update(
         model, episodes, memory=model.training_memory(0, 0), budget_bytes=128 << 20, optimizer_peak_bytes=0,
@@ -131,7 +131,7 @@ def test_phase_a_prefetch_submits_before_phase_b_and_overlaps_during_phase_a() -
     )
     credit = (CriticCreditStep(0.0, True, 1), CriticCreditStep(0.1, False, 1))
     group = tuple(rloo.Rollout(steps, score, (0.0, 0.0), private, credit) for score in (0.3, 0.7))
-    options = rloo.RLOOOptions(critic_value_weight=0.5)
+    options = rloo.RLOOOptions()
     episodes, tied_groups, policy_decisions = rloo._prepare((group,), (), options, debug_validation=False)
     plan = rloo._plan_recipe_update(
         model, episodes, memory=model.training_memory(0, 0), budget_bytes=128 << 20, optimizer_peak_bytes=0,
@@ -212,7 +212,7 @@ def test_phase_a_failure_cancels_pending_phase_b_futures() -> None:
     )
     credit = (CriticCreditStep(0.0, True, 1), CriticCreditStep(0.1, False, 1))
     group = tuple(rloo.Rollout(steps, score, (0.0, 0.0), private, credit) for score in (0.3, 0.7))
-    options = rloo.RLOOOptions(critic_value_weight=0.5)
+    options = rloo.RLOOOptions()
     episodes, tied_groups, policy_decisions = rloo._prepare((group,), (), options, debug_validation=False)
     plan = rloo._plan_recipe_update(
         model, episodes, memory=model.training_memory(0, 0), budget_bytes=128 << 20, optimizer_peak_bytes=0,

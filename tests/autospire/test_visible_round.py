@@ -138,7 +138,7 @@ def test_rloo_releases_behavior_rows_before_joint_training(debug: bool) -> None:
         lambda _layer, _args, logits: passes.append((logits.requires_grad, visible.rows.numel())),
     ):
         metrics = train_rloo(
-            model, optimizer, (group,), options=RLOOOptions(difference_weight=0, critic_value_weight=0.5),
+            model, optimizer, (group,), options=RLOOOptions(difference_grad_cap=0.0),
             training_memory_budget_bytes=128 << 20, debug_validation=debug, visible_round=visible,
         )
     assert metrics.did_update and metrics.critic_decisions == 2

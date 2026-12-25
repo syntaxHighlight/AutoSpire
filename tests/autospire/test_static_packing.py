@@ -243,7 +243,6 @@ def test_static_backbone_visible_rows_match_learner_after_expert_permutation() -
     block = model.scene.blocks[1]
     for expert in block.character_experts.values():
         expert.feed_forward_out.weight.normal_(std=0.08)
-        expert.feed_forward_out.bias.normal_(std=0.03)
     model.refresh_training_weights()
     model.enable_frozen_cache()
     from tests.autospire.conftest import native_decision
@@ -288,9 +287,8 @@ def test_static_backbone_replay_reroutes_after_weight_refresh() -> None:
     model = _backbone_model().cuda().eval()
     block = model.scene.blocks[1]
     block.feed_forward_out.weight.zero_()
-    block.feed_forward_out.bias.zero_()
     expert = block.character_experts["B"]
-    expert.feed_forward_out.bias[0] = 1
+    expert.feed_forward_out.weight[0].fill_(0.25)
     model.enable_frozen_cache()
     tokens = torch.randn((128, 64), device="cuda")
     plans = (_backbone_plan((70,), ("A",)), _backbone_plan((32, 3, 36), ("B", "A", "B")), _backbone_plan((2,), ("B",)))
@@ -307,7 +305,7 @@ def test_static_backbone_replay_reroutes_after_weight_refresh() -> None:
         output = run_backbone(model, tokens, columns)
 
     for plan in plans:
-        expert.feed_forward_out.bias[0] += 1
+        expert.feed_forward_out.weight[0].add_(0.25)
         model.scene.final_norm.weight[1] += 1
         model.publish_compute_weights("all")
         inputs = prepare_backbone(model, plan, 4, 128)

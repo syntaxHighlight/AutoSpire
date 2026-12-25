@@ -29,10 +29,9 @@ from kernels.torch_scene_attention import (
     PackedSceneAttention,
     PackedSelfAttention,
     prepare_readout_attention,
-    training_scene_spans,
 )
 
-from .frozen_weights import ComputeBuffer, FrozenLinear
+from .frozen_weights import FrozenLinear
 from .layers import PackedReadout, TransformerStack, _swiglu, policy_linear, policy_norm, select_rows
 from .recipe_embedding import EntityRecipeEncoder
 from .visible_round import VisibleRound
@@ -68,29 +67,23 @@ class PreparedCriticBatch:
     character_ids: torch.Tensor
     columns: tuple[torch.Tensor, ...]
     kinds: torch.Tensor
-    tiles: tuple[tuple[int, PackedSelfAttention | None, PackedReadout], ...]
+    attention: PackedSelfAttention | None
+    readout: PackedReadout
     inv_order: torch.Tensor | None = None
-    tile_character_slices: tuple[tuple[tuple[str, int, int], ...], ...] | None = None
-    tile_readout_slices: tuple[tuple[tuple[str, int, int], ...], ...] | None = None
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class _CriticTile:
-    size: int
-    queries: slice
-    attention: PackedSceneAttention | None
-    readout: Callable[[], PackedAttention]
     body_character_slices: tuple[tuple[str, int, int], ...] | None = None
     readout_character_slices: tuple[tuple[str, int, int], ...] | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CriticLayout:
-    """Host-only columns and tiled attention plans, reusable on the learner stream."""
+    """Host-only columns and attention plan, reusable on the learner stream."""
 
     packed: PackedCriticBatch
     integers: tuple[NDArray[np.integer] | Sequence[int], ...]
-    tiles: tuple[_CriticTile, ...]
+    attention: PackedSceneAttention | None
+    readout: Callable[[], PackedAttention]
+    body_character_slices: tuple[tuple[str, int, int], ...] | None = None
+    readout_character_slices: tuple[tuple[str, int, int], ...] | None = None
 
     def stage(
         self, device: torch.device, indices: Sequence[native_slab.Integer] = (), values: Sequence[native_slab.Float] = (),
@@ -108,16 +101,12 @@ class CriticLayout:
             availability = uploaded[self.packed.availability].view(self.packed.availability.shape)
         gather, query_rows, kinds, character_ids, inv_order_t, *indices = transferred
         inv_order = inv_order_t if len(inv_order_t) else None
-        tiles = tuple((
-            tile.size, tile.attention.bind() if tile.attention is not None else None,
-            PackedReadout(query_rows[tile.queries], tile.readout()),
-        ) for tile in self.tiles)
-        has_slices = any(tile.body_character_slices is not None for tile in self.tiles)
-        body_slices = tuple(tile.body_character_slices or () for tile in self.tiles) if has_slices else None
-        readout_slices = tuple(tile.readout_character_slices or () for tile in self.tiles) if has_slices else None
         return PreparedCriticBatch(
             self.packed, availability, gather, character_ids,
-            tuple(indices), kinds, tiles, inv_order, body_slices, readout_slices,
+            tuple(indices), kinds,
+            self.attention.bind() if self.attention is not None else None,
+            PackedReadout(query_rows, self.readout()),
+            inv_order, self.body_character_slices, self.readout_character_slices,
         )
 
 
@@ -137,7 +126,6 @@ class CriticHead(nn.Module):
         readout_width = feed_forward_width if readout_hidden_width is None else readout_hidden_width
         self._compute_dtype = compute_dtype
         self.query = nn.Parameter(torch.randn(1, width) * width**-0.5)
-        self._query_buf = ComputeBuffer()
         self._character_ids = {name: i for i, name in enumerate(characters)}
         self.character_embedding = nn.Embedding(len(characters), width) if characters else None
         if self.character_embedding is not None:
@@ -186,24 +174,25 @@ class CriticHead(nn.Module):
             for layer in child.modules() if isinstance(layer, FrozenLinear)
         )
 
-    def publish_compute_weights(self, dtype: torch.dtype, *, publish_blocks: bool = True) -> None:
+    def publish_compute_weights(
+        self, dtype: torch.dtype, *, publish_blocks: bool = True, check_versions: bool = False,
+    ) -> None:
         if self.query.device.type == "cuda":
-            self._query_buf.publish(self.query, dtype)
             for layer in self.projections:
                 layer.publish_compute_weights(dtype)
             if publish_blocks:
                 for block in self.transformer.blocks:
-                    block.publish_compute_weights(dtype, frozen=True)
+                    block.publish_compute_weights(dtype, frozen=True, check_versions=check_versions)
         elif publish_blocks:
             for block in self.transformer.blocks[:-1]:
-                block.publish_compute_weights(dtype, frozen=True)
+                block.publish_compute_weights(dtype, frozen=True, check_versions=check_versions)
 
-    def clear_compute_weights(self, *, release: bool = False) -> None:
-        self._query_buf.clear(release=release)
+    def clear_compute_weights(self, *, release: bool = False, clear_blocks: bool = True) -> None:
         for layer in self.projections:
             layer.clear_compute_weights(release=release)
-        for block in self.transformer.blocks:
-            block.clear_compute_weights(release=release)
+        if clear_blocks:
+            for block in self.transformer.blocks:
+                block.clear_compute_weights(release=release)
 
     def _project(self, layer: nn.Linear, values: torch.Tensor) -> torch.Tensor:
         dtype = self._compute_dtype if values.is_cuda else torch.float32
@@ -278,38 +267,26 @@ class CriticHead(nn.Module):
 
         width = self.query.shape[1]
         head_width = width // self.transformer.blocks[0].self_attention.num_heads
-        spans = training_scene_spans(
-            tuple(ordered_starts.tolist()), width=width, head_width=head_width, dtype=self._compute_dtype, device=device,
-        )
-        tiles = []
-        if len(spans) > 1:
-            # Each readout indexes the local tile, while the gather spans all tiles.
-            query_rows = np.concatenate([np.asarray(bounds[:-1], dtype=np.int32) for bounds in spans])
-        start = 0
-        for bounds in spans:
-            attention = None
-            if len(self.transformer.blocks) > 1:
-                attention = PackedSceneAttention.for_layout(
-                    bounds, head_width=head_width, dtype=self._compute_dtype, device=device,
-                ).prepare()
-            stop = start + len(bounds) - 1
-            readout = prepare_readout_attention(bounds, tuple(range(len(bounds))), device=device)
-            body_slices = None
-            readout_slices = None
-            if self._has_character_experts:
-                assert ordered_characters is not None
-                tile_chars = ordered_characters[start:stop]
-                token_spans = [(bounds[k], bounds[k + 1]) for k in range(len(tile_chars))]
-                dec_spans = [(k, k + 1) for k in range(len(tile_chars))]
-                body_slices = _rle_slices(tile_chars, token_spans)
-                readout_slices = _rle_slices(tile_chars, dec_spans)
-            tiles.append(_CriticTile(bounds[-1], slice(start, stop), attention, readout, body_slices, readout_slices))
-            start = stop
+        bounds = tuple(ordered_starts.tolist())
+        attention = None
+        if len(self.transformer.blocks) > 1:
+            attention = PackedSceneAttention.for_layout(
+                bounds, head_width=head_width, dtype=self._compute_dtype, device=device,
+            ).prepare()
+        readout = prepare_readout_attention(bounds, tuple(range(len(bounds))), device=device)
+        body_slices = None
+        readout_slices = None
+        if self._has_character_experts:
+            assert ordered_characters is not None
+            token_spans = [(bounds[k], bounds[k + 1]) for k in range(len(ordered_characters))]
+            dec_spans = [(k, k + 1) for k in range(len(ordered_characters))]
+            body_slices = _rle_slices(ordered_characters, token_spans)
+            readout_slices = _rle_slices(ordered_characters, dec_spans)
         integers = (
             gather, query_rows, packed.private_kinds, character_ids, inv_order_col,
             *(col if col is not None else () for col in columns),
         )
-        return CriticLayout(packed, integers, tuple(tiles))
+        return CriticLayout(packed, integers, attention, readout, body_slices, readout_slices)
 
     def _readout_context(
         self, batch: PreparedCriticBatch, packed_visible: torch.Tensor, packed_enemy_anchors: torch.Tensor | None,
@@ -319,13 +296,10 @@ class CriticHead(nn.Module):
     ) -> torch.Tensor:
         packed = batch.packed
         token_dtype = self._compute_dtype if packed_visible.is_cuda else torch.float32
-        if self.character_embedding is None and self._query_buf.active and self._query_buf.tensor is not None and not torch.is_grad_enabled() and self._query_buf.tensor.dtype == token_dtype:
-            queries = self._query_buf.tensor.expand(len(packed.lengths), self.query.shape[1])
-        else:
-            queries = self.query.expand(len(packed.lengths), self.query.shape[1])
-            if self.character_embedding is not None:
-                queries = queries + self.character_embedding(batch.character_ids)
-            queries = queries.to(token_dtype)
+        queries = self.query.expand(len(packed.lengths), self.query.shape[1])
+        if self.character_embedding is not None:
+            queries = queries + self.character_embedding(batch.character_ids)
+        queries = queries.to(token_dtype)
         values = [queries, self._project(self.availability, batch.availability)]
         proj_visible = (
             self._project(self.entity_projection, packed_visible)
@@ -385,13 +359,13 @@ class CriticHead(nn.Module):
             values.append(features.to(token_dtype))
 
         tokens = torch.cat(values, dim=0)[batch.gather]
-        tile_slices = (
-            tuple(zip(batch.tile_character_slices, batch.tile_readout_slices, strict=True))
-            if batch.tile_character_slices is not None and batch.tile_readout_slices is not None
-            else None
-        )
-        context = self.transformer.packed_tiles(
-            tokens, batch.tiles, compute_dtype=self._compute_dtype, tile_character_slices=tile_slices,
+        body_slices = batch.body_character_slices
+        char = body_slices[0][0] if body_slices is not None and len(body_slices) == 1 else None
+        context = self.transformer.packed(
+            tokens, batch.attention, compute_dtype=self._compute_dtype,
+            readout=batch.readout, character=char,
+            character_slices=body_slices,
+            readout_character_slices=batch.readout_character_slices,
         )
         if batch.inv_order is not None:
             context = select_rows(context, batch.inv_order)

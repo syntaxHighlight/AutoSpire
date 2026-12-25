@@ -30,6 +30,7 @@ from autospire.training._support import (
 from autospire.training.batching import MemoryCalibrator, RecipeTrainingMemory
 from autospire.training.credit_diagnostics import CreditDiagnostics
 from autospire.training.critic_credit import (
+    PROGRESS_BUCKET_EDGES,
     CreditStepArrays,
     extract_credit_step_arrays,
     macro_step_gae_targets_numpy,
@@ -93,7 +94,7 @@ __all__ = [
 
 type _ModelLosses = TrainingBatchLosses[torch.Tensor]
 
-_PROGRESS_EDGES = np.array((0.05, 0.15, 0.50), dtype=np.float64)
+_PROGRESS_EDGES = np.array(PROGRESS_BUCKET_EDGES, dtype=np.float64)
 
 
 def _centered_sq(values: NDArray[np.float64]) -> float:
@@ -208,7 +209,6 @@ def _critic_value_report(
     *,
     batch_index: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    weight = options.critic_value_weight
     cached = credit.batch_report_cache.get(batch_index) if batch_index is not None else None
     if cached is not None:
         mat_host, acts_host, floor_scale = cached
@@ -247,7 +247,7 @@ def _critic_value_report(
     rel_sq = ((v_pred - v0_t) - (y_t - mean_other_y_t)).square()
     rel_loss_unscaled = rel_scales[0] * (combat * rel_sq).sum() + rel_scales[1] * (between * rel_sq).sum()
 
-    loss = weight * (
+    loss = (
         q_losses[0] + q_losses[1] + q_losses[2]
         + options.critic_relative_loss_weight * rel_loss_unscaled
     )
@@ -326,7 +326,11 @@ def _batch_report(
     combat_norm_ent_sum = between_norm_ent_sum = combat_norm_count = between_norm_count = zero
     approx_kl_sum = clipped_count = ppo_choice_count = zero
     errors = None
-    difference_loss = differences.sum() * difference_scale if differences.numel() else zero
+    difference_loss = (
+        differences.sum() * difference_scale
+        if options.difference_enabled and differences.numel()
+        else zero
+    )
     if columns:
         host = np.asarray(columns, dtype=np.float32).T
         # Long lambda traces can underflow after normalization. Count actual FP32
@@ -376,7 +380,7 @@ def _batch_report(
             errors = (current.detach() - metadata[4]).abs()
             errors = torch.where(torch.isfinite(errors), errors, float("inf"))
 
-    total = policy_loss + options.difference_weight * difference_loss
+    total = policy_loss + difference_loss if options.difference_enabled else policy_loss
     return total, torch.stack((
         total.detach(), policy_loss.detach(), difference_loss.detach(),
         combat_ent_sum, between_ent_sum, combat_prob_sum, between_prob_sum,
@@ -607,8 +611,6 @@ def _frozen_credit(
         if prepared_futures is not None:
             for fut in prepared_futures:
                 fut.cancel()
-        if not critic_only:
-            model.refresh_training_weights()
     if raw_logits:
         all_logits = torch.cat(raw_logits, dim=0)
         if not bool(torch.isfinite(all_logits).all().item()):
@@ -654,7 +656,8 @@ def _differentiate_device_batch(
         losses = model.training_batch_losses(
             batch.requests, critic_inputs=batch.private,
             critic_trunk_grad_scale=options.critic_trunk_grad_scale,
-            pcgrad_cap=options.difference_grad_cap, pcgrad_stats_sink=reports.pcgrad, prepared=prepared_batch,
+            pcgrad_cap=options.difference_grad_cap if options.difference_enabled else None,
+            pcgrad_stats_sink=reports.pcgrad, prepared=prepared_batch,
         )
         total, values, audit_errors = _batch_report(
             blocks, losses, difference_scale, options,
@@ -813,7 +816,7 @@ def _compute_update(
 ) -> tuple[RLOOMetrics, bool, _RoundCredit]:
     """Accumulate gradients over all device batches at the frozen learner weights."""
     audit_behavior = debug_validation and policy_decisions > 0
-    difference_decisions = sum(sum(episode.covered) for episode in episodes)
+    difference_decisions = sum(sum(episode.covered) for episode in episodes) if options.difference_enabled else 0
     difference_scale = 1 / difference_decisions if difference_decisions else 0.0
 
     batches = memory_plan.shared_batches
@@ -998,7 +1001,7 @@ def _compute_update(
     return RLOOMetrics(
         objective_value, policy_loss, difference_loss, max_error, len(groups), tied_groups, policy_decisions,
         reports.policy_objective_decisions, difference_decisions, difference_decisions - reports.policy_and_difference,
-        has_grads, len(batches), multi_episode_batches, max_width, 0,
+        has_grads, len(batches), multi_episode_batches, max_width,
         estimated_peak_active_bytes=memory_plan.peak_bytes,
         critic_value_loss=value_loss if critic_decisions else None,
         critic_explained_variance=explained_variance,
@@ -1028,7 +1031,7 @@ def _compute_update(
         difference_grad_conflict_fraction=diff_grad_conflict,
         difference_grad_raw_ratio=diff_grad_raw,
         difference_grad_effective_ratio=diff_grad_eff,
-        effective_difference_weight=options.difference_weight,
+        effective_difference_grad_cap=options.difference_grad_cap,
         effective_critic_lambda=options.critic_lambda,
         between_causal_beta=round_stats.between_causal_beta,
         combat_entropy=combat_ent_sum / combat_choice_sum if combat_choice_sum > 0 else None,
@@ -1126,7 +1129,15 @@ def train_rloo(
     if type(training_memory_budget_bytes) is not int or training_memory_budget_bytes <= 0:
         raise RLOOError("Training memory planning requires a positive byte budget")
     if precomputed is not None:
-        episodes, tied_groups, policy_decisions, precomputed_work = precomputed
+        pre_episodes, pre_tied, pre_policy, pre_work = precomputed
+        has_pre_diff = any(any(ep.covered) for ep in pre_episodes)
+        if not options.difference_enabled and has_pre_diff:
+            episodes, tied_groups, policy_decisions = _prepare(
+                groups, auxiliary, options, debug_validation=debug_validation,
+            )
+            precomputed_work = None
+        else:
+            episodes, tied_groups, policy_decisions, precomputed_work = pre_episodes, pre_tied, pre_policy, pre_work
     else:
         episodes, tied_groups, policy_decisions = _prepare(
             groups, auxiliary, options, debug_validation=debug_validation,

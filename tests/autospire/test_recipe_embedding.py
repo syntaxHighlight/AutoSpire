@@ -53,77 +53,83 @@ def _reuse_pair(*, packed: bool = False) -> tuple[DecisionRecipes, DecisionRecip
     return base, patched
 
 
-def test_weighted_projection_uses_embedding_precision_and_trains_both_weights() -> None:
+def test_dual_channel_weighted_encoding_trains_all_active_weights() -> None:
     device = default_device()
-    encoder = EntityRecipeEncoder(2, 3, torch.bfloat16, embedding_width=2, embedding_precision="float32").to(device)
-    assert encoder.projection is not None
+    encoder = EntityRecipeEncoder(3, 4, torch.bfloat16, numeric_symbol_ids=(2,)).to(device)
+    assert not hasattr(encoder, "projection")
+    assert encoder.numeric_mask.dtype == torch.uint8
+    assert encoder.numeric_mask.shape == (3,)
+    assert encoder.numeric_mask.tolist() == [0, 0, 1]
     with torch.no_grad():
-        encoder.embedding.weight.copy_(torch.tensor([[1.001953125, 1.0], [1.0, 1.0]], device=device))
-        encoder.projection.weight.copy_(torch.tensor([[1.0, 0.5], [-1.0, 2.0], [2.0, -1.0]], device=device))
-    rows = RecipeRows(3, np.array([0, 2, 2, 4], dtype=np.uint32), np.array([0, 1, 0, 1], dtype=np.uint32),
-                      np.array([1.0, -1.0, 2.0, -0.5], dtype=np.float32))
+        encoder.embedding.weight.copy_(
+            torch.tensor(
+                [[1.0, 0.5, -0.5, 0.25], [-0.5, 1.0, 0.25, -0.75], [0.5, -0.25, 1.0, 0.5]],
+                device=device,
+            )
+        )
+        encoder.entity_ffn_out.weight.normal_(std=0.1)
+    rows = RecipeRows(
+        3,
+        np.array([0, 3, 3, 5], dtype=np.uint32),
+        np.array([0, 1, 2, 0, 2], dtype=np.uint32),
+        np.array([1.0, -1.0, 0.5, 2.0, -0.5], dtype=np.float32),
+    )
 
     values = _encode(encoder, rows)
-    assert encoder.width == 3 and values.dtype == encoder.compute_dtype == torch.bfloat16
-    assert encoder.embedding.weight.shape == (2, 2)
-    raw_bag = torch.tensor([[1 / 512, 0.0], [0.0, 0.0], [1.50390625, 1.5]], device=device)
-    norm_bag = encoder.discrete_norm(raw_bag)
-    raw_expected = norm_bag @ encoder.projection.weight.T
-    expected = encoder.normalization(raw_expected).to(torch.bfloat16)
-    torch.testing.assert_close(values, expected)
+    assert encoder.width == 4 and values.dtype == encoder.compute_dtype == torch.bfloat16
+    assert encoder.embedding.weight.shape == (3, 4)
+    assert values[1].detach().cpu().tolist() == [0.0] * 4
 
     encoder.zero_grad()
-    _encode(encoder, rows)[0].float().sum().backward()
-    assert encoder.embedding.weight.grad is not None and torch.any(encoder.embedding.weight.grad != 0).item()
-    assert encoder.projection.weight.grad is not None and torch.any(encoder.projection.weight.grad != 0).item()
-    assert encoder.normalization.weight.grad is not None and torch.any(encoder.normalization.weight.grad != 0).item()
+    _encode(encoder, rows).float().pow(2).sum().backward()
+    for param in (
+        encoder.embedding.weight,
+        encoder.discrete_norm.weight,
+        encoder.numeric_norm.weight,
+        encoder.numeric_scale,
+        encoder.normalization.weight,
+        encoder.entity_ffn_in.weight,
+        encoder.entity_ffn_out.weight,
+    ):
+        assert param.grad is not None and torch.any(param.grad != 0).item()
 
 
-def test_embedding_rms_normalizes_projected_rows_and_preserves_empty_rows() -> None:
+def test_embedding_rms_normalizes_rows_and_preserves_empty_rows() -> None:
     device = default_device()
-    encoder = EntityRecipeEncoder(
-        2, 4, torch.float32, embedding_width=2, embedding_precision="bfloat16",
-    ).to(device)
-    assert encoder.projection is not None and encoder.normalization is not None
+    encoder = EntityRecipeEncoder(2, 4, torch.float32).to(device)
     with torch.no_grad():
-        encoder.embedding.weight.copy_(torch.tensor([[1.001953125, 2.0], [-1.0, 0.0]], device=device))
-        encoder.projection.weight.copy_(torch.tensor([[1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.0, 0.0]], device=device))
+        encoder.embedding.weight.copy_(
+            torch.tensor([[1.0, 2.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0]], device=device)
+        )
         encoder.normalization.weight.copy_(torch.tensor([1.0, 0.5, 1.0, 1.0], device=device))
-    rows = RecipeRows(2, np.array([0, 2, 2], dtype=np.uint32), np.array([0, 1], dtype=np.uint32),
-                      np.array([2.0, -1.0], dtype=np.float32))
+    rows = RecipeRows(
+        2,
+        np.array([0, 2, 2], dtype=np.uint32),
+        np.array([0, 1], dtype=np.uint32),
+        np.array([2.0, -1.0], dtype=np.float32),
+    )
     all_empty = encoder.prepare_batch(())
-    assert encoder.embedding_compute_dtype == torch.bfloat16
     assert encoder.encode_prepared(all_empty).shape == (0, 4)
     assert encoder.encode_prepared(all_empty).dtype == torch.float32
 
     values = _encode(encoder, rows)
     assert values.dtype == torch.float32
-    raw_bag = torch.tensor([3.0, 4.0], dtype=torch.bfloat16, device=device)
-    norm_bag = encoder.discrete_norm(raw_bag.float()).to(torch.bfloat16)
-    projected = torch.cat((norm_bag.float(), torch.zeros(2, device=device)))
-    expected = encoder.normalization(projected)
-    torch.testing.assert_close(values[0], expected, atol=2e-2, rtol=2e-2)
+    raw_bag = torch.tensor([3.0, 4.0, 0.0, 0.0], device=device)
+    expected = encoder.normalization(encoder.discrete_norm(raw_bag))
+    torch.testing.assert_close(values[0], expected, atol=1e-5, rtol=1e-5)
     assert values[1].detach().cpu().tolist() == [0.0] * 4
 
     encoder.zero_grad()
     _encode(encoder, rows).sum().backward()
-    for param in (encoder.embedding.weight, encoder.projection.weight, encoder.normalization.weight):
+    for param in (encoder.embedding.weight, encoder.discrete_norm.weight, encoder.normalization.weight):
         assert param.grad is not None and torch.any(param.grad != 0).item()
 
 
-def test_explicit_embedding_defaults_preserve_weights_and_output() -> None:
+def test_entity_encoder_parameter_layout_and_in_place_numeric_mask_update() -> None:
     device = default_device()
     torch.manual_seed(83)
-    default = EntityRecipeEncoder(3, 4, "bfloat16").to(device)
-    torch.manual_seed(83)
-    explicit = EntityRecipeEncoder(
-        3, 4, "bfloat16", embedding_width=4, embedding_precision="bfloat16",
-    ).to(device)
-    rows = RecipeRows(1, np.array([0, 2], dtype=np.uint32), np.array([0, 2], dtype=np.uint32),
-                      np.array([0.5, 1.5], dtype=np.float32))
-    assert [name for name, _ in default.named_parameters()] == [
-        name for name, _ in explicit.named_parameters()
-    ] == [
+    encoder = EntityRecipeEncoder(3, 4, "bfloat16").to(device)
+    assert [name for name, _ in encoder.named_parameters()] == [
         "numeric_scale",
         "embedding.weight",
         "discrete_norm.weight",
@@ -132,8 +138,12 @@ def test_explicit_embedding_defaults_preserve_weights_and_output() -> None:
         "entity_ffn_in.weight",
         "entity_ffn_out.weight",
     ]
-    assert torch.equal(default.embedding.weight, explicit.embedding.weight)
-    assert torch.equal(_encode(default, rows), _encode(explicit, rows))
+    assert encoder.numeric_mask.dtype == torch.uint8
+    assert encoder.numeric_mask.tolist() == [0, 0, 0]
+    mask_ptr = encoder.numeric_mask.data_ptr()
+    encoder.set_numeric_symbols((1, 2))
+    assert encoder.numeric_mask.data_ptr() == mask_ptr
+    assert encoder.numeric_mask.tolist() == [0, 1, 1]
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])

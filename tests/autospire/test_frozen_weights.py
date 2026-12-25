@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from autospire.config import CriticConfig
+from autospire.config import CharacterExpertsConfig, CriticConfig
 from autospire.critic_inputs import CriticInputs
 from autospire.recipes import RecipeAction
-from autospire.torch_model.layers import TransformerStack, refresh_training_weights
+from autospire.torch_model.layers import TransformerLayer, TransformerStack, refresh_training_weights
 from autospire.torch_model.recipe_policy import RecipePolicy, RecipeStep
 
 
@@ -18,7 +19,7 @@ def _policy() -> RecipePolicy:
 
     return RecipePolicy(
         32, 16, operations=OPERATIONS, roles=ROLES, schedule="AB | C",
-        heads=2, compute_dtype=torch.bfloat16, embedding_width=8, critic=CriticConfig(layers=2),
+        heads=2, compute_dtype=torch.bfloat16, critic=CriticConfig(layers=2),
     )
 
 
@@ -77,7 +78,7 @@ def test_frozen_forwards_reuse_compute_weights_after_update() -> None:
     policy.scene_ema_parameters()
     with torch.no_grad(), _WeightCasts(policy) as eager:
         reference = _forwards(policy, step)
-    assert (32, 8) in eager.casts and (48, 16) in eager.casts
+    assert (32, 16) in eager.casts and (48, 16) in eager.casts
     with torch.inference_mode(), policy.frozen_weights(), _WeightCasts(policy) as frozen:
         torch.testing.assert_close(_forwards(policy, step), reference)
     assert not frozen.casts
@@ -111,7 +112,7 @@ def test_exception_disables_snapshot_and_restores_gradients() -> None:
     assert not policy._frozen_cache_valid
     decision = policy.decisions((policy.prepare_decision(step.decision),))[0]
     decision.root_log_probs[0].backward()
-    for name in ("entities.embedding.weight", "entities.projection.weight", "scene.blocks.0.feed_forward_in.weight"):
+    for name in ("entities.embedding.weight", "entities.entity_ffn_out.weight", "scene.blocks.0.feed_forward_in.weight"):
         grad = policy.get_parameter(name).grad
         assert grad is not None and grad.dtype == torch.float32 and grad.count_nonzero()
 
@@ -214,7 +215,14 @@ def test_training_weights_avoid_microbatch_projection_casts_and_concatenations(d
     ).to(device)
     x = torch.randn(45, 32, device=device)
 
-    def attend(qkv: torch.Tensor) -> torch.Tensor:
+    def attend(
+        qkv: torch.Tensor,
+        q_norm: torch.nn.RMSNorm | None = None,
+        k_norm: torch.nn.RMSNorm | None = None,
+        *,
+        inplace: bool = False,
+    ) -> torch.Tensor:
+        del q_norm, k_norm, inplace
         q, k, v = qkv.unbind(1)
         return q + k + v
 
@@ -281,3 +289,50 @@ def test_critic_only_snapshot_does_not_block_nested_full_frozen_weights() -> Non
         assert not nested.casts
         assert not policy._frozen_cache_valid
     assert not policy._frozen_cache_valid
+
+
+@pytest.mark.parametrize("use_experts", [False, True])
+def test_critic_only_frozen_weights_preserves_training_weights_in_place(use_experts: bool) -> None:
+    from autospire.representation.scene_schema import OPERATIONS, ROLES
+
+    experts = CharacterExpertsConfig("AB", 8, 8, ("Ironclad", "Silent")) if use_experts else None
+    policy = RecipePolicy(
+        32, 16, operations=OPERATIONS, roles=ROLES, schedule="AB | C",
+        heads=2, compute_dtype=torch.bfloat16, critic=CriticConfig(layers=2),
+        character_experts=experts,
+    )
+    refresh_training_weights(policy)
+
+    def block_ptrs(block: TransformerLayer) -> tuple[int, ...]:
+        cw = block.compute_weights
+        assert cw is not None
+        ptrs = [t.data_ptr() for t in cw.attention.copies]
+        for key in sorted(cw.ffns, key=lambda item: "" if item is None else item):
+            ptrs.extend(t.data_ptr() for t in cw.ffns[key].copies)
+        if cw.frozen_ffn is not None:
+            ptrs.extend((cw.frozen_ffn.inputs.data_ptr(), cw.frozen_ffn.outputs.data_ptr()))
+        return tuple(ptrs)
+
+    blocks = policy.critic.transformer.blocks
+    for block in blocks:
+        assert block.compute_weights is not None
+        assert block.compute_weights.frozen is False
+    before_ptrs = [block_ptrs(block) for block in blocks]
+
+    with (
+        patch.object(TransformerLayer, "fused_ffn_parameters", side_effect=AssertionError("repacked FFN")),
+        policy.frozen_weights(critic_only=True),
+    ):
+        # On CPU, CriticHead activates blocks[:-1]; on CUDA, all blocks are active.
+        expected_frozen = len(blocks) if policy.device.type == "cuda" else len(blocks) - 1
+        for idx, block in enumerate(blocks):
+            assert block.compute_weights is not None
+            assert block.compute_weights.frozen is (idx < expected_frozen)
+            assert block_ptrs(block) == before_ptrs[idx]
+
+    for idx, block in enumerate(blocks):
+        assert block.compute_weights is not None
+        assert block.compute_weights.frozen is False
+        assert not block.self_attention.qkv_proj.frozen
+        assert not block.self_attention.out_proj.frozen
+        assert block_ptrs(block) == before_ptrs[idx]

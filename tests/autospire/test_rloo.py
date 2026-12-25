@@ -1,6 +1,7 @@
-from math import inf, nextafter
+from math import fsum, inf, nextafter
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 import torch
 from test_recipe_critic import _decode, _rows, _self_step
@@ -13,7 +14,12 @@ from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.training import rloo
 from autospire.training._support import memory_active
-from autospire.training.critic_credit import CriticCreditStep, between_combat_beta_for_score, policy_advantages_v2
+from autospire.training.critic_credit import (
+    PROGRESS_BUCKET_EDGES,
+    CriticCreditStep,
+    extract_credit_step_arrays,
+    policy_advantages_v2_numpy,
+)
 from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
 from autospire.training.rloo import (
     RLOOBehaviorAuditError,
@@ -26,7 +32,7 @@ from autospire.training.rloo import (
     group_advantages,
     train_rloo,
 )
-from autospire.training.rloo_math import critic_explained_variance, explained_variance_from_moments
+from autospire.training.rloo_math import explained_variance_from_moments
 
 _LARGE_BUDGET = 128 << 20
 
@@ -96,21 +102,27 @@ def test_rloo_group_advantages_use_raw_leave_one_out_score_deltas() -> None:
 
 def test_rloo_options_defaults_and_validation() -> None:
     defaults = RLOOOptions()
-    assert defaults.critic_value_weight == 1.0
-    assert defaults.critic_lambda == 0.92
+    assert defaults.critic_lambda == 0.985
+    assert defaults.combat_lambda == 0.95
+    assert defaults.beta_target_ev == 0.45
+    assert defaults.combat_policy_share == 0.65
+    assert defaults.difference_grad_cap == 0.2
+    assert defaults.difference_min_cold_start_rounds == 128
+    assert defaults.difference_anneal_rounds == 256
+    assert defaults.ppo_epochs == 1
     assert defaults.critic_relative_loss_weight == 0.5
     assert defaults.max_grad_norm == 3.0
 
-    from_cfg = RLOOOptions.from_config({"behaviorLogProbabilityTolerance": 1e-4})
+    from_cfg = RLOOOptions.from_config({})
     assert from_cfg == defaults
 
     for bad_field in (
-        {"criticValueWeight": 0.0},
+        {"combatPolicyShare": 1.5},
         {"maxGradNorm": 0.0},
         {"criticMaxGradNorm": 0.0},
         {"ppoEpochs": 0},
     ):
-        payload: JSONObject = {"behaviorLogProbabilityTolerance": 1e-4, **bad_field}
+        payload: JSONObject = {**bad_field}
         with pytest.raises(ValueError):
             RLOOOptions.from_config(payload)
 
@@ -125,8 +137,9 @@ def test_rloo_metrics_to_json_uses_single_snake_case_schema() -> None:
     payload = RLOOMetrics(
         1.5, 0.5, 0.2, 1e-6, 1, 0, 4, 4, 2, 0, True,
         device_batch_count=1, multi_episode_batch_count=1, max_episode_batch_width=2,
-        history_adjoint_cohort_count=1, estimated_peak_active_bytes=1024,
+        estimated_peak_active_bytes=1024,
         critic_value_loss=0.8, critic_explained_variance=0.5, critic_decisions=4,
+        effective_difference_grad_cap=0.2,
         approx_kl=0.01, clip_fraction=0.1, optimizer_steps_performed=2,
     ).to_json()
     assert payload["did_update"] is True
@@ -134,6 +147,9 @@ def test_rloo_metrics_to_json_uses_single_snake_case_schema() -> None:
     assert payload["policy_objective_decision_count"] == 4
     assert payload["policy_active_decision_fraction"] == 1.0
     assert payload["tied_groups"] == 0
+    assert payload["effective_difference_grad_cap"] == 0.2
+    assert "effective_difference_weight" not in payload
+    assert "history_adjoint_cohort_count" not in payload
     assert payload["approx_kl"] == 0.01
     assert payload["clip_fraction"] == 0.1
     assert payload["ppo_epochs_completed"] == 2
@@ -144,7 +160,7 @@ def test_joint_rloo_update_trains_actor_critic_and_successor_with_balanced_phase
     model = _tiny_model()
     optimizer = _tiny_optimizer(model)
     group = _make_group(model, (0.8, 0.2), actions=((0, 1), (1, 0)), in_combat=(True, False))
-    options = RLOOOptions(difference_weight=0.5, combat_entropy_weight=0.01, between_combat_entropy_weight=0.01)
+    options = RLOOOptions(difference_grad_cap=0.2, combat_entropy_weight=0.01, between_combat_entropy_weight=0.01)
 
     metrics = train_rloo(
         model, optimizer, (group,), options=options,
@@ -179,9 +195,11 @@ def test_tied_group_still_trains_critic_and_gae_combat_credit() -> None:
 
     # Pure noncombat with Bayes-optimal V(s) = Y produces zero policy advantage for all steps.
     steps = (CriticCreditStep(0.0, False, 0), CriticCreditStep(0.1, False, 0))
-    assert policy_advantages_v2(
-        steps, (0.5, 0.5), terminal_y=0.5, rloo_advantage=0.0, combat_lambda=0.95,
-    ) == pytest.approx((0.0, 0.0))
+    arr = extract_credit_step_arrays(steps)
+    assert policy_advantages_v2_numpy(
+        arr.score_before, arr.in_combat, arr.battle, np.array([0.5, 0.5], dtype=np.float64),
+        terminal_y=0.5, rloo_advantage=0.0, combat_lambda=0.95,
+    ).tolist() == pytest.approx((0.0, 0.0))
 
 
 def test_rloo_audit_rejects_behavior_logp_mismatch_before_publication() -> None:
@@ -468,23 +486,30 @@ def test_round_credit_vectorized_stats_and_noncontiguous_report_host() -> None:
     stats = credit.round_stats
     assert stats is not None
 
-    # Compare vectorized round_stats EV moments against scalar critic_explained_variance.
+    # Compare vectorized round_stats EV moments against scalar reference.
+    def _ref_ev(groups: tuple[list[float], ...], count: int, sq_err: float, res_sum: float) -> float | None:
+        flat = [v for g in groups for v in g]
+        mean = fsum(flat) / count
+        target_csq = fsum((v - mean) ** 2 for v in flat)
+        res_csq = max(0.0, sq_err - (res_sum * res_sum) / count)
+        return explained_variance_from_moments(target_csq, res_csq, count)
+
     combat_y = [e.critic.terminal_y for e in episodes if e.critic is not None for s in e.critic.credit if s.in_combat]
     between_y = [e.critic.terminal_y for e in episodes if e.critic is not None for s in e.critic.credit if not s.in_combat]
     assert stats.combat_count == len(combat_y)
     assert stats.between_count == len(between_y)
     assert rloo._ev_from_moments(stats.all_y_centered_sq, stats.critic_decisions, 0.4, 0.1) == pytest.approx(
-        critic_explained_variance((combat_y, between_y), stats.critic_decisions, 0.4, 0.1), abs=1e-12,
+        _ref_ev((combat_y, between_y), stats.critic_decisions, 0.4, 0.1), abs=1e-12,
     )
     assert rloo._ev_from_moments(stats.combat_y_centered_sq, stats.combat_count, 0.2, 0.05) == pytest.approx(
-        critic_explained_variance((combat_y,), stats.combat_count, 0.2, 0.05), abs=1e-12,
+        _ref_ev((combat_y,), stats.combat_count, 0.2, 0.05), abs=1e-12,
     )
     assert rloo._ev_from_moments(stats.between_y_centered_sq, stats.between_count, 0.2, 0.05) == pytest.approx(
-        critic_explained_variance((between_y,), stats.between_count, 0.2, 0.05), abs=1e-12,
+        _ref_ev((between_y,), stats.between_count, 0.2, 0.05), abs=1e-12,
     )
 
     ref_betas = [
-        between_combat_beta_for_score(e.critic.credit[i].score_before, options.progress_betas)
+        options.progress_betas[sum(e.critic.credit[i].score_before >= edge for edge in PROGRESS_BUCKET_EDGES)]
         for e in episodes if e.critic is not None
         for i, c in enumerate(e.choices) if c and not e.critic.credit[i].in_combat
     ]
@@ -498,3 +523,50 @@ def test_round_credit_vectorized_stats_and_noncontiguous_report_host() -> None:
     mat_full, acts_full, _ = rloo._build_critic_report_host((plan.episodes[0],), credit)
     assert acts_nc.tolist() == [acts_full[3], acts_full[0], acts_full[2]]
     assert torch.equal(torch.from_numpy(mat_nc), torch.from_numpy(mat_full[[3, 0, 2]]))
+
+
+def test_train_rloo_disables_difference_when_precomputed_had_difference_enabled() -> None:
+    """Lag-1 precomputed work planned with difference enabled must not leak successor grads when cap anneals to 0."""
+    model = _tiny_model(seed=911)
+    routes = RecipeRoutes((
+        RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()),
+    ))
+    frame = _decode(_rows(1, 2), routes)
+    prepared = model.prepare_decision(frame)
+    private = CriticInputs(frame.revision, None, None, None, None, None)
+    step_choice = _self_step(frame, 0, pairs=((0, 0),), prepared=prepared)
+    credit_steps = (
+        CriticCreditStep(0.02, False, battle=0, act=0, act_floor_fraction=0.1),
+        CriticCreditStep(0.10, True, battle=1, act=0, act_floor_fraction=0.3),
+        CriticCreditStep(0.30, False, battle=1, act=1, act_floor_fraction=0.5),
+        CriticCreditStep(0.60, True, battle=2, act=2, act_floor_fraction=0.8),
+    )
+    steps = (step_choice,) * 4
+    with torch.no_grad():
+        logps = tuple(model.training_batch_losses(((steps, (0, 1, 2, 3), (True,) * 4, False),)).log_probs.cpu().tolist())
+    group = (
+        Rollout(steps, 0.9, logps, critic_inputs=(private,) * 4, critic_credit=credit_steps, boss_cleared=(True, True, True)),
+        Rollout(steps, 0.2, logps, critic_inputs=(private,) * 4, critic_credit=credit_steps, boss_cleared=(True, False, False)),
+    )
+    opts_enabled = RLOOOptions(difference_grad_cap=0.2)
+    opts_disabled = RLOOOptions(difference_grad_cap=0.0)
+    precomputed = rloo.prepare_round_work(
+        model, (group,), (), opts_enabled, debug_validation=False, memory=model.training_memory(0, 0),
+    )
+    assert any(any(ep.covered) for ep in precomputed[0])
+
+    successor_before = {
+        name: param.detach().clone()
+        for name, param in model.named_parameters()
+        if name.startswith("successor_head.")
+    }
+    optimizer = make_optimizer(model, OptimizerConfig(learning_rate=0.01))
+    metrics = train_rloo(
+        model, optimizer, (group,), options=opts_disabled,
+        training_memory_budget_bytes=memory_active() + _LARGE_BUDGET, precomputed=precomputed,
+    )
+    assert metrics.difference_loss == 0.0
+    assert metrics.difference_decision_count == 0
+    for name, before in successor_before.items():
+        after = dict(model.named_parameters())[name].detach()
+        assert torch.equal(after, before), f"successor parameter {name} updated despite difference_grad_cap=0.0"

@@ -5,18 +5,45 @@ import json
 from pathlib import Path
 
 import pytest
-from test_online_training import _VICTORY, _base_fields, _default_model_config, _install_stub_collector
+from test_online_training import _VICTORY, _install_stub_collector
 from test_storage import FakeS3Client, _make_local_checkpoint
 
 from autospire import storage
 from autospire.cli import main
-from autospire.config import TrainingConfig
+from autospire.config import CriticConfig, ModelConfig, TrainingConfig
 from autospire.engine import RunTarget
+from autospire.json_types import JSONObject, JSONValue
 from autospire.rollouts.recipe_collection import RecipeEpisode, _Attempt
 from autospire.rollouts.trajectory import NativeMilestones
 from autospire.training.checkpoint import _MANIFEST, _WEIGHTS
 from autospire.training.dashboard import RunStore
 from autospire.training.online import train_configured_online
+
+
+def _model_config() -> ModelConfig:
+    return ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1))
+
+
+def _training_fields(**overrides: JSONValue) -> JSONObject:
+    fields: JSONObject = {
+        "rounds": 1,
+        "groupsPerRound": 2,
+        "groupSize": 2,
+        "rolloutConcurrency": 1,
+        "rolloutBatchWorkLimit": 65536,
+        "trainingSeed": 20261121,
+        "learningRate": 0.0003,
+        "engine": {
+            "fork": "vendor/spire-sim",
+            "character": "Ironclad",
+            "ascension": 0,
+            "decisionBudget": 1500,
+            "timeoutSeconds": 120,
+        },
+        "evaluation": None,
+    }
+    fields.update(overrides)
+    return fields
 
 
 def test_eval_checkpoint_uses_fixed_panels_and_leaves_store_unchanged(
@@ -34,7 +61,7 @@ def test_eval_checkpoint_uses_fixed_panels_and_leaves_store_unchanged(
 
     _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints", eval_attempt=capture)
     asyncio.run(train_configured_online(
-        _default_model_config(), TrainingConfig.from_json(_base_fields()), experiment,
+        _model_config(), TrainingConfig.from_json(_training_fields()), experiment,
         emit=lambda _: None, checkpoint_store=store,
     ))
     (store / "round-2").mkdir()  # Unfinished upload.
@@ -73,7 +100,7 @@ def test_remote_eval_and_resume_use_the_restored_round_and_configuration(
     location = storage.parse_storage("s3://bucket/sub")
     assert location is not None
     source = tmp_path / "source"
-    fields = _base_fields(trainingSeed=73, rolloutCharacters=["Silent"])
+    fields = _training_fields(trainingSeed=73, rolloutCharacters=["Silent"])
     from autospire.training import checkpoint_store
 
     store = checkpoint_store.S3CheckpointStore(storage.S3Backend(location, client=fake), "R1", fields)
@@ -88,7 +115,7 @@ def test_remote_eval_and_resume_use_the_restored_round_and_configuration(
 
     _install_stub_collector(monkeypatch, checkpoints=source / "checkpoints", eval_attempt=capture)
     asyncio.run(train_configured_online(
-        _default_model_config(), TrainingConfig.from_json(fields), source, emit=lambda _: None, checkpoint_store=store,
+        _model_config(), TrainingConfig.from_json(fields), source, emit=lambda _: None, checkpoint_store=store,
     ))
     prefix = "sub/experiments/R1/checkpoints"
     manifest = json.loads(fake.objects[("bucket", f"{prefix}/round-1/{_MANIFEST}")])

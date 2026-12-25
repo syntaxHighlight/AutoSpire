@@ -146,14 +146,7 @@ class _SceneTeacher:
         """Keep non-persistent runtime buffers (numeric_mask, owner_tag_perm) synced with the live encoders."""
         src_mask = entities.numeric_mask
         dst_device = self.entities.embedding.weight.device
-        if src_mask is None:
-            if self.entities.numeric_mask is not None:
-                self.entities.set_numeric_symbols(None)
-        elif (
-            self.entities.numeric_mask is not None
-            and self.entities.numeric_mask.shape == src_mask.shape
-            and self.entities.numeric_mask.device == dst_device
-        ):
+        if self.entities.numeric_mask.shape == src_mask.shape and self.entities.numeric_mask.device == dst_device:
             with torch.inference_mode(False):
                 self.entities.numeric_mask.copy_(src_mask.to(device=dst_device))
         else:

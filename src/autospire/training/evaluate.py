@@ -61,14 +61,8 @@ async def evaluate_checkpoint(
     output.mkdir(parents=True)
     _configure_memory()
     engine = EngineOptions.from_config(config.engine)
-    scene_override = (
-        model_config.scene_visibility.to_vocab_override()
-        if model_config.scene_visibility is not None
-        else None
-    )
-    vocab_overrides = {"scene_policy": scene_override} if scene_override is not None else None
     async with recipe_collection.RecipeCollector(
-        engine, concurrency=concurrency, critic_inputs=True, vocab_overrides=vocab_overrides,
+        engine, concurrency=concurrency, critic_inputs=True,
     ) as collector:
         vocabulary = recipe_vocabulary(await collector.load_catalog())
         move_id, move_count = await collector.bind_critic_vocabulary(vocabulary)

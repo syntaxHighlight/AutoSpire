@@ -9,11 +9,11 @@ import pytest
 import torch
 
 from autospire.config import (
+    CriticConfig,
     ModelConfig,
     TrainingConfig,
-    read_config,
 )
-from autospire.json_types import JSONObject, json_object
+from autospire.json_types import JSONObject, JSONValue, json_object
 from autospire.training import checkpoint
 from autospire.training.checkpoint import (
     CheckpointError,
@@ -28,11 +28,11 @@ from autospire.training.checkpoint import (
     save_checkpoint,
     update_checkpoint_progress,
     verify_checkpoint_compatibility,
+    verify_checkpoint_progress_update,
     verify_checkpoint_tensors,
 )
 
 MODEL: JSONObject = ModelConfig(16, 2, "A | B").to_json()
-_RLOO_FIXTURE = Path(__file__).with_name("fixtures") / "rloo.json"
 OPTIMIZER: JSONObject = {"learningRate": 0.01, "weightDecay": 0.01}
 VOCABULARY: JSONObject = {
     "recipeVocabularyID": "vocab-fp-1",
@@ -40,6 +40,31 @@ VOCABULARY: JSONObject = {
     "criticMoveVocabularyID": "move-fp-1",
     "criticMoveCount": 12,
 }
+
+
+def _base_training_fields(**overrides: JSONValue) -> JSONObject:
+    fields: JSONObject = {
+        "rounds": 4,
+        "groupsPerRound": 1,
+        "groupSize": 4,
+        "rolloutConcurrency": 2,
+        "rolloutBatchWorkLimit": 65536,
+        "trainingSeed": 20261121,
+        "learningRate": 0.0003,
+        "engine": {
+            "fork": "vendor/spire-sim",
+            "character": "Ironclad",
+            "ascension": 0,
+            "decisionBudget": 1500,
+            "timeoutSeconds": 120,
+        },
+        "evaluation": {
+            "everyRounds": 2,
+            "seeds": ["EVAL01", "EVAL02"],
+        },
+    }
+    fields.update(overrides)
+    return fields
 
 
 @pytest.fixture
@@ -246,7 +271,7 @@ def test_checkpoint_progress_rejects_changed_identity_or_invalid_evaluation(
 
 @pytest.mark.usefixtures("stub_tensor_io")
 def test_changing_timeout_rounds_or_learning_rate_resumes_cleanly(tmp_path: Path) -> None:
-    fields = read_config(_RLOO_FIXTURE)
+    fields = _base_training_fields()
     engine = json_object(fields["engine"], "engine")
     initial_training = TrainingConfig.from_json(fields)
     saved = save_checkpoint(
@@ -282,25 +307,116 @@ def test_changing_timeout_rounds_or_learning_rate_resumes_cleanly(tmp_path: Path
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
-def test_version_only_checkpoint_compatibility(tmp_path: Path) -> None:
-    _publish_without_tensors(tmp_path, 0)
+def test_checkpoint_compatibility_strictly_validates_format_model_and_vocabulary(tmp_path: Path) -> None:
+    saved = _publish_without_tensors(tmp_path, 0)
 
-    # Metadata structural differences are allowed when the checkpoint format version matches.
+    # Exact model + vocabulary match succeeds.
     loaded = load_checkpoint(
         tmp_path,
         0,
-        model_configuration={**MODEL, "architecture": "unrelated", "width": 32},
-        vocabulary={**VOCABULARY, "recipeVocabularyID": "vocab-fp-2", "tableSize": 5001},
+        model_configuration=MODEL,
+        vocabulary=VOCABULARY,
     )
-    assert loaded.metadata.completed_rounds == 0
+    assert loaded.metadata == saved
 
     # Wrong format version is rejected.
     with pytest.raises(CheckpointError, match=r"Checkpoint format mismatch"):
         verify_checkpoint_compatibility(replace(loaded.metadata, format="autospire-checkpoint-v3"))
 
+    # Mismatched model_configuration is strictly rejected.
+    with pytest.raises(CheckpointError, match=r"Checkpoint model configuration mismatch"):
+        load_checkpoint(
+            tmp_path,
+            0,
+            model_configuration={**MODEL, "width": 32},
+            vocabulary=VOCABULARY,
+        )
+
+    # Mismatched vocabulary without embedded symbols is strictly rejected.
+    with pytest.raises(CheckpointError, match=r"without embedded symbols"):
+        load_checkpoint(
+            tmp_path,
+            0,
+            model_configuration=MODEL,
+            vocabulary={**VOCABULARY, "recipeVocabularyID": "vocab-fp-2", "tableSize": 5001},
+        )
+
+    # Mismatched critic move vocabulary without embedded moves is strictly rejected.
+    with pytest.raises(CheckpointError, match=r"without embedded moves"):
+        load_checkpoint(
+            tmp_path,
+            0,
+            model_configuration=MODEL,
+            vocabulary={**VOCABULARY, "criticMoveVocabularyID": "move-fp-2", "criticMoveCount": 13},
+        )
+
+    # When the source checkpoint carries embedded symbols / moves, vocabulary mismatch is allowed for migration.
+    migratable_dir = tmp_path / "migratable"
+    save_checkpoint(
+        migratable_dir, 0,
+        model_configuration=MODEL,
+        vocabulary={**VOCABULARY, "symbols": ["def:CARD.A"], "moves": ["STUNNED"]},
+        optimizer_configuration=OPTIMIZER,
+        weights={}, optimizer_state={}, optimizer_updates=0, online_policy_id="session:0",
+    )
+    migratable = load_checkpoint(
+        migratable_dir,
+        0,
+        model_configuration=MODEL,
+        vocabulary={
+            "recipeVocabularyID": "vocab-fp-2",
+            "tableSize": 5001,
+            "criticMoveVocabularyID": "move-fp-2",
+            "criticMoveCount": 13,
+        },
+    )
+    assert migratable.metadata.completed_rounds == 0
+
     # Tensor shape/dtype safety remains enforced by verify_checkpoint_tensors.
     with pytest.raises(CheckpointError, match=r"Checkpoint tensor w has"):
         verify_checkpoint_tensors({"w": torch.zeros(3)}, {"w": torch.zeros(2)})
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_checkpoint_progress_update_rejects_mid_run_configuration_and_vocabulary_drift(tmp_path: Path) -> None:
+    vocab_with_symbols: JSONObject = {**VOCABULARY, "symbols": ["def:CARD.A"], "moves": ["STUNNED"]}
+    previous = save_checkpoint(
+        tmp_path, 2,
+        model_configuration=MODEL,
+        vocabulary=vocab_with_symbols,
+        optimizer_configuration=OPTIMIZER,
+        weights={}, optimizer_state={}, optimizer_updates=2, online_policy_id="session:2",
+    )
+
+    # Valid evaluation progress update passes.
+    valid_update = replace(previous, evaluated_round=2)
+    verify_checkpoint_progress_update(previous, valid_update)
+
+    # Mid-run model_configuration drift is rejected.
+    with pytest.raises(CheckpointError, match=r"Checkpoint model configuration mismatch"):
+        verify_checkpoint_progress_update(previous, replace(valid_update, model_configuration={**MODEL, "width": 32}))
+
+    # Mid-run vocabulary drift is rejected even when embedded symbols are present.
+    with pytest.raises(CheckpointError, match=r"Checkpoint vocabulary mismatch"):
+        verify_checkpoint_progress_update(
+            previous,
+            replace(valid_update, vocabulary={**vocab_with_symbols, "recipeVocabularyID": "vocab-fp-2", "tableSize": 5001}),
+        )
+
+    # Mid-run vocabulary drift without embedded symbols is also rejected.
+    previous_no_symbols = replace(previous, vocabulary=VOCABULARY)
+    with pytest.raises(CheckpointError, match=r"without embedded symbols"):
+        verify_checkpoint_progress_update(
+            previous_no_symbols,
+            replace(previous_no_symbols, evaluated_round=2, vocabulary={**VOCABULARY, "tableSize": 5001}),
+        )
+
+    # Mid-run optimizer_configuration drift is rejected.
+    with pytest.raises(CheckpointError, match=r"Checkpoint optimizer configuration mismatch"):
+        verify_checkpoint_progress_update(
+            previous,
+            replace(valid_update, optimizer_configuration={**OPTIMIZER, "learningRate": 0.001}),
+        )
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
@@ -338,7 +454,7 @@ def test_online_resume_rejects_incomplete_training_state_before_loading_or_pruni
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str | float, restored: bool, key: str,
 ) -> None:
     import torch
-    from test_online_training import _EMPTY_CATALOG, _base_fields, _default_model_config, _install_stub_collector
+    from test_online_training import _EMPTY_CATALOG, _install_stub_collector
 
     from autospire.torch_model.recipe_runtime import recipe_policy
     from autospire.training import online
@@ -348,8 +464,10 @@ def test_online_resume_rejects_incomplete_training_state_before_loading_or_pruni
     experiment = tmp_path / "experiment"
     directory = experiment / "checkpoints"
     _install_stub_collector(monkeypatch, checkpoints=directory, critic_move_id=lambda: "moves")
-    model = _default_model_config()
-    training = TrainingConfig.from_json(_base_fields())
+    model = ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1))
+    training = TrainingConfig.from_json(
+        _base_training_fields(rounds=1, groupsPerRound=2, groupSize=2, rolloutConcurrency=1, evaluation=None),
+    )
     policy = recipe_policy(_EMPTY_CATALOG.plan.table_size, model, critic_move_count=2, device="cpu")
     settings = training.optimizer_configuration()
     optimizer = make_optimizer(policy, settings)
@@ -413,10 +531,10 @@ def test_training_checkpoint_resumes_ema_and_expert_updates_exactly(tmp_path: Pa
     from autospire.training.optimizing import MoonlightOptimizer, make_optimizer
 
     config = ModelConfig(
-        16, 2, "AB | C", embedding_width=8,
+        16, 2, "AB | C",
         character_experts=CharacterExpertsConfig("AB", 8, 8, ("Silent", "Ironclad")),
     )
-    settings = TrainingConfig.from_json(read_config(_RLOO_FIXTURE)).optimizer_configuration()
+    settings = TrainingConfig.from_json(_base_training_fields()).optimizer_configuration()
 
     def update(model: RecipePolicy, optimizer: MoonlightOptimizer, character: str) -> None:
         optimizer.zero_grad()
@@ -434,8 +552,7 @@ def test_training_checkpoint_resumes_ema_and_expert_updates_exactly(tmp_path: Pa
     state = _training_optimizer_state(policy, optimizer)
     assert state["optimizer.active_experts"].tolist() == [False, bool(updates)]
     if updates:
-        assert policy.entities.projection is not None
-        assert not torch.equal(state["scene_encoder_ema.entities.projection.weight"], policy.entities.projection.weight)
+        assert not torch.equal(state["scene_encoder_ema.entities.embedding.weight"], policy.entities.embedding.weight)
     save_checkpoint(
         tmp_path, updates, model_configuration=config.to_json(), vocabulary={"tableSize": 8},
         optimizer_configuration=settings, weights=policy.state_dict(), optimizer_state=state, optimizer_updates=updates,
@@ -460,9 +577,9 @@ def test_torch_checkpoint_resumes_moonlight_muon_update_exactly(tmp_path: Path) 
 
     from autospire.training.optimizing import make_optimizer
 
-    configuration = TrainingConfig.from_json({
-        **read_config(_RLOO_FIXTURE), "learningRate": 0.01, "weightDecay": 0.01,
-    }).optimizer_configuration()
+    configuration = TrainingConfig.from_json(
+        _base_training_fields(learningRate=0.01, weightDecay=0.01),
+    ).optimizer_configuration()
 
     def build_model() -> nn.Linear:
         layer = nn.Linear(2, 2)
@@ -529,7 +646,7 @@ def test_muon_qkv_checkpoint_restores_fp32_masters_without_training_copies(tmp_p
         return RecipePolicy(8, 16, operations=("end",), roles=(), heads=2, schedule="A | B", compute_dtype=torch.bfloat16)
 
     model = policy()
-    config = TrainingConfig.from_json(read_config(_RLOO_FIXTURE)).optimizer_configuration()
+    config = TrainingConfig.from_json(_base_training_fields()).optimizer_configuration()
     optimizer = make_optimizer(model, config)
     for p in model.parameters():
         p.grad = torch.randn_like(p)
@@ -571,7 +688,7 @@ def test_periodic_checkpoint_offloads_disk_write_and_drains_on_flush_and_close(
     from autospire.training.publication import CheckpointPublisher, TrainingState
 
     model = nn.Linear(2, 2)
-    config = TrainingConfig.from_json(read_config(_RLOO_FIXTURE))
+    config = TrainingConfig.from_json(_base_training_fields())
     opt_config = config.optimizer_configuration()
     optimizer = make_optimizer(model, opt_config)
     events: list[JSONObject] = []
