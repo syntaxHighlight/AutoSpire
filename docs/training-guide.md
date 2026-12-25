@@ -8,17 +8,14 @@
 
 ## 硬件档位对比
 
-默认入口 [`configs/autospire.yaml`](../configs/autospire.yaml) 指向 L4 档位（`scene-l8-d256-l4.yaml` + `rloo-32x4-l4.yaml`）。所有训练配置均继承 [`configs/training/base.yaml`](../configs/training/base.yaml)（`groupSize: 4`、`rolloutBatchSize: 64`、六角色 `Ironclad / Silent / Defect / Regent / Necrobinder / Fool`、WSD `constant` 学习率 + 32 步预热、每 128 轮 64 种子贪心评估）。
+默认入口 [`configs/autospire.yaml`](../configs/autospire.yaml) 指向 Colab G4 V2 主力档位（`scene-l12-d384-v2.yaml` + `rloo-48x4-g4-v2.yaml`）。所有训练配置均继承 [`configs/training/base.yaml`](../configs/training/base.yaml)（`groupSize: 4`、`rolloutBatchSize: 64`、六角色 `Ironclad / Silent / Defect / Regent / Necrobinder / Fool`、WSD `constant` 学习率 + 32 步预热、每 128 轮 256 种子贪心评估）。
 
-| 硬件档位 | 模型配置 | 架构（层 / 宽 / 头 / MoE 层） | MoE 宽（共享 / 专家） | 训练配置 | 轮数 | 每轮局数（组×局） | `ppoEpochs` / `targetKl` | 并发 / 在途上限 | 凑批等待 / 工作量上限 | 基础学习率 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **L4 24G**（默认 / Colab 12 vCPU） | [`scene-l8-d256-l4.yaml`](../configs/models/scene-l8-d256-l4.yaml) | `[A-H] \| I` · `256` · `8` 头（每头 32）· `[E-H]` | `224` / `448` | [`rloo-32x4-l4.yaml`](../configs/training/rloo-32x4-l4.yaml) | `2560` | `128`（`32×4`） | `1` / — | `128` / `128` | `4 ms` / `65536` | `0.00045` |
-| **A100 40/80G**（Colab 12 vCPU） | [`scene-l16-d384-a100.yaml`](../configs/models/scene-l16-d384-a100.yaml) | `[A-P] \| Q` · `384` · `6` 头（每头 64）· `[I-P]` | `320` / `640` | [`rloo-32x4-a100.yaml`](../configs/training/rloo-32x4-a100.yaml) | `2560` | `128`（`32×4`） | `1` / — | `128` / `128` | `4 ms` / `98304` | `0.00038` |
-| **RTX 5090 32G**（25 核 Xeon 8470Q） | [`scene-l12-d384-5090.yaml`](../configs/models/scene-l12-d384-5090.yaml) | `[A-L] \| M` · `384` · `6` 头（每头 64）· `[G-L]` | `320` / `640` | [`rloo-48x4-5090.yaml`](../configs/training/rloo-48x4-5090.yaml) | `2560` | `192`（`48×4`） | `2` / `0.015` | `144` / `144` | `2 ms` / `98304` | `0.00045` |
-| **Colab G4**（RTX PRO 6000 96G / 48 vCPU） | [`scene-l16-d512-pro6000.yaml`](../configs/models/scene-l16-d512-pro6000.yaml) | `[A-P] \| Q` · `512` · `8` 头（每头 64）· `[I-P]` | `448` / `896` | [`rloo-48x4-g4.yaml`](../configs/training/rloo-48x4-g4.yaml) | `4096` | `192`（`48×4`） | `2` / `0.015` | `192` / `192` | `2 ms` / `131072` | `0.00042` |
-| **RTX PRO 6000 96G**（9950X3D 旗舰） | [`scene-l16-d512-pro6000.yaml`](../configs/models/scene-l16-d512-pro6000.yaml) | `[A-P] \| Q` · `512` · `8` 头（每头 64）· `[I-P]` | `448` / `896` | [`rloo-64x4-pro6000.yaml`](../configs/training/rloo-64x4-pro6000.yaml) | `2560` | `256`（`64×4`） | `2` / `0.015` | `192` / `192` | `2 ms` / `131072` | `0.00040` |
+| 硬件档位 | 模型配置 | 架构（层 / 宽 / 头 / MoE 层） | MoE 宽（共享 / 专家） | 训练配置 | 轮数 | 每轮局数（组×局） | `ppoEpochs` | 并发 / 工作量上限 | 基础学习率 / Critic 倍率 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Colab G4 / H100 主力**（默认） | [`scene-l12-d384-v2.yaml`](../configs/models/scene-l12-d384-v2.yaml) | `[A-L] \| M` · `384` · `6` 头（每头 64）· 全 12 层 `[A-L]` | `384` / `640` | [`rloo-48x4-g4-v2.yaml`](../configs/training/rloo-48x4-g4-v2.yaml) | `4096` | `192`（`48×4`） | `1` | `192` / `131072` | `0.00055` / `2.5` |
+| **RTX PRO 6000 / H100 大宽版** | [`scene-l12-d512-v2.yaml`](../configs/models/scene-l12-d512-v2.yaml) | `[A-L] \| M` · `512` · `8` 头（每头 64）· 全 12 层 `[A-L]` | `384` / `896` | [`rloo-64x4-pro6000.yaml`](../configs/training/rloo-64x4-pro6000.yaml) | `2560` | `256`（`64×4`） | `1` | `192` / `131072` | `0.00060` / `2.5` |
 
-> **说明**：所有模型档位统一使用 `precision: bfloat16`、`noncombatMapDepth: 5`、`logitSoftcap: 15.0` 以及 4 层特权 3 头 Critic（`readoutLayers: 2`）。
+> **说明**：V2 架构统一使用 `precision: bfloat16`、全层角色 MoE（Actor 12 层 + Critic 4 层）、无偏置 SwiGLU FFN、每头 QK-Norm、双路离散/数值实体编码与实体 SwiGLU、`noncombatMapDepth: 5`、`logitSoftcap: 15.0` 以及 4 层特权 3 头 Critic（`readoutLayers: 1`）。
 
 ---
 
@@ -28,7 +25,7 @@
 
 | 任务 | 常用命令 | 说明 |
 | --- | --- | --- |
-| **新训** | `uv run autospire --gpu local train R1 --model configs/models/scene-l12-d384-5090.yaml --training configs/training/rloo-48x4-5090.yaml` | 启动新实验；拒绝覆盖已有检查点。加 `--debug-validation` 开启逐决策 logP 核对。 |
+| **新训** | `uv run autospire --gpu local train R1 --model configs/models/scene-l12-d384-v2.yaml --training configs/training/rloo-48x4-g4-v2.yaml` | 启动新实验；拒绝覆盖已有检查点。加 `--debug-validation` 开启逐决策 logP 核对。 |
 | **续训 / 延长轮数** | `uv run autospire --gpu local resume R1 --rounds 8192` | 复用已保存的 `model.json` / `training.json` 与最新完整检查点；`--rounds` 可拉长目标总轮数。 |
 | **Colab 远端训练** | `uv run --no-default-groups autospire --gpu G4,A100,L4 --max-retries 6 --request-timeout 60 train R1` | 按优先级抢占 Colab GPU；配置 `.env` 后自动同步 R2/S3。详见 [本机与 Colab 训练](colab.md)。 |
 | **独立评估** | `uv run autospire eval R1 --count 32 --greedy --ascension 0` | 读取最新完整检查点，默认评估全部训练角色（可重复 `--character Ironclad` 指定子集），结果写入独立输出目录，不修改检查点与课程状态。 |
@@ -61,30 +58,28 @@
 
 | 字段 | 默认值 / 示例 | 含义 |
 | --- | --- | --- |
-| `width` / `heads` | `256` / `8`（L4）；`512` / `8`（PRO 6000） | 公共场景 Transformer 特征宽度与注意力头数（推荐每头 64 维以匹配 Triton FlashAttention `BLOCK_D=64`）。 |
-| `sceneLayers` | `"[A-H] \| I"` | 竖线左侧为主干策略层，右侧为独立薄后继预测块；同字母共享权重，两侧不可复用同一字母。 |
-| `precision` | `bfloat16` | 场景主干与嵌入默认计算精度；RMSNorm、注意力累加、最终 logits、3 头软 BCE / $L_{\text{rel}}$、损失与 PCGrad 归约保持 FP32，主参数与优化器状态保持 FP32。 |
-| `characterExperts` | `layers` / `sharedWidth` / `expertWidth` / `characters` | 指定后半部分层将 FFN 拆分为共享分支（约 1/3）与按角色激活的并行专家分支（约 2/3）。 |
+| `width` / `heads` | `384` / `6`（主力）；`512` / `8`（大宽版） | 公共场景 Transformer 特征宽度与注意力头数（每头 64 维匹配 Triton SceneAttention `BLOCK_D=64`）。 |
+| `sceneLayers` | `"[A-L] \| M"` | 竖线左侧为主干策略层，右侧为独立薄后继预测块；同字母共享权重，两侧不可复用同一字母。 |
+| `precision` | `bfloat16` | 统一两层混合精度：FP32 状态/Loss/Head/RMSNorm + BF16 激活与矩阵计算。 |
+| `characterExperts` | `layers` / `sharedWidth` / `expertWidth` / `characters` | 指定角色 MoE 层及共享/专家 SwiGLU 宽度（V2 全 12 层 Actor 与 4 层 Critic 启用）。 |
 | `noncombatMapDepth` | `5` | 非战斗场景（商店/篝火/奖励/事件）保留的前方可达地图跳数；`0` 表示隐藏。 |
-| `sceneVisibility` | 可选块 | 覆盖战斗/非战斗隐藏段与冷池段（`combatHiddenSections`、`noncombatHiddenSections`、`combatColdSections`、`noncombatColdSections`）；默认非战斗将 `run_memory` 折入冷池。 |
 | `logitSoftcap` | `15.0`（默认关闭） | 设为正数 $C$ 后在 `log_softmax` 前施加 $C\tanh(z/C)$，采样与训练对称生效，防止策略过度尖锐。 |
-| `critic` | `layers: 4`、`readoutLayers: 2` | 特权 3 头条件 Boss 通关概率 Critic 深度与读出隐藏层数。 |
+| `critic` | `layers: 4`、`readoutLayers: 1` | 特权 3 头条件 Boss 通关概率 Critic 深度与 SwiGLU 读出块层数。 |
 
 ### 训练配置（`configs/training/base.yaml` 与 `rloo-*.yaml`）
 
 | 字段 | 默认值（`base.yaml`） | 含义 |
 | --- | --- | --- |
 | `rounds` / `groupsPerRound` / `groupSize` | `2560` / 按档位 / `4` | 总训练轮数、每轮同种子组数、每组局数。每组至少 2 局合格才参与局外 RLOO 更新。 |
-| `ppoEpochs` / `targetKl` | `1` / 关闭（大卡档位 `2` / `0.015`） | 每轮在同批数据上的重算 epoch 数与 KL 早停阈值。 |
-| `rolloutConcurrency` / `onlineMaximumInFlight` | 按档位（`128`–`192`） | Rust 原生采集并发局数与在线在途请求上限。 |
-| `rolloutBatchSize` / `rolloutBatchWaitMilliseconds` / `rolloutBatchWorkLimit` | `64` / `2`–`4 ms` / `65536`–`131072` | Actor 凑批目标宽度、队首等待上限与单批工作量上限。 |
+| `ppoEpochs` / `targetKl` | `1` / 关闭 | 每轮在同批数据上的重算 epoch 数与（多 epoch 时的）KL 早停阈值。 |
+| `rolloutConcurrency` / `rolloutBatchSize` / `rolloutBatchWorkLimit` | 按档位 / `64` / `65536`–`131072` | Rust 原生采集并发局数、Actor 凑批目标宽度与单批工作量上限。 |
 | `trainingMemoryBudgetMiB` | 省略（CUDA 取总显存 85% - 1024 MiB，CPU 取 `12288`） | 联合前反向的设备活跃显存规划上限，可由环境变量 `AUTOSPIRE_TRAINING_MEMORY_BUDGET_MIB` 覆盖。 |
 | `learningRate` / `learningRateSchedule` / `warmupUpdates` / `weightDecay` | 按档位 / `constant` / `32` / `0.01` | Moonlight Muon + 伴随 AdamW 基础学习率、WSD 调度策略、预热步数与解耦权重衰减。 |
-| `criticLearningRateMultiplier` / `maxGradNorm` / `criticMaxGradNorm` / `criticTrunkGradScale` | `2.0` / `3.0` / `1.5` / `0.5` | Critic 学习率倍率、主干/策略梯度裁剪上限、Critic 头独立裁剪上限，以及价值梯度回传主干的缩放系数。 |
-| `advantageNormFloor` / `combatEntropyWeight` / `betweenCombatEntropyWeight` | `0.02` / `0.0025` / `0.006` | 按阶段 RMS 优势归一化下限，以及战斗/局外分域精确熵正则权重。 |
-| `criticValueWeight` / `criticLambda` / `criticRelativeLossWeight` / `combatLambda` / `betaDecayProgress` / `floorAnnealThreshold` / `efficiencyPenalty` | `1.0` / `0.92` / `0.5` / `0.95` / `0.65` / `0.45` / `0.03` | 3 头软 BCE 价值权重、宏观步 GAE $\lambda$、组内相对损失 $L_{\text{rel}}$ 权重、战斗内 GAE $\lambda$、非战斗因果基线衰减进度、楼层退火阈值与步数效率惩罚；配合 `adaptiveEntropy` 自适应目标熵、`differenceAnnealStartRound/EndRound` 后继退火与课程 v2（`frontierPreviewFraction`、`ascensionGapWeight`）。 |
-| `differenceWeight` / `differenceGradCap` / `sceneEncoderEmaDecay` | `1.0` / `0.2` / `0.98` | 动作条件化后继预测损失权重（`0` 关闭）、主干出口非对称 PCGrad 截断上限与目标编码器 EMA 衰减率。 |
-| `rolloutCharacters` / `curriculum` / `evaluation` | 六角色 / `maxAscension: 10` / 每 `128` 轮 `64` 种子贪心 | 多角色轮转、按留出胜率逐级晋升进阶与角色自适应抽样配置。 |
+| `criticLearningRateMultiplier` / `maxGradNorm` / `criticMaxGradNorm` / `criticTrunkGradScale` | `2.0`（1ep `2.5`） / `3.0` / `1.5` / `0.5` | Critic 学习率倍率、主干/策略梯度裁剪上限、Critic 头独立裁剪上限，以及价值梯度回传主干的缩放系数。 |
+| `combatPolicyShare` / `adaptiveEntropy` | `0.65` / `{combatTarget: 0.42, betweenCombatTarget: 0.35}` | 战斗与局外策略损失占比，以及分阶段 SAC 风格目标熵对偶控制。 |
+| `criticLambda` / `combatLambda` / `betaTargetEv` | `0.985` / `0.95` / `0.45` | 宏观步 GAE $\lambda$、战斗内 GAE $\lambda$ 与按进度分桶 EV 驱动的非战斗因果基线退火目标。 |
+| `differenceGradCap` / `differenceMinColdStartRounds` / `differenceAnnealRounds` | `0.2` / `128` / `256` | 后继预测主干 PCGrad 截断上限（`0` 关闭；退火阶段直接线性退火至 `0`）、冷启动最小轮数与退火轮数。 |
+| `rolloutCharacters` / `curriculum` / `evaluation` | 六角色 / `maxAscension: 10`, `roleExplorationFraction: 0.25` / 每 `128` 轮 `256` 种子贪心 | 多角色轮转、按留出胜率逐级晋升进阶与角色自适应抽样配置。 |
 
 ---
 
@@ -93,7 +88,7 @@
 ### 检查点格式与校验（`autospire-checkpoint-v5`）
 
 - **发布时机**：第 0 轮初始化、周期性检查点（`--checkpoint-every-rounds`，默认每 `64` 轮）、S3 里程碑归档（`--checkpoint-archive-every-rounds`，默认每 `512` 轮，支持环境变量 `AUTOSPIRE_CHECKPOINT_ARCHIVE_EVERY_ROUNDS`，设为 `0` 关闭）、评估触发课程晋升、以及正常结束或 `Ctrl+C`（`SIGINT`，等待在途更新完成并以状态码 `130` 退出）时原子发布。本地 `checkpoints/` 仅保留最新一份完整的 `round-N/`；S3/R2 远端除滚动保留最近 2 份完整检查点外，永久保留所有完整的里程碑检查点（`round % 512 == 0`）。
-- **格式契约**：检查点格式为 `autospire-checkpoint-v5`。`checkpoint.json` 以明文记录模型结构、优化器类型、词表身份以及 `actClearRates` 和 `adaptiveEntropyState`。续训阶段仅做版本号校验（`format == "autospire-checkpoint-v5"`），不再对元数据做深层结构 diff；张量加载阶段由 `verify_checkpoint_tensors` 严格校验全局 `optimizer.step`、主权重、完整后继 EMA、AdamW 矩与局部步数、Muon 动量以及所有张量的形状、dtype 与数值有限性（且 AdamW 二阶矩非负）。
+- **格式契约**：检查点格式为 `autospire-checkpoint-v5`。`checkpoint.json` 以明文记录模型结构、优化器类型、词表身份（含嵌入 `symbols` / `moves`）以及 `actClearRates` 和 `adaptiveEntropyState`。续训阶段严格校验格式版本、模型配置一致性与词表兼容性（词表变更时必须具备嵌入式 `symbols` / `moves` 以执行重映射）；张量加载阶段由 `verify_checkpoint_tensors` 严格校验全局 `optimizer.step`、主权重、完整后继 EMA、AdamW 矩与局部步数、Muon 动量以及所有张量的形状、dtype 与数值有限性（且 AdamW 二阶矩非负）。
 - **评估断点续跑**：若评估中途失败或被中断，已完成的角色摘要会随 `evaluation_receipts` 写入清单；恢复后自动校验策略、轮次、角色、进阶、随机数实现与留出种子，仅补齐缺失角色后再推进课程状态。
 
 ### 三类存储参数的区别
@@ -113,5 +108,5 @@
 - **`rloo_group`**：记录同种子组的合格局数、胜场、平均楼层与进度得分（各幕 `幕次 × (楼层数 + 10 × Boss 胜场)` 之和除以 `191`）。整轮批处理与 CUDA Graph 命中情况查看 `metrics.json` 中的 `onlineRecipeBatching`。
 - **`credit_diagnostics`**：分别统计战斗与局外在归一化前的 `advantage_rms` 与 Critic 价值预测质量；`by_progress` 按决策前进度分桶统计，解释方差以整局真实 MC 目标 `clip(终局分数 - 当前进度, 0, 1)` 为基准。
 - **`critic_trunk_grad_cos` 与 `critic_trunk_grad_ratio`**：度量主干出口处缩放后的 Critic 梯度与策略梯度的余弦相似度及幅值比，用于判断价值回传是否干扰策略更新；裁剪前范数与裁剪系数分别见 `actor_gradient_norm` / `actor_gradient_clip_scale` 与 `critic_gradient_norm` / `critic_gradient_clip_scale`。
-- **`max_behavior_log_probability_error`**：开启 `train --debug-validation` 后，按训练批次重算每步动作的 logP 并与在线采样记录逐一核对，默认容差 `behaviorLogProbabilityTolerance: 0.005`，用于快速发现采样路径与训练路径的数值漂移。
+- **`max_behavior_log_probability_error`**：开启 `train --debug-validation` 后，按训练批次重算每步动作的 logP 并与在线采样记录逐一核对，默认内置容差 `0.005`，用于快速发现采样路径与训练路径的数值漂移。
 - **GPU 遥测（`summary.gpu` 与 `gpu-summary.json`）**：在 CUDA 环境下（Colab 或设置 `AUTOSPIRE_REVISION` 时默认开启），按设备 UUID 采样利用率、功耗与显存；`AUTOSPIRE_GPU_TELEMETRY=0` 可关闭，`=1` 强制要求监控可用。

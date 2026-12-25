@@ -7,8 +7,8 @@
 ## `g4-l16-d384-48x4-4096-20261223`
 
 - **硬件与存储**：Colab G4（`NVIDIA RTX PRO 6000 Blackwell 96GB`），检查点与在线面板统一托管于 `s3://autospire`。
-- **模型配置**：[`configs/models/scene-l16-d384-a100.yaml`](../configs/models/scene-l16-d384-a100.yaml)（`L16-D384`, `heads=6`, 后 8 层角色 MoE，4 层特权 HL-Gauss Critic，总参数 71.8M / 激活参数 42.2M）。
-- **训练配置**：[`configs/training/rloo-48x4-g4.yaml`](../configs/training/rloo-48x4-g4.yaml)（每轮 `48 × 4 = 192` 局并发，`ppoEpochs=2`，`targetKl=0.015`，`lr=4.2e-4` WSD 恒定学习率）。
+- **模型配置**：历史 V1 配置 `configs/models/scene-l16-d384-a100.yaml`（`L16-D384`, `heads=6`, 后 8 层角色 MoE，4 层特权 HL-Gauss Critic，总参数 71.8M / 激活参数 42.2M）。
+- **训练配置**：历史 V1 配置 `configs/training/rloo-48x4-g4.yaml`（每轮 `48 × 4 = 192` 局并发，`ppoEpochs=2`，`targetKl=0.015`，`lr=4.2e-4` WSD 恒定学习率）。
 
 ### Phase 1：Rounds 0 → 4,096（STS2 `v0.114.0`，v1.0.0 之前）
 
