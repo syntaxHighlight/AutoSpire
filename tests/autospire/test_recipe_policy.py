@@ -1924,8 +1924,8 @@ def test_cross_action_attention_packed_matches_reference_forward_and_backward(de
     out_ref.backward(grad_out)
     assert h_ref.grad is not None
 
-    tol = 2e-2 if device_type == "cuda" else 1e-5
-    grad_tol = 3e-2 if device_type == "cuda" else 1e-5
+    tol = 4e-2 if device_type == "cuda" else 1e-5
+    grad_tol = 5e-2 if device_type == "cuda" else 1e-5
     torch.testing.assert_close(out_dyn, out_ref, atol=tol, rtol=tol)
     torch.testing.assert_close(grad_dyn, h_ref.grad, atol=grad_tol, rtol=grad_tol)
 

@@ -225,7 +225,7 @@ def _check_mixed_graph_replay() -> None:
             if isinstance(block, TransformerLayer) and block.has_character_experts:
                 for j, name in enumerate(chars):
                     expert = block.character_experts[name]
-                    expert.feed_forward_out.bias[j] = 0.25
+                    expert.feed_forward_out.weight[j].fill_(0.25)
     policy.enable_frozen_cache()
 
     frames = [_make_decision(list(range(1, 5 + i)), table_size=32) for i in range(4)]

@@ -302,14 +302,13 @@ def test_training_residual_cuda_grouped_mm_parity(monkeypatch: pytest.MonkeyPatc
             for name in chars:
                 expert = block.character_experts[name]
                 expert.feed_forward_out.weight.normal_(std=0.1)
-                expert.feed_forward_out.bias.normal_(std=0.1)
     refresh_training_weights(stack)
 
     slices = (("B", 0, 12), ("A", 12, 28), ("C", 28, 40))
     x = torch.randn(48, 32, device=device, requires_grad=True)
     upstream = torch.randn(48, 32, device=device)
 
-    monkeypatch.delenv("AUTOSPIRE_LEARNER_GROUPED_MM", raising=False)
+    monkeypatch.setenv("AUTOSPIRE_LEARNER_GROUPED_MM", "0")
     monkeypatch.setenv("AUTOSPIRE_CUDA_GROUPED_MM", "1")
     stack_default = deepcopy(stack)
     refresh_training_weights(stack_default)
@@ -323,7 +322,7 @@ def test_training_residual_cuda_grouped_mm_parity(monkeypatch: pytest.MonkeyPatc
     if not _can_use_grouped_mm(device, torch.bfloat16):
         return
 
-    monkeypatch.setenv("AUTOSPIRE_LEARNER_GROUPED_MM", "1")
+    monkeypatch.delenv("AUTOSPIRE_LEARNER_GROUPED_MM", raising=False)
     stack_grouped = deepcopy(stack)
     refresh_training_weights(stack_grouped)
     x_grouped = x.detach().clone().requires_grad_()

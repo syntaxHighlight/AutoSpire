@@ -12,7 +12,7 @@ from torch import nn
 
 from autospire.config import ModelConfig, TrainingConfig, read_config
 from autospire.critic_inputs import CriticDrawOrder, CriticInputs
-from autospire.recipes import RecipeAction, RecipeOperand, RecipeRoutes, RecipeRows
+from autospire.recipes import RecipeRows
 from autospire.representation.scene_layout import SceneEncoding
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.critic import CriticHead
@@ -200,7 +200,7 @@ def test_cuda_qk_rms_norm_and_dual_embedding_bag_and_root_pairs_parity() -> None
     torch.testing.assert_close(out_static, out_prep, atol=2e-2, rtol=2e-2)
 
     # 3) _root_pairs non-saturating + signed log1p parity vs encode_action_routes
-    from autospire.representation.packing import pack_action_routes
+    from autospire.representation.recipe_steps import ActionRoutes, OperandRoutes
     from autospire.torch_model.action_head import encode_action_routes
 
     ctx = torch.randn(4, 64, device=device, dtype=torch.float32)
@@ -209,14 +209,10 @@ def test_cuda_qk_rms_norm_and_dual_embedding_bag_and_root_pairs_parity() -> None
     role_emb = nn.Embedding(4, 64).to(device)
     sc_w = torch.randn(64, device=device)
     pos_w = torch.randn(64, device=device)
-    routes = pack_action_routes(
-        (RecipeRoutes((
-            RecipeAction("play", 0, (RecipeOperand("src", "row", 2), RecipeOperand("amt", "scalar", 15))),
-            RecipeAction("end", 1, (RecipeOperand("amt", "scalar", -7),)),
-        )),),
-        operation_ids={"play": 0, "end": 1},
-        role_ids={"src": 0, "amt": 1},
-        key_starts=(0,), output_spans=((0, 4),), entity_offset=0,
+    routes = ActionRoutes(
+        operations=(0, 1),
+        row=OperandRoutes(owners=(0,), roles=(0,), values=(2,)),
+        scalar=OperandRoutes(owners=(0, 1), roles=(1, 1), values=(15, -7)),
     )
     eager_vecs = encode_action_routes(
         routes, device=device, width=64, operation_embeddings=op_emb, role_embeddings=role_emb,
