@@ -478,6 +478,7 @@ def test_all_four_hardware_targeted_model_and_training_configs_parse() -> None:
     expected_models = [
         "scene-l8-d256-l4.yaml",
         "scene-l12-d384-5090.yaml",
+        "scene-l12-d512-v2.yaml",
         "scene-l16-d384-a100.yaml",
         "scene-l16-d512-pro6000.yaml",
     ]
@@ -486,6 +487,7 @@ def test_all_four_hardware_targeted_model_and_training_configs_parse() -> None:
         "rloo-32x4-l4.yaml",
         "rloo-48x4-5090.yaml",
         "rloo-48x4-g4.yaml",
+        "rloo-48x4-g4-v2.yaml",
         "rloo-64x4-pro6000.yaml",
     ]
     assert sorted(p.name for p in (_CONFIGS / "models").glob("*.yaml")) == sorted(expected_models)

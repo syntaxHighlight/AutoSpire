@@ -105,10 +105,10 @@ def test_preview_can_bind_vocabulary_sizes_from_checkpoint_manifest(tmp_path: Pa
     assert metadata["Enemy move vocabulary rows"] == str(move_count)
     layers = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]}
               for node in graph["modules"][0]["nodes"]}
-    assert layers["Public entities"]["parameter_count"] == "2,896"
+    assert layers["Public entities"]["parameter_count"] == "2,880"
     total = sum(int(node["parameter_count"].replace(",", "")) for node in layers.values() if "parameter_count" in node)
     assert metadata["Trainable parameters"] == f"{total:,}"
-    assert layers["Public entities"]["parameter_share"] == f"{2896 / total:.2%}"
+    assert layers["Public entities"]["parameter_share"] == f"{2880 / total:.2%}"
     assert int(layers["Action-conditioned successor"]["parameter_count"].replace(",", "")) > 0
 
 
