@@ -36,6 +36,7 @@ pub(crate) unsafe fn settle_native_step(
     before_layout: &Layout,
     depth: usize,
     command_ordinal: usize,
+    need_successor: bool,
 ) -> Result<SettledNative, String> {
     if command_ordinal >= before.frame.operations.len() {
         return Err("Invalid native action".into());
@@ -44,60 +45,80 @@ pub(crate) unsafe fn settle_native_step(
     let after_layout = CompiledLayout::root(&after.frame, &after.scene_policy, depth)?
         .publish(after)
         .ok_or("Native frame budget exceeded by after_scene allocation")?;
-    let published_after_layout = &after_layout.layout;
-    let after_row_count = published_after_layout.positions.len();
+    let tokens = before_layout
+        .retained
+        .as_ref()
+        .map_or(before_layout.positions.len(), Vec::len)
+        + before_layout.graph.cold_groups.len() * before_layout.cold_pool_slots;
+    let mut settled = SettledNative {
+        after_layout,
+        visible_before_rows: Vec::new(),
+        visible_target_rows: Vec::new(),
+        visible_removed_rows: Vec::new(),
+        target_encoding: None,
+        target_csr_ptr: 0,
+        target_csr_len: 0,
+        target_csr_count: 0,
+        target_csr_full: false,
+        planning: PlanningCounts {
+            public_rows: (tokens + 1) as u32,
+            roots: before.frame.operations.len() as u32,
+            successor_suffix_rows: 0,
+            successor_readout_rows: 0,
+        },
+    };
+    // Continuity evidence lives on the publication independently of supervision.
+    if !need_successor {
+        return Ok(settled);
+    }
 
     // 2. Filter visible target & removed rows.
+    let published_after_layout = &settled.after_layout.layout;
     let b_full = before_layout.retained.is_none();
     let a_full = published_after_layout.retained.is_none();
     let b_pos = &before_layout.positions;
     let a_pos = &published_after_layout.positions;
-    let mut visible_before_rows = Vec::with_capacity(after.pairs.len());
-    let mut visible_target_rows = Vec::with_capacity(after.pairs.len());
+    settled.visible_before_rows.reserve(after.pairs.len());
+    settled.visible_target_rows.reserve(after.pairs.len());
     for &[b_row, t_row] in &after.pairs {
         let b_idx = b_row as usize;
         let t_idx = t_row as usize;
         if (b_full || b_pos[b_idx] >= 0) && (a_full || a_pos[t_idx] >= 0) {
-            visible_before_rows.push(i64::from(b_row));
-            visible_target_rows.push(i64::from(t_row));
+            settled.visible_before_rows.push(i64::from(b_row));
+            settled.visible_target_rows.push(i64::from(t_row));
         }
     }
-    let mut visible_removed_rows = Vec::with_capacity(after.removed.len());
+    settled.visible_removed_rows.reserve(after.removed.len());
     for &r_row in &after.removed {
         if b_full || b_pos[r_row as usize] >= 0 {
-            visible_removed_rows.push(i64::from(r_row));
+            settled.visible_removed_rows.push(i64::from(r_row));
         }
     }
 
     // 3. Target encoding + target_recipes CSR (only when visible targets exist).
-    let mut target_encoding = None;
-    let mut target_csr_ptr = 0usize;
-    let mut target_csr_len = 0usize;
-    let mut target_csr_count = 0usize;
-    let mut target_csr_full = false;
-    if !visible_target_rows.is_empty() {
-        let target_enc = published_after_layout.target(&visible_target_rows);
+    if !settled.visible_target_rows.is_empty() {
+        let target_enc = published_after_layout.target(&settled.visible_target_rows);
 
         if let Some(inputs) = &target_enc.inputs {
             let selected = select_indices(&after.frame.rows, inputs)
                 .ok_or_else(|| "Target recipe row index out of range".to_string())?;
-            target_csr_count = inputs.len();
+            settled.target_csr_count = inputs.len();
             let (p, l) = retain_csr(after, selected)
                 .ok_or("Native frame budget exceeded by target CSR allocation")?;
-            target_csr_ptr = p;
-            target_csr_len = l;
+            settled.target_csr_ptr = p;
+            settled.target_csr_len = l;
         } else {
-            target_csr_full = true;
+            settled.target_csr_full = true;
         }
 
         let published_target = CompiledEncoding::from_encoding(
             &target_enc,
             &published_after_layout.fold_ids,
-            after_row_count,
+            a_pos.len(),
         )
         .publish(after)
         .ok_or("Native frame budget exceeded by target_encoding allocation")?;
-        target_encoding = Some(published_target);
+        settled.target_encoding = Some(published_target);
     }
 
     // 4. Count non-preview operands directly from before.frame.operands.
@@ -115,29 +136,8 @@ pub(crate) unsafe fn settle_native_step(
         }
     }
 
-    // 5. Capture public planning counts. Private Critic counts join at round planning.
-    let tokens = before_layout
-        .retained
-        .as_ref()
-        .map_or(b_pos.len(), Vec::len)
-        + before_layout.graph.cold_groups.len() * before_layout.cold_pool_slots;
-    let planning = PlanningCounts {
-        public_rows: (tokens + 1) as u32,
-        roots: before.frame.operations.len() as u32,
-        successor_suffix_rows: (1 + non_preview_operands) as u32,
-        successor_readout_rows: (visible_before_rows.len() + visible_removed_rows.len()) as u32,
-    };
-
-    Ok(SettledNative {
-        after_layout,
-        visible_before_rows,
-        visible_target_rows,
-        visible_removed_rows,
-        target_encoding,
-        target_csr_ptr,
-        target_csr_len,
-        target_csr_count,
-        target_csr_full,
-        planning,
-    })
+    settled.planning.successor_suffix_rows = (1 + non_preview_operands) as u32;
+    settled.planning.successor_readout_rows =
+        (settled.visible_before_rows.len() + settled.visible_removed_rows.len()) as u32;
+    Ok(settled)
 }

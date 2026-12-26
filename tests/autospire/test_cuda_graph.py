@@ -28,6 +28,38 @@ def _make_decision(entities: list[int], action_count: int = 2, *, table_size: in
     return native_decision("decision", [[e] for e in entities], actions=tuple(actions))
 
 
+def test_summary_graph_transfers_only_ordinals_and_releases_slab() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from autospire.torch_model.actor_graph import ActorGraphs
+
+    cache = {}
+    graphs = ActorGraphs(SimpleNamespace(scene=SimpleNamespace(_cuda_graphs=cache), _actor_order=[]))
+    draws = torch.tensor([[2.0, 0.0, 1.0, 0.0], [-0.7, 0.0, -1.2, 0.0]])
+    cache[graphs._graph_key(4)] = SimpleNamespace(inputs=Mock(), graph=Mock(), outputs=(draws, None))
+    host = SimpleNamespace(inputs=Mock(), results=torch.full_like(draws, 99), done=Mock(), busy=True)
+    plan = SimpleNamespace(batch=4, host=host)
+    flight = graphs.launch_native(plan, [1, 2, 3], [3, 4, 5], None, read_logps=False)
+    assert flight is not None and graphs.finish_native(flight) == ([2, 0, 1], None)
+    assert host.results[1].tolist() == [99] * 4 and not host.busy
+    host.busy = True
+    flight = graphs.launch_native(plan, [1, 2, 3], [3, 4, 5], None)
+    assert flight is not None and graphs.finish_native(flight) == ([2, 0, 1], draws[1, :3].tolist())
+    assert not host.busy
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_static_sampler_marks_invalid_draws_before_ordinal_only_readback() -> None:
+    from kernels._triton_actor import static_log_softmax_sample
+
+    scores = torch.tensor([float("inf"), 1.0] * 2 + [1.0, 2.0], device="cuda")
+    draws = torch.tensor([-1.0, 0.5, -1.0], device="cuda")
+    starts = torch.tensor([0, 2, 4, 6], dtype=torch.int32, device="cuda")
+    ordinals, _ = static_log_softmax_sample(scores, draws, starts)
+    assert ordinals.tolist() == [-1, -1, 1]
+
+
 @pytest.mark.parametrize("order", [(1,), (3, 0), (2, 1, 3), (2, 3, 0, 1)])
 def test_pack_static_grouped_slices_padding_and_permutation(order: tuple[int, ...]) -> None:
     char_index = {str(i): i for i in range(4)}

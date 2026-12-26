@@ -142,6 +142,7 @@ def _install_stub_collector(
     checkpoints: Path,
     critic_move_id: Callable[[], str] = lambda: "f" * 64,
     expected_debug_validation: bool = False,
+    expected_successor: bool | None = None,
     qualified_groups: Collection[int] = frozenset({1}),
     no_update_rounds: Collection[int] = frozenset(),
     before_group: Callable[[int, int, GroupPlan], Awaitable[None]] | None = None,
@@ -194,10 +195,12 @@ def _install_stub_collector(
             rollout_concurrency: int | None = None, debug_validation: bool = False,
             on_slot_finished: Callable[[int], None] | None = None,
             write_summary: Callable[[Path, JSONObject], None] = recipe_collection.write_json,
-            opening_priority: object = None,
+            opening_priority: object = None, need_successor: bool,
         ) -> RecipeRoundResult:
             assert rollout_concurrency is not None
             assert debug_validation == expected_debug_validation
+            if expected_successor is not None:
+                assert need_successor is expected_successor
             assert self._collect_critic_inputs
             results: list[RecipeGroupResult] = []
             completed = 0
@@ -374,6 +377,7 @@ def test_online_training_commits_qualified_round_and_runs_evaluation(
     data = read_config(report)
     batching = json_object(data["onlineRecipeBatching"], "round batching")
     assert batching["native_pool_cumulative"] == {"jobs": 4}
+    assert 0 <= data["summary"]["qualification_seconds"] <= data["captureAndQualificationWallSeconds"]
     groups = _events_of_type(journal, "rloo_group")
     assert len(groups) == 2 and all("batching" not in group for group in groups)
     row = json_object(data["summary"], "RLOO update")
@@ -386,6 +390,37 @@ def test_online_training_commits_qualified_round_and_runs_evaluation(
     assert summary["nonzero_advantage_fraction"] == 1.0
 
 
+def test_lagged_capture_keeps_successors_until_annealing_is_known_to_be_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.training import online
+
+    model, training, _ = _write_configs(
+        tmp_path, _base_fields(rounds=3, differenceMinColdStartRounds=1, differenceAnnealRounds=1),
+    )
+    experiment = tmp_path / "anneal"
+    _install_stub_collector(monkeypatch, checkpoints=experiment / "checkpoints")
+    collect = recipe_collection.RecipeCollector.collect_recipe_round
+    committed = online._committed_state
+    requested = []
+
+    async def record(self, *args, **kwargs):
+        requested.append(kwargs["need_successor"])
+        return await collect(self, *args, **kwargs)
+
+    def trigger(*args, **kwargs):
+        state = committed(*args, **kwargs)
+        return replace(state, adaptive_schedules=replace(state.adaptive_schedules, diff_anneal_triggered_round=1))
+
+    monkeypatch.setattr(recipe_collection.RecipeCollector, "collect_recipe_round", record)
+    monkeypatch.setattr(online, "_committed_state", trigger)
+    events = []
+    asyncio.run(online.train_online(model, training, experiment, emit=events.append))
+    assert requested == [True, True, False]
+    updates = _events_of_type(events, "rloo_round_committed")
+    assert [event["summary"]["difference_decision_count"] for event in updates] == [4, 0, 0]
+
+
 def test_online_training_commits_auxiliary_only_round_and_rejects_ineligible_round(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -395,7 +430,7 @@ def test_online_training_commits_auxiliary_only_round_and_rejects_ineligible_rou
     aux_dir.mkdir()
     model_path, training_path, _ = _write_configs(aux_dir, _base_fields(differenceGradCap=0.2))
     aux_experiment = aux_dir / "experiment"
-    _install_stub_collector(monkeypatch, checkpoints=aux_experiment / "checkpoints", qualified_groups=set())
+    _install_stub_collector(monkeypatch, checkpoints=aux_experiment / "checkpoints", qualified_groups=set(), expected_successor=True)
     aux_events: list[JSONValue] = []
     asyncio.run(train_online(model_path, training_path, aux_experiment, emit=aux_events.append))
 
@@ -415,7 +450,7 @@ def test_online_training_commits_auxiliary_only_round_and_rejects_ineligible_rou
     ineligible_dir.mkdir()
     model_path, training_path, _ = _write_configs(ineligible_dir, _base_fields(differenceGradCap=0.0))
     ineligible_experiment = ineligible_dir / "experiment"
-    _install_stub_collector(monkeypatch, checkpoints=ineligible_experiment / "checkpoints", qualified_groups=set())
+    _install_stub_collector(monkeypatch, checkpoints=ineligible_experiment / "checkpoints", qualified_groups=set(), expected_successor=False)
     ineligible_events: list[JSONValue] = []
     with pytest.raises(ValueError, match="No eligible RLOO group or usable successor targets"):
         asyncio.run(train_online(model_path, training_path, ineligible_experiment, emit=ineligible_events.append))

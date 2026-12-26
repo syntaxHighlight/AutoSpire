@@ -347,6 +347,11 @@ async def train_configured_online(
                     opening_priority = (
                         behavior.curriculum.frontier_mean_decisions() if curriculum_enabled else opening_length_ema
                     )
+                    # The cap can only anneal down. A lagging Actor may collect one extra round of
+                    # targets, but never drops a target the Learner could enable at commit.
+                    plan_options = _round_options(
+                        round_index, options, behavior.adaptive_entropy, behavior.adaptive_schedules,
+                    )
                     collection = await collector.collect_recipe_round(
                         round_plans, vocabulary=vocabulary, write_summary=write_evidence,
                         decision_budget=decision_budget, policy_id=behavior_id,
@@ -355,7 +360,7 @@ async def train_configured_online(
                             "type": "rloo_rollout_progress", "round": round_index,
                             "completed_runs": completed, "planned_runs": planned_runs,
                         }),
-                        opening_priority=opening_priority,
+                        opening_priority=opening_priority, need_successor=plan_options.difference_enabled,
                     )
                     if not curriculum_enabled:
                         _update_opening_length_ema(opening_length_ema, collection.groups, round_plans, decision_budget)
@@ -371,7 +376,7 @@ async def train_configured_online(
                     batch_stats["native_pool_cumulative"] = collection.native_stats
                     return _CaptureOutput(
                         round_index, behavior, attempt, capture_start, perf_counter(),
-                        batch_stats, capture_compile, collection.groups, round_plans, slot_visible,
+                        batch_stats, capture_compile, collection.groups, round_plans, plan_options, slot_visible,
                         owner_tag_perm=captured_perm,
                     )
 
@@ -391,9 +396,7 @@ async def train_configured_online(
                             floor_anneal_threshold=options.floor_anneal_threshold,
                             efficiency_penalty=options.efficiency_penalty,
                         )
-                        plan_opts = _round_options(
-                            raw.round_index, options, raw.behavior.adaptive_entropy, raw.behavior.adaptive_schedules,
-                        )
+                        plan_opts = raw.plan_options
                         precomputed: object | None = None
                         if groups or (plan_opts.difference_enabled and auxiliary):
                             precomputed = prepare_round_work(
@@ -413,8 +416,10 @@ async def train_configured_online(
                     )
                     for event in events_buffer:
                         emit(event)
+                    ready = perf_counter()
+                    summary["qualification_seconds"] = ready - raw.ready
                     return _OnlineBatch(
-                        raw.behavior.version, raw.attempt, raw.started, raw.ready,
+                        raw.behavior.version, raw.attempt, raw.started, ready,
                         summary, raw.batching, raw.scene_compile, groups, auxiliary, sources,
                         observations, act_clear_obs, raw.visible_round, precomputed=precomputed,
                         planned_difference_enabled=planned_difference_enabled,
@@ -545,8 +550,8 @@ async def train_configured_online(
                             await install(training_state, perm_round=round_index)
                             actor_behavior = training_state
                         slot_visible = visible_slots[round_index % 2]
-                        raw = await capture_rollouts(round_index, actor_behavior, slot_visible)
-                        batch = await finalize_capture(raw)
+                        # Do not retain the raw trajectory owners until the next capture finishes.
+                        batch = await finalize_capture(await capture_rollouts(round_index, actor_behavior, slot_visible))
                         await drain_commit()
                         if collect_between_rounds and round_index < rounds and round_index % _GC_INTERVAL == 0:
                             await drain_releasing()

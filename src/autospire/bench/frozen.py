@@ -165,8 +165,9 @@ class ProbeActor(RecipeActor):
         self,
         batch_obj: Any,
         scene_depth: int,
-    ) -> tuple[list[int], list[float]]:
-        result = super()._sample_native_eager(batch_obj, scene_depth)
+        read_logps: bool = True,
+    ) -> tuple[list[int], list[float] | None]:
+        result = super()._sample_native_eager(batch_obj, scene_depth, read_logps)
         self._record_native_samples(batch_obj, scene_depth)
         return result
 
@@ -180,6 +181,7 @@ class ProbeActor(RecipeActor):
         work_limit: int | None = None,
         wait_ms: int | None = None,
         scene_depth: int = 0,
+        read_logps: bool = True,
     ) -> None:
         actor = self
 
@@ -199,7 +201,9 @@ class ProbeActor(RecipeActor):
                         actor._record_native_samples(batch, scene_depth)
                 return batch, ended, done
 
-            def submit_batch(self, slots: Sequence[int], ordinals: Sequence[int], logps: Sequence[float], errors: Any = None) -> None:
+            def submit_batch(
+                self, slots: Sequence[int], ordinals: Sequence[int], logps: Sequence[float] | None, errors: Any = None,
+            ) -> None:
                 engine.submit_batch(slots, ordinals, logps, errors)
                 count = len(slots)
                 if count:
@@ -216,6 +220,7 @@ class ProbeActor(RecipeActor):
             work_limit=work_limit,
             wait_ms=wait_ms,
             scene_depth=scene_depth,
+            read_logps=read_logps,
         )
 
     @torch.inference_mode()

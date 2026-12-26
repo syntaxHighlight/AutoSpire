@@ -31,6 +31,8 @@ pub struct Job {
     pub(super) trajectory: *mut super::trajectory::Trajectory,
     pub(super) logp: f64,
     pub(super) inline_scene: bool,
+    pub(super) record_steps: bool,
+    pub(super) need_successor: bool,
     pub(super) skip_nonterminal_settle: bool,
     pub(super) scene_depth: usize,
     pub(super) before_layout: *const super::scene::Layout,
@@ -204,15 +206,19 @@ impl Job {
                 self.out,
             )
         };
-        if ok {
-            frame_guard.1 = true;
-        }
         // The entire round may be pinned until the learner runs. Bound a
         // temporary wait so permanent overcommit cannot deadlock the round.
         let wait = Duration::from_millis(self.timeout_ms.min(1000));
         let mut ok = ok && (*self.out).charge(budget, &*self.cancel, wait);
+        // A rejected charge has already released the raw Arc.
+        frame_guard.1 = ok;
         if ok && self.inline_scene {
-            let scene_res: Result<(), String> = if self.before.is_null() {
+            // Without a trajectory only a live actor decision needs a layout.
+            let scene_res: Result<(), String> = if !self.record_steps
+                && (self.skip_nonterminal_settle || (*self.out).outcome != 0)
+            {
+                Ok(())
+            } else if self.before.is_null() || !self.record_steps {
                 if !self.out_opening.is_null() {
                     let after = &*(*self.out).owner;
                     super::scene::CompiledLayout::root(&after.frame, &after.scene_policy, self.scene_depth)
@@ -236,6 +242,7 @@ impl Job {
                     &*self.before_layout,
                     self.scene_depth,
                     self.route,
+                    self.need_successor,
                 )
                 .map(|settled| {
                     *self.out_settled = Some(Box::new(settled));
@@ -631,6 +638,8 @@ mod tests {
                 trajectory: std::ptr::null_mut(),
                 logp: 0.0,
                 inline_scene: false,
+                record_steps: true,
+                need_successor: true,
                 skip_nonterminal_settle: false,
                 scene_depth: 0,
                 before_layout: std::ptr::null(),

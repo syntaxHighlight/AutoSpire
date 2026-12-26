@@ -244,6 +244,7 @@ class InFlight:
     entry: _Captured
     items: Sequence[PreparedRecipeDecision] = ()
     count: int = 0
+    read_logps: bool = True
 
 
 # Keep the normal map budget at 64 roots. The last bucket is allocated
@@ -493,6 +494,7 @@ class ActorGraphs:
     @torch.inference_mode()
     def _replay_plan(
         self, plan: StaticRoot, on_visible: Callable[[torch.Tensor], None] | None,
+        *, read_logps: bool = True,
     ) -> _Captured | None:
         model = self.model
         cache = model.scene._cuda_graphs
@@ -516,7 +518,11 @@ class ActorGraphs:
             draws, visible = entry.outputs
             if on_visible is not None:
                 on_visible(visible)
-            host.results.copy_(draws, non_blocking=True)
+            if read_logps:
+                host.results.copy_(draws, non_blocking=True)
+            else:
+                # The sampler marks invalid probabilities with a negative ordinal.
+                host.results[0].copy_(draws[0], non_blocking=True)
             host.done.record()
         except BaseException:
             self._release_host(host)
@@ -553,18 +559,22 @@ class ActorGraphs:
     @torch.inference_mode()
     def launch_native(
         self, plan: StaticRoot, visible_keys: Sequence[int], token_counts: Sequence[int],
-        visible_round: VisibleRound | None,
+        visible_round: VisibleRound | None, read_logps: bool = True,
     ) -> InFlight | None:
         on_visible = (
             None if visible_round is None
             else lambda visible: visible_round.append_keys(visible_keys, token_counts, visible)
         )
-        entry = self._replay_plan(plan, on_visible)
-        return None if entry is None else InFlight(host=plan.host, entry=entry, count=len(visible_keys))
+        entry = self._replay_plan(plan, on_visible, read_logps=read_logps)
+        return None if entry is None else InFlight(
+            host=plan.host, entry=entry, count=len(visible_keys), read_logps=read_logps,
+        )
 
-    def finish_native(self, in_flight: InFlight) -> tuple[list[int], list[float]]:
+    def finish_native(self, in_flight: InFlight) -> tuple[list[int], list[float] | None]:
         try:
             in_flight.host.done.synchronize()
+            if not in_flight.read_logps:
+                return [int(o) for o in in_flight.host.results[0, :in_flight.count].tolist()], None
             ordinals, logps = in_flight.host.results[:, :in_flight.count].tolist()
             return [int(o) for o in ordinals], [float(lp) for lp in logps]
         finally:

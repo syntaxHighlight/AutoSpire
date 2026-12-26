@@ -6,6 +6,8 @@
 
 按轮汇总采集和更新耗时、真实终局数及提交的策略决策数。整体吞吐用提交决策数之和除以 `commit_interval_seconds` 之和。`autospire bench online` 在 `benchmark.json` 中提供整局验证统计、Actor 批宽和可见行复用情况。跨实验对照时可用 `--fixed-openings` 固定角色轮转。
 
+`captureAndQualificationWallSeconds` 与 `summary.capture_seconds` 覆盖从采集开始到整轮就绪的墙钟时间，包含主机汇总与分批规划。末段的 `summary.qualification_seconds` 已计入总时间。采集下一轮时 Learner 可以同时更新上一轮。
+
 CUDA 的提交事件用 `round_peak_device_active_bytes` 和 `peak_device_active_bytes` 分别记录本轮和进程的显存分配峰值。CPU 上这两个字段为 0。
 
 单算子性能对照使用 `tests/kernels/` 中的真实分段形状测前向及反向。速度结论须区分局部算子耗时与端到端实局整轮吞吐。 [关键问题与教训](lessons-learned.md)

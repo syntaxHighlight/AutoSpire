@@ -318,8 +318,12 @@ def _static_log_softmax_sample(
     lse = best_val + tl.log(sum_exp.to(tl.float32))
 
     if u_f32 < -0.5:
-        tl.store(Ordinals + row, best_idx)
-        tl.store(Selected + row, best_val - lse)
+        # Summary-only replays transfer only ordinals. Never let a non-finite
+        # or positive logp produce a valid action in that mode.
+        greedy_logp = best_val - lse
+        valid = (greedy_logp > -float("inf")) & (greedy_logp <= 0.0)
+        tl.store(Ordinals + row, tl.where(valid, best_idx, -1))
+        tl.store(Selected + row, greedy_logp)
         return
 
     u64 = u_f32.to(tl.float64)
@@ -340,7 +344,8 @@ def _static_log_softmax_sample(
 
     index = tl.minimum(count, seg_len - 1)
     sel_logp = tl.load(Scores + start + index) - lse
-    tl.store(Ordinals + row, index)
+    valid = (sel_logp > -float("inf")) & (sel_logp <= 0.0)
+    tl.store(Ordinals + row, tl.where(valid, index, -1))
     tl.store(Selected + row, sel_logp)
 
 

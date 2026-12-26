@@ -773,9 +773,10 @@ class RecipeActor:
         plan: StaticRoot,
         visible_keys: Sequence[int],
         token_counts: Sequence[int],
+        read_logps: bool,
     ) -> InFlight | None:
         assert self.graphs is not None
-        flight = self.graphs.launch_native(plan, visible_keys, token_counts, self.visible_round)
+        flight = self.graphs.launch_native(plan, visible_keys, token_counts, self.visible_round, read_logps)
         if flight is not None:
             # The host cu_seqlens tail includes summaries. Read it before finish releases the slab.
             rows = int(plan.host.views[7][-1])
@@ -789,7 +790,8 @@ class RecipeActor:
         self,
         batch_obj: Any,
         scene_depth: int,
-    ) -> tuple[list[int], list[float]]:
+        read_logps: bool = True,
+    ) -> tuple[list[int], list[float] | None]:
         from autospire.engine.rollout import BorrowedFrame, scene_layout_from_native
 
         started = perf_counter()
@@ -830,6 +832,9 @@ class RecipeActor:
         ordinals_arr, root_logps = self.model.sample_roots_arrays(
             decisions, draw_keys_list, prepared=packed.sampling, greedy=self._greedy,
         )
+        if not read_logps:
+            valid = (root_logps > -torch.inf) & (root_logps <= 0)
+            return torch.where(valid, ordinals_arr, -1).to(torch.int32).cpu().tolist(), None
         if ordinals_arr.is_cuda and packed.sampling.width <= 2**24:
             ordinal_values, logp_values = torch.stack((ordinals_arr.float(), root_logps)).cpu().tolist()
         else:
@@ -848,6 +853,7 @@ class RecipeActor:
         work_limit: int | None = None,
         wait_ms: int | None = None,
         scene_depth: int = 0,
+        read_logps: bool = True,
     ) -> None:
         """Pull Rust PyActorBatches, run GPU/CPU inference with 2-deep CUDA overlap, and submit_batch directly."""
         eff_max_width = self._width if max_width is None else max_width
@@ -868,7 +874,7 @@ class RecipeActor:
                 self._native_wait += waited
             return result
 
-        def submit_batch(slots: list[int], draws: tuple[list[int], list[float]], *, eager: bool) -> None:
+        def submit_batch(slots: list[int], draws: tuple[list[int], list[float] | None], *, eager: bool) -> None:
             _, elapsed = _timed(engine.submit_batch, slots, *draws, None)
             with self._lock:
                 self._native_submit += elapsed
@@ -878,7 +884,7 @@ class RecipeActor:
                     self._resident_eager_batches += 1
 
         def run_eager(slots: list[int], batch: Any) -> None:
-            future = self._executor.submit(_timed, self._sample_native_eager, batch, scene_depth)
+            future = self._executor.submit(_timed, self._sample_native_eager, batch, scene_depth, read_logps)
             submit_batch(slots, resolve(future), eager=True)
 
         def finish(slots: list[int], flight: InFlight, *, submit: bool) -> None:
@@ -939,6 +945,7 @@ class RecipeActor:
                                 plan,
                                 v_keys,
                                 t_counts,
+                                read_logps,
                             )
 
                         if prev_flight is None:

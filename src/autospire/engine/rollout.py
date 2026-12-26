@@ -206,6 +206,7 @@ class NativeRollout:
         retries: int = 1,
         capacity: int,
         scene_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
+        need_successor: bool = True,
     ) -> NativeRollout:
         self = cls.__new__(cls)
         self.number = next(_rounds)
@@ -248,6 +249,7 @@ class NativeRollout:
                 retries,
                 privileged,
                 scene_depth,
+                need_successor,
             )
         except RuntimeError as exc:
             raise EngineError(str(exc)) from exc
@@ -284,7 +286,7 @@ class NativeRollout:
         self,
         slots: Sequence[int],
         ordinals: Sequence[int],
-        logps: Sequence[float],
+        logps: Sequence[float] | None,
         errors: Sequence[str | None] | None = None,
     ) -> None:
         err_list: list[str | None] = (
@@ -301,7 +303,7 @@ class NativeRollout:
                 self._raw.submit_batch(
                     [int(s) for s in slots],
                     [int(o) for o in ordinals],
-                    [float(lp) for lp in logps],
+                    None if logps is None else [float(lp) for lp in logps],
                     err_list,
                 )
             except RuntimeError as exc:

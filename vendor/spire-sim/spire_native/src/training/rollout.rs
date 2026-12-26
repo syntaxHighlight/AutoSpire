@@ -72,7 +72,7 @@ pub struct BatchedStart {
     pub group_slot: usize,
     pub policy_seed: u64,
     pub record_steps: bool,
-    pub audit: bool,
+    pub need_successor: bool,
 }
 
 #[allow(dead_code)]
@@ -137,8 +137,6 @@ pub struct NativeActorBatchItem {
     pub layout: Arc<CompiledLayout>,
     pub settled: Option<Arc<SettledNative>>,
     pub prev_action_ordinal: usize,
-    pub prev_frame: Option<Arc<Published>>,
-    pub prev_layout: Option<Arc<CompiledLayout>>,
 }
 
 #[allow(dead_code)]
@@ -209,8 +207,8 @@ pub struct Stats {
     pub(crate) peak_frame_bytes: usize,
 }
 
-// All views, including stale roots held by async consumers after a retry,
-// borrow from this one owner. A retired round can't hold simulator handles.
+// Recorded paths keep borrowed frames alive, including stale roots after a retry.
+// Summary-only slots instead lend the current publication directly to each batch.
 #[derive(Default)]
 struct RoundArena {
     // Give each path a stable allocation: the learner may read a terminal
@@ -303,6 +301,7 @@ struct Slot {
     group_slot: usize,
     policy_seed: u64,
     record_steps: bool,
+    need_successor: bool,
     floors: [u32; 3],
     bosses: [u32; 3],
     battles: u32,
@@ -321,8 +320,6 @@ struct Slot {
     current_layout: Option<Arc<CompiledLayout>>,
     last_settled: Option<Arc<SettledNative>>,
     current_frame: Option<(Arc<Published>, View)>,
-    prev_frame: Option<Arc<Published>>,
-    prev_layout: Option<Arc<CompiledLayout>>,
     ready_at: Option<Instant>,
 }
 
@@ -354,8 +351,6 @@ impl Slot {
         self.current_layout = None;
         self.last_settled = None;
         self.current_frame = None;
-        self.prev_frame = None;
-        self.prev_layout = None;
         self.ready_at = None;
     }
 
@@ -385,6 +380,8 @@ impl Slot {
             trajectory: ptr::null_mut(),
             logp: f.logp,
             inline_scene,
+            record_steps: self.record_steps,
+            need_successor: self.need_successor,
             skip_nonterminal_settle,
             scene_depth: cfg.scene_depth,
             before_layout: f.before_layout,
@@ -449,15 +446,22 @@ impl Slot {
         batched: bool,
     ) -> Result<(), String> {
         let f = &mut self.flight;
-        // The successful pool completion owns one raw Arc. Transfer ownership
-        // to the trajectory before lending out any copy of the View.
+        // The successful pool completion transfers one raw Arc to the slot.
         let next = unsafe { f.out.assume_init_read() };
         stats.steps += next.native_steps;
         stats.forced += next.forced_steps;
         let publication = unsafe { Arc::from_raw(next.owner) };
         let confirmed =
             (next.outcome != 0) == publication.frame.operations.is_empty() && next.outcome <= 2;
-        if let Some(before) = f.before {
+        if !self.record_steps {
+            // The worker is done with the previous publication. Any outstanding
+            // batch or PyFrame has its own Arc, so this slot needs no history.
+            self.position += usize::from(f.before.is_some());
+            self.substantive = self.position;
+            self.current_layout = f.opening.take();
+            self.current_frame = Some((publication, next));
+            self.update_episode_accumulators(&next);
+        } else if let Some(before) = f.before {
             let pub_clone = if batched {
                 Some(Arc::clone(&publication))
             } else {
@@ -490,34 +494,30 @@ impl Slot {
                 self.update_episode_accumulators(&next);
                 self.substantive += 1;
 
-                if self.record_steps {
-                    if let (Some((bf, bv)), Some(bl), Some(al)) = (
-                        prev_frame_view.as_ref(),
-                        prev_layout.as_ref(),
-                        after_layout.as_ref(),
-                    ) {
-                        self.steps.push(RustStepRecord {
-                            before_frame: Arc::clone(bf),
-                            before_view: *bv,
-                            after_frame: Arc::clone(&after_frame),
-                            after_view: next,
-                            before_layout: Arc::clone(bl),
-                            after_layout: Arc::clone(al),
-                            settled: settled_arc.clone(),
-                            action_ordinal: route,
-                            logp,
-                            visible_key: self.last_visible_key,
-                            in_combat,
-                            battle_before,
-                            act_before,
-                            floors_before,
-                            bosses_before,
-                            hp_fraction_before,
-                        });
-                    }
+                if let (Some((bf, bv)), Some(bl), Some(al)) = (
+                    prev_frame_view,
+                    prev_layout,
+                    after_layout.as_ref(),
+                ) {
+                    self.steps.push(RustStepRecord {
+                        before_frame: bf,
+                        before_view: bv,
+                        after_frame: Arc::clone(&after_frame),
+                        after_view: next,
+                        before_layout: bl,
+                        after_layout: Arc::clone(al),
+                        settled: settled_arc.clone(),
+                        action_ordinal: route,
+                        logp,
+                        visible_key: self.last_visible_key,
+                        in_combat,
+                        battle_before,
+                        act_before,
+                        floors_before,
+                        bosses_before,
+                        hp_fraction_before,
+                    });
                 }
-                self.prev_frame = prev_frame_view.map(|(f, _)| f);
-                self.prev_layout = prev_layout;
                 self.current_layout = after_layout;
                 self.last_settled = settled_arc;
                 self.current_frame = Some((after_frame, next));
@@ -538,8 +538,6 @@ impl Slot {
                 self.update_episode_accumulators(&next);
                 self.current_layout = opening_layout;
                 self.last_settled = None;
-                self.prev_frame = None;
-                self.prev_layout = None;
                 self.current_frame = pub_clone.map(|p| (p, next));
             }
         }
@@ -658,9 +656,11 @@ impl RolloutState {
         slot.position = 0;
         slot.flight.before = None;
         slot.reset_episode();
-        self.arena
-            .retired
-            .push(std::mem::take(&mut self.arena.paths[id]));
+        if slot.record_steps {
+            self.arena
+                .retired
+                .push(std::mem::take(&mut self.arena.paths[id]));
+        }
         jobs.push(slot.job(self.vocab, &self.config));
     }
 
@@ -1010,7 +1010,8 @@ impl Rollout {
                 run_id: String::new(),
                 group_slot: 0,
                 policy_seed: 0,
-                record_steps: false,
+                record_steps: true,
+                need_successor: true,
                 floors: [0; 3],
                 bosses: [0; 3],
                 battles: 0,
@@ -1029,8 +1030,6 @@ impl Rollout {
                 current_layout: None,
                 last_settled: None,
                 current_frame: None,
-                prev_frame: None,
-                prev_layout: None,
                 ready_at: None,
             }));
         }
@@ -1110,6 +1109,7 @@ impl Rollout {
                 group_slot: start.group_slot,
                 policy_seed: start.policy_seed,
                 record_steps: start.record_steps,
+                need_successor: start.need_successor,
                 floors: [0; 3],
                 bosses: [0; 3],
                 battles: 0,
@@ -1128,8 +1128,6 @@ impl Rollout {
                 current_layout: None,
                 last_settled: None,
                 current_frame: None,
-                prev_frame: None,
-                prev_layout: None,
                 ready_at: None,
             }));
         }
@@ -1183,7 +1181,12 @@ impl Rollout {
                     let wall_ms = slot
                         .started
                         .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-                    let trajectory = if slot.failure.is_some() {
+                    let trajectory = if !slot.record_steps {
+                        slot.flight.before = None;
+                        slot.current_layout = None;
+                        slot.current_frame = None;
+                        None
+                    } else if slot.failure.is_some() {
                         None
                     } else {
                         Some(Arc::clone(&s.arena.paths[id]))
@@ -1316,8 +1319,6 @@ impl Rollout {
                             layout: Arc::clone(layout),
                             settled: slot.last_settled.clone(),
                             prev_action_ordinal: slot.flight.route,
-                            prev_frame: slot.prev_frame.clone(),
-                            prev_layout: slot.prev_layout.clone(),
                         });
                     }
                     return Ok(TakeBatchOutput {
@@ -1378,11 +1379,11 @@ impl Rollout {
         &self,
         slots: &[usize],
         ordinals: &[i32],
-        logps: &[f64],
+        logps: Option<&[f64]>,
         errors: &[Option<&str>],
     ) -> Result<(), String> {
         let n = slots.len();
-        if ordinals.len() != n || logps.len() != n || errors.len() != n {
+        if ordinals.len() != n || logps.is_some_and(|values| values.len() != n) || errors.len() != n {
             return Err("Mismatched submit_batch argument lengths".into());
         }
         let mut state = self.state.lock();
@@ -1399,7 +1400,7 @@ impl Rollout {
                 .filter(|s| s.leased && s.flight.before.is_some())
                 .ok_or_else(|| "Stale or foreign rollout root".to_string())?;
             if errors[i].is_none() {
-                if !logps[i].is_finite() || logps[i] > 0.0 {
+                if logps.map_or(slot.record_steps, |values| !values[i].is_finite() || values[i] > 0.0) {
                     return Err("Invalid behavior probability".into());
                 }
                 let ord = usize::try_from(ordinals[i])
@@ -1430,7 +1431,8 @@ impl Rollout {
                 let cfg = &s.config;
                 let slot = &mut s.slots[id];
                 slot.flight.route = ordinals[i] as usize;
-                slot.flight.logp = logps[i];
+                // Summary slots have no trajectory or downstream logp consumer.
+                slot.flight.logp = logps.map_or(0., |values| values[i]);
                 jobs.push(slot.job(vocab, cfg));
                 dispatched_slots.push(id);
             }

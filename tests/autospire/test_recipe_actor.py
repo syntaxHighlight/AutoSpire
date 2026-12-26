@@ -176,8 +176,9 @@ def test_recipe_actor_counts_overlapping_prepare_and_sample_service(monkeypatch:
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("read_logps", [False, True])
 def test_native_eager_host_timing_includes_packing_and_final_pull(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, read_logps: bool,
 ) -> None:
     model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
     frame = _decision("test", 8, "opening", 1).native_frame
@@ -209,7 +210,11 @@ def test_native_eager_host_timing_includes_packing_and_final_pull(
     def submit(slots, ordinals, logps, errors):
         nonlocal now
         now += 4
-        assert slots == [0] and len(ordinals) == len(logps) == 1 and errors is None
+        assert slots == [0] and ordinals[0] in (0, 1) and errors is None
+        if read_logps:
+            assert len(logps) == 1 and logps[0] <= 0
+        else:
+            assert logps is None
 
     def deferred(work, *args):
         def result():
@@ -226,7 +231,7 @@ def test_native_eager_host_timing_includes_packing_and_final_pull(
             with monkeypatch.context() as patch:
                 patch.setattr(model, "sample_roots_arrays", sample_roots)
                 patch.setattr(actor._executor, "submit", deferred)
-                actor.drive_native_rollout(engine, on_ended=lambda _: None, scene_depth=depth)
+                actor.drive_native_rollout(engine, on_ended=lambda _: None, scene_depth=depth, read_logps=read_logps)
             metrics = actor.metrics()
             assert metrics["requests"] == metrics["batches"] == 1
             assert metrics["sample_service_ms"] == 5000
@@ -278,7 +283,8 @@ def test_native_replays_count_only_launched_rows_and_time_fallbacks_and_drains(m
         host = SimpleNamespace(views=(None,) * 7 + (starts,))
         return SimpleNamespace(batch=buckets[i], host=host, slots=batch.slots)
 
-    def launch(plan, keys, counts, visible):
+    def launch(plan, keys, counts, visible, read_logps):
+        assert read_logps
         nonlocal now
         now += 3
         i = plan.slots[0]
@@ -292,7 +298,8 @@ def test_native_replays_count_only_launched_rows_and_time_fallbacks_and_drains(m
         plan.host.views[7].fill(0)  # This slab can be reused immediately after finish.
         return plan.slots, [-0.5] * len(plan.slots)
 
-    def eager(batch, depth):
+    def eager(batch, depth, read_logps):
+        assert read_logps
         nonlocal now
         now += 5
         events.append(("eager", batch.slots[0]))

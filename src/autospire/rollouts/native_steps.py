@@ -33,6 +33,14 @@ from autospire.training.critic_credit import CriticCreditStep
 
 
 @dataclass(frozen=True, slots=True)
+class EvaluationRun:
+    run_id: str
+    outcome: ArchiveOutcome
+    progress: NativeMilestones | None
+    ascension: int
+
+
+@dataclass(frozen=True, slots=True)
 class RecipeEpisode:
     run_id: str
     steps: Sequence[RecipeStep]
@@ -62,6 +70,7 @@ class RecipeEpisode:
 class _Attempt:
     row: JSONObject
     run: RecipeEpisode | None = None
+    summary: EvaluationRun | None = None
 
 
 @dataclass(slots=True)
@@ -369,6 +378,16 @@ class NativeEpisodeSteps(Sequence[RecipeStep]):
             self._engine = None
 
 
+def _evaluation_run(completed: Any, run_id: str, ascension: int) -> EvaluationRun:
+    victory = completed.victory
+    outcome_source = completed.outcome_source
+    assert victory is not None and outcome_source is not None
+    return EvaluationRun(
+        run_id, ArchiveOutcome("victory" if victory else "defeat", outcome_source),
+        _build_native_milestones(completed.floors, completed.bosses), ascension,
+    )
+
+
 def materialize_completed_slot(
     completed: Any,
     *,
@@ -378,8 +397,9 @@ def materialize_completed_slot(
     audit: bool,
     diagnostic: bool,
     scene_depth: int,
+    summary_only: bool = False,
 ) -> _Attempt:
-    """Construct _Attempt / RecipeEpisode ONCE when a native batched episode completes."""
+    """Read terminal evidence once, decoding a trajectory only for training or audit."""
     run_id: str = completed.run_id
     seed: str = completed.seed
     character: str = completed.character
@@ -420,11 +440,15 @@ def materialize_completed_slot(
     if diagnostic and not audit:
         return _Attempt(row)
 
-    raw_steps = completed.materialize_steps()
-    if not raw_steps:
+    raw_steps = None if summary_only and not audit else completed.materialize_steps()
+    if not substantive or (raw_steps is not None and not raw_steps):
         row["failure"] = "empty_trajectory"
         row["stop"] = "interrupted"
         return _Attempt(row)
+    if raw_steps is None:
+        return _Attempt(row, summary=_evaluation_run(completed, run_id, ascension))
+    if audit and len(raw_steps) != substantive:
+        raise RecipeError("Native trajectory disagrees with the number of substantive decisions")
 
     materialized = _materialize_raw_steps(
         raw_steps,
@@ -445,18 +469,16 @@ def materialize_completed_slot(
     if audit and logps != tuple(materialized.recorded_logps):
         raise RecipeError("Native trajectory disagrees with sampled behavior")
 
-    victory = completed.victory
-    outcome_source = completed.outcome_source
-    assert victory is not None and outcome_source is not None
-    outcome = ArchiveOutcome("victory" if victory else "defeat", outcome_source)
-    progress = _build_native_milestones(completed.floors, completed.bosses)
+    summary = _evaluation_run(completed, run_id, ascension)
+    if summary_only:
+        return _Attempt(row, summary=summary)
     terminal_hp = completed.terminal_hp_fraction
     episode = RecipeEpisode(
         run_id,
         tuple(materialized.steps),
         logps,
-        outcome,
-        progress,
+        summary.outcome,
+        summary.progress,
         ascension,
         policy_id,
         None if materialized.critic_inputs is None else tuple(materialized.critic_inputs),

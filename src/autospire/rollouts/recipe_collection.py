@@ -27,6 +27,7 @@ from autospire.json_types import JSONObject, write_json
 from autospire.recipes import RecipeVocabulary
 from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.rollouts.native_steps import (
+    EvaluationRun,
     NativeEpisodeSteps,
     RecipeEpisode,
     _Attempt,
@@ -40,9 +41,7 @@ from autospire.rollouts.qualification import (
     qualified_scores,
 )
 from autospire.rollouts.trajectory import (
-    ArchiveOutcome,
     LiveArchiveError,
-    NativeMilestones,
     native_score,
 )
 
@@ -92,14 +91,6 @@ class RecipeGroupResult:
 class RecipeRoundResult:
     groups: tuple[RecipeGroupResult, ...]
     native_stats: JSONObject
-
-
-@dataclass(frozen=True, slots=True)
-class EvaluationRun:
-    run_id: str
-    outcome: ArchiveOutcome
-    progress: NativeMilestones | None
-    ascension: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,7 +259,7 @@ class RecipeCollector:
         rollout_concurrency: int | None = None, debug_validation: bool = False,
         on_slot_finished: Callable[[int], None] | None = None,
         write_summary: Callable[[Path, JSONObject], None] = write_json,
-        opening_priority: Mapping[tuple[str, int], float] | None = None,
+        opening_priority: Mapping[tuple[str, int], float] | None = None, need_successor: bool = True,
     ) -> RecipeRoundResult:
         from .native_round import capture
 
@@ -302,7 +293,7 @@ class RecipeCollector:
         results, stats = await capture(
             launch_plans, vocabulary, actor, capacity=min(rollout_concurrency or self.concurrency, self.concurrency, len(slots)),
             timeout=self.options.timeout, budget=decision_budget, privileged=self._collect_critic_inputs, audit=debug_validation,
-            executor=self._host_executor, on_finished=on_slot_finished,
+            executor=self._host_executor, on_finished=on_slot_finished, need_successor=need_successor,
         )
         if results.keys() != run_ids:
             raise CollectionError("Native capture did not return the planned runs")

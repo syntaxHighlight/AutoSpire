@@ -138,6 +138,7 @@ class _CaptureOutput:
     scene_compile: JSONObject
     groups: Sequence[RecipeGroupResult]
     round_plans: list[tuple[Path, GroupPlan]]
+    plan_options: RLOOOptions
     visible_round: VisibleRound
     owner_tag_perm: torch.Tensor | None = None
 

@@ -9,7 +9,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from math import log
 from random import Random
-from threading import Condition, Event, Thread
+from threading import Event, Lock, Thread
 from typing import TYPE_CHECKING, Any
 
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
@@ -18,12 +18,9 @@ from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject
 from autospire.recipes import RecipeError, RecipeVocabulary
 
+from .native_steps import _Attempt, materialize_completed_slot
 from .qualification import GroupPlan, GroupSlot
-from .recipe_collection import (
-    SinglePlan,
-    _Attempt,
-    materialize_completed_slot,
-)
+from .recipe_collection import SinglePlan
 
 if TYPE_CHECKING:
     from autospire.torch_model.recipe_runtime import RecipeActor
@@ -76,6 +73,7 @@ class _UniformActor:
         work_limit: int | None = None,
         wait_ms: int | None = None,
         scene_depth: int = 0,
+        read_logps: bool = True,
     ) -> None:
         del work_limit, scene_depth
         eff_max = self.batch_width if max_width is None else max_width
@@ -98,8 +96,9 @@ class _UniformActor:
                 if not count:
                     raise RecipeError("Recipe decision has no legal root")
                 ordinals.append(Random(seed).randrange(count) if count > 1 else 0)
-                logps.append(-log(count))
-            engine.submit_batch(slots, ordinals, logps, None)
+                if read_logps:
+                    logps.append(-log(count))
+            engine.submit_batch(slots, ordinals, logps if read_logps else None, None)
 
 
 @dataclass(slots=True)
@@ -132,14 +131,16 @@ async def capture(
     capacity: int, timeout: float, budget: int, privileged: bool,
     audit: bool, executor: ThreadPoolExecutor, on_finished: Callable[[int], None] | None,
     retries: int = 1, diagnostic: bool = False, manage_producers: bool = True,
+    summary_only: bool = False, need_successor: bool = True,
     on_attempt: Callable[[_Attempt], None] | None = None,
+    completed: dict[str, tuple[_Attempt, str | None]] | None = None,
 ) -> tuple[dict[str, tuple[_Attempt, str | None]], JSONObject]:
     del manage_producers
     lanes = [_Lane(plan, slot) for plan in plans for slot in plan.slots]
     workers = host_workers()
     raw_depth = getattr(getattr(actor, "model", None), "noncombat_map_depth", DEFAULT_NONCOMBAT_MAP_DEPTH)
     scene_depth = raw_depth if type(raw_depth) is int and raw_depth >= 0 else DEFAULT_NONCOMBAT_MAP_DEPTH
-    record_steps = not diagnostic or audit
+    record_steps = audit or not (diagnostic or summary_only)
     engine = NativeRollout.new_batched(
         vocabulary.message,
         _batched_starts(lanes, record_steps=record_steps, audit=audit),
@@ -150,10 +151,12 @@ async def capture(
         retries=retries,
         capacity=capacity,
         scene_depth=scene_depth,
+        need_successor=need_successor,
     )
     loop = asyncio.get_running_loop()
-    completed: dict[str, tuple[_Attempt, str | None]] = {}
-    cond = Condition()
+    if completed is None:
+        completed = {}
+    stop_lock = Lock()
     error: BaseException | None = None
     stop_requested = Event()
     done_future: asyncio.Future[None] = loop.create_future()
@@ -167,37 +170,30 @@ async def capture(
 
     def record_error(exc: BaseException) -> None:
         nonlocal error
-        with cond:
+        with stop_lock:
             if stop_requested.is_set():
                 return
             error = exc
             stop_requested.set()
-            cond.notify_all()
         engine.stop()
-        loop.call_soon_threadsafe(_set_done)
 
-    def handle_ended(ended: list[tuple[int, _Attempt, str | None]]) -> None:
+    def handle_ended(slot_idx: int, result: _Attempt, retry_reason: str | None) -> None:
         try:
-            for slot_idx, result, retry_reason in ended:
-                if stop_requested.is_set():
-                    return
-                lane = lanes[slot_idx]
-                name = lane.slot.run_id
-                if on_attempt is not None:
-                    on_attempt(result)
-                completed[name] = result, retry_reason
-                lane.finished = True
-                actor.finish(name)
-                if on_finished is not None:
-                    on_finished(len(completed))
+            lane = lanes[slot_idx]
+            name = lane.slot.run_id
+            if on_attempt is not None:
+                on_attempt(result)
+            completed[name] = result, retry_reason
+            lane.finished = True
+            actor.finish(name)
+            if on_finished is not None:
+                on_finished(len(completed))
         except BaseException as exc:  # noqa: BLE001 - Propagate callback error to capture().
             record_error(exc)
 
     mat_futures: list[Future[None]] = []
 
     def _materialize_one(item: Any) -> None:
-        if stop_requested.is_set():
-            return
         try:
             slot_idx = int(item.slot)
             retry_reason: str | None = item.retry_reason
@@ -210,9 +206,11 @@ async def capture(
                 audit=audit,
                 diagnostic=diagnostic,
                 scene_depth=scene_depth,
+                summary_only=summary_only,
             )
-            if not stop_requested.is_set():
-                loop.call_soon_threadsafe(handle_ended, [(slot_idx, attempt, retry_reason)])
+            # A stop blocks new slots. Already accepted slots must reach the
+            # event loop before drive_loop queues completion, even on error.
+            loop.call_soon_threadsafe(handle_ended, slot_idx, attempt, retry_reason)
         except BaseException as exc:  # noqa: BLE001 - Propagate worker error to capture().
             record_error(exc)
 
@@ -234,6 +232,7 @@ async def capture(
                 on_ended=on_ended,
                 max_width=min(actor.batch_width, capacity),
                 scene_depth=scene_depth,
+                read_logps=record_steps,
             )
         except BaseException as exc:  # noqa: BLE001 - Propagate drive thread error to capture().
             if not stop_requested.is_set():
@@ -257,9 +256,8 @@ async def capture(
         await done_future
         return completed, dict(engine.stats())
     finally:
-        with cond:
+        with stop_lock:
             stop_requested.set()
-            cond.notify_all()
         try:
             await run_recipe_work(None, close_and_drain)
         finally:

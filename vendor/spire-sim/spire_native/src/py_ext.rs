@@ -579,6 +579,7 @@ impl PyFrame {
                 &layout_arc.layout,
                 depth,
                 command_ordinal,
+                true,
             )
         });
         let s = settled.map_err(PyValueError::new_err)?;
@@ -1149,6 +1150,7 @@ impl PyRollout {
         retries: usize,
         privileged: bool,
         scene_depth: usize,
+        need_successor: bool,
     ) -> PyResult<Self> {
         let cfg = RolloutConfig {
             workers,
@@ -1171,8 +1173,8 @@ impl PyRollout {
                         run_id,
                         group_slot,
                         policy_seed,
-                        record_steps,
-                        audit,
+                        record_steps: audit || record_steps,
+                        need_successor: audit || (record_steps && need_successor),
                     }
                 },
             )
@@ -1208,16 +1210,17 @@ impl PyRollout {
         Ok((batch, ended, out.done))
     }
 
+    #[pyo3(signature = (slots, ordinals, logps, errors))]
     fn submit_batch(
         &self,
         slots: Vec<usize>,
         ordinals: Vec<i32>,
-        logps: Vec<f64>,
+        logps: Option<Vec<f64>>,
         errors: Vec<Option<String>>,
     ) -> PyResult<()> {
         let err_refs: Vec<Option<&str>> = errors.iter().map(|e| e.as_deref()).collect();
         self.inner
-            .submit_batch(&slots, &ordinals, &logps, &err_refs)
+            .submit_batch(&slots, &ordinals, logps.as_deref(), &err_refs)
             .map_err(PyRuntimeError::new_err)
     }
 }
