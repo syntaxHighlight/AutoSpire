@@ -1512,10 +1512,10 @@ function runColor(runId) {
   return RUN_COLORS[(h >>> 0) % RUN_COLORS.length];
 }
 
-function buildChartSeries(spec, seriesSource = state.seriesByRun) {
+function buildChartSeries(spec, seriesSource = state.seriesByRun, runIds = state.selected) {
   const series = [];
-  const multiRun = state.selected.length > 1;
-  for (const runId of state.selected) {
+  const multiRun = runIds.length > 1;
+  for (const runId of runIds) {
     const data = seriesSource[runId];
     if (!data) continue;
     const baseColor = runColor(runId);
@@ -2109,7 +2109,7 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
           show: true,
           title: '导出指标 CSV',
           icon: 'path://M4 4h16v16H4z M4 10h16 M10 4v16',
-          onclick: () => exportSingleChartCsv(spec),
+          onclick: () => exportSingleChartCsv(spec).catch(reportExportFailure),
         },
         mySaveImage: {
           show: true,
@@ -2335,18 +2335,17 @@ function buildChartCsv(series) {
 }
 
 async function exportSingleChartCsv(spec) {
+  const selected = [...state.selected];
+  const primary = state.runs.find(r => r.id === selected[0]);
+  const prefix = selected.length === 1
+    ? (primary?.experiment || primary?.id || selected[0])
+    : `compare-${selected.length}`;
   const fullByRun = {};
-  await Promise.all(state.selected.map(async (runId) => {
-    const full = await fetchFullRunSeries(runId).catch(() => null);
-    if (full) fullByRun[runId] = full;
-    else if (state.seriesByRun[runId]) fullByRun[runId] = state.seriesByRun[runId];
+  await Promise.all(selected.map(async (runId) => {
+    fullByRun[runId] = await fetchFullRunSeries(runId);
   }));
-  const series = buildChartSeries(spec, fullByRun);
+  const series = buildChartSeries(spec, fullByRun, selected);
   if (!series.length) return;
-  const primary = state.runs.find(r => r.id === state.selected[0]);
-  const prefix = state.selected.length === 1
-    ? (primary?.experiment || primary?.id || state.selected[0])
-    : `compare-${state.selected.length}`;
   downloadTextFile(`${prefix}-${spec.id}.csv`, buildChartCsv(series), 'text/csv;charset=utf-8');
 }
 
@@ -2391,11 +2390,15 @@ function downloadTextFile(filename, content, mime) {
 
 async function fetchFullRunSeries(runId) {
   const res = await fetch(`/api/series?runs=${encodeURIComponent(runId)}&max_points=0`);
-  if (res.ok) {
-    const data = await res.json();
-    if (data?.series && data.series[runId]) return data.series[runId];
-  }
-  return state.seriesByRun[runId] || null;
+  if (!res.ok) throw new Error(`/api/series HTTP ${res.status}`);
+  const data = await res.json();
+  if (!data?.series?.[runId]) throw new Error(`Missing full series for ${runId}`);
+  return data.series[runId];
+}
+
+function reportExportFailure(err) {
+  console.error('Failed to fetch full series:', err);
+  window.alert('未能获取完整数据，已取消导出。请稍后重试。');
 }
 
 function fmtBytes(n) {
@@ -2507,7 +2510,7 @@ async function loadSidebarCheckpoints(force = false) {
     csvBtn.addEventListener('click', async () => {
       csvBtn.textContent = '导出中…';
       try {
-        const s = await fetchFullRunSeries(primary.id);
+        const s = await fetchFullRunSeries(primary.id).catch(reportExportFailure);
         if (s) downloadTextFile(`${exp}-metrics.csv`, buildRunCsv(s), 'text/csv;charset=utf-8');
       } finally {
         csvBtn.textContent = 'CSV';
@@ -2519,7 +2522,7 @@ async function loadSidebarCheckpoints(force = false) {
     jsonBtn.addEventListener('click', async () => {
       jsonBtn.textContent = '导出中…';
       try {
-        const s = await fetchFullRunSeries(primary.id);
+        const s = await fetchFullRunSeries(primary.id).catch(reportExportFailure);
         if (s) downloadTextFile(`${exp}-series.json`, JSON.stringify(s), 'application/json;charset=utf-8');
       } finally {
         jsonBtn.textContent = 'JSON';

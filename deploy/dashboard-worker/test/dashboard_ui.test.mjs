@@ -335,6 +335,57 @@ test("per-chart CSV export aligns steps across series and toolbox exposes myExpo
   assert.equal(lines[3], "3,18,15.5");
 });
 
+test("export buttons require full data for every selected run and never download sampled fallbacks", async () => {
+  const ctx = loadUiSandbox();
+  await new Promise((resolve) => setImmediate(resolve)); // Finish the initial dashboard refresh.
+  const { state } = ctx.__test;
+  state.selected = ["R1", "R2"];
+  state.runs = state.selected.map((id) => ({ id }));
+  const sampled = { round_steps: [1, 3], round_metrics: { win: [10, 30] } };
+  state.seriesByRun = { R1: sampled, R2: sampled };
+  const downloads = [];
+  const alerts = [];
+  ctx.downloadTextFile = (name, data) => downloads.push({ name, data });
+  ctx.window.alert = (message) => alerts.push(message);
+  ctx.console = { error() {} };
+  const handlers = {};
+  ctx.document.getElementById("ckptSideBody").querySelector = (id) => id.startsWith("#export") && {
+    addEventListener(_, fn) { handlers[id] = fn; },
+  };
+  await ctx.loadSidebarCheckpoints(true);
+  const spec = { id: "wins", kind: "round", key: "win", title: "Wins" };
+  const chart = ctx.makeEChartOption(spec, ctx.buildChartSeries(spec));
+  const exportChart = chart.toolbox.feature.myExportData.onclick;
+  const full = { round_steps: [1, 2, 3], round_metrics: { win: [10, 20, 30] } };
+  let missing = true;
+  ctx.fetch = async (url) => {
+    const params = new URL(url, "https://dashboard.invalid").searchParams;
+    assert.equal(params.get("max_points"), "0");
+    const id = params.get("runs");
+    return Response.json({ series: missing && id === "R1" ? {} : { [id]: full } });
+  };
+  await handlers["#exportCsvBtn"]();
+  await handlers["#exportJsonBtn"]();
+  await exportChart();
+  assert.equal(downloads.length, 0);
+  assert.equal(alerts.length, 3);
+
+  missing = false;
+  await handlers["#exportCsvBtn"]();
+  await handlers["#exportJsonBtn"]();
+  await exportChart();
+  assert.match(downloads[0].data, /\n2,,20\n/);
+  assert.deepEqual(JSON.parse(downloads[1].data), full);
+  assert.match(downloads[2].data, /\n2,20,20\n/);
+
+  const pending = exportChart();
+  state.selected.splice(1, 1, "R3", "R4");
+  await pending;
+  assert.equal(downloads[3].name, "compare-2-wins.csv");
+  assert.match(downloads[3].data, /,R1,R2\n/);
+  assert.match(downloads[3].data, /\n2,20,20\n/);
+});
+
 test("UI reads config/model/character translations from dashboard.json without hardcoding training keys", () => {
   for (const coupledKey of ["combat_lambda", "logit_softcap", "combatTarget", "Public entities", "Ironclad"]) {
     assert.equal(UI_HTML.includes(coupledKey), false, `dashboard_ui.html must not hardcode ${coupledKey}`);

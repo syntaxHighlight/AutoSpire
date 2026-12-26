@@ -1,3 +1,5 @@
+import { parseMaxPoints, sampleSeries } from "./series.mjs";
+
 const MIN_ACTIVE_WINDOW_SECONDS = 900;
 const SAFE_RUN_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const SAFE_TAB_ID = /^[a-z0-9][a-z0-9_-]{0,23}$/;
@@ -6,6 +8,7 @@ const SAFE_ARCHIVE_FILE = /^runs\/[a-zA-Z0-9][a-zA-Z0-9._-]*\/events\.jsonl\.gz$
 const INFERENCE_FILES = new Set(["model.pt", "checkpoint.json", "model.json"]);
 const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
 const jwksCache = new Map();
+const metadataByRoot = new Map();
 
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -183,33 +186,49 @@ async function readGzipJson(object) {
   return new Response(decompressed).json();
 }
 
+async function readMetadata(bucket, listed, cached) {
+  if (cached && cached.version === listed.version && cached.etag === listed.etag) return cached;
+  const item = await bucket.get(listed.key);
+  if (!item) return null;
+  try {
+    const data = await item.json();
+    if (!data || typeof data !== "object") return null;
+    // A concurrent upload can change the object between LIST and GET.
+    return { version: item.version, etag: item.etag, data };
+  } catch {
+    return null;
+  }
+}
+
 async function handleRuns(bucket, root, prefix) {
   const now = Date.now() / 1000;
+  // Only the latest poll can publish. Earlier polls finish into their own detached slots.
+  const slot = { entries: metadataByRoot.get(root)?.entries };
+  metadataByRoot.set(root, slot);
   const listed = await listAllObjects(bucket, `${prefix}dashboard/meta/`);
+  const current = new Map();
   const entries = await Promise.all(
     listed
       .filter((obj) => obj.key.endsWith(".json"))
       .map(async (obj) => {
-        const item = await bucket.get(obj.key);
-        if (!item) return null;
-        try {
-          const data = await item.json();
-          const updated = typeof data.updated_at === "number" ? data.updated_at : 0;
-          const isBench = Boolean(data.benchmark && Object.keys(data.benchmark).length > 0);
-          const completed = !isBench
-            && typeof data.target_rounds === "number"
-            && data.target_rounds > 0
-            && (data.latest_round || 0) >= data.target_rounds;
-          return {
-            ...data,
-            completed,
-            active: !isBench && !completed && now - updated <= activeWindowSeconds(data),
-          };
-        } catch {
-          return null;
-        }
+        const metadata = await readMetadata(bucket, obj, slot.entries?.get(obj.key));
+        if (!metadata) return null;
+        if (metadata.version || metadata.etag) current.set(obj.key, metadata);
+        const { data } = metadata;
+        const updated = typeof data.updated_at === "number" ? data.updated_at : 0;
+        const isBench = Boolean(data.benchmark && Object.keys(data.benchmark).length > 0);
+        const completed = !isBench
+          && typeof data.target_rounds === "number"
+          && data.target_rounds > 0
+          && (data.latest_round || 0) >= data.target_rounds;
+        return {
+          ...data,
+          completed,
+          active: !isBench && !completed && now - updated <= activeWindowSeconds(data),
+        };
       }),
   );
+  slot.entries = current;
   const runs = entries
     .filter((row) => row !== null)
     .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0) || String(b.id).localeCompare(String(a.id)));
@@ -222,6 +241,7 @@ async function handleRuns(bucket, root, prefix) {
 
 async function handleSeries(bucket, url, prefix, { authorized = false } = {}) {
   const rawRuns = url.searchParams.get("runs") || "";
+  const maxPoints = parseMaxPoints(url.searchParams.get("max_points"));
   const runIds = Array.from(
     new Set(
       rawRuns
@@ -241,6 +261,7 @@ async function handleSeries(bucket, url, prefix, { authorized = false } = {}) {
           delete payload.adjustments;
           payload.adjustments_locked = true;
         }
+        if (maxPoints !== null) sampleSeries(payload, maxPoints);
         return [id, payload];
       } catch (err) {
         console.error("Failed to read gzip series:", id, err);

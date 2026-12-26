@@ -102,6 +102,197 @@ test("computes dynamic active window and completed status", async () => {
   assert.equal(byId.R_DONE.active, false);
 });
 
+test("polls every metadata page, reuses unchanged JSON and refreshes activity, edits and deletions by root", async (t) => {
+  let now = 10000;
+  t.mock.method(Date, "now", () => now * 1000);
+  const reads = [];
+  const files = new Map([
+    ["a/dashboard/meta/R1.json", { version: "v1", data: { id: "R1", updated_at: now } }],
+    ["a/dashboard/meta/R2.json", { etag: "hash", data: { id: "R2", updated_at: now - 10 } }],
+    ["b/dashboard/meta/R1.json", { version: "v1", data: { id: "R1", updated_at: 1 } }],
+  ]);
+  const bucket = {
+    async list({ prefix, cursor }) {
+      const entries = [...files].filter(([key]) => key.startsWith(prefix));
+      const start = Number(cursor || 0);
+      const objects = entries.slice(start, start + 1).map(([key, { version, etag }]) => ({ key, version, etag }));
+      return { objects, truncated: start + 1 < entries.length, cursor: String(start + 1) };
+    },
+    async get(key) {
+      reads.push(key);
+      const { version, etag, data } = files.get(key);
+      return { version, etag, json: async () => data };
+    },
+  };
+  const poll = async (prefix) => {
+    const response = await worker.fetch(new Request("https://dashboard.invalid/api/runs"), {
+      AUTOSPIRE_STORAGE: `s3://demo-bucket/${prefix}`, AUTOSPIRE_BUCKET: bucket,
+    });
+    return (await response.json()).runs;
+  };
+
+  assert.equal((await poll("a"))[0].active, true);
+  now += 901;
+  assert.equal((await poll("a"))[0].active, false);
+  assert.deepEqual(reads, ["a/dashboard/meta/R1.json", "a/dashboard/meta/R2.json"]);
+  assert.equal((await poll("b"))[0].updated_at, 1);
+
+  const r1 = files.get("a/dashboard/meta/R1.json");
+  r1.version = "v2";
+  r1.data = { id: "R1", updated_at: now, target_rounds: 5, latest_round: 5 };
+  assert.equal((await poll("a"))[0].completed, true);
+  assert.deepEqual(reads.slice(2), ["b/dashboard/meta/R1.json", "a/dashboard/meta/R1.json"]);
+  const r2 = files.get("a/dashboard/meta/R2.json");
+  files.delete("a/dashboard/meta/R2.json");
+  assert.deepEqual((await poll("a")).map((run) => run.id), ["R1"]);
+  files.set("a/dashboard/meta/R2.json", r2);
+  assert.equal((await poll("a")).length, 2);
+  assert.deepEqual(reads.slice(4), ["a/dashboard/meta/R2.json"]);
+  r2.etag = "new-hash";
+  r2.data = null;
+  assert.deepEqual((await poll("a")).map((run) => run.id), ["R1"]);
+  r2.data = { id: "R2", updated_at: now + 1 };
+  assert.equal((await poll("a"))[0].id, "R2");
+  assert.deepEqual(reads.slice(5), ["a/dashboard/meta/R2.json", "a/dashboard/meta/R2.json"]);
+});
+
+test("never labels a raced GET with the listed version or caches unversioned metadata", async () => {
+  let reads = 0;
+  const env = {
+    AUTOSPIRE_STORAGE: "s3://race-bucket",
+    AUTOSPIRE_BUCKET: {
+      async list() {
+        return { objects: [{ key: "dashboard/meta/R1.json", version: "v1" }, { key: "dashboard/meta/R2.json" }] };
+      },
+      async get(key) {
+        const n = ++reads;
+        const version = key.endsWith("R1.json") ? (n === 1 ? "v2" : "v1") : undefined;
+        return { version, json: async () => ({ id: key, latest_round: n }) };
+      },
+    },
+  };
+  const poll = async () => {
+    const response = await worker.fetch(new Request("https://dashboard.invalid/api/runs"), env);
+    return (await response.json()).runs.map((run) => run.latest_round).sort();
+  };
+  assert.deepEqual(await poll(), [1, 2]);
+  assert.deepEqual(await poll(), [3, 4]);
+  assert.deepEqual(await poll(), [3, 5]);
+});
+
+test("a slow poll finishing last cannot replace a newer metadata snapshot", async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let version = "old";
+  let reads = 0;
+  const env = {
+    AUTOSPIRE_STORAGE: "s3://overlap-bucket",
+    AUTOSPIRE_BUCKET: {
+      async list() {
+        return { objects: [{ key: "dashboard/meta/R1.json", version }] };
+      },
+      async get() {
+        reads += 1;
+        const name = version;
+        if (name === "old") {
+          started.resolve();
+          await release.promise;
+        }
+        return { version: name, json: async () => ({ id: "R1", name }) };
+      },
+    },
+  };
+  const poll = async () => {
+    const response = await worker.fetch(new Request("https://dashboard.invalid/api/runs"), env);
+    return (await response.json()).runs[0].name;
+  };
+  const old = poll();
+  await started.promise;
+  version = "new";
+  assert.equal(await poll(), "new");
+  release.resolve();
+  await old;
+  assert.equal(await poll(), "new");
+  assert.equal(reads, 2);
+});
+
+function seriesReader(series) {
+  const gzip = gzipSync(JSON.stringify(series));
+  return async (limit, authorized = false) => {
+    const query = limit === undefined ? "" : `&max_points=${limit}`;
+    const response = await worker.fetch(new Request(`https://dashboard.invalid/api/series?runs=R1${query}`), {
+      AUTOSPIRE_STORAGE: "s3://demo-bucket",
+      ALLOW_UNAUTHENTICATED_CHECKPOINT_DOWNLOAD: String(authorized),
+      AUTOSPIRE_BUCKET: { get: async () => new Response(gzip) },
+    });
+    return (await response.json()).series.R1;
+  };
+}
+
+test("samples aligned training and independent evaluation curves while keeping spikes, summaries and full exports", async () => {
+  const rounds = Array.from({ length: 301 }, (_, i) => i + 1);
+  const evalSteps = Array.from({ length: 151 }, (_, i) => i * 10);
+  const characterSteps = Array.from({ length: 201 }, (_, i) => i * 3);
+  const source = {
+    round_steps: rounds,
+    round_elapsed: rounds.map((step) => step * 2),
+    round_metrics: {
+      "core/mean_floors": rounds.map((step) => step === 120 ? 50 : 10),
+      "sys/sparse": [42],
+    },
+    train_chars: { floors: { A: rounds.map((step) => step + 1) } },
+    eval_steps: evalSteps,
+    eval_metrics: { "eval/mean_floors": evalSteps.map((step) => step + 2) },
+    eval_chars: { A: { steps: characterSteps, floors: characterSteps.map((step) => step + 3) } },
+    eval_char_entries: { 3: [["A", { wins: 2 }]] },
+    latest_eval_by_char: { A: { wins: 3 } },
+    kpi: { round: 301, mean_floors: 10 },
+    adjustments: [{ round: 5, note: "private" }],
+  };
+  const read = seriesReader(source);
+  const sample = await read(101);
+  assert.equal(sample.round_steps.length, 101);
+  assert.equal(sample.round_steps[0], 1);
+  assert.equal(sample.round_steps.at(-1), 301);
+  assert.equal(sample.round_steps[sample.round_metrics["core/mean_floors"].indexOf(50)], 120);
+  assert.deepEqual(sample.round_elapsed, sample.round_steps.map((step) => step * 2));
+  assert.deepEqual(sample.round_metrics["sys/sparse"], [42, ...Array(100).fill(null)]);
+  assert.deepEqual(sample.train_chars.floors.A, sample.round_steps.map((step) => step + 1));
+  assert.equal(sample.eval_steps.length, 101);
+  assert.deepEqual(sample.eval_steps.slice(0, 4), [0, 20, 30, 40]); // Python round ties to even
+  assert.equal(sample.eval_steps.at(-1), 1500);
+  assert.deepEqual(sample.eval_metrics["eval/mean_floors"], sample.eval_steps.map((step) => step + 2));
+  assert.deepEqual(sample.eval_chars.A.steps, characterSteps.filter((_, i) => i % 2 === 0));
+  assert.deepEqual(sample.eval_chars.A.floors, sample.eval_chars.A.steps.map((step) => step + 3));
+  for (const field of ["eval_char_entries", "latest_eval_by_char", "kpi"]) assert.deepEqual(sample[field], source[field]);
+  assert.equal(sample.adjustments, undefined);
+  assert.equal(sample.adjustments_locked, true);
+  assert.deepEqual((await read(101, true)).adjustments, source.adjustments);
+  assert.deepEqual(await read(0, true), source);
+  const full = await read(0);
+  assert.deepEqual(full.round_steps, rounds);
+  assert.equal(full.adjustments, undefined);
+  assert.equal(full.adjustments_locked, true);
+});
+
+test("max_points follows the local dashboard's limits and sparse endpoint rules", async () => {
+  const rounds = Array.from({ length: 10005 }, (_, i) => i);
+  const read = seriesReader({ round_steps: rounds });
+  for (const [limit, expected] of [[undefined, 1500], ["100oops", 1500], [1, 100], [11000, 10000], [-1, rounds.length]]) {
+    const { round_steps: steps } = await read(limit);
+    assert.equal(steps.length, expected);
+    assert.equal(steps[0], 0);
+    assert.equal(steps.at(-1), rounds.at(-1));
+  }
+  const sparse = seriesReader({
+    round_steps: rounds.slice(0, 110),
+    round_metrics: { "core/mean_floors": [null, ...rounds.slice(1, 109), null] },
+  });
+  const { round_steps: steps } = await sparse(100);
+  assert.equal(steps[0], 1);
+  assert.equal(steps.at(-1), 108);
+});
+
 function toBase64Url(input) {
   const bytes = typeof input === "string" ? new TextEncoder().encode(input) : new Uint8Array(input);
   return Buffer.from(bytes).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
