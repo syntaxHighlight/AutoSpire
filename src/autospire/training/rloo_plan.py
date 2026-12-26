@@ -149,7 +149,14 @@ def round_work(
     else:
         records = [step.planning for e in runs for step in e.steps]
     shapes = model.training_memory_columns(records, choices, covered)
-    private = [item.planning for e in runs if e.critic is not None for item in e.critic.inputs]
+    private = []
+    for episode in runs:
+        if episode.critic is None:
+            continue
+        for step, item in zip(episode.steps, episode.critic.inputs, strict=True):
+            native = step.scene._native
+            assert native is not None
+            private.append(item.planning(hidden_map_count=native._raw.critic_hidden_map_count))
     if private:
         targets = np.repeat([e.critic is not None for e in runs], [len(e.steps) for e in runs])
         forced = targets & ~(choices | covered)

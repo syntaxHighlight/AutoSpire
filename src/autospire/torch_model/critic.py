@@ -449,13 +449,12 @@ def plan_critic_batch(
         hidden_map_counts=anchors.hidden_map_counts, hidden_map_local_rows=anchors.hidden_map_local_rows,
     )
     extra_indices: list[native_slab.Integer] = [
-        anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order,
+        anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order, anchors.hidden_gather,
     ]
     extra_values: list[native_slab.Float] = []
-    for batch in (anchors.room_hidden_batch, anchors.hidden_map_batch):
-        if batch is not None:
-            extra_indices.extend((batch.indices, batch.offsets))
-            extra_values.append(batch.coefficients)
+    if (batch := anchors.hidden_map_batch) is not None:
+        extra_indices.extend((batch.indices, batch.offsets))
+        extra_values.append(batch.coefficients)
     transfer = layout.stage(device, extra_indices, extra_values)
     return _CriticPlan(anchors, layout, transfer)
 
@@ -466,14 +465,12 @@ def bind_critic_inputs(
     trunk_grad_scale: float | None = None,
 ) -> PreparedCriticInputs:
     anchors = plan.anchors
-    columns = (anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order)
-    hidden_batch = anchors.room_hidden_batch
-    hidden_map_batch = anchors.hidden_map_batch
+    columns = (anchors.visible_gather, anchors.enemy_indices, anchors.room_visible_src, anchors.room_order, anchors.hidden_gather)
     uploaded = None if plan.transfer is None else plan.transfer.bind(device)
     if uploaded is not None:
-        visible, enemies, rooms, order = (uploaded[col] for col in columns)
+        visible, enemies, rooms, order, hidden_gather = (uploaded[col] for col in columns)
     else:
-        visible, enemies, rooms, order = pack_indices_to_device(columns, device)
+        visible, enemies, rooms, order, hidden_gather = pack_indices_to_device(columns, device)
     if isinstance(source, VisibleRound):
         packed_visible = source.gather(visible)
         source.reused_rows += len(packed_visible)
@@ -484,14 +481,17 @@ def bind_critic_inputs(
     enemy_indices = enemies if len(enemies) else None
     room_visible_src = rooms if len(rooms) else None
     room_hidden: torch.Tensor | None = None
-    if hidden_batch is not None:
-        with torch.no_grad():
-            room_hidden = entities.encode_prepared(hidden_batch, uploaded).float()
-    room_order = order if room_visible_src is not None and room_hidden is not None else None
     hidden_map_nodes: torch.Tensor | None = None
-    if hidden_map_batch is not None:
+    if (hidden_batch := anchors.hidden_map_batch) is not None:
         with torch.no_grad():
-            hidden_map_nodes = entities.encode_prepared(hidden_map_batch, uploaded).float()
+            hidden = entities.encode_prepared(hidden_batch, uploaded)
+            if len(hidden_gather):
+                hidden = hidden.index_select(0, hidden_gather)
+            hidden = hidden.float()
+        split = anchors.hidden_room_count
+        room_hidden = hidden[:split] if split else None
+        hidden_map_nodes = hidden[split:] if split < len(hidden) else None
+    room_order = order if room_visible_src is not None and room_hidden is not None else None
 
     return PreparedCriticInputs(
         packed_visible=packed_visible,

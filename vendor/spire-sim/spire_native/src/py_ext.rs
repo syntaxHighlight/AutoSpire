@@ -31,7 +31,8 @@ use crate::training::{
         plan_critic_anchors_indices as rust_plan_critic_anchors_indices,
         plan_successor_gather_vec as rust_plan_successor_gather_vec,
         scene_capacity as rust_scene_capacity, scene_gather_vec as rust_scene_gather_vec,
-        DirectActionItem, STATIC_SCENE_BUCKETS,
+        critic_hidden_map_count, CriticAnchorEntry, DirectActionItem, CRITIC_KIND_MOVES,
+        CRITIC_KIND_ROOMS, STATIC_SCENE_BUCKETS,
     },
     trajectory::Trajectory,
     Vocabulary,
@@ -48,8 +49,6 @@ use std::time::Duration;
 
 const CRITIC_KIND_NORMAL: u32 = 1;
 const CRITIC_KIND_ELITE: u32 = 2;
-const CRITIC_KIND_MOVES: u32 = 3;
-const CRITIC_KIND_ROOMS: u32 = 4;
 const CRITIC_KIND_EMPTY_DRAW: u32 = 5;
 
 /// Construct a zero-copy read-only 1D NumPy view over `count` elements of type `T`
@@ -747,6 +746,15 @@ impl PySceneLayout {
     #[getter]
     fn row_count(&self) -> usize {
         self.inner.layout.positions.len()
+    }
+
+    #[getter]
+    fn critic_hidden_map_count(&self) -> usize {
+        critic_hidden_map_count(
+            &self.frame.frame,
+            self.layout_ref(),
+            self.frame.scene_policy.map_nodes_section,
+        )
     }
 
     #[getter]
@@ -2834,67 +2842,24 @@ fn plan_critic_anchors_native<'py>(
     Bound<'py, PyArray1<i32>>,
     Bound<'py, PyArray1<i32>>,
     Bound<'py, PyArray1<i32>>,
-    Vec<(usize, Vec<i32>)>,
+    usize,
+    Bound<'py, PyArray1<i32>>,
     Bound<'py, PyArray1<i32>>,
     Bound<'py, PyArray1<u32>>,
     Vec<(usize, Vec<i32>)>,
 )> {
-    let n = entries.len();
-    let mut erows_owned: Vec<Option<Vec<u32>>> = Vec::with_capacity(n);
-    let mut mrows_owned: Vec<Option<Vec<u32>>> = Vec::with_capacity(n);
-    let mut offs: Vec<(i32, i32, u32)> = Vec::with_capacity(n);
-
-    for entry in &entries {
-        let Some((py_frame, _)) = entry else {
-            erows_owned.push(None);
-            mrows_owned.push(None);
-            offs.push((0, 0, 0));
-            continue;
-        };
-        let frame = &py_frame.inner.frame;
-
-        let mut enemy_off = 0i32;
-        let mut map_off = 0i32;
-        let mut map_len = 0u32;
-        let mut offset = 0i32;
-        for &[sec_id, sec_len] in &frame.sections {
-            if sec_id == enemies_section_id {
-                enemy_off = offset;
-            } else if sec_id == map_nodes_section_id {
-                map_off = offset;
-                map_len = sec_len;
-            }
-            offset += sec_len as i32;
-        }
-        let mut er = Vec::new();
-        let mut mr = Vec::new();
-        for &[kind, row_id, _] in &frame.critic {
-            if kind == CRITIC_KIND_MOVES {
-                er.push(row_id);
-            } else if kind == CRITIC_KIND_ROOMS {
-                mr.push(row_id);
-            }
-        }
-        erows_owned.push(if er.is_empty() { None } else { Some(er) });
-        mrows_owned.push(if mr.is_empty() { None } else { Some(mr) });
-        offs.push((enemy_off, map_off, map_len));
-    }
-
-    let mut entry_refs = Vec::with_capacity(n);
-    for i in 0..n {
-        let pos_slice = entries[i].as_ref().and_then(|(_, py_scene)| {
-            let layout = py_scene.layout_ref();
-            layout.retained.as_ref().map(|_| layout.positions.as_slice())
-        });
-        entry_refs.push((
-            erows_owned[i].as_deref(),
-            offs[i].0,
-            mrows_owned[i].as_deref(),
-            offs[i].1,
-            offs[i].2,
-            pos_slice,
-        ));
-    }
+    let entry_refs: Vec<_> = entries
+        .iter()
+        .map(|entry| match entry {
+            Some((frame, scene)) => CriticAnchorEntry::new(
+                &frame.inner.frame,
+                scene.layout_ref(),
+                enemies_section_id,
+                map_nodes_section_id,
+            ),
+            None => CriticAnchorEntry::default(),
+        })
+        .collect();
     let out = rust_plan_critic_anchors_indices(&output_spans, entity_offset, &entry_refs)
         .map_err(PyValueError::new_err)?;
     Ok((
@@ -2903,7 +2868,8 @@ fn plan_critic_anchors_native<'py>(
         out.enemy_indices.into_pyarray(py),
         out.room_visible_src.into_pyarray(py),
         out.room_order.into_pyarray(py),
-        out.hidden_rooms,
+        out.hidden_room_count,
+        out.hidden_gather.into_pyarray(py),
         out.hidden_map_counts.into_pyarray(py),
         out.hidden_map_local_rows.into_pyarray(py),
         out.hidden_map_nodes,

@@ -494,7 +494,8 @@ class PackedCriticAnchors:
     enemy_indices: NDArray[np.int32]
     room_order: NDArray[np.int32]
     room_visible_src: NDArray[np.int32]
-    room_hidden_batch: PreparedRecipeBatch | None
+    hidden_room_count: int
+    hidden_gather: NDArray[np.int32]
     hidden_map_batch: PreparedRecipeBatch | None
     hidden_map_counts: NDArray[np.int32]
     hidden_map_local_rows: NDArray[np.uint32] | None
@@ -522,17 +523,13 @@ def plan_critic_anchors(
             continue
         entries.append((frame._raw, native_scene._raw))
     (
-        gather, v_starts, enemy_idx, room_src, room_ord, hidden_pairs,
+        gather, v_starts, enemy_idx, room_src, room_ord, hidden_room_count, hidden_gather,
         hidden_map_counts, hidden_map_local_rows, hidden_map_pairs,
     ) = ext.plan_critic_anchors_native(
         list(output_spans), entity_offset, entries, enemies_sec, map_nodes_sec,
     )
-    room_hidden_groups = [
-        selected_rows(steps[idx].decision.entities, tuple(hidden))
-        for idx, hidden in hidden_pairs
-    ]
     hidden_map_groups = [
-        selected_rows(steps[idx].decision.entities, tuple(hidden))
+        selected_rows(steps[idx].decision.entities, hidden)
         for idx, hidden in hidden_map_pairs
     ]
     return PackedCriticAnchors(
@@ -541,7 +538,8 @@ def plan_critic_anchors(
         enemy_indices=enemy_idx,
         room_order=room_ord,
         room_visible_src=room_src,
-        room_hidden_batch=prepare_recipe_batch(room_hidden_groups) if room_hidden_groups else None,
+        hidden_room_count=hidden_room_count,
+        hidden_gather=hidden_gather,
         hidden_map_batch=prepare_recipe_batch(hidden_map_groups) if hidden_map_groups else None,
         hidden_map_counts=hidden_map_counts,
         hidden_map_local_rows=hidden_map_local_rows if hidden_map_local_rows.size else None,

@@ -36,20 +36,19 @@ class CriticInputs:
     elite_definition_indices: NDArray[np.uint32] | None
     enemy_moves: CriticEnemyMoves | None
     unknown_rooms: CriticUnknownRooms | None
-    planning: CriticCounts[int] = field(init=False, repr=False)
+    record_counts: tuple[int, ...] = field(init=False, repr=False)
 
-    @property
-    def record_counts(self) -> tuple[int, ...]:
-        return (
+    def __post_init__(self) -> None:
+        counts = (
             0 if self.draw_order is None else self.draw_order.card_definition_index.size,
             0 if self.normal_definition_indices is None else self.normal_definition_indices.size,
             0 if self.elite_definition_indices is None else self.elite_definition_indices.size,
             0 if self.enemy_moves is None else self.enemy_moves.enemy_row.size,
             0 if self.unknown_rooms is None else self.unknown_rooms.map_node_row.size,
         )
+        object.__setattr__(self, "record_counts", counts)
 
-    def __post_init__(self) -> None:
-        counts = self.record_counts
-        total = sum(counts)
-        planning = CriticCounts(extra_tokens=2 + total, pool_records=total)
-        object.__setattr__(self, "planning", planning)
+    def planning(self, *, hidden_map_count: int) -> CriticCounts[int]:
+        """Include the scene's hidden nodes that do not already have a room preview."""
+        total = sum(self.record_counts) + hidden_map_count
+        return CriticCounts(extra_tokens=2 + total, pool_records=total)

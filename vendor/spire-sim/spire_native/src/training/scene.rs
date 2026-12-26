@@ -281,7 +281,10 @@ impl Layout {
             if k == policy.map_origin_relation {
                 origin = Some(b as usize);
             } else if k == policy.map_child_relation {
-                map_edges.push([a as i64, b as i64]);
+                // Combat uses the hidden section mask and never traverses the map.
+                if !combat {
+                    map_edges.push([a as i64, b as i64]);
+                }
             } else if combat && policy.preview_source_edges.contains(&k) {
                 combat_previews[a as usize] = true;
             } else if combat && policy.preview_target_edges.contains(&k) {

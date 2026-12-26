@@ -26,6 +26,7 @@ from autospire.recipes import (
     RecipeRows,
 )
 from autospire.representation.packing import CriticTokenKind, pack_critic_batch
+from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.representation.scene_schema import OPERATIONS, ROLES
 from autospire.torch_model.critic import (
     CriticHead,
@@ -324,8 +325,8 @@ def test_pack_critic_batch_unpacks_individual_tokens_including_hidden_map_nodes(
         _rooms((0,), (1,)),
     )
     entry1 = CriticInputs("d1", None, None, None, None, None)
-    assert entry0.planning.extra_tokens == 2 + 8
-    assert entry0.planning.pool_records == 8
+    assert entry0.planning(hidden_map_count=0) == (2 + 8, 8)
+    assert entry0.planning(hidden_map_count=2) == (2 + 8 + 2, 8 + 2)
     packed = pack_critic_batch(
         (0, 3, 5),
         (entry0, entry1),
@@ -395,7 +396,7 @@ def _self_step(
     *,
     pairs: Sequence[tuple[int, int]] | None = None,
     character: str | None = None,
-    prepared: object | None = None,
+    prepared: PreparedRecipeDecision | None = None,
 ) -> RecipeStep:
     from tests.autospire.conftest import native_decision, native_step
 
@@ -408,7 +409,7 @@ def _self_step(
         previous=frame,
         pairs=pairs,
     )
-    return native_step(frame, after, command_ordinal, prepared=prepared, character=character)  # type: ignore[arg-type]
+    return native_step(frame, after, command_ordinal, prepared=prepared, character=character)
 
 
 def test_critic_conditions_query_on_character_in_original_batch_order() -> None:

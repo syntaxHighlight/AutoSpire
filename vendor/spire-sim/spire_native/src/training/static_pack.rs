@@ -3,7 +3,12 @@
 //! Model layout and pinned memory ownership stay 100% in Python; Rust performs
 //! zero-intermediate-allocation integer/float scatter directly into caller buffers.
 
-use super::{batch::pack_csr_into, scene::CompiledGraph};
+use super::{
+    batch::pack_csr_into,
+    frame::Frame,
+    scene::{CompiledGraph, Layout},
+};
+use std::collections::HashMap;
 
 pub const STATIC_SCENE_BUCKETS: &[usize] = &[32, 64, 128, 192, 256, 384, 512];
 
@@ -669,30 +674,100 @@ pub(crate) fn scene_gather_vec(
     }
 }
 
+pub(crate) const CRITIC_KIND_MOVES: u32 = 3;
+pub(crate) const CRITIC_KIND_ROOMS: u32 = 4;
+
+fn section_span(frame: &Frame, section: u32) -> (i32, u32) {
+    let mut first = 0;
+    for &[kind, count] in &frame.sections {
+        if kind == section {
+            return (first, count);
+        }
+        first += count as i32;
+    }
+    (0, 0)
+}
+
+fn map_span(frame: &Frame, section: u32) -> (i32, u32) {
+    frame.map_span.map_or_else(
+        || section_span(frame, section),
+        |span| (span.first as i32, span.count),
+    )
+}
+
+// Column 7 is sorted by kind. Borrow just the requested slice, including
+// neither earlier records nor the trailing known-empty draw marker.
+fn critic_records(frame: &Frame, kind: u32) -> &[[u32; 3]] {
+    let start = frame.critic.partition_point(|r| r[0] < kind);
+    let rows = &frame.critic[start..];
+    &rows[..rows.partition_point(|r| r[0] == kind)]
+}
+
+pub(crate) fn critic_hidden_map_count(frame: &Frame, layout: &Layout, section: u32) -> usize {
+    let Some(retained) = &layout.retained else {
+        return 0;
+    };
+    let (first, count) = map_span(frame, section);
+    // Retained rows are in native order, even for scenes with cold pools.
+    let start = retained.partition_point(|&r| r < first);
+    let end = retained.partition_point(|&r| r < first + count as i32);
+    let mut hidden = count as usize - (end - start);
+    let rooms = critic_records(frame, CRITIC_KIND_ROOMS);
+    for (i, &[_, local, _]) in rooms.iter().enumerate() {
+        if local < count
+            && layout.positions[first as usize + local as usize] < 0
+            && !rooms[..i].iter().any(|r| r[1] == local)
+        {
+            hidden -= 1;
+        }
+    }
+    hidden
+}
+
+#[derive(Default)]
+pub(crate) struct CriticAnchorEntry<'a> {
+    moves: &'a [[u32; 3]],
+    enemy_off: i32,
+    rooms: &'a [[u32; 3]],
+    map_off: i32,
+    map_len: u32,
+    map_version: Option<u64>,
+    positions: Option<&'a [i32]>,
+}
+
+impl<'a> CriticAnchorEntry<'a> {
+    pub(crate) fn new(frame: &'a Frame, layout: &'a Layout, enemies: u32, nodes: u32) -> Self {
+        let (map_off, map_len) = map_span(frame, nodes);
+        let moves = critic_records(frame, CRITIC_KIND_MOVES);
+        Self {
+            moves,
+            enemy_off: if moves.is_empty() { 0 } else { section_span(frame, enemies).0 },
+            rooms: critic_records(frame, CRITIC_KIND_ROOMS),
+            map_off,
+            map_len,
+            map_version: frame.map_span.map(|span| span.version),
+            positions: layout.retained.as_ref().map(|_| layout.positions.as_slice()),
+        }
+    }
+}
+
 pub(crate) struct CriticAnchorIndices {
     pub(crate) visible_gather: Vec<i32>,
     pub(crate) visible_starts: Vec<i32>,
     pub(crate) enemy_indices: Vec<i32>,
     pub(crate) room_visible_src: Vec<i32>,
     pub(crate) room_order: Vec<i32>,
-    pub(crate) hidden_rooms: Vec<(usize, Vec<i32>)>,
+    pub(crate) hidden_room_count: usize,
+    pub(crate) hidden_gather: Vec<i32>,
     pub(crate) hidden_map_counts: Vec<i32>,
     pub(crate) hidden_map_local_rows: Vec<u32>,
     pub(crate) hidden_map_nodes: Vec<(usize, Vec<i32>)>,
 }
 
-#[allow(clippy::type_complexity)]
 pub(crate) fn plan_critic_anchors_indices(
     output_spans: &[(i32, i32)],
     entity_offset: i32,
-    entries: &[(
-        Option<&[u32]>,
-        i32,
-        Option<&[u32]>,
-        i32,
-        u32,
-        Option<&[i32]>,
-    )],
+    entries: &[CriticAnchorEntry<'_>],
 ) -> Result<CriticAnchorIndices, &'static str> {
     if output_spans.len() != entries.len() {
         return Err("Mismatched output_spans and critic anchor entries");
@@ -721,72 +796,73 @@ pub(crate) fn plan_critic_anchors_indices(
 
     let mut enemy_indices = Vec::new();
     let mut raw_room_sources = Vec::new();
-    let mut hidden_rooms: Vec<(usize, Vec<i32>)> = Vec::new();
+    let mut hidden_rooms = Vec::new();
+    let mut hidden_nodes = Vec::new();
+    let mut unique_rows = 0;
+    // A version identifies one immutable static map in a rollout's frozen
+    // vocabulary. Row offsets can move as the preceding sections change.
+    let mut sources: HashMap<u64, Vec<i32>> = HashMap::new();
     let mut hidden_map_counts = Vec::with_capacity(n);
     let mut hidden_map_local_rows: Vec<u32> = Vec::new();
     let mut hidden_map_nodes: Vec<(usize, Vec<i32>)> = Vec::new();
 
-    for (i, &(enemy_rows, enemy_off, map_rows, map_off, map_len, positions)) in entries.iter().enumerate() {
+    for (i, entry) in entries.iter().enumerate() {
         let base = visible_starts[i] + 1;
-        if let Some(erows) = enemy_rows {
-            enemy_indices.reserve(erows.len());
-            if let Some(pos) = positions {
-                for &row in erows {
-                    let native = (row as i32) + enemy_off;
-                    let p = *pos.get(native as usize).ok_or("Enemy row out of range")?;
-                    if p < 0 {
-                        return Err("Missing visible enemy anchor");
-                    }
-                    enemy_indices.push(base + p);
+        for &[_, row, _] in entry.moves {
+            let native = entry.enemy_off + row as i32;
+            let p = match entry.positions {
+                Some(pos) => *pos.get(native as usize).ok_or("Enemy row out of range")?,
+                None => native,
+            };
+            if p < 0 {
+                return Err("Missing visible enemy anchor");
+            }
+            enemy_indices.push(base + p);
+        }
+        let Some(pos) = entry.positions else {
+            raw_room_sources.extend(entry.rooms.iter().map(|r| base + entry.map_off + r[1] as i32));
+            hidden_map_counts.push(0);
+            continue;
+        };
+        let mut selected = Vec::new();
+        let mut indices = entry.map_version.map(|version| {
+            sources.entry(version).or_insert_with(|| vec![-1; entry.map_len as usize])
+        });
+        let mut source = |local: u32| {
+            if let Some(rows) = &mut indices {
+                let index = &mut rows[local as usize];
+                if *index >= 0 {
+                    return *index;
                 }
+                *index = unique_rows;
+            }
+            selected.push(entry.map_off + local as i32);
+            unique_rows += 1;
+            unique_rows - 1
+        };
+        let start = entry.map_off as usize;
+        let map = pos.get(start..start + entry.map_len as usize).ok_or("Map node row out of range")?;
+        for &[_, local, _] in entry.rooms {
+            let p = *map.get(local as usize).ok_or("Map node row out of range")?;
+            if p >= 0 {
+                raw_room_sources.push(base + p);
             } else {
-                for &row in erows {
-                    enemy_indices.push(base + enemy_off + (row as i32));
-                }
+                raw_room_sources.push(-1);
+                hidden_rooms.push(source(local));
             }
         }
-        if let Some(mrows) = map_rows {
-            raw_room_sources.reserve(mrows.len());
-            let mut hidden = Vec::new();
-            if let Some(pos) = positions {
-                for &row in mrows {
-                    let native = (row as i32) + map_off;
-                    let p = *pos.get(native as usize).ok_or("Map node row out of range")?;
-                    if p >= 0 {
-                        raw_room_sources.push(base + p);
-                    } else {
-                        raw_room_sources.push(-1);
-                        hidden.push(native);
-                    }
-                }
-            } else {
-                for &row in mrows {
-                    raw_room_sources.push(base + map_off + (row as i32));
-                }
-            }
-            if !hidden.is_empty() {
-                hidden_rooms.push((i, hidden));
+        let previous = hidden_nodes.len();
+        for (local, &p) in map.iter().enumerate() {
+            let local = local as u32;
+            if p < 0 && !entry.rooms.iter().any(|r| r[1] == local) {
+                hidden_map_local_rows.push(local);
+                hidden_nodes.push(source(local));
             }
         }
-        let mut hm_count = 0i32;
-        if map_len > 0 {
-            if let Some(pos) = positions {
-                let mut hm_native = Vec::new();
-                for local in 0..map_len {
-                    let native = (local as i32) + map_off;
-                    let p = *pos.get(native as usize).ok_or("Map node row out of range")?;
-                    if p < 0 && map_rows.is_none_or(|mr| !mr.contains(&local)) {
-                        hidden_map_local_rows.push(local);
-                        hm_native.push(native);
-                        hm_count += 1;
-                    }
-                }
-                if !hm_native.is_empty() {
-                    hidden_map_nodes.push((i, hm_native));
-                }
-            }
+        if !selected.is_empty() {
+            hidden_map_nodes.push((i, selected));
         }
-        hidden_map_counts.push(hm_count);
+        hidden_map_counts.push((hidden_nodes.len() - previous) as i32);
     }
 
     let (room_visible_src, room_order) = if hidden_rooms.is_empty() {
@@ -816,13 +892,27 @@ pub(crate) fn plan_critic_anchors_indices(
         (visible, order)
     };
 
+    // Private projections consume hidden room previews before ordinary map
+    // nodes. Skip the device gather when encoding already produced that order.
+    let hidden_room_count = hidden_rooms.len();
+    let hidden_gather = if hidden_room_count + hidden_nodes.len() == unique_rows as usize
+        && (hidden_rooms.is_empty() || hidden_nodes.is_empty())
+    {
+        Vec::new()
+    } else if hidden_rooms.is_empty() {
+        hidden_nodes
+    } else {
+        hidden_rooms.extend(hidden_nodes);
+        hidden_rooms
+    };
     Ok(CriticAnchorIndices {
         visible_gather,
         visible_starts,
         enemy_indices,
         room_visible_src,
         room_order,
-        hidden_rooms,
+        hidden_room_count,
+        hidden_gather,
         hidden_map_counts,
         hidden_map_local_rows,
         hidden_map_nodes,
@@ -875,12 +965,18 @@ mod tests {
     #[test]
     fn plan_critic_anchors_and_successor_gather_basic() {
         let pos = [0, 1, -1, 2, -1];
-        let erows = [0u32];
-        let mrows = [0u32, 1u32];
         let out = plan_critic_anchors_indices(
             &[(0, 6)],
             3,
-            &[(Some(&erows), 1, Some(&mrows), 2, 3, Some(&pos))],
+            &[CriticAnchorEntry {
+                moves: &[[CRITIC_KIND_MOVES, 0, 1]],
+                enemy_off: 1,
+                rooms: &[[CRITIC_KIND_ROOMS, 0, 1], [CRITIC_KIND_ROOMS, 1, 2]],
+                map_off: 2,
+                map_len: 3,
+                map_version: Some(1),
+                positions: Some(&pos),
+            }],
         )
         .unwrap();
         assert_eq!(out.visible_starts, vec![0, 4]);
@@ -888,10 +984,11 @@ mod tests {
         assert_eq!(out.enemy_indices, vec![2]);
         assert_eq!(out.room_visible_src, vec![3]);
         assert_eq!(out.room_order, vec![1, 0]);
-        assert_eq!(out.hidden_rooms, vec![(0, vec![2])]);
+        assert_eq!(out.hidden_room_count, 1);
+        assert_eq!(out.hidden_gather, vec![0, 1]);
         assert_eq!(out.hidden_map_counts, vec![1]);
         assert_eq!(out.hidden_map_local_rows, vec![2]);
-        assert_eq!(out.hidden_map_nodes, vec![(0, vec![4])]);
+        assert_eq!(out.hidden_map_nodes, vec![(0, vec![2, 4])]);
 
         let g = plan_successor_gather_vec(&[(0, 3, &[1, 2], &[0, 1])], [0, 10, 20, 30], 99, 6).unwrap();
         assert_eq!(g, vec![0, 1, 2, 10, 21, 99]);
