@@ -568,6 +568,39 @@ test("charts enable dual-axis (X+Y) zoom, per-chart Y dataZoom IDs, and Magic Mo
   const pannedClamp = ctx.computePanWindow({ start: 20, end: 60 }, 2.0);
   assert.deepEqual(JSON.parse(JSON.stringify(pannedClamp)), { start: 60, end: 100 });
   assert.equal(ctx.computePanWindow(null, 0.2), null);
+
+  // Silent + escapeConnect batched dispatch prevents echarts.connect N^2 freeze storms,
+  // and scheduleAxisZoom coalesces rapid wheel events into one animation frame.
+  const callsA = [];
+  const callsB = [];
+  const makeEntry = (id, calls) => ({
+    spec: { id },
+    box: { classList: { toggle() {}, remove() {} }, getBoundingClientRect() { return { top: 0, bottom: 250 }; } },
+    chart: { dispatchAction(payload, opts) { calls.push({ payload, opts }); }, resize() {}, dispose() {} },
+    yZoomRange: null,
+    boxZoomActive: false,
+  });
+  const entryA = makeEntry("a", callsA);
+  const entryB = makeEntry("b", callsB);
+  ctx.__test.state.charts.set("a", entryA);
+  ctx.__test.state.charts.set("b", entryB);
+
+  const rafQueue = [];
+  ctx.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+  for (let i = 1; i <= 10; i++) {
+    ctx.scheduleAxisZoom(entryA, { start: i, end: 100 - i }, { start: i * 2, end: 100 - i * 2 });
+  }
+  assert.equal(rafQueue.length, 1, "10 wheel ticks must coalesce into 1 rAF callback");
+  assert.equal(callsA.length, 0, "dispatchAction must wait until rAF flush");
+  rafQueue.shift()();
+  assert.equal(callsA.length, 1, "entryA X+Y update must batch into 1 dispatchAction");
+  assert.equal(callsA[0].payload.escapeConnect, true);
+  assert.equal(callsA[0].opts?.silent, true);
+  assert.equal(callsA[0].payload.batch.length, 2);
+  assert.equal(callsB.length, 1, "entryB receives only 1 silent X update");
+  assert.equal(callsB[0].payload.escapeConnect, true);
+  assert.equal(callsB[0].opts?.silent, true);
+  assert.equal(callsB[0].payload.dataZoomId, "dzX");
 });
 
 test("Command+K search matches Chinese metric titles, raw metric keys, tabs, and runs", () => {

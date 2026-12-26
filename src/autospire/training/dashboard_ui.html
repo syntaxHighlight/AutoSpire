@@ -2548,6 +2548,15 @@ function renderEvalTable() {
 }
 
 function disposeCharts() {
+  if (_zoomRaf) {
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(_zoomRaf);
+    _zoomRaf = 0;
+  }
+  if (_zoomSyncOffscreenTimer) {
+    clearTimeout(_zoomSyncOffscreenTimer);
+    _zoomSyncOffscreenTimer = 0;
+  }
+  _pendingZoom = null;
   for (const entry of state.charts.values()) {
     try { entry.chart.dispose(); } catch (_) {}
     if (entry.card && entry.card.parentNode) entry.card.parentNode.removeChild(entry.card);
@@ -2910,6 +2919,9 @@ function applyChartUpdate(entry, update) {
 }
 
 let _syncingZoom = false;
+let _zoomRaf = 0;
+let _zoomSyncOffscreenTimer = 0;
+let _pendingZoom = null;
 
 function hasAnyZoom() {
   if (state.zoomRange) return true;
@@ -2933,22 +2945,42 @@ function syncResetZoomBtn() {
   for (const entry of state.charts.values()) syncChartZoomCursor(entry);
 }
 
-function applyAxisZoom(entry, nextX, nextY) {
+function isChartVisible(entry) {
+  if (!entry || !entry.box || typeof entry.box.getBoundingClientRect !== 'function') return true;
+  const rect = entry.box.getBoundingClientRect();
+  const vh = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 1200;
+  return rect.bottom >= -120 && rect.top <= vh + 120;
+}
+
+function dispatchSilentZoom(chart, batch) {
+  if (!chart || !batch.length) return;
+  const payload = batch.length === 1
+    ? { type: 'dataZoom', ...batch[0], escapeConnect: true }
+    : { type: 'dataZoom', batch, escapeConnect: true };
+  chart.dispatchAction(payload, { silent: true });
+}
+
+function flushAxisZoom(entry, syncX, syncY, { visibleOnly = false } = {}) {
   _syncingZoom = true;
   try {
-    if (nextX !== undefined) {
-      state.zoomRange = nextX;
-      const sx = nextX ? nextX.start : 0;
-      const ex = nextX ? nextX.end : 100;
-      for (const item of state.charts.values()) {
-        item.chart.dispatchAction({ type: 'dataZoom', dataZoomId: 'dzX', start: sx, end: ex });
+    const sx = state.zoomRange ? state.zoomRange.start : 0;
+    const ex = state.zoomRange ? state.zoomRange.end : 100;
+    if (entry && (syncX || syncY)) {
+      const batch = [];
+      if (syncX) batch.push({ dataZoomId: 'dzX', start: sx, end: ex });
+      if (syncY) {
+        const sy = entry.yZoomRange ? entry.yZoomRange.start : 0;
+        const ey = entry.yZoomRange ? entry.yZoomRange.end : 100;
+        batch.push({ dataZoomId: 'dzY_' + entry.spec.id, start: sy, end: ey });
       }
+      dispatchSilentZoom(entry.chart, batch);
     }
-    if (nextY !== undefined && entry) {
-      entry.yZoomRange = nextY;
-      const sy = nextY ? nextY.start : 0;
-      const ey = nextY ? nextY.end : 100;
-      entry.chart.dispatchAction({ type: 'dataZoom', dataZoomId: 'dzY_' + entry.spec.id, start: sy, end: ey });
+    if (syncX) {
+      for (const item of state.charts.values()) {
+        if (item === entry) continue;
+        if (visibleOnly && !isChartVisible(item)) continue;
+        dispatchSilentZoom(item.chart, [{ dataZoomId: 'dzX', start: sx, end: ex }]);
+      }
     }
   } finally {
     _syncingZoom = false;
@@ -2956,15 +2988,64 @@ function applyAxisZoom(entry, nextX, nextY) {
   syncResetZoomBtn();
 }
 
+function applyAxisZoom(entry, nextX, nextY) {
+  const hasX = nextX !== undefined;
+  const hasY = nextY !== undefined && Boolean(entry);
+  if (hasX) state.zoomRange = nextX;
+  if (hasY) entry.yZoomRange = nextY;
+  flushAxisZoom(entry, hasX, hasY, { visibleOnly: false });
+}
+
+function scheduleAxisZoom(entry, nextX, nextY) {
+  const hasX = nextX !== undefined;
+  const hasY = nextY !== undefined && Boolean(entry);
+  if (hasX) state.zoomRange = nextX;
+  if (hasY) entry.yZoomRange = nextY;
+  if (!_pendingZoom) {
+    _pendingZoom = { entry, syncX: hasX, syncY: hasY };
+  } else {
+    _pendingZoom.entry = entry || _pendingZoom.entry;
+    _pendingZoom.syncX = _pendingZoom.syncX || hasX;
+    _pendingZoom.syncY = _pendingZoom.syncY || hasY;
+  }
+  if (!_zoomRaf) {
+    _zoomRaf = requestAnimationFrame(() => {
+      _zoomRaf = 0;
+      const pending = _pendingZoom;
+      _pendingZoom = null;
+      if (!pending) return;
+      flushAxisZoom(pending.entry, pending.syncX, pending.syncY, { visibleOnly: state.charts.size > 6 });
+      if (pending.syncX && state.charts.size > 6) {
+        if (_zoomSyncOffscreenTimer) clearTimeout(_zoomSyncOffscreenTimer);
+        _zoomSyncOffscreenTimer = setTimeout(() => {
+          _zoomSyncOffscreenTimer = 0;
+          flushAxisZoom(null, true, false, { visibleOnly: false });
+        }, 80);
+      }
+    });
+  }
+}
+
 function resetAllZoom() {
+  if (_zoomRaf) {
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(_zoomRaf);
+    _zoomRaf = 0;
+  }
+  if (_zoomSyncOffscreenTimer) {
+    clearTimeout(_zoomSyncOffscreenTimer);
+    _zoomSyncOffscreenTimer = 0;
+  }
+  _pendingZoom = null;
   _syncingZoom = true;
   try {
     state.zoomRange = null;
     for (const entry of state.charts.values()) {
       entry.yZoomRange = null;
       entry.box?.classList.remove('panning');
-      entry.chart.dispatchAction({ type: 'dataZoom', dataZoomId: 'dzX', start: 0, end: 100 });
-      entry.chart.dispatchAction({ type: 'dataZoom', dataZoomId: 'dzY_' + entry.spec.id, start: 0, end: 100 });
+      dispatchSilentZoom(entry.chart, [
+        { dataZoomId: 'dzX', start: 0, end: 100 },
+        { dataZoomId: 'dzY_' + entry.spec.id, start: 0, end: 100 },
+      ]);
     }
   } finally {
     _syncingZoom = false;
@@ -3017,7 +3098,7 @@ window.addEventListener('pointermove', (e) => {
   const nextX = drag.origX ? computePanWindow(drag.origX, -dx / drag.plotW) : undefined;
   const nextY = drag.origY ? computePanWindow(drag.origY, dy / drag.plotH) : undefined;
   if (nextX !== undefined || nextY !== undefined) {
-    applyAxisZoom(drag.entry, nextX, nextY);
+    scheduleAxisZoom(drag.entry, nextX, nextY);
   }
 });
 window.addEventListener('pointerup', releaseChartInteractions);
@@ -4420,20 +4501,22 @@ function renderCharts() {
           const zoomY = !e.altKey;
           const nextX = zoomX ? computeZoomWindow(state.zoomRange, factor, xFrac) : undefined;
           const nextY = zoomY ? computeZoomWindow(entry.yZoomRange, factor, yFrac) : undefined;
-          applyAxisZoom(entry, nextX, nextY);
+          scheduleAxisZoom(entry, nextX, nextY);
           return;
         }
         let nextX;
         let nextY;
         if (state.zoomRange && Math.abs(e.deltaX) > 0.5) {
-          nextX = computePanWindow(state.zoomRange, e.deltaX / plot.width);
+          const candX = computePanWindow(state.zoomRange, e.deltaX / plot.width);
+          if (candX && Math.abs(candX.start - state.zoomRange.start) > 1e-4) nextX = candX;
         }
         if (entry.yZoomRange && Math.abs(e.deltaY) > 0.5) {
-          nextY = computePanWindow(entry.yZoomRange, -e.deltaY / plot.height);
+          const candY = computePanWindow(entry.yZoomRange, -e.deltaY / plot.height);
+          if (candY && Math.abs(candY.start - entry.yZoomRange.start) > 1e-4) nextY = candY;
         }
         if (nextX !== undefined || nextY !== undefined) {
           e.preventDefault();
-          applyAxisZoom(entry, nextX, nextY);
+          scheduleAxisZoom(entry, nextX, nextY);
         }
       }, { passive: false });
       box.addEventListener('dblclick', () => {
@@ -4462,21 +4545,28 @@ function renderCharts() {
             entry.yZoomRange = nextRange;
           }
         }
-        if (sawX) {
-          _syncingZoom = true;
+        _syncingZoom = true;
+        const finishSync = () => {
           try {
-            const sx = state.zoomRange ? state.zoomRange.start : 0;
-            const ex = state.zoomRange ? state.zoomRange.end : 100;
-            for (const other of state.charts.values()) {
-              if (other !== entry) {
-                other.chart.dispatchAction({ type: 'dataZoom', dataZoomId: 'dzX', start: sx, end: ex });
+            if (sawX) {
+              const sx = state.zoomRange ? state.zoomRange.start : 0;
+              const ex = state.zoomRange ? state.zoomRange.end : 100;
+              for (const other of state.charts.values()) {
+                if (other === entry) continue;
+                const oy = other.yZoomRange;
+                dispatchSilentZoom(other.chart, [
+                  { dataZoomId: 'dzX', start: sx, end: ex },
+                  { dataZoomId: 'dzY_' + other.spec.id, start: oy ? oy.start : 0, end: oy ? oy.end : 100 },
+                ]);
               }
             }
           } finally {
             _syncingZoom = false;
           }
-        }
-        syncResetZoomBtn();
+          syncResetZoomBtn();
+        };
+        if (typeof queueMicrotask === 'function') queueMicrotask(finishSync);
+        else Promise.resolve().then(finishSync);
       });
       chart.setOption(initialOption, true);
       state.charts.set(spec.id, entry);
