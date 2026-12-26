@@ -42,20 +42,14 @@ def test_collect_recipes_reports_finished_attempts_across_lanes(tmp_path: Path, 
     outcome = ArchiveOutcome("defeat", "run_ended_defeat")
     progress: list[int] = []
 
-    async def fake_capture(plans, vocab, actor, *, on_finished, retries, **kwargs):
-        del vocab, actor, kwargs
-        assert retries == 0
-        results = {}
+    async def fake_capture(plans, vocab, actor, *, on_attempt, retries, **kwargs):
+        assert retries == 0 and kwargs["summary_only"] and not kwargs["privileged"]
         for idx, plan in enumerate(plans, 1):
             slot = plan.slots[0]
-            run = RecipeEpisode(
-                slot.run_id, (), (), outcome, NativeMilestones((idx, 0, 0), (0, 0, 0)), 0, plan.policy_id,
-            )
+            run = recipe_collection.EvaluationRun(slot.run_id, outcome, NativeMilestones((idx, 0, 0), (0, 0, 0)), 0)
             row = {"run_id": slot.run_id, "seed": plan.start.seed, "stop": "terminal", "counts": {"substantive": 1}}
-            results[slot.run_id] = (_Attempt(row, run), None)
-            if on_finished is not None:
-                on_finished(idx)
-        return results, {}
+            on_attempt(_Attempt(row, summary=run))
+        return {}, {}
 
     monkeypatch.setattr(RecipeCollector, "load_catalog", AsyncMock(return_value=vocabulary.message))
     monkeypatch.setattr(native_round, "capture", fake_capture)
@@ -64,14 +58,17 @@ def test_collect_recipes_reports_finished_attempts_across_lanes(tmp_path: Path, 
         async with RecipeCollector(EngineOptions(tmp_path), concurrency=2) as collector:
             with pytest.raises(CollectionError):
                 await collector.collect_recipes(
-                    tmp_path / "invalid", ["S1"], vocabulary=vocabulary, decision_budget=1,
+                    [(tmp_path / "invalid", None)], ["S1"], vocabulary=vocabulary, decision_budget=1,
                     policy_id="policy", choose=Mock(), rollout_concurrency=0,
                 )
-            evaluation = await collector.collect_recipes(
-                tmp_path / "eval", ["S1", "S2", "S3"], vocabulary=vocabulary, decision_budget=5,
-                policy_id="policy", choose=Mock(), on_run_finished=progress.append,
+            panels = []
+            await collector.collect_recipes(
+                [(tmp_path / "eval", None)], ["S1", "S2", "S3"], vocabulary=vocabulary, decision_budget=5,
+                policy_id="policy", choose=Mock(), on_run_finished=lambda _, count: progress.append(count),
+                on_panel_finished=lambda _, result: panels.append(result),
             )
         assert progress == [1, 2, 3]
+        evaluation, = panels
         assert len(evaluation.runs) == 3
         assert all(run is not None and run.outcome == outcome for run in evaluation.runs)
 

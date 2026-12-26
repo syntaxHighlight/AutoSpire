@@ -1,6 +1,5 @@
 """Shared held-out evaluation for training and read-only checkpoint runs."""
 
-import asyncio
 import json
 from collections import Counter
 from collections.abc import Sequence
@@ -176,7 +175,7 @@ async def evaluate_recipes(
     experiment: Path, version: PolicyVersion, actor: RecipeActor, vocabulary: RecipeVocabulary,
     configuration: TrainingConfig, emit: Emit, *, targets: Sequence[RunTarget | None] = (None,),
     collector: recipe_collection.RecipeCollector, concurrency: int | None = None, greedy: bool | None = None,
-    receipts: JSONObject | None = None,
+    receipts: JSONObject | None = None, debug_validation: bool = False,
 ) -> list[JSONObject]:
     settings = configuration.evaluation
     assert settings is not None
@@ -212,50 +211,50 @@ async def evaluate_recipes(
 
     rollout_concurrency = configuration.rollout_concurrency
     eval_concurrency = min(rollout_concurrency if concurrency is None else concurrency, collector.concurrency)
-    panel_concurrency = max(1, eval_concurrency // len(pending))
     attempts = len(seeds)
     remaining = len(pending) * attempts
     producers = min(eval_concurrency, remaining)
 
-    async def run_panel(target: RunTarget | None, name: str, target_fields: JSONObject) -> JSONObject:
-        directory = _new_directory(parent, name)
+    panels: list[tuple[Path, RunTarget | None]] = []
+    contexts: list[JSONObject] = []
+    for _, target, name, target_fields in pending:
+        panels.append((_new_directory(parent, name), target))
         context: JSONObject = {"round": completed, "attempts": attempts, **target_fields}
+        contexts.append(context)
         emit({"type": "rloo_evaluation_started", **context})
 
-        def report_progress(count: int) -> None:
-            nonlocal remaining, producers
-            emit({"type": "rloo_evaluation_progress", "completed_runs": count, **context})
-            remaining -= 1
-            if remaining < producers:
-                producers = remaining
-                actor.set_producers(producers)
+    def report_progress(panel: int, count: int) -> None:
+        nonlocal remaining, producers
+        emit({"type": "rloo_evaluation_progress", "completed_runs": count, **contexts[panel]})
+        remaining -= 1
+        if remaining < producers:
+            producers = remaining
+            actor.set_producers(producers)
 
-        evaluation = await collector.collect_recipes(
-            directory, seeds, vocabulary=vocabulary, decision_budget=decision_budget,
-            policy_id=version.policy_id, choose=actor,
-            policy_seed=policy_seed, on_run_finished=report_progress, target=target,
-            rollout_concurrency=panel_concurrency, manage_producers=False, critic_inputs=False,
-        )
+    def finish_panel(panel: int, evaluation: RecipeEvaluation) -> None:
+        index, _, name, _ = pending[panel]
+        directory, _ = panels[panel]
+        context = contexts[panel]
         _verify_evaluation_seeds(evaluation, seeds)
         report = _evaluation_report(evaluation, version, directory, {**context, "settings_id": settings_id}, use_greedy)
         write_json(directory / "metrics.json", report, durable=durable)
         if durable:
             _sync_directory(parent)
         receipts[name] = report
+        reports[index] = report
         emit(report)
-        return report
 
     previous_width, previous_producers, previous_greedy = actor.batch_width, actor.producers, actor.greedy
     try:
         actor.set_width(min(configuration.rollout.target_batch_width, eval_concurrency))
         actor.set_producers(producers)
         actor.set_greedy(use_greedy)
-        async with asyncio.TaskGroup() as tasks:
-            running = {
-                index: tasks.create_task(run_panel(target, name, target_fields))
-                for index, target, name, target_fields in pending
-            }
-        reports.update((index, task.result()) for index, task in running.items())
+        await collector.collect_recipes(
+            panels, seeds, vocabulary=vocabulary, decision_budget=decision_budget, policy_id=version.policy_id,
+            choose=actor, policy_seed=policy_seed, rollout_concurrency=eval_concurrency,
+            debug_validation=debug_validation,
+            on_run_finished=report_progress, on_panel_finished=finish_panel,
+        )
     finally:
         actor.set_greedy(previous_greedy)
         actor.set_width(previous_width)

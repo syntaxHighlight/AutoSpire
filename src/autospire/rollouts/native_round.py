@@ -130,12 +130,11 @@ async def capture(
     plans: Sequence[GroupPlan | SinglePlan], vocabulary: RecipeVocabulary, actor: RecipeActor | _UniformActor, *,
     capacity: int, timeout: float, budget: int, privileged: bool,
     audit: bool, executor: ThreadPoolExecutor, on_finished: Callable[[int], None] | None,
-    retries: int = 1, diagnostic: bool = False, manage_producers: bool = True,
+    retries: int = 1, diagnostic: bool = False,
     summary_only: bool = False, need_successor: bool = True,
     on_attempt: Callable[[_Attempt], None] | None = None,
     completed: dict[str, tuple[_Attempt, str | None]] | None = None,
 ) -> tuple[dict[str, tuple[_Attempt, str | None]], JSONObject]:
-    del manage_producers
     lanes = [_Lane(plan, slot) for plan in plans for slot in plan.slots]
     workers = host_workers()
     raw_depth = getattr(getattr(actor, "model", None), "noncombat_map_depth", DEFAULT_NONCOMBAT_MAP_DEPTH)

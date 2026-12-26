@@ -302,6 +302,7 @@ async def train_configured_online(
                                 experiment, current.version, actor, vocabulary, configuration, emit,
                                 targets=current.curriculum.evaluation_targets() if scheduled_openings else (None,),
                                 collector=collector, concurrency=concurrency, receipts=receipts,
+                                debug_validation=debug_validation,
                             )
                         finally:
                             await actor.run(lambda: actor.model.scene_encoder.set_owner_tag_perm(saved_perm))

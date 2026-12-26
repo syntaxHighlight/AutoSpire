@@ -110,13 +110,12 @@ def test_rust_scene_layout_retains_map_summary_on_real_frames(tmp_path: Path) ->
                         engine.submit_batch(slots, [0] * len(slots), [0.0] * len(slots), None)
 
             await collector.collect_recipes(
-                tmp_path / "parity",
+                [(tmp_path / "parity", RunTarget("Ironclad", 0))],
                 ["20261220"],
                 vocabulary=vocabulary,
                 decision_budget=25,
                 policy_id="parity-test",
                 choose=_ParityActor(1),  # type: ignore[arg-type]
-                target=RunTarget("Ironclad", 0),
             )
             assert checked >= 10
 
@@ -167,13 +166,12 @@ def test_count_folding_reduces_opening_ironclad_deck_to_three_unique_cards(tmp_p
                         engine.submit_batch(slots, [0] * len(slots), [0.0] * len(slots), None)
 
             await collector.collect_recipes(
-                tmp_path / "fold-check",
+                [(tmp_path / "fold-check", RunTarget("Ironclad", 0))],
                 ["20261220"],
                 vocabulary=vocabulary,
                 decision_budget=5,
                 policy_id="fold-test",
                 choose=_FoldActor(1),  # type: ignore[arg-type]
-                target=RunTarget("Ironclad", 0),
             )
             assert deck_counts and deck_counts[0] == 3
 
@@ -215,13 +213,12 @@ def test_scene_visibility_override_flows_into_rust_scene_policy(tmp_path: Path) 
                         engine.submit_batch(slots, [0] * len(slots), [0.0] * len(slots), None)
 
             await collector.collect_recipes(
-                tmp_path / name,
+                [(tmp_path / name, RunTarget("Ironclad", 0))],
                 ["20261220"],
                 vocabulary=vocabulary,
                 decision_budget=5,
                 policy_id="vis-test",
                 choose=_InspectActor(1),  # type: ignore[arg-type]
-                target=RunTarget("Ironclad", 0),
             )
             assert observed
             return observed[0]

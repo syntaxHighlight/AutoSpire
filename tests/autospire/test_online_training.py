@@ -161,33 +161,24 @@ def _install_stub_collector(
             return critic_move_id(), 2
 
         async def collect_recipes(
-            self, output: Path, seeds: Sequence[str], *, vocabulary: RecipeVocabulary, decision_budget: int,
-            policy_id: str, choose: object, finish: object = None, policy_seed: int = 0,
-            debug_validation: bool = False, on_run_finished: Callable[[int], None] | None = None,
-            target: RunTarget | None = None, rollout_concurrency: int | None = None,
-            manage_producers: bool = True, critic_inputs: bool | None = None,
-        ) -> recipe_collection.RecipeEvaluation:
-            del decision_budget, choose, policy_seed, debug_validation, rollout_concurrency, manage_producers, critic_inputs
+            self, panels, seeds, *, vocabulary, policy_id, on_run_finished, on_panel_finished, **kwargs,
+        ) -> None:
             assert eval_attempt is not None
-            output.mkdir(parents=True, exist_ok=True)
-            rows = []
-            runs = []
-            for index, seed in enumerate(seeds, 1):
-                attempt = await eval_attempt(seed, f"eval-{index}", policy_id, target)
-                rows.append(attempt.row)
-                runs.append(
-                    recipe_collection.EvaluationRun(
-                        attempt.run.run_id, attempt.run.outcome, attempt.run.progress, attempt.run.ascension,
-                    )
-                    if attempt.run is not None
-                    else None
-                )
-                if on_run_finished is not None:
-                    on_run_finished(index)
-            manifest = recipe_collection._manifest(rows, 0.0, policy_id, vocabulary)
-            manifest.update(seeds=list(seeds), lanes=[{"lane": 1, "episodes": rows}])
-            recipe_collection.write_json(output / "summary.json", manifest)
-            return recipe_collection.RecipeEvaluation(manifest, tuple(runs))
+            assert kwargs["debug_validation"] == expected_debug_validation
+            for panel, (output, target) in enumerate(panels):
+                output.mkdir(parents=True, exist_ok=True)
+                rows = []
+                runs = []
+                for index, seed in enumerate(seeds, 1):
+                    attempt = await eval_attempt(seed, f"eval-{index}", policy_id, target)
+                    rows.append(attempt.row)
+                    run = attempt.run
+                    runs.append(EvaluationRun(run.run_id, run.outcome, run.progress, run.ascension) if run else None)
+                    on_run_finished(panel, index)
+                manifest = recipe_collection._manifest(rows, 0.0, policy_id, vocabulary)
+                manifest.update(seeds=list(seeds), lanes=[{"lane": 1, "episodes": rows}])
+                recipe_collection.write_json(output / "summary.json", manifest)
+                on_panel_finished(panel, RecipeEvaluation(manifest, tuple(runs)))
 
         async def collect_recipe_round(
             self, outputs_and_plans: Sequence[tuple[Path, GroupPlan]], *, vocabulary: RecipeVocabulary,
@@ -1221,8 +1212,9 @@ def test_resume_curriculum_recovers_state_from_checkpoint_metadata(tmp_path: Pat
         online_outcomes._resume_curriculum(missing, configuration)
 
 
+@pytest.mark.parametrize("audit", [False, True])
 def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_restores_completed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit: bool,
 ) -> None:
     from autospire.training._support import PolicyVersion
     from autospire.training.evaluate import evaluate_recipes
@@ -1239,82 +1231,38 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
     vocabulary = RecipeVocabulary(_EMPTY_CATALOG, 1)
     targets = (RunTarget("Ironclad", 1), RunTarget("Silent", 2))
 
-    active = 0
-    peak_active = 0
+    from autospire.rollouts import native_round
+    from autospire.rollouts.qualification import online_policy_seed
+
     capture_calls = 0
-    active_characters: set[str] = set()
-    both_panels_overlap = False
-    wave_ready = asyncio.Event()
-    silent_done = asyncio.Event()
-    silent_finished = 0
-    ironclad_waiter_released = False
+    completed = []
 
-    class WarmCollector(RecipeCollector):
-        def __init__(self) -> None:
-            super().__init__(EngineOptions.from_config(configuration.engine), concurrency=6)
-            self._catalog = _EMPTY_CATALOG
+    async def capture(plans, vocab, actor, *, capacity, on_attempt, **opts):
+        nonlocal capture_calls
+        capture_calls += 1
+        assert capacity == 4 and opts["summary_only"] and not opts["privileged"]
+        assert opts["audit"] is audit
+        assert not opts["need_successor"] and opts["retries"] == 0
+        assert [(plan.start.character, plan.start.seed) for plan in plans] == [
+            (f"CHARACTER.{target.character.upper()}", seed) for seed in seeds for target in targets
+        ]
+        for index, plan in reversed(list(enumerate(plans))):
+            slot, = plan.slots
+            seed = plan.start.seed
+            assert slot.policy_seed == online_policy_seed(configuration.training_seed, 1, index // len(targets), seed, 0)
+            won = plan.start.character == "CHARACTER.SILENT" and seed == "EVAL01"
+            run = EvaluationRun(slot.run_id, _VICTORY if won else _DEFEAT, None, plan.start.ascension)
+            row = {"run_id": slot.run_id, "seed": seed, "stop": "terminal"}
+            on_attempt(_Attempt(row, summary=run))
+            completed.append(slot.run_id)
+            if len(completed) == len(plans) - 1:
+                assert (tmp_path / "evaluation/round-2-Silent/metrics.json").exists()
+                assert not (tmp_path / "evaluation/round-2-Ironclad/metrics.json").exists()
+        return {}, {}
 
-        async def collect_recipes(
-            self, output: Path, seeds: Sequence[str], *, vocabulary: RecipeVocabulary, decision_budget: int,
-            policy_id: str, choose: object, policy_seed: int = 0,
-            debug_validation: bool = False, on_run_finished: Callable[[int], None] | None = None,
-            target: RunTarget | None = None, rollout_concurrency: int | None = None,
-            manage_producers: bool = True, critic_inputs: bool | None = None,
-        ) -> recipe_collection.RecipeEvaluation:
-            nonlocal active, peak_active, capture_calls, both_panels_overlap, silent_finished, ironclad_waiter_released
-            del decision_budget, choose, policy_seed, debug_validation, manage_producers, critic_inputs
-            assert target is not None
-            panel_sem = asyncio.Semaphore(rollout_concurrency or 1)
-            output.mkdir(parents=True, exist_ok=True)
-            completed_runs = 0
-            rows: list[JSONObject] = [{} for _ in seeds]
-            runs: list[recipe_collection.EvaluationRun | None] = [None for _ in seeds]
-
-            async def one(idx: int, seed: str) -> None:
-                nonlocal active, peak_active, capture_calls, both_panels_overlap
-                nonlocal silent_finished, ironclad_waiter_released, completed_runs
-                async with panel_sem:
-                    capture_calls += 1
-                    active += 1
-                    peak_active = max(peak_active, active)
-                    active_characters.add(target.character)
-                    if active == 4:
-                        wave_ready.set()
-                    try:
-                        if target.character == "Ironclad" and seed == "EVAL01" and not ironclad_waiter_released:
-                            await asyncio.wait_for(wave_ready.wait(), timeout=2)
-                            await asyncio.wait_for(silent_done.wait(), timeout=2)
-                            ironclad_waiter_released = True
-                        else:
-                            await asyncio.sleep(0.01)
-                        if len(active_characters) == 2:
-                            both_panels_overlap = True
-                    finally:
-                        active -= 1
-                        if target.character == "Silent":
-                            silent_finished += 1
-                            if silent_finished == len(seeds):
-                                silent_done.set()
-                won = target.character == "Silent" and seed == "EVAL01"
-                progress = NativeMilestones((10, 0, 0), (1, 0, 0)) if won else NativeMilestones((5, 0, 0), (0, 0, 0))
-                rows[idx] = {"seed": seed, "stop": "terminal"}
-                runs[idx] = recipe_collection.EvaluationRun(
-                    f"{target.character}-{seed}", _VICTORY if won else _DEFEAT, progress, target.ascension or 0,
-                )
-                if on_run_finished is not None:
-                    completed_runs += 1
-                    on_run_finished(completed_runs)
-
-            async with asyncio.TaskGroup() as tasks:
-                for idx, seed in enumerate(seeds):
-                    tasks.create_task(one(idx, seed))
-            manifest = recipe_collection._manifest(rows, 0.0, policy_id, vocabulary)
-            manifest["seeds"] = list(seeds)
-            manifest["lanes"] = [{"lane": i + 1, "episodes": [row]} for i, row in enumerate(rows)]
-            recipe_collection.write_json(output / "summary.json", manifest)
-            return recipe_collection.RecipeEvaluation(manifest, tuple(runs))
-
-    warm = WarmCollector()
+    warm = RecipeCollector(EngineOptions.from_config(configuration.engine), concurrency=6)
+    warm._catalog = _EMPTY_CATALOG
+    monkeypatch.setattr(native_round, "capture", capture)
     monkeypatch.setattr(
         recipe_collection, "RecipeCollector",
         Mock(side_effect=AssertionError("Warm collector should be reused without creating a cold pool")),
@@ -1324,12 +1272,11 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
 
     reports = asyncio.run(evaluate_recipes(
         tmp_path, version, actor, vocabulary, configuration, events.append,
-        targets=targets, collector=warm, concurrency=4,
+        targets=targets, collector=warm, concurrency=4, debug_validation=audit,
     ))
 
-    assert capture_calls == len(targets) * len(seeds)
-    assert peak_active == 4
-    assert both_panels_overlap
+    assert len(completed) == len(targets) * len(seeds)
+    assert capture_calls == 1
     assert [report["character"] for report in reports] == ["Ironclad", "Silent"]
     assert [report["wins"] for report in reports] == [0, 1]
     assert [report["ascension"] for report in reports] == [1, 2]
@@ -1339,7 +1286,7 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
         summary = load_json((panel_dir / "summary.json").read_bytes())
         assert isinstance(summary, dict)
         lanes = summary["lanes"]
-        assert isinstance(lanes, list) and len(lanes) == 4
+        assert [row["seed"] for lane in lanes for row in lane["episodes"]] == seeds
     started_chars = [e["character"] for e in _events_of_type(events, "rloo_evaluation_started")]
     assert set(started_chars) == {"Ironclad", "Silent"}
     for character in ("Ironclad", "Silent"):
@@ -1356,7 +1303,7 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
         targets=targets, collector=warm, concurrency=4,
     ))
     assert restored == reports
-    assert capture_calls == len(targets) * len(seeds)
+    assert capture_calls == 1
     assert [event["type"] for event in restored_events if isinstance(event, dict)] == [
         "rloo_evaluation_restored", "rloo_evaluation_restored",
     ]
@@ -1406,29 +1353,16 @@ def test_evaluate_recipes_restores_actor_width_and_producers_after_drain(tmp_pat
             self._catalog = _EMPTY_CATALOG
 
         async def collect_recipes(
-            self, output: Path, seeds: Sequence[str], *, vocabulary: RecipeVocabulary, decision_budget: int,
-            policy_id: str, choose: object, finish: object = None, policy_seed: int = 0,
-            debug_validation: bool = False, on_run_finished: Callable[[int], None] | None = None,
-            target: RunTarget | None = None, rollout_concurrency: int | None = None,
-            manage_producers: bool = True, critic_inputs: bool | None = None,
-        ) -> recipe_collection.RecipeEvaluation:
-            del decision_budget, choose, policy_seed, debug_validation, rollout_concurrency, manage_producers, critic_inputs
-            output.mkdir(parents=True, exist_ok=True)
-            ascension = 0 if target is None or target.ascension is None else target.ascension
-            rows: list[JSONObject] = []
-            runs: list[recipe_collection.EvaluationRun | None] = []
-            for idx, seed in enumerate(seeds, 1):
-                rows.append({"seed": seed, "stop": "terminal"})
-                runs.append(recipe_collection.EvaluationRun(
-                    f"stub-{idx}", _DEFEAT, NativeMilestones((3, 0, 0), (0, 0, 0)), ascension,
-                ))
-                if on_run_finished is not None:
-                    on_run_finished(idx)
-            manifest = recipe_collection._manifest(rows, 0.0, policy_id, vocabulary)
-            manifest["seeds"] = list(seeds)
-            manifest["lanes"] = [{"lane": 1, "episodes": rows}]
-            recipe_collection.write_json(output / "summary.json", manifest)
-            return recipe_collection.RecipeEvaluation(manifest, tuple(runs))
+            self, panels, seeds, *, on_run_finished, on_panel_finished, **kwargs,
+        ) -> None:
+            for panel, (directory, target) in enumerate(panels):
+                directory.mkdir()
+                rows, runs = [], []
+                for idx, seed in enumerate(seeds, 1):
+                    rows.append({"seed": seed, "stop": "terminal"})
+                    runs.append(EvaluationRun(f"stub-{idx}", _DEFEAT, None, target.ascension))
+                    on_run_finished(panel, idx)
+                on_panel_finished(panel, RecipeEvaluation({"lanes": [{"episodes": rows}]}, tuple(runs)))
 
     actor = _TrackingActor(width=32, producers=96)
     reports = asyncio.run(evaluate_recipes(
@@ -1478,16 +1412,17 @@ def test_partial_evaluation_restores_actor_and_only_retries_missing_character(tm
         if isinstance(event, dict) and event.get("type") == "rloo_evaluation" and event["character"] == "Ironclad":
             finished.set()
 
-    async def collect(directory: Path, seeds: list[str], *, target: RunTarget, **_: object) -> RecipeEvaluation:
-        calls.append(target.character)
-        directory.mkdir()
-        if target.character == "Silent" and calls.count("Silent") == 1:
-            await finished.wait()
-            if cancel:
-                raise asyncio.CancelledError
-            raise RuntimeError("evaluation failed")
+    async def collect(panels, seeds, *, on_panel_finished, **kwargs) -> None:
         assert seeds == ["EVAL01"]
-        return RecipeEvaluation({"lanes": [{"episodes": [{"seed": "EVAL01"}]}]}, (None,))
+        for panel, (directory, target) in reversed(list(enumerate(panels))):
+            calls.append(target.character)
+            directory.mkdir()
+            if target.character == "Silent" and calls.count("Silent") == 1:
+                assert finished.is_set()
+                if cancel:
+                    raise asyncio.CancelledError
+                raise RuntimeError("evaluation failed")
+            on_panel_finished(panel, RecipeEvaluation({"lanes": [{"episodes": [{"seed": "EVAL01"}]}]}, (None,)))
 
     collector.collect_recipes.side_effect = collect
 
@@ -1501,7 +1436,7 @@ def test_partial_evaluation_restores_actor_and_only_retries_missing_character(tm
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(run())
     else:
-        with pytest.RaisesGroup(pytest.RaisesExc(RuntimeError, match="evaluation failed")):
+        with pytest.raises(RuntimeError, match="evaluation failed"):
             asyncio.run(run())
     assert (actor.batch_width, actor.producers, actor.greedy) == (8, 16, False)
     reports = asyncio.run(run())
@@ -1590,9 +1525,9 @@ def test_evaluation_floor_metrics_use_known_verified_runs_and_persist_receipt(
     )
     collector = Mock(spec=RecipeCollector, concurrency=4)
 
-    async def collect_recipes(directory: Path, _seeds: list[str], **_options: object) -> RecipeEvaluation:
-        directory.mkdir()
-        return evaluation
+    async def collect_recipes(panels, _seeds, *, on_panel_finished, **_options) -> None:
+        panels[0][0].mkdir()
+        on_panel_finished(0, evaluation)
 
     collector.collect_recipes.side_effect = collect_recipes
 
@@ -1659,9 +1594,9 @@ def test_evaluate_panel_validates_multi_lane_seed_multiset_and_rejects_mismatch(
     )
     collector = Mock(spec=RecipeCollector, concurrency=4)
 
-    async def collect_ok(directory: Path, _seeds: list[str], **_options: object) -> RecipeEvaluation:
-        directory.mkdir()
-        return multi_lane
+    async def collect_ok(panels, _seeds, *, on_panel_finished, **_options) -> None:
+        panels[0][0].mkdir()
+        on_panel_finished(0, multi_lane)
 
     collector.collect_recipes.side_effect = collect_ok
 
@@ -1700,14 +1635,12 @@ def test_evaluate_panel_validates_multi_lane_seed_multiset_and_rejects_mismatch(
         bad_dir = tmp_path / f"bad-{index}"
         bad_dir.mkdir()
 
-        async def collect_bad(
-            directory: Path, _seeds: list[str], *, _bad: RecipeEvaluation = bad, **_options: object,
-        ) -> RecipeEvaluation:
-            directory.mkdir()
-            return _bad
+        async def collect_bad(panels, _seeds, *, on_panel_finished, _bad=bad, **_options) -> None:
+            panels[0][0].mkdir()
+            on_panel_finished(0, _bad)
 
         collector.collect_recipes.side_effect = collect_bad
-        with pytest.RaisesGroup(pytest.RaisesExc(ValueError, match="different seeds from the configured held-out seeds")):
+        with pytest.raises(ValueError, match="different seeds from the configured held-out seeds"):
             asyncio.run(evaluate_recipes(
                 bad_dir, version, Mock(spec=RecipeActor), Mock(spec=RecipeVocabulary),
                 configuration, events.append, collector=collector,

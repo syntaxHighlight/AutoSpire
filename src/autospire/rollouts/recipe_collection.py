@@ -201,57 +201,68 @@ class RecipeCollector:
         return binding
 
     async def collect_recipes(
-        self, output: Path, seeds: Sequence[str], *, vocabulary: RecipeVocabulary, decision_budget: int,
-        policy_id: str, choose: RecipeActor,
-        policy_seed: int = 0, debug_validation: bool = False,
-        on_run_finished: Callable[[int], None] | None = None, target: RunTarget | None = None,
-        rollout_concurrency: int | None = None, manage_producers: bool = True,
-        critic_inputs: bool | None = None,
-    ) -> RecipeEvaluation:
-        """Collect in seed order via NativeRollout with retries=0."""
+        self, panels: Sequence[tuple[Path, RunTarget | None]], seeds: Sequence[str], *,
+        vocabulary: RecipeVocabulary, decision_budget: int, policy_id: str, choose: RecipeActor,
+        policy_seed: int = 0, debug_validation: bool = False, rollout_concurrency: int | None = None,
+        on_run_finished: Callable[[int, int], None] | None = None,
+        on_panel_finished: Callable[[int, RecipeEvaluation], None] | None = None,
+    ) -> None:
+        """Share one native pool across panels. Publish each panel as soon as its last slot settles."""
         from .native_round import capture
 
-        if (not seeds or any(not seed.strip() for seed in seeds) or type(decision_budget) is not int or decision_budget <= 0
+        if (not panels or not seeds or any(not seed.strip() for seed in seeds)
+                or type(decision_budget) is not int or decision_budget <= 0
                 or not policy_id.strip() or type(policy_seed) is not int or not 0 <= policy_seed < 2**64
                 or rollout_concurrency is not None and (type(rollout_concurrency) is not int or rollout_concurrency <= 0)):
-            raise CollectionError("Recipe collection needs seeds, a policy identity, a UInt64 stream and a positive budget")
+            raise CollectionError("Recipe collection needs panels, seeds, a policy identity, a UInt64 stream and a positive budget")
         await self.load_catalog()
-        _collection_output(output)
+        for output, _ in panels:
+            _collection_output(output)
         started = perf_counter()
-        capacity = min(len(seeds), rollout_concurrency or self.concurrency, self.concurrency)
-        plans = [
-            SinglePlan(
-                probe_start(self.options, seed, target=target),
-                policy_id,
-                (GroupSlot(0, _identifier(), online_policy_seed(policy_seed, 1, index, seed, 0)),),
-            )
-            for index, seed in enumerate(seeds)
-        ]
-        collect_critic = self._collect_critic_inputs if critic_inputs is None else critic_inputs
-        results, _ = await capture(
-            plans, vocabulary, choose, capacity=capacity, timeout=self.options.timeout,
-            budget=decision_budget, privileged=collect_critic, audit=debug_validation,
-            executor=self._host_executor, on_finished=on_run_finished, retries=0,
-            manage_producers=manage_producers,
+        capacity = min(len(panels) * len(seeds), rollout_concurrency or self.concurrency, self.concurrency)
+        plans: list[SinglePlan] = []
+        positions: dict[str, tuple[int, int]] = {}
+        # Interleave characters without changing the per-panel action RNG, including on partial resume.
+        for index, seed in enumerate(seeds):
+            stream = online_policy_seed(policy_seed, 1, index, seed, 0)
+            for panel, (_, target) in enumerate(panels):
+                slot = GroupSlot(0, _identifier(), stream)
+                positions[slot.run_id] = panel, index
+                plans.append(SinglePlan(probe_start(self.options, seed, target=target), policy_id, (slot,)))
+
+        settled: list[dict[int, _Attempt]] = [{} for _ in panels]
+
+        def record(attempt: _Attempt) -> None:
+            run_id = attempt.row["run_id"]
+            assert isinstance(run_id, str)
+            panel, index = positions.pop(run_id)
+            attempts = settled[panel]
+            attempts[index] = attempt
+            if on_run_finished is not None:
+                on_run_finished(panel, len(attempts))
+            if len(attempts) != len(seeds):
+                return
+            rows: list[JSONObject] = []
+            runs: list[EvaluationRun | None] = []
+            for i in range(len(seeds)):
+                completed = attempts[i]
+                completed.row.update(lane=1, episode=i + 1)
+                rows.append(completed.row)
+                runs.append(completed.summary)
+            manifest = _manifest(rows, started, policy_id, vocabulary)
+            manifest["seeds"] = list(seeds)
+            manifest["lanes"] = [{"lane": 1, "episodes": list(rows)}]
+            write_json(panels[panel][0] / "summary.json", manifest)
+            if on_panel_finished is not None:
+                on_panel_finished(panel, RecipeEvaluation(manifest, tuple(runs)))
+
+        await capture(
+            plans, vocabulary, choose, capacity=capacity, timeout=self.options.timeout, budget=decision_budget,
+            privileged=False, audit=debug_validation, executor=self._host_executor, on_finished=None,
+            retries=0, summary_only=True, need_successor=False, on_attempt=record,
         )
-        rows: list[JSONObject] = []
-        ordered: list[EvaluationRun | None] = []
-        for index, plan in enumerate(plans):
-            slot = plan.slots[0]
-            attempt, _ = results[slot.run_id]
-            attempt.row.update(lane=(index % capacity) + 1, episode=(index // capacity) + 1)
-            rows.append(attempt.row)
-            if attempt.run is not None:
-                ordered.append(EvaluationRun(
-                    attempt.run.run_id, attempt.run.outcome, attempt.run.progress, attempt.run.ascension,
-                ))
-            else:
-                ordered.append(None)
-        manifest = _manifest(rows, started, policy_id, vocabulary)
-        manifest["seeds"] = list(seeds)
-        manifest["lanes"] = [{"lane": 1, "episodes": list(rows)}]
-        write_json(output / "summary.json", manifest)
-        return RecipeEvaluation(manifest, tuple(ordered))
+        if positions:
+            raise CollectionError("Native evaluation did not return the planned runs")
 
     async def collect_recipe_round(
         self, outputs_and_plans: Sequence[tuple[Path, GroupPlan]], *, vocabulary: RecipeVocabulary,
