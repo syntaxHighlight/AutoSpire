@@ -129,6 +129,7 @@ from pathlib import Path
 from autospire.cli.common import compute_source_tree_digest
 
 root = Path("/workspace/AutoSpire")
+(root / ".autospire-container").write_text("docker\n", encoding="utf-8")
 meta = {
     "revision": os.environ.get("AUTOSPIRE_IMAGE_REVISION") or "unknown",
     "workspace": str(root),

@@ -624,8 +624,39 @@ def test_sync_runtime_revision_verifies_container_source_and_git_replacements(tm
     assert sync_runtime_revision(env=explicit_env, project_root=workspace, metadata_path=tmp_path / "absent.json") == "explicit-sha"
     assert explicit_env["AUTOSPIRE_REVISION"] == "explicit-sha"
 
-    # 5. Dockerfile does not bake sticky AUTOSPIRE_REVISION into runtime ENV.
-    dockerfile = (Path(__file__).resolve().parents[2] / "Dockerfile").read_text(encoding="utf-8")
+    # 5. Dockerfile does not bake sticky AUTOSPIRE_REVISION into runtime ENV,
+    # and writes .autospire-container so bootstrap.sh --update recognizes container installs.
+    repo_root = Path(__file__).resolve().parents[2]
+    dockerfile = (repo_root / "Dockerfile").read_text(encoding="utf-8")
     assert 'AUTOSPIRE_REVISION="${AUTOSPIRE_REVISION}"' not in dockerfile
     assert 'AUTOSPIRE_IMAGE_REVISION="${AUTOSPIRE_REVISION}"' in dockerfile
     assert "AUTOSPIRE_IMAGE_REVISION_FILE=" in dockerfile
+    assert ".autospire-container" in dockerfile
+
+    bootstrap_script = repo_root / "scripts/bootstrap.sh"
+    container_dir = tmp_path / "container-install"
+    (container_dir / "src/autospire").mkdir(parents=True)
+    (container_dir / "pyproject.toml").write_text('name = "autospire"\n', encoding="utf-8")
+
+    # Source only the helper functions (stop before main flow) and verify container detection.
+    bootstrap_text = bootstrap_script.read_text(encoding="utf-8")
+    helper_block = bootstrap_text.split("if [[ ! -d \"$TARGET_DIR\" ]]; then", 1)[0]
+    probe = tmp_path / "probe_bootstrap.sh"
+    probe.write_text(
+        helper_block
+        + '\nset +u\nif is_container_install_dir "$PROBE_DIR"; then exit 0; else exit 1; fi\n',
+        encoding="utf-8",
+    )
+
+    # Without .autospire-container (and outside /.dockerenv), non-Git directory is rejected.
+    probe_env = {**dict(subprocess.os.environ), "PROBE_DIR": str(container_dir)}
+    probe_env.pop("AUTOSPIRE_REVISION", None)
+    probe_env.pop("AUTOSPIRE_IMAGE_REVISION", None)
+    probe_env.pop("AUTOSPIRE_IMAGE_REVISION_FILE", None)
+    rejected = subprocess.run(["bash", str(probe)], env=probe_env, capture_output=True, text=True)
+    assert rejected.returncode == 1, rejected.stderr
+
+    # With .autospire-container (written by Dockerfile), container install is accepted even when AUTOSPIRE_REVISION is unset.
+    (container_dir / ".autospire-container").write_text("docker\n", encoding="utf-8")
+    accepted = subprocess.run(["bash", str(probe)], env=probe_env, capture_output=True, text=True)
+    assert accepted.returncode == 0, accepted.stderr

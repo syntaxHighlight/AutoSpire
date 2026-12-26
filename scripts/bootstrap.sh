@@ -290,7 +290,9 @@ is_container_install_dir() {
     if [[ -f "$d/.autospire-container" ]]; then
         return 0
     fi
-    if [[ -n ${AUTOSPIRE_REVISION:-} && -f "$d/vendor/spire-sim/target/campaign/release/.autospire-native-hash" && ( -f /.dockerenv || -f /run/.containerenv ) ]]; then
+    if [[ ( -n ${AUTOSPIRE_IMAGE_REVISION:-} || ( -n ${AUTOSPIRE_IMAGE_REVISION_FILE:-} && -f ${AUTOSPIRE_IMAGE_REVISION_FILE} ) || -n ${AUTOSPIRE_REVISION:-} ) \
+        && -f "$d/vendor/spire-sim/target/campaign/release/.autospire-native-hash" \
+        && ( -f /.dockerenv || -f /run/.containerenv ) ]]; then
         return 0
     fi
     return 1
