@@ -419,3 +419,100 @@ test("UI reads config/model/character translations from dashboard.json without h
   assert.equal(gateHtml.includes("/api/checkpoint-auth?tab=changelog"), true);
   assert.equal(gateHtml.includes("GitHub 登录"), true);
 });
+
+test("run-item never shrinks vertically and sidebar exposes theme/log-scale controls", () => {
+  const runItemBlock = /\.run-item\s*\{[\s\S]*?\}/.exec(UI_HTML);
+  assert.ok(runItemBlock, "Expected .run-item CSS rule");
+  assert.match(runItemBlock[0], /flex:\s*0\s+0\s+auto|flex-shrink:\s*0/, ".run-item must not shrink inside .run-list");
+  assert.equal(UI_HTML.includes('id="themeSelect"'), true);
+  assert.equal(UI_HTML.includes('id="xScaleSelect"'), true);
+  assert.equal(UI_HTML.includes('id="yScaleSelect"'), true);
+});
+
+test("theme mode supports follow-system auto mode and reacts to OS color-scheme changes", () => {
+  const ctx = loadUiSandbox();
+  let currentAttr = "dark";
+  let osPrefersLight = false;
+  let mediaChangeHandler = null;
+  ctx.document.documentElement.setAttribute = (k, v) => {
+    if (k === "data-theme") currentAttr = v;
+  };
+  ctx.document.documentElement.getAttribute = (k) => (k === "data-theme" ? currentAttr : null);
+  ctx.window.matchMedia = (q) => ({
+    matches: q === "(prefers-color-scheme: light)" ? osPrefersLight : false,
+    addEventListener(ev, fn) { if (ev === "change") mediaChangeHandler = fn; },
+  });
+
+  // Follow system: dark when OS is dark, light when OS switches to light
+  ctx.applyTheme("auto", { persist: false, rerender: false });
+  assert.equal(ctx.__test.state.themeMode, "auto");
+  assert.equal(currentAttr, "dark");
+
+  osPrefersLight = true;
+  ctx.applyTheme("auto", { persist: false, rerender: false });
+  assert.equal(currentAttr, "light");
+
+  // Explicit dark/light overrides OS preference
+  ctx.applyTheme("dark", { persist: false, rerender: false });
+  assert.equal(ctx.__test.state.themeMode, "dark");
+  assert.equal(currentAttr, "dark");
+
+  osPrefersLight = false;
+  ctx.applyTheme("light", { persist: false, rerender: false });
+  assert.equal(ctx.__test.state.themeMode, "light");
+  assert.equal(currentAttr, "light");
+  assert.equal(mediaChangeHandler, null); // listener was attached during boot before override
+});
+
+test("estimateRemainingTime predicts strictly from (round_steps, round_elapsed) across linear, nonlinear, and resumed runs", () => {
+  const ctx = loadUiSandbox();
+
+  // 1. Constant linear speed: 10s/round from R10..R200 -> target R400 should be ~2000s
+  const linSteps = Array.from({ length: 20 }, (_, i) => (i + 1) * 10);
+  const linElapsed = linSteps.map((r) => r * 10);
+  const linEst = ctx.estimateRemainingTime({ round_steps: linSteps, round_elapsed: linElapsed }, 400, 200);
+  assert.ok(linEst && Math.abs(linEst.seconds - 2000) < 60, `Expected ~2000s, got ${linEst?.seconds}`);
+
+  // 2. Concave logarithmic ramp-up: t'(r) = 2 + 3*ln(r+1) -> target R2000 from R1..R1000
+  const g = (r) => (r + 1) * Math.log(r + 1) - r;
+  const nlSteps = Array.from({ length: 40 }, (_, i) => (i + 1) * 25);
+  const nlElapsed = nlSteps.map((r) => 2 * r + 3 * g(r));
+  const trueRem = (2 * 2000 + 3 * g(2000)) - (2 * 1000 + 3 * g(1000));
+  const nlEst = ctx.estimateRemainingTime({ round_steps: nlSteps, round_elapsed: nlElapsed }, 2000, 1000);
+  assert.ok(nlEst && Math.abs(nlEst.seconds - trueRem) / trueRem < 0.05,
+    `Expected ~${trueRem.toFixed(0)}s (log_rate), got ${nlEst?.seconds?.toFixed(0)}s (${nlEst?.model})`);
+
+  // 3. Pause/resume timer reset: first segment 20s/r (R10..R100), second segment 5s/r (R110..R250) -> uses latest segment
+  const resSteps = [10, 40, 70, 100, 110, 130, 150, 170, 190, 210, 230, 250];
+  const resElapsed = [200, 800, 1400, 2000, 50, 150, 250, 350, 450, 550, 650, 750];
+  const resEst = ctx.estimateRemainingTime({ round_steps: resSteps, round_elapsed: resElapsed }, 350, 250);
+  assert.ok(resEst && Math.abs(resEst.seconds - 500) < 40, `Expected ~500s from resumed segment, got ${resEst?.seconds}`);
+
+  // 4. getRunEta only returns ETA for active incomplete runs
+  ctx.__test.state.seriesByRun = { r1: { round_steps: linSteps, round_elapsed: linElapsed } };
+  assert.ok(ctx.getRunEta({ id: "r1", active: true, completed: false, latest_round: 200, target_rounds: 400 }));
+  assert.equal(ctx.getRunEta({ id: "r1", active: false, completed: false, latest_round: 200, target_rounds: 400 }), null);
+  assert.equal(ctx.getRunEta({ id: "r1", active: true, completed: true, latest_round: 400, target_rounds: 400 }), null);
+});
+
+test("xScale and yScale log modes handle positive, zero, and all-nonpositive charts safely", () => {
+  const ctx = loadUiSandbox();
+  ctx.__test.state.smoothing = 0;
+  ctx.__test.state.xScale = "log";
+  ctx.__test.state.yScale = "log";
+
+  // Series with x=0 and y<=0 mixed with positive values
+  const mixed = [{ label: "R1", xs: [0, 1, 10, 100], ys: [0, 0, 0.2, 0.8], color: "--c-run-0" }];
+  const opt = ctx.makeEChartOption({ id: "core_win", title: "训练通关率", fmt: "pct" }, mixed, { containerWidth: 480 });
+  assert.equal(opt.xAxis.type, "log");
+  assert.equal(opt.yAxis.type, "log");
+  assert.deepEqual(JSON.parse(JSON.stringify(opt.series[0].data)), [[1, null], [10, 0.2], [100, 0.8]]);
+  assert.ok(opt.yAxis.min({ min: 0.2, max: 0.8 }) > 0);
+
+  // Series with all zeros / negatives must fall back to linear Y axis instead of crashing ECharts
+  const nonPos = [{ label: "R1", xs: [1, 10, 100], ys: [0, -0.5, 0], color: "--c-run-0" }];
+  const optFallback = ctx.makeEChartOption({ id: "sys_budget", title: "超预算", fmt: "int" }, nonPos, { containerWidth: 480 });
+  assert.equal(optFallback.xAxis.type, "log");
+  assert.equal(optFallback.yAxis.type, "value");
+  assert.deepEqual(JSON.parse(JSON.stringify(optFallback.series[0].data)), [[1, 0], [10, -0.5], [100, 0]]);
+});

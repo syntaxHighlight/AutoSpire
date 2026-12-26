@@ -267,6 +267,7 @@ html, body {
 }
 .run-item {
   position: relative;
+  flex: 0 0 auto;
   border: 1px solid var(--border-subtle);
   background: var(--bg-card);
   border-radius: 9px;
@@ -1213,6 +1214,27 @@ html, body {
             </select>
           </label>
         </div>
+        <div class="side-settings-row">
+          <label class="ctrl">主题
+            <select id="themeSelect">
+              <option value="auto" selected>跟随系统</option>
+              <option value="dark">深色</option>
+              <option value="light">浅色</option>
+            </select>
+          </label>
+          <label class="ctrl">X 轴
+            <select id="xScaleSelect">
+              <option value="linear" selected>线性</option>
+              <option value="log">对数</option>
+            </select>
+          </label>
+          <label class="ctrl">Y 轴
+            <select id="yScaleSelect">
+              <option value="linear" selected>线性</option>
+              <option value="log">对数</option>
+            </select>
+          </label>
+        </div>
       </div>
     </details>
     <div class="cfg-resizer" id="cfgResizer" style="display:none"></div>
@@ -1302,6 +1324,7 @@ const CHAR_COLORS = Object.fromEntries(Object.entries(CHAR_COLOR_VARS).map(([k, 
 
 const ICON_SUN = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
 const ICON_MOON = '<svg viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+const ICON_THEME_AUTO = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>';
 const ICON_LOCK = '<svg class="svg-ico" style="width:16px;height:16px;color:var(--muted)" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
 
 let CHARACTER_LABELS = {};
@@ -1314,10 +1337,39 @@ let MODEL_PORT_LABELS = {};
 let MODEL_NODE_LABELS = {};
 let MODEL_TYPE_LABELS = {};
 
+function resolveEffectiveTheme(mode) {
+  if (mode === 'light') return 'light';
+  if (mode === 'dark') return 'dark';
+  const prefersLight = Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+  return prefersLight ? 'light' : 'dark';
+}
+
 function syncThemeIcon() {
-  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+  const mode = state.themeMode || 'auto';
   const btn = document.getElementById('themeBtn');
-  if (btn) btn.innerHTML = isLight ? ICON_MOON : ICON_SUN;
+  if (btn) {
+    btn.innerHTML = mode === 'auto' ? ICON_THEME_AUTO : (mode === 'light' ? ICON_SUN : ICON_MOON);
+    const titleMap = {
+      auto: '主题：跟随系统（点击切换深色）',
+      dark: '主题：深色（点击切换浅色）',
+      light: '主题：浅色（点击切换跟随系统）',
+    };
+    btn.title = titleMap[mode] || '切换主题';
+    btn.setAttribute('aria-label', btn.title);
+  }
+  const sel = document.getElementById('themeSelect');
+  if (sel && sel.value !== mode) sel.value = mode;
+}
+
+function applyTheme(mode, { persist = true, rerender = true } = {}) {
+  const normalized = (mode === 'light' || mode === 'dark' || mode === 'auto') ? mode : 'auto';
+  state.themeMode = normalized;
+  const effective = resolveEffectiveTheme(normalized);
+  document.documentElement.setAttribute('data-theme', effective);
+  if (persist) localStorage.setItem('autospire.theme', normalized);
+  _colorCache.clear();
+  syncThemeIcon();
+  if (rerender && state.charts && state.charts.size) renderCharts();
 }
 
 function lttbIndices(xs, ys, maxPoints) {
@@ -1440,6 +1492,12 @@ const state = {
   search: '',
   cols: localStorage.getItem('autospire.cols') || 'auto',
   chartHeight: parseInt(localStorage.getItem('autospire.chartHeight') || '250', 10),
+  themeMode: (() => {
+    const saved = localStorage.getItem('autospire.theme');
+    return (saved === 'light' || saved === 'dark' || saved === 'auto') ? saved : 'auto';
+  })(),
+  xScale: localStorage.getItem('autospire.xScale') === 'log' ? 'log' : 'linear',
+  yScale: localStorage.getItem('autospire.yScale') === 'log' ? 'log' : 'linear',
   pollMs: 5000,
   pollTimer: null,
   charts: new Map(),
@@ -1481,9 +1539,287 @@ function fmtVal(v, kind) {
 
 function fmtDuration(sec) {
   if (!Number.isFinite(sec) || sec <= 0) return '—';
-  const h = Math.floor(sec / 3600);
+  if (sec < 60) return '<1m';
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+const ETA_MODEL_LABELS = {
+  linear_global: '全局线性',
+  linear_recent: '近期线性',
+  log_rate: '对数速率',
+  power_law: '幂律拟合',
+  damped_trend: '阻尼趋势',
+};
+
+function _solveLinear3x3(A, b) {
+  const M = A.map((row, i) => [row[0], row[1], row[2], b[i]]);
+  for (let col = 0; col < 3; col++) {
+    let piv = col;
+    for (let r = col + 1; r < 3; r++) {
+      if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
+    }
+    if (Math.abs(M[piv][col]) < 1e-12) return null;
+    if (piv !== col) {
+      const tmp = M[col];
+      M[col] = M[piv];
+      M[piv] = tmp;
+    }
+    for (let r = col + 1; r < 3; r++) {
+      const f = M[r][col] / M[col][col];
+      for (let c = col; c < 4; c++) M[r][c] -= f * M[col][c];
+    }
+  }
+  const x = [0, 0, 0];
+  for (let i = 2; i >= 0; i--) {
+    let s = M[i][3];
+    for (let j = i + 1; j < 3; j++) s -= M[i][j] * x[j];
+    x[i] = s / M[i][i];
+  }
+  return x.every(Number.isFinite) ? x : null;
+}
+
+function _weightedLeastSquares(xs, ys, ws, basisFn) {
+  const k = basisFn(xs[0]).length;
+  const A = Array.from({ length: k }, () => new Array(k).fill(0));
+  const b = new Array(k).fill(0);
+  for (let i = 0; i < xs.length; i++) {
+    const phi = basisFn(xs[i]);
+    const w = ws[i];
+    for (let r = 0; r < k; r++) {
+      b[r] += w * phi[r] * ys[i];
+      for (let c = 0; c < k; c++) A[r][c] += w * phi[r] * phi[c];
+    }
+  }
+  if (k === 2) {
+    const det = A[0][0] * A[1][1] - A[0][1] * A[1][0];
+    if (Math.abs(det) < 1e-12) return null;
+    const x0 = (b[0] * A[1][1] - b[1] * A[0][1]) / det;
+    const x1 = (A[0][0] * b[1] - A[1][0] * b[0]) / det;
+    return Number.isFinite(x0) && Number.isFinite(x1) ? [x0, x1] : null;
+  }
+  return _solveLinear3x3(A, b);
+}
+
+function _extractLatestRoundSegment(steps, elapsed) {
+  if (!Array.isArray(steps) || !Array.isArray(elapsed)) return [];
+  const len = Math.min(steps.length, elapsed.length);
+  let seg = [];
+  for (let i = 0; i < len; i++) {
+    const r = steps[i];
+    const t = elapsed[i];
+    if (!Number.isFinite(r) || !Number.isFinite(t)) continue;
+    if (seg.length) {
+      const prev = seg[seg.length - 1];
+      if (r <= prev.r) continue;
+      // Process timer resets after pause/resume; keep the latest contiguous segment.
+      if (t < prev.t) seg = [];
+    }
+    seg.push({ r, t });
+  }
+  return seg;
+}
+
+function _recentRoundRate(seg) {
+  const n = seg.length;
+  if (n < 2) return null;
+  const span = seg[n - 1].r - seg[0].r;
+  const cutR = seg[n - 1].r - Math.max(5, span * 0.25);
+  let idx = n - 2;
+  while (idx > 0 && seg[idx].r > cutR) idx--;
+  const dr = seg[n - 1].r - seg[idx].r;
+  const dt = seg[n - 1].t - seg[idx].t;
+  return dr > 0 && dt > 0 ? dt / dr : null;
+}
+
+const _ETA_CANDIDATES = [
+  {
+    name: 'linear_global',
+    predict(seg, targetR) {
+      const rs = seg.map(p => p.r);
+      const ts = seg.map(p => p.t);
+      const ws = seg.map(() => 1);
+      const c = _weightedLeastSquares(rs, ts, ws, r => [1, r]);
+      if (!c || c[1] <= 0) return null;
+      return c[1] * (targetR - rs[rs.length - 1]);
+    },
+  },
+  {
+    name: 'linear_recent',
+    predict(seg, targetR) {
+      const rEnd = seg[seg.length - 1].r;
+      const span = Math.max(1, rEnd - seg[0].r);
+      const rs = seg.map(p => p.r);
+      const ts = seg.map(p => p.t);
+      const ws = rs.map(r => Math.exp(-3.0 * (rEnd - r) / span));
+      const c = _weightedLeastSquares(rs, ts, ws, r => [1, r]);
+      if (!c || c[1] <= 0) return null;
+      return c[1] * (targetR - rEnd);
+    },
+  },
+  {
+    // t'(r) = a + b*ln(r+1): closed-form concave/asymptotic rate curve for RL/DL ramp-up.
+    name: 'log_rate',
+    predict(seg, targetR) {
+      const r0 = seg[0].r;
+      const rs = seg.map(p => p.r);
+      const ts = seg.map(p => p.t);
+      const rEnd = rs[rs.length - 1];
+      const span = Math.max(1, rEnd - r0);
+      const ws = rs.map(r => Math.exp(-1.0 * (rEnd - r) / span));
+      const g = r => (r + 1) * Math.log(r + 1) - r;
+      const c = _weightedLeastSquares(rs, ts, ws, r => [1, r, g(r)]);
+      if (!c) return null;
+      const rateNow = c[1] + c[2] * Math.log(rEnd + 1);
+      const rateEnd = c[1] + c[2] * Math.log(targetR + 1);
+      if (rateNow <= 0 || rateEnd <= 0) return null;
+      const dt = c[1] * (targetR - rEnd) + c[2] * (g(targetR) - g(rEnd));
+      return Number.isFinite(dt) && dt > 0 ? dt : null;
+    },
+  },
+  {
+    // t(r) - t0 = a * (r - r0)^p: captures sublinear, linear, and superlinear scaling.
+    name: 'power_law',
+    predict(seg, targetR) {
+      const r0 = Math.max(0, seg[0].r - 1);
+      const t0 = Math.max(0, seg[0].t - 1);
+      const pts = seg.slice(1).filter(p => p.r > r0 && p.t > t0);
+      if (pts.length < 4) return null;
+      const lx = pts.map(p => Math.log(p.r - r0));
+      const ly = pts.map(p => Math.log(p.t - t0));
+      const ws = pts.map((_, i) => 0.3 + 0.7 * (i / pts.length));
+      const c = _weightedLeastSquares(lx, ly, ws, x => [1, x]);
+      if (!c || c[1] < 0.3 || c[1] > 2.2) return null;
+      const a = Math.exp(c[0]);
+      const p = c[1];
+      const rEnd = seg[seg.length - 1].r;
+      const predNow = a * Math.pow(rEnd - r0, p);
+      const predTarget = a * Math.pow(targetR - r0, p);
+      const dt = predTarget - predNow;
+      return Number.isFinite(dt) && dt > 0 ? dt : null;
+    },
+  },
+  {
+    // Holt damped local linear trend on robust interval rates: tracks regime drift while damping long-horizon blowup.
+    name: 'damped_trend',
+    predict(seg, targetR) {
+      const rawRates = [];
+      for (let i = 1; i < seg.length; i++) {
+        const dr = seg[i].r - seg[i - 1].r;
+        const dt = seg[i].t - seg[i - 1].t;
+        if (dr > 0 && dt > 0) rawRates.push({ r: (seg[i].r + seg[i - 1].r) / 2, v: dt / dr });
+      }
+      if (rawRates.length < 4) return null;
+      const sortedV = rawRates.map(x => x.v).sort((a, b) => a - b);
+      const medV = sortedV[Math.floor(sortedV.length / 2)];
+      const loV = medV * 0.35;
+      const hiV = medV * 2.5;
+      const rates = rawRates.map(x => ({ r: x.r, v: Math.min(hiV, Math.max(loV, x.v)) }));
+      let level = rates[0].v;
+      let trend = 0;
+      const alpha = 0.35;
+      const beta = 0.12;
+      const phi = 0.70;
+      for (let i = 1; i < rates.length; i++) {
+        const stepScale = Math.max(1, rates[i].r - rates[i - 1].r);
+        const prevLevel = level;
+        const damped = Math.pow(phi, stepScale / 100);
+        level = alpha * rates[i].v + (1 - alpha) * (level + trend * stepScale * damped);
+        trend = beta * ((level - prevLevel) / stepScale) + (1 - beta) * trend * damped;
+      }
+      const rem = targetR - seg[seg.length - 1].r;
+      if (level <= 0 || rem <= 0) return null;
+      const k = -Math.log(phi) / 100;
+      const integralTrend = trend * (rem / k - (1 - Math.exp(-k * rem)) / (k * k));
+      const pred = level * rem + integralTrend;
+      return Number.isFinite(pred) && pred > 0 ? pred : null;
+    },
+  },
+];
+
+/**
+ * Domain-agnostic remaining-time forecast using strictly (round_steps, round_elapsed)
+ * and targetRounds. Compares multiple candidate curves via rolling-origin backtesting
+ * on the latest contiguous segment and selects the lowest out-of-sample error model.
+ */
+function estimateRemainingTime(series, targetRounds, latestRound = null) {
+  if (!series || !Number.isFinite(targetRounds) || targetRounds <= 0) return null;
+  const seg = _extractLatestRoundSegment(series.round_steps, series.round_elapsed);
+  if (seg.length < 2) return null;
+  const rEnd = seg[seg.length - 1].r;
+  const currentR = Number.isFinite(latestRound) ? Math.max(rEnd, latestRound) : rEnd;
+  if (targetRounds <= currentR) return null;
+  const refRate = _recentRoundRate(seg);
+  if (!refRate) return null;
+  const remFromSeg = targetRounds - rEnd;
+  const remFromCurrent = targetRounds - currentR;
+  const scaleToCurrent = remFromSeg > 0 ? (remFromCurrent / remFromSeg) : 1;
+  const fallback = {
+    seconds: refRate * remFromCurrent,
+    model: 'linear_recent',
+    modelLabel: ETA_MODEL_LABELS.linear_recent,
+    error: null,
+  };
+  if (seg.length < 8) return fallback;
+
+  const fracs = [0.60, 0.72, 0.84];
+  const r0 = seg[0].r;
+  const span = rEnd - r0;
+  let best = null;
+  for (const cand of _ETA_CANDIDATES) {
+    const fullPred = cand.predict(seg, targetRounds);
+    if (fullPred == null || !Number.isFinite(fullPred) || fullPred <= 0) continue;
+    const effRate = fullPred / remFromSeg;
+    if (effRate < refRate * 0.25 || effRate > refRate * 4.0) continue;
+    let errSum = 0;
+    let wSum = 0;
+    for (let fIdx = 0; fIdx < fracs.length; fIdx++) {
+      const cutR = r0 + span * fracs[fIdx];
+      const sub = seg.filter(p => p.r <= cutR);
+      if (sub.length < 5) continue;
+      const actualDt = seg[seg.length - 1].t - sub[sub.length - 1].t;
+      if (actualDt <= 0) continue;
+      const predDt = cand.predict(sub, rEnd);
+      const w = fIdx + 1;
+      if (predDt == null || !Number.isFinite(predDt) || predDt <= 0) {
+        errSum += w * 2.0;
+      } else {
+        errSum += w * (Math.abs(predDt - actualDt) / actualDt);
+      }
+      wSum += w;
+    }
+    if (wSum === 0) continue;
+    const score = errSum / wSum;
+    if (!best || score < best.error) {
+      best = {
+        seconds: fullPred * scaleToCurrent,
+        model: cand.name,
+        modelLabel: ETA_MODEL_LABELS[cand.name] || cand.name,
+        error: score,
+      };
+    }
+  }
+  return best || fallback;
+}
+
+function getRunEta(run) {
+  if (!run || !run.active || run.completed || !run.target_rounds) return null;
+  return estimateRemainingTime(state.seriesByRun[run.id], run.target_rounds, run.latest_round);
+}
+
+function fmtEtaClock(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  const d = new Date(Date.now() + seconds * 1000);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = n => String(n).padStart(2, '0');
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  return sameDay
+    ? `${pad(d.getHours())}:${pad(d.getMinutes())}`
+    : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function ema(values, alpha) {
@@ -1664,17 +2000,21 @@ function renderSidebar() {
   const sig = JSON.stringify([
     q,
     state.selected,
-    filtered.map(r => [
-      r.id, r.name, r.active, r.completed, r.latest_round, r.target_rounds,
-      r.round_count, r.eval_count,
-      r.config && r.config.model_spec,
-      r.config && r.config.active_parameter_count,
-      r.config && r.config.parameter_count,
-      r.kpi && r.kpi.mean_floors, r.kpi && r.kpi.act1_boss_win_rate,
-      r.benchmark && r.benchmark.measured_rounds,
-      r.benchmark && r.benchmark.committed_policy_decisions_per_second,
-      runColor(r.id),
-    ]),
+    filtered.map(r => {
+      const eta = getRunEta(r);
+      return [
+        r.id, r.name, r.active, r.completed, r.latest_round, r.target_rounds,
+        r.round_count, r.eval_count,
+        r.config && r.config.model_spec,
+        r.config && r.config.active_parameter_count,
+        r.config && r.config.parameter_count,
+        r.kpi && r.kpi.mean_floors, r.kpi && r.kpi.act1_boss_win_rate,
+        r.benchmark && r.benchmark.measured_rounds,
+        r.benchmark && r.benchmark.committed_policy_decisions_per_second,
+        eta ? fmtDuration(eta.seconds) : '',
+        runColor(r.id),
+      ];
+    }),
   ]);
   if (sig === state.lastSidebarSig) {
     renderConfigPanel();
@@ -1695,13 +2035,15 @@ function renderSidebar() {
     const fl = fmtVal(r.kpi && r.kpi.mean_floors, 'num1');
     const boss = fmtVal(r.kpi && r.kpi.act1_boss_win_rate, 'pct');
     const ms = formatModelScale(r.config);
-    const msTip = [ms.detail, ms.params].filter(Boolean).join(' · ');
+    const eta = getRunEta(r);
+    const etaLabel = eta ? fmtDuration(eta.seconds) : '';
+    const msTip = [ms.detail, ms.params, eta ? `预计剩余 ~${etaLabel}（${eta.modelLabel}）` : ''].filter(Boolean).join(' · ');
     const statusCls = r.completed ? 'done' : (r.active ? 'live' : 'idle');
     const statusLabel = r.completed ? '已完成' : (r.active ? '运行中' : '已停止');
     const rightMeta = r.benchmark?.measured_rounds != null
       ? fmtVal(r.benchmark.committed_policy_decisions_per_second, 'num1') + ' dec/s'
       : (r.eval_count && !r.round_count ? '评估' : `层 ${fl} · 首领 ${boss}`);
-    const leftMeta = `R${esc(r.latest_round)}${r.target_rounds ? '/' + esc(r.target_rounds) : (ms.short ? ' · ' + esc(ms.short) : '')}`;
+    const leftMeta = `R${esc(r.latest_round)}${r.target_rounds ? '/' + esc(r.target_rounds) : (ms.short ? ' · ' + esc(ms.short) : '')}${etaLabel ? ' · 剩 ~' + esc(etaLabel) : ''}`;
     card.innerHTML = `
       <div class="run-head">
         <input type="checkbox" ${checked ? 'checked' : ''} aria-label="对比 ${esc(r.name)}">
@@ -1839,11 +2181,22 @@ function renderKpiStrip() {
     if (k.gpu_peak_gib != null) perfSubParts.push(`显存 ${fmtVal(k.gpu_peak_gib, 'gib')}`);
     if (k.round_interval_s != null) perfSubParts.push(`单轮 ${fmtVal(k.round_interval_s, 'sec')}`);
     const hasModelScale = Boolean(ms.spec || ms.params);
+    const eta = getRunEta(primary);
+    const etaDur = eta ? fmtDuration(eta.seconds) : '';
+    const etaClock = eta ? fmtEtaClock(eta.seconds) : '';
+    const progSubParts = [];
+    if (primary.target_rounds) progSubParts.push(`目标 ${esc(primary.target_rounds)}`);
+    progSubParts.push(fmtDuration(k.elapsed_seconds));
+    if (etaDur) progSubParts.push(`剩余 ~${esc(etaDur)}`);
+    const progSubTitle = eta
+      ? `预计 ${etaClock || '—'} 完成 · 仅基于轮次时间轨迹（${eta.modelLabel}）`
+      : '';
     const cards = [
       {
         label: '训练进度',
         val: `R${esc(primary.latest_round)}`,
-        sub: primary.target_rounds ? `目标 ${esc(primary.target_rounds)} · ${fmtDuration(k.elapsed_seconds)}` : fmtDuration(k.elapsed_seconds),
+        sub: progSubParts.join(' · '),
+        subTitle: progSubTitle,
         prog: pct,
       },
       ...(hasModelScale
@@ -1862,7 +2215,7 @@ function renderKpiStrip() {
       <div class="kpi">
         <div class="kpi-label">${c.label}</div>
         <div class="kpi-value">${c.val}</div>
-        <div class="kpi-sub">${c.sub}</div>
+        <div class="kpi-sub"${c.subTitle ? ` title="${esc(c.subTitle)}"` : ''}>${c.sub}</div>
         ${c.prog != null ? `<div class="kpi-prog"><div class="kpi-prog-fill" style="width:${c.prog.toFixed(1)}%"></div></div>` : ''}
       </div>
     `).join('');
@@ -1954,7 +2307,11 @@ function disposeCharts() {
 
 function computeChartDataSig(spec, series, theme, isMobile, widthBucket = 0) {
   const primaryAdjCount = state.seriesByRun[state.selected[0]]?.adjustments?.length || 0;
-  const parts = [spec.id, theme, isMobile ? 1 : 0, widthBucket, state.smoothing, state.rawTraceMax, state.selected.join(','), primaryAdjCount];
+  const parts = [
+    spec.id, theme, isMobile ? 1 : 0, widthBucket,
+    state.smoothing, state.rawTraceMax, state.xScale, state.yScale,
+    state.selected.join(','), primaryAdjCount,
+  ];
   for (const s of series) {
     const n = s.xs ? s.xs.length : 0;
     let sumX = 0, sumY = 0, finiteCount = 0, lastFiniteY = '';
@@ -2013,6 +2370,28 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
 
   const ecSeries = [];
   const legendNames = [];
+  const wantXLog = state.xScale === 'log';
+  const wantYLog = state.yScale === 'log';
+  let hasPosX = false;
+  let hasPosY = false;
+  const prepared = [];
+
+  for (let sIdx = 0; sIdx < series.length; sIdx++) {
+    const s = series[sIdx];
+    const fullSm = alpha > 0 ? ema(s.ys, alpha) : s.ys;
+    const indices = lttbIndices(s.xs, fullSm, targetPoints);
+    for (let k = 0; k < indices.length; k++) {
+      const i = indices[k];
+      const x = s.xs[i];
+      const yVal = alpha > 0 ? fullSm[i] : s.ys[i];
+      if (Number.isFinite(x) && x > 0) hasPosX = true;
+      if (yVal != null && Number.isFinite(yVal) && yVal > 0) hasPosY = true;
+    }
+    prepared.push({ s, fullSm, indices });
+  }
+  const useXLog = wantXLog && hasPosX;
+  const useYLog = wantYLog && hasPosY;
+
   const primarySeries = state.seriesByRun[state.selected[0]];
   const adjMarks = (
     primarySeries && Array.isArray(primarySeries.adjustments) && state.selected.length === 1
@@ -2026,23 +2405,27 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
       }))
     : [];
 
-  for (let sIdx = 0; sIdx < series.length; sIdx++) {
-    const s = series[sIdx];
+  const sanitizeY = (v) => (v != null && Number.isFinite(v) && (!useYLog || v > 0) ? v : null);
+
+  for (let sIdx = 0; sIdx < prepared.length; sIdx++) {
+    const { s, fullSm, indices } = prepared[sIdx];
     const color = resolveCssColor(s.color);
-    const fullSm = alpha > 0 ? ema(s.ys, alpha) : s.ys;
-    const indices = lttbIndices(s.xs, fullSm, targetPoints);
     const smoothPairs = [], rawPairs = [];
     let validCount = 0, hasIsolatedPoint = false;
     for (let k = 0; k < indices.length; k++) {
-      const i = indices[k], x = s.xs[i], y = s.ys[i];
-      if (y != null && Number.isFinite(y)) {
+      const i = indices[k], x = s.xs[i];
+      if (useXLog && (!Number.isFinite(x) || x <= 0)) continue;
+      const rawY = sanitizeY(s.ys[i]);
+      const smY = sanitizeY(fullSm[i]);
+      const plottedY = alpha > 0 ? smY : rawY;
+      if (plottedY != null) {
         validCount++;
-        if ((k === 0 || s.ys[indices[k - 1]] == null) && (k === indices.length - 1 || s.ys[indices[k + 1]] == null)) {
-          hasIsolatedPoint = true;
-        }
+        const prevY = k > 0 ? sanitizeY(alpha > 0 ? fullSm[indices[k - 1]] : s.ys[indices[k - 1]]) : null;
+        const nextY = k < indices.length - 1 ? sanitizeY(alpha > 0 ? fullSm[indices[k + 1]] : s.ys[indices[k + 1]]) : null;
+        if (prevY == null && nextY == null) hasIsolatedPoint = true;
       }
-      rawPairs.push([x, y]);
-      smoothPairs.push([x, fullSm[i]]);
+      rawPairs.push([x, rawY]);
+      smoothPairs.push([x, smY]);
     }
     const sparse = validCount <= 40;
     if (showRaw) {
@@ -2120,14 +2503,20 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
       },
     },
     grid: { left: 56, right: 16, top: showLegend ? (legendRows * 20 + 14) : 20, bottom: 24 },
-    xAxis: {
+    xAxis: useXLog ? {
+      type: 'log', logBase: 10, min: 'dataMin', max: 'dataMax',
+      axisLine: { lineStyle: { color: borderCol } },
+      axisLabel: { color: mutedCol, fontSize: 10, formatter: v => 'R' + (v >= 1 ? Math.round(v) : Number(v.toPrecision(2))) },
+      axisPointer: { label: { formatter: p => 'R' + Math.round(p.value) } },
+      splitLine: { lineStyle: { color: gridCol } },
+    } : {
       type: 'value', min: 'dataMin', max: 'dataMax',
       axisLine: { lineStyle: { color: borderCol } },
       axisLabel: { color: mutedCol, fontSize: 10, formatter: v => 'R' + Math.round(v) },
       axisPointer: { label: { formatter: p => 'R' + Math.round(p.value) } },
       splitLine: { lineStyle: { color: gridCol } },
     },
-    yAxis: buildYAxis(spec, mutedCol, gridCol),
+    yAxis: buildYAxis(spec, mutedCol, gridCol, { log: useYLog }),
     ...(includeDataZoom ? {
       dataZoom: isMobile ? [] : [{
         type: 'inside', xAxisIndex: 0, filterMode: 'none',
@@ -2139,7 +2528,20 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
   };
 }
 
-function buildYAxis(spec, mutedCol, gridCol) {
+function buildYAxis(spec, mutedCol, gridCol, { log = false } = {}) {
+  if (log) {
+    return {
+      type: 'log',
+      logBase: 10,
+      scale: true,
+      min: (v) => (Number.isFinite(v.min) && v.min > 0 ? v.min * 0.85 : undefined),
+      max: (v) => (Number.isFinite(v.max) && v.max > 0 ? v.max * 1.15 : undefined),
+      axisLine: { show: false },
+      axisLabel: { color: mutedCol, fontSize: 10, formatter: v => fmtVal(v, spec.fmt) },
+      axisPointer: { label: { formatter: p => fmtVal(p.value, spec.fmt) } },
+      splitLine: { lineStyle: { color: gridCol } },
+    };
+  }
   const bounds = Array.isArray(spec.y_bounds) && spec.y_bounds.length === 2
     ? spec.y_bounds
     : (spec.fmt === 'pct' ? [0, 1] : null);
@@ -2201,7 +2603,7 @@ function applyGridLayout(doResize = true) {
 }
 
 function applyChartUpdate(entry, update) {
-  entry.chart.setOption(update.option, { notMerge: false, replaceMerge: ['series', 'legend'] });
+  entry.chart.setOption(update.option, { notMerge: false, replaceMerge: ['series', 'legend', 'xAxis', 'yAxis'] });
   entry.dataSig = update.dataSig;
   entry.theme = update.theme;
   if (entry.isPointerInside && entry.lastPointer) {
@@ -3665,6 +4067,7 @@ async function fetchSeriesAndRender() {
   if (seq !== state.seriesSeq) return;
   if (!data || typeof data.series !== 'object') throw new Error('Invalid /api/series payload');
   state.seriesByRun = data.series;
+  renderSidebar();
   renderMain();
 }
 
@@ -3725,7 +4128,10 @@ function syncSettingsSummary() {
   const el = document.getElementById('sideSettingsSummary');
   if (!el) return;
   const pollLabel = state.pollMs > 0 ? (state.pollMs / 1000) + 's' : '暂停';
-  el.textContent = `${state.smoothing.toFixed(2)} · ${pollLabel}`;
+  const logAxes = (state.xScale === 'log' ? 'X' : '') + (state.yScale === 'log' ? 'Y' : '');
+  el.textContent = logAxes
+    ? `${state.smoothing.toFixed(2)} · ${pollLabel} · log${logAxes}`
+    : `${state.smoothing.toFixed(2)} · ${pollLabel}`;
 }
 
 function bindDragResize({ resizerId, cssVar, storageKey, defaultVal, minVal, maxVal, cursor, computeVal, readFinal }) {
@@ -3927,17 +4333,46 @@ document.getElementById('pollSelect').addEventListener('change', (e) => {
   syncSettingsSummary();
   resetPoll();
 });
+const themeSelect = document.getElementById('themeSelect');
+if (themeSelect) {
+  themeSelect.value = state.themeMode;
+  themeSelect.addEventListener('change', (e) => {
+    applyTheme(e.target.value);
+  });
+}
+const xScaleSelect = document.getElementById('xScaleSelect');
+if (xScaleSelect) {
+  xScaleSelect.value = state.xScale;
+  xScaleSelect.addEventListener('change', (e) => {
+    state.xScale = e.target.value === 'log' ? 'log' : 'linear';
+    localStorage.setItem('autospire.xScale', state.xScale);
+    syncSettingsSummary();
+    renderCharts();
+  });
+}
+const yScaleSelect = document.getElementById('yScaleSelect');
+if (yScaleSelect) {
+  yScaleSelect.value = state.yScale;
+  yScaleSelect.addEventListener('change', (e) => {
+    state.yScale = e.target.value === 'log' ? 'log' : 'linear';
+    localStorage.setItem('autospire.yScale', state.yScale);
+    syncSettingsSummary();
+    renderCharts();
+  });
+}
 document.getElementById('refreshBtn').addEventListener('click', refreshAll);
 document.getElementById('resetZoomBtn').addEventListener('click', resetAllZoom);
 document.getElementById('themeBtn').addEventListener('click', () => {
-  const cur = document.documentElement.getAttribute('data-theme');
-  const next = cur === 'light' ? 'dark' : 'light';
-  document.documentElement.setAttribute('data-theme', next);
-  localStorage.setItem('autospire.theme', next);
-  _colorCache.clear();
-  syncThemeIcon();
-  renderCharts();
+  const order = ['auto', 'dark', 'light'];
+  const next = order[(order.indexOf(state.themeMode) + 1) % order.length];
+  applyTheme(next);
 });
+const systemThemeMql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+if (systemThemeMql && typeof systemThemeMql.addEventListener === 'function') {
+  systemThemeMql.addEventListener('change', () => {
+    if (state.themeMode === 'auto') applyTheme('auto', { persist: false });
+  });
+}
 window.addEventListener('hashchange', () => {
   const nextTab = readTabFromHash() || 'overview';
   if (nextTab !== state.tab) {
@@ -3947,9 +4382,7 @@ window.addEventListener('hashchange', () => {
   }
 });
 
-const savedTheme = localStorage.getItem('autospire.theme');
-if (savedTheme === 'light') document.documentElement.setAttribute('data-theme', 'light');
-syncThemeIcon();
+applyTheme(state.themeMode, { persist: false, rerender: false });
 syncSettingsSummary();
 
 loadDashboardConfig().then(async () => {
