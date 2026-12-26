@@ -1252,18 +1252,18 @@ def test_evaluate_recipes_reuses_warm_collector_runs_panels_concurrently_and_res
         assert opts["audit"] is audit
         assert not opts["need_successor"] and opts["retries"] == 0
         assert [(plan.start.character, plan.start.seed) for plan in plans] == [
-            (f"CHARACTER.{target.character.upper()}", seed) for seed in seeds for target in targets
+            (f"CHARACTER.{target.character.upper()}", seed) for target in targets for seed in seeds
         ]
         for index, plan in reversed(list(enumerate(plans))):
             slot, = plan.slots
             seed = plan.start.seed
-            assert slot.policy_seed == online_policy_seed(configuration.training_seed, 1, index // len(targets), seed, 0)
+            assert slot.policy_seed == online_policy_seed(configuration.training_seed, 1, index % len(seeds), seed, 0)
             won = plan.start.character == "CHARACTER.SILENT" and seed == "EVAL01"
             run = EvaluationRun(slot.run_id, _VICTORY if won else _DEFEAT, None, plan.start.ascension)
             row = {"run_id": slot.run_id, "seed": seed, "stop": "terminal"}
             on_attempt(_Attempt(row, summary=run))
             completed.append(slot.run_id)
-            if len(completed) == len(plans) - 1:
+            if len(completed) == len(seeds):
                 assert (tmp_path / "evaluation/round-2-Silent/metrics.json").exists()
                 assert not (tmp_path / "evaluation/round-2-Ironclad/metrics.json").exists()
         return {}, {}

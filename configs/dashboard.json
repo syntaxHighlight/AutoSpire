@@ -314,6 +314,7 @@
     "sys/multi_episode_batch_count": "多局合并批次数",
     "sys/policy_decision_count": "策略梯度决策数",
     "sys/policy_objective_decision_count": "策略目标决策数",
+    "sys/qualification_seconds": "资格汇总与规划耗时",
     "sys/gpu.temperature.gpu": "GPU 温度 (°C)",
     "sys/gpu.clocks.mem": "显存频率 (MHz)",
     "sys/gpu.fan.speed": "GPU 风扇转速 (%)",

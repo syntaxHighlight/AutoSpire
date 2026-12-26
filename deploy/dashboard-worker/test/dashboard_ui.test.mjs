@@ -397,8 +397,8 @@ test("UI reads config/model/character translations from dashboard.json without h
   ctx.applyDashboardConfig(DASHBOARD_CFG);
   assert.equal(ctx.formatConfigValue(["Ironclad", "Silent"]), "铁甲战士、静默猎手");
   assert.equal(
-    ctx.formatConfigValue({ combatTarget: 0.42, betweenCombatTarget: 0.35, dualLr: 0.05 }),
-    "战 0.42 / 非战 0.35 / lr 0.05",
+    ctx.formatConfigValue({ combatTarget: 0.42, betweenCombatTarget: 0.35 }),
+    "战斗目标熵 0.42 / 非战斗目标熵 0.35",
   );
   assert.equal(ctx.modelNodeTitle("Public scene"), "场景主干");
   assert.equal(ctx.modelPortLabel("public_entity_recipes"), "公开实体");

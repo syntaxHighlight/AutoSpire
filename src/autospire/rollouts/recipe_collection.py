@@ -6,6 +6,7 @@ import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -23,7 +24,7 @@ from autospire.engine import (
 )
 from autospire.engine.training_vocabulary import InstalledVocabulary
 from autospire.host_workers import host_workers
-from autospire.json_types import JSONObject, write_json
+from autospire.json_types import JSONObject, JSONValue, write_json
 from autospire.recipes import RecipeVocabulary
 from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.rollouts.native_steps import (
@@ -222,10 +223,11 @@ class RecipeCollector:
         capacity = min(len(panels) * len(seeds), rollout_concurrency or self.concurrency, self.concurrency)
         plans: list[SinglePlan] = []
         positions: dict[str, tuple[int, int]] = {}
-        # Interleave characters without changing the per-panel action RNG, including on partial resume.
-        for index, seed in enumerate(seeds):
-            stream = online_policy_seed(policy_seed, 1, index, seed, 0)
-            for panel, (_, target) in enumerate(panels):
+        # Queue by character panel so receipts flush early and MoE batches stay coherent,
+        # while keeping per-panel action RNG identical to independent runs and partial resumes.
+        streams = [online_policy_seed(policy_seed, 1, index, seed, 0) for index, seed in enumerate(seeds)]
+        for panel, (_, target) in enumerate(panels):
+            for index, (seed, stream) in enumerate(zip(seeds, streams, strict=True)):
                 slot = GroupSlot(0, _identifier(), stream)
                 positions[slot.run_id] = panel, index
                 plans.append(SinglePlan(probe_start(self.options, seed, target=target), policy_id, (slot,)))
@@ -314,11 +316,14 @@ class RecipeCollector:
                 raise CollectionError("Native capture did not return the planned runs")
         except BaseException:
             if settled:
-                write_summary(evidence, {"groups": [
+                partial: list[JSONValue] = [
                     _group_result(plan, settled, vocabulary).manifest
                     if all(slot.run_id in settled for slot in plan.slots) else None
                     for plan in plans
-                ]})
+                ]
+                if any(item is not None for item in partial):
+                    with suppress(Exception):
+                        write_summary(evidence, {"groups": partial})
             raise
         groups = tuple(_group_result(plan, results, vocabulary) for plan in plans)
         write_summary(evidence, {"groups": [group.manifest for group in groups]})

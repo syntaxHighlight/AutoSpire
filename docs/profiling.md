@@ -74,22 +74,22 @@ uv run --project . --locked autospire bench online .local/runs/profile/update \
 ```sh
 uv run --project . --locked autospire bench online .local/runs/profile/mem --dashboard-storage none \
   --rounds 5 --warmup 3 --drain 1 --fixed-openings --profile-update --memory-snapshot
-python3 scripts/profile_cuda.py analyze-mem .local/runs/profile/mem/memory_snapshot.pickle
+uv run --project . --locked autospire bench profile analyze-mem .local/runs/profile/mem/memory_snapshot.pickle
 ```
 
 ## Nsight Systems 与 Nsight Compute（CUDA）
 
 `autospire bench online` 支持 `--nvtx`（或 `AUTOSPIRE_NVTX=1`）在 Actor、Learner、模型前向与优化器边界注入零常态开销的 NVTX 区间，并支持 `--cuda-profile-range {round,capture,update}` 配合 `--cuda-profile-round N`（默认 `warmup + 1`）只用 `cudaProfilerStart/Stop` 精确框住单个稳态窗口，避免把预热和 CUDA Graph 捕获混入剖析文件。
 
-统一通过 `scripts/profile_cuda.py` 驱动（默认自动传入 `--dashboard-storage none` 并剥离远端存储环境变量，不会上传在线面板）：
+统一通过 `autospire bench profile` 驱动（默认自动传入 `--dashboard-storage none` 并剥离远端存储环境变量，不会上传在线面板）：
 
 ```sh
 # 1. Nsight Systems：抓取单轮稳态时间线（穿透展开 CUDA Graph 节点）并生成汇总
-python3 scripts/profile_cuda.py nsys .local/runs/profile/nsys-round \
+uv run --project . --locked autospire bench profile nsys .local/runs/profile/nsys-round \
   --range round --rounds 5 --warmup 3 --drain 1 --fixed-openings
 
 # 2. Nsight Compute：对热点 kernel 做 Roofline、SM/内存吞吐、占用率与 Warp Stall 剖析
-python3 scripts/profile_cuda.py ncu .local/runs/profile/ncu-update \
+uv run --project . --locked autospire bench profile ncu .local/runs/profile/ncu-update \
   --range update --rounds 5 --warmup 3 --drain 1 --fixed-openings \
   --kernel-regex "triton|flash|gemm" --launch-count 40
 ```
