@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from itertools import chain
-from typing import Any
 
 import numpy as np
 
@@ -163,10 +162,7 @@ def round_work(
         count=count,
     )
     covered = np.fromiter(chain.from_iterable(e.covered for e in runs), dtype=np.bool_, count=count)
-    if all(hasattr(e.steps, "planning_counts") for e in runs):
-        records: Any = np.concatenate([cast_counts(e.steps) for e in runs], axis=0)
-    else:
-        records = [step.planning for e in runs for step in e.steps]
+    records = [step.planning for e in runs for step in e.steps]
     shapes = model.training_memory_columns(records, choices, covered)
     private = []
     for episode in runs:
@@ -191,10 +187,6 @@ def round_work(
         work.append(RecipeEpisodeWork(block, start, stop, block.has_signal))
         start = stop
     return RoundWork(work, shapes)
-
-
-def cast_counts(steps: Any) -> Any:
-    return steps.planning_counts
 
 
 def _actor_groups(work: Sequence[RecipeEpisodeWork]) -> list[Column]:

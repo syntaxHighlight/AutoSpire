@@ -343,8 +343,7 @@ def prepare_episodes[Step: RLOOStep](
         advantages = group_advantages([run.reward for run in group])
         tied_groups += not any(advantages)
         for run, advantage in zip(group, advantages, strict=True):
-            fast_choices = getattr(run.steps, "has_choice_tuple", None)
-            choices = fast_choices if fast_choices is not None else tuple(step.has_choice for step in run.steps)
+            choices = tuple(step.has_choice for step in run.steps)
             choice_count = sum(choices)
             policy_decisions += choice_count
             critic = None
@@ -373,11 +372,7 @@ def prepare_episodes[Step: RLOOStep](
                 raise RLOOError("Behavior audit requires settled steps and their behavior log probabilities")
             actor_choices = choices if policy_signal or debug_validation else (False,) * len(choices)
             if use_difference:
-                fast_visible = getattr(run.steps, "has_visible_targets_tuple", None)
-                covered = (
-                    fast_visible if fast_visible is not None
-                    else tuple(has_difference_targets(step) for step in run.steps)
-                )
+                covered = tuple(has_difference_targets(step) for step in run.steps)
             else:
                 covered = (False,) * len(choices)
             episodes.append(PreparedEpisode(

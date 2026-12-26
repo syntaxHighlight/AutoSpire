@@ -1328,12 +1328,13 @@ class _TrackingActor(RecipeActor):
         self._width = width
         self._producers = producers
         self._greedy = False
+        self.width_history: list[int] = []
         self.producer_history: list[int] = []
         self.greedy_history: list[bool] = []
 
     def set_width(self, width: int) -> None:
         self._width = width
-        self._producers = width
+        self.width_history.append(width)
 
     def set_producers(self, producers: int) -> None:
         self._producers = producers
@@ -1343,7 +1344,7 @@ class _TrackingActor(RecipeActor):
         self._greedy = greedy
         self.greedy_history.append(greedy)
 
-def test_evaluate_recipes_restores_actor_width_and_producers_after_drain(tmp_path: Path) -> None:
+def test_evaluate_recipes_restores_actor_width_and_greedy_without_writing_producers(tmp_path: Path) -> None:
     from autospire.training._support import PolicyVersion
     from autospire.training.evaluate import evaluate_recipes
 
@@ -1381,8 +1382,9 @@ def test_evaluate_recipes_restores_actor_width_and_producers_after_drain(tmp_pat
         targets=targets, collector=StubCollector(), concurrency=4,
     ))
 
-    # Evaluation drains producers down to 0 and enables greedy argmax, then restores caller's training actor state.
-    assert 0 in actor.producer_history
+    # Evaluation sets width and greedy without mutating legacy producers, then restores caller's actor state.
+    assert actor.producer_history == []
+    assert actor.width_history == [3, 32]
     assert actor.greedy_history == [True, False]
     assert actor.greedy is False
     assert actor.batch_width == 32
@@ -1402,6 +1404,7 @@ def test_evaluate_recipes_restores_actor_width_and_producers_after_drain(tmp_pat
         stochastic_dir, version, actor, vocabulary, stochastic_cfg, lambda _event: None,
         targets=targets, collector=StubCollector(), concurrency=4,
     ))
+    assert actor.producer_history == []
     assert actor.greedy_history == [True, False, False, False]
     assert all(report["greedy"] is False for report in stochastic_reports)
 

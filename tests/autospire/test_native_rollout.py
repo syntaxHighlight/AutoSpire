@@ -6,7 +6,6 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import Mock
 
-import numpy as np
 import pytest
 
 from autospire.engine import EngineError
@@ -419,72 +418,188 @@ def test_capture_propagates_actor_failure(
     asyncio.run(exercise())
 
 
-def test_native_episode_steps_lazy_parity_with_materialized_list(vocabulary: InstalledVocabulary) -> None:
+def test_settled_episode_planning_counts_visible_successors_boundaries_and_release(
+    vocabulary: InstalledVocabulary, tmp_path: Path,
+) -> None:
+    import gc
+
     import torch
 
-    from autospire.config import ModelConfig
+    from autospire.config import CriticConfig, ModelConfig
     from autospire.representation.planning import PlanningCounts
-    from autospire.rollouts.recipe_collection import NativeEpisodeSteps
+    from autospire.rollouts.native_steps import materialize_completed_slot
     from autospire.torch_model.recipe_runtime import recipe_policy
+    from autospire.torch_model.visible_round import VisibleRound
+    from autospire.training._support import PolicyVersion
+    from autospire.training.online_runtime import _OnlineBatch
+    from autospire.training.rloo_math import RLOOOptions, Rollout, prepare_episodes
+    from autospire.training.rloo_plan import round_work
 
     torch.manual_seed(909)
-    model = recipe_policy(vocabulary.plan.table_size, ModelConfig(16, 2, "A | B"), device="cpu")
+    model = recipe_policy(
+        vocabulary.plan.table_size,
+        ModelConfig(16, 2, "A | B", critic=CriticConfig(layers=1)),
+        critic_move_count=len(vocabulary.moves),
+        device="cpu",
+    )
     run = NativeRollout.new_batched(
         vocabulary,
         [("Ironclad", "batch009-1212-fixed", 0, "r0", 0, 101, True, False)],
-        workers=1, capacity=1, privileged=False, max_steps=8, timeout_ms=5000,
+        workers=1, capacity=1, privileged=True, max_steps=500, timeout_ms=5000,
         scene_depth=model.noncombat_map_depth,
     )
     completed_slots = []
     try:
         while True:
-            batch_obj, completed, done = run.take_batch(1, 65536, 5000, 50)
+            batch_obj, completed, done = run.take_batch(1, 1, 65536, 50)
             completed_slots.extend(completed)
             if batch_obj is not None:
-                run.submit_batch(batch_obj.slots, [0] * len(batch_obj), [-0.5] * len(batch_obj), None)
+                run.submit_batch(batch_obj, [0] * len(batch_obj), [-0.5] * len(batch_obj), None)
             if done and not batch_obj:
                 break
         assert len(completed_slots) == 1
-        slot = completed_slots[0]
-        lazy = NativeEpisodeSteps(
-            slot, engine=run, key_prefix="r0", character="Ironclad", scene_depth=model.noncombat_map_depth,
+        attempt = materialize_completed_slot(
+            completed_slots[0],
+            engine=run,
+            policy_id="test",
+            privileged=True,
+            audit=True,
+            diagnostic=False,
+            scene_depth=model.noncombat_map_depth,
+            summary_only=False,
         )
-        n = len(lazy)
-        assert n > 0
-        # Truly lazy before any __getitem__
-        assert len(lazy._cache) == 0
-        assert lazy.planning_counts.shape == (n, 4) and lazy.planning_counts.dtype == np.int32
+        episode = attempt.run
+        assert episode is not None
+        assert isinstance(episode.steps, tuple)
+        n = len(episode.steps)
+        assert n > 0 and len(episode.behavior_logps) == n
+        assert episode.critic_inputs is not None and len(episode.critic_inputs) == n
+        assert episode.critic_credit is not None and len(episode.critic_credit) == n
 
-        # Materialize via negative index, slice, and full list
-        last_step = lazy[-1]
-        assert len(lazy._cache) == 1
-        assert lazy[n - 1] is last_step
-        materialized = list(lazy)
-        assert len(lazy._cache) == n
-        assert lazy[0:2] == (materialized[0], materialized[1])
+        # Boundary identity and trajectory log-probability parity.
+        revisions = [episode.steps[0].decision.revision]
+        for before, after in pairwise(episode.steps):
+            assert before.after is after.decision
+            revisions.append(after.decision.revision)
+        assert len(set(revisions)) == len(revisions)
+        assert episode.native_trajectory is not None
+        assert episode.native_trajectory.logps(episode.steps) == episode.behavior_logps
 
-        # Planning counts, has_choice, has_visible_targets parity
-        cols = PlanningCounts.columns([s.planning for s in materialized])
-        expected_counts = np.column_stack((
-            cols.public_rows, cols.roots, cols.successor_suffix_rows, cols.successor_readout_rows,
-        )).astype(np.int32)
-        np.testing.assert_array_equal(lazy.planning_counts, expected_counts)
-        assert lazy.has_choice_tuple == tuple(s.has_choice for s in materialized)
-        assert lazy.has_visible_targets_tuple == tuple(len(s.visible_target_rows) > 0 for s in materialized)
+        # Planning counts & visible successors match real settled steps.
+        rollout_a = Rollout(
+            episode.steps, 1.0, episode.behavior_logps,
+            episode.critic_inputs, episode.critic_credit, episode.boss_cleared, character="Ironclad",
+        )
+        rollout_b = Rollout(
+            episode.steps, 0.0, episode.behavior_logps,
+            episode.critic_inputs, episode.critic_credit, episode.boss_cleared, character="Ironclad",
+        )
+        options = RLOOOptions()
+        assert options.difference_enabled
+        planned, tied, policy_decisions = prepare_episodes(
+            [[rollout_a, rollout_b]], [episode.steps], options, debug_validation=True,
+        )
+        assert tied == 0 and policy_decisions == 2 * sum(s.has_choice for s in episode.steps)
+        expected_covered = tuple(len(s.visible_target_rows) > 0 for s in episode.steps)
+        assert planned[0].covered == expected_covered
+        assert planned[2].covered == expected_covered
+        assert tuple(s.has_visible_targets for s in episode.steps) == expected_covered
 
-        # RecipePolicy.prepare_training_batch & training_batch_losses parity
+        memory = model.training_memory(0, 0)
+        work = round_work(model, planned, memory)
+        assert len(work.episodes) == 3
+        cols = PlanningCounts.columns([s.planning for s in episode.steps])
+        assert cols.public_rows.size == n and int(cols.public_rows.min()) > 0
+        assert int(cols.roots.min()) > 0
+
+        # Model training batch preparation & evaluation run cleanly on the settled tuple.
         positions = tuple(range(n))
-        choices = lazy.has_choice_tuple
-        lazy_req = ((lazy, positions, choices, True),)
-        mat_req = ((materialized, positions, choices, True),)
+        choices = tuple(s.has_choice for s in episode.steps)
+        req = ((episode.steps, positions, choices, True),)
         with torch.no_grad():
-            lazy_prep = model.prepare_training_batch(lazy_req)
-            mat_prep = model.prepare_training_batch(mat_req)
-            lazy_out = model.training_batch_losses(lazy_req, prepared=lazy_prep)
-            mat_out = model.training_batch_losses(mat_req, prepared=mat_prep)
-        torch.testing.assert_close(lazy_out.log_probs, mat_out.log_probs, rtol=0, atol=0)
-        torch.testing.assert_close(lazy_out.differences, mat_out.differences, rtol=0, atol=0)
-        torch.testing.assert_close(lazy_out.entropies, mat_out.entropies, rtol=0, atol=0)
+            prep = model.prepare_training_batch(req)
+            out = model.training_batch_losses(req, prepared=prep)
+        assert torch.isfinite(out.log_probs).all()
+        assert torch.isfinite(out.differences).all()
+        assert torch.isfinite(out.entropies).all()
+
+        # Borrowed native storage survives batch.release() and rollout close.
+        first_frame = episode.steps[0].decision.native_frame
+        assert first_frame is not None
+        retained = first_frame.column(1)[:]
+        saved = retained.tolist()
+        del first_frame
+
+        batch = _OnlineBatch(
+            behavior=PolicyVersion(0, 0, "test"),
+            attempt=tmp_path,
+            started=0.0,
+            ready=0.1,
+            summary={},
+            batching={},
+            scene_compile={},
+            groups=[[rollout_a, rollout_b]],
+            auxiliary=[episode.steps],
+            sources=["r0", "r0"],
+            curriculum_observations=[],
+            act_clear_observations=[],
+            visible_round=VisibleRound(model.device, 16, 8),
+            precomputed=work,
+        )
+        batch.release()
+        assert batch.groups == [] and batch.auxiliary == [] and batch.precomputed is None
+        del rollout_a, rollout_b, planned, work, req, prep, out, episode, attempt, completed_slots
+    finally:
+        run.close()
+    del run
+    gc.collect()
+    assert saved and retained.tolist() == saved and not retained.flags.writeable
+
+
+def test_summary_only_settlement_skips_trajectory_materialization(vocabulary: InstalledVocabulary) -> None:
+    from autospire.rollouts.native_steps import materialize_completed_slot
+
+    class _SummaryOnlySlot:
+        def __init__(self, inner: object) -> None:
+            self._inner = inner
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._inner, name)
+
+        def materialize_steps(self) -> object:
+            raise AssertionError("summary_only settlement must not materialize steps")
+
+    run = NativeRollout.new_batched(
+        vocabulary,
+        [("Ironclad", "batch009-1212-fixed", 0, "r0", 0, 101, False, False)],
+        workers=1, capacity=1, privileged=False, max_steps=500, timeout_ms=5000,
+    )
+    completed_slots = []
+    try:
+        while True:
+            batch_obj, completed, done = run.take_batch(1, 1, 65536, 50)
+            completed_slots.extend(completed)
+            if batch_obj is not None:
+                run.submit_batch(batch_obj, [0] * len(batch_obj), None, None)
+            if done and not batch_obj:
+                break
+        assert len(completed_slots) == 1
+        attempt = materialize_completed_slot(
+            _SummaryOnlySlot(completed_slots[0]),
+            engine=run,
+            policy_id="test",
+            privileged=False,
+            audit=False,
+            diagnostic=False,
+            scene_depth=0,
+            summary_only=True,
+        )
+        assert attempt.run is None
+        assert attempt.summary is not None
+        assert attempt.summary.outcome.result in ("victory", "defeat")
+        assert attempt.row["stop"] == "terminal"
+        counts = attempt.row["counts"]
+        assert isinstance(counts, dict) and isinstance(counts["substantive"], int) and counts["substantive"] > 0
     finally:
         run.close()
 
@@ -548,7 +663,7 @@ def test_map_travel_preserves_visible_node_continuity_and_combat_hides_map_targe
     vocabulary: InstalledVocabulary,
 ) -> None:
     from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
-    from autospire.rollouts.recipe_collection import NativeEpisodeSteps
+    from autospire.rollouts.native_steps import _materialize_raw_steps
 
     run = NativeRollout.new_batched(
         vocabulary,
@@ -579,10 +694,16 @@ def test_map_travel_preserves_visible_node_continuity_and_combat_hides_map_targe
             if done and not batch_obj:
                 break
         assert len(completed_slots) == 1
-        steps = list(NativeEpisodeSteps(
-            completed_slots[0], engine=run, key_prefix="r0", character="Ironclad",
+        steps = _materialize_raw_steps(
+            completed_slots[0].materialize_steps(),
+            engine=run,
+            key_prefix="r0:",
+            character="Ironclad",
+            ascension=0,
+            privileged=False,
+            audit=False,
             scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH,
-        ))
+        ).steps
         noncombat_travel_map_pairs = []
         combat_travel_map_targets = []
         for step in steps:

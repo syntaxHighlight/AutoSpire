@@ -1207,5 +1207,162 @@ def test_prepare_drawn_batch_matches_native_eager_without_rederiving_key() -> No
             assert len(draws) == 1
             assert draws[0].ordinal == ordinals[0] == 0
             assert draws[0].logp == pytest.approx(logps[0], abs=1e-6)
+            assert actor._scheduler_thread is None
+            assert actor._ready is None
 
     asyncio.run(exercise())
+
+
+def test_actor_context_starts_without_scheduler_thread_and_native_wait_ignores_producers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    seen_waits: list[int] = []
+
+    class _EmptyEngine:
+        def take_batch(self, _max_w: int, _min_b: int, _work: int, wait_ms: int) -> tuple[None, list[object], bool]:
+            seen_waits.append(wait_ms)
+            return None, [], True
+
+    async def exercise() -> None:
+        async with RecipeActor(model, width=64, concurrency=128, wait_seconds=0.004, work_limit=65536) as actor:
+            assert actor._scheduler_thread is None
+            assert actor._ready is None
+            assert all(t.name != "autospire-scheduler" for t in threading.enumerate())
+            for prod in (48, 47, 1):
+                actor.set_producers(prod)
+                actor.drive_native_rollout(_EmptyEngine(), on_ended=lambda _: None)
+            assert seen_waits == [4, 4, 4]
+            assert actor._scheduler_thread is None
+            assert actor._ready is None
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("failure_mode", ["launch_error", "take_interrupt", "submit_error", "eager_fallback_error"])
+def test_drive_native_rollout_drains_inflight_and_releases_static_slabs_on_failure(
+    monkeypatch: pytest.MonkeyPatch, failure_mode: str,
+) -> None:
+    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    released: list[int] = []
+    finished: list[int] = []
+    submitted: list[list[int]] = []
+    pulls_made = 0
+
+    def take(*_args: object) -> tuple[object | None, list[object], bool]:
+        nonlocal pulls_made
+        idx = pulls_made
+        pulls_made += 1
+        if failure_mode == "take_interrupt" and idx == 1:
+            raise InterruptedError("interrupted while batch 0 is in flight")
+        if idx >= 2:
+            return None, [], True
+        return SimpleNamespace(slots=[idx], visible_keys=[idx + 10], token_counts=[1]), [], False
+
+    def submit(slots: list[int], _ordinals: list[int], _logps: list[float] | None, _errors: object) -> None:
+        submitted.append(list(slots))
+        if failure_mode == "submit_error" and slots == [0]:
+            raise RuntimeError("submit failed for batch 0")
+
+    def prepare(batch: SimpleNamespace, *, greedy: bool) -> SimpleNamespace:
+        del greedy
+        slot = batch.slots[0]
+        starts = np.full(5, 16, dtype=np.int32)
+        return SimpleNamespace(
+            batch=4,
+            backbone_cap=256,
+            bucket_label="4",
+            host=SimpleNamespace(views=(None,) * 7 + (starts,)),
+            slots=batch.slots,
+            tag=slot,
+        )
+
+    def launch(plan: SimpleNamespace, _keys: object, _counts: object, _visible: object, _read_logps: bool) -> object:
+        if failure_mode == "launch_error" and plan.tag == 1:
+            raise RuntimeError("launch boom on batch 1")
+        if failure_mode == "eager_fallback_error" and plan.tag == 0:
+            return None  # Trigger eager fallback for batch 0 while batch 1 is already prepared.
+        return plan
+
+    def finish(plan: SimpleNamespace) -> tuple[list[int], list[float]]:
+        finished.append(plan.tag)
+        return plan.slots, [-0.5]
+
+    def release(plan: SimpleNamespace) -> None:
+        released.append(plan.tag)
+
+    def eager(batch: SimpleNamespace, _depth: int, _read_logps: bool) -> tuple[list[int], list[float]]:
+        if failure_mode == "eager_fallback_error":
+            raise RuntimeError("eager fallback boom")
+        return batch.slots, [-0.5]
+
+    async def exercise() -> None:
+        async with RecipeActor(model, width=2, wait_seconds=0, work_limit=128) as actor:
+            engine = SimpleNamespace(take_batch=take, submit_batch=submit)
+            graphs = SimpleNamespace(
+                prepare_native_batch=prepare,
+                launch_native=launch,
+                finish_native=finish,
+                release=release,
+            )
+            monkeypatch.setattr(actor, "graphs", graphs)
+            monkeypatch.setattr(actor, "_sample_native_eager", eager)
+            expected_exc = InterruptedError if failure_mode == "take_interrupt" else RuntimeError
+            with pytest.raises(expected_exc):
+                actor.drive_native_rollout(engine, on_ended=lambda _: None)
+            assert actor._scheduler_thread is None
+            if failure_mode == "launch_error":
+                # Batch 0 finished (draining its slab) and batch 1's launch failed (batch 1 slab handled cleanly).
+                assert finished == [0]
+                assert submitted == [[0]]
+            elif failure_mode == "take_interrupt":
+                # Batch 0 was drained via finally without submitting after interruption.
+                assert finished == [0]
+                assert submitted == []
+            elif failure_mode == "submit_error":
+                # Batch 0 submit raised after batch 1 was already launched; finally drained batch 1 without submitting.
+                assert finished == [0, 1]
+                assert submitted == [[0]]
+            elif failure_mode == "eager_fallback_error":
+                # Batch 0 eager fallback failed before batch 1 could launch, so batch 1's static slab was released.
+                assert released == [1]
+                assert finished == []
+                assert submitted == []
+
+    asyncio.run(exercise())
+
+
+def test_cuda_host_ring_slot_sizing_respects_prepare_workers_and_minimum(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.host_workers import HostWorkers
+    from autospire.torch_model import recipe_runtime
+
+    recorded_slots: list[int] = []
+
+    class _FakeGraphs:
+        def __init__(self, _model: object, *, host_slots: int) -> None:
+            recorded_slots.append(host_slots)
+
+    monkeypatch.setattr(recipe_runtime, "ActorGraphs", _FakeGraphs)
+
+    async def run_case(prepare_workers: int, concurrency: int | None) -> None:
+        monkeypatch.setattr(recipe_runtime, "host_workers", lambda: HostWorkers(2, 2, prepare_workers))
+        model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+        monkeypatch.setattr(model, "_device_override", None, raising=False)
+        monkeypatch.setattr(type(model), "device", property(lambda _self: torch.device("cuda")), raising=False)
+        # Bypass CUDA DeviceExecutor creation by replacing DeviceExecutor with CPU executor.
+        real_de = recipe_runtime.DeviceExecutor
+        monkeypatch.setattr(
+            recipe_runtime,
+            "DeviceExecutor",
+            lambda name, _dev, priority=0: real_de(name, torch.device("cpu"), priority=priority),
+        )
+        async with RecipeActor(model, width=4, wait_seconds=0, work_limit=128, concurrency=concurrency) as actor:
+            assert actor._scheduler_thread is None
+            assert (actor.graphs is not None) == (concurrency is not None)
+
+    asyncio.run(run_case(1, 16))
+    asyncio.run(run_case(4, 16))
+    asyncio.run(run_case(4, None))
+    assert recorded_slots == [4, 6]

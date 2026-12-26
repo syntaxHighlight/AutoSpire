@@ -29,7 +29,6 @@ from autospire.representation.recipe_steps import PreparedRecipeDecision
 from autospire.rollouts import native_round
 from autospire.rollouts.native_steps import (
     EvaluationRun,
-    NativeEpisodeSteps,
     RecipeEpisode,
     _Attempt,
     materialize_completed_slot,
@@ -53,7 +52,6 @@ if TYPE_CHECKING:
 __all__ = [
     "CollectionError",
     "EvaluationRun",
-    "NativeEpisodeSteps",
     "PolicyResourceError",
     "PreparedRoot",
     "RecipeCollector",

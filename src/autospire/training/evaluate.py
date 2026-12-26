@@ -284,8 +284,6 @@ async def evaluate_recipes(
 
     rollout_concurrency = configuration.rollout_concurrency
     eval_concurrency = min(rollout_concurrency if concurrency is None else concurrency, collector.concurrency)
-    remaining = len(pending) * attempts
-    producers = min(eval_concurrency, remaining)
 
     panels: list[tuple[Path, RunTarget]] = []
     contexts: list[JSONObject] = []
@@ -296,12 +294,7 @@ async def evaluate_recipes(
         emit({"type": "rloo_evaluation_started", **context})
 
     def report_progress(panel: int, count: int) -> None:
-        nonlocal remaining, producers
         emit({"type": "rloo_evaluation_progress", "completed_runs": count, **contexts[panel]})
-        remaining -= 1
-        if remaining < producers:
-            producers = remaining
-            actor.set_producers(producers)
 
     def finish_panel(panel: int, evaluation: RecipeEvaluation) -> None:
         index, _, name, _ = pending[panel]
@@ -319,10 +312,9 @@ async def evaluate_recipes(
         reports[index] = report
         emit(report)
 
-    previous_width, previous_producers, previous_greedy = actor.batch_width, actor.producers, actor.greedy
+    previous_width, previous_greedy = actor.batch_width, actor.greedy
     try:
         actor.set_width(min(configuration.rollout.target_batch_width, eval_concurrency))
-        actor.set_producers(producers)
         actor.set_greedy(use_greedy)
         await collector.collect_recipes(
             panels, seeds, vocabulary=vocabulary, decision_budget=decision_budget, policy_id=version.policy_id,
@@ -333,7 +325,6 @@ async def evaluate_recipes(
     finally:
         actor.set_greedy(previous_greedy)
         actor.set_width(previous_width)
-        actor.set_producers(previous_producers)
     return [reports[index] for index in range(len(targets))]
 
 

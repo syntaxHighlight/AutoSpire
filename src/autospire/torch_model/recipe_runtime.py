@@ -20,7 +20,7 @@ import torch
 from autospire.config import ModelConfig
 from autospire.engine import EngineError
 from autospire.engine.native import load_native_extension
-from autospire.engine.packing import ready_queue
+from autospire.engine.packing import ReadyQueue, ready_queue
 from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject
 from autospire.recipes import DecisionRecipes, RecipeError
@@ -191,7 +191,7 @@ class RecipeActor:
         self._prepare_executor: ThreadPoolExecutor | None = None
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
-        self._ready = ready_queue()
+        self._ready: ReadyQueue | None = None
         self._pending: dict[int, _Request] = {}
         self._stopping = False
         self._event_gen = 0
@@ -221,6 +221,7 @@ class RecipeActor:
                 self.model = await self.run(build)
             concurrency = self._concurrency
             if concurrency is not None and self.model.device.type == "cuda":
+                # Size the host ring for concurrent CPU preparation plus the 2-deep replay pipeline.
                 slots = max(_MIN_HOST_RING_SLOTS, self._prepare_workers + _REPLAY_DEPTH)
                 self.graphs = await self.run(lambda: ActorGraphs(self.model, host_slots=slots))
         except BaseException:
@@ -232,10 +233,6 @@ class RecipeActor:
                     self._prepare_executor = None
             raise
         self._stopping = False
-        self._scheduler_thread = threading.Thread(
-            target=self._schedule_loop, name="autospire-scheduler", daemon=True,
-        )
-        self._scheduler_thread.start()
         return self
 
     async def __aexit__(
@@ -386,12 +383,22 @@ class RecipeActor:
         else:
             on_roots(results)
 
+    def _ensure_scheduler_locked(self) -> ReadyQueue:
+        if self._ready is None:
+            self._ready = ready_queue()
+        if self._scheduler_thread is None and not self._stopping:
+            self._scheduler_thread = threading.Thread(
+                target=self._schedule_loop, name="autospire-scheduler", daemon=True,
+            )
+            self._scheduler_thread.start()
+        return self._ready
+
     def _queue_requests(self, requests: Sequence[_Request]) -> None:
         with self._cond:
+            ready = self._ensure_scheduler_locked()
             for task in requests:
                 self._pending[id(task)] = task
-                if self._ready is not None:
-                    self._ready.push(id(task), task.work, task.queued)
+                ready.push(id(task), task.work, task.queued)
             self._peak_ready = max(self._peak_ready, len(self._pending))
             self._event_gen += 1
             self._cond.notify_all()
@@ -576,19 +583,8 @@ class RecipeActor:
         ]
 
     def _take(self, width: int, cutoff: float) -> list[int]:
-        if self._ready is not None:
-            return self._ready.take(width, self._work_limit, cutoff)
-        # Standalone policy evaluation without a simulator library.
-        ids: list[int] = []
-        work = 0
-        for key, request in self._pending.items():
-            if ids and work + request.work > self._work_limit:
-                return ids
-            ids.append(key)
-            work += request.work
-            if len(ids) == width or work >= self._work_limit:
-                return ids
-        return ids if self._pending[ids[0]].queued <= cutoff else []
+        assert self._ready is not None
+        return self._ready.take(width, self._work_limit, cutoff)
 
     @staticmethod
     def _fail_batch(batch: list[_Request], error: Exception) -> None:
@@ -766,11 +762,9 @@ class RecipeActor:
         active = [item for item in batch if not item.cancelled()]
         if len(active) != len(batch):
             self._pending = {id(item): item for item in active} | self._pending
-            if self._ready is not None:
-                self._ready = ready_queue()
-                if self._ready is not None:
-                    for key, request in self._pending.items():
-                        self._ready.push(key, request.work, request.queued)
+            self._ready = ready_queue()
+            for key, request in self._pending.items():
+                self._ready.push(key, request.work, request.queued)
             return None, trigger
         self._wait_total += sum(perf_counter() - item.queued for item in active)
         return self._submit(self._ensure_prepare_executor(), active, self._prepare_batch), trigger

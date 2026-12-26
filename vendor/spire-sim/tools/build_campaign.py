@@ -20,6 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 REV = "5ef4abfb6173f089ced47fa24728682773070fe8"
 UPSTREAM = "https://github.com/tfriedel/spire-mentor.git"
 CRATES = ("sts2-core", "sts2-content", "sts2-srchash")
+PATCHED_STANDALONE_TESTS = (
+    "crates/sts2-core/src/energy_cost.rs",
+)
 
 
 def run(*args, cwd=None, **kwargs):
@@ -317,6 +320,19 @@ def _ensure_cargo(runtime_dir: Path | None) -> dict[str, str]:
     return env
 
 
+def _run_patched_unit_tests(build: Path, environment: dict[str, str]) -> None:
+    """Compile and run standalone unit tests inside semantically patched upstream modules."""
+    rustc = shutil.which("rustc", path=environment.get("PATH")) or "rustc"
+    with TemporaryDirectory() as tmp:
+        for rel in PATCHED_STANDALONE_TESTS:
+            src = build / rel
+            if not src.is_file():
+                raise ValueError(f"Expected patched unit test source is missing: {src}")
+            exe = Path(tmp) / f"{src.stem}-tests"
+            run(rustc, "--edition=2021", "--test", str(src), "-o", str(exe), env=environment)
+            run(str(exe), env=environment)
+
+
 def _build_native(args: argparse.Namespace, *, extra_env: dict[str, str] | None = None) -> None:
     cache = ROOT / "target" / "campaign-upstream"
     source = args.source or cache
@@ -351,6 +367,8 @@ def _build_native(args: argparse.Namespace, *, extra_env: dict[str, str] | None 
         # or non-python build can never leave behind a stale reuse stamp.
         _invalidate_native_stamp(release_dir)
     run(*command, env=environment)
+    if args.test:
+        _run_patched_unit_tests(build, environment)
     if enable_python:
         assert py_bin is not None
         lib_name = "libspire_native.dylib" if os.uname().sysname == "Darwin" else "libspire_native.so"

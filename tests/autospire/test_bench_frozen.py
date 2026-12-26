@@ -92,43 +92,77 @@ def test_frozen_replay_preserves_decisions_and_distinguishes_missing_width(tmp_p
     assert result["native_pool"]["peak_frame_bytes"] > 0
 
 
-def test_probe_replays_real_sampler_with_synthetic_history_and_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_probe_replays_real_sampler_via_native_drive_without_scheduler_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import asyncio
 
     from autospire.bench.frozen import ProbeActor
     from autospire.recipes import RecipeAction
     from autospire.torch_model.recipe_runtime import sampling_policy
-    from tests.autospire.conftest import native_decision, native_step
+    from autospire.torch_model.sampling_policy import draw_key
+    from tests.autospire.conftest import native_decision
 
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
     model = sampling_policy(8, ModelConfig(16, 2, "A | B"))
-    before = native_decision(
-        "first", [[1], [2]],
-        actions=(RecipeAction("leave_room", 0, ()),),
-    )
     after = native_decision(
         "next", [[1], [2]],
         actions=(
             RecipeAction("select_one", 0, ()),
             RecipeAction("finish_selection", 1, ()),
         ),
-        previous=before,
-        pairs=((0, 0), (1, 1)),
     )
-    step = native_step(before, after, 0)
+    frame = after.native_frame
+    assert frame is not None
+    raw = frame._raw
+    depth = model.noncombat_map_depth
+    raw_item = (0, "a", None, 0, draw_key(1), 7, False, raw, raw.scene(depth), None, None)
+
+    class _StubBatch:
+        def __init__(self, slots: list[int], shapes: list[tuple[int, int, int]], items: list[tuple[object, ...]]) -> None:
+            self.slots = slots
+            self.workload_shapes = shapes
+            self._items = items
+
+        def __len__(self) -> int:
+            return len(self.slots)
+
+        def to_eager_inputs(self) -> list[tuple[object, ...]]:
+            return self._items
+
+    pulls = iter([
+        _StubBatch([0], [(2, 2, 2)], [raw_item]),
+        None,
+    ])
+    submitted: list[tuple[list[int], list[int], list[float] | None]] = []
+
+    class _StubEngine:
+        def take_batch(self, *_args: object) -> tuple[object | None, list[object], bool]:
+            batch = next(pulls)
+            return batch, [], batch is None
+
+        def submit_batch(
+            self, slots: list[int], ordinals: list[int], logps: list[float] | None, _errors: object = None,
+        ) -> None:
+            submitted.append((slots, ordinals, logps))
 
     async def exercise() -> None:
         async with ProbeActor(model, width=1, wait_seconds=0, work_limit=128) as actor:
+            assert actor._scheduler_thread is None
+            assert actor._ready is None
             actor.begin(4096, 12)
             assert actor.capacity == 256
             actor.exhaust(0)
-            await actor("a", after, (step,), 1)
+            actor.drive_native_rollout(_StubEngine(), on_ended=lambda _: None, scene_depth=depth)
+            assert actor._scheduler_thread is None
+            assert len(submitted) == 1
+            await actor.run(actor.prepare_replay)
             phases = actor.phases(0, 1)
             assert phases["steady"]["status"] == "no_window"
             assert phases["steady"]["decisions_per_second"] is None
             assert phases["tail"]["batch_widths"] == {"1": 1}
             assert phases["tail"]["decisions_per_second"] == 1
-            assert phases["tail"]["queue_wait_ms"]["count"] == 1
+            assert phases["tail"]["queue_wait_ms"] == {"count": 0}
             assert actor.replay(8, 1)["status"] == "insufficient_roots"
             # Expand only this synthetic fixture to check each device batch shape.
             actor.samples *= 256
@@ -145,6 +179,7 @@ def test_probe_replays_real_sampler_with_synthetic_history_and_selection(monkeyp
                 assert root["root_entity_new_storage_bytes"]["min"] > 0
             assert actor.seen == 1
             assert actor.metrics()["batches"] == 1
+            assert actor._scheduler_thread is None
 
     asyncio.run(exercise())
 
@@ -153,24 +188,53 @@ def test_probe_separates_dispatch_and_decision_at_exhaustion(monkeypatch: pytest
     import asyncio
 
     from autospire.bench.frozen import ProbeActor
-    from autospire.torch_model.recipe_runtime import RecipeActor, sampling_policy
+    from autospire.recipes import RecipeAction
+    from autospire.torch_model.recipe_runtime import sampling_policy
+    from autospire.torch_model.sampling_policy import draw_key
+    from tests.autospire.conftest import native_decision
 
     monkeypatch.setenv("AUTOSPIRE_DEVICE", "cpu")
     model = sampling_policy(8, ModelConfig(16, 2, "A | B"))
+    decision = native_decision(
+        "probe", [[1]], actions=(RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ())),
+    )
+    frame = decision.native_frame
+    assert frame is not None
+    raw = frame._raw
+    depth = model.noncombat_map_depth
+
+    class _StubBatch:
+        def __init__(self, idx: int) -> None:
+            self.slots = [idx]
+            self.workload_shapes = [(1, 2, 1)]
+            self._idx = idx
+
+        def __len__(self) -> int:
+            return len(self.slots)
+
+        def to_eager_inputs(self) -> list[tuple[object, ...]]:
+            idx = self._idx
+            return [(idx, f"run-{idx}", None, 0, draw_key(idx), idx, False, raw, raw.scene(depth), None, None)]
+
+    pulls = iter([*(_StubBatch(i) for i in (1, 2, 3, 4)), None])
 
     async def exercise() -> None:
         async with ProbeActor(model, width=2, wait_seconds=0, work_limit=128) as actor:
             actor.begin(8, 1)
 
-            async def choose(self: RecipeActor, index: int) -> int:
-                if index == 3:
-                    actor.exhaust(5)
-                return index
+            class _StubEngine:
+                def take_batch(self, *_args: object) -> tuple[object | None, list[object], bool]:
+                    batch = next(pulls)
+                    return batch, [], batch is None
 
-            monkeypatch.setattr(RecipeActor, "__call__", choose)
+                def submit_batch(
+                    self, slots: list[int], _ordinals: list[int], _logps: list[float] | None, _errors: object = None,
+                ) -> None:
+                    if slots == [3]:
+                        actor.exhaust(5)
+
             monkeypatch.setattr("autospire.bench.frozen.perf_counter", lambda: 2)
-            for i in (1, 2, 3, 4):
-                await actor(i)
+            actor.drive_native_rollout(_StubEngine(), on_ended=lambda _: None, scene_depth=depth)
             phases = actor.phases(1, 9)
             assert phases["warmup"]["seconds"] == 1
             assert phases["warmup"]["decisions"] == 1
@@ -178,6 +242,7 @@ def test_probe_separates_dispatch_and_decision_at_exhaustion(monkeypatch: pytest
             assert phases["steady"]["decisions_per_second"] == pytest.approx(1 / 3)
             assert phases["tail"]["seconds"] == 4
             assert phases["tail"]["decisions_per_second"] == 0.5
+            assert actor._scheduler_thread is None
 
     asyncio.run(exercise())
 
@@ -251,19 +316,6 @@ def test_frozen_replay_consumes_final_native_draw_key_without_rederiving(monkeyp
                 assert len(draws) == 1
                 assert draws[0].ordinal == online_ordinals[0]
                 assert draws[0].logp == pytest.approx(online_logps[0], abs=1e-6)
-
-            # Also verify non-native _sample retains the derived draw key (not the raw seed).
-            captured_draws.clear()
-            actor.samples.clear()
-            actor.seen = 0
-            ordinal, logp, _ = await actor("run-2", decision, (), 0)
-            assert ordinal == 0
-            assert logp == pytest.approx(online_logps[0], abs=1e-6)
-            assert actor.samples[0][1] == final_key
-            captured_draws.clear()
-            await actor.run(lambda: actor.replay(width=1, repeats=1))
-            for draws in captured_draws:
-                assert draws[0].ordinal == ordinal
-                assert draws[0].logp == pytest.approx(logp, abs=1e-6)
+            assert actor._scheduler_thread is None
 
     asyncio.run(exercise())

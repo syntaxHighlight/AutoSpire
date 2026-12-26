@@ -78,11 +78,6 @@ impl Campaign {
         self.visible_deck(|card| cards_public::instance(card, self.game.game_version))
     }
 
-    #[cfg(test)]
-    pub fn training_actors(&self) -> Vec<Value> {
-        actors_public::public_rows(&self.game, &self.character)
-    }
-
     pub fn training_actors_typed(&self) -> Vec<crate::sim::typed::TypedEntity> {
         actors_public::public_rows_typed(&self.game, &self.character)
     }

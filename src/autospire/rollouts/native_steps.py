@@ -1,14 +1,10 @@
-"""Lazy step adapters and terminal step materialization for completed native rollout slots."""
+"""Terminal step materialization for completed native rollout slots."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from threading import Lock
-from typing import Any, overload
-
-import numpy as np
-from numpy.typing import NDArray
+from typing import Any
 
 from autospire.critic_inputs import CriticInputs
 from autospire.engine.rollout import (
@@ -254,128 +250,6 @@ def _materialize_raw_steps(
         critic_inputs=critic_inputs_list,
         critic_credit=critic_credit_list,
     )
-
-
-class NativeEpisodeSteps(Sequence[RecipeStep]):
-    """Lazy Sequence[RecipeStep] backed by a native PyCompletedSlot."""
-
-    __slots__ = (
-        "_audit",
-        "_cache",
-        "_character",
-        "_completed",
-        "_count",
-        "_engine",
-        "_key_prefix",
-        "_lock",
-        "_scene_depth",
-        "has_choice_array",
-        "has_visible_targets_array",
-        "planning_counts",
-    )
-
-    def __init__(
-        self,
-        completed: Any,
-        *,
-        engine: NativeRollout,
-        key_prefix: str,
-        character: str,
-        scene_depth: int,
-        audit: bool = False,
-        counts: NDArray[np.int32] | None = None,
-        has_choice: NDArray[np.bool_] | None = None,
-        has_visible_targets: NDArray[np.bool_] | None = None,
-    ) -> None:
-        if counts is None or has_choice is None or has_visible_targets is None:
-            counts, has_choice, has_visible_targets, _, _ = completed.planning_summary()
-        self._completed: Any | None = completed
-        self._engine: NativeRollout | None = engine
-        self._key_prefix = key_prefix
-        self._character = character
-        self._scene_depth = scene_depth
-        self._audit = audit
-        self._count = int(completed.step_count)
-        self.planning_counts: NDArray[np.int32] = counts
-        self.has_choice_array: NDArray[np.bool_] = has_choice
-        self.has_visible_targets_array: NDArray[np.bool_] = has_visible_targets
-        self._cache: dict[int, RecipeStep] = {}
-        self._lock = Lock()
-
-    @property
-    def character(self) -> str:
-        return self._character
-
-    @property
-    def has_choice_tuple(self) -> tuple[bool, ...]:
-        return tuple(self.has_choice_array.tolist())
-
-    @property
-    def has_visible_targets_tuple(self) -> tuple[bool, ...]:
-        return tuple(self.has_visible_targets_array.tolist())
-
-    @property
-    def has_any_visible_targets(self) -> bool:
-        return bool(self.has_visible_targets_array.any())
-
-    def __len__(self) -> int:
-        return self._count
-
-    @overload
-    def __getitem__(self, index: int) -> RecipeStep: ...
-    @overload
-    def __getitem__(self, index: slice) -> tuple[RecipeStep, ...]: ...
-    def __getitem__(self, index: int | slice) -> RecipeStep | tuple[RecipeStep, ...]:
-        if isinstance(index, slice):
-            return tuple(self[i] for i in range(*index.indices(self._count)))
-        if index < 0:
-            index += self._count
-        if not 0 <= index < self._count:
-            raise IndexError(index)
-        cached = self._cache.get(index)
-        if cached is not None:
-            return cached
-        with self._lock:
-            cached = self._cache.get(index)
-            if cached is not None:
-                return cached
-            completed = self._completed
-            engine = self._engine
-            if completed is None or engine is None:
-                raise RuntimeError("NativeEpisodeSteps has been released")
-            (
-                py_before, py_after, py_before_layout, _py_after_layout,
-                py_settled, action_ordinal, _logp, visible_key, _credit_meta,
-            ) = completed.materialize_step(index)
-            before_rev = f"{self._key_prefix}{index}"
-            after_rev = f"{self._key_prefix}{index + 1}"
-            before_frame = BorrowedFrame(py_before, engine, ext=engine._ext)
-            before_dec = before_frame.decision(before_rev)
-            after_frame = BorrowedFrame(py_after, engine, ext=engine._ext)
-            after_dec = after_frame.decision(after_rev)
-            step, _ = _decode_recipe_step(
-                before_frame=before_frame,
-                before_dec=before_dec,
-                after_frame=after_frame,
-                after_dec=after_dec,
-                before_rev=before_rev,
-                after_rev=after_rev,
-                py_before_layout=py_before_layout,
-                py_settled=py_settled,
-                action_ordinal=action_ordinal,
-                visible_key=visible_key,
-                character=self._character,
-                scene_depth=self._scene_depth,
-                audit=self._audit,
-            )
-            self._cache[index] = step
-            return step
-
-    def release(self) -> None:
-        with self._lock:
-            self._cache.clear()
-            self._completed = None
-            self._engine = None
 
 
 def _evaluation_run(completed: Any, run_id: str, ascension: int) -> EvaluationRun:

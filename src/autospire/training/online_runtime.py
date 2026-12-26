@@ -23,7 +23,7 @@ from autospire.json_types import JSONObject, write_json
 from autospire.recipes import RecipeVocabulary
 from autospire.representation.recipe_steps import RecipeStep
 from autospire.rollouts.qualification import GroupPlan
-from autospire.rollouts.recipe_collection import NativeEpisodeSteps, RecipeGroupResult
+from autospire.rollouts.recipe_collection import RecipeGroupResult
 from autospire.torch_model.recipe_policy import RecipePolicy
 from autospire.torch_model.visible_round import VisibleRound
 from autospire.training._support import Emit, PolicyVersion, _optimizer, materialize
@@ -203,8 +203,7 @@ class _OnlineBatch:
         ):
             self.precomputed = None
         if not self.groups and (not round_opts.difference_enabled or not any(
-            steps.has_any_visible_targets if isinstance(steps, NativeEpisodeSteps)
-            else any(step.has_visible_targets for step in steps)
+            any(step.has_visible_targets for step in steps)
             for steps in self.auxiliary
         )):
             raise ValueError("No eligible RLOO group or usable successor targets")
@@ -232,13 +231,6 @@ class _OnlineBatch:
     def release(self) -> None:
         # Drop the trajectory owners explicitly. The capture task may still
         # retain the batch, and free-threaded Python can defer its finalizer.
-        for group in self.groups:
-            for run in group:
-                if isinstance(run.steps, NativeEpisodeSteps):
-                    run.steps.release()
-        for steps in self.auxiliary:
-            if isinstance(steps, NativeEpisodeSteps):
-                steps.release()
         self.groups.clear()
         self.auxiliary.clear()
         self.precomputed = None

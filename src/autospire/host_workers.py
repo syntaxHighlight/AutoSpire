@@ -54,7 +54,8 @@ def host_workers() -> HostWorkers:
     # 4-lane CPU budget (rust + host + 2 <= cpus for cpus >= 4):
     # - host: shared host pool (rollout materialization, finalize/plan, RLOO prefetch, critic packing).
     # - rust: primary CPU compute pool (simulation, frame encoding, inlined settle).
-    # - prepare: legacy non-native async actor pool (lazy; not reserved from rust budget).
+    # - prepare: on-demand legacy actor packing pool (not reserved from rust budget) and
+    #   CUDA ActorGraphs host ring sizing input (host_slots = max(4, prepare + 2)).
     prepare = 1
     host = min(4, max(2, cpus // 3))
     rust = min(24, max(1, cpus - host - 2)) if cpus >= 4 else max(1, cpus - 1)

@@ -956,6 +956,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scene_capacity_matches_python_buckets() {
+        let cases = [
+            (0, 0),
+            (1, 32),
+            (20, 32),
+            (32, 32),
+            (33, 64),
+            (64, 64),
+            (200, 256),
+            (300, 384),
+            (512, 512),
+            (513, 576),
+            (1025, 1152),
+        ];
+        for (rows, expected) in cases {
+            assert_eq!(scene_capacity(rows), expected, "rows={rows}");
+        }
+    }
+
+    #[test]
     fn scene_gather_vec_basic() {
         let custom = [2i32, 0];
         let out = scene_gather_vec(&[(1, 5, 8, None, 11, 0), (3, 8, 11, Some(&custom), 11, 2)], 2, 13).unwrap();

@@ -168,3 +168,72 @@ def test_capture_delivers_already_accepted_slots_before_propagating_stop(
         engine.close.assert_called_once()
 
     asyncio.run(exercise())
+
+
+def test_cancel_during_real_drive_native_rollout_drains_inflight_static_flight_without_submit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from autospire.config import ModelConfig
+    from autospire.torch_model.recipe_runtime import RecipeActor, recipe_policy
+
+    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    stopped, waiting_second_take = Event(), Event()
+    finished_flights: list[int] = []
+    submitted: list[list[int]] = []
+    pulls = 0
+
+    def take_batch(*_args: object) -> tuple[object | None, list[object], bool]:
+        nonlocal pulls
+        idx = pulls
+        pulls += 1
+        if idx == 0:
+            return SimpleNamespace(slots=[0], visible_keys=[100], token_counts=[1]), [], False
+        waiting_second_take.set()
+        assert stopped.wait(5)
+        return None, [], True
+
+    engine = Mock()
+    engine.take_batch.side_effect = take_batch
+    engine.submit_batch.side_effect = lambda slots, *_args: submitted.append(list(slots))
+    engine.stop.side_effect = stopped.set
+    engine.stats.return_value = {}
+
+    def prepare(batch: SimpleNamespace, *, greedy: bool) -> SimpleNamespace:
+        del greedy
+        starts = np.full(5, 16, dtype=np.int32)
+        return SimpleNamespace(
+            batch=4,
+            backbone_cap=256,
+            bucket_label="4",
+            host=SimpleNamespace(views=(None,) * 7 + (starts,)),
+            slots=batch.slots,
+        )
+
+    def finish(plan: SimpleNamespace) -> tuple[list[int], list[float]]:
+        finished_flights.append(plan.slots[0])
+        return plan.slots, [-0.5]
+
+    async def exercise() -> None:
+        async with RecipeActor(model, width=1, wait_seconds=0, work_limit=128) as actor:
+            actor.graphs = SimpleNamespace(
+                prepare_native_batch=prepare,
+                launch_native=lambda plan, *_args: plan,
+                finish_native=finish,
+                release=lambda _plan: None,
+            )  # type: ignore[assignment]
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                task = _start(monkeypatch, executor, engine, actor)
+                assert await asyncio.to_thread(waiting_second_take.wait, 3)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert actor._scheduler_thread is None
+            assert finished_flights == [0]
+            assert stopped.is_set()
+            engine.close.assert_called_once()
+
+    asyncio.run(exercise())

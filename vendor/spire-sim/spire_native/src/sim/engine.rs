@@ -57,18 +57,6 @@ fn point_type_flags(pt: sts2_core::map::MapPointType) -> [u32; 5] {
     }
 }
 
-#[cfg(test)]
-fn room_category_flags(entity: &Map<String, Value>) -> [u32; 5] {
-    match entity.get("content_id").and_then(Value::as_str) {
-        Some("Elite") => [1, 0, 0, 0, 0],
-        Some("RestSite") => [0, 1, 0, 0, 0],
-        Some("Shop") => [0, 0, 1, 0, 0],
-        Some("Event") | Some("Unknown") => [0, 0, 0, 1, 0],
-        Some("Treasure") => [0, 0, 0, 0, 1],
-        _ => [0, 0, 0, 0, 0],
-    }
-}
-
 fn insert_dp_fields(
     target: &mut Map<String, Value>,
     floors_to_boss: u32,
@@ -94,191 +82,6 @@ fn insert_dp_fields(
         target.insert(MIN_KEYS[k].into(), Value::from(min_counts[k]));
         target.insert(MAX_KEYS[k].into(), Value::from(max_counts[k]));
     }
-}
-
-#[cfg(test)]
-fn compute_static_map_dp(
-    entities_maps: &mut [Map<String, Value>],
-    relations: &[(String, String, String)],
-) -> Option<Map<String, Value>> {
-    let n = entities_maps.len();
-    if n == 0 {
-        return None;
-    }
-    let mut ref_to_idx: HashMap<&str, usize> = HashMap::with_capacity(n);
-    for (i, entity) in entities_maps.iter().enumerate() {
-        if let Some(r) = entity.get("ref").and_then(Value::as_str) {
-            ref_to_idx.insert(r, i);
-        }
-    }
-    let mut children = vec![Vec::<usize>::new(); n];
-    let mut parents = vec![Vec::<usize>::new(); n];
-    let mut in_deg = vec![0usize; n];
-    let mut out_deg = vec![0usize; n];
-    for (src, dst, role) in relations {
-        if role != "map_edge" && role != "map_child" {
-            continue;
-        }
-        if let (Some(&u), Some(&v)) = (ref_to_idx.get(src.as_str()), ref_to_idx.get(dst.as_str())) {
-            if u != v {
-                children[u].push(v);
-                parents[v].push(u);
-                out_deg[u] += 1;
-                in_deg[v] += 1;
-            }
-        }
-    }
-
-    // Reverse topological order (Kahn's algorithm from sinks upward).
-    let mut queue = std::collections::VecDeque::new();
-    for u in 0..n {
-        if out_deg[u] == 0 {
-            queue.push_back(u);
-        }
-    }
-    let mut order = Vec::with_capacity(n);
-    while let Some(u) = queue.pop_front() {
-        order.push(u);
-        for &p in &parents[u] {
-            out_deg[p] -= 1;
-            if out_deg[p] == 0 {
-                queue.push_back(p);
-            }
-        }
-    }
-    // Fallback for any nodes in cycles (should not occur in STS2 Act DAGs).
-    if order.len() < n {
-        let mut seen = vec![false; n];
-        for &u in &order {
-            seen[u] = true;
-        }
-        for u in 0..n {
-            if !seen[u] {
-                order.push(u);
-            }
-        }
-    }
-
-    let self_flags: Vec<[u32; 5]> = entities_maps.iter().map(room_category_flags).collect();
-    let mut floors_to_boss = vec![0u32; n];
-    let mut min_counts = vec![[0u32; 5]; n];
-    let mut max_counts = vec![[0u32; 5]; n];
-    let mut act_boss: Vec<Option<String>> = vec![None; n];
-
-    for &u in &order {
-        if entities_maps[u].get("content_id").and_then(Value::as_str) == Some("Boss") {
-            act_boss[u] = entities_maps[u]
-                .get("encounter")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-        }
-        if children[u].is_empty() {
-            continue;
-        }
-        let mut best_floors = 0u32;
-        let mut lo = [u32::MAX; 5];
-        let mut hi = [0u32; 5];
-        for &v in &children[u] {
-            best_floors = best_floors.max(1 + floors_to_boss[v]);
-            for k in 0..5 {
-                lo[k] = lo[k].min(self_flags[v][k] + min_counts[v][k]);
-                hi[k] = hi[k].max(self_flags[v][k] + max_counts[v][k]);
-            }
-            if act_boss[u].is_none() {
-                act_boss[u] = act_boss[v].clone();
-            }
-        }
-        floors_to_boss[u] = best_floors;
-        min_counts[u] = lo;
-        max_counts[u] = hi;
-    }
-
-    for u in 0..n {
-        insert_dp_fields(
-            &mut entities_maps[u],
-            floors_to_boss[u],
-            min_counts[u],
-            max_counts[u],
-        );
-    }
-
-    let mut summary = Map::new();
-    summary.insert("entity_type".into(), Value::from("map_summary"));
-    summary.insert("ref".into(), Value::from("map_summary"));
-    if let Some(origin) = entities_maps
-        .iter()
-        .position(|e| e.get("current") == Some(&Value::Bool(true)))
-    {
-        insert_dp_fields(
-            &mut summary,
-            floors_to_boss[origin],
-            min_counts[origin],
-            max_counts[origin],
-        );
-        if let Some(boss) = &act_boss[origin] {
-            summary.insert("encounter".into(), Value::from(boss.as_str()));
-        }
-        if let Some(floor) = entities_maps[origin].get("floor") {
-            summary.insert("floor".into(), floor.clone());
-        }
-    } else {
-        let roots: Vec<usize> = (0..n).filter(|&u| in_deg[u] == 0).collect();
-        let candidates: Vec<usize> = if roots.is_empty() {
-            (0..n).collect()
-        } else {
-            roots
-        };
-        let mut best_floors = 0u32;
-        let mut lo = [u32::MAX; 5];
-        let mut hi = [0u32; 5];
-        let mut boss_id: Option<String> = None;
-        for &r in &candidates {
-            best_floors = best_floors.max(floors_to_boss[r]);
-            for k in 0..5 {
-                lo[k] = lo[k].min(self_flags[r][k] + min_counts[r][k]);
-                hi[k] = hi[k].max(self_flags[r][k] + max_counts[r][k]);
-            }
-            if boss_id.is_none() {
-                boss_id = act_boss[r].clone();
-            }
-        }
-        insert_dp_fields(&mut summary, best_floors, lo, hi);
-        if let Some(boss) = boss_id {
-            summary.insert("encounter".into(), Value::from(boss));
-        }
-    }
-    Some(summary)
-}
-
-#[cfg(test)]
-fn build_static_map(map_val: &Value) -> Arc<StaticMap> {
-    let mut entities_maps = map_val
-        .get("entities")
-        .and_then(Value::as_array)
-        .map(|entities| static_entities(entities))
-        .unwrap_or_default();
-    let mut relations = Vec::new();
-    if let Some(arr) = map_val.get("relations").and_then(Value::as_array) {
-        relations.reserve(arr.len());
-        for rv in arr {
-            if let (Some(s), Some(t), Some(r)) = (
-                rv.get("source").and_then(Value::as_str),
-                rv.get("target").and_then(Value::as_str),
-                rv.get("role").and_then(Value::as_str),
-            ) {
-                relations.push((s.to_owned(), t.to_owned(), r.to_owned()));
-            }
-        }
-    }
-    let summary = compute_static_map_dp(&mut entities_maps, &relations);
-    let unique_id = STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed);
-    Arc::new(StaticMap {
-        unique_id,
-        identity_id: unique_id,
-        entities_maps,
-        relations,
-        summary,
-    })
 }
 
 fn build_static_map_from_run(
@@ -934,47 +737,137 @@ mod training_tests {
         assert_eq!(observed.candidates[1].verb, "FINISH_SELECTION");
     }
 
+    /// Independent mathematical reference: compute (floors_to_boss, min_counts, max_counts)
+    /// directly over all paths in the production `ActMap` graph via recursive memoization.
+    fn reference_map_counts(
+        map: &sts2_core::map::ActMap,
+        node: sts2_core::map::MapPointIdx,
+        memo: &mut HashMap<sts2_core::map::MapPointIdx, (u32, [u32; 5], [u32; 5])>,
+    ) -> (u32, [u32; 5], [u32; 5]) {
+        if let Some(&cached) = memo.get(&node) {
+            return cached;
+        }
+        let special = [map.start, map.boss, map.second_boss];
+        let mut live_children = Vec::new();
+        for &child in &map.points[usize::from(node)].children {
+            let dest = map.points[usize::from(child)].coord;
+            if child != node && (special.contains(&Some(child)) || map.grid.get(&dest) == Some(&child)) {
+                live_children.push(child);
+            }
+        }
+        let result = if live_children.is_empty() {
+            (0, [0; 5], [0; 5])
+        } else {
+            let mut best_floors = 0u32;
+            let mut lo = [u32::MAX; 5];
+            let mut hi = [0u32; 5];
+            for child in live_children {
+                let (c_floors, c_lo, c_hi) = reference_map_counts(map, child, memo);
+                let c_flags = point_type_flags(map.points[usize::from(child)].point_type);
+                best_floors = best_floors.max(1 + c_floors);
+                for k in 0..5 {
+                    lo[k] = lo[k].min(c_flags[k] + c_lo[k]);
+                    hi[k] = hi[k].max(c_flags[k] + c_hi[k]);
+                }
+            }
+            (best_floors, lo, hi)
+        };
+        memo.insert(node, result);
+        result
+    }
+
+    fn assert_dp_matches_reference(map: &sts2_core::map::ActMap, sm: &StaticMap) {
+        const MIN_KEYS: [&str; 5] = ["min_elites", "min_rests", "min_shops", "min_events", "min_treasures"];
+        const MAX_KEYS: [&str; 5] = ["max_elites", "max_rests", "max_shops", "max_events", "max_treasures"];
+        let mut coord_to_idx: HashMap<(i32, i32), sts2_core::map::MapPointIdx> = HashMap::new();
+        let special = [map.start, map.boss, map.second_boss];
+        for (&coord, &idx) in &map.grid {
+            coord_to_idx.insert((coord.col, coord.row), idx);
+        }
+        for idx in special.into_iter().flatten() {
+            let coord = map.points[usize::from(idx)].coord;
+            coord_to_idx.insert((coord.col, coord.row), idx);
+        }
+        let mut memo = HashMap::new();
+        for node in &sm.entities_maps {
+            let col = node["col"].as_i64().unwrap() as i32;
+            let floor = node["floor"].as_i64().unwrap() as i32;
+            let idx = coord_to_idx[&(col, floor)];
+            let (exp_floors, exp_lo, exp_hi) = reference_map_counts(map, idx, &mut memo);
+            assert_eq!(node["floors_to_boss"], exp_floors, "node={node:?}");
+            for k in 0..5 {
+                assert_eq!(node[MIN_KEYS[k]], exp_lo[k], "key={} node={node:?}", MIN_KEYS[k]);
+                assert_eq!(node[MAX_KEYS[k]], exp_hi[k], "key={} node={node:?}", MAX_KEYS[k]);
+            }
+        }
+    }
+
     #[test]
     fn static_map_reverse_dp_computes_exact_counts_on_branching_dag() {
-        let map_val = serde_json::json!({
-            "entities": [
-                {"entity_type": "map_node", "ref": "root", "content_id": "Monster", "floor": 1, "current": true},
-                {"entity_type": "map_node", "ref": "elite_a", "content_id": "Elite", "floor": 2},
-                {"entity_type": "map_node", "ref": "rest_a", "content_id": "RestSite", "floor": 3},
-                {"entity_type": "map_node", "ref": "shop_b", "content_id": "Shop", "floor": 2},
-                {"entity_type": "map_node", "ref": "event_b", "content_id": "Unknown", "floor": 3},
-                {"entity_type": "map_node", "ref": "treasure_b", "content_id": "Treasure", "floor": 4},
-                {"entity_type": "map_node", "ref": "boss", "content_id": "Boss", "floor": 5, "encounter": "ENCOUNTER.TEST_BOSS"}
-            ],
-            "relations": [
-                {"source": "root", "target": "elite_a", "role": "map_edge"},
-                {"source": "elite_a", "target": "rest_a", "role": "map_edge"},
-                {"source": "rest_a", "target": "boss", "role": "map_edge"},
-                {"source": "root", "target": "shop_b", "role": "map_edge"},
-                {"source": "shop_b", "target": "event_b", "role": "map_edge"},
-                {"source": "event_b", "target": "treasure_b", "role": "map_edge"},
-                {"source": "treasure_b", "target": "boss", "role": "map_edge"}
-            ]
-        });
-        let sm = build_static_map(&map_val);
-        let root = &sm.entities_maps[0];
-        assert_eq!(root["floors_to_boss"], 4);
-        assert_eq!(root["min_elites"], 0);
-        assert_eq!(root["max_elites"], 1);
-        assert_eq!(root["min_rests"], 0);
-        assert_eq!(root["max_rests"], 1);
-        assert_eq!(root["min_shops"], 0);
-        assert_eq!(root["max_shops"], 1);
-        assert_eq!(root["min_events"], 0);
-        assert_eq!(root["max_events"], 1);
-        assert_eq!(root["min_treasures"], 0);
-        assert_eq!(root["max_treasures"], 1);
+        use sts2_core::map::{ActMap, MapCoord, MapPointType};
 
-        let elite_a = &sm.entities_maps[1];
-        assert_eq!(elite_a["floors_to_boss"], 2);
-        assert_eq!(elite_a["min_rests"], 1);
-        assert_eq!(elite_a["max_rests"], 1);
-        assert_eq!(elite_a["max_shops"], 0);
+        let mut engine = NativeTrainingEngine::new(false);
+        engine.reset_training("SILENT", "GRP-97730-3-2", 0).unwrap();
+        let run = &mut engine.current.as_mut().unwrap().game.run_state;
+
+        let mut map = ActMap::new(4);
+        let root = map.get_or_create(0, 1);
+        map.point_mut(root).point_type = MapPointType::Monster;
+        let elite_a = map.get_or_create(0, 2);
+        map.point_mut(elite_a).point_type = MapPointType::Elite;
+        let rest_a = map.get_or_create(0, 3);
+        map.point_mut(rest_a).point_type = MapPointType::RestSite;
+        let shop_b = map.get_or_create(1, 2);
+        map.point_mut(shop_b).point_type = MapPointType::Shop;
+        let event_b = map.get_or_create(1, 3);
+        map.point_mut(event_b).point_type = MapPointType::Unknown;
+        let treasure_b = map.get_or_create(1, 4);
+        map.point_mut(treasure_b).point_type = MapPointType::Treasure;
+        let boss = map.get_or_create(0, 5);
+        map.point_mut(boss).point_type = MapPointType::Boss;
+
+        map.add_child(root, elite_a);
+        map.add_child(elite_a, rest_a);
+        map.add_child(rest_a, boss);
+        map.add_child(root, shop_b);
+        map.add_child(shop_b, event_b);
+        map.add_child(event_b, treasure_b);
+        map.add_child(treasure_b, boss);
+        map.start = Some(root);
+        map.boss = Some(boss);
+
+        run.act_index = 1;
+        run.visited_map_coords = vec![MapCoord::new(0, 1)];
+        run.generated_rooms[0].boss_id = "TEST_BOSS";
+        run.current_act_map = Some(map);
+
+        let sm = build_static_map_from_run(run, 1);
+        let by_ref = |r: &str| {
+            sm.entities_maps
+                .iter()
+                .find(|e| e.get("ref").and_then(Value::as_str) == Some(r))
+                .unwrap_or_else(|| panic!("missing map node {r}"))
+        };
+
+        let root_node = by_ref("map:0:1");
+        assert_eq!(root_node["current"], true);
+        assert_eq!(root_node["floors_to_boss"], 4);
+        assert_eq!(root_node["min_elites"], 0);
+        assert_eq!(root_node["max_elites"], 1);
+        assert_eq!(root_node["min_rests"], 0);
+        assert_eq!(root_node["max_rests"], 1);
+        assert_eq!(root_node["min_shops"], 0);
+        assert_eq!(root_node["max_shops"], 1);
+        assert_eq!(root_node["min_events"], 0);
+        assert_eq!(root_node["max_events"], 1);
+        assert_eq!(root_node["min_treasures"], 0);
+        assert_eq!(root_node["max_treasures"], 1);
+
+        let elite_node = by_ref("map:0:2");
+        assert_eq!(elite_node["floors_to_boss"], 2);
+        assert_eq!(elite_node["min_rests"], 1);
+        assert_eq!(elite_node["max_rests"], 1);
+        assert_eq!(elite_node["max_shops"], 0);
 
         let summary = sm.summary.as_ref().expect("map_summary must be present");
         assert_eq!(summary["entity_type"], "map_summary");
@@ -982,6 +875,8 @@ mod training_tests {
         assert_eq!(summary["max_elites"], 1);
         assert_eq!(summary["max_treasures"], 1);
         assert_eq!(summary["encounter"], "ENCOUNTER.TEST_BOSS");
+
+        assert_dp_matches_reference(run.current_act_map.as_ref().unwrap(), &sm);
     }
 
     #[test]
@@ -989,7 +884,8 @@ mod training_tests {
         let mut engine = NativeTrainingEngine::new(false);
         engine.reset_training("SILENT", "GRP-97730-3-2", 0).unwrap();
         let campaign = engine.current.as_ref().unwrap();
-        let sm = build_static_map_from_run(&campaign.game.run_state, 1);
+        let run = &campaign.game.run_state;
+        let sm = build_static_map_from_run(run, 1);
         let summary = sm.summary.as_ref().expect("map_summary must be present");
         let total_max = summary["max_elites"].as_u64().unwrap_or(0)
             + summary["max_rests"].as_u64().unwrap_or(0)
@@ -1005,5 +901,6 @@ mod training_tests {
             summary.get("encounter").and_then(Value::as_str).is_some(),
             "expected boss encounter in map_summary, got {summary:?}"
         );
+        assert_dp_matches_reference(run.current_act_map.as_ref().unwrap(), &sm);
     }
 }

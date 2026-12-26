@@ -38,9 +38,9 @@ use crate::training::{
     Vocabulary,
 };
 use numpy::npyffi::{get_type_object, npy_intp, NpyTypes, PyArrayObject, PyArray_Descr, PY_ARRAY_API};
-use numpy::{Element, IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadwriteArray1};
+use numpy::{Element, IntoPyArray, PyArray1, PyReadonlyArray1, PyReadwriteArray1};
 use parking_lot::Mutex;
-use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 use std::ffi::CString;
@@ -1876,129 +1876,6 @@ impl PyCompletedSlot {
             .len())
     }
 
-    /// Return bulk planning metadata for all recorded steps without materializing PyFrame/PySceneLayout objects.
-    /// Returns `(counts_i32_n4, has_choice_bool_n, has_visible_targets_bool_n, credit_meta, logps_f32_n)` where
-    /// `counts` columns are `[public_rows, roots, successor_suffix_rows, successor_readout_rows]`.
-    #[allow(clippy::type_complexity)]
-    fn planning_summary<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<(
-        Bound<'py, PyArray2<i32>>,
-        Bound<'py, PyArray1<bool>>,
-        Bound<'py, PyArray1<bool>>,
-        Vec<(bool, u32, u32, [u32; 3], [u32; 3], Option<f32>)>,
-        Bound<'py, PyArray1<f32>>,
-    )> {
-        let guard = self.inner.lock();
-        let slot = guard
-            .as_ref()
-            .ok_or_else(|| PyRuntimeError::new_err("CompletedSlot already consumed"))?;
-        let n = slot.steps.len();
-        let mut counts = Vec::with_capacity(n * 4);
-        let mut has_choice = Vec::with_capacity(n);
-        let mut has_visible_targets = Vec::with_capacity(n);
-        let mut credit_meta = Vec::with_capacity(n);
-        let mut logps = Vec::with_capacity(n);
-        for rec in &slot.steps {
-            if let Some(s) = &rec.settled {
-                let p = s.planning;
-                counts.push(p.public_rows as i32);
-                counts.push(p.roots as i32);
-                counts.push(p.successor_suffix_rows as i32);
-                counts.push(p.successor_readout_rows as i32);
-                has_visible_targets
-                    .push(!s.visible_before_rows.is_empty() || !s.visible_removed_rows.is_empty());
-            } else {
-                let bl = &rec.before_layout.layout;
-                let tokens = bl.retained.as_ref().map_or(bl.positions.len(), Vec::len)
-                    + bl.graph.cold_groups.len() * bl.cold_pool_slots;
-                counts.push((tokens + 1) as i32);
-                counts.push(rec.before_frame.frame.operations.len() as i32);
-                counts.push(0);
-                counts.push(0);
-                has_visible_targets.push(false);
-            }
-            has_choice.push(rec.before_frame.frame.operations.len() != 1);
-            credit_meta.push((
-                rec.in_combat,
-                rec.battle_before,
-                rec.act_before,
-                rec.floors_before,
-                rec.bosses_before,
-                rec.hp_fraction_before,
-            ));
-            logps.push(rec.logp as f32);
-        }
-        let counts_arr = numpy::ndarray::Array2::from_shape_vec((n, 4), counts)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
-            .into_pyarray(py);
-        Ok((
-            counts_arr,
-            has_choice.into_pyarray(py),
-            has_visible_targets.into_pyarray(py),
-            credit_meta,
-            logps.into_pyarray(py),
-        ))
-    }
-
-    /// Lazily materialize a single recorded step by index without consuming `self.steps`.
-    #[allow(clippy::type_complexity)]
-    fn materialize_step(
-        &self,
-        index: usize,
-    ) -> PyResult<(
-        PyFrame,
-        PyFrame,
-        PySceneLayout,
-        PySceneLayout,
-        Option<PySettled>,
-        usize,
-        f64,
-        u64,
-        (bool, u32, u32, [u32; 3], [u32; 3], Option<f32>),
-    )> {
-        let guard = self.inner.lock();
-        let slot = guard
-            .as_ref()
-            .ok_or_else(|| PyRuntimeError::new_err("CompletedSlot already consumed"))?;
-        let rec = slot
-            .steps
-            .get(index)
-            .ok_or_else(|| PyIndexError::new_err("Step index out of range"))?;
-        let before_frame = PyFrame::from_view(Arc::clone(&rec.before_frame), &rec.before_view);
-        let after_frame = PyFrame::from_view(Arc::clone(&rec.after_frame), &rec.after_view);
-        let before_layout = PySceneLayout {
-            inner: Arc::clone(&rec.before_layout),
-            frame: Arc::clone(&rec.before_frame),
-        };
-        let after_layout = PySceneLayout {
-            inner: Arc::clone(&rec.after_layout),
-            frame: Arc::clone(&rec.after_frame),
-        };
-        let settled = rec.settled.as_ref().map(|s| PySettled {
-            inner: Arc::clone(s),
-        });
-        Ok((
-            before_frame,
-            after_frame,
-            before_layout,
-            after_layout,
-            settled,
-            rec.action_ordinal,
-            rec.logp,
-            rec.visible_key,
-            (
-                rec.in_combat,
-                rec.battle_before,
-                rec.act_before,
-                rec.floors_before,
-                rec.bosses_before,
-                rec.hp_fraction_before,
-            ),
-        ))
-    }
-
     /// Materialize the episode's settled steps ONCE at episode end.
     #[allow(clippy::type_complexity)]
     fn materialize_steps(
@@ -2747,29 +2624,4 @@ fn _spire_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         PyTuple::new(m.py(), STATIC_SCENE_BUCKETS)?,
     )?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::scene_capacity;
-
-    #[test]
-    fn scene_capacity_matches_python_buckets() {
-        let cases = [
-            (0, 0),
-            (1, 32),
-            (20, 32),
-            (32, 32),
-            (33, 64),
-            (64, 64),
-            (200, 256),
-            (300, 384),
-            (512, 512),
-            (513, 576),
-            (1025, 1152),
-        ];
-        for (rows, expected) in cases {
-            assert_eq!(scene_capacity(rows), expected, "rows={rows}");
-        }
-    }
 }

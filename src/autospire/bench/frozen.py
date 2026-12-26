@@ -24,11 +24,7 @@ from autospire.rollouts.recipe_collection import (
     recipe_vocabulary,
 )
 from autospire.torch_model.recipe_runtime import (
-    Choice,
     RecipeActor,
-    _Draw,
-    _PreparedBatch,
-    _Request,
     _RootInputs,
     sampling_policy,
 )
@@ -106,39 +102,6 @@ class ProbeActor(RecipeActor):
             "steady": self.steady.report(self.exhausted - warmed),
             "tail": self.tail.report(end - self.exhausted),
         }
-
-    def _take(self, width: int, cutoff: float) -> list[int]:
-        ids = super()._take(width, cutoff)
-        if ids:
-            now = perf_counter()
-            self.window.widths[len(ids)] += 1
-            self.window.active.append(self._producers)
-            self.window.ready.append(len(self._pending))
-            self.window.wait_ms.extend((now - self._pending[key].queued) * 1000 for key in ids)
-        return ids
-
-    async def __call__(self, *args: Any, **kwargs: Any) -> Choice:
-        choice = await super().__call__(*args, **kwargs)
-        self.window.decisions += 1
-        if self.window is self.warmup:
-            self.warmed = perf_counter()
-            self.window = self.steady
-        return choice
-
-    def _sample(
-        self, batch: Sequence[_Request],
-        prepared: _PreparedBatch,
-        *, mark: Callable[[str], None] | None = None,
-    ) -> list[_Draw]:
-        draws = super()._sample(batch, prepared, mark=mark)
-        # Retain the host description and final derived draw key only.
-        for inputs, key in zip(prepared.roots, prepared.draws, strict=True):
-            self.seen += 1
-            if len(self.samples) < self.capacity:
-                self.samples.append((inputs, key))
-            elif (index := self.random.randrange(self.seen)) < self.capacity:
-                self.samples[index] = (inputs, key)
-        return draws
 
     def _record_native_samples(self, batch: Any) -> None:
         # The same pull can fall back from graph to eager. Sample only once, before dispatch.
@@ -255,7 +218,7 @@ class ProbeActor(RecipeActor):
             materialize()
             marks.clear()
             mark("start")
-            draws = super()._sample((), packed, mark=mark)
+            draws = self._sample((), packed, mark=mark)
             mark("end")
             materialize()
             duration = perf_counter() - marks[0][1]
@@ -310,7 +273,6 @@ async def measure_frozen(
                               wait_seconds=config.rollout.wait_seconds,
                               work_limit=config.rollout.work_limit) as actor:
             actor.begin(max(widths) * (repeats + 1), seed)
-            actor.set_producers(lanes)
             await actor.run(materialize)
             reset_memory_peak()
             episodes: list[dict[str, Any]] = []
