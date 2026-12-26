@@ -49,6 +49,9 @@ static async Task<int> RunAsync(string[] args)
     await TestRunSwitchAndFrameChangeRejectionAsync();
     Console.WriteLine("PASS: RunSwitchAndFrameChangeRejection");
 
+    await TestDisposeDuringStepDelayDoesNotThrowObjectDisposedAsync();
+    Console.WriteLine("PASS: DisposeDuringStepDelayDoesNotThrowObjectDisposed");
+
     return 0;
 }
 
@@ -271,6 +274,32 @@ static async Task TestRunSwitchAndFrameChangeRejectionAsync()
     }
 }
 
+static async Task TestDisposeDuringStepDelayDoesNotThrowObjectDisposedAsync()
+{
+    // 1. Disposed BridgeHttpClient returns false/null instead of throwing ObjectDisposedException.
+    var httpClient = new BridgeHttpClient("http://127.0.0.1:1");
+    httpClient.Dispose();
+    var refundedAfterDispose = await httpClient.RefundStepAsync("step-disposed");
+    Assert(!refundedAfterDispose, "Disposed BridgeHttpClient.RefundStepAsync should return false without throwing");
+    var decidedAfterDispose = await httpClient.DecideAsync(MakeCombatState());
+    Assert(decidedAfterDispose == null, "Disposed BridgeHttpClient.DecideAsync should return null without throwing");
+
+    // 2. Disposing LiveModController mid-StepDelayMs does not throw ObjectDisposedException during refund.
+    var driver = new FakeLiveGameDriver("run-1", MakeCombatState());
+    var client = new FakeBridgeClient { ThrowOnDisposedCalls = true };
+    client.Responses.Enqueue(new DecideResponse(-1, "PAUSED", 0, Paused: true, Execute: false, StepGranted: false));
+    var controller = new LiveModController(driver, client, pausePollIntervalMs: 0);
+    controller.Start();
+    await Task.Delay(40);
+
+    client.Responses.Enqueue(new DecideResponse(0, "Play", 200, Paused: true, Execute: true, StepGranted: true, StepId: "step-in-flight"));
+    var stepTask = controller.StepOnceAsync();
+    await Task.Delay(30);
+    controller.Dispose();
+    var ok = await stepTask;
+    Assert(!ok && driver.ExecutedActions.Count == 0, "Disposed in-flight step must cancel cleanly without executing or throwing");
+}
+
 static async Task TestLiveModAgainstRealPlayServerAsync(string playUrl, string? stateFixturePath)
 {
     PublicStatePayload state;
@@ -392,10 +421,13 @@ sealed class FakeBridgeClient : IBridgeDecideClient
     public List<string> RefundedStepIds { get; } = [];
     public int DecideCalls { get; private set; }
     public bool Disposed { get; private set; }
+    public bool ThrowOnDisposedCalls { get; set; }
     public Action? OnDecide { get; set; }
 
     public Task<DecideResponse?> DecideAsync(PublicStatePayload state, CancellationToken ct = default)
     {
+        if (Disposed && ThrowOnDisposedCalls)
+            throw new ObjectDisposedException(nameof(FakeBridgeClient));
         DecideCalls++;
         OnDecide?.Invoke();
         return Task.FromResult(Responses.Count > 0 ? Responses.Dequeue() : null);
@@ -403,6 +435,8 @@ sealed class FakeBridgeClient : IBridgeDecideClient
 
     public Task<bool> RefundStepAsync(string stepId, CancellationToken ct = default)
     {
+        if (Disposed && ThrowOnDisposedCalls)
+            throw new ObjectDisposedException(nameof(FakeBridgeClient));
         RefundedStepIds.Add(stepId);
         return Task.FromResult(true);
     }

@@ -38,7 +38,17 @@ public sealed class BridgeHttpClient : IBridgeDecideClient
     {
         var json = JsonSerializer.Serialize(state);
         using var content = new StringContent(json, Encoding.UTF8, "application/json");
-        using var resp = await _http.PostAsync($"{_baseUrl}/decide", content, ct);
+        HttpResponseMessage resp;
+        try
+        {
+            resp = await _http.PostAsync($"{_baseUrl}/decide", content, ct);
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+        using (resp)
+        {
         if (!resp.IsSuccessStatusCode) return null;
         var body = await resp.Content.ReadAsStringAsync(ct);
         try
@@ -81,6 +91,7 @@ public sealed class BridgeHttpClient : IBridgeDecideClient
         {
             return null;
         }
+        }
     }
 
     public async Task<bool> RefundStepAsync(string stepId, CancellationToken ct = default)
@@ -98,6 +109,10 @@ public sealed class BridgeHttpClient : IBridgeDecideClient
             return false;
         }
         catch (TaskCanceledException)
+        {
+            return false;
+        }
+        catch (ObjectDisposedException)
         {
             return false;
         }

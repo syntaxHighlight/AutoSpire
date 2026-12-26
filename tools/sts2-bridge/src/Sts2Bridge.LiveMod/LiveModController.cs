@@ -323,6 +323,10 @@ public sealed class LiveModController : IDisposable
             {
                 return false;
             }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
             catch (JsonException)
             {
                 return false;
@@ -451,9 +455,16 @@ public sealed class LiveModController : IDisposable
 
     private async Task RefundGrantedStepIfNeededAsync(DecideResponse decision)
     {
+        if (_disposed) return;
         if (decision.StepGranted && !string.IsNullOrEmpty(decision.StepId))
         {
-            await _client.RefundStepAsync(decision.StepId, CancellationToken.None);
+            try
+            {
+                await _client.RefundStepAsync(decision.StepId, CancellationToken.None);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
     }
 
