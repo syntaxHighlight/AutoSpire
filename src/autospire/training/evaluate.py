@@ -21,9 +21,8 @@ from autospire.torch_model.sampling_policy import SamplingPolicy
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 from autospire.training._support import Emit, FloorStats, PolicyVersion, _configure_memory
 from autospire.training.checkpoint import (
-    _WEIGHTS,
-    _load_arrays,
     _sync_directory,
+    load_checkpoint_weights,
     remap_checkpoint_vocabulary,
     verify_checkpoint_compatibility,
 )
@@ -76,7 +75,7 @@ async def evaluate_checkpoint(
                 vocabulary.table_size, model_config,
                 numeric_symbol_ids=numeric_symbol_ids(vocabulary.message),
             )
-            weights = _load_arrays(metadata.directory / _WEIGHTS)
+            weights = load_checkpoint_weights(metadata)
             if (
                 metadata.vocabulary.get("recipeVocabularyID") != vocabulary.message.vocabulary_id
                 or metadata.vocabulary.get("tableSize") != vocabulary.table_size

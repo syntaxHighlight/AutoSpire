@@ -300,6 +300,7 @@ def make_play_server(controller: LivePlayController, host: str = "127.0.0.1", po
 
 def _run_play(args: argparse.Namespace) -> int:
     import tempfile
+    from contextlib import ExitStack
 
     import torch
 
@@ -308,29 +309,26 @@ def _run_play(args: argparse.Namespace) -> int:
     from autospire.engine.training_vocabulary import InstalledVocabulary, numeric_symbol_ids, vocabulary_symbols
     from autospire.storage import S3Backend, parse_storage, validate_experiment_name
     from autospire.torch_model.recipe_runtime import sampling_policy
-    from autospire.training.checkpoint import load_checkpoint, remap_checkpoint_vocabulary
+    from autospire.training.checkpoint import load_checkpoint_weights, remap_checkpoint_vocabulary
     from autospire.training.checkpoint_store import latest_complete_checkpoint, restore_remote_checkpoint
 
     fork = Path("vendor/spire-sim")
     ext = load_native_extension(fork)
 
     loc = parse_storage(args.storage)
-    tmp_dir: tempfile.TemporaryDirectory[str] | None = None
-    try:
+    with ExitStack() as cleanup:
         if loc is not None and loc.is_remote:
             experiment = validate_experiment_name(args.checkpoint)
-            tmp_dir = tempfile.TemporaryDirectory(prefix="autospire-play-")
-            restore_root = Path(tmp_dir.name) / "restored"
-            restored = restore_remote_checkpoint(S3Backend(loc), experiment, restore_root)
-            ckpt = load_checkpoint(restore_root / "checkpoints", restored.metadata.completed_rounds)
+            tmp_dir = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="autospire-play-"))
+            restore_root = Path(tmp_dir) / "restored"
+            metadata = restore_remote_checkpoint(S3Backend(loc), experiment, restore_root, purpose="play").metadata
         else:
             ckpt_root = Path(args.checkpoint)
             if (ckpt_root / "checkpoints").is_dir():
                 ckpt_root = ckpt_root / "checkpoints"
-            meta = latest_complete_checkpoint(ckpt_root)
-            ckpt = load_checkpoint(ckpt_root, meta.completed_rounds)
+            metadata = latest_complete_checkpoint(ckpt_root)
 
-        model_cfg = ModelConfig.from_json(ckpt.metadata.model_configuration)
+        model_cfg = ModelConfig.from_json(metadata.model_configuration)
         vocab = InstalledVocabulary.load(ext, Path("."), fork)
 
         device = torch.device(args.device)
@@ -339,41 +337,39 @@ def _run_play(args: argparse.Namespace) -> int:
             device=device,
             numeric_symbol_ids=numeric_symbol_ids(vocab),
         )
-        weights = ckpt.weights
+        weights = load_checkpoint_weights(metadata)
         if (
-            ckpt.metadata.vocabulary.get("recipeVocabularyID") != vocab.vocabulary_id
-            or ckpt.metadata.vocabulary.get("tableSize") != vocab.table_size
+            metadata.vocabulary.get("recipeVocabularyID") != vocab.vocabulary_id
+            or metadata.vocabulary.get("tableSize") != vocab.table_size
         ):
             weights, _, _ = remap_checkpoint_vocabulary(
                 weights,
                 None,
-                old_vocabulary=ckpt.metadata.vocabulary,
+                old_vocabulary=metadata.vocabulary,
                 new_symbols=vocabulary_symbols(vocab),
                 new_moves=None,
                 new_move_id=None,
                 expected_weights=model.state_dict(),
             )
         model.load_weights(weights)
+        del weights, metadata
         model.eval()
         model.publish_compute_weights("all")
 
-        def decide_fn(frame: Any, _n_actions: int, character: str | None) -> tuple[list[float], float | None]:
-            return score_public_frame(model, frame, character, ext=ext)
+    def decide_fn(frame: Any, _n_actions: int, character: str | None) -> tuple[list[float], float | None]:
+        return score_public_frame(model, frame, character, ext=ext)
 
-        controller = LivePlayController(
-            ext, vocab, decide_fn,
-            greedy=args.greedy, temperature=args.temperature,
-            step_delay_ms=args.step_delay_ms, paused=args.paused,
-        )
-        server = make_play_server(controller, args.host, args.port)
-        print(f"AutoSpire live spectator listening on http://{args.host}:{args.port}/", flush=True)
-        try:
-            server.serve_forever()
-        finally:
-            server.server_close()
+    controller = LivePlayController(
+        ext, vocab, decide_fn,
+        greedy=args.greedy, temperature=args.temperature,
+        step_delay_ms=args.step_delay_ms, paused=args.paused,
+    )
+    server = make_play_server(controller, args.host, args.port)
+    print(f"AutoSpire live spectator listening on http://{args.host}:{args.port}/", flush=True)
+    try:
+        server.serve_forever()
     finally:
-        if tmp_dir is not None:
-            tmp_dir.cleanup()
+        server.server_close()
     return 0
 
 

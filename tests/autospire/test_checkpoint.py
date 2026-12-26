@@ -679,19 +679,29 @@ def test_periodic_checkpoint_offloads_disk_write_and_drains_on_flush_and_close(
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from torch import nn
-
+    from autospire.torch_model.recipe_runtime import recipe_policy
     from autospire.training import publication
     from autospire.training._support import PolicyVersion
     from autospire.training.curriculum import CurriculumState
     from autospire.training.optimizing import make_optimizer
     from autospire.training.publication import CheckpointPublisher, TrainingState
 
-    model = nn.Linear(2, 2)
+    model = recipe_policy(8, ModelConfig.from_json(MODEL), device="cpu")
     config = TrainingConfig.from_json(_base_training_fields())
     opt_config = config.optimizer_configuration()
     optimizer = make_optimizer(model, opt_config)
     events: list[JSONObject] = []
+
+    def update() -> None:
+        for parameter in model.parameters():
+            parameter.grad = torch.ones_like(parameter)
+        optimizer.step()
+        model.advance_scene_ema(0.75)
+
+    update()
+    expected_weights = {name: value.clone() for name, value in model.state_dict().items()}
+    expected_state = optimizer.state_tensors()
+    expected_state.update({f"scene_encoder_ema.{name}": value for name, value in model.scene_ema_parameters().items()})
 
     entered = threading.Event()
     release = threading.Event()
@@ -716,7 +726,7 @@ def test_periodic_checkpoint_offloads_disk_write_and_drains_on_flush_and_close(
                 model=model,
                 optimizer=optimizer,
                 model_configuration=MODEL,
-                vocabulary=VOCABULARY,
+                vocabulary={"tableSize": 8},
                 optimizer_configuration=opt_config,
                 configuration=config,
                 local=None,
@@ -734,7 +744,11 @@ def test_periodic_checkpoint_offloads_disk_write_and_drains_on_flush_and_close(
             assert await asyncio.to_thread(entered.wait, 5.0)
             assert save_threads and save_threads[0].startswith("checkpoint-mirror")
 
-            release.set()
+            # The next committed update can run while the writer still holds round 1.
+            try:
+                await asyncio.get_running_loop().run_in_executor(learner, update)
+            finally:
+                release.set()
             await publisher.flush()
             assert publisher.local is not None
             assert publisher.local.completed_rounds == 1
@@ -744,3 +758,7 @@ def test_periodic_checkpoint_offloads_disk_write_and_drains_on_flush_and_close(
             assert publisher._mirror_executor is None
 
     asyncio.run(exercise())
+    assert optimizer.step_count == 2
+    saved = load_checkpoint(tmp_path, 1)
+    torch.testing.assert_close(saved.weights, expected_weights, rtol=0, atol=0)
+    torch.testing.assert_close(saved.optimizer_state, expected_state, rtol=0, atol=0)

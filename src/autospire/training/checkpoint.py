@@ -31,7 +31,7 @@ __all__ = [
     "MANIFEST_NAME", "OPTIMIZER_NAME", "WEIGHTS_NAME",
     "CheckpointError", "CheckpointExistsError", "CheckpointMetadata",
     "ExperimentLock", "ExperimentLockedError", "LoadedCheckpoint", "VocabMigrationReport",
-    "checkpoint_rounds", "load_checkpoint", "load_checkpoint_tensors", "load_latest_checkpoint",
+    "checkpoint_rounds", "load_checkpoint", "load_checkpoint_tensors", "load_checkpoint_weights", "load_latest_checkpoint",
     "parse_checkpoint_metadata", "prune_checkpoints", "publish_progress", "read_checkpoint_metadata",
     "remap_checkpoint_vocabulary", "round_directory", "save_checkpoint", "stage_checkpoint",
     "update_checkpoint_progress", "valid_checkpoint_values", "verify_checkpoint_compatibility",
@@ -464,11 +464,16 @@ def read_checkpoint_metadata(checkpoints_directory: Path, completed_rounds: int)
     return parse_checkpoint_metadata(directory, completed_rounds, manifest)
 
 
+def load_checkpoint_weights(metadata: CheckpointMetadata) -> dict[str, Tensor]:
+    """Load only the model for a round selected by validated metadata."""
+    return _load_arrays(metadata.directory / _WEIGHTS)
+
+
 def load_checkpoint_tensors(metadata: CheckpointMetadata) -> LoadedCheckpoint:
     """Load tensors using already validated checkpoint metadata."""
     return LoadedCheckpoint(
         metadata,
-        _load_arrays(metadata.directory / _WEIGHTS),
+        load_checkpoint_weights(metadata),
         _load_arrays(metadata.directory / _OPTIMIZER),
     )
 

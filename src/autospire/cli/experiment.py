@@ -12,7 +12,7 @@ from contextlib import ExitStack, nullcontext
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from autospire.cli.common import (
@@ -40,14 +40,16 @@ if TYPE_CHECKING:
     from autospire.training.publication import CheckpointMirror
 
 
-def _restore(store: Path | S3Backend, name: str, directory: Path) -> RestoredCheckpoint:
+def _restore(
+    store: Path | S3Backend, name: str, directory: Path, *, purpose: Literal["resume", "eval"] = "resume",
+) -> RestoredCheckpoint:
     from autospire.training.checkpoint_store import RestoredCheckpoint, restore_checkpoint, restore_remote_checkpoint
 
     if isinstance(store, Path):
         restored = RestoredCheckpoint(restore_checkpoint(store, directory), directory)
         source = str(store)
     else:
-        restored = restore_remote_checkpoint(store, name, directory)
+        restored = restore_remote_checkpoint(store, name, directory, purpose=purpose)
         source = store.target(f"experiments/{name}/checkpoints")
     print(f"Restored round {restored.metadata.completed_rounds} from {source}", file=sys.stderr)
     return restored
@@ -130,7 +132,7 @@ def _experiment(args: argparse.Namespace) -> None:
         with ExitStack() as cleanup:
             if remote is not None:
                 restored_dir = directory.with_name(f"{directory.name}-ckpt")
-                source = _restore(remote, name, restored_dir)
+                source = _restore(remote, name, restored_dir, purpose="eval")
                 cleanup.callback(shutil.rmtree, restored_dir)
                 print(f"Evaluation: {remote.target(remote_output)}", file=sys.stderr)
             else:

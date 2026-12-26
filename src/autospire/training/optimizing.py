@@ -278,18 +278,11 @@ class MoonlightOptimizer:
         self.step_count += 1
 
     def state_tensors(self, *, training_checkpoint: bool = False) -> dict[str, torch.Tensor]:
-        tensors = {name: value.clone() for name, value in self.state_views().items()}
-        if training_checkpoint and self._expert_characters:
-            # A separate presence bit survives loss of every slot for an active character.
-            active = {
-                character for name, character in self._expert_by_name.items()
-                if f"muon.{name}.momentum_buffer" in tensors or f"adamw.{name}.exp_avg_sq" in tensors
-            }
-            tensors[_ACTIVE_EXPERTS] = torch.tensor([name in active for name in self._expert_characters], dtype=torch.bool)
-        return tensors
+        views = self.state_views(training_checkpoint=training_checkpoint)
+        return {name: value.clone() for name, value in views.items()}
 
-    def state_views(self) -> dict[str, torch.Tensor]:
-        """Borrow live slots for a batched transaction snapshot."""
+    def state_views(self, *, training_checkpoint: bool = False) -> dict[str, torch.Tensor]:
+        """Borrow live slots until the next update, including expert presence for durable checkpoints."""
         tensors: dict[str, torch.Tensor] = {
             "optimizer.step": torch.tensor(self.step_count, dtype=torch.int64),
         }
@@ -305,6 +298,13 @@ class MoonlightOptimizer:
                 for key, value in state.items():
                     if isinstance(value, torch.Tensor):
                         tensors[f"adamw.{name}.{key}"] = value.detach()
+        if training_checkpoint and self._expert_characters:
+            # A separate presence bit survives loss of every slot for an active character.
+            active = {
+                character for name, character in self._expert_by_name.items()
+                if f"muon.{name}.momentum_buffer" in tensors or f"adamw.{name}.exp_avg_sq" in tensors
+            }
+            tensors[_ACTIVE_EXPERTS] = torch.tensor([name in active for name in self._expert_characters], dtype=torch.bool)
         return tensors
 
     def _validate_slots(

@@ -14,7 +14,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING, Protocol
 
-from autospire.training._support import Emit, PolicyVersion, _training_optimizer_state
+from autospire.training._support import Emit, PolicyVersion, _cpu_snapshot, _training_optimizer_state
 from autospire.training.adaptive_schedules import AdaptiveScheduleState
 from autospire.training.checkpoint import (
     CheckpointMetadata,
@@ -144,11 +144,6 @@ class CheckpointPublisher:
         version = state.version
         completed = version.completed_rounds
         progress = state.curriculum.to_json() if self.configuration.curriculum is not None else None
-        weights = {k: v.detach().cpu().contiguous() for k, v in self.model.state_dict().items()}
-        opt_state = {
-            k: v.detach().cpu().contiguous()
-            for k, v in _training_optimizer_state(self.model, self.optimizer).items()
-        }
         return _CheckpointSnapshot(
             completed_rounds=completed,
             online_policy_id=version.policy_id,
@@ -159,8 +154,8 @@ class CheckpointPublisher:
             act_clear_rates=state.act_clear_rates.to_json() if state.act_clear_rates is not None else None,
             adaptive_entropy_state=state.adaptive_entropy.to_json() if state.adaptive_entropy is not None else None,
             adaptive_schedule_state=state.adaptive_schedules.to_json(),
-            weights=weights,
-            optimizer_state=opt_state,
+            weights=_cpu_snapshot(self.model.state_dict()),
+            optimizer_state=_training_optimizer_state(self.model, self.optimizer),
             write_config=self.mirror is None and (completed == 0 or not self._config_synced),
         )
 

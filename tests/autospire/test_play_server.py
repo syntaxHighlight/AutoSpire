@@ -233,8 +233,9 @@ def test_run_play_remote_restore_validates_name_and_uses_subdir() -> None:
 
     captured_dest: list[Path] = []
 
-    def fake_restore(_backend: object, experiment: str, destination: Path) -> object:
+    def fake_restore(_backend: object, experiment: str, destination: Path, *, purpose: str) -> object:
         assert experiment == "exp1"
+        assert purpose == "play"
         captured_dest.append(destination)
         raise RuntimeError("stop-after-restore-check")
 
@@ -249,3 +250,38 @@ def test_run_play_remote_restore_validates_name_and_uses_subdir() -> None:
     assert len(captured_dest) == 1
     assert captured_dest[0].name == "restored"
     assert not captured_dest[0].exists()
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_play_loads_only_manifest_and_model(
+    tmp_path: Path, installed_vocab: InstalledVocabulary, remote: bool,
+) -> None:
+    from test_storage import FakeS3Client
+
+    from autospire.training.checkpoint import OPTIMIZER_NAME, save_checkpoint
+
+    model = ModelConfig(16, 2, "A | B")
+    saved = save_checkpoint(
+        tmp_path, 1, model_configuration=model.to_json(),
+        vocabulary={"recipeVocabularyID": installed_vocab.vocabulary_id, "tableSize": installed_vocab.table_size},
+        weights=sampling_policy(installed_vocab.table_size, model, device="cpu").state_dict(),
+        optimizer_configuration={}, optimizer_state={},
+    )
+    # Presence still matters for round selection, but inference must not deserialize this file.
+    (saved.directory / OPTIMIZER_NAME).write_bytes(b"unreadable optimizer")
+    fake = FakeS3Client()
+    if remote:
+        for path in saved.directory.iterdir():
+            fake.objects["bucket", f"experiments/R1/checkpoints/round-1/{path.name}"] = path.read_bytes()
+    args = build_parser().parse_args(["play", "R1", "--storage", "s3://bucket"] if remote else ["play", str(tmp_path)])
+    with (
+        patch("autospire.storage._make_s3_client", return_value=fake),
+        patch.object(fake, "download_file", wraps=fake.download_file) as download,
+        patch.object(InstalledVocabulary, "load", return_value=installed_vocab),
+        patch("autospire.cli.play.make_play_server") as server,
+    ):
+        assert _run_play(args) == 0
+        server.return_value.serve_forever.assert_called_once()
+        assert sorted(Path(call.args[1]).name for call in download.call_args_list) == (
+            ["checkpoint.json", "model.pt"] if remote else []
+        )

@@ -3,6 +3,7 @@
 import asyncio
 import json
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from test_online_training import _VICTORY, _install_stub_collector
@@ -120,15 +121,20 @@ def test_remote_eval_and_resume_use_the_restored_round_and_configuration(
     prefix = "sub/experiments/R1/checkpoints"
     manifest = json.loads(fake.objects[("bucket", f"{prefix}/round-1/{_MANIFEST}")])
     fake.objects[("bucket", f"{prefix}/round-2/{_WEIGHTS}")] = b"interrupted"
+    # A stale manifest and model without optimizer.pt are not a committed round, even for inference.
+    fake.objects[("bucket", f"{prefix}/round-2/{_MANIFEST}")] = json.dumps({**manifest, "completed_rounds": 2}).encode()
     before = fake.objects.copy()
     restored_dirs: list[Path] = []
+    restored_files: list[set[str]] = []
     restore = checkpoint_store.restore_remote_checkpoint
 
     def restore_then_add_another_round(
         backend: storage.S3Backend, experiment: str, local_dir: Path,
+        *, purpose: Literal["resume", "eval", "play"] = "resume",
     ) -> checkpoint_store.RestoredCheckpoint:
-        result = restore(backend, experiment, local_dir)
+        result = restore(backend, experiment, local_dir, purpose=purpose)
         restored_dirs.append(local_dir)
+        restored_files.append({path.name for path in local_dir.rglob("*") if path.is_file()})
         # A new local candidate must not change the version selected by the restore.
         _make_local_checkpoint(local_dir / "checkpoints", 9)
         return result
@@ -139,12 +145,14 @@ def test_remote_eval_and_resume_use_the_restored_round_and_configuration(
     assert summary["round"] == 1 and summary["policy_id"] == manifest["online_policy_id"]
     assert calls == [("Silent", "SET-01", summary["policy_id"])]
     assert len(restored_dirs) == 1 and not restored_dirs[0].exists()
+    assert restored_files[0] == {"checkpoint.json", "model.pt", "training.json"}
     archived, = (data for (_, key), data in fake.objects.items() if Path(key).match("sub/experiments/R1/eval/*/summary.json"))
     assert json.loads(archived) == summary
     assert {key: data for key, data in fake.objects.items() if key[1].startswith(prefix)} == before
 
     assert main(["resume", "R1", "--storage", location.display()]) == 0
     assert len(restored_dirs) == 2
+    assert restored_files[1] == {"checkpoint.json", "model.pt", "optimizer.pt", "training.json", "model.json"}
     started = json.loads((restored_dirs[1] / "events.jsonl").read_text().splitlines()[0])
     assert started["type"] == "rloo_started" and started["completed_rounds"] == 1
     assert started["policy_id"] == summary["policy_id"]

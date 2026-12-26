@@ -248,9 +248,13 @@ class RecipePolicy(SamplingPolicy):
         """Borrow live encoder tensors to check the EMA layout without initializing a teacher."""
         return _SceneTeacher(self.entities, self.scene_encoder).weight_views()
 
-    def scene_ema_parameters(self) -> dict[str, torch.Tensor]:
+    def scene_ema_views(self) -> dict[str, torch.Tensor]:
+        """Borrow the teacher tensors for an immediate copy before the next EMA update."""
         teacher = self.successor_head.initialize_teacher(self.entities, self.scene_encoder, self.device)
-        return {key: value.clone() for key, value in teacher.weight_views().items()}
+        return teacher.weight_views()
+
+    def scene_ema_parameters(self) -> dict[str, torch.Tensor]:
+        return {key: value.clone() for key, value in self.scene_ema_views().items()}
 
     def load_scene_ema_parameters(self, weights: Mapping[str, torch.Tensor]) -> None:
         self.successor_head.initialize_teacher(self.entities, self.scene_encoder, self.device).load(

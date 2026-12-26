@@ -8,6 +8,7 @@ import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Literal
 
 from autospire.json_types import JSONObject, _sync_directory, load_json, write_json
 from autospire.storage import _CHECKPOINT_FILES_SET, _ROUND_DIR_RE, S3Backend, run_batch
@@ -316,8 +317,10 @@ class RestoredCheckpoint:
         return self.configuration_directory / "training.json"
 
 
-def restore_remote_checkpoint(backend: S3Backend, experiment: str, local_dir: Path) -> RestoredCheckpoint:
-    """Download the newest complete remote round-N/ checkpoint into a fresh local experiment directory."""
+def restore_remote_checkpoint(
+    backend: S3Backend, experiment: str, local_dir: Path, *, purpose: Literal["resume", "eval", "play"] = "resume",
+) -> RestoredCheckpoint:
+    """Select the newest complete remote round, then download only what the caller needs."""
     if os.path.lexists(local_dir):
         raise CheckpointError(f"Restore destination already exists: {local_dir}")
     prefix = _remote_checkpoint_prefix(experiment)
@@ -334,11 +337,13 @@ def restore_remote_checkpoint(backend: S3Backend, experiment: str, local_dir: Pa
     try:
         target = round_directory(stage / "checkpoints", chosen)
         target.mkdir(parents=True)
-        downloads: list[tuple[str, Path]] = [
-            (f"{prefix}/round-{chosen}/{name}", target / name) for name in (WEIGHTS_NAME, OPTIMIZER_NAME, MANIFEST_NAME)
-        ]
-        for config_name in ("model.json", "training.json"):
-            downloads.append((f"{prefix}/{config_name}", stage / config_name))
+        # The manifest embeds the model configuration. Only resume needs both standalone configs.
+        files = _CHECKPOINT_FILES if purpose == "resume" else (WEIGHTS_NAME, MANIFEST_NAME)
+        downloads = [(f"{prefix}/round-{chosen}/{name}", target / name) for name in files]
+        if purpose == "resume":
+            downloads.append((f"{prefix}/model.json", stage / "model.json"))
+        if purpose != "play":
+            downloads.append((f"{prefix}/training.json", stage / "training.json"))
         backend.download_files(downloads)
         metadata = read_checkpoint_metadata(stage / "checkpoints", chosen)
         os.replace(stage, local_dir)

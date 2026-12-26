@@ -125,18 +125,26 @@ def memory_device_used() -> int:
 class SceneEncoderEMA(Protocol):
     def scene_ema_sources(self) -> dict[str, torch.Tensor]: ...
 
-    def scene_ema_parameters(self) -> dict[str, torch.Tensor]: ...
+    def scene_ema_views(self) -> dict[str, torch.Tensor]: ...
 
     def load_scene_ema_parameters(self, weights: Mapping[str, torch.Tensor]) -> None: ...
 
     def advance_scene_ema(self, decay: float) -> None: ...
 
 
+def _cpu_snapshot(views: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """Copy directly into storage owned by the writer, even when the learner is on CPU."""
+    return {
+        name: value.detach().to(device="cpu", copy=True, memory_format=torch.contiguous_format)
+        for name, value in views.items()
+    }
+
+
 def _training_optimizer_state(model: nn.Module, optimizer: MoonlightOptimizer) -> dict[str, torch.Tensor]:
-    state = optimizer.state_tensors(training_checkpoint=True)
+    state = optimizer.state_views(training_checkpoint=True)
     if isinstance(model, SceneEncoderEMA):
-        state.update((_EMA_PREFIX + name, value) for name, value in model.scene_ema_parameters().items())
-    return state
+        state.update((_EMA_PREFIX + name, value) for name, value in model.scene_ema_views().items())
+    return _cpu_snapshot(state)
 
 
 def _optimizer(
