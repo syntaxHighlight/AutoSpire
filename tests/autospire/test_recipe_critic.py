@@ -56,7 +56,6 @@ def _rooms(rows: tuple[int, ...], kinds: tuple[int, ...]) -> CriticUnknownRooms:
 def _forward_critic(
     model: CriticHead,
     public_entities: Sequence[torch.Tensor],
-    history_rows: Sequence[torch.Tensor],
     enemy_sections: Sequence[torch.Tensor],
     map_sections: Sequence[torch.Tensor],
     inputs: Sequence[CriticInputs],
@@ -65,8 +64,6 @@ def _forward_critic(
     device = model.query.device
     starts = tuple(accumulate((len(rows) for rows in public_entities), initial=0))
     packed_visible = torch.cat(list(public_entities), dim=0)
-    history_count = len(history_rows[0])
-    assert all(len(rows) == history_count for rows in history_rows)
     enemy_anchors = [
         enemies[torch.as_tensor(entry.enemy_moves.enemy_row.astype(np.int64), device=device)]
         for entry, enemies in zip(inputs, enemy_sections, strict=True)
@@ -96,7 +93,6 @@ def test_critic_pools_each_type_per_decision_and_retains_private_signals() -> No
     with torch.no_grad():
         model.readout.weight.mul_(100.0)
     definitions = nn.Embedding(4104, 12).to(device)
-    history = torch.randn((2, 32), device=device).to(torch.bfloat16)
     # Even when public embeddings match, changing the referenced row should matter.
     enemies = torch.randn((1, 32), device=device).expand(3, 32)
     nodes = torch.randn((1, 32), device=device).expand(4, 32)
@@ -130,32 +126,29 @@ def test_critic_pools_each_type_per_decision_and_retains_private_signals() -> No
         *changed.values(),
         replace(present, enemy_moves=_moves((1, 2), (2, 0)), unknown_rooms=_rooms((1, 3), (1, 5))),
         present,
-        present,
     )
-    histories = (history,) * (len(inputs) - 1) + (-history,)
-    public_rows = (public,) * (len(inputs) - 2) + (public[:7], public)
+    public_rows = (public,) * (len(inputs) - 1) + (public[:7],)
     enemy_sections = (enemies,) * len(inputs)
     map_sections = (nodes,) * len(inputs)
-    batch = _forward_critic(model, public_rows, histories, enemy_sections, map_sections, inputs, definitions)
+    batch = _forward_critic(model, public_rows, enemy_sections, map_sections, inputs, definitions)
     assert batch.shape == (len(inputs), 3)
     assert batch.dtype == torch.float32
     values = batch.detach().cpu().tolist()
     missing_value, empty_draw, empty_enemies, empty_rooms, present_value, *variants = values
-    reordered, changed_public, _ = variants[-3:]
+    reordered, changed_public = variants[-2:]
     assert all(value != pytest.approx(missing_value, abs=1e-6) for value in (empty_draw, empty_enemies, empty_rooms))
     for name, value in zip((*changed, "public rows"),
-                           (*variants[:-3], changed_public), strict=True):
+                           (*variants[:-2], changed_public), strict=True):
         assert value != pytest.approx(present_value, abs=1e-6), name
     assert reordered == pytest.approx(present_value, abs=1e-6)
-    for rows, history_rows, item, value in zip(public_rows, histories, inputs, values, strict=True):
-        alone = _forward_critic(model, (rows,), (history_rows,), (enemies,), (nodes,), (item,), definitions)
+    for rows, item, value in zip(public_rows, inputs, values, strict=True):
+        alone = _forward_critic(model, (rows,), (enemies,), (nodes,), (item,), definitions)
         assert alone[0].detach().cpu().tolist() == pytest.approx(value, abs=1e-6)
 
 
-def test_critic_gradients_reach_public_rows_history_and_pooled_private_records() -> None:
+def test_critic_gradients_reach_public_rows_and_pooled_private_records() -> None:
     device = default_device()
     torch.manual_seed(17)
-    history = torch.randn((2, 32), device=device, requires_grad=True)
     enemies = torch.randn((3, 32), device=device, requires_grad=True)
     nodes = torch.randn((4, 32), device=device, requires_grad=True)
     public = torch.cat((enemies.detach(), nodes.detach(), torch.randn((5, 32), device=device)), dim=0).requires_grad_(True)
@@ -167,7 +160,7 @@ def test_critic_gradients_reach_public_rows_history_and_pooled_private_records()
         32, 2, heads=2, layers=2, feed_forward_width=24, definition_width=8, compute_dtype=torch.bfloat16,
     ).to(device)
 
-    logits = _forward_critic(critic, (public,), (history,), (enemies,), (nodes,), (inputs,), definitions)
+    logits = _forward_critic(critic, (public,), (enemies,), (nodes,), (inputs,), definitions)
     loss = torch.nn.functional.binary_cross_entropy_with_logits(
         logits, torch.tensor([[1.0, 0.5, 0.0]], dtype=torch.float32, device=device),
     )
@@ -193,7 +186,6 @@ def test_critic_has_independent_definition_transformer_and_readout_widths(readou
         readout_hidden_width=12, readout_layers=readout_layers,
     ).to(device)
     definitions = nn.Embedding(16, 6).to(device)
-    history = torch.ones((2, 16), dtype=torch.bfloat16, device=device)
     enemies, nodes = torch.ones((2, 16), device=device), torch.ones((2, 16), device=device)
     public = torch.cat((enemies, nodes), dim=0)
     inputs = CriticInputs("d0", _draw((0, 1), (0, 1)), _encounters(2), _encounters(3),
@@ -211,7 +203,7 @@ def test_critic_has_independent_definition_transformer_and_readout_widths(readou
     assert model.readout.weight.abs().max().item() <= 0.01 * model.readout.weight.shape[1] ** -0.5
 
     model.zero_grad()
-    logits = _forward_critic(model, (public,), (history,), (enemies,), (nodes,), (inputs,), definitions)
+    logits = _forward_critic(model, (public,), (enemies,), (nodes,), (inputs,), definitions)
     value = torch.nn.functional.binary_cross_entropy_with_logits(
         logits, torch.tensor([[1.0, 1.0, 0.0]], dtype=torch.float32, device=device),
     )
@@ -246,13 +238,12 @@ def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
         assert name == other_name
         assert torch.equal(left, right)
 
-    history = (torch.randn((1, 16), device=device).to(torch.bfloat16),)
     sections = (torch.zeros((0, 16), device=device),)
     inputs = (CriticInputs("d0", _draw((1,), (1,)), _encounters(0), None, None, None),)
     definitions = nn.Embedding(4, 16).to(device)
     assert torch.equal(
-        _forward_critic(default, sections, history, sections, sections, inputs, definitions),
-        _forward_critic(explicit, sections, history, sections, sections, inputs, definitions),
+        _forward_critic(default, sections, sections, sections, inputs, definitions),
+        _forward_critic(explicit, sections, sections, sections, inputs, definitions),
     )
 
 
@@ -370,7 +361,7 @@ def _decode(
     critic: Sequence[tuple[int, int, int]] | None = None,
 ) -> DecisionRecipes:
     from autospire.engine.training_vocabulary import SECTIONS
-    from tests.autospire.conftest import native_decision
+    from tests.autospire._native_support import native_decision
 
     valid_sec = frozenset(SECTIONS)
     op_alias = {"end": "end_turn", "play": "play_card", "use": "play_card", "wait": "end_turn", "leave": "leave_room"}
@@ -398,7 +389,7 @@ def _self_step(
     character: str | None = None,
     prepared: PreparedRecipeDecision | None = None,
 ) -> RecipeStep:
-    from tests.autospire.conftest import native_decision, native_step
+    from tests.autospire._native_support import native_decision, native_step
 
     after = native_decision(
         f"{frame.revision}_after",

@@ -304,8 +304,6 @@
     "extra/policy_active_decision_fraction": "策略有效决策占比",
     "opt/loss": "优化总损失",
     "opt/ppo_epochs_completed": "PPO 实际更新轮数",
-    "opt/critic_trunk_grad_cos": "Critic 与策略主干梯度余弦",
-    "opt/critic_trunk_grad_ratio": "Critic 与策略主干梯度比",
     "signal/nonzero_advantage_fraction": "非零优势占比",
     "sys/device_batch_count": "Actor 设备微批次数",
     "sys/difference_decision_count": "后继监督决策数",

@@ -46,25 +46,40 @@ def test_native_scene_routes_six_characters() -> None:
 
     async def exercise() -> None:
         installed = InstalledVocabulary.load(load_native_extension(FORK), ROOT, FORK)
-        seen = set()
-        for character in ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool"):
+        characters = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
+        seen: set[str] = set()
+        steps_by_char: dict[str, int] = dict.fromkeys(characters, 0)
+        combat_by_char: dict[str, int] = dict.fromkeys(characters, 0)
+        end_reason_by_char: dict[str, str] = {}
+        for character in characters:
             seed = "batch009-1212-fixed" if character == "Ironclad" else f"native-routes-{character}"
             rollout = NativeRollout(
                 installed, [(f"CHARACTER.{character.upper()}", seed, 0)],
                 workers=1, capacity=1, privileged=False, max_steps=10, timeout_ms=30_000, retries=0,
             )
             try:
-                (root,) = rollout.take(1, wait_for_first=True)
+                roots = rollout.take(1, wait_for_first=True)
+                assert len(roots) == 1, f"{character}: initial take() returned empty batch"
+                (root,) = roots
+                assert root.failure is None, f"{character}: initial failure {root.failure!r}"
+                assert not root.view.outcome, f"{character}: ended immediately before any decision"
                 decision = root.decision()
                 for _ in range(9):
                     check_native_scene(decision)
-                    assert decision.routes is not None
-                    seen.add("combat" if "combat" in dict(decision.sections) else "noncombat")
+                    assert decision.routes is not None and len(decision.routes.actions) > 0
+                    in_combat = "combat" in dict(decision.sections)
+                    seen.add("combat" if in_combat else "noncombat")
+                    if in_combat:
+                        combat_by_char[character] += 1
                     if any(a.operation == "travel" for a in decision.routes.actions):
                         seen.add("travel")
                     rollout.submit([root], [(0, 0.0)])
-                    (root,) = rollout.take(1, wait_for_first=True)
+                    roots = rollout.take(1, wait_for_first=True)
+                    assert len(roots) == 1, f"{character}: take() returned empty batch after submit"
+                    (root,) = roots
                     if root.failure is not None:
+                        assert root.failure == "budget", f"{character}: unexpected failure {root.failure!r}"
+                        end_reason_by_char[character] = "budget"
                         break
                     after = root.decision()
                     assert after.native_frame is not None
@@ -74,15 +89,26 @@ def test_native_scene_routes_six_characters() -> None:
                         _from_native=True,
                     )
                     step = _check_step(decision, after, targets)
+                    steps_by_char[character] += 1
                     if step.action.operation == "select_one":
                         seen.add("select_one")
                     if root.view.forced_steps:
                         seen.add("forced")
                     if root.view.outcome:
+                        end_reason_by_char[character] = "terminal"
                         break
                     decision = after
+                else:
+                    end_reason_by_char[character] = "step_limit"
             finally:
                 rollout.close()
+
+        for character in characters:
+            assert steps_by_char[character] >= 1, f"{character} completed zero checked transitions"
+            assert end_reason_by_char[character] in {"terminal", "budget", "step_limit"}, (
+                character, end_reason_by_char[character],
+            )
+            assert combat_by_char[character] >= 1, f"{character} never entered a combat section"
         assert seen == {"combat", "noncombat", "travel", "forced", "select_one"}
 
     asyncio.run(exercise())

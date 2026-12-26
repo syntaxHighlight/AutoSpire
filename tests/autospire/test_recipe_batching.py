@@ -59,15 +59,18 @@ def test_memory_calibrator_brakes_on_alloc_retries_and_high_vram_water() -> None
     assert cal.alloc_retries == 1 and cal.pressure_events == 2
     assert cal.critic.margin > before
 
-    # Active peak below 90% total VRAM does not trigger the pressure brake.
+    # Active peak below 90% total VRAM does not trigger the pressure brake;
+    # 8 clean observations recover the cooldown triggered by >90% VRAM watermark.
     before_clean = cal.actor.margin
-    cal.observe(
-        "actor", (1000.0, 1000.0, 0.0),
-        base_bytes=40 << 20, peak_bytes=70 << 20, retries_delta=0,
-        total_vram_bytes=100 << 20,
-    )
+    for _ in range(8):
+        cal.observe(
+            "actor", (1000.0, 1000.0, 0.0),
+            base_bytes=40 << 20, peak_bytes=70 << 20, retries_delta=0,
+            total_vram_bytes=100 << 20,
+        )
     assert cal.alloc_retries == 1 and cal.pressure_events == 2
     assert cal.actor.margin <= before_clean
+    assert cal._pressure_cooldown == 0
 
 
 def test_memory_calibrator_cooldown_and_backoff_tighten_greedy_splits() -> None:
@@ -272,7 +275,7 @@ def _decode(
     sections: Sequence[tuple[str, int]] = (),
 ) -> DecisionRecipes:
     from autospire.engine.training_vocabulary import SECTIONS
-    from tests.autospire.conftest import native_decision
+    from tests.autospire._native_support import native_decision
 
     valid_sec = frozenset(SECTIONS)
     op_alias = {"end": "end_turn", "play": "play_card", "use": "play_card", "wait": "end_turn", "move": "play_card"}
@@ -299,7 +302,7 @@ def _step(
     prepared: object | None = None,
     character: str | None = None,
 ) -> RecipeStep:
-    from tests.autospire.conftest import native_decision, native_step
+    from tests.autospire._native_support import native_decision, native_step
 
     linked = native_decision(
         after.revision,

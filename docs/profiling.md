@@ -32,26 +32,26 @@ eager 的准备也计入设备执行线程时间。该线程运行时，驱动�
 
 ## Python 调用和线程
 
-VizTracer 随 uv 的可选 `profiling` 组安装。下面用 CPU 配置读取测试验证工具，输出可在本地 `vizviewer` 中查看。时间线记录函数墙钟跨度，包含该函数内的子调用和等待。比较函数时先按线程区分，避免叠加嵌套调用。环形缓冲满后只保留尾部事件。
-
-```sh
-mkdir -p .local/runs/profile
-out="$(mktemp -d "$PWD/.local/runs/profile/python-XXXXXXXX")"
-uv run --project . --locked --group profiling viztracer \
-  --tracer_entries 150000 --min_duration 15us \
-  --ignore_c_function --ignore_multiprocess -o "$out/python.json" \
-  -m pytest -- -q tests/autospire/test_config.py
-uv run --project . --locked --group profiling vizviewer "$out/python.json"
-```
-
-分析真实训练短跑时，可将采集目标替换为 `-- .venv/bin/autospire train <临时目录> --training <短跑配置>`。 [VizTracer 并发文档](https://viztracer.readthedocs.io/en/latest/concurrency.html)
-
-在无 `perf_event_open` 的容器环境（如 Colab）和自由线程 CPython 3.14t 下，可直接给 `autospire bench online` 传 `--cpu-profile`，对稳态第 `warmup + 1` 轮做 500 Hz 全线程堆栈采样（按 `capture` / `update` 与线程组归类），输出 `cpu_profile.md` 和 `cpu_profile.json`：
+在无 `perf_event_open` 的容器环境（如 Colab）和自由线程 CPython 3.14t 下，推荐直接给 `autospire bench online` 传 `--cpu-profile`，对稳态第 `warmup + 1` 轮做 500 Hz 全线程堆栈采样（按 `capture` / `update` 与线程组归类），输出 `cpu_profile.md` 和 `cpu_profile.json`：
 
 ```sh
 uv run --project . --locked autospire bench online .local/runs/profile/cpu --dashboard-storage none \
   --rounds 5 --warmup 3 --drain 1 --fixed-openings --cpu-profile
 ```
+
+如需临时录制 Python 函数级时间线，可通过 `--with viztracer` 按需运行 VizTracer（主仓库 `pyproject.toml` 不内置 `profiling` 依赖组）。比较函数时先按线程区分，避免叠加嵌套调用；环形缓冲满后只保留尾部事件：
+
+```sh
+mkdir -p .local/runs/profile
+out="$(mktemp -d "$PWD/.local/runs/profile/python-XXXXXXXX")"
+uv run --project . --locked --with viztracer viztracer \
+  --tracer_entries 150000 --min_duration 15us \
+  --ignore_c_function --ignore_multiprocess -o "$out/python.json" \
+  -m pytest -- -q tests/autospire/test_config.py
+uvx --from viztracer vizviewer "$out/python.json"
+```
+
+分析真实训练短跑时，可将采集目标替换为 `-- .venv/bin/autospire train <临时目录> --training <短跑配置>`。[VizTracer 并发文档](https://viztracer.readthedocs.io/en/latest/concurrency.html)
 
 ## 模拟器与桥接计时
 
@@ -69,12 +69,11 @@ uv run --project . --locked autospire bench online .local/runs/profile/update \
 
 在输出目录查看 `self_cpu_time_total.txt`。CUDA 上还会生成 `self_device_time_total.txt`，并同步导出可在 [Perfetto](https://ui.perfetto.dev/) 中查看的压缩时间线 `update_trace.json.gz`。两个表分别按主机和设备上的算子自身耗时排序，整轮吞吐以 `benchmark.json` 中的稳态测量为准。对照实验需匹配实际测量轮次、组数、组大小和开局。`--timeline` 记录独立诊断运行。`--gpu-telemetry` 按训练设备的 UUID 选择物理卡，使用 CPU 或无法识别 UUID 时请省略该选项，并确保未设置 `AUTOSPIRE_GPU_TELEMETRY=1`。
 
-如需剖析显存峰值与碎片构成，可加 `--memory-snapshot` 在最后一次预热更新中录制 CUDA 分配历史，输出 `memory_snapshot.pickle`（可拖入 PyTorch Memory Viz）及 `memory_summary.json`：
+如需剖析显存峰值与碎片构成，可加 `--memory-snapshot` 在最后一次预热更新中录制 CUDA 分配历史，直接输出 `memory_snapshot.pickle`（可拖入 PyTorch Memory Viz 查看）及结构化摘要 `memory_summary.json`：
 
 ```sh
 uv run --project . --locked autospire bench online .local/runs/profile/mem --dashboard-storage none \
   --rounds 5 --warmup 3 --drain 1 --fixed-openings --profile-update --memory-snapshot
-uv run --project . --locked autospire bench profile analyze-mem .local/runs/profile/mem/memory_snapshot.pickle
 ```
 
 ## Nsight Systems 与 Nsight Compute（CUDA）

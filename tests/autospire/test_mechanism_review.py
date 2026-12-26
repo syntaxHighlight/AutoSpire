@@ -85,7 +85,10 @@ def test_published_references_and_card_parameter_keys_exist_in_native_inventory(
             assert key in inventory["sources"], key
         for effect in effects:
             if effect["operation"] == "apply_power" and "object" in effect:
-                assert effect["object"] in inventory["power_parameters"] or effect["object"].startswith("POWER."), (key, effect)
+                assert effect["object"] in inventory["power_parameters"], (key, effect)
+                assert effect["object"] in inventory["sources"], (key, effect)
+            if "object" in effect and effect["object"].startswith("POWER."):
+                assert effect["object"] in inventory["power_parameters"], (key, effect)
             if key.startswith("CARD.") and "parameter" in effect:
                 assert all(effect["parameter"] in form for form in inventory["card_parameters"][key]), key
 
@@ -122,9 +125,10 @@ def test_direct_effects_follow_v114_order_targets_and_shared_parameters() -> Non
     assert [(e["parameter"], e["object"]) for e in effects["CARD.PUTREFY"]] == [
         ("Power", "POWER.WEAK_POWER"), ("Power", "POWER.VULNERABLE_POWER"),
     ]
-    assert [e["operation"] for e in effects["CARD.SUNDER"]] == ["damage", "gain_energy"] or [
-        e["operation"] for e in effects["CARD.SUNDER"]
-    ] == ["damage"]
+    assert effects["CARD.SUNDER"] == [
+        {"operation": "damage", "trigger": "on_play", "target": "enemy", "parameter": "Damage"},
+        {"operation": "gain_energy", "trigger": "on_play", "target": "self", "parameter": "Energy", "condition": "if_fatal"},
+    ]
     assert len(effects["CARD.THE_STAR"]) == 2
     assert [e["operation"] for e in effects["ORB.LIGHTNING_ORB"]] == ["damage", "damage"]
     assert effects["POWER.VULNERABLE_POWER"] == [

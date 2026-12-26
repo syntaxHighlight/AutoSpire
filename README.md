@@ -6,7 +6,7 @@
 flowchart LR
     Sim["Rust 原生模拟器<br/>(vendor/spire-sim · 6 角色)"] -->|"零 JSON 稀疏张量"| Actor["BF16 CUDA Graph Actor<br/>(无状态纯马尔可夫策略)"]
     Actor -->|"整轮轨迹 + 采样 logP"| Learner["同步 RLOO + 战斗 GAE<br/>(特权 Critic · 后继预测 · Muon)"]
-    Learner -->|"autospire-checkpoint-v4"| Store["本地 / R2 / S3 存储<br/>(Dashboard & 跨机续训)"]
+    Learner -->|"autospire-checkpoint-v5"| Store["本地 / R2 / S3 存储<br/>(Dashboard & 跨机续训)"]
     Store -->|"最新权重"| Play["autospire play<br/>(实机推理与观战服务)"]
     Play <-->|"HTTP / JSONL"| Mod["tools/sts2-bridge<br/>(LiveMod & 无头对拍)"]
 ```
@@ -35,16 +35,16 @@ flowchart LR
 # 同步锁定依赖（锁定 CPython 3.14t）
 uv sync --locked
 
-# 查看模型参数量 / 导出模型结构 JSON
+# 查看模型参数量 / 导出模型结构 JSON（preview 需已构建本地 Rust 原生扩展）
 uv run --project . --locked autospire model-info
 uv run --project . --locked autospire preview
 
-# 本机训练与续训（默认 L4 档位，可通过 --model / --training 切换档位）
-uv run autospire --gpu local train R1
-uv run autospire --gpu local resume R1 --rounds 8192
+# 本机训练与续训（默认 G4 V2 档位，可通过 --model / --training 切换档位）
+uv run autospire train R1 --gpu local
+uv run autospire resume R1 --gpu local --rounds 8192
 
 # 申请 Colab GPU 训练（配置 .env 后自动走 S3/R2）
-uv run --no-default-groups autospire --gpu G4,A100,L4 --max-retries 6 --request-timeout 60 train R1
+uv run --no-default-groups autospire train R1 --gpu G4,A100,L4 --max-retries 6 --request-timeout 60
 
 # 评估、存储监控与本地面板
 uv run --no-default-groups autospire eval R1 --count 32 --greedy
@@ -59,7 +59,8 @@ uv run --project . --locked autospire play R1 --host 127.0.0.1 --port 8765
 ## 开发与验证
 
 ```sh
-# 1. 构建并测试 Rust 模拟器与原生扩展（79 项测试）
+# 1. 构建 Rust 原生扩展，并运行模拟器 Rust 单测
+python3 vendor/spire-sim/tools/build_campaign.py --python "$PWD/.venv/bin/python"
 python3 vendor/spire-sim/tools/build_campaign.py --test
 
 # 2. 运行 Python 与算子测试、Lint 和类型检查

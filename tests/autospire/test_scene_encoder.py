@@ -245,25 +245,47 @@ def test_cold_pool_ctx_three_path_equivalence() -> None:
     if not default_extension_path(fork).is_file():
         pytest.skip("compiled libspire_native not present")
 
+    from autospire.representation.scene_schema import default_scene_schema
+
+    schema = default_scene_schema()
+    combat_pile_ids = {
+        schema.cold_pool_sections.index(sec) for sec in schema.combat_cold_sections
+    }
+
     vocab = InstalledVocabulary.load(load_native_extension(fork), root, fork)
     run = NativeRollout(
         vocab, [("Ironclad", "batch009-1212-fixed", 0)], workers=1, capacity=1,
-        privileged=False, max_steps=10, timeout_ms=5000,
+        privileged=False, max_steps=30, timeout_ms=5000, retries=0,
     )
     native_encs: list[SceneEncoding] = []
+    combat_cold_frames = 0
+    noncombat_frames = 0
     try:
-        root_handle, = run.take(1, 5000)
-        current = root_handle.decision()
-        for _ in range(5):
+        for _ in range(25):
+            roots = run.take(1, wait_ms=5000, wait_for_first=True)
+            assert len(roots) == 1, "rollout.take returned an empty batch before reaching combat cold piles"
+            (root_handle,) = roots
+            assert root_handle.failure is None, f"Unexpected rollout failure: {root_handle.failure!r}"
+            if root_handle.view.outcome:
+                break
+            current = root_handle.decision()
+            sec_map = dict(current.sections)
             enc = scene_layout(current).actor_encoding()
             native_encs.append(enc)
-            if enc.cold_slot_count > 0:
-                break
-            current = root_handle.step(0).decision()
+            in_combat = "combat" in sec_map
+            if in_combat:
+                cold_pile_ids = {pile_id for pile_id, members in enc.cold_groups if len(members) > 0}
+                if cold_pile_ids & combat_pile_ids:
+                    combat_cold_frames += 1
+                    break
+            else:
+                noncombat_frames += 1
+            run.submit([root_handle], [(0, 0.0)])
     finally:
         run.close()
 
-    assert any(enc.cold_slot_count > 0 for enc in native_encs), "expected at least one combat scene with cold groups"
+    assert noncombat_frames >= 1, "expected at least one non-combat opening frame"
+    assert combat_cold_frames >= 1, "expected at least one real combat frame with cold draw/discard/exhaust piles"
 
     # Build Python-fallback copies (without _native) of the same encodings.
     py_encs = [

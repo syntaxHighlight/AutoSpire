@@ -561,12 +561,8 @@ def test_dashboard_config_format_rules_i18n_y_bounds_and_ui_hover_fix() -> None:
     assert cfg["config_labels"]["combatTarget"] == "战斗目标熵"
     assert cfg["config_labels"]["betweenCombatTarget"] == "非战斗目标熵"
     assert "experiment_dir" in cfg["config_hidden"]
-
-    ui_html = (Path(__file__).resolve().parents[2] / "src/autospire/training/dashboard_ui.html").read_text(encoding="utf-8")
-    assert "large: true" not in ui_html
-    assert 'id="cfgResizer"' in ui_html
-    assert "function initCfgResize()" in ui_html
-    assert "function buildYAxis(" in ui_html
+    assert "opt/critic_trunk_grad_cos" not in cfg["metric_labels"]
+    assert "opt/critic_trunk_grad_ratio" not in cfg["metric_labels"]
 
 
 def test_seed_from_snapshot_preserves_elapsed_and_eval_char_entries(tmp_path: Path) -> None:

@@ -1,7 +1,7 @@
 ---
 id: task-042
 title: 补强失敏测试、修补 CI 检查空档并同步文档与 ADR
-status: todo
+status: done
 category: enhancement
 triage: ready-for-agent
 depends_on: [task-036, task-037, task-038, task-040]
@@ -21,10 +21,10 @@ parent: code-quality-remediation
 
 ## 验收条件
 
-- [ ] 7 类失敏断言全部替换为可识别反例的现行路径测试（按报告逐项验证：去掉操作数例外、Critic 加 10、PCGrad 解析期望、空批/单角色失败、删除 Sunder 回能条件、`train R --gpu L4` 合法位置拦截均会真实失败）。
-- [ ] 将原生辅助移出 `tests/autospire/conftest.py` 顶层，无 `.so` 环境可独立收集并运行 `test_config.py` 等纯 Python 测试；抽取共享测试工厂并合并重复默认开局与旧字段冗余用例。
-- [ ] 修复 `.github/workflows/ci.yml`：5 份脚本逐个 `bash -n`；`sync-ui.sh` 后使用 `cmp` 比对 HTML 与 JSON；将静态容量边界与有语义改动的补丁用例纳入 Rust 测试入口。
-- [ ] 同步更新 `README.md`、`docs/architecture.md`、`docs/training-guide.md`、`docs/colab.md`、`docs/profiling.md`、`docs/adr/0002-stateless-markov-recipe-policy.md`、`docs/adr/0003-rloo-combat-gae-and-privileged-critic.md`、`specs/critic-and-credit-v2.md`、`configs/dashboard.json` 及 `tools/sts2-bridge/README.md`，消除所有与现行实现冲突的命令、字段与数字。
+- [x] 7 类失敏断言全部替换为可识别反例的现行路径测试（按报告逐项验证：去掉操作数例外、Critic 加 10、PCGrad 解析期望、空批/单角色失败、删除 Sunder 回能条件、`train R --gpu L4` 合法位置拦截均会真实失败）。
+- [x] 将原生辅助移出 `tests/autospire/conftest.py` 顶层，无 `.so` 环境可独立收集并运行 `test_config.py` 等纯 Python 测试；抽取共享测试工厂并合并重复默认开局与旧字段冗余用例。
+- [x] 修复 `.github/workflows/ci.yml`：5 份脚本逐个 `bash -n`；`sync-ui.sh` 后使用 `cmp` 比对 HTML 与 JSON；将静态容量边界与有语义改动的补丁用例纳入 Rust 测试入口。
+- [x] 同步更新 `README.md`、`docs/architecture.md`、`docs/training-guide.md`、`docs/colab.md`、`docs/profiling.md`、`docs/adr/0002-stateless-markov-recipe-policy.md`、`docs/adr/0003-rloo-combat-gae-and-privileged-critic.md`、`specs/critic-and-credit-v2.md`、`configs/dashboard.json` 及 `tools/sts2-bridge/README.md`，消除所有与现行实现冲突的命令、字段与数字。
 
 ## 验证入口
 

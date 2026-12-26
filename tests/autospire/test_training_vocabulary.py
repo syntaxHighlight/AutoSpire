@@ -80,7 +80,7 @@ def test_effect_amounts_fold_into_one_trainable_token(installed: InstalledVocabu
             elif value == 10:
                 assert terms[ids["num:effect.amount:bin:5"]] == pytest.approx(0.5)
                 assert terms[ids["num:effect.amount:bin:6"]] == pytest.approx(0.5)
-        from tests.autospire.conftest import native_decision
+        from tests.autospire._native_support import native_decision
 
         edges = (RecipeRelation(0, 1, "effect", 0), RecipeRelation(0, 2, "effect", 1))
         layout = scene_layout(native_decision("r", rows, sections=(("hand", 1), ("effects", 2)), relations=edges))
@@ -203,6 +203,10 @@ def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: In
     rng = np.random.default_rng(123)
     unexpected_cats: set[str] = set()
     unexpected_unknowns: set[str] = set()
+    decisions_by_slot: dict[int, int] = dict.fromkeys(range(len(starts)), 0)
+    symbols_by_slot: dict[int, int] = dict.fromkeys(range(len(starts)), 0)
+    combat_by_char: dict[str, int] = dict.fromkeys(chars, 0)
+    end_reason_by_slot: dict[int, str] = {}
     rollout = NativeRollout(
         installed, starts, workers=2, privileged=True,
         timeout_ms=10000, max_steps=80, retries=0, capacity=6,
@@ -210,28 +214,45 @@ def test_live_rollout_has_no_unexpected_unknown_category_fallbacks(installed: In
     try:
         while not rollout.done:
             roots = rollout.take(6, wait_ms=5000, wait_for_first=True)
-            if not roots:
-                break
+            assert roots, "rollout.take returned an empty batch before completion"
             submit_roots, submit_samples = [], []
             for root in roots:
-                if root.failure and root.failure != "budget":
-                    raise AssertionError(f"Unexpected rollout failure: {root.failure}")
-                if root.failure or root.view.outcome:
+                slot = int(root.slot)
+                char = starts[slot][0]
+                if root.failure:
+                    assert root.failure == "budget", f"Unexpected rollout failure on slot {slot} ({char}): {root.failure}"
+                    end_reason_by_slot[slot] = "budget"
+                    continue
+                if root.view.outcome:
+                    end_reason_by_slot[slot] = "terminal"
                     continue
                 decision = root.decision()
+                decisions_by_slot[slot] += 1
+                if "combat" in dict(decision.sections):
+                    combat_by_char[char] += 1
                 for part in decision.entities.parts:
                     for sid in np.asarray(part.indices).tolist():
+                        symbols_by_slot[slot] += 1
                         sym = inv[sid]
                         if sym.startswith("cat:") and sym.endswith(":?") and sym not in allowed_masked_cats:
                             unexpected_cats.add(sym)
                         elif sym.startswith("state:") and sym.endswith(":unknown") and sym not in allowed_unknown_states:
                             unexpected_unknowns.add(sym)
+                assert decision.routes is not None and len(decision.routes.actions) > 0
                 submit_roots.append(root)
                 submit_samples.append((int(rng.integers(0, len(decision.routes.actions))), 0.0))
             if submit_roots:
                 rollout.submit(submit_roots, submit_samples)
     finally:
         rollout.close()
+
+    assert set(end_reason_by_slot) == set(range(len(starts))), "Not all rollout slots reached a legal end reason"
+    for slot, (char, _, _) in enumerate(starts):
+        assert end_reason_by_slot[slot] in {"terminal", "budget"}, (slot, char, end_reason_by_slot[slot])
+        assert decisions_by_slot[slot] > 0, f"Slot {slot} ({char}) observed zero decisions"
+        assert symbols_by_slot[slot] > 0, f"Slot {slot} ({char}) observed zero symbols"
+    for char in chars:
+        assert combat_by_char[char] > 0, f"Character {char} never entered a combat section"
     assert unexpected_cats == set(), f"Unexpected unknown category fallbacks: {sorted(unexpected_cats)}"
     assert unexpected_unknowns == set(), f"Unexpected state:*:unknown fallbacks: {sorted(unexpected_unknowns)}"
 

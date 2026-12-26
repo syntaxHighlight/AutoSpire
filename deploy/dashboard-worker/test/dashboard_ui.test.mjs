@@ -275,13 +275,7 @@ test("layoutModelGraph parses architecture modules into topological layers and e
   assert.equal(expanded.nodes[0].parentName, "Public entities");
 });
 
-test("single-chart download uses custom mySaveImage, view settings bar decouples from sidebar, and buildRunCsv exports full columns", () => {
-  assert.equal(UI_HTML.includes('id="sideSettings"'), false, "Display settings must be decoupled from experiment sidebar");
-  assert.equal(UI_HTML.includes('id="viewSettingsBar"'), true, "Display settings must live in collapsible top view-settings bar");
-  assert.equal(UI_HTML.includes('id="settingsToggleBtn"'), true, "Topbar must expose display settings toggle button");
-  assert.equal(UI_HTML.includes('id="settingsPopover"'), false, "Settings popover must be removed");
-  assert.equal(UI_HTML.includes('id="themeBtn"'), true, "Topbar must keep single theme button");
-  assert.equal(UI_HTML.includes('id="themeSelect"'), false, "Duplicate theme dropdown must be removed");
+test("single-chart download uses custom mySaveImage and buildRunCsv exports full columns", () => {
   const ctx = loadUiSandbox();
   const opt = ctx.makeEChartOption(
     { id: "core_win", title: "训练通关率", fmt: "pct" },

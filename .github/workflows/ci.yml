@@ -60,7 +60,10 @@ jobs:
           uv run --project . --locked ty check
 
       - name: Check shell scripts
-        run: bash -n scripts/env_defaults.sh scripts/bootstrap.sh scripts/prepare_colab.sh deploy/dashboard-worker/sync-ui.sh
+        run: |
+          for f in scripts/env_defaults.sh scripts/bootstrap.sh scripts/prepare_colab.sh deploy/dashboard-worker/sync-ui.sh tools/sts2-bridge/setup.sh; do
+            bash -n "$f"
+          done
 
       - name: Build Rust simulator extension
         run: env -u PYTHON_GIL .venv/bin/python vendor/spire-sim/tools/build_campaign.py --python "$PWD/.venv/bin/python"
@@ -111,4 +114,5 @@ jobs:
       - name: Verify UI sync script
         run: |
           bash deploy/dashboard-worker/sync-ui.sh
-          git diff --exit-code deploy/dashboard-worker/public/
+          cmp src/autospire/training/dashboard_ui.html deploy/dashboard-worker/public/index.html
+          cmp configs/dashboard.json deploy/dashboard-worker/public/dashboard-config.json

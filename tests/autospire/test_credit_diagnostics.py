@@ -148,8 +148,6 @@ def test_gradient_metrics_report_both_clips_and_trunk_contribution() -> None:
 
 
 def test_combat_gae_terminal_bootstrap_zero_td_under_bayes_optimal_critic() -> None:
-    from autospire.training.batching import MemoryCalibrator
-
     steps = (CriticCreditStep(0.2, True, battle=1), CriticCreditStep(0.5, True, battle=1))
     terminal_y = 0.85
     arr = extract_credit_step_arrays(steps)
@@ -164,16 +162,6 @@ def test_combat_gae_terminal_bootstrap_zero_td_under_bayes_optimal_critic() -> N
         1.0, 0.2, 0.0, None, 1, 0, 4, 4, 0, 0, True,
     ).to_json()
     assert "critic_rel_loss" not in metrics_json
-
-    cal = MemoryCalibrator((50_000.0, 1.0, 1.0, 1.0), (50_000.0, 1.0))
-    cal.observe("actor", (1000.0, 0.0, 0.0, 0.0), base_bytes=100 << 20, peak_bytes=200 << 20, total_vram_bytes=1000 << 20)
-    assert cal.pressure_events == 0
-    # True peak > 90% triggers cooldown, which recovers after 8 clean observations.
-    cal.observe("actor", (1000.0, 0.0, 0.0, 0.0), base_bytes=100 << 20, peak_bytes=950 << 20, total_vram_bytes=1000 << 20)
-    assert cal.pressure_events == 1
-    for _ in range(8):
-        cal.observe("actor", (1000.0, 0.0, 0.0, 0.0), base_bytes=100 << 20, peak_bytes=200 << 20, total_vram_bytes=1000 << 20)
-    assert cal._pressure_cooldown == 0
 
 
 def test_credit_diagnostics_add_arrays_matches_episode_add() -> None:

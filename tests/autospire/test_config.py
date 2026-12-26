@@ -11,6 +11,7 @@ from autospire.config import (
     read_config,
 )
 from autospire.json_types import JSONObject, JSONValue, json_object
+from tests.autospire._support_fields import base_training_fields as _base_training_fields
 
 _CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 _MODEL_FIELDS: JSONObject = {
@@ -19,31 +20,6 @@ _MODEL_FIELDS: JSONObject = {
 }
 _MODEL_DEFAULTS: JSONObject = {"noncombatMapDepth": 5}
 _ALL_CHARACTERS = ("Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
-
-
-def _base_training_fields(**overrides: JSONValue) -> JSONObject:
-    fields: JSONObject = {
-        "rounds": 4,
-        "groupsPerRound": 1,
-        "groupSize": 4,
-        "rolloutConcurrency": 2,
-        "rolloutBatchWorkLimit": 65536,
-        "trainingSeed": 20261121,
-        "learningRate": 0.0003,
-        "engine": {
-            "fork": "vendor/spire-sim",
-            "character": "Ironclad",
-            "ascension": 0,
-            "decisionBudget": 1500,
-            "timeoutSeconds": 120,
-        },
-        "evaluation": {
-            "everyRounds": 2,
-            "seeds": ["EVAL01", "EVAL02"],
-        },
-    }
-    fields.update(overrides)
-    return fields
 
 
 def test_omitted_defaults_match_explicit_values_in_json() -> None:
@@ -220,7 +196,7 @@ def test_rollout_character_order_and_curriculum_normalization() -> None:
     assert adaptive.curriculum == explicit.curriculum
 
 
-def test_role_exploration_fraction_normalizes_and_rejects_legacy_role_sampling() -> None:
+def test_role_exploration_fraction_normalization() -> None:
     fields = _base_training_fields()
 
     def configured(settings: JSONObject) -> TrainingConfig:
@@ -239,8 +215,8 @@ def test_role_exploration_fraction_normalizes_and_rejects_legacy_role_sampling()
     assert custom.curriculum is not None
     assert custom.curriculum.role_exploration_fraction == 0.5
 
-    with pytest.raises(ValueError, match="Unknown curriculum fields: roleSampling"):
-        configured({"roleSampling": {}})
+    with pytest.raises(ValueError, match="Unknown curriculum fields: unknownCurriculumField"):
+        configured({"unknownCurriculumField": 1})
 
 
 @pytest.mark.parametrize(("value", "error"), [
@@ -311,17 +287,11 @@ def test_critic_config_uses_defaults_for_omitted_fields() -> None:
     assert model.to_json() == {**_MODEL_FIELDS, **_MODEL_DEFAULTS, "critic": {"layers": 4}}
 
 
-@pytest.mark.parametrize(("override", "error"), [
-    ({"embeddingWidth": 48}, "Unknown model fields: embeddingWidth"),
-    ({"embeddingPrecision": "bfloat16"}, "Unknown model fields: embeddingPrecision"),
-    ({"feedForwardWidth": 96}, "Unknown model fields: feedForwardWidth"),
-    ({"sceneVisibility": "full"}, "Unknown model fields: sceneVisibility"),
-    ({"critic": {"layers": 1, "readoutHiddenWidth": 48}}, "Unknown critic fields: readoutHiddenWidth"),
-    ({"critic": {"layers": 1, "hlGaussSigmaRatio": 1.25}}, "Unknown critic fields: hlGaussSigmaRatio"),
-])
-def test_model_rejects_removed_legacy_fields(override: JSONObject, error: str) -> None:
-    with pytest.raises(ValueError, match=error):
-        ModelConfig.from_json({**_MODEL_FIELDS, **override})
+def test_model_and_critic_reject_unknown_fields() -> None:
+    with pytest.raises(ValueError, match="Unknown model fields: extraModelField"):
+        ModelConfig.from_json({**_MODEL_FIELDS, "extraModelField": 1})
+    with pytest.raises(ValueError, match="Unknown critic fields: extraCriticField"):
+        ModelConfig.from_json({**_MODEL_FIELDS, "critic": {"layers": 1, "extraCriticField": 1}})
 
 
 def test_scene_schedule_keeps_execution_order_and_independent_successor_layer_names() -> None:
@@ -420,35 +390,9 @@ def test_training_rejects_invalid_credit_settings(key: str, value: JSONValue) ->
         TrainingConfig.from_json(fields)
 
 
-@pytest.mark.parametrize(("key", "value"), [
-    ("onlineMaximumInFlight", 16),
-    ("combatPolicyWeight", 1.0),
-    ("betweenCombatPolicyWeight", 1.0),
-    ("criticValueWeight", 1.0),
-    ("differenceWeight", 0.5),
-    ("combatEntropyWeight", 0.01),
-    ("betweenCombatEntropyWeight", 0.01),
-    ("adamBetas", [0.9, 0.999]),
-    ("adamEpsilon", 1e-8),
-    ("muonMomentum", 0.95),
-    ("muonNesterov", True),
-    ("muonNsSteps", 5),
-    ("rolloutBatchWaitMilliseconds", 2),
-    ("behaviorLogProbabilityTolerance", 0.005),
-    ("ppoClipEps", 0.2),
-    ("advantageNormFloor", 0.02),
-    ("criticRelativeLossWeight", 0.5),
-    ("betaTargetEv", 0.45),
-    ("floorAnnealThreshold", 0.45),
-    ("efficiencyPenalty", 0.03),
-    ("differenceConflictThreshold", 0.45),
-    ("sceneEncoderEmaDecay", 0.98),
-    ("roleSampling", {}),
-])
-def test_training_rejects_removed_legacy_fields(key: str, value: JSONValue) -> None:
-    fields = _base_training_fields(**{key: value})
-    with pytest.raises(ValueError, match=f"Unknown training fields: {key}"):
-        TrainingConfig.from_json(fields)
+def test_training_rejects_unknown_top_level_field() -> None:
+    with pytest.raises(ValueError, match="Unknown training fields: extraTrainingField"):
+        TrainingConfig.from_json(_base_training_fields(extraTrainingField=1))
 
 
 def test_evaluation_avoids_training_seed_namespace() -> None:

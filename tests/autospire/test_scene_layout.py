@@ -1,4 +1,4 @@
-
+import pytest
 
 from autospire.recipes import (
     DecisionRecipes,
@@ -8,29 +8,29 @@ from autospire.recipes import (
     RecipeRoutes,
 )
 from autospire.representation.scene_layout import scene_layout
+from tests.autospire._native_support import native_decision
 
 
 def _decision(
     sections: tuple[tuple[str, int], ...], relations: tuple[tuple[int, int, str], ...],
     routes: RecipeRoutes,
 ) -> DecisionRecipes:
-    from autospire.engine.training_vocabulary import SECTIONS
-    from tests.autospire.conftest import native_decision
-
-    valid = frozenset(SECTIONS)
     count = sum(size for _, size in sections)
     return native_decision(
         "run",
         [[i] for i in range(count)],
-        sections=tuple((name if name in valid else "other", size) for name, size in sections),
+        sections=sections,
         relations=tuple(RecipeRelation(source, target, kind, None) for source, target, kind in relations),
         actions=routes.actions,
     )
 
 
-def test_map_travel_retains_reachable_map_nodes_and_native_action_keys() -> None:
-    from tests.autospire.conftest import native_decision
+def test_layout_helper_rejects_unknown_section_names() -> None:
+    with pytest.raises(KeyError):
+        _decision((("draw", 1),), (), RecipeRoutes(()))
 
+
+def test_map_travel_retains_reachable_map_nodes_and_native_action_keys() -> None:
     # Node 2 is the origin; 3->5 is reachable from 2. Node 4 is a legal jump
     # operand (e.g. Flight / Boss-swap jump) so 4 is retained even when not a
     # descendant of origin, while 6 and 7 are only reachable from 4 if unanchored.
@@ -78,84 +78,98 @@ def test_map_travel_retains_reachable_map_nodes_and_native_action_keys() -> None
     assert tuple(action.command_ordinal for action in current.routes.actions) == (0, 1)
 
 
-def test_combat_hides_map_and_deck_folds_intents_and_assigns_owner_tags() -> None:
+def test_combat_hides_map_and_deck_pools_unreferenced_draw_pile_and_keeps_operand_addresses() -> None:
     sections = (
-        ("context", 1),       # 0
-        ("player", 1),        # 1
-        ("combat", 1),        # 2
-        ("deck", 1),          # 3 (hidden in combat)
-        ("hand", 1),          # 4 (visible live pile)
-        ("draw", 1),          # 5 (visible live pile)
-        ("enemies", 2),       # 6, 7
-        ("intents", 2),       # 8, 9 (folded into enemies 6, 7)
-        ("powers", 2),        # 10 (on player 1), 11 (on enemy 6) -> kept + owner_tag
-        ("parameters", 2),    # 12 (on hand 4), 13 (on deck 3) -> folded; 13 drops with deck 3
-        ("target_previews", 1),  # 14 (hidden from scene, available in actor_encoding for preview_keys)
-        ("map_nodes", 3),     # 15, 16, 17 (hidden in combat)
+        ("other", 1),      # 0
+        ("player", 1),     # 1
+        ("combat", 1),     # 2
+        ("deck", 1),       # 3 (hidden in combat)
+        ("hand", 1),       # 4 (visible live pile)
+        ("draw_pile", 3),  # 5 (pooled cold), 6 & 7 (promoted hot as action operands)
+        ("enemies", 2),    # 8, 9
+        ("intents", 2),    # 10, 11 (folded into enemies 8, 9)
+        ("powers", 2),     # 12 (on player 1), 13 (on enemy 8) -> kept + owner_tag
+        ("parameters", 2), # 14 (on hand 4), 15 (on deck 3) -> folded; 15 drops with deck 3
+        ("previews", 1),   # 16 (hidden from scene, available in actor_encoding for preview_keys)
+        ("map_nodes", 3),  # 17, 18, 19 (hidden in combat)
     )
     relations = (
-        (6, 8, "intent"),
-        (7, 9, "intent"),
-        (1, 10, "power"),
-        (6, 11, "power"),
-        (4, 12, "parameter"),
-        (3, 13, "parameter"),
-        (14, 6, "preview_target"),
-        (4, 14, "target_damage"),
-        (0, 15, "map_origin"),
-        (15, 16, "map_child"),
-        (16, 17, "map_child"),
+        (8, 10, "intent"),
+        (9, 11, "intent"),
+        (1, 12, "power"),
+        (8, 13, "power"),
+        (4, 14, "parameter"),
+        (3, 15, "parameter"),
+        (16, 8, "preview_target"),
+        (4, 16, "target_damage"),
+        (0, 17, "map_origin"),
+        (17, 18, "map_child"),
+        (18, 19, "map_child"),
     )
     routes = RecipeRoutes((
         RecipeAction("play_card", 0, (
             RecipeOperand("source", "row", 4),
-            RecipeOperand("target", "row", 6),
-            RecipeOperand("target_preview", "row", 14),
+            RecipeOperand("target", "row", 8),
+            RecipeOperand("target_preview", "row", 16),
         )),
+        RecipeAction("select_one", 1, (RecipeOperand("source", "row", 6),)),
+        RecipeAction("select_one", 2, (RecipeOperand("source", "row", 7),)),
     ))
     layout = scene_layout(_decision(sections, relations, routes))
-    # Retained excludes deck(3), intents(8,9), parameters(12,13), target_preview(14), map_nodes(15,16,17).
-    assert layout.retained is not None and tuple(layout.retained.tolist()) == (0, 1, 2, 4, 5, 6, 7, 10, 11)
-    assert layout.token_count == 9
-    # Owner tags bind player(1)<->power(10) and enemy(6)<->power(11) with distinct deterministic ids.
+    # Retained excludes deck(3), unreferenced draw_pile(5), intents(10,11), parameters(14,15),
+    # preview(16), and map_nodes(17,18,19). The 2 draw_pile cards referenced by action operands
+    # (6, 7) keep exact hot addresses while the 3rd (5) is pooled into 4 cold slots.
+    assert layout.retained is not None and tuple(layout.retained.tolist()) == (0, 1, 2, 4, 6, 7, 8, 9, 12, 13)
+    assert layout.row_position(6) == 4
+    assert layout.row_position(7) == 5
+    assert layout.row_position(5) == -1
+    assert layout.cold_groups == ((0, (5,)),)
+    assert layout.cold_slot_count == 4
+    assert layout.token_count == 14
+    # Owner tags bind player(1)<->power(12) and enemy(8)<->power(13) with distinct deterministic ids.
     tags = {row: tag for row, tag, _slot, _pos in layout.owner_tags}
-    assert tags[1] == tags[10]
-    assert tags[6] == tags[11]
-    assert tags[1] != tags[6]
+    assert tags[1] == tags[12]
+    assert tags[8] == tags[13]
+    assert tags[1] != tags[8]
 
     actor = layout.actor_encoding()
-    # Deck(3) and its parameter(13) and map_nodes(15..17) do not enter actor_encoding at all.
-    # Intents(8,9), hand parameter(12), and preview operand(14) DO enter actor_encoding.
-    assert actor.input_rows is not None and tuple(actor.input_rows.tolist()) == (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14)
-    assert actor.input_position(14) == 12
-    assert layout.row_position(14) == -1
+    # Deck(3) and its parameter(15) and map_nodes(17..19) do not enter actor_encoding at all.
+    # Unreferenced draw_pile(5) enters actor_encoding as a cold pool member, alongside intents(10,11),
+    # hand parameter(14), and preview operand(16).
+    assert actor.input_rows is not None and tuple(actor.input_rows.tolist()) == (
+        0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16,
+    )
+    assert actor.cold_groups == ((0, (actor.input_position(5),)),)
+    assert actor.cold_slot_count == 4
+    assert actor.input_position(16) == 14
+    assert layout.row_position(16) == -1
     assert {(e.source, e.target, e.kind) for e in actor.folds} == {
-        (actor.input_position(4), actor.input_position(12), "parameter"),
-        (3, 12, "target_damage"),
-        (actor.input_position(6), actor.input_position(8), "intent"),
-        (actor.input_position(7), actor.input_position(9), "intent"),
+        (actor.input_position(4), actor.input_position(14), "parameter"),
+        (actor.input_position(4), actor.input_position(16), "target_damage"),
+        (actor.input_position(8), actor.input_position(10), "intent"),
+        (actor.input_position(9), actor.input_position(11), "intent"),
     }
 
-    # Target encoding for enemy 6 pulls its folded intent(8) only (owner_tag is self-contained).
-    enemy_target = layout.target_encoding((6,))
-    assert enemy_target.input_rows is not None and tuple(enemy_target.input_rows.tolist()) == (6, 8)
+    # Target encoding for enemy 8 pulls its folded intent(10) only (owner_tag is self-contained).
+    enemy_target = layout.target_encoding((8,))
+    assert enemy_target.input_rows is not None and tuple(enemy_target.input_rows.tolist()) == (8, 10)
     assert enemy_target.output_rows is not None and tuple(enemy_target.output_rows.tolist()) == (0,)
-    # Target encoding for live hand card 4 pulls its folded parameter(12) and target_damage(14).
+    # Target encoding for live hand card 4 pulls its folded parameter(14) and target_damage(16).
     hand_target = layout.target_encoding((4,))
-    assert hand_target.input_rows is not None and tuple(hand_target.input_rows.tolist()) == (4, 12, 14)
+    assert hand_target.input_rows is not None and tuple(hand_target.input_rows.tolist()) == (4, 14, 16)
     assert hand_target.output_rows is not None and tuple(hand_target.output_rows.tolist()) == (0,)
 
 
 def test_noncombat_retains_deck_folds_leaves_and_respects_map_depth() -> None:
     sections = (
-        ("context", 1),          # 0
-        ("player", 1),           # 1
-        ("deck", 2),             # 2, 3 (retained in non-combat)
-        ("deck_aliases", 1),     # 4
-        ("prompt", 1),           # 5
-        ("upgrade_previews", 1), # 6 (folded into deck 2)
-        ("parameters", 1),       # 7 (folded into upgrade_preview 6)
-        ("map_nodes", 5),        # 8 (behind origin), 9 (origin), 10 (d=1), 11 (d=2), 12 (d=3)
+        ("other", 1),      # 0
+        ("player", 1),     # 1
+        ("deck", 2),       # 2, 3 (retained in non-combat)
+        ("selection", 1),  # 4
+        ("choices", 1),    # 5
+        ("previews", 1),   # 6 (folded into deck 2)
+        ("parameters", 1), # 7 (folded into preview 6)
+        ("map_nodes", 5),  # 8 (behind origin), 9 (origin), 10 (d=1), 11 (d=2), 12 (d=3)
     )
     routes = RecipeRoutes(tuple(
         RecipeAction("select_one", i, (RecipeOperand("source", "row", row),))
@@ -207,13 +221,13 @@ def test_two_level_owner_chain_assigns_non_orphaned_owner_tags_and_drops_hidden_
     # Necrobinder Osty case: player(1) --pet--> osty(4) --power--> buff(5),
     # plus a hidden deck card(3) with a non-leaf child(6) in combat.
     sections = (
-        ("context", 1),   # 0
-        ("player", 1),    # 1
-        ("combat", 1),    # 2
-        ("deck", 1),      # 3 (hidden in combat)
-        ("pets", 1),      # 4 (owned by player 1, owns power 5)
-        ("powers", 1),    # 5 (owned by pet 4)
-        ("deck_meta", 1), # 6 (non-leaf child exclusively under hidden deck 3)
+        ("other", 1),   # 0
+        ("player", 1),  # 1
+        ("combat", 1),  # 2
+        ("deck", 1),    # 3 (hidden in combat)
+        ("pets", 1),    # 4 (owned by player 1, owns power 5)
+        ("powers", 1),  # 5 (owned by pet 4)
+        ("other", 1),   # 6 (non-leaf child exclusively under hidden deck 3)
     )
     edges = (
         (1, 4, "pet"),

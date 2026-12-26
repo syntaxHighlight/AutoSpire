@@ -365,24 +365,55 @@ def test_exhausted_gpu_requests_exit_without_starting_locally(controller: Path, 
     assert [c[-1] for c in commands(controller)] == ["A100", "L4", "A100"]
 
 
-@pytest.mark.parametrize("args", [
-    ["--gpu", "L4,local"], ["--gpu", "local,L4"], ["--gpu", "A100, LOCAL ,L4"],
-    ["--gpu", "T4"], ["--gpu", "L4,L4"], ["--gpu", "local:high-mem"],
-    ["--gpu", "A100:bad"], ["--gpu", "L4:high-mem"], ["--session", "s", "--gpu", "L4"], ["--session", ""],
-    ["--session", "s", "--keep-session"], ["--gpu", "local", "--keep-session"],
-    ["--request-timeout", "nan"], ["--max-retries", "0"], ["--retry-delay", "-1"], ["--retry-delay", "nan"],
-    ["--gpu", "L4", "train", "R", "--storage", "s3://"],
-    ["--gpu", "L4", "train", "R", "--storage", "s3:///prefix"],
-    ["--gpu", "L4", "train", "R", "--storage", ""],
-    ["--session", "mine", "train", "R", "--storage", "   "],
-    ["--gpu", "L4", "train", "R", "--dashboard-storage", ""],
-    ["--gpu", "L4", "train", "R", "--dashboard-storage", "/local/dir"],
-    ["--gpu", "L4", "train", "R", "--dashboard-storage", "s3://"],
+@pytest.mark.parametrize(("args", "expected_error"), [
+    (["--gpu", "L4,local"], "use --gpu local on its own"),
+    (["--gpu", "local,L4"], "use --gpu local on its own"),
+    (["--gpu", "A100, LOCAL ,L4"], "use --gpu local on its own"),
+    (["--gpu", "T4"], "invalid GPU 't4'"),
+    (["--gpu", "L4,L4"], "use distinct GPUs"),
+    (["--gpu", "local:high-mem"], "invalid GPU 'local:high-mem'"),
+    (["--gpu", "A100:bad"], "invalid GPU 'a100:bad'"),
+    (["--gpu", "L4:high-mem"], "invalid GPU 'l4:high-mem'"),
+    (["--session", "s", "--gpu", "L4"], "not allowed with argument -s/--session"),
+    (["--session", ""], "non-empty session name"),
+    (["--session", "s", "--keep-session"], "--keep-session cannot be used with --session"),
+    (["--gpu", "local", "--keep-session"], "--keep-session requires a Colab GPU"),
+    (["--gpu", "L4", "--request-timeout", "nan"], "request count and timeout must be positive and finite"),
+    (["--gpu", "L4", "--max-retries", "0"], "request count and timeout must be positive and finite"),
+    (["--gpu", "L4", "--retry-delay", "-1"], "retry delay must be non-negative and finite"),
+    (["--gpu", "L4", "--retry-delay", "nan"], "retry delay must be non-negative and finite"),
+    (["--gpu", "L4", "--storage", "s3://"], "Invalid S3 storage URI: 's3://'"),
+    (["--gpu", "L4", "--storage", "s3:///prefix"], "Invalid S3 storage URI: 's3:///prefix'"),
+    (["--gpu", "L4", "--storage", ""], "--storage requires a non-empty directory or S3 URI"),
+    (["--session", "mine", "--storage", "   "], "--storage requires a non-empty directory or S3 URI"),
+    (["--gpu", "L4", "--dashboard-storage", ""], "--dashboard-storage requires an S3 URI"),
+    (["--gpu", "L4", "--dashboard-storage", "/local/dir"], "Invalid --dashboard-storage: '/local/dir'"),
+    (["--gpu", "L4", "--dashboard-storage", "s3://"], "Invalid S3 storage URI: 's3://'"),
 ])
-def test_invalid_allocations_never_touch_colab(controller: Path, args: list[str]) -> None:
-    cmd = ["train", "R", *args] if "train" not in args else args
-    with pytest.raises(SystemExit):
-        cli.main(cmd)
+def test_invalid_allocations_never_touch_colab(
+    controller: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    args: list[str],
+    expected_error: str,
+) -> None:
+    run_local = Mock(side_effect=AssertionError("unexpected local dispatch"))
+    acquire = Mock(side_effect=AssertionError("unexpected colab acquire"))
+    execute_colab = Mock(side_effect=AssertionError("unexpected colab exec"))
+    sub_run = Mock(side_effect=AssertionError("unexpected subprocess call"))
+    monkeypatch.setattr(launcher, "run_local", run_local)
+    monkeypatch.setattr(launcher, "acquire", acquire)
+    monkeypatch.setattr(launcher, "execute_colab", execute_colab)
+    monkeypatch.setattr(launcher.subprocess, "run", sub_run)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["train", "R", *args])
+    assert exc.value.code == 2
+    stderr = capsys.readouterr().err
+    assert expected_error in stderr
+    run_local.assert_not_called()
+    acquire.assert_not_called()
+    execute_colab.assert_not_called()
+    sub_run.assert_not_called()
     assert not (controller / "commands").exists()
 
 

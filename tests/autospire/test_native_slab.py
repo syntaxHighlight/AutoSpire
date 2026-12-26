@@ -86,34 +86,100 @@ def test_slab_rejects_bad_span_before_publishing() -> None:
 
 def test_actor_policy_and_critic_match_reference(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.representation.scene_schema import OPERATIONS, ROLES
-    from tests.autospire.conftest import native_decision, native_step
+    from tests.autospire._native_support import native_decision, native_step
 
     torch.manual_seed(53)
     model = RecipePolicy(4100, 8, operations=OPERATIONS, roles=ROLES, critic=CriticConfig(layers=1))
-    actions = (RecipeAction("play_card", 0, (RecipeOperand("source", "row", 1),)), RecipeAction("end_turn", 1, ()))
-    frame = native_decision(
-        "r", [[1], [2]], coefficients=[0.5, 1.5],
-        sections=(("player", 1), ("hand", 1)), actions=actions,
-    )
-    after = native_decision(
-        "r2", [[1], [2]], coefficients=[0.5, 1.5],
-        sections=(("player", 1), ("hand", 1)), actions=actions,
-        previous=frame, pairs=((1, 1),),
-    )
-    item = model.prepare_decision(frame)
-    step = native_step(frame, after, 0, prepared=item)
-    private = CriticInputs("r", CriticDrawOrder(np.array([4098, 0, 4099], np.uint32), np.zeros(3, np.uint32)),
-                           None, None, None, None)
+    # Give critic readout non-trivial weights so the three output columns are clearly distinct.
+    with torch.no_grad():
+        model.critic.readout.weight.normal_(0.0, 0.5)
+        model.critic.readout.bias.copy_(torch.tensor([0.2, -0.35, 0.7]))
 
-    def evaluate() -> tuple[torch.Tensor, ...]:
-        root = model.prepare_root_batch((item, item), (1, 2)).bind(model.device)
-        assert root.uploaded is not None
-        states = model.decisions((item, item), root=root)
-        requests = (((step, step), (0, 1), (True, True), False),)
-        losses = model.training_batch_losses(requests)
-        value = model.training_critic_values(requests, critic_inputs=(private, private))
-        gradient, = torch.autograd.grad(losses.log_probs.sum(), model.entities.embedding.weight)
-        return states[0].root_log_probs, states[1].root_log_probs, losses.log_probs, value, gradient
+    actions_a = (
+        RecipeAction("play_card", 0, (RecipeOperand("source", "row", 1), RecipeOperand("target", "row", 2))),
+        RecipeAction("play_card", 1, (RecipeOperand("source", "row", 1),)),
+        RecipeAction("end_turn", 2, ()),
+    )
+    frame_a = native_decision(
+        "ra", [[1], [2], [3]], coefficients=[0.5, 1.5, 0.75],
+        sections=(("player", 1), ("hand", 1), ("enemies", 1)), actions=actions_a,
+    )
+    after_a = native_decision(
+        "ra2", [[1], [2], [3]], coefficients=[0.5, 1.5, 0.75],
+        sections=(("player", 1), ("hand", 1), ("enemies", 1)), actions=actions_a,
+        previous=frame_a, pairs=((1, 1),),
+    )
 
-    actual = evaluate()
-    torch.testing.assert_close(actual, evaluate())
+    actions_b = (
+        RecipeAction("play_card", 0, (RecipeOperand("source", "row", 1),)),
+        RecipeAction("end_turn", 1, ()),
+    )
+    frame_b = native_decision(
+        "rb", [[4], [2]], coefficients=[1.25, 0.25],
+        sections=(("player", 1), ("hand", 1)), actions=actions_b,
+    )
+    after_b = native_decision(
+        "rb2", [[4], [2]], coefficients=[1.25, 0.25],
+        sections=(("player", 1), ("hand", 1)), actions=actions_b,
+        previous=frame_b, pairs=((1, 1),),
+    )
+
+    item_a = model.prepare_decision(frame_a)
+    item_b = model.prepare_decision(frame_b)
+    step_a = native_step(frame_a, after_a, 1, prepared=item_a)
+    step_b = native_step(frame_b, after_b, 0, prepared=item_b)
+    private_a = CriticInputs(
+        "ra", CriticDrawOrder(np.array([4098, 0, 4099], np.uint32), np.array([0, 1, 0], np.uint32)),
+        None, None, None, None,
+    )
+    private_b = CriticInputs(
+        "rb", CriticDrawOrder(np.array([4097, 4099], np.uint32), np.array([1, 0], np.uint32)),
+        None, None, None, None,
+    )
+
+    # 1. Batched slab path under test.
+    root = model.prepare_root_batch((item_a, item_b), (1, 2)).bind(model.device)
+    assert root.uploaded is not None
+    states = model.decisions((item_a, item_b), root=root)
+    requests = (((step_a, step_b), (0, 1), (True, True), False),)
+    prepared = model.prepare_training_batch(requests, critic_inputs=(private_a, private_b))
+    assert prepared.transfer is not None
+    losses = model.training_batch_losses(requests, critic_inputs=(private_a, private_b), prepared=prepared)
+    assert losses.critic_logits is not None
+    critic_values = model.training_critic_values(requests, critic_inputs=(private_a, private_b))
+    shared_grad, = torch.autograd.grad(losses.log_probs.sum(), model.entities.embedding.weight)
+
+    # 2. Independent per-sample reference path with native slab packing disabled
+    #    (never calls training_critic_values or batched training_batch_losses).
+    monkeypatch.setattr(native_slab, "pack", lambda *args, **kwargs: None)
+    ref_state_a = model.decisions((item_a,))[0]
+    ref_state_b = model.decisions((item_b,))[0]
+    ref_log_probs = torch.stack((
+        ref_state_a.root_log_probs[step_a.command_ordinal],
+        ref_state_b.root_log_probs[step_b.command_ordinal],
+    ))
+    ref_grad, = torch.autograd.grad(ref_log_probs.sum(), model.entities.embedding.weight)
+
+    def _independent_critic(state_tokens: torch.Tensor, priv: CriticInputs) -> torch.Tensor:
+        layout = model.critic.plan_batch((0, state_tokens.shape[0]), (priv,))
+        batch = layout.bind(model.device, None)
+        return model.critic.forward_prepared(batch, state_tokens, None, None, model.entities.embedding)[0]
+
+    with torch.no_grad():
+        ref_critic_values = torch.stack((
+            _independent_critic(ref_state_a.context_tokens, private_a),
+            _independent_critic(ref_state_b.context_tokens, private_b),
+        ))
+
+    # Sanity-check input asymmetry and distinct critic columns so swaps/shifts cannot mask errors.
+    assert not torch.allclose(ref_critic_values[0], ref_critic_values[1], atol=1e-4)
+    assert not torch.allclose(ref_critic_values[:, 0], ref_critic_values[:, 1], atol=1e-4)
+    assert not torch.allclose(ref_critic_values[:, 1], ref_critic_values[:, 2], atol=1e-4)
+    assert torch.any(ref_grad[2] != 0).item()
+
+    torch.testing.assert_close(states[0].root_log_probs, ref_state_a.root_log_probs)
+    torch.testing.assert_close(states[1].root_log_probs, ref_state_b.root_log_probs)
+    torch.testing.assert_close(losses.log_probs, ref_log_probs)
+    torch.testing.assert_close(losses.critic_logits, ref_critic_values)
+    torch.testing.assert_close(critic_values, ref_critic_values)
+    torch.testing.assert_close(shared_grad, ref_grad)

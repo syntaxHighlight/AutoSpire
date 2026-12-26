@@ -57,33 +57,115 @@ def test_swiglu_config_preserves_full_row_tiles_across_architectures(
     assert triton_cuda._swiglu_config(1536, backward=True) == (1, 512, 4)
 
 
-@_CUDA
-@pytest.mark.parametrize("cap", [0., 0.2, 4.])
-def test_cuda_pcgrad_projection_and_stats_match_unfused(monkeypatch: pytest.MonkeyPatch, cap: float) -> None:
+_PCGRAD_DEVICES = ["cpu", pytest.param("cuda", marks=_CUDA)]
+
+
+def _analytic_pcgrad_fp64(
+    cap: float | None,
+    policy: torch.Tensor | None,
+    auxiliary: torch.Tensor | None,
+    critic: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """Independent closed-form FP64 reference for asymmetric PCGrad + trunk sum."""
+    ref_tensor = policy if policy is not None else (auxiliary if auxiliary is not None else critic)
+    assert ref_tensor is not None
+    pol = torch.zeros_like(ref_tensor, dtype=torch.float64) if policy is None else policy.double()
+    out = pol.clone()
+    report: torch.Tensor | None = None
+    if auxiliary is not None:
+        diff = auxiliary.double()
+        if cap is None:
+            out = out + diff
+        else:
+            pol_norm = float(torch.linalg.vector_norm(pol).item())
+            diff_norm = float(torch.linalg.vector_norm(diff).item())
+            dot = float((diff * pol).sum().item())
+            has_pol = pol_norm > 1e-8
+            has_both = has_pol and diff_norm > 1e-8
+            conflict = has_pol and dot < 0.0
+            if conflict:
+                proj = diff - (dot / (pol_norm * pol_norm)) * pol
+                roundoff = (2.0 * torch.finfo(torch.float32).eps) * diff.abs()
+                resolved = bool((proj.abs() > roundoff).any().item())
+            else:
+                proj = diff
+                resolved = True
+            proj_norm = float(torch.linalg.vector_norm(proj).item())
+            if has_pol and (not conflict or resolved):
+                scale = min(1.0, (cap * pol_norm) / (proj_norm if proj_norm > 0.0 else 1.0))
+            else:
+                scale = 0.0
+            eff = proj * scale
+            eff_norm = float(torch.linalg.vector_norm(eff).item())
+            out = pol + eff
+            report = torch.tensor(
+                [
+                    dot / (pol_norm * diff_norm) if has_both else 0.0,
+                    1.0 if (has_both and conflict) else 0.0,
+                    diff_norm / pol_norm if has_both else 0.0,
+                    eff_norm / pol_norm if has_both else 0.0,
+                    1.0 if has_both else 0.0,
+                ],
+                dtype=torch.float32,
+                device=ref_tensor.device,
+            )
+    if critic is not None:
+        out = out + critic.double()
+    return out, report
+
+
+@pytest.mark.parametrize("device", _PCGRAD_DEVICES)
+@pytest.mark.parametrize("scenario", ["orthogonal", "positive", "conflicting", "multi_block_conflicting"])
+@pytest.mark.parametrize("cap", [0.0, 0.2, 4.0])
+def test_pcgrad_projection_and_stats_match_analytic_expectation(
+    device: str, scenario: str, cap: float,
+) -> None:
     torch.manual_seed(197)
-    policy = torch.randn(67, 2897, device="cuda").T
-    auxiliary = torch.randn_like(policy) - policy
+    if scenario == "orthogonal":
+        # Disjoint support across blocks -> dot == 0 exactly.
+        policy = torch.zeros(4096, device=device)
+        auxiliary = torch.zeros(4096, device=device)
+        policy[:1024] = torch.randn(1024, device=device)
+        auxiliary[2048:3072] = torch.randn(1024, device=device)
+    elif scenario == "positive":
+        policy = torch.randn(1024, device=device)
+        auxiliary = 0.5 * policy + torch.randn(1024, device=device) * 0.1
+    elif scenario == "conflicting":
+        # Closed-form 2D conflict: pol = (3, 4), aux = (-5, 0) -> dot = -15, proj = (-16/5, 12/5).
+        policy = torch.tensor([3.0, 4.0], device=device)
+        auxiliary = torch.tensor([-5.0, 0.0], device=device)
+    else:
+        policy = torch.randn(67, 2897, device=device).T
+        auxiliary = torch.randn_like(policy) - policy
 
-    def backward(fused: bool) -> tuple[torch.Tensor, torch.Tensor]:
-        monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1" if fused else "0")
-        stats: list[torch.Tensor] = []
-        output = torch.zeros_like(policy, requires_grad=True)
-        branches = _PCGradSplit.apply(output, cap, stats)
-        torch.autograd.backward(branches[:2], (policy, auxiliary))
-        assert output.grad is not None
-        assert len(stats) == 1
-        return output.grad, stats[0]
+    stats: list[torch.Tensor] = []
+    output = torch.zeros_like(policy, requires_grad=True)
+    branches = _PCGradSplit.apply(output, cap, stats)
+    torch.autograd.backward(branches[:2], (policy, auxiliary))
+    assert output.grad is not None and len(stats) == 1
 
-    reference = backward(False)
-    actual = backward(True)
-    torch.testing.assert_close(actual, reference, rtol=1e-5, atol=2e-6)
+    expected_grad, expected_stats = _analytic_pcgrad_fp64(cap, policy, auxiliary)
+    assert expected_stats is not None
+    torch.testing.assert_close(output.grad, expected_grad.to(policy.dtype), rtol=1e-5, atol=2e-6)
+    torch.testing.assert_close(stats[0], expected_stats, rtol=1e-5, atol=2e-6)
+
+    if cap == 0.0:
+        torch.testing.assert_close(output.grad, policy, rtol=0.0, atol=0.0)
+        assert stats[0][3].item() == 0.0
+    elif scenario == "conflicting":
+        # Projected auxiliary contribution must be orthogonal to policy gradient.
+        eff = output.grad.double() - policy.double()
+        assert abs(float((eff * policy.double()).sum().item())) < 1e-5
+        assert stats[0][1].item() == 1.0
+    elif scenario == "orthogonal":
+        assert stats[0][0].item() == pytest.approx(0.0, abs=1e-6)
+        assert stats[0][1].item() == 0.0
 
 
-@_CUDA
-def test_cuda_pcgrad_projects_antiparallel_gradients_across_scales(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
-    scales = torch.tensor([1.e-8, 1.e-7, 1., 1.e3], device="cuda")[:, None]
-    policy = scales * torch.tensor([[3., 4.]], device="cuda")
+@pytest.mark.parametrize("device", _PCGRAD_DEVICES)
+def test_pcgrad_projects_antiparallel_gradients_across_scales(device: str) -> None:
+    scales = torch.tensor([1.e-8, 1.e-7, 1., 1.e3], device=device)[:, None]
+    policy = scales * torch.tensor([[3., 4.]], device=device)
     grads: list[torch.Tensor] = []
     stats: list[torch.Tensor] = []
     for pol in policy:
@@ -94,19 +176,18 @@ def test_cuda_pcgrad_projects_antiparallel_gradients_across_scales(monkeypatch: 
         grads.append(output.grad)
 
     torch.testing.assert_close(torch.stack(grads) / scales, policy / scales, rtol=1e-6, atol=1e-6)
-    expected = torch.tensor([-1., 1., 1., 0., 1.], device="cuda")
+    expected = torch.tensor([-1., 1., 1., 0., 1.], device=device)
     torch.testing.assert_close(torch.stack(stats), expected.expand(4, -1), rtol=1e-6, atol=1e-6)
 
 
-@_CUDA
-def test_cuda_pcgrad_unequal_scales_preserve_resolvable_orthogonal_directions(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1")
-    # Use multiple tiles, including a small orthogonal component on a separate tile.
-    policy = torch.zeros(6, 4096, device="cuda")
-    policy[:, 0] = torch.tensor([3e-7, 1e-7, 3e-7, 3e-7, 1.5e-8, 1.5e-8], device="cuda")
+@pytest.mark.parametrize("device", _PCGRAD_DEVICES)
+def test_pcgrad_unequal_scales_preserve_resolvable_orthogonal_directions(device: str) -> None:
+    # Use multiple blocks, including a small orthogonal component on a distant block.
+    policy = torch.zeros(6, 4096, device=device)
+    policy[:, 0] = torch.tensor([3e-7, 1e-7, 3e-7, 3e-7, 1.5e-8, 1.5e-8], device=device)
     successor = torch.zeros_like(policy)
-    successor[:, 0] = torch.tensor([-1.5, -0.3, -1.5, -1.5, -1e-8, 1e-8], device="cuda")
-    successor[2:4, -1] = torch.tensor([3e-8, 1.5e-6], device="cuda")
+    successor[:, 0] = torch.tensor([-1.5, -0.3, -1.5, -1.5, -1e-8, 1e-8], device=device)
+    successor[2:4, -1] = torch.tensor([3e-8, 1.5e-6], device=device)
     grads: list[torch.Tensor] = []
     stats: list[torch.Tensor] = []
     for pol, succ in zip(policy, successor, strict=True):
@@ -117,14 +198,14 @@ def test_cuda_pcgrad_unequal_scales_preserve_resolvable_orthogonal_directions(mo
         grads.append(output.grad)
 
     expected = policy.clone()
-    expected[2:4, -1] = torch.tensor([3e-8, 6e-8], device="cuda")
+    expected[2:4, -1] = torch.tensor([3e-8, 6e-8], device=device)
     expected[5, 0] *= 1.2
     torch.testing.assert_close(torch.stack(grads), expected, rtol=1e-6, atol=0.)
-    torch.testing.assert_close(torch.stack(stats)[:, 3], torch.tensor([0., 0., 0.1, 0.2, 0., 0.], device="cuda"),
+    torch.testing.assert_close(torch.stack(stats)[:, 3], torch.tensor([0., 0., 0.1, 0.2, 0., 0.], device=device),
                                rtol=1e-6, atol=0.)
 
 
-@_CUDA
+@pytest.mark.parametrize("device", _PCGRAD_DEVICES)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("has_policy,has_successor,cap", [
     (True, True, 0.2),
@@ -132,37 +213,42 @@ def test_cuda_pcgrad_unequal_scales_preserve_resolvable_orthogonal_directions(mo
     (True, False, 0.2),
     (False, False, None),
 ])
-def test_cuda_pcgrad_critic_reductions_and_trunk_sum(
-    monkeypatch: pytest.MonkeyPatch, dtype: torch.dtype,
+def test_pcgrad_critic_reductions_and_trunk_sum_match_analytic(
+    monkeypatch: pytest.MonkeyPatch, device: str, dtype: torch.dtype,
     has_policy: bool, has_successor: bool, cap: float | None,
 ) -> None:
     torch.manual_seed(720)
-    policy = torch.randn(67, 1029, device="cuda").T.to(dtype)
+    policy = torch.randn(67, 1029, device=device).T.to(dtype)
     auxiliary = torch.randn_like(policy) - policy
     critic = torch.randn_like(policy) + policy * 0.5
     active = (has_policy, has_successor, True)
 
-    def backward(fused: bool) -> tuple[torch.Tensor, list[torch.Tensor]]:
-        monkeypatch.setenv("AUTOSPIRE_CUDA_TRITON_KERNELS", "1" if fused else "0")
-        output = torch.zeros_like(policy, dtype=dtype if fused else torch.float32, requires_grad=True)
-        stats: list[torch.Tensor] = []
-        branches = _PCGradSplit.apply(output, cap, stats)
-        if fused:
-            monkeypatch.setattr("kernels.torch_device.copy_from_host_", lambda *_: pytest.fail("PCGrad uploaded in backward"))
-        grads = (policy, auxiliary, critic)
-        torch.autograd.backward(
-            [branch for branch, used in zip(branches, active, strict=True) if used],
-            [grad.to(output.dtype) for grad, used in zip(grads, active, strict=True) if used],
-        )
-        assert output.grad is not None
-        return output.grad, stats
+    output = torch.zeros_like(policy, dtype=dtype, requires_grad=True)
+    stats: list[torch.Tensor] = []
+    branches = _PCGradSplit.apply(output, cap, stats)
+    if device == "cuda":
+        monkeypatch.setattr("kernels.torch_device.copy_from_host_", lambda *_: pytest.fail("PCGrad uploaded in backward"))
+    grads = (policy, auxiliary, critic)
+    torch.autograd.backward(
+        [branch for branch, used in zip(branches, active, strict=True) if used],
+        [grad for grad, used in zip(grads, active, strict=True) if used],
+    )
+    assert output.grad is not None
 
-    # The reference receives the same rounded input gradients, but rounds the
-    # result only after projection and addition of the scaled Critic gradient.
-    expected, reports = backward(False)
-    actual, stats = backward(True)
-    torch.testing.assert_close(actual, expected.to(dtype))
-    torch.testing.assert_close(stats, reports, rtol=1e-5, atol=2e-6)
+    # The analytic FP64 reference receives the exact same rounded input gradients
+    # and rounds only after projection and addition of the scaled Critic gradient.
+    expected_grad, expected_report = _analytic_pcgrad_fp64(
+        cap,
+        policy if has_policy else None,
+        auxiliary if has_successor else None,
+        critic,
+    )
+    torch.testing.assert_close(output.grad, expected_grad.to(dtype))
+    if expected_report is None:
+        assert stats == []
+    else:
+        assert len(stats) == 1
+        torch.testing.assert_close(stats[0], expected_report, rtol=1e-5, atol=2e-6)
 
 
 @_CUDA

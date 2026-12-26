@@ -5,7 +5,7 @@ status: accepted
 deciders: [项目维护者]
 ---
 
-# 无状态纯马尔可夫配方策略、声明式场景可见域与独立薄后继块
+# 无状态纯马尔可夫配方策略、Rust SSOT 场景策略与独立薄后继块
 
 ## 状态
 
@@ -18,7 +18,7 @@ deciders: [项目维护者]
 ## 决定
 
 1. **无状态纯马尔可夫公开表示**：将跨房间的确定性公开运行状态（生命、金币、遗物状态、全幕静态地图反向 DP 摘要 `map_summary` 与多选上下文等）直接作为每步观察特征发布。策略与 Critic 均基于当前步公开/特权状态直接前向，彻底消除跨步递归状态维护与在线/离线时序偏移。
-2. **声明式 `sceneVisibility` 与冷态牌堆池化**：由 Rust Schema SSOT（[`spire_native`](../../vendor/spire-sim/spire_native/src/training/)）与模型配置中的 `sceneVisibility` 统一声明战斗/非战斗隐藏区块与冷池分组。战斗中将 `draw_pile`/`discard_pile`/`exhaust_pile` 经 1 层 Cross-Attention 池化为每堆 2 个固定摘要槽，非战斗将 `run_memory` 折入 4 个冷池槽；任何被当前合法动作操作数引用的实体自动提升为 `hot` token 保留精确行地址。
+2. **Rust SSOT 场景策略与冷态牌堆池化**：由 Rust Schema SSOT（[`spire_native`](../../vendor/spire-sim/spire_native/src/training/) 中的 `scene_policy`）统一声明战斗/非战斗隐藏区块与冷池分组，模型配置通过 `noncombatMapDepth`（默认 `5`）控制非战斗地图前瞻深度（历史 `sceneVisibility` 模型键已废除）。战斗中将 `draw_pile`/`discard_pile`/`exhaust_pile` 经 1 层 Cross-Attention 池化为每堆 4 个固定摘要槽（`cold_pool_slots = 4`），非战斗将 `run_memory` 折入 4 个冷池槽；任何被当前合法动作操作数引用的实体自动提升为 `hot` token 保留精确行地址。
 3. **1 层叶子折叠 + 交互动作头 + 角色 MoE**：对 `effect`、`intent`、`parameter`、`previous_intent` 与 `target_damage` 做 1 层度归一化叶子折叠并辅以有向分类型关系绑定；主干采用 Pre-RMSNorm + SwiGLU 与后段角色 MoE；动作头读取主干归一化输出 `H` 与单槽 `scene_summary`，经 2 层 SwiGLU 与零初始化残差 `CrossActionAttention` 评分，采样采用 FP64 CDF。
 4. **独立薄后继块与主干出口非对称 PCGrad**：通过 `sceneLayers`（如 `"[A-L] | M"`）将主干与独立 1 层薄后继块隔离，后继目标采用 EMA 场景编码器的逐行单位 RMS 归一化输出；在主干出口对后继梯度相对策略梯度施加非对称 PCGrad 与相对范数截断（`differenceGradCap = 0.2`）。
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,88 @@ from autospire.representation.scene_schema import (
 )
 from autospire.rollouts.native_round import _UniformActor
 from autospire.rollouts.recipe_collection import RecipeCollector, recipe_vocabulary
+
+
+@dataclass(frozen=True, slots=True)
+class _ObservedFrame:
+    has_combat: bool
+    map_summary_count: int
+    map_summary_retained: bool
+    deck_count: int | None
+    token_count: int
+    cold_group_count: int
+
+
+def _collect_opening_observations(
+    output_dir: Path,
+    *,
+    decision_budget: int = 25,
+    overrides: dict[str, object] | None = None,
+) -> tuple[_ObservedFrame, ...]:
+    from autospire.engine.rollout import BorrowedFrame
+
+    async def _run() -> tuple[_ObservedFrame, ...]:
+        async with RecipeCollector(
+            EngineOptions(fork=Path("vendor/spire-sim")),
+            concurrency=1,
+            vocab_overrides=overrides,
+        ) as collector:
+            catalog = await collector.load_catalog()
+            vocabulary = recipe_vocabulary(catalog)
+            frames: list[_ObservedFrame] = []
+
+            class _InspectActor(_UniformActor):
+                def drive_native_rollout(self, engine, *, on_ended, **kwargs):
+                    del kwargs
+                    while True:
+                        batch, ended, done = engine.take_batch(1, 1, 1 << 30, 0)
+                        if ended:
+                            on_ended(ended)
+                        if batch is None:
+                            if done:
+                                break
+                            continue
+                        for item in batch.to_eager_inputs():
+                            decision = BorrowedFrame(item[7]).decision(f"obs:{item[0]}:{item[5]}")
+                            layout = scene_layout(decision)
+                            sec_map = {name: count for name, count in decision.sections}
+                            map_summary_count = sec_map.get("map_summary", 0)
+                            map_summary_retained = False
+                            if map_summary_count > 0:
+                                start = sum(
+                                    count
+                                    for name, count in decision.sections[
+                                        : [n for n, _ in decision.sections].index("map_summary")
+                                    ]
+                                )
+                                map_summary_retained = layout.row_position(start) >= 0
+                            frames.append(_ObservedFrame(
+                                has_combat="combat" in sec_map,
+                                map_summary_count=map_summary_count,
+                                map_summary_retained=map_summary_retained,
+                                deck_count=sec_map.get("deck"),
+                                token_count=layout.token_count,
+                                cold_group_count=len(layout.cold_groups),
+                            ))
+                        slots = batch.slots
+                        engine.submit_batch(slots, [0] * len(slots), [0.0] * len(slots), None)
+
+            await collector.collect_recipes(
+                [(output_dir, RunTarget("Ironclad", 0))],
+                ["20261220"],
+                vocabulary=vocabulary,
+                decision_budget=decision_budget,
+                policy_id="scene-schema-test",
+                choose=_InspectActor(1),  # type: ignore[arg-type]
+            )
+            return tuple(frames)
+
+    return asyncio.run(_run())
+
+
+@pytest.fixture(scope="module")
+def default_opening_observations(tmp_path_factory: pytest.TempPathFactory) -> tuple[_ObservedFrame, ...]:
+    return _collect_opening_observations(tmp_path_factory.mktemp("scene_schema") / "default", decision_budget=25)
 
 
 def test_default_scene_schema_exported_from_rust_ssot() -> None:
@@ -72,54 +155,13 @@ def test_rust_training_install_rejects_unknown_and_missing_scene_policy_fields()
         )
 
 
-def test_rust_scene_layout_retains_map_summary_on_real_frames(tmp_path: Path) -> None:
-    async def _run() -> None:
-        async with RecipeCollector(EngineOptions(fork=Path("vendor/spire-sim")), concurrency=1) as collector:
-            catalog = await collector.load_catalog()
-            vocabulary = recipe_vocabulary(catalog)
-            checked = 0
-
-            class _ParityActor(_UniformActor):
-                def drive_native_rollout(self, engine, *, on_ended, **kwargs):
-                    from autospire.engine.rollout import BorrowedFrame
-
-                    del kwargs
-                    while True:
-                        batch, ended, done = engine.take_batch(1, 1, 1 << 30, 0)
-                        if ended:
-                            on_ended(ended)
-                        if batch is None:
-                            if done:
-                                break
-                            continue
-                        nonlocal checked
-                        for item in batch.to_eager_inputs():
-                            decision = BorrowedFrame(item[7]).decision(f"parity:{item[0]}:{item[5]}")
-                            rust_layout = scene_layout(decision)
-                            sec_map = {name: count for name, count in decision.sections}
-                            assert sec_map.get("map_summary") == 1
-                            start = sum(
-                                count
-                                for name, count in decision.sections[
-                                    : [n for n, _ in decision.sections].index("map_summary")
-                                ]
-                            )
-                            assert rust_layout.row_position(start) >= 0
-                            checked += 1
-                        slots = batch.slots
-                        engine.submit_batch(slots, [0] * len(slots), [0.0] * len(slots), None)
-
-            await collector.collect_recipes(
-                [(tmp_path / "parity", RunTarget("Ironclad", 0))],
-                ["20261220"],
-                vocabulary=vocabulary,
-                decision_budget=25,
-                policy_id="parity-test",
-                choose=_ParityActor(1),  # type: ignore[arg-type]
-            )
-            assert checked >= 10
-
-    asyncio.run(_run())
+def test_rust_scene_layout_retains_map_summary_on_real_frames(
+    default_opening_observations: tuple[_ObservedFrame, ...],
+) -> None:
+    assert len(default_opening_observations) >= 10
+    for frame in default_opening_observations:
+        assert frame.map_summary_count == 1
+        assert frame.map_summary_retained
 
 
 def test_scene_schema_cold_pool_policy_and_relics_hot() -> None:
@@ -137,107 +179,40 @@ def test_scene_schema_cold_pool_policy_and_relics_hot() -> None:
     assert len(policy["count_fold_sections"]) == 4
 
 
-def test_count_folding_reduces_opening_ironclad_deck_to_three_unique_cards(tmp_path: Path) -> None:
-    async def _run() -> None:
-        async with RecipeCollector(EngineOptions(fork=Path("vendor/spire-sim")), concurrency=1) as collector:
-            catalog = await collector.load_catalog()
-            vocabulary = recipe_vocabulary(catalog)
-            deck_counts: list[int] = []
-
-            class _FoldActor(_UniformActor):
-                def drive_native_rollout(self, engine, *, on_ended, **kwargs):
-                    from autospire.engine.rollout import BorrowedFrame
-
-                    del kwargs
-                    while True:
-                        batch, ended, done = engine.take_batch(1, 1, 1 << 30, 0)
-                        if ended:
-                            on_ended(ended)
-                        if batch is None:
-                            if done:
-                                break
-                            continue
-                        for item in batch.to_eager_inputs():
-                            decision = BorrowedFrame(item[7]).decision(f"fold:{item[0]}:{item[5]}")
-                            sec_map = {name: count for name, count in decision.sections}
-                            if "combat" not in sec_map and "deck" in sec_map:
-                                deck_counts.append(sec_map["deck"])
-                        slots = batch.slots
-                        engine.submit_batch(slots, [0] * len(slots), [0.0] * len(slots), None)
-
-            await collector.collect_recipes(
-                [(tmp_path / "fold-check", RunTarget("Ironclad", 0))],
-                ["20261220"],
-                vocabulary=vocabulary,
-                decision_budget=5,
-                policy_id="fold-test",
-                choose=_FoldActor(1),  # type: ignore[arg-type]
-            )
-            assert deck_counts and deck_counts[0] == 3
-
-    asyncio.run(_run())
+def test_count_folding_reduces_opening_ironclad_deck_to_three_unique_cards(
+    default_opening_observations: tuple[_ObservedFrame, ...],
+) -> None:
+    deck_counts = [
+        frame.deck_count
+        for frame in default_opening_observations
+        if not frame.has_combat and frame.deck_count is not None
+    ]
+    assert deck_counts and deck_counts[0] == 3
 
 
-def test_scene_visibility_override_flows_into_rust_scene_policy(tmp_path: Path) -> None:
-    from autospire.engine.rollout import BorrowedFrame
-
-    async def _collect_first_noncombat_layout(name: str, overrides: dict[str, object] | None) -> tuple[int, int]:
-        async with RecipeCollector(
-            EngineOptions(fork=Path("vendor/spire-sim")),
-            concurrency=1,
-            vocab_overrides=overrides,
-        ) as collector:
-            catalog = await collector.load_catalog()
-            vocabulary = recipe_vocabulary(catalog)
-            observed: list[tuple[int, int]] = []
-
-            class _InspectActor(_UniformActor):
-                def drive_native_rollout(self, engine, *, on_ended, **kwargs):
-                    del kwargs
-                    while True:
-                        batch, ended, done = engine.take_batch(1, 1, 1 << 30, 0)
-                        if ended:
-                            on_ended(ended)
-                        if batch is None:
-                            if done:
-                                break
-                            continue
-                        for item in batch.to_eager_inputs():
-                            frame = BorrowedFrame(item[7])
-                            decision = frame.decision(f"vis:{item[0]}:{item[5]}")
-                            sec_map = {name: count for name, count in decision.sections}
-                            if "combat" not in sec_map and not observed:
-                                layout = scene_layout(decision)
-                                observed.append((layout.token_count, len(layout.cold_groups)))
-                        slots = batch.slots
-                        engine.submit_batch(slots, [0] * len(slots), [0.0] * len(slots), None)
-
-            await collector.collect_recipes(
-                [(tmp_path / name, RunTarget("Ironclad", 0))],
-                ["20261220"],
-                vocabulary=vocabulary,
-                decision_budget=5,
-                policy_id="vis-test",
-                choose=_InspectActor(1),  # type: ignore[arg-type]
-            )
-            assert observed
-            return observed[0]
-
-    default_tokens, default_cold = asyncio.run(_collect_first_noncombat_layout("default", None))
+def test_scene_visibility_override_flows_into_rust_scene_policy(
+    tmp_path: Path,
+    default_opening_observations: tuple[_ObservedFrame, ...],
+) -> None:
+    first_default = next(frame for frame in default_opening_observations if not frame.has_combat)
+    default_tokens, default_cold = first_default.token_count, first_default.cold_group_count
     # Default folds non-combat run_memory into cold_groups.
     assert default_cold >= 1
 
+    def _first_noncombat(name: str, overrides: dict[str, object]) -> tuple[int, int]:
+        frames = _collect_opening_observations(tmp_path / name, decision_budget=5, overrides=overrides)
+        first = next(frame for frame in frames if not frame.has_combat)
+        return first.token_count, first.cold_group_count
+
     # Overriding noncombat_cold_sections=[] unfolds run_memory back into hot tokens.
-    override_payload = {"noncombat_cold_sections": []}
-    hot_tokens, hot_cold = asyncio.run(_collect_first_noncombat_layout("hot", {"scene_policy": override_payload}))
+    hot_tokens, hot_cold = _first_noncombat("hot", {"scene_policy": {"noncombat_cold_sections": []}})
     assert hot_cold == 0
     assert hot_tokens > default_tokens
 
     # Overriding noncombat_hidden_sections=["run_memory"] hides run_memory completely (0 cold, fewer tokens).
-    hidden_tokens, hidden_cold = asyncio.run(
-        _collect_first_noncombat_layout(
-            "hidden", {"scene_policy": {"noncombat_hidden_sections": ["run_memory"], "noncombat_cold_sections": []}},
-        )
+    hidden_tokens, hidden_cold = _first_noncombat(
+        "hidden",
+        {"scene_policy": {"noncombat_hidden_sections": ["run_memory"], "noncombat_cold_sections": []}},
     )
     assert hidden_cold == 0
     assert hidden_tokens < hot_tokens

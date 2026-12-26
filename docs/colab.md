@@ -79,7 +79,7 @@ uv run --no-default-groups autospire resume R1 --gpu L4 --storage s3://autospire
 uv run --no-default-groups autospire dashboard --open
 
 # 标准基准参数直接传给 autospire bench，摘要归档到 Drive 或 R2 的 bench/<输出名>/
-uv run --no-default-groups autospire --gpu L4 bench online trial-01 --rounds 10 --fixed-openings --gpu-telemetry
+uv run --no-default-groups autospire bench online trial-01 --rounds 10 --fixed-openings --gpu-telemetry --gpu L4
 ```
 
 在线基准、冻结策略基准和时间线诊断都按输出目录名归档。每次使用新名称，已有同名归档时会在测量前退出。归档包含配置、测量结果、事件以及按需生成的 GPU 摘要和性能分析表。权重和逐轮原始数据留在执行机。
@@ -88,10 +88,10 @@ uv run --no-default-groups autospire --gpu L4 bench online trial-01 --rounds 10 
 
 ```sh
 # 轮询申请并在基准结束后保留会话
-uv run --no-default-groups autospire --gpu G4,A100 --keep-session bench online trial-02 --rounds 10 --fixed-openings --gpu-telemetry
+uv run --no-default-groups autospire bench online trial-02 --rounds 10 --fixed-openings --gpu-telemetry --gpu G4,A100 --keep-session
 
 # 使用终端打印的会话名继续复用，用完后手动释放
-uv run --no-default-groups autospire --session <会话名> train R1
+uv run --no-default-groups autospire train R1 --session <会话名>
 colab stop -s <会话名>
 ```
 
@@ -100,7 +100,7 @@ colab stop -s <会话名>
 ```sh
 colab new -s lab --gpu L4
 colab drivemount -s lab /content/drive
-uv run --no-default-groups autospire --session lab bench online trial-02 --rounds 10
+uv run --no-default-groups autospire bench online trial-02 --rounds 10 --session lab
 colab download -s lab /content/autospire/trial-02/benchmark.json ./trial-02.json
 colab stop -s lab
 ```

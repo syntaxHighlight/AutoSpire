@@ -18,6 +18,12 @@ dotnet tools/sts2-bridge/src/Sts2Bridge.Headless/bin/Release/net9.0/Sts2Bridge.H
 ## Live Spectating
 
 ```bash
-uv run python -m autospire.cli play <experiment> --storage s3://autospire --port 8765
-# Open http://127.0.0.1:8765/ in a browser for Top-K probabilities, Critic value, Pause & Single-Step.
+uv run autospire play <experiment> --storage s3://autospire --port 8765
+# Open http://127.0.0.1:8765/ in a browser for Top-K probabilities, Pause, and Single-Step control.
 ```
+
+### Live Contract & Phase Coverage
+
+- **Sampling-only inference**: `autospire play` loads only the sampling policy (`SamplingPolicy`) without privileged Critic inputs; the spectator UI displays `—` when Critic value is unavailable.
+- **Game-thread scheduling & single-step protocol**: `Sts2Bridge.LiveMod` binds to interactive game-thread events and enforces a single-use step permit token (verifying run/frame/candidate identity after HTTP round-trip; failed executions return the token).
+- **Supported vs. paused phases**: Actionable candidates are exported for `combat`, `event`, and `map` phases. Unsupported phases (`rewards`, `shop`, `rest_site`, `treasure`, `card_select`) and transient states (`room_transition`, `action_executing`, `enemy_turn`, `combat_ending`) explicitly pause with a `pause_reason` rather than emitting invalid map moves.
