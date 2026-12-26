@@ -293,6 +293,18 @@ impl Frame {
         StaticRows::assign(&mut self.map, charge);
     }
 
+    fn emit_combat_marker(
+        &mut self,
+        v: &Vocabulary,
+        records: &mut Vec<Record<'_>>,
+    ) -> Result<(), String> {
+        static COMBAT: TypedEntity = TypedEntity::Combat;
+        let marker = self.count();
+        self.rows.push_kind(v, "combat")?;
+        records.push(Record::Typed(&COMBAT));
+        self.section(v, "combat", marker)
+    }
+
     fn count(&self) -> u32 {
         (self.rows.offsets.len() - 1) as u32
     }
@@ -1240,11 +1252,7 @@ pub(super) fn encode_after(
             }
             out.in_combat = split.in_combat;
             if out.in_combat {
-                static COMBAT: TypedEntity = TypedEntity::Combat;
-                let marker = out.count();
-                out.rows.push_kind(v, "combat")?;
-                records.push(Record::Typed(&COMBAT));
-                out.section(v, "combat", marker)?;
+                out.emit_combat_marker(v, &mut records)?;
             }
         }
     }
@@ -1335,6 +1343,562 @@ pub(super) fn encode_after(
     out.critic = critic_rows(v, split, enemies, refs.map)?;
     out.deck = deck;
     out.map = map;
+    Ok(out)
+}
+
+/// Encode a canonical public state JSON payload (from `tools/sts2-bridge`) using the exact same
+/// section layout, combat marker, count folding, effect attachment, and strict candidate/reference
+/// resolution as training frames (`encode_after`).
+pub(crate) fn encode_public_json(payload_json: &str, v: &Vocabulary) -> Result<Frame, String> {
+    let root: Value = serde_json::from_str(payload_json)
+        .map_err(|e| format!("Invalid public state JSON: {e}"))?;
+    let obj = root
+        .as_object()
+        .ok_or_else(|| "Public state payload must be a JSON object".to_string())?;
+
+    let terminal = obj
+        .get("terminal")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let victory = obj.get("victory").and_then(Value::as_bool);
+    let raw_candidates = match obj.get("candidates") {
+        None | Some(Value::Null) => &[][..],
+        Some(Value::Array(arr)) => arr.as_slice(),
+        Some(_) => return Err("Public state 'candidates' must be a JSON array".into()),
+    };
+
+    let mut out = Frame {
+        player_hp_fraction: -1.0,
+        ..Frame::default()
+    };
+    if terminal || victory.is_some() {
+        if !raw_candidates.is_empty() {
+            return Err("Terminal with legal candidates".into());
+        }
+        out.outcome = if victory == Some(true) { 1 } else { 2 };
+        return Ok(out);
+    }
+    if raw_candidates.is_empty() {
+        return Err("Empty legal domain at a decision".into());
+    }
+
+    // Parse candidates strictly (canonical uppercase verbs and canonical source_ref/target_ref).
+    let mut candidates: Vec<(Candidate, Option<(i64, i64)>)> =
+        Vec::with_capacity(raw_candidates.len());
+    for (idx, cand) in raw_candidates.iter().enumerate() {
+        let cm = cand
+            .as_object()
+            .ok_or_else(|| format!("Candidate {idx}: must be a JSON object"))?;
+        let verb = cm
+            .get("kind")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("Candidate {idx}: missing string 'kind'"))?;
+        let source = match cm.get("source_ref") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            Some(_) => return Err(format!("Candidate {idx}: invalid 'source_ref'")),
+        };
+        let target = match cm.get("target_ref") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            Some(_) => return Err(format!("Candidate {idx}: invalid 'target_ref'")),
+        };
+        let previews = match cm.get("previews") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(arr)) => Some(arr.clone()),
+            Some(_) => return Err(format!("Candidate {idx}: invalid 'previews'")),
+        };
+        let coord = match cm.get("coord") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(arr)) if arr.len() == 2 => {
+                let c = arr[0]
+                    .as_i64()
+                    .ok_or_else(|| format!("Candidate {idx}: invalid coord[0]"))?;
+                let r = arr[1]
+                    .as_i64()
+                    .ok_or_else(|| format!("Candidate {idx}: invalid coord[1]"))?;
+                Some((c, r))
+            }
+            Some(_) => return Err(format!("Candidate {idx}: invalid 'coord'")),
+        };
+        candidates.push((
+            Candidate {
+                verb: verb.to_owned(),
+                slot: format!("cand:{idx}"),
+                source,
+                target,
+                previews,
+                hits: None,
+            },
+            coord,
+        ));
+    }
+
+    // Parse relations strictly into (src, dst, role, pos) tuples.
+    let mut parsed_relations: Vec<(&str, &str, &str, Option<i32>)> = Vec::new();
+    fn parse_rels<'a>(
+        raw: Option<&'a Value>,
+        field: &str,
+        dst_vec: &mut Vec<(&'a str, &'a str, &'a str, Option<i32>)>,
+    ) -> Result<(), String> {
+        let Some(val) = raw else { return Ok(()) };
+        if val.is_null() {
+            return Ok(());
+        }
+        let arr = val
+            .as_array()
+            .ok_or_else(|| format!("Public state '{field}' must be a JSON array"))?;
+        for (idx, item) in arr.iter().enumerate() {
+            let tuple = item
+                .as_array()
+                .ok_or_else(|| format!("{field}[{idx}] must be a JSON array"))?;
+            if tuple.len() < 3 || tuple.len() > 4 {
+                return Err(format!("{field}[{idx}] must have 3 or 4 elements"));
+            }
+            let src = tuple[0]
+                .as_str()
+                .ok_or_else(|| format!("{field}[{idx}][0] must be a string"))?;
+            let dst = tuple[1]
+                .as_str()
+                .ok_or_else(|| format!("{field}[{idx}][1] must be a string"))?;
+            let role = tuple[2]
+                .as_str()
+                .ok_or_else(|| format!("{field}[{idx}][2] must be a string"))?;
+            let pos = if tuple.len() == 4 && !tuple[3].is_null() {
+                let p = tuple[3]
+                    .as_i64()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or_else(|| format!("{field}[{idx}][3] must be an i32"))?;
+                Some(p)
+            } else {
+                None
+            };
+            dst_vec.push((src, dst, role, pos));
+        }
+        Ok(())
+    }
+    parse_rels(obj.get("relations"), "relations", &mut parsed_relations)?;
+    let map_obj = match obj.get("map") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(m)) => Some(m),
+        Some(_) => return Err("Public state 'map' must be a JSON object or null".into()),
+    };
+    if let Some(m) = map_obj {
+        parse_rels(m.get("relations"), "map.relations", &mut parsed_relations)?;
+    }
+
+    let selection_obj = match obj.get("selection") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(s)) => Some(s),
+        Some(_) => return Err("Public state 'selection' must be a JSON object or null".into()),
+    };
+
+    // Group entities preserving first-seen section order and native order within each section.
+    let mut groups: Vec<(&'static str, Vec<&Entity>)> = Vec::with_capacity(16);
+    let mut slot = [u8::MAX; 26];
+    let mut all_entities: Vec<&Entity> = Vec::new();
+
+    fn add_entity_to_groups<'a>(
+        groups: &mut Vec<(&'static str, Vec<&'a Entity>)>,
+        slot: &mut [u8; 26],
+        all: &mut Vec<&'a Entity>,
+        e: &'a Entity,
+        expected_section: Option<&str>,
+    ) -> Result<(), String> {
+        let name = section(e)?;
+        if let Some(expected) = expected_section {
+            if name != expected {
+                return Err(format!(
+                    "Entity in '{expected}' collection resolved to section '{name}'"
+                ));
+            }
+        }
+        let idx = section_index(name);
+        let pos = slot[idx];
+        if pos != u8::MAX {
+            groups[pos as usize].1.push(e);
+        } else {
+            slot[idx] = groups.len() as u8;
+            let mut items = Vec::with_capacity(8);
+            items.push(e);
+            groups.push((name, items));
+        }
+        all.push(e);
+        Ok(())
+    }
+
+    if let Some(val) = obj.get("entities") {
+        if !val.is_null() {
+            let arr = val
+                .as_array()
+                .ok_or("Public state 'entities' must be a JSON array")?;
+            for (idx, ent) in arr.iter().enumerate() {
+                let map = ent
+                    .as_object()
+                    .ok_or_else(|| format!("entities[{idx}] must be a JSON object"))?;
+                add_entity_to_groups(&mut groups, &mut slot, &mut all_entities, map, None)?;
+            }
+        }
+    }
+    if let Some(val) = obj.get("deck") {
+        if !val.is_null() {
+            let arr = val
+                .as_array()
+                .ok_or("Public state 'deck' must be a JSON array")?;
+            for (idx, card) in arr.iter().enumerate() {
+                let map = card
+                    .as_object()
+                    .ok_or_else(|| format!("deck[{idx}] must be a JSON object"))?;
+                add_entity_to_groups(&mut groups, &mut slot, &mut all_entities, map, Some("deck"))?;
+            }
+        }
+    }
+    if let Some(m) = map_obj {
+        if let Some(val) = m.get("entities") {
+            if !val.is_null() {
+                let arr = val
+                    .as_array()
+                    .ok_or("Public state 'map.entities' must be a JSON array")?;
+                for (idx, ent) in arr.iter().enumerate() {
+                    let map = ent
+                        .as_object()
+                        .ok_or_else(|| format!("map.entities[{idx}] must be a JSON object"))?;
+                    let sec = section(map)?;
+                    if sec != "map_nodes" && sec != "map_summary" {
+                        return Err(format!(
+                            "map.entities[{idx}] resolved to unexpected section '{sec}'"
+                        ));
+                    }
+                    add_entity_to_groups(&mut groups, &mut slot, &mut all_entities, map, None)?;
+                }
+            }
+        }
+    }
+
+    // Collect pinned refs for count folding (matching collect_pinned_refs).
+    let policy = v.scene_policy();
+    let mut pinned_refs = HashSet::<&str, super::SymbolHasher>::default();
+    if !policy.count_fold_sections.is_empty() {
+        for (c, _) in &candidates {
+            if let Some(s) = c.source.as_deref() {
+                pinned_refs.insert(s);
+            }
+            if let Some(t) = c.target.as_deref() {
+                pinned_refs.insert(t);
+            }
+            if let Some(previews) = &c.previews {
+                for p in previews {
+                    if let Some(targets) = p.get("target_refs").and_then(Value::as_array) {
+                        for t in targets {
+                            if let Some(s) = t.as_str() {
+                                pinned_refs.insert(s);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for &(src, dst, _, _) in &parsed_relations {
+            pinned_refs.insert(src);
+            pinned_refs.insert(dst);
+        }
+        if let Some(selected) = selection_obj
+            .and_then(|s| s.get("selected_refs"))
+            .and_then(Value::as_array)
+        {
+            for s in selected {
+                if let Some(name) = s.as_str() {
+                    pinned_refs.insert(name);
+                }
+            }
+        }
+        for e in &all_entities {
+            if let Some(owner) = e.get("owner_ref").and_then(Value::as_str) {
+                pinned_refs.insert(owner);
+            }
+            if let Some(previews) = e.get("public_previews").and_then(Value::as_array) {
+                for p in previews {
+                    if let Some(targets) = p.get("target_refs").and_then(Value::as_array) {
+                        for t in targets {
+                            if let Some(s) = t.as_str() {
+                                pinned_refs.insert(s);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let progress = obj.get("progress").and_then(Value::as_object);
+    let in_combat = obj
+        .get("in_combat")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let mut refs = Refs::default();
+    let mut records: Vec<Record<'_>> = Vec::with_capacity(all_entities.len() + 1);
+    let mut scratch = Rows::default();
+    let mut saw_player = false;
+
+    for (name, items) in groups {
+        let start = out.count();
+        let fold_section = !policy.count_fold_sections.is_empty()
+            && v.sections
+                .get(name)
+                .is_some_and(|sec_id| policy.count_fold_sections.contains(sec_id));
+        if fold_section {
+            enum FoldedJson<'a> {
+                Pinned(&'a Entity),
+                Group {
+                    entity: &'a Entity,
+                    start: usize,
+                    end: usize,
+                    count: usize,
+                    extra_refs: Vec<&'a str>,
+                },
+            }
+            let mut slots: Vec<FoldedJson<'_>> = Vec::with_capacity(items.len());
+            let mut buckets: Vec<(u64, usize)> = Vec::with_capacity(items.len());
+            for &e in &items {
+                let is_pinned = e
+                    .get("ref")
+                    .and_then(Value::as_str)
+                    .is_some_and(|r| pinned_refs.contains(r))
+                    || e.get("public_previews")
+                        .and_then(Value::as_array)
+                        .is_some_and(|p| !p.is_empty())
+                    || e.get("owner_ref")
+                        .and_then(Value::as_str)
+                        .is_some_and(|o| o != "player")
+                    || e.get("position").is_some_and(|p| !p.is_null());
+                if is_pinned {
+                    slots.push(FoldedJson::Pinned(e));
+                    continue;
+                }
+                let s = scratch.offsets.len() - 1;
+                scratch.entity(v, e)?;
+                scratch.effects(v, e)?;
+                let end = scratch.offsets.len() - 1;
+                let h = rows_span_hash(&scratch, s, end);
+                let matched = buckets.iter().find_map(|&(gh, slot_idx)| {
+                    if gh != h {
+                        return None;
+                    }
+                    let FoldedJson::Group {
+                        start: gs,
+                        end: ge,
+                        ..
+                    } = slots[slot_idx]
+                    else {
+                        return None;
+                    };
+                    rows_span_eq(&scratch, s, end, &scratch, gs, ge).then_some(slot_idx)
+                });
+                if let Some(slot_idx) = matched {
+                    scratch.truncate_rows(s);
+                    if let FoldedJson::Group {
+                        count, extra_refs, ..
+                    } = &mut slots[slot_idx]
+                    {
+                        *count += 1;
+                        if let Some(key) = e.get("ref").and_then(Value::as_str) {
+                            extra_refs.push(key);
+                        }
+                    }
+                } else {
+                    let slot_idx = slots.len();
+                    buckets.push((h, slot_idx));
+                    slots.push(FoldedJson::Group {
+                        entity: e,
+                        start: s,
+                        end,
+                        count: 1,
+                        extra_refs: Vec::new(),
+                    });
+                }
+            }
+            for item in slots {
+                let row = out.count();
+                match item {
+                    FoldedJson::Pinned(e) => {
+                        if let Some(key) = e.get("ref").and_then(Value::as_str) {
+                            if refs.dynamic.insert(key, row).is_some() {
+                                return Err(format!("Duplicate public reference {key}"));
+                            }
+                        }
+                        out.rows.entity(v, e)?;
+                        out.rows.append_count_to_last(v, 1)?;
+                        records.push(Record::Json(e, None));
+                    }
+                    FoldedJson::Group {
+                        entity: e,
+                        start: s,
+                        count,
+                        extra_refs,
+                        ..
+                    } => {
+                        if let Some(key) = e.get("ref").and_then(Value::as_str) {
+                            if refs.dynamic.insert(key, row).is_some() {
+                                return Err(format!("Duplicate public reference {key}"));
+                            }
+                        }
+                        for key in extra_refs {
+                            if refs.dynamic.insert(key, row).is_some() {
+                                return Err(format!("Duplicate public reference {key}"));
+                            }
+                        }
+                        out.rows.append(&scratch, s, s + 1)?;
+                        out.rows.append_count_to_last(v, count)?;
+                        records.push(Record::Json(e, None));
+                    }
+                }
+            }
+        } else {
+            for e in &items {
+                let row = out.count();
+                if let Some(key) = e.get("ref").and_then(Value::as_str) {
+                    if refs.dynamic.insert(key, row).is_some() {
+                        return Err(format!("Duplicate public reference {key}"));
+                    }
+                }
+                out.rows.entity(v, e)?;
+                records.push(Record::Json(e, None));
+            }
+        }
+        out.section(v, name, start)?;
+        if name == "player" {
+            saw_player = true;
+            let player = items[0];
+            out.act = number(player, "act")
+                .or_else(|_| {
+                    progress
+                        .ok_or_else(|| "Expected unsigned act".to_string())
+                        .and_then(|p| number(p, "act"))
+                })?;
+            out.floor = number(player, "floor")
+                .or_else(|_| {
+                    progress
+                        .ok_or_else(|| "Expected unsigned floor".to_string())
+                        .and_then(|p| number(p, "floor"))
+                })?;
+            let hp = player
+                .get("hp")
+                .and_then(Value::as_f64)
+                .or_else(|| progress.and_then(|p| p.get("hp")).and_then(Value::as_f64));
+            let max_hp = player
+                .get("max_hp")
+                .and_then(Value::as_f64)
+                .or_else(|| progress.and_then(|p| p.get("max_hp")).and_then(Value::as_f64));
+            out.player_hp_fraction = match (hp, max_hp) {
+                (Some(h), Some(m)) if m > 0.0 => (h / m).clamp(0.0, 1.0) as f32,
+                _ => -1.0,
+            };
+            out.in_combat = in_combat;
+            if out.in_combat {
+                out.emit_combat_marker(v, &mut records)?;
+            }
+        }
+    }
+
+    if !saw_player {
+        return Err("Missing player entity".into());
+    }
+
+    let player_row = resolve(&refs, "player")?;
+    let mut explicit_pet_rows = HashSet::new();
+    for &(src, dst, role, _) in &parsed_relations {
+        if role == "pet" && src == "player" {
+            if let Ok(r) = resolve(&refs, dst) {
+                explicit_pet_rows.insert(r);
+            }
+        }
+    }
+
+    let bundle_start = out.count();
+    let base = records.len();
+    for i in 0..base {
+        let row = refs.row(i);
+        let Some(e) = records[i].as_entity() else {
+            continue;
+        };
+        let kind = e["entity_type"].as_str().ok_or("Invalid entity_type")?;
+        if let Some(owner) = e.get("owner_ref").and_then(Value::as_str) {
+            if !(kind == "card" && owner == "player") {
+                let relation = match kind {
+                    "displayed_variable" => "parameter",
+                    "intent" | "orb" | "potion" | "power" | "previous_intent" | "relic" => kind,
+                    "summon" => "pet",
+                    _ => "owner",
+                };
+                out.edge(v, resolve(&refs, owner)?, row, relation, -1)?;
+            }
+        } else if kind == "summon" && !explicit_pet_rows.contains(&row) {
+            out.edge(v, player_row, row, "pet", -1)?;
+        }
+        if kind == "bundle" {
+            for (pos, card) in e["cards"]
+                .as_array()
+                .ok_or("Missing bundle cards")?
+                .iter()
+                .enumerate()
+            {
+                let face = card.as_object().ok_or("Invalid bundle card")?;
+                out.edge(v, row, out.count(), "bundle_card", pos as i32)?;
+                out.rows.entity(v, face)?;
+                records.push(Record::Json(face, None));
+            }
+        }
+    }
+    out.section(v, "bundle_cards", bundle_start)?;
+
+    for (src, dst, role, pos) in parsed_relations {
+        out.relation(v, &refs, src, dst, role, pos)?;
+    }
+
+    if let Some(context) = selection_obj {
+        out.selection(v, &refs, context)?;
+    }
+
+    let previews = out.attachments(v, &refs, &records, &scratch)?;
+    for (i, (cand, coord)) in candidates.iter().enumerate() {
+        out.candidate(v, &refs, &records, &previews, cand)
+            .map_err(|err| format!("Candidate {i}: {err}"))?;
+        if let Some(src_ref) = cand.source.as_deref() {
+            let src_row = resolve(&refs, src_ref)?;
+            if cand.verb == "PLAY_CARD" {
+                if let Some(tt) = refs.target_type(&records, src_row as usize) {
+                    if matches!(tt, "Osty" | "AnyAlly" | "AnyPlayer") && cand.target.is_none() {
+                        return Err(format!(
+                            "Candidate {i}: PLAY_CARD requires a target for {tt}"
+                        ));
+                    }
+                }
+            } else if cand.verb == "USE_POTION" {
+                if refs.target_type(&records, src_row as usize) == Some("AnyEnemy")
+                    && cand.target.is_none()
+                {
+                    return Err(format!(
+                        "Candidate {i}: USE_POTION requires one enemy target"
+                    ));
+                }
+            } else if cand.verb == "MOVE_TO_NODE" {
+                if let Some((col, row)) = coord {
+                    let e = refs
+                        .entity_ref(&records, src_row as usize)
+                        .ok_or_else(|| format!("Candidate {i}: Missing map node entity"))?;
+                    let node_col = e.get("col").and_then(Value::as_i64);
+                    let node_floor = e.get("floor").and_then(Value::as_i64);
+                    if node_col != Some(*col) || node_floor != Some(*row) {
+                        return Err(format!(
+                            "Candidate {i}: coord [{col}, {row}] mismatches map_node ({node_col:?}, {node_floor:?})"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     Ok(out)
 }
 
@@ -1988,5 +2552,108 @@ pub(super) mod tests {
         assert_eq!(count_on_row(1), 1.0);
         assert_eq!(count_on_row(2), 1.0);
         assert_eq!(count_on_row(3), 1.0);
+    }
+
+    #[test]
+    fn encode_public_json_emits_combat_section_effects_and_rejects_bad_refs() {
+        let mut v = vocab();
+        v.ids.insert("kind:combat".into(), 50);
+        v.ids.insert("kind:effect".into(), 51);
+        v.ids.insert("effect:kind:deal_damage".into(), 52);
+        v.ids.insert("num:effect.amount".into(), 53);
+        v.ids.insert("num:count".into(), 54);
+        v.ids.insert("num:floor".into(), 55);
+        v.ids.insert("num:col".into(), 56);
+        v.ids.insert("num:stats.Damage".into(), 57);
+        v.transforms.insert("effect.amount".into(), "linear".into());
+        v.transforms.insert("count".into(), "linear".into());
+        v.transforms.insert("floor".into(), "linear".into());
+        v.transforms.insert("col".into(), "linear".into());
+        v.transforms.insert("stats.Damage".into(), "linear".into());
+        v.sections.insert("combat".into(), 20);
+        v.sections.insert("draw_pile".into(), 21);
+        v.sections.insert("deck".into(), 22);
+        v.sections.insert("effects".into(), 23);
+        v.relations.insert("effect".into(), 20);
+        v.verbs.insert("END_TURN".into(), 20);
+        v.effects.insert(
+            "CARD.A".into(),
+            vec![[
+                ("kind".into(), "deal_damage".into()),
+                ("parameter".into(), "Damage".into()),
+            ]
+            .into()],
+        );
+        v.scene_policy.combat_section = 20;
+        v.scene_policy.map_nodes_section = *v.sections.get("map_nodes").unwrap();
+        v.scene_policy.combat_hidden_sections = vec![*v.sections.get("map_nodes").unwrap(), 22];
+        v.scene_policy.combat_cold_sections = vec![21];
+        v.scene_policy.cold_pool_sections = vec![21];
+        v.scene_policy.cold_pool_slots = 4;
+        v.scene_policy.count_fold_sections = vec![21, 22];
+        v.scene_policy.leaf_fold_kinds = vec![20];
+
+        let payload = json!({
+            "in_combat": true,
+            "terminal": false,
+            "victory": null,
+            "entities": [
+                {"ref": "player", "entity_type": "player", "act": 1, "floor": 2, "hp": 70, "max_hp": 80},
+                {"ref": "enemy:0", "entity_type": "enemy"},
+                {"ref": "hand:0", "entity_type": "card", "content_id": "CARD.A", "zone": "hand", "target_type": "AnyEnemy", "stats": {"Damage": 6}},
+                {"ref": "draw:0", "entity_type": "card", "content_id": "CARD.A", "zone": "draw_pile", "stats": {"Damage": 6}},
+                {"ref": "draw:1", "entity_type": "card", "content_id": "CARD.A", "zone": "draw_pile", "stats": {"Damage": 6}},
+            ],
+            "deck": [
+                {"ref": "deck:0", "entity_type": "card", "content_id": "CARD.A", "zone": "deck", "stats": {"Damage": 6}},
+            ],
+            "map": {
+                "entities": [
+                    {"ref": "map:1:2", "entity_type": "map_node", "floor": 2, "col": 1},
+                ],
+                "relations": [["player", "map:1:2", "map_origin"]],
+            },
+            "relations": [],
+            "candidates": [
+                {"index": 0, "kind": "PLAY_CARD", "source_ref": "hand:0", "target_ref": "enemy:0"},
+                {"index": 1, "kind": "END_TURN"},
+            ],
+        });
+        let frame = encode_public_json(&payload.to_string(), &v).unwrap();
+        assert!(frame.in_combat);
+        assert!(frame.sections.iter().any(|&[sec, n]| sec == 20 && n == 1));
+        assert!(frame.sections.iter().any(|&[sec, n]| sec == 23 && n > 0));
+        // Two identical draw_pile cards folded into 1 row
+        assert!(frame.sections.iter().any(|&[sec, n]| sec == 21 && n == 1));
+
+        // Layout hides deck + map_nodes and routes draw_pile into 4 cold pool slots
+        let layout = crate::training::scene::Layout::new(&frame, &v.scene_policy(), 0);
+        assert_eq!(layout.graph.cold_groups.len(), 1);
+        assert_eq!(layout.graph.cold_groups.len() * layout.cold_pool_slots, 4);
+
+        // Missing target for AnyEnemy PLAY_CARD must error
+        let mut missing_target = payload.clone();
+        missing_target["candidates"][0] = json!({"index": 0, "kind": "PLAY_CARD", "source_ref": "hand:0"});
+        assert!(encode_public_json(&missing_target.to_string(), &v).is_err());
+
+        // Dangling target_ref must error
+        let mut bad_target = payload.clone();
+        bad_target["candidates"][0] = json!({"index": 0, "kind": "PLAY_CARD", "source_ref": "hand:0", "target_ref": "enemy:99"});
+        assert!(encode_public_json(&bad_target.to_string(), &v).is_err());
+
+        // Dangling source_ref must error
+        let mut bad_source = payload.clone();
+        bad_source["candidates"][0] = json!({"index": 0, "kind": "PLAY_CARD", "source_ref": "hand:99", "target_ref": "enemy:0"});
+        assert!(encode_public_json(&bad_source.to_string(), &v).is_err());
+
+        // Stale lowercase verb alias must error
+        let mut stale_verb = payload.clone();
+        stale_verb["candidates"][0] = json!({"index": 0, "kind": "play_card", "source_ref": "hand:0", "target_ref": "enemy:0"});
+        assert!(encode_public_json(&stale_verb.to_string(), &v).is_err());
+
+        // Stale card_ref alias without source_ref must error
+        let mut stale_ref = payload.clone();
+        stale_ref["candidates"][0] = json!({"index": 0, "kind": "PLAY_CARD", "card_ref": "hand:0", "target_ref": "enemy:0"});
+        assert!(encode_public_json(&stale_ref.to_string(), &v).is_err());
     }
 }

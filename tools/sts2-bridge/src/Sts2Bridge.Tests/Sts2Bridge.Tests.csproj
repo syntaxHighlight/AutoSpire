@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Sts2Bridge.Tests</AssemblyName>
+    <RootNamespace>Sts2Bridge.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GodotStubs\GodotStubs.csproj" />
+    <ProjectReference Include="..\Sts2Bridge.Core\Sts2Bridge.Core.csproj" />
+    <ProjectReference Include="..\Sts2Bridge.LiveMod\Sts2Bridge.LiveMod.csproj" />
+    <Reference Include="sts2">
+      <HintPath>$(Sts2AssemblyPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

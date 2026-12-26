@@ -3,6 +3,7 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Map;
+using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 
 namespace Sts2Bridge.Core;
@@ -42,7 +43,7 @@ public static class GameActionExecutor
                     return (false, "Not in combat");
                 var pcs = player.PlayerCombatState;
                 var hand = pcs.Hand.Cards;
-                var cardIdx = action.OptionIndex ?? ParseTrailingIndex(action.CardRef ?? action.SourceRef);
+                var cardIdx = action.OptionIndex ?? ParseTrailingIndex(action.SourceRef);
                 if (cardIdx < 0 || cardIdx >= hand.Count)
                     return (false, $"Invalid hand index: {cardIdx}");
                 var card = hand[cardIdx];
@@ -154,8 +155,35 @@ public static class GameActionExecutor
                     new DiscardPotionGameAction(player, (uint)slot, combat != null));
                 return (true, null);
             }
+            case "CHOOSE_EVENT_OPTION":
+            {
+                if (runState.CurrentRoom is not EventRoom eventRoom)
+                    return (false, "Not in an event room");
+                var ev = RunManager.Instance.EventSynchronizer.GetLocalEvent() ?? eventRoom.LocalMutableEvent;
+                if (ev == null || ev.IsFinished)
+                    return (false, "Event is not active");
+                var optIdx = action.OptionIndex ?? ParseTrailingIndex(action.SourceRef);
+                if (optIdx < 0 || optIdx >= ev.CurrentOptions.Count)
+                    return (false, $"Invalid event option index: {optIdx}");
+                if (ev.CurrentOptions[optIdx].IsLocked)
+                    return (false, $"Event option {optIdx} is locked");
+
+                RunManager.Instance.EventSynchronizer.ChooseLocalOption(optIdx);
+                await RunManager.Instance.EventSynchronizer.AwaitPendingOptionTasks();
+                return (true, null);
+            }
             case "MOVE_TO_NODE":
             {
+                if (combat != null)
+                    return (false, "Cannot move on map during combat");
+                var room = runState.CurrentRoom;
+                if (room != null && room is not MapRoom && !room.IsPreFinished)
+                {
+                    var isFinishedEvent = room is EventRoom er &&
+                        (RunManager.Instance.EventSynchronizer.GetLocalEvent() ?? er.LocalMutableEvent)?.IsFinished != false;
+                    if (!isFinishedEvent)
+                        return (false, $"Cannot move on map while in active room: {room.RoomType}");
+                }
                 if (action.Coord is not { Length: 2 })
                     return (false, "Missing map coordinates");
                 var coord = new MapCoord(action.Coord[0], action.Coord[1]);

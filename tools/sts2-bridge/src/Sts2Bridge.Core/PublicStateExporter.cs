@@ -1,3 +1,4 @@
+using System.Reflection;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
@@ -5,10 +6,27 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Potions;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.MonsterMoves.Intents;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 
 namespace Sts2Bridge.Core;
+
+public enum ExportPhaseKind
+{
+    Terminal,
+    Combat,
+    Event,
+    Map,
+    Paused,
+}
+
+public sealed record PhaseClassification(
+    ExportPhaseKind Kind,
+    string Phase,
+    bool Paused,
+    string? PauseReason
+);
 
 /// <summary>
 /// Projects live RunState / CombatState into the canonical public state JSON contract
@@ -16,6 +34,88 @@ namespace Sts2Bridge.Core;
 /// </summary>
 public static class PublicStateExporter
 {
+    /// <summary>
+    /// Classifies the current room/engine state into an actionable phase or an explicit paused state.
+    /// Unsupported or non-interactive phases never emit MAP travel candidates.
+    /// </summary>
+    public static PhaseClassification ClassifyPhase(
+        bool isGameOver,
+        bool isChangingRooms,
+        bool isActionRunning,
+        bool hasCardSelector,
+        bool inCombat,
+        bool combatIsOverOrEnding,
+        bool isPlayerTurn,
+        bool combatActionsDisabled,
+        RoomType? roomType,
+        bool roomIsPreFinished,
+        bool hasActiveEvent,
+        bool eventIsFinished,
+        int activeEventOptionCount,
+        int unlockedEventOptionCount)
+    {
+        if (isGameOver)
+            return new PhaseClassification(ExportPhaseKind.Terminal, "game_over", false, null);
+
+        if (isChangingRooms)
+            return new PhaseClassification(ExportPhaseKind.Paused, "transition", true, "room_transition");
+
+        if (isActionRunning)
+            return new PhaseClassification(ExportPhaseKind.Paused, inCombat ? "combat" : "transition", true, "action_executing");
+
+        if (hasCardSelector)
+            return new PhaseClassification(ExportPhaseKind.Paused, "card_select", true, "unsupported_phase:card_selection");
+
+        if (inCombat)
+        {
+            if (combatIsOverOrEnding)
+                return new PhaseClassification(ExportPhaseKind.Paused, "combat", true, "combat_ending");
+            if (!isPlayerTurn)
+                return new PhaseClassification(ExportPhaseKind.Paused, "combat", true, "enemy_turn");
+            if (combatActionsDisabled)
+                return new PhaseClassification(ExportPhaseKind.Paused, "combat", true, "combat_actions_disabled");
+            return new PhaseClassification(ExportPhaseKind.Combat, "combat", false, null);
+        }
+
+        if (roomType is null or RoomType.Map)
+            return new PhaseClassification(ExportPhaseKind.Map, "map", false, null);
+
+        if (roomType == RoomType.Event)
+        {
+            if (hasActiveEvent && !eventIsFinished)
+            {
+                if (activeEventOptionCount <= 0)
+                    return new PhaseClassification(ExportPhaseKind.Paused, "event", true, "unsupported_phase:event_pending");
+                if (unlockedEventOptionCount <= 0)
+                    return new PhaseClassification(ExportPhaseKind.Paused, "event", true, "unsupported_phase:event_no_unlocked_options");
+                return new PhaseClassification(ExportPhaseKind.Event, "event", false, null);
+            }
+            if (roomIsPreFinished || eventIsFinished || !hasActiveEvent)
+                return new PhaseClassification(ExportPhaseKind.Map, "map", false, null);
+        }
+
+        if (roomIsPreFinished)
+            return new PhaseClassification(ExportPhaseKind.Map, "map", false, null);
+
+        return roomType switch
+        {
+            RoomType.Monster or RoomType.Elite or RoomType.Boss =>
+                new PhaseClassification(ExportPhaseKind.Paused, "rewards", true, "unsupported_phase:rewards"),
+            RoomType.RestSite =>
+                new PhaseClassification(ExportPhaseKind.Paused, "rest_site", true, "unsupported_phase:rest_site"),
+            RoomType.Shop =>
+                new PhaseClassification(ExportPhaseKind.Paused, "shop", true, "unsupported_phase:shop"),
+            RoomType.Treasure =>
+                new PhaseClassification(ExportPhaseKind.Paused, "treasure", true, "unsupported_phase:treasure"),
+            _ =>
+                new PhaseClassification(
+                    ExportPhaseKind.Paused,
+                    roomType.Value.ToString().ToLowerInvariant(),
+                    true,
+                    $"unsupported_phase:{roomType.Value.ToString().ToLowerInvariant()}"),
+        };
+    }
+
     public static PublicStatePayload Export(RunState runState, string phaseOverride = "")
     {
         if (runState.Players.Count == 0)
@@ -26,6 +126,36 @@ public static class PublicStateExporter
         var room = runState.CurrentRoom;
         var combat = CombatManager.Instance.IsInProgress ? CombatManager.Instance.DebugOnlyGetState() : null;
         var inCombat = combat != null && room is CombatRoom;
+
+        EventModel? activeEvent = null;
+        if (room is EventRoom eventRoom)
+        {
+            activeEvent = RunManager.Instance.EventSynchronizer.GetLocalEvent() ?? eventRoom.LocalMutableEvent;
+        }
+
+        var eventOptCount = activeEvent?.CurrentOptions.Count ?? 0;
+        var unlockedEventOptCount = activeEvent == null
+            ? 0
+            : activeEvent.CurrentOptions.Count(o => !o.IsLocked);
+
+        var classification = ClassifyPhase(
+            isGameOver: runState.IsGameOver,
+            isChangingRooms: RunManager.Instance.IsChangingRooms,
+            isActionRunning: RunManager.Instance.ActionExecutor.IsRunning,
+            hasCardSelector: RunManager.Instance.CardSelectorStack.LocalSelector != null,
+            inCombat: inCombat && combat != null && player.PlayerCombatState != null,
+            combatIsOverOrEnding: CombatManager.Instance.IsOverOrEnding,
+            isPlayerTurn: combat != null
+                && combat.CurrentSide == CombatSide.Player
+                && CombatManager.Instance.IsPartOfPlayerTurn(player),
+            combatActionsDisabled: CombatManager.Instance.PlayerActionsDisabled,
+            roomType: room?.RoomType,
+            roomIsPreFinished: room?.IsPreFinished ?? false,
+            hasActiveEvent: activeEvent != null,
+            eventIsFinished: activeEvent?.IsFinished ?? false,
+            activeEventOptionCount: eventOptCount,
+            unlockedEventOptionCount: unlockedEventOptCount
+        );
 
         var act = runState.CurrentActIndex + 1;
         var floor = runState.TotalFloor;
@@ -68,15 +198,17 @@ public static class PublicStateExporter
         for (int i = 0; i < player.Relics.Count; i++)
         {
             var r = player.Relics[i];
+            var rref = $"relic:{i}";
             var relicDict = new Dictionary<string, object?>
             {
-                ["ref"] = $"relic:{i}",
+                ["ref"] = rref,
                 ["entity_type"] = "relic",
                 ["content_id"] = r.Id.ToString(),
             };
             if (r.ShowCounter)
                 relicDict["counter"] = r.DisplayAmount;
             entities.Add(relicDict);
+            relations.Add(["player", rref, "relic"]);
         }
 
         // 3. Potions
@@ -84,22 +216,30 @@ public static class PublicStateExporter
         {
             var pot = player.PotionSlots[i];
             if (pot == null) continue;
+            var pref = $"potion:{i}";
             entities.Add(new Dictionary<string, object?>
             {
-                ["ref"] = $"potion:{i}",
+                ["ref"] = pref,
                 ["entity_type"] = "potion",
                 ["content_id"] = pot.Id.ToString(),
+                ["target_type"] = pot.TargetType.ToString(),
                 ["slot"] = i,
             });
+            relations.Add(["player", pref, "potion"]);
         }
 
-        // 4. Combat entities (enemies, intents, powers, orbs, pets, piles) and legal actions
+        // 4. Combat entities (enemies, intents, powers, orbs, pets, piles)
         List<Creature> enemies = [];
+        var alivePets = new List<(int Index, Creature Pet, string Ref)>();
         if (inCombat && combat != null && pcs != null)
         {
             enemies = (combat.HittableEnemies ?? combat.Enemies)
                 .Where(e => e.IsAlive)
                 .ToList();
+
+            var intentTargets = combat.PlayerCreatures.Count > 0
+                ? combat.PlayerCreatures
+                : [creature];
 
             for (int i = 0; i < enemies.Count; i++)
             {
@@ -114,6 +254,7 @@ public static class PublicStateExporter
                     ["max_hp"] = e.MaxHp,
                     ["block"] = e.Block,
                     ["position"] = i,
+                    ["known"] = true,
                 });
 
                 EmitPowers(entities, relations, eref, e.Powers);
@@ -125,13 +266,30 @@ public static class PublicStateExporter
                     {
                         var intent = intents[ii];
                         var iref = $"intent:{eref}:{ii}";
-                        entities.Add(new Dictionary<string, object?>
+                        var intentDict = new Dictionary<string, object?>
                         {
                             ["ref"] = iref,
                             ["entity_type"] = "intent",
-                            ["intent_type"] = intent.IntentType.ToString(),
+                            ["intent"] = intent.IntentType.ToString(),
                             ["position"] = ii,
-                        });
+                        };
+                        if (intent is AttackIntent attackIntent)
+                        {
+                            try
+                            {
+                                var single = attackIntent.GetSingleDamage(intentTargets, e);
+                                var hits = Math.Max(1, attackIntent.Repeats);
+                                var total = attackIntent.GetTotalDamage(intentTargets, e);
+                                intentDict["damage"] = single;
+                                intentDict["hits"] = hits;
+                                intentDict["total_damage"] = total;
+                            }
+                            catch (Exception)
+                            {
+                                // Leave numeric damage absent if dynamic calculation fails.
+                            }
+                        }
+                        entities.Add(intentDict);
                         relations.Add([eref, iref, "intent"]);
                     }
                 }
@@ -152,20 +310,24 @@ public static class PublicStateExporter
                 for (int oi = 0; oi < pcs.OrbQueue.Orbs.Count; oi++)
                 {
                     var orb = pcs.OrbQueue.Orbs[oi];
+                    var oref = $"orb:{oi}";
                     entities.Add(new Dictionary<string, object?>
                     {
-                        ["ref"] = $"orb:{oi}",
+                        ["ref"] = oref,
                         ["entity_type"] = "orb",
                         ["content_id"] = orb.Id.ToString(),
                         ["position"] = oi,
-                        ["passive"] = (double)orb.PassiveVal,
-                        ["evoke"] = (double)orb.EvokeVal,
+                        ["stats"] = new Dictionary<string, object?>
+                        {
+                            ["passive"] = (double)orb.PassiveVal,
+                            ["evoke"] = (double)orb.EvokeVal,
+                        },
                     });
+                    relations.Add(["player", oref, "orb"]);
                 }
             }
 
             // Pets / Osty
-            var alivePets = new List<(int Index, Creature Pet, string Ref)>();
             if (pcs.Pets != null)
             {
                 for (int pi = 0; pi < pcs.Pets.Count; pi++)
@@ -183,7 +345,9 @@ public static class PublicStateExporter
                         ["max_hp"] = pet.MaxHp,
                         ["block"] = pet.Block,
                         ["position"] = pi,
+                        ["known"] = true,
                     });
+                    relations.Add(["player", petRef, "pet"]);
                     EmitPowers(entities, relations, petRef, pet.Powers);
                 }
             }
@@ -192,200 +356,39 @@ public static class PublicStateExporter
             EmitPile(entities, pcs.DrawPile.Cards, "draw", "draw_pile");
             EmitPile(entities, pcs.DiscardPile.Cards, "discard", "discard_pile");
             EmitPile(entities, pcs.ExhaustPile.Cards, "exhaust", "exhaust_pile");
-
-            // Legal combat card actions
-            for (int i = 0; i < pcs.Hand.Cards.Count; i++)
-            {
-                var card = pcs.Hand.Cards[i];
-                if (!card.CanPlay()) continue;
-                var cref = $"hand:{i}";
-                var cardId = card.Id.ToString();
-                switch (card.TargetType)
-                {
-                    case TargetType.AnyEnemy:
-                        for (int ei = 0; ei < enemies.Count; ei++)
-                        {
-                            var enemy = enemies[ei];
-                            if (!card.CanPlayTargeting(enemy)) continue;
-                            candidates.Add(new CandidateAction(
-                                Index: candidates.Count,
-                                Kind: "PLAY_CARD",
-                                Label: $"Play {cardId} -> {enemy.Monster?.Id}",
-                                SourceRef: cref,
-                                CardRef: cref,
-                                TargetRef: $"enemy:{ei}",
-                                CardId: cardId,
-                                TargetId: enemy.Monster?.Id.ToString(),
-                                OptionIndex: i
-                            ));
-                        }
-                        break;
-                    case TargetType.Osty:
-                        foreach (var (_, pet, petRef) in alivePets)
-                        {
-                            if (!card.CanPlayTargeting(pet)) continue;
-                            candidates.Add(new CandidateAction(
-                                Index: candidates.Count,
-                                Kind: "PLAY_CARD",
-                                Label: $"Play {cardId} -> {pet.Monster?.Id.ToString() ?? petRef}",
-                                SourceRef: cref,
-                                CardRef: cref,
-                                TargetRef: petRef,
-                                CardId: cardId,
-                                TargetId: pet.Monster?.Id.ToString(),
-                                OptionIndex: i
-                            ));
-                        }
-                        break;
-                    case TargetType.AnyAlly:
-                        if (card.CanPlayTargeting(creature))
-                        {
-                            candidates.Add(new CandidateAction(
-                                Index: candidates.Count,
-                                Kind: "PLAY_CARD",
-                                Label: $"Play {cardId} -> player",
-                                SourceRef: cref,
-                                CardRef: cref,
-                                TargetRef: "player",
-                                CardId: cardId,
-                                OptionIndex: i
-                            ));
-                        }
-                        foreach (var (_, pet, petRef) in alivePets)
-                        {
-                            if (!card.CanPlayTargeting(pet)) continue;
-                            candidates.Add(new CandidateAction(
-                                Index: candidates.Count,
-                                Kind: "PLAY_CARD",
-                                Label: $"Play {cardId} -> {pet.Monster?.Id.ToString() ?? petRef}",
-                                SourceRef: cref,
-                                CardRef: cref,
-                                TargetRef: petRef,
-                                CardId: cardId,
-                                TargetId: pet.Monster?.Id.ToString(),
-                                OptionIndex: i
-                            ));
-                        }
-                        break;
-                    case TargetType.AnyPlayer:
-                        if (card.CanPlayTargeting(creature))
-                        {
-                            candidates.Add(new CandidateAction(
-                                Index: candidates.Count,
-                                Kind: "PLAY_CARD",
-                                Label: $"Play {cardId} -> player",
-                                SourceRef: cref,
-                                CardRef: cref,
-                                TargetRef: "player",
-                                CardId: cardId,
-                                OptionIndex: i
-                            ));
-                        }
-                        break;
-                    default:
-                        candidates.Add(new CandidateAction(
-                            Index: candidates.Count,
-                            Kind: "PLAY_CARD",
-                            Label: $"Play {cardId}",
-                            SourceRef: cref,
-                            CardRef: cref,
-                            CardId: cardId,
-                            OptionIndex: i
-                        ));
-                        break;
-                }
-            }
-
-            candidates.Add(new CandidateAction(
-                Index: candidates.Count,
-                Kind: "END_TURN",
-                Label: "End Turn"
-            ));
         }
 
-        // Legal potion actions (USE_POTION / DISCARD_POTION)
-        if (!runState.IsGameOver)
+        // 5. Event entities when an event is active
+        if (activeEvent != null && !activeEvent.IsFinished)
         {
-            for (int i = 0; i < player.PotionSlots.Count; i++)
+            entities.Add(new Dictionary<string, object?>
             {
-                var pot = player.PotionSlots[i];
-                if (pot == null || pot.IsQueued) continue;
-                var pref = $"potion:{i}";
-                var potId = pot.Id.ToString();
-
-                var canUseNow = pot.PassesCustomUsabilityCheck &&
-                    (pot.Usage == PotionUsage.AnyTime || (inCombat && pot.Usage == PotionUsage.CombatOnly));
-
-                if (canUseNow)
+                ["ref"] = "event",
+                ["entity_type"] = "event",
+                ["content_id"] = activeEvent.Id.ToString(),
+            });
+            for (int oi = 0; oi < activeEvent.CurrentOptions.Count; oi++)
+            {
+                var opt = activeEvent.CurrentOptions[oi];
+                entities.Add(new Dictionary<string, object?>
                 {
-                    if (pot.TargetType == TargetType.AnyEnemy)
-                    {
-                        if (inCombat)
-                        {
-                            for (int ei = 0; ei < enemies.Count; ei++)
-                            {
-                                var enemy = enemies[ei];
-                                if (!pot.IsValidTarget(enemy)) continue;
-                                candidates.Add(new CandidateAction(
-                                    Index: candidates.Count,
-                                    Kind: "USE_POTION",
-                                    Label: $"Use {potId} -> {enemy.Monster?.Id}",
-                                    SourceRef: pref,
-                                    TargetRef: $"enemy:{ei}",
-                                    CardId: potId,
-                                    TargetId: enemy.Monster?.Id.ToString(),
-                                    PotionSlot: i
-                                ));
-                            }
-                        }
-                    }
-                    else if (pot.TargetType is TargetType.AnyPlayer or TargetType.AnyAlly or TargetType.Self)
-                    {
-                        if (pot.IsValidTarget(creature))
-                        {
-                            candidates.Add(new CandidateAction(
-                                Index: candidates.Count,
-                                Kind: "USE_POTION",
-                                Label: $"Use {potId}",
-                                SourceRef: pref,
-                                TargetRef: "player",
-                                CardId: potId,
-                                PotionSlot: i
-                            ));
-                        }
-                    }
-                    else
-                    {
-                        candidates.Add(new CandidateAction(
-                            Index: candidates.Count,
-                            Kind: "USE_POTION",
-                            Label: $"Use {potId}",
-                            SourceRef: pref,
-                            CardId: potId,
-                            PotionSlot: i
-                        ));
-                    }
-                }
-
-                candidates.Add(new CandidateAction(
-                    Index: candidates.Count,
-                    Kind: "DISCARD_POTION",
-                    Label: $"Discard {potId}",
-                    SourceRef: pref,
-                    CardId: potId,
-                    PotionSlot: i
-                ));
+                    ["ref"] = $"option:{oi}",
+                    ["entity_type"] = "event_option",
+                    ["content_id"] = opt.TextKey,
+                    ["enabled"] = !opt.IsLocked,
+                    ["position"] = oi,
+                });
             }
         }
 
-        // 5. Deck snapshot
+        // 6. Deck snapshot
         var deck = new List<Dictionary<string, object?>>();
         for (int i = 0; i < player.Deck.Cards.Count; i++)
         {
             deck.Add(CardToDict(player.Deck.Cards[i], $"deck:{i}", "deck"));
         }
 
-        // 6. Map snapshot (nodes & edges)
+        // 7. Map snapshot (aligned with training schema: content_id, floor, col, current, visited)
         Dictionary<string, object?>? mapObj = null;
         if (runState.Map != null)
         {
@@ -395,29 +398,51 @@ public static class PublicStateExporter
             var curPoint = curCoord.HasValue
                 ? runState.Map.GetPoint(curCoord.Value)
                 : runState.Map.StartingMapPoint;
+            var visitedSet = runState.VisitedMapCoords != null
+                ? new HashSet<MapCoord>(runState.VisitedMapCoords)
+                : [];
 
-            foreach (var pt in runState.Map.GetAllMapPoints())
+            var orderedPoints = new List<MapPoint>();
+            var seenCoords = new HashSet<MapCoord>();
+            void AddPoint(MapPoint? p)
             {
-                var nref = $"map:{pt.coord.col},{pt.coord.row}";
+                if (p == null) return;
+                if (seenCoords.Add(p.coord))
+                    orderedPoints.Add(p);
+            }
+            AddPoint(runState.Map.StartingMapPoint);
+            foreach (var pt in runState.Map.GetAllMapPoints())
+                AddPoint(pt);
+            AddPoint(runState.Map.BossMapPoint);
+            AddPoint(runState.Map.SecondBossMapPoint);
+            for (int idx = 0; idx < orderedPoints.Count; idx++)
+            {
+                foreach (var child in orderedPoints[idx].Children)
+                    AddPoint(child);
+            }
+
+            foreach (var pt in orderedPoints)
+            {
+                var nref = MapNodeRef(pt.coord);
                 mapEntities.Add(new Dictionary<string, object?>
                 {
                     ["ref"] = nref,
                     ["entity_type"] = "map_node",
+                    ["content_id"] = pt.PointType.ToString(),
+                    ["floor"] = pt.coord.row,
                     ["col"] = pt.coord.col,
-                    ["row"] = pt.coord.row,
-                    ["room_type"] = pt.PointType.ToString(),
                     ["current"] = curCoord.HasValue && curCoord.Value.Equals(pt.coord),
+                    ["visited"] = visitedSet.Contains(pt.coord),
                 });
                 foreach (var child in pt.Children)
                 {
-                    mapRelations.Add([nref, $"map:{child.coord.col},{child.coord.row}", "map_child"]);
+                    mapRelations.Add([nref, MapNodeRef(child.coord), "map_child"]);
                 }
             }
 
             if (curPoint != null)
             {
-                var curRef = $"map:{curPoint.coord.col},{curPoint.coord.row}";
-                mapRelations.Add(["player", curRef, "map_origin"]);
+                mapRelations.Add(["player", MapNodeRef(curPoint.coord), "map_origin"]);
             }
 
             mapObj = new Dictionary<string, object?>
@@ -425,43 +450,63 @@ public static class PublicStateExporter
                 ["entities"] = mapEntities,
                 ["relations"] = mapRelations,
             };
+        }
 
-            if (!inCombat && !runState.IsGameOver)
-            {
-                IEnumerable<MapPoint> nextPoints;
-                if (curCoord.HasValue)
+        // 8. Emit legal candidates strictly matching the current actionable phase
+        var paused = classification.Paused;
+        var pauseReason = classification.PauseReason;
+
+        switch (classification.Kind)
+        {
+            case ExportPhaseKind.Combat when combat != null && pcs != null:
+                EmitCombatCardCandidates(candidates, pcs, creature, enemies, alivePets);
+                candidates.Add(new CandidateAction(
+                    Index: candidates.Count,
+                    Kind: "END_TURN",
+                    Label: "End Turn"
+                ));
+                EmitPotionCandidates(candidates, player, creature, enemies, inCombat: true);
+                break;
+
+            case ExportPhaseKind.Event when activeEvent != null:
+                for (int oi = 0; oi < activeEvent.CurrentOptions.Count; oi++)
                 {
-                    var pt = runState.Map.GetPoint(curCoord.Value);
-                    nextPoints = pt != null ? pt.Children : [];
+                    var opt = activeEvent.CurrentOptions[oi];
+                    if (opt.IsLocked) continue;
+                    candidates.Add(new CandidateAction(
+                        Index: candidates.Count,
+                        Kind: "CHOOSE_EVENT_OPTION",
+                        Label: $"Event option {oi}: {opt.TextKey}",
+                        SourceRef: $"option:{oi}",
+                        OptionIndex: oi
+                    ));
                 }
-                else if (runState.Map.StartingMapPoint is { Children.Count: > 0 } startPt)
+                EmitPotionCandidates(candidates, player, creature, enemies, inCombat: false);
+                break;
+
+            case ExportPhaseKind.Map:
+                EmitMapMoveCandidates(candidates, runState);
+                if (candidates.Count == 0)
                 {
-                    nextPoints = startPt.Children;
+                    paused = true;
+                    pauseReason = "no_reachable_map_nodes";
                 }
                 else
                 {
-                    nextPoints = runState.Map.GetPointsInRow(0);
+                    EmitPotionCandidates(candidates, player, creature, enemies, inCombat: false);
                 }
+                break;
 
-                foreach (var next in nextPoints)
-                {
-                    var nref = $"map:{next.coord.col},{next.coord.row}";
-                    candidates.Add(new CandidateAction(
-                        Index: candidates.Count,
-                        Kind: "MOVE_TO_NODE",
-                        Label: $"Map ({next.coord.col},{next.coord.row}) {next.PointType}",
-                        MapNodeRef: nref,
-                        Coord: [next.coord.col, next.coord.row]
-                    ));
-                }
-            }
+            case ExportPhaseKind.Terminal:
+            case ExportPhaseKind.Paused:
+                break;
         }
 
         var terminal = runState.IsGameOver;
         bool? victory = terminal ? creature.IsAlive : null;
         var phase = !string.IsNullOrEmpty(phaseOverride)
             ? phaseOverride
-            : (terminal ? "game_over" : inCombat ? "combat" : room?.RoomType.ToString().ToLowerInvariant() ?? "map");
+            : classification.Phase;
 
         return new PublicStatePayload(
             Type: terminal ? "terminal" : "decision",
@@ -475,8 +520,228 @@ public static class PublicStateExporter
             Selection: null,
             Candidates: candidates,
             Deck: deck,
-            Map: mapObj
+            Map: mapObj,
+            Paused: paused,
+            PauseReason: pauseReason
         );
+    }
+
+    private static string MapNodeRef(MapCoord coord) => $"map:{coord.col}:{coord.row}";
+
+    private static void EmitCombatCardCandidates(
+        List<CandidateAction> candidates,
+        PlayerCombatState pcs,
+        Creature playerCreature,
+        List<Creature> enemies,
+        List<(int Index, Creature Pet, string Ref)> alivePets)
+    {
+        for (int i = 0; i < pcs.Hand.Cards.Count; i++)
+        {
+            var card = pcs.Hand.Cards[i];
+            if (!card.CanPlay()) continue;
+            var cref = $"hand:{i}";
+            var cardId = card.Id.ToString();
+            switch (card.TargetType)
+            {
+                case TargetType.AnyEnemy:
+                    for (int ei = 0; ei < enemies.Count; ei++)
+                    {
+                        var enemy = enemies[ei];
+                        if (!card.CanPlayTargeting(enemy)) continue;
+                        candidates.Add(new CandidateAction(
+                            Index: candidates.Count,
+                            Kind: "PLAY_CARD",
+                            Label: $"Play {cardId} -> {enemy.Monster?.Id}",
+                            SourceRef: cref,
+                            TargetRef: $"enemy:{ei}",
+                            CardId: cardId,
+                            TargetId: enemy.Monster?.Id.ToString(),
+                            OptionIndex: i
+                        ));
+                    }
+                    break;
+                case TargetType.Osty:
+                    foreach (var (_, pet, petRef) in alivePets)
+                    {
+                        if (!card.CanPlayTargeting(pet)) continue;
+                        candidates.Add(new CandidateAction(
+                            Index: candidates.Count,
+                            Kind: "PLAY_CARD",
+                            Label: $"Play {cardId} -> {pet.Monster?.Id.ToString() ?? petRef}",
+                            SourceRef: cref,
+                            TargetRef: petRef,
+                            CardId: cardId,
+                            TargetId: pet.Monster?.Id.ToString(),
+                            OptionIndex: i
+                        ));
+                    }
+                    break;
+                case TargetType.AnyAlly:
+                    if (card.CanPlayTargeting(playerCreature))
+                    {
+                        candidates.Add(new CandidateAction(
+                            Index: candidates.Count,
+                            Kind: "PLAY_CARD",
+                            Label: $"Play {cardId} -> player",
+                            SourceRef: cref,
+                            TargetRef: "player",
+                            CardId: cardId,
+                            OptionIndex: i
+                        ));
+                    }
+                    foreach (var (_, pet, petRef) in alivePets)
+                    {
+                        if (!card.CanPlayTargeting(pet)) continue;
+                        candidates.Add(new CandidateAction(
+                            Index: candidates.Count,
+                            Kind: "PLAY_CARD",
+                            Label: $"Play {cardId} -> {pet.Monster?.Id.ToString() ?? petRef}",
+                            SourceRef: cref,
+                            TargetRef: petRef,
+                            CardId: cardId,
+                            TargetId: pet.Monster?.Id.ToString(),
+                            OptionIndex: i
+                        ));
+                    }
+                    break;
+                case TargetType.AnyPlayer:
+                    if (card.CanPlayTargeting(playerCreature))
+                    {
+                        candidates.Add(new CandidateAction(
+                            Index: candidates.Count,
+                            Kind: "PLAY_CARD",
+                            Label: $"Play {cardId} -> player",
+                            SourceRef: cref,
+                            TargetRef: "player",
+                            CardId: cardId,
+                            OptionIndex: i
+                        ));
+                    }
+                    break;
+                default:
+                    candidates.Add(new CandidateAction(
+                        Index: candidates.Count,
+                        Kind: "PLAY_CARD",
+                        Label: $"Play {cardId}",
+                        SourceRef: cref,
+                        CardId: cardId,
+                        OptionIndex: i
+                    ));
+                    break;
+            }
+        }
+    }
+
+    private static void EmitPotionCandidates(
+        List<CandidateAction> candidates,
+        Player player,
+        Creature playerCreature,
+        List<Creature> enemies,
+        bool inCombat)
+    {
+        for (int i = 0; i < player.PotionSlots.Count; i++)
+        {
+            var pot = player.PotionSlots[i];
+            if (pot == null || pot.IsQueued) continue;
+            var pref = $"potion:{i}";
+            var potId = pot.Id.ToString();
+
+            var canUseNow = !RunManager.Instance.IsPotionUseLocked &&
+                pot.PassesCustomUsabilityCheck &&
+                (pot.Usage == PotionUsage.AnyTime || (inCombat && pot.Usage == PotionUsage.CombatOnly));
+
+            if (canUseNow)
+            {
+                if (pot.TargetType == TargetType.AnyEnemy)
+                {
+                    if (inCombat)
+                    {
+                        for (int ei = 0; ei < enemies.Count; ei++)
+                        {
+                            var enemy = enemies[ei];
+                            if (!pot.IsValidTarget(enemy)) continue;
+                            candidates.Add(new CandidateAction(
+                                Index: candidates.Count,
+                                Kind: "USE_POTION",
+                                Label: $"Use {potId} -> {enemy.Monster?.Id}",
+                                SourceRef: pref,
+                                TargetRef: $"enemy:{ei}",
+                                CardId: potId,
+                                TargetId: enemy.Monster?.Id.ToString(),
+                                PotionSlot: i
+                            ));
+                        }
+                    }
+                }
+                else if (pot.TargetType is TargetType.AnyPlayer or TargetType.AnyAlly or TargetType.Self)
+                {
+                    if (pot.IsValidTarget(playerCreature))
+                    {
+                        candidates.Add(new CandidateAction(
+                            Index: candidates.Count,
+                            Kind: "USE_POTION",
+                            Label: $"Use {potId}",
+                            SourceRef: pref,
+                            TargetRef: "player",
+                            CardId: potId,
+                            PotionSlot: i
+                        ));
+                    }
+                }
+                else
+                {
+                    candidates.Add(new CandidateAction(
+                        Index: candidates.Count,
+                        Kind: "USE_POTION",
+                        Label: $"Use {potId}",
+                        SourceRef: pref,
+                        CardId: potId,
+                        PotionSlot: i
+                    ));
+                }
+            }
+
+            candidates.Add(new CandidateAction(
+                Index: candidates.Count,
+                Kind: "DISCARD_POTION",
+                Label: $"Discard {potId}",
+                SourceRef: pref,
+                CardId: potId,
+                PotionSlot: i
+            ));
+        }
+    }
+
+    private static void EmitMapMoveCandidates(List<CandidateAction> candidates, RunState runState)
+    {
+        if (runState.Map == null) return;
+        var curCoord = runState.CurrentMapCoord;
+        IEnumerable<MapPoint> nextPoints;
+        if (curCoord.HasValue)
+        {
+            var pt = runState.Map.GetPoint(curCoord.Value);
+            nextPoints = pt != null ? pt.Children : [];
+        }
+        else if (runState.Map.StartingMapPoint is { Children.Count: > 0 } startPt)
+        {
+            nextPoints = startPt.Children;
+        }
+        else
+        {
+            nextPoints = runState.Map.GetPointsInRow(0);
+        }
+
+        foreach (var next in nextPoints)
+        {
+            var nref = MapNodeRef(next.coord);
+            candidates.Add(new CandidateAction(
+                Index: candidates.Count,
+                Kind: "MOVE_TO_NODE",
+                Label: $"Map ({next.coord.col},{next.coord.row}) {next.PointType}",
+                SourceRef: nref,
+                Coord: [next.coord.col, next.coord.row]
+            ));
+        }
     }
 
     private static void EmitPowers(
@@ -514,7 +779,7 @@ public static class PublicStateExporter
 
     private static Dictionary<string, object?> CardToDict(CardModel card, string cardRef, string zone)
     {
-        return new Dictionary<string, object?>
+        var dict = new Dictionary<string, object?>
         {
             ["ref"] = cardRef,
             ["entity_type"] = "card",
@@ -523,9 +788,31 @@ public static class PublicStateExporter
             ["card_type"] = card.Type.ToString(),
             ["target_type"] = card.TargetType.ToString(),
             ["cost"] = card.EnergyCost.GetWithModifiers(CostModifiers.All),
+            ["x_cost"] = card.EnergyCost.CostsX,
             ["upgraded"] = card.IsUpgraded,
             ["upgrade_level"] = card.CurrentUpgradeLevel,
             ["playable"] = zone == "hand" && card.CanPlay(),
         };
+        var stats = ReadCardStats(card);
+        if (stats.Count > 0)
+            dict["stats"] = stats;
+        return dict;
+    }
+
+    private static Dictionary<string, object?> ReadCardStats(CardModel card)
+    {
+        var stats = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (card.DynamicVars == null) return stats;
+        foreach (var kv in card.DynamicVars.OrderBy(k => k.Key, StringComparer.Ordinal))
+        {
+            var val = kv.Value;
+            if (val == null) continue;
+            var baseProp = val.GetType().GetProperty("BaseValue", BindingFlags.Instance | BindingFlags.Public);
+            if (baseProp?.GetValue(val) is decimal d)
+            {
+                stats[kv.Key] = decimal.Truncate(d) == d ? (long)d : (double)d;
+            }
+        }
+        return stats;
     }
 }

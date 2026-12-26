@@ -39,6 +39,8 @@ def _sample_public_state(monster_id: str = "MONSTER.BYRDONIS") -> dict:
         "in_combat": True,
         "terminal": False,
         "victory": None,
+        "paused": False,
+        "pause_reason": None,
         "progress": {
             "character": "CHARACTER.FOOL",
             "ascension": 0,
@@ -49,15 +51,55 @@ def _sample_public_state(monster_id: str = "MONSTER.BYRDONIS") -> dict:
             "gold": 99,
         },
         "entities": [
-            {"ref": "player", "entity_type": "player", "content_id": "CHARACTER.FOOL", "hp": 77, "max_hp": 77, "block": 0, "energy": 3, "max_energy": 3},
-            {"ref": "enemy:0", "entity_type": "enemy", "content_id": monster_id, "hp": 42, "max_hp": 42, "block": 0},
-            {"ref": "hand:0", "entity_type": "card", "content_id": "CARD.STRIKE_FOOL", "pile": "hand", "cost": 1, "playable": True},
+            {
+                "ref": "player",
+                "entity_type": "player",
+                "character": "FOOL",
+                "ascension": 0,
+                "act": 1,
+                "floor": 1,
+                "hp": 77,
+                "max_hp": 77,
+                "block": 0,
+                "gold": 99,
+                "energy": 3,
+                "max_energy": 3,
+                "stars": 0,
+                "round": 1,
+            },
+            {
+                "ref": "enemy:0",
+                "entity_type": "enemy",
+                "content_id": monster_id,
+                "hp": 42,
+                "max_hp": 42,
+                "block": 0,
+                "position": 0,
+                "known": True,
+            },
+            {
+                "ref": "hand:0",
+                "entity_type": "card",
+                "content_id": "CARD.STRIKE_FOOL",
+                "zone": "hand",
+                "card_type": "Attack",
+                "target_type": "AnyEnemy",
+                "cost": 1,
+                "playable": True,
+                "stats": {"Damage": 6},
+            },
         ],
         "relations": [],
         "selection": None,
         "candidates": [
-            {"index": 0, "kind": "play_card", "label": f"Play CARD.STRIKE_FOOL -> {monster_id}", "card_ref": "hand:0", "target_ref": "enemy:0"},
-            {"index": 1, "kind": "end_turn", "label": "End Turn"},
+            {
+                "index": 0,
+                "kind": "PLAY_CARD",
+                "label": f"Play CARD.STRIKE_FOOL -> {monster_id}",
+                "source_ref": "hand:0",
+                "target_ref": "enemy:0",
+            },
+            {"index": 1, "kind": "END_TURN", "label": "End Turn"},
         ],
         "deck": [],
         "map": None,
@@ -125,6 +167,9 @@ def test_play_cli_parser_and_http_spectator_server() -> None:
         with urllib.request.urlopen(req) as resp:
             dec = json.loads(resp.read().decode("utf-8"))
         assert dec["action_index"] == 0
+        assert dec["execute"] is True
+        assert dec["step_granted"] is False
+        assert dec["paused"] is False
         assert len(dec["top_k"]) == 2
         assert dec["top_k"][0]["prob"] > 0.8
         assert abs(dec["critic"]["value"] - 0.72) < 1e-5
@@ -413,3 +458,88 @@ def test_play_unavailable_critic_value_renders_dash_without_privileged_inputs(
     )
     out = subprocess.check_output(["node", "-e", js_check], text=True).strip()
     assert json.loads(out) == ["—", "—", "—", "0.000", "0.720"]
+
+
+def test_play_pause_single_step_state_machine_and_refund_protocol() -> None:
+    ext = load_native_extension(FORK)
+    vocab = InstalledVocabulary.load(ext, Path("."), FORK)
+    monster_id = next(d for d in vocab.definitions if d.startswith("MONSTER."))
+    state = _sample_public_state(monster_id)
+    controller = LivePlayController(
+        ext,
+        vocab,
+        lambda _frame, n, _char: ([3.0] + [0.0] * (n - 1), None),
+        greedy=True,
+        step_delay_ms=0,
+        paused=True,
+    )
+
+    # 1. Paused with 0 tokens -> do not execute
+    r0 = controller.decide(state)
+    assert r0["action_index"] == -1
+    assert r0["paused"] is True
+    assert r0["execute"] is False
+    assert r0["step_granted"] is False
+    assert r0["step_id"] is None
+    assert controller.status()["history_count"] == 0
+
+    # 2. Grant single step -> executes ONCE while keeping paused=True for subsequent polls
+    st = controller.control({"step": True})
+    assert st["paused"] is True
+    assert st["pending_step_tokens"] == 1
+
+    # Bridge-paused payload must not consume the granted step token
+    bridge_paused = {
+        "type": "decision",
+        "phase": "shop",
+        "in_combat": False,
+        "terminal": False,
+        "paused": True,
+        "pause_reason": "unsupported_phase:shop",
+        "candidates": [],
+        "progress": state["progress"],
+    }
+    r_bridge = controller.decide(bridge_paused)
+    assert r_bridge["action_index"] == -1
+    assert r_bridge["execute"] is False
+    assert r_bridge["step_granted"] is False
+    assert r_bridge["paused"] is True
+    assert r_bridge["pause_reason"] == "unsupported_phase:shop"
+    assert controller.status()["pending_step_tokens"] == 1
+
+    r1 = controller.decide(state)
+    assert r1["action_index"] == 0
+    assert r1["paused"] is True
+    assert r1["execute"] is True
+    assert r1["step_granted"] is True
+    assert isinstance(r1["step_id"], str) and r1["step_id"].startswith("step-")
+    assert controller.status()["history_count"] == 1
+    assert controller.status()["pending_step_tokens"] == 0
+
+    # 3. Poll again -> paused=True, execute=False, history unchanged
+    r2 = controller.decide(state)
+    assert r2["action_index"] == -1
+    assert r2["paused"] is True
+    assert r2["execute"] is False
+    assert r2["step_granted"] is False
+    assert controller.status()["history_count"] == 1
+
+    # 4. Client-side failure/stale refund returns token once (idempotent)
+    st_ref1 = controller.control({"refund_step_id": r1["step_id"]})
+    assert st_ref1["pending_step_tokens"] == 1
+    st_ref2 = controller.control({"refund_step_id": r1["step_id"]})
+    assert st_ref2["pending_step_tokens"] == 1
+
+    r3 = controller.decide(state)
+    assert r3["action_index"] == 0
+    assert r3["execute"] is True
+    assert r3["step_granted"] is True
+    assert r3["step_id"] != r1["step_id"]
+    assert controller.status()["pending_step_tokens"] == 0
+
+    # 5. Server-side encode error refunds token automatically
+    controller.control({"step": True})
+    bad_state = {**state, "candidates": [{"index": 0, "kind": "PLAY_CARD", "source_ref": "hand:99", "target_ref": "enemy:0"}]}
+    with pytest.raises(ValueError, match="Unresolved public reference hand:99"):
+        controller.decide(bad_state)
+    assert controller.status()["pending_step_tokens"] == 1

@@ -17,9 +17,7 @@ public sealed record CandidateAction(
     [property: JsonPropertyName("kind")] string Kind,
     [property: JsonPropertyName("label")] string Label,
     [property: JsonPropertyName("source_ref")] string? SourceRef = null,
-    [property: JsonPropertyName("card_ref")] string? CardRef = null,
     [property: JsonPropertyName("target_ref")] string? TargetRef = null,
-    [property: JsonPropertyName("map_node_ref")] string? MapNodeRef = null,
     [property: JsonPropertyName("card_id")] string? CardId = null,
     [property: JsonPropertyName("target_id")] string? TargetId = null,
     [property: JsonPropertyName("potion_slot")] int? PotionSlot = null,
@@ -39,5 +37,7 @@ public sealed record PublicStatePayload(
     [property: JsonPropertyName("selection")] Dictionary<string, object?>? Selection,
     [property: JsonPropertyName("candidates")] List<CandidateAction> Candidates,
     [property: JsonPropertyName("deck")] List<Dictionary<string, object?>> Deck,
-    [property: JsonPropertyName("map")] Dictionary<string, object?>? Map
+    [property: JsonPropertyName("map")] Dictionary<string, object?>? Map,
+    [property: JsonPropertyName("paused")] bool Paused = false,
+    [property: JsonPropertyName("pause_reason")] string? PauseReason = null
 );

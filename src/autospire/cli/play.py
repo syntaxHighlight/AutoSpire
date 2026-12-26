@@ -124,6 +124,8 @@ class LivePlayController:
         self.step_delay_ms = max(0, int(step_delay_ms))
         self.paused = bool(paused)
         self._step_tokens = 0
+        self._next_step_id = 0
+        self._outstanding_step_ids: deque[str] = deque(maxlen=64)
         self.latest: dict[str, Any] | None = None
         self.history: deque[dict[str, Any]] = deque(maxlen=64)
 
@@ -137,6 +139,10 @@ class LivePlayController:
                 self.greedy = bool(payload["greedy"])
             if payload.get("step"):
                 self._step_tokens += 1
+            refund_id = payload.get("refund_step_id")
+            if isinstance(refund_id, str) and refund_id in self._outstanding_step_ids:
+                self._outstanding_step_ids.remove(refund_id)
+                self._step_tokens += 1
             self._cond.notify_all()
             return self._status_unlocked()
 
@@ -145,6 +151,7 @@ class LivePlayController:
             "paused": self.paused,
             "step_delay_ms": self.step_delay_ms,
             "greedy": self.greedy,
+            "pending_step_tokens": self._step_tokens,
             "latest": self.latest,
             "history_count": len(self.history),
         }
@@ -155,19 +162,38 @@ class LivePlayController:
 
     def decide(self, public_state: dict[str, Any]) -> dict[str, Any]:
         used_step_token = False
+        bridge_paused = public_state.get("paused") is True
+        pause_reason = public_state.get("pause_reason") if isinstance(public_state.get("pause_reason"), str) else None
         with self._cond:
             delay_ms = self.step_delay_ms
+            if bridge_paused:
+                return {
+                    "action_index": -1,
+                    "action_label": f"PAUSED ({pause_reason})" if pause_reason else "PAUSED",
+                    "step_delay_ms": delay_ms,
+                    "paused": True,
+                    "pause_reason": pause_reason,
+                    "execute": False,
+                    "step_granted": False,
+                    "step_id": None,
+                    "top_k": [],
+                    "critic": {"value": None},
+                    "progress": public_state.get("progress") or {},
+                }
             if self.paused and self._step_tokens <= 0:
                 return {
                     "action_index": -1,
                     "action_label": "PAUSED",
                     "step_delay_ms": delay_ms,
                     "paused": True,
+                    "execute": False,
+                    "step_granted": False,
+                    "step_id": None,
                     "top_k": [],
                     "critic": {"value": None},
                     "progress": public_state.get("progress") or {},
                 }
-            if self._step_tokens > 0:
+            if self.paused and self._step_tokens > 0:
                 self._step_tokens -= 1
                 used_step_token = True
             greedy = self.greedy
@@ -201,6 +227,24 @@ class LivePlayController:
                 for i in order
             ]
             with self._lock:
+                if not used_step_token and self.paused:
+                    return {
+                        "action_index": -1,
+                        "action_label": "PAUSED",
+                        "step_delay_ms": delay_ms,
+                        "paused": True,
+                        "execute": False,
+                        "step_granted": False,
+                        "step_id": None,
+                        "top_k": [],
+                        "critic": {"value": None},
+                        "progress": progress,
+                    }
+                step_id: str | None = None
+                if used_step_token:
+                    self._next_step_id += 1
+                    step_id = f"step-{self._next_step_id}"
+                    self._outstanding_step_ids.append(step_id)
                 result = {
                     "action_index": chosen,
                     "action_label": str(candidates[chosen].get("label", f"action_{chosen}")),
@@ -208,6 +252,9 @@ class LivePlayController:
                     "critic": {"value": None if value is None else float(value)},
                     "progress": progress,
                     "paused": self.paused,
+                    "execute": True,
+                    "step_granted": used_step_token,
+                    "step_id": step_id,
                     "step_delay_ms": delay_ms,
                     "timestamp": time.time(),
                 }

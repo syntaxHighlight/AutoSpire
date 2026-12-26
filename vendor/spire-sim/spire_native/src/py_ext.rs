@@ -2192,233 +2192,20 @@ fn make_test_frame(
 #[pyfunction]
 #[pyo3(signature = (vocab, payload_json))]
 fn encode_public_frame(vocab: &PyVocabulary, payload_json: &str) -> PyResult<PyFrame> {
-    use serde_json::Value;
-    use std::collections::HashMap;
-
-    let root: Value = serde_json::from_str(payload_json)
-        .map_err(|e| PyValueError::new_err(format!("Invalid public state JSON: {e}")))?;
-    let obj = root
-        .as_object()
-        .ok_or_else(|| PyValueError::new_err("Public state payload must be a JSON object"))?;
-
     let v = &vocab.inner;
-    let mut rows = Rows::default();
-    let mut ref_to_row: HashMap<String, u32> = HashMap::new();
-    let mut sections: Vec<[u32; 2]> = Vec::new();
-    let other_sec = v.sections.get("other").copied().unwrap_or(0);
-
-    let push_entity = |rows: &mut Rows,
-                       ref_to_row: &mut HashMap<String, u32>,
-                       sections: &mut Vec<[u32; 2]>,
-                       map: &serde_json::Map<String, Value>,
-                       default_sec: Option<&str>|
-     -> PyResult<()> {
-        let row_idx = rows.offsets.len().saturating_sub(1) as u32;
-        rows.entity(v, map).map_err(PyValueError::new_err)?;
-        if let Some(r) = map.get("ref").and_then(Value::as_str) {
-            ref_to_row.insert(r.to_owned(), row_idx);
-        }
-        let sec_name = if let Some(sec) = default_sec {
-            sec
-        } else {
-            match map.get("entity_type").and_then(Value::as_str).unwrap_or("other") {
-                "player" => "player",
-                "combat" => "combat",
-                "enemy" => "enemies",
-                "power" => "powers",
-                "intent" | "previous_intent" => "intents",
-                "orb" | "orb_slots" => "orbs",
-                "summon" => "pets",
-                "relic" => "relics",
-                "potion" => "potions",
-                "map_node" => "map_nodes",
-                "map_summary" => "map_summary",
-                "event" | "event_state" => "event",
-                "event_option" | "rest_option" => "choices",
-                "reward" | "reward_alternative" => "rewards",
-                "shop_item" => "shop",
-                "selection" => "selection",
-                "preview" => "previews",
-                "effect" => "effects",
-                "card" => {
-                    let zone = map
-                        .get("zone")
-                        .and_then(Value::as_str)
-                        .or_else(|| map.get("pile").and_then(Value::as_str))
-                        .unwrap_or("hand");
-                    match zone {
-                        "hand" => "hand",
-                        "draw" | "draw_pile" => "draw_pile",
-                        "discard" | "discard_pile" => "discard_pile",
-                        "exhaust" | "exhaust_pile" => "exhaust_pile",
-                        "deck" => "deck",
-                        "play" => "play",
-                        _ => "deck",
-                    }
-                }
-                _ => "other",
-            }
-        };
-        let sec_id = v.sections.get(sec_name).copied().unwrap_or(other_sec);
-        if let Some(last) = sections.last_mut() {
-            if last[0] == sec_id {
-                last[1] += 1;
-            } else {
-                sections.push([sec_id, 1]);
-            }
-        } else {
-            sections.push([sec_id, 1]);
-        }
-        Ok(())
-    };
-
-    if let Some(entities) = obj.get("entities").and_then(Value::as_array) {
-        for ent in entities {
-            if let Some(map) = ent.as_object() {
-                push_entity(&mut rows, &mut ref_to_row, &mut sections, map, None)?;
-            }
-        }
-    }
-    if let Some(deck) = obj.get("deck").and_then(Value::as_array) {
-        for card in deck {
-            if let Some(map) = card.as_object() {
-                push_entity(&mut rows, &mut ref_to_row, &mut sections, map, Some("deck"))?;
-            }
-        }
-    }
-    if let Some(map_obj) = obj.get("map").and_then(Value::as_object) {
-        if let Some(map_entities) = map_obj.get("entities").and_then(Value::as_array) {
-            for ent in map_entities {
-                if let Some(map) = ent.as_object() {
-                    push_entity(&mut rows, &mut ref_to_row, &mut sections, map, None)?;
-                }
-            }
-        }
-    }
-
-    let mut edges: Vec<[i32; 4]> = Vec::new();
-    let push_relations = |edges: &mut Vec<[i32; 4]>, rels: &[Value]| {
-        for rel in rels {
-            let Some(arr) = rel.as_array() else { continue };
-            if arr.len() < 3 {
-                continue;
-            }
-            let (Some(src), Some(dst), Some(kind)) =
-                (arr[0].as_str(), arr[1].as_str(), arr[2].as_str())
-            else {
-                continue;
-            };
-            let Some(&rel_id) = v.relations.get(kind) else {
-                continue;
-            };
-            if let (Some(&s_row), Some(&d_row)) = (ref_to_row.get(src), ref_to_row.get(dst)) {
-                edges.push([s_row as i32, d_row as i32, rel_id as i32, -1]);
-            }
-        }
-    };
-    if let Some(rels) = obj.get("relations").and_then(Value::as_array) {
-        push_relations(&mut edges, rels);
-    }
-    if let Some(map_rels) = obj
-        .get("map")
-        .and_then(Value::as_object)
-        .and_then(|m| m.get("relations"))
-        .and_then(Value::as_array)
-    {
-        push_relations(&mut edges, map_rels);
-    }
-
-    let mut operations: Vec<u32> = Vec::new();
-    let mut operands: Vec<[i32; 4]> = Vec::new();
-    if let Some(cands) = obj.get("candidates").and_then(Value::as_array) {
-        let source_role = v.roles.get("source").copied().map(|r| r as i32);
-        let target_role = v.roles.get("target").copied().map(|r| r as i32);
-        let map_node_role = v.roles.get("map_node").copied().map(|r| r as i32);
-        let col_role = v.roles.get("col").copied().map(|r| r as i32);
-        let row_role = v.roles.get("row").copied().map(|r| r as i32);
-        for (idx, cand) in cands.iter().enumerate() {
-            let cm = cand.as_object().ok_or_else(|| {
-                PyValueError::new_err(format!("candidate[{idx}] must be a JSON object"))
-            })?;
-            let kind = cm.get("kind").and_then(Value::as_str).ok_or_else(|| {
-                PyValueError::new_err(format!("candidate[{idx}] missing string 'kind'"))
-            })?;
-            let op_id = v
-                .verbs
-                .get(kind)
-                .copied()
-                .or_else(|| {
-                    crate::training::schema::Operation::NAMES
-                        .iter()
-                        .position(|&name| name == kind)
-                        .map(|i| i as u32)
-                })
-                .ok_or_else(|| {
-                    PyValueError::new_err(format!(
-                        "candidate[{idx}] has unknown action kind {kind:?}"
-                    ))
-                })?;
-            operations.push(op_id);
-            if let Some(role) = source_role {
-                let src = cm
-                    .get("source_ref")
-                    .and_then(Value::as_str)
-                    .or_else(|| cm.get("card_ref").and_then(Value::as_str));
-                if let Some(sr) = src {
-                    if let Some(&r) = ref_to_row.get(sr) {
-                        operands.push([idx as i32, role, 0, r as i32]);
-                    }
-                }
-            }
-            if let Some(role) = target_role {
-                if let Some(tr) = cm.get("target_ref").and_then(Value::as_str) {
-                    if let Some(&r) = ref_to_row.get(tr) {
-                        operands.push([idx as i32, role, 0, r as i32]);
-                    }
-                }
-            }
-            if let Some(role) = map_node_role {
-                if let Some(mr) = cm.get("map_node_ref").and_then(Value::as_str) {
-                    if let Some(&r) = ref_to_row.get(mr) {
-                        operands.push([idx as i32, role, 0, r as i32]);
-                    }
-                }
-            }
-            if let Some(coord) = cm.get("coord").and_then(Value::as_array) {
-                if coord.len() >= 2 {
-                    if let (Some(c), Some(r)) = (coord[0].as_i64(), coord[1].as_i64()) {
-                        if let Some(role) = col_role {
-                            operands.push([idx as i32, role, 1, c as i32]);
-                        }
-                        if let Some(role) = row_role {
-                            operands.push([idx as i32, role, 1, r as i32]);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let progress = obj.get("progress").and_then(Value::as_object);
-    let act = progress.and_then(|p| p.get("act")).and_then(Value::as_u64).unwrap_or(1) as u32;
-    let floor = progress.and_then(|p| p.get("floor")).and_then(Value::as_u64).unwrap_or(0) as u32;
-    let hp = progress.and_then(|p| p.get("hp")).and_then(Value::as_f64).unwrap_or(1.0);
-    let max_hp = progress.and_then(|p| p.get("max_hp")).and_then(Value::as_f64).unwrap_or(1.0).max(1.0);
-    let in_combat = u32::from(obj.get("in_combat").and_then(Value::as_bool).unwrap_or(false));
-
-    let mut frame = Frame::default();
-    frame.rows = rows;
-    frame.sections = sections;
-    frame.edges = edges;
-    frame.operations = operations;
-    frame.operands = operands;
-
+    let frame = crate::training::frame::encode_public_json(payload_json, v)
+        .map_err(PyValueError::new_err)?;
+    let act = frame.act;
+    let floor = frame.floor;
+    let outcome = frame.outcome;
+    let in_combat = u32::from(frame.in_combat);
+    let player_hp_fraction = frame.player_hp_fraction;
     let published = Published::from_test_frame(frame, v.scene_policy(), None, Vec::new(), Vec::new());
     Ok(PyFrame {
         inner: published,
         act,
         floor,
-        outcome: 0,
+        outcome,
         in_combat,
         advance_ns: 0,
         encode_ns: 0,
@@ -2427,7 +2214,7 @@ fn encode_public_frame(vocab: &PyVocabulary, payload_json: &str) -> PyResult<PyF
         floors: [0, 0, 0],
         bosses: [0, 0, 0],
         battles: 0,
-        player_hp_fraction: (hp / max_hp) as f32,
+        player_hp_fraction,
     })
 }
 

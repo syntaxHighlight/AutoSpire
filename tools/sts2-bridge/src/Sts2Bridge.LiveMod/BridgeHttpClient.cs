@@ -9,11 +9,21 @@ public sealed record DecideResponse(
     [property: JsonPropertyName("action_index")] int ActionIndex,
     [property: JsonPropertyName("action_label")] string ActionLabel,
     [property: JsonPropertyName("step_delay_ms")] int StepDelayMs,
-    [property: JsonPropertyName("paused")] bool Paused
+    [property: JsonPropertyName("paused")] bool Paused,
+    [property: JsonPropertyName("execute")] bool Execute,
+    [property: JsonPropertyName("step_granted")] bool StepGranted,
+    [property: JsonPropertyName("step_id")] string? StepId = null,
+    [property: JsonPropertyName("pause_reason")] string? PauseReason = null
 );
 
+public interface IBridgeDecideClient : IDisposable
+{
+    Task<DecideResponse?> DecideAsync(PublicStatePayload state, CancellationToken ct = default);
+    Task<bool> RefundStepAsync(string stepId, CancellationToken ct = default);
+}
+
 /// <summary>HTTP client connecting live Steam STS2 to `autospire play`.</summary>
-public sealed class BridgeHttpClient : IDisposable
+public sealed class BridgeHttpClient : IBridgeDecideClient
 {
     private readonly HttpClient _http;
     private readonly string _baseUrl;
@@ -52,12 +62,44 @@ public sealed class BridgeHttpClient : IDisposable
                 : 0;
             var paused = doc.RootElement.TryGetProperty("paused", out var pausedProp) &&
                          pausedProp.ValueKind == JsonValueKind.True;
+            var stepGranted = doc.RootElement.TryGetProperty("step_granted", out var sgProp) &&
+                              sgProp.ValueKind == JsonValueKind.True;
+            var execute = doc.RootElement.TryGetProperty("execute", out var execProp) &&
+                          execProp.ValueKind == JsonValueKind.True;
+            var stepId = doc.RootElement.TryGetProperty("step_id", out var sidProp) &&
+                         sidProp.ValueKind == JsonValueKind.String
+                ? sidProp.GetString()
+                : null;
+            var pauseReason = doc.RootElement.TryGetProperty("pause_reason", out var prProp) &&
+                              prProp.ValueKind == JsonValueKind.String
+                ? prProp.GetString()
+                : null;
 
-            return new DecideResponse(actionIndex, label, stepDelayMs, paused);
+            return new DecideResponse(actionIndex, label, stepDelayMs, paused, execute, stepGranted, stepId, pauseReason);
         }
         catch (JsonException)
         {
             return null;
+        }
+    }
+
+    public async Task<bool> RefundStepAsync(string stepId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(stepId)) return false;
+        try
+        {
+            var payload = JsonSerializer.Serialize(new Dictionary<string, object?> { ["refund_step_id"] = stepId });
+            using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+            using var resp = await _http.PostAsync($"{_baseUrl}/control", content, ct);
+            return resp.IsSuccessStatusCode;
+        }
+        catch (HttpRequestException)
+        {
+            return false;
+        }
+        catch (TaskCanceledException)
+        {
+            return false;
         }
     }
 
