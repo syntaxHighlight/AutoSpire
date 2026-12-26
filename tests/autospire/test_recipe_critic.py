@@ -576,7 +576,14 @@ def test_critic_scale_controls_only_shared_trunk_gradients() -> None:
         critic=[(3, 1, 0), (3, 0, 1), (4, 0, 1)],
     )
     step = _self_step(frame, 0)
-    inputs = (CriticInputs(frame.revision, None, None, None, _moves((1, 0), (0, 1)), _rooms((0,), (1,))),)
+    # Rows 0..3: public visible entities; row 4: hidden map node;
+    # row 5: exclusive draw card definition; rows 6..7: exclusive normal & elite encounter definitions.
+    inputs = (
+        CriticInputs(
+            frame.revision, _draw((5,), (1,)), _encounters(6), _encounters(7),
+            _moves((1, 0), (0, 1)), _rooms((0,), (1,)),
+        ),
+    )
     requests = (((step,), (0,), (False,), False),)
     frozen = model.training_critic_values(requests, critic_inputs=inputs)
     assert not frozen.requires_grad
@@ -597,16 +604,112 @@ def test_critic_scale_controls_only_shared_trunk_gradients() -> None:
         }
 
     full = gradients(1.0)
+    full_emb = full["entities.embedding.weight"]
     assert full["scene_summary"].count_nonzero()
     assert full["critic.query"].count_nonzero()
-    assert full["entities.embedding.weight"][:4].count_nonzero()
-    assert not full["entities.embedding.weight"][4].count_nonzero()  # Hidden room lookup.
+    public_norm = full_emb[:4].norm().item()
+    draw_norm = full_emb[5].norm().item()
+    encounter_norm = full_emb[6:8].norm().item()
+    assert public_norm > 0.0
+    assert draw_norm > 0.0
+    assert full_emb[6].norm().item() > 0.0
+    assert full_emb[7].norm().item() > 0.0
+    assert encounter_norm > 0.0
+    assert not full_emb[4].count_nonzero()  # Hidden room lookup remains isolated.
+
     for scale in (0.5, 0.0):
         actual = gradients(scale)
         assert actual.keys() == full.keys()
+        actual_emb = actual["entities.embedding.weight"]
+        assert actual_emb[:4].norm().item() == pytest.approx(public_norm * scale, rel=1e-5, abs=1e-9)
+        assert actual_emb[5].norm().item() == pytest.approx(draw_norm * scale, rel=1e-5, abs=1e-9)
+        assert actual_emb[6:8].norm().item() == pytest.approx(encounter_norm * scale, rel=1e-5, abs=1e-9)
+        assert not actual_emb[4].count_nonzero()
+        if scale == 0.0:
+            assert actual_emb[:4].count_nonzero() == 0
+            assert actual_emb[5].count_nonzero() == 0
+            assert actual_emb[6:8].count_nonzero() == 0
         for key, reference in full.items():
             expected = reference if key.startswith("critic.") else reference * scale
             torch.testing.assert_close(actual[key], expected, rtol=1e-5, atol=1e-9, msg=key)
+
+
+def test_critic_definition_grad_scale_preserves_projection_and_actor_gradients() -> None:
+    torch.manual_seed(903)
+    # 1) Distinct definition_width ensures critic.definition_projection (FrozenLinear) stays unscaled.
+    head = CriticHead(16, 4, heads=2, layers=1, feed_forward_width=24, definition_width=6)
+    assert isinstance(head.definition_projection, nn.Linear)
+    definitions = nn.Embedding(8, 6)
+    public = torch.randn((2, 16))
+    entry = CriticInputs("d0", _draw((5,), (1,)), _encounters(6), _encounters(7), None, None)
+    layout = head.plan_batch((0, 2), (entry,))
+    batch = layout.bind(torch.device("cpu"), None)
+
+    def head_grads(scale: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        head.zero_grad()
+        definitions.zero_grad()
+        logits = head.forward_prepared(batch, public, None, None, definitions, definition_grad_scale=scale)
+        torch.nn.functional.binary_cross_entropy_with_logits(logits, torch.tensor([[1.0, 0.5, 0.0]])).backward()
+        assert definitions.weight.grad is not None
+        assert head.definition_projection.weight.grad is not None
+        assert head.query.grad is not None
+        return (
+            definitions.weight.grad.detach().clone(),
+            head.definition_projection.weight.grad.detach().clone(),
+            head.query.grad.detach().clone(),
+        )
+
+    emb_full, proj_full, query_full = head_grads(1.0)
+    assert emb_full[5:8].count_nonzero() and proj_full.count_nonzero() and query_full.count_nonzero()
+    for scale in (0.5, 0.0):
+        emb_s, proj_s, query_s = head_grads(scale)
+        torch.testing.assert_close(emb_s, emb_full * scale, rtol=1e-5, atol=1e-9)
+        torch.testing.assert_close(proj_s, proj_full, rtol=1e-5, atol=1e-9)
+        torch.testing.assert_close(query_s, query_full, rtol=1e-5, atol=1e-9)
+
+    # 2) Joint policy + critic backward: overlapping row (id 2 in both public scene and draw) is not
+    # double-scaled, and Actor policy gradients are unaffected by critic_trunk_grad_scale.
+    torch.manual_seed(904)
+    model = RecipePolicy(8, 8, operations=OPERATIONS, roles=ROLES, critic=CriticConfig(layers=1))
+    frame = _decode(
+        _rows(0, 1, 2, 3),
+        RecipeRoutes((RecipeAction("end_turn", 0, ()), RecipeAction("leave_room", 1, ()))),
+        sections=(("context", 1), ("combat", 1), ("enemies", 2)),
+    )
+    step = _self_step(frame, 0)
+    private = (CriticInputs(frame.revision, _draw((2, 5), (0, 1)), _encounters(6), None, None, None),)
+    requests = (((step,), (0,), (True,), False),)
+    target = torch.tensor([[1.0, 0.5, 0.0]])
+
+    def run_grads(include_policy: bool, include_critic: bool, scale: float) -> dict[str, torch.Tensor]:
+        model.zero_grad()
+        losses = model.training_batch_losses(
+            requests, critic_inputs=private if include_critic else None, critic_trunk_grad_scale=scale,
+        )
+        total = torch.tensor(0.0)
+        if include_policy:
+            total = total - losses.log_probs.sum()
+        if include_critic:
+            assert losses.critic_logits is not None
+            total = total + torch.nn.functional.binary_cross_entropy_with_logits(losses.critic_logits, target)
+        total.backward()
+        return {name: p.grad.detach().clone() for name, p in model.named_parameters() if p.grad is not None}
+
+    actor_only = run_grads(True, False, 1.0)
+    critic_full = run_grads(False, True, 1.0)
+    assert actor_only["entities.embedding.weight"][2].count_nonzero()
+    assert critic_full["entities.embedding.weight"][2].count_nonzero()
+    assert critic_full["entities.embedding.weight"][5].count_nonzero()
+    assert critic_full["entities.embedding.weight"][6].count_nonzero()
+
+    for scale in (1.0, 0.5, 0.0):
+        joint = run_grads(True, True, scale)
+        for key, c_ref in critic_full.items():
+            if key.startswith("critic."):
+                torch.testing.assert_close(joint[key], c_ref, rtol=1e-5, atol=1e-7, msg=key)
+            else:
+                a_ref = actor_only.get(key, torch.zeros_like(c_ref))
+                torch.testing.assert_close(joint[key], a_ref + c_ref * scale, rtol=1e-5, atol=1e-7, msg=key)
 
 
 def test_frozen_critic_restores_mixed_hidden_and_visible_anchors() -> None:

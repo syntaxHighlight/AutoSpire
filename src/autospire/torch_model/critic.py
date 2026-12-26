@@ -206,6 +206,14 @@ class CriticHead(nn.Module):
             return self._project(self.definition_projection, values)
         return values.float()
 
+    def _lookup_definitions(
+        self, definition_embedding: nn.Embedding, indices: torch.Tensor, grad_scale: float | None,
+    ) -> torch.Tensor:
+        values = definition_embedding(indices).float()
+        if grad_scale is not None:
+            values = _ScaleGrad.apply(values, grad_scale)
+        return self._definition(values)
+
     def _anchors_projected(self, projected: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
         # Row identity distinguishes otherwise identical public entities.
         positions = torch.log1p(rows.float())[:, None]
@@ -296,6 +304,7 @@ class CriticHead(nn.Module):
         packed_room_anchors: torch.Tensor | None, definition_embedding: nn.Embedding,
         *, enemy_indices: torch.Tensor | None = None, room_visible_src: torch.Tensor | None = None,
         room_order: torch.Tensor | None = None, packed_hidden_map_anchors: torch.Tensor | None = None,
+        definition_grad_scale: float | None = None,
     ) -> torch.Tensor:
         packed = batch.packed
         token_dtype = self._compute_dtype if packed_visible.is_cuda else torch.float32
@@ -323,15 +332,15 @@ class CriticHead(nn.Module):
                 enemies, moves, rooms, kinds, hidden_map_rows,
             ) = batch.columns
             if packed.draw_cards is not None:
-                cards = definition_embedding(cards_idx).float()
+                cards = self._lookup_definitions(definition_embedding, cards_idx, definition_grad_scale)
                 levels = levels_idx.float()[:, None]
                 records.append(
-                    self._definition(cards) + self._project(self.upgrade_projection, levels)
+                    cards + self._project(self.upgrade_projection, levels)
                     + self.draw_position(draw_pos)
                 )
             if packed.encounter_ids is not None:
-                encounters = definition_embedding(encounter_ids).float()
-                records.append(self._definition(encounters) + self.encounter_position(encounter_pos))
+                encounters = self._lookup_definitions(definition_embedding, encounter_ids, definition_grad_scale)
+                records.append(encounters + self.encounter_position(encounter_pos))
             if packed.enemy_local_rows is not None:
                 if enemy_indices is not None:
                     assert proj_visible is not None
@@ -389,11 +398,13 @@ class CriticHead(nn.Module):
         packed_room_anchors: torch.Tensor | None, definition_embedding: nn.Embedding,
         *, enemy_indices: torch.Tensor | None = None, room_visible_src: torch.Tensor | None = None,
         room_order: torch.Tensor | None = None, packed_hidden_map_anchors: torch.Tensor | None = None,
+        definition_grad_scale: float | None = None,
     ) -> torch.Tensor:
         context = self._readout_context(
             batch, packed_visible, packed_enemy_anchors, packed_room_anchors, definition_embedding,
             enemy_indices=enemy_indices, room_visible_src=room_visible_src, room_order=room_order,
             packed_hidden_map_anchors=packed_hidden_map_anchors,
+            definition_grad_scale=definition_grad_scale,
         )
         logits = self.readout(context)
         if not self._per_character_readout:
@@ -428,6 +439,7 @@ class PreparedCriticInputs:
     room_hidden: torch.Tensor | None = None
     room_order: torch.Tensor | None = None
     hidden_map_nodes: torch.Tensor | None = None
+    trunk_grad_scale: float | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -501,6 +513,7 @@ def bind_critic_inputs(
         room_hidden=room_hidden,
         room_order=room_order,
         hidden_map_nodes=hidden_map_nodes,
+        trunk_grad_scale=trunk_grad_scale,
     )
 
 
@@ -517,6 +530,8 @@ def critic_from_prepared(
         extra["room_order"] = prepared.room_order
     if prepared.hidden_map_nodes is not None:
         extra["packed_hidden_map_anchors"] = prepared.hidden_map_nodes
+    if prepared.trunk_grad_scale is not None:
+        extra["definition_grad_scale"] = prepared.trunk_grad_scale
     return critic.forward_prepared(
         prepared.batch, prepared.packed_visible, None, prepared.room_hidden,
         definition_embedding, **extra,

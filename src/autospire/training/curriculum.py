@@ -4,7 +4,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from itertools import count, islice
-from math import ceil, exp, isfinite
+from math import ceil, exp, isfinite, log
 from random import Random
 from statistics import fmean
 from typing import Self
@@ -53,6 +53,7 @@ class _CharacterProgress:
     assigned_groups: int = 0
     last_group: int = 0  # One-based, with zero for a character that has never been picked.
     decision_history: tuple[tuple[float, ...], ...] = ((),)
+    preview_visits: int = 0
 
     def sampling_weights(self) -> tuple[float, ...]:
         weights: list[float] = []
@@ -78,38 +79,102 @@ class _CharacterProgress:
 
 
 def _clamped_softmax(needs: list[float], temperature: float, min_share: float, max_share: float) -> list[float]:
+    """KL-project softmax(needs / temperature) onto {p in [min_share, max_share]^n : sum(p) = 1}."""
     n = len(needs)
+    if n == 0:
+        raise ValueError("needs must be non-empty")
+    if not isfinite(temperature) or temperature <= 0.0:
+        raise ValueError("temperature must be a positive finite number")
+    if (
+        not isfinite(min_share)
+        or not isfinite(max_share)
+        or min_share < -1e-12
+        or min_share > max_share + 1e-12
+        or min_share * n > 1.0 + 1e-12
+        or max_share * n < 1.0 - 1e-12
+    ):
+        raise ValueError("Infeasible share bounds")
+    if not all(isfinite(need) for need in needs):
+        raise ValueError("needs must be finite")
     if n == 1:
         return [1.0]
+
+    lo = max(0.0, min_share)
+    hi = min(1.0, max_share)
+    if lo * n >= 1.0 - 1e-15 or hi * n <= 1.0 + 1e-15 or hi - lo <= 1e-15:
+        return [1.0 / n] * n
+
     max_need = max(needs)
-    exps = [exp((need - max_need) / temperature) for need in needs]
-    total = sum(exps)
-    shares = [value / total for value in exps]
-    fixed: dict[int, float] = {}
-    free = list(range(n))
-    while free:
-        remaining = 1.0 - sum(fixed.values())
-        free_total = sum(shares[i] for i in free)
-        if free_total > 0:
-            scaled = {i: remaining * (shares[i] / free_total) for i in free}
-        else:
-            scaled = {i: remaining / len(free) for i in free}
-        over = [i for i in free if scaled[i] > max_share + 1e-12]
-        if over:
-            for i in over:
-                fixed[i] = max_share
-            free = [i for i in free if i not in fixed]
-            continue
-        under = [i for i in free if scaled[i] < min_share - 1e-12]
-        if under:
-            for i in under:
-                fixed[i] = min_share
-            free = [i for i in free if i not in fixed]
-            continue
-        for i in free:
-            fixed[i] = scaled[i]
-        break
-    return [fixed[i] for i in range(n)]
+    z = [(need - max_need) / temperature for need in needs]
+    log_hi = log(hi)
+    log_lo = log(lo) if lo > 0.0 else None
+    tau_hi = [log_hi - zi for zi in z]
+    tau_lo = [log_lo - zi for zi in z] if log_lo is not None else None
+
+    def _sum_at(tau: float) -> float:
+        total = 0.0
+        for i, zi in enumerate(z):
+            if tau >= tau_hi[i]:
+                total += hi
+            elif tau_lo is not None and tau <= tau_lo[i]:
+                total += lo
+            else:
+                val = exp(zi + tau)
+                if val < lo:
+                    val = lo
+                elif val > hi:
+                    val = hi
+                total += val
+        return total
+
+    breakpoints = list(tau_hi)
+    if tau_lo is not None:
+        breakpoints.extend(tau_lo)
+    taus = sorted(set(breakpoints))
+
+    if tau_lo is None and _sum_at(taus[0]) >= 1.0:
+        exps = [exp(zi) for zi in z]
+        total = sum(exps)
+        shares = [min(hi, max(lo, val / total)) for val in exps]
+    else:
+        lo_idx = 0
+        hi_idx = len(taus) - 1
+        while hi_idx - lo_idx > 1:
+            mid = (lo_idx + hi_idx) // 2
+            if _sum_at(taus[mid]) < 1.0:
+                lo_idx = mid
+            else:
+                hi_idx = mid
+        tau_left = taus[lo_idx]
+        tau_right = taus[hi_idx]
+        upper = [i for i in range(n) if tau_hi[i] <= tau_left]
+        lower = [i for i in range(n) if tau_lo is not None and tau_lo[i] >= tau_right]
+        free = [
+            i for i in range(n)
+            if tau_hi[i] > tau_left and (tau_lo is None or tau_lo[i] < tau_right)
+        ]
+        shares = [0.0] * n
+        for i in upper:
+            shares[i] = hi
+        for i in lower:
+            shares[i] = lo
+        if free:
+            remaining = 1.0 - len(upper) * hi - len(lower) * lo
+            z_max = max(z[i] for i in free)
+            weights = [exp(z[i] - z_max) for i in free]
+            weight_sum = sum(weights)
+            for i, weight in zip(free, weights, strict=True):
+                shares[i] = min(hi, max(lo, remaining * (weight / weight_sum)))
+
+    err = 1.0 - sum(shares)
+    if abs(err) > 1e-15:
+        slacks = [hi - share if err > 0.0 else share - lo for share in shares]
+        total_slack = sum(slacks)
+        if total_slack > 0.0:
+            for i in range(n):
+                if slacks[i] > 0.0:
+                    shares[i] = min(hi, max(lo, shares[i] + err * (slacks[i] / total_slack)))
+    return shares
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,7 +224,7 @@ class CurriculumState:
             )
             for progress in self._characters
         )
-        frontier_visits = [0] * role_count
+        frontier_visits = [progress.preview_visits for progress in self._characters]
         exploration = self._settings.role_exploration_fraction
         if exploration is None:
             assignments = (
@@ -248,21 +313,30 @@ class CurriculumState:
         characters = list(self._characters)
         group_number = sum(progress.assigned_groups for progress in characters)
         adaptive_roles = settings.role_exploration_fraction is not None
+        track_preview = settings.frontier_preview_fraction > 0
         for group in groups:
-            if not adaptive_roles and group.verified < 2:
+            if not adaptive_roles and not track_preview and group.verified < 2:
                 continue
             target = group.target
             role = roles[normalize_character_name(target.character)]
             progress = characters[role]
             assert target.ascension is not None
+            assert progress.target.ascension is not None
             level = target.ascension - self._initial_ascension
             assert 0 <= level <= len(progress.outcomes) and 0 <= group.wins <= group.verified
             outcomes = progress.outcomes
             if group.verified >= 2 and level < len(progress.outcomes):
                 recent = (*outcomes[level], (group.wins, group.verified))[-_RECENT_GROUPS:]
                 outcomes = (*outcomes[:level], recent, *outcomes[level + 1:])
+            preview_visits = progress.preview_visits
+            if (
+                track_preview
+                and progress.target.ascension < settings.max_ascension
+                and target.ascension >= progress.target.ascension
+            ):
+                preview_visits += 1
             if not adaptive_roles:
-                characters[role] = replace(progress, outcomes=outcomes)
+                characters[role] = replace(progress, outcomes=outcomes, preview_visits=preview_visits)
             else:
                 group_number += 1
                 history = progress.decision_history
@@ -276,6 +350,7 @@ class CurriculumState:
                     progress, outcomes=outcomes, assigned_groups=progress.assigned_groups + 1,
                     last_group=group_number,
                     decision_history=history,
+                    preview_visits=preview_visits,
                 )
         return replace(self, _characters=tuple(characters))
 
@@ -318,6 +393,7 @@ class CurriculumState:
                         if settings.role_exploration_fraction is not None
                         else progress.decision_history
                     ),
+                    preview_visits=0,
                 ))
             else:
                 characters.append(replace(progress, eval_history=history))
@@ -360,6 +436,11 @@ class CurriculumState:
                 }
                 for progress in self._characters
             }
+        if self._settings.frontier_preview_fraction > 0:
+            data["previewVisits"] = {
+                progress.target.character: progress.preview_visits
+                for progress in self._characters
+            }
         return data
 
     @classmethod
@@ -378,6 +459,11 @@ class CurriculumState:
         role_sampling = json_object(data.get("roleSampling"), "curriculum.roleSampling") if adaptive_roles else {}
         if adaptive_roles and role_sampling.keys() != progress.keys():
             raise ValueError("Checkpoint role sampling characters differ from rolloutCharacters")
+        preview_visits_map: JSONObject | None = None
+        if data.get("previewVisits") is not None:
+            preview_visits_map = json_object(data["previewVisits"], "curriculum.previewVisits")
+            if preview_visits_map.keys() != progress.keys():
+                raise ValueError("Checkpoint preview visits characters differ from rolloutCharacters")
         characters: list[_CharacterProgress] = []
         for character in configuration.rollout_characters:
             fields = json_object(progress[character], f"curriculum.progress.{character}")
@@ -417,7 +503,15 @@ class CurriculumState:
                         raise ValueError(f"Checkpoint curriculum wins exceed verified runs for {character} ascension {level}")
                     groups.append((wins, verified))
                 windows.append(tuple(groups))
-            current = _CharacterProgress(RunTarget(character, ascension), tuple(eval_history), tuple(windows))
+            preview_visits = (
+                integer(preview_visits_map, character, minimum=0)
+                if preview_visits_map is not None
+                else 0
+            )
+            current = _CharacterProgress(
+                RunTarget(character, ascension), tuple(eval_history), tuple(windows),
+                preview_visits=preview_visits if settings.frontier_preview_fraction > 0 else 0,
+            )
             if adaptive_roles:
                 fields = json_object(role_sampling[character], f"curriculum.roleSampling.{character}")
                 current = _restore_role_sampling(current, fields, levels, _ROLE_GROUPS_PER_WINDOW)
