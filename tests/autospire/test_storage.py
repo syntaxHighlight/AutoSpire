@@ -855,7 +855,7 @@ def test_watch_remote_experiment_transient_and_persistent_errors(monkeypatch: py
     backend = S3Backend(location, client=FakeS3Client())
     calls = [0]
 
-    def flaky_inspect(_backend: S3Backend, exp: str) -> dict[str, Any]:
+    def flaky_inspect(_backend: S3Backend, exp: str, **_kwargs: Any) -> dict[str, Any]:
         calls[0] += 1
         if calls[0] <= 2:
             raise StorageError("transient network blip")
@@ -874,7 +874,7 @@ def test_watch_remote_experiment_transient_and_persistent_errors(monkeypatch: py
     assert res["status"] == "completed"
     assert res["exit_code"] == 0
 
-    def always_fail(_backend: S3Backend, _exp: str) -> dict[str, Any]:
+    def always_fail(_backend: S3Backend, _exp: str, **_kwargs: Any) -> dict[str, Any]:
         raise StorageError("s3 down")
 
     monkeypatch.setattr(storage_mod, "inspect_remote_experiment", always_fail)
@@ -1321,3 +1321,69 @@ def test_watch_without_dashboard_returns_unknown_and_prevents_old_run_misclassif
     )
     assert res_f["status"] == "completed"
     assert res_f["exit_code"] == 0
+
+
+def test_watch_caches_immutable_archive_events_and_prefers_status_json() -> None:
+    from autospire.storage import watch_remote_experiment
+
+    location = parse_storage("s3://bucket")
+    assert location is not None
+
+    # 1. Across repeated watch polls with missing meta, legacy events.jsonl.gz is read & decompressed at most once.
+    fake = FakeS3Client()
+    backend = S3Backend(location, client=fake)
+    _put_complete_ckpt_with_policy(fake, "exp-cache", 64, policy_id="sess:64")
+    _write_gz_events(
+        fake,
+        "experiments/exp-cache/runs/train-old/events.jsonl.gz",
+        [
+            {"type": "rloo_started", "rounds": 64, "completed_rounds": 0},
+            {"type": "rloo_round_committed", "round": 64, "policy_id": "sess:64"},
+        ],
+    )
+
+    read_counts: dict[str, int] = {}
+    orig_read = backend.read_bytes_optional
+
+    def counting_read(key: str) -> bytes | None:
+        read_counts[key] = read_counts.get(key, 0) + 1
+        return orig_read(key)
+
+    backend.read_bytes_optional = counting_read  # type: ignore[method-assign]
+
+    t = [0.0]
+    res = watch_remote_experiment(
+        location, "exp-cache", target_rounds=128, interval_seconds=30.0, stall_timeout_seconds=120.0,
+        backend=backend, sleep=lambda dt: t.__setitem__(0, t[0] + dt), monotonic=lambda: t[0], wall_time=lambda: t[0],
+    )
+    assert res["status"] == "unknown"
+    # 5 polls (t = 0, 30, 60, 90, 120), but the immutable events.jsonl.gz was fetched only once.
+    assert read_counts["experiments/exp-cache/runs/train-old/events.jsonl.gz"] == 1
+
+    # 2. When a newer status.json archive already proves completion, older events.jsonl.gz-only runs are never downloaded.
+    fake2 = FakeS3Client()
+    backend2 = S3Backend(location, client=fake2)
+    _put_complete_ckpt_with_policy(fake2, "exp-pref", 128, policy_id="new:128")
+    _write_gz_events(
+        fake2,
+        "experiments/exp-pref/runs/train-001/events.jsonl.gz",
+        [{"type": "rloo_round_committed", "round": 64, "policy_id": "old:64"}],
+    )
+    fake2.objects[("bucket", "experiments/exp-pref/runs/resume-002/status.json")] = json.dumps({
+        "run_id": "resume-002", "completed": True, "explicit_completed": True, "interrupted": False,
+        "latest_round": 128, "target_rounds": 128, "policy_id": "new:128",
+    }).encode()
+
+    read_counts2: dict[str, int] = {}
+    orig_read2 = backend2.read_bytes_optional
+
+    def counting_read2(key: str) -> bytes | None:
+        read_counts2[key] = read_counts2.get(key, 0) + 1
+        return orig_read2(key)
+
+    backend2.read_bytes_optional = counting_read2  # type: ignore[method-assign]
+
+    res2 = watch_remote_experiment(location, "exp-pref", target_rounds=128, once=True, backend=backend2)
+    assert res2["status"] == "completed"
+    assert res2["run_id"] == "resume-002"
+    assert "experiments/exp-pref/runs/train-001/events.jsonl.gz" not in read_counts2

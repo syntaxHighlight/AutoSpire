@@ -762,21 +762,57 @@ def _read_run_archive_status(
     }
 
 
+def _read_run_archive_status_cached(
+    backend: S3Backend,
+    experiment: str,
+    run_id: str,
+    files: set[str],
+    *,
+    parse_events: bool,
+    cache: dict[tuple[str, frozenset[str]], dict[str, Any]] | None,
+) -> dict[str, Any]:
+    cache_key = (run_id, frozenset(files))
+    if cache is not None and cache_key in cache:
+        cached = cache[cache_key]
+        if not parse_events or cached["source"] != "present":
+            return cached
+    info = _read_run_archive_status(backend, experiment, run_id, files, parse_events=parse_events)
+    if cache is not None and (info["source"] != "present" or not parse_events):
+        cache[cache_key] = info
+    return info
+
+
+def _archive_matches_checkpoint(
+    info: dict[str, Any],
+    *,
+    latest_checkpoint_round: int | None,
+    checkpoint_policy_id: str | None,
+) -> bool:
+    archive_pid = info["policy_id"]
+    if checkpoint_policy_id is not None and archive_pid is not None and archive_pid != checkpoint_policy_id:
+        return False
+    archive_round = info["latest_round"]
+    return not (
+        latest_checkpoint_round is not None
+        and archive_round is not None
+        and archive_round < latest_checkpoint_round
+    )
+
+
 def _select_matching_archive(
     archives: Sequence[dict[str, Any]],
     *,
     latest_checkpoint_round: int | None,
     checkpoint_policy_id: str | None,
 ) -> dict[str, Any] | None:
-    compatible: list[dict[str, Any]] = []
-    for info in archives:
-        archive_pid = info["policy_id"]
-        if checkpoint_policy_id is not None and archive_pid is not None and archive_pid != checkpoint_policy_id:
-            continue
-        archive_round = info["latest_round"]
-        if latest_checkpoint_round is not None and archive_round is not None and archive_round < latest_checkpoint_round:
-            continue
-        compatible.append(info)
+    compatible = [
+        info for info in archives
+        if _archive_matches_checkpoint(
+            info,
+            latest_checkpoint_round=latest_checkpoint_round,
+            checkpoint_policy_id=checkpoint_policy_id,
+        )
+    ]
     if not compatible:
         return None
     return max(
@@ -791,7 +827,12 @@ def _select_matching_archive(
     )
 
 
-def inspect_remote_experiment(backend: S3Backend, experiment: str) -> dict[str, Any]:
+def inspect_remote_experiment(
+    backend: S3Backend,
+    experiment: str,
+    *,
+    archive_cache: dict[tuple[str, frozenset[str]], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Read live S3 dashboard metadata, complete checkpoints, and archived run completion evidence."""
     cleaned = validate_experiment_name(experiment)
     key = dashboard_run_key(cleaned)
@@ -871,8 +912,13 @@ def inspect_remote_experiment(backend: S3Backend, experiment: str) -> dict[str, 
             )
         )
         if _RUN_STATUS_FILE in meta_run_files or need_meta_events:
-            meta_archive = _read_run_archive_status(
-                backend, cleaned, meta_run_id, meta_run_files, parse_events=need_meta_events,
+            meta_archive = _read_run_archive_status_cached(
+                backend,
+                cleaned,
+                meta_run_id,
+                meta_run_files,
+                parse_events=need_meta_events,
+                cache=archive_cache,
             )
         if latest_checkpoint_round is not None:
             archive_round = meta_archive["latest_round"] if meta_archive is not None else None
@@ -916,15 +962,55 @@ def inspect_remote_experiment(backend: S3Backend, experiment: str) -> dict[str, 
             "latest_eval": meta.get("latest_eval"),
         }
 
+    status_run_ids = [rid for rid in reversed(archived_run_ids) if _RUN_STATUS_FILE in run_files[rid]]
+    events_only_run_ids = [rid for rid in reversed(archived_run_ids) if _RUN_STATUS_FILE not in run_files[rid]]
+
     archived_infos = [
-        _read_run_archive_status(backend, cleaned, rid, run_files[rid], parse_events=True)
-        for rid in archived_run_ids
+        _read_run_archive_status_cached(
+            backend, cleaned, rid, run_files[rid], parse_events=False, cache=archive_cache,
+        )
+        for rid in status_run_ids
     ]
     matched_archive = _select_matching_archive(
         archived_infos,
         latest_checkpoint_round=latest_checkpoint_round,
         checkpoint_policy_id=checkpoint_policy_id,
     )
+    need_events_scan = matched_archive is None or not (
+        matched_archive["completed"]
+        and (
+            latest_checkpoint_round is None
+            or (
+                matched_archive["latest_round"] is not None
+                and matched_archive["latest_round"] >= latest_checkpoint_round
+            )
+        )
+    )
+    if need_events_scan and events_only_run_ids:
+        for rid in events_only_run_ids:
+            info = _read_run_archive_status_cached(
+                backend, cleaned, rid, run_files[rid], parse_events=True, cache=archive_cache,
+            )
+            archived_infos.append(info)
+            if (
+                info["completed"]
+                and info["explicit_completed"]
+                and _archive_matches_checkpoint(
+                    info,
+                    latest_checkpoint_round=latest_checkpoint_round,
+                    checkpoint_policy_id=checkpoint_policy_id,
+                )
+                and (
+                    latest_checkpoint_round is None
+                    or (info["latest_round"] is not None and info["latest_round"] >= latest_checkpoint_round)
+                )
+            ):
+                break
+        matched_archive = _select_matching_archive(
+            archived_infos,
+            latest_checkpoint_round=latest_checkpoint_round,
+            checkpoint_policy_id=checkpoint_policy_id,
+        )
     resolved_target = training_target_rounds
     if resolved_target is None and matched_archive is not None:
         resolved_target = matched_archive["target_rounds"]
@@ -989,6 +1075,7 @@ def watch_remote_experiment(
     last_fp: tuple[Any, ...] | None = None
     initial_stale = False
     consecutive_errors = 0
+    archive_cache: dict[tuple[str, frozenset[str]], dict[str, Any]] = {}
 
     def _result(
         status: str,
@@ -1011,7 +1098,7 @@ def watch_remote_experiment(
 
     while True:
         try:
-            snap = inspect_remote_experiment(s3, cleaned)
+            snap = inspect_remote_experiment(s3, cleaned, archive_cache=archive_cache)
         except (StorageError, OSError) as error:
             consecutive_errors += 1
             if on_poll is not None:
