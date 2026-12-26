@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Self, cast
 
@@ -337,6 +337,23 @@ def _training_ffn(tokens: torch.Tensor, projection: _Tensors) -> torch.Tensor:
     return F.linear(_swiglu(F.linear(tokens, wi)), wo)
 
 
+def _mixed_character_ffn(
+    inputs: torch.Tensor, slices: Sequence[tuple[str, int, int]],
+    apply: Callable[[str, torch.Tensor], torch.Tensor],
+) -> torch.Tensor:
+    # The packed runs cover a contiguous prefix. Split the padding too so
+    # autograd assembles one input gradient across all active experts.
+    sizes = [stop - start for _, start, stop in slices]
+    padding = len(inputs) - slices[-1][2]
+    if padding:
+        sizes.append(padding)
+    chunks = inputs.split(sizes)
+    outputs = [apply(name, chunks[i]) for i, (name, _, _) in enumerate(slices)]
+    if padding:
+        outputs.append(torch.zeros_like(chunks[-1]))
+    return torch.cat(outputs)
+
+
 @dataclass(frozen=True, slots=True)
 class LayerComputeWeights:
     versions: tuple[tuple[int, int], ...]
@@ -558,8 +575,9 @@ class TransformerLayer(nn.Module):
             for name, _, _ in character_slices:
                 if name not in bound_by_char:
                     bound_by_char[name] = weights.ffns[name].bind()
-            parts = [_training_ffn(inputs[start:stop], bound_by_char[name]) for name, start, stop in character_slices]
-            return tokens, pad_tokens(torch.cat(parts), len(tokens))
+            return tokens, _mixed_character_ffn(
+                inputs, character_slices, lambda name, chunk: _training_ffn(chunk, bound_by_char[name]),
+            )
         active = character if character is not None else (character_slices[0][0] if character_slices else None)
         if active is None:
             raise ValueError("Character expert layer requires an active character")
@@ -631,8 +649,7 @@ class TransformerLayer(nn.Module):
             return _run_linear(ffn_out, _swiglu(_run_linear(ffn_in, inputs)))
 
         if character_slices is not None and len(character_slices) > 1:
-            parts = [character_ffn(name, ffn_in_tokens[start:stop]) for name, start, stop in character_slices]
-            return tokens, pad_tokens(torch.cat(parts), len(tokens))
+            return tokens, _mixed_character_ffn(ffn_in_tokens, character_slices, character_ffn)
 
         active_character = character if character is not None else (character_slices[0][0] if character_slices else None)
         if active_character is None:

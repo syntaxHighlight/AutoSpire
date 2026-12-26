@@ -1331,6 +1331,49 @@ def test_root_sampling_can_reach_small_tail_actions(score: float, key: int) -> N
     torch.testing.assert_close(logp, expected[reference].float().reshape(1))
 
 
+@pytest.mark.parametrize("use_slab", [True, False])
+def test_training_uses_packed_actions_in_request_order(monkeypatch: pytest.MonkeyPatch, use_slab: bool) -> None:
+    from autospire.config import CharacterExpertsConfig
+    from autospire.engine import packing as native_slab
+    from autospire.torch_model import action_head
+
+    torch.manual_seed(726)
+    experts = CharacterExpertsConfig(layers="A", shared_width=16, expert_width=8, characters=("Ironclad", "Silent"))
+    model = RecipePolicy(8, 16, heads=2, logit_softcap=1.5, character_experts=experts)
+    characters = ("Ironclad", "Silent", "Silent")
+    frames = [
+        _decode(_rows(size, size + 1, size + 2), RecipeRoutes(tuple(
+            RecipeAction("play", i, (RecipeOperand("source", "row", i),)) for i in range(size)
+        )))
+        for size in (1, 2, 3)
+    ]
+    steps = [
+        RecipeStep(frame, i, RecipeTargets((), frame.entities, ()), after=frame, character=characters[i])
+        for i, frame in enumerate(frames)
+    ]
+    order = (2, 0, 1)
+    states = model.decisions(tuple(model.prepare_decision(frames[i], character=characters[i]) for i in order))
+    expected_lp = torch.stack([state.root_log_probs[i] for i, state in zip(order, states, strict=True)])
+    expected_entropy = torch.stack([-(s.root_log_probs.exp() * s.root_log_probs).sum() for s in states])
+    parameters = (model.action_head.scorer_out.weight, model.scene_summary)
+    expected_grads = torch.autograd.grad((expected_lp + expected_entropy).sum(), parameters)
+
+    requests = [(steps, order, (True, True, True), False)]
+    if not use_slab:
+        monkeypatch.setattr(native_slab, "pack", lambda *args, **kwargs: None)
+    prepared = model.prepare_training_batch(requests)
+    assert (prepared.transfer is not None) == use_slab
+    if prepared.transfer is not None:
+        assert any(column is prepared.root_indices for column in prepared.transfer.columns)
+    monkeypatch.setattr(action_head, "RecipePolicyDecision", lambda *args: pytest.fail("rebuilt a sampling decision"))
+    losses = model.training_batch_losses(requests, prepared=prepared)
+    torch.testing.assert_close(losses.log_probs, expected_lp)
+    torch.testing.assert_close(losses.entropies, expected_entropy)
+    torch.testing.assert_close(losses.choice_counts, torch.tensor([3, 1, 2], dtype=torch.int32))
+    grads = torch.autograd.grad((losses.log_probs + losses.entropies).sum(), parameters)
+    torch.testing.assert_close(grads, expected_grads)
+
+
 def test_logit_softcap_and_exact_policy_entropy_match_across_sampling_and_training() -> None:
     torch.manual_seed(2026)
     uncapped = RecipePolicy(8, 8, operations=("wait", "move"), roles=())

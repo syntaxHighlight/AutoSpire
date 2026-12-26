@@ -74,6 +74,14 @@ def _root_sampling(
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class PackedActionScores:
+    log_probs: torch.Tensor
+    context: torch.Tensor
+    entropies: torch.Tensor | None
+    root_starts: torch.Tensor | None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class RecipePolicyDecision:
     _packed_log_probs: torch.Tensor
     _root_start: int
@@ -347,7 +355,6 @@ class ActionHead(nn.Module):
     ) -> tuple[RecipePolicyDecision, ...]:
         if not items:
             return ()
-        context_packed = policy_norm(final_norm, packed_output.float())
         if packed_actions is None:
             packed_actions = pack_decision_actions(items, key_spans, output_spans, entity_offset=entity_offset)
             slab = native_slab.pack(device, (
@@ -355,13 +362,39 @@ class ActionHead(nn.Module):
             ))
             if slab is not None:
                 uploaded = slab.transfer.bind(device)
-        fused = use_actor_kernels(device)
-        columns = (packed_actions.output_starts, packed_actions.root_owners)
-        if uploaded:
+        scores = self.score_packed(
+            packed_actions, device=device, compute_dtype=compute_dtype, final_norm=final_norm,
+            operation_embeddings=operation_embeddings, role_embeddings=role_embeddings,
+            scalar_weight=scalar_weight, position_weight=position_weight,
+            packed_keys=packed_keys, packed_output=packed_output, compute_entropy=compute_entropy, uploaded=uploaded,
+        )
+        root_starts = packed_actions.root_starts
+        return tuple(
+            RecipePolicyDecision(
+                scores.log_probs, root_starts[i], root_starts[i + 1], item,
+                scores.context, out_start, out_stop, packed_keys, key_start, key_stop,
+                scores.entropies, i,
+            )
+            for i, (item, (out_start, out_stop), (key_start, key_stop)) in enumerate(
+                zip(items, output_spans, key_spans, strict=True),
+            )
+        )
+
+    def score_packed(
+        self, packed_actions: PackedActionBatch, *, device: torch.device, compute_dtype: torch.dtype,
+        final_norm: nn.RMSNorm, operation_embeddings: nn.Embedding, role_embeddings: nn.Embedding,
+        scalar_weight: torch.Tensor, position_weight: torch.Tensor,
+        packed_keys: torch.Tensor, packed_output: torch.Tensor,
+        compute_entropy: bool, uploaded: DeviceColumns | None,
+    ) -> PackedActionScores:
+        """Score complete segments in request order, independently of the scene packing order."""
+        count = len(packed_actions.root_starts) - 1
+        context_packed = policy_norm(final_norm, packed_output.float())
+        if uploaded is not None:
             output_starts_t, owners = uploaded[packed_actions.output_starts], uploaded[packed_actions.root_owners]
         else:
-            output_starts_t, owners, *_ = pack_indices_to_device(
-                (*columns, packed_actions.root_starts) if fused else columns, device, dtype=torch.long,
+            output_starts_t, owners = pack_indices_to_device(
+                (packed_actions.output_starts, packed_actions.root_owners), device, dtype=torch.long,
             )
         summaries = select_rows(context_packed, output_starts_t)
         action_vecs = encode_action_routes(
@@ -383,25 +416,15 @@ class ActionHead(nn.Module):
             hidden, self.scorer_out.weight.float(), self.scorer_out.bias.float(),
         ).squeeze(-1)
         scores = _apply_logit_softcap(raw_scores, self.logit_softcap)
-        packed_log_probs = _root_segment_log_softmax(scores, owners, len(items))
+        packed_log_probs = _root_segment_log_softmax(scores, owners, count)
         packed_entropies: torch.Tensor | None = None
         if compute_entropy:
             root_probs = torch.exp(packed_log_probs)
             zero = torch.zeros((), dtype=torch.float32, device=device)
             neg_p_lp = -torch.where(root_probs > 0, root_probs * packed_log_probs, zero)
-            packed_entropies = torch.zeros((len(items),), dtype=torch.float32, device=device)
+            packed_entropies = torch.zeros((count,), dtype=torch.float32, device=device)
             packed_entropies.index_add_(0, owners, neg_p_lp)
-        root_starts = packed_actions.root_starts
-        return tuple(
-            RecipePolicyDecision(
-                packed_log_probs, root_starts[i], root_starts[i + 1], item,
-                context_packed, out_start, out_stop, packed_keys, key_start, key_stop,
-                packed_entropies, i,
-            )
-            for i, (item, (out_start, out_stop), (key_start, key_stop)) in enumerate(
-                zip(items, output_spans, key_spans, strict=True),
-            )
-        )
+        return PackedActionScores(packed_log_probs, context_packed, packed_entropies, cu_actions)
 
 
 def sample_roots_arrays(

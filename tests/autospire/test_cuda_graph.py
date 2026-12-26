@@ -359,6 +359,30 @@ def test_whole_actor_double_buffer_and_visible_permutation(cpu_actor_host: None)
     assert graphs.prepare(root) is None
 
 
+@torch.inference_mode()
+def test_static_actor_gathers_bf16_tokens_and_keeps_fp32_context(cpu_actor_host: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from autospire.representation.scene_schema import OPERATIONS, ROLES
+    from autospire.torch_model import actor_graph
+
+    model = RecipePolicy(16, 16, operations=OPERATIONS, roles=ROLES, compute_dtype=torch.bfloat16, heads=2).eval()
+    model.enable_frozen_cache()
+    items = [model.prepare_decision(_make_decision(ids)) for ids in ([1, 3], [4, 5, 6])]
+    root = model.prepare_root_batch(items, [1, 2], resident=True)
+    static = actor_graph.ActorGraphs(model).prepare(root)
+    assert static is not None
+    eager, _, _ = model._scene_pack_encoded(items, None)
+    backbone = Mock(wraps=actor_graph.run_backbone)
+    monkeypatch.setattr(actor_graph, "run_backbone", backbone)
+    # Only the final sampling kernel requires Triton here.
+    monkeypatch.setattr(actor_graph, "sample_actions", lambda *_: torch.empty(2, static.batch))
+    _, visible = static.forward(model, static.host.inputs)
+    tokens = backbone.call_args.args[1]
+    torch.testing.assert_close(tokens[:root.plan.starts[-1]], eager.tokens[:root.plan.starts[-1]].bfloat16(), atol=0, rtol=0)
+    assert visible.dtype == torch.float32
+
+
 def test_whole_actor_resident_csr(cpu_actor_host: None, monkeypatch: pytest.MonkeyPatch) -> None:
 
     from autospire.torch_model import sampling_policy

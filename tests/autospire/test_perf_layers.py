@@ -193,9 +193,33 @@ def test_cuda_grouped_mm_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _cuda_grouped_mm_enabled()
 
 
-def test_training_residual_mixed_character_parity() -> None:
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("total_rows", [16, 20])
+def test_mixed_character_ffn_splits_once_including_padding(dtype: torch.dtype, total_rows: int) -> None:
+    layer = TransformerLayer(16, 2, 16, expert_hidden=8, characters=("A", "B", "C", "D"))
+    if dtype == torch.bfloat16:
+        refresh_training_weights(layer)
+    tokens = torch.randn(total_rows, 16, dtype=dtype, requires_grad=True)
+    slices = (("B", 0, 5), ("A", 5, 11), ("C", 11, 16))
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as trace:
+        output = layer.forward_packed(tokens, _attend, compute_dtype=dtype, character_slices=slices)
+        output.sum().backward()
+
+    splits = [
+        event for event in trace.events()
+        if event.name == "aten::split_with_sizes" and event.input_shapes[0] == list(tokens.shape)
+    ]
+    assert len(splits) == 1
+    assert not any(
+        event.name == "aten::slice_backward" and event.concrete_inputs[1] == list(tokens.shape) for event in trace.events()
+    )
+    assert all(p.grad is None for p in layer.character_experts["D"].parameters())
+
+
+@pytest.mark.parametrize("total_rows", [16, 20])
+def test_training_residual_mixed_character_parity(total_rows: int) -> None:
     torch.manual_seed(701)
-    chars = ("A", "B", "C")
+    chars = ("A", "B", "C", "D")
     stack = TransformerStack(
         16, 2, 2, 32, expert_layers=(0, 1), shared_hidden=16, expert_hidden=8, characters=chars,
     )
@@ -206,7 +230,6 @@ def test_training_residual_mixed_character_parity() -> None:
                 expert.feed_forward_out.weight.normal_(std=0.1)
 
     slices = (("B", 0, 5), ("A", 5, 11), ("C", 11, 16))
-    total_rows = 20  # Exercise tail padding past character_slices[-1][2].
 
     layer_actual = deepcopy(stack.blocks[0])
     layer_ref = deepcopy(stack.blocks[0])
@@ -242,7 +265,7 @@ def test_training_residual_mixed_character_parity() -> None:
     torch.testing.assert_close(tokens.grad, ref_tokens.grad, rtol=0, atol=0)
     torch.testing.assert_close(normalized.grad, ref_norm.grad, rtol=0, atol=0)
     for (name, p), ref_p in zip(layer_actual.named_parameters(), layer_ref.parameters(), strict=True):
-        if name == "self_norm.weight":
+        if name == "self_norm.weight" or name.startswith("character_experts.D."):
             assert p.grad is None and ref_p.grad is None
             continue
         assert p.grad is not None and p.grad.dtype == torch.float32, name

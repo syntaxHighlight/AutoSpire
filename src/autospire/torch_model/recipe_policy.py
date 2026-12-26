@@ -40,7 +40,7 @@ from autospire.representation.recipe_steps import (
 from autospire.representation.scene_schema import validate_symbols
 from autospire.training.batching import RecipeTrainingMemory
 from autospire.training.rloo_math import TrainingBatchLosses, TrainingLossRequest
-from kernels.torch_device import ColumnTransfer, to_device
+from kernels.torch_device import ColumnTransfer, pack_indices_to_device, to_device
 from kernels.torch_scene_attention import PackedSceneAttention
 
 from .action_head import (
@@ -110,9 +110,6 @@ class PreparedTrainingBatch:
     plan: PackedScenePlan | None
     entities: PreparedRecipeBatch | None
     attention: PackedSceneAttention | None
-    policy_items: tuple[PreparedRecipeDecision, ...]
-    policy_key_spans: tuple[tuple[int, int], ...]
-    policy_output_spans: tuple[tuple[int, int], ...]
     actions: PackedActionBatch | None
     transfer: ColumnTransfer | None
     successor_batch: _PreparedSuccessorBatch | None
@@ -345,9 +342,7 @@ class RecipePolicy(SamplingPolicy):
             i for i, (_, policy, difference) in enumerate(metadata) if policy or difference or critic_inputs is not None
         )
         if not actor:
-            return PreparedTrainingBatch(
-                (), None, None, None, None, (), (), (), None, None, None, None, None,
-            )
+            return PreparedTrainingBatch((), None, None, None, None, None, None, None, None, None)
 
         prepared_decisions: dict[int, PreparedRecipeDecision] = {}
         for i in actor:
@@ -369,27 +364,32 @@ class RecipePolicy(SamplingPolicy):
                 actor_items, critic_inputs, plan.output_spans, entity_offset=self._entity_offset, characters=characters,
             )
 
-        policy_items_list: list[PreparedRecipeDecision] = []
-        policy_key_spans_list: list[tuple[int, int]] = []
-        policy_output_spans_list: list[tuple[int, int]] = []
+        policy_items: list[PreparedRecipeDecision] = []
+        policy_key_spans: list[tuple[int, int]] = []
+        policy_output_spans: list[tuple[int, int]] = []
+        policy_ordinals: list[int] = []
         for pos, i in enumerate(actor):
             if metadata[i][1]:
-                policy_items_list.append(prepared_decisions[i])
-                policy_key_spans_list.append((scene.starts[pos], scene.starts[pos + 1]))
-                policy_output_spans_list.append(plan.output_spans[pos])
-        policy_items = tuple(policy_items_list)
-        policy_key_spans = tuple(policy_key_spans_list)
-        policy_output_spans = tuple(policy_output_spans_list)
-        actions = (
-            pack_decision_actions(policy_items, policy_key_spans, policy_output_spans, entity_offset=self._entity_offset)
-            if policy_items else None
-        )
+                policy_items.append(prepared_decisions[i])
+                policy_key_spans.append((scene.starts[pos], scene.starts[pos + 1]))
+                policy_output_spans.append(plan.output_spans[pos])
+                policy_ordinals.append(metadata[i][0].command_ordinal)
+        actions = None
+        root_indices: NDArray[np.int64] | None = None
+        if policy_items:
+            actions = pack_decision_actions(policy_items, policy_key_spans, policy_output_spans, entity_offset=self._entity_offset)
+            ordinals = np.asarray(policy_ordinals, dtype=np.int64)
+            starts = np.asarray(actions.root_starts, dtype=np.int64)
+            if np.any((ordinals < 0) | (ordinals >= np.diff(starts))):
+                raise RecipeError("Recipe command is outside the decision routes")
+            root_indices = starts[:-1] + ordinals
         integers = (
             scene.indices, plan.gather,
             actions.output_starts if actions is not None else None,
             actions.root_owners if actions is not None else None,
             actions.root_starts if actions is not None else None,
             actions.routes.packed if actions is not None else None,
+            root_indices,
         )
         slab = native_slab.pack(
             device, integers, (scene.weights,), rows=[item.entities.as_rows() for item in actor_items],
@@ -410,17 +410,8 @@ class RecipePolicy(SamplingPolicy):
                 head_width=self._head_width, compute_dtype=self.entities.compute_dtype, device=device,
             )
 
-        root_indices_arr: NDArray[np.int64] | None = None
-        if actions is not None:
-            ordinals = np.asarray([step.command_ordinal for step, policy, _ in metadata if policy], dtype=np.int64)
-            if np.any((ordinals < 0) | (ordinals >= np.diff(actions.root_starts))):
-                raise RecipeError("Recipe command is outside the decision routes")
-            root_indices_arr = actions.root_starts[:-1] + ordinals
-
         return PreparedTrainingBatch(
-            actor, scene, plan, entities_batch, attention,
-            policy_items, policy_key_spans, policy_output_spans, actions, transfer,
-            successor_batch, root_indices_arr, critic,
+            actor, scene, plan, entities_batch, attention, actions, transfer, successor_batch, root_indices, critic,
         )
 
     def training_batch_losses(
@@ -465,15 +456,27 @@ class RecipePolicy(SamplingPolicy):
             inputs = self._bind_critic_inputs(batch.critic, critic_output, trunk_grad_scale=critic_trunk_grad_scale)
             critic_logits = self._critic_from_prepared(inputs)
 
-        policy_states = self.action_head.score_decisions(
-            batch.policy_items, device=device, compute_dtype=self.entities.compute_dtype,
-            entity_offset=self._entity_offset, final_norm=self.scene.final_norm,
-            operation_embeddings=self.operation_embeddings, role_embeddings=self.role_embeddings,
-            scalar_weight=self.scalar_weight, position_weight=self.position_weight,
-            packed_keys=encoded_entities, key_spans=batch.policy_key_spans,
-            packed_output=policy_output, output_spans=batch.policy_output_spans,
-            compute_entropy=True, packed_actions=batch.actions, uploaded=uploaded,
-        )
+        selected_lp = entropy = empty
+        choice_counts: torch.Tensor | None = None
+        if batch.actions is not None:
+            assert batch.root_indices is not None
+            scores = self.action_head.score_packed(
+                batch.actions, device=device, compute_dtype=self.entities.compute_dtype, final_norm=self.scene.final_norm,
+                operation_embeddings=self.operation_embeddings, role_embeddings=self.role_embeddings,
+                scalar_weight=self.scalar_weight, position_weight=self.position_weight,
+                packed_keys=encoded_entities, packed_output=policy_output, compute_entropy=True, uploaded=uploaded,
+            )
+            if uploaded is not None:
+                indices = uploaded[batch.root_indices]
+                starts = scores.root_starts
+                assert starts is not None
+            else:
+                indices, starts = pack_indices_to_device((batch.root_indices, batch.actions.root_starts), device)
+                starts = starts.to(torch.int32)
+            selected_lp = scores.log_probs.index_select(0, indices)
+            assert scores.entropies is not None
+            entropy = scores.entropies
+            choice_counts = starts.diff()
 
         difference_values = (
             self.successor_head.losses(
@@ -485,18 +488,6 @@ class RecipePolicy(SamplingPolicy):
             if successor is not None else empty
         )
 
-        selected_lp = entropy = empty
-        choice_counts: torch.Tensor | None = None
-        if policy_states:
-            assert batch.root_indices is not None
-            roots = policy_states[0]
-            selected_lp = roots._packed_log_probs.index_select(0, to_device(batch.root_indices, device, dtype=torch.long))
-            assert roots._packed_root_entropies is not None
-            entropy = roots._packed_root_entropies
-            choice_counts = torch.tensor(
-                [state._root_stop - state._root_start for state in policy_states],
-                dtype=torch.int32, device=device,
-            )
         return TrainingBatchLosses(selected_lp, difference_values, entropy, critic_logits, choice_counts)
 
     @torch.no_grad()
