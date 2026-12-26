@@ -21,7 +21,9 @@ fn boundary(s: TrainingObservation) -> TrainingStep {
     if s.victory.is_none() && automatic(&s.candidates) {
         TrainingStep::Forced(ForcedStep {
             progress: s.progress,
-            map_version: s.map.as_ref().map(|map| map.unique_id),
+            map_identity: (!s.in_combat)
+                .then(|| s.map.as_ref().map(|map| map.identity_id))
+                .flatten(),
             candidates: s.candidates,
             enemies: s.enemies,
         })
@@ -526,12 +528,15 @@ fn cached_map_relocates_rows_and_requires_uninterrupted_visibility() {
         });
         Arc::new(StaticMap {
             unique_id: version,
+            identity_id: version,
             entities_maps: nodes.into(),
             relations: vec![("a".into(), "b".into(), "map_edge".into())],
             summary: None,
         })
     };
     let mut v = vocab();
+    v.ids.insert("kind:combat".into(), 40);
+    v.sections.insert("combat".into(), 41);
     v.relations.insert("owner".into(), 6);
     let engine = NativeTrainingEngine::new(false);
     let mut root = decision(true);
@@ -615,6 +620,98 @@ fn cached_map_relocates_rows_and_requires_uninterrupted_visibility() {
             training_drop_frame(&mut published);
         }
     }
+    unsafe {
+        training_drop_frame(&mut before);
+        assert_eq!(training_pool_live_bytes(pool), 0);
+        training_pool_close(pool);
+    }
+}
+
+#[test]
+fn map_move_preserves_continuity_with_new_snapshot_version_and_combat_hides_targets() {
+    use crate::sim::engine::StaticMap;
+    use crate::training::frame::{encode, encode_after};
+    use crate::training::pool::{training_pool_close, training_pool_live_bytes, training_pool_new};
+
+    let make_map = |unique_id: u64, identity_id: u64, current_key: &str| {
+        let nodes = ["a", "b"].map(|key| {
+            let row = json!({
+                "entity_type": "map_node",
+                "ref": key,
+                "current": key == current_key,
+                "visited": key == "a" || key == current_key,
+                "floor": 1,
+                "col": 2,
+            });
+            row.as_object().unwrap().clone()
+        });
+        Arc::new(StaticMap {
+            unique_id,
+            identity_id,
+            entities_maps: nodes.into(),
+            relations: vec![("a".into(), "b".into(), "map_edge".into())],
+            summary: None,
+        })
+    };
+
+    let mut v = vocab();
+    v.ids.insert("kind:combat".into(), 40);
+    v.sections.insert("combat".into(), 41);
+    v.relations.insert("owner".into(), 6);
+    let engine = NativeTrainingEngine::new(false);
+
+    // Before move: at node "a", snapshot version 100, act map identity 42.
+    let mut root = decision(true);
+    root.map = Some(make_map(100, 42, "a"));
+    let start = encode(&root, &v).unwrap();
+    let mut before = Settlement::new(None, None, 0).publish(start, &engine);
+    let pool = training_pool_new(1, 1, 1 << 20);
+    let cancel = AtomicBool::new(false);
+    unsafe {
+        assert!(before.charge((*pool).budget(), &cancel, Duration::ZERO));
+    }
+    let old = unsafe { &*before.owner };
+
+    // After move to unvisited node "b" (same Act map identity 42, NEW snapshot version 101):
+    // 1) Map rows rebuild (new snapshot version -> old snapshot stays immutable).
+    // 2) Cross-step continuity pairs preserve both map nodes ([1, 2], [2, 3]).
+    let mut moved_obs = split(
+        json!([{"entity_type":"enemy","ref":"e"}]),
+        json!([{"verb":"MOVE_TO_NODE","source_refs":["b"],"target_refs":[]}]),
+    );
+    moved_obs.map = Some(make_map(101, 42, "b"));
+    moved_obs.map_insert_pos = 2;
+    let mut chain = Settlement::new(Some(old), None, 0);
+    let next = encode_after(&moved_obs, &v, Some(&old.frame)).unwrap();
+    assert_ne!(next.map_span.unwrap().version, old.frame.map_span.unwrap().version);
+    assert_eq!(next.map_span.unwrap().identity, old.frame.map_span.unwrap().identity);
+    chain.proof.observe(&next);
+    let mut after_move = chain.publish(next, &engine);
+    unsafe {
+        assert!(after_move.charge((*pool).budget(), &cancel, Duration::ZERO));
+        assert_eq!((*after_move.owner).pairs, vec![[0, 0], [1, 2], [2, 3]]);
+        training_drop_frame(&mut after_move);
+    }
+
+    // Counterexample: moving into combat (in_combat = true) hides map nodes -> no map node pairs!
+    let mut combat_obs = split(
+        json!([{"entity_type":"enemy","ref":"e"}]),
+        json!([{"verb":"FINISH_SELECTION","source_refs":[],"target_refs":[]}]),
+    );
+    combat_obs.in_combat = true;
+    combat_obs.map = Some(make_map(102, 42, "b"));
+    combat_obs.map_insert_pos = 2;
+    let mut chain_combat = Settlement::new(Some(old), None, 0);
+    let next_combat = encode_after(&combat_obs, &v, Some(&old.frame)).unwrap();
+    assert_eq!(next_combat.map_span.unwrap().version, 102);
+    chain_combat.proof.observe(&next_combat);
+    let mut after_combat = chain_combat.publish(next_combat, &engine);
+    unsafe {
+        assert!(after_combat.charge((*pool).budget(), &cancel, Duration::ZERO));
+        assert_eq!((*after_combat.owner).pairs, vec![[0, 0]]);
+        training_drop_frame(&mut after_combat);
+    }
+
     unsafe {
         training_drop_frame(&mut before);
         assert_eq!(training_pool_live_bytes(pool), 0);

@@ -17,7 +17,7 @@ use std::{
     mem::MaybeUninit,
     ptr,
     sync::{
-        atomic::AtomicBool,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{sync_channel, SyncSender},
         Arc, OnceLock,
     },
@@ -141,6 +141,7 @@ pub struct NativeActorBatchItem {
 
 #[allow(dead_code)]
 pub struct NativeActorBatch {
+    pub rollout_id: u64,
     pub items: Vec<NativeActorBatchItem>,
     pub work: usize,
     pub total_rows: usize,
@@ -583,7 +584,17 @@ impl Slot {
     }
 }
 
+static ROLLOUT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn is_retryable_native_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("frame budget")
+}
+
 pub struct Rollout {
+    rollout_id: u64,
     state: Mutex<RolloutState>,
 }
 
@@ -640,13 +651,13 @@ impl RolloutState {
         }
     }
 
-    fn failed(&mut self, id: usize, message: String, jobs: &mut Vec<Job>) {
+    fn failed(&mut self, id: usize, message: String, retryable: bool, jobs: &mut Vec<Job>) {
         let slot = &mut self.slots[id];
         slot.flight.before_layout = ptr::null();
         slot.flight.opening = None;
         slot.flight.settled = None;
         let reason = CString::new(message.replace('\0', "?")).unwrap();
-        if slot.attempt >= self.config.retries {
+        if !retryable || slot.attempt >= self.config.retries {
             slot.failure = Some(reason);
             self.ready.push_back(id);
             return;
@@ -691,11 +702,12 @@ impl RolloutState {
                 Err(slot.error())
             };
             if let Err(message) = status {
-                self.failed(id, message, &mut jobs);
+                let retryable = !result.panicked && is_retryable_native_error(&message);
+                self.failed(id, message, retryable, &mut jobs);
             } else if slot.position >= self.config.max_steps
                 && slot.flight.before.unwrap().outcome == 0
             {
-                self.failed(id, "budget".into(), &mut jobs);
+                self.failed(id, "budget".into(), false, &mut jobs);
             } else {
                 self.ready.push_back(id);
             }
@@ -728,7 +740,14 @@ impl RolloutState {
                     }
                 }
             });
-            let trajectory = if slot.leased || slot.failure.is_some() {
+            let trajectory = if slot.leased {
+                None
+            } else if slot.failure.is_some() {
+                slot.flight.before = None;
+                slot.current_layout = None;
+                slot.current_frame = None;
+                slot.last_settled = None;
+                self.arena.paths[id] = Arc::default();
                 None
             } else {
                 Some(Arc::clone(&self.arena.paths[id]))
@@ -810,6 +829,7 @@ impl RolloutState {
                     unsafe { CStr::from_ptr(s.failure) }
                         .to_string_lossy()
                         .into_owned(),
+                    true,
                     &mut jobs,
                 );
                 // Only feedback arrives outside take. Internal failures are
@@ -1037,8 +1057,14 @@ impl Rollout {
         run.refill(&mut jobs);
         run.dispatch(&jobs)?;
         Ok(Rollout {
+            rollout_id: ROLLOUT_ID.fetch_add(1, Ordering::Relaxed),
             state: Mutex::new(run),
         })
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn rollout_id(&self) -> u64 {
+        self.rollout_id
     }
 
     #[allow(dead_code)]
@@ -1135,6 +1161,7 @@ impl Rollout {
         run.refill(&mut jobs);
         run.dispatch(&jobs)?;
         Ok(Rollout {
+            rollout_id: ROLLOUT_ID.fetch_add(1, Ordering::Relaxed),
             state: Mutex::new(run),
         })
     }
@@ -1185,8 +1212,14 @@ impl Rollout {
                         slot.flight.before = None;
                         slot.current_layout = None;
                         slot.current_frame = None;
+                        slot.last_settled = None;
                         None
                     } else if slot.failure.is_some() {
+                        slot.flight.before = None;
+                        slot.current_layout = None;
+                        slot.current_frame = None;
+                        slot.last_settled = None;
+                        s.arena.paths[id] = Arc::default();
                         None
                     } else {
                         Some(Arc::clone(&s.arena.paths[id]))
@@ -1323,6 +1356,7 @@ impl Rollout {
                     }
                     return Ok(TakeBatchOutput {
                         batch: Some(NativeActorBatch {
+                            rollout_id: self.rollout_id,
                             items,
                             work: batch_work,
                             total_rows,
@@ -1377,13 +1411,22 @@ impl Rollout {
     #[allow(dead_code)]
     pub(crate) fn submit_batch(
         &self,
+        rollout_id: u64,
         slots: &[usize],
+        visible_keys: &[u64],
         ordinals: &[i32],
         logps: Option<&[f64]>,
         errors: &[Option<&str>],
     ) -> Result<(), String> {
+        if rollout_id != self.rollout_id {
+            return Err("Foreign rollout batch".into());
+        }
         let n = slots.len();
-        if ordinals.len() != n || logps.is_some_and(|values| values.len() != n) || errors.len() != n {
+        if visible_keys.len() != n
+            || ordinals.len() != n
+            || logps.is_some_and(|values| values.len() != n)
+            || errors.len() != n
+        {
             return Err("Mismatched submit_batch argument lengths".into());
         }
         let mut state = self.state.lock();
@@ -1397,8 +1440,12 @@ impl Rollout {
             let slot = state
                 .slots
                 .get(id)
-                .filter(|s| s.leased && s.flight.before.is_some())
-                .ok_or_else(|| "Stale or foreign rollout root".to_string())?;
+                .filter(|s| {
+                    s.leased
+                        && s.flight.before.is_some()
+                        && s.last_visible_key == visible_keys[i]
+                })
+                .ok_or_else(|| "Stale or foreign rollout batch".to_string())?;
             if errors[i].is_none() {
                 if logps.map_or(slot.record_steps, |values| !values[i].is_finite() || values[i] > 0.0) {
                     return Err("Invalid behavior probability".into());
@@ -1420,7 +1467,7 @@ impl Rollout {
             s.leased -= 1;
             s.slots[id].leased = false;
             if let Some(err_msg) = errors[i] {
-                s.failed(id, err_msg.to_string(), &mut jobs);
+                s.failed(id, err_msg.to_string(), true, &mut jobs);
                 if s.slots[id].failure.is_some() {
                     if let Some(pool) = s.pool.as_ref() {
                         pool.set_rollout_failure(true);

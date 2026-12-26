@@ -1210,17 +1210,31 @@ impl PyRollout {
         Ok((batch, ended, out.done))
     }
 
-    #[pyo3(signature = (slots, ordinals, logps, errors))]
+    #[getter]
+    fn rollout_id(&self) -> u64 {
+        self.inner.rollout_id()
+    }
+
+    #[pyo3(signature = (rollout_id, slots, visible_keys, ordinals, logps, errors))]
     fn submit_batch(
         &self,
+        rollout_id: u64,
         slots: Vec<usize>,
+        visible_keys: Vec<u64>,
         ordinals: Vec<i32>,
         logps: Option<Vec<f64>>,
         errors: Vec<Option<String>>,
     ) -> PyResult<()> {
         let err_refs: Vec<Option<&str>> = errors.iter().map(|e| e.as_deref()).collect();
         self.inner
-            .submit_batch(&slots, &ordinals, logps.as_deref(), &err_refs)
+            .submit_batch(
+                rollout_id,
+                &slots,
+                &visible_keys,
+                &ordinals,
+                logps.as_deref(),
+                &err_refs,
+            )
             .map_err(PyRuntimeError::new_err)
     }
 }
@@ -1234,6 +1248,11 @@ pub struct PyActorBatch {
 impl PyActorBatch {
     fn __len__(&self) -> usize {
         self.inner.items.len()
+    }
+
+    #[getter]
+    fn rollout_id(&self) -> u64 {
+        self.inner.rollout_id
     }
 
     #[getter]
@@ -1349,6 +1368,28 @@ impl PyActorBatch {
             up.strip_prefix("CHARACTER.").unwrap_or(&up).to_string()
         };
 
+        let resolved_char_ids: Option<Vec<i32>> = match &char_index {
+            Some(cmap) => {
+                let normalized: std::collections::HashMap<String, i32> = cmap
+                    .iter()
+                    .map(|(k, &v)| (normalize_char(k), v))
+                    .collect();
+                let mut ids = Vec::with_capacity(n);
+                for it in items {
+                    let norm = normalize_char(&it.character);
+                    let cid = normalized.get(&norm).copied().ok_or_else(|| {
+                        PyValueError::new_err(format!(
+                            "Unknown character expert for rollout character {:?}",
+                            it.character
+                        ))
+                    })?;
+                    ids.push(cid);
+                }
+                Some(ids)
+            }
+            None => None,
+        };
+
         // 1. Compute entity starts, cold starts, and scene ordering (optionally grouped by character).
         let mut scene_starts = Vec::with_capacity(n + 1);
         scene_starts.push(0usize);
@@ -1368,12 +1409,8 @@ impl PyActorBatch {
         let cold_offset_base = entity_offset_base + total_entity_rows;
 
         let mut order: Vec<usize> = (0..n).collect();
-        if let Some(ref cmap) = char_index {
-            order.sort_by_key(|&i| {
-                cmap.get(&normalize_char(&items[i].character))
-                    .copied()
-                    .unwrap_or(0)
-            });
+        if let Some(ref cids) = resolved_char_ids {
+            order.sort_by_key(|&i| cids[i]);
         }
 
         let mut plan_starts = Vec::with_capacity(n + 1);
@@ -1499,7 +1536,7 @@ impl PyActorBatch {
             let last_start = *plan_starts.last().unwrap();
             cu_slice[..n_starts].copy_from_slice(&plan_starts);
             cu_slice[n_starts..].fill(last_start);
-            if let Some(ref cmap) = char_index {
+            if let Some(ref cids) = resolved_char_ids {
                 if backbone_end - 7 >= 3 {
                     let mut groups = views[8].extract::<PyReadwriteArray1<'py, i32>>()?;
                     let mut experts = views[9].extract::<PyReadwriteArray1<'py, i32>>()?;
@@ -1515,10 +1552,7 @@ impl PyActorBatch {
                         if tok_cursor + len > g_slice.len() {
                             return Ok(false);
                         }
-                        let cid = cmap
-                            .get(&normalize_char(&items[orig_idx].character))
-                            .copied()
-                            .unwrap_or(0);
+                        let cid = cids[orig_idx];
                         if prev_cid != Some(cid) {
                             group += 1;
                             prev_cid = Some(cid);

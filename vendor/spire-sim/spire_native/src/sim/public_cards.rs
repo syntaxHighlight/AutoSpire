@@ -296,6 +296,49 @@ impl LiveCard {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DynamicCardStat {
+    Damage,
+    Block,
+    Combats,
+    ShowOffAimPower,
+    DowsingRooms,
+}
+
+pub fn dynamic_card_stat_kind(card_id: &str, stat_name: &str) -> Option<DynamicCardStat> {
+    match stat_name {
+        "Damage" => Some(DynamicCardStat::Damage),
+        "Block" => Some(DynamicCardStat::Block),
+        "Combats" => Some(DynamicCardStat::Combats),
+        "AimPower" if card_id == "CARD.SHOW_OFF" => Some(DynamicCardStat::ShowOffAimPower),
+        "Rooms" if card_id == "CARD.DOWSING" => Some(DynamicCardStat::DowsingRooms),
+        _ => None,
+    }
+}
+
+pub fn eval_dynamic_card_stat(
+    kind: DynamicCardStat,
+    base: Option<i64>,
+    instance: &CardInstance,
+    extra_damage: i32,
+) -> Option<i64> {
+    match kind {
+        DynamicCardStat::Damage => base.map(|b| {
+            b + i64::from(instance.damage_delta.unwrap_or(0)) + i64::from(extra_damage)
+        }),
+        DynamicCardStat::Block => base.map(|b| b + i64::from(instance.block_delta.unwrap_or(0))),
+        DynamicCardStat::Combats => instance.remaining_combats.map(i64::from).or(base),
+        DynamicCardStat::ShowOffAimPower => {
+            base.map(|cur| instance.generic_var.map_or(cur, |g| cur + i64::from(g)))
+        }
+        DynamicCardStat::DowsingRooms => base.map(|cur| {
+            instance
+                .generic_var
+                .map_or(cur, |g| (cur - i64::from(g)).max(0))
+        }),
+    }
+}
+
 fn describe_card(
     mut instance: CardInstance,
     live: Option<LiveCard>,
@@ -309,7 +352,7 @@ fn describe_card(
     let template = &forms[usize::from(instance.level > 0)];
     let mut face = template.face.clone();
     face["upgrade_level"] = instance.level.into();
-    if let Some((kind, rider)) = instance.mad_science {
+    if let Some((kind, rider)) = instance.mad_science.take() {
         let target = if kind == "Attack" { "AnyEnemy" } else { "Self" };
         face["card_type"] = kind.into();
         face["rider_effect"] = rider.into();
@@ -369,36 +412,23 @@ fn describe_card(
         });
         instance.base_replays + i32::from(bonus)
     };
-    face["keywords"] = Value::Array(instance.keywords.into_iter().map(Value::String).collect());
+    let keywords = std::mem::take(&mut instance.keywords);
+    face["keywords"] = Value::Array(keywords.into_iter().map(Value::String).collect());
     if let Some(stats) = face.get_mut("stats").and_then(Value::as_object_mut) {
-        for (field, delta) in [
-            (
-                "Damage",
-                i64::from(instance.damage_delta.unwrap_or(0)) + i64::from(extra_damage),
-            ),
-            ("Block", i64::from(instance.block_delta.unwrap_or(0))),
-        ] {
-            if delta == 0 {
-                continue;
-            }
-            if let Some(cur) = stats.get_mut(field) {
-                if let Some(amount) = cur.as_i64() {
-                    *cur = (amount + delta).into();
+        for (name, cur) in stats.iter_mut() {
+            if let Some(kind) = dynamic_card_stat_kind(card_id, name) {
+                if let Some(val) =
+                    eval_dynamic_card_stat(kind, cur.as_i64(), &instance, extra_damage)
+                {
+                    *cur = val.into();
                 }
             }
         }
-        if let Some(remaining) = instance.remaining_combats {
-            stats.insert("Combats".into(), remaining.into());
-        }
-        if let Some(generic) = instance.generic_var {
-            if card_id == "CARD.SHOW_OFF" {
-                if let Some(cur) = stats.get("AimPower").and_then(Value::as_i64) {
-                    stats.insert("AimPower".into(), (cur + i64::from(generic)).into());
-                }
-            } else if card_id == "CARD.DOWSING" {
-                if let Some(cur) = stats.get("Rooms").and_then(Value::as_i64) {
-                    stats.insert("Rooms".into(), (cur - i64::from(generic)).max(0).into());
-                }
+        if !stats.contains_key("Combats") {
+            if let Some(val) =
+                eval_dynamic_card_stat(DynamicCardStat::Combats, None, &instance, extra_damage)
+            {
+                stats.insert("Combats".into(), val.into());
             }
         }
     }

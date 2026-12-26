@@ -33,6 +33,7 @@ pub struct Decision {
 pub struct Versions {
     pub deck: u64,
     pub map: u64,
+    pub map_identity: u64,
     pub future: Option<u64>,
 }
 
@@ -64,9 +65,11 @@ impl Campaign {
 
     pub fn training_versions(&self, privileged: bool) -> Versions {
         let mut cache = self.section_cache.borrow_mut();
+        let map = cache.map(&self.game.run_state);
         Versions {
             deck: cache.deck(&self.game),
-            map: cache.map(&self.game.run_state),
+            map: map.content,
+            map_identity: map.identity,
             future: privileged.then(|| cache.future(&self.game.run_state)),
         }
     }

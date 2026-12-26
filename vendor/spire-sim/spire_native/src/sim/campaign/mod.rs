@@ -556,13 +556,36 @@ impl Campaign {
             _ => Vec::new(),
         }
     }
+    fn resolve_deck_confirmation_order(
+        &self,
+        mut choices: Vec<usize>,
+        offers: &[usize],
+        optional: bool,
+    ) -> Vec<usize> {
+        // The native selector can finish immediately when the whole offer is required.
+        // Preserve any already-selected prefix order and only append remaining offers.
+        if !optional
+            && choices.len() < offers.len()
+            && self
+                .candidates()
+                .iter()
+                .any(|a| matches!(a, Candidate::ConfirmDeck))
+        {
+            for &deck_idx in offers {
+                if !choices.contains(&deck_idx) {
+                    choices.push(deck_idx);
+                }
+            }
+        }
+        choices
+    }
     fn confirm_deck(&mut self) -> Result<(), String> {
         let kind = *self
             .game
             .get_available_actions()
             .first()
             .ok_or("Deck selection closed")?;
-        let mut choices = std::mem::take(&mut self.deck_selected);
+        let selected = std::mem::take(&mut self.deck_selected);
         let offers = self.deck_indices(kind);
         let batch = self
             .game
@@ -579,18 +602,8 @@ impl Campaign {
             .iter()
             .take_while(|e| Some(*e) == batch.as_ref())
             .count();
-        let partial_choice = optional && choices.len() < batch_size;
-        // The native selector can finish immediately when the whole offer is required.
-        if !optional
-            && choices.len() < offers.len()
-            && self
-                .candidates()
-                .iter()
-                .any(|a| matches!(a, Candidate::ConfirmDeck))
-        {
-            choices = offers;
-        }
-        let mut remaining = choices;
+        let partial_choice = optional && selected.len() < batch_size;
+        let mut remaining = self.resolve_deck_confirmation_order(selected, &offers, optional);
         while !remaining.is_empty() {
             let current = remaining.remove(0);
             let idx = self
@@ -1287,5 +1300,104 @@ mod confirm_grant_test {
                 .count();
             assert_eq!(transformed_count, 2);
         }
+    }
+
+    #[test]
+    fn early_confirm_when_all_required_preserves_selected_prefix_order_for_cook_and_unordered_sets()
+    {
+        init_registries();
+
+        // 1. Ordered selection (COOK 2-of-2 deck removal): selecting [1] then confirming must
+        // preserve prefix [1] and only append unselected [0] -> submission order [1, 0].
+        let mut c = Campaign::reset("CHARACTER.IRONCLAD", "cook-early-confirm", 0).expect("campaign");
+        while c.game.phase() != Phase::MapChoice {
+            c.advance(0).expect("advance to map");
+        }
+        c.game.run_state.master_deck = vec![
+            mk_card(9701, CardId::StrikeIronclad),
+            mk_card(9702, CardId::DefendIronclad),
+        ];
+        c.game.run_state.pending_deck_removals = 2;
+        c.game.run_state.cook_select_open = true;
+        c.game.run_state.pending_post_removal_max_hp_gain = 5;
+        let max_hp_before = c.game.run_state.max_hp;
+        *c.cached_candidates.borrow_mut() = None;
+
+        // Pick index 1 first
+        let pick_one = c
+            .candidates()
+            .iter()
+            .position(|a| matches!(a, Candidate::DeckPick(_, 1)))
+            .expect("expected DeckPick for deck index 1");
+        c.advance(pick_one).expect("pick index 1");
+        assert_eq!(c.deck_selected, vec![1]);
+
+        // Verify resolved confirmation order preserves prefix [1] and appends [0] -> [1, 0]
+        let offers = c.deck_indices(RunAction::RemoveDeckCard { idx: 0 });
+        assert_eq!(offers, vec![0, 1]);
+        assert_eq!(
+            c.resolve_deck_confirmation_order(c.deck_selected.clone(), &offers, false),
+            vec![1, 0]
+        );
+        // Empty prefix still resolves to [0, 1]
+        assert_eq!(
+            c.resolve_deck_confirmation_order(Vec::new(), &offers, false),
+            vec![0, 1]
+        );
+
+        // Confirm early with [1] selected -> completes COOK removal cleanly
+        let confirm_idx = c
+            .candidates()
+            .iter()
+            .position(|a| matches!(a, Candidate::ConfirmDeck))
+            .expect("expected early ConfirmDeck when offers == required");
+        c.advance(confirm_idx).expect("confirm COOK early");
+        assert_eq!(c.game.run_state.pending_deck_removals, 0);
+        assert!(c.game.run_state.master_deck.is_empty());
+        assert_eq!(c.game.run_state.max_hp, max_hp_before + 5);
+
+        // 2. Unordered selection set (2-of-2 deck upgrade): picking [0, 1], [1, 0], or [1]+confirm
+        // yields the exact same upgraded deck set regardless of pick order.
+        let mut upgraded_decks = Vec::new();
+        for picks in [vec![0usize, 1], vec![1usize, 0], vec![1usize]] {
+            let mut u =
+                Campaign::reset("CHARACTER.IRONCLAD", "unordered-upgrade-set", 0).expect("campaign");
+            while u.game.phase() != Phase::MapChoice {
+                u.advance(0).expect("advance to map");
+            }
+            u.game.run_state.master_deck = vec![
+                mk_card(9801, CardId::StrikeIronclad),
+                mk_card(9802, CardId::DefendIronclad),
+            ];
+            u.game.run_state.pending_deck_upgrades = 2;
+            u.game.run_state.deck_pick_manual_confirm = true;
+            *u.cached_candidates.borrow_mut() = None;
+            for target in picks {
+                let idx = u
+                    .candidates()
+                    .iter()
+                    .position(|a| matches!(a, Candidate::DeckPick(_, d) if *d == target))
+                    .expect("expected upgrade DeckPick");
+                u.advance(idx).expect("pick upgrade card");
+            }
+            let confirm = u
+                .candidates()
+                .iter()
+                .position(|a| matches!(a, Candidate::ConfirmDeck))
+                .expect("expected ConfirmDeck");
+            u.advance(confirm).expect("confirm upgrades");
+            assert_eq!(u.game.run_state.pending_deck_upgrades, 0);
+            let state: Vec<(CardId, bool)> = u
+                .game
+                .run_state
+                .master_deck
+                .iter()
+                .map(|card| (card.card_id, card.upgraded))
+                .collect();
+            upgraded_decks.push(state);
+        }
+        assert_eq!(upgraded_decks[0], upgraded_decks[1]);
+        assert_eq!(upgraded_decks[0], upgraded_decks[2]);
+        assert!(upgraded_decks[0].iter().all(|(_, up)| *up));
     }
 }

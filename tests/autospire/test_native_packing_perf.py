@@ -229,5 +229,81 @@ def test_native_actor_batch_pack_static_into_invariants() -> None:
             char_index, False, views, 10,
         )
         assert ok2 is True
+
+        # Missing character expert must raise ValueError without mutating output buffers.
+        views[8].fill(-77)
+        views[9].fill(-88)
+        with pytest.raises(ValueError, match="Unknown character expert"):
+            batch2.pack_static_into(
+                b, model._entity_offset,
+                (
+                    scene_spec.rows, scene_spec.fold_cap, scene_spec.owner_cap,
+                    scene_spec.owner_tags, scene_spec.cold_group_cap, scene_spec.cold_member_cap,
+                ),
+                (act_spec.action_cap, act_spec.operand_cap),
+                {"IRONCLAD": 2}, False, views, 10,
+            )
+        assert int(views[8][0]) == -77 and int(views[9][0]) == -88
+
+        # Non-expert path (char_index=None) remains valid.
+        plain_views = [
+            *views[:8],
+            *[t.numpy() for t in (torch.empty(s, dtype=d) for s, d in static_actions_layout(b))],
+        ]
+        ok_plain = batch2.pack_static_into(
+            b, model._entity_offset,
+            (
+                scene_spec.rows, scene_spec.fold_cap, scene_spec.owner_cap,
+                scene_spec.owner_tags, scene_spec.cold_group_cap, scene_spec.cold_member_cap,
+            ),
+            (act_spec.action_cap, act_spec.operand_cap),
+            None, False, plain_views, 8,
+        )
+        assert ok_plain is True
     finally:
         run.close()
+
+
+def test_evaluate_checkpoint_rejects_missing_character_expert_override(tmp_path: Path) -> None:
+    import asyncio
+    import shutil
+
+    from autospire.config import CharacterExpertsConfig
+    from autospire.training.checkpoint import CheckpointMetadata
+    from autospire.training.checkpoint_store import RestoredCheckpoint
+    from autospire.training.evaluate import evaluate_checkpoint
+
+    store_dir = tmp_path / "store"
+    store_dir.mkdir()
+    shutil.copy(Path(__file__).resolve().parent / "fixtures" / "rloo.json", store_dir / "training.json")
+    model_cfg = ModelConfig(
+        16, 2, "A | B",
+        character_experts=CharacterExpertsConfig(
+            layers="A",
+            shared_width=8,
+            expert_width=8,
+            characters=("Ironclad", "Silent"),
+        ),
+    )
+    metadata = CheckpointMetadata(
+        directory=store_dir,
+        completed_rounds=1,
+        model_configuration=model_cfg.to_json(),
+        vocabulary={},
+        optimizer_configuration={},
+        optimizer_updates=1,
+        online_policy_id="round-1",
+    )
+    restored = RestoredCheckpoint(metadata, store_dir)
+    out_dir = tmp_path / "eval_out"
+    with pytest.raises(ValueError, match="missing rollout characters: Defect"):
+        asyncio.run(evaluate_checkpoint(
+            restored,
+            out_dir,
+            characters=["Defect"],
+            ascension=0,
+            seed_prefix="eval",
+            count=1,
+            emit=lambda _event: None,
+        ))
+    assert not out_dir.exists()

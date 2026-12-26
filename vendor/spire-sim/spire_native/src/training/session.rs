@@ -189,7 +189,10 @@ struct Proof {
 impl Proof {
     fn from_before(old: &Published) -> Self {
         Self {
-            map: old.frame.map_span,
+            map: old
+                .frame
+                .map_span
+                .filter(|m| !old.frame.in_combat && m.count > 0),
             visible: old
                 .frame
                 .stable
@@ -200,14 +203,16 @@ impl Proof {
         }
     }
 
-    fn observe_map(&mut self, version: Option<u64>) {
-        if self.map.is_some_and(|m| Some(m.version) != version) {
+    fn observe_map(&mut self, identity: Option<u64>, count: Option<u32>) {
+        if self.map.is_some_and(|m| {
+            Some(m.identity) != identity || count.is_some_and(|c| c != m.count)
+        }) {
             self.map = None;
         }
     }
 
     fn observe_forced(&mut self, step: &ForcedStep) {
-        self.observe_map(step.map_version);
+        self.observe_map(step.map_identity, None);
         let enemies = &step.enemies;
         self.visible.retain(|&(key, row)| match key {
             StableKey::Player => true,
@@ -224,7 +229,11 @@ impl Proof {
     }
 
     fn observe(&mut self, frame: &Frame) {
-        self.observe_map(frame.map_span.map(|m| m.version));
+        let visible_map = frame.map_span.filter(|m| !frame.in_combat && m.count > 0);
+        self.observe_map(
+            visible_map.map(|m| m.identity),
+            visible_map.map(|m| m.count),
+        );
         self.visible.retain(|&(key, row)| {
             if frame.stable.contains_key(&key) {
                 return true;
@@ -330,7 +339,11 @@ impl<'a> Settlement<'a> {
             .iter()
             .map(|&(k, row)| [row, frame.stable[&k]])
             .collect();
-        if let (Some(old), Some(new)) = (self.proof.map, frame.map_span) {
+        if let (Some(old), Some(new)) = (
+            self.proof.map,
+            frame.map_span.filter(|m| !frame.in_combat && m.count > 0),
+        ) {
+            debug_assert_eq!(old.identity, new.identity);
             debug_assert_eq!(old.count, new.count);
             pairs.extend((0..old.count).map(|i| [old.first + i, new.first + i]));
         }

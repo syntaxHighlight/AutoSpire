@@ -96,10 +96,32 @@
      let child_seeded = version >= crate::GameVersion::V0_113_0;
      if player.draw.len() < 2 {
          if child_seeded && !player.deferred_draw_order {
-@@ -2508,7 +2532,53 @@
+@@ -2508,7 +2532,157 @@
  ///
  /// Panics if `player.draw` is empty — callers check first, mirroring the
  /// unchecked `draw.remove(0)` this replaces.
++pub fn cards_publicly_indistinguishable(a: &Card, b: &Card) -> bool {
++    a.card_id == b.card_id
++        && a.upgraded == b.upgraded
++        && a.extra_upgrades == b.extra_upgrades
++        && a.local_cost() == b.local_cost()
++        && a.base_damage == b.base_damage
++        && a.base_block == b.base_block
++        && a.enchantments == b.enchantments
++        && a.affliction == b.affliction
++        && a.base_replay_count == b.base_replay_count
++        && a.keyword_override == b.keyword_override
++        && a.card_type == b.card_type
++        && a.target_type == b.target_type
++        && a.combat_var(VarKey::Generic) == b.combat_var(VarKey::Generic)
++        && a.combat_var(VarKey::RampageDamage) == b.combat_var(VarKey::RampageDamage)
++        && a.combat_var(VarKey::MomentumDamage) == b.combat_var(VarKey::MomentumDamage)
++        && a.combat_var(VarKey::EnchantmentUsed) == b.combat_var(VarKey::EnchantmentUsed)
++        && a.combat_var(VarKey::StarCostFreeThisTurn) == b.combat_var(VarKey::StarCostFreeThisTurn)
++        && a.combat_var(VarKey::StarCostFreeThisCombat) == b.combat_var(VarKey::StarCostFreeThisCombat)
++        && a.combat_var(VarKey::ExhaustOnNextPlay) == b.combat_var(VarKey::ExhaustOnNextPlay)
++}
++
 +#[derive(Clone, Debug, Default, PartialEq, Eq)]
 +pub struct PublicDrawKnowledge {
 +    count: usize,
@@ -123,34 +145,116 @@
 +    }
 +    pub fn removed(&mut self, uid: CardUid, before: usize) {
 +        if self.count != before { self.ordered.clear(); }
-+        let length=self.ordered.len();
-+        let removed=self.ordered.iter().position(|entry|entry.0==uid);
-+        for (i,(_,lo,hi)) in self.ordered.iter_mut().enumerate() {
-+            if let Some(pos)=removed {
-+                if i>pos { *lo-=1; *hi-=1; }
++        let length = self.ordered.len();
++        let removed = self.ordered.iter().position(|entry| entry.0 == uid);
++        for (i, (_, lo, hi)) in self.ordered.iter_mut().enumerate() {
++            if let Some(pos) = removed {
++                if i > pos { *lo -= 1; *hi -= 1; }
 +            } else {
-+                *lo=lo.saturating_sub(1).max(i);
-+                *hi=(*hi).min(before.saturating_sub(1+length-i));
++                *lo = lo.saturating_sub(1).max(i);
++                *hi = (*hi).min(before.saturating_sub(1 + length - i));
 +            }
 +        }
-+        if let Some(pos)=removed { self.ordered.remove(pos); }
-+        self.count=before.saturating_sub(1);
++        if let Some(pos) = removed { self.ordered.remove(pos); }
++        self.count = before.saturating_sub(1);
 +    }
-+    pub fn ranges(&self, count:usize) -> &[(CardUid,usize,usize)] {
-+        if self.count==count { &self.ordered } else { &[] }
++    pub fn draw_top_checked(&mut self, uid: CardUid, before: usize, matches_front_face: bool) {
++        let new_count = before.saturating_sub(1);
++        if self.count != before {
++            self.ordered.clear();
++            self.count = new_count;
++            return;
++        }
++        if let Some(pos) = self.ordered.iter().position(|entry| entry.0 == uid) {
++            if pos == 0 {
++                self.ordered.remove(0);
++                let len = self.ordered.len();
++                for (i, (_, lo, hi)) in self.ordered.iter_mut().enumerate() {
++                    *lo = lo.saturating_sub(1).max(i);
++                    *hi = hi.saturating_sub(1).min(new_count.saturating_sub(len - i));
++                }
++            } else {
++                self.ordered.clear();
++            }
++            self.count = new_count;
++            return;
++        }
++        if self
++            .ordered
++            .first()
++            .is_some_and(|&(_, lo0, _)| lo0 == 0 && matches_front_face)
++        {
++            self.ordered.remove(0);
++            let len = self.ordered.len();
++            for (i, (_, lo, hi)) in self.ordered.iter_mut().enumerate() {
++                *lo = lo.saturating_sub(1).max(i);
++                *hi = hi.saturating_sub(1).min(new_count.saturating_sub(len - i));
++            }
++            self.count = new_count;
++            return;
++        }
++        let len = self.ordered.len();
++        let mut consistent = true;
++        for (i, (_, lo, hi)) in self.ordered.iter_mut().enumerate() {
++            if *hi < i + 1 {
++                consistent = false;
++                break;
++            }
++            *lo = lo.saturating_sub(1).max(i);
++            *hi = (*hi - 1).min(new_count.saturating_sub(len - i));
++            if *lo > *hi {
++                consistent = false;
++                break;
++            }
++        }
++        if !consistent {
++            self.ordered.clear();
++        }
++        self.count = new_count;
++    }
++    pub fn draw_top(&mut self, uid: CardUid, before: usize) {
++        self.draw_top_checked(uid, before, false);
++    }
++    pub fn ranges(&self, count: usize) -> &[(CardUid, usize, usize)] {
++        if self.count == count { &self.ordered } else { &[] }
 +    }
 +}
  pub(crate) fn pop_next_card(player: &mut PlayerCombatState, rng: &mut CombatRng) -> CardUid {
 +    let before = player.draw.len();
 +    let uid = pop_next_card_inner(player, rng);
-+    player.public_draw.removed(uid,before);
++    player.public_draw.draw_top(uid, before);
++    uid
++}
++pub(crate) fn pop_next_card_with_cards(
++    player: &mut PlayerCombatState,
++    cards: &CardStore,
++    rng: &mut CombatRng,
++) -> CardUid {
++    let before = player.draw.len();
++    let uid = pop_next_card_inner(player, rng);
++    let matches_front = player
++        .public_draw
++        .ordered
++        .first()
++        .is_some_and(|&(front_uid, lo, _)| {
++            lo == 0
++                && front_uid != uid
++                && cards
++                    .iter()
++                    .find(|c| c.uid == uid)
++                    .zip(cards.iter().find(|c| c.uid == front_uid))
++                    .is_some_and(|(a, b)| cards_publicly_indistinguishable(a, b))
++        });
++    player
++        .public_draw
++        .draw_top_checked(uid, before, matches_front);
 +    uid
 +}
 +fn pop_next_card_inner(player: &mut PlayerCombatState, rng: &mut CombatRng) -> CardUid {
      if !player.deferred_draw_order {
          return player.draw.remove(0);
      }
-@@ -3716,6 +3786,7 @@
+@@ -3716,6 +3890,7 @@
      // the post-shuffle ordering is fully randomized (no card from the
      // refilled draw pile was pinned in any meaningful sense — the
      // pins were referring to the now-empty pre-reshuffle draw pile).
@@ -158,7 +262,7 @@
      player.pinned_top.clear();
      player.pinned_bottom.clear();
      // Perf: one block copy of the `Copy` uids, then the clear; the same
-@@ -3807,6 +3878,7 @@
+@@ -3807,6 +3982,7 @@
  ) {
      emit_pile_trace(player, cards, "shuf", rng.counter(), None);
      // A full shuffle scrambles all draw-pile position knowledge.
@@ -166,3 +270,27 @@
      player.pinned_top.clear();
      player.pinned_bottom.clear();
      // C# `CardPileCmd.Shuffle` (`CardPileCmd.cs:1077-1088`) lists the DISCARD
+@@ -3882,12 +4058,13 @@
+         if player.deferred_draw_order
+             || !player.pinned_top.is_empty()
+             || !player.pinned_bottom.is_empty()
++            || !player.public_draw.ordered.is_empty()
+         {
+             // Bead `sts2-rs-09x5n` (F2): `pop_next_card` defers the random
+             // choice of which card is drawn to here when
+             // `deferred_draw_order` is set — byte-identical `draw.remove(0)`
+             // otherwise.
+-            let uid = pop_next_card(player, rng);
++            let uid = pop_next_card_with_cards(player, cards, rng);
+             // Bead `sts2-rs-o6xw`: drawing a pinned card consumes its pin.
+             unpin(player, uid);
+             player.hand.push(uid);
+@@ -4037,7 +4214,7 @@
+         // typical draws on the stack). Bead `sts2-rs-09x5n` (F2):
+         // `pop_next_card` defers the random choice to here under
+         // `deferred_draw_order` — byte-identical `draw.remove(0)` otherwise.
+-        let uid = pop_next_card(player, rng);
++        let uid = pop_next_card_with_cards(player, cards, rng);
+         // Bead `sts2-rs-o6xw`: drawing a pinned card consumes its pin.
+         unpin(player, uid);
+         // Hand is guaranteed to have room because of the is_hand_full

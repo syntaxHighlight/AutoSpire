@@ -43,9 +43,11 @@ __all__ = [
     "SECTIONS",
     "_OPERATIONS",
     "_ROLES",
+    "ActorBatch",
     "BorrowedFrame",
     "BorrowedTrajectory",
     "FusedSettled",
+    "LeasedBatchSlots",
     "NativePairs",
     "NativeRollout",
     "NativeScene",
@@ -76,6 +78,47 @@ class _EmptyView:
 
 
 _EMPTY_VIEW = _EmptyView()
+
+
+class LeasedBatchSlots(list[int]):
+    """Batch slot list bound to its originating rollout engine and visible keys."""
+
+    __slots__ = ("_bound_slots", "_rollout_id", "_run", "_visible_keys")
+
+    def __init__(
+        self,
+        run: NativeRollout,
+        rollout_id: int,
+        slots: Sequence[int],
+        visible_keys: Sequence[int],
+    ) -> None:
+        bound = tuple(int(s) for s in slots)
+        super().__init__(bound)
+        self._run = run
+        self._rollout_id = int(rollout_id)
+        self._bound_slots = bound
+        self._visible_keys = tuple(int(k) for k in visible_keys)
+
+
+class ActorBatch:
+    """Leased native actor batch bound to its originating rollout engine."""
+
+    __slots__ = ("_raw", "_run", "_slots")
+
+    def __init__(self, run: NativeRollout, raw: Any) -> None:
+        self._run = run
+        self._raw = raw
+        self._slots = LeasedBatchSlots(run, raw.rollout_id, raw.slots, raw.visible_keys)
+
+    @property
+    def slots(self) -> LeasedBatchSlots:
+        return self._slots
+
+    def __len__(self) -> int:
+        return len(self._raw)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._raw, name)
 
 
 class Root:
@@ -257,7 +300,7 @@ class NativeRollout:
 
     def take_batch(
         self, max_width: int, min_batch: int, work_limit: int, wait_ms: int,
-    ) -> tuple[Any | None, list[Any], bool]:
+    ) -> tuple[ActorBatch | None, list[Any], bool]:
         if max_width <= 0 or min_batch <= 0 or work_limit <= 0 or wait_ms < 0:
             raise ValueError("Invalid batch request")
         max_width = min(max_width, self.capacity)
@@ -269,12 +312,13 @@ class NativeRollout:
         try:
             with self._take_lock:
                 try:
-                    batch, ended, done = self._raw.take_batch(max_width, min_batch, work_limit, wait_ms)
+                    raw_batch, ended, done = self._raw.take_batch(max_width, min_batch, work_limit, wait_ms)
                 except RuntimeError as exc:
                     raise EngineError(str(exc)) from exc
             if ended:
                 with self._lifetime:
                     self._remaining -= len(ended)
+            batch = ActorBatch(self, raw_batch) if raw_batch is not None else None
             return batch, ended, bool(done)
         finally:
             with self._lifetime:
@@ -284,13 +328,23 @@ class NativeRollout:
 
     def submit_batch(
         self,
-        slots: Sequence[int],
+        batch: ActorBatch | LeasedBatchSlots | Sequence[int],
         ordinals: Sequence[int],
         logps: Sequence[float] | None,
         errors: Sequence[str | None] | None = None,
     ) -> None:
+        if isinstance(batch, ActorBatch):
+            bound = batch._slots
+        elif isinstance(batch, LeasedBatchSlots):
+            bound = batch
+        else:
+            raise EngineError("Batch submission requires a batch handle or bound batch.slots from take_batch")
+        if bound._run is not self:
+            raise EngineError("Foreign rollout batch")
+        if tuple(bound) != bound._bound_slots:
+            raise EngineError("Tampered rollout batch slots")
         err_list: list[str | None] = (
-            [None] * len(slots)
+            [None] * len(bound._bound_slots)
             if errors is None
             else [(e.replace("\0", "?") if e is not None else None) for e in errors]
         )
@@ -301,7 +355,9 @@ class NativeRollout:
         try:
             try:
                 self._raw.submit_batch(
-                    [int(s) for s in slots],
+                    bound._rollout_id,
+                    list(bound._bound_slots),
+                    list(bound._visible_keys),
                     [int(o) for o in ordinals],
                     None if logps is None else [float(lp) for lp in logps],
                     err_list,

@@ -33,9 +33,16 @@ fn version<T>(
     id
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MapVersions {
+    pub(super) content: u64,
+    pub(super) identity: u64,
+}
+
 #[derive(Default)]
 pub(super) struct SectionCache {
     deck: Option<Entry<(Vec<Card>, Vec<SwipeStolen>)>>,
+    map_identity: Option<Entry<MapIdentityInputs>>,
     map: Option<Entry<MapInputs>>,
     future: Option<Entry<FutureInputs>>,
 }
@@ -47,12 +54,17 @@ impl Clone for SectionCache {
     }
 }
 
-struct MapInputs {
+struct MapIdentityInputs {
+    act: u8,
     graph: Option<ActMap>,
-    visited: Vec<MapCoord>,
     bosses: Option<(&'static str, Option<&'static str>)>,
-    entered: bool,
     spoils: Option<MapCoord>,
+}
+
+struct MapInputs {
+    identity: u64,
+    visited: Vec<MapCoord>,
+    entered: bool,
 }
 
 struct FutureInputs {
@@ -78,7 +90,7 @@ impl SectionCache {
         )
     }
 
-    pub(super) fn map(&mut self, run: &RunState) -> u64 {
+    pub(super) fn map(&mut self, run: &RunState) -> MapVersions {
         let bosses = run
             .generated_rooms
             .get(usize::from(run.act_index) - 1)
@@ -89,23 +101,35 @@ impl SectionCache {
                 .iter()
                 .any(|c| c.card_id == CardId::SpoilsMap)
         });
-        version(
-            &mut self.map,
+        let identity = version(
+            &mut self.map_identity,
             |s| {
-                s.bosses == bosses
-                    && s.entered == entered
+                s.act == run.act_index
+                    && s.bosses == bosses
                     && s.spoils == spoils
-                    && s.visited == run.visited_map_coords
                     && s.graph == run.current_act_map
             },
-            || MapInputs {
+            || MapIdentityInputs {
+                act: run.act_index,
                 graph: run.current_act_map.clone(),
-                visited: run.visited_map_coords.clone(),
                 bosses,
-                entered,
                 spoils,
             },
-        )
+        );
+        let content = version(
+            &mut self.map,
+            |s| {
+                s.identity == identity
+                    && s.entered == entered
+                    && s.visited == run.visited_map_coords
+            },
+            || MapInputs {
+                identity,
+                visited: run.visited_map_coords.clone(),
+                entered,
+            },
+        );
+        MapVersions { content, identity }
     }
 
     pub(super) fn future(&mut self, run: &RunState) -> u64 {

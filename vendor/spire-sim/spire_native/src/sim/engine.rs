@@ -16,6 +16,7 @@ pub struct StaticDeck {
 
 pub struct StaticMap {
     pub unique_id: u64,
+    pub identity_id: u64,
     pub entities_maps: Vec<Map<String, Value>>,
     pub relations: Vec<(String, String, String)>,
     pub summary: Option<Map<String, Value>>,
@@ -270,18 +271,25 @@ fn build_static_map(map_val: &Value) -> Arc<StaticMap> {
         }
     }
     let summary = compute_static_map_dp(&mut entities_maps, &relations);
+    let unique_id = STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed);
     Arc::new(StaticMap {
-        unique_id: STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed),
+        unique_id,
+        identity_id: unique_id,
         entities_maps,
         relations,
         summary,
     })
 }
 
-fn build_static_map_from_run(run: &sts2_core::runstate::RunState) -> Arc<StaticMap> {
+fn build_static_map_from_run(
+    run: &sts2_core::runstate::RunState,
+    identity_id: u64,
+) -> Arc<StaticMap> {
     let Some(map) = run.current_act_map.as_ref() else {
+        let unique_id = STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed);
         return Arc::new(StaticMap {
-            unique_id: STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed),
+            unique_id,
+            identity_id,
             entities_maps: Vec::new(),
             relations: Vec::new(),
             summary: None,
@@ -297,8 +305,10 @@ fn build_static_map_from_run(run: &sts2_core::runstate::RunState) -> Arc<StaticM
         .collect();
     let n = ordered.len();
     if n == 0 {
+        let unique_id = STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed);
         return Arc::new(StaticMap {
-            unique_id: STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed),
+            unique_id,
+            identity_id,
             entities_maps: Vec::new(),
             relations: Vec::new(),
             summary: None,
@@ -507,6 +517,7 @@ fn build_static_map_from_run(run: &sts2_core::runstate::RunState) -> Arc<StaticM
 
     Arc::new(StaticMap {
         unique_id: STATIC_MAP_GEN.fetch_add(1, Ordering::Relaxed),
+        identity_id,
         entities_maps,
         relations,
         summary: Some(summary),
@@ -606,10 +617,10 @@ pub(crate) enum TrainingStep {
 }
 
 /// Only uninterrupted visibility, progress and execution evidence cross an
-/// automatic boundary. A changed map has no rows in common with the root.
+/// automatic boundary. Moving on the same Act map preserves `map_identity`.
 pub(crate) struct ForcedStep {
     pub progress: StepProgress,
-    pub map_version: Option<u64>,
+    pub map_identity: Option<u64>,
     pub enemies: EnemyEvidence,
     pub candidates: Arc<Vec<Candidate>>,
 }
@@ -732,22 +743,28 @@ impl NativeTrainingEngine {
                     .active
                     .retain(|&uid| combat.creatures.iter().any(|e| e.id.get() == uid));
             }
-            let map_version = self
-                .map_static
-                .as_ref()
-                .filter(|_| self.map_ver == Some(versions.map))
-                .map(|map| map.unique_id);
+            let map_identity = (!in_combat
+                && campaign
+                    .game
+                    .run_state
+                    .current_act_map
+                    .as_ref()
+                    .is_some_and(|m| !m.points.is_empty()))
+            .then_some(versions.map_identity);
             self.decisions += 1;
             self.training_candidates = Some(candidates.clone());
             return Ok(TrainingStep::Forced(ForcedStep {
                 progress,
-                map_version,
+                map_identity,
                 enemies,
                 candidates,
             }));
         }
         if self.map_ver != Some(versions.map) {
-            self.map_static = Some(build_static_map_from_run(&campaign.game.run_state));
+            self.map_static = Some(build_static_map_from_run(
+                &campaign.game.run_state,
+                versions.map_identity,
+            ));
             self.map_ver = Some(versions.map);
         }
         let mut observation = TrainingObservation {
@@ -972,7 +989,7 @@ mod training_tests {
         let mut engine = NativeTrainingEngine::new(false);
         engine.reset_training("SILENT", "GRP-97730-3-2", 0).unwrap();
         let campaign = engine.current.as_ref().unwrap();
-        let sm = build_static_map_from_run(&campaign.game.run_state);
+        let sm = build_static_map_from_run(&campaign.game.run_state, 1);
         let summary = sm.summary.as_ref().expect("map_summary must be present");
         let total_max = summary["max_elites"].as_u64().unwrap_or(0)
             + summary["max_rests"].as_u64().unwrap_or(0)

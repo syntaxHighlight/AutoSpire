@@ -30,6 +30,7 @@ from autospire.training.checkpoint_store import (
     latest_complete_checkpoint,
     require_distinct,
 )
+from autospire.training.online_outcomes import _validate_character_experts
 
 
 async def evaluate_checkpoint(
@@ -48,6 +49,7 @@ async def evaluate_checkpoint(
     if characters is not None:
         fields["rolloutCharacters"] = list(characters)
     config = TrainingConfig.from_json(fields)
+    _validate_character_experts(model_config, config)
     assert config.evaluation is not None
     seeds = config.evaluation.seeds
     targets = [RunTarget(name, ascension) for name in config.rollout_characters]

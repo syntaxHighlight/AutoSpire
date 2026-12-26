@@ -1,5 +1,7 @@
 use super::Vocabulary;
-use crate::sim::public_cards::TypedCombatCard;
+use crate::sim::public_cards::{
+    dynamic_card_stat_kind, eval_dynamic_card_stat, DynamicCardStat, TypedCombatCard,
+};
 use crate::sim::typed::{
     TypedEnemy, TypedEntity, TypedHistoryProbability, TypedHistoryRule, TypedIntent,
     TypedKnownDrawPosition, TypedOrb, TypedOrbSlots, TypedPlayer, TypedPotion, TypedPower,
@@ -13,9 +15,7 @@ type Table<T> = std::collections::HashMap<String, T, super::SymbolHasher>;
 #[derive(Clone, Copy)]
 enum EffectParamKind {
     None,
-    Damage,
-    Block,
-    Combats,
+    Dynamic(DynamicCardStat, Option<i64>),
     Static(Option<f64>),
 }
 
@@ -45,8 +45,7 @@ pub(super) struct CompiledPowerFace {
 pub(super) struct CompiledCardFace {
     base_indices: Vec<u32>,
     base_weights: Vec<f32>,
-    base_damage: Option<i64>,
-    base_block: Option<i64>,
+    dynamic_stats: Vec<(DynamicCardStat, String, Option<i64>)>,
     has_block_stat: bool,
     base_star_cost: Option<i64>,
     base_growth_scope: Option<String>,
@@ -262,18 +261,16 @@ impl Projection {
                         _ => (),
                     }
                 }
-                let mut base_damage = None;
-                let mut base_block = None;
+                let mut dynamic_stats = Vec::new();
                 let mut has_block_stat = false;
                 let stats_obj = face.get("stats").and_then(Value::as_object);
                 if let Some(stats) = stats_obj {
                     has_block_stat =
                         stats.contains_key("Block") || stats.contains_key("CalculatedBlock");
-                    base_damage = stats.get("Damage").and_then(Value::as_i64);
-                    base_block = stats.get("Block").and_then(Value::as_i64);
                     let values = Reader::new(stats);
                     for (name, value) in stats {
-                        if matches!(name.as_str(), "Damage" | "Block" | "Combats") {
+                        if let Some(kind) = dynamic_card_stat_kind(card_id, name) {
+                            dynamic_stats.push((kind, name.clone(), value.as_i64()));
                             continue;
                         }
                         if let Some(number) = p.stats.get(name) {
@@ -292,14 +289,13 @@ impl Projection {
                             .map(|eff| {
                                 let param = match &eff.parameter {
                                     None => EffectParamKind::None,
-                                    Some((name, _)) if name == "Damage" => EffectParamKind::Damage,
-                                    Some((name, _)) if name == "Block" => EffectParamKind::Block,
-                                    Some((name, _)) if name == "Combats" => EffectParamKind::Combats,
                                     Some((name, _)) => {
-                                        let val = stats_obj
-                                            .and_then(|s| s.get(name))
-                                            .and_then(Value::as_f64);
-                                        EffectParamKind::Static(val)
+                                        let raw = stats_obj.and_then(|s| s.get(name));
+                                        if let Some(kind) = dynamic_card_stat_kind(card_id, name) {
+                                            EffectParamKind::Dynamic(kind, raw.and_then(Value::as_i64))
+                                        } else {
+                                            EffectParamKind::Static(raw.and_then(Value::as_f64))
+                                        }
                                     }
                                 };
                                 CompiledCardEffect {
@@ -313,8 +309,7 @@ impl Projection {
                 compiled_forms.push(CompiledCardFace {
                     base_indices: rows.indices,
                     base_weights: rows.weights,
-                    base_damage,
-                    base_block,
+                    dynamic_stats,
                     has_block_stat,
                     base_star_cost: face.get("star_cost").and_then(Value::as_i64),
                     base_growth_scope: face
@@ -1067,21 +1062,24 @@ impl Rows {
                 }
             }
         }
-        if let Some(base_dmg) = compiled.base_damage {
-            if let Some(num) = p.stats.get("Damage") {
-                let val = base_dmg + i64::from(inst.damage_delta.unwrap_or(0)) + i64::from(live.extra_damage);
-                self.number_f64(num, Some(val as f64), false)?;
+        let mut emitted_combats = false;
+        for (kind, name, base) in &compiled.dynamic_stats {
+            if *kind == DynamicCardStat::Combats {
+                emitted_combats = true;
+            }
+            if let Some(val) = eval_dynamic_card_stat(*kind, *base, inst, live.extra_damage) {
+                if let Some(num) = p.stats.get(name) {
+                    self.number_f64(num, Some(val as f64), false)?;
+                }
             }
         }
-        if let Some(base_blk) = compiled.base_block {
-            if let Some(num) = p.stats.get("Block") {
-                let val = base_blk + i64::from(inst.block_delta.unwrap_or(0));
-                self.number_f64(num, Some(val as f64), false)?;
-            }
-        }
-        if let Some(rem) = inst.remaining_combats {
-            if let Some(num) = p.stats.get("Combats") {
-                self.number_f64(num, Some(f64::from(rem)), false)?;
+        if !emitted_combats {
+            if let Some(val) =
+                eval_dynamic_card_stat(DynamicCardStat::Combats, None, inst, live.extra_damage)
+            {
+                if let Some(num) = p.stats.get("Combats") {
+                    self.number_f64(num, Some(val as f64), false)?;
+                }
             }
         }
         if let Some((ref ench_id, ench_amt)) = inst.enchantments.first() {
@@ -1168,21 +1166,14 @@ impl Rows {
             if let Some(number) = amount {
                 match eff.param {
                     EffectParamKind::None => {}
-                    EffectParamKind::Damage => {
-                        let val = compiled.base_damage.map(|b| {
-                            (b + i64::from(card.instance.damage_delta.unwrap_or(0))
-                                + i64::from(card.live.extra_damage)) as f64
-                        });
-                        self.number_f64(number, val, true)?;
-                    }
-                    EffectParamKind::Block => {
-                        let val = compiled
-                            .base_block
-                            .map(|b| (b + i64::from(card.instance.block_delta.unwrap_or(0))) as f64);
-                        self.number_f64(number, val, true)?;
-                    }
-                    EffectParamKind::Combats => {
-                        let val = card.instance.remaining_combats.map(f64::from);
+                    EffectParamKind::Dynamic(kind, base) => {
+                        let val = eval_dynamic_card_stat(
+                            kind,
+                            base,
+                            &card.instance,
+                            card.live.extra_damage,
+                        )
+                        .map(|v| v as f64);
                         self.number_f64(number, val, true)?;
                     }
                     EffectParamKind::Static(val) => {
@@ -2089,5 +2080,169 @@ mod tests {
         rows.entity(&v, extra.as_object().unwrap()).unwrap();
         assert_eq!(&rows.indices[..], &[0, 6]);
         assert!((rows.weights[1] - (15.0f64.ln_1p() / 4.0) as f32).abs() < 1e-6);
+    }
+
+    #[test]
+    fn combat_card_fast_path_matches_json_for_show_off_and_dowsing_generic_var() {
+        use crate::sim::campaign::cards_public::{CardInstance, LiveCard};
+        use crate::sim::public_cards::TypedCombatCard;
+
+        let mut v = Vocabulary::default();
+        let keys = [
+            "kind:card",
+            "def:CARD.SHOW_OFF",
+            "def:CARD.DOWSING",
+            "def:POWER.AIM_POWER",
+            "def:POWER.SHOW_OFF_POWER",
+            "def:CARD.ABUNDANCE",
+            "num:cost",
+            "state:cost:zero",
+            "num:upgrade_level",
+            "state:upgrade_level:zero",
+            "num:stats.AimPower",
+            "state:stats.AimPower:zero",
+            "num:stats.ShowOffPower",
+            "state:stats.ShowOffPower:zero",
+            "num:stats.Rooms",
+            "state:stats.Rooms:zero",
+            "num:effect.amount",
+            "state:effect.amount:zero",
+            "state:effect.amount:unknown",
+            "effect:operation:apply_power",
+            "effect:operation:transform_card",
+            "cat:zone:hand",
+            "cat:zone:draw_pile",
+            "cat:zone:?",
+            "cat:retain:true",
+            "cat:retain:false",
+            "cat:exhaust_on_next_play:true",
+            "cat:exhaust_on_next_play:false",
+        ];
+        for (i, key) in keys.into_iter().enumerate() {
+            v.ids.insert(key.into(), i as u32);
+        }
+        for cat in ["zone", "retain", "exhaust_on_next_play"] {
+            v.categories.insert(cat.into());
+        }
+        for field in [
+            "cost",
+            "upgrade_level",
+            "stats.AimPower",
+            "stats.ShowOffPower",
+            "stats.Rooms",
+            "effect.amount",
+        ] {
+            v.transforms.insert(field.into(), "linear".into());
+        }
+        v.effects.insert(
+            "CARD.SHOW_OFF".into(),
+            vec![
+                [
+                    ("operation".into(), "apply_power".into()),
+                    ("object".into(), "POWER.AIM_POWER".into()),
+                    ("parameter".into(), "AimPower".into()),
+                ]
+                .into(),
+                [
+                    ("operation".into(), "apply_power".into()),
+                    ("object".into(), "POWER.SHOW_OFF_POWER".into()),
+                    ("parameter".into(), "ShowOffPower".into()),
+                ]
+                .into(),
+            ],
+        );
+        v.effects.insert(
+            "CARD.DOWSING".into(),
+            vec![[
+                ("operation".into(), "transform_card".into()),
+                ("object".into(), "CARD.ABUNDANCE".into()),
+                ("parameter".into(), "Rooms".into()),
+            ]
+            .into()],
+        );
+
+        let canonical_rows = |rows: &Rows| -> Vec<Vec<(u32, u32)>> {
+            (0..rows.offsets.len() - 1)
+                .map(|r| {
+                    let a = rows.offsets[r] as usize;
+                    let b = rows.offsets[r + 1] as usize;
+                    let mut pairs: Vec<(u32, u32)> = rows.indices[a..b]
+                        .iter()
+                        .zip(&rows.weights[a..b])
+                        .map(|(&idx, &w)| (idx, w.to_bits()))
+                        .collect();
+                    pairs.sort_unstable();
+                    pairs
+                })
+                .collect()
+        };
+
+        let make_card = |id: &str, level: u8, generic: i32| TypedCombatCard {
+            uid: 1,
+            reference: "card:0".into(),
+            zone: "hand",
+            position: None,
+            instance: CardInstance {
+                id: id.into(),
+                level,
+                generic_var: Some(generic),
+                ..Default::default()
+            },
+            live: LiveCard {
+                cost: 1,
+                ..Default::default()
+            },
+            previews: None,
+            target_type: "Self",
+        };
+
+        let mut show_off_seen = Vec::new();
+        for level in [0u8, 1u8] {
+            for generic in [0i32, 1, 4] {
+                let card = make_card("CARD.SHOW_OFF", level, generic);
+                let map = card.to_json_map().unwrap();
+                let mut json_rows = Rows::default();
+                json_rows.entity(&v, &map).unwrap();
+                json_rows.effects(&v, &map).unwrap();
+                let mut fast_rows = Rows::default();
+                fast_rows.combat_card(&v, &card).unwrap();
+                fast_rows.combat_card_effects(&v, &card).unwrap();
+                let j = canonical_rows(&json_rows);
+                let f = canonical_rows(&fast_rows);
+                assert_eq!(f, j, "SHOW_OFF mismatch for level={level} generic={generic}");
+                show_off_seen.push(f);
+            }
+        }
+        // generic_var changes must visibly change both entity and effect rows
+        assert_ne!(show_off_seen[0][0], show_off_seen[1][0]);
+        assert_ne!(show_off_seen[0][1], show_off_seen[1][1]);
+        assert_ne!(show_off_seen[3][0], show_off_seen[4][0]);
+
+        let mut dowsing_seen = Vec::new();
+        for level in [0u8, 1u8] {
+            for generic in [0i32, 1, 10] {
+                let card = make_card("CARD.DOWSING", level, generic);
+                let map = card.to_json_map().unwrap();
+                let mut json_rows = Rows::default();
+                json_rows.entity(&v, &map).unwrap();
+                json_rows.effects(&v, &map).unwrap();
+                let mut fast_rows = Rows::default();
+                fast_rows.combat_card(&v, &card).unwrap();
+                fast_rows.combat_card_effects(&v, &card).unwrap();
+                let j = canonical_rows(&json_rows);
+                let f = canonical_rows(&fast_rows);
+                assert_eq!(f, j, "DOWSING mismatch for level={level} generic={generic}");
+                dowsing_seen.push(f);
+            }
+        }
+        // generic_var = 0 vs 1 changes entity and effect; generic_var = 10 clamps to 0 (state:zero)
+        assert_ne!(dowsing_seen[0][0], dowsing_seen[1][0]);
+        assert_ne!(dowsing_seen[0][1], dowsing_seen[1][1]);
+        let zero_rooms = v.ids["state:stats.Rooms:zero"];
+        let zero_amount = v.ids["state:effect.amount:zero"];
+        assert!(dowsing_seen[2][0].iter().any(|&(id, _)| id == zero_rooms));
+        assert!(dowsing_seen[2][1].iter().any(|&(id, _)| id == zero_amount));
+        assert!(dowsing_seen[5][0].iter().any(|&(id, _)| id == zero_rooms));
+        assert!(dowsing_seen[5][1].iter().any(|&(id, _)| id == zero_amount));
     }
 }

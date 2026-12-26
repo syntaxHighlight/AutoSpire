@@ -114,19 +114,36 @@ def test_atomic_feedback_retry_refill_and_lifetime(vocabulary: InstalledVocabula
 
 def test_budget_does_not_publish_terminal(vocabulary: InstalledVocabulary) -> None:
     run = NativeRollout(
-        vocabulary, [("SILENT", "test2", 0)], workers=1, capacity=1, privileged=True,
-        max_steps=1, timeout_ms=5000, retries=1,
+        vocabulary, [("SILENT", "test2", 0), ("IRONCLAD", "test3", 0)], workers=1, capacity=1,
+        privileged=True, max_steps=1, timeout_ms=5000, retries=1,
     )
-    for attempt in range(2):
-        (root,) = run.take(1)
-        assert root.attempt == attempt and not root.position
-        run.submit([root], [(0, -0.3)])
+    (root,) = run.take(1)
+    assert root.slot == 0 and root.attempt == 0 and not root.position
+    first_frame = root.decision().native_frame
+    assert first_frame is not None
+    retained = first_frame.column(1)
+    saved = retained.tolist()
+    del first_frame
+    run.submit([root], [(0, -0.3)])
+    # Budget exhaustion is deterministic: settles immediately without retry, freeing slot capacity.
     (failed,) = run.take(1)
-    assert failed.failure == failed.retry_reason == "budget"
-    assert not failed.view.outcome and run.done
+    assert failed.slot == 0 and failed.attempt == 0
+    assert failed.failure == "budget" and failed.retry_reason is None
+    assert not failed.view.outcome and not run.done
     with pytest.raises(EngineError, match="Incomplete"):
         failed.trajectory([])
+    assert run.stats()["boundaries"] == 2
+    # Next slot immediately reuses the freed capacity.
+    (second,) = run.take(1, 5000)
+    assert second.slot == 1 and second.attempt == 0 and not second.position
+    run.submit([second], [(0, -0.3)])
+    (second_failed,) = run.take(1)
+    assert second_failed.slot == 1 and second_failed.attempt == 0
+    assert second_failed.failure == "budget" and second_failed.retry_reason is None
+    assert run.done
     run.close()
+    del root, failed, second, second_failed, run
+    assert saved and retained.tolist() == saved and not retained.flags.writeable
 
 
 def test_single_step_selection_forced_steps_terminal_and_trajectory(vocabulary: InstalledVocabulary) -> None:
@@ -203,15 +220,18 @@ def test_single_step_selection_forced_steps_terminal_and_trajectory(vocabulary: 
     assert stats["boundaries"] == len(steps) + 1
 
 
-def test_failed_native_open_retries_only_its_slot(vocabulary: InstalledVocabulary) -> None:
+def test_failed_native_open_settles_without_retry_and_refills_capacity(vocabulary: InstalledVocabulary) -> None:
     run = NativeRollout(
-        vocabulary, [("NONEXISTENT", "bad", 0), ("SILENT", "good", 0)],
-        workers=2, capacity=2, privileged=False, max_steps=10, timeout_ms=5000,
+        vocabulary, [("NONEXISTENT", "bad", 0), ("SILENT", "good", 0), ("IRONCLAD", "refill", 0)],
+        workers=2, capacity=2, privileged=False, max_steps=10, timeout_ms=5000, retries=1,
     )
     failed, live = sorted(run.take(2, 5000), key=lambda root: root.slot)
-    assert failed.attempt == 1 and failed.failure == failed.retry_reason
+    assert failed.slot == 0 and failed.attempt == 0 and failed.retry_reason is None
     assert failed.failure and "Unknown character" in failed.failure
     assert failed._frame is None and not live.attempt and live._frame is not None
+    # Freed slot capacity immediately opens the third start.
+    (refill,) = run.take(1, 5000)
+    assert refill.slot == 2 and refill.attempt == 0 and refill._frame is not None
     assert not run.done
     run.close()
 
@@ -465,5 +485,127 @@ def test_native_episode_steps_lazy_parity_with_materialized_list(vocabulary: Ins
         torch.testing.assert_close(lazy_out.log_probs, mat_out.log_probs, rtol=0, atol=0)
         torch.testing.assert_close(lazy_out.differences, mat_out.differences, rtol=0, atol=0)
         torch.testing.assert_close(lazy_out.entropies, mat_out.entropies, rtol=0, atol=0)
+    finally:
+        run.close()
+
+
+def test_submit_batch_binds_identity_rejects_stale_foreign_and_partial_invalid(
+    vocabulary: InstalledVocabulary,
+) -> None:
+    starts = [
+        ("Ironclad", "batch-id-0", 0, "r0", 0, 101, True, False),
+        ("Silent", "batch-id-1", 0, "r1", 1, 202, True, False),
+    ]
+    run_a = NativeRollout.new_batched(
+        vocabulary, starts, workers=1, capacity=2, privileged=False, max_steps=6, timeout_ms=5000, retries=0,
+    )
+    run_b = NativeRollout.new_batched(
+        vocabulary, starts, workers=1, capacity=2, privileged=False, max_steps=6, timeout_ms=5000, retries=0,
+    )
+    try:
+        batch1, ended1, done1 = run_a.take_batch(2, 2, 65536, 500)
+        assert batch1 is not None and not ended1 and not done1
+        other_batch, _, _ = run_b.take_batch(2, 2, 65536, 500)
+        assert other_batch is not None
+
+        # Unbound raw list of slot indices must be rejected.
+        with pytest.raises(EngineError, match="batch handle"):
+            run_a.submit_batch([0, 1], [0, 0], [-0.5, -0.5], None)
+
+        # Foreign batch from another rollout engine must be rejected.
+        with pytest.raises(EngineError, match="Foreign"):
+            run_a.submit_batch(other_batch, [0, 0], [-0.5, -0.5], None)
+        with pytest.raises(EngineError, match="Foreign"):
+            run_a.submit_batch(other_batch.slots, [0, 0], [-0.5, -0.5], None)
+
+        # Submit batch1 validly and take batch2.
+        run_a.submit_batch(batch1, [0, 0], [-0.5, -0.5], None)
+        batch2, ended2, done2 = run_a.take_batch(2, 2, 65536, 500)
+        assert batch2 is not None and not ended2 and not done2
+        assert batch2.visible_keys != batch1.visible_keys
+
+        # Stale batch1 (both handle and .slots) must be rejected without advancing batch2.
+        with pytest.raises(EngineError, match="Stale"):
+            run_a.submit_batch(batch1, [0, 0], [-0.5, -0.5], None)
+        with pytest.raises(EngineError, match="Stale"):
+            run_a.submit_batch(batch1.slots, [0, 0], [-0.5, -0.5], None)
+
+        # Partial invalid action in batch2 must reject the whole batch without mutating slot 0.
+        with pytest.raises(EngineError, match="Invalid native action"):
+            run_a.submit_batch(batch2, [0, 9999], [-0.5, -0.5], None)
+
+        # After all rejections, the current valid batch2 must still submit cleanly.
+        run_a.submit_batch(batch2.slots, [0, 0], [-0.5, -0.5], None)
+        batch3, _, _ = run_a.take_batch(2, 2, 65536, 500)
+        assert batch3 is not None
+        assert batch3.visible_keys != batch2.visible_keys
+    finally:
+        run_a.close()
+        run_b.close()
+
+
+def test_map_travel_preserves_visible_node_continuity_and_combat_hides_map_targets(
+    vocabulary: InstalledVocabulary,
+) -> None:
+    from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
+    from autospire.rollouts.recipe_collection import NativeEpisodeSteps
+
+    run = NativeRollout.new_batched(
+        vocabulary,
+        [("Ironclad", "quality-visible-map", 0, "r0", 0, 101, True, False)],
+        workers=1, capacity=1, privileged=False, max_steps=60, timeout_ms=5000, retries=0,
+        scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH,
+    )
+    completed_slots = []
+    try:
+        while True:
+            batch_obj, completed, done = run.take_batch(1, 1, 65536, 50)
+            completed_slots.extend(completed)
+            if batch_obj is not None:
+                # In combat prefer first play_card, otherwise pick ordinal 0 (reproduces audit #18).
+                item = batch_obj.to_eager_inputs()[0]
+                raw_frame = item[7]
+                ordinal = 0
+                if raw_frame.in_combat:
+                    from autospire.engine.rollout import BorrowedFrame
+
+                    routes = BorrowedFrame(raw_frame).decision("probe").routes
+                    assert routes is not None
+                    for i, act in enumerate(routes.actions):
+                        if act.operation == "play_card":
+                            ordinal = i
+                            break
+                run.submit_batch(batch_obj, [ordinal], [-0.5], None)
+            if done and not batch_obj:
+                break
+        assert len(completed_slots) == 1
+        steps = list(NativeEpisodeSteps(
+            completed_slots[0], engine=run, key_prefix="r0", character="Ironclad",
+            scene_depth=DEFAULT_NONCOMBAT_MAP_DEPTH,
+        ))
+        noncombat_travel_map_pairs = []
+        combat_travel_map_targets = []
+        for step in steps:
+            if step.action.operation != "travel" or step.after is None:
+                continue
+            after_sec_ranges: dict[str, range] = {}
+            pos = 0
+            for name, cnt in step.after.sections:
+                after_sec_ranges[name] = range(pos, pos + cnt)
+                pos += cnt
+            map_range = after_sec_ranges.get("map_nodes", range(0, 0))
+            paired_map_rows = [r for r in step.visible_target_rows if r in map_range]
+            if "combat" in after_sec_ranges:
+                combat_travel_map_targets.append(len(paired_map_rows))
+            else:
+                noncombat_travel_map_pairs.append(len(paired_map_rows))
+        assert noncombat_travel_map_pairs, "expected at least one non-combat travel step"
+        assert max(noncombat_travel_map_pairs) >= 1, (
+            f"expected continuously visible map nodes to pair across non-combat travel, got {noncombat_travel_map_pairs}"
+        )
+        assert combat_travel_map_targets, "expected at least one travel-into-combat step"
+        assert all(cnt == 0 for cnt in combat_travel_map_targets), (
+            f"expected zero visible map targets when entering combat, got {combat_travel_map_targets}"
+        )
     finally:
         run.close()

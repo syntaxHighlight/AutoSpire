@@ -73,6 +73,7 @@ impl MapIndex {
 #[derive(Clone, Copy)]
 pub(super) struct MapSpan {
     pub version: u64,
+    pub identity: u64,
     pub first: u32,
     pub count: u32,
 }
@@ -928,6 +929,7 @@ pub(super) fn encode_after(
     };
     out.map_span = split.map.as_ref().map(|m| MapSpan {
         version: m.unique_id,
+        identity: m.identity_id,
         first: 0,
         count: m.entities_maps.len() as u32,
     });
@@ -1647,6 +1649,7 @@ pub(super) mod tests {
         let map = |unique_id| {
             Arc::new(StaticMap {
             unique_id,
+            identity_id: 1,
             entities_maps: vec![
                 json!({"entity_type":"map_node","ref":"a","current":true,"visited":true,"col":1,"floor":2}),
                 json!({"entity_type":"map_node","ref":"b","current":false,"visited":false,"col":4,"floor":3})
@@ -1840,6 +1843,7 @@ pub(super) mod tests {
         );
         s.map = Some(Arc::new(StaticMap {
             unique_id: 1,
+            identity_id: 1,
             entities_maps: vec![
                 json!({"entity_type":"map_node","ref":"m0","row":0,"col":0})
                     .as_object()
@@ -1858,5 +1862,131 @@ pub(super) mod tests {
         // player (row 0), map_nodes (row 1), map_summary (row 2)
         assert_eq!(out.count(), 3);
         assert!(out.sections.iter().any(|&[sec, cnt]| sec == 25 && cnt == 1));
+    }
+
+    #[test]
+    fn cold_pile_folding_distinguishes_dynamic_generic_var_cards() {
+        use crate::sim::campaign::cards_public::{CardInstance, LiveCard};
+        use crate::sim::public_cards::TypedCombatCard;
+
+        let mut v = vocab();
+        for (idx, key) in [
+            (30, "num:count"),
+            (31, "def:CARD.SHOW_OFF"),
+            (32, "def:CARD.DOWSING"),
+            (33, "def:POWER.AIM_POWER"),
+            (34, "def:CARD.ABUNDANCE"),
+            (35, "num:stats.AimPower"),
+            (36, "state:stats.AimPower:zero"),
+            (37, "num:stats.Rooms"),
+            (38, "state:stats.Rooms:zero"),
+            (39, "num:effect.amount"),
+            (40, "state:effect.amount:zero"),
+            (41, "state:effect.amount:unknown"),
+            (42, "effect:operation:apply_power"),
+            (43, "effect:operation:transform_card"),
+            (44, "num:cost"),
+            (45, "state:cost:zero"),
+            (46, "num:upgrade_level"),
+            (47, "state:upgrade_level:zero"),
+            (48, "cat:zone:draw_pile"),
+            (49, "cat:retain:false"),
+            (50, "cat:exhaust_on_next_play:false"),
+            (51, "kind:pile_summary"),
+            (52, "cat:complete:true"),
+            (53, "cat:order_known:false"),
+        ] {
+            v.ids.insert(key.into(), idx);
+        }
+        for cat in [
+            "zone",
+            "retain",
+            "exhaust_on_next_play",
+            "complete",
+            "order_known",
+        ] {
+            v.categories.insert(cat.into());
+        }
+        for field in [
+            "count",
+            "cost",
+            "upgrade_level",
+            "stats.AimPower",
+            "stats.Rooms",
+            "effect.amount",
+        ] {
+            v.transforms.insert(field.into(), "linear".into());
+        }
+        v.sections.insert("draw_pile".into(), 20);
+        v.sections.insert("effects".into(), 21);
+        v.sections.insert("piles".into(), 23);
+        v.relations.insert("effect".into(), 22);
+        v.effects.insert(
+            "CARD.SHOW_OFF".into(),
+            vec![[
+                ("operation".into(), "apply_power".into()),
+                ("object".into(), "POWER.AIM_POWER".into()),
+                ("parameter".into(), "AimPower".into()),
+            ]
+            .into()],
+        );
+        v.effects.insert(
+            "CARD.DOWSING".into(),
+            vec![[
+                ("operation".into(), "transform_card".into()),
+                ("object".into(), "CARD.ABUNDANCE".into()),
+                ("parameter".into(), "Rooms".into()),
+            ]
+            .into()],
+        );
+        v.scene_policy.version = 1;
+        v.scene_policy.cold_pool_slots = 4;
+        v.scene_policy.count_fold_sections = vec![20];
+
+        let mk = |uid: u64, reference: &str, id: &str, generic: i32| TypedCombatCard {
+            uid,
+            reference: reference.into(),
+            zone: "draw_pile",
+            position: None,
+            instance: CardInstance {
+                id: id.into(),
+                level: 0,
+                generic_var: Some(generic),
+                ..Default::default()
+            },
+            live: LiveCard {
+                cost: 1,
+                ..Default::default()
+            },
+            previews: None,
+            target_type: "Self",
+        };
+
+        let mut s = split(
+            json!([]),
+            json!([{"verb":"SELECT_ONE","source_refs":["player"],"target_refs":[]}]),
+        );
+        s.combat_piles.cards = vec![
+            mk(1, "card:0", "CARD.SHOW_OFF", 0),
+            mk(2, "card:1", "CARD.SHOW_OFF", 0),
+            mk(3, "card:2", "CARD.SHOW_OFF", 2),
+            mk(4, "card:3", "CARD.DOWSING", 0),
+            mk(5, "card:4", "CARD.DOWSING", 2),
+        ];
+        s.combat_piles.summaries = vec![("draw_pile", 5, false)];
+
+        let out = encode(&s, &v).unwrap();
+        // Two SHOW_OFF(0) merge to 1 group (count=2); SHOW_OFF(2), DOWSING(0), DOWSING(2) stay distinct -> 4 draw_pile rows
+        assert_eq!(out.sections, [[20, 4], [23, 1], [1, 1], [21, 4]]);
+        let count_on_row = |row: usize| -> f32 {
+            let a = out.rows.offsets[row] as usize;
+            let b = out.rows.offsets[row + 1] as usize;
+            let pos = out.rows.indices[a..b].iter().position(|&id| id == 30).unwrap();
+            out.rows.weights[a + pos]
+        };
+        assert_eq!(count_on_row(0), 2.0);
+        assert_eq!(count_on_row(1), 1.0);
+        assert_eq!(count_on_row(2), 1.0);
+        assert_eq!(count_on_row(3), 1.0);
     }
 }
