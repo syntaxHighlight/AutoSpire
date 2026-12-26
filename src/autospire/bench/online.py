@@ -69,14 +69,18 @@ def _slots(
     directory: Path, config: Row, index: int, policy: str, seen: set[str], openings: dict[str, tuple[str, int]],
 ) -> list[Row]:
     slots = []
-    for i in range(1, integer(config, "groups_per_round") + 1):
-        manifest = _read(directory / f"group-{i}" / "summary.json")
+    groups = _read(directory / "groups.json")["groups"]
+    if not isinstance(groups, list) or len(groups) != integer(config, "groups_per_round"):
+        raise ValueError(f"Incomplete group evidence in {directory}")
+    for i, manifest in enumerate(groups, 1):
+        if not isinstance(manifest, dict):
+            raise ValueError(f"Incomplete group {i} in {directory}")
         group = manifest["group"]
         lanes = manifest["lanes"]
         if (manifest["model"]["policy_id"] != policy or len(group["slots"]) != integer(config, "group_size", minimum=2)
                 or len(lanes) != len(group["slots"])):
             raise ValueError(f"Inconsistent group evidence in {directory}")
-        if group["retried_slots"] or group["failures"]:
+        if group["retried_slots"] or group["retry_reasons"] or group["failures"]:
             raise ValueError(f"Failed or retried training slots in {directory}: {group['failures']} {group['retry_reasons']}")
         first = lanes[0]
         seed = string(first, "seed")
@@ -94,8 +98,13 @@ def _slots(
             if (slot["stop"] != "terminal" or slot["failure_code"] is not None
                     or lane["stop"] != "terminal" or lane["failure"] is not None):
                 raise ValueError(f"Failed or truncated training slot in {directory}: {slot['stop']}")
-            slots.append({"group": i, "slot": position, "run_id": run, "steps": integer(slot, "steps", minimum=0),
-                          "policy_decisions": integer(slot, "policy_decisions", minimum=0)})
+            steps = integer(slot, "steps", minimum=0)
+            decisions = integer(slot, "policy_decisions", minimum=0)
+            counts = lane.get("counts")
+            if (not isinstance(counts, dict) or steps != integer(counts, "trusted_successors", minimum=0)
+                    or decisions != integer(counts, "substantive", minimum=0) or decisions > steps):
+                raise ValueError(f"Inconsistent slot counts in {directory}")
+            slots.append({"group": i, "slot": position, "run_id": run, "steps": steps, "policy_decisions": decisions})
     return slots
 
 
@@ -129,10 +138,9 @@ def _round(
     if (len(slots) != summary["planned_runs"] or len(slots) != summary["terminal_runs"]
             or len(slots) != summary["valid_runs"] or summary["budget_exhausted"]):
         raise ValueError(f"Incomplete rollouts in {path}")
-    substantive = sum(integer(s, "policy_decisions", minimum=0) for s in slots)
+    substantive = sum(s["policy_decisions"] for s in slots)
     actor = data["onlineRecipeBatching"]
-    if (eligible != substantive or integer(actor, "requests", minimum=0) != substantive
-            or any(s["steps"] < s["policy_decisions"] for s in slots)):
+    if eligible != substantive or integer(actor, "requests", minimum=0) != substantive:
         raise ValueError(f"Inconsistent root decision counts in {path}")
     interval = real(event, "commit_interval_seconds")
     capture = real(summary, "capture_seconds")

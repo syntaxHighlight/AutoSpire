@@ -54,10 +54,10 @@ def test_collect_recipe_round_launches_longest_openings_first_while_preserving_g
     vocab = SimpleNamespace(message=SimpleNamespace(vocabulary_id="v1"), table_size=10)
 
     plans = [
-        (tmp_path / "group-1", _plan("g1", "CHARACTER.SILENT", 0)),
-        (tmp_path / "group-2", _plan("g2", "CHARACTER.DEFECT", 0)),
-        (tmp_path / "group-3", _plan("g3", "CHARACTER.IRONCLAD", 0)),
-        (tmp_path / "group-4", _plan("g4", "CHARACTER.SILENT", 0)),
+        _plan("g1", "CHARACTER.SILENT", 0),
+        _plan("g2", "CHARACTER.DEFECT", 0),
+        _plan("g3", "CHARACTER.IRONCLAD", 0),
+        _plan("g4", "CHARACTER.SILENT", 0),
     ]
     priority = {
         ("CHARACTER.SILENT", 0): 120.0,
@@ -67,7 +67,7 @@ def test_collect_recipe_round_launches_longest_openings_first_while_preserving_g
 
     written: list[Path] = []
     result = asyncio.run(collector.collect_recipe_round(
-        plans,
+        tmp_path, plans,
         vocabulary=vocab,  # type: ignore[arg-type]
         decision_budget=100,
         policy_id="p:1",
@@ -78,6 +78,5 @@ def test_collect_recipe_round_launches_longest_openings_first_while_preserving_g
 
     # Launch order is strictly descending by priority, with stable tie-breaking for g1/g4.
     assert launched == ["SEED-g2", "SEED-g3", "SEED-g1", "SEED-g4"]
-    # Returned groups & summary paths preserve exact original round_plans order.
-    assert [p.parent.name for p in written] == ["group-1", "group-2", "group-3", "group-4"]
+    assert written == [tmp_path / "groups.json"]
     assert [g.reports[0].slot.run_id for g in result.groups] == ["run-g1-0", "run-g2-0", "run-g3-0", "run-g4-0"]

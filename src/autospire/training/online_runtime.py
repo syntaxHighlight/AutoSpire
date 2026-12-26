@@ -94,12 +94,12 @@ async def _round_gc() -> AsyncGenerator[bool]:
 
 @contextmanager
 def _round_json_writer(
-    groups_per_round: int, executor: ThreadPoolExecutor,
+    executor: ThreadPoolExecutor,
 ) -> Generator[Callable[[Path, JSONObject], None]]:
     """Drain evidence before releasing the experiment lock, including on cancellation."""
     pending: deque[Future[None]] = deque()
-    # Bound retained metadata to the current round and one lookahead round.
-    capacity = 2 * (groups_per_round + 1)
+    # One manifest and one metrics file for each of the current and lookahead rounds.
+    capacity = 4
 
     def submit(path: Path, payload: JSONObject) -> None:
         while pending and (pending[0].done() or len(pending) >= capacity):
@@ -137,7 +137,7 @@ class _CaptureOutput:
     batching: JSONObject
     scene_compile: JSONObject
     groups: Sequence[RecipeGroupResult]
-    round_plans: list[tuple[Path, GroupPlan]]
+    round_plans: list[GroupPlan]
     plan_options: RLOOOptions
     visible_round: VisibleRound
     owner_tag_perm: torch.Tensor | None = None

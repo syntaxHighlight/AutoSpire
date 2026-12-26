@@ -266,7 +266,7 @@ def test_online_round_isolates_failed_slot_and_releases_arena(
         ):
             plan, = await collector.prepare_round([("native-retry", None)], 2, policy_id="test")
             collection = await collector.collect_recipe_round(
-                [(tmp_path / "sample", plan)], vocabulary=vocab, decision_budget=2,
+                tmp_path / "sample", [plan], vocabulary=vocab, decision_budget=2,
                 policy_id="test", actor=actor,
             )
             group, = collection.groups
@@ -314,7 +314,7 @@ def test_online_actor_can_receive_all_slots_before_any_feedback(
         ):
             plan, = await collector.prepare_round([("native-pipeline", None)], 4, policy_id="test")
             collection = await collector.collect_recipe_round(
-                [(tmp_path / "pipeline", plan)], vocabulary=vocab, decision_budget=1,
+                tmp_path / "pipeline", [plan], vocabulary=vocab, decision_budget=1,
                 policy_id="test", actor=actor,
             )
             group, = collection.groups
@@ -356,7 +356,7 @@ def test_replenishment_reuses_slot_before_terminal_settlement(
 
             monkeypatch.setattr(actor, "_sample_native_eager", observe)
             collection = await collector.collect_recipe_round(
-                [(tmp_path / "refill", plan)], vocabulary=vocab, decision_budget=1,
+                tmp_path / "refill", [plan], vocabulary=vocab, decision_budget=1,
                 policy_id="test", actor=actor, rollout_concurrency=1,
             )
             group, = collection.groups
@@ -392,7 +392,7 @@ def test_capture_propagates_actor_failure(
             plan, = await collector.prepare_round([("actor-failure", None)], 2, policy_id="test")
             with pytest.raises(RuntimeError, match="device failure"):
                 await collector.collect_recipe_round(
-                    [(tmp_path / "failed", plan)], vocabulary=vocab, decision_budget=2,
+                    tmp_path / "failed", [plan], vocabulary=vocab, decision_budget=2,
                     policy_id="test", actor=actor,
                 )
 

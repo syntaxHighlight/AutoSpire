@@ -132,7 +132,7 @@ def test_round_aggregates_native_results_in_plan_order_once(tmp_path: Path, monk
         )
         for seed in ("FIRST", "SECOND")
     ]
-    outputs = [(tmp_path / plan.start.seed, plan) for plan in plans]
+    output = tmp_path / "attempt-1"
     results = {}
     for plan in reversed(plans):
         for slot in reversed(plan.slots):
@@ -151,18 +151,19 @@ def test_round_aggregates_native_results_in_plan_order_once(tmp_path: Path, monk
         async with RecipeCollector(EngineOptions(tmp_path), concurrency=3) as collector:
             with pytest.raises(CollectionError, match="different vocabulary"):
                 await collector.collect_recipe_round(
-                    outputs, vocabulary=_vocab("foreign"), decision_budget=1, policy_id="policy", actor=Mock(),
+                    output, plans, vocabulary=_vocab("foreign"), decision_budget=1, policy_id="policy", actor=Mock(),
                 )
             collection = await collector.collect_recipe_round(
-                outputs, vocabulary=vocabulary, decision_budget=1, policy_id="policy", actor=Mock(),
+                output, plans, vocabulary=vocabulary, decision_budget=1, policy_id="policy", actor=Mock(),
             )
         capture.assert_awaited_once()
         assert capture.await_args.args[0] == plans and capture.await_args.kwargs["capacity"] == 3
         assert collection.native_stats == {"jobs": 12}
         first, second = collection.groups
         assert first.scores == (0.0, 1 / 115, 2 / 115) and second.scores is None
-        for (output, plan), group in zip(outputs, collection.groups, strict=True):
-            summary = json.loads((output / "summary.json").read_bytes())
+        assert list(output.iterdir()) == [output / "groups.json"]
+        summaries = json.loads((output / "groups.json").read_bytes())["groups"]
+        for plan, group, summary in zip(plans, collection.groups, summaries, strict=True):
             assert summary == group.manifest
             assert "wall_ms" not in summary and "batching" not in summary
             assert [lane["run_id"] for lane in summary["lanes"]] == [slot.run_id for slot in plan.slots]
@@ -171,3 +172,34 @@ def test_round_aggregates_native_results_in_plan_order_once(tmp_path: Path, monk
             assert summary["group"]["failures"] == ({} if group is first else {"collection_failure": 2})
 
     asyncio.run(collect())
+
+
+def test_interrupted_round_preserves_finished_groups_at_original_indices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vocabulary = _vocab()
+    plans = [GroupPlan.create(EffectiveStart(seed, "CHARACTER.IRONCLAD", 0), policy_id="policy", group_size=2, policy_seed=42)
+             for seed in ("FIRST", "SECOND")]
+
+    async def interrupted(plans, *_args, completed, **kwargs):
+        for slot in plans[1].slots:
+            completed[slot.run_id] = _Attempt({"run_id": slot.run_id, "stop": "budget"}), "budget"
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(native_round, "capture", interrupted)
+    monkeypatch.setattr(RecipeCollector, "load_catalog", AsyncMock(return_value=vocabulary.message))
+
+    async def collect() -> None:
+        async with RecipeCollector(EngineOptions(tmp_path), concurrency=2) as collector:
+            with pytest.raises(asyncio.CancelledError):
+                await collector.collect_recipe_round(
+                    tmp_path, plans, vocabulary=vocabulary, decision_budget=3, policy_id="policy", actor=Mock(),
+                )
+            with pytest.raises(CollectionError, match="already exists"):
+                await collector.collect_recipe_round(
+                    tmp_path, plans, vocabulary=vocabulary, decision_budget=3, policy_id="policy", actor=Mock(),
+                )
+
+    asyncio.run(collect())
+    first, second = json.loads((tmp_path / "groups.json").read_bytes())["groups"]
+    assert first is None
+    assert second["group"]["retry_reasons"] == {"budget": 2}
+    assert [slot["run_id"] for slot in second["group"]["slots"]] == [slot.run_id for slot in plans[1].slots]

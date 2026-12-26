@@ -265,7 +265,7 @@ class RecipeCollector:
             raise CollectionError("Native evaluation did not return the planned runs")
 
     async def collect_recipe_round(
-        self, outputs_and_plans: Sequence[tuple[Path, GroupPlan]], *, vocabulary: RecipeVocabulary,
+        self, output: Path, plans: Sequence[GroupPlan], *, vocabulary: RecipeVocabulary,
         decision_budget: int, policy_id: str, actor: RecipeActor,
         rollout_concurrency: int | None = None, debug_validation: bool = False,
         on_slot_finished: Callable[[int], None] | None = None,
@@ -274,21 +274,22 @@ class RecipeCollector:
     ) -> RecipeRoundResult:
         from .native_round import capture
 
-        if (not outputs_and_plans or type(decision_budget) is not int or decision_budget <= 0
+        if (not plans or type(decision_budget) is not int or decision_budget <= 0
                 or rollout_concurrency is not None and (type(rollout_concurrency) is not int or rollout_concurrency <= 0)):
             raise CollectionError("Recipe round needs frozen plans and a positive collection budget")
         catalog = await self.load_catalog()
         if vocabulary.message.vocabulary_id != catalog.vocabulary_id or vocabulary.table_size != catalog.plan.table_size:
             raise CollectionError("Recipe round belongs to a different vocabulary")
-        plans = [plan for _, plan in outputs_and_plans]
         slots = [slot for plan in plans for slot in plan.slots]
         run_ids = {slot.run_id for slot in slots}
         if len(run_ids) != len(slots):
             raise CollectionError("Recipe round requires distinct original run identities")
-        for output, plan in outputs_and_plans:
-            if plan.policy_id != policy_id:
-                raise CollectionError("Recipe round does not match the frozen plan")
-            _collection_output(output)
+        if any(plan.policy_id != policy_id for plan in plans):
+            raise CollectionError("Recipe round does not match the frozen plan")
+        output.mkdir(parents=True, exist_ok=True)
+        evidence = output / "groups.json"
+        if evidence.exists():
+            raise CollectionError(f"Training evidence already exists: {evidence}")
 
         if self._collect_critic_inputs:
             await self.bind_critic_vocabulary(vocabulary)
@@ -301,19 +302,27 @@ class RecipeCollector:
             if opening_priority
             else plans
         )
-        results, stats = await capture(
-            launch_plans, vocabulary, actor, capacity=min(rollout_concurrency or self.concurrency, self.concurrency, len(slots)),
-            timeout=self.options.timeout, budget=decision_budget, privileged=self._collect_critic_inputs, audit=debug_validation,
-            executor=self._host_executor, on_finished=on_slot_finished, need_successor=need_successor,
-        )
-        if results.keys() != run_ids:
-            raise CollectionError("Native capture did not return the planned runs")
-        groups = []
-        for output, plan in outputs_and_plans:
-            group = _group_result(plan, results, vocabulary)
-            write_summary(output / "summary.json", group.manifest)
-            groups.append(group)
-        return RecipeRoundResult(tuple(groups), stats)
+        # The collector owns this mapping so cancellation can publish already settled groups.
+        settled: dict[str, tuple[_Attempt, str | None]] = {}
+        try:
+            results, stats = await capture(
+                launch_plans, vocabulary, actor, capacity=min(rollout_concurrency or self.concurrency, self.concurrency, len(slots)),
+                timeout=self.options.timeout, budget=decision_budget, privileged=self._collect_critic_inputs, audit=debug_validation,
+                executor=self._host_executor, on_finished=on_slot_finished, need_successor=need_successor, completed=settled,
+            )
+            if results.keys() != run_ids:
+                raise CollectionError("Native capture did not return the planned runs")
+        except BaseException:
+            if settled:
+                write_summary(evidence, {"groups": [
+                    _group_result(plan, settled, vocabulary).manifest
+                    if all(slot.run_id in settled for slot in plan.slots) else None
+                    for plan in plans
+                ]})
+            raise
+        groups = tuple(_group_result(plan, results, vocabulary) for plan in plans)
+        write_summary(evidence, {"groups": [group.manifest for group in groups]})
+        return RecipeRoundResult(groups, stats)
 
 
 def _group_result(

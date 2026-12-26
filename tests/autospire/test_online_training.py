@@ -181,7 +181,7 @@ def _install_stub_collector(
                 on_panel_finished(panel, RecipeEvaluation(manifest, tuple(runs)))
 
         async def collect_recipe_round(
-            self, outputs_and_plans: Sequence[tuple[Path, GroupPlan]], *, vocabulary: RecipeVocabulary,
+            self, output: Path, plans: Sequence[GroupPlan], *, vocabulary: RecipeVocabulary,
             decision_budget: int, policy_id: str, actor: RecipeActor,
             rollout_concurrency: int | None = None, debug_validation: bool = False,
             on_slot_finished: Callable[[int], None] | None = None,
@@ -196,12 +196,17 @@ def _install_stub_collector(
             results: list[RecipeGroupResult] = []
             completed = 0
             actor.set_producers(rollout_concurrency)
-            for index, (output, plan) in enumerate(outputs_and_plans):
+            evidence: list[JSONValue] = [None] * len(plans)
+            for index, plan in enumerate(plans):
                 assert plan.policy_id == policy_id and decision_budget >= 1
                 round_index = int(plan.start.seed.split("-")[2])
                 assert not (checkpoints / f"round-{round_index}").exists()
                 if before_group is not None:
-                    await before_group(round_index, index, plan)
+                    try:
+                        await before_group(round_index, index, plan)
+                    except asyncio.CancelledError:
+                        write_summary(output / "groups.json", {"groups": evidence})
+                        raise
                 has_scores = index in qualified_groups
                 no_update = round_index in no_update_rounds
                 episodes: list[RecipeEpisode] = []
@@ -240,10 +245,10 @@ def _install_stub_collector(
                     completed += 1
                     assert on_slot_finished is not None
                     on_slot_finished(completed)
-                output.mkdir()
-                write_summary(output / "summary.json", {"seed": plan.start.seed})
+                evidence[index] = {"seed": plan.start.seed}
                 group = RecipeGroupResult({}, tuple(reports), tuple(episodes), qualified_scores(plan, reports))
                 results.append(group)
+            write_summary(output / "groups.json", {"groups": evidence})
             return RecipeRoundResult(tuple(results), {"jobs": completed})
 
     monkeypatch.setattr(recipe_collection, "RecipeCollector", StubCollector)
@@ -282,7 +287,7 @@ def test_online_training_batches_openings_and_drains_evidence_after_checkpoint(
     write_json = online_runtime.write_json
 
     def delayed_write(path: Path, payload: JSONValue, *, durable: bool = False) -> None:
-        if path.name in {"summary.json", "metrics.json"}:
+        if path.name in {"groups.json", "metrics.json"}:
             writes.append((path.name, get_ident()))
             assert committed.wait(timeout=10)
         write_json(path, payload, durable=durable)
@@ -296,13 +301,13 @@ def test_online_training_batches_openings_and_drains_evidence_after_checkpoint(
     asyncio.run(online.train_online(model, training, experiment, emit=notify))
 
     assert acquire.await_count == 0
-    assert [name for name, _ in writes] == ["summary.json", "summary.json", "metrics.json"]
+    assert [name for name, _ in writes] == ["groups.json", "metrics.json"]
     writer, = {thread for _, thread in writes}
     assert writer != get_ident()
     attempt = experiment / "rollouts" / "attempt-1"
     assert read_config(attempt / "metrics.json")["round"] == 1
-    for index in (1, 2):
-        assert read_config(attempt / f"group-{index}" / "summary.json")["seed"] == f"GRP-2A-1-{index}"
+    groups = read_config(attempt / "groups.json")["groups"]
+    assert [group["seed"] for group in groups] == ["GRP-2A-1-1", "GRP-2A-1-2"]
 
 
 def test_round_writer_propagates_last_write_failure(tmp_path: Path) -> None:
@@ -315,7 +320,7 @@ def test_round_writer_propagates_last_write_failure(tmp_path: Path) -> None:
     with (
         ThreadPoolExecutor(max_workers=1, thread_name_prefix="autospire-housekeeper") as executor,
         pytest.raises(FileExistsError),
-        _round_json_writer(1, executor) as write,
+        _round_json_writer(executor) as write,
     ):
         write(path, {})
 
@@ -371,6 +376,8 @@ def test_online_training_commits_qualified_round_and_runs_evaluation(
     assert 0 <= data["summary"]["qualification_seconds"] <= data["captureAndQualificationWallSeconds"]
     groups = _events_of_type(journal, "rloo_group")
     assert len(groups) == 2 and all("batching" not in group for group in groups)
+    assert [group["group"] for group in groups] == [1, 2]
+    assert all(group["path"] == str(report.parent / "groups.json") for group in groups)
     row = json_object(data["summary"], "RLOO update")
     assert row["did_update"] is True
     assert row["policy_objective_decision_count"] == 2
@@ -482,7 +489,8 @@ def test_online_training_cancellation_during_collection_keeps_initial_checkpoint
     assert [(e["round"], e["reason"]) for e in _events_of_type(journal, "rloo_checkpoint_saved")] == [(0, "initial")]
     _assert_local_checkpoint(checkpoints, 0)
     assert load_checkpoint(checkpoints, 0).metadata.optimizer_updates == 0
-    assert (experiment / "rollouts/attempt-1/group-1/summary.json").is_file()
+    first, second = read_config(experiment / "rollouts/attempt-1/groups.json")["groups"]
+    assert first["seed"].endswith("-1-1") and second is None
     assert not list(experiment.glob("rollouts/attempt-*/metrics.json"))
 
 
@@ -1455,7 +1463,7 @@ def test_rloo_reports_budget_exhaustion_without_losing_qualified_siblings(tmp_pa
     exhausted = SlotReport(plan.slots[-1], "budget", None, None, None, None, "collection_failure")
     result = replace(result, reports=(*result.reports[:2], exhausted), episodes=(*result.episodes[:2], None))
     groups, _, _, summary, _, _ = _round_objectives(
-        [result], [(tmp_path, plan)], round_index=1, emit=lambda _: None, track_curriculum=False,
+        [result], [plan], evidence=tmp_path / "groups.json", round_index=1, emit=lambda _: None, track_curriculum=False,
     )
     assert [len(group) for group in groups] == [2]
     assert summary["planned_runs"] == 3
@@ -1478,7 +1486,7 @@ def test_round_floor_metrics_weight_valid_runs_and_split_opening_ascensions(tmp_
     ]
     events: list[JSONValue] = []
     _, _, _, summary, observations, _ = _round_objectives(
-        [collection for _, collection in inputs], [(tmp_path / plan.start.seed, plan) for plan, _ in inputs],
+        [collection for _, collection in inputs], [plan for plan, _ in inputs], evidence=tmp_path / "groups.json",
         round_index=1, emit=events.append, track_curriculum=True,
     )
     assert observations == [

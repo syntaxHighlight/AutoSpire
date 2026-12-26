@@ -49,11 +49,11 @@ def _validate_character_experts(model_config: ModelConfig, configuration: Traini
 def _update_opening_length_ema(
     opening_length_ema: dict[tuple[str, int], float],
     groups: Sequence[RecipeGroupResult],
-    round_plans: Sequence[tuple[Path, GroupPlan]],
+    round_plans: Sequence[GroupPlan],
     decision_budget: int,
 ) -> None:
     by_opening: dict[tuple[str, int], list[int]] = {}
-    for group, (_, plan) in zip(groups, round_plans, strict=True):
+    for group, plan in zip(groups, round_plans, strict=True):
         key = (plan.start.character, plan.start.ascension)
         for report in group.reports:
             if report.stop == "budget":
@@ -80,7 +80,6 @@ class _OpeningOutcomes:
 class _GroupOutcome:
     """Per-group results for reporting and curriculum updates."""
 
-    directory: Path
     start: EffectiveStart
     planned_runs: int
     eligible: bool
@@ -146,7 +145,7 @@ def _round_options(
 
 
 def _round_objectives(
-    collections: Sequence[RecipeGroupResult], plans: Sequence[tuple[Path, GroupPlan]], *,
+    collections: Sequence[RecipeGroupResult], plans: Sequence[GroupPlan], *, evidence: Path,
     round_index: int, emit: Emit, track_curriculum: bool,
     decision_budget: int = 1500,
     act_clear_rates: ActClearRates | None = None,
@@ -165,9 +164,9 @@ def _round_objectives(
     sources: list[str] = []
     outcomes: list[_GroupOutcome] = []
     act_clear_obs: list[tuple[str, int, bool, bool, bool]] = []
-    for (directory, plan), collection in zip(plans, collections, strict=True):
+    for plan, collection in zip(plans, collections, strict=True):
         group = _group_objectives(
-            directory, plan, collection, outcomes, auxiliary, sources,
+            plan, collection, outcomes, auxiliary, sources,
             act_clear_obs=act_clear_obs,
             decision_budget=decision_budget,
             act_clear_rates=act_clear_rates,
@@ -177,7 +176,7 @@ def _round_objectives(
         if collection.scores is not None:
             groups.append(group)
     summary, observations = _round_summary(
-        outcomes, round_index=round_index, emit=emit, track_curriculum=track_curriculum,
+        outcomes, evidence=evidence, round_index=round_index, emit=emit, track_curriculum=track_curriculum,
     )
     summary.update({
         "terminal_runs": sum(report.stop == "terminal" for group in collections for report in group.reports),
@@ -187,7 +186,7 @@ def _round_objectives(
 
 
 def _group_objectives(
-    directory: Path, plan: GroupPlan, collection: RecipeGroupResult, outcomes: list[_GroupOutcome],
+    plan: GroupPlan, collection: RecipeGroupResult, outcomes: list[_GroupOutcome],
     auxiliary: list[Sequence[RecipeStep]], sources: list[str] | None = None,
     *,
     act_clear_obs: list[tuple[str, int, bool, bool, bool]] | None = None,
@@ -251,14 +250,14 @@ def _group_objectives(
             auxiliary.append(episode.steps)
     mean_dec = group_decisions / len(scores) if scores else None
     outcomes.append(_GroupOutcome(
-        directory, plan.start, len(collection.reports), eligible, scores, group_wins, group_act1_boss_wins,
+        plan.start, len(collection.reports), eligible, scores, group_wins, group_act1_boss_wins,
         group_floors, mean_dec, act2_boss_wins=group_act2_boss_wins,
     ))
     return group
 
 
 def _round_summary(
-    outcomes: Sequence[_GroupOutcome], *, round_index: int, emit: Emit, track_curriculum: bool,
+    outcomes: Sequence[_GroupOutcome], *, evidence: Path, round_index: int, emit: Emit, track_curriculum: bool,
 ) -> tuple[JSONObject, list[CurriculumObservation]]:
     eligible_sizes: list[int] = []
     all_scores: list[float] = []
@@ -268,7 +267,7 @@ def _round_summary(
     by_opening: defaultdict[tuple[str, int], _OpeningOutcomes] = defaultdict(_OpeningOutcomes)
     planned_runs = wins = act1_boss_wins = act2_boss_wins = 0
     for index, result in enumerate(outcomes, 1):
-        directory, start, eligible = result.directory, result.start, result.eligible
+        start, eligible = result.start, result.eligible
         scores, group_floors = result.scores, result.floors
         group_wins, group_act1_boss_wins, group_act2_boss_wins = (
             result.wins, result.act1_boss_wins, result.act2_boss_wins,
@@ -289,7 +288,7 @@ def _round_summary(
         all_scores.extend(scores)
         emit({
             "type": "rloo_group", "round": round_index, "group": index, "eligible": eligible,
-            "path": str(directory), "game_seed": start.seed,
+            "path": str(evidence), "game_seed": start.seed,
             "character": start.character, "ascension": start.ascension,
             "planned_runs": result.planned_runs, "valid_runs": len(scores), "wins": group_wins,
             "act1_boss_wins": group_act1_boss_wins, "act2_boss_wins": group_act2_boss_wins,

@@ -144,7 +144,7 @@ async def train_configured_online(
         ExperimentLock(experiment),
         telemetry if telemetry is not None else nullcontext() as gpu_snapshot,
         ThreadPoolExecutor(max_workers=1, thread_name_prefix="autospire-housekeeper") as housekeeper,
-        _round_json_writer(groups_per_round, housekeeper) as write_evidence,
+        _round_json_writer(housekeeper) as write_evidence,
         ThreadPoolExecutor(max_workers=host_workers().host, thread_name_prefix="autospire-host") as host_pool,
         (experiment / "events.jsonl").open("ab", buffering=0) as events,
         DeviceExecutor("autospire-learner", default_device()) as learner,
@@ -344,7 +344,6 @@ async def train_configured_online(
                     plans = await collector.prepare_round(
                         openings, group_size, policy_id=behavior_id, policy_seed=training_seed,
                     )
-                    round_plans = [(attempt / f"group-{index}", plan) for index, plan in enumerate(plans, 1)]
                     opening_priority = (
                         behavior.curriculum.frontier_mean_decisions() if curriculum_enabled else opening_length_ema
                     )
@@ -354,7 +353,7 @@ async def train_configured_online(
                         round_index, options, behavior.adaptive_entropy, behavior.adaptive_schedules,
                     )
                     collection = await collector.collect_recipe_round(
-                        round_plans, vocabulary=vocabulary, write_summary=write_evidence,
+                        attempt, plans, vocabulary=vocabulary, write_summary=write_evidence,
                         decision_budget=decision_budget, policy_id=behavior_id,
                         actor=actor, rollout_concurrency=concurrency, debug_validation=debug_validation,
                         on_slot_finished=lambda completed, round_index=round_index: emit({
@@ -364,7 +363,7 @@ async def train_configured_online(
                         opening_priority=opening_priority, need_successor=plan_options.difference_enabled,
                     )
                     if not curriculum_enabled:
-                        _update_opening_length_ema(opening_length_ema, collection.groups, round_plans, decision_budget)
+                        _update_opening_length_ema(opening_length_ema, collection.groups, plans, decision_budget)
 
                     def _seal_and_metrics() -> tuple[JSONObject, torch.Tensor]:
                         slot_visible.seal()
@@ -377,7 +376,7 @@ async def train_configured_online(
                     batch_stats["native_pool_cumulative"] = collection.native_stats
                     return _CaptureOutput(
                         round_index, behavior, attempt, capture_start, perf_counter(),
-                        batch_stats, capture_compile, collection.groups, round_plans, plan_options, slot_visible,
+                        batch_stats, capture_compile, collection.groups, plans, plan_options, slot_visible,
                         owner_tag_perm=captured_perm,
                     )
 
@@ -391,7 +390,7 @@ async def train_configured_online(
                         list[CurriculumObservation], list[tuple[str, int, bool, bool, bool]], object | None, bool,
                     ]:
                         groups, auxiliary, sources, summary, observations, act_clear_obs = _round_objectives(
-                            raw.groups, raw.round_plans,
+                            raw.groups, raw.round_plans, evidence=raw.attempt / "groups.json",
                             round_index=raw.round_index, emit=events_buffer.append, track_curriculum=curriculum_enabled,
                             decision_budget=decision_budget, act_clear_rates=raw.behavior.act_clear_rates,
                             floor_anneal_threshold=options.floor_anneal_threshold,

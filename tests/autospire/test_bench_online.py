@@ -11,7 +11,7 @@ from autospire.bench.online import format_ab_summary, format_run_summary, summar
 from autospire.training import online as training_online
 
 
-@pytest.mark.parametrize(("args", "groups"), [([], 48), (["--groups", "24"], 24)])
+@pytest.mark.parametrize(("args", "groups"), [([], 64), (["--groups", "24"], 24)])
 def test_full_episode_benchmark_options_reach_training(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], groups: int,
 ) -> None:
@@ -115,16 +115,16 @@ def _run(path: Path) -> list[dict[str, Any]]:
             "graph_buckets": {}, "resident_eager_batches": 0,
         }
         directory = path / "rollouts" / f"attempt-{n}"
-        group = directory / "group-1"
-        group.mkdir(parents=True)
+        directory.mkdir(parents=True)
         slot = {"stop": "terminal", "failure_code": None, "steps": 6 * n, "policy_decisions": 5 * n}
-        (group / "summary.json").write_text(json.dumps({
+        (directory / "groups.json").write_text(json.dumps({"groups": [{
             "model": {"policy_id": behavior},
             "lanes": [dict(run_id=f"r{n}-{i}", seed=f"GRP-A-{n}-1", character="Ironclad", ascension=0,
-                           stop="terminal", failure=None) for i in range(2)],
+                           stop="terminal", failure=None, counts={"trusted_successors": 6 * n, "substantive": 5 * n})
+                      for i in range(2)],
             "group": {"slots": [dict(slot, group_slot=i, run_id=f"r{n}-{i}") for i in range(2)],
                       "retried_slots": 0, "failures": {}, "retry_reasons": {}},
-        }))
+        }]}))
         metrics = directory / "metrics.json"
         metrics.write_text(json.dumps({
             "round": n, "behaviorPolicyID": behavior, "behaviorOptimizerUpdates": updates,
@@ -244,6 +244,32 @@ def test_inconsistent_run_totals_are_rejected(tmp_path: Path, field: str) -> Non
         summarize_online(tmp_path, 0)
 
 
+@pytest.mark.parametrize("field", ["steps", "policy_decisions", "retry_reasons"])
+def test_benchmark_rejects_conflicting_evidence(tmp_path: Path, field: str) -> None:
+    _run(tmp_path)
+    path = tmp_path / "rollouts/attempt-1/groups.json"
+    evidence = json.loads(path.read_text())
+    group = evidence["groups"][0]["group"]
+    if field == "retry_reasons":
+        group[field] = {"budget": 1}
+    else:
+        group["slots"][0][field] = 999
+    path.write_text(json.dumps(evidence))
+    with pytest.raises(ValueError, match="(counts|retried)"):
+        summarize_online(tmp_path, 1)
+
+
+@pytest.mark.parametrize("corruption", ["missing", "partial", "extra"])
+def test_group_evidence_must_match_frozen_round(tmp_path: Path, corruption: str) -> None:
+    _run(tmp_path)
+    path = tmp_path / "rollouts/attempt-1/groups.json"
+    evidence = json.loads(path.read_text())
+    evidence["groups"] = {"missing": [], "partial": [None], "extra": evidence["groups"] * 2}[corruption]
+    path.write_text(json.dumps(evidence))
+    with pytest.raises(ValueError, match="group"):
+        summarize_online(tmp_path, 1)
+
+
 @pytest.mark.parametrize("failure", ["commit", "checkpoint", "count", "opening", "version", "roots", "duration", "clock", "duplicate", "evaluation", "error", "budget"])
 def test_inconsistent_or_incomplete_runs(tmp_path: Path, failure: str) -> None:
     events = _run(tmp_path)
@@ -255,9 +281,9 @@ def test_inconsistent_or_incomplete_runs(tmp_path: Path, failure: str) -> None:
         case "count":
             events[-2]["committed_policy_decisions"] = 27
         case "opening":
-            path = tmp_path / "rollouts/attempt-1/group-1/summary.json"
+            path = tmp_path / "rollouts/attempt-1/groups.json"
             data = json.loads(path.read_text())
-            data["lanes"][1]["seed"] = "other"
+            data["groups"][0]["lanes"][1]["seed"] = "other"
             path.write_text(json.dumps(data))
         case "version":
             events[6]["behavior_policy_id"] = "policy:999"
@@ -272,14 +298,14 @@ def test_inconsistent_or_incomplete_runs(tmp_path: Path, failure: str) -> None:
             events[6]["commit_interval_seconds"] = 2
             events[6]["committed_policy_decisions_per_second"] = 9
         case "duplicate":
-            path = tmp_path / "rollouts/attempt-1/group-1/summary.json"
+            path = tmp_path / "rollouts/attempt-1/groups.json"
             path.write_text(path.read_text().replace("r1-1", "r1-0"))
         case "evaluation":
             events.append({"type": "rloo_evaluation_started", "round": 3})
         case "error":
             events.append({"type": "rloo_failed"})
         case "budget":
-            path = tmp_path / "rollouts/attempt-1/group-1/summary.json"
+            path = tmp_path / "rollouts/attempt-1/groups.json"
             path.write_text(path.read_text().replace("terminal", "budget"))
     _write(tmp_path, events)
     with pytest.raises(ValueError):
@@ -521,16 +547,16 @@ def test_summarize_online_supports_async_pipeline_and_multi_epoch(tmp_path: Path
             "graph_buckets": {}, "resident_eager_batches": 0,
         }
         directory = tmp_path / "rollouts" / f"attempt-{n}"
-        group = directory / "group-1"
-        group.mkdir(parents=True)
+        directory.mkdir(parents=True)
         slot = {"stop": "terminal", "failure_code": None, "steps": 6 * n, "policy_decisions": 5 * n}
-        (group / "summary.json").write_text(json.dumps({
+        (directory / "groups.json").write_text(json.dumps({"groups": [{
             "model": {"policy_id": behavior},
             "lanes": [dict(run_id=f"r{n}-{i}", seed=f"GRP-A-{n}-1", character="Ironclad", ascension=0,
-                           stop="terminal", failure=None) for i in range(2)],
+                           stop="terminal", failure=None, counts={"trusted_successors": 6 * n, "substantive": 5 * n})
+                      for i in range(2)],
             "group": {"slots": [dict(slot, group_slot=i, run_id=f"r{n}-{i}") for i in range(2)],
                       "retried_slots": 0, "failures": {}, "retry_reasons": {}},
-        }))
+        }]}))
         metrics = directory / "metrics.json"
         metrics.write_text(json.dumps({
             "round": n, "behaviorPolicyID": behavior, "behaviorOptimizerUpdates": behavior_updates,
