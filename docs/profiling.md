@@ -10,6 +10,22 @@ CUDA 的提交事件用 `round_peak_device_active_bytes` 和 `peak_device_active
 
 单算子性能对照使用 `tests/kernels/` 中的真实分段形状测前向及反向。速度结论须区分局部算子耗时与端到端实局整轮吞吐。 [关键问题与教训](lessons-learned.md)
 
+## 原生 Actor 计时与静态图填充率
+
+每轮的 `metrics.json` 在 `onlineRecipeBatching` 中记录主机墙钟毫秒数。`benchmark.json` 的 `actor` 仅汇总扣除预热和排空后的轮次。下列区间可以重叠，不能相加推算采集墙钟或 GPU 内核耗时。
+
+| 字段 | 原生路径的测量范围 |
+| --- | --- |
+| `native_take_ms` | 驱动线程调用引擎取批的时间，包含阻塞、空轮询和最后一次取批，排除终局回调 |
+| `host_prepare_service_ms` | 静态图准备尝试和普通执行（eager）绑定设备前的主机装包，包含回退前的准备 |
+| `sample_service_ms` | 设备执行线程实际执行任务的时间，包含图发射尝试和 eager 的装包、前向、采样与回读，排除执行器排队 |
+| `native_wait_ms` | 驱动线程等待执行器结果和回收图结果的时间，含已有的完成事件等待与回读 |
+| `native_submit_ms` | 驱动线程向引擎提交采样结果的时间 |
+
+eager 的准备也计入设备执行线程时间。该线程运行时，驱动线程可能在取下一批、准备、等待或回收上一批。原生路径未单独测量 Python 队列等待、根准备、结算准备和旧调度器的 `device_service_ms`，对应字段为 `null`。需要核对 GPU 执行时长时，使用下文的 Nsight 工具。
+
+`graph_buckets` 按实际回放桶宽记录次数 `replays`、主干有效行 `valid_rows`、容量 `capacity_rows` 和填充率 `fill_fraction`。有效行读取主机上累积序列长度的末项，包含场景摘要。每次回放的容量为桶宽乘以 64。普通执行和回退均不占用回放容量。启用静态图时，`resident_eager_batches` 统计回退批次。基准的 `graph_fill_fraction` 用所有测量桶的 `graph_valid_rows` 总量除以 `graph_capacity_rows` 总量，没有图回放时为 `null`。
+
 ## Python 调用和线程
 
 VizTracer 随 uv 的可选 `profiling` 组安装。下面用 CPU 配置读取测试验证工具，输出可在本地 `vizviewer` 中查看。时间线记录函数墙钟跨度，包含该函数内的子调用和等待。比较函数时先按线程区分，避免叠加嵌套调用。环形缓冲满后只保留尾部事件。

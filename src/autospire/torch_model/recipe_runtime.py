@@ -197,6 +197,8 @@ class RecipeActor:
         self._event_gen = 0
         self._batches: Counter[int] = Counter()
         self._triggers: Counter[str] = Counter()
+        self._graph_replays: Counter[int] = Counter()
+        self._graph_rows: Counter[int] = Counter()
         self.reset_metrics()
         self._scheduler_thread: threading.Thread | None = None
 
@@ -415,26 +417,42 @@ class RecipeActor:
 
     def _metrics_locked(self) -> JSONObject:
         requests = sum(width * count for width, count in self._batches.items())
+        native = self._native_driven
+        buckets: JSONObject = {}
+        for bucket, count in sorted(self._graph_replays.items()):
+            rows = self._graph_rows[bucket]
+            capacity = count * bucket * 64
+            buckets[str(bucket)] = {
+                "replays": count, "valid_rows": rows, "capacity_rows": capacity, "fill_fraction": rows / capacity,
+            }
         return {
             "batches": self._batches.total(), "requests": requests,
             "resident_eager_batches": self._resident_eager_batches,
+            "graph_buckets": buckets,
             "batch_triggers": dict(self._triggers),
             "batch_widths": {str(width): count for width, count in sorted(self._batches.items())},
-            "peak_ready_requests": self._peak_ready,
+            "peak_ready_requests": None if native else self._peak_ready,
             "maximum_batch_width": max(self._batches, default=0),
-            "mean_queue_wait_ms": self._wait_total * 1000 / requests if requests else 0.0,
-            "root_prepare_service_ms": self._root_service * 1000,
-            "settled_prepare_service_ms": self._settled_service * 1000,
-            "settled_prepare_overlap_ms": self._settled_overlap * 1000,
-            "settled_prepare_await_ms": self._settled_await * 1000,
+            "mean_queue_wait_ms": self._wait_total * 1000 / requests if requests and not native else None,
+            "root_prepare_service_ms": None if native else self._root_service * 1000,
+            "settled_prepare_service_ms": None if native else self._settled_service * 1000,
+            "settled_prepare_overlap_ms": None if native else self._settled_overlap * 1000,
+            "settled_prepare_await_ms": None if native else self._settled_await * 1000,
             "sample_service_ms": self._sample_service * 1000,
-            "host_prepare_service_ms": self._settled_await * 1000,
-            "device_service_ms": self._device_total * 1000,
+            "host_prepare_service_ms": (self._settled_await + self._native_prepare) * 1000,
+            "device_service_ms": None if native else self._device_total * 1000,
+            "native_take_ms": self._native_take * 1000 if native else None,
+            "native_wait_ms": self._native_wait * 1000 if native else None,
+            "native_submit_ms": self._native_submit * 1000 if native else None,
         }
 
     def _reset_metrics_locked(self) -> None:
         self._batches.clear()
         self._triggers.clear()
+        self._graph_replays.clear()
+        self._graph_rows.clear()
+        self._native_driven = False
+        self._native_take = self._native_prepare = self._native_wait = self._native_submit = 0.0
         self._resident_eager_batches = 0
         self._peak_ready = len(self._pending)
         self._root_service = self._settled_service = self._sample_service = 0.0
@@ -757,7 +775,14 @@ class RecipeActor:
         token_counts: Sequence[int],
     ) -> InFlight | None:
         assert self.graphs is not None
-        return self.graphs.launch_native(plan, visible_keys, token_counts, self.visible_round)
+        flight = self.graphs.launch_native(plan, visible_keys, token_counts, self.visible_round)
+        if flight is not None:
+            # The host cu_seqlens tail includes summaries. Read it before finish releases the slab.
+            rows = int(plan.host.views[7][-1])
+            with self._lock:
+                self._graph_replays[plan.batch] += 1
+                self._graph_rows[plan.batch] += rows
+        return flight
 
     @torch.inference_mode()
     def _sample_native_eager(
@@ -767,6 +792,7 @@ class RecipeActor:
     ) -> tuple[list[int], list[float]]:
         from autospire.engine.rollout import BorrowedFrame, scene_layout_from_native
 
+        started = perf_counter()
         raw_items = batch_obj.to_eager_inputs()
         root_items: list[PreparedRecipeDecision] = []
         draw_keys_list: list[int] = []
@@ -788,10 +814,10 @@ class RecipeActor:
             token_counts.append(prepared.scene.token_count)
 
         packed = self.model.prepare_root_batch(root_items, draw_keys_list, resident=False)
+        prepare = perf_counter() - started
+        with self._lock:
+            self._native_prepare += prepare
         packed = packed.bind(self.model.device)
-        if self.graphs is not None:
-            with self._lock:
-                self._resident_eager_batches += 1
 
         decisions = self.model.decisions(root_items, root=packed, online=self.graphs is None)
         if self.visible_round is not None:
@@ -834,34 +860,55 @@ class RecipeActor:
             list[int], Any, Future[tuple[InFlight | None, float]],
         ] | None = None
 
+        def resolve[T](future: Future[tuple[T, float]]) -> T:
+            # The driver may have already overlapped part of the worker service with another batch.
+            (result, service), waited = _timed(future.result)
+            with self._lock:
+                self._sample_service += service
+                self._native_wait += waited
+            return result
+
+        def submit_batch(slots: list[int], draws: tuple[list[int], list[float]], *, eager: bool) -> None:
+            _, elapsed = _timed(engine.submit_batch, slots, *draws, None)
+            with self._lock:
+                self._native_submit += elapsed
+                self._batches[len(slots)] += 1
+                self._triggers["native"] += 1
+                if eager and self.graphs is not None:
+                    self._resident_eager_batches += 1
+
+        def run_eager(slots: list[int], batch: Any) -> None:
+            future = self._executor.submit(_timed, self._sample_native_eager, batch, scene_depth)
+            submit_batch(slots, resolve(future), eager=True)
+
+        def finish(slots: list[int], flight: InFlight, *, submit: bool) -> None:
+            assert self.graphs is not None
+            draws, elapsed = _timed(self.graphs.finish_native, flight)
+            with self._lock:
+                self._native_wait += elapsed
+            if submit:
+                submit_batch(slots, draws, eager=False)
+
         def drain_prev(*, submit: bool) -> None:
             nonlocal prev_flight
             if prev_flight is None:
                 return
             p_slots, p_batch, p_fut = prev_flight
             prev_flight = None
-            flight, service = p_fut.result()
-            with self._lock:
-                self._sample_service += service
-                self._batches[len(p_slots)] += 1
-                self._triggers["native"] += 1
+            flight = resolve(p_fut)
             if flight is not None:
-                assert self.graphs is not None
-                ordinals, logps = self.graphs.finish_native(flight)
+                finish(p_slots, flight, submit=submit)
             elif submit:
-                ordinals, logps = self._executor.submit(
-                    self._sample_native_eager, p_batch, scene_depth,
-                ).result()
-            else:
-                return
-            if submit:
-                engine.submit_batch(p_slots, ordinals, logps, None)
+                run_eager(p_slots, p_batch)
 
         try:
             while True:
-                batch, ended, done = engine.take_batch(
-                    eff_max_width, eff_min_batch, eff_work_limit, eff_wait_ms,
+                (batch, ended, done), elapsed = _timed(
+                    engine.take_batch, eff_max_width, eff_min_batch, eff_work_limit, eff_wait_ms,
                 )
+                with self._lock:
+                    self._native_driven = True
+                    self._native_take += elapsed
                 if ended:
                     on_ended(ended)
                 if batch is None:
@@ -872,7 +919,11 @@ class RecipeActor:
 
                 batch_slots: list[int] = batch.slots
                 if self.graphs is not None:
+                    started = perf_counter()
                     static = self.graphs.prepare_native_batch(batch, greedy=self._greedy)
+                    elapsed = perf_counter() - started
+                    with self._lock:
+                        self._native_prepare += elapsed
                     if static is not None:
                         visible_keys: list[int] = batch.visible_keys
                         token_counts: list[int] = batch.token_counts
@@ -902,33 +953,25 @@ class RecipeActor:
                         p_slots, p_batch, p_fut = prev_flight
                         prev_flight = None
                         try:
-                            flight, service = p_fut.result()
+                            flight = resolve(p_fut)
                         except BaseException:
                             self.graphs.release(static)
                             raise
-                        with self._lock:
-                            self._sample_service += service
-                            self._batches[len(p_slots)] += 1
-                            self._triggers["native"] += 1
                         if flight is not None:
                             try:
                                 fut = _submit_static()
                             except BaseException:
                                 self.graphs.release(static)
                                 with suppress(BaseException):
-                                    self.graphs.finish_native(flight)
+                                    finish(p_slots, flight, submit=False)
                                 raise
                             prev_flight = (batch_slots, batch, fut)
-                            ordinals, logps = self.graphs.finish_native(flight)
-                            engine.submit_batch(p_slots, ordinals, logps, None)
+                            finish(p_slots, flight, submit=True)
                         else:
                             # Run eager fallback for prev_flight before launching the new
                             # static batch so visible_round and execution stay in order.
                             try:
-                                ordinals, logps = self._executor.submit(
-                                    self._sample_native_eager, p_batch, scene_depth,
-                                ).result()
-                                engine.submit_batch(p_slots, ordinals, logps, None)
+                                run_eager(p_slots, p_batch)
                                 fut = _submit_static()
                             except BaseException:
                                 self.graphs.release(static)
@@ -937,13 +980,7 @@ class RecipeActor:
                         continue
 
                 drain_prev(submit=True)
-                ordinals, logps = self._executor.submit(
-                    self._sample_native_eager, batch, scene_depth,
-                ).result()
-                with self._lock:
-                    self._batches[len(batch_slots)] += 1
-                    self._triggers["native"] += 1
-                engine.submit_batch(batch_slots, ordinals, logps, None)
+                run_eager(batch_slots, batch)
         finally:
             with suppress(BaseException):
                 drain_prev(submit=False)

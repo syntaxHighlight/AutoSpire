@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Sequence
 from threading import Event, current_thread
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -169,6 +170,170 @@ def test_recipe_actor_counts_overlapping_prepare_and_sample_service(monkeypatch:
             assert metrics["sample_service_ms"] == 8000
             assert metrics["host_prepare_service_ms"] == 7000
             assert metrics["device_service_ms"] == 10000
+            actor.reset_metrics()
+            assert actor.metrics() == empty
+
+    asyncio.run(exercise())
+
+
+def test_native_eager_host_timing_includes_packing_and_final_pull(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    frame = _decision("test", 8, "opening", 1).native_frame
+    assert frame is not None
+    depth = model.noncombat_map_depth
+    raw = frame._raw
+    now = 0
+    monkeypatch.setattr("autospire.torch_model.recipe_runtime.perf_counter", lambda: now)
+
+    def inputs():
+        nonlocal now
+        now += 2
+        return [(0, "run", "ironclad", 0, 19, 11, False, raw, raw.scene(depth), None, None)]
+
+    batches = iter([SimpleNamespace(slots=[0], to_eager_inputs=inputs), None])
+    sample = model.sample_roots_arrays
+
+    def sample_roots(*args, **kwargs):
+        nonlocal now
+        now += 3
+        return sample(*args, **kwargs)
+
+    def take(*args):
+        nonlocal now
+        now += 1
+        batch = next(batches)
+        return batch, [], batch is None
+
+    def submit(slots, ordinals, logps, errors):
+        nonlocal now
+        now += 4
+        assert slots == [0] and len(ordinals) == len(logps) == 1 and errors is None
+
+    def deferred(work, *args):
+        def result():
+            nonlocal now
+            now += 1  # Queue delay is visible to the waiting driver only.
+            return work(*args)
+
+        return SimpleNamespace(result=result)
+
+    async def exercise() -> None:
+        async with RecipeActor(model, width=1, wait_seconds=0, work_limit=128) as actor:
+            empty = actor.metrics()
+            engine = SimpleNamespace(take_batch=take, submit_batch=submit)
+            with monkeypatch.context() as patch:
+                patch.setattr(model, "sample_roots_arrays", sample_roots)
+                patch.setattr(actor._executor, "submit", deferred)
+                actor.drive_native_rollout(engine, on_ended=lambda _: None, scene_depth=depth)
+            metrics = actor.metrics()
+            assert metrics["requests"] == metrics["batches"] == 1
+            assert metrics["sample_service_ms"] == 5000
+            assert metrics["host_prepare_service_ms"] == 2000
+            assert metrics["native_take_ms"] == 2000
+            assert metrics["native_wait_ms"] == 6000
+            assert metrics["native_submit_ms"] == 4000
+            assert metrics["mean_queue_wait_ms"] is metrics["device_service_ms"] is None
+            assert metrics["root_prepare_service_ms"] is metrics["settled_prepare_service_ms"] is None
+            assert metrics["graph_buckets"] == {} and metrics["resident_eager_batches"] == 0
+            actor.reset_metrics()
+            assert actor.metrics() == empty
+
+    asyncio.run(exercise())
+
+
+def test_native_replays_count_only_launched_rows_and_time_fallbacks_and_drains(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = recipe_policy(8, ModelConfig(16, 2, "A | B"), device="cpu")
+    now = 0
+    monkeypatch.setattr("autospire.torch_model.recipe_runtime.perf_counter", lambda: now)
+    events = []
+    # A prepare miss (3), launch misses (1, 5), and a poll between the two tail batches.
+    pulls = iter([0, 1, 2, 3, 4, None, 5, None])
+    buckets = (4, 16, 8, 4, 4, 8)
+    rows = (64, 700, 97, 55, 33, 99)
+
+    def take(*args):
+        nonlocal now
+        now += 1
+        i = next(pulls)
+        if i is None:
+            return None, [], ("submit", 4) in events
+        slots = [0, 6] if i == 0 else [i]
+        return SimpleNamespace(slots=slots, visible_keys=slots, token_counts=[1] * len(slots)), [], False
+
+    def submit(slots, ordinals, logps, errors):
+        nonlocal now
+        now += 13
+        events.append(("submit", slots[0]))
+        assert ordinals == slots and len(logps) == len(slots) and errors is None
+
+    def prepare(batch, *, greedy):
+        nonlocal now
+        now += 2
+        i = batch.slots[0]
+        if i == 3:
+            return None
+        starts = np.full(buckets[i] + 1, rows[i], dtype=np.int32)
+        host = SimpleNamespace(views=(None,) * 7 + (starts,))
+        return SimpleNamespace(batch=buckets[i], host=host, slots=batch.slots)
+
+    def launch(plan, keys, counts, visible):
+        nonlocal now
+        now += 3
+        i = plan.slots[0]
+        events.append(("launch", i))
+        return None if i in (1, 5) else plan
+
+    def finish(plan):
+        nonlocal now
+        now += 11
+        events.append(("finish", plan.slots[0]))
+        plan.host.views[7].fill(0)  # This slab can be reused immediately after finish.
+        return plan.slots, [-0.5] * len(plan.slots)
+
+    def eager(batch, depth):
+        nonlocal now
+        now += 5
+        events.append(("eager", batch.slots[0]))
+        return batch.slots, [-0.5] * len(batch.slots)
+
+    def dispatch(work, *args):
+        value = work(*args)
+
+        def result():
+            nonlocal now
+            now += 7
+            return value
+
+        return SimpleNamespace(result=result)
+
+    async def exercise() -> None:
+        async with RecipeActor(model, width=2, wait_seconds=0, work_limit=128) as actor:
+            empty = actor.metrics()
+            engine = SimpleNamespace(take_batch=take, submit_batch=submit)
+            graphs = SimpleNamespace(prepare_native_batch=prepare, launch_native=launch, finish_native=finish)
+            with monkeypatch.context() as patch:
+                patch.setattr(actor, "graphs", graphs)
+                patch.setattr(actor, "_sample_native_eager", eager)
+                patch.setattr(actor._executor, "submit", dispatch)
+                actor.drive_native_rollout(engine, on_ended=lambda _: None)
+            assert [i for name, i in events if name == "submit"] == list(range(6))
+            assert events.index(("launch", 1)) < events.index(("finish", 0))
+            assert events.index(("eager", 1)) < events.index(("launch", 2))
+            metrics = actor.metrics()
+            assert metrics["requests"] == 7 and metrics["batch_triggers"] == {"native": 6}
+            assert metrics["batch_widths"] == {"1": 5, "2": 1}
+            assert metrics["resident_eager_batches"] == 3
+            assert metrics["sample_service_ms"] == (5 * 3 + 3 * 5) * 1000
+            assert metrics["host_prepare_service_ms"] == 6 * 2000
+            assert metrics["native_take_ms"] == 8 * 1000
+            assert metrics["native_wait_ms"] == (8 * 7 + 3 * 11) * 1000
+            assert metrics["native_submit_ms"] == 6 * 13000
+            assert metrics["graph_buckets"] == {
+                "4": {"replays": 2, "valid_rows": 97, "capacity_rows": 512, "fill_fraction": 97 / 512},
+                "8": {"replays": 1, "valid_rows": 97, "capacity_rows": 512, "fill_fraction": 97 / 512},
+            }
             actor.reset_metrics()
             assert actor.metrics() == empty
 

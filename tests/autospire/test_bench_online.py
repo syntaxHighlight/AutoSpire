@@ -111,6 +111,8 @@ def _run(path: Path) -> list[dict[str, Any]]:
             "requests": 10 * n, "batches": 10, "batch_widths": {str(n): 10}, "mean_queue_wait_ms": n,
             "root_prepare_service_ms": 2, "settled_prepare_service_ms": 1, "settled_prepare_await_ms": 3, "settled_prepare_overlap_ms": 1,
             "sample_service_ms": 5, "host_prepare_service_ms": 5, "device_service_ms": 6,
+            "native_take_ms": None, "native_wait_ms": None, "native_submit_ms": None,
+            "graph_buckets": {}, "resident_eager_batches": 0,
         }
         directory = path / "rollouts" / f"attempt-{n}"
         group = directory / "group-1"
@@ -166,7 +168,46 @@ def test_commit_intervals_include_skips_and_exclude_warmup(tmp_path: Path) -> No
     assert result["actor"]["batch_triggers"] == {"full_width": 5, "wait_timeout": 15}
     assert result["actor"]["device_service_ms"] == 12
     assert result["actor"]["settled_prepare_overlap_ms"] == 2
+    assert result["actor"]["graph_fill_fraction"] is None
+    assert result["actor"]["native_take_ms"] is None
     assert summarize_online(tmp_path, 2)["committed_policy_decisions_per_second"] == 0
+
+
+def test_native_services_and_graph_fill_use_measured_totals(tmp_path: Path) -> None:
+    _run(tmp_path)
+    for n in (1, 2, 3):
+        path = tmp_path / f"rollouts/attempt-{n}/metrics.json"
+        data = json.loads(path.read_text())
+        actor = data["onlineRecipeBatching"]
+        actor.update(
+            batch_triggers={"native": 10}, mean_queue_wait_ms=None, root_prepare_service_ms=None,
+            settled_prepare_service_ms=None, settled_prepare_await_ms=None, settled_prepare_overlap_ms=None,
+            device_service_ms=None, native_take_ms=2 * n, native_wait_ms=4 * n, native_submit_ms=n,
+            resident_eager_batches=10 - n,
+            graph_buckets={"4": {"replays": n, "valid_rows": 128, "capacity_rows": n * 256}},
+        )
+        if n == 3:
+            actor["graph_buckets"]["8"] = {"replays": 1, "valid_rows": 384, "capacity_rows": 512}
+            actor["resident_eager_batches"] -= 1
+        path.write_text(json.dumps(data))
+
+    summary = summarize_online(tmp_path, 1)["actor"]
+    assert summary["native_take_ms"] == 10
+    assert summary["native_wait_ms"] == 20
+    assert summary["native_submit_ms"] == 5
+    assert summary["host_prepare_service_ms"] == summary["sample_service_ms"] == 10
+    assert summary["mean_queue_wait_ms"] is summary["device_service_ms"] is None
+    assert summary["root_prepare_service_ms"] is summary["settled_prepare_service_ms"] is None
+    assert summary["resident_eager_batches"] == 14
+    assert summary["graph_buckets"]["4"] == {
+        "replays": 5, "valid_rows": 256, "capacity_rows": 1280, "fill_fraction": 0.2,
+    }
+    assert summary["graph_buckets"]["8"]["fill_fraction"] == 0.75
+    assert summary["graph_replays"] == 6
+    assert summary["graph_valid_rows"] == 640
+    assert summary["graph_capacity_rows"] == 1792
+    assert summary["graph_fill_fraction"] == 640 / 1792
+    assert summarize_online(tmp_path, 1, 1)["actor"]["graph_fill_fraction"] == 128 / 512
 
 
 def test_summary_reports_device_and_only_shows_vram_for_cuda(tmp_path: Path) -> None:
@@ -476,6 +517,8 @@ def test_summarize_online_supports_async_pipeline_and_multi_epoch(tmp_path: Path
             "root_prepare_service_ms": 1, "settled_prepare_service_ms": 1,
             "settled_prepare_await_ms": 1, "settled_prepare_overlap_ms": 1,
             "sample_service_ms": 1, "host_prepare_service_ms": 1, "device_service_ms": 1,
+            "native_take_ms": None, "native_wait_ms": None, "native_submit_ms": None,
+            "graph_buckets": {}, "resident_eager_batches": 0,
         }
         directory = tmp_path / "rollouts" / f"attempt-{n}"
         group = directory / "group-1"

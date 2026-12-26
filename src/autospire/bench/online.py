@@ -15,6 +15,7 @@ type Row = dict[str, Any]
 _SERVICE_MS = (
     "root_prepare_service_ms", "settled_prepare_service_ms", "settled_prepare_await_ms", "settled_prepare_overlap_ms",
     "sample_service_ms", "host_prepare_service_ms", "device_service_ms",
+    "native_take_ms", "native_wait_ms", "native_submit_ms",
 )
 
 
@@ -169,7 +170,11 @@ def _round(
 def _actor(rows: list[Row]) -> Row:
     widths: Counter[str] = Counter()
     triggers: Counter[str] = Counter()
-    wait = 0.0
+    replays: Counter[str] = Counter()
+    valid: Counter[str] = Counter()
+    capacity: Counter[str] = Counter()
+    eager = 0
+    wait: float | None = 0.0
     for row in rows:
         actor = row["actor"]
         histogram = actor["batch_widths"]
@@ -182,16 +187,49 @@ def _actor(rows: list[Row]) -> Row:
             raise ValueError("Inconsistent actor batch triggers")
         triggers.update(actor["batch_triggers"])
         widths.update(histogram)
-        wait += real(actor, "mean_queue_wait_ms") * requests
+        if actor["mean_queue_wait_ms"] is None:
+            wait = None
+        elif wait is not None:
+            wait += real(actor, "mean_queue_wait_ms") * requests
+        fallback = integer(actor, "resident_eager_batches", minimum=0)
+        eager += fallback
+        replay_count = 0
+        for bucket, usage in actor["graph_buckets"].items():
+            count = integer(usage, "replays")
+            used = integer(usage, "valid_rows")
+            slots = integer(usage, "capacity_rows")
+            if int(bucket) <= 0 or used > slots:
+                raise ValueError("Inconsistent actor graph rows")
+            replay_count += count
+            replays[bucket] += count
+            valid[bucket] += used
+            capacity[bucket] += slots
+        if replay_count + fallback > batches:
+            raise ValueError("Inconsistent actor graph batch counts")
     total = sum(int(w) * n for w, n in widths.items())
     batches = widths.total()
+    graph_rows = valid.total()
+    graph_capacity = capacity.total()
     return {
         "requests": total, "batches": batches, "batch_widths": dict(widths),
         "batch_triggers": dict(triggers),
         "mean_batch_width": total / batches if batches else 0.0,
-        "mean_queue_wait_ms": wait / total if total else 0.0,
+        "mean_queue_wait_ms": wait / total if wait is not None and total else None,
         "width_le_4_fraction": sum(n for w, n in widths.items() if int(w) <= 4) / batches if batches else 0.0,
-        **{key: sum(real(r["actor"], key) for r in rows) for key in _SERVICE_MS},
+        "resident_eager_batches": eager,
+        "graph_replays": replays.total(), "graph_valid_rows": graph_rows, "graph_capacity_rows": graph_capacity,
+        "graph_fill_fraction": graph_rows / graph_capacity if graph_capacity else None,
+        "graph_buckets": {
+            bucket: {
+                "replays": count, "valid_rows": valid[bucket], "capacity_rows": capacity[bucket],
+                "fill_fraction": valid[bucket] / capacity[bucket],
+            }
+            for bucket, count in replays.items()
+        },
+        **{
+            key: sum(real(r["actor"], key) for r in rows) if all(r["actor"][key] is not None for r in rows) else None
+            for key in _SERVICE_MS
+        },
     }
 
 
@@ -287,7 +325,9 @@ def _summarize(experiment: Path, warmup: int, drain: int = 0) -> Row:
         "notes": [
             "Commit intervals exclude startup and post-final work. Intervening evaluations and checkpoints are included.",
             "Skipped updates contribute zero objective decisions and retain their full commit and learner intervals.",
-            "Actor services overlap. Device service includes scheduling and readback. GPU utilization is unmeasured.",
+            "Actor timings are overlapping host intervals. Sample service is device-thread wall time. "
+            "Native wait includes future waits and graph readback. Null timings are unmeasured. GPU kernel time is unmeasured.",
+            "Graph fill counts used backbone rows including summaries over replayed bucket capacity. Eager batches are excluded.",
             "Peak active bytes are allocator peaks on CUDA and unavailable (zero) on CPU.",
             "Trusted successors count settled steps. Native pool steps include forced settlement and are cumulative per pool.",
         ],
