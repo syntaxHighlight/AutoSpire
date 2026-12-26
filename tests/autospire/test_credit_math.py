@@ -38,7 +38,7 @@ def test_training_defaults_keep_critic_active_with_independent_clipping() -> Non
     assert options.critic_lambda == 0.985
     assert options.combat_lambda == 0.985
     assert options.combat_policy_share == 0.65
-    assert (options.max_grad_norm, options.critic_max_grad_norm, options.critic_trunk_grad_scale) == (3.0, 1.5, 0.5)
+    assert (options.max_grad_norm, options.critic_max_grad_norm, options.critic_trunk_grad_scale) == (1.2, 1.5, 0.5)
     assert options.difference_grad_cap == 0.2
     assert options.difference_enabled
     assert not RLOOOptions.from_config({"differenceGradCap": 0.0}).difference_enabled

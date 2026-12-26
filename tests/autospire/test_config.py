@@ -165,7 +165,7 @@ def test_project_model_is_l8_d384_v2_with_six_character_experts() -> None:
     assert model.critic.readout_layers == 1
     assert model.actor_scene_layers == "ABCDEFGH"
     assert model.successor_scene_layers == "I"
-    assert model.logit_softcap == 15.0
+    assert model.logit_softcap == 24.0
     assert model.noncombat_map_depth == 5
     expected_model = {
         **model_fields,
@@ -392,7 +392,7 @@ def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> Non
     assert config.rollout.batch_size == 64
     assert config.rollout.work_limit == 131_072
     assert config.rloo_options.ppo_epochs == 1
-    assert config.optimizer.learning_rate == pytest.approx(0.0006)
+    assert config.optimizer.learning_rate == pytest.approx(0.00075)
     assert config.optimizer.critic_learning_rate_multiplier == pytest.approx(2.5)
     assert config.optimizer.learning_rate_schedule == "constant"
     assert config.optimizer.warmup_updates == 32
@@ -401,7 +401,7 @@ def test_project_preset_collects_full_groups_and_trains_all_three_heads() -> Non
     assert config.rloo_options.critic_lambda == pytest.approx(0.985)
     assert config.rloo_options.combat_lambda == pytest.approx(0.985)
     assert config.rloo_options.combat_policy_share == pytest.approx(0.65)
-    assert config.rloo_options.max_grad_norm == pytest.approx(3.0)
+    assert config.rloo_options.max_grad_norm == pytest.approx(1.2)
     assert config.rloo_options.critic_max_grad_norm == pytest.approx(1.5)
     assert config.rloo_options.critic_trunk_grad_scale == pytest.approx(0.5)
     assert config.rloo_options.difference_grad_cap == pytest.approx(0.2)
@@ -569,7 +569,9 @@ def test_all_v2_model_and_training_configs_and_project_defaults_parse() -> None:
 
     g4_v2 = parsed_trainings["rloo-64x4-g4-v2.yaml"]
     assert g4_v2.rloo_options.ppo_epochs == 1
-    assert g4_v2.optimizer.learning_rate == pytest.approx(0.0006)
+    assert g4_v2.rloo_options.max_grad_norm == pytest.approx(1.2)
+    assert g4_v2.optimizer.learning_rate == pytest.approx(0.00075)
+    assert ModelConfig.from_json(read_config(defaults["model"])).logit_softcap == pytest.approx(24.0)
 
 
 def test_training_config_auto_rollout_concurrency_and_ppo_epochs() -> None:

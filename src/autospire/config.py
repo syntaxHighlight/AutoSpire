@@ -21,7 +21,7 @@ type Precision = Literal["float32", "bfloat16"]
 type LearningRateSchedule = Literal["constant", "linear", "cosine"]
 
 PROJECT_CONFIG = Path("configs/autospire.yaml")
-DEFAULT_MAX_GRAD_NORM = 3.0
+DEFAULT_MAX_GRAD_NORM = 1.2
 DEFAULT_CRITIC_MAX_GRAD_NORM = 1.5
 DEFAULT_CRITIC_TRUNK_GRAD_SCALE = 0.5
 DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288

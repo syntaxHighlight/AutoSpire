@@ -5,5 +5,5 @@ groupsPerRound: 64
 ppoEpochs: 1
 rolloutConcurrency: 192
 rolloutBatchWorkLimit: 131072
-learningRate: 0.0006
+learningRate: 0.00075
 criticLearningRateMultiplier: 2.5

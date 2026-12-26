@@ -1773,7 +1773,7 @@ def test_online_round_diagnostics_reach_journal_and_metrics(tmp_path: Path, monk
     assert summary["gpu"] == {"samples": 2, "utilization.gpu": 50, "memory.used": 100}
     assert json.loads((experiment / "gpu-summary.json").read_bytes())["window"] == summary["gpu"]
     started, = _events_of_type(journal, "rloo_started")
-    assert started["max_grad_norm"] == 3.0
+    assert started["max_grad_norm"] == 1.2
     assert started["critic_max_grad_norm"] == 1.5
     assert started["critic_lambda"] == 0.985
     assert summary["critic_visible"]["reused_rows"] > 0

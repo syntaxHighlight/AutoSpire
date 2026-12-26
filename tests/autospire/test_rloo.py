@@ -108,7 +108,7 @@ def test_rloo_options_defaults_and_validation() -> None:
     assert defaults.difference_min_cold_start_rounds == 128
     assert defaults.difference_anneal_rounds == 256
     assert defaults.ppo_epochs == 1
-    assert defaults.max_grad_norm == 3.0
+    assert defaults.max_grad_norm == 1.2
 
     from_cfg = RLOOOptions.from_config({})
     assert from_cfg == defaults

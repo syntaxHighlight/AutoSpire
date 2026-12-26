@@ -9,7 +9,7 @@ characterExperts:       # 全 8 层 Actor + 4 层 Critic FFN 均走 384 共享 +
   expertWidth: 640
   characters: [Ironclad, Silent, Defect, Regent, Necrobinder, Fool]
 noncombatMapDepth: 5    # 非战斗场景（商店/篝火/奖励/事件）保留的前方可达地图跳数，0 表示隐藏
-logitSoftcap: 15.0      # 动作打分软截断 C*tanh(z/C)，防止策略过度尖锐坍缩
+logitSoftcap: 24.0      # 动作打分软截断 C*tanh(z/C)，防止策略过度尖锐坍缩并减少负半轴过早压缩
 
 critic:
   layers: 4

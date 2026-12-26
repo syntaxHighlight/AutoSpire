@@ -19,7 +19,7 @@ rolloutBatchSize: 64
 
 criticLearningRateMultiplier: 2.0
 weightDecay: 0.01
-maxGradNorm: 3.0
+maxGradNorm: 1.2
 criticMaxGradNorm: 1.5
 criticTrunkGradScale: 0.5
 # WSD (Warmup-Stable-Decay)：长训/续训期间保持 Warmup + Constant，后期精调收口时再单独退火
