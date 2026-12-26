@@ -300,7 +300,7 @@ async def train_configured_online(
                         try:
                             reports = await evaluate_recipes(
                                 experiment, current.version, actor, vocabulary, configuration, emit,
-                                targets=current.curriculum.evaluation_targets() if scheduled_openings else (None,),
+                                targets=current.curriculum.evaluation_targets(),
                                 collector=collector, concurrency=concurrency, receipts=receipts,
                                 debug_validation=debug_validation,
                             )

@@ -36,7 +36,8 @@ __all__ = [
     "load_checkpoint", "load_checkpoint_tensors", "load_checkpoint_weights", "load_latest_checkpoint",
     "parse_checkpoint_metadata", "prune_checkpoints", "publish_progress", "read_checkpoint_metadata",
     "remap_checkpoint_vocabulary", "round_directory", "save_checkpoint", "select_latest_complete_checkpoint",
-    "stage_checkpoint", "update_checkpoint_progress", "valid_checkpoint_values", "verify_checkpoint_compatibility",
+    "stage_checkpoint", "update_checkpoint_progress", "valid_checkpoint_values", "validate_evaluation_counts",
+    "verify_checkpoint_compatibility",
     "verify_checkpoint_progress_update", "verify_checkpoint_tensors",
 ]
 
@@ -354,6 +355,31 @@ def _manifest(metadata: CheckpointMetadata) -> JSONObject:
     return manifest
 
 
+def validate_evaluation_counts(
+    report: JSONObject, *, expected_attempts: int | None = None,
+) -> tuple[int, int, int]:
+    """Validate integer count invariants 0 <= wins <= verified_terminal_runs <= attempts."""
+    wins = report.get("wins")
+    verified = report.get("verified_terminal_runs")
+    attempts = report.get("attempts")
+    if (
+        type(wins) is not int
+        or type(verified) is not int
+        or type(attempts) is not int
+        or attempts < 1
+        or not 0 <= wins <= verified <= attempts
+    ):
+        raise CheckpointError(
+            f"Invalid evaluation receipt counts: wins={wins!r}, "
+            f"verified_terminal_runs={verified!r}, attempts={attempts!r}"
+        )
+    if expected_attempts is not None and attempts != expected_attempts:
+        raise CheckpointError(
+            f"Evaluation receipt attempts ({attempts}) does not match configured seed count ({expected_attempts})"
+        )
+    return wins, verified, attempts
+
+
 def _validate_receipts(
     receipts: JSONObject | None, completed: int, evaluated: int, policy_id: str | None,
 ) -> None:
@@ -365,6 +391,7 @@ def _validate_receipts(
         if (not isinstance(report, dict) or report.get("status") != "completed"
                 or report.get("policy_id") != policy_id or report.get("round") != completed):
             raise CheckpointError("Evaluation receipt does not match the checkpoint policy and round")
+        validate_evaluation_counts(report)
 
 
 def _validate_progress(completed_rounds: int, curriculum_state: JSONObject | None, evaluated_round: int) -> None:

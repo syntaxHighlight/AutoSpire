@@ -7,7 +7,7 @@ from pathlib import Path
 from statistics import pstdev
 from typing import TYPE_CHECKING
 
-from autospire.config import ModelConfig, TrainingConfig, integer, normalize_character_name
+from autospire.config import ModelConfig, TrainingConfig, normalize_character_name
 from autospire.engine import EffectiveStart, RunTarget
 from autospire.json_types import JSONObject
 from autospire.representation.recipe_steps import RecipeStep
@@ -17,7 +17,7 @@ from autospire.rollouts.trajectory import act_floor_fractions, native_progress_s
 from autospire.training._support import Emit, FloorStats, PolicyVersion
 from autospire.training.adaptive_entropy import AdaptiveEntropyState
 from autospire.training.adaptive_schedules import AdaptiveScheduleState
-from autospire.training.checkpoint import CheckpointMetadata
+from autospire.training.checkpoint import CheckpointMetadata, validate_evaluation_counts
 from autospire.training.critic_credit import (
     PROGRESS_BUCKET_LABELS,
     ActClearRates,
@@ -356,13 +356,14 @@ def _evaluated_state(
 ) -> tuple[TrainingState, bool]:
     completed = state.version.completed_rounds
     if not curriculum_enabled:
+        for report in reports:
+            validate_evaluation_counts(report)
         return replace(state, evaluated_round=completed, evaluation_receipts=None), False
 
     targets = state.curriculum.evaluation_targets()
     results = {
-        target.character: (
-            integer(report, "wins", minimum=0), integer(report, "verified_terminal_runs", minimum=0),
-            integer(report, "attempts"),
+        target.character: validate_evaluation_counts(
+            report, expected_attempts=state.curriculum._evaluation_size,
         )
         for target, report in zip(targets, reports, strict=True)
     }

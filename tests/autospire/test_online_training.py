@@ -363,11 +363,17 @@ def test_online_training_commits_qualified_round_and_runs_evaluation(
 
     progress = _events_of_type(events, "rloo_evaluation_progress")
     assert progress == [
-        {"type": "rloo_evaluation_progress", "round": 1, "completed_runs": count, "attempts": 2}
+        {
+            "type": "rloo_evaluation_progress", "round": 1, "completed_runs": count,
+            "attempts": 2, "character": "Ironclad", "target_ascension": 0,
+        }
         for count in (1, 2)
     ]
     eval_event, = _events_of_type(journal, "rloo_evaluation")
     assert eval_event["verified_terminal_runs"] == 1
+    assert eval_event["character"] == "Ironclad"
+    assert eval_event["target_ascension"] == 0
+    assert eval_event["ascension"] == 0
 
     report, = experiment.glob("rollouts/attempt-*/metrics.json")
     data = read_config(report)
@@ -2002,3 +2008,376 @@ def test_derive_owner_tag_perm_is_stateless_deterministic_across_rounds_and_resu
     perm_size = seen_perms[1].numel()
     assert torch.equal(seen_perms[1], _derive_owner_tag_perm(seed, 2, perm_size))
     assert not torch.equal(seen_perms[1], seen_perms[0])
+
+
+def test_single_character_evaluation_matches_resolved_opening_and_reevaluates_on_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.training._support import PolicyVersion
+    from autospire.training.evaluate import evaluate_recipes
+    from autospire.training.online import train_configured_online
+
+    # 1. Direct evaluate_recipes with default target=(None,) resolves engine (character, ascension).
+    base_fields = _base_fields(
+        rounds=2,
+        evaluation={"everyRounds": 2, "seeds": ["EVAL01", "EVAL02"]},
+    )
+    cfg_iron_a0 = TrainingConfig.from_json(base_fields)
+    engine_fields = json_object(base_fields["engine"], "engine")
+    cfg_iron_default_asc = TrainingConfig.from_json({
+        **base_fields,
+        "engine": {key: value for key, value in engine_fields.items() if key != "ascension"},
+    })
+    cfg_iron_a6 = TrainingConfig.from_json({
+        **base_fields,
+        "engine": {**engine_fields, "ascension": 6},
+    })
+    cfg_silent_a0 = TrainingConfig.from_json({
+        **base_fields,
+        "engine": {**engine_fields, "character": "Silent", "ascension": 0},
+    })
+    version = PolicyVersion(2, 2, "session:2")
+    collected_targets: list[RunTarget | None] = []
+    collector = Mock(spec=RecipeCollector, concurrency=2)
+
+    async def collect(panels, seeds, *, on_panel_finished, **_kwargs) -> None:
+        assert seeds == ["EVAL01", "EVAL02"]
+        directory, target = panels[0]
+        collected_targets.append(target)
+        directory.mkdir()
+        asc = 0 if target is None or target.ascension is None else target.ascension
+        runs = tuple(
+            EvaluationRun(f"run-{i}", _VICTORY, NativeMilestones((16, 16, 14), (1, 1, 1)), asc)
+            for i in range(len(seeds))
+        )
+        on_panel_finished(0, RecipeEvaluation({"lanes": [{"episodes": [{"seed": s} for s in seeds]}]}, runs))
+
+    collector.collect_recipes.side_effect = collect
+    actor = Mock(spec=RecipeActor)
+    vocab = Mock(spec=RecipeVocabulary)
+    direct_dir = tmp_path / "direct"
+    direct_dir.mkdir()
+
+    # Initial Ironclad A0 run records resolved opening.
+    events: list[JSONValue] = []
+    receipts: JSONObject = {}
+    first, = asyncio.run(evaluate_recipes(
+        direct_dir, version, actor, vocab, cfg_iron_a0, events.append, collector=collector, receipts=receipts,
+    ))
+    assert collected_targets == [RunTarget("Ironclad", 0)]
+    assert first["character"] == "Ironclad" and first["target_ascension"] == 0 and first["ascension"] == 0
+    assert list(receipts) == ["round-2-Ironclad"]
+
+    # Same opening (via disk and via receipt, including omitted ascension -> 0) reuses with 0 new runs.
+    for cfg_same, passed_receipts in (
+        (cfg_iron_a0, None),
+        (cfg_iron_a0, dict(receipts)),
+        (cfg_iron_default_asc, None),
+        (cfg_iron_default_asc, dict(receipts)),
+    ):
+        reuse_events: list[JSONValue] = []
+        reused, = asyncio.run(evaluate_recipes(
+            direct_dir, version, actor, vocab, cfg_same, reuse_events.append,
+            collector=collector, receipts=passed_receipts,
+        ))
+        assert reused == first
+        assert [e["type"] for e in reuse_events if isinstance(e, dict)] == ["rloo_evaluation_restored"]
+    assert len(collected_targets) == 1
+
+    # Changing ascension (A0 -> A6) must re-evaluate even when disk metrics.json AND A0 receipt exist.
+    a6_events: list[JSONValue] = []
+    a6_receipts = dict(receipts)
+    a6_report, = asyncio.run(evaluate_recipes(
+        direct_dir, version, actor, vocab, cfg_iron_a6, a6_events.append, collector=collector, receipts=a6_receipts,
+    ))
+    assert collected_targets == [RunTarget("Ironclad", 0), RunTarget("Ironclad", 6)]
+    assert a6_report["character"] == "Ironclad" and a6_report["target_ascension"] == 6 and a6_report["ascension"] == 6
+    assert not _events_of_type(a6_events, "rloo_evaluation_restored")
+
+    # Resuming again at A6 reuses the A6 result without running again.
+    a6_reuse_events: list[JSONValue] = []
+    a6_reused, = asyncio.run(evaluate_recipes(
+        direct_dir, version, actor, vocab, cfg_iron_a6, a6_reuse_events.append, collector=collector,
+    ))
+    assert a6_reused == a6_report
+    assert [e["type"] for e in a6_reuse_events if isinstance(e, dict)] == ["rloo_evaluation_restored"]
+    assert len(collected_targets) == 2
+
+    # Changing character (Ironclad -> Silent) must re-evaluate even when Ironclad receipt & disk file exist.
+    silent_events: list[JSONValue] = []
+    silent_receipts = dict(receipts)
+    silent_report, = asyncio.run(evaluate_recipes(
+        direct_dir, version, actor, vocab, cfg_silent_a0, silent_events.append,
+        collector=collector, receipts=silent_receipts,
+    ))
+    assert collected_targets == [RunTarget("Ironclad", 0), RunTarget("Ironclad", 6), RunTarget("Silent", 0)]
+    assert silent_report["character"] == "Silent" and silent_report["target_ascension"] == 0
+    assert list(silent_receipts) == ["round-2-Silent"]
+    assert not _events_of_type(silent_events, "rloo_evaluation_restored")
+
+    # 2. End-to-end online resume: single-character without curriculum re-evaluates when character or ascension changes.
+    for variant, override_engine in (
+        ("same", {"character": "Ironclad", "ascension": 0}),
+        ("ascension-changed", {"character": "Ironclad", "ascension": 6}),
+        ("character-changed", {"character": "Silent", "ascension": 0}),
+    ):
+        exp = tmp_path / f"online-{variant}"
+        checkpoints = exp / "checkpoints"
+        initial_fields = _base_fields(rounds=1, evaluation={"everyRounds": 1, "seeds": ["EVAL01", "EVAL02"]})
+        initial_cfg = TrainingConfig.from_json(initial_fields)
+        eval_calls: list[tuple[str, int | None, str]] = []
+
+        async def eval_attempt(
+            seed: str, run_id: str, policy_id: str, target: RunTarget | None,
+            _calls: list[tuple[str, int | None, str]] = eval_calls,
+        ) -> _Attempt:
+            assert target is not None
+            _calls.append((target.character, target.ascension, seed))
+            episode = RecipeEpisode(
+                run_id, (), (), _VICTORY, NativeMilestones((16, 16, 14), (1, 1, 1)), target.ascension or 0, policy_id,
+            )
+            return _Attempt({"seed": seed, "stop": "terminal"}, episode)
+
+        _install_stub_collector(monkeypatch, checkpoints=checkpoints, eval_attempt=eval_attempt)
+        asyncio.run(train_configured_online(_default_model_config(), initial_cfg, exp, emit=lambda _: None))
+        assert eval_calls == [("Ironclad", 0, "EVAL01"), ("Ironclad", 0, "EVAL02")]
+
+        # Simulate interruption after panel persisted on disk and in checkpoint evaluation_receipts
+        # before evaluated_round was finalized.
+        saved_report = json_object(load_json((exp / "evaluation/round-1-Ironclad/metrics.json").read_bytes()), "metrics")
+        manifest_path = checkpoints / "round-1" / "checkpoint.json"
+        raw_manifest = json.loads(manifest_path.read_bytes())
+        raw_manifest.pop("evaluated_round", None)
+        raw_manifest["evaluation_receipts"] = {"round-1-Ironclad": saved_report}
+        manifest_path.write_text(json.dumps(raw_manifest), encoding="utf-8")
+        # Re-read with modified engine config and resume.
+        resumed_cfg = TrainingConfig.from_json({
+            **initial_fields,
+            "engine": {**json_object(initial_fields["engine"], "engine"), **override_engine},
+        })
+        eval_calls.clear()
+        resume_events: list[JSONValue] = []
+        asyncio.run(train_configured_online(_default_model_config(), resumed_cfg, exp, emit=resume_events.append))
+        if variant == "same":
+            assert eval_calls == []
+            assert len(_events_of_type(resume_events, "rloo_evaluation_restored")) == 1
+            assert not _events_of_type(resume_events, "rloo_evaluation")
+        else:
+            expected_char = str(override_engine["character"])
+            expected_asc = int(override_engine["ascension"])
+            assert eval_calls == [(expected_char, expected_asc, "EVAL01"), (expected_char, expected_asc, "EVAL02")]
+            assert not _events_of_type(resume_events, "rloo_evaluation_restored")
+            eval_event, = _events_of_type(resume_events, "rloo_evaluation")
+            assert eval_event["character"] == expected_char
+            assert eval_event["target_ascension"] == expected_asc
+
+
+@pytest.mark.parametrize("bad_counts", [
+    {"wins": 3, "verified_terminal_runs": 2, "attempts": 2},
+    {"wins": 1, "verified_terminal_runs": 3, "attempts": 2},
+    {"wins": -1, "verified_terminal_runs": 2, "attempts": 2},
+    {"wins": 0, "verified_terminal_runs": 0, "attempts": 0},
+    {"wins": True, "verified_terminal_runs": 2, "attempts": 2},
+    {"wins": 1, "verified_terminal_runs": 1, "attempts": 1},
+])
+def test_evaluation_rejects_impossible_count_summaries_and_blocks_promotion(
+    tmp_path: Path, bad_counts: JSONObject,
+) -> None:
+    from hashlib import sha256
+
+    from autospire.training import online_outcomes
+    from autospire.training._support import PolicyVersion
+    from autospire.training.checkpoint import (
+        read_checkpoint_metadata,
+        save_checkpoint,
+        update_checkpoint_progress,
+        validate_evaluation_counts,
+    )
+    from autospire.training.evaluate import evaluate_recipes
+    from autospire.training.publication import TrainingState
+
+    fields = _base_fields(
+        rounds=2,
+        rolloutCharacters=["Ironclad"],
+        curriculum={"promotionWinRate": 0.5, "consecutivePasses": 1},
+        evaluation={"everyRounds": 2, "seeds": ["EVAL01", "EVAL02"]},
+    )
+    configuration = TrainingConfig.from_json(fields)
+    version = PolicyVersion(2, 2, "session:2")
+    settings_id = sha256(
+        json.dumps([["EVAL01", "EVAL02"], True, configuration.training_seed, configuration.engine.decision_budget]).encode()
+    ).hexdigest()
+    bad_report: JSONObject = {
+        "type": "rloo_evaluation",
+        "policy_id": version.policy_id,
+        "status": "completed",
+        "round": 2,
+        "character": "Ironclad",
+        "target_ascension": 0,
+        "ascension": 0,
+        "settings_id": settings_id,
+        **bad_counts,
+    }
+
+    # 1. Shared validator rejects every invalid count relation against configured seed count = 2.
+    with pytest.raises(CheckpointError):
+        validate_evaluation_counts(bad_report, expected_attempts=2)
+
+    # 2. Checkpoint receipt validation rejects intrinsically invalid counts (wins > verified, verified > attempts, etc.).
+    ckpt_dir = tmp_path / "checkpoints"
+    save_checkpoint(
+        ckpt_dir, 2,
+        model_configuration=_default_model_config().to_json(),
+        vocabulary={"tableSize": 8},
+        optimizer_configuration=configuration.optimizer_configuration(),
+        weights={}, optimizer_state={}, optimizer_updates=2, online_policy_id=version.policy_id,
+    )
+    if bad_counts["attempts"] != 1:
+        with pytest.raises(CheckpointError):
+            update_checkpoint_progress(
+                ckpt_dir, 2,
+                online_policy_id=version.policy_id,
+                optimizer_updates=2,
+                curriculum_state=None,
+                evaluated_round=0,
+                evaluation_receipts={"round-2-Ironclad": bad_report},
+            )
+        # Tampered manifest on disk is also rejected on read.
+        manifest_path = ckpt_dir / "round-2" / "checkpoint.json"
+        raw = json.loads(manifest_path.read_bytes())
+        raw["evaluation_receipts"] = {"round-2-Ironclad": bad_report}
+        manifest_path.write_text(json.dumps(raw), encoding="utf-8")
+        with pytest.raises(CheckpointError):
+            read_checkpoint_metadata(ckpt_dir, 2)
+
+    # 3. evaluate_recipes rejects matching invalid receipt AND matching invalid disk metrics.json.
+    collector = Mock(spec=RecipeCollector, concurrency=2)
+    receipt_exp = tmp_path / "via-receipt"
+    receipt_exp.mkdir()
+    with pytest.raises(CheckpointError):
+        asyncio.run(evaluate_recipes(
+            receipt_exp, version, Mock(spec=RecipeActor), Mock(spec=RecipeVocabulary),
+            configuration, lambda _: None,
+            targets=(RunTarget("Ironclad", 0),),
+            collector=collector,
+            receipts={"round-2-Ironclad": bad_report},
+        ))
+    collector.collect_recipes.assert_not_called()
+
+    disk_exp = tmp_path / "via-disk"
+    metrics_dir = disk_exp / "evaluation" / "round-2-Ironclad"
+    metrics_dir.mkdir(parents=True)
+    (metrics_dir / "metrics.json").write_text(json.dumps(bad_report), encoding="utf-8")
+    with pytest.raises(CheckpointError):
+        asyncio.run(evaluate_recipes(
+            disk_exp, version, Mock(spec=RecipeActor), Mock(spec=RecipeVocabulary),
+            configuration, lambda _: None,
+            targets=(RunTarget("Ironclad", 0),),
+            collector=collector,
+        ))
+    collector.collect_recipes.assert_not_called()
+
+    # 4. _evaluated_state rejects the bad summary and cannot promote the curriculum.
+    state = TrainingState(version, CurriculumState.initial(configuration), ready=None, evaluated_round=0)
+    events: list[JSONValue] = []
+    with pytest.raises(CheckpointError):
+        online_outcomes._evaluated_state(state, [bad_report], events.append, curriculum_enabled=True)
+    assert not _events_of_type(events, "rloo_curriculum_promoted")
+    assert state.curriculum.evaluation_targets() == (RunTarget("Ironclad", 0),)
+
+
+def test_valid_partial_evaluation_is_recorded_resumes_missing_character_and_blocks_promotion(
+    tmp_path: Path,
+) -> None:
+    from autospire.training import online_outcomes
+    from autospire.training._support import PolicyVersion
+    from autospire.training.checkpoint import read_checkpoint_metadata, save_checkpoint, update_checkpoint_progress
+    from autospire.training.evaluate import evaluate_recipes
+    from autospire.training.publication import TrainingState
+
+    fields = _base_fields(
+        rounds=2,
+        rolloutCharacters=["Ironclad", "Silent"],
+        curriculum={"promotionWinRate": 0.5, "consecutivePasses": 1},
+        evaluation={"everyRounds": 2, "seeds": ["EVAL01", "EVAL02"]},
+    )
+    configuration = TrainingConfig.from_json(fields)
+    version = PolicyVersion(2, 2, "session:2")
+    targets = (RunTarget("Ironclad", 0), RunTarget("Silent", 0))
+    collector = Mock(spec=RecipeCollector, concurrency=2)
+    collected_chars: list[str] = []
+
+    async def collect(panels, seeds, *, on_panel_finished, **_kwargs) -> None:
+        for panel, (directory, target) in enumerate(panels):
+            assert target is not None
+            collected_chars.append(target.character)
+            directory.mkdir()
+            if target.character == "Ironclad":
+                # Valid partial report: 1 verified victory out of 2 attempts (1 failed run).
+                runs = (
+                    EvaluationRun("iron-1", _VICTORY, NativeMilestones((16, 16, 14), (1, 1, 1)), 0),
+                    None,
+                )
+                on_panel_finished(panel, RecipeEvaluation({"lanes": [{"episodes": [{"seed": s} for s in seeds]}]}, runs))
+            elif collected_chars.count("Silent") == 1:
+                raise RuntimeError("silent interrupted")
+            else:
+                runs = (
+                    EvaluationRun("sil-1", _VICTORY, NativeMilestones((16, 16, 14), (1, 1, 1)), 0),
+                    EvaluationRun("sil-2", _VICTORY, NativeMilestones((16, 16, 14), (1, 1, 1)), 0),
+                )
+                on_panel_finished(panel, RecipeEvaluation({"lanes": [{"episodes": [{"seed": s} for s in seeds]}]}, runs))
+
+    collector.collect_recipes.side_effect = collect
+    receipts: JSONObject = {}
+    with pytest.raises(RuntimeError, match="silent interrupted"):
+        asyncio.run(evaluate_recipes(
+            tmp_path, version, _TrackingActor(4, 4), Mock(spec=RecipeVocabulary),
+            configuration, lambda _: None, targets=targets, collector=collector, receipts=receipts,
+        ))
+    assert list(receipts) == ["round-2-Ironclad"]
+    iron_receipt = json_object(receipts["round-2-Ironclad"], "Ironclad receipt")
+    assert iron_receipt["wins"] == 1 and iron_receipt["verified_terminal_runs"] == 1 and iron_receipt["attempts"] == 2
+
+    # Valid partial receipt persists cleanly in checkpoint metadata.
+    ckpt_dir = tmp_path / "checkpoints"
+    save_checkpoint(
+        ckpt_dir, 2,
+        model_configuration=_default_model_config().to_json(),
+        vocabulary={"tableSize": 8},
+        optimizer_configuration=configuration.optimizer_configuration(),
+        weights={}, optimizer_state={}, optimizer_updates=2, online_policy_id=version.policy_id,
+    )
+    update_checkpoint_progress(
+        ckpt_dir, 2,
+        online_policy_id=version.policy_id,
+        optimizer_updates=2,
+        curriculum_state=CurriculumState.initial(configuration).to_json(),
+        evaluated_round=0,
+        evaluation_receipts=receipts,
+    )
+    loaded_meta = read_checkpoint_metadata(ckpt_dir, 2)
+    assert loaded_meta.evaluation_receipts == receipts
+
+    # Resuming restores Ironclad's partial report and only evaluates missing Silent.
+    resume_events: list[JSONValue] = []
+    reports = asyncio.run(evaluate_recipes(
+        tmp_path, version, _TrackingActor(4, 4), Mock(spec=RecipeVocabulary),
+        configuration, resume_events.append, targets=targets, collector=collector,
+        receipts=dict(loaded_meta.evaluation_receipts or {}),
+    ))
+    assert collected_chars == ["Ironclad", "Silent", "Silent"]
+    assert [e["character"] for e in _events_of_type(resume_events, "rloo_evaluation_restored")] == ["Ironclad"]
+
+    # Partial report (1/1 verified out of 2 attempts) is recorded but blocked from curriculum promotion,
+    # whereas fully verified Silent (2/2) promotes cleanly.
+    state = TrainingState(version, CurriculumState.initial(configuration), ready=None, evaluated_round=0)
+    eval_events: list[JSONValue] = []
+    updated, promoted = online_outcomes._evaluated_state(state, reports, eval_events.append, curriculum_enabled=True)
+    assert promoted is True
+    assert updated.curriculum.evaluation_targets() == (RunTarget("Ironclad", 0), RunTarget("Silent", 1))
+    blocked = _events_of_type(eval_events, "rloo_curriculum_promotion_blocked")
+    assert len(blocked) == 1 and blocked[0]["character"] == "Ironclad"
+    assert blocked[0]["wins"] == 1 and blocked[0]["verified"] == 1 and blocked[0]["attempts"] == 2
+    promoted_events = _events_of_type(eval_events, "rloo_curriculum_promoted")
+    assert len(promoted_events) == 1 and promoted_events[0]["character"] == "Silent"

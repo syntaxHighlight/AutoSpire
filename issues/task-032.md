@@ -1,7 +1,7 @@
 ---
 id: task-032
 title: 修正评估收据开局匹配、计数边界与诊断交叉核验
-status: todo
+status: done
 category: bug
 triage: ready-for-agent
 depends_on: [task-030]
@@ -19,10 +19,10 @@ parent: code-quality-remediation
 
 ## 验收条件
 
-- [ ] 评估复用与收据匹配统一按实际解析的 `(character, ascension)` 校验；单角色无课程配置改角色或进阶续训时必须重评，同开局仍正常复用。
-- [ ] 新评估报告与恢复收据共用边界校验 `0 <= wins <= verified_terminal_runs <= attempts == len(seeds)`；非法摘要被拒绝且不得推进课程，合法部分完成报告不能当作全量验证。
-- [ ] `native_steps.py` 在 `audit=True, diagnostic=True` 下完整执行 `logps` 交叉核验，损坏概率样本能被检出；无审计仅摘要路径仍保持不物化快路。
-- [ ] 多 epoch PPO 更新保留首个可用（同策略 epoch 0）行为对数概率最大误差至整轮报告，不对后续 epoch 重复做同策略检查。
+- [x] 评估复用与收据匹配统一按实际解析的 `(character, ascension)` 校验；单角色无课程配置改角色或进阶续训时必须重评，同开局仍正常复用。
+- [x] 新评估报告与恢复收据共用边界校验 `0 <= wins <= verified_terminal_runs <= attempts == len(seeds)`；非法摘要被拒绝且不得推进课程，合法部分完成报告不能当作全量验证。
+- [x] `native_steps.py` 在 `audit=True, diagnostic=True` 下完整执行 `logps` 交叉核验，损坏概率样本能被检出；无审计仅摘要路径仍保持不物化快路。
+- [x] 多 epoch PPO 更新保留首个可用（同策略 epoch 0）行为对数概率最大误差至整轮报告，不对后续 epoch 重复做同策略检查。
 
 ## 验证入口
 

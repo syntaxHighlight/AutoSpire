@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 
-from autospire.config import ModelConfig, TrainingConfig, read_config, string
+from autospire.config import ModelConfig, TrainingConfig, normalize_character_name, read_config, string
 from autospire.engine import EngineOptions, RunTarget
 from autospire.engine.training_vocabulary import numeric_symbol_ids, vocabulary_symbols
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json, write_json
@@ -23,6 +23,7 @@ from autospire.training.checkpoint import (
     _sync_directory,
     load_checkpoint_weights,
     remap_checkpoint_vocabulary,
+    validate_evaluation_counts,
     verify_checkpoint_compatibility,
 )
 from autospire.training.checkpoint_store import (
@@ -124,9 +125,16 @@ def _new_directory(parent: Path, name: str) -> Path:
     return candidate
 
 
-def _evaluation_panel_target(completed: int, target: RunTarget | None) -> tuple[str, JSONObject]:
-    name = f"round-{completed}" if target is None else f"round-{completed}-{target.character}"
-    target_fields: JSONObject = {} if target is None else {
+def _resolve_evaluation_target(configuration: TrainingConfig, target: RunTarget | None) -> RunTarget:
+    if target is None:
+        return RunTarget(configuration.engine.character, configuration.engine.ascension or 0)
+    return RunTarget(target.character, 0 if target.ascension is None else target.ascension)
+
+
+def _evaluation_panel_target(completed: int, target: RunTarget) -> tuple[str, JSONObject]:
+    assert target.ascension is not None
+    name = f"round-{completed}-{target.character}"
+    target_fields: JSONObject = {
         "character": target.character, "target_ascension": target.ascension,
     }
     return name, target_fields
@@ -134,21 +142,37 @@ def _evaluation_panel_target(completed: int, target: RunTarget | None) -> tuple[
 
 def _find_completed_evaluation(
     parent: Path, version: PolicyVersion, name: str, target_fields: JSONObject, settings_id: str,
-    receipt: JSONValue,
+    receipts: Sequence[JSONValue], *, expected_attempts: int,
 ) -> JSONObject | None:
+    expected_character = normalize_character_name(string(target_fields, "character"))
+    expected_ascension = target_fields["target_ascension"]
+
     def matches(saved: JSONObject) -> bool:
-        if (saved.get("policy_id") != version.policy_id
-                or saved.get("settings_id") != settings_id
-                or saved.get("character") != target_fields.get("character")
-                or any(saved.get(key) != value for key, value in target_fields.items())):
+        saved_character = saved.get("character")
+        saved_ascension = saved.get("target_ascension")
+        if (
+            saved.get("policy_id") != version.policy_id
+            or saved.get("settings_id") != settings_id
+            or not isinstance(saved_character, str)
+            or normalize_character_name(saved_character) != expected_character
+            or type(saved_ascension) is not int
+            or saved_ascension != expected_ascension
+        ):
             return False
         if saved.get("round") != version.completed_rounds:
             raise ValueError(f"Evaluation report disagrees with the policy: {name}")
-        return saved.get("status") == "completed"
+        if saved.get("status") != "completed":
+            return False
+        validate_evaluation_counts(saved, expected_attempts=expected_attempts)
+        return True
 
-    if isinstance(receipt, dict) and matches(receipt):
-        return receipt
-    for path in (*parent.glob(f"{name}/metrics.json"), *parent.glob(f"{name}-capture-*/metrics.json")):
+    for candidate in receipts:
+        if isinstance(candidate, dict) and matches(candidate):
+            return candidate
+    for path in (
+        *sorted(parent.glob(f"{name}/metrics.json")),
+        *sorted(parent.glob(f"{name}-capture-*/metrics.json")),
+    ):
         saved = json_object(load_json(path.read_bytes()), str(path))
         if matches(saved):
             return saved
@@ -189,7 +213,10 @@ async def evaluate_recipes(
     # The caller retains completed panels if a sibling fails or training is interrupted.
     if receipts is None:
         receipts = {}
+    prior_receipts = dict(receipts)
+    receipts.clear()
     completed = version.completed_rounds
+    attempts = len(seeds)
     parent = experiment / "evaluation"
     durable = configuration.curriculum is not None
     if not parent.exists():
@@ -198,26 +225,33 @@ async def evaluate_recipes(
             _sync_directory(experiment)
 
     reports: dict[int, JSONObject] = {}
-    pending: list[tuple[int, RunTarget | None, str, JSONObject]] = []
+    pending: list[tuple[int, RunTarget, str, JSONObject]] = []
     for index, target in enumerate(targets):
-        name, target_fields = _evaluation_panel_target(completed, target)
-        saved = _find_completed_evaluation(parent, version, name, target_fields, settings_id, receipts.pop(name, None))
+        resolved = _resolve_evaluation_target(configuration, target)
+        name, target_fields = _evaluation_panel_target(completed, resolved)
+        candidate_receipts: list[JSONValue] = []
+        if name in prior_receipts:
+            candidate_receipts.append(prior_receipts[name])
+        candidate_receipts.extend(value for key, value in prior_receipts.items() if key != name)
+        saved = _find_completed_evaluation(
+            parent, version, name, target_fields, settings_id, candidate_receipts,
+            expected_attempts=attempts,
+        )
         if saved is not None:
             receipts[name] = saved
             emit({**saved, "type": "rloo_evaluation_restored"})
             reports[index] = saved
         else:
-            pending.append((index, target, name, target_fields))
+            pending.append((index, resolved, name, target_fields))
     if not pending:
         return [reports[index] for index in range(len(targets))]
 
     rollout_concurrency = configuration.rollout_concurrency
     eval_concurrency = min(rollout_concurrency if concurrency is None else concurrency, collector.concurrency)
-    attempts = len(seeds)
     remaining = len(pending) * attempts
     producers = min(eval_concurrency, remaining)
 
-    panels: list[tuple[Path, RunTarget | None]] = []
+    panels: list[tuple[Path, RunTarget]] = []
     contexts: list[JSONObject] = []
     for _, target, name, target_fields in pending:
         panels.append((_new_directory(parent, name), target))
@@ -238,7 +272,10 @@ async def evaluate_recipes(
         directory, _ = panels[panel]
         context = contexts[panel]
         _verify_evaluation_seeds(evaluation, seeds)
-        report = _evaluation_report(evaluation, version, directory, {**context, "settings_id": settings_id}, use_greedy)
+        report = _evaluation_report(
+            evaluation, version, directory, {**context, "settings_id": settings_id}, use_greedy,
+            expected_attempts=attempts,
+        )
         write_json(directory / "metrics.json", report, durable=durable)
         if durable:
             _sync_directory(parent)
@@ -266,6 +303,7 @@ async def evaluate_recipes(
 
 def _evaluation_report(
     evaluation: RecipeEvaluation, version: PolicyVersion, directory: Path, context: JSONObject, greedy: bool,
+    *, expected_attempts: int,
 ) -> JSONObject:
     completed_runs = [run for run in evaluation.runs if run is not None]
     floors = FloorStats()
@@ -291,4 +329,5 @@ def _evaluation_report(
     }
     if "character" in context:
         report["ascension"] = completed_runs[0].ascension if completed_runs else None
+    validate_evaluation_counts(report, expected_attempts=expected_attempts)
     return report

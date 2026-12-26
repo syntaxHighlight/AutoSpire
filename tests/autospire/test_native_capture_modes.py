@@ -31,14 +31,14 @@ def vocabulary() -> RecipeVocabulary:
 
 
 def _capture(
-    vocabulary: RecipeVocabulary, seed: str, *, summary_only: bool, audit: bool = False,
+    vocabulary: RecipeVocabulary, seed: str, *, summary_only: bool, audit: bool = False, diagnostic: bool = False,
 ):
     plan = SinglePlan(EffectiveStart(seed, "Silent", 2), "test", (GroupSlot(0, "run", 101),))
     with ThreadPoolExecutor(max_workers=1) as executor:
         results, stats = asyncio.run(capture(
             [plan], vocabulary, _UniformActor(1), capacity=1, timeout=5, budget=2048,
-            privileged=not summary_only, audit=audit, executor=executor, on_finished=None,
-            retries=0, summary_only=summary_only, need_successor=False,
+            privileged=not (summary_only or diagnostic), audit=audit, executor=executor, on_finished=None,
+            retries=0, diagnostic=diagnostic, summary_only=summary_only, need_successor=False,
         ))
     attempt, reason = results["run"]
     assert reason is None and attempt.row["failure"] is None, attempt.row
@@ -113,6 +113,55 @@ def test_audited_evaluation_requires_successors_and_checks_sampled_logps(
         attempt, _ = _capture(vocabulary, "audit-ok", summary_only=True, audit=True)
         assert attempt.run is None and attempt.summary is not None
     assert checked
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_audited_diagnostic_checks_sampled_logps_and_rejects_corrupt_probabilities(
+    vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch, corrupt: bool,
+) -> None:
+    logps = BorrowedTrajectory.logps
+    checked = False
+
+    def inspect(self, steps):
+        nonlocal checked
+        assert steps
+        recorded = logps(self, steps)
+        checked = True
+        return (1.0, *recorded[1:]) if corrupt else recorded
+
+    monkeypatch.setattr(BorrowedTrajectory, "logps", inspect)
+    if corrupt:
+        with pytest.raises(RecipeError, match="disagrees with sampled behavior"):
+            _capture(vocabulary, "diag-audit-bad", summary_only=False, audit=True, diagnostic=True)
+    else:
+        attempt, stats = _capture(vocabulary, "diag-audit-ok", summary_only=False, audit=True, diagnostic=True)
+        assert attempt.run is None and attempt.summary is None
+        assert attempt.row["counts"] == {
+            "substantive": stats["boundaries"] - 1,
+            "trusted_successors": stats["steps"],
+            "native_steps": stats["steps"],
+            "native_forced_steps": stats["forced"],
+        }
+    assert checked
+
+
+def test_unaudited_diagnostic_keeps_non_materializing_fast_path(
+    vocabulary: RecipeVocabulary, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected(*args, **kwargs):
+        pytest.fail("unaudited diagnostic must not materialize steps or check logps")
+
+    monkeypatch.setattr(native_steps, "_materialize_raw_steps", unexpected)
+    monkeypatch.setattr(BorrowedTrajectory, "logps", unexpected)
+    attempt, stats = _capture(vocabulary, "diag-fast", summary_only=False, audit=False, diagnostic=True)
+    assert attempt.run is None and attempt.summary is None
+    assert stats["live_frame_bytes"] == 0
+    assert attempt.row["counts"] == {
+        "substantive": stats["boundaries"] - 1,
+        "trusted_successors": stats["steps"],
+        "native_steps": stats["steps"],
+        "native_forced_steps": stats["forced"],
+    }
 
 
 def test_summary_evidence_does_not_require_a_materializable_slot() -> None:

@@ -381,6 +381,7 @@ def train_rloo(
     )
 
     last_metrics: RLOOMetrics | None = None
+    first_behavior_error: float | None = None
     cached_credit: _RoundCredit | None = None
     cached_prepared: list[PreparedTrainingBatch | None] | None = (
         [None] * len(memory_plan.shared_batches)
@@ -410,6 +411,8 @@ def train_rloo(
                 )
                 if epoch_index == 0:
                     cached_credit = epoch_credit
+                if first_behavior_error is None and metrics.max_behavior_log_probability_error is not None:
+                    first_behavior_error = metrics.max_behavior_log_probability_error
                 if (
                     epoch_index > 0
                     and options.target_kl is not None
@@ -437,4 +440,13 @@ def train_rloo(
             scoped_pool.shutdown(wait=True)
 
     assert last_metrics is not None
-    return replace(last_metrics, did_update=steps_performed > 0, optimizer_steps_performed=steps_performed)
+    return replace(
+        last_metrics,
+        max_behavior_log_probability_error=(
+            first_behavior_error
+            if first_behavior_error is not None
+            else last_metrics.max_behavior_log_probability_error
+        ),
+        did_update=steps_performed > 0,
+        optimizer_steps_performed=steps_performed,
+    )

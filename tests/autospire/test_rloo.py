@@ -310,6 +310,79 @@ def test_rloo_ppo_clip_multi_epoch_and_target_kl_early_stop() -> None:
     assert optimizer2.step_count == 1
 
 
+def test_rloo_multi_epoch_preserves_epoch0_behavior_audit_error_without_reauditing_updated_policy() -> None:
+    from autospire.training import rloo_update
+
+    # Single-epoch baseline establishes the exact epoch-0 on-policy behavior error.
+    model1 = _tiny_model(seed=17)
+    opt1 = _tiny_optimizer(model1, lr=0.1)
+    group1 = _make_group(model1, (0.9, 0.1), actions=((0, 1), (1, 0)))
+    single = train_rloo(
+        model1, opt1, (group1,),
+        options=RLOOOptions(ppo_epochs=1, behavior_log_probability_tolerance=1e-5),
+        training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        debug_validation=True, off_policy=False,
+    )
+    assert single.optimizer_steps_performed == 1
+    assert single.max_behavior_log_probability_error is not None
+    assert single.max_behavior_log_probability_error <= 1e-5
+
+    # Multi-epoch with large lr moves weights far past 1e-5 after epoch 0:
+    # epoch 0 audits on-policy and records error, epoch 1 runs off-policy without re-auditing,
+    # and the returned report preserves epoch 0's error instead of None.
+    model2 = _tiny_model(seed=17)
+    opt2 = _tiny_optimizer(model2, lr=0.1)
+    group2 = _make_group(model2, (0.9, 0.1), actions=((0, 1), (1, 0)))
+    seen_off_policy: list[bool] = []
+    real_batch_report = rloo_update._batch_report
+
+    def spy_batch_report(*args, **kwargs):
+        seen_off_policy.append(bool(kwargs.get("off_policy", False)))
+        return real_batch_report(*args, **kwargs)
+
+    with patch.object(rloo_update, "_batch_report", side_effect=spy_batch_report):
+        multi = train_rloo(
+            model2, opt2, (group2,),
+            options=RLOOOptions(ppo_epochs=2, target_kl=None, behavior_log_probability_tolerance=1e-5),
+            training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+            debug_validation=True, off_policy=False,
+        )
+    assert multi.optimizer_steps_performed == 2
+    assert seen_off_policy == [False, True]
+    assert multi.max_behavior_log_probability_error == pytest.approx(
+        single.max_behavior_log_probability_error, abs=1e-12,
+    )
+    assert multi.to_json()["max_behavior_log_probability_error"] == multi.max_behavior_log_probability_error
+
+    # Target-KL early stop after epoch 0 also preserves epoch 0's behavior error.
+    model3 = _tiny_model(seed=17)
+    opt3 = _tiny_optimizer(model3, lr=0.1)
+    group3 = _make_group(model3, (0.9, 0.1), actions=((0, 1), (1, 0)))
+    early = train_rloo(
+        model3, opt3, (group3,),
+        options=RLOOOptions(ppo_epochs=3, target_kl=1e-12, behavior_log_probability_tolerance=1e-5),
+        training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        debug_validation=True, off_policy=False,
+    )
+    assert early.optimizer_steps_performed == 1
+    assert early.max_behavior_log_probability_error == pytest.approx(
+        single.max_behavior_log_probability_error, abs=1e-12,
+    )
+
+    # An off-policy multi-epoch round never runs on-policy audit and keeps error as None.
+    model4 = _tiny_model(seed=17)
+    opt4 = _tiny_optimizer(model4, lr=0.1)
+    group4 = _make_group(model4, (0.9, 0.1), actions=((0, 1), (1, 0)), bad_logp=-5.0)
+    off = train_rloo(
+        model4, opt4, (group4,),
+        options=RLOOOptions(ppo_epochs=2, target_kl=None, behavior_log_probability_tolerance=1e-5),
+        training_memory_budget_bytes=memory_active() + _LARGE_BUDGET,
+        debug_validation=True, off_policy=True,
+    )
+    assert off.optimizer_steps_performed == 2
+    assert off.max_behavior_log_probability_error is None
+
+
 def test_ppo_multi_epoch_reuses_prepared_training_batches() -> None:
     model = _tiny_model()
     optimizer = _tiny_optimizer(model)

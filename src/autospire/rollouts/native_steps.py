@@ -460,14 +460,13 @@ def materialize_completed_slot(
         audit=audit,
         scene_depth=scene_depth,
     )
-    if diagnostic:
-        return _Attempt(row)
-
     py_traj = completed.trajectory
     trajectory = BorrowedTrajectory(py_traj, engine, materialized.boundaries)
     logps = trajectory.logps(materialized.steps)
     if audit and logps != tuple(materialized.recorded_logps):
         raise RecipeError("Native trajectory disagrees with sampled behavior")
+    if diagnostic:
+        return _Attempt(row)
 
     summary = _evaluation_run(completed, run_id, ascension)
     if summary_only:
