@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any, Self
 from uuid import uuid4
 
 from autospire.engine import (
-    EffectiveStart,
     EngineOptions,
     RunTarget,
     critic_move_vocabulary,
@@ -27,6 +26,7 @@ from autospire.host_workers import host_workers
 from autospire.json_types import JSONObject, JSONValue, write_json
 from autospire.recipes import RecipeVocabulary
 from autospire.representation.recipe_steps import PreparedRecipeDecision
+from autospire.rollouts import native_round
 from autospire.rollouts.native_steps import (
     EvaluationRun,
     NativeEpisodeSteps,
@@ -37,6 +37,7 @@ from autospire.rollouts.native_steps import (
 from autospire.rollouts.qualification import (
     GroupPlan,
     GroupSlot,
+    SinglePlan,
     SlotReport,
     online_policy_seed,
     qualified_scores,
@@ -69,15 +70,6 @@ __all__ = [
 
 type RecipeSample = tuple[int, float] | tuple[int, float, PreparedRecipeDecision]
 type PreparedRoot = tuple[PreparedRecipeDecision, float]
-
-
-@dataclass(frozen=True, slots=True)
-class SinglePlan:
-    """Single-slot rollout plan for evaluation, diagnostics, and benchmarks."""
-
-    start: EffectiveStart
-    policy_id: str
-    slots: tuple[GroupSlot, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,8 +201,6 @@ class RecipeCollector:
         on_panel_finished: Callable[[int, RecipeEvaluation], None] | None = None,
     ) -> None:
         """Share one native pool across panels. Publish each panel as soon as its last slot settles."""
-        from .native_round import capture
-
         if (not panels or not seeds or any(not seed.strip() for seed in seeds)
                 or type(decision_budget) is not int or decision_budget <= 0
                 or not policy_id.strip() or type(policy_seed) is not int or not 0 <= policy_seed < 2**64
@@ -258,7 +248,7 @@ class RecipeCollector:
             if on_panel_finished is not None:
                 on_panel_finished(panel, RecipeEvaluation(manifest, tuple(runs)))
 
-        await capture(
+        await native_round.capture(
             plans, vocabulary, choose, capacity=capacity, timeout=self.options.timeout, budget=decision_budget,
             privileged=False, audit=debug_validation, executor=self._host_executor, on_finished=None,
             retries=0, summary_only=True, need_successor=False, on_attempt=record,
@@ -274,8 +264,6 @@ class RecipeCollector:
         write_summary: Callable[[Path, JSONObject], None] = write_json,
         opening_priority: Mapping[tuple[str, int], float] | None = None, need_successor: bool = True,
     ) -> RecipeRoundResult:
-        from .native_round import capture
-
         if (not plans or type(decision_budget) is not int or decision_budget <= 0
                 or rollout_concurrency is not None and (type(rollout_concurrency) is not int or rollout_concurrency <= 0)):
             raise CollectionError("Recipe round needs frozen plans and a positive collection budget")
@@ -307,7 +295,7 @@ class RecipeCollector:
         # The collector owns this mapping so cancellation can publish already settled groups.
         settled: dict[str, tuple[_Attempt, str | None]] = {}
         try:
-            results, stats = await capture(
+            results, stats = await native_round.capture(
                 launch_plans, vocabulary, actor, capacity=min(rollout_concurrency or self.concurrency, self.concurrency, len(slots)),
                 timeout=self.options.timeout, budget=decision_budget, privileged=self._collect_critic_inputs, audit=debug_validation,
                 executor=self._host_executor, on_finished=on_slot_finished, need_successor=need_successor, completed=settled,
@@ -389,13 +377,10 @@ def _manifest(
     rows: Iterable[JSONObject], began: float, policy_id: str, vocabulary: RecipeVocabulary,
 ) -> JSONObject:
     counts: Counter[str] = Counter()
-    timings: defaultdict[str, float] = defaultdict(float)
     eligible_runs = eligible_decisions = 0
-    cold = failed = reused = 0
+    failed = 0
     for row in rows:
-        cold += row.get("cold_process_ready") is True
         failed += row.get("failure") is not None
-        reused += row.get("reuse_started") is True
         raw_counts = row.get("counts")
         if isinstance(raw_counts, dict):
             run_counts = {k: v for k, v in raw_counts.items() if type(v) is int}
@@ -404,17 +389,11 @@ def _manifest(
                 # A verified terminal settles every substantive action in the confirmed prefix.
                 eligible_runs += 1
                 eligible_decisions += run_counts["substantive"]
-        raw_timings = row.get("timings")
-        if isinstance(raw_timings, dict):
-            for key, value in raw_timings.items():
-                if isinstance(value, (int, float)):
-                    timings[key] += value
     return {
         "type": "recipe_collection_summary", "model": {"policy_id": policy_id},
         "vocabulary_id": vocabulary.message.vocabulary_id, "wall_ms": _milliseconds(began),
         "verified_training_eligible_runs": eligible_runs, "verified_training_eligible_decisions": eligible_decisions,
-        "cold_processes_ready": cold, "failed_episodes": failed, "reused_starts": reused,
-        "counts": dict(counts), "timings": dict(timings),
+        "failed_episodes": failed, "counts": dict(counts),
     }
 
 
@@ -422,8 +401,6 @@ async def collect_recipe_diagnostic(
     options: EngineOptions, *, output: Path, seeds: Sequence[str], lanes: int, decision_budget: int,
     debug_validation: bool = False,
 ) -> JSONObject:
-    from .native_round import _UniformActor, capture
-
     if not seeds or any(not seed.strip() for seed in seeds) or decision_budget <= 0:
         raise CollectionError("Recipe collection needs seeds and a positive decision budget")
     _collection_output(output)
@@ -442,8 +419,8 @@ async def collect_recipe_diagnostic(
                     (GroupSlot(0, _identifier(), online_policy_seed(0, lane_idx + 1, number, seed, 0)),),
                 ))
                 plan_meta.append((lane_idx + 1, number + 1))
-        actor = _UniformActor(batch_width=lanes)
-        results, _ = await capture(
+        actor = native_round._UniformActor(batch_width=lanes)
+        results, _ = await native_round.capture(
             plans, vocabulary, actor, capacity=lanes, timeout=options.timeout,
             budget=decision_budget, privileged=False, audit=debug_validation,
             executor=collector._host_executor, on_finished=None, retries=0, diagnostic=True,

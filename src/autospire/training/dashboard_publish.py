@@ -8,12 +8,57 @@ import sys
 import threading
 import time
 import zlib
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from autospire.storage import S3Backend, StorageError, dashboard_run_key
 from autospire.training import DASHBOARD_EVENT_TYPES
 from autospire.training.run_metrics import RunCache
+
+
+def resolve_model_preview_inputs(
+    run_dir: Path,
+    model_configuration: dict[str, Any] | None,
+    config: Mapping[str, Any],
+) -> tuple[dict[str, Any], tuple[int, int] | None] | None:
+    """Resolve model configuration and vocabulary dimensions from cache, checkpoints, or config."""
+    model_cfg = model_configuration
+    if model_cfg is None:
+        model_json = run_dir / "checkpoints" / "model.json"
+        if model_json.is_file():
+            try:
+                loaded = json.loads(model_json.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    model_cfg = loaded
+            except (OSError, ValueError):
+                model_cfg = None
+    if model_cfg is None:
+        return None
+    vocab_sizes: tuple[int, int] | None = None
+    ckpt_dir = run_dir / "checkpoints"
+    if ckpt_dir.is_dir():
+        rounds = sorted(
+            (p for p in ckpt_dir.iterdir() if p.is_dir() and p.name.startswith("round-")),
+            key=lambda p: int(p.name[6:]) if p.name[6:].isdigit() else -1,
+            reverse=True,
+        )
+        for rdir in rounds:
+            manifest_path = rdir / "checkpoint.json"
+            if manifest_path.is_file():
+                try:
+                    from autospire.representation.preview import preview_vocabulary_sizes
+
+                    vocab_sizes = preview_vocabulary_sizes(rdir, include_critic=True)
+                    break
+                except (OSError, ValueError):
+                    pass
+    if vocab_sizes is None:
+        ts = config.get("vocabulary_size")
+        mc = config.get("critic_move_count")
+        if type(ts) is int and ts >= 1 and type(mc) is int and mc >= 0:
+            vocab_sizes = (ts, mc)
+    return model_cfg, vocab_sizes
 
 
 def render_model_graph_bytes(
@@ -279,41 +324,12 @@ class DashboardPublisher:
                 return
             except (OSError, StorageError):
                 pass
-        model_cfg = self._cache.model_configuration
-        if model_cfg is None:
-            model_json = self.directory / "checkpoints" / "model.json"
-            if model_json.is_file():
-                try:
-                    loaded = json.loads(model_json.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        model_cfg = loaded
-                except (OSError, ValueError):
-                    model_cfg = None
-        if model_cfg is None:
+        resolved = resolve_model_preview_inputs(
+            self.directory, self._cache.model_configuration, self._cache.config,
+        )
+        if resolved is None:
             return
-        vocab_sizes: tuple[int, int] | None = None
-        mc = self._cache.config.get("critic_move_count")
-        ckpt_dir = self.directory / "checkpoints"
-        if ckpt_dir.is_dir():
-            rounds = sorted(
-                (p for p in ckpt_dir.iterdir() if p.is_dir() and p.name.startswith("round-")),
-                key=lambda p: int(p.name[6:]) if p.name[6:].isdigit() else -1,
-                reverse=True,
-            )
-            for rdir in rounds:
-                manifest_path = rdir / "checkpoint.json"
-                if manifest_path.is_file():
-                    try:
-                        from autospire.representation.preview import preview_vocabulary_sizes
-
-                        vocab_sizes = preview_vocabulary_sizes(rdir, include_critic=True)
-                        break
-                    except (OSError, ValueError):
-                        pass
-        if vocab_sizes is None and type(mc) is int and mc >= 0:
-            ts = self._cache.config.get("vocabulary_size")
-            if type(ts) is int and ts >= 1:
-                vocab_sizes = (ts, mc)
+        model_cfg, vocab_sizes = resolved
         try:
             payload = render_model_graph_bytes(
                 model_cfg, self.experiment or self.run_id, vocabulary_sizes=vocab_sizes,

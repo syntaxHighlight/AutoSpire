@@ -19,8 +19,7 @@ from autospire.json_types import JSONObject
 from autospire.recipes import RecipeError, RecipeVocabulary
 
 from .native_steps import _Attempt, materialize_completed_slot
-from .qualification import GroupPlan, GroupSlot
-from .recipe_collection import SinglePlan
+from .qualification import GroupPlan, GroupSlot, SinglePlan
 
 if TYPE_CHECKING:
     from autospire.torch_model.recipe_runtime import RecipeActor
@@ -59,9 +58,6 @@ class _UniformActor:
 
     def __init__(self, batch_width: int) -> None:
         self.batch_width = max(1, batch_width)
-
-    def finish(self, run_id: str) -> None:
-        del run_id
 
     def drive_native_rollout(
         self,
@@ -184,7 +180,6 @@ async def capture(
                 on_attempt(result)
             completed[name] = result, retry_reason
             lane.finished = True
-            actor.finish(name)
             if on_finished is not None:
                 on_finished(len(completed))
         except BaseException as exc:  # noqa: BLE001 - Propagate callback error to capture().
@@ -257,9 +252,4 @@ async def capture(
     finally:
         with stop_lock:
             stop_requested.set()
-        try:
-            await run_recipe_work(None, close_and_drain)
-        finally:
-            for lane in lanes:
-                if not lane.finished:
-                    actor.finish(lane.slot.run_id)
+        await run_recipe_work(None, close_and_drain)

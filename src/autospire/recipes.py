@@ -72,7 +72,7 @@ class BorrowedRecipeRows:
         parts = self._parts
         if parts is None:
             frame = self.frame
-            parts = (RecipeRows(self.row_count, frame.column(0), frame.column(1), frame.column(2, dtype=np.float32)),)
+            parts = (RecipeRows(self.row_count, frame.column(0), frame.column(1), frame.column(2)),)
             object.__setattr__(self, "_parts", parts)
         return parts
 

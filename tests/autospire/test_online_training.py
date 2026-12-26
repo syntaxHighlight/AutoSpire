@@ -222,7 +222,6 @@ def _install_stub_collector(
                     sample = await actor(slot.run_id, before, (), slot.seed(0))
                     assert len(sample) == 3
                     ordinal, logp, prepared = sample
-                    actor.finish(slot.run_id)
                     step = native_step(before, after, ordinal, prepared=prepared)
                     progress_rank = 1 if no_update else slot.group_slot + 1
                     progress = NativeMilestones((progress_rank, 0, 0), (0, 0, 0)) if has_scores else None
@@ -1343,9 +1342,6 @@ class _TrackingActor(RecipeActor):
     def set_greedy(self, greedy: bool) -> None:
         self._greedy = greedy
         self.greedy_history.append(greedy)
-
-    def finish(self, run_id: str) -> None:
-        del run_id
 
 def test_evaluate_recipes_restores_actor_width_and_producers_after_drain(tmp_path: Path) -> None:
     from autospire.training._support import PolicyVersion

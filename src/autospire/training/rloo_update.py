@@ -17,14 +17,16 @@ from autospire.training import rloo_credit
 from autospire.training.optimizing import MoonlightOptimizer
 from autospire.training.rloo_credit import _RoundCredit
 from autospire.training.rloo_math import (
-    PolicyScales as _PolicyScales,
-)
-from autospire.training.rloo_math import (
+    AuxiliaryEpisode,
+    PreparedEpisode,
     RLOOBehaviorAuditError,
     RLOOError,
     RLOOMetrics,
     RLOOOptions,
     TrainingBatchLosses,
+)
+from autospire.training.rloo_math import (
+    PolicyScales as _PolicyScales,
 )
 from autospire.training.rloo_plan import (
     ActorBatch as _ActorBatch,
@@ -58,6 +60,8 @@ def _batch_report(
     choice_coverage: list[bool] = []
     for block in blocks:
         episode = block.episode
+        if isinstance(episode, AuxiliaryEpisode):
+            continue
         credit = episode.critic.credit if episode.critic is not None else None
         adv = advantages_by_episode.get(episode.index)
         for pos in block.positions:
@@ -120,7 +124,7 @@ def _batch_report(
             combat_norm_count = (combat_mask * multi_mask).sum()
             between_norm_count = (between_mask * multi_mask).sum()
 
-        if any(block.episode.policy_signal for block in blocks):
+        if any(isinstance(block.episode, PreparedEpisode) and block.episode.policy_signal for block in blocks):
             if off_policy:
                 behavior_logp = metadata[4]
                 eps = options.ppo_clip_eps
@@ -195,6 +199,8 @@ def _differentiate_device_batch(
         remaining = iter(cast(list[float], audit_errors.cpu().tolist()))
         for block in blocks:
             episode = block.episode
+            if isinstance(episode, AuxiliaryEpisode):
+                continue
             worst, position = max(
                 ((next(remaining), pos) for pos in block.positions if episode.choices[pos]),
                 key=lambda pair: pair[0], default=(0.0, -1),

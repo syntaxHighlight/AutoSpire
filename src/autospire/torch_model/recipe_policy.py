@@ -19,7 +19,6 @@ from autospire.config import (
     CriticConfig,
 )
 from autospire.critic_inputs import CriticInputs
-from autospire.engine import packing as native_slab
 from autospire.recipes import RecipeError
 from autospire.representation.packing import (
     PackedActionBatch,
@@ -27,6 +26,7 @@ from autospire.representation.packing import (
     PreparedRecipeBatch,
     concat_prepared_recipe_batches,
     pack_decision_actions,
+    pack_slab,
     plan_critic_anchors,
     plan_scene_gather,
 )
@@ -391,7 +391,7 @@ class RecipePolicy(SamplingPolicy):
             actions.routes.packed if actions is not None else None,
             root_indices,
         )
-        slab = native_slab.pack(
+        slab = pack_slab(
             device, integers, (scene.weights,), rows=[item.entities.as_rows() for item in actor_items],
         )
         if slab is not None:

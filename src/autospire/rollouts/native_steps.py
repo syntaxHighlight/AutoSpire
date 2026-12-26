@@ -209,13 +209,13 @@ def _materialize_raw_steps(
         after_rev = f"{key_prefix}{idx + 1}"
         if idx == 0 or prev_after_frame is None or prev_after_dec is None:
             before_frame = BorrowedFrame(py_before, engine, ext=engine._ext)
-            before_dec = before_frame.decision(before_rev, None)
+            before_dec = before_frame.decision(before_rev)
             boundaries.append(before_dec)
         else:
             before_frame = prev_after_frame
             before_dec = prev_after_dec
         after_frame = BorrowedFrame(py_after, engine, ext=engine._ext)
-        after_dec = after_frame.decision(after_rev, before_rev)
+        after_dec = after_frame.decision(after_rev)
         boundaries.append(after_dec)
         prev_after_frame, prev_after_dec = after_frame, after_dec
 
@@ -350,9 +350,9 @@ class NativeEpisodeSteps(Sequence[RecipeStep]):
             before_rev = f"{self._key_prefix}{index}"
             after_rev = f"{self._key_prefix}{index + 1}"
             before_frame = BorrowedFrame(py_before, engine, ext=engine._ext)
-            before_dec = before_frame.decision(before_rev, None)
+            before_dec = before_frame.decision(before_rev)
             after_frame = BorrowedFrame(py_after, engine, ext=engine._ext)
-            after_dec = after_frame.decision(after_rev, before_rev)
+            after_dec = after_frame.decision(after_rev)
             step, _ = _decode_recipe_step(
                 before_frame=before_frame,
                 before_dec=before_dec,

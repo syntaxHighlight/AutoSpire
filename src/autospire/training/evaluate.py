@@ -6,10 +6,11 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from autospire.config import ModelConfig, TrainingConfig, normalize_character_name, read_config, string
 from autospire.engine import EngineOptions, RunTarget
-from autospire.engine.training_vocabulary import numeric_symbol_ids, vocabulary_symbols
+from autospire.engine.training_vocabulary import InstalledVocabulary, numeric_symbol_ids, vocabulary_symbols
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json, write_json
 from autospire.recipes import RecipeVocabulary
 from autospire.rollouts import recipe_collection
@@ -20,6 +21,7 @@ from autospire.torch_model.sampling_policy import SamplingPolicy
 from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
 from autospire.training._support import Emit, FloorStats, PolicyVersion, _configure_memory
 from autospire.training.checkpoint import (
+    CheckpointMetadata,
     _sync_directory,
     load_checkpoint_weights,
     remap_checkpoint_vocabulary,
@@ -31,7 +33,54 @@ from autospire.training.checkpoint_store import (
     latest_complete_checkpoint,
     require_distinct,
 )
-from autospire.training.online_outcomes import _validate_character_experts
+from autospire.training.online_outcomes import _validate_character_experts, validate_character_experts
+
+if TYPE_CHECKING:
+    import torch
+
+
+def load_sampling_policy(
+    metadata: CheckpointMetadata,
+    vocabulary: InstalledVocabulary,
+    *,
+    model_config: ModelConfig | None = None,
+    characters: Sequence[str] | None = None,
+    device: torch.device | None = None,
+) -> SamplingPolicy:
+    """Validate character experts, verify/remap vocabulary, and load sampling weights."""
+    resolved_model = model_config if model_config is not None else ModelConfig.from_json(metadata.model_configuration)
+    if characters is not None:
+        validate_character_experts(resolved_model, characters)
+    verify_checkpoint_compatibility(
+        metadata,
+        vocabulary={
+            "recipeVocabularyID": vocabulary.vocabulary_id,
+            "tableSize": vocabulary.table_size,
+            "criticMoveVocabularyID": metadata.vocabulary.get("criticMoveVocabularyID"),
+            "criticMoveCount": metadata.vocabulary.get("criticMoveCount"),
+        },
+    )
+    model = sampling_policy(
+        vocabulary.table_size,
+        resolved_model,
+        device=device,
+        numeric_symbol_ids=numeric_symbol_ids(vocabulary),
+    )
+    weights = load_checkpoint_weights(metadata)
+    if (
+        metadata.vocabulary.get("recipeVocabularyID") != vocabulary.vocabulary_id
+        or metadata.vocabulary.get("tableSize") != vocabulary.table_size
+    ):
+        weights, _, _ = remap_checkpoint_vocabulary(
+            weights,
+            None,
+            old_vocabulary=metadata.vocabulary,
+            new_symbols=vocabulary_symbols(vocabulary),
+            new_moves=None,
+            new_move_id=None,
+            expected_weights=model.state_dict(),
+        )
+    return model.load_weights(weights)
 
 
 async def evaluate_checkpoint(
@@ -73,25 +122,12 @@ async def evaluate_checkpoint(
         })
 
         def load_policy() -> SamplingPolicy:
-            model = sampling_policy(
-                vocabulary.table_size, model_config,
-                numeric_symbol_ids=numeric_symbol_ids(vocabulary.message),
+            return load_sampling_policy(
+                metadata,
+                vocabulary.message,
+                model_config=model_config,
+                characters=config.rollout_characters,
             )
-            weights = load_checkpoint_weights(metadata)
-            if (
-                metadata.vocabulary.get("recipeVocabularyID") != vocabulary.message.vocabulary_id
-                or metadata.vocabulary.get("tableSize") != vocabulary.table_size
-            ):
-                weights, _, _ = remap_checkpoint_vocabulary(
-                    weights,
-                    None,
-                    old_vocabulary=metadata.vocabulary,
-                    new_symbols=vocabulary_symbols(vocabulary.message),
-                    new_moves=None,
-                    new_move_id=None,
-                    expected_weights=model.state_dict(),
-                )
-            return model.load_weights(weights)
 
         async with RecipeActor(
             load_policy, width=min(config.rollout.target_batch_width, concurrency), concurrency=concurrency,

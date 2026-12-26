@@ -1,6 +1,5 @@
 //! Instance bindings and the audited subset of attack previews for public-state-v7.
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use sts2_core::{
     cards::{card_model_entry, CardId, CardType},
     damage::compute_modified_damage,
@@ -22,77 +21,6 @@ enum Hits {
     Melody,
     Arrow,
     Unknown,
-}
-fn direct_selection_refs(c: &CombatState, deck_size: usize) -> Option<Value> {
-    let choice = c.pending_choice.as_ref()?;
-    let source = c
-        .resolving_card
-        .or_else(|| c.player.play.last().copied())
-        .and_then(|uid| sts2_core::card_by_uid(&c.cards, uid))
-        .map(|card| card.card_id)?;
-    // The original selectors for these card effects use CardSelectorPrefs with Cancelable=false.
-    if !matches!(
-        source,
-        CardId::Headbutt
-            | CardId::Survivor
-            | CardId::HiddenDaggers
-            | CardId::Prepared
-            | CardId::ThinkingAhead
-            | CardId::WahKi
-            | CardId::KiChant
-            | CardId::Acrobatics
-    ) {
-        return None;
-    }
-    let mut refs = HashMap::new();
-    let mut offset = deck_size;
-    for (order_known, pile) in [
-        (true, c.player.hand.as_slice()),
-        (false, c.player.draw.as_slice()),
-        (false, c.player.discard.as_slice()),
-        (false, c.player.exhaust.as_slice()),
-        (true, c.player.play.as_slice()),
-    ] {
-        let mut entries: Vec<_> = pile
-            .iter()
-            .map(|&uid| sts2_core::card_by_uid(&c.cards, uid))
-            .collect::<Option<_>>()?;
-        if !order_known {
-            entries.sort_by_key(|card| card_model_entry(card.card_id));
-        }
-        for (i, &card) in entries.iter().enumerate() {
-            // Equal-ID cards in unordered piles can sort by current cost, affliction, or a public history counter.
-            // Leave their identity for the full entity builder, which sees those tie-breakers.
-            if !order_known
-                && ((i > 0 && entries[i - 1].card_id == card.card_id)
-                    || entries
-                        .get(i + 1)
-                        .is_some_and(|next| next.card_id == card.card_id))
-            {
-                continue;
-            }
-            refs.insert(card.uid, format!("card:{}", offset + i));
-        }
-        offset += entries.len();
-    }
-    let mut options = Vec::new();
-    for o in &choice.options {
-        let uid = o.card_uid?;
-        options.push((sts2_core::card_by_uid(&c.cards, uid)?, refs.get(&uid)?));
-    }
-    let by_option: Vec<_> = options.iter().map(|(_, r)| *r).collect();
-    options.sort_by_key(|(card, _)| card_model_entry(card.card_id));
-    for pair in options.windows(2) {
-        if pair[0].0.card_id == pair[1].0.card_id {
-            let mut other = *pair[1].0;
-            other.uid = pair[0].0.uid;
-            if other != *pair[0].0 {
-                return None;
-            }
-        }
-    }
-    let bank: Vec<_> = options.iter().map(|(_, reference)| *reference).collect();
-    Some(json!({"by_option":by_option,"bank":bank,"cancelable":false}))
 }
 
 pub(super) struct AttackPreviews<'a> {
@@ -324,7 +252,7 @@ fn combat_bindings(c: &CombatState, deck_size: usize) -> Bindings {
         potion_targets.push((slot, target));
     }
     let selection = c.pending_choice.as_ref().map(|prompt| {
-        let mut s = direct_selection_refs(c,deck_size).unwrap_or_else(||json!({"cancelable":false}));
+        let mut s = json!({"cancelable": false});
         let rows:Vec<_> = prompt.options.iter().map(|o|json!({"id":format!("CARD.{}",card_model_entry(o.card_id)),
              "upgraded":o.upgraded,"uid":o.card_uid.map(|u|u.0.get()),"source":format!("{:?}",o.source_pile)})).collect();
         s["instances"] = Value::Array(rows);

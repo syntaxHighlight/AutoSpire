@@ -167,7 +167,7 @@ def native_decision(
         pairs=pairs,
         removed=removed,
     )
-    return frame.decision(revision, previous.revision if previous is not None else None)
+    return frame.decision(revision)
 
 
 def native_step(

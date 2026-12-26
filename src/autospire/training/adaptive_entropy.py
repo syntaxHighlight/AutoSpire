@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from math import exp, isfinite, log
 from typing import Self
 
+from autospire.config import AdaptiveEntropyConfig
 from autospire.json_types import JSONObject, JSONValue
 
 DEFAULT_DUAL_LR = 0.05
@@ -16,7 +17,6 @@ COMBAT_ALPHA_MAX = 0.02
 BETWEEN_COMBAT_ALPHA_MIN = 0.001
 BETWEEN_COMBAT_ALPHA_MAX = 0.05
 
-_CONFIG_KEYS = frozenset({"combatTarget", "betweenCombatTarget"})
 _STATE_KEYS = frozenset({"combatAlpha", "betweenCombatAlpha"})
 
 
@@ -53,45 +53,6 @@ def _update_alpha(
     if log_alpha >= log(max_alpha):
         return max_alpha
     return _clamp(exp(log_alpha), min_alpha, max_alpha)
-
-
-@dataclass(frozen=True, slots=True)
-class AdaptiveEntropyConfig:
-    combat_target: float = 0.42
-    between_combat_target: float = 0.35
-
-    def __post_init__(self) -> None:
-        for name, value in (
-            ("combat_target", self.combat_target),
-            ("between_combat_target", self.between_combat_target),
-        ):
-            if not isfinite(value) or not (0.0 < value < 1.0):
-                raise ValueError(f"{name} must be in (0, 1)")
-
-    @classmethod
-    def from_json(cls, fields: JSONObject) -> Self:
-        unknown = sorted(set(fields) - _CONFIG_KEYS)
-        if unknown:
-            raise ValueError(f"Unknown adaptive entropy config keys: {', '.join(unknown)}")
-        defaults = cls()
-        return cls(
-            combat_target=(
-                _as_float(fields["combatTarget"], field_name="combatTarget")
-                if "combatTarget" in fields
-                else defaults.combat_target
-            ),
-            between_combat_target=(
-                _as_float(fields["betweenCombatTarget"], field_name="betweenCombatTarget")
-                if "betweenCombatTarget" in fields
-                else defaults.between_combat_target
-            ),
-        )
-
-    def to_json(self) -> JSONObject:
-        return {
-            "combatTarget": self.combat_target,
-            "betweenCombatTarget": self.between_combat_target,
-        }
 
 
 @dataclass(frozen=True, slots=True)

@@ -18,6 +18,7 @@ from autospire.representation.packing import (
     PackedScenePlan,
     PackedSuccessorPlan,
     PreparedRecipeBatch,
+    pack_slab,
     plan_successor_pack,
     prepare_recipe_batch,
 )
@@ -200,7 +201,7 @@ def prepare_teacher_targets(
     if real:
         rows = [recipes for _, recipes, _ in real]
         scene = scene_encoder.prepare([layout for _, _, layout in real])
-        slab = native_slab.pack(device, (scene.indices,), (scene.weights,), rows=rows)
+        slab = pack_slab(device, (scene.indices,), (scene.weights,), rows=rows)
         batch = prepare_recipe_batch(rows) if slab is None else slab.recipes
         transfer = None if slab is None else slab.transfer
         for idx, (i, _, layout) in enumerate(real):

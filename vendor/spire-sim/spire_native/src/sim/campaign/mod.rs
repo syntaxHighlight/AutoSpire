@@ -421,23 +421,7 @@ impl Campaign {
             let rs = &self.game.run_state;
             let optional = matches!(first, RunAction::EnchantDeckCard { .. })
                 && rs.pending_deck_enchants.first().is_some_and(|e| e.optional);
-            let count = match first {
-                RunAction::RemoveDeckCard { .. } => rs.pending_deck_removals as usize,
-                RunAction::TransformDeckCard { .. } if rs.pending_claws_selection.is_none() => {
-                    let first = &rs.pending_deck_transforms[0];
-                    rs.pending_deck_transforms
-                        .iter()
-                        .take_while(|next| first.same_select(next))
-                        .count()
-                }
-                RunAction::UpgradeDeckCard { .. } => rs.pending_deck_upgrades as usize,
-                RunAction::EnchantDeckCard { .. } => rs
-                    .pending_deck_enchants
-                    .iter()
-                    .take_while(|e| Some(*e) == rs.pending_deck_enchants.first())
-                    .count(),
-                _ => 0,
-            };
+            let count = self.pending_deck_count(first);
             if count > 1
                 || optional
                 || matches!(first, RunAction::RemoveDeckCard { .. }) && count > 0
@@ -556,21 +540,36 @@ impl Campaign {
             _ => Vec::new(),
         }
     }
+    fn pending_deck_count(&self, first: RunAction) -> usize {
+        let rs = &self.game.run_state;
+        match first {
+            RunAction::RemoveDeckCard { .. } => rs.pending_deck_removals as usize,
+            RunAction::TransformDeckCard { .. } if rs.pending_claws_selection.is_none() => {
+                let first = &rs.pending_deck_transforms[0];
+                rs.pending_deck_transforms
+                    .iter()
+                    .take_while(|next| first.same_select(next))
+                    .count()
+            }
+            RunAction::UpgradeDeckCard { .. } => rs.pending_deck_upgrades as usize,
+            RunAction::EnchantDeckCard { .. } => rs
+                .pending_deck_enchants
+                .iter()
+                .take_while(|e| Some(*e) == rs.pending_deck_enchants.first())
+                .count(),
+            _ => 0,
+        }
+    }
     fn resolve_deck_confirmation_order(
         &self,
         mut choices: Vec<usize>,
         offers: &[usize],
         optional: bool,
+        required: usize,
     ) -> Vec<usize> {
         // The native selector can finish immediately when the whole offer is required.
         // Preserve any already-selected prefix order and only append remaining offers.
-        if !optional
-            && choices.len() < offers.len()
-            && self
-                .candidates()
-                .iter()
-                .any(|a| matches!(a, Candidate::ConfirmDeck))
-        {
+        if !optional && choices.len() < offers.len() && offers.len() == required {
             for &deck_idx in offers {
                 if !choices.contains(&deck_idx) {
                     choices.push(deck_idx);
@@ -603,7 +602,9 @@ impl Campaign {
             .take_while(|e| Some(*e) == batch.as_ref())
             .count();
         let partial_choice = optional && selected.len() < batch_size;
-        let mut remaining = self.resolve_deck_confirmation_order(selected, &offers, optional);
+        let required = self.pending_deck_count(kind).min(offers.len());
+        let mut remaining =
+            self.resolve_deck_confirmation_order(selected, &offers, optional, required);
         while !remaining.is_empty() {
             let current = remaining.remove(0);
             let idx = self
@@ -1335,23 +1336,25 @@ mod confirm_grant_test {
         // Verify resolved confirmation order preserves prefix [1] and appends [0] -> [1, 0]
         let offers = c.deck_indices(RunAction::RemoveDeckCard { idx: 0 });
         assert_eq!(offers, vec![0, 1]);
+        let required = c.pending_deck_count(RunAction::RemoveDeckCard { idx: 0 }).min(offers.len());
         assert_eq!(
-            c.resolve_deck_confirmation_order(c.deck_selected.clone(), &offers, false),
+            c.resolve_deck_confirmation_order(c.deck_selected.clone(), &offers, false, required),
             vec![1, 0]
         );
         // Empty prefix still resolves to [0, 1]
         assert_eq!(
-            c.resolve_deck_confirmation_order(Vec::new(), &offers, false),
+            c.resolve_deck_confirmation_order(Vec::new(), &offers, false, required),
             vec![0, 1]
         );
 
-        // Confirm early with [1] selected -> completes COOK removal cleanly
+        // Confirm early with [1] selected -> completes COOK removal cleanly and clears cache
         let confirm_idx = c
             .candidates()
             .iter()
             .position(|a| matches!(a, Candidate::ConfirmDeck))
             .expect("expected early ConfirmDeck when offers == required");
         c.advance(confirm_idx).expect("confirm COOK early");
+        assert!(c.cached_candidates.borrow().is_none());
         assert_eq!(c.game.run_state.pending_deck_removals, 0);
         assert!(c.game.run_state.master_deck.is_empty());
         assert_eq!(c.game.run_state.max_hp, max_hp_before + 5);

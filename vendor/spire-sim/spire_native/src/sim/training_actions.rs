@@ -228,35 +228,6 @@ impl ActionIndex {
                 }
                 index.selection_bank = Some(bank);
                 index.selection_cancelable = sel["cancelable"].as_bool();
-            } else if let Some(by_opt) = sel.get("by_option") {
-                if let Some(arr) = by_opt.as_array() {
-                    for (i, v) in arr.iter().enumerate() {
-                        if let Some(s) = v.as_str() {
-                            index.selection_by_option.insert(i, s.to_owned());
-                        }
-                    }
-                } else if let Some(obj) = by_opt.as_object() {
-                    for (k, v) in obj {
-                        if let (Ok(i), Some(s)) = (k.parse::<usize>(), v.as_str()) {
-                            index.selection_by_option.insert(i, s.to_owned());
-                        }
-                    }
-                }
-                if let Some(by_deck) = sel.get("by_deck").and_then(|v| v.as_object()) {
-                    for (k, v) in by_deck {
-                        if let (Ok(i), Some(s)) = (k.parse::<usize>(), v.as_str()) {
-                            index.selection_by_deck.insert(i, s.to_owned());
-                        }
-                    }
-                }
-                if let Some(bank) = sel.get("bank").and_then(|v| v.as_array()) {
-                    index.selection_bank = Some(
-                        bank.iter()
-                            .filter_map(|v| v.as_str().map(str::to_owned))
-                            .collect(),
-                    );
-                }
-                index.selection_cancelable = sel["cancelable"].as_bool();
             }
         }
 
@@ -752,5 +723,25 @@ mod tests {
         let sac = from_action(&json!("sacrifice_card_reward"), 0, &cs_frame, &index, 0).unwrap();
         assert_eq!(sac.verb, "CHOOSE_REWARD_ALTERNATIVE");
         assert_eq!(sac.source.as_deref(), Some("reward:alternative:SACRIFICE"));
+    }
+
+    #[test]
+    fn bind_remaining_resolves_missing_uid_generated_options_via_instances() {
+        let frame = json!({"phase": "card_select", "deck": []});
+        let inputs = json!({
+            "selection": {
+                "cancelable": false,
+                "instances": [
+                    {"id": "CARD.STRIKE_IRONCLAD", "upgraded": true, "uid": null, "source": "None"},
+                    {"id": "CARD.STRIKE_IRONCLAD", "upgraded": false, "uid": null, "source": "None"},
+                ]
+            }
+        });
+        let piles = TypedCombatPiles::default();
+        let index = ActionIndex::from_projection(&frame, &inputs, None, Some(&piles)).unwrap();
+        assert_eq!(index.selection_cancelable, Some(false));
+        assert_eq!(index.selection_by_option.len(), 2);
+        let bank = index.selection_bank.as_ref().expect("bank populated");
+        assert_eq!(bank, &vec!["card:0".to_owned(), "card:1".to_owned()]);
     }
 }

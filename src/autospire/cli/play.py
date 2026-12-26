@@ -118,7 +118,6 @@ class LivePlayController:
         self._vocab = vocab
         self._decide_fn = decide_fn
         self._lock = threading.Lock()
-        self._cond = threading.Condition(self._lock)
         self.greedy = greedy
         self.temperature = max(1e-4, float(temperature))
         self.step_delay_ms = max(0, int(step_delay_ms))
@@ -130,7 +129,7 @@ class LivePlayController:
         self.history: deque[dict[str, Any]] = deque(maxlen=64)
 
     def control(self, payload: dict[str, Any]) -> dict[str, Any]:
-        with self._cond:
+        with self._lock:
             if "paused" in payload:
                 self.paused = bool(payload["paused"])
             if "step_delay_ms" in payload:
@@ -143,7 +142,6 @@ class LivePlayController:
             if isinstance(refund_id, str) and refund_id in self._outstanding_step_ids:
                 self._outstanding_step_ids.remove(refund_id)
                 self._step_tokens += 1
-            self._cond.notify_all()
             return self._status_unlocked()
 
     def _status_unlocked(self) -> dict[str, Any]:
@@ -164,7 +162,7 @@ class LivePlayController:
         used_step_token = False
         bridge_paused = public_state.get("paused") is True
         pause_reason = public_state.get("pause_reason") if isinstance(public_state.get("pause_reason"), str) else None
-        with self._cond:
+        with self._lock:
             delay_ms = self.step_delay_ms
             if bridge_paused:
                 return {
@@ -263,9 +261,8 @@ class LivePlayController:
             return result
         except BaseException:
             if used_step_token:
-                with self._cond:
+                with self._lock:
                     self._step_tokens += 1
-                    self._cond.notify_all()
             raise
 
 
@@ -373,13 +370,11 @@ def _run_play(args: argparse.Namespace) -> int:
 
     import torch
 
-    from autospire.config import ModelConfig
     from autospire.engine.native import load_native_extension
-    from autospire.engine.training_vocabulary import InstalledVocabulary, numeric_symbol_ids, vocabulary_symbols
+    from autospire.engine.training_vocabulary import InstalledVocabulary
     from autospire.storage import S3Backend, parse_storage, validate_experiment_name
-    from autospire.torch_model.recipe_runtime import sampling_policy
-    from autospire.training.checkpoint import load_checkpoint_weights, remap_checkpoint_vocabulary
     from autospire.training.checkpoint_store import latest_complete_checkpoint, restore_remote_checkpoint
+    from autospire.training.evaluate import load_sampling_policy
 
     fork = Path("vendor/spire-sim")
     ext = load_native_extension(fork)
@@ -395,31 +390,9 @@ def _run_play(args: argparse.Namespace) -> int:
             ckpt_root = resolve_local_play_checkpoint(args.checkpoint, loc)
             metadata = latest_complete_checkpoint(ckpt_root)
 
-        model_cfg = ModelConfig.from_json(metadata.model_configuration)
         vocab = InstalledVocabulary.load(ext, Path("."), fork)
-
-        device = torch.device(args.device)
-        model = sampling_policy(
-            vocab.table_size, model_cfg,
-            device=device,
-            numeric_symbol_ids=numeric_symbol_ids(vocab),
-        )
-        weights = load_checkpoint_weights(metadata)
-        if (
-            metadata.vocabulary.get("recipeVocabularyID") != vocab.vocabulary_id
-            or metadata.vocabulary.get("tableSize") != vocab.table_size
-        ):
-            weights, _, _ = remap_checkpoint_vocabulary(
-                weights,
-                None,
-                old_vocabulary=metadata.vocabulary,
-                new_symbols=vocabulary_symbols(vocab),
-                new_moves=None,
-                new_move_id=None,
-                expected_weights=model.state_dict(),
-            )
-        model.load_weights(weights)
-        del weights, metadata
+        model = load_sampling_policy(metadata, vocab, device=torch.device(args.device))
+        del metadata
         model.eval()
         model.publish_compute_weights("all")
 

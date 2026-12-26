@@ -32,18 +32,22 @@ if TYPE_CHECKING:
     import torch
 
 
-def _validate_character_experts(model_config: ModelConfig, configuration: TrainingConfig) -> None:
+def validate_character_experts(model_config: ModelConfig, characters: Sequence[str]) -> None:
     if model_config.character_experts is None:
         return
     expert_characters = {normalize_character_name(name) for name in model_config.character_experts.characters}
     missing_characters = [
-        name for name in configuration.rollout_characters
+        name for name in characters
         if normalize_character_name(name) not in expert_characters
     ]
     if missing_characters:
         raise ValueError(
             f"model.characterExperts.characters is missing rollout characters: {', '.join(missing_characters)}"
         )
+
+
+def _validate_character_experts(model_config: ModelConfig, configuration: TrainingConfig) -> None:
+    validate_character_experts(model_config, configuration.rollout_characters)
 
 
 def _update_opening_length_ema(
@@ -244,9 +248,8 @@ def _group_objectives(
                 episode.steps, reward, episode.behavior_logps,
                 critic_inputs=episode.critic_inputs, critic_credit=episode.critic_credit,
                 boss_cleared=boss_cleared,
-                final_floor_fractions=final_floors,
                 value_weights=value_weights,
-                victory=victory, character=plan.start.character,
+                character=plan.start.character,
             ))
             if sources is not None:
                 sources.append(episode.run_id)

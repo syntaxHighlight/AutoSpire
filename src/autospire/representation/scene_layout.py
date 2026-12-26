@@ -1,19 +1,20 @@
 """Plan scene-scoped visible tokens while preserving native decision row addresses."""
 
+from __future__ import annotations
+
 from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
-from autospire.recipes import DecisionRecipes, RecipeError, RecipeRelation
+from autospire.engine.native_frame import BorrowedFrame, _Edges, selected_row_columns
+from autospire.recipes import DecisionRecipes, RecipeError, RecipeRelation, RecipeRows
+from autospire.representation.routes import ActionRoutes, route_columns
 from autospire.representation.scene_schema import default_scene_schema
-
-if TYPE_CHECKING:
-    from autospire.engine.rollout import NativeScene
 
 _SCENE_SCHEMA = default_scene_schema()
 LEAF_FOLD_KINDS = _SCENE_SCHEMA.leaf_fold_kinds
@@ -46,6 +47,110 @@ class _CompiledSceneEdges:
     cold_members: NDArray[np.int32] | None = None
     cold_pile_ids: NDArray[np.int32] | None = None
     cold_group_lens: NDArray[np.int32] | None = None
+
+
+def _cold_groups_from_columns(
+    cols: tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32]] | None,
+) -> tuple[tuple[int, NDArray[np.int32]], ...]:
+    if cols is None:
+        return ()
+    piles, lens, members = cols
+    groups: list[tuple[int, NDArray[np.int32]]] = []
+    cursor = 0
+    for pile_id, length in zip(piles.tolist(), lens.tolist(), strict=True):
+        groups.append((pile_id, members[cursor:cursor + length]))
+        cursor += length
+    return tuple(groups)
+
+
+def materialize_encoding(
+    raw_enc: Any,
+) -> tuple[
+    Sequence[RecipeRelation],
+    tuple[tuple[int, int, int, int], ...],
+    tuple[tuple[int, NDArray[np.int32]], ...],
+    _CompiledSceneEdges,
+]:
+    """Build diagnostic and compiled edge views on demand from a PySceneEncoding."""
+    fold_cols = raw_enc.fold_columns()
+    if fold_cols is not None:
+        f_src, f_dst, f_kind, f_pos, f_type, f_mod = fold_cols
+        folds: Sequence[RecipeRelation] = _Edges(f_src, f_dst, f_kind, f_pos)
+        fold = (f_src, f_dst, f_type, f_mod)
+    else:
+        folds = ()
+        fold = None
+
+    tag_cols = raw_enc.tag_columns()
+    if tag_cols is not None:
+        t_rows, t_vals, t_slots, t_pos, t_mod = tag_cols
+        tags: tuple[tuple[int, int, int, int], ...] = tuple(
+            zip(t_rows.tolist(), t_vals.tolist(), t_slots.tolist(), t_pos.tolist(), strict=True)
+        )
+    else:
+        t_rows = t_vals = t_slots = t_mod = None
+        tags = ()
+
+    cold_cols = raw_enc.cold_columns()
+    cold_groups = _cold_groups_from_columns(cold_cols)
+    if cold_cols is not None:
+        c_piles, c_lens, c_members = cold_cols
+    else:
+        c_piles = c_lens = c_members = None
+
+    compiled_edges = _CompiledSceneEdges(
+        fold, t_rows, t_vals, t_slots, t_mod, raw_enc.max_tag, c_members, c_piles, c_lens,
+    )
+    return folds, tags, cold_groups, compiled_edges
+
+
+def materialize_layout_graph(
+    raw_layout: Any,
+) -> tuple[
+    Sequence[RecipeRelation],
+    tuple[tuple[int, int, int, int], ...],
+    tuple[tuple[int, NDArray[np.int32]], ...],
+]:
+    """Build diagnostic layout graph views on demand from a PySceneLayout."""
+    fold_cols = raw_layout.fold_columns()
+    folds: Sequence[RecipeRelation] = _Edges(*fold_cols) if fold_cols is not None else ()
+    tag_cols = raw_layout.tag_columns()
+    if tag_cols is not None:
+        t_rows, t_vals, t_slots, t_pos = tag_cols
+        tags: tuple[tuple[int, int, int, int], ...] = tuple(
+            zip(t_rows.tolist(), t_vals.tolist(), t_slots.tolist(), t_pos.tolist(), strict=True)
+        )
+    else:
+        tags = ()
+    cold_groups = _cold_groups_from_columns(raw_layout.cold_columns())
+    return folds, tags, cold_groups
+
+
+class NativeScene:
+    __slots__ = ("_raw", "actions", "actor", "count", "frame", "rows")
+
+    def __init__(
+        self,
+        frame: BorrowedFrame,
+        raw_scene: Any,
+        count: int,
+        actor: SceneEncoding,
+        actions: ActionRoutes | None,
+        rows: RecipeRows | None,
+    ) -> None:
+        self.frame = frame
+        self._raw = raw_scene
+        self.count = count
+        self.actor = actor
+        self.actions = actions
+        self.rows = rows
+
+    def encode(self, rows: tuple[int, ...] | None) -> SceneEncoding:
+        try:
+            raw_enc = self._raw.encode(list(rows) if rows is not None else None)
+        except ValueError as exc:
+            raise RecipeError(str(exc)) from exc
+        return scene_encoding_from_native(raw_enc)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -91,8 +196,6 @@ class SceneEncoding:
         if mat is not None:
             return mat
         assert self._native is not None
-        from autospire.engine.rollout import materialize_encoding
-
         # Atomic single-store publication: safe under free-threaded Python 3.14t.
         mat = materialize_encoding(self._native)
         object.__setattr__(self, "_materialized", mat)
@@ -194,8 +297,6 @@ class SceneLayout:
         if mat is not None:
             return mat
         assert self._native is not None
-        from autospire.engine.rollout import materialize_layout_graph
-
         # Atomic single-store publication: safe under free-threaded Python 3.14t.
         mat = materialize_layout_graph(self._native._raw)
         object.__setattr__(self, "_materialized", mat)
@@ -247,11 +348,54 @@ class SceneLayout:
         return self._native.encode(rows)
 
 
+def scene_encoding_from_native(raw_enc: Any) -> SceneEncoding:
+    inputs_arr = raw_enc.inputs
+    return SceneEncoding(
+        raw_enc.row_count,
+        inputs_arr,
+        raw_enc.outputs,
+        _folds=None,
+        _owner_tags=None,
+        _cold_groups=None,
+        _compiled_edges_cache=None,
+        _input_arr=inputs_arr,
+        _native=raw_enc,
+    )
+
+
+def scene_layout_from_native(
+    frame: BorrowedFrame, raw_layout: Any, depth: int,
+) -> SceneLayout:
+    count = raw_layout.row_count
+    actor_encoding = scene_encoding_from_native(raw_layout.actor)
+    routes_arr = raw_layout.routes
+    routes = route_columns(routes_arr) if routes_arr is not None else None
+    csr_pair = raw_layout.csr
+    rows = selected_row_columns(csr_pair[0], csr_pair[1]) if csr_pair is not None else None
+    return SceneLayout(
+        count,
+        raw_layout.retained,
+        raw_layout.positions,
+        _folds=None,
+        _owner_tags=None,
+        action_rows=raw_layout.actions,
+        noncombat_map_depth=depth,
+        _cold_groups=None,
+        _native=NativeScene(frame, raw_layout, count, actor_encoding, routes, rows),
+    )
+
+
+def native_layout(frame: BorrowedFrame, depth: int) -> SceneLayout:
+    try:
+        raw_layout = frame._raw.scene(depth)
+    except ValueError as exc:
+        raise RecipeError(str(exc)) from exc
+    return scene_layout_from_native(frame, raw_layout, depth)
+
+
 def scene_layout(
     decision: DecisionRecipes, *, noncombat_map_depth: int = DEFAULT_NONCOMBAT_MAP_DEPTH,
 ) -> SceneLayout:
     if decision.native_frame is None:
         raise RecipeError("scene_layout requires a native Rust decision frame")
-    from autospire.engine.rollout import native_layout
-
     return native_layout(decision.native_frame, noncombat_map_depth)

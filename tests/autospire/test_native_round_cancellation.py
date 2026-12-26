@@ -12,13 +12,12 @@ from autospire.rollouts import native_round
 
 
 def _start(
-    monkeypatch: pytest.MonkeyPatch, executor: ThreadPoolExecutor, engine: Mock, actor, finish, *, capacity: int = 1,
+    monkeypatch: pytest.MonkeyPatch, executor: ThreadPoolExecutor, engine: Mock, actor, *, capacity: int = 1,
     **capture_options,
 ) -> asyncio.Task:
     native_cls = Mock()
     native_cls.new_batched.return_value = engine
     monkeypatch.setattr(native_round, "NativeRollout", native_cls)
-    monkeypatch.setattr(actor, "finish", finish)
     plan = Mock(
         start=Mock(character="IRONCLAD", seed="s", ascension=0),
         policy_id="test",
@@ -31,13 +30,12 @@ def _start(
     ))
 
 
-def test_cancel_drains_drive_thread_before_finish(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cancel_drains_drive_thread_before_close(monkeypatch: pytest.MonkeyPatch) -> None:
     paused, release, stopped, closed = Event(), Event(), Event(), Event()
     engine = Mock()
     engine.stop.side_effect = stopped.set
     engine.close.side_effect = closed.set
     actor = Mock(batch_width=1)
-    finish = Mock()
 
     def drive(eng, *, on_ended, **kwargs):
         del eng, on_ended, kwargs
@@ -48,24 +46,23 @@ def test_cancel_drains_drive_thread_before_finish(monkeypatch: pytest.MonkeyPatc
 
     async def exercise() -> None:
         with ThreadPoolExecutor(max_workers=1) as executor:
-            task = _start(monkeypatch, executor, engine, actor, finish)
+            task = _start(monkeypatch, executor, engine, actor)
             try:
                 assert await asyncio.to_thread(paused.wait, 3)
                 task.cancel()
                 assert await asyncio.to_thread(stopped.wait, 3)
                 await asyncio.wait({task}, timeout=0.05)
-                finished_early = task.done() or finish.called or closed.is_set()
+                finished_early = task.done() or closed.is_set()
                 # A second cancellation must not let cleanup race the running drive thread.
                 task.cancel()
                 await asyncio.sleep(0)
-                assert not task.done() and not finish.called
+                assert not task.done() and not closed.is_set()
             finally:
                 release.set()
             with pytest.raises(asyncio.CancelledError):
                 await task
         assert not finished_early
         assert closed.is_set()
-        finish.assert_called_once_with("r0")
 
     asyncio.run(exercise())
 
@@ -75,8 +72,8 @@ def test_stop_discards_late_ended_after_cancellation(monkeypatch: pytest.MonkeyP
     engine = Mock()
     engine.stop.side_effect = stopped.set
     actor = Mock(batch_width=1)
-    finish = Mock()
     on_ended_ref: list = []
+    delivered: list = []
 
     def drive(eng, *, on_ended, **kwargs):
         del eng, kwargs
@@ -88,7 +85,7 @@ def test_stop_discards_late_ended_after_cancellation(monkeypatch: pytest.MonkeyP
 
     async def exercise() -> None:
         with ThreadPoolExecutor(max_workers=1) as executor:
-            task = _start(monkeypatch, executor, engine, actor, finish)
+            task = _start(monkeypatch, executor, engine, actor, on_attempt=delivered.append)
             try:
                 assert await asyncio.to_thread(paused.wait, 3)
                 task.cancel()
@@ -99,27 +96,26 @@ def test_stop_discards_late_ended_after_cancellation(monkeypatch: pytest.MonkeyP
                 await task
         # Calling on_ended after cancellation must be a safe no-op.
         on_ended_ref[0]([Mock(slot=0, failure="budget", retry_reason=None)])
-        finish.assert_called_once_with("r0")
+        assert delivered == []
+        engine.close.assert_called_once()
 
     asyncio.run(exercise())
 
 
-def test_actor_failure_stops_engine_and_drains_before_finish(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_actor_failure_stops_engine_and_drains_before_close(monkeypatch: pytest.MonkeyPatch) -> None:
     stopped, closed = Event(), Event()
     engine = Mock()
     engine.stop.side_effect = stopped.set
     engine.close.side_effect = closed.set
     actor = Mock(batch_width=2)
-    finish = Mock()
     actor.drive_native_rollout.side_effect = RuntimeError("device OOM")
 
     async def exercise() -> None:
         with ThreadPoolExecutor(max_workers=1) as executor:
-            task = _start(monkeypatch, executor, engine, actor, finish, capacity=2)
+            task = _start(monkeypatch, executor, engine, actor, capacity=2)
             with pytest.raises(RuntimeError, match="device OOM"):
                 await task
         assert stopped.is_set() and closed.is_set()
-        assert finish.call_count == 2
 
     asyncio.run(exercise())
 
@@ -156,7 +152,7 @@ def test_capture_delivers_already_accepted_slots_before_propagating_stop(
     async def exercise() -> None:
         with ThreadPoolExecutor(max_workers=1) as executor:
             task = _start(
-                monkeypatch, executor, engine, actor, Mock(), capacity=2,
+                monkeypatch, executor, engine, actor, capacity=2,
                 summary_only=True, on_attempt=delivered.append, completed=completed,
             )
             if cancel:
@@ -170,6 +166,5 @@ def test_capture_delivers_already_accepted_slots_before_propagating_stop(
             assert [result.row["run_id"] for result in delivered] == ["r0"]
             assert completed == {"r0": (delivered[0], None)}
         engine.close.assert_called_once()
-        assert sorted(c.args[0] for c in actor.finish.call_args_list) == ["r0", "r1"]
 
     asyncio.run(exercise())

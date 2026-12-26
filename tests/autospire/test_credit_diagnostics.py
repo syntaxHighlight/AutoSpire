@@ -25,11 +25,11 @@ def _episode(
     credit: tuple[CriticCreditStep, ...], choices: tuple[bool, ...], reward: float,
 ) -> PreparedEpisode[_Step]:
     data = CriticEpisodeData(
-        (), credit, (False, False, False), (0.0, 0.0, 0.0),
+        (), credit, (False, False, False),
         adaptive_value_weights(0.0, 0.0, 0.0), reward, reward,
     )
     return PreparedEpisode(
-        0, tuple(_Step(choice) for choice in choices), choices, (False,) * len(choices), (), 0.0, 1.0, True, data,
+        0, tuple(_Step(choice) for choice in choices), choices, (False,) * len(choices), (), 0.0, True, data,
     )
 
 
@@ -166,14 +166,13 @@ def test_combat_gae_terminal_bootstrap_zero_td_under_bayes_optimal_critic() -> N
     assert "critic_rel_loss" not in metrics_json
 
     cal = MemoryCalibrator((50_000.0, 1.0, 1.0, 1.0), (50_000.0, 1.0))
-    cal.observe("actor", (1000.0, 0.0, 0.0, 0.0), base_bytes=100 << 20, peak_bytes=200 << 20, total_vram_bytes=1000 << 20, device_used_bytes=950 << 20)
-    # High device_used_bytes from expandable_segments pool must not trigger pressure brake.
+    cal.observe("actor", (1000.0, 0.0, 0.0, 0.0), base_bytes=100 << 20, peak_bytes=200 << 20, total_vram_bytes=1000 << 20)
     assert cal.pressure_events == 0
     # True peak > 90% triggers cooldown, which recovers after 8 clean observations.
-    cal.observe("actor", (1000.0, 0.0, 0.0, 0.0), base_bytes=100 << 20, peak_bytes=950 << 20, total_vram_bytes=1000 << 20, device_used_bytes=950 << 20)
+    cal.observe("actor", (1000.0, 0.0, 0.0, 0.0), base_bytes=100 << 20, peak_bytes=950 << 20, total_vram_bytes=1000 << 20)
     assert cal.pressure_events == 1
     for _ in range(8):
-        cal.observe("actor", (1000.0, 0.0, 0.0, 0.0), base_bytes=100 << 20, peak_bytes=200 << 20, total_vram_bytes=1000 << 20, device_used_bytes=950 << 20)
+        cal.observe("actor", (1000.0, 0.0, 0.0, 0.0), base_bytes=100 << 20, peak_bytes=200 << 20, total_vram_bytes=1000 << 20)
     assert cal._pressure_cooldown == 0
 
 

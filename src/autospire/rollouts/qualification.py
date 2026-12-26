@@ -68,6 +68,15 @@ class GroupPlan:
 
 
 @dataclass(frozen=True, slots=True)
+class SinglePlan:
+    """Single-slot rollout plan for evaluation, diagnostics, and benchmarks."""
+
+    start: EffectiveStart
+    policy_id: str
+    slots: tuple[GroupSlot, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class SlotReport:
     slot: GroupSlot
     stop: str

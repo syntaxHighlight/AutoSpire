@@ -20,7 +20,6 @@ from autospire.config import (
     parse_scene_schedule,
     scene_feed_forward_width,
 )
-from autospire.engine import packing as native_slab
 from autospire.json_types import JSONObject
 from autospire.recipes import DecisionRecipes, RecipeError
 from autospire.representation.packing import (
@@ -29,6 +28,7 @@ from autospire.representation.packing import (
     PreparedRecipeBatch,
     concat_prepared_recipe_batches,
     pack_decision_actions,
+    pack_slab,
     plan_scene_gather,
     prepare_decision,
 )
@@ -421,7 +421,7 @@ class SamplingPolicy(nn.Module):
             actions.output_starts, actions.root_owners, actions.root_starts, actions.routes.packed,
         )
         floats = (scene.weights, sampling.uniforms)
-        slab = native_slab.pack(self.device, integers, floats, rows=[item.entities.as_rows() for item in items])
+        slab = pack_slab(self.device, integers, floats, rows=[item.entities.as_rows() for item in items])
         if slab is not None:
             transfer, entities = slab
             assert entities is not None
@@ -452,7 +452,7 @@ class SamplingPolicy(nn.Module):
             plan = plan_scene_gather(layouts, scene.starts, characters=characters)
             uploaded = None
             if entities is None:
-                slab = native_slab.pack(
+                slab = pack_slab(
                     device, (scene.indices, plan.gather), (scene.weights,),
                     rows=[item.entities.as_rows() for item in prepared],
                 )

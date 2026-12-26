@@ -221,7 +221,7 @@ impl Campaign {
                 .as_ref()
                 .is_some_and(|s| s["kind"] == "MonsterCurseSelect")
         {
-            super::phase_inputs::for_game(self)
+            super::phase_inputs::for_game(self, &candidates)
         } else {
             Value::Null
         };
@@ -402,5 +402,22 @@ mod tests {
             campaign.advance_training(0).unwrap();
         }
         panic!("Expected a forced end turn in the opening fights");
+    }
+
+    #[test]
+    fn training_decision_caches_candidates_once_and_passes_slice_to_phase_inputs() {
+        crate::sim::campaign::init_registries();
+        let campaign = Campaign::reset_training("CHARACTER.IRONCLAD", "SINGLE-CAND-PASS", 0).unwrap();
+        let decision = campaign
+            .training_decision(campaign.game.run_state.master_deck.len())
+            .unwrap();
+        assert_eq!(decision.phase, "event");
+        let cached = campaign.cached_candidates.borrow();
+        let cached = cached.as_ref().expect("training_decision should cache candidates");
+        assert_eq!(cached.len(), decision.legal.len());
+        let event_options = decision.room_inputs["event"]["options"]
+            .as_array()
+            .expect("event room_inputs should contain options");
+        assert_eq!(event_options.len(), decision.legal.len());
     }
 }

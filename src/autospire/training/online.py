@@ -165,7 +165,7 @@ async def train_configured_online(
         )
         attempts = _attempt_directories(evidence)
 
-        engine = EngineOptions.from_config(configuration.engine, command_timing=debug_validation)
+        engine = EngineOptions.from_config(configuration.engine)
         async with RecipeCollector(
             engine, concurrency=concurrency, critic_inputs=True, host_executor=host_pool,
         ) as collector:

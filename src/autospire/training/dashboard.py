@@ -83,7 +83,10 @@ class RunStore:
             return result
 
     def get_model_preview(self, run_id: str) -> bytes | None:
-        from autospire.training.dashboard_publish import render_model_graph_bytes
+        from autospire.training.dashboard_publish import (
+            render_model_graph_bytes,
+            resolve_model_preview_inputs,
+        )
 
         with self._lock:
             discovered = self._discover()
@@ -104,42 +107,12 @@ class RunStore:
                 return reflected_path.read_bytes()
             except OSError:
                 pass
-        if model_cfg is None:
-            model_json = run_dir / "checkpoints" / "model.json"
-            if model_json.is_file():
-                try:
-                    loaded = json.loads(model_json.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        model_cfg = loaded
-                except (OSError, ValueError):
-                    model_cfg = None
-        if model_cfg is None:
+        resolved = resolve_model_preview_inputs(run_dir, model_cfg, config)
+        if resolved is None:
             return None
-        vocab_sizes: tuple[int, int] | None = None
-        ckpt_dir = run_dir / "checkpoints"
-        if ckpt_dir.is_dir():
-            rounds = sorted(
-                (p for p in ckpt_dir.iterdir() if p.is_dir() and p.name.startswith("round-")),
-                key=lambda p: int(p.name[6:]) if p.name[6:].isdigit() else -1,
-                reverse=True,
-            )
-            for rdir in rounds:
-                manifest_path = rdir / "checkpoint.json"
-                if manifest_path.is_file():
-                    try:
-                        from autospire.representation.preview import preview_vocabulary_sizes
-
-                        vocab_sizes = preview_vocabulary_sizes(rdir, include_critic=True)
-                        break
-                    except (OSError, ValueError):
-                        pass
-        if vocab_sizes is None:
-            ts = config.get("vocabulary_size")
-            mc = config.get("critic_move_count")
-            if type(ts) is int and ts >= 1 and type(mc) is int and mc >= 0:
-                vocab_sizes = (ts, mc)
+        resolved_cfg, vocab_sizes = resolved
         try:
-            return render_model_graph_bytes(model_cfg, run_id, vocabulary_sizes=vocab_sizes)
+            return render_model_graph_bytes(resolved_cfg, run_id, vocabulary_sizes=vocab_sizes)
         except ValueError:
             return None
 

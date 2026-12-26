@@ -18,7 +18,6 @@ from autospire.training._support import (
     memory_active,
     memory_alloc_retries,
     memory_device_total,
-    memory_device_used,
     sample_memory_peak,
 )
 from autospire.training.batching import MemoryCalibrator
@@ -33,6 +32,7 @@ from autospire.training.critic_credit import (
     state_value_torch,
 )
 from autospire.training.rloo_math import (
+    PreparedEpisode,
     RLOOError,
     RLOOOptions,
     TrainingLossRequest,
@@ -109,13 +109,17 @@ def _build_critic_report_host(
     blocks: Sequence[_Block],
     credit: _RoundCredit,
 ) -> tuple[NDArray[np.float32], NDArray[np.int64], float]:
-    critic_blocks = [block for block in blocks if block.episode.critic is not None]
+    critic_blocks = [
+        block for block in blocks
+        if isinstance(block.episode, PreparedEpisode) and block.episode.critic is not None
+    ]
     total_rows = sum(len(block.positions) for block in critic_blocks)
     mat_host = np.empty((total_rows, 18), dtype=np.float32)
     acts_host = np.empty(total_rows, dtype=np.int64)
     floor_scale = 0.15
     cursor = 0
     for block in critic_blocks:
+        assert isinstance(block.episode, PreparedEpisode)
         data = block.episode.critic
         assert data is not None
         ep_idx = block.episode.index
@@ -243,7 +247,10 @@ class _RoundCredit:
                 f"out of {q_np.size} ({len(q_np)} rows)"
             )
         q_f64 = np.asarray(q_np, dtype=np.float64)
-        critic_blocks = [block for block in blocks if block.episode.critic is not None]
+        critic_blocks = [
+            block for block in blocks
+            if isinstance(block.episode, PreparedEpisode) and block.episode.critic is not None
+        ]
         total_n = sum(len(block.episode.steps) for block in critic_blocks)
         if total_n == 0:
             self.round_stats = _empty_round_stats()
@@ -264,6 +271,7 @@ class _RoundCredit:
         offset = 0
         for block in critic_blocks:
             episode = block.episode
+            assert isinstance(episode, PreparedEpisode)
             data = episode.critic
             assert data is not None
             n = len(episode.steps)
@@ -431,7 +439,6 @@ def _frozen_credit(
                     calibrator.observe(
                         "critic", features, base_bytes=base, peak_bytes=sample_memory_peak(),
                         retries_delta=memory_alloc_retries() - retries, total_vram_bytes=total_vram,
-                        device_used_bytes=memory_device_used(),
                     )
                 if idx == 0 and on_phase_a_started is not None:
                     on_phase_a_started()

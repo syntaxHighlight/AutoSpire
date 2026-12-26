@@ -15,29 +15,32 @@ from autospire.engine.native_frame import (
     _ROLES,
     BorrowedFrame,
     BorrowedTrajectory,
-    FusedSettled,
     NativePairs,
-    NativeScene,
+    select_rows,
+    selected_row_columns,
+)
+from autospire.engine.training_vocabulary import SECTIONS
+from autospire.representation.recipe_steps import (
+    FusedSettled,
     action_routes,
-    compact_actions,
     decode_settled,
+    settle_step,
+)
+from autospire.representation.routes import compact_actions, route_columns
+from autospire.representation.scene_layout import (
+    NativeScene,
+    SceneLayout,
     materialize_encoding,
     materialize_layout_graph,
     native_layout,
-    route_columns,
     scene_encoding_from_native,
     scene_layout_from_native,
-    select_rows,
-    selected_row_columns,
-    settle_step,
 )
-from autospire.engine.training_vocabulary import SECTIONS
 
 if TYPE_CHECKING:
     from autospire.engine.training_vocabulary import InstalledVocabulary
     from autospire.recipes import DecisionRecipes, RecipeRowGroup
     from autospire.representation.recipe_steps import RecipeStep
-    from autospire.representation.scene_layout import SceneLayout
 
 __all__ = [
     "SECTIONS",
@@ -125,7 +128,7 @@ class Root:
     """Root or final boundary. Only a leased nonterminal root can be submitted."""
 
     __slots__ = (
-        "_decision", "_frame", "_opening", "_previous", "_revision", "_run", "_settled", "_trajectory",
+        "_decision", "_frame", "_opening", "_run", "_settled", "_trajectory",
         "attempt", "failure", "position", "retry_reason", "slot", "view",
     )
 
@@ -143,8 +146,6 @@ class Root:
         self._opening = py_opening
         self._settled = py_settled
         self._decision: DecisionRecipes | None = None
-        self._revision: str | None = None
-        self._previous: str | None = None
 
     def opening_scene(self, depth: int) -> SceneLayout | None:
         if self._opening is None or self._frame is None:
@@ -165,10 +166,8 @@ class Root:
             raise EngineError(self.failure)
         assert self._frame is not None
         if self._decision is None:
-            key = f"rollout:{self._run.number}:{self.slot}:{self.attempt}:"
-            self._revision = f"{key}{self.position}"
-            self._previous = f"{key}{self.position - 1}" if self.position else None
-            self._decision = self._frame.decision(self._revision, self._previous)
+            revision = f"rollout:{self._run.number}:{self.slot}:{self.attempt}:{self.position}"
+            self._decision = self._frame.decision(revision)
         return self._decision
 
     def trajectory(self, steps: Sequence[RecipeStep]) -> BorrowedTrajectory:

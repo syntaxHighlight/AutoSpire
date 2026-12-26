@@ -188,3 +188,51 @@ def test_greedy_sampling_picks_argmax_from_native_selection_actions() -> None:
         ordinals, logps = model.sample_roots_arrays((decision,), (key,), greedy=True)
         assert int(ordinals[0].item()) == expected_root
         assert float(logps[0].item()) == pytest.approx(float(decision.root_log_probs[expected_root].item()))
+
+
+def test_engine_options_from_config_requires_typed_engine_config() -> None:
+    from autospire.config import EngineConfig
+    from autospire.engine import EngineOptions
+
+    cfg = EngineConfig.from_json({
+        "fork": "vendor/spire-sim",
+        "character": "Ironclad",
+        "ascension": 2,
+        "decisionBudget": 1500,
+        "timeoutSeconds": 60,
+    })
+    opts = EngineOptions.from_config(cfg)
+    assert opts.character == "Ironclad" and opts.ascension == 2 and opts.timeout == 60
+    with pytest.raises(TypeError, match="Expected EngineConfig"):
+        EngineOptions.from_config(cfg.to_json())  # type: ignore[arg-type]
+
+
+def test_load_sampling_policy_validates_character_experts(
+    tmp_path: Path, installed_vocab: object,
+) -> None:
+    from autospire.config import CharacterExpertsConfig
+    from autospire.engine.training_vocabulary import InstalledVocabulary
+    from autospire.torch_model.recipe_runtime import sampling_policy
+    from autospire.training.checkpoint import save_checkpoint
+    from autospire.training.evaluate import load_sampling_policy
+
+    assert isinstance(installed_vocab, InstalledVocabulary)
+    model_cfg = ModelConfig(
+        16, 2, "A | B",
+        character_experts=CharacterExpertsConfig(
+            layers="A", shared_width=16, expert_width=16, characters=("Ironclad", "Silent"),
+        ),
+    )
+    saved = save_checkpoint(
+        tmp_path,
+        1,
+        model_configuration=model_cfg.to_json(),
+        vocabulary={"recipeVocabularyID": installed_vocab.vocabulary_id, "tableSize": installed_vocab.table_size},
+        weights=sampling_policy(installed_vocab.table_size, model_cfg, device="cpu").state_dict(),
+        optimizer_configuration={},
+        optimizer_state={},
+    )
+    loaded = load_sampling_policy(saved, installed_vocab, characters=("Ironclad",), device=None)
+    assert loaded.has_character_experts
+    with pytest.raises(ValueError, match="missing rollout characters: Defect"):
+        load_sampling_policy(saved, installed_vocab, characters=("Defect",), device=None)

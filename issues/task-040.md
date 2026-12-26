@@ -1,7 +1,7 @@
 ---
 id: task-040
 title: 清理无消费者旧路径、统一数据生产者语义与解耦模块环
-status: todo
+status: done
 category: enhancement
 triage: ready-for-agent
 depends_on: [task-032, task-035, task-039]
@@ -31,10 +31,10 @@ parent: code-quality-remediation
 
 ## 验收条件
 
-- [ ] 在用贪心批规划器具备完整行为验收测试（无遗漏、预算、单项超限、次序、冷却/退避），随后移除旧 DP `plan_batches`、`test_batch_planning_z3.py` 及对应 `pyproject.toml` 依赖组与锁文件条目。
-- [ ] 上述无消费者分支与重复解释路径均已移除，相关公开行为与保留边界（通用 CSR、跨帧配对、显存冷却、采样隔离）保持不变。
-- [ ] 静态 AST 导入分析确认除刻意保留延迟装载的 Triton 边界外，其余 4 组函数内导入环均已解除。
-- [ ] `ruff check`、`ty check`、Python CPU 全量单测与 `cargo test --release --frozen -p spire-native` 全绿。
+- [x] 在用贪心批规划器具备完整行为验收测试（无遗漏、预算、单项超限、次序、冷却/退避），随后移除旧 DP `plan_batches`、`test_batch_planning_z3.py` 及对应 `pyproject.toml` 依赖组与锁文件条目。
+- [x] 上述无消费者分支与重复解释路径均已移除，相关公开行为与保留边界（通用 CSR、跨帧配对、显存冷却、采样隔离）保持不变。
+- [x] 静态 AST 导入分析确认除刻意保留延迟装载的 Triton 边界外，其余 4 组函数内导入环均已解除。
+- [x] `ruff check`、`ty check`、Python CPU 全量单测与 `cargo test --release --frozen -p spire-native` 全绿。
 
 ## 验证入口
 

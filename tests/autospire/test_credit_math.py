@@ -9,6 +9,8 @@ import pytest
 from autospire.critic_inputs import CriticInputs
 from autospire.training.critic_credit import CriticCreditStep, extract_credit_step_arrays, policy_advantages_v2_numpy
 from autospire.training.rloo_math import (
+    AuxiliaryEpisode,
+    PreparedEpisode,
     RLOOError,
     RLOOOptions,
     Rollout,
@@ -57,13 +59,15 @@ def test_rloo_uses_peer_returns_and_terminal_y_for_the_critic() -> None:
     tie = (_run(0.4), _run(0.4))
     episodes, ties, decisions = prepare_episodes((group, tie), (), options, debug_validation=False)
     assert (ties, decisions) == (1, 10)
-    assert [e.advantage for e in episodes] == pytest.approx([-0.5, -0.05, 0.55, 0, 0])
-    assert episodes[1].critic is not None
-    assert episodes[1].critic.terminal_y == pytest.approx(0.5)
-    assert episodes[1].critic.mean_other_y == pytest.approx(0.55)
-    assert all(e.policy_signal and e.choices == (True, False, True) for e in episodes)
-    assert episodes[-1].critic is not None
-    assert episodes[-1].critic.terminal_y == pytest.approx(0.4)
+    qualified = [e for e in episodes if isinstance(e, PreparedEpisode)]
+    assert len(qualified) == 5
+    assert [e.advantage for e in qualified] == pytest.approx([-0.5, -0.05, 0.55, 0, 0])
+    assert qualified[1].critic is not None
+    assert qualified[1].critic.terminal_y == pytest.approx(0.5)
+    assert qualified[1].critic.mean_other_y == pytest.approx(0.55)
+    assert all(e.policy_signal and e.choices == (True, False, True) for e in qualified)
+    assert qualified[-1].critic is not None
+    assert qualified[-1].critic.terminal_y == pytest.approx(0.4)
 
 
 def test_tied_group_preserves_opposite_combat_signals_and_zero_noncombat_advantages() -> None:
@@ -72,6 +76,7 @@ def test_tied_group_preserves_opposite_combat_signals_and_zero_noncombat_advanta
     assert ties == 1
     raw = {}
     for episode, last_value in zip(episodes, (0.3, 0.5), strict=True):
+        assert isinstance(episode, PreparedEpisode)
         data = episode.critic
         assert data is not None
         arr = extract_credit_step_arrays(data.credit)
@@ -126,12 +131,15 @@ def test_zero_rloo_advantages_still_count_in_the_policy_denominators(entropy: fl
     auxiliary = ((_Step(True, (1.0,)),),)
     episodes, ties, decisions = prepare_episodes((group, tie), auxiliary, options, debug_validation=False)
     assert ties == 1 and decisions == 8
-    raw = {e.index: (e.advantage, 0.0, combat) for e, combat in zip(episodes[:-1], (-0.1, 0, 0.1, 0, 0), strict=True)}
+    assert isinstance(episodes[-1], AuxiliaryEpisode)
+    assert episodes[-1].covered == (True,)
+    qualified = [e for e in episodes[:-1] if isinstance(e, PreparedEpisode)]
+    assert len(qualified) == 5
+    raw = {e.index: (e.advantage, 0.0, combat) for e, combat in zip(qualified, (-0.1, 0, 0.1, 0, 0), strict=True)}
     advantages = build_policy_advantages(episodes, raw, options)
     assert advantages[0][0] == pytest.approx(-sqrt(5 / 2))
     assert advantages[2][2] == pytest.approx(sqrt(3 / 2))
     scales = compute_policy_scales(episodes, options)
     assert scales.combat_policy == pytest.approx(0.65 / 3)
     assert scales.between_policy == pytest.approx(0.35 / 5)
-    assert not any(episodes[-1].choices)
     assert all(advantages[i][0] == 0 for i in (1, 3, 4))

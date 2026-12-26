@@ -201,6 +201,34 @@ def test_short_strided_critic_column_skips_absent_queues_and_unknown_kinds(
     assert BorrowedFrame(raw_empty).critic("b").record_counts == (0, 0, 0, 0, 0)
 
 
+def test_borrowed_frame_columns_preserve_native_dtypes_and_readonly_views(
+    installed_vocab: InstalledVocabulary,
+) -> None:
+    ext = load_native_extension(FORK)
+    raw = ext.make_test_frame(
+        installed_vocab._raw,
+        sections=[],
+        offsets=[0, 1, 2],
+        indices=[23, 41],
+        coefficients=[1.5, -0.5],
+        edges=[(0, 1, 0, -1)],
+    )
+    frame = BorrowedFrame(raw)
+    assert frame.column(0).dtype == np.uint32
+    assert frame.column(1).dtype == np.uint32
+    assert frame.column(2).dtype == np.float32
+    assert frame.column(4, 4).dtype == np.int32
+    assert frame.column(4, 4).shape == (1, 4)
+    for col in (frame.column(0), frame.column(1), frame.column(2), frame.column(4, 4)):
+        assert not col.flags.writeable
+    with pytest.raises(TypeError):
+        frame.column(2, dtype=np.float32)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        frame.decision("r1", "r0")  # type: ignore[call-arg]
+    link = frame.continuity("r0", "r1")
+    assert (link.from_revision, link.to_revision) == ("r0", "r1")
+
+
 def test_trajectory_owner_and_batch_destruction_release_every_owner() -> None:
     rows = RecipeRows(1, np.array([0, 1], np.uint32), np.array([0], np.uint32), None)
     owner = _Owner()

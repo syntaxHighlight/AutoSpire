@@ -410,12 +410,6 @@ class RecipeActor:
         self._queue_requests((request,))
         return future
 
-    def finish(self, run_id: str) -> None:
-        del run_id
-
-    def release_slot(self, run_id: str) -> None:
-        del run_id
-
     def _metrics_locked(self) -> JSONObject:
         requests = sum(width * count for width, count in self._batches.items())
         native = self._native_driven
@@ -821,7 +815,7 @@ class RecipeActor:
             _reset_flag, py_frame, py_layout, _py_settled, _prev_action_ordinal,
         ) in raw_items:
             frame = BorrowedFrame(py_frame)
-            decision = frame.decision(f"native:{slot}:{visible_key}", previous=None)
+            decision = frame.decision(f"native:{slot}:{visible_key}")
             layout = scene_layout_from_native(frame, py_layout, scene_depth)
             prepared = self.model.prepare_decision(decision, layout=layout, character=character)
             self.model.scene_encoder.precompile(prepared.encoding)

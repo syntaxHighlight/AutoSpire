@@ -5,7 +5,7 @@ use sts2_core::{EventVar, RunAction};
 fn vars(pairs:&[(&str,EventVar)]) -> Value {
     json!(pairs.iter().map(|(name,v)|(*name,match v {EventVar::Int(i)=>json!(i),EventVar::Text(s)=>json!(s)})).collect::<Vec<_>>())
 }
-pub(super) fn for_game(campaign:&Campaign)->Value{
+pub(super) fn for_game(campaign:&Campaign, candidates:&[Candidate])->Value{
     let game=&campaign.game;
     let rs=&game.run_state;
     let mut inputs=json!({});
@@ -47,7 +47,7 @@ pub(super) fn for_game(campaign:&Campaign)->Value{
     if let Some(shop)=game.shop_inventory(){
         let relics=rs.active_relics();
         let mut entries=serde_json::Map::new();
-        for (i,cand) in campaign.candidates().iter().enumerate(){
+        for (i,cand) in candidates.iter().enumerate(){
             let (price,card)=match *cand{
                 Candidate::BuyRemoval=>(shop.removal_cost,None),
                 Candidate::Raw(RunAction::ShopBuyCard{idx})=>{
@@ -69,7 +69,7 @@ pub(super) fn for_game(campaign:&Campaign)->Value{
     }
     if let Some(ids)=sts2_content::events::dispatch::present(rs){
         let mut options=Vec::new();
-        for c in campaign.candidates(){
+        for &c in candidates{
             if let Candidate::Raw(RunAction::EventChoice{idx})=c{
                 if let Some(o)=ids.get(idx){
                     options.push(json!({"key":o.loc_key,"id":o.option_id,"label":o.label,"vars":vars(&o.vars),"title_vars":vars(&o.title_vars)}));

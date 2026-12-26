@@ -8,8 +8,6 @@ from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
-from autospire.json_types import JSONObject
-
 if TYPE_CHECKING:
     from autospire.config import EngineConfig
     from autospire.engine.training_vocabulary import InstalledVocabulary
@@ -35,7 +33,6 @@ class EngineOptions:
     character: str = "Ironclad"
     ascension: int | None = None
     timeout: float = 120
-    command_timing: bool = False
 
     def __post_init__(self) -> None:
         if not self.character.strip():
@@ -46,23 +43,16 @@ class EngineOptions:
             raise ValueError("engine timeout must be positive and finite")
 
     @classmethod
-    def from_config(cls, engine: EngineConfig | JSONObject, *, command_timing: bool = False) -> Self:
-        from autospire.config import EngineConfig, integer, real, string
+    def from_config(cls, engine: EngineConfig) -> Self:
+        from autospire.config import EngineConfig
 
-        if isinstance(engine, EngineConfig):
-            return cls(
-                fork=Path(engine.fork),
-                character=engine.character,
-                ascension=engine.ascension,
-                timeout=engine.timeout_seconds,
-                command_timing=command_timing,
-            )
+        if not isinstance(engine, EngineConfig):
+            raise TypeError(f"Expected EngineConfig, got {type(engine).__name__}")
         return cls(
-            fork=Path(string(engine, "fork")),
-            character=string(engine, "character"),
-            ascension=integer(engine, "ascension", minimum=0) if engine.get("ascension") is not None else None,
-            timeout=real(engine, "timeoutSeconds"),
-            command_timing=command_timing,
+            fork=Path(engine.fork),
+            character=engine.character,
+            ascension=engine.ascension,
+            timeout=engine.timeout_seconds,
         )
 
 

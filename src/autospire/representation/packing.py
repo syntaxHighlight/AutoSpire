@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 from itertools import accumulate
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -14,8 +14,8 @@ from numpy.typing import NDArray
 from autospire.config import DEFAULT_NONCOMBAT_MAP_DEPTH
 from autospire.critic_inputs import CriticInputs
 from autospire.engine import packing as native_batch
-from autospire.engine import rollout as native_routes
 from autospire.engine.native import load_native_extension
+from autospire.engine.native_frame import select_rows as native_select_rows
 from autospire.engine.training_vocabulary import SECTIONS
 from autospire.recipes import (
     BorrowedRecipeRows,
@@ -35,7 +35,15 @@ from .recipe_steps import (
     scene_recipe_rows,
     selected_rows,
 )
+from .recipe_steps import (
+    action_routes as native_action_routes,
+)
 from .scene_layout import SceneEncoding, SceneLayout, scene_layout
+
+if TYPE_CHECKING:
+    import torch
+
+    from kernels.torch_device import ColumnTransfer
 
 
 def scene_capacity(rows: int) -> int:
@@ -61,6 +69,26 @@ class PreparedRecipeBatch:
         offsets = self.offsets.astype(np.uint32) if self.offsets.dtype == np.int64 else self.offsets
         indices = self.indices.astype(np.uint32) if self.indices.dtype == np.int64 else self.indices
         return RecipeRows(self.row_count, cast(RecipeUnsignedColumn, offsets), cast(RecipeUnsignedColumn, indices), self.coefficients)
+
+
+class PreparedSlab(NamedTuple):
+    transfer: ColumnTransfer
+    recipes: PreparedRecipeBatch | None
+
+
+def pack_slab(
+    device: torch.device,
+    integers: Sequence[native_batch.Integer],
+    floats: Sequence[native_batch.Float] = (),
+    *,
+    rows: Sequence[RecipeRowGroup] | None = None,
+) -> PreparedSlab | None:
+    """Pack host slab via engine.packing and wrap packed CSR columns as PreparedRecipeBatch."""
+    slab = native_batch.pack(device, integers, floats, rows=rows)
+    if slab is None:
+        return None
+    batch = None if slab.recipes is None else PreparedRecipeBatch(*slab.recipes)
+    return PreparedSlab(slab.transfer, batch)
 
 
 def _combine_offsets(parts: Sequence[RecipeRows], row_count: int) -> RecipeUnsignedColumn:
@@ -150,7 +178,7 @@ def prepare_decision(
         raise RecipeError("Decision recipes do not contain legal action routes")
     scene = layout or scene_layout(decision, noncombat_map_depth=noncombat_map_depth)
     encoding = encoding or scene.actor_encoding()
-    actions = native_routes.action_routes(decision, operation_ids, role_ids, scene, encoding)
+    actions = native_action_routes(decision, operation_ids, role_ids, scene, encoding)
     if actions is None:
         raise RecipeError("prepare_decision requires native Rust action routes")
     rows = decision.entities if encoding.input_rows is None else None
@@ -161,7 +189,7 @@ def prepare_decision(
         if native is not None and native.frame is decision.native_frame and encoding is native.actor:
             rows = native.rows
         else:
-            rows = native_routes.select_rows(decision, encoding._input_arr)
+            rows = native_select_rows(decision, encoding._input_arr)
     if isinstance(rows, RecipeRows):
         entities = PreparedRecipeBatch((rows.row_count,), rows.indices, rows.offsets, rows.coefficients)
     else:

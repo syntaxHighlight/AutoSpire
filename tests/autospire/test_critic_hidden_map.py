@@ -45,9 +45,9 @@ def _check_plan(model: RecipePolicy, steps: tuple[RecipeStep, ...]) -> tuple[Cri
     private = tuple(inputs)
     episode = PreparedEpisode(
         0, steps, tuple(step.has_choice for step in steps), (False,) * len(steps),
-        (0.0,) * len(steps), 1.0, 1.0, True,
+        (0.0,) * len(steps), 1.0, True,
         CriticEpisodeData(
-            private, (), (False, False, False), (0.0, 0.0, 0.0), adaptive_value_weights(0.0, 0.0, 0.0), 0.0, 0.0,
+            private, (), (False, False, False), adaptive_value_weights(0.0, 0.0, 0.0), 0.0, 0.0,
         ),
     )
     shapes = round_work(model, [episode], model.training_memory(0, 0)).shapes

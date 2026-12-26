@@ -19,7 +19,7 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import torch
 
-from autospire.cli.bench import add_bench_arguments
+from autospire.cli.bench_args import add_bench_arguments
 from autospire.config import PROJECT_CONFIG, ModelConfig, TrainingConfig, integer, preset_paths, read_config
 from autospire.host_workers import host_workers
 from autospire.training import online as training_online

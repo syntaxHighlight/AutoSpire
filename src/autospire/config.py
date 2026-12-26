@@ -10,12 +10,9 @@ from fractions import Fraction
 from math import isfinite
 from pathlib import Path
 from re import Match, fullmatch, sub
-from typing import TYPE_CHECKING, Any, Literal, TypeGuard, cast
+from typing import Any, Literal, Self, TypeGuard, cast
 
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
-
-if TYPE_CHECKING:
-    from autospire.training.rloo_math import RLOOOptions
 
 type Precision = Literal["float32", "bfloat16"]
 type LearningRateSchedule = Literal["constant", "linear", "cosine"]
@@ -24,6 +21,13 @@ PROJECT_CONFIG = Path("configs/autospire.yaml")
 DEFAULT_MAX_GRAD_NORM = 1.2
 DEFAULT_CRITIC_MAX_GRAD_NORM = 1.5
 DEFAULT_CRITIC_TRUNK_GRAD_SCALE = 0.5
+DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE = 0.005
+DEFAULT_FLOOR_ANNEAL_THRESHOLD = 0.45
+DEFAULT_EFFICIENCY_PENALTY = 0.03
+DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD = 0.45
+DEFAULT_SCENE_ENCODER_EMA_DECAY = 0.98
+DEFAULT_ADVANTAGE_NORM_FLOOR = 0.02
+DEFAULT_PPO_CLIP_EPS = 0.2
 DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
 DEFAULT_ROLLOUT_BATCH_WAIT_MS = 2
 DEFAULT_ROLLOUT_BATCH_WORK_LIMIT = 65_536
@@ -729,6 +733,164 @@ _TRAINING_CONFIG_FIELDS = frozenset({
 })
 
 
+_ADAPTIVE_ENTROPY_CONFIG_KEYS = frozenset({"combatTarget", "betweenCombatTarget"})
+
+
+@dataclass(frozen=True, slots=True)
+class AdaptiveEntropyConfig:
+    combat_target: float = 0.42
+    between_combat_target: float = 0.35
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("combat_target", self.combat_target),
+            ("between_combat_target", self.between_combat_target),
+        ):
+            if not isfinite(value) or not (0.0 < value < 1.0):
+                raise ValueError(f"{name} must be in (0, 1)")
+
+    @classmethod
+    def from_json(cls, fields: JSONObject) -> Self:
+        unknown = sorted(set(fields) - _ADAPTIVE_ENTROPY_CONFIG_KEYS)
+        if unknown:
+            raise ValueError(f"Unknown adaptive entropy config keys: {', '.join(unknown)}")
+        defaults = cls()
+        return cls(
+            combat_target=(
+                real(fields, "combatTarget")
+                if "combatTarget" in fields
+                else defaults.combat_target
+            ),
+            between_combat_target=(
+                real(fields, "betweenCombatTarget")
+                if "betweenCombatTarget" in fields
+                else defaults.between_combat_target
+            ),
+        )
+
+    def to_json(self) -> JSONObject:
+        return {
+            "combatTarget": self.combat_target,
+            "betweenCombatTarget": self.between_combat_target,
+        }
+
+
+class RLOOError(ValueError):
+    """A trajectory, option, or model result fails the synchronous update contract."""
+
+
+@dataclass(frozen=True, slots=True)
+class RLOOOptions:
+    critic_lambda: float = 0.985
+    combat_lambda: float = 0.985
+    combat_policy_share: float = 0.65
+    max_grad_norm: float | None = DEFAULT_MAX_GRAD_NORM
+    critic_max_grad_norm: float = DEFAULT_CRITIC_MAX_GRAD_NORM
+    critic_trunk_grad_scale: float = DEFAULT_CRITIC_TRUNK_GRAD_SCALE
+    difference_grad_cap: float = 0.2
+    difference_min_cold_start_rounds: int | None = 128
+    difference_anneal_rounds: int = 256
+    adaptive_entropy: AdaptiveEntropyConfig | None = None
+    ppo_epochs: int = 1
+    target_kl: float | None = None
+    progress_betas: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
+    combat_entropy_weight: float = 0.0
+    between_combat_entropy_weight: float = 0.0
+    behavior_log_probability_tolerance: float = DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE
+    floor_anneal_threshold: float = DEFAULT_FLOOR_ANNEAL_THRESHOLD
+    scene_encoder_ema_decay: float = DEFAULT_SCENE_ENCODER_EMA_DECAY
+    difference_conflict_threshold: float = DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD
+    advantage_norm_floor: float | None = DEFAULT_ADVANTAGE_NORM_FLOOR
+    ppo_clip_eps: float = DEFAULT_PPO_CLIP_EPS
+    efficiency_penalty: float = DEFAULT_EFFICIENCY_PENALTY
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.scene_encoder_ema_decay < 1:
+            raise RLOOError("Scene encoder EMA decay must be in [0, 1)")
+        if any(not isfinite(value) or not 0 <= value <= _FLOAT32_MAX for value in (
+            self.behavior_log_probability_tolerance,
+            self.combat_entropy_weight, self.between_combat_entropy_weight,
+        )):
+            raise RLOOError("Invalid RLOO loss, entropy, or behavior tolerance")
+        if not isfinite(self.combat_policy_share) or not 0.0 <= self.combat_policy_share <= 1.0:
+            raise RLOOError("combatPolicyShare must be in [0, 1]")
+        if not 0 <= self.critic_lambda <= 1:
+            raise RLOOError("criticLambda must be in [0, 1]")
+        if not isfinite(self.floor_anneal_threshold) or not 0.0 <= self.floor_anneal_threshold <= 1.0:
+            raise RLOOError("floorAnnealThreshold must be in [0, 1]")
+        if not isfinite(self.difference_grad_cap) or not 0 <= self.difference_grad_cap <= _FLOAT32_MAX:
+            raise RLOOError("differenceGradCap must be finite and nonnegative")
+        if self.difference_min_cold_start_rounds is not None and (
+            type(self.difference_min_cold_start_rounds) is not int or self.difference_min_cold_start_rounds < 0
+        ):
+            raise RLOOError("differenceMinColdStartRounds must be a nonnegative integer")
+        if type(self.difference_anneal_rounds) is not int or self.difference_anneal_rounds < 1:
+            raise RLOOError("differenceAnnealRounds must be an integer >= 1")
+        if not isfinite(self.difference_conflict_threshold) or not 0.0 <= self.difference_conflict_threshold <= 1.0:
+            raise RLOOError("differenceConflictThreshold must be in [0, 1]")
+        if len(self.progress_betas) != 4 or any(
+            not isfinite(b) or not 0.0 <= b <= 1.0 for b in self.progress_betas
+        ):
+            raise RLOOError("progress_betas must be a 4-tuple of numbers in [0, 1]")
+        if not 0 <= self.combat_lambda <= 1:
+            raise RLOOError("combatLambda must be in [0, 1]")
+        if self.max_grad_norm is not None and (not isfinite(self.max_grad_norm) or self.max_grad_norm <= 0):
+            raise RLOOError("maxGradNorm must be positive and finite")
+        if not isfinite(self.critic_max_grad_norm) or self.critic_max_grad_norm <= 0:
+            raise RLOOError("criticMaxGradNorm must be positive and finite")
+        if not 0 <= self.critic_trunk_grad_scale <= _FLOAT32_MAX:
+            raise RLOOError("criticTrunkGradScale must be finite and nonnegative")
+        if self.advantage_norm_floor is not None and (
+            not isfinite(self.advantage_norm_floor) or self.advantage_norm_floor <= 0
+        ):
+            raise RLOOError("advantageNormFloor must be positive and finite")
+        if not isfinite(self.ppo_clip_eps) or self.ppo_clip_eps <= 0:
+            raise RLOOError("ppoClipEps must be positive and finite")
+        if type(self.ppo_epochs) is not int or self.ppo_epochs < 1:
+            raise RLOOError("ppoEpochs must be an integer >= 1")
+        if self.target_kl is not None and (not isfinite(self.target_kl) or self.target_kl <= 0):
+            raise RLOOError("targetKl must be positive and finite")
+        if not isfinite(self.efficiency_penalty) or not 0.0 <= self.efficiency_penalty <= 0.2:
+            raise RLOOError("efficiencyPenalty must be in [0, 0.2]")
+
+    @property
+    def difference_enabled(self) -> bool:
+        return self.difference_grad_cap > 0
+
+    @property
+    def entropy_enabled(self) -> bool:
+        return self.combat_entropy_weight > 0 or self.between_combat_entropy_weight > 0
+
+    @classmethod
+    def from_config(cls, fields: JSONObject) -> RLOOOptions:
+        raw_ae = fields.get("adaptiveEntropy")
+        adaptive_entropy = (
+            AdaptiveEntropyConfig.from_json(json_object(raw_ae, "adaptiveEntropy"))
+            if raw_ae is not None
+            else None
+        )
+        if "differenceMinColdStartRounds" not in fields:
+            min_cold_start: int | None = 128
+        elif fields["differenceMinColdStartRounds"] is None:
+            min_cold_start = None
+        else:
+            min_cold_start = integer(fields, "differenceMinColdStartRounds", minimum=0)
+        return cls(
+            critic_lambda=real(fields, "criticLambda", 0.985),
+            combat_lambda=real(fields, "combatLambda", 0.985),
+            combat_policy_share=real(fields, "combatPolicyShare", 0.65),
+            max_grad_norm=real(fields, "maxGradNorm", DEFAULT_MAX_GRAD_NORM),
+            critic_max_grad_norm=real(fields, "criticMaxGradNorm", DEFAULT_CRITIC_MAX_GRAD_NORM),
+            critic_trunk_grad_scale=real(fields, "criticTrunkGradScale", DEFAULT_CRITIC_TRUNK_GRAD_SCALE),
+            difference_grad_cap=real(fields, "differenceGradCap", 0.2),
+            difference_min_cold_start_rounds=min_cold_start,
+            difference_anneal_rounds=integer(fields, "differenceAnnealRounds", 256, minimum=1),
+            adaptive_entropy=adaptive_entropy,
+            ppo_epochs=integer(fields, "ppoEpochs", 1, minimum=1),
+            target_kl=real(fields, "targetKl") if fields.get("targetKl") is not None else None,
+        )
+
+
 def default_rollout_concurrency(groups_per_round: int, group_size: int) -> int:
     planned = groups_per_round * group_size
     return max(1, planned - min(64, planned // 4))
@@ -768,8 +930,6 @@ class TrainingConfig:
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> TrainingConfig:
-        from autospire.training.rloo_math import RLOOOptions
-
         unknown = sorted(set(fields) - _TRAINING_CONFIG_FIELDS)
         if unknown:
             raise ValueError(f"Unknown training fields: {', '.join(unknown)}")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from math import ceil
 from typing import Literal
@@ -23,38 +23,6 @@ class BatchCandidate:
     stop: int
     peak_bytes: int
     cost: int
-
-
-def plan_batches(
-    candidates: Sequence[Iterable[BatchCandidate]], budget_bytes: int,
-) -> tuple[BatchCandidate, ...] | None:
-    """Minimize total cost, then dispatches, then prefer longer earlier batches."""
-    size = len(candidates)
-    ranks: list[tuple[int, int, int] | None] = [None] * size + [(0, 0, 0)]
-    selected: list[BatchCandidate | None] = [None] * size
-
-    for start in range(size - 1, -1, -1):
-        best = None
-        for batch in candidates[start]:
-            suffix = ranks[batch.stop]
-            if batch.peak_bytes > budget_bytes or suffix is None:
-                continue
-            rank = (batch.cost + suffix[0], 1 + suffix[1], -batch.stop)
-            if best is None or rank < best:
-                best = rank
-                selected[start] = batch
-        ranks[start] = best
-
-    if ranks[0] is None:
-        return None
-    result = []
-    start = 0
-    while start < size:
-        batch = selected[start]
-        assert batch is not None
-        result.append(batch)
-        start = batch.stop
-    return tuple(result)
 
 
 def critic_feature_columns(columns: Column) -> tuple[Column, Column, Column]:
@@ -174,7 +142,7 @@ class MemoryCalibrator:
 
     def observe(
         self, stage: StageName, features: Sequence[float], *, base_bytes: int, peak_bytes: int,
-        retries_delta: int = 0, total_vram_bytes: int = 0, device_used_bytes: int = 0,
+        retries_delta: int = 0, total_vram_bytes: int = 0,
         update_weights: bool = True,
     ) -> None:
         if update_weights:
@@ -248,10 +216,6 @@ class RecipeTrainingMemory:
         weights = (self.calibrator.actor.weights() if self.calibrator is not None
                    else self.actor_prior() + self.critic_prior())
         return _workspace(weights, joint_feature_columns(columns))
-
-    def singleton_peaks(self, shapes: Column) -> Column:
-        workspace = np.maximum(self._joint_workspace(shapes), self.critic_workspace(shapes))
-        return self.step_base + np.ceil(workspace).astype(np.int64)
 
     def critic_workspace(self, columns: Column) -> NDArray[np.float64]:
         weights = self.calibrator.critic.weights() if self.calibrator is not None else self.critic_prior()

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from autospire.engine.packing import IndexColumn
+from autospire.engine.native_frame import _OPERATIONS, _ROLES, BorrowedFrame, selected_row_columns
 from autospire.recipes import (
     DecisionRecipes,
     RecipeAction,
@@ -22,10 +22,45 @@ from autospire.recipes import (
 )
 
 from .planning import PlanningCounts
-from .scene_layout import SceneEncoding, SceneLayout, scene_layout
+from .routes import ActionRoutes, OperandRoutes, compact_actions, route_columns
+from .scene_layout import (
+    SceneEncoding,
+    SceneLayout,
+    scene_encoding_from_native,
+    scene_layout,
+    scene_layout_from_native,
+)
 
 if TYPE_CHECKING:
     from .packing import PreparedRecipeBatch
+
+__all__ = [
+    "ActionRoutes",
+    "FusedSettled",
+    "ObservedSectionRows",
+    "OperandRoutes",
+    "PreparedRecipeDecision",
+    "RecipeStep",
+    "RecipeTargets",
+    "action_routes",
+    "compact_actions",
+    "decode_settled",
+    "forced_recipe_action",
+    "route_columns",
+    "scene_recipe_rows",
+    "selected_rows",
+    "settle_step",
+]
+
+type FusedSettled = tuple[
+    SceneLayout,
+    SceneEncoding | None,
+    RecipeRowGroup | None,
+    NDArray[np.int32],
+    NDArray[np.int32],
+    NDArray[np.int32],
+    PlanningCounts[int],
+]
 
 
 def forced_recipe_action(decision: DecisionRecipes) -> int | None:
@@ -66,6 +101,105 @@ def scene_recipe_rows(group: RecipeRowGroup, layout: SceneEncoding) -> RecipeRow
     return group if layout.input_rows is None else selected_rows(group, layout.input_rows)
 
 
+def action_routes(
+    decision: DecisionRecipes,
+    operation_ids: Mapping[str, int],
+    role_ids: Mapping[str, int],
+    scene: SceneLayout | None = None,
+    encoding: SceneEncoding | None = None,
+    *,
+    ordinal: int | None = None,
+) -> ActionRoutes | None:
+    frame = decision.native_frame
+    if (
+        frame is None
+        or (operation_ids is not _OPERATIONS and operation_ids != _OPERATIONS)
+        or (role_ids is not _ROLES and role_ids != _ROLES)
+    ):
+        return None
+    if ordinal is None:
+        if scene is None or (native := scene._native) is None or native.frame is not frame or encoding is not native.actor:
+            return None
+        return native.actions
+    if ordinal < 0:
+        raise RecipeError("Invalid settled action ordinal")
+    try:
+        raw_routes = frame._raw.action_routes(_OPERATIONS["travel"], _ROLES["row"], _ROLES["col"], ordinal)
+    except ValueError as exc:
+        raise RecipeError(str(exc)) from exc
+    return route_columns(raw_routes)
+
+
+def _wrap_settled(
+    settled: Any,
+    after_frame: BorrowedFrame,
+    after_entities: RecipeRowGroup,
+    depth: int,
+) -> FusedSettled:
+    (
+        after_py_layout,
+        vis_before,
+        vis_target,
+        vis_removed,
+        target_out,
+        planning_record,
+    ) = settled
+    after_scene = scene_layout_from_native(after_frame, after_py_layout, depth)
+
+    target_encoding: SceneEncoding | None = None
+    target_recipes: RecipeRowGroup | None = None
+    if target_out is not None:
+        target_py_enc, target_csr = target_out
+        target_encoding = scene_encoding_from_native(target_py_enc)
+        if target_csr is None:
+            target_recipes = after_entities
+        else:
+            target_recipes = selected_row_columns(target_csr[0], target_csr[1])
+
+    return (
+        after_scene,
+        target_encoding,
+        target_recipes,
+        vis_before,
+        vis_target,
+        vis_removed,
+        PlanningCounts(*planning_record),
+    )
+
+
+def settle_step(
+    step: RecipeStep,
+    scene: SceneLayout,
+) -> FusedSettled | None:
+    """Fuse after_scene, visible filtering, target_encoding/recipes, and planning in one PyO3 call."""
+    before_frame = step.decision.native_frame
+    after_frame = step.after.native_frame
+    native_scene = scene._native
+    if before_frame is None or after_frame is None or native_scene is None:
+        return None
+    try:
+        settled = before_frame._raw.settle_step(
+            after_frame._raw, native_scene._raw, scene.noncombat_map_depth, step.command_ordinal,
+        )
+    except ValueError as exc:
+        raise RecipeError(str(exc)) from exc
+    return _wrap_settled(settled, after_frame, step.after.entities, scene.noncombat_map_depth)
+
+
+def decode_settled(
+    settled_obj: Any,
+    before_frame: BorrowedFrame,
+    after_frame: BorrowedFrame,
+    after_entities: RecipeRowGroup,
+    depth: int,
+) -> FusedSettled:
+    try:
+        decoded = settled_obj.decode(before_frame._raw, after_frame._raw)
+    except ValueError as exc:
+        raise RecipeError(str(exc)) from exc
+    return _wrap_settled(decoded, after_frame, after_entities, depth)
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class RecipeTargets:
     before_rows: NDArray[np.int32] | NDArray[np.uint32] | Sequence[int]
@@ -86,24 +220,6 @@ class RecipeTargets:
 
     def __len__(self) -> int:
         return len(self.before_rows) + len(self.removed_rows)
-
-
-@dataclass(frozen=True, slots=True)
-class OperandRoutes:
-    owners: IndexColumn
-    roles: IndexColumn
-    values: IndexColumn
-
-
-@dataclass(frozen=True, slots=True)
-class ActionRoutes:
-    operations: IndexColumn
-    row: OperandRoutes
-    scalar: OperandRoutes
-    position: OperandRoutes = OperandRoutes((), (), ())
-    preview: OperandRoutes = OperandRoutes((), (), ())
-    packed: NDArray[np.int64] | None = field(default=None, repr=False, compare=False)
-    _native: Any = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -165,9 +281,7 @@ class RecipeStep:
             raise RecipeError("RecipeStep requires native Rust fused settlement")
         fused = self._fused
         if fused is None:
-            from autospire.engine.rollout import settle_step as native_settle_step
-
-            fused = native_settle_step(self, scene)
+            fused = settle_step(self, scene)
         if fused is None:
             raise RecipeError("RecipeStep requires native Rust fused settlement")
         (

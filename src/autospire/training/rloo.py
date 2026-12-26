@@ -29,6 +29,9 @@ from autospire.training.rloo_credit import (
     _RoundCredit,
 )
 from autospire.training.rloo_math import (
+    PlannedEpisode as _PlannedEpisode,
+)
+from autospire.training.rloo_math import (
     PreparedEpisode as _Episode,
 )
 from autospire.training.rloo_math import (
@@ -74,7 +77,7 @@ __all__ = [
 
 
 def _compute_update(
-    model: RecipePolicy, episodes: Sequence[_Episode[RecipeStep]], *, groups: Sequence[Sequence[Rollout[RecipeStep]]],
+    model: RecipePolicy, episodes: Sequence[_PlannedEpisode[RecipeStep]], *, groups: Sequence[Sequence[Rollout[RecipeStep]]],
     tied_groups: int, policy_decisions: int, options: RLOOOptions, debug_validation: bool,
     memory_plan: _RecipeMemoryPlan, device: torch.device, visible_round: VisibleRound | None = None,
     calibrator: MemoryCalibrator | None = None, off_policy: bool = False,
@@ -326,7 +329,7 @@ def prepare_round_work(
     *,
     debug_validation: bool,
     memory: RecipeTrainingMemory,
-) -> tuple[list[_Episode[RecipeStep]], int, int, _RoundWork]:
+) -> tuple[list[_PlannedEpisode[RecipeStep]], int, int, _RoundWork]:
     """Pure-CPU episode preparation and shape matrix construction for cross-round overlap."""
     episodes, tied_groups, policy_decisions = _prepare(
         groups, auxiliary, options, debug_validation=debug_validation,

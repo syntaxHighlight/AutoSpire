@@ -10,30 +10,58 @@ from typing import NamedTuple, Protocol
 import torch
 
 from autospire.config import (
-    DEFAULT_CRITIC_MAX_GRAD_NORM,
-    DEFAULT_CRITIC_TRUNK_GRAD_SCALE,
-    DEFAULT_MAX_GRAD_NORM,
-    integer,
-    real,
+    DEFAULT_ADVANTAGE_NORM_FLOOR,
+    DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE,
+    DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD,
+    DEFAULT_EFFICIENCY_PENALTY,
+    DEFAULT_FLOOR_ANNEAL_THRESHOLD,
+    DEFAULT_PPO_CLIP_EPS,
+    DEFAULT_SCENE_ENCODER_EMA_DECAY,
+    RLOOError,
+    RLOOOptions,
 )
 from autospire.critic_inputs import CriticInputs
-from autospire.json_types import JSONObject, json_object
-from autospire.training.adaptive_entropy import AdaptiveEntropyConfig
+from autospire.json_types import JSONObject
 from autospire.training.critic_credit import (
     CriticCreditStep,
     ValueWeights,
     adaptive_value_weights,
 )
 
+__all__ = [
+    "DEFAULT_ADVANTAGE_NORM_FLOOR",
+    "DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE",
+    "DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD",
+    "DEFAULT_EFFICIENCY_PENALTY",
+    "DEFAULT_FLOOR_ANNEAL_THRESHOLD",
+    "DEFAULT_PPO_CLIP_EPS",
+    "DEFAULT_SCENE_ENCODER_EMA_DECAY",
+    "AuxiliaryEpisode",
+    "CriticEpisodeData",
+    "PlannedEpisode",
+    "PolicyScales",
+    "PreparedEpisode",
+    "RLOOBehaviorAuditError",
+    "RLOOError",
+    "RLOOMetrics",
+    "RLOOOptions",
+    "RLOOStep",
+    "Rollout",
+    "TrainingBatchLosses",
+    "TrainingLossRequest",
+    "build_policy_advantages",
+    "checked_objective",
+    "compute_policy_scales",
+    "explained_variance_from_moments",
+    "group_advantages",
+    "has_difference_targets",
+    "prepare_episodes",
+    "valid_behavior_logs",
+]
+
 _FLOAT32_MAX = torch.finfo(torch.float32).max
 _EXPLAINED_VARIANCE_MIN_TARGET_VARIANCE = 1e-24
-DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE = 0.005
-DEFAULT_FLOOR_ANNEAL_THRESHOLD = 0.45
-DEFAULT_EFFICIENCY_PENALTY = 0.03
-DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD = 0.45
-DEFAULT_SCENE_ENCODER_EMA_DECAY = 0.98
-DEFAULT_ADVANTAGE_NORM_FLOOR = 0.02
-DEFAULT_PPO_CLIP_EPS = 0.2
+_DEFAULT_VALUE_WEIGHTS = adaptive_value_weights(0.0, 0.0, 0.0)
 type TrainingLossRequest[Step] = tuple[Sequence[Step], tuple[int, ...], tuple[bool, ...], bool]
 
 
@@ -45,10 +73,6 @@ class TrainingBatchLosses[Array](NamedTuple):
     entropies: Array
     critic_logits: Array | None = None
     choice_counts: Array | None = None
-
-
-class RLOOError(ValueError):
-    """A trajectory or model result fails the synchronous update contract."""
 
 
 class RLOOBehaviorAuditError(RLOOError):
@@ -80,130 +104,16 @@ class RLOOStep(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class RLOOOptions:
-    critic_lambda: float = 0.985
-    combat_lambda: float = 0.985
-    combat_policy_share: float = 0.65
-    max_grad_norm: float | None = DEFAULT_MAX_GRAD_NORM
-    critic_max_grad_norm: float = DEFAULT_CRITIC_MAX_GRAD_NORM
-    critic_trunk_grad_scale: float = DEFAULT_CRITIC_TRUNK_GRAD_SCALE
-    difference_grad_cap: float = 0.2
-    difference_min_cold_start_rounds: int | None = 128
-    difference_anneal_rounds: int = 256
-    adaptive_entropy: AdaptiveEntropyConfig | None = None
-    ppo_epochs: int = 1
-    target_kl: float | None = None
-    progress_betas: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
-    combat_entropy_weight: float = 0.0
-    between_combat_entropy_weight: float = 0.0
-    behavior_log_probability_tolerance: float = DEFAULT_BEHAVIOR_LOG_PROBABILITY_TOLERANCE
-    floor_anneal_threshold: float = DEFAULT_FLOOR_ANNEAL_THRESHOLD
-    scene_encoder_ema_decay: float = DEFAULT_SCENE_ENCODER_EMA_DECAY
-    difference_conflict_threshold: float = DEFAULT_DIFFERENCE_CONFLICT_THRESHOLD
-    advantage_norm_floor: float | None = DEFAULT_ADVANTAGE_NORM_FLOOR
-    ppo_clip_eps: float = DEFAULT_PPO_CLIP_EPS
-    efficiency_penalty: float = DEFAULT_EFFICIENCY_PENALTY
-
-    def __post_init__(self) -> None:
-        if not 0 <= self.scene_encoder_ema_decay < 1:
-            raise RLOOError("Scene encoder EMA decay must be in [0, 1)")
-        if any(not isfinite(value) or not 0 <= value <= _FLOAT32_MAX for value in (
-            self.behavior_log_probability_tolerance,
-            self.combat_entropy_weight, self.between_combat_entropy_weight,
-        )):
-            raise RLOOError("Invalid RLOO loss, entropy, or behavior tolerance")
-        if not isfinite(self.combat_policy_share) or not 0.0 <= self.combat_policy_share <= 1.0:
-            raise RLOOError("combatPolicyShare must be in [0, 1]")
-        if not 0 <= self.critic_lambda <= 1:
-            raise RLOOError("criticLambda must be in [0, 1]")
-        if not isfinite(self.floor_anneal_threshold) or not 0.0 <= self.floor_anneal_threshold <= 1.0:
-            raise RLOOError("floorAnnealThreshold must be in [0, 1]")
-        if not isfinite(self.difference_grad_cap) or not 0 <= self.difference_grad_cap <= _FLOAT32_MAX:
-            raise RLOOError("differenceGradCap must be finite and nonnegative")
-        if self.difference_min_cold_start_rounds is not None and (
-            type(self.difference_min_cold_start_rounds) is not int or self.difference_min_cold_start_rounds < 0
-        ):
-            raise RLOOError("differenceMinColdStartRounds must be a nonnegative integer")
-        if type(self.difference_anneal_rounds) is not int or self.difference_anneal_rounds < 1:
-            raise RLOOError("differenceAnnealRounds must be an integer >= 1")
-        if not isfinite(self.difference_conflict_threshold) or not 0.0 <= self.difference_conflict_threshold <= 1.0:
-            raise RLOOError("differenceConflictThreshold must be in [0, 1]")
-        if len(self.progress_betas) != 4 or any(
-            not isfinite(b) or not 0.0 <= b <= 1.0 for b in self.progress_betas
-        ):
-            raise RLOOError("progress_betas must be a 4-tuple of numbers in [0, 1]")
-        if not 0 <= self.combat_lambda <= 1:
-            raise RLOOError("combatLambda must be in [0, 1]")
-        if self.max_grad_norm is not None and (not isfinite(self.max_grad_norm) or self.max_grad_norm <= 0):
-            raise RLOOError("maxGradNorm must be positive and finite")
-        if not isfinite(self.critic_max_grad_norm) or self.critic_max_grad_norm <= 0:
-            raise RLOOError("criticMaxGradNorm must be positive and finite")
-        if not 0 <= self.critic_trunk_grad_scale <= _FLOAT32_MAX:
-            raise RLOOError("criticTrunkGradScale must be finite and nonnegative")
-        if self.advantage_norm_floor is not None and (
-            not isfinite(self.advantage_norm_floor) or self.advantage_norm_floor <= 0
-        ):
-            raise RLOOError("advantageNormFloor must be positive and finite")
-        if not isfinite(self.ppo_clip_eps) or self.ppo_clip_eps <= 0:
-            raise RLOOError("ppoClipEps must be positive and finite")
-        if type(self.ppo_epochs) is not int or self.ppo_epochs < 1:
-            raise RLOOError("ppoEpochs must be an integer >= 1")
-        if self.target_kl is not None and (not isfinite(self.target_kl) or self.target_kl <= 0):
-            raise RLOOError("targetKl must be positive and finite")
-        if not isfinite(self.efficiency_penalty) or not 0.0 <= self.efficiency_penalty <= 0.2:
-            raise RLOOError("efficiencyPenalty must be in [0, 0.2]")
-
-    @property
-    def difference_enabled(self) -> bool:
-        return self.difference_grad_cap > 0
-
-    @property
-    def entropy_enabled(self) -> bool:
-        return self.combat_entropy_weight > 0 or self.between_combat_entropy_weight > 0
-
-    @classmethod
-    def from_config(cls, fields: JSONObject) -> RLOOOptions:
-        raw_ae = fields.get("adaptiveEntropy")
-        adaptive_entropy = (
-            AdaptiveEntropyConfig.from_json(json_object(raw_ae, "adaptiveEntropy"))
-            if raw_ae is not None
-            else None
-        )
-        if "differenceMinColdStartRounds" not in fields:
-            min_cold_start: int | None = 128
-        elif fields["differenceMinColdStartRounds"] is None:
-            min_cold_start = None
-        else:
-            min_cold_start = integer(fields, "differenceMinColdStartRounds", minimum=0)
-        return cls(
-            critic_lambda=real(fields, "criticLambda", 0.985),
-            combat_lambda=real(fields, "combatLambda", 0.985),
-            combat_policy_share=real(fields, "combatPolicyShare", 0.65),
-            max_grad_norm=real(fields, "maxGradNorm", DEFAULT_MAX_GRAD_NORM),
-            critic_max_grad_norm=real(fields, "criticMaxGradNorm", DEFAULT_CRITIC_MAX_GRAD_NORM),
-            critic_trunk_grad_scale=real(fields, "criticTrunkGradScale", DEFAULT_CRITIC_TRUNK_GRAD_SCALE),
-            difference_grad_cap=real(fields, "differenceGradCap", 0.2),
-            difference_min_cold_start_rounds=min_cold_start,
-            difference_anneal_rounds=integer(fields, "differenceAnnealRounds", 256, minimum=1),
-            adaptive_entropy=adaptive_entropy,
-            ppo_epochs=integer(fields, "ppoEpochs", 1, minimum=1),
-            target_kl=real(fields, "targetKl") if fields.get("targetKl") is not None else None,
-        )
-
-
-@dataclass(frozen=True, slots=True)
 class Rollout[Step: RLOOStep]:
-    """One complete run with its observed terminal return."""
+    """One qualified complete run with its observed terminal return and critic facts."""
 
     steps: Sequence[Step]
     reward: float
     behavior_log_probabilities: Sequence[float]
     critic_inputs: Sequence[CriticInputs | None] | None = None
     critic_credit: Sequence[CriticCreditStep] | None = None
-    boss_cleared: tuple[bool, bool, bool] | None = None
-    final_floor_fractions: tuple[float, float, float] | None = None
-    value_weights: ValueWeights | None = None
-    victory: bool = False
+    boss_cleared: tuple[bool, bool, bool] = (False, False, False)
+    value_weights: ValueWeights = _DEFAULT_VALUE_WEIGHTS
     character: str | None = None
 
 
@@ -366,7 +276,6 @@ class CriticEpisodeData:
     inputs: tuple[CriticInputs, ...]
     credit: Sequence[CriticCreditStep]
     boss_cleared: tuple[bool, bool, bool]
-    final_floor_fractions: tuple[float, float, float]
     value_weights: ValueWeights
     terminal_y: float
     mean_other_y: float
@@ -374,19 +283,32 @@ class CriticEpisodeData:
 
 @dataclass(frozen=True, slots=True)
 class PreparedEpisode[Step: RLOOStep]:
+    """Qualified rollout contributing policy, critic, and optional successor targets."""
+
     index: int
     steps: Sequence[Step]
     choices: tuple[bool, ...]
     covered: tuple[bool, ...]
     behavior_logs: Sequence[float]
     advantage: float
-    policy_scale: float
     policy_signal: bool
     critic: CriticEpisodeData | None = None
     # Only qualified decisions enter the batch statistics, even when zero credit
-    # lets the Actor skip a forward. Auxiliary-only episodes have no such decisions.
+    # lets the Actor skip a forward.
     normalization_choices: tuple[bool, ...] = ()
     character: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AuxiliaryEpisode[Step: RLOOStep]:
+    """Non-qualified trajectory contributing only successor supervision."""
+
+    index: int
+    steps: Sequence[Step]
+    covered: tuple[bool, ...]
+
+
+type PlannedEpisode[Step: RLOOStep] = PreparedEpisode[Step] | AuxiliaryEpisode[Step]
 
 
 @dataclass(frozen=True, slots=True)
@@ -412,16 +334,14 @@ def has_difference_targets(step: RLOOStep) -> bool:
 def prepare_episodes[Step: RLOOStep](
     groups: Sequence[Sequence[Rollout[Step]]], auxiliary: Sequence[Sequence[Step]], options: RLOOOptions,
     *, debug_validation: bool,
-) -> tuple[list[PreparedEpisode[Step]], int, int]:
-    episodes: list[PreparedEpisode[Step]] = []
+) -> tuple[list[PlannedEpisode[Step]], int, int]:
+    episodes: list[PlannedEpisode[Step]] = []
     tied_groups = 0
     policy_decisions = 0
-    group_count = len(groups)
     use_difference = options.difference_enabled
     for group in groups:
         advantages = group_advantages([run.reward for run in group])
         tied_groups += not any(advantages)
-        scale = 1 / (group_count * len(group))
         for run, advantage in zip(group, advantages, strict=True):
             fast_choices = getattr(run.steps, "has_choice_tuple", None)
             choices = fast_choices if fast_choices is not None else tuple(step.has_choice for step in run.steps)
@@ -434,28 +354,13 @@ def prepare_episodes[Step: RLOOStep](
                 inputs = tuple(value for value in run.critic_inputs if value is not None)
                 if len(inputs) != len(run.steps) or len(run.critic_inputs) != len(inputs) or len(run.critic_credit) != len(inputs):
                     raise RLOOError("Critic rollout data must match every settled step")
-                boss_cleared = (
-                    run.boss_cleared if run.boss_cleared is not None
-                    else (False, False, bool(run.victory))
-                )
-                final_floors = (
-                    run.final_floor_fractions if run.final_floor_fractions is not None
-                    else (0.0, 0.0, 1.0 if run.victory else 0.0)
-                )
-                weights = (
-                    run.value_weights if run.value_weights is not None
-                    else adaptive_value_weights(
-                        0.0, 0.0, 0.0, floor_anneal_threshold=options.floor_anneal_threshold,
-                    )
-                )
                 terminal_y = float(run.reward)
                 mean_other_y = terminal_y - advantage
                 critic = CriticEpisodeData(
                     inputs=inputs,
                     credit=run.critic_credit,
-                    boss_cleared=boss_cleared,
-                    final_floor_fractions=final_floors,
-                    value_weights=weights,
+                    boss_cleared=run.boss_cleared,
+                    value_weights=run.value_weights,
                     terminal_y=terminal_y,
                     mean_other_y=mean_other_y,
                 )
@@ -478,25 +383,23 @@ def prepare_episodes[Step: RLOOStep](
             episodes.append(PreparedEpisode(
                 len(episodes), run.steps, actor_choices,
                 covered,
-                run.behavior_log_probabilities, advantage, scale, policy_signal, critic,
+                run.behavior_log_probabilities, advantage, policy_signal, critic,
                 normalization_choices=choices, character=run.character,
             ))
     if use_difference:
         for steps in auxiliary:
-            episodes.append(PreparedEpisode(
-                len(episodes), steps, (False,) * len(steps),
-                tuple(has_difference_targets(step) for step in steps),
-                (), 0.0, 0.0, False,
+            episodes.append(AuxiliaryEpisode(
+                len(episodes), steps, tuple(has_difference_targets(step) for step in steps),
             ))
     return episodes, tied_groups, policy_decisions
 
 
 def build_policy_advantages[Step: RLOOStep](
-    episodes: Sequence[PreparedEpisode[Step]], raw_advantages: Mapping[int, tuple[float, ...]], options: RLOOOptions,
+    episodes: Sequence[PlannedEpisode[Step]], raw_advantages: Mapping[int, tuple[float, ...]], options: RLOOOptions,
 ) -> dict[int, tuple[float, ...]]:
     base: dict[int, tuple[float, ...]] = {}
     for episode in episodes:
-        if not episode.policy_signal:
+        if isinstance(episode, AuxiliaryEpisode) or not episode.policy_signal:
             continue
         if episode.critic is not None:
             advantages = raw_advantages.get(episode.index)
@@ -512,6 +415,8 @@ def build_policy_advantages[Step: RLOOStep](
     combat_sq_by_char: dict[str, list[float]] = {}
     between_sq_by_char: dict[str, list[float]] = {}
     for episode in episodes:
+        if isinstance(episode, AuxiliaryEpisode):
+            continue
         char = episode.character or "*"
         advs = base.get(episode.index)
         for pos, chosen in enumerate(episode.normalization_choices):
@@ -533,7 +438,7 @@ def build_policy_advantages[Step: RLOOStep](
 
     scaled: dict[int, tuple[float, ...]] = {}
     for episode in episodes:
-        if episode.index not in base:
+        if isinstance(episode, AuxiliaryEpisode) or episode.index not in base:
             continue
         char = episode.character or "*"
         c_scale = combat_scales.get(char, 1.0)
@@ -550,10 +455,12 @@ def build_policy_advantages[Step: RLOOStep](
 
 
 def compute_policy_scales[Step: RLOOStep](
-    episodes: Sequence[PreparedEpisode[Step]], options: RLOOOptions,
+    episodes: Sequence[PlannedEpisode[Step]], options: RLOOOptions,
 ) -> PolicyScales:
     combat_choices = between_choices = 0
     for episode in episodes:
+        if isinstance(episode, AuxiliaryEpisode):
+            continue
         for pos, chosen in enumerate(episode.normalization_choices):
             if not chosen:
                 continue

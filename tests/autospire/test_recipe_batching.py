@@ -12,7 +12,7 @@ from autospire.representation.packing import scene_capacity
 from autospire.representation.planning import PlanningCounts, RecipeDecisionWork, decision_columns, work_columns
 from autospire.representation.recipe_steps import RecipeStep, RecipeTargets
 from autospire.representation.scene_schema import OPERATIONS, ROLES
-from autospire.training.batching import BatchCandidate, MemoryCalibrator, OnlineStageModel, RecipeTrainingMemory, plan_batches
+from autospire.training.batching import BatchCandidate, MemoryCalibrator, OnlineStageModel, RecipeTrainingMemory
 from autospire.training.critic_credit import adaptive_value_weights
 
 _DEFAULT_WEIGHTS = adaptive_value_weights(0.0, 0.0, 0.0)
@@ -59,16 +59,68 @@ def test_memory_calibrator_brakes_on_alloc_retries_and_high_vram_water() -> None
     assert cal.alloc_retries == 1 and cal.pressure_events == 2
     assert cal.critic.margin > before
 
-    # Physical VRAM used (> 90% total VRAM) from expandable_segments reserved pool must NOT
-    # trigger the brake when active peak_bytes is well below 90%.
-    before_phys = cal.actor.margin
+    # Active peak below 90% total VRAM does not trigger the pressure brake.
+    before_clean = cal.actor.margin
     cal.observe(
         "actor", (1000.0, 1000.0, 0.0),
         base_bytes=40 << 20, peak_bytes=70 << 20, retries_delta=0,
-        total_vram_bytes=100 << 20, device_used_bytes=92 << 20,
+        total_vram_bytes=100 << 20,
     )
     assert cal.alloc_retries == 1 and cal.pressure_events == 2
-    assert cal.actor.margin <= before_phys
+    assert cal.actor.margin <= before_clean
+
+
+def test_memory_calibrator_cooldown_and_backoff_tighten_greedy_splits() -> None:
+    memory = RecipeTrainingMemory(
+        active_bytes=10 << 20, gradient_bytes=5 << 20, width=64, heads=4,
+        scene_layers=2, scene_hidden=128, scene_compute_bytes=2,
+        successor_layers=1, critic_layers=2, critic_feed_forward=128, triton_attention=True,
+    )
+    cal = memory.make_calibrator()
+    calibrated = replace(memory, calibrator=cal)
+    # Warm up past the 32-observation threshold so normal sampling drops to every 8th batch.
+    # Features must exceed the 16 MiB minimum observation signal to register.
+    actor_features = (5000.0, 1000.0, 0.0, 0.0, 5000.0, 100.0, 0.0)
+    prior_bytes = cal.actor.predict_bytes(actor_features)
+    for _ in range(32):
+        cal.observe("actor", actor_features, base_bytes=0, peak_bytes=prior_bytes)
+    assert cal.actor.observations == 32
+    assert [cal.should_sample("actor") for _ in range(8)] == [False] * 7 + [True]
+
+    seq = tuple(
+        RecipeDecisionWork(
+            64, 64 * 64, root_score_bytes=2048, critic_tokens=64,
+            successor_rows=32, successor_pairs=32 * 32, critic_pool_records=8,
+        )
+        for _ in range(16)
+    )
+    whole = calibrated.plan_scenes(seq, resident_bytes=0, budget_bytes=1 << 60)
+    assert whole is not None and len(whole) == 1
+    tight_budget = whole[0].peak_bytes
+
+    # Trigger an allocator-retry pressure event: margin backs off and cooldown lasts 8 clean batches.
+    margin_before = cal.actor.margin
+    cal.observe(
+        "actor", actor_features, base_bytes=0, peak_bytes=prior_bytes,
+        retries_delta=1, update_weights=False,
+    )
+    assert cal.alloc_retries == 1 and cal.pressure_events == 1
+    assert cal.actor.margin > margin_before
+    # Under the same budget, backed-off margins must split the batch more tightly.
+    after_backoff = calibrated.plan_scenes(seq, resident_bytes=0, budget_bytes=tight_budget)
+    assert after_backoff is not None and len(after_backoff) > 1
+    assert all(batch.peak_bytes <= tight_budget for batch in after_backoff)
+    assert after_backoff[-1].stop == len(seq)
+
+    # Cooldown forces sampling on every batch for 8 clean observations, then returns to 1-in-8.
+    for _ in range(8):
+        assert cal.should_sample("actor") is True
+        cal.observe(
+            "actor", actor_features, base_bytes=0, peak_bytes=prior_bytes,
+            retries_delta=0, update_weights=False,
+        )
+    assert cal._pressure_cooldown == 0
+    assert [cal.should_sample("actor") for _ in range(8)] == [False] * 7 + [True]
 
 
 def test_scene_planners_respect_monotonicity_and_triton_scaling() -> None:
@@ -145,108 +197,65 @@ def test_greedy_scene_and_critic_invariants_on_random_sequences(triton: bool) ->
                 assert start == n
 
 
-def _solve_plan_bruteforce(
-    candidates: Sequence[Sequence[BatchCandidate]], budget_bytes: int,
-) -> tuple[BatchCandidate, ...] | None:
-    size = len(candidates)
-    best_key: tuple[int, int, tuple[int, ...]] | None = None
-    best_plan: tuple[BatchCandidate, ...] | None = None
+def test_greedy_planner_preserves_order_handles_long_spans_and_rejects_over_budget_items() -> None:
+    memory = RecipeTrainingMemory(
+        active_bytes=1 << 20, gradient_bytes=1 << 20, width=64, heads=4,
+        scene_layers=2, scene_hidden=128, scene_compute_bytes=2,
+        successor_layers=1, critic_layers=2, critic_feed_forward=128, triton_attention=True,
+    )
+    unlimited = 1 << 60
 
-    def search(start: int, path: list[BatchCandidate], total_cost: int) -> None:
-        nonlocal best_key, best_plan
-        if start == size:
-            key = (total_cost, len(path), tuple(-batch.stop for batch in path))
-            if best_key is None or key < best_key:
-                best_key = key
-                best_plan = tuple(path)
-            return
-        for batch in candidates[start]:
-            if batch.peak_bytes > budget_bytes:
-                continue
-            path.append(batch)
-            search(batch.stop, path, total_cost + batch.cost)
-            path.pop()
+    # 1) Long sequences exceeding initial span (128 for actor, 1024 for critic) cover [0, N) without omission.
+    long_actor = tuple(
+        RecipeDecisionWork(16 + (i % 7), 256, critic_tokens=16 + (i % 5), critic_pool_records=i % 4)
+        for i in range(300)
+    )
+    long_critic = tuple(
+        RecipeDecisionWork(8, 64, critic_tokens=12 + (i % 9), critic_pool_records=i % 3)
+        for i in range(1300)
+    )
+    for planner, items in ((memory.plan_scenes, long_actor), (memory.plan_critic, long_critic)):
+        whole = planner(items, resident_bytes=0, budget_bytes=unlimited)
+        assert whole is not None and len(whole) == 1 and whole[0].stop == len(items)
+        # Choose a budget that fits ~1/3 of the whole sequence so span-doubling and multi-cut paths both run.
+        budget = memory.step_base + (whole[0].peak_bytes - memory.step_base) // 3
+        plan = planner(items, resident_bytes=0, budget_bytes=budget)
+        assert plan is not None and len(plan) >= 3
+        prev = 0
+        for batch in plan:
+            assert isinstance(batch, BatchCandidate)
+            assert prev < batch.stop <= len(items)
+            assert batch.peak_bytes <= budget
+            prev = batch.stop
+        assert prev == len(items)
 
-    search(0, [], 0)
-    return best_plan
+    # 2) Single over-budget item at start, middle, or end returns None.
+    small = RecipeDecisionWork(8, 64, critic_tokens=8, critic_pool_records=1)
+    huge = RecipeDecisionWork(2048, 2048 * 2048, critic_tokens=2048, critic_pool_records=64)
+    small_peak = memory.plan_scenes((small,), resident_bytes=0, budget_bytes=unlimited)
+    huge_peak = memory.plan_scenes((huge,), resident_bytes=0, budget_bytes=unlimited)
+    assert small_peak is not None and huge_peak is not None
+    between_budget = huge_peak[0].peak_bytes - 1
+    assert between_budget >= small_peak[0].peak_bytes
+    for seq in ((huge, small, small), (small, huge, small), (small, small, huge)):
+        assert memory.plan_scenes(seq, resident_bytes=0, budget_bytes=between_budget) is None
+    critic_huge = memory.plan_critic((huge,), resident_bytes=0, budget_bytes=unlimited)
+    assert critic_huge is not None
+    assert memory.plan_critic((small, huge, small), resident_bytes=0, budget_bytes=critic_huge[0].peak_bytes - 1) is None
 
-
-@pytest.mark.parametrize(
-    ("candidates", "expected_cuts"),
-    [
-        pytest.param((), (), id="empty"),
-        pytest.param(
-            ((BatchCandidate(1, 13, 1), BatchCandidate(2, 10, 1)), ()),
-            (2,),
-            id="over-budget-prefix-and-feasible-extension",
-        ),
-        pytest.param(
-            ((BatchCandidate(1, 10, 1),), (BatchCandidate(2, 11, 1),)),
-            None,
-            id="uncoverable-suffix",
-        ),
-        pytest.param(
-            (
-                (BatchCandidate(1, 4, 1), BatchCandidate(2, 6, 3)),
-                (BatchCandidate(2, 4, 1),),
-            ),
-            (1, 2),
-            id="cost-before-batch-count",
-        ),
-        pytest.param(
-            (
-                (BatchCandidate(1, 4, 1), BatchCandidate(2, 6, 1)),
-                (BatchCandidate(4, 4, 2),),
-                (BatchCandidate(3, 4, 1),),
-                (BatchCandidate(4, 4, 1),),
-            ),
-            (1, 4),
-            id="batch-count-before-longest-first-cut",
-        ),
-        pytest.param(
-            (
-                (BatchCandidate(1, 4, 1), BatchCandidate(2, 6, 1)),
-                (BatchCandidate(3, 4, 1),),
-                (BatchCandidate(3, 4, 1),),
-            ),
-            (2, 3),
-            id="longest-first-cut-breaks-tie",
-        ),
-    ],
-)
-def test_plan_batches_boundaries(
-    candidates: tuple[tuple[BatchCandidate, ...], ...],
-    expected_cuts: tuple[int, ...] | None,
-) -> None:
-    expected = _solve_plan_bruteforce(candidates, budget_bytes=10)
-    assert (
-        None if expected is None else tuple(batch.stop for batch in expected)
-    ) == expected_cuts
-    assert plan_batches(candidates, budget_bytes=10) == expected
-
-
-def test_plan_batches_matches_bruteforce_oracle_on_small_random_tables() -> None:
-    random = Random(20261209)
-    for case in range(160):
-        size = random.randint(1, 10)
-        budget_bytes = random.randint(1, 12)
-        candidates: list[list[BatchCandidate]] = []
-        for start in range(size):
-            row = [
-                BatchCandidate(
-                    stop=stop,
-                    peak_bytes=random.randint(1, 12),
-                    cost=random.randint(1, 3),
-                )
-                for stop in range(start + 1, size + 1)
-                if random.random() < 0.8
-            ]
-            random.shuffle(row)
-            candidates.append(row)
-
-        assert plan_batches(
-            tuple(iter(row) for row in candidates), budget_bytes,
-        ) == _solve_plan_bruteforce(candidates, budget_bytes), (case, budget_bytes, candidates)
+    # 3) Strict input-order preservation: greedy cuts follow exact sequence order.
+    light = RecipeDecisionWork(10, 100, critic_tokens=10)
+    medium = RecipeDecisionWork(40, 1600, critic_tokens=40)
+    heavy = RecipeDecisionWork(70, 4900, critic_tokens=70)
+    pair_peak = memory.plan_scenes((light, heavy), resident_bytes=0, budget_bytes=unlimited)
+    assert pair_peak is not None
+    budget_lh = pair_peak[0].peak_bytes
+    # Forward: (light, heavy) fits in 1 batch, then (medium,) -> cuts (2, 3).
+    fwd = memory.plan_scenes((light, heavy, medium), resident_bytes=0, budget_bytes=budget_lh)
+    # Reversed: (medium, heavy) exceeds budget -> (medium,) then (heavy, light) -> cuts (1, 3).
+    rev = memory.plan_scenes((medium, heavy, light), resident_bytes=0, budget_bytes=budget_lh)
+    assert fwd is not None and tuple(b.stop for b in fwd) == (2, 3)
+    assert rev is not None and tuple(b.stop for b in rev) == (1, 3)
 
 
 def _rows(*ids: int) -> RecipeRows:
@@ -405,8 +414,8 @@ def test_candidate_scoring_changes_joint_peak_and_cuts_without_charging_frozen_c
         step = _step(frame, frame, 0, pairs=((0, 0),))
         private = CriticInputs(frame.revision, None, None, None, None, None)
         episode = _Episode(
-            0, (step,) * 2, (True,) * 2, (True,) * 2, (0.,) * 2, 1., 1., True,
-            CriticEpisodeData((private,) * 2, (), (False, False, False), (0.0, 0.0, 0.0), _DEFAULT_WEIGHTS, 0.0, 0.0),
+            0, (step,) * 2, (True,) * 2, (True,) * 2, (0.,) * 2, 1., True,
+            CriticEpisodeData((private,) * 2, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
         )
         return _plan_recipe_update(model, [episode], memory=estimate, budget_bytes=limit, optimizer_peak_bytes=0)
 
@@ -456,8 +465,8 @@ def test_single_pass_planner_packs_mixed_characters_and_scales_with_budget(monke
         step = _step(frame, frame, 0, pairs=((0, 0),) if len(targets) else (), character=character)
         length = 160 if index == 0 else 56
         episodes.append(_Episode(
-            index, (step,) * length, (True,) * length, (True,) * length, (0.0,) * length, 1.0, 1.0, True,
-            _CriticEpisode((private,) * length, (), (False, False, False), (0.0, 0.0, 0.0), _DEFAULT_WEIGHTS, 0.0, 0.0),
+            index, (step,) * length, (True,) * length, (True,) * length, (0.0,) * length, 1.0, True,
+            _CriticEpisode((private,) * length, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
         ))
 
     def plan(m: RecipeTrainingMemory, budget: int):
@@ -487,8 +496,8 @@ def test_visible_round_capacity_only_limits_frozen_batches() -> None:
     step = _step(frame, frame, 0)
     private = CriticInputs(frame.revision, None, None, None, None, None)
     episode = _Episode(
-        0, (step,) * 8, (False,) * 8, (False,) * 8, (0.,) * 8, 0., 0., False,
-        CriticEpisodeData((private,) * 8, (), (False, False, False), (0.0, 0.0, 0.0), _DEFAULT_WEIGHTS, 0.0, 0.0),
+        0, (step,) * 8, (False,) * 8, (False,) * 8, (0.,) * 8, 0., False,
+        CriticEpisodeData((private,) * 8, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
     )
 
     def plan(capacity: int, budget: int):
@@ -521,8 +530,8 @@ def test_forced_value_steps_keep_exact_joint_and_frozen_budget_cuts() -> None:
     step = _step(frame, frame, 0)
     private = CriticInputs(frame.revision, None, np.arange(2, dtype=np.uint32), None, None, None)
     episode = _Episode(
-        0, (step,) * 5, (False,) * 5, (False,) * 5, (0.,) * 5, 0., 0., False,
-        CriticEpisodeData((private,) * 5, (), (False, False, False), (0.0, 0.0, 0.0), _DEFAULT_WEIGHTS, 0.0, 0.0),
+        0, (step,) * 5, (False,) * 5, (False,) * 5, (0.,) * 5, 0., False,
+        CriticEpisodeData((private,) * 5, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
     )
 
     # 32 entities + summary = 33 rows cross the 32-row attention boundary.
@@ -570,9 +579,9 @@ def test_round_planner_maps_sparse_mixed_experts_and_private_counts(monkeypatch:
         for count in (0, 3, 2, 0)
     )
     episodes = (
-        _Episode(0, steps, (True, False, True, True), (False,) * 4, (0.,) * 4, 1., 1., True,
-                 _CriticEpisode(private, (), (False, False, False), (0.0, 0.0, 0.0), _DEFAULT_WEIGHTS, 0.0, 0.0)),
-        _Episode(1, steps, (False, False, True, False), (False,) * 4, (0.,) * 4, 1., 1., True),
+        _Episode(0, steps, (True, False, True, True), (False,) * 4, (0.,) * 4, 1., True,
+                 _CriticEpisode(private, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0)),
+        _Episode(1, steps, (False, False, True, False), (False,) * 4, (0.,) * 4, 1., True),
     )
     memory = replace(model.training_memory(0, 0), critic_layers=3, critic_feed_forward=256)
     plan = _plan_recipe_update(model, episodes, memory=memory, budget_bytes=1 << 30, optimizer_peak_bytes=0)
@@ -611,8 +620,8 @@ def test_plan_recipe_update_splits_large_critic_batches_four_ways() -> None:
         steps = (step,) * count
         private = (priv,) * count
         ep = _Episode(
-            0, steps, (True,) * count, (False,) * count, (0.,) * count, 1., 1., True,
-            _CriticEpisode(private, (), (False, False, False), (0.0, 0.0, 0.0), _DEFAULT_WEIGHTS, 0.0, 0.0),
+            0, steps, (True,) * count, (False,) * count, (0.,) * count, 1., True,
+            _CriticEpisode(private, (), (False, False, False), _DEFAULT_WEIGHTS, 0.0, 0.0),
         )
         return _plan_recipe_update(model, (ep,), memory=memory, budget_bytes=1 << 30, optimizer_peak_bytes=0)
 

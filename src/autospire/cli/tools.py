@@ -22,20 +22,25 @@ from autospire.runtime import require_free_threaded_runtime
 
 
 def _run_collect(args: argparse.Namespace) -> int:
-    from autospire.config import TrainingConfig, integer, read_config
+    from dataclasses import replace
+
+    from autospire.config import TrainingConfig, read_config
     from autospire.engine import EngineOptions
     from autospire.json_types import json_object
     from autospire.rollouts.recipe_collection import collect_recipe_diagnostic
 
     require_free_threaded_runtime()
     path = preset_paths(args.config, training=args.training)["training"]
-    engine = TrainingConfig.from_json(read_config(path)).engine.to_json()
+    engine = TrainingConfig.from_json(read_config(path)).engine
+    overrides: dict[str, Any] = {}
     if (character := os.environ.get("AUTOSPIRE_CHARACTER")) is not None:
-        engine["character"] = character
+        overrides["character"] = character
     if "AUTOSPIRE_ASCENSION" in os.environ:
-        engine["ascension"] = environment_integer("AUTOSPIRE_ASCENSION")
-    options = EngineOptions.from_config(engine, command_timing=args.debug_validation)
-    budget = args.budget if args.budget is not None else integer(engine, "decisionBudget")
+        overrides["ascension"] = environment_integer("AUTOSPIRE_ASCENSION")
+    if overrides:
+        engine = replace(engine, **overrides)
+    options = EngineOptions.from_config(engine)
+    budget = args.budget if args.budget is not None else engine.decision_budget
     summary = asyncio.run(collect_recipe_diagnostic(
         options, output=args.output, seeds=args.seeds, lanes=args.lanes, decision_budget=budget,
         debug_validation=args.debug_validation,

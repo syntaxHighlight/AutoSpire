@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from operator import attrgetter
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -13,9 +13,6 @@ from numpy.typing import NDArray
 from autospire.engine.native import load_native_extension
 from autospire.recipes import RecipeError, RecipeRowGroup, RecipeRows
 from kernels.torch_device import ColumnTransfer, host_slab
-
-if TYPE_CHECKING:
-    from autospire.representation.packing import PreparedRecipeBatch
 
 type IndexColumn = tuple[int, ...] | NDArray[np.int64] | NDArray[np.int32]
 type Segment = tuple[IndexColumn, int, int]
@@ -115,34 +112,6 @@ def ready_queue() -> ReadyQueue:
     return ReadyQueue()
 
 
-class HistoryStep(NamedTuple):
-    operands: int
-    old: int
-    new: int
-    removed: int
-
-
-class HistoryColumns[T](NamedTuple):
-    source_rows: T
-    source_slots: T
-    after_rows: T
-    after_slots: T
-    removed_slots: T
-    position_slots: T
-
-
-def history_indices(steps: Sequence[Any]) -> tuple[NDArray[np.int64], HistoryColumns[int]]:
-    """Produce a single transfer in device index dtype, retaining zero-length columns."""
-    old = sum(s.old for s in steps)
-    new = sum(s.new for s in steps)
-    removed = sum(s.removed for s in steps)
-    sizes = HistoryColumns(old + removed, old + removed, new, new, removed, old + new)
-    buffer = np.empty(sum(sizes), dtype=np.int64)
-    if not load_native_extension().spire_history_indices(list(steps), buffer):
-        raise RecipeError("Invalid settled history column sizes")
-    return buffer, sizes
-
-
 def scene_gather(spans: Sequence[SceneSpan], slots: int, length: int) -> NDArray[np.int32]:
     """Gather summary, causal slots, visible entities, and cold-pile slots in expert order."""
     ext = load_native_extension()
@@ -163,9 +132,16 @@ def scene_gather(spans: Sequence[SceneSpan], slots: int, length: int) -> NDArray
         raise RecipeError(str(exc)) from exc
 
 
+class PackedRecipeColumns(NamedTuple):
+    row_counts: tuple[int, ...]
+    indices: NDArray[np.int64]
+    offsets: NDArray[np.int64]
+    coefficients: NDArray[np.float32] | None
+
+
 class Slab(NamedTuple):
     transfer: ColumnTransfer
-    recipes: PreparedRecipeBatch | None
+    recipes: PackedRecipeColumns | None
 
 
 def pack(
@@ -174,7 +150,6 @@ def pack(
     floats: Sequence[Float] = (),
     *,
     rows: Sequence[RecipeRowGroup] | None = None,
-    compact: Sequence[RecipeRows | None] | None = None,
 ) -> Slab | None:
     """Pack integer/float columns and optional CSR recipes into one host slab via Rust."""
     ext = load_native_extension()
@@ -199,47 +174,14 @@ def pack(
             size += array.nbytes
 
     csr = None
-    history_parts: list[tuple[np.ndarray, np.ndarray, np.ndarray]] | None = None
+    counts: tuple[int, ...] = ()
     prefix = suffix = 0
     if rows is not None:
-        if compact is not None:
-            parts_list: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
-            h_count = h_terms = 0
-            ok = True
-            for part in compact:
-                if part is None or part.coefficients is None:
-                    ok = False
-                    break
-                o, i, v = part.offsets, part.indices, part.coefficients
-                if (
-                    o.dtype != np.uint32
-                    or i.dtype != np.uint32
-                    or v.dtype != np.float32
-                    or o.ndim != 1
-                    or i.ndim != 1
-                    or v.ndim != 1
-                    or not o.flags.c_contiguous
-                    or not i.flags.c_contiguous
-                    or not v.flags.c_contiguous
-                    or o.size < 1
-                    or int(o[0]) != 0
-                    or int(o[-1]) != i.size
-                    or v.size != i.size
-                ):
-                    ok = False
-                    break
-                parts_list.append((o, i, v))
-                h_count += part.row_count
-                h_terms += i.size
-            if ok:
-                history_parts = parts_list
-                count, terms, weighted = h_count, h_terms, bool(h_terms)
-        if history_parts is None:
-            parts = tuple(part for group in rows for part in group.parts if part.row_count)
-            csr = describe_csr(parts)
-            if csr is None:
-                return None
-            _, count, terms, weighted = csr
+        parts = tuple(part for group in rows for part in group.parts if part.row_count)
+        csr = describe_csr(parts)
+        if csr is None:
+            return None
+        _, count, terms, weighted = csr
         counts = tuple(map(attrgetter("row_count"), rows))
         if sum(counts) != count:
             raise RecipeError("Slab recipe spans disagree with group row counts")
@@ -252,30 +194,22 @@ def pack(
         failed = ext.spire_pack_slab(descriptors, raw[prefix:prefix + size])
         if failed:
             raise RecipeError(f"Invalid slab column {failed - 1}")
-    batch = None
-    if (history_parts is not None or csr is not None) and rows is not None:
+    packed_recipes: PackedRecipeColumns | None = None
+    if csr is not None and rows is not None:
+        spans, _, terms, weighted = csr
         indices = raw[:8 * terms].view(np.int64)
         offsets = raw[8 * terms:prefix].view(np.int64)
         values = raw[prefix + size:].view(np.float32) if weighted else None
-        if history_parts is not None:
-            vals_arg = values if values is not None else np.empty(0, dtype=np.float32)
-            if not ext.pack_history_slab_csr_into(history_parts, offsets, indices, vals_arg):
-                raise RecipeError("Invalid history slab recipe span")
-        else:
-            assert csr is not None
-            spans, _, terms, weighted = csr
-            failed = ext.spire_pack_slab_csr(spans, offsets, indices, values)
-            if failed:
-                raise RecipeError(f"Invalid slab recipe span in part {failed - 1}")
+        failed = ext.spire_pack_slab_csr(spans, offsets, indices, values)
+        if failed:
+            raise RecipeError(f"Invalid slab recipe span in part {failed - 1}")
         for array in (indices, offsets, values):
             if array is not None:
                 array.setflags(write=False)
-        from autospire.representation.packing import PreparedRecipeBatch
-
-        batch = PreparedRecipeBatch(counts, indices, offsets, values)
+        packed_recipes = PackedRecipeColumns(counts, indices, offsets, values)
         integers = (indices, offsets, *integers)
         floats = (*floats, values)
-    return Slab(ColumnTransfer(integers, floats, slab=host), batch)
+    return Slab(ColumnTransfer(integers, floats, slab=host), packed_recipes)
 
 
 def upload_indices(
