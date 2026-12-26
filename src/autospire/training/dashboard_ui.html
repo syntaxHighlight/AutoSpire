@@ -350,58 +350,47 @@ html, body {
 }
 .prog-fill { height: 100%; background: var(--accent); border-radius: 99px; transition: width 0.25s ease; }
 
-.side-settings {
-  border-top: 1px solid var(--border);
-  background: var(--bg-elev);
-  padding: 8px 12px;
-  flex-shrink: 0;
-}
-.side-settings summary {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  cursor: pointer;
-  list-style: none;
-  display: flex;
+.view-settings-bar {
+  display: none;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  user-select: none;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 9px 16px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  z-index: 15;
 }
-.side-settings summary::-webkit-details-marker { display: none; }
-.side-settings-head-right {
+.view-settings-bar.open { display: flex; }
+.view-settings-group {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-weight: 500;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+  gap: 8px 14px;
 }
-.side-settings-caret { display: inline-flex; transition: transform 0.15s; }
-.side-settings[open] .side-settings-caret { transform: rotate(180deg); }
-.side-settings-body { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
-.side-settings-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.side-settings-row .ctrl { flex-direction: column; align-items: stretch; gap: 3px; font-size: 10.5px; }
-.side-settings-row select { width: 100%; padding: 4px 6px; font-size: 11px; }
+.view-settings-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  flex-shrink: 0;
+}
 .ctrl {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 7px;
   white-space: nowrap;
   font-size: 11.5px;
   color: var(--muted);
 }
-.ctrl-right { display: flex; align-items: center; gap: 6px; }
-.ctrl input[type="range"] { width: 96px; accent-color: var(--accent); cursor: pointer; }
+.ctrl-right { display: inline-flex; align-items: center; gap: 6px; }
+.ctrl input[type="range"] { width: 88px; accent-color: var(--accent); cursor: pointer; }
 .ctrl select, .btn {
   background: var(--bg-card);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 7px;
   padding: 4px 9px;
-  font-size: 12px;
+  font-size: 11.5px;
   cursor: pointer;
   text-decoration: none;
   display: inline-flex;
@@ -410,7 +399,197 @@ html, body {
   transition: background 0.14s, border-color 0.14s;
 }
 .btn:hover, .ctrl select:hover { background: var(--bg-hover); border-color: var(--border-strong); }
-.val-num { font-variant-numeric: tabular-nums; min-width: 30px; text-align: right; color: var(--text); font-weight: 600; font-size: 11.5px; }
+.val-num { font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; color: var(--text); font-weight: 600; font-size: 11.5px; }
+
+.cmd-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  background: var(--bg-inset);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.cmd-trigger:hover { background: var(--bg-hover); border-color: var(--border-strong); color: var(--text); }
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+.icon-btn { position: relative; }
+.icon-btn-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: none;
+}
+.icon-btn.has-badge .icon-btn-dot { display: block; }
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--backdrop);
+  z-index: 60;
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(12vh, 96px) 16px 24px;
+}
+.modal-backdrop.open { display: flex; }
+.cmd-modal {
+  width: min(600px, 100%);
+  max-height: min(72vh, 540px);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.cmd-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.cmd-head input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  outline: none;
+}
+.cmd-head input::placeholder { color: var(--muted); }
+.cmd-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cmd-group-label {
+  padding: 6px 10px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  letter-spacing: 0.2px;
+}
+.cmd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.1s, border-color 0.1s;
+}
+.cmd-item:hover, .cmd-item.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.cmd-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.cmd-item-title { font-size: 13px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-item-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cmd-item-right { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.cmd-item-val { font-size: 11.5px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+.cmd-item-badge {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.cmd-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  font-size: 11px;
+  color: var(--muted);
+}
+.cmd-foot-hints { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cmd-foot-hints span { display: inline-flex; align-items: center; gap: 4px; }
+
+.shortcut-modal {
+  width: min(560px, 100%);
+  max-height: min(78vh, 620px);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.shortcut-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.shortcut-head h2 { font-size: 14px; font-weight: 700; }
+.shortcut-body {
+  padding: 14px 16px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.shortcut-sec-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.shortcut-rows { display: flex; flex-direction: column; gap: 4px; }
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+.shortcut-row:last-child { border-bottom: none; }
+.shortcut-keys { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 
 .cfg-resizer {
   height: 8px;
@@ -790,10 +969,21 @@ html, body {
   transition: border-color 0.14s;
 }
 .chart-card:hover { border-color: var(--border-strong); }
+.chart-card.spotlight {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px var(--accent-soft), var(--shadow-sm);
+  animation: chartSpotlight 1.8s ease-out;
+}
+@keyframes chartSpotlight {
+  0% { box-shadow: 0 0 0 4px var(--accent-border), var(--shadow); }
+  100% { box-shadow: 0 0 0 0 transparent, var(--shadow-sm); }
+}
 .chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
 .chart-title { font-size: 13px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chart-latest { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--accent); flex-shrink: 0; }
 .echart-box { width: 100%; height: var(--chart-h); }
+.echart-box.zoomed { cursor: grab; }
+.echart-box.panning { cursor: grabbing; user-select: none; }
 
 .changelog-panel { display: flex; flex-direction: column; gap: 16px; }
 .changelog-run { display: flex; flex-direction: column; gap: 10px; }
@@ -1144,8 +1334,9 @@ html, body {
   .app.drawer-open .drawer-backdrop { display: block; }
   .app.collapsed .sidebar { display: flex; }
   .mobile-close-btn { display: inline-flex; }
-  .resizer, .status-pill { display: none; }
+  .resizer, .status-pill, .cmd-trigger .cmd-trigger-label, .cmd-trigger .kbd, .view-settings-sep { display: none; }
   .topbar { padding: 0 10px; gap: 6px; }
+  .view-settings-bar { padding: 9px 10px; gap: 8px 12px; }
   .content { padding: 12px 10px 24px; gap: 10px; }
   .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .kpi-value { font-size: 17px; }
@@ -1174,77 +1365,14 @@ html, body {
       <button type="button" class="compare-clear" id="compareClearBtn">仅看当前</button>
     </div>
     <div class="run-list" id="runList"></div>
-    <details class="side-settings" id="sideSettings">
-      <summary>
-        <span>显示设置</span>
-        <span class="side-settings-head-right">
-          <span id="sideSettingsSummary">0.60 · 5s</span>
-          <span class="side-settings-caret"><svg class="svg-ico" style="width:13px;height:13px" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
-        </span>
-      </summary>
-      <div class="side-settings-body">
-        <label class="ctrl">平滑
-          <span class="ctrl-right"><input id="smoothSlider" type="range" min="0" max="0.95" step="0.05" value="0.60"><span class="val-num" id="smoothVal">0.60</span></span>
-        </label>
-        <label class="ctrl" title="显示原始曲线的系列数上限">原始轨迹
-          <span class="ctrl-right"><input id="rawTraceSlider" type="range" min="0" max="9" step="1" value="2"><span class="val-num" id="rawTraceVal">≤2</span></span>
-        </label>
-        <div class="side-settings-row">
-          <label class="ctrl">列数
-            <select id="colsSelect">
-              <option value="auto" selected>自动</option>
-              <option value="1">1 列</option>
-              <option value="2">2 列</option>
-              <option value="3">3 列</option>
-            </select>
-          </label>
-          <label class="ctrl">高度
-            <select id="heightSelect">
-              <option value="210">紧凑</option>
-              <option value="250" selected>标准</option>
-              <option value="330">宽大</option>
-            </select>
-          </label>
-          <label class="ctrl">刷新
-            <select id="pollSelect">
-              <option value="5000" selected>5s</option>
-              <option value="15000">15s</option>
-              <option value="30000">30s</option>
-              <option value="0">暂停</option>
-            </select>
-          </label>
-        </div>
-        <div class="side-settings-row">
-          <label class="ctrl">主题
-            <select id="themeSelect">
-              <option value="auto" selected>跟随系统</option>
-              <option value="dark">深色</option>
-              <option value="light">浅色</option>
-            </select>
-          </label>
-          <label class="ctrl">X 轴
-            <select id="xScaleSelect">
-              <option value="linear" selected>线性</option>
-              <option value="log">对数</option>
-            </select>
-          </label>
-          <label class="ctrl">Y 轴
-            <select id="yScaleSelect">
-              <option value="linear" selected>线性</option>
-              <option value="log">对数</option>
-            </select>
-          </label>
-        </div>
-      </div>
-    </details>
     <div class="cfg-resizer" id="cfgResizer" style="display:none"></div>
     <div class="cfg-panel" id="cfgPanel" style="display:none">
       <div class="cfg-head">
         <div class="side-tabs">
-          <button type="button" class="side-tab active" id="sideTabCfg">配置</button>
-          <button type="button" class="side-tab" id="sideTabCkpt">下载</button>
+          <button type="button" class="side-tab active" id="sideTabCfg">实验配置</button>
+          <button type="button" class="side-tab" id="sideTabCkpt">导出与下载</button>
         </div>
-        <button type="button" class="side-refresh-btn" id="ckptRefreshBtn" style="display:none">刷新</button>
+        <button type="button" class="side-refresh-btn" id="ckptRefreshBtn" style="display:none">刷新列表</button>
       </div>
       <div class="cfg-grid" id="cfgGrid"></div>
       <div class="ckpt-side-wrap" id="ckptSideBody" style="display:none"></div>
@@ -1255,23 +1383,86 @@ html, body {
   <main class="main">
     <header class="topbar">
       <div class="top-left">
-        <button class="icon-btn" id="toggleSidebarBtn" title="侧边栏" aria-label="侧边栏">
+        <button class="icon-btn" id="toggleSidebarBtn" title="切换侧边栏 (B)" aria-label="切换侧边栏">
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
         </button>
         <nav class="tabs" id="tabs"></nav>
       </div>
       <div class="top-actions">
-        <button type="button" class="reset-zoom-btn" id="resetZoomBtn" aria-label="重置缩放">
+        <button type="button" class="reset-zoom-btn" id="resetZoomBtn" title="重置所有图表缩放 (Z)" aria-label="重置缩放">
           <svg class="svg-ico" style="width:13px;height:13px" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M8 11h6"/></svg>
           <span>重置缩放</span>
         </button>
+        <button type="button" class="cmd-trigger" id="cmdSearchBtn" title="快速搜索指标、页面与实验 (⌘K / Ctrl+K)" aria-label="搜索指标">
+          <svg class="svg-ico" style="width:13px;height:13px" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <span class="cmd-trigger-label">搜索指标</span>
+          <kbd class="kbd" id="cmdKbd">⌘K</kbd>
+        </button>
         <span id="statusText" class="status-pill"></span>
-        <button class="icon-btn" id="refreshBtn" title="刷新" aria-label="刷新">
+        <button type="button" class="icon-btn" id="settingsToggleBtn" title="图表显示设置 (S)" aria-label="图表显示设置" aria-expanded="false">
+          <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="11" cy="18" r="2"/></svg>
+          <span class="icon-btn-dot" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="icon-btn" id="refreshBtn" title="立即刷新数据 (R)" aria-label="立即刷新数据">
           <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
         </button>
-        <button class="icon-btn" id="themeBtn" title="切换主题" aria-label="切换主题"></button>
+        <button type="button" class="icon-btn" id="themeBtn" title="切换主题 (T)" aria-label="切换主题"></button>
+        <button type="button" class="icon-btn" id="shortcutHelpBtn" title="键盘快捷键说明 (?)" aria-label="键盘快捷键说明">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 4.8.8c0 1.7-2.3 2-2.3 3.4"/><circle cx="12" cy="17.2" r="0.6" fill="currentColor"/></svg>
+        </button>
       </div>
     </header>
+    <div class="view-settings-bar" id="viewSettingsBar" aria-label="图表显示设置">
+      <div class="view-settings-group">
+        <label class="ctrl">平滑系数
+          <span class="ctrl-right"><input id="smoothSlider" type="range" min="0" max="0.95" step="0.05" value="0.60"><span class="val-num" id="smoothVal">0.60</span></span>
+        </label>
+        <label class="ctrl" title="显示原始曲线的系列数上限">原始曲线
+          <span class="ctrl-right"><input id="rawTraceSlider" type="range" min="0" max="9" step="1" value="2"><span class="val-num" id="rawTraceVal">≤2 条</span></span>
+        </label>
+      </div>
+      <span class="view-settings-sep" aria-hidden="true"></span>
+      <div class="view-settings-group">
+        <label class="ctrl">图表列数
+          <select id="colsSelect">
+            <option value="auto" selected>自动适配</option>
+            <option value="1">1 列</option>
+            <option value="2">2 列</option>
+            <option value="3">3 列</option>
+          </select>
+        </label>
+        <label class="ctrl">图表高度
+          <select id="heightSelect">
+            <option value="210">紧凑 (210px)</option>
+            <option value="250" selected>标准 (250px)</option>
+            <option value="330">宽大 (330px)</option>
+          </select>
+        </label>
+        <label class="ctrl">自动刷新
+          <select id="pollSelect">
+            <option value="5000" selected>每 5 秒</option>
+            <option value="15000">每 15 秒</option>
+            <option value="30000">每 30 秒</option>
+            <option value="0">已暂停</option>
+          </select>
+        </label>
+      </div>
+      <span class="view-settings-sep" aria-hidden="true"></span>
+      <div class="view-settings-group">
+        <label class="ctrl">X 轴尺度
+          <select id="xScaleSelect">
+            <option value="linear" selected>线性</option>
+            <option value="log">对数</option>
+          </select>
+        </label>
+        <label class="ctrl">Y 轴尺度
+          <select id="yScaleSelect">
+            <option value="linear" selected>线性</option>
+            <option value="log">对数</option>
+          </select>
+        </label>
+      </div>
+    </div>
     <div class="content" id="content">
       <div class="kpi-strip" id="kpiStrip"></div>
       <div id="benchTableWrap"></div>
@@ -1281,6 +1472,68 @@ html, body {
       <div class="charts-grid" id="chartsGrid"></div>
     </div>
   </main>
+</div>
+
+<div class="modal-backdrop" id="cmdPaletteBackdrop" role="dialog" aria-modal="true" aria-label="快速搜索">
+  <div class="cmd-modal" id="cmdPalette">
+    <div class="cmd-head">
+      <svg class="svg-ico" style="width:16px;height:16px;color:var(--muted);flex-shrink:0" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+      <input id="cmdInput" type="text" placeholder="搜索指标名称、字段键、标签页或实验…" autocomplete="off" spellcheck="false">
+      <kbd class="kbd">Esc</kbd>
+    </div>
+    <div class="cmd-list" id="cmdList"></div>
+    <div class="cmd-foot">
+      <div class="cmd-foot-hints">
+        <span><kbd class="kbd">↑</kbd><kbd class="kbd">↓</kbd> 选择</span>
+        <span><kbd class="kbd">Enter</kbd> 跳转</span>
+        <span><kbd class="kbd">Shift</kbd>+<kbd class="kbd">Enter</kbd> 对比实验</span>
+      </div>
+      <span id="cmdCount"></span>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="shortcutModalBackdrop" role="dialog" aria-modal="true" aria-label="键盘快捷键说明">
+  <div class="shortcut-modal" id="shortcutModal">
+    <div class="shortcut-head">
+      <h2>键盘快捷键与触控手势</h2>
+      <button type="button" class="icon-btn" id="shortcutCloseBtn" title="关闭 (Esc)" aria-label="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="shortcut-body">
+      <div>
+        <div class="shortcut-sec-title">导航与搜索</div>
+        <div class="shortcut-rows">
+          <div class="shortcut-row"><span>打开快速搜索（指标 / 页面 / 实验）</span><span class="shortcut-keys"><kbd class="kbd">⌘K</kbd><kbd class="kbd">Ctrl+K</kbd><kbd class="kbd">/</kbd></span></div>
+          <div class="shortcut-row"><span>切换第 1–10 个标签页</span><span class="shortcut-keys"><kbd class="kbd">1</kbd>–<kbd class="kbd">9</kbd><kbd class="kbd">0</kbd></span></div>
+          <div class="shortcut-row"><span>切换上一页 / 下一页</span><span class="shortcut-keys"><kbd class="kbd">[</kbd><kbd class="kbd">]</kbd></span></div>
+          <div class="shortcut-row"><span>展开或收起实验侧边栏</span><span class="shortcut-keys"><kbd class="kbd">B</kbd></span></div>
+        </div>
+      </div>
+      <div>
+        <div class="shortcut-sec-title">视图与显示设置</div>
+        <div class="shortcut-rows">
+          <div class="shortcut-row"><span>展开或收起图表显示设置栏</span><span class="shortcut-keys"><kbd class="kbd">S</kbd><kbd class="kbd">,</kbd></span></div>
+          <div class="shortcut-row"><span>切换主题（跟随系统 / 深色 / 浅色）</span><span class="shortcut-keys"><kbd class="kbd">T</kbd></span></div>
+          <div class="shortcut-row"><span>切换 X 轴线性 / 对数尺度</span><span class="shortcut-keys"><kbd class="kbd">X</kbd></span></div>
+          <div class="shortcut-row"><span>切换 Y 轴线性 / 对数尺度</span><span class="shortcut-keys"><kbd class="kbd">Y</kbd></span></div>
+          <div class="shortcut-row"><span>立即刷新实验数据</span><span class="shortcut-keys"><kbd class="kbd">R</kbd></span></div>
+          <div class="shortcut-row"><span>打开或关闭快捷键说明</span><span class="shortcut-keys"><kbd class="kbd">?</kbd></span></div>
+        </div>
+      </div>
+      <div>
+        <div class="shortcut-sec-title">图表双轴缩放与触控板 / 妙控鼠标</div>
+        <div class="shortcut-rows">
+          <div class="shortcut-row"><span>双轴同时缩放（以光标为中心）</span><span class="shortcut-keys"><kbd class="kbd">⌘/Ctrl</kbd>+<kbd class="kbd">滚轮 / 捏合</kbd></span></div>
+          <div class="shortcut-row"><span>仅缩放 Y 轴 / 仅缩放 X 轴</span><span class="shortcut-keys"><kbd class="kbd">Shift</kbd> / <kbd class="kbd">Alt</kbd>+<kbd class="kbd">⌘/Ctrl</kbd>+<kbd class="kbd">滚轮</kbd></span></div>
+          <div class="shortcut-row"><span>框选双轴区域放大</span><span class="shortcut-keys"><span>图表右上角框选工具</span></span></div>
+          <div class="shortcut-row"><span>缩放后平移视图</span><span class="shortcut-keys"><span>双指滑动 / 妙控鼠标轻扫 / 鼠标拖拽</span></span></div>
+          <div class="shortcut-row"><span>重置所有图表缩放</span><span class="shortcut-keys"><kbd class="kbd">Z</kbd><kbd class="kbd">Esc</kbd><span>或双击图表</span></span></div>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -1350,15 +1603,13 @@ function syncThemeIcon() {
   if (btn) {
     btn.innerHTML = mode === 'auto' ? ICON_THEME_AUTO : (mode === 'light' ? ICON_SUN : ICON_MOON);
     const titleMap = {
-      auto: '主题：跟随系统（点击切换深色）',
-      dark: '主题：深色（点击切换浅色）',
-      light: '主题：浅色（点击切换跟随系统）',
+      auto: '主题：跟随系统（点击切换深色 · T）',
+      dark: '主题：深色（点击切换浅色 · T）',
+      light: '主题：浅色（点击切换跟随系统 · T）',
     };
-    btn.title = titleMap[mode] || '切换主题';
+    btn.title = titleMap[mode] || '切换主题 (T)';
     btn.setAttribute('aria-label', btn.title);
   }
-  const sel = document.getElementById('themeSelect');
-  if (sel && sel.value !== mode) sel.value = mode;
 }
 
 function applyTheme(mode, { persist = true, rerender = true } = {}) {
@@ -1417,13 +1668,13 @@ function lttbIndices(xs, ys, maxPoints) {
 
 let TABS = [
   { id: 'overview', label: '总览', group: 'progress' },
-  { id: 'core', label: '核心', group: 'progress' },
-  { id: 'eval', label: '评估', group: 'progress' },
+  { id: 'core', label: '核心指标', group: 'progress' },
+  { id: 'eval', label: '留出评估', group: 'progress' },
   { id: 'chars', label: '分角色', group: 'progress' },
-  { id: 'opt', label: '优化', group: 'diag' },
+  { id: 'opt', label: '优化过程', group: 'diag' },
   { id: 'critic', label: 'Critic', group: 'diag' },
   { id: 'signal', label: '策略信号', group: 'diag' },
-  { id: 'sys', label: '系统', group: 'diag' },
+  { id: 'sys', label: '系统与硬件', group: 'diag' },
   { id: 'changelog', label: '调整记录', group: 'archive' },
   { id: 'model', label: '模型结构', group: 'archive' },
 ];
@@ -2042,8 +2293,8 @@ function renderSidebar() {
     const statusLabel = r.completed ? '已完成' : (r.active ? '运行中' : '已停止');
     const rightMeta = r.benchmark?.measured_rounds != null
       ? fmtVal(r.benchmark.committed_policy_decisions_per_second, 'num1') + ' dec/s'
-      : (r.eval_count && !r.round_count ? '评估' : `层 ${fl} · 首领 ${boss}`);
-    const leftMeta = `R${esc(r.latest_round)}${r.target_rounds ? '/' + esc(r.target_rounds) : (ms.short ? ' · ' + esc(ms.short) : '')}${etaLabel ? ' · 剩 ~' + esc(etaLabel) : ''}`;
+      : (r.eval_count && !r.round_count ? '留出评估' : `楼层 ${fl} · 首领 ${boss}`);
+    const leftMeta = `R${esc(r.latest_round)}${r.target_rounds ? '/' + esc(r.target_rounds) : (ms.short ? ' · ' + esc(ms.short) : '')}${etaLabel ? ' · 剩余 ~' + esc(etaLabel) : ''}`;
     card.innerHTML = `
       <div class="run-head">
         <input type="checkbox" ${checked ? 'checked' : ''} aria-label="对比 ${esc(r.name)}">
@@ -2178,8 +2429,8 @@ function renderKpiStrip() {
     const floorSubParts = [`最高 ${fmtVal(k.max_floors, 'int')} 层`];
     if (k.terminal_runs != null) floorSubParts.push(`${fmtVal(k.terminal_runs, 'int')} 终局`);
     const perfSubParts = [];
-    if (k.gpu_peak_gib != null) perfSubParts.push(`显存 ${fmtVal(k.gpu_peak_gib, 'gib')}`);
-    if (k.round_interval_s != null) perfSubParts.push(`单轮 ${fmtVal(k.round_interval_s, 'sec')}`);
+    if (k.gpu_peak_gib != null) perfSubParts.push(`峰值显存 ${fmtVal(k.gpu_peak_gib, 'gib')}`);
+    if (k.round_interval_s != null) perfSubParts.push(`单轮耗时 ${fmtVal(k.round_interval_s, 'sec')}`);
     const hasModelScale = Boolean(ms.spec || ms.params);
     const eta = getRunEta(primary);
     const etaDur = eta ? fmtDuration(eta.seconds) : '';
@@ -2202,9 +2453,9 @@ function renderKpiStrip() {
       ...(hasModelScale
         ? [{ label: '模型规模', val: esc(ms.spec || ms.params), sub: esc(modelSub) }]
         : [{ label: 'Critic EV', val: fmtVal(k.critic_ev, 'num3'), sub: k.difference_loss != null ? `后继损失 ${fmtVal(k.difference_loss, 'num4')}` : '—' }]),
-      { label: '训练均层', val: fmtVal(k.mean_floors, 'num1'), sub: floorSubParts.join(' · ') },
-      { label: '一幕 / 二幕首领', val: `${fmtVal(k.act1_boss_win_rate, 'pct')} / ${fmtVal(k.act2_boss_win_rate, 'pct')}`, sub: `通关 ${fmtVal(k.win_rate, 'pct')}` },
-      { label: '评估均层', val: fmtVal(evalFloors, 'num1'), sub: evalRound != null ? `最近 R${esc(evalRound)}` : '暂无评估' },
+      { label: '训练平均楼层', val: fmtVal(k.mean_floors, 'num1'), sub: floorSubParts.join(' · ') },
+      { label: '一幕 / 二幕首领胜率', val: `${fmtVal(k.act1_boss_win_rate, 'pct')} / ${fmtVal(k.act2_boss_win_rate, 'pct')}`, sub: `通关率 ${fmtVal(k.win_rate, 'pct')}` },
+      { label: '评估平均楼层', val: fmtVal(evalFloors, 'num1'), sub: evalRound != null ? `最近 R${esc(evalRound)}` : '暂无评估' },
       {
         label: '决策吞吐',
         val: `${fmtVal(k.throughput_dec_s, 'num1')}<span class="kpi-unit">dec/s</span>`,
@@ -2259,8 +2510,8 @@ function renderBenchTable() {
     html = `<div class="section-card">
       <div class="section-head"><div class="section-title">基准对比</div>
       ${mismatch ? '<span class="section-warn">基准条件不一致，不可直接对比</span>' : ''}</div>
-      <table class="eval-table"><thead><tr><th>实验</th><th>开局</th><th>预热/测量/尾轮</th><th>组配置</th><th>提交 (dec/s)</th><th>采集</th>
-      <th>更新</th><th>GPU (%)</th><th>显存 (MiB)</th><th>功耗 (W)</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+      <table class="eval-table"><thead><tr><th>实验</th><th>开局</th><th>预热/测量/尾轮</th><th>组配置</th><th>提交 (dec/s)</th><th>采集 (dec/s)</th>
+      <th>更新 (dec/s)</th><th>GPU (%)</th><th>显存 (MiB)</th><th>功耗 (W)</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
   setHtmlPreservingScroll(wrap, html, 'lastBenchHtml');
 }
@@ -2285,10 +2536,10 @@ function renderEvalTable() {
       const titleSuffix = state.selected.length > 1 ? ` · ${esc(primary.name)}` : '';
       html = `<div class="section-card">
         <div class="section-head">
-          <div class="section-title" title="${esc(primary.name)}">最新评估${titleSuffix}</div>
+          <div class="section-title" title="${esc(primary.name)}">最新留出评估${titleSuffix}</div>
         </div>
         <table class="eval-table">
-          <thead><tr><th>角色</th><th>轮次</th><th>进阶</th><th>均层</th><th>最高</th><th>一幕首领</th><th>二幕首领</th><th>通关</th></tr></thead>
+          <thead><tr><th>角色</th><th>轮次</th><th>进阶</th><th>平均楼层</th><th>最高楼层</th><th>一幕首领胜率</th><th>二幕首领胜率</th><th>通关率</th></tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table></div>`;
     }
@@ -2360,7 +2611,35 @@ function makeLineSeries(name, data, color, opts) {
   return { name, type: 'line', data, animation: false, itemStyle: { color }, ...opts };
 }
 
-function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected = null, containerWidth = 0 } = {}) {
+function computeZoomWindow(cur, factor, anchorFrac = 0.5, minSpan = 1) {
+  const start = cur ? cur.start : 0;
+  const end = cur ? cur.end : 100;
+  const span = Math.max(minSpan, end - start);
+  const nextSpan = Math.max(minSpan, Math.min(100, span * factor));
+  const anchor = Math.max(0, Math.min(1, anchorFrac));
+  const center = start + span * anchor;
+  let nextStart = center - nextSpan * anchor;
+  let nextEnd = nextStart + nextSpan;
+  if (nextStart < 0) { nextEnd -= nextStart; nextStart = 0; }
+  if (nextEnd > 100) { nextStart -= (nextEnd - 100); nextEnd = 100; }
+  nextStart = Math.max(0, nextStart);
+  nextEnd = Math.min(100, nextEnd);
+  return (nextStart <= 0.25 && nextEnd >= 99.75) ? null : { start: nextStart, end: nextEnd };
+}
+
+function computePanWindow(cur, deltaFrac) {
+  if (!cur) return null;
+  const span = cur.end - cur.start;
+  if (span >= 99.5) return null;
+  const shift = deltaFrac * span;
+  let nextStart = cur.start + shift;
+  let nextEnd = cur.end + shift;
+  if (nextStart < 0) { nextStart = 0; nextEnd = span; }
+  if (nextEnd > 100) { nextEnd = 100; nextStart = 100 - span; }
+  return { start: nextStart, end: nextEnd };
+}
+
+function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected = null, containerWidth = 0, yZoomRange = null } = {}) {
   const isMobile = window.matchMedia('(max-width: 900px)').matches;
   const targetPoints = isMobile ? 280 : 720;
   const [textCol, mutedCol, gridCol, borderCol, tipBg, accentCol] =
@@ -2487,7 +2766,7 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
       iconStyle: { borderColor: mutedCol, opacity: 0.65 },
       emphasis: { iconStyle: { borderColor: accentCol || textCol, opacity: 1 } },
       feature: {
-        dataZoom: { yAxisIndex: 'none', title: { zoom: '框选缩放', back: '还原' } },
+        dataZoom: { xAxisIndex: 0, yAxisIndex: 0, title: { zoom: '框选双轴缩放', back: '还原缩放' } },
         myExportData: {
           show: true,
           title: '导出指标 CSV',
@@ -2518,11 +2797,30 @@ function makeEChartOption(spec, series, { includeDataZoom = true, legendSelected
     },
     yAxis: buildYAxis(spec, mutedCol, gridCol, { log: useYLog }),
     ...(includeDataZoom ? {
-      dataZoom: isMobile ? [] : [{
-        type: 'inside', xAxisIndex: 0, filterMode: 'none',
-        start: state.zoomRange ? state.zoomRange.start : 0,
-        end: state.zoomRange ? state.zoomRange.end : 100,
-      }],
+      dataZoom: isMobile ? [] : [
+        {
+          id: 'dzX',
+          type: 'inside',
+          xAxisIndex: 0,
+          filterMode: 'none',
+          zoomOnMouseWheel: false,
+          moveOnMouseMove: false,
+          moveOnMouseWheel: false,
+          start: state.zoomRange ? state.zoomRange.start : 0,
+          end: state.zoomRange ? state.zoomRange.end : 100,
+        },
+        {
+          id: 'dzY_' + spec.id,
+          type: 'inside',
+          yAxisIndex: 0,
+          filterMode: 'none',
+          zoomOnMouseWheel: false,
+          moveOnMouseMove: false,
+          moveOnMouseWheel: false,
+          start: yZoomRange ? yZoomRange.start : 0,
+          end: yZoomRange ? yZoomRange.end : 100,
+        },
+      ],
     } : {}),
     series: ecSeries,
   };
@@ -2611,16 +2909,91 @@ function applyChartUpdate(entry, update) {
   }
 }
 
-function resetAllZoom() {
-  state.zoomRange = null;
-  const btn = document.getElementById('resetZoomBtn');
-  if (btn) btn.style.display = 'none';
-  for (const inst of getChartInstances()) {
-    inst.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
+let _syncingZoom = false;
+
+function hasAnyZoom() {
+  if (state.zoomRange) return true;
+  for (const entry of state.charts.values()) {
+    if (entry.yZoomRange) return true;
   }
+  return false;
 }
 
+function syncChartZoomCursor(entry) {
+  if (!entry || !entry.box) return;
+  const zoomed = !entry.boxZoomActive && (Boolean(state.zoomRange) || Boolean(entry.yZoomRange));
+  entry.box.classList.toggle('zoomed', zoomed);
+}
+
+function syncResetZoomBtn() {
+  const btn = document.getElementById('resetZoomBtn');
+  if (!btn) return;
+  const inChartTab = state.tab !== 'model' && state.tab !== 'changelog';
+  btn.style.display = (inChartTab && hasAnyZoom()) ? 'inline-flex' : 'none';
+  for (const entry of state.charts.values()) syncChartZoomCursor(entry);
+}
+
+function applyAxisZoom(entry, nextX, nextY) {
+  _syncingZoom = true;
+  try {
+    if (nextX !== undefined) {
+      state.zoomRange = nextX;
+      const sx = nextX ? nextX.start : 0;
+      const ex = nextX ? nextX.end : 100;
+      for (const item of state.charts.values()) {
+        item.chart.dispatchAction({ type: 'dataZoom', dataZoomId: 'dzX', start: sx, end: ex });
+      }
+    }
+    if (nextY !== undefined && entry) {
+      entry.yZoomRange = nextY;
+      const sy = nextY ? nextY.start : 0;
+      const ey = nextY ? nextY.end : 100;
+      entry.chart.dispatchAction({ type: 'dataZoom', dataZoomId: 'dzY_' + entry.spec.id, start: sy, end: ey });
+    }
+  } finally {
+    _syncingZoom = false;
+  }
+  syncResetZoomBtn();
+}
+
+function resetAllZoom() {
+  _syncingZoom = true;
+  try {
+    state.zoomRange = null;
+    for (const entry of state.charts.values()) {
+      entry.yZoomRange = null;
+      entry.box?.classList.remove('panning');
+      entry.chart.dispatchAction({ type: 'dataZoom', dataZoomId: 'dzX', start: 0, end: 100 });
+      entry.chart.dispatchAction({ type: 'dataZoom', dataZoomId: 'dzY_' + entry.spec.id, start: 0, end: 100 });
+    }
+  } finally {
+    _syncingZoom = false;
+  }
+  syncResetZoomBtn();
+}
+
+function getPlotRect(entry) {
+  const rect = entry.box.getBoundingClientRect();
+  const top = entry.gridTop || 24;
+  const left = 56;
+  const right = 16;
+  const bottom = 24;
+  return {
+    rect,
+    left,
+    top,
+    width: Math.max(40, rect.width - left - right),
+    height: Math.max(40, rect.height - top - bottom),
+  };
+}
+
+let _chartPanDrag = null;
+
 function releaseChartInteractions() {
+  if (_chartPanDrag) {
+    _chartPanDrag.entry.box?.classList.remove('panning');
+    _chartPanDrag = null;
+  }
   for (const entry of state.charts.values()) {
     if (!entry.isInteracting) continue;
     entry.isInteracting = false;
@@ -2631,6 +3004,22 @@ function releaseChartInteractions() {
     }
   }
 }
+window.addEventListener('pointermove', (e) => {
+  if (!_chartPanDrag) return;
+  const drag = _chartPanDrag;
+  const dx = e.clientX - drag.startX;
+  const dy = e.clientY - drag.startY;
+  if (!drag.moved && Math.hypot(dx, dy) > 3) {
+    drag.moved = true;
+    drag.entry.box?.classList.add('panning');
+  }
+  if (!drag.moved) return;
+  const nextX = drag.origX ? computePanWindow(drag.origX, -dx / drag.plotW) : undefined;
+  const nextY = drag.origY ? computePanWindow(drag.origY, dy / drag.plotH) : undefined;
+  if (nextX !== undefined || nextY !== undefined) {
+    applyAxisZoom(drag.entry, nextX, nextY);
+  }
+});
 window.addEventListener('pointerup', releaseChartInteractions);
 window.addEventListener('pointercancel', releaseChartInteractions);
 window.addEventListener('blur', releaseChartInteractions);
@@ -3511,9 +3900,9 @@ async function mountModelGraph(graph, { focusName = null } = {}) {
           </div>
           <div class="model-zoom-hud" title="滑动平移 · ⌘/Ctrl + 滚轮缩放">
             <button type="button" class="model-zoom-btn" id="modelZoomOut" aria-label="缩小">−</button>
-            <button type="button" class="model-zoom-btn" id="modelZoomPct" title="100%">100%</button>
+            <button type="button" class="model-zoom-btn" id="modelZoomPct" title="重置为 100%">100%</button>
             <button type="button" class="model-zoom-btn" id="modelZoomIn" aria-label="放大">+</button>
-            <button type="button" class="model-zoom-btn" id="modelZoomFit">适应</button>
+            <button type="button" class="model-zoom-btn" id="modelZoomFit">适应画布</button>
           </div>
         </div>
         ${graph.outputs.length ? `<div class="model-io-row"><span class="ckpt-group-label">输出</span>${graph.outputs.map(t => `<span class="model-io-chip" data-dir="out" data-port="${esc(t)}">${esc(modelPortLabel(t))}</span>`).join('')}</div>` : ''}
@@ -3898,7 +4287,7 @@ function renderCharts() {
   modelWrap.style.display = 'none';
   changelogWrap.style.display = 'none';
   grid.style.display = '';
-  if (resetZoomBtn) resetZoomBtn.style.display = state.zoomRange ? 'inline-flex' : 'none';
+  syncResetZoomBtn();
   if (!state.selected.length) {
     disposeCharts();
     grid.innerHTML = '<div class="empty">请先选择实验</div>';
@@ -3955,6 +4344,7 @@ function renderCharts() {
     if (!entry) {
       const card = document.createElement('div');
       card.className = 'chart-card';
+      card.dataset.chartId = spec.id;
       card.innerHTML = `
         <div class="chart-head">
           <div class="chart-title">${esc(spec.title)}</div>
@@ -3971,6 +4361,7 @@ function renderCharts() {
       const dataSig = computeChartDataSig(spec, series, theme, isMobile, widthBucket);
       const chart = echarts.init(box, null, { renderer: 'canvas' });
       chart.group = 'autospire';
+      const initialOption = makeEChartOption(spec, series, { includeDataZoom: true, containerWidth });
       entry = {
         card,
         latestEl,
@@ -3979,6 +4370,9 @@ function renderCharts() {
         spec,
         dataSig,
         theme,
+        gridTop: initialOption.grid?.top || 24,
+        yZoomRange: null,
+        boxZoomActive: false,
         legendSelected: null,
         lastPointer: null,
         isPointerInside: false,
@@ -3994,25 +4388,99 @@ function renderCharts() {
         entry.isPointerInside = false;
         entry.lastPointer = null;
       });
-      box.addEventListener('pointerdown', () => {
+      box.addEventListener('pointerdown', (e) => {
         entry.isInteracting = true;
+        if (e.button === 0 && !entry.boxZoomActive && (state.zoomRange || entry.yZoomRange)) {
+          const plot = getPlotRect(entry);
+          const lx = e.clientX - plot.rect.left;
+          const ly = e.clientY - plot.rect.top;
+          if (lx >= plot.left && lx <= plot.left + plot.width && ly >= plot.top && ly <= plot.top + plot.height) {
+            _chartPanDrag = {
+              entry,
+              startX: e.clientX,
+              startY: e.clientY,
+              origX: state.zoomRange ? { ...state.zoomRange } : null,
+              origY: entry.yZoomRange ? { ...entry.yZoomRange } : null,
+              plotW: plot.width,
+              plotH: plot.height,
+              moved: false,
+            };
+          }
+        }
       });
+      box.addEventListener('wheel', (e) => {
+        if (isMobile) return;
+        const plot = getPlotRect(entry);
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          const factor = Math.exp(Math.max(-120, Math.min(120, e.deltaY)) * 0.008);
+          const xFrac = (e.clientX - plot.rect.left - plot.left) / plot.width;
+          const yFrac = 1 - (e.clientY - plot.rect.top - plot.top) / plot.height;
+          const zoomX = !e.shiftKey;
+          const zoomY = !e.altKey;
+          const nextX = zoomX ? computeZoomWindow(state.zoomRange, factor, xFrac) : undefined;
+          const nextY = zoomY ? computeZoomWindow(entry.yZoomRange, factor, yFrac) : undefined;
+          applyAxisZoom(entry, nextX, nextY);
+          return;
+        }
+        let nextX;
+        let nextY;
+        if (state.zoomRange && Math.abs(e.deltaX) > 0.5) {
+          nextX = computePanWindow(state.zoomRange, e.deltaX / plot.width);
+        }
+        if (entry.yZoomRange && Math.abs(e.deltaY) > 0.5) {
+          nextY = computePanWindow(entry.yZoomRange, -e.deltaY / plot.height);
+        }
+        if (nextX !== undefined || nextY !== undefined) {
+          e.preventDefault();
+          applyAxisZoom(entry, nextX, nextY);
+        }
+      }, { passive: false });
       box.addEventListener('dblclick', () => {
-        if (state.zoomRange) resetAllZoom();
+        if (hasAnyZoom()) resetAllZoom();
+      });
+      chart.on('takeGlobalCursor', (ev) => {
+        entry.boxZoomActive = Boolean(ev && ev.key === 'dataZoomSelect' && ev.dataZoomSelectActive);
+        syncChartZoomCursor(entry);
       });
       chart.on('legendselectchanged', (ev) => {
         entry.legendSelected = ev.selected || null;
       });
-      chart.on('datazoom', (ev) => {
-        const batch = ev.batch && ev.batch[0] ? ev.batch[0] : ev;
-        if (typeof batch.start === 'number' && typeof batch.end === 'number') {
-          const zoomed = batch.start > 0.5 || batch.end < 99.5;
-          state.zoomRange = zoomed ? { start: batch.start, end: batch.end } : null;
-          document.getElementById('resetZoomBtn').style.display = zoomed ? 'inline-flex' : 'none';
+      chart.on('datazoom', () => {
+        if (_syncingZoom) return;
+        const opt = chart.getOption ? chart.getOption() : null;
+        const dzList = Array.isArray(opt?.dataZoom) ? opt.dataZoom : [];
+        let sawX = false;
+        for (const dz of dzList) {
+          if (typeof dz.start !== 'number' || typeof dz.end !== 'number') continue;
+          const zoomed = dz.start > 0.25 || dz.end < 99.75;
+          const nextRange = zoomed ? { start: dz.start, end: dz.end } : null;
+          if (dz.id === 'dzX' || dz.xAxisIndex === 0 || (Array.isArray(dz.xAxisIndex) && dz.xAxisIndex.includes(0))) {
+            state.zoomRange = nextRange;
+            sawX = true;
+          } else if (dz.id === 'dzY_' + spec.id || dz.yAxisIndex === 0 || (Array.isArray(dz.yAxisIndex) && dz.yAxisIndex.includes(0))) {
+            entry.yZoomRange = nextRange;
+          }
         }
+        if (sawX) {
+          _syncingZoom = true;
+          try {
+            const sx = state.zoomRange ? state.zoomRange.start : 0;
+            const ex = state.zoomRange ? state.zoomRange.end : 100;
+            for (const other of state.charts.values()) {
+              if (other !== entry) {
+                other.chart.dispatchAction({ type: 'dataZoom', dataZoomId: 'dzX', start: sx, end: ex });
+              }
+            }
+          } finally {
+            _syncingZoom = false;
+          }
+        }
+        syncResetZoomBtn();
       });
-      chart.setOption(makeEChartOption(spec, series, { includeDataZoom: true, containerWidth }), true);
+      chart.setOption(initialOption, true);
       state.charts.set(spec.id, entry);
+      syncChartZoomCursor(entry);
     } else {
       if (entry.latestEl.textContent !== latestText) {
         entry.latestEl.textContent = latestText;
@@ -4028,7 +4496,9 @@ function renderCharts() {
           includeDataZoom: false,
           legendSelected: entry.legendSelected,
           containerWidth,
+          yZoomRange: entry.yZoomRange,
         });
+        entry.gridTop = option.grid?.top || 24;
         const update = { option, dataSig, theme };
         if (entry.isInteracting) {
           entry.pendingUpdate = update;
@@ -4125,13 +4595,376 @@ function resetPoll() {
 }
 
 function syncSettingsSummary() {
-  const el = document.getElementById('sideSettingsSummary');
-  if (!el) return;
-  const pollLabel = state.pollMs > 0 ? (state.pollMs / 1000) + 's' : '暂停';
-  const logAxes = (state.xScale === 'log' ? 'X' : '') + (state.yScale === 'log' ? 'Y' : '');
-  el.textContent = logAxes
-    ? `${state.smoothing.toFixed(2)} · ${pollLabel} · log${logAxes}`
-    : `${state.smoothing.toFixed(2)} · ${pollLabel}`;
+  const btn = document.getElementById('settingsToggleBtn');
+  if (!btn) return;
+  const pollLabel = state.pollMs > 0 ? `每 ${state.pollMs / 1000} 秒` : '已暂停';
+  const logParts = [];
+  if (state.xScale === 'log') logParts.push('X 对数');
+  if (state.yScale === 'log') logParts.push('Y 对数');
+  const hasNonDefault = logParts.length > 0 || state.cols !== 'auto' || state.pollMs === 0;
+  btn.classList.toggle('has-badge', hasNonDefault);
+  const summary = [`平滑 ${state.smoothing.toFixed(2)}`, pollLabel, ...logParts].join(' · ');
+  btn.title = `图表显示设置 (S) · ${summary}`;
+}
+
+function setViewSettingsOpen(open, { persist = true } = {}) {
+  const bar = document.getElementById('viewSettingsBar');
+  const btn = document.getElementById('settingsToggleBtn');
+  if (!bar || !btn) return;
+  const next = Boolean(open);
+  bar.classList.toggle('open', next);
+  btn.classList.toggle('active', next);
+  btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+  if (persist) localStorage.setItem('autospire.settingsOpen', next ? '1' : '0');
+  requestAnimationFrame(() => {
+    for (const inst of getChartInstances()) inst.resize();
+  });
+}
+
+function toggleViewSettings() {
+  const bar = document.getElementById('viewSettingsBar');
+  setViewSettingsOpen(!(bar && bar.classList.contains('open')));
+}
+
+function switchTabById(tabId) {
+  if (!TABS.some(t => t.id === tabId)) return;
+  state.tab = tabId;
+  syncTabHash();
+  renderTabs();
+  renderMain();
+}
+
+function cycleThemeMode() {
+  const order = ['auto', 'dark', 'light'];
+  const next = order[(order.indexOf(state.themeMode) + 1) % order.length];
+  applyTheme(next);
+}
+
+function toggleAxisScale(axis) {
+  if (axis === 'x') {
+    state.xScale = state.xScale === 'log' ? 'linear' : 'log';
+    localStorage.setItem('autospire.xScale', state.xScale);
+    const sel = document.getElementById('xScaleSelect');
+    if (sel) sel.value = state.xScale;
+  } else {
+    state.yScale = state.yScale === 'log' ? 'linear' : 'log';
+    localStorage.setItem('autospire.yScale', state.yScale);
+    const sel = document.getElementById('yScaleSelect');
+    if (sel) sel.value = state.yScale;
+  }
+  syncSettingsSummary();
+  renderCharts();
+}
+
+function toggleSidebarVisibility() {
+  const root = document.getElementById('appRoot');
+  if (!root) return;
+  if (window.matchMedia && window.matchMedia('(max-width: 900px)').matches) {
+    root.classList.toggle('drawer-open');
+  } else {
+    root.classList.toggle('collapsed');
+    requestAnimationFrame(() => {
+      for (const inst of getChartInstances()) inst.resize();
+    });
+  }
+}
+
+let _cmdOpen = false;
+let _cmdItems = [];
+let _cmdActiveIdx = 0;
+let _shortcutOpen = false;
+
+function getTabLabel(tabId) {
+  return TABS.find(t => t.id === tabId)?.label || tabId;
+}
+
+function searchCommandItems(query = '') {
+  const tokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const items = [];
+
+  for (const spec of getEffectiveCharts()) {
+    const tabLabel = getTabLabel(spec.tab);
+    const keyPart = spec.key || spec.field || '';
+    const series = state.selected.length ? buildChartSeries(spec) : [];
+    const hasData = series.length > 0;
+    let latestText = '';
+    if (series.length === 1) {
+      const ys = series[0].ys;
+      for (let i = ys.length - 1; i >= 0; i--) {
+        if (ys[i] !== null && Number.isFinite(ys[i])) { latestText = fmtVal(ys[i], spec.fmt); break; }
+      }
+    }
+    const subtitle = [tabLabel, keyPart].filter(Boolean).join(' · ');
+    items.push({
+      kind: 'chart',
+      id: 'chart:' + spec.id,
+      title: spec.title,
+      subtitle,
+      badge: tabLabel,
+      value: latestText,
+      spec,
+      tabId: spec.tab,
+      hasData,
+      searchText: `${spec.title} ${keyPart} ${spec.id} ${tabLabel} ${spec.tab} 指标 图表`.toLowerCase(),
+    });
+  }
+
+  TABS.forEach((t, idx) => {
+    const shortcut = idx < 9 ? String(idx + 1) : (idx === 9 ? '0' : '');
+    items.push({
+      kind: 'tab',
+      id: 'tab:' + t.id,
+      title: t.label,
+      subtitle: shortcut ? `切换标签页 · 快捷键 ${shortcut}` : '切换标签页',
+      badge: '页面',
+      value: '',
+      tabId: t.id,
+      hasData: true,
+      searchText: `${t.label} ${t.id} 页面 标签页 tab`.toLowerCase(),
+    });
+  });
+
+  for (const r of state.runs) {
+    const statusLabel = r.completed ? '已完成' : (r.active ? '运行中' : '已停止');
+    items.push({
+      kind: 'run',
+      id: 'run:' + r.id,
+      title: r.name,
+      subtitle: `R${r.latest_round}${r.target_rounds ? '/' + r.target_rounds : ''} · ${statusLabel}`,
+      badge: '实验',
+      value: state.selected.includes(r.id) ? '已选中' : '',
+      runId: r.id,
+      hasData: true,
+      searchText: `${r.name} ${r.id} ${statusLabel} 实验 run`.toLowerCase(),
+    });
+  }
+
+  if (!tokens.length) {
+    const charts = items.filter(it => it.kind === 'chart' && it.hasData).slice(0, 14);
+    const tabs = items.filter(it => it.kind === 'tab');
+    const runs = items.filter(it => it.kind === 'run').slice(0, 6);
+    return [...charts, ...tabs, ...runs];
+  }
+
+  const scored = [];
+  for (const item of items) {
+    if (!tokens.every(tok => item.searchText.includes(tok))) continue;
+    const titleLow = item.title.toLowerCase();
+    const qFull = tokens.join(' ');
+    let score = 0;
+    if (titleLow === qFull) score += 120;
+    else if (titleLow.startsWith(qFull)) score += 80;
+    else if (titleLow.includes(qFull)) score += 50;
+    else score += 20;
+    if (item.kind === 'chart') score += 12;
+    if (item.hasData) score += 15;
+    scored.push({ item, score });
+  }
+  scored.sort((a, b) => b.score - a.score || a.item.title.localeCompare(b.item.title, 'zh-CN'));
+  return scored.slice(0, 36).map(x => x.item);
+}
+
+function jumpToChart(spec) {
+  if (!spec) return;
+  const stayOnOverview = state.tab === 'overview' && Boolean(spec.overview);
+  if (!stayOnOverview && spec.tab && state.tab !== spec.tab) {
+    switchTabById(spec.tab);
+  }
+  const focusCard = () => {
+    const grid = document.getElementById('chartsGrid');
+    const escId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') ? CSS.escape(spec.id) : spec.id;
+    const card = grid?.querySelector?.(`.chart-card[data-chart-id="${escId}"]`)
+      || state.charts.get(spec.id)?.card;
+    if (!card) return;
+    if (typeof card.scrollIntoView === 'function') {
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    card.classList.remove('spotlight');
+    void card.offsetWidth;
+    card.classList.add('spotlight');
+    setTimeout(() => card.classList.remove('spotlight'), 1900);
+  };
+  requestAnimationFrame(focusCard);
+}
+
+function renderCommandPaletteList() {
+  const listEl = document.getElementById('cmdList');
+  const countEl = document.getElementById('cmdCount');
+  if (!listEl) return;
+  if (!_cmdItems.length) {
+    listEl.innerHTML = '<div class="empty" style="padding:26px 12px">未找到匹配的指标、页面或实验</div>';
+    if (countEl) countEl.textContent = '0 项结果';
+    return;
+  }
+  _cmdActiveIdx = Math.max(0, Math.min(_cmdActiveIdx, _cmdItems.length - 1));
+  const kindTitles = { chart: '指标图表', tab: '页面标签', run: '实验列表' };
+  const htmlParts = [];
+  let lastKind = '';
+  _cmdItems.forEach((item, idx) => {
+    if (item.kind !== lastKind) {
+      lastKind = item.kind;
+      htmlParts.push(`<div class="cmd-group-label">${esc(kindTitles[item.kind] || item.kind)}</div>`);
+    }
+    const dim = item.kind === 'chart' && !item.hasData ? ' style="opacity:0.55"' : '';
+    htmlParts.push(`
+      <button type="button" class="cmd-item${idx === _cmdActiveIdx ? ' active' : ''}" data-cmd-idx="${idx}"${dim}>
+        <div class="cmd-item-main">
+          <div class="cmd-item-title">${esc(item.title)}</div>
+          <div class="cmd-item-sub">${esc(item.subtitle)}${item.kind === 'chart' && !item.hasData ? ' · 当前实验无此指标数据' : ''}</div>
+        </div>
+        <div class="cmd-item-right">
+          ${item.value ? `<span class="cmd-item-val">${esc(item.value)}</span>` : ''}
+          <span class="cmd-item-badge">${esc(item.badge)}</span>
+        </div>
+      </button>
+    `);
+  });
+  listEl.innerHTML = htmlParts.join('');
+  if (countEl) countEl.textContent = `${_cmdItems.length} 项结果`;
+  for (const btn of listEl.querySelectorAll('.cmd-item')) {
+    btn.addEventListener('click', (e) => {
+      const idx = parseInt(btn.getAttribute('data-cmd-idx'), 10);
+      if (Number.isFinite(idx)) executeCommandItem(_cmdItems[idx], { multi: e.shiftKey });
+    });
+  }
+  const activeEl = listEl.querySelector(`.cmd-item[data-cmd-idx="${_cmdActiveIdx}"]`);
+  if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+    activeEl.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function executeCommandItem(item, { multi = false } = {}) {
+  if (!item) return;
+  closeCommandPalette();
+  if (item.kind === 'chart') {
+    jumpToChart(item.spec);
+  } else if (item.kind === 'tab') {
+    switchTabById(item.tabId);
+  } else if (item.kind === 'run') {
+    selectRun(item.runId, { multi });
+  }
+}
+
+function openCommandPalette(initialQuery = '') {
+  closeShortcutModal();
+  const backdrop = document.getElementById('cmdPaletteBackdrop');
+  const input = document.getElementById('cmdInput');
+  if (!backdrop || !input) return;
+  _cmdOpen = true;
+  backdrop.classList.add('open');
+  input.value = initialQuery;
+  _cmdItems = searchCommandItems(initialQuery);
+  _cmdActiveIdx = 0;
+  renderCommandPaletteList();
+  requestAnimationFrame(() => {
+    input.focus?.();
+    input.select?.();
+  });
+}
+
+function closeCommandPalette() {
+  const backdrop = document.getElementById('cmdPaletteBackdrop');
+  _cmdOpen = false;
+  if (backdrop) backdrop.classList.remove('open');
+}
+
+function openShortcutModal() {
+  closeCommandPalette();
+  const backdrop = document.getElementById('shortcutModalBackdrop');
+  if (!backdrop) return;
+  _shortcutOpen = true;
+  backdrop.classList.add('open');
+}
+
+function closeShortcutModal() {
+  const backdrop = document.getElementById('shortcutModalBackdrop');
+  _shortcutOpen = false;
+  if (backdrop) backdrop.classList.remove('open');
+}
+
+function isEditableTarget(target) {
+  if (!target) return false;
+  const tag = String(target.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target.isContentEditable);
+}
+
+function handleGlobalKeydown(e) {
+  if (!e) return false;
+  const key = String(e.key || '');
+  const low = key.toLowerCase();
+
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && low === 'k') {
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    if (_cmdOpen) closeCommandPalette();
+    else openCommandPalette('');
+    return true;
+  }
+
+  if (key === 'Escape') {
+    if (_cmdOpen) { closeCommandPalette(); return true; }
+    if (_shortcutOpen) { closeShortcutModal(); return true; }
+    const root = document.getElementById('appRoot');
+    if (root?.classList?.contains('drawer-open')) {
+      root.classList.remove('drawer-open');
+      return true;
+    }
+    if (!isEditableTarget(e.target) && hasAnyZoom()) {
+      resetAllZoom();
+      return true;
+    }
+    return false;
+  }
+
+  if (_cmdOpen) return false;
+  if (_shortcutOpen) {
+    if (key === '?') {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      closeShortcutModal();
+      return true;
+    }
+    return false;
+  }
+
+  if (isEditableTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return false;
+
+  if (key === '/') {
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    openCommandPalette('');
+    return true;
+  }
+  if (key === '?') {
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    openShortcutModal();
+    return true;
+  }
+  if (/^[0-9]$/.test(key)) {
+    const idx = key === '0' ? 9 : parseInt(key, 10) - 1;
+    if (TABS[idx]) {
+      switchTabById(TABS[idx].id);
+      return true;
+    }
+    return false;
+  }
+  if (key === '[' || key === ']') {
+    const curIdx = Math.max(0, TABS.findIndex(t => t.id === state.tab));
+    const nextIdx = (curIdx + (key === ']' ? 1 : -1) + TABS.length) % TABS.length;
+    if (TABS[nextIdx]) {
+      switchTabById(TABS[nextIdx].id);
+      return true;
+    }
+    return false;
+  }
+  if (low === 'r') { refreshAll(); return true; }
+  if (low === 't') { cycleThemeMode(); return true; }
+  if (low === 'b') { toggleSidebarVisibility(); return true; }
+  if (low === 's' || key === ',') { toggleViewSettings(); return true; }
+  if (low === 'x') { toggleAxisScale('x'); return true; }
+  if (low === 'y') { toggleAxisScale('y'); return true; }
+  if (low === 'z') {
+    if (hasAnyZoom()) { resetAllZoom(); return true; }
+    return false;
+  }
+  return false;
 }
 
 function bindDragResize({ resizerId, cssVar, storageKey, defaultVal, minVal, maxVal, cursor, computeVal, readFinal }) {
@@ -4226,17 +5059,7 @@ const gridResizeObserver = new ResizeObserver(() => {
 });
 gridResizeObserver.observe(document.getElementById('content'));
 
-document.getElementById('toggleSidebarBtn').addEventListener('click', () => {
-  const root = document.getElementById('appRoot');
-  if (window.matchMedia('(max-width: 900px)').matches) {
-    root.classList.toggle('drawer-open');
-  } else {
-    root.classList.toggle('collapsed');
-    requestAnimationFrame(() => {
-      for (const inst of getChartInstances()) inst.resize();
-    });
-  }
-});
+document.getElementById('toggleSidebarBtn').addEventListener('click', toggleSidebarVisibility);
 document.getElementById('closeDrawerBtn').addEventListener('click', () => {
   document.getElementById('appRoot').classList.remove('drawer-open');
 });
@@ -4273,13 +5096,55 @@ document.getElementById('compareClearBtn').addEventListener('click', () => {
   if (state.selected.length > 1) selectRun(state.selected[0], { multi: false });
 });
 
-const sideSettingsEl = document.getElementById('sideSettings');
-if (localStorage.getItem('autospire.settingsOpen') === '1') {
-  sideSettingsEl.open = true;
+setViewSettingsOpen(localStorage.getItem('autospire.settingsOpen') === '1', { persist: false });
+document.getElementById('settingsToggleBtn').addEventListener('click', toggleViewSettings);
+
+document.getElementById('cmdSearchBtn').addEventListener('click', () => openCommandPalette(''));
+const cmdKbdEl = document.getElementById('cmdKbd');
+if (cmdKbdEl && typeof navigator !== 'undefined' && !/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '')) {
+  cmdKbdEl.textContent = 'Ctrl K';
 }
-sideSettingsEl.addEventListener('toggle', () => {
-  localStorage.setItem('autospire.settingsOpen', sideSettingsEl.open ? '1' : '0');
+const cmdBackdropEl = document.getElementById('cmdPaletteBackdrop');
+const cmdInputEl = document.getElementById('cmdInput');
+cmdBackdropEl.addEventListener('click', (e) => {
+  if (e.target === cmdBackdropEl) closeCommandPalette();
 });
+cmdInputEl.addEventListener('input', (e) => {
+  _cmdItems = searchCommandItems(e.target.value);
+  _cmdActiveIdx = 0;
+  renderCommandPaletteList();
+});
+cmdInputEl.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (_cmdItems.length) {
+      _cmdActiveIdx = (_cmdActiveIdx + 1) % _cmdItems.length;
+      renderCommandPaletteList();
+    }
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (_cmdItems.length) {
+      _cmdActiveIdx = (_cmdActiveIdx - 1 + _cmdItems.length) % _cmdItems.length;
+      renderCommandPaletteList();
+    }
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    if (_cmdItems[_cmdActiveIdx]) {
+      executeCommandItem(_cmdItems[_cmdActiveIdx], { multi: e.shiftKey });
+    }
+  }
+});
+
+const shortcutBackdropEl = document.getElementById('shortcutModalBackdrop');
+document.getElementById('shortcutHelpBtn').addEventListener('click', () => {
+  if (_shortcutOpen) closeShortcutModal();
+  else openShortcutModal();
+});
+document.getElementById('shortcutCloseBtn').addEventListener('click', closeShortcutModal);
+shortcutBackdropEl.addEventListener('click', (e) => {
+  if (e.target === shortcutBackdropEl) closeShortcutModal();
+});
+document.addEventListener('keydown', handleGlobalKeydown);
 
 document.getElementById('smoothSlider').addEventListener('input', (e) => {
   state.smoothing = parseFloat(e.target.value);
@@ -4288,9 +5153,9 @@ document.getElementById('smoothSlider').addEventListener('input', (e) => {
   renderCharts();
 });
 function fmtRawTraceMax(v) {
-  if (v <= 0) return '关';
-  if (v >= 9) return '全部';
-  return '≤' + v;
+  if (v <= 0) return '关闭';
+  if (v >= 9) return '全部显示';
+  return '≤' + v + ' 条';
 }
 const rawTraceSlider = document.getElementById('rawTraceSlider');
 const rawTraceVal = document.getElementById('rawTraceVal');
@@ -4318,6 +5183,7 @@ colsSelect.value = state.cols;
 colsSelect.addEventListener('change', (e) => {
   state.cols = e.target.value;
   localStorage.setItem('autospire.cols', state.cols);
+  syncSettingsSummary();
   applyGridLayout();
   renderCharts();
 });
@@ -4333,13 +5199,6 @@ document.getElementById('pollSelect').addEventListener('change', (e) => {
   syncSettingsSummary();
   resetPoll();
 });
-const themeSelect = document.getElementById('themeSelect');
-if (themeSelect) {
-  themeSelect.value = state.themeMode;
-  themeSelect.addEventListener('change', (e) => {
-    applyTheme(e.target.value);
-  });
-}
 const xScaleSelect = document.getElementById('xScaleSelect');
 if (xScaleSelect) {
   xScaleSelect.value = state.xScale;
@@ -4362,11 +5221,7 @@ if (yScaleSelect) {
 }
 document.getElementById('refreshBtn').addEventListener('click', refreshAll);
 document.getElementById('resetZoomBtn').addEventListener('click', resetAllZoom);
-document.getElementById('themeBtn').addEventListener('click', () => {
-  const order = ['auto', 'dark', 'light'];
-  const next = order[(order.indexOf(state.themeMode) + 1) % order.length];
-  applyTheme(next);
-});
+document.getElementById('themeBtn').addEventListener('click', cycleThemeMode);
 const systemThemeMql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
 if (systemThemeMql && typeof systemThemeMql.addEventListener === 'function') {
   systemThemeMql.addEventListener('change', () => {

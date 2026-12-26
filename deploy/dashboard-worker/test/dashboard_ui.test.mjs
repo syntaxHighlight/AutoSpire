@@ -26,17 +26,32 @@ function loadUiSandbox() {
     "--c-char-necrobinder": "rgb(187, 148, 244)",
     "--c-char-fool": "rgb(0, 197, 186)",
   };
-  const noopEl = () => ({
-    style: {},
-    classList: { add() {}, remove() {}, toggle() { return false; }, contains() { return false; } },
-    addEventListener() {},
-    appendChild() {},
-    setAttribute() {},
-    querySelector() { return null; },
-    querySelectorAll() { return []; },
-    getBoundingClientRect() { return { width: 400, height: 300, left: 0, top: 0, bottom: 300 }; },
-    contains() { return false; },
-  });
+  const noopEl = () => {
+    const classes = new Set();
+    return {
+      style: {},
+      dataset: {},
+      classList: {
+        add(...xs) { xs.forEach((x) => classes.add(x)); },
+        remove(...xs) { xs.forEach((x) => classes.delete(x)); },
+        toggle(x, force) {
+          const next = force === undefined ? !classes.has(x) : Boolean(force);
+          if (next) classes.add(x); else classes.delete(x);
+          return next;
+        },
+        contains(x) { return classes.has(x); },
+      },
+      addEventListener() {},
+      appendChild() {},
+      setAttribute() {},
+      focus() {},
+      select() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      getBoundingClientRect() { return { width: 400, height: 300, left: 0, top: 0, bottom: 300 }; },
+      contains() { return false; },
+    };
+  };
   const elements = new Map();
   const document = {
     documentElement: {
@@ -260,9 +275,13 @@ test("layoutModelGraph parses architecture modules into topological layers and e
   assert.equal(expanded.nodes[0].parentName, "Public entities");
 });
 
-test("single-chart download uses custom mySaveImage, sidebar hosts settings block, and buildRunCsv exports full columns", () => {
-  assert.equal(UI_HTML.includes('id="sideSettings"'), true, "Settings must be embedded in left sidebar");
+test("single-chart download uses custom mySaveImage, view settings bar decouples from sidebar, and buildRunCsv exports full columns", () => {
+  assert.equal(UI_HTML.includes('id="sideSettings"'), false, "Display settings must be decoupled from experiment sidebar");
+  assert.equal(UI_HTML.includes('id="viewSettingsBar"'), true, "Display settings must live in collapsible top view-settings bar");
+  assert.equal(UI_HTML.includes('id="settingsToggleBtn"'), true, "Topbar must expose display settings toggle button");
   assert.equal(UI_HTML.includes('id="settingsPopover"'), false, "Settings popover must be removed");
+  assert.equal(UI_HTML.includes('id="themeBtn"'), true, "Topbar must keep single theme button");
+  assert.equal(UI_HTML.includes('id="themeSelect"'), false, "Duplicate theme dropdown must be removed");
   const ctx = loadUiSandbox();
   const opt = ctx.makeEChartOption(
     { id: "core_win", title: "训练通关率", fmt: "pct" },
@@ -284,13 +303,13 @@ test("single-chart download uses custom mySaveImage, sidebar hosts settings bloc
   assert.equal(lines[2], "2,25,22,0.25,0.4");
 });
 
-test("UI avoids internal infra leaks, defaults sideSettings collapsed, and supports single vs multi run selection", () => {
+test("UI avoids internal infra leaks, defaults viewSettingsBar collapsed, and supports single vs multi run selection", () => {
   assert.equal(UI_HTML.includes('id="rootHint"'), false, "Sidebar must not expose internal root storage path");
   assert.equal(UI_HTML.includes("Cloudflare Access"), false, "Auth prompt must not expose internal Cloudflare Access wording");
   assert.equal(UI_HTML.includes("s3://autospire"), false, "Download tab must not hardcode internal bucket CLI command");
   assert.equal(UI_HTML.includes("公开秒下"), false, "Export label must not over-explain access policy");
   assert.equal(UI_HTML.includes("列式 JSON"), false, "Export label must not expose internal columnar format");
-  assert.equal(UI_HTML.includes('<details class="side-settings" id="sideSettings">'), true, "sideSettings must default collapsed");
+  assert.equal(UI_HTML.includes('<div class="view-settings-bar" id="viewSettingsBar"'), true, "viewSettingsBar must default collapsed (without .open)");
   assert.equal(UI_HTML.includes("按角色独立评估"), false, "Eval table must not state obvious per-character subtitle");
 
   const ctx = loadUiSandbox();
@@ -420,11 +439,12 @@ test("UI reads config/model/character translations from dashboard.json without h
   assert.equal(gateHtml.includes("GitHub 登录"), true);
 });
 
-test("run-item never shrinks vertically and sidebar exposes theme/log-scale controls", () => {
+test("run-item never shrinks vertically and view settings bar exposes log-scale controls without duplicate theme dropdown", () => {
   const runItemBlock = /\.run-item\s*\{[\s\S]*?\}/.exec(UI_HTML);
   assert.ok(runItemBlock, "Expected .run-item CSS rule");
   assert.match(runItemBlock[0], /flex:\s*0\s+0\s+auto|flex-shrink:\s*0/, ".run-item must not shrink inside .run-list");
-  assert.equal(UI_HTML.includes('id="themeSelect"'), true);
+  assert.equal(UI_HTML.includes('id="themeSelect"'), false);
+  assert.equal(UI_HTML.includes('id="themeBtn"'), true);
   assert.equal(UI_HTML.includes('id="xScaleSelect"'), true);
   assert.equal(UI_HTML.includes('id="yScaleSelect"'), true);
 });
@@ -515,4 +535,127 @@ test("xScale and yScale log modes handle positive, zero, and all-nonpositive cha
   assert.equal(optFallback.xAxis.type, "log");
   assert.equal(optFallback.yAxis.type, "value");
   assert.deepEqual(JSON.parse(JSON.stringify(optFallback.series[0].data)), [[1, 0], [10, -0.5], [100, 0]]);
+});
+
+test("charts enable dual-axis (X+Y) zoom, per-chart Y dataZoom IDs, and Magic Mouse zoom/pan math", () => {
+  const ctx = loadUiSandbox();
+  const opt = ctx.makeEChartOption(
+    { id: "core_floors", title: "训练平均楼层", fmt: "num1" },
+    [{ label: "R1", xs: [1, 2, 3], ys: [10, 20, 30], color: "--c-run-0" }],
+    { containerWidth: 480, yZoomRange: { start: 20, end: 80 } },
+  );
+  assert.equal(opt.toolbox.feature.dataZoom.xAxisIndex, 0);
+  assert.equal(opt.toolbox.feature.dataZoom.yAxisIndex, 0);
+  assert.equal(opt.dataZoom.length, 2);
+  assert.equal(opt.dataZoom[0].id, "dzX");
+  assert.equal(opt.dataZoom[0].xAxisIndex, 0);
+  assert.equal(opt.dataZoom[0].zoomOnMouseWheel, false);
+  assert.equal(opt.dataZoom[1].id, "dzY_core_floors");
+  assert.equal(opt.dataZoom[1].yAxisIndex, 0);
+  assert.equal(opt.dataZoom[1].start, 20);
+  assert.equal(opt.dataZoom[1].end, 80);
+
+  // Zooming in by 0.5 around anchor 0.25 keeps anchor fixed at 25%
+  const zoomed = ctx.computeZoomWindow(null, 0.5, 0.25);
+  assert.ok(zoomed && Math.abs(zoomed.start - 12.5) < 1e-6 && Math.abs(zoomed.end - 62.5) < 1e-6);
+
+  // Zooming all the way back out returns null (full range)
+  assert.equal(ctx.computeZoomWindow(zoomed, 3, 0.5), null);
+
+  // Panning shifts window and clamps cleanly at [0, 100]
+  const pannedRight = ctx.computePanWindow({ start: 20, end: 60 }, 0.5);
+  assert.deepEqual(JSON.parse(JSON.stringify(pannedRight)), { start: 40, end: 80 });
+  const pannedClamp = ctx.computePanWindow({ start: 20, end: 60 }, 2.0);
+  assert.deepEqual(JSON.parse(JSON.stringify(pannedClamp)), { start: 60, end: 100 });
+  assert.equal(ctx.computePanWindow(null, 0.2), null);
+});
+
+test("Command+K search matches Chinese metric titles, raw metric keys, tabs, and runs", () => {
+  const ctx = loadUiSandbox();
+  ctx.applyDashboardConfig(DASHBOARD_CFG);
+  ctx.__test.state.runs = [
+    { id: "g4-l8-run", name: "g4-l8-run", active: true, completed: false, latest_round: 120, target_rounds: 512 },
+  ];
+  ctx.__test.state.selected = ["g4-l8-run"];
+  ctx.__test.state.seriesByRun = {
+    "g4-l8-run": {
+      round_steps: [1, 2],
+      round_metrics: { "opt/approx_kl": [0.01, 0.02], "core/mean_floors": [12, 18] },
+      eval_steps: [],
+      eval_metrics: {},
+      train_chars: {},
+      eval_chars: {},
+    },
+  };
+
+  const byKey = ctx.searchCommandItems("approx_kl");
+  assert.ok(byKey.length >= 1);
+  assert.equal(byKey[0].kind, "chart");
+  assert.equal(byKey[0].spec.key, "opt/approx_kl");
+
+  const byChineseMultiToken = ctx.searchCommandItems("核心 楼层");
+  assert.ok(byChineseMultiToken.some((it) => it.kind === "chart" && it.spec.id === "core_floors"));
+
+  const byRun = ctx.searchCommandItems("g4-l8");
+  assert.ok(byRun.some((it) => it.kind === "run" && it.runId === "g4-l8-run"));
+
+  const byTab = ctx.searchCommandItems("留出评估");
+  assert.ok(byTab.some((it) => it.kind === "tab" && it.tabId === "eval"));
+});
+
+test("global keyboard shortcuts handle Cmd+K, tabs, theme, scales, settings bar, and ignore editable inputs", () => {
+  const ctx = loadUiSandbox();
+  ctx.applyDashboardConfig(DASHBOARD_CFG);
+  let prevented = 0;
+  const ev = (key, extra = {}) => ({
+    key,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    target: { tagName: "BODY" },
+    preventDefault() { prevented++; },
+    ...extra,
+  });
+
+  // Number key switches tab (2 -> core)
+  assert.equal(ctx.handleGlobalKeydown(ev("2")), true);
+  assert.equal(ctx.__test.state.tab, "core");
+
+  // ] advances to next tab (eval), [ moves back (core)
+  assert.equal(ctx.handleGlobalKeydown(ev("]")), true);
+  assert.equal(ctx.__test.state.tab, "eval");
+  assert.equal(ctx.handleGlobalKeydown(ev("[")), true);
+  assert.equal(ctx.__test.state.tab, "core");
+
+  // t cycles theme auto -> dark -> light -> auto
+  assert.equal(ctx.__test.state.themeMode, "auto");
+  assert.equal(ctx.handleGlobalKeydown(ev("t")), true);
+  assert.equal(ctx.__test.state.themeMode, "dark");
+  assert.equal(ctx.handleGlobalKeydown(ev("t")), true);
+  assert.equal(ctx.__test.state.themeMode, "light");
+
+  // x and y toggle log scales
+  assert.equal(ctx.handleGlobalKeydown(ev("x")), true);
+  assert.equal(ctx.__test.state.xScale, "log");
+  assert.equal(ctx.handleGlobalKeydown(ev("y")), true);
+  assert.equal(ctx.__test.state.yScale, "log");
+
+  // s toggles display settings bar
+  const bar = ctx.document.getElementById("viewSettingsBar");
+  assert.equal(bar.classList.contains("open"), false);
+  assert.equal(ctx.handleGlobalKeydown(ev("s")), true);
+  assert.equal(bar.classList.contains("open"), true);
+
+  // Plain shortcuts must be ignored while typing inside an <input>
+  assert.equal(ctx.handleGlobalKeydown(ev("x", { target: { tagName: "INPUT" } })), false);
+  assert.equal(ctx.__test.state.xScale, "log");
+
+  // Cmd+K opens command palette even from an <input>, and Escape closes it
+  const backdrop = ctx.document.getElementById("cmdPaletteBackdrop");
+  assert.equal(ctx.handleGlobalKeydown(ev("k", { metaKey: true, target: { tagName: "INPUT" } })), true);
+  assert.equal(backdrop.classList.contains("open"), true);
+  assert.equal(ctx.handleGlobalKeydown(ev("Escape")), true);
+  assert.equal(backdrop.classList.contains("open"), false);
+  assert.ok(prevented >= 1);
 });

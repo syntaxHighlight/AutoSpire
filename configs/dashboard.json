@@ -1,13 +1,13 @@
 {
   "tabs": [
     { "id": "overview", "label": "总览", "group": "progress" },
-    { "id": "core", "label": "核心", "group": "progress" },
-    { "id": "eval", "label": "评估", "group": "progress" },
+    { "id": "core", "label": "核心指标", "group": "progress" },
+    { "id": "eval", "label": "留出评估", "group": "progress" },
     { "id": "chars", "label": "分角色", "group": "progress" },
-    { "id": "opt", "label": "优化", "group": "diag" },
+    { "id": "opt", "label": "优化过程", "group": "diag" },
     { "id": "critic", "label": "Critic", "group": "diag" },
     { "id": "signal", "label": "策略信号", "group": "diag" },
-    { "id": "sys", "label": "系统", "group": "diag" },
+    { "id": "sys", "label": "系统与硬件", "group": "diag" },
     { "id": "changelog", "label": "调整记录", "group": "archive" },
     { "id": "model", "label": "模型结构", "group": "archive" }
   ],
