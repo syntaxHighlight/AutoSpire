@@ -78,9 +78,13 @@ flowchart TD
 | **共享主机池** | `autospire-host`（`workers.host`） | 采集物化、终局汇总、RLOO 预取与 4 路并行 `critic_batches` 打包 | `min(4, max(2, cpus // 3))` |
 | **后台维护** | `autospire-housekeeper` | `RoundArena` 分片轨迹回收与指标/事件顺序落盘 | 固定 1 低负载线程 |
 
-[`online.py`](../src/autospire/training/online.py) 采用锁定 `lag = 1` 的双缓冲整轮流水线：`Capture(r+1)` 与 `Update(r)` 并发执行，交替使用双槽 [`VisibleRound`](../src/autospire/torch_model/visible_round.py)，每轮汇合后刷新 Actor 权重；评估轮前干净排空。训练侧通过 `NativeEpisodeSteps` 懒加载 `PyCompletedSlot` 步数据，并在显存预算允许时按 `private` 分组自适应合并多角色微批次。
+[`online.py`](../src/autospire/training/online.py) 采用锁定 `lag = 1` 的双缓冲整轮流水线：`Capture(r+1)` 与 `Update(r)` 并发执行，交替使用双槽 [`VisibleRound`](../src/autospire/torch_model/visible_round.py)，每轮汇合后刷新 Actor 权重；评估轮前干净排空。主机池将已完成的训练槽一次性转换成步骤序列。Learner 在显存预算允许时按 `private` 分组自适应合并多角色微批次。
+
+训练通过采集前的损失配置决定是否生成后继目标。若上一轮在途更新可能触发退火，采集仍保留目标，提交前再按生效配置规划。留出评估在同一原生池交错调度待评估角色，共享帧预算和 Actor 批宽，按角色恢复原种子顺序并独立保存收据。普通评估只回传动作编号，采样端将异常概率标为无效动作。引擎保留活跃帧、终局和步数统计。审计模式保留完整轨迹、行为概率和后继校验。
 
 ## 5. Route B 信用分配与特权 Critic
+
+Critic 规划计入当前公开场景未保留的地图节点，扣除已有特权问号房预览的节点。每个打包批次按不可变地图版本与局部行号复用隐藏节点的无梯度编码，再按各步的位置恢复上下文。不同局或不同地图版本独立编码，公开策略不读取这些特权行。
 
 - **同种子整局组与进度标量**：每轮采样多组同种子、同角色、同进阶的整局轨迹（各局独立动作随机流）。进度得分定义为各幕 `幕次 × (实际进入新楼层数 + 10 × Boss 胜场)` 之和除以 `191`，每组至少 2 局合格才参与策略更新。
 - **分域优势（Between-Combat RLOO + In-Combat GAE）**：
