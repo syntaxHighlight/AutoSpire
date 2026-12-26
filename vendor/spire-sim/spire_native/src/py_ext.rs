@@ -1300,6 +1300,16 @@ impl PyActorBatch {
         self.inner.total_terms
     }
 
+    /// Read dimensions already computed by the scheduler, without decoding a trajectory.
+    #[getter]
+    fn workload_shapes(&self) -> Vec<(usize, usize, usize)> {
+        self.inner
+            .items
+            .iter()
+            .map(|it| (it.row_count, it.action_count, it.term_count))
+            .collect()
+    }
+
     #[getter]
     fn scene_span(&self) -> usize {
         self.inner.scene_span

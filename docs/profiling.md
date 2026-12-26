@@ -28,6 +28,8 @@ eager 的准备也计入设备执行线程时间。该线程运行时，驱动�
 
 `graph_buckets` 按实际回放桶宽记录次数 `replays`、主干有效行 `valid_rows`、容量 `capacity_rows` 和填充率 `fill_fraction`。有效行读取主机上累积序列长度的末项，包含场景摘要。每次回放的容量为桶宽乘以 64。普通执行和回退均不占用回放容量。启用静态图时，`resident_eager_batches` 统计回退批次。基准的 `graph_fill_fraction` 用所有测量桶的 `graph_valid_rows` 总量除以 `graph_capacity_rows` 总量，没有图回放时为 `null`。
 
+`autospire bench frozen` 在引擎取批时记录实体行、动作数和词项数，以终局有效决策数交叉核对。它在采集后只准备保留的回放样本，准备过程不计入采集或回放耗时。原生调度器未提供排队时长和就绪队列深度，阶段报告中的相应分布没有样本。
+
 ## Python 调用和线程
 
 VizTracer 随 uv 的可选 `profiling` 组安装。下面用 CPU 配置读取测试验证工具，输出可在本地 `vizviewer` 中查看。时间线记录函数墙钟跨度，包含该函数内的子调用和等待。比较函数时先按线程区分，避免叠加嵌套调用。环形缓冲满后只保留尾部事件。

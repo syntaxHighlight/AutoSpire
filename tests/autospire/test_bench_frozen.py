@@ -26,6 +26,28 @@ def test_borrowed_columns_are_not_charged_as_copies() -> None:
     assert distribution([]) == {"count": 0}
 
 
+def test_native_probe_keeps_only_selected_roots_but_counts_every_decision() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from autospire.bench.frozen import ProbeActor
+
+    actor = object.__new__(ProbeActor)
+    actor.begin(capacity=2, seed=12)
+    actor.random = Mock()
+    actor.random.randrange.side_effect = [2, 0, 4]
+    first = SimpleNamespace(workload_shapes=[(4, 2, 10)] * 2, to_eager_inputs=Mock(return_value=["a", "b"]))
+    second = SimpleNamespace(workload_shapes=[(3, 5, 12)] * 2, to_eager_inputs=Mock(return_value=["c", "d"]))
+    ignored = SimpleNamespace(workload_shapes=[(1, 2, 3)], to_eager_inputs=Mock())
+    for batch in (first, second, ignored):
+        actor._record_native_samples(batch)
+    assert actor.seen == len(actor.shapes) == 5
+    assert actor._native_samples == ["d", "b"] and not actor.samples
+    first.to_eager_inputs.assert_called_once()
+    second.to_eager_inputs.assert_called_once()
+    ignored.to_eager_inputs.assert_not_called()
+
+
 @pytest.mark.slow
 def test_frozen_replay_preserves_decisions_and_distinguishes_missing_width(tmp_path: Path) -> None:
     if not default_extension_path().exists():
@@ -45,14 +67,23 @@ def test_frozen_replay_preserves_decisions_and_distinguishes_missing_width(tmp_p
     )
     result = json.loads((output / "benchmark.json").read_text())
     assert result["episodes"][0]["stop"] == "terminal"
-    assert result["decisions"] == len(result["workload"]) == result["episodes"][0]["counts"]["substantive"]
+    decisions = result["decisions"]
+    assert decisions == result["episodes"][0]["counts"]["substantive"] == result["replay_sampling"]["roots_seen"]
+    assert decisions == result["actors"]["requests"] == result["phases"]["tail"]["requests"]
+    assert {k: d["count"] for k, d in result["shapes"].items()} == dict.fromkeys(
+        ("entities", "actions", "terms", "history"), decisions,
+    )
+    assert result["shapes"]["history"]["max"] == decisions - 1
+    assert result["phases"]["tail"]["queue_wait_ms"] == {"count": 0}
     measured, missing = result["replay"]
     complete_pairs = result["replay_sampling"]["roots_retained"] // 2
     assert measured["sample_ms"]["count"] == max(2, complete_pairs)
     assert measured["distinct_measured_roots"] == 2 * complete_pairs
     assert measured["roots_per_second"] > 0
     assert missing["status"] == "insufficient_roots" and "roots_per_second" not in missing
-    assert result["native_and_host_totals"]["native_recipe_encode_ms"] > 0
+    assert result["actors"]["host_prepare_service_ms"] > 0
+    assert result["actors"]["native_take_ms"] > 0
+    assert result["native_pool"]["peak_frame_bytes"] > 0
 
 
 def test_probe_replays_real_sampler_with_synthetic_history_and_selection(monkeypatch: pytest.MonkeyPatch) -> None:

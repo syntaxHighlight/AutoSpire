@@ -66,13 +66,14 @@ class Window:
     wait_ms: list[float] = field(default_factory=list)
 
     def report(self, seconds: float) -> dict[str, Any]:
+        requests = sum(width * count for width, count in self.widths.items())
         return {
             "status": "measured" if seconds > 0 else "no_window",
             "seconds": seconds, "decisions": self.decisions,
             "decisions_per_second": self.decisions / seconds if seconds > 0 else None,
             "batch_widths": {str(w): count for w, count in sorted(self.widths.items())},
-            "batches": self.widths.total(), "requests": len(self.wait_ms),
-            "mean_batch_width": len(self.wait_ms) / self.widths.total() if self.widths else None,
+            "batches": self.widths.total(), "requests": requests,
+            "mean_batch_width": requests / self.widths.total() if self.widths else None,
             "queue_wait_ms": distribution(self.wait_ms), "ready_at_dispatch": distribution(self.ready),
             "active_games_at_dispatch": distribution(self.active),
         }
@@ -81,6 +82,8 @@ class Window:
 class ProbeActor(RecipeActor):
     def begin(self, capacity: int, seed: int) -> None:
         self.samples: list[tuple[_RootInputs, int]] = []
+        self._native_samples: list[tuple[Any, ...]] = []
+        self.shapes: list[tuple[int, int, int]] = []
         self.capacity = min(256, capacity)
         self.random = Random(seed)
         self.seen = 0
@@ -135,41 +138,38 @@ class ProbeActor(RecipeActor):
                 self.samples[index] = (inputs, request.key)
         return draws
 
-    def _record_native_samples(self, batch_obj: Any, scene_depth: int) -> None:
+    def _record_native_samples(self, batch: Any) -> None:
+        # The same pull can fall back from graph to eager. Sample only once, before dispatch.
+        shapes = batch.workload_shapes
+        self.shapes.extend(shapes)
+        roots = None
+        for i in range(len(shapes)):
+            self.seen += 1
+            target = len(self._native_samples) if self.seen <= self.capacity else self.random.randrange(self.seen)
+            if target >= self.capacity:
+                continue
+            if roots is None:
+                roots = batch.to_eager_inputs()
+            if target == len(self._native_samples):
+                self._native_samples.append(roots[i])
+            else:
+                self._native_samples[target] = roots[i]
+
+    def prepare_replay(self) -> None:
+        """Prepare the retained roots once, outside the measured rollout and replay intervals."""
         from autospire.engine.rollout import BorrowedFrame, scene_layout_from_native
 
         for (
             slot, _run_id, character, _policy_seed, draw_key_val, visible_key,
             _reset_flag, py_frame, py_layout, _py_settled, _prev_action_ordinal,
-        ) in batch_obj.to_eager_inputs():
-            self.seen += 1
-            if len(self.samples) < self.capacity:
-                target_idx = len(self.samples)
-                append = True
-            elif (target_idx := self.random.randrange(self.seen)) < self.capacity:
-                append = False
-            else:
-                continue
+        ) in self._native_samples:
             frame = BorrowedFrame(py_frame)
             decision = frame.decision(f"native:{slot}:{visible_key}", previous=None)
-            layout = scene_layout_from_native(frame, py_layout, scene_depth)
+            layout = scene_layout_from_native(frame, py_layout, self.model.noncombat_map_depth)
             prepared = self.model.prepare_decision(decision, layout=layout, character=character)
             self.model.scene_encoder.precompile(prepared.encoding)
-            entry = (_RootInputs(prepared), int(draw_key_val))
-            if append:
-                self.samples.append(entry)
-            else:
-                self.samples[target_idx] = entry
-
-    def _sample_native_eager(
-        self,
-        batch_obj: Any,
-        scene_depth: int,
-        read_logps: bool = True,
-    ) -> tuple[list[int], list[float] | None]:
-        result = super()._sample_native_eager(batch_obj, scene_depth, read_logps)
-        self._record_native_samples(batch_obj, scene_depth)
-        return result
+            self.samples.append((_RootInputs(prepared), int(draw_key_val)))
+        self._native_samples.clear()
 
     def drive_native_rollout(
         self,
@@ -192,13 +192,8 @@ class ProbeActor(RecipeActor):
             def take_batch(self, *args: Any, **kwargs: Any) -> Any:
                 batch, ended, done = engine.take_batch(*args, **kwargs)
                 if batch is not None:
-                    width = len(batch.slots)
-                    actor.window.widths[width] += 1
-                    actor.window.active.append(actor._producers)
-                    actor.window.ready.append(width)
-                    actor.window.wait_ms.extend([0.0] * width)
-                    if actor.graphs is not None:
-                        actor._record_native_samples(batch, scene_depth)
+                    actor.window.widths[len(batch)] += 1
+                    actor._record_native_samples(batch)
                 return batch, ended, done
 
             def submit_batch(
@@ -318,7 +313,6 @@ async def measure_frozen(
             await actor.run(materialize)
             reset_memory_peak()
             episodes: list[dict[str, Any]] = []
-            shapes: list[dict[str, Any]] = []
             game_decisions: list[int] = []
             plans = [
                 SinglePlan(
@@ -339,19 +333,12 @@ async def measure_frozen(
             def on_attempt(attempt: _Attempt) -> None:
                 finished = perf_counter() - started
                 row = attempt.row
-                if attempt.run is None or row["stop"] != "terminal":
+                if attempt.summary is None or row["stop"] != "terminal":
                     raise ValueError(f"Frozen workload did not finish: {row}")
-                steps = attempt.run.steps
+                counts = row["counts"]
+                assert isinstance(counts, dict) and isinstance(counts["substantive"], int)
                 episodes.append({"finished_seconds": finished, **row})
-                for history, step in enumerate(steps):
-                    prepared = step.prepared
-                    assert prepared is not None
-                    entities = prepared.entities
-                    shapes.append({
-                        "game": attempt.run.run_id, "history": history, "entities": entities.row_count,
-                        "actions": len(prepared.actions.operations), "terms": entities.indices.size,
-                    })
-                game_decisions.append(len(steps))
+                game_decisions.append(counts["substantive"])
                 if games > lanes and len(episodes) == games - lanes:
                     actor.exhaust(perf_counter())
 
@@ -360,19 +347,21 @@ async def measure_frozen(
                 actor.exhaust(started)
             _, native_stats = await capture(
                 plans, vocab, actor, capacity=lanes, timeout=options.timeout,
-                budget=config.engine.decision_budget, privileged=True, audit=False,
+                budget=config.engine.decision_budget, privileged=False, audit=False,
                 executor=collector._host_executor, on_finished=None, retries=0,
-                on_attempt=on_attempt,
+                on_attempt=on_attempt, summary_only=True, need_successor=False,
             )
             ended = perf_counter()
             wall = ended - started
             metrics = actor.metrics()
             peak = memory_peak()
-            if not shapes or actor.seen != len(shapes):
+            decisions = sum(game_decisions)
+            if not decisions or actor.seen != decisions or len(actor.shapes) != decisions:
                 raise ValueError("Expected one sampled root per substantive decision")
             phases = actor.phases(started, ended)
-            if sum(phase["decisions"] for phase in phases.values()) != len(shapes):
+            if sum(phase["decisions"] for phase in phases.values()) != decisions:
                 raise ValueError("Incomplete frozen decision counts")
+            await actor.run(actor.prepare_replay)
             actor.random.shuffle(actor.samples)
             replays = [await actor.run(partial(actor.replay, width, repeats)) for width in widths]
             return {
@@ -383,8 +372,12 @@ async def measure_frozen(
                 },
                 "vocabulary": vocab.message.vocabulary_id, "actors": metrics, "episodes": episodes,
                 "frozen_wall_seconds": wall,
-                "terminal_decisions_per_second": len(shapes) / wall, "decisions": len(shapes),
+                "terminal_decisions_per_second": decisions / wall, "decisions": decisions,
                 "frozen_device_peak_bytes": peak, "replay": replays,
-                "shapes": {k: distribution([s[k] for s in shapes]) for k in ("entities", "actions", "terms", "history")},
+                "shapes": {
+                    **{key: distribution([row[i] for row in actor.shapes])
+                       for i, key in enumerate(("entities", "actions", "terms"))},
+                    "history": distribution([index for count in game_decisions for index in range(count)]),
+                },
                 "game_decisions": distribution(game_decisions),
             }
