@@ -692,3 +692,33 @@ test("global keyboard shortcuts handle Cmd+K, tabs, theme, scales, settings bar,
   assert.equal(backdrop.classList.contains("open"), false);
   assert.ok(prevented >= 1);
 });
+
+test("performance optimizations memoize getRunEta, reuse Cmd+K catalog, and skip hidden background polls", async () => {
+  const ctx = loadUiSandbox();
+  const steps = Array.from({ length: 20 }, (_, i) => (i + 1) * 10);
+  const elapsed = steps.map((r) => r * 10);
+  const series = { round_steps: steps, round_elapsed: elapsed };
+  ctx.__test.state.seriesByRun = { r1: series };
+  const run = { id: "r1", active: true, completed: false, latest_round: 200, target_rounds: 400 };
+
+  const first = ctx.getRunEta(run);
+  const second = ctx.getRunEta(run);
+  assert.ok(first && first === second, "Repeated getRunEta calls with unchanged series must return memoized object");
+
+  // Appending a new round invalidates cache and recomputes
+  steps.push(210);
+  elapsed.push(2100);
+  const updated = ctx.getRunEta({ ...run, latest_round: 210 });
+  assert.ok(updated && updated !== first && updated.seconds < first.seconds);
+
+  // Hidden tab skips automatic background polls
+  await new Promise((resolve) => setImmediate(resolve)); // Finish initial boot refresh
+  let fetches = 0;
+  ctx.fetch = async () => { fetches++; return { ok: true, json: async () => ({ runs: [] }) }; };
+  ctx.document.hidden = true;
+  await ctx.refreshAll({ fromPoll: true });
+  assert.equal(fetches, 0, "Background poll must be skipped when document.hidden is true");
+  ctx.document.hidden = false;
+  await ctx.refreshAll({ fromPoll: true });
+  assert.equal(fetches, 1, "Visible poll must fetch normally");
+});

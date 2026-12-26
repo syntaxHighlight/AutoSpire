@@ -965,6 +965,7 @@ html, body {
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  contain: layout style;
   box-shadow: var(--shadow-sm);
   transition: border-color 0.14s;
 }
@@ -2056,9 +2057,23 @@ function estimateRemainingTime(series, targetRounds, latestRound = null) {
   return best || fallback;
 }
 
+const _etaCache = new Map();
+
 function getRunEta(run) {
   if (!run || !run.active || run.completed || !run.target_rounds) return null;
-  return estimateRemainingTime(state.seriesByRun[run.id], run.target_rounds, run.latest_round);
+  const series = state.seriesByRun[run.id];
+  if (!series) return null;
+  const steps = series.round_steps;
+  const elapsed = series.round_elapsed;
+  const n = Array.isArray(steps) && Array.isArray(elapsed) ? Math.min(steps.length, elapsed.length) : 0;
+  const key = `${n}|${n ? steps[n - 1] : ''}|${n ? elapsed[n - 1] : ''}|${run.target_rounds}|${run.latest_round ?? ''}`;
+  const cached = _etaCache.get(run.id);
+  if (cached && cached.series === series && cached.key === key) {
+    return cached.value;
+  }
+  const value = estimateRemainingTime(series, run.target_rounds, run.latest_round);
+  _etaCache.set(run.id, { series, key, value });
+  return value;
 }
 
 function fmtEtaClock(seconds) {
@@ -4412,6 +4427,8 @@ function renderCharts() {
   const theme = document.documentElement.getAttribute('data-theme') || 'dark';
   const isMobile = window.matchMedia('(max-width: 900px)').matches;
 
+  // Pass 1: batch all DOM insertions/reorders before reading layout widths to avoid layout thrashing.
+  const workItems = new Array(activeItems.length);
   for (let idx = 0; idx < activeItems.length; idx++) {
     const { spec, series } = activeItems[idx];
     let latestText = '';
@@ -4421,8 +4438,8 @@ function renderCharts() {
         if (ys[i] !== null) { latestText = fmtVal(ys[i], spec.fmt); break; }
       }
     }
-    let entry = state.charts.get(spec.id);
-    if (!entry) {
+    const existing = state.charts.get(spec.id);
+    if (!existing) {
       const card = document.createElement('div');
       card.className = 'chart-card';
       card.dataset.chartId = spec.id;
@@ -4435,9 +4452,27 @@ function renderCharts() {
       `;
       const refNode = grid.children[idx] || null;
       grid.insertBefore(card, refNode);
+      workItems[idx] = { spec, series, latestText, card, entry: null };
+    } else {
+      if (existing.latestEl.textContent !== latestText) {
+        existing.latestEl.textContent = latestText;
+      }
+      if (grid.children[idx] !== existing.card) {
+        grid.insertBefore(existing.card, grid.children[idx] || null);
+      }
+      workItems[idx] = { spec, series, latestText, card: existing.card, entry: existing };
+    }
+  }
+
+  // Pass 2: measure widths once and initialize/update ECharts instances.
+  const gridWidth = grid.clientWidth || 0;
+  for (let idx = 0; idx < workItems.length; idx++) {
+    const { spec, series, card, entry: existing } = workItems[idx];
+    let entry = existing;
+    if (!entry) {
       const latestEl = card.querySelector('.chart-latest');
       const box = card.querySelector('.echart-box');
-      const containerWidth = box.clientWidth || grid.clientWidth || 0;
+      const containerWidth = box.clientWidth || gridWidth;
       const widthBucket = Math.round(containerWidth / 40);
       const dataSig = computeChartDataSig(spec, series, theme, isMobile, widthBucket);
       const chart = echarts.init(box, null, { renderer: 'canvas' });
@@ -4572,13 +4607,7 @@ function renderCharts() {
       state.charts.set(spec.id, entry);
       syncChartZoomCursor(entry);
     } else {
-      if (entry.latestEl.textContent !== latestText) {
-        entry.latestEl.textContent = latestText;
-      }
-      if (grid.children[idx] !== entry.card) {
-        grid.insertBefore(entry.card, grid.children[idx] || null);
-      }
-      const containerWidth = entry.box.clientWidth || grid.clientWidth || 0;
+      const containerWidth = entry.box.clientWidth || gridWidth;
       const widthBucket = Math.round(containerWidth / 40);
       const dataSig = computeChartDataSig(spec, series, theme, isMobile, widthBucket);
       if (entry.dataSig !== dataSig) {
@@ -4638,7 +4667,8 @@ function buildSeriesStamp() {
   }).join('|');
 }
 
-async function refreshAll() {
+async function refreshAll({ fromPoll = false } = {}) {
+  if (fromPoll && typeof document !== 'undefined' && document.hidden) return;
   if (state.refreshing) return;
   state.refreshing = true;
   const refreshBtn = document.getElementById('refreshBtn');
@@ -4681,7 +4711,16 @@ async function refreshAll() {
 
 function resetPoll() {
   if (state.pollTimer) clearInterval(state.pollTimer);
-  state.pollTimer = state.pollMs > 0 ? setInterval(refreshAll, state.pollMs) : null;
+  state.pollTimer = state.pollMs > 0 ? setInterval(() => refreshAll({ fromPoll: true }), state.pollMs) : null;
+}
+
+let _renderChartsRaf = 0;
+function scheduleRenderCharts() {
+  if (_renderChartsRaf) return;
+  _renderChartsRaf = requestAnimationFrame(() => {
+    _renderChartsRaf = 0;
+    renderCharts();
+  });
 }
 
 function syncSettingsSummary() {
@@ -4706,9 +4745,6 @@ function setViewSettingsOpen(open, { persist = true } = {}) {
   btn.classList.toggle('active', next);
   btn.setAttribute('aria-expanded', next ? 'true' : 'false');
   if (persist) localStorage.setItem('autospire.settingsOpen', next ? '1' : '0');
-  requestAnimationFrame(() => {
-    for (const inst of getChartInstances()) inst.resize();
-  });
 }
 
 function toggleViewSettings() {
@@ -4760,6 +4796,7 @@ function toggleSidebarVisibility() {
 }
 
 let _cmdOpen = false;
+let _cmdCatalog = null;
 let _cmdItems = [];
 let _cmdActiveIdx = 0;
 let _shortcutOpen = false;
@@ -4768,10 +4805,8 @@ function getTabLabel(tabId) {
   return TABS.find(t => t.id === tabId)?.label || tabId;
 }
 
-function searchCommandItems(query = '') {
-  const tokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+function buildCommandCatalog() {
   const items = [];
-
   for (const spec of getEffectiveCharts()) {
     const tabLabel = getTabLabel(spec.tab);
     const keyPart = spec.key || spec.field || '';
@@ -4828,6 +4863,12 @@ function searchCommandItems(query = '') {
       searchText: `${r.name} ${r.id} ${statusLabel} 实验 run`.toLowerCase(),
     });
   }
+  return items;
+}
+
+function searchCommandItems(query = '', catalog = null) {
+  const tokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const items = Array.isArray(catalog) ? catalog : buildCommandCatalog();
 
   if (!tokens.length) {
     const charts = items.filter(it => it.kind === 'chart' && it.hasData).slice(0, 14);
@@ -4941,9 +4982,10 @@ function openCommandPalette(initialQuery = '') {
   const input = document.getElementById('cmdInput');
   if (!backdrop || !input) return;
   _cmdOpen = true;
+  _cmdCatalog = buildCommandCatalog();
   backdrop.classList.add('open');
   input.value = initialQuery;
-  _cmdItems = searchCommandItems(initialQuery);
+  _cmdItems = searchCommandItems(initialQuery, _cmdCatalog);
   _cmdActiveIdx = 0;
   renderCommandPaletteList();
   requestAnimationFrame(() => {
@@ -4955,6 +4997,7 @@ function openCommandPalette(initialQuery = '') {
 function closeCommandPalette() {
   const backdrop = document.getElementById('cmdPaletteBackdrop');
   _cmdOpen = false;
+  _cmdCatalog = null;
   if (backdrop) backdrop.classList.remove('open');
 }
 
@@ -5139,15 +5182,26 @@ bindDragResize({
 })();
 
 let _resizeRaf = 0;
+let _resizeLegendTimer = 0;
+let _lastGridWidth = 0;
 const gridResizeObserver = new ResizeObserver(() => {
-  if (_resizeRaf) return;
-  _resizeRaf = requestAnimationFrame(() => {
-    _resizeRaf = 0;
-    for (const inst of getChartInstances()) inst.resize();
+  const gridEl = document.getElementById('chartsGrid');
+  const nextW = gridEl ? (gridEl.clientWidth || 0) : 0;
+  if (nextW <= 0 || Math.abs(nextW - _lastGridWidth) < 2) return;
+  _lastGridWidth = nextW;
+  if (!_resizeRaf) {
+    _resizeRaf = requestAnimationFrame(() => {
+      _resizeRaf = 0;
+      for (const inst of getChartInstances()) inst.resize();
+    });
+  }
+  if (_resizeLegendTimer) clearTimeout(_resizeLegendTimer);
+  _resizeLegendTimer = setTimeout(() => {
+    _resizeLegendTimer = 0;
     if (state.charts.size) renderCharts();
-  });
+  }, 120);
 });
-gridResizeObserver.observe(document.getElementById('content'));
+gridResizeObserver.observe(document.getElementById('chartsGrid'));
 
 document.getElementById('toggleSidebarBtn').addEventListener('click', toggleSidebarVisibility);
 document.getElementById('closeDrawerBtn').addEventListener('click', () => {
@@ -5200,7 +5254,7 @@ cmdBackdropEl.addEventListener('click', (e) => {
   if (e.target === cmdBackdropEl) closeCommandPalette();
 });
 cmdInputEl.addEventListener('input', (e) => {
-  _cmdItems = searchCommandItems(e.target.value);
+  _cmdItems = searchCommandItems(e.target.value, _cmdCatalog);
   _cmdActiveIdx = 0;
   renderCommandPaletteList();
 });
@@ -5240,7 +5294,7 @@ document.getElementById('smoothSlider').addEventListener('input', (e) => {
   state.smoothing = parseFloat(e.target.value);
   document.getElementById('smoothVal').textContent = state.smoothing.toFixed(2);
   syncSettingsSummary();
-  renderCharts();
+  scheduleRenderCharts();
 });
 function fmtRawTraceMax(v) {
   if (v <= 0) return '关闭';
@@ -5255,7 +5309,7 @@ rawTraceSlider.addEventListener('input', (e) => {
   state.rawTraceMax = parseInt(e.target.value, 10) || 0;
   rawTraceVal.textContent = fmtRawTraceMax(state.rawTraceMax);
   localStorage.setItem('autospire.rawTraceMax', String(state.rawTraceMax));
-  renderCharts();
+  scheduleRenderCharts();
 });
 document.getElementById('sideTabCfg').addEventListener('click', () => {
   state.sideTab = 'cfg';
@@ -5309,7 +5363,10 @@ if (yScaleSelect) {
     renderCharts();
   });
 }
-document.getElementById('refreshBtn').addEventListener('click', refreshAll);
+document.getElementById('refreshBtn').addEventListener('click', () => refreshAll());
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && state.pollMs > 0) refreshAll();
+});
 document.getElementById('resetZoomBtn').addEventListener('click', resetAllZoom);
 document.getElementById('themeBtn').addEventListener('click', cycleThemeMode);
 const systemThemeMql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
